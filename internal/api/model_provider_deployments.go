@@ -72,8 +72,10 @@ func validateProviderDeployments(mp types.ModelProvider) error {
 		prefixes = []string{base}
 	}
 	for i, r := range mp.DeploymentRoutes {
-		if !types.CredentialPathAllowed(strings.Replace(r.Path, "{id}", "x", 1), prefixes) {
-			return refuse("deployment_routes", fmt.Errorf("deployment_routes[%d] %q is not on base_url's path or a path prefix, so the credential would not reach it", i, r.Path))
+		for _, d := range mp.Deployments { // the path each mapped id gives the route, not a stand-in id
+			if !types.CredentialPathAllowed(strings.Replace(r.Path, "{id}", d.ID, 1), prefixes) {
+				return refuse("deployment_routes", fmt.Errorf("deployment_routes[%d] %q is not on base_url's path or a path prefix, so the credential would not reach it", i, r.Path))
+			}
 		}
 	}
 	return nil

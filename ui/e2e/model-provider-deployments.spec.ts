@@ -4,33 +4,36 @@
  */
 
 import type { Locator, Page } from "@playwright/test";
-import { test, expect, expandCard, gotoConsole, navToRoute } from "./fixtures";
+import { test, expect, ADMIN_TOKEN, expandCard, gotoConsole, navToRoute } from "./fixtures";
 import { MODEL_PROVIDERS, PROVIDER_EDITOR } from "../src/app/lib/model-providers-copy";
 import { PROVIDER_DEPLOYMENTS as T, PROVIDER_MODELS } from "../src/app/lib/provider-models-copy";
 
 // A custom endpoint that lists models maps its gateway's deployment ids to listed models and declares the
-// gateway's own routes that name one. The first test stubs the save route, so the shared backend's providers are
-// left as they were found; the refusals come from the real server, which stores nothing it refuses.
+// gateway's own routes that name one. Every case runs against the real backend: the first saves a valid provider and
+// puts the stored block back, the others are refused by the real server, which stores nothing it refuses.
+test.describe.configure({ mode: "serial" });
 
-type Doc = { providers?: Array<Record<string, unknown>> };
+const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
 
-async function stubProviders(page: Page) {
-  let stored: Doc = {};
-  const puts: Doc[] = [];
-  await page.route("**/api/v1/model-providers", async (route) => {
-    const req = route.request();
-    if (req.method() === "PUT") {
-      puts.push(req.postDataJSON());
-      stored = puts[puts.length - 1];
-    }
-    await route.fulfill({
-      status: 200,
-      headers: { ETag: '"p1"' },
-      json: req.method() === "PUT" ? stored : { ...stored, connected_people: {} },
-    });
-  });
-  return puts;
+// The stored block as it is, and a way to put it back: the first test writes through the real backend and leaves it
+// as it found it.
+async function storedProviders(page: Page): Promise<unknown[]> {
+  const cur = await page.request.get("/api/v1/model-providers", { headers: auth });
+  expect(cur.status()).toBe(200);
+  return (await cur.json()).providers ?? [];
 }
+
+async function restoreProviders(page: Page, providers: unknown[]) {
+  const cur = await page.request.get("/api/v1/model-providers", { headers: auth });
+  const headers: Record<string, string> = { ...auth };
+  const etag = cur.headers()["etag"];
+  if (etag) headers["If-Match"] = etag;
+  const res = await page.request.put("/api/v1/model-providers", { headers, data: { providers } });
+  expect(res.status(), await res.text()).toBe(200);
+}
+
+// A route is the gateway's full path, base_url's path included.
+const INFER = "/v1/deployments/{id}/infer";
 
 // An endpoint with two listed models and each agent's default on the list, the dialog left open.
 async function openNewEndpoint(page: Page): Promise<Locator> {
@@ -59,28 +62,35 @@ const save = (dialog: Locator) => dialog.getByRole("button", { name: PROVIDER_ED
 
 test.describe("Settings: deployments on a provider", () => {
   test("an admin maps a deployment and declares a route, saves, and the reload shows both stored", async ({ page }) => {
-    const puts = await stubProviders(page);
-    const dialog = await openNewEndpoint(page);
-    await dialog.getByRole("button", { name: T.ADD_DEPLOYMENT }).click();
-    await dialog.getByRole("textbox", { name: T.ID_LABEL(1) }).fill("dep-1");
-    await dialog.getByRole("combobox", { name: T.MODEL_LABEL(1) }).selectOption("big-1");
-    await dialog.getByRole("button", { name: T.ADD_ROUTE }).click();
-    await dialog.getByRole("textbox", { name: T.PATH_LABEL(1) }).fill("/deployments/{id}/infer");
-    await dialog.getByRole("combobox", { name: T.FORMAT_LABEL(1) }).selectOption("openai_chat");
-    await save(dialog);
-    await expect.poll(() => puts.length).toBe(1);
-    expect(puts[0].providers![0].deployments).toEqual([{ id: "dep-1", model: "big-1" }]);
-    expect(puts[0].providers![0].deployment_routes).toEqual([{ path: "/deployments/{id}/infer", shape: "openai_chat" }]);
+    const before = await storedProviders(page);
+    try {
+      const dialog = await openNewEndpoint(page);
+      await dialog.getByRole("button", { name: T.ADD_DEPLOYMENT }).click();
+      await dialog.getByRole("textbox", { name: T.ID_LABEL(1) }).fill("dep-1");
+      await dialog.getByRole("combobox", { name: T.MODEL_LABEL(1) }).selectOption("big-1");
+      await dialog.getByRole("button", { name: T.ADD_ROUTE }).click();
+      await dialog.getByRole("textbox", { name: T.PATH_LABEL(1) }).fill(INFER);
+      await dialog.getByRole("combobox", { name: T.FORMAT_LABEL(1) }).selectOption("openai_chat");
+      const put = page.waitForRequest((r) => r.method() === "PUT" && r.url().endsWith("/api/v1/model-providers"));
+      await save(dialog);
+      const sent = (await put).postDataJSON() as { providers: Array<Record<string, unknown>> };
+      const gateway = sent.providers.find((p) => p.id === "corp-gateway")!;
+      expect(gateway.deployments).toEqual([{ id: "dep-1", model: "big-1" }]);
+      expect(gateway.deployment_routes).toEqual([{ path: INFER, shape: "openai_chat" }]);
+      await expect(page.getByText("Provider saved.")).toBeVisible();
 
-    await page.reload();
-    await navToRoute(page, "/admin/settings");
-    await expandCard(page, "Model providers");
-    await page.getByRole("button", { name: /^Corp gateway/ }).click();
-    const edit = page.getByRole("dialog");
-    await expect(edit.getByRole("textbox", { name: T.ID_LABEL(1) })).toHaveValue("dep-1");
-    await expect(edit.getByRole("combobox", { name: T.MODEL_LABEL(1) })).toHaveValue("big-1");
-    await expect(edit.getByRole("textbox", { name: T.PATH_LABEL(1) })).toHaveValue("/deployments/{id}/infer");
-    await expect(edit.getByRole("combobox", { name: T.FORMAT_LABEL(1) })).toHaveValue("openai_chat");
+      await page.reload();
+      await navToRoute(page, "/admin/settings");
+      await expandCard(page, "Model providers");
+      await page.getByRole("button", { name: /^Corp gateway/ }).click();
+      const edit = page.getByRole("dialog");
+      await expect(edit.getByRole("textbox", { name: T.ID_LABEL(1) })).toHaveValue("dep-1");
+      await expect(edit.getByRole("combobox", { name: T.MODEL_LABEL(1) })).toHaveValue("big-1");
+      await expect(edit.getByRole("textbox", { name: T.PATH_LABEL(1) })).toHaveValue(INFER);
+      await expect(edit.getByRole("combobox", { name: T.FORMAT_LABEL(1) })).toHaveValue("openai_chat");
+    } finally {
+      await restoreProviders(page, before);
+    }
   });
 
   test("a deployment whose model left the list is refused by the real server, and its row is marked", async ({ page }) => {
@@ -102,12 +112,12 @@ test.describe("Settings: deployments on a provider", () => {
     await dialog.getByRole("button", { name: T.ADD_DEPLOYMENT }).click();
     await dialog.getByRole("textbox", { name: T.ID_LABEL(1) }).fill("dep-1");
     await dialog.getByRole("button", { name: T.ADD_ROUTE }).click();
-    await dialog.getByRole("textbox", { name: T.PATH_LABEL(1) }).fill("/deployments/{id}/chat/completions");
+    await dialog.getByRole("textbox", { name: T.PATH_LABEL(1) }).fill("/v1/deployments/{id}/chat/completions");
     await save(dialog);
     const group = dialog.getByRole("group", { name: T.ROUTES_LABEL, exact: true });
     await expect(group).toHaveAttribute("aria-invalid", "true");
     await expect(group).toContainText(
-      'deployment_routes[0] "/deployments/{id}/chat/completions" is a model or batch route the gate already reads, for some deployment id; list only the gateway\'s own operations',
+      'deployment_routes[0] "/v1/deployments/{id}/chat/completions" is a model or batch route the gate already reads, for some deployment id; list only the gateway\'s own operations',
     );
     await expect(dialog.getByRole("textbox", { name: T.PATH_LABEL(1) })).toHaveAttribute("aria-invalid", "true");
     await expect(dialog.getByRole("group", { name: T.DEPLOYMENTS_LABEL, exact: true })).not.toHaveAttribute("aria-invalid", "true");

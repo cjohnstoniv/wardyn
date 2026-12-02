@@ -77,6 +77,8 @@ func DeploymentRouteShapeRefusal(route string) string {
 			return "the template must have only literal segments of letters, digits and ._~- besides one whole {id} segment"
 		case idAt >= 0 && namesDeployment(s):
 			return `the template must not name another deployment after {id}: no "deployments" or "engines" segment`
+		case namesDeployment(s) && (i+1 == len(segs) || segs[i+1] != deploymentRouteID):
+			return `the template must not name a deployment other than {id}: a "deployments" or "engines" segment must be directly followed by {id}`
 		}
 	}
 	switch {
@@ -86,6 +88,18 @@ func DeploymentRouteShapeRefusal(route string) string {
 		return "the template must not end with {id}: the segment after it names the operation"
 	}
 	return ""
+}
+
+// DeploymentSelectorsOnly reports whether every deployments or engines segment of segs, in any case, is directly
+// followed by the segment at idAt, the one a deployment route binds to its deployment id. A path that names a
+// second deployment is not a call to the mapped one. segs is a path or a template split on "/".
+func DeploymentSelectorsOnly(segs []string, idAt int) bool {
+	for i := 0; i+1 < len(segs); i++ {
+		if namesDeployment(segs[i]) && i+1 != idAt {
+			return false
+		}
+	}
+	return true
 }
 
 // DeploymentRoutesOverlap reports whether two deployment route templates can match one request path: the same

@@ -117,3 +117,29 @@ func TestDeploymentRoutesOverlap(t *testing.T) {
 		}
 	}
 }
+
+// A template may name a deployment only by the placeholder: a deployments or engines segment, in any case, must be
+// directly followed by {id}. A gateway template with an unprefixed placeholder is kept.
+func TestDeploymentRouteShapeRefusal_SelectorsOnlyAtThePlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		route string
+		bad   bool
+	}{
+		{"/v1/deployments/{id}/infer", false},
+		{"/v1/Engines/{id}/infer", false},
+		{"/v1/{id}/infer", false},
+		{"/v1/deployments/other/{id}/infer", true},
+		{"/v1/engines/other/{id}/infer", true},
+		{"/v1/DEPLOYMENTS/other/{id}/infer", true},
+		{"/deployments/{id}/engines/infer", true},
+		{"/v1/{id}/deployments/other/infer", true},
+		{"/v1/deployments/{id}/{id}/infer", true},
+	} {
+		if got := DeploymentRouteShapeRefusal(tc.route); (got != "") != tc.bad {
+			t.Errorf("%q: refusal %q, want refused = %v", tc.route, got, tc.bad)
+		}
+	}
+	if !DeploymentSelectorsOnly([]string{"v1", "deployments", "dep-1", "infer"}, 2) || DeploymentSelectorsOnly([]string{"v1", "deployments", "x", "dep-1", "infer"}, 3) {
+		t.Error("DeploymentSelectorsOnly misjudged a path")
+	}
+}

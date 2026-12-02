@@ -376,7 +376,7 @@ func (p *Proxy) refuseOpaqueModelTunnel(w http.ResponseWriter, r *http.Request, 
 // a non-read request on a model host is refused unless its model is read and listed; with the list
 // unset (nil) it returns before touching the request.
 func (p *Proxy) allowedModelRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string, dep deployment) (func(), bool) {
-	if p.allowedModels == nil || !p.isLLMHost(host) {
+	if p.allowedModels == nil || (dep.id == "" && !p.isLLMHost(host)) { // a resolved deployment is held whatever classifies its host
 		return noopRelease, false
 	}
 	return p.modelLimitRefused(w, r, host, port, rest, p.allowedModels, dep)

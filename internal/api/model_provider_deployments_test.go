@@ -1,0 +1,255 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// A custom_endpoint provider that lists models can map its gateway's deployment ids to listed models and declare
+// the gateway's own routes that name one. The rows below pin the write door, that neither is part of the address
+// rule, the audit row, and that dispatch, a revive and a move carry them to the proxy.
+
+func deploymentRoute(path string) types.ProviderDeploymentRoute {
+	return types.ProviderDeploymentRoute{Path: path, Shape: "openai_chat"}
+}
+
+// deploymentRow is a custom endpoint at /inference that lists big-1 and small-1, with the given deployments and
+// routes and, when given, path_prefixes.
+func deploymentRow(deps []types.ProviderDeployment, routes []types.ProviderDeploymentRoute, prefixes ...string) types.ModelProvider {
+	p := endpointProvider()
+	p.UID = "uid-deployments"
+	p.BaseURL = "https://gateway.corp.example/inference"
+	p.Models = []types.ProviderModel{{ID: "big-1"}, {ID: "small-1"}}
+	for i := range p.Harnesses {
+		p.Harnesses[i].Model = "big-1"
+	}
+	p.PathPrefixes = prefixes
+	p.Deployments = deps
+	p.DeploymentRoutes = routes
+	return p
+}
+
+func oneDeployment() []types.ProviderDeployment {
+	return []types.ProviderDeployment{{ID: "dep-1", Model: "big-1"}}
+}
+
+func TestModelProviders_DeploymentsWriteDoor(t *testing.T) {
+	two := append(oneDeployment(), types.ProviderDeployment{ID: "dep-2", Model: "small-1"})
+	route := deploymentRoute("/inference/deployments/{id}/infer")
+	for _, tc := range []struct {
+		name     string
+		deps     []types.ProviderDeployment
+		routes   []types.ProviderDeploymentRoute
+		prefixes []string
+		code     int
+		field    string
+	}{
+		{"a deployment and a route", oneDeployment(), []types.ProviderDeploymentRoute{route}, nil, http.StatusOK, ""},
+		{"a deployment alone", oneDeployment(), nil, nil, http.StatusOK, ""},
+		{"a gateway template with an unprefixed placeholder", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/{id}/infer")}, nil, http.StatusOK, ""},
+		{"a model off the list", []types.ProviderDeployment{{ID: "dep-1", Model: "huge-9"}}, nil, nil, http.StatusBadRequest, "deployments"},
+		{"an id twice", append(oneDeployment(), oneDeployment()...), nil, nil, http.StatusBadRequest, "deployments"},
+		{"an id that is a keyword", []types.ProviderDeployment{{ID: "Deployments", Model: "big-1"}}, nil, nil, http.StatusBadRequest, "deployments"},
+		{"a route with no deployment", nil, []types.ProviderDeploymentRoute{route}, nil, http.StatusBadRequest, "deployment_routes"},
+		{"a route the gate already reads", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/deployments/{id}/chat/completions")}, nil, http.StatusBadRequest, "deployment_routes"},
+		{"another deployment named before the placeholder", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/deployments/other/{id}/infer")}, nil, http.StatusBadRequest, "deployment_routes"},
+		{"two routes that overlap", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/a/{id}/infer"), deploymentRoute("/inference/{id}/b/infer")}, nil, http.StatusBadRequest, "deployment_routes"},
+		{"a shape outside the four", oneDeployment(), []types.ProviderDeploymentRoute{{Path: route.Path, Shape: "bedrock_invoke"}}, nil, http.StatusBadRequest, "deployment_routes"},
+		{"a route off base_url", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/elsewhere/{id}/infer")}, nil, http.StatusBadRequest, "deployment_routes"},
+		{"a prefix that names a stand-in id", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/deployments/{id}/infer")}, []string{"/deployments/x"}, http.StatusBadRequest, "deployment_routes"},
+		{"a prefix that covers the one id", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/deployments/{id}/infer")}, []string{"/deployments/dep-1"}, http.StatusOK, ""},
+		{"a second id the prefix does not cover", two, []types.ProviderDeploymentRoute{deploymentRoute("/deployments/{id}/infer")}, []string{"/deployments/dep-1"}, http.StatusBadRequest, "deployment_routes"},
+		{"an id that only starts with the prefix", []types.ProviderDeployment{{ID: "dep-10", Model: "big-1"}}, []types.ProviderDeploymentRoute{deploymentRoute("/deployments/{id}/infer")}, []string{"/deployments/dep-1"}, http.StatusBadRequest, "deployment_routes"},
+		{"a prefix that covers every id", two, []types.ProviderDeploymentRoute{deploymentRoute("/deployments/{id}/infer")}, []string{"/deployments"}, http.StatusOK, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeSiteConfigStore{}
+			srv, _ := newSiteConfigHarness(t, fake)
+			raw, _ := json.Marshal(providerBlock(deploymentRow(tc.deps, tc.routes, tc.prefixes...)))
+			w := do(t, srv, http.MethodPut, "/api/v1/model-providers", adminToken, string(raw))
+			if w.Code != tc.code {
+				t.Fatalf("PUT = %d %s, want %d", w.Code, w.Body, tc.code)
+			}
+			if tc.code == http.StatusOK {
+				got := fake.putSeen.ModelProviders.Providers[0]
+				if !slices.Equal(got.Deployments, tc.deps) || !slices.Equal(got.DeploymentRoutes, tc.routes) {
+					t.Errorf("stored deployments %+v routes %+v", got.Deployments, got.DeploymentRoutes)
+				}
+				return
+			}
+			var body errorBody
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Reason != reasonModelProviderDeploymentInvalid || body.Field != tc.field {
+				t.Errorf("reason=%q field=%q, want %q and %q", body.Reason, body.Field, reasonModelProviderDeploymentInvalid, tc.field)
+			}
+			if fake.putSeen != nil {
+				t.Error("a refused block was stored")
+			}
+		})
+	}
+}
+
+// A provider kind that takes no deployments is refused for them, and a run-time-only field is no address change.
+func TestModelProviders_DeploymentsKindAndCredentials(t *testing.T) {
+	notEndpoint := keyProvider("corp", "claude-code")
+	notEndpoint.UID = "uid-corp"
+	notEndpoint.Models = []types.ProviderModel{{ID: "big-1"}}
+	notEndpoint.Harnesses[0].Model = "big-1"
+	notEndpoint.Deployments = oneDeployment()
+	fake := &fakeSiteConfigStore{}
+	srv, _ := newSiteConfigHarness(t, fake)
+	raw, _ := json.Marshal(providerBlock(notEndpoint))
+	if w := do(t, srv, http.MethodPut, "/api/v1/model-providers", adminToken, string(raw)); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), reasonModelProviderDeploymentInvalid) {
+		t.Errorf("an API key provider with deployments: PUT = %d %s", w.Code, w.Body)
+	}
+
+	base := deploymentRow(nil, nil)
+	for name, next := range map[string]types.ModelProvider{
+		"deployments added": deploymentRow(oneDeployment(), nil),
+		"route added":       deploymentRow(oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/deployments/{id}/infer")}),
+		"deployment edited": deploymentRow([]types.ProviderDeployment{{ID: "dep-1", Model: "small-1"}}, nil),
+	} {
+		if providerAddressChanged(base, next) || providerAddressDigest(base) != providerAddressDigest(next) {
+			t.Errorf("%s: the address changed", name)
+		}
+		if slices.Contains(invalidatedProviderUIDs(providerBlock(base), providerBlock(next)), base.UID) {
+			t.Errorf("%s: the provider's credentials were invalidated", name)
+		}
+	}
+}
+
+// The model_provider.write row carries counts, and which provider changed, and never an id or a route.
+func TestModelProviders_DeploymentsAudit(t *testing.T) {
+	fake := &fakeSiteConfigStore{}
+	srv, audit := newSiteConfigHarness(t, fake)
+	row := deploymentRow(oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/deployments/{id}/infer")})
+	raw, _ := json.Marshal(providerBlock(row))
+	if w := do(t, srv, http.MethodPut, "/api/v1/model-providers", adminToken, string(raw)); w.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", w.Code, w.Body)
+	}
+	datum, _ := json.Marshal(modelProviderWriteDatum(t, audit))
+	for _, want := range []string{`"deployments":{"corp-gateway":1}`, `"deployment_routes":{"corp-gateway":1}`, `"deployments_changed":["corp-gateway"]`} {
+		if !strings.Contains(string(datum), want) {
+			t.Errorf("model_provider.write lacks %s: %s", want, datum)
+		}
+	}
+	for _, leak := range []string{"dep-1", "big-1", "/deployments/", "{id}"} {
+		if strings.Contains(string(datum), leak) {
+			t.Errorf("model_provider.write carries %q: %s", leak, datum)
+		}
+	}
+}
+
+// Dispatch hands the run's proxy each key lane's deployments and routes under the lane's address, with the provider's
+// name, and the config it builds loads. A provider that maps none leaves the map nil, and its name alone needs no
+// runner setting.
+func TestDispatch_DeploymentsReachProxyConfig(t *testing.T) {
+	const addr = "https://gw.corp.example:443"
+	route := types.ProviderDeploymentRoute{Path: "/inference/deployments/{id}/infer", Shape: "openai_chat"}
+	for _, mapped := range []bool{true, false} {
+		p := types.ModelProvider{ID: "gw", UID: "uid-gw", Name: "Corp gateway", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example/inference",
+			Models:    []types.ProviderModel{{ID: "big-1"}, {ID: "small-1"}},
+			Harnesses: []types.ProviderHarness{{Harness: types.AssistantHarness, Path: "/anthropic", Model: "big-1"}}}
+		if mapped {
+			p.Deployments = oneDeployment()
+			p.DeploymentRoutes = []types.ProviderDeploymentRoute{route}
+		}
+		st := &bearerGuardStore{
+			run:  types.AgentRun{ID: uuid.New(), Agent: types.AssistantHarness, CreatedBy: mpOwner, ModelProviderID: p.ID},
+			site: types.SiteConfig{ModelProviders: providerBlock(p)},
+		}
+		h, sec := bearerGuardHarness(t, st)
+		if err := sec.For(mpOwner).Put(context.Background(), providerSecretName(p.UID, providerKeyPart), []byte(mpOwnerKey)); err != nil {
+			t.Fatal(err)
+		}
+		rows := harnessRows{{Harness: types.AssistantHarness, ModelProviderID: p.ID, Starts: true}}
+		plan, _, _, ok := dispatchLanes(t, h, st, rows, &types.RunPolicySpec{}, nil)
+		if !ok {
+			t.Fatal("dispatch refused the run")
+		}
+		if got := plan.providerNames[addr]; got != "Corp gateway" {
+			t.Errorf("provider names = %v, want Corp gateway under %s", plan.providerNames, addr)
+		}
+		if !mapped {
+			pc := runner.ProxyConfig{ProviderDeployments: plan.providerDeployments, ProviderNames: plan.providerNames}
+			if plan.providerDeployments != nil || len(runnerwire.ProxySettingsSet(pc)) != 0 {
+				t.Fatalf("a provider that maps none: plan %v, settings %v", plan.providerDeployments, runnerwire.ProxySettingsSet(pc))
+			}
+			continue
+		}
+		want := runner.ProviderDeployments{Map: map[string]string{"dep-1": "big-1"}, Routes: []runner.DeploymentRoute{{Path: route.Path, Shape: route.Shape}}}
+		if got, has := plan.providerDeployments[addr]; len(plan.providerDeployments) != 1 || !has || got.Map["dep-1"] != "big-1" || !slices.Equal(got.Routes, want.Routes) {
+			t.Fatalf("provider deployments = %v, want %v under %s", plan.providerDeployments, want, addr)
+		}
+		pc := runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "http://127.0.0.1:8080", LLMUpstreams: plan.llmUpstreams,
+			ProviderModels: plan.providerModels, ProviderDeployments: plan.providerDeployments, ProviderNames: plan.providerNames}
+		if got := runnerwire.ProxySettingsSet(pc); !slices.Contains(got, runnerwire.ProxySettingProviderDeployments) {
+			t.Errorf("settings set = %v, want provider_deployments", got)
+		}
+		raw, err := runner.BuildProxyConfig(st.run.ID, pc, runner.ProxyListenPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := proxy.LoadConfigBytes(raw); err != nil {
+			t.Fatalf("the dispatched config does not load: %v", err)
+		}
+	}
+}
+
+// A revive and a restart build the run's new proxy from its stored config, and the map, routes and names come back.
+func TestDeploymentsSurviveTheStoredConfig(t *testing.T) {
+	const addr = "https://gw.corp.example:443"
+	cfg := proxy.Config{
+		ProviderDeployments: map[string]proxy.ProviderDeploymentsConfig{addr: {
+			Map:    map[string]string{"dep-1": "big-1"},
+			Routes: []proxy.DeploymentRouteConfig{{Path: "/inference/deployments/{id}/infer", Shape: "openai_chat"}},
+		}},
+		ProviderNames: map[string]string{addr: "Corp gateway"},
+	}
+	spec := localStoredSpec(cfg)
+	got := spec.ProxyConfig.ProviderDeployments[addr]
+	if got.Map["dep-1"] != "big-1" || len(got.Routes) != 1 || got.Routes[0].Path != "/inference/deployments/{id}/infer" || got.Routes[0].Shape != "openai_chat" {
+		t.Errorf("stored spec deployments = %+v", spec.ProxyConfig.ProviderDeployments)
+	}
+	if spec.ProxyConfig.ProviderNames[addr] != "Corp gateway" {
+		t.Errorf("stored spec names = %v", spec.ProxyConfig.ProviderNames)
+	}
+	if spec := localStoredSpec(proxy.Config{}); spec.ProxyConfig.ProviderDeployments != nil {
+		t.Errorf("a config with none restored %v", spec.ProxyConfig.ProviderDeployments)
+	}
+}
+
+// A move to a runner that does not carry the provider_deployments setting names it; one that carries it, a run that
+// maps none, and a run that only names its provider are not refused.
+func TestMissingProxySetting_ProviderDeployments(t *testing.T) {
+	const addr = "https://gw.corp.example:443"
+	pc := runner.ProxyConfig{ProviderDeployments: map[string]runner.ProviderDeployments{addr: {Map: map[string]string{"dep-1": "big-1"}}}}
+	if got := missingProxySetting(pc, runnerwire.Caps{MoveState: true}); got != runnerwire.ProxySettingProviderDeployments {
+		t.Errorf("a runner without the setting: missing %q, want provider_deployments", got)
+	}
+	if got := missingProxySetting(pc, runnerwire.Caps{MoveState: true, ProxySettings: runnerwire.ProxySettings}); got != "" {
+		t.Errorf("a runner carrying it: missing %q", got)
+	}
+	if got := missingProxySetting(runner.ProxyConfig{}, runnerwire.Caps{MoveState: true}); got != "" {
+		t.Errorf("no deployments: missing %q", got)
+	}
+	if got := missingProxySetting(runner.ProxyConfig{ProviderNames: map[string]string{addr: "Corp gateway"}}, runnerwire.Caps{MoveState: true}); got != "" {
+		t.Errorf("a provider name alone: missing %q", got)
+	}
+}
