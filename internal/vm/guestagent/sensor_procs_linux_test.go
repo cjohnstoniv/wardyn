@@ -4,9 +4,11 @@
 package guestagent
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -102,20 +104,26 @@ func TestStartSensorProcesses_BothExitTogether(t *testing.T) {
 	}
 }
 
+// within runs probeUntil under a deadline d from now.
+func within(d time.Duration, run, probe string, exited <-chan struct{}, runProbe func(context.Context)) string {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return probeUntil(ctx, run, probe, exited, runProbe)
+}
+
 func TestProbeUntil_DelayedObserverMissesFirstExec(t *testing.T) {
 	run := t.TempDir()
 	const probe = "wardyn-sensor-probe-abc"
 	var execs atomic.Int32
 	// The observer attaches after the second exec: the first two execs leave nothing in the export.
-	fake := func() {
+	fake := func(context.Context) {
 		if execs.Add(1) < 3 {
 			return
 		}
 		_ = os.WriteFile(filepath.Join(run, "export.log"), []byte(`{"arguments":"`+probe+`"}`), 0o600)
 		_ = os.WriteFile(filepath.Join(run, "delivered"), nil, 0o600)
 	}
-	got := probeUntil(run, probe, time.Now().Add(30*time.Second), make(chan struct{}), fake)
-	if got != "" {
+	if got := within(30*time.Second, run, probe, make(chan struct{}), fake); got != "" {
 		t.Fatalf("reason %q, want delivered", got)
 	}
 	if n := execs.Load(); n != 3 {
@@ -127,12 +135,11 @@ func TestProbeUntil_NoRepeatOnceExportHoldsProbe(t *testing.T) {
 	run := t.TempDir()
 	const probe = "wardyn-sensor-probe-abc"
 	var execs atomic.Int32
-	fake := func() { // seen by Tetragon at once, but never committed
+	fake := func(context.Context) { // seen by Tetragon at once, but never committed
 		execs.Add(1)
 		_ = os.WriteFile(filepath.Join(run, "export.log"), []byte(probe), 0o600)
 	}
-	got := probeUntil(run, probe, time.Now().Add(2500*time.Millisecond), make(chan struct{}), fake)
-	if got != sensorNotDelivered {
+	if got := within(2500*time.Millisecond, run, probe, make(chan struct{}), fake); got != sensorNotDelivered {
 		t.Fatalf("reason %q, want %q", got, sensorNotDelivered)
 	}
 	if n := execs.Load(); n != 1 {
@@ -140,11 +147,64 @@ func TestProbeUntil_NoRepeatOnceExportHoldsProbe(t *testing.T) {
 	}
 }
 
-func TestProbeUntil_NeverSeen(t *testing.T) {
+// A probe seen once stays seen: the export rotating it away is not probe_not_seen.
+func TestProbeUntil_SeenThenRotated(t *testing.T) {
 	run := t.TempDir()
-	got := probeUntil(run, "p", time.Now().Add(300*time.Millisecond), make(chan struct{}), func() {})
-	if got != sensorProbeNotSeen {
+	const probe = "wardyn-sensor-probe-abc"
+	export := filepath.Join(run, "export.log")
+	fake := func(context.Context) { _ = os.WriteFile(export, []byte(probe), 0o600) }
+	go func() { // the export rotates after the probe was seen
+		for i := 0; i < 100; i++ {
+			time.Sleep(50 * time.Millisecond)
+			if b, _ := os.ReadFile(export); strings.Contains(string(b), probe) {
+				time.Sleep(2 * sensorProbePoll)
+				_ = os.WriteFile(export, []byte("rotated"), 0o600)
+				return
+			}
+		}
+	}()
+	if got := within(2*time.Second, run, probe, make(chan struct{}), fake); got != sensorNotDelivered {
+		t.Fatalf("reason %q, want %q after the export rotated", got, sensorNotDelivered)
+	}
+}
+
+func TestProbeUntil_NeverSeen(t *testing.T) {
+	if got := within(300*time.Millisecond, t.TempDir(), "p", make(chan struct{}), func(context.Context) {}); got != sensorProbeNotSeen {
 		t.Fatalf("reason %q, want %q", got, sensorProbeNotSeen)
+	}
+}
+
+// A probe that hangs is cancelled at the deadline: the answer comes within it, not after the hung shell.
+func TestProbeUntil_HangingProbeReturnsAtTheDeadline(t *testing.T) {
+	var cancelled atomic.Bool
+	hang := func(ctx context.Context) { <-ctx.Done(); cancelled.Store(true) }
+	began := time.Now()
+	got := within(500*time.Millisecond, t.TempDir(), "p", make(chan struct{}), hang)
+	if took := time.Since(began); got != sensorProbeNotSeen || took > 3*time.Second || !cancelled.Load() {
+		t.Fatalf("answer %q after %s, cancelled %v: want probe_not_seen at the deadline, probe cancelled", got, took, cancelled.Load())
+	}
+}
+
+// The sensor exiting while a probe runs cancels the probe and answers at once.
+func TestProbeUntil_SensorExitDuringProbe(t *testing.T) {
+	exited := make(chan struct{})
+	started := make(chan struct{})
+	hang := func(ctx context.Context) { close(started); <-ctx.Done() }
+	go func() { <-started; close(exited) }()
+	began := time.Now()
+	got := within(30*time.Second, t.TempDir(), "p", exited, hang)
+	if took := time.Since(began); got != sensorProbeNotSeen || took > 5*time.Second {
+		t.Fatalf("answer %q after %s: want probe_not_seen soon after the sensor exited", got, took)
+	}
+}
+
+// A real hung shell is killed and reaped when the deadline passes.
+func TestProbe_RealShellBoundedByDeadline(t *testing.T) {
+	sp := &sensorProcs{exited: make(chan struct{})}
+	began := time.Now()
+	got := sp.probe(t.TempDir(), "sleep 30; wardyn-sensor-probe-x", time.Now().Add(1500*time.Millisecond))
+	if took := time.Since(began); got != sensorProbeNotSeen || took > 5*time.Second {
+		t.Fatalf("answer %q after %s", got, took)
 	}
 }
 

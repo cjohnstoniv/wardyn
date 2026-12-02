@@ -6,6 +6,7 @@ package guestagent
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -235,44 +236,56 @@ func (sp *sensorProcs) stop() {
 // deadline that began when the sensor started. It answers "" for delivered, else probe_not_seen when the export
 // lacks the probe and not_delivered when the export has it.
 func (sp *sensorProcs) probe(run, probe string, deadline time.Time) string {
-	return probeUntil(run, probe, deadline, sp.exited, func() { _ = exec.Command("/bin/sh", "-c", ": "+probe).Run() })
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	return probeUntil(ctx, run, probe, sp.exited, func(ctx context.Context) {
+		_ = exec.CommandContext(ctx, "/bin/sh", "-c", ": "+probe).Run()
+	})
 }
 
 // probeUntil execs the probe as root through runProbe, at most once a second and only until Tetragon's export holds
 // it: Tetragon may not have attached when the first exec ran, so a missed exec is repeated, and a seen one never is,
-// so the control audit gets no duplicate. It returns as probe does.
-func probeUntil(run, probe string, deadline time.Time, exited <-chan struct{}, runProbe func()) string {
+// so the control audit gets no duplicate. ctx carries the deadline; a probe still running at the deadline, or when
+// the sensor exits, is cancelled (exec.CommandContext kills and reaps it). Once the export has held the probe, the
+// answer is never probe_not_seen, even if the export has since rotated. It returns as probe does.
+func probeUntil(ctx context.Context, run, probe string, exited <-chan struct{}, runProbe func(context.Context)) string {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-exited:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	var lastExec time.Time
 	seen := false
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil {
 		if _, err := os.Stat(filepath.Join(run, "delivered")); err == nil {
 			return ""
 		}
-		if !seen && exportHolds(run, probe) {
-			seen = true
-		}
+		seen = seen || exportHolds(run, probe)
 		if !seen && time.Since(lastExec) >= sensorProbeEvery {
-			runProbe()
+			runProbe(ctx)
 			lastExec = time.Now()
+			continue // look again at once: the exec may have been seen and the sensor may have exited
 		}
 		select {
-		case <-exited:
-			return probeReason(run, probe)
+		case <-ctx.Done():
 		case <-time.After(sensorProbePoll):
 		}
 	}
-	return probeReason(run, probe)
+	if _, err := os.Stat(filepath.Join(run, "delivered")); err == nil {
+		return ""
+	}
+	if seen || exportHolds(run, probe) {
+		return sensorNotDelivered
+	}
+	return sensorProbeNotSeen
 }
 
 // exportHolds reports whether Tetragon's export holds the probe.
 func exportHolds(run, probe string) bool {
 	b, err := os.ReadFile(filepath.Join(run, "export.log"))
 	return err == nil && bytes.Contains(b, []byte(probe))
-}
-
-func probeReason(run, probe string) string {
-	if exportHolds(run, probe) {
-		return sensorNotDelivered
-	}
-	return sensorProbeNotSeen
 }
