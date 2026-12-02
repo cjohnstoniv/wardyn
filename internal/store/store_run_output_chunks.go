@@ -68,6 +68,7 @@ type RunOutputChunkRange struct {
 	Segments  []RunOutputSegment // ordered; a jump from one End to the next Start is bytes the queue dropped
 	Found     bool
 	Unaligned bool // a chunk of this run since the capture began has no capture_gen or start_off
+	Recovered bool // a recovery's chunk is among the run's chunks, of any capture (RunOutputChunkReplacer)
 }
 
 // RunOutputCaptureStore is the durable capture generation of a run's live output, which orders captures across
@@ -98,6 +99,9 @@ func (s PG) AppendRunOutputChunk(ctx context.Context, runID uuid.UUID, replica s
 	}
 	wrote := false
 	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
+		if current, err := writerCurrent(ctx, tx, runID, gen); err != nil || !current {
+			return err // a superseded capture's writer changes nothing
+		}
 		var recovered bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_output_chunks WHERE run_id = $1 AND replica LIKE 'recovered:%')`,
 			runID).Scan(&recovered); err != nil || recovered {
@@ -121,6 +125,9 @@ func (s PG) AppendRecoveredRunOutputChunk(ctx context.Context, runID uuid.UUID, 
 	mark := recoveredChunkMark + replica
 	wrote := false
 	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
+		if current, err := writerCurrent(ctx, tx, runID, gen); err != nil || !current {
+			return err // a superseded capture's writer deletes and trims nothing
+		}
 		if !first {
 			var other bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_output_chunks WHERE run_id = $1 AND replica LIKE 'recovered:%' AND replica <> $2)`,
@@ -139,6 +146,21 @@ func (s PG) AppendRecoveredRunOutputChunk(ctx context.Context, runID uuid.UUID, 
 		err = fmt.Errorf("store: append a recovered run output chunk: %w", err)
 	}
 	return wrote, err
+}
+
+// writerCurrent is whether a writer of capture gen may still change runID's chunks: any positive gen only while it is
+// the run's current generation, and a gen of 0 (no generation could be taken: its chunks store no offsets) always. The
+// row is read FOR SHARE, the row NextRunOutputCapture updates, so no allocation commits between this read and the
+// writer's commit: a capture taken later waits for this write, and a write after it finds it superseded.
+func writerCurrent(ctx context.Context, tx pgx.Tx, runID uuid.UUID, gen int64) (bool, error) {
+	if gen <= 0 {
+		return true, nil
+	}
+	var cur int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT gen FROM run_output_captures WHERE run_id = $1 FOR SHARE), 0)`, runID).Scan(&cur); err != nil {
+		return false, err
+	}
+	return cur == gen, nil
 }
 
 // appendRunOutputChunk writes b as runID's next chunk under replica, inside the caller's transaction, and trims the
@@ -294,58 +316,60 @@ func (s PG) RunOutputCaptureGen(ctx context.Context, runID uuid.UUID) (int64, er
 	return gen, err
 }
 
-// ReadRunOutputChunksFrom — see RunOutputCaptureStore.
+// ReadRunOutputChunksFrom — see RunOutputCaptureStore. The rows read are bounded by limit: the database stops at the
+// first row that starts past it, whatever the retained tail's size.
 func (s PG) ReadRunOutputChunksFrom(ctx context.Context, runID uuid.UUID, gen, from int64, limit int) (RunOutputChunkRange, error) {
 	var out RunOutputChunkRange
 	err := s.runOutputTx(ctx, runID, true, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT seq, capture_gen, start_off, bytes_masked FROM run_output_chunks WHERE run_id = $1 ORDER BY seq`, runID)
+		// What the whole run holds, without its bytes: a recovery's chunk, the capture's first row, and the last row
+		// whose place in the offsets is unknown (an older release's, or one whose generation allocation failed), which
+		// matters only when it came after the capture's first row.
+		var firstGen, lastNull int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(bool_or(replica LIKE 'recovered:%'), false),
+				COALESCE(min(seq) FILTER (WHERE capture_gen = $2 AND start_off IS NOT NULL), 0),
+				COALESCE(max(seq) FILTER (WHERE capture_gen IS NULL OR start_off IS NULL), 0)
+			FROM run_output_chunks WHERE run_id = $1`, runID, gen).Scan(&out.Recovered, &firstGen, &lastNull); err != nil {
+			return err
+		}
+		out.Found = firstGen > 0
+		out.Unaligned = lastNull > 0 && (!out.Found || lastNull > firstGen)
+		if !out.Found || out.Unaligned || limit <= 0 {
+			return nil
+		}
+		rows, err := tx.Query(ctx, `SELECT start_off, bytes_masked FROM (
+				SELECT seq, start_off, bytes_masked, COALESCE(sum(octet_length(bytes_masked) - GREATEST(0::bigint, $3 - start_off))
+					OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before
+				FROM run_output_chunks
+				WHERE run_id = $1 AND capture_gen = $2 AND start_off IS NOT NULL AND start_off + octet_length(bytes_masked) > $3) t
+			WHERE before < $4 ORDER BY seq`, runID, gen, from, limit)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		budget, firstGen, lastNull := limit, int64(0), int64(0)
+		budget := limit
 		for rows.Next() {
-			var seq int64
-			var g, start *int64
+			var start int64
 			var b []byte
-			if err := rows.Scan(&seq, &g, &start, &b); err != nil {
+			if err := rows.Scan(&start, &b); err != nil {
 				return err
 			}
-			if g == nil || start == nil {
-				// A row an older release wrote, or whose generation allocation failed: its place in the offsets is
-				// unknown, which matters only when it came after the capture's first row.
-				lastNull = seq
-				continue
+			if budget <= 0 {
+				break
 			}
-			if *g != gen {
-				continue
-			}
-			if !out.Found {
-				firstGen = seq
-			}
-			out.Found = true
-			end := *start + int64(len(b))
-			if end <= from || budget <= 0 {
-				continue
-			}
-			if *start < from {
-				b, start = b[from-*start:], &from
+			if start < from {
+				b, start = b[from-start:], from
 			}
 			if len(b) > budget {
 				b = b[:budget]
 			}
 			budget -= len(b)
-			if n := len(out.Segments); n > 0 && out.Segments[n-1].Start+int64(len(out.Segments[n-1].Bytes)) == *start {
+			if n := len(out.Segments); n > 0 && out.Segments[n-1].Start+int64(len(out.Segments[n-1].Bytes)) == start {
 				out.Segments[n-1].Bytes = append(out.Segments[n-1].Bytes, b...)
 			} else {
-				out.Segments = append(out.Segments, RunOutputSegment{Start: *start, Bytes: append([]byte(nil), b...)})
+				out.Segments = append(out.Segments, RunOutputSegment{Start: start, Bytes: append([]byte(nil), b...)})
 			}
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		out.Unaligned = lastNull > 0 && (!out.Found || lastNull > firstGen)
-		return nil
+		return rows.Err()
 	})
 	if err != nil && !errors.Is(err, ErrRunOutputErased) {
 		err = fmt.Errorf("store: read run output chunks from an offset: %w", err)

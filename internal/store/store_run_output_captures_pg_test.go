@@ -16,6 +16,23 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// takeCaptures takes capture generations of run until its current one is at least gen.
+func takeCaptures(t *testing.T, pg store.PG, run uuid.UUID, gen int64) {
+	t.Helper()
+	for {
+		cur, err := pg.RunOutputCaptureGen(context.Background(), run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur >= gen {
+			return
+		}
+		if _, err := pg.NextRunOutputCapture(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRunOutputCaptures_AllocateMonotonicAcrossReplicas_pg(t *testing.T) {
 	ctx := context.Background()
 	pool := runsPGPoolIsolated(t)
@@ -64,11 +81,14 @@ func TestReadRunOutputChunksFrom_pg(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	pg := store.NewPG(pool)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	// Generation 1's chunks, then generation 2's: only the named generation is read.
+	// Generation 1's chunks, then generation 2's: only the named generation is read. A capture's writer writes only
+	// while its generation is the current one, so each is taken before its chunks.
+	takeCaptures(t, pg, run, 1)
 	for _, c := range []struct {
 		gen, start int64
 		b          string
 	}{{1, 0, "aaaa"}, {1, 4, "bbbb"}, {1, 20, "cccc"}, {2, 0, "XY"}, {2, 2, "Z"}} {
+		takeCaptures(t, pg, run, c.gen)
 		if wrote, err := pg.AppendRunOutputChunk(ctx, run, "r", []byte(c.b), c.gen, c.start, 1<<20); err != nil || !wrote {
 			t.Fatalf("append %+v: %v %v", c, wrote, err)
 		}
@@ -153,16 +173,13 @@ func TestReadGapChunks_AlignmentOnlyForConsecutiveCurrentSuffix_pg(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-			for range tc.current {
-				if _, err := pg.NextRunOutputCapture(ctx, run); err != nil {
-					t.Fatal(err)
-				}
-			}
 			for _, c := range tc.chunks {
+				takeCaptures(t, pg, run, c.gen)
 				if _, err := pg.AppendRunOutputChunk(ctx, run, "gone", []byte(c.b), c.gen, c.start, 1<<20); err != nil {
 					t.Fatal(err)
 				}
 			}
+			takeCaptures(t, pg, run, tc.current)
 			if _, err := pg.SaveGapRunOutput(ctx, run, "stdout", "", "run", 1<<20); err != nil {
 				t.Fatal(err)
 			}
