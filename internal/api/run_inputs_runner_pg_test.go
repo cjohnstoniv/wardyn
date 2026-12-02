@@ -161,7 +161,10 @@ func TestPlacement_MixedCapPoolPicksTheCapableMember(t *testing.T) {
 	e.runner.execFacts["alpha"] = runner.TargetFacts{Classes: all, StagesInputs: true}
 	e.runner.execFacts["beta"] = runner.TargetFacts{Classes: all}
 	e.runner.execFacts["gamma"] = runner.TargetFacts{Classes: all, StagesInputs: true, ExecLessClasses: []types.ConfinementClass{types.CC3}}
-	e.addExecutors(pool.ID, "alpha", "beta", "gamma") // a member must be an executor the deployment runs, so after its facts
+	// A member must be an executor the deployment runs, so after its facts, and one with a remote_runners row: the
+	// env's boot made rows only for alpha and beta.
+	e.ensureRemoteRunners()
+	e.addExecutors(pool.ID, "alpha", "beta", "gamma")
 	body := func(cc string) string {
 		return runBody(`"confinement_class":"` + cc + `","runner_pool_id":"` + pool.ID.String() + `","inputs":["` + uuid.NewString() + `"]`)
 	}
