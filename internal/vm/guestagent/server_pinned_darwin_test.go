@@ -58,7 +58,7 @@ func TestDarwinWriteFileRefusesALinkedParent(t *testing.T) {
 
 	// A managed directory that is itself a link to somewhere else.
 	other := t.TempDir()
-	if err := os.MkdirAll(s.path("/Library"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.path(MacClaudeCodeManagedDir)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(other, s.path(MacClaudeCodeManagedDir)); err != nil {
