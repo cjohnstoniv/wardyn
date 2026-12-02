@@ -661,6 +661,9 @@ spec:
             # chart's own, declared on the line above it: Kubernetes expands $(VAR) only from an entry listed before
             # the one that uses it, and an env or extraEnv entry renders before or after this block, so a POD_IP set there
             # could not serve.
+            {{- if and (hasKey $eff "WARDYN_POD_IP_PEER") (not (hasKey $eff "WARDYN_PEER_URL")) }}
+            {{- fail "wardyn: WARDYN_POD_IP_PEER is the chart's own variable for the generated WARDYN_PEER_URL, and an env or extraEnv entry of that name renders after it, where the URL cannot expand it. Remove it, or set WARDYN_PEER_URL yourself (an explicit WARDYN_PEER_URL replaces both)." }}
+            {{- end }}
             {{- if not (or (hasKey $eff "WARDYN_PEER_URL") (hasKey $eff "WARDYN_POD_IP_PEER")) }}
             - name: WARDYN_POD_IP_PEER
               valueFrom:

@@ -139,6 +139,20 @@ once "ha with extraEnv WARDYN_PEER_URL: the explicit URL" "$TMP/ha-url-extra.out
 for f in ha-url-env ha-url-extra; do
   [[ -z "$(names "$TMP/$f.out" | grep -x WARDYN_POD_IP_PEER || true)" ]] || die "$f: an explicit WARDYN_PEER_URL still renders WARDYN_POD_IP_PEER"
 done
+# WARDYN_POD_IP_PEER is the chart's own name while the chart generates the URL: an operator entry of it would render
+# after the URL, so it is refused with a pointer to WARDYN_PEER_URL; with an explicit URL the chart generates nothing and
+# the operator's entry is kept, once.
+for src in "env:--set-string env.WARDYN_POD_IP_PEER=10.9.9.9" "extraEnv:--set extraEnv[0].name=WARDYN_POD_IP_PEER --set-string extraEnv[0].value=10.9.9.9"; do
+  label="${src%%:*}"; read -r -a extra <<<"${src#*:}"
+  if render "${HA[@]}" "${extra[@]}" >/dev/null 2>"$TMP/pip.err"; then die "ha with $label WARDYN_POD_IP_PEER and a generated URL renders"; fi
+  grep -q "WARDYN_POD_IP_PEER is the chart's own variable" "$TMP/pip.err" && grep -q "set WARDYN_PEER_URL yourself" "$TMP/pip.err" \
+    || die "ha with $label WARDYN_POD_IP_PEER: refused for another reason: $(cat "$TMP/pip.err")"
+  ok "ha with $label WARDYN_POD_IP_PEER and a generated URL: refused"
+  render "${HA[@]}" "${extra[@]}" --set-string env.WARDYN_PEER_URL=https://peer.example:9443 >"$TMP/pip.out" \
+    || die "ha with $label WARDYN_POD_IP_PEER and an explicit WARDYN_PEER_URL does not render"
+  once "ha with $label WARDYN_POD_IP_PEER and an explicit URL: the URL" "$TMP/pip.out" WARDYN_PEER_URL https://peer.example:9443
+  once "ha with $label WARDYN_POD_IP_PEER and an explicit URL: the operator's entry" "$TMP/pip.out" WARDYN_POD_IP_PEER 10.9.9.9
+done
 render "${BASAL[@]}" >"$TMP/solo.out"
 [[ -z "$(names "$TMP/solo.out" | grep -xE 'WARDYN_PEER_URL|WARDYN_POD_IP_PEER' || true)" ]] || die "the default render, without ha.enabled, carries a peer variable"
 ok "no peer variable without ha.enabled"
