@@ -567,7 +567,8 @@ func TestDeleteExpiredRunsHonoursRecordingErasurePG(t *testing.T) {
 
 	// The mark holds the run's row first: the batch skips the run, and the next batch writes no creator.
 	third := expired()
-	mark, err := pool.Begin(ctx)
+	// The mark holds a connection outside the pool while the batch below takes one from it (WARDYN_TEST_POOL_GUARD).
+	mark, err := outsideConn(t, pool).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
