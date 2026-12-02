@@ -4,8 +4,19 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 const servicePrewrappedTestDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -92,5 +103,72 @@ func TestServicePrewrappedCovers(t *testing.T) {
 		if got := servicePrewrappedCovers(tc.prefix, tc.image); got != tc.want {
 			t.Errorf("servicePrewrappedCovers(%q, %q) = %v, want %v", tc.prefix, tc.image, got, tc.want)
 		}
+	}
+}
+
+// TestServicePrewrappedDoor_SendsOnlyServices: a request made by a service identity reaches the service handler and
+// never next; a person's and a delegated one reach next and never the service handler. The server has no store, so the
+// service handler's fail-closed answer (403 service_scope) is how its being reached shows.
+func TestServicePrewrappedDoor_SendsOnlyServices(t *testing.T) {
+	srv := New(baseTestConfig(newHarness(t), nil))
+	reached := func(ctx context.Context) (next bool, w *httptest.ResponseRecorder) {
+		h := srv.servicePrewrappedDoor(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			next = true
+			rw.WriteHeader(http.StatusNoContent)
+		}))
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/base-images", strings.NewReader(`{}`)).WithContext(ctx))
+		return next, w
+	}
+	if next, w := reached(withServiceIdentity(context.Background(), svcName, svcSponsor)); next || w.Code != http.StatusForbidden || respReason(w) != "service_scope" {
+		t.Errorf("a service request: next=%v %d %s, want the service handler's fail-closed 403 service_scope and no next", next, w.Code, w.Body.String())
+	}
+	if next, w := reached(context.Background()); !next || w.Code != http.StatusNoContent {
+		t.Errorf("a person's request: next=%v %d, want next", next, w.Code)
+	}
+	delegated := audit.WithDelegation(context.Background(), types.DelegationVia{Delegate: uuid.New(), Grant: uuid.New()})
+	if next, w := reached(delegated); !next || w.Code != http.StatusNoContent {
+		t.Errorf("a delegated request: next=%v %d, want next", next, w.Code)
+	}
+}
+
+// TestServicePrewrappedReceipt_Fields: the receipt marshals to exactly id, image, created and status.
+func TestServicePrewrappedReceipt_Fields(t *testing.T) {
+	b, err := json.Marshal(servicePrewrappedReceipt{ID: uuid.New(), Image: "registry.example.com/team/x@" + servicePrewrappedTestDigest, Created: true, Status: "checking"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(m))
+	for k := range m {
+		got = append(got, k)
+	}
+	slices.Sort(got)
+	if want := []string{"created", "id", "image", "status"}; !slices.Equal(got, want) {
+		t.Errorf("receipt keys = %v, want %v", got, want)
+	}
+}
+
+// TestServicePrewrappedBeforeDeadline: with no error, an instant before the deadline is true, one equal to it or after
+// it is false (the case where the timer callback has not set Err yet), and with an error an instant before is false.
+// The deadline comes from a real WithTimeout, compared with time.Now() readings, so the monotonic clock is exercised.
+func TestServicePrewrappedBeforeDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if !servicePrewrappedBeforeDeadline(time.Now(), deadline, nil) {
+		t.Error("an instant before the deadline with no error is false, want true")
+	}
+	if servicePrewrappedBeforeDeadline(deadline, deadline, nil) {
+		t.Error("an instant equal to the deadline is true, want false")
+	}
+	if servicePrewrappedBeforeDeadline(deadline.Add(time.Nanosecond), deadline, nil) || servicePrewrappedBeforeDeadline(deadline.Add(time.Hour), deadline, nil) {
+		t.Error("an instant after the deadline with Err still nil is true, want false")
+	}
+	if servicePrewrappedBeforeDeadline(time.Now(), deadline, context.Canceled) {
+		t.Error("an instant before the deadline with an error is true, want false")
 	}
 }
