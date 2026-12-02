@@ -17,6 +17,49 @@ const HELD_OPEN_MS = 60_000;
 /** Streams in a row that ended at once with no event before following stops. */
 const STREAM_FAILURES = 2;
 
+/** One server-sent event block: its `event`, `id`, joined `data` lines and `retry` (milliseconds, or null). */
+export interface SseEvent {
+  type: string;
+  id: string;
+  data: string;
+  retry: number | null;
+}
+
+/** Reads a server-sent event stream block by block until it ends, or until `onEvent` returns true. A block that is only
+ *  a comment (the keepalive) is not passed on. */
+export async function readEventStream(body: ReadableStream<Uint8Array>, onEvent: (e: SseEvent) => boolean): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buf += decoder.decode(value, { stream: true });
+    for (let cut = buf.indexOf("\n\n"); cut >= 0; cut = buf.indexOf("\n\n")) {
+      const block = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      const e: SseEvent = { type: "", id: "", data: "", retry: null };
+      const data: string[] = [];
+      let seen = false;
+      for (const line of block.split("\n")) {
+        if (line.startsWith(":")) continue;
+        const at = line.indexOf(":");
+        const field = at < 0 ? line : line.slice(0, at);
+        const v = at < 0 ? "" : line.slice(line[at + 1] === " " ? at + 2 : at + 1);
+        if (field === "event") e.type = v;
+        else if (field === "id") e.id = v;
+        else if (field === "data") data.push(v);
+        else if (field === "retry" && /^\d+$/.test(v)) e.retry = Number(v);
+        else continue;
+        seen = true;
+      }
+      if (!seen) continue;
+      e.data = data.join("\n");
+      if (onEvent(e)) return void (await reader.cancel().catch(() => {}));
+    }
+  }
+}
+
 /** Calls onEvent with each event's type until the run ends, the stream is refused, or the returned close is called. */
 export function followRunEvents(runId: string, onEvent: (type: string) => void, retryMs = 1000): () => void {
   const ctrl = new AbortController();
@@ -38,28 +81,19 @@ export function followRunEvents(runId: string, onEvent: (type: string) => void, 
           await res.body?.cancel();
           return;
         }
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = "";
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          for (let cut = buf.indexOf("\n\n"); cut >= 0; cut = buf.indexOf("\n\n")) {
-            const block = buf.slice(0, cut);
-            buf = buf.slice(cut + 2);
-            let type = "";
-            for (const line of block.split("\n")) {
-              if (line.startsWith("event: ")) type = line.slice(7);
-              else if (line.startsWith("id: ")) lastId = line.slice(4);
-            }
-            // A block with no event line is the keepalive comment.
-            if (!type) continue;
-            got = true;
-            onEvent(type);
-            if (type === "ended") return void ctrl.abort();
+        await readEventStream(res.body, (e) => {
+          if (e.id) lastId = e.id;
+          // A block with no event line is the keepalive comment.
+          if (!e.type) return false;
+          got = true;
+          onEvent(e.type);
+          if (e.type === "ended") {
+            ctrl.abort();
+            return true;
           }
-        }
+          return false;
+        });
+        if (ctrl.signal.aborted) return;
       } catch (e) {
         if (ctrl.signal.aborted || (e instanceof HttpError && e.status === 401)) return;
       }

@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "./core";
 import { wallsRateLimited, wallsView } from "./walls-view";
 
 function repoRoot(): string {
@@ -142,81 +143,111 @@ describe("walls view calls", () => {
     expect(sentMethod(1)).toBe("GET");
   });
 
-  it("openRunStream: one EventSource on the run's stream, no token, closed only by its caller", () => {
-    const made: FakeSource[] = [];
-    class FakeSource extends EventTarget {
-      static CLOSED = 2;
-      readyState = 0;
-      onopen: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      closed = 0;
-      constructor(public url: string) {
-        super();
-        made.push(this);
-      }
-      close() {
-        this.closed++;
-      }
-    }
-    vi.stubGlobal("EventSource", FakeSource);
+  // A walls stream answered through the mocked fetch: each call to `answer` makes a live response whose body the test
+  // writes to, and which errors when the request is aborted, as a real fetch's does.
+  const enc = new TextEncoder();
+  interface Live {
+    init: RequestInit;
+    send(chunk: string): void;
+    end(): void;
+  }
+  const lives: Live[] = [];
+  const answer = (init: RequestInit): Response => {
+    let ctl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: (c) => void (ctl = c) });
+    init.signal?.addEventListener("abort", () => ctl.error(new DOMException("aborted", "AbortError")));
+    lives.push({ init, send: (chunk) => ctl.enqueue(enc.encode(chunk)), end: () => ctl.close() });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const handlers = () => {
     const got: string[] = [];
-    const close = wallsView.openRunStream("r 1", {
-      frame: (f) => got.push(`frame:${f.window_ms}`),
-      notice: (n) => got.push(`notice:${n.action}`),
-      gap: () => got.push("gap"),
-      open: () => got.push("open"),
-      error: (closed) => got.push(`error:${closed}`),
+    return {
+      got,
+      on: {
+        frame: (f: { window_ms: number }) => got.push(`frame:${f.window_ms}`),
+        notice: (n: { action: string }) => got.push(`notice:${n.action}`),
+        gap: () => got.push("gap"),
+        open: () => got.push("open"),
+        error: (closed: boolean) => got.push(`error:${closed}`),
+      },
+    };
+  };
+  const frameBlock = (id: string) => `id: ${id}\nevent: frame\ndata: ${JSON.stringify({ t: "x", window_ms: 1000, runs: [] })}\n\n`;
+  const headerOf = (call: number, name: string) => new Headers(fetchMock.mock.calls[call][1]?.headers).get(name);
+
+  describe("on a console signed in with a bearer token and no cookie", () => {
+    beforeEach(() => {
+      lives.length = 0;
+      setToken("tok-123");
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) => answer(init));
     });
-    const es = made[0];
-    expect(made).toHaveLength(1);
-    expect(es.url).toBe("/api/v1/runs/r%201/walls/stream");
-    expect(es.url).not.toMatch(/token/i);
-    es.onopen?.();
-    es.dispatchEvent(new MessageEvent("frame", { data: JSON.stringify({ t: "x", window_ms: 1000, runs: [] }) }));
-    es.dispatchEvent(new MessageEvent("frame", { data: "{not json" }));
-    es.dispatchEvent(new MessageEvent("notice", { data: JSON.stringify({ action: "decide", run_id: "r 1" }) }));
-    es.dispatchEvent(new MessageEvent("gap", { data: "{}" }));
-    es.onerror?.();
-    es.readyState = FakeSource.CLOSED;
-    es.onerror?.();
-    expect(got).toEqual(["open", "frame:1000", "notice:decide", "gap", "error:false", "error:true"]);
-    expect(es.closed).toBe(0);
-    close();
-    expect(es.closed).toBe(1);
-  });
+    afterEach(() => setToken(null));
 
-  it("openOrgStream: one EventSource whose URL ends with /walls/stream, closed only by its caller", () => {
-    const made: { url: string; closed: number; close(): void }[] = [];
-    class FakeSource extends EventTarget {
-      static CLOSED = 2;
-      readyState = 0;
-      onopen: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      closed = 0;
-      constructor(public url: string) {
-        super();
-        made.push(this);
-      }
-      close() {
-        this.closed++;
-      }
-    }
-    vi.stubGlobal("EventSource", FakeSource);
-    const close = wallsView.openOrgStream({ frame() {}, notice() {}, gap() {}, open() {}, error() {} });
-    expect(made).toHaveLength(1);
-    expect(made[0].url).toMatch(/\/walls\/stream$/);
-    expect(made[0].url).not.toMatch(/runs|token/i);
-    expect(made[0].closed).toBe(0);
-    close();
-    expect(made[0].closed).toBe(1);
-  });
+    it("openRunStream: the request carries the token, its URL none, frames reach the handlers, and close aborts it", async () => {
+      const { got, on } = handlers();
+      const close = wallsView.openRunStream("r 1", on);
+      await vi.waitFor(() => expect(got).toEqual(["open"]));
+      expect(sentPath()).toBe("/api/v1/runs/r%201/walls/stream");
+      expect(sentPath()).not.toMatch(/tok|token/i);
+      expect(headerOf(0, "Authorization")).toBe("Bearer tok-123");
+      expect(headerOf(0, "Accept")).toBe("text/event-stream");
+      expect(fetchMock.mock.calls[0][1]?.credentials).toBe("include");
+      lives[0].send(`${frameBlock("1")}event: frame\ndata: {not json\n\nevent: notice\ndata: ${JSON.stringify({ action: "decide", run_id: "r 1" })}\n\n: keepalive\n\nevent: gap\ndata: {}\n\n`);
+      await vi.waitFor(() => expect(got).toEqual(["open", "frame:1000", "notice:decide", "gap"]));
+      expect(lives[0].init.signal?.aborted).toBe(false);
+      close();
+      expect(lives[0].init.signal?.aborted).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(got).toEqual(["open", "frame:1000", "notice:decide", "gap"]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
 
-  it("openRunStream: with no EventSource it reports a closed stream and returns a no-op", () => {
-    vi.stubGlobal("EventSource", undefined);
-    const errors: boolean[] = [];
-    const close = wallsView.openRunStream("r1", { frame() {}, notice() {}, gap() {}, open() {}, error: (c) => errors.push(c) });
-    expect(errors).toEqual([true]);
-    expect(() => close()).not.toThrow();
+    it("openOrgStream: the same, on /walls/stream", async () => {
+      const { got, on } = handlers();
+      const close = wallsView.openOrgStream(on);
+      await vi.waitFor(() => expect(got).toEqual(["open"]));
+      expect(sentPath()).toBe("/api/v1/walls/stream");
+      expect(headerOf(0, "Authorization")).toBe("Bearer tok-123");
+      lives[0].send(frameBlock("1"));
+      await vi.waitFor(() => expect(got).toEqual(["open", "frame:1000"]));
+      close();
+      expect(lives[0].init.signal?.aborted).toBe(true);
+    });
+
+    it("a stream that ends reports a reconnect, reopens after the server's retry from the last id, and opens again", async () => {
+      const { got, on } = handlers();
+      const close = wallsView.openRunStream("r1", on);
+      await vi.waitFor(() => expect(got).toEqual(["open"]));
+      lives[0].send(`retry: 5\n${frameBlock("7")}`);
+      lives[0].end();
+      await vi.waitFor(() => expect(got).toEqual(["open", "frame:1000", "error:false", "open"]));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(headerOf(0, "Last-Event-ID")).toBeNull();
+      expect(headerOf(1, "Last-Event-ID")).toBe("7");
+      expect(headerOf(1, "Authorization")).toBe("Bearer tok-123");
+      close();
+    });
+
+    it.each([
+      ["a 403", () => new Response(JSON.stringify({ error: "no" }), { status: 403, headers: { "Content-Type": "application/json" } })],
+      ["a 429", () => new Response("slow", { status: 429, headers: { "Retry-After": "5" } })],
+      ["a 200 that is not a stream", () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })],
+    ])("%s is a closed stream, and it is not reopened by itself", async (_name, refuse) => {
+      fetchMock.mockImplementation(async () => refuse());
+      const { got, on } = handlers();
+      wallsView.openOrgStream(on);
+      await vi.waitFor(() => expect(got).toEqual(["error:true"]));
+      await new Promise((r) => setTimeout(r, 30));
+      expect([got, fetchMock.mock.calls.length]).toEqual([["error:true"], 1]);
+    });
+
+    it("a network failure is a reconnect, not a closed stream", async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockImplementation(async (_url: string, init: RequestInit) => answer(init));
+      const { got, on } = handlers();
+      const close = wallsView.openRunStream("r1", on);
+      await vi.waitFor(() => expect(got).toEqual(["error:false"]));
+      close();
+    });
   });
 });
 

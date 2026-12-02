@@ -8,7 +8,6 @@
 // WallsFrame … WallsNotice, json tag for json tag; walls-view.wire.test.ts reads the Go source and keeps them equal.
 // The personal walls client (/me/walls) is walls.ts, a different surface.
 
-import { apiURL } from "../base-path";
 import type { ConfinementClass, RunAttention, RunPlacement, RunState } from "../types/runs";
 import type { MachineKind } from "../types/machine-kind";
 import type { GrantKind } from "../types/policy";
@@ -16,6 +15,7 @@ import type { RunnerOwnerKind, RunnerView } from "../types/runners";
 import type { CapabilitySubjectType } from "../types/permissions";
 import type { BoundaryMode } from "./boundary";
 import { asJson, HttpError, wfetch } from "./core";
+import { readEventStream } from "./run-events";
 
 /** A counters value on the wire: the full counts for the security tier and a run's owner, the unit counts for a
  *  unit admin. The projection, never the shape, decides how a screen reads one. */
@@ -342,8 +342,8 @@ export interface WallsTopologyQuery {
   limit?: number;
 }
 
-/** What the run stream tells its caller. `error(closed)`: closed is true when the browser gave up on the stream
- *  (or has no EventSource); false while it reconnects on its own. */
+/** What the run stream tells its caller. `error(closed)`: closed is true when the server refused the stream and it
+ *  will not reopen on its own; false while it waits to reopen. */
 export interface WallsStreamHandlers {
   frame(f: WallsFrame): void;
   notice(n: WallsNotice): void;
@@ -371,28 +371,66 @@ const withQuery = (path: string, q: URLSearchParams): string => {
   return s ? `${path}?${s}` : path;
 };
 
-// One EventSource on a walls stream path. A runtime with no EventSource reports a closed stream at once.
+/** The deadline of one stream request; longer than the server's own hold, so the server ends a quiet stream. The
+ *  stream then reopens from the last event id. */
+const WALLS_STREAM_MS = 6 * 60_000;
+/** The wait before a dropped stream reopens, until the server names one in a `retry` field. */
+const WALLS_STREAM_RETRY_MS = 3_000;
+
+// One walls stream on its path, read through wfetch so it carries a stored token as well as the session cookie (an
+// EventSource sends only the cookie), and never carries a token in its URL. It behaves as an EventSource did: `open`
+// when the answer arrives, `error(false)` while it waits to reopen from the last event id after a drop or the end of the
+// stream, `error(true)` when the server refuses it (any non-stream answer, a 401 too), and nothing once closed.
 function openStream(path: string, on: WallsStreamHandlers): () => void {
-  if (typeof EventSource === "undefined") {
-    on.error(true);
-    return () => {};
-  }
-  const es = new EventSource(apiURL(path));
-  const parsed = <T>(handle: (v: T) => void) => (ev: Event) => {
-    let v: T;
-    try {
-      v = JSON.parse((ev as MessageEvent<string>).data) as T;
-    } catch {
-      return;
+  const ctrl = new AbortController();
+  void (async () => {
+    let lastId = "";
+    let retryMs = WALLS_STREAM_RETRY_MS;
+    const parsed = <T>(data: string, handle: (v: T) => void) => {
+      let v: T;
+      try {
+        v = JSON.parse(data) as T;
+      } catch {
+        return;
+      }
+      handle(v);
+    };
+    while (!ctrl.signal.aborted) {
+      try {
+        const headers: Record<string, string> = { Accept: "text/event-stream" };
+        if (lastId) headers["Last-Event-ID"] = lastId;
+        const res = await wfetch(path, { method: "GET", headers, signal: ctrl.signal }, WALLS_STREAM_MS);
+        if (!res.ok || !res.body || !(res.headers.get("Content-Type") ?? "").startsWith("text/event-stream")) {
+          await res.body?.cancel();
+          if (!ctrl.signal.aborted) on.error(true);
+          return;
+        }
+        on.open();
+        await readEventStream(res.body, (e) => {
+          if (ctrl.signal.aborted) return true;
+          if (e.id) lastId = e.id;
+          if (e.retry !== null) retryMs = e.retry;
+          if (e.type === "frame") parsed<WallsFrame>(e.data, (f) => on.frame(f));
+          else if (e.type === "notice") parsed<WallsNotice>(e.data, (n) => on.notice(n));
+          else if (e.type === "gap") on.gap();
+          return false;
+        });
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        if (e instanceof HttpError && e.status === 401) return void on.error(true);
+      }
+      if (ctrl.signal.aborted) return;
+      on.error(false);
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, retryMs);
+        ctrl.signal.addEventListener("abort", () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
     }
-    handle(v);
-  };
-  es.addEventListener("frame", parsed<WallsFrame>((f) => on.frame(f)));
-  es.addEventListener("notice", parsed<WallsNotice>((n) => on.notice(n)));
-  es.addEventListener("gap", parsed<unknown>(() => on.gap()));
-  es.onopen = () => on.open();
-  es.onerror = () => on.error(es.readyState === EventSource.CLOSED);
-  return () => es.close();
+  })();
+  return () => ctrl.abort();
 }
 
 export const wallsView = {
@@ -419,9 +457,9 @@ export const wallsView = {
     return getJSON<RunWalls>(withQuery(`/runs/${encodeURIComponent(id)}/walls`, p));
   },
 
-  // GET /api/v1/runs/{id}/walls/stream as server-sent events. An EventSource is not made by wfetch, so it carries the
-  // session cookie and never a token, and its URL never carries one either. On an error the source is left to the
-  // browser's own reconnect, which resends Last-Event-ID; only the returned function closes it.
+  // GET /api/v1/runs/{id}/walls/stream as server-sent events, read through wfetch: it carries the session cookie and a
+  // stored token's Authorization header, and its URL never carries a token. After a drop it reopens by itself and
+  // resends Last-Event-ID; only the returned function ends it.
   openRunStream(id: string, on: WallsStreamHandlers): () => void {
     return openStream(`/runs/${encodeURIComponent(id)}/walls/stream`, on);
   },
