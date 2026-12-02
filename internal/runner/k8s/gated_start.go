@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -187,32 +188,128 @@ func extraNames(extras []runner.ExtraContainer) []string {
 	return out
 }
 
-// gatedStartSupported reports whether this cluster can hold an agent pod until its release, and logs why
-// not once at Info when it cannot. It never fails boot: such a cluster refuses only a held start.
-func (d *Driver) gatedStartSupported(ctx context.Context) bool {
-	reason := d.gatedStartRefusal(ctx)
-	if reason != "" {
-		slog.Info("wardynd: k8s substrate: runs with extra containers cannot be held for the policy readback here: " + reason)
+// Vars, not consts, only so tests can shorten them.
+var (
+	// gatedStartTTL is how often the loop reads again whether this cluster can hold an agent pod: a grant or
+	// revocation of pods: patch, a cluster upgrade or a backend change shows within it, with no restart.
+	gatedStartTTL = 30 * time.Second
+	// gatedStartReadBound bounds one read: the version read and every access review.
+	gatedStartReadBound = 5 * time.Second
+)
+
+// gatedStartAnswer is the last answer to gatedStartRefusal: reason "" means a held start is possible. gen counts
+// stores and invalidations, so a read that started before an invalidation never replaces it. mu is held only to copy
+// or replace the fields, never across a network call.
+type gatedStartAnswer struct {
+	mu     sync.Mutex
+	gen    uint64
+	read   bool // false until the first read or invalidation stores an answer
+	reason string
+}
+
+// gatedStartReason is the last answer to gatedStartRefusal, "" when a held start is possible. It never waits on
+// the network. An answer not yet read refuses.
+func (d *Driver) gatedStartReason() string {
+	d.gated.mu.Lock()
+	defer d.gated.mu.Unlock()
+	if !d.gated.read {
+		return "the cluster has not been checked yet"
 	}
-	return reason == ""
+	return d.gated.reason
+}
+
+// refreshGatedStart reads gatedStartRefusal once, bounded by gatedStartReadBound, and stores the answer. A read cut
+// short by ctx is no evidence and stores nothing; neither does a read that an invalidation overtook.
+func (d *Driver) refreshGatedStart(ctx context.Context) {
+	d.gated.mu.Lock()
+	gen0 := d.gated.gen
+	d.gated.mu.Unlock()
+
+	rctx, cancel := context.WithTimeout(ctx, gatedStartReadBound)
+	next := d.gatedStartRefusal(rctx)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+
+	d.gated.mu.Lock()
+	if d.gated.gen != gen0 {
+		d.gated.mu.Unlock()
+		return
+	}
+	prev, first := d.gated.reason, !d.gated.read
+	d.gated.reason, d.gated.read = next, true
+	d.gated.gen++
+	d.gated.mu.Unlock()
+	d.gatedChanged(prev, next, first)
+}
+
+// invalidateGatedStart marks the answer refused at once, with reason; a read already in flight is discarded.
+func (d *Driver) invalidateGatedStart(reason string) {
+	d.gated.mu.Lock()
+	prev := d.gated.reason
+	d.gated.reason, d.gated.read = reason, true
+	d.gated.gen++
+	d.gated.mu.Unlock()
+	d.gatedChanged(prev, reason, false)
+}
+
+// gatedChanged logs a change of answer and, past the first read, tells the hook that a held start became possible
+// or impossible. It runs outside the lock; the hook must not block.
+func (d *Driver) gatedChanged(prev, next string, first bool) {
+	switch {
+	case first && next != "":
+		slog.Info("wardynd: k8s substrate: runs with extra containers cannot be held for the policy readback here: " + next)
+	case !first && prev == "" && next != "":
+		slog.Warn("wardynd: k8s substrate: runs with extra containers can no longer be held for the policy readback: " + next)
+	case !first && prev != "" && next == "":
+		slog.Info("wardynd: k8s substrate: runs with extra containers can now be held for the policy readback")
+	}
+	if !first && (prev == "") != (next == "") {
+		if f := d.netPolChanged.Load(); f != nil {
+			(*f)()
+		}
+	}
+}
+
+// startGatedRecheck starts the loop that reads the answer again each gatedStartTTL. Close ends it. It is its own
+// goroutine, so a slow canary never delays it.
+func (d *Driver) startGatedRecheck() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	d.stopGated = func() {
+		cancel()
+		<-done
+	}
+	interval := gatedStartTTL
+	go func() {
+		defer close(done)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				d.refreshGatedStart(ctx)
+			}
+		}
+	}()
 }
 
 // gatedStartRefusal is why this cluster cannot hold an agent pod, or "": the agent-sandbox backend is off,
-// Kubernetes is 1.30 or later (scheduling gates), and in server mode this service account may patch pods
-// in every runs namespace. A runner's boot already required that verb.
+// Kubernetes is 1.30 or later (scheduling gates), and this service account may patch pods in every runs
+// namespace. A runner reviews it too: its boot check is not a live one.
 func (d *Driver) gatedStartRefusal(ctx context.Context) string {
 	if d.cfg.AgentSandbox {
 		return "the agent-sandbox backend is on"
 	}
-	v, err := d.clientset.Discovery().ServerVersion()
+	v, err := discovery.ToDiscoveryInterfaceWithContext(d.clientset.Discovery()).ServerVersionWithContext(ctx)
 	if err != nil {
 		return "could not read the Kubernetes version: " + err.Error()
 	}
 	if minor, merr := strconv.Atoi(strings.TrimSuffix(v.Minor, "+")); v.Major != "1" || merr != nil || minor < 30 {
 		return fmt.Sprintf("Kubernetes %s.%s is not 1.30 or later", v.Major, v.Minor)
-	}
-	if d.runnerMode() {
-		return ""
 	}
 	for _, ns := range d.cfg.Namespaces {
 		ra := &authzv1.ResourceAttributes{Namespace: ns, Verb: "patch", Resource: "pods"}

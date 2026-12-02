@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Granting `pods: patch` no longer needs a wardynd restart.** wardynd used to check once, at boot, whether it could hold an agent pod for `WARDYN_START_AFTER_READBACK=on`, and a Kubernetes runner never checked after boot. Both now check every 30 seconds in the background, so a grant or a revocation takes effect within about 35 seconds, and a runner reports the change to the organisation. A release the API server refuses (a missing grant or an admission policy) makes the next run refuse within 5 seconds instead of failing at its release. On Kubernetes the refusal sentence says no restart is needed, and setup status gains a `k8s_gated_start` warning naming what is missing on this server while the setting is on. A lost permission is logged at Warn.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

@@ -41,6 +41,8 @@ type Capabilities struct {
 	ExtraContainers bool `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
 	// GatedStart: the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser).
 	GatedStart bool `json:"gated_start,omitempty"`
+	// GatedStartRefusal is why GatedStart is false here; never on the wire.
+	GatedStartRefusal string `json:"-"`
 	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes (MCPSandboxer). Fail closed: absent means none.
 	MCPSandboxKinds []types.MachineKind `json:"mcp_sandbox_kinds,omitempty"`
 	// EphemeralDiskEnforcement names what binds Resources.DiskMiB:

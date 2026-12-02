@@ -379,6 +379,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	drives := len(locals) > 0
 	managed := len(locals) > 0
 	extras, gated := len(locals) > 0, len(locals) > 0
+	var gatedRefusals []string // each substrate's reason it cannot hold, prefixed with its name
 	var enforcement types.StorageEnforcement
 	var mcpKinds []types.MachineKind // intersected: one executor without a kind takes it from all (mcp_sandbox.go)
 	seen := map[types.ConfinementClass]bool{}
@@ -416,6 +417,9 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 		drives = drives && cs.UserDrives
 		managed = managed && cs.ManagedFiles
 		extras, gated = extras && cs.ExtraContainers, gated && cs.GatedStart
+		if cs.GatedStartRefusal != "" {
+			gatedRefusals = append(gatedRefusals, s.Name()+": "+cs.GatedStartRefusal)
+		}
 		mcpKinds = intersectMCPKinds(i, mcpKinds, cs.MCPSandboxKinds)
 		if i == 0 || ephemeralRank(cs.EphemeralDiskEnforcement) < ephemeralRank(enforcement) {
 			enforcement = cs.EphemeralDiskEnforcement
@@ -424,6 +428,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	caps.UserDrives = drives
 	caps.ManagedFiles = managed
 	caps.ExtraContainers, caps.GatedStart = extras, gated
+	caps.GatedStartRefusal = strings.Join(gatedRefusals, "; ")
 	caps.MCPSandboxKinds = mcpKinds
 	caps.EphemeralDiskEnforcement = enforcement
 	// Strongest last regardless of substrate order.

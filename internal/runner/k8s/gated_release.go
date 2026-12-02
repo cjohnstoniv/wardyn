@@ -283,6 +283,9 @@ func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod
 		return false, notReleased("the pod changed under every patch: %w", perr)
 	case ungateRefused(perr):
 		e.mu.Unlock()
+		if apierrors.IsForbidden(perr) {
+			d.invalidateGatedStart(fmt.Sprintf("the API server refused to patch pods in %q (a missing pods: patch grant or an admission policy)", e.ns))
+		}
 		return false, notReleased("the API server refused the patch: %w", perr)
 	}
 	e.patchUnknown = true

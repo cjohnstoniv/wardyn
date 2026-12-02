@@ -8,10 +8,12 @@ package k8s
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +23,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -150,14 +154,11 @@ func gatePodUID(t *testing.T, cs *fake.Clientset, name string) k8stypes.UID {
 	return obj.(*corev1.Pod).UID
 }
 
-// TestGatedStartSupported_ValueList: the hold is advertised only off the agent-sandbox backend, on
-// Kubernetes 1.30 or later, and in server mode with pods: patch allowed in every namespace. A false
-// answer logs its reason once at Info and never fails boot.
-func TestGatedStartSupported_ValueList(t *testing.T) {
-	var buf strings.Builder
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+// TestGatedStartRefusal_ValueList: the hold is advertised only off the agent-sandbox backend, on
+// Kubernetes 1.30 or later, and with pods: patch allowed in every namespace, in server and runner mode alike.
+// A first read that refuses logs its reason once at Info and never fails boot.
+func TestGatedStartRefusal_ValueList(t *testing.T) {
+	buf := captureGateLog(t)
 	const second = "wardyn-runs-b"
 	for _, tc := range []struct {
 		name         string
@@ -169,7 +170,9 @@ func TestGatedStartSupported_ValueList(t *testing.T) {
 		reviewErr    error
 		want         bool
 	}{
-		{name: "runner mode on 1.31 reads no review", runnerMode: true, major: "1", minor: "31", reviewErr: errors.New("no review is read in runner mode"), want: true},
+		{name: "runner mode on 1.31 with the review allowing", runnerMode: true, major: "1", minor: "31", want: true},
+		{name: "runner mode on 1.31 with the review denied", runnerMode: true, major: "1", minor: "31", denied: map[string]bool{second: true}},
+		{name: "runner mode on 1.31 with the review failing", runnerMode: true, major: "1", minor: "31", reviewErr: errors.New("the review was refused")},
 		{name: "server mode allowed on 1.31", major: "1", minor: "31", want: true},
 		{name: "server mode on 1.29", major: "1", minor: "29"},
 		{name: "1 and 30+", major: "1", minor: "30+", want: true},
@@ -187,12 +190,14 @@ func TestGatedStartSupported_ValueList(t *testing.T) {
 			if tc.runnerMode {
 				d.cfg.RunnerID = "runner-1"
 			}
-			buf.Reset()
-			if got := d.gatedStartSupported(context.Background()); got != tc.want {
-				t.Fatalf("gatedStartSupported = %v, want %v (reason %q)", got, tc.want, d.gatedStartRefusal(context.Background()))
+			resetGatedStart(d)
+			buf.reset()
+			d.refreshGatedStart(context.Background())
+			if got := d.gatedStartReason() == ""; got != tc.want {
+				t.Fatalf("held = %v, want %v (reason %q)", got, tc.want, d.gatedStartReason())
 			}
-			logged := strings.Count(buf.String(), "cannot be held for the policy readback here")
-			if want := map[bool]int{true: 0, false: 1}[tc.want]; logged != want || (logged == 1 && !strings.Contains(buf.String(), "level=INFO")) {
+			logged := buf.lines("INFO", "cannot be held for the policy readback here")
+			if want := map[bool]int{true: 0, false: 1}[tc.want]; logged != want {
 				t.Errorf("logged %d Info lines, want %d: %s", logged, want, buf.String())
 			}
 		})
@@ -206,12 +211,287 @@ func TestGatedStart_BootAdvertises(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Classes: %v", err)
 	}
-	if !d.gatedStart || !support.GatedStart {
-		t.Errorf("on 1.31 with pods: patch: gatedStart = %v, Classes GatedStart = %v, want both true", d.gatedStart, support.GatedStart)
+	if d.gatedStartReason() != "" || !support.GatedStart || support.GatedStartRefusal != "" {
+		t.Errorf("on 1.31 with pods: patch: reason = %q, Classes GatedStart = %v (%q), want held and no reason", d.gatedStartReason(), support.GatedStart, support.GatedStartRefusal)
 	}
 	plain, _ := newTestDriver(t, Config{})
-	if support, err = plain.Classes(context.Background()); err != nil || support.GatedStart {
-		t.Errorf("with no readable version: Classes GatedStart = %v (err %v), want false", support.GatedStart, err)
+	if support, err = plain.Classes(context.Background()); err != nil || support.GatedStart || support.GatedStartRefusal == "" {
+		t.Errorf("with no readable version: Classes GatedStart = %v, reason %q (err %v), want false and a reason", support.GatedStart, support.GatedStartRefusal, err)
+	}
+}
+
+// A grant of pods: patch shows on the same driver at the next read, with no new New.
+func TestGatedStartRefresh_GrantTakesEffectWithoutRestart(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	gateServerVersion(cs, "1", "31", nil)
+	rv := newGateReviews(cs)
+	rv.set(map[string]bool{testNamespace: true}, nil)
+	d.refreshGatedStart(context.Background())
+	held, reason, refuses := gateAnswer(t, d)
+	if held || !refuses || !strings.Contains(reason, `may not patch pods in "`+testNamespace+`"`) {
+		t.Fatalf("denied: held = %v, preflight refuses = %v, reason %q; want refused with the namespace", held, refuses, reason)
+	}
+	rv.set(nil, nil)
+	d.refreshGatedStart(context.Background())
+	if held, reason, refuses = gateAnswer(t, d); !held || refuses || reason != "" {
+		t.Errorf("granted: held = %v, preflight refuses = %v, reason %q; want held on the same driver", held, refuses, reason)
+	}
+}
+
+// A revocation holds across every later read, in server and runner mode, logs one Warn in all, and one grant brings
+// it back with one Info.
+func TestGatedStartRefresh_PersistentRevocation(t *testing.T) {
+	for _, runnerMode := range []bool{false, true} {
+		t.Run(map[bool]string{false: "server", true: "runner"}[runnerMode], func(t *testing.T) {
+			buf := captureGateLog(t)
+			d, cs, _ := newGateDriver(t, Config{})
+			if runnerMode {
+				d.cfg.RunnerID = "runner-1"
+			}
+			rv := newGateReviews(cs)
+			d.refreshGatedStart(context.Background())
+			if held, _, refuses := gateAnswer(t, d); !held || refuses {
+				t.Fatalf("granted: held = %v, preflight refuses = %v", held, refuses)
+			}
+			buf.reset()
+			rv.set(map[string]bool{testNamespace: true}, nil)
+			for i := 1; i <= 4; i++ {
+				d.refreshGatedStart(context.Background())
+				if held, reason, refuses := gateAnswer(t, d); held || !refuses || reason == "" {
+					t.Fatalf("refresh %d of a revocation: held = %v, preflight refuses = %v, reason %q; want refused", i, held, refuses, reason)
+				}
+			}
+			if n := buf.lines("WARN", "can no longer be held"); n != 1 {
+				t.Errorf("%d Warn lines over four refreshes, want 1: %s", n, buf.String())
+			}
+			rv.set(nil, nil)
+			d.refreshGatedStart(context.Background())
+			if held, _, refuses := gateAnswer(t, d); !held || refuses {
+				t.Errorf("one refresh after the grant: held = %v, preflight refuses = %v, want held", held, refuses)
+			}
+			if n := buf.lines("INFO", "can now be held"); n != 1 {
+				t.Errorf("%d Info lines for the recovery, want 1: %s", n, buf.String())
+			}
+		})
+	}
+}
+
+// A runner reviews pods: patch too: a denied review refuses, and one review is made per runs namespace.
+func TestGatedStartRefusal_RunnerModeChecksAccess(t *testing.T) {
+	const second = "wardyn-runs-b"
+	d, cs, _ := newGateDriver(t, Config{})
+	d.cfg.RunnerID = "runner-1"
+	d.cfg.Namespaces = []string{testNamespace, second}
+	rv := newGateReviews(cs)
+	if got := d.gatedStartRefusal(context.Background()); got != "" || rv.count() != 2 {
+		t.Fatalf("allowed: refusal %q after %d reviews, want none after 2", got, rv.count())
+	}
+	rv.set(map[string]bool{second: true}, nil)
+	if got := d.gatedStartRefusal(context.Background()); !strings.Contains(got, second) || rv.count() != 4 {
+		t.Errorf("denied: refusal %q after %d reviews, want it to name %q after 4", got, rv.count(), second)
+	}
+}
+
+// Readers take the stored answer: no version read and no review.
+func TestGatedStartReason_NeverCallsTheAPI(t *testing.T) {
+	d, cs, _ := newGateDriver(t, Config{})
+	rv := newGateReviews(cs)
+	probe := probeServerVersion(cs)
+	for range 20 {
+		gateAnswer(t, d)
+	}
+	if probe.n.Load() != 0 || rv.count() != 0 {
+		t.Errorf("%d version reads and %d reviews from 20 reads of the answer, want none", probe.n.Load(), rv.count())
+	}
+}
+
+// A refresh stalled in the version read leaves every reader its previous answer at once.
+func TestGatedStartReason_ShortCallerDeadline(t *testing.T) {
+	d, cs, _ := newGateDriver(t, Config{})
+	probe := probeServerVersion(cs)
+	probe.block()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.refreshGatedStart(context.Background())
+	}()
+	probe.waitEntered(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	support, err := d.Classes(ctx)
+	if err != nil || !support.GatedStart {
+		t.Errorf("Classes under a 1 ms deadline = held %v, err %v; want the previous answer, no error", support.GatedStart, err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Classes waited %v behind the stalled read", took)
+	}
+	probe.unblock()
+	<-done
+}
+
+// The bound reaches the version read: a server that never answers /version ends the read at the bound.
+func TestGatedStartRefusal_DiscoveryHonoursDeadline(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := gatedStartReadBound
+	gatedStartReadBound = 200 * time.Millisecond
+	t.Cleanup(func() { gatedStartReadBound = prev })
+	d := &Driver{clientset: cs, cfg: Config{Namespaces: []string{testNamespace}}}
+	start := time.Now()
+	d.refreshGatedStart(context.Background())
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the read took %v with a 200 ms bound", took)
+	}
+	if got := d.gatedStartReason(); !strings.HasPrefix(got, "could not read the Kubernetes version: ") {
+		t.Errorf("reason %q, want the version read's failure", got)
+	}
+}
+
+// A refusal that lands while a read is in flight is not undone by that read; the next read decides.
+func TestGatedStartRefresh_InvalidationDuringReadWins(t *testing.T) {
+	d, cs, _ := newGateDriver(t, Config{})
+	probe := probeServerVersion(cs)
+	probe.block()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.refreshGatedStart(context.Background())
+	}()
+	probe.waitEntered(t)
+	d.invalidateGatedStart("the API server refused to patch pods")
+	probe.unblock()
+	<-done
+	if held, reason, _ := gateAnswer(t, d); held || reason != "the API server refused to patch pods" {
+		t.Fatalf("after the read finished: held = %v, reason %q; want the invalidation to stand", held, reason)
+	}
+	d.refreshGatedStart(context.Background())
+	if held, _, _ := gateAnswer(t, d); !held {
+		t.Error("the next read, with the review allowing, did not return the answer to held")
+	}
+}
+
+// A failed access check refuses, and the next good read replaces it.
+func TestGatedStartRefresh_AccessCheckErrorFailsClosed(t *testing.T) {
+	d, cs, _ := newGateDriver(t, Config{})
+	rv := newGateReviews(cs)
+	rv.set(nil, errors.New("the review was refused"))
+	d.refreshGatedStart(context.Background())
+	if held, reason, refuses := gateAnswer(t, d); held || !refuses || !strings.Contains(reason, "could not review the permission to patch pods") {
+		t.Fatalf("held = %v, preflight refuses = %v, reason %q; want refused", held, refuses, reason)
+	}
+	rv.set(nil, nil)
+	d.refreshGatedStart(context.Background())
+	if held, _, _ := gateAnswer(t, d); !held {
+		t.Error("the next good read did not replace the failure")
+	}
+}
+
+// A read cut short by the loop's own stop stores nothing.
+func TestGatedStartRefresh_StopDiscardsCutShortRead(t *testing.T) {
+	d, cs, _ := newGateDriver(t, Config{})
+	setGatedStart(d, "before the stop")
+	probe := probeServerVersion(cs)
+	probe.block()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.refreshGatedStart(ctx)
+	}()
+	probe.waitEntered(t)
+	cancel()
+	probe.unblock()
+	<-done
+	if got := d.gatedStartReason(); got != "before the stop" {
+		t.Errorf("reason %q after a cut-short read, want it unchanged", got)
+	}
+}
+
+// A change from held to refused or back fires the hook once; an unchanged answer and the first read fire nothing.
+func TestGatedStart_TransitionFiresHook(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	gateServerVersion(cs, "1", "31", nil)
+	rv := newGateReviews(cs)
+	var fired atomic.Int32
+	d.OnNetPolChange(func() { fired.Add(1) })
+	step := func(name string, denied map[string]bool, want int32) {
+		t.Helper()
+		rv.set(denied, nil)
+		d.refreshGatedStart(context.Background())
+		if got := fired.Load(); got != want {
+			t.Errorf("%s: hook fired %d times in all, want %d", name, got, want)
+		}
+	}
+	resetGatedStart(d)
+	step("the first read, refused", map[string]bool{testNamespace: true}, 0)
+	step("refused again", map[string]bool{testNamespace: true}, 0)
+	step("refused to allowed", nil, 1)
+	step("allowed again", nil, 1)
+	step("allowed to refused", map[string]bool{testNamespace: true}, 2)
+}
+
+// The first refusal logs at Info as the boot read always did, a loss at Warn, a gain at Info, and a repeat nothing.
+func TestGatedStartRefresh_LogsTransitions(t *testing.T) {
+	buf := captureGateLog(t)
+	d, cs := newTestDriver(t, Config{})
+	rv := newGateReviews(cs)
+	resetGatedStart(d)
+	buf.reset()
+	gateServerVersion(cs, "1", "29", nil)
+	d.refreshGatedStart(context.Background())
+	if n := buf.lines("INFO", "cannot be held for the policy readback here: Kubernetes 1.29 is not 1.30 or later"); n != 1 {
+		t.Fatalf("first refusal: %d Info lines, want 1: %s", n, buf.String())
+	}
+	gateServerVersion(cs, "1", "31", nil)
+	d.refreshGatedStart(context.Background())
+	if n := buf.lines("INFO", "can now be held for the policy readback"); n != 1 {
+		t.Fatalf("refused to allowed: %d Info lines, want 1: %s", n, buf.String())
+	}
+	rv.set(map[string]bool{testNamespace: true}, nil)
+	d.refreshGatedStart(context.Background())
+	if n := buf.lines("WARN", "can no longer be held for the policy readback"); n != 1 {
+		t.Fatalf("allowed to refused: %d Warn lines, want 1: %s", n, buf.String())
+	}
+	before := buf.String()
+	for range 3 {
+		d.refreshGatedStart(context.Background())
+	}
+	if buf.String() != before {
+		t.Errorf("repeated reads logged more: %s", strings.TrimPrefix(buf.String(), before))
+	}
+}
+
+// The loop reads again each gatedStartTTL until Close, and no read follows Close.
+func TestGatedStartLoop_RunsAndStops(t *testing.T) {
+	d, cs, _ := newGateDriver(t, Config{})
+	rv := newGateReviews(cs)
+	prev := gatedStartTTL
+	gatedStartTTL = 20 * time.Millisecond
+	t.Cleanup(func() { gatedStartTTL = prev })
+	d.startGatedRecheck()
+	time.Sleep(200 * time.Millisecond)
+	if n := rv.count(); n < 2 {
+		t.Errorf("%d reads in 200 ms at a 20 ms interval, want at least 2", n)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	after := rv.count()
+	time.Sleep(100 * time.Millisecond)
+	if n := rv.count(); n != after {
+		t.Errorf("%d reads after Close returned", n-after)
 	}
 }
 
@@ -221,14 +501,15 @@ func TestCreateSandbox_GateAgentRefusedBeforeAnything(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		agentSandbox bool
-		gatedStart   bool
+		reason       string // the stored answer: "" is held
 	}{
-		{name: "agent-sandbox backend", agentSandbox: true, gatedStart: true},
-		{name: "cluster cannot hold", gatedStart: false},
+		{name: "agent-sandbox backend", agentSandbox: true},
+		{name: "cluster cannot hold", reason: "this service account may not patch pods"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs, g := newGateDriver(t, Config{})
-			d.cfg.AgentSandbox, d.gatedStart = tc.agentSandbox, tc.gatedStart
+			d.cfg.AgentSandbox = tc.agentSandbox
+			setGatedStart(d, tc.reason)
 			cs.ClearActions()
 			_, err := d.CreateSandbox(context.Background(), gateHeldSpec())
 			if !errors.Is(err, runner.ErrGatedStartUnsupported) {
@@ -743,7 +1024,7 @@ func TestCreateSandbox_RunnerHeldConflictKeepsTheName(t *testing.T) {
 			h, spec := runnerCreateHarness(t)
 			h.agentPod(t) // this run's and this runner's labels, under the agent's name, UID uid-agent-1
 			g := installGateFake(h.cs)
-			h.d.gatedStart = true
+			setGatedStart(h.d, "")
 			spec.GateAgent = true
 			name := agentPodName(spec.RunID)
 			if tc == "dry run conflicts" {

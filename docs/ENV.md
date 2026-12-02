@@ -1999,6 +1999,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - If the answer to Wardyn's release is lost or comes too late, the run does not go on and its sandbox is stopped; its containers may have started, after the readback, before the stop.
 - The run's MCP servers that start in a sandbox of their own start before the readback, as for every run.
 - Where the pod cannot be held (Docker, the agent-sandbox backend, an older cluster, a service account without `pods: patch`, a runner older than this release), a new run is refused at create.
+- Wardyn, and each Kubernetes runner, checks this again every 30 seconds, so a grant or a revocation of `pods: patch` takes effect within about 35 seconds, without a restart.
+- A release the API server refuses (a missing grant or an admission policy) makes the next run with extra containers refuse within 5 seconds, until the next check. Setup status shows this server's reason as `k8s_gated_start` while this setting is on; a remote runner's answer shows in its capabilities.
 - A queued run is checked again at dispatch, under the setting and capabilities then current. Only one that cannot be held fails there, before any sandbox is created.
 - On the ordinary path, which a held run does not take, the sandbox's own startup still runs before the readback: the CA install, and an interactive run's workspace preparation.
 - Takes effect for runs dispatched after the change. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
