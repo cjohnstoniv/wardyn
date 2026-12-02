@@ -376,5 +376,5 @@ func (s *Server) executorFacts(ctx context.Context, executor string) (runner.Tar
 	_, keeps := s.cfg.Runner.(runner.SandboxEnder)
 	return runner.TargetFacts{Classes: caps.ConfinementClasses, EphemeralDiskEnforcement: caps.EphemeralDiskEnforcement,
 		KeepsEnded: keeps, UserDrives: caps.UserDrives, Records: caps.SessionRecording, ExecOutputUncaptured: caps.ExecOutputUncaptured,
-		StagesInputs: runner.SubstrateStagesInputs(executor)}, true
+		StagesInputs: runner.SubstrateStagesInputs(executor), ExecLessClasses: runner.ExecLessOf(caps.Resolved)}, true
 }

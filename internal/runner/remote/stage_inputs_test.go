@@ -17,6 +17,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire/runnertest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -122,5 +123,31 @@ func TestCheckProxySettings_RunInputs(t *testing.T) {
 	}
 	if err := remote.CheckProxySettings(old, runner.ProxyConfig{}); err != nil {
 		t.Errorf("a run without inputs was refused: %v", err)
+	}
+}
+
+// A pool member is placeable for inputs only when it advertises both stage_inputs and the run_inputs proxy setting:
+// either one alone is a member create would refuse.
+func TestAdvertised_StagesInputsNeedsBothBits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stage    bool
+		settings []string
+		want     bool
+	}{
+		"both":              {true, []string{runnerwire.ProxySettingRunInputs}, true},
+		"stage_inputs only": {true, []string{runnerwire.ProxySettingNoNetwork}, false},
+		"run_inputs only":   {false, []string{runnerwire.ProxySettingRunInputs}, false},
+		"neither":           {false, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := runnertest.NewRig(t, rid)
+			data, _ := json.Marshal(runnerwire.Caps{Version: "0.11.0", StageInputs: tc.stage, ProxySettings: tc.settings,
+				Support: substrate.ClassSupport{Classes: []types.ConfinementClass{types.CC1}}})
+			rig.Sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+			f, ok := rig.Sub.Advertised()
+			if !ok || f.StagesInputs != tc.want {
+				t.Fatalf("Advertised = %+v, %v; want StagesInputs %v", f, ok, tc.want)
+			}
+		})
 	}
 }

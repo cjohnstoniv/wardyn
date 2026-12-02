@@ -907,15 +907,18 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 	if !t.servesRunsNamespace() {
 		return placement.ReasonRunnerOffline
 	}
+	var enforced types.ConfinementClass
 	if d.reqCCOK {
 		// No org default here: it is chosen only from the candidate's own classes, so it never changes
 		// whether the resulting class is enforced.
-		enforced, _, err := enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, "", d.baseline)
+		var err error
+		enforced, _, err = enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, "", d.baseline)
 		if err != nil || (enforced != "" && !slices.Contains(t.facts.Classes, enforced)) {
 			return placement.ReasonPlacementCapability
 		}
 	}
-	if d.inputs && !t.facts.StagesInputs {
+	// Inputs need a target that stages them, at a class whose runtime has an exec to stage through.
+	if d.inputs && (!t.facts.StagesInputs || slices.Contains(t.facts.ExecLessClasses, enforced)) {
 		return placement.ReasonPlacementCapability
 	}
 	if d.requireRecording && !t.facts.Records {

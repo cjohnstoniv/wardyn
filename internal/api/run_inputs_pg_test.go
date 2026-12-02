@@ -202,7 +202,7 @@ func (e *inputsEnv) seeded(owner string, state types.RunState, data string) type
 	if _, err := e.pg.CreateRun(ctx, run); err != nil {
 		e.t.Fatal(err)
 	}
-	run.InputCount = 1 // as dispatch reads it once before the claim
+	run.InputCount, run.InputSubstrate = 1, "docker" // as dispatch reads them once before the claim
 	return run
 }
 

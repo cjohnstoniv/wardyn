@@ -188,6 +188,8 @@ func TestConformanceK8s(t *testing.T) {
 		testRunService(t, r, agentImage)
 	})
 
+	t.Run("RunInputsVolume", func(t *testing.T) { testRunInputsVolume(t, r, agentImage) })
+
 	t.Run("LiveProxyNarrow", func(t *testing.T) {
 		liveProxyNarrow(t, r, cs, ns, agentImage)
 	})

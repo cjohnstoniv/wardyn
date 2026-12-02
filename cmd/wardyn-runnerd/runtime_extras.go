@@ -13,11 +13,12 @@ import (
 
 // proxySettings are the run proxy settings the caps name: every one this build carries, and the
 // local model relay where the substrate serves it. run_inputs is named only while the proxy image the next sidecar
-// starts on is this build's own (effectiveProxyMatchesBuild), and trace only while that image loads the trace key
-// (effectiveProxyTakesTrace).
-func (e runtimeExtras) proxySettings() []string {
+// starts on is this build's own, which the caller reads once (effectiveProxyMatchesBuild) so the caps' run_inputs
+// setting and stage_inputs come from the same snapshot of the image. trace is named only while that image loads the
+// trace key (effectiveProxyTakesTrace).
+func (e runtimeExtras) proxySettings(matchesBuild bool) []string {
 	list := slices.Clone(runnerwire.ProxySettings)
-	if !e.effectiveProxyMatchesBuild() {
+	if !matchesBuild {
 		list = slices.DeleteFunc(list, func(s string) bool { return s == runnerwire.ProxySettingRunInputs })
 	}
 	if !e.effectiveProxyTakesTrace() {

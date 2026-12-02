@@ -66,16 +66,22 @@ func proxyConfigRunInputs(cfgJSON []byte) bool {
 	return json.Unmarshal(cfgJSON, &c) == nil && c.RunInputs
 }
 
-// ensureProxyImage pulls the sidecar image if absent and returns the one a run with inputs is fixed to, or "" for any
-// other run, which reads it where it always did. A run with inputs reads the image once, checks that string and starts
-// the sidecar on it, so an image changed since placement cannot start a proxy no one checked.
+// fixProxyImage is the sidecar image a run that serves inputs is fixed to: read once and checked, so an image changed
+// since placement cannot start a proxy no one checked. Any other run is fixed to none ("") and reads it where it always
+// did. A revive calls it before it removes the running proxy, so a refusal costs nothing.
+func (d *Driver) fixProxyImage(runInputs bool) (string, error) {
+	if !runInputs {
+		return "", nil
+	}
+	image := d.proxyImage()
+	return image, d.checkRunInputsImage(image)
+}
+
+// ensureProxyImage pulls the sidecar image if absent and returns the one fixProxyImage fixed the run to.
 func (d *Driver) ensureProxyImage(ctx context.Context, spec runner.SandboxSpec) (string, error) {
-	fixed := ""
-	if spec.ProxyConfig.RunInputs {
-		fixed = d.proxyImage()
-		if err := d.checkRunInputsImage(fixed); err != nil {
-			return "", err
-		}
+	fixed, err := d.fixProxyImage(spec.ProxyConfig.RunInputs)
+	if err != nil {
+		return "", err
 	}
 	image := cmpOr(fixed, d.proxyImage)
 	return fixed, d.ensureImage(ctx, image, "", func() { spec.NotifyWaiting("image: Pulling: " + image) })

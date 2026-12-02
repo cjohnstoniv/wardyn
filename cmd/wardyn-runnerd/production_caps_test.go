@@ -99,7 +99,9 @@ func TestCaps_TraceFollowsEffectiveProxyImage(t *testing.T) {
 	const v = "0.11.0"
 	r := releaseProxyRepo
 	custom := "example.com/other/wardyn-proxy:" + v
-	traced := func(e runtimeExtras) bool { return slices.Contains(e.proxySettings(), runnerwire.ProxySettingTrace) }
+	traced := func(e runtimeExtras) bool {
+		return slices.Contains(e.proxySettings(e.effectiveProxyMatchesBuild()), runnerwire.ProxySettingTrace)
+	}
 
 	// rig is a Docker runtime's image read, its hook and the resend count of the caps (proxyImageSetter).
 	type rig struct {
