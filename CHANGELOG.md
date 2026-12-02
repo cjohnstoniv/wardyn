@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Added
 
 - `features.guest_kernel_sensor`, off by default: a Linux VM on a Docker runner can run a kernel sensor inside its guest. The guest's process starts, connections and sensitive-path writes become `kernel.guest.*` audit rows on the run, sent through the run's proxy. The guest image must carry the sensor, and the reference image's Dockerfile adds it ([Kernel sensor in a VM guest](docs/operations/vm-guest-sensor.md)).
+- [What a kernel sensor can see](docs/CONFINEMENT.md#what-a-kernel-sensor-can-see): for each barrier and VM kind, what a host eBPF agent sees, whether the sandbox has a sensor of its own, and which `kernel.sensor.bypass` row the run records.
 
 ### Changed
 
