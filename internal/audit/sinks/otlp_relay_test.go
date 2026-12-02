@@ -6,7 +6,9 @@ package sinks
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -346,5 +348,42 @@ func TestFanout_TraceRelay(t *testing.T) {
 	var none *Fanout
 	if none.TraceRelay() != nil {
 		t.Error("TraceRelay on a nil Fanout is not nil")
+	}
+}
+
+// TestOTLPRelay_MalformedAnswerTextNeverInError: Go's HTTP client puts a malformed status token or header line the
+// collector sent into its error; the relay's error, which is logged, keeps none of it.
+func TestOTLPRelay_MalformedAnswerTextNeverInError(t *testing.T) {
+	const marker = "BADMARKER"
+	for name, reply := range map[string]string{
+		"status token": "HTTP/1.1 2" + marker + " OK\r\nContent-Length: 0\r\n\r\n",
+		"header line":  "HTTP/1.1 200 OK\r\nBad Header " + marker + "\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					_, _ = io.Copy(io.Discard, io.LimitReader(c, 1))
+					_, _ = c.Write([]byte(reply))
+					_ = c.Close()
+				}
+			}()
+			s := relaySink(t, "http://"+ln.Addr().String(), nil)
+			res, err := s.RelayTraces(context.Background(), relayReq())
+			if err == nil || res.Outcome != RelayRetry {
+				t.Fatalf("outcome %v, err %v, want a retry with an error", res.Outcome, err)
+			}
+			if strings.Contains(err.Error(), marker) || strings.Contains(fmt.Sprintf("%v %+v %#v", err, err, err), marker) {
+				t.Fatalf("the collector's text is in the error: %q", err)
+			}
+		})
 	}
 }

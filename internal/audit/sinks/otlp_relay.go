@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -65,7 +66,7 @@ func (o *OTLPSink) RelayTraces(ctx context.Context, req CheckedSpans) (RelayResu
 	}
 	resp, err := client.Do(hr)
 	if err != nil {
-		return RelayResult{Outcome: RelayRetry}, fmt.Errorf("http post: %w", withoutURL(err))
+		return RelayResult{Outcome: RelayRetry}, relayTransportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -81,6 +82,27 @@ func (o *OTLPSink) RelayTraces(ctx context.Context, req CheckedSpans) (RelayResu
 	readRelayAnswer(&res, b, resp.Header.Get("Content-Type"), req.Spans)
 	return res, nil
 }
+
+// relayTransportError is what a failed post reports: one of three fixed sentences, never the error itself. Go's
+// HTTP client puts what the collector sent into some of its errors (a malformed status token, a header line), and
+// this error is logged, so none of its text is kept. The outcome is a retry whatever the cause.
+func relayTransportError(err error) error {
+	var ne net.Error
+	var op *net.OpError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return errRelayTimeout
+	case errors.As(err, &op) && op.Op == "dial":
+		return errRelayDial
+	}
+	return errRelayTransport
+}
+
+var (
+	errRelayTimeout   = errors.New("otlp relay: the collector did not answer in time")
+	errRelayDial      = errors.New("otlp relay: the collector could not be reached")
+	errRelayTransport = errors.New("otlp relay: the post to the collector failed")
+)
 
 func relayOutcomeFor(status int) RelayOutcome {
 	switch status {
