@@ -57,6 +57,8 @@ type vmRig struct {
 	// first), drop a command (no effect, no answer) or fail it (an error answer, no effect). It runs under mu.
 	qgaConns  int
 	qgaAnswer func(conn int, cmd string) (delay time.Duration, drop, fail bool)
+	// connPath is the socket each numbered connection came in on.
+	connPath map[int]string
 }
 
 func newVMRig(t *testing.T) *vmRig {
@@ -191,6 +193,10 @@ func (r *vmRig) serveLines(t *testing.T, path string, qmp bool) {
 			r.mu.Lock()
 			r.qgaConns++
 			n := r.qgaConns
+			if r.connPath == nil {
+				r.connPath = map[int]string{}
+			}
+			r.connPath[n] = path
 			r.mu.Unlock()
 			go func() {
 				defer conn.Close()

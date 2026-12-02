@@ -30,9 +30,10 @@ func enableLinuxVM(ctx context.Context, sub *docker.Driver, stateDir string, get
 	// What earlier runner processes left is read first, before EnableVM below lets this process cut or commit a
 	// snapshot, so the sweep acts on this list only. The sweep starts on every return: as endVMsOnFullSpool keeps
 	// ending them, a VM made before (its guest frozen for a cut, maybe) outlives a failed probe or the switch
-	// turned off, and its pending thaw is recovered either way. With VM sandboxes off, only the thaws.
-	left := docker.VMConfig{StateDir: vmStateDir(stateDir)}.SnapshotLeftovers()
+	// turned off, and its pending thaw is recovered either way. With VM sandboxes off, only the thaws. While the
+	// pending thaws cannot be listed, the driver refuses cuts as busy until the sweep has listed them.
 	if sub != nil {
+		left := sub.CaptureSnapshotLeftovers(vmStateDir(stateDir))
 		defer func() { go sub.SweepSnapshotTargets(context.WithoutCancel(ctx), left) }()
 	}
 	if getenv("WARDYN_RUNNER_LINUX_VM") != "1" {

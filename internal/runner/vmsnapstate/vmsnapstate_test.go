@@ -4,6 +4,7 @@
 package vmsnapstate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,7 +48,8 @@ func TestThawMarker_RefusesWhatCannotNameItsVM(t *testing.T) {
 			t.Errorf("WriteThaw(%+v) = nil, want an error", th)
 		}
 	}
-	// A marker whose content names another run than its file, or that is not JSON, is left in place unread.
+	// A marker whose content names another run than its file, or that is not JSON, is reported as bad, invalid
+	// (never a VM to thaw), and left in place.
 	good := Thaw{RunID: uuid.New(), SnapshotID: uuid.New(), ContainerID: "c"}
 	p, err := WriteThaw(state, good)
 	if err != nil {
@@ -63,13 +65,53 @@ func TestThawMarker_RefusesWhatCannotNameItsVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := Capture(state)
-	if len(l.Thaws) != 1 || l.Thaws[0].Path != p {
-		t.Fatalf("captured thaws = %+v, want only %s", l.Thaws, p)
+	slices.Sort(l.BadThaws)
+	wantBad := []string{other, junk}
+	slices.Sort(wantBad)
+	if len(l.Thaws) != 1 || l.Thaws[0].Path != p || !slices.Equal(l.BadThaws, wantBad) || l.ThawsErr != nil {
+		t.Fatalf("captured thaws = %+v, bad %q, err %v; want only %s and bad %q", l.Thaws, l.BadThaws, l.ThawsErr, p, wantBad)
 	}
 	for _, f := range []string{other, junk} {
+		if _, err := ReadThaw(f); !errors.Is(err, ErrInvalid) {
+			t.Errorf("ReadThaw(%s) = %v, want ErrInvalid", f, err)
+		}
 		if _, err := os.Stat(f); err != nil {
 			t.Errorf("unreadable marker %s was removed: %v", f, err)
 		}
+	}
+	if id, ok := RunOf(other); !ok || id.String()+"."+good.SnapshotID.String()+".json" != filepath.Base(other) {
+		t.Errorf("RunOf(%s) = %s, %v", other, id, ok)
+	}
+	if _, ok := RunOf(junk); ok {
+		t.Errorf("RunOf(%s) names a run", junk)
+	}
+}
+
+// A marker that cannot be read is bad but not invalid: the read may pass later. A thaws directory that cannot
+// be listed leaves the inventory incomplete.
+func TestCapture_KeepsWhatItCannotReadOrList(t *testing.T) {
+	state := t.TempDir()
+	dir := filepath.Join(state, thawsDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(dir, uuid.NewString()+"."+uuid.NewString()+".json")
+	if err := os.Mkdir(unreadable, 0o700); err != nil { // reading it fails for every user, root included
+		t.Fatal(err)
+	}
+	l := Capture(state)
+	if !slices.Equal(l.BadThaws, []string{unreadable}) || l.ThawsErr != nil {
+		t.Fatalf("bad %q, err %v", l.BadThaws, l.ThawsErr)
+	}
+	if _, err := ReadThaw(unreadable); err == nil || errors.Is(err, ErrInvalid) {
+		t.Fatalf("ReadThaw of an unreadable marker = %v, want a read error", err)
+	}
+	notDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(notDir, thawsDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l := Capture(notDir); l.ThawsErr == nil {
+		t.Fatal("a thaws directory that cannot be listed answered no error")
 	}
 }
 
@@ -133,7 +175,11 @@ func TestRunThaws_OnlyThatRun(t *testing.T) {
 		}
 	}
 	var got []string
-	for _, m := range RunThaws(state, run) {
+	marks, bad, err := RunThaws(state, run)
+	if err != nil || len(bad) != 0 {
+		t.Fatalf("bad %q, err %v", bad, err)
+	}
+	for _, m := range marks {
 		if m.Thaw.RunID != run || m.StateDir() != state {
 			t.Fatalf("marker %+v, state dir %s", m, m.StateDir())
 		}
@@ -143,5 +189,45 @@ func TestRunThaws_OnlyThatRun(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("run thaws = %q, want %q", got, want)
+	}
+}
+
+// A marker of the run that cannot be read, or that is malformed, is reported, never dropped; so is a thaws
+// directory that cannot be listed. Another run's bad marker is not this run's.
+func TestRunThaws_KeepsWhatItCannotDecide(t *testing.T) {
+	state := t.TempDir()
+	run := uuid.New()
+	if marks, bad, err := RunThaws(state, run); marks != nil || bad != nil || err != nil {
+		t.Fatalf("no thaws directory = %+v, %q, %v", marks, bad, err)
+	}
+	if _, err := WriteThaw(state, Thaw{RunID: uuid.New(), SnapshotID: uuid.New(), ContainerID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(state, thawsDir)
+	unreadable := filepath.Join(dir, run.String()+"."+uuid.NewString()+".json")
+	if err := os.Mkdir(unreadable, 0o700); err != nil { // reading it fails for every user, root included
+		t.Fatal(err)
+	}
+	malformed := filepath.Join(dir, run.String()+"."+uuid.NewString()+".json")
+	if err := os.WriteFile(malformed, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, uuid.NewString()+"."+uuid.NewString()+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marks, bad, err := RunThaws(state, run)
+	slices.Sort(bad)
+	want := []string{unreadable, malformed}
+	slices.Sort(want)
+	if len(marks) != 0 || !slices.Equal(bad, want) || err != nil {
+		t.Fatalf("marks %+v, bad %q, err %v; want bad %q", marks, bad, err, want)
+	}
+
+	notDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(notDir, thawsDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RunThaws(notDir, run); err == nil {
+		t.Fatal("a thaws directory that cannot be listed answered no error")
 	}
 }

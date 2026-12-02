@@ -26,6 +26,7 @@ const (
 	ctxBoot          = "boot: daemon start, under no run lock"
 	ctxSettingsCheck = "settings check: an image check an admin starts from settings, under no run lock"
 	ctxCallerBound   = "caller bound: the caller ends the wait by closing the session (the api's waitExecWithin)"
+	ctxThawRetry     = "thaw retry: retries a guest's unconfirmed thaw until it reads thawed or its VM is gone; each try is bounded"
 )
 
 type runnerContextSite struct{ file, fn, kind string }
@@ -70,6 +71,10 @@ var runnerContextCensus = map[runnerContextSite]runnerContextRow{
 	{"remote/peer.go", "PeerTransport.openOutput", "WithoutCancel"}:           {1, ctxOwnLoop},
 	{"remote/streams.go", "Substrate.ExecStream", "Background"}:               {1, ctxCallerBound},
 	{"runnerio/server.go", "Server.life", "Background"}:                       {1, ctxOwnLoop},
+
+	// The Linux VM snapshot's thaw retries (keepThawing, keepSettlingRun), handed off from these functions.
+	{"docker/vm_snapshot.go", "Driver.thawAfterCut", "Background"}:              {1, ctxThawRetry},
+	{"docker/vm_snapshot_restart.go", "Driver.settleRunThaws", "WithoutCancel"}: {1, ctxThawRetry},
 }
 
 // isContextCall reports whether e is a call of context.<one of names>.

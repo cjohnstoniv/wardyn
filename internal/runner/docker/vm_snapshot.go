@@ -88,8 +88,15 @@ type snapTable struct {
 	tombs     map[uuid.UUID]bool
 	committed map[uuid.UUID]runner.SnapshotLayer
 	runs      map[uuid.UUID]bool
-	// thawing is the pending-thaw markers a keepThawing loop is working on.
+	// thawing is the markers (and torn-down runs) a keepThawing (or keepSettlingRun) loop is working on.
 	thawing map[string]bool
+	// unlisted is set while the start has no complete list of the pending thaws an earlier process left: no
+	// cut is admitted until it has one (SweepSnapshotTargets), so no cut's marker is taken for a leftover.
+	unlisted bool
+	// recovering counts, per run, the pending thaws being recovered and not yet settled: those an earlier process
+	// left (the start sweep) and those a cut of this process could not confirm (thawAfterCut). No cut of that run
+	// is admitted meanwhile, so a cut's freeze or marker never meets that recovery.
+	recovering map[uuid.UUID]int
 }
 
 // snapTables holds each driver's snapTable for the life of the process.
@@ -98,7 +105,7 @@ var snapTables sync.Map
 func (d *Driver) snaps() *snapTable {
 	t, _ := snapTables.LoadOrStore(d, &snapTable{pending: map[uuid.UUID]*pendingSnap{}, tombs: map[uuid.UUID]bool{},
 		committed: map[uuid.UUID]runner.SnapshotLayer{}, runs: map[uuid.UUID]bool{},
-		thawing: map[string]bool{}})
+		thawing: map[string]bool{}, recovering: map[uuid.UUID]int{}})
 	return t.(*snapTable)
 }
 
@@ -138,6 +145,12 @@ func (d *Driver) SnapshotSandbox(ctx context.Context, ref string, req runner.Sna
 	t.mu.Lock()
 	_, done := t.committed[req.ID]
 	switch {
+	case t.unlisted:
+		t.mu.Unlock()
+		return runner.SnapshotCut{}, fmt.Errorf("%w: the runner has not yet read the snapshot state an earlier process left", runner.ErrSnapshotBusy)
+	case t.recovering[v.runID] > 0:
+		t.mu.Unlock()
+		return runner.SnapshotCut{}, fmt.Errorf("%w: the runner is still thawing this VM after an earlier process's snapshot", runner.ErrSnapshotBusy)
 	case t.runs[v.runID]:
 		t.mu.Unlock()
 		return runner.SnapshotCut{}, runner.ErrSnapshotBusy
@@ -363,8 +376,9 @@ func (d *Driver) freezeGuest(ctx context.Context, dir string, mark vmsnapstate.M
 
 // thawAfterCut thaws the guest after its cut: on the freeze's stream g when the freeze was answered (nil
 // otherwise), then on a new, synchronised stream that thaws again while the guest reads frozen. The marker goes
-// once that stream reads thawed; otherwise keepThawing goes on trying in the background, and the log names the
-// run. The thaw gets its own bounds: a guest left frozen hangs every write in it.
+// once that stream reads thawed; otherwise the run is held (recovering) before this returns, so no later cut of
+// it, the same id retried or another, is admitted until keepThawing in the background has settled the thaw. The
+// log names the run. The thaw gets its own bounds: a guest left frozen hangs every write in it.
 func (d *Driver) thawAfterCut(dir string, mark vmsnapstate.Marker, g *qemu.QGA) {
 	runID := slog.String("run_id", mark.Thaw.RunID.String())
 	if g != nil {
@@ -378,7 +392,12 @@ func (d *Driver) thawAfterCut(dir string, mark vmsnapstate.Marker, g *qemu.QGA) 
 	}
 	if err := d.confirmThawed(dir); err != nil {
 		slog.Error("docker: the VM's filesystems may still be frozen after its snapshot; trying again", runID, slog.String("err", err.Error()))
-		go d.keepThawing(context.Background(), mark)
+		d.holdRecovery(mark.Thaw.RunID)
+		go func() {
+			if d.keepThawing(context.Background(), mark) {
+				d.recovered(mark.Thaw.RunID)
+			}
+		}()
 		return
 	}
 	if err := vmsnapstate.RemoveThaw(mark.Path); err != nil {
