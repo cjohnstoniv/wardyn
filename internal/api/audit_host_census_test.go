@@ -87,6 +87,7 @@ var auditHostReviewed = map[string]auditHostKeep{
 	"drive.member.delete":                        {[]string{"object"}, keepObject},
 	"drive.reclaim":                              {[]string{"object"}, keepObject},
 	"egress.*":                                   {[]string{"host"}, keepEgress},
+	"egress.call.end":                            {[]string{"host"}, keepEgress},
 	"github_pat.own.resolve":                     {[]string{"host"}, keepEgress},
 	"governance.approval_rule.delete":            {[]string{"spec"}, keepRule},
 	"governance.approval_rule.write":             {[]string{"spec"}, keepRule},

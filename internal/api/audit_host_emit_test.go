@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -197,8 +198,8 @@ func TestAuditHostDetail_PolicyResolveMountsAtTheTop(t *testing.T) {
 }
 
 // auditEmitFiles are the sources TestAuditHostViewsMatchTheirEmits reads emits from: this package and the
-// maintenance-mode audit of cmd/wardynd (the recovery rehearsal).
-var auditEmitFiles = []string{"*.go", "../../cmd/wardynd/recovery_rehearse.go"}
+// maintenance-mode audit of cmd/wardynd (the recovery rehearsal) and the otlp sink's resource row.
+var auditEmitFiles = []string{"*.go", "../../cmd/wardynd/recovery_rehearse.go", "../../cmd/wardynd/audit_sink_resource.go"}
 
 // TestAuditHostViewsMatchTheirEmits reads every emit of each auditHostViews action from source and fails
 // when the keys it records are not the action's documented fields, or a key a view allows or withholds is
@@ -261,16 +262,18 @@ func auditDocTopFields(cell string) []string {
 }
 
 // auditEmitSource is the parsed emit sources: every function and method, every plain function by name (the
-// callees followed), and every string constant.
+// callees followed), every string constant, and the json key names of every struct type (a row built from a
+// marshalled struct, as audit.sink_resource.set is).
 type auditEmitSource struct {
-	decls  []*ast.FuncDecl
-	funcs  map[string]*ast.FuncDecl
-	consts map[string]string
+	decls   []*ast.FuncDecl
+	funcs   map[string]*ast.FuncDecl
+	consts  map[string]string
+	structs map[string][]string
 }
 
 func auditEmittedKeys(t *testing.T) map[string][]string {
 	t.Helper()
-	src := auditEmitSource{funcs: map[string]*ast.FuncDecl{}, consts: map[string]string{}}
+	src := auditEmitSource{funcs: map[string]*ast.FuncDecl{}, consts: map[string]string{}, structs: map[string][]string{}}
 	fset := token.NewFileSet()
 	var files []*ast.File
 	for _, pat := range auditEmitFiles {
@@ -302,6 +305,16 @@ func auditEmittedKeys(t *testing.T) map[string][]string {
 					src.funcs[d.Name.Name] = d
 				}
 			case *ast.GenDecl:
+				if d.Tok == token.TYPE {
+					for _, spec := range d.Specs {
+						if ts, ok := spec.(*ast.TypeSpec); ok {
+							if st, ok := ts.Type.(*ast.StructType); ok {
+								src.structs[ts.Name.Name] = structJSONKeys(st)
+							}
+						}
+					}
+					continue
+				}
 				if d.Tok != token.CONST {
 					continue
 				}
@@ -500,6 +513,24 @@ func (src auditEmitSource) actionsOf(fn *ast.FuncDecl, args []ast.Expr) []string
 	return out
 }
 
+// structJSONKeys is the key names a marshalled struct writes: each exported field's json tag name.
+func structJSONKeys(st *ast.StructType) []string {
+	var out []string
+	for _, f := range st.Fields.List {
+		if f.Tag == nil {
+			continue
+		}
+		tag, err := strconv.Unquote(f.Tag.Value)
+		if err != nil {
+			continue
+		}
+		if name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ","); name != "" && name != "-" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // keysOf is the top-level keys data expression e records in fn: a map literal's, mustJSON's argument's, a
 // local map's (its literal, its index assignments, and those of each function it is passed to), or what a
 // package function returns.
@@ -510,6 +541,9 @@ func (src auditEmitSource) keysOf(fn *ast.FuncDecl, e ast.Expr, depth int) []str
 	switch e := e.(type) {
 	case *ast.CompositeLit:
 		var out []string
+		if id, ok := e.Type.(*ast.Ident); ok && src.structs[id.Name] != nil {
+			return src.structs[id.Name]
+		}
 		for _, el := range e.Elts {
 			if kv, ok := el.(*ast.KeyValueExpr); ok {
 				if s, ok := stringLit(kv.Key); ok {
@@ -519,6 +553,13 @@ func (src auditEmitSource) keysOf(fn *ast.FuncDecl, e ast.Expr, depth int) []str
 		}
 		return out
 	case *ast.CallExpr:
+		if sel, ok := e.Fun.(*ast.SelectorExpr); ok && isIdent(sel.X, "json") && sel.Sel.Name == "Marshal" && len(e.Args) == 1 {
+			if lit, ok := e.Args[0].(*ast.CompositeLit); ok {
+				if id, ok := lit.Type.(*ast.Ident); ok && src.structs[id.Name] != nil {
+					return src.structs[id.Name]
+				}
+			}
+		}
 		if id, ok := e.Fun.(*ast.Ident); ok {
 			if id.Name == "mustJSON" && len(e.Args) == 1 {
 				return src.keysOf(fn, e.Args[0], depth+1)
