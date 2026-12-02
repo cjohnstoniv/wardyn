@@ -7,8 +7,9 @@ package movepack
 // written to an unlinked temporary file sealed with AES-256-GCM under a key made for that file alone and held only in
 // memory, in chunks of spoolChunk bytes, each sealed with its index as the nonce and whether it is the last as its
 // additional data: no plaintext of a carried file reaches the disk, and a spool cut, reordered or changed is refused
-// as it is read back. The temporary files of every Reader in the process together hold at most spoolBudget bytes; a
-// file past what is left is refused with ErrSpoolBusy.
+// as it is read back. The temporary files of every Reader in the process together hold at most spoolBudget bytes,
+// counted as written, tags included. A file that alone would pass the budget is refused with ErrCarriedTooLarge; a
+// file past only what is left now is refused with ErrSpoolBusy.
 
 import (
 	"bytes"
@@ -28,11 +29,13 @@ const (
 	spoolMemBytes = 4 << 20
 	// spoolChunk is the plaintext bytes in each sealed chunk of a temporary spool.
 	spoolChunk = 64 << 10
-	// DefaultSpoolBudget is spoolBudget's bound: one file of the largest default stream.
+	// spoolTag is the bytes AES-GCM adds to each sealed chunk.
+	spoolTag = 16
+	// DefaultSpoolBudget is spoolBudget's bound, the size of the largest default stream.
 	DefaultSpoolBudget = DefaultMaxBytes
 )
 
-// ErrSpoolBusy refuses a scanned file larger than what the process's spool budget has left.
+// ErrSpoolBusy refuses a scanned file larger than what the process's spool budget has left now.
 var ErrSpoolBusy = errors.New("movepack: the spool for files awaiting their scan is full")
 
 // spoolBudget is the bytes every Reader's temporary spools hold at once, at most max.
@@ -41,14 +44,24 @@ var spoolBudget = struct {
 	used, max int64
 }{max: DefaultSpoolBudget}
 
-func reserveSpool(n int64) bool {
+// spoolDiskBytes is what a temporary spool of size plaintext bytes takes on disk: each chunk carries a tag.
+func spoolDiskBytes(size int64) int64 {
+	return size + max(1, (size+spoolChunk-1)/spoolChunk)*spoolTag
+}
+
+// reserveSpool takes n bytes of the budget: ErrCarriedTooLarge where n is over the whole budget, ErrSpoolBusy where it
+// is over only what is left.
+func reserveSpool(n int64) error {
 	spoolBudget.mu.Lock()
 	defer spoolBudget.mu.Unlock()
+	if n > spoolBudget.max {
+		return ErrCarriedTooLarge
+	}
 	if n > spoolBudget.max-spoolBudget.used {
-		return false
+		return ErrSpoolBusy
 	}
 	spoolBudget.used += n
-	return true
+	return nil
 }
 
 func releaseSpool(n int64) {
@@ -88,10 +101,11 @@ func (r *Reader) spoolEntry(e *entry) (*spool, error) {
 		}
 		return nil, err
 	}
-	if !reserveSpool(e.h.Size) {
-		return refuse(fmt.Errorf("%w: file %q (%d bytes)", ErrSpoolBusy, e.h.Path, e.h.Size))
+	need := spoolDiskBytes(e.h.Size)
+	if err := reserveSpool(need); err != nil {
+		return refuse(fmt.Errorf("%w: file %q (%d bytes) awaiting its scan", err, e.h.Path, e.h.Size))
 	}
-	sp := &spool{r: r, reserved: e.h.Size}
+	sp := &spool{r: r, reserved: need}
 	r.spool = sp
 	f, err := os.CreateTemp(r.o.SpoolDir, "wardyn-movepack-*")
 	if err != nil {
@@ -175,17 +189,19 @@ func newSealWriter(w io.Writer) (*sealWriter, error) {
 	return &sealWriter{w: w, aead: aead, buf: make([]byte, 0, spoolChunk)}, nil
 }
 
+// Write seals a full chunk only once more bytes follow it, so the file's last bytes are always in the chunk marked
+// last: a reader of exactly the file's size opens that chunk, and a spool cut after any whole chunk is refused.
 func (s *sealWriter) Write(p []byte) (int, error) {
 	n := len(p)
 	for len(p) > 0 {
-		k := min(spoolChunk-len(s.buf), len(p))
-		s.buf = append(s.buf, p[:k]...)
-		p = p[k:]
 		if len(s.buf) == spoolChunk {
 			if err := s.seal(false); err != nil {
 				return n - len(p), err
 			}
 		}
+		k := min(spoolChunk-len(s.buf), len(p))
+		s.buf = append(s.buf, p[:k]...)
+		p = p[k:]
 	}
 	return n, nil
 }
@@ -198,7 +214,7 @@ func (s *sealWriter) seal(last bool) error {
 	return err
 }
 
-// close seals the last chunk, which holds what is left, possibly nothing.
+// close seals the last chunk: the file's last bytes, or nothing for an empty file.
 func (s *sealWriter) close() error { return s.seal(true) }
 
 // openReader reads a sealed spool of size plaintext bytes back, chunk by chunk.
@@ -226,9 +242,10 @@ func (o *openReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// next opens chunk i. Its plaintext length follows from size: whole chunks, then the last with what is left.
+// next opens chunk i. Its plaintext length follows from size: whole chunks, then the last with the rest, 1 to
+// spoolChunk bytes (0 only for an empty file).
 func (o *openReader) next() error {
-	last := uint64(o.size / spoolChunk)
+	last := uint64(max(0, o.size-1) / spoolChunk)
 	n := int64(spoolChunk)
 	if o.i == last {
 		n = o.size - int64(last)*spoolChunk

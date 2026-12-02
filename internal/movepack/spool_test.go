@@ -12,9 +12,10 @@ import (
 )
 
 // A sealed spool reads back exactly what was written, for sizes at and around the chunk bound, and refuses a spool
-// with a changed byte, a missing tail, or chunks swapped.
+// with a changed byte, a missing tail, or chunks swapped. A reader of exactly the file's size, as Writer.Add reads,
+// refuses a spool missing its last tag or its last chunk, at exact multiples of the chunk too.
 func TestSpool_SealedRoundTripAndTamper(t *testing.T) {
-	for _, size := range []int{0, 1, spoolChunk - 1, spoolChunk, spoolChunk + 1, 3*spoolChunk + 7} {
+	for _, size := range []int{0, 1, spoolChunk - 1, spoolChunk, spoolChunk + 1, 3 * spoolChunk, 3*spoolChunk + 7} {
 		plain := bytes.Repeat([]byte("p"), size)
 		var sealed bytes.Buffer
 		w, err := newSealWriter(&sealed)
@@ -45,6 +46,18 @@ func TestSpool_SealedRoundTripAndTamper(t *testing.T) {
 		if _, err := open(sealed.Bytes()[:sealed.Len()-1]); !errors.Is(err, ErrArchiveRefused) {
 			t.Errorf("size %d: a cut spool read %v; want refused", size, err)
 		}
+		if int64(sealed.Len()) != spoolDiskBytes(int64(size)) {
+			t.Errorf("size %d: the spool is %d bytes, the budget counts %d", size, sealed.Len(), spoolDiskBytes(int64(size)))
+		}
+		for _, cut := range []int{w.aead.Overhead(), min(sealed.Len(), (size-1)%spoolChunk+1+w.aead.Overhead())} {
+			if size == 0 {
+				break
+			}
+			o := &openReader{src: bytes.NewReader(sealed.Bytes()[:sealed.Len()-cut]), aead: w.aead, size: int64(size), path: "f"}
+			if _, err := io.CopyN(io.Discard, o, int64(size)); !errors.Is(err, ErrArchiveRefused) {
+				t.Errorf("size %d: a spool missing its last %d bytes read to its size %v; want refused", size, cut, err)
+			}
+		}
 		if size > 2*spoolChunk {
 			c := spoolChunk + w.aead.Overhead()
 			b := sealed.Bytes()
@@ -56,13 +69,14 @@ func TestSpool_SealedRoundTripAndTamper(t *testing.T) {
 	}
 }
 
-// A file larger than what the spool budget has left is refused with ErrSpoolBusy, and every spooled byte is given
-// back once the stream ends, refused or not.
+// A file that alone passes the spool budget, tags counted, is refused with ErrCarriedTooLarge however idle the
+// budget; one past only what another spool leaves is refused with ErrSpoolBusy and fits once that spool is gone.
+// Every spooled byte is given back once the stream ends, refused or not.
 func TestSpool_BudgetBoundsAndReturns(t *testing.T) {
 	saved := spoolBudget.max
 	t.Cleanup(func() { spoolBudget.mu.Lock(); spoolBudget.max = saved; spoolBudget.mu.Unlock() })
 	spoolBudget.mu.Lock()
-	spoolBudget.max = spoolMemBytes + 10
+	spoolBudget.max = spoolDiskBytes(spoolMemBytes + 5)
 	spoolBudget.mu.Unlock()
 	set := Set{Roots: []string{"/home/agent/work"}}
 	stream := func(size int) []byte {
@@ -102,8 +116,20 @@ func TestSpool_BudgetBoundsAndReturns(t *testing.T) {
 	if err := read(stream(spoolMemBytes + 5)); err != nil {
 		t.Fatalf("a file within the budget: %v", err)
 	}
-	if err := read(stream(spoolMemBytes + 11)); !errors.Is(err, ErrSpoolBusy) {
-		t.Fatalf("a file past the budget: %v; want ErrSpoolBusy", err)
+	// Its plaintext is within the budget; with its tags it is not.
+	if err := read(stream(spoolMemBytes + 6)); !errors.Is(err, ErrCarriedTooLarge) || errors.Is(err, ErrSpoolBusy) {
+		t.Fatalf("a file past the whole budget: %v; want ErrCarriedTooLarge", err)
+	}
+	if err := reserveSpool(1); err != nil {
+		t.Fatal(err)
+	}
+	err := read(stream(spoolMemBytes + 5))
+	releaseSpool(1)
+	if !errors.Is(err, ErrSpoolBusy) || errors.Is(err, ErrCarriedTooLarge) {
+		t.Fatalf("a file past what another spool leaves: %v; want ErrSpoolBusy", err)
+	}
+	if err := read(stream(spoolMemBytes + 5)); err != nil {
+		t.Fatalf("the same file once the other spool is gone: %v", err)
 	}
 	spoolBudget.mu.Lock()
 	used := spoolBudget.used

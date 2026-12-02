@@ -96,23 +96,27 @@ var runRetentionStatementTimeout = "5min"
 // detached context, as the other rows this store writes itself do.
 var runRetentionReceiptTimeout = 30 * time.Second
 
+// afterRunRetentionLock, set only by a test, runs between DeleteExpiredRuns' two statements.
+var afterRunRetentionLock func()
+
 // DeleteExpiredRuns deletes up to limit ended runs whose end time is older than olderThan, with every row that
-// cascades from them, and records a run_history_tombstones row for each in the same statement. A run held by
+// cascades from them, and records a run_history_tombstones row for each in the same transaction. A run held by
 // runRetentionHeldSQL is kept, and so is one whose sandbox was never confirmed gone (sandbox_ref set): the
 // sandbox sweeps find it through its row. A run whose recordings an erasure has marked erased
-// (MarkRunRecordingsErased) gets a tombstone with no creator. The statement runs under runRetentionStatementTimeout. It adds the count
+// (MarkRunRecordingsErased) gets a tombstone with no creator: one statement locks the batch's runs, and the next,
+// whose snapshot follows those locks, reads the marks and writes the tombstones, so a mark committed before its run
+// was locked is seen. The statements run under runRetentionStatementTimeout. It adds the count
 // to run_retention_receipts in the same transaction, so the deletion and the count it owes an audit row commit
 // together (RecordRunRetentionReceipt writes the row). A count already owed keeps the window and the tick it was owed under;
 // a batch of another tick finds it and fails with ErrRunRetentionOwed, its delete rolled back. It returns how many runs it deleted.
 func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
-	q := `WITH doomed AS (
-		SELECT r.id FROM agent_runs r
+	lock := `SELECT r.id FROM agent_runs r
 		WHERE r.state = ANY($1) AND r.sandbox_ref = '' AND ` + runEndTimeR + ` < COALESCE($4::timestamptz, now()) - make_interval(secs => $2::bigint)
 		  AND NOT ` + runRetentionHeldSQL + `
 		ORDER BY r.id LIMIT $3
-		FOR UPDATE OF r SKIP LOCKED
-	), gone AS (
-		DELETE FROM agent_runs r USING doomed d WHERE r.id = d.id
+		FOR UPDATE OF r SKIP LOCKED`
+	q := `WITH gone AS (
+		DELETE FROM agent_runs r WHERE r.id = ANY($1)
 		RETURNING r.id, r.unit_id, r.created_by, r.created_at, ` + runEndTimeR + ` AS ended_at
 	)
 	INSERT INTO run_history_tombstones (run_id, unit_id, created_by, created_at, ended_at)
@@ -141,11 +145,25 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 			cutoffFrom = &t.at
 		}
 	}
-	tag, err := tx.Exec(ctx, q, retentionTerminalStates, int64(olderThan.Seconds()), limit, cutoffFrom)
+	rows, err := tx.Query(ctx, lock, retentionTerminalStates, int64(olderThan.Seconds()), limit, cutoffFrom)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete expired runs: %w", err)
 	}
-	n := int(tag.RowsAffected())
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, fmt.Errorf("store: delete expired runs: %w", err)
+	}
+	n := 0
+	if len(ids) > 0 {
+		if afterRunRetentionLock != nil {
+			afterRunRetentionLock()
+		}
+		tag, err := tx.Exec(ctx, q, ids)
+		if err != nil {
+			return 0, fmt.Errorf("store: delete expired runs: %w", err)
+		}
+		n = int(tag.RowsAffected())
+	}
 	if n > 0 {
 		// The row is locked by the upsert, so this decision and a receipt's read of the row are serialised. The
 		// update runs only on no count or the tick's own: another tick's count is never added to.

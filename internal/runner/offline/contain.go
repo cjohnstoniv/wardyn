@@ -91,7 +91,8 @@ type latchState struct {
 	// their receipts are written after this pass's CheckLapses.
 	waits []containWait
 	// pins are requests whose targets were resolved but whose .applied record could not be written yet: the next pass
-	// writes the same targets, not ones resolved again over runs created since.
+	// writes the same targets, not ones resolved again over runs created since. A pass whose inbox scan fails keeps
+	// them.
 	pins map[uuid.UUID]containWait
 	// leaseLogged is each latched run whose dropped lease was logged.
 	leaseLogged map[uuid.UUID]bool
@@ -154,7 +155,7 @@ func (m *Manager) dropLatchedLease(ctx context.Context, l runnerwire.Lease) bool
 // and the request is gone. A request that cannot be read is refused, logged and answered with why. A pass also tells
 // the connection of any latch not yet told.
 func (m *Manager) applyContainRequests(ctx context.Context) {
-	reqs, applied := m.readContainInbox(ctx)
+	reqs, applied, scanned := m.readContainInbox(ctx)
 	m.mu.Lock()
 	fresh := make([]containWait, 0, len(reqs))
 	for _, q := range reqs {
@@ -177,7 +178,9 @@ func (m *Manager) applyContainRequests(ctx context.Context) {
 		applied = append(applied, w)
 	}
 	m.mu.Lock()
-	m.latch.pins = pins
+	if scanned {
+		m.latch.pins = pins
+	}
 	for _, w := range applied {
 		if w.err == "" && m.latchFixed(w) {
 			m.latch.notify = true
@@ -297,28 +300,29 @@ type inboxRequest struct {
 // be a private directory, and each file a regular 0600 file named <uuid>.req or <uuid>.applied, never a symlink;
 // anything else is refused and logged, and a refused request named <uuid>.req is answered with why and removed. A
 // request whose applied record exists is not read again: the record says what it does, and notes the file is left.
-func (m *Manager) readContainInbox(ctx context.Context) ([]inboxRequest, []containWait) {
+// Its last result is false when the inbox could not be listed, so what it holds is unknown.
+func (m *Manager) readContainInbox(ctx context.Context) ([]inboxRequest, []containWait, bool) {
 	st, err := m.root.Lstat(containInbox)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, true
 	}
 	if err == nil && (!st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0077 != 0) {
 		err = errors.New("it is not a private directory")
 	}
 	if err != nil {
 		m.logRetry(ctx, slog.LevelError, "runner refuses its containment inbox", err)
-		return nil, nil
+		return nil, nil, false
 	}
 	dir, err := m.root.Open(containInbox)
 	if err != nil {
 		m.logRetry(ctx, slog.LevelError, "runner could not read its containment inbox", err)
-		return nil, nil
+		return nil, nil, false
 	}
 	names, err := dir.Readdirnames(-1)
 	dir.Close()
 	if err != nil {
 		m.logRetry(ctx, slog.LevelError, "runner could not read its containment inbox", err)
-		return nil, nil
+		return nil, nil, false
 	}
 	var out []inboxRequest
 	var applied []containWait
@@ -358,7 +362,7 @@ func (m *Manager) readContainInbox(ctx context.Context) ([]inboxRequest, []conta
 		}
 		out = append(out, q)
 	}
-	return out, applied
+	return out, applied, true
 }
 
 // readApplied reads one applied record back as the receipt work it holds; one that cannot be read is answered with

@@ -588,3 +588,33 @@ func TestDeleteExpiredRunsHonoursRecordingErasurePG(t *testing.T) {
 		t.Fatalf("the batch after the mark deleted %d and wrote creator %q, want 1 and none", n, creator(third.ID))
 	}
 }
+
+// A mark that commits after a batch's locking statement took its snapshot is honoured: the batch reads the marks in
+// the next statement, after its locks. The mark here commits once the run is locked, later than a mark that commits
+// before the lock, and through a plain insert, as a mark's KEY SHARE would wait for the batch.
+func TestDeleteExpiredRunsReadsAMarkCommittedAfterItsLockPG(t *testing.T) {
+	f := newActionFixture(t)
+	pool, st, ctx := f.pool, f.st, t.Context()
+	run := f.run(t)
+	endRun(t, pool, run.ID, types.RunCompleted, 40)
+	// The mark commits on a pool of its own while the batch holds its connection (WARDYN_TEST_POOL_GUARD).
+	side, err := pgxpool.NewWithConfig(ctx, pool.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer side.Close()
+	marks := 0
+	store.SetAfterRunRetentionLock(t, func() {
+		marks++
+		if _, err := side.Exec(ctx, `INSERT INTO recording_erasures (run_id) VALUES ($1)`, run.ID.String()); err != nil {
+			t.Error(err)
+		}
+	})
+	if n := deleteExpired(t, st, 500); n != 1 || marks != 1 {
+		t.Fatalf("the batch deleted %d runs with %d marks between its statements, want 1 and 1", n, marks)
+	}
+	var by string
+	if err := pool.QueryRow(ctx, `SELECT created_by FROM run_history_tombstones WHERE run_id = $1`, run.ID).Scan(&by); err != nil || by != "" {
+		t.Fatalf("tombstone creator = %q, %v; want none", by, err)
+	}
+}

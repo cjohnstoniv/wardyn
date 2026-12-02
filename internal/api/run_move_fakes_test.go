@@ -301,7 +301,9 @@ var (
 // moveStore keeps run_moves, run_placements and run_sandbox_specs in memory, under PG's terms.
 type moveStore struct {
 	*reviveStore
-	mmu        sync.Mutex
+	mmu sync.Mutex
+	// grantsErr, once set, fails ListGrantsByRun.
+	grantsErr  error
 	site       types.SiteConfig
 	moves      []*types.RunMove
 	placements []types.RunPlacement
@@ -324,6 +326,16 @@ type moveStore struct {
 	// failWrites names writes that fail once: "pause_gen" errors, "pause_gen:none" changes no row, and
 	// "advance:<state>" errors the advance to that state.
 	failWrites map[string]bool
+}
+
+func (m *moveStore) ListGrantsByRun(ctx context.Context, runID uuid.UUID) ([]types.CredentialGrant, error) {
+	m.mmu.Lock()
+	err := m.grantsErr
+	m.mmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return m.reviveStore.ListGrantsByRun(ctx, runID)
 }
 
 // failing reports, once, whether the write named key is set to fail.

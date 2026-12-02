@@ -131,7 +131,7 @@ func TestContain_RequestBesideItsAppliedRecordIsDropped(t *testing.T) {
 
 // A request whose record cannot be written latches nothing yet, and keeps the targets it resolved: once the record
 // is written, an --all request latches and answers for the runs that existed when it was first read, not a run
-// created while the write failed.
+// created while the write failed, through a pass whose inbox scan failed too.
 func TestContain_FailedRecordKeepsItsTargets(t *testing.T) {
 	m, _, _, org := managerFixture(t)
 	id := createLocal(t, m, org)
@@ -149,6 +149,15 @@ func TestContain_FailedRecordKeepsItsTargets(t *testing.T) {
 		t.Fatal("a request whose record failed left the inbox, or was recorded or answered")
 	}
 	later := createLocal(t, m, org)
+	// An inbox open to others is refused: that pass lists nothing.
+	inbox := filepath.Dir(blocker)
+	if err := os.Chmod(inbox, 0750); err != nil {
+		t.Fatal(err)
+	}
+	_ = containTick(t, m)
+	if err := os.Chmod(inbox, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.RemoveAll(blocker); err != nil {
 		t.Fatal(err)
 	}

@@ -1631,7 +1631,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_locally_contained` | `409` on `POST /runs/{id}/move`, and a failed move's reason: the run is held contained on its runner. |
 | `move_containment_unreadable` | `503` on `POST /runs/{id}/move`: whether the run is contained could not be read. |
 | `move_policy_unreadable` | `503` on `POST /runs/{id}/move`: a read the destination's judgement needs failed; nothing was stopped. |
-| `move_busy` | `409` on `POST /runs/{id}/move`: a move holds the run, or too many moves are in flight. Also a failed move's reason: the server's spool for large files awaiting their scan was full. |
+| `move_busy` | `409` on `POST /runs/{id}/move`: a move holds the run, or too many moves are in flight. Also a failed move's reason: other files filled the server's spool for files awaiting their scan. |
 | `move_runner_too_old` | `409` on `POST /runs/{id}/move`: a runner cannot carry a move. |
 | `move_destination_substrate` | `409` on `POST /runs/{id}/move`: the destination cannot hold an imported, unstarted sandbox. |
 | `move_sites_off` | `409` on `POST /runs/{id}/move`: a site was named and sites are off. |
@@ -1645,7 +1645,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_source_unsettled` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the source runner had not settled the run. |
 | `move_source_spool_pending` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the source runner had not delivered the run's spool. |
 | `move_archive_refused` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: an entry of the carried files was refused. |
-| `move_carried_too_large` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the carried files passed a size bound. |
+| `move_carried_too_large` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the carried files passed a size bound, or one file passed the 20 GiB scan spool, encryption included. |
 | `move_scan_uncovered` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the run's masking manifest does not cover it. |
 | `move_scan_unreadable` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: a git file could not be decoded. |
 | `move_scan_hit` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: a secret value was found in the carried files. |
