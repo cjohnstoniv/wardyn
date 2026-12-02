@@ -233,33 +233,35 @@ func (p *Proxy) handleGuestSensor(w http.ResponseWriter, r *http.Request) {
 // minutes after the last forwarded, or the first after a notice. A beat marks the sensor as heard when it arrives,
 // forwarded or not: it was seen. The first or due ping and the probe are reserved while their batch is in flight,
 // so two overlapping batches never both claim one; the reservation ends in accepted or released.
-func (g *guestSensor) admit(events []guestSensorEventIn) (out []guestSensorEventIn, probe, ping bool) {
+func (g *guestSensor) admit(events []guestSensorEventIn) (out []guestSensorEventIn, probe, ping, heldProbe bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	sendPing := !g.pingPending && (!g.pingSent || g.pingAfter || now.Sub(g.lastPingSent) >= guestSensorPingEvery)
 	out = make([]guestSensorEventIn, 0, len(events))
 	for _, e := range events {
 		if e.Action == groundtruth.ActionSensorHeartbeat {
 			g.heardLocked(now)
-			if !sendPing {
+			// Chosen after heardLocked: it may have cleared a silence notice, and the first beat after one is due.
+			if g.pingPending || !(!g.pingSent || g.pingAfter || now.Sub(g.lastPingSent) >= guestSensorPingEvery) {
 				continue
 			}
-			sendPing, ping = false, true
-			g.pingPending = true
-		} else if !probe && !g.probeMarked && !g.probePending && groundtruth.IsGuestProbe(e.Action, e.Data, g.probe) {
-			probe = true
-			g.probePending = true
+			ping, g.pingPending = true, true
+		} else if !g.probeMarked && groundtruth.IsGuestProbe(e.Action, e.Data, g.probe) {
+			if !probe && !g.probePending {
+				probe, g.probePending = true, true
+			} else if !probe {
+				heldProbe = true // another batch holds the probe: this one's answer waits for that result
+			}
 		}
 		out = append(out, e)
 	}
-	return out, probe, ping
+	return out, probe, ping, heldProbe
 }
 
 // forwardBatch re-sends the admitted events to wardynd and passes its status and body back. An accepted batch
 // emits no decision: the kernel rows are the record.
 func (g *guestSensor) forwardBatch(w http.ResponseWriter, r *http.Request, events []guestSensorEventIn) {
-	out, probe, ping := g.admit(events)
+	out, probe, ping, heldProbe := g.admit(events)
 	if len(out) == 0 {
 		writeGuestSensorAnswer(w, http.StatusAccepted, []byte(`{"accepted":0}`))
 		return
@@ -289,11 +291,15 @@ func (g *guestSensor) forwardBatch(w http.ResponseWriter, r *http.Request, event
 		http.Error(w, "guest sensor forward failed", http.StatusBadGateway)
 		return
 	}
-	if committed {
-		g.accepted(probe, ping)
-	} else {
+	if !committed {
 		g.release(probe, ping)
 		g.p.emitLocalDecision(r, egress.Deny, ruleSourceGuestSensor, nil)
+	} else if g.accepted(probe, ping); heldProbe && !g.awaitProbeResult(r.Context()) {
+		// This batch carried a probe exec but not the probe flag: wardynd wrote its exec row, not the probe row. The
+		// guest hears a delivery only when the batch that did carry the flag was committed.
+		g.p.emitLocalDecision(r, egress.Deny, ruleSourceGuestSensor, nil)
+		http.Error(w, "guest sensor forward failed", http.StatusBadGateway)
+		return
 	}
 	writeGuestSensorAnswer(w, resp.StatusCode, answer)
 }
@@ -320,6 +326,24 @@ func (g *guestSensor) accepted(probe, ping bool) {
 	if probe && !g.probeMarked {
 		g.probeMarked = true
 		g.heardLocked(now)
+	}
+}
+
+// awaitProbeResult waits until no batch holds the probe, then reports whether the probe was committed. It gives up
+// with false when ctx ends.
+func (g *guestSensor) awaitProbeResult(ctx context.Context) bool {
+	for {
+		g.mu.Lock()
+		pending, marked := g.probePending, g.probeMarked
+		g.mu.Unlock()
+		if !pending {
+			return marked
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 

@@ -671,8 +671,8 @@ func TestGuestSensor_ThrottledBeatIsStillHeard(t *testing.T) {
 	}
 }
 
-// Two overlapping batches never both claim the probe or the first ping: the second goes without the flag while
-// the first is in flight, and the first's commit marks the probe once.
+// Two overlapping batches never both claim the probe or the first ping: the second goes without the flag, and its
+// answer waits for the first's result. When the first commits both are delivered; the probe is flagged once.
 func TestGuestSensor_OverlappingBatchesClaimTheProbeOnce(t *testing.T) {
 	r := newGuestRig(t)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -684,15 +684,18 @@ func TestGuestSensor_OverlappingBatchesClaimTheProbeOnce(t *testing.T) {
 		}
 		return http.StatusAccepted, `{"accepted":1}`
 	}
-	first := make(chan int, 1)
+	first, second := make(chan int, 1), make(chan int, 1)
 	go func() { first <- r.post(guestTok, guestProbeBody()).Code }()
 	<-entered
-	if rec := r.post(guestTok, guestProbeBody()); rec.Code != http.StatusAccepted {
-		t.Fatalf("the overlapping batch: %d", rec.Code)
+	go func() { second <- r.post(guestTok, guestProbeBody()).Code }()
+	select {
+	case code := <-second:
+		t.Fatalf("the overlapping batch was answered %d before the first's result", code)
+	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
-	if code := <-first; code != http.StatusAccepted {
-		t.Fatalf("the first batch: %d", code)
+	if c1, c2 := <-first, <-second; c1 != http.StatusAccepted || c2 != http.StatusAccepted {
+		t.Fatalf("answers %d and %d, want 202 for both after the first committed", c1, c2)
 	}
 	probes := 0
 	for _, c := range r.cp.on(guestSensorEventsPath) {
@@ -702,5 +705,54 @@ func TestGuestSensor_OverlappingBatchesClaimTheProbeOnce(t *testing.T) {
 	}
 	if probes != 1 || !r.g.probeMarked {
 		t.Fatalf("%d probe flags, marked %v: want exactly one", probes, r.g.probeMarked)
+	}
+}
+
+// The first probe request fails while a second matching batch is in flight: the second's plain 202 from wardynd
+// is not told to the guest as a delivery, because the probe row was never written.
+func TestGuestSensor_FailedFirstProbeIsNoDeliveryForTheSecond(t *testing.T) {
+	r := newGuestRig(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var n atomic.Int32
+	r.cp.events = func() (int, string) {
+		if n.Add(1) == 1 {
+			close(entered)
+			<-release
+			return http.StatusInternalServerError, `{}`
+		}
+		return http.StatusAccepted, `{"accepted":1}`
+	}
+	first, second := make(chan int, 1), make(chan int, 1)
+	go func() { first <- r.post(guestTok, guestProbeBody()).Code }()
+	<-entered
+	go func() { second <- r.post(guestTok, guestProbeBody()).Code }()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if c1, c2 := <-first, <-second; c1 == http.StatusAccepted || c2 != http.StatusBadGateway {
+		t.Fatalf("answers %d and %d: the first failed, so the second must not be a delivery (want 502)", c1, c2)
+	}
+	if r.g.probeMarked || r.g.probePending {
+		t.Fatalf("probe marked %v pending %v after a failed first", r.g.probeMarked, r.g.probePending)
+	}
+	// The retry carries the flag again and is the delivery.
+	if rec := r.post(guestTok, guestProbeBody()); rec.Code != http.StatusAccepted || !r.g.probeMarked {
+		t.Fatalf("the retry: %d, marked %v", rec.Code, r.g.probeMarked)
+	}
+}
+
+// After a silence notice the first heartbeat is forwarded at once, even inside the five-minute throttle window.
+func TestGuestSensor_FirstBeatAfterSilenceForwardedInsideThrottleWindow(t *testing.T) {
+	r := newGuestRig(t)
+	r.post(guestTok, guestProbeBody())                   // armed
+	r.post(guestTok, guestPingBody)                      // the first ping, forwarded
+	r.clock.add(guestSensorSilentAfter + 30*time.Second) // 120 s: past the deadline, inside the window
+	r.tick()
+	if len(r.cp.on(guestSensorSilencePath)) != 1 {
+		t.Fatal("no silence notice was sent")
+	}
+	before := len(r.cp.on(guestSensorEventsPath))
+	r.post(guestTok, guestPingBody)
+	if got := len(r.cp.on(guestSensorEventsPath)); got != before+1 {
+		t.Fatalf("the first beat after silence was swallowed: %d forwards, want %d", got, before+1)
 	}
 }
