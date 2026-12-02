@@ -122,6 +122,16 @@ export interface ExtraContainer {
   image_admission?: ImageAdmissionVerdict;
 }
 
+// What a run's sandbox has used, read from outside it (internal/types/run_usage.go).
+export interface RunUsage {
+  cpu_seconds: number;
+  peak_memory_bytes: number;
+  source: string;
+  sampled_at: string;
+  final: boolean;
+  partial?: boolean;
+}
+
 export interface AgentRun {
   id: string;
   created_at: string;
@@ -139,6 +149,7 @@ export interface AgentRun {
   description?: string;
   policy_id?: string;
   confinement_class: ConfinementClass;
+  usage?: RunUsage;
   state: RunState;
   // Empty while the run is QUEUED; written when it starts.
   spiffe_id: string;
