@@ -282,7 +282,7 @@ func (g *guestSensor) forwardBatch(w http.ResponseWriter, r *http.Request, event
 	answer, err := readWholeAnswer(resp.Body)
 	// Only a committed batch, 202 with every event counted, is a delivery. Any other 2xx is not one: the guest is
 	// told the forward failed, so its probe is not marked delivered and the batch is sent again.
-	committed := guestBatchCommitted(resp.StatusCode, answer, len(out))
+	committed := GuestBatchCommitted(resp.StatusCode, answer, len(out))
 	if err != nil || (resp.StatusCode >= 300 && resp.StatusCode < 400) || (resp.StatusCode/100 == 2 && !committed) {
 		g.release(probe, ping)
 		g.p.emitLocalDecision(r, egress.Deny, ruleSourceGuestSensor, nil)
@@ -298,9 +298,9 @@ func (g *guestSensor) forwardBatch(w http.ResponseWriter, r *http.Request, event
 	writeGuestSensorAnswer(w, resp.StatusCode, answer)
 }
 
-// guestBatchCommitted is whether wardynd's answer to a forward of sent events says all of them were written: 202
+// GuestBatchCommitted (exported so the conformance fake control plane is pinned to it) is whether wardynd's answer to a forward of sent events says all of them were written: 202
 // with an accepted count equal to sent.
-func guestBatchCommitted(status int, body []byte, sent int) bool {
+func GuestBatchCommitted(status int, body []byte, sent int) bool {
 	var a struct {
 		Accepted *int `json:"accepted"`
 	}
