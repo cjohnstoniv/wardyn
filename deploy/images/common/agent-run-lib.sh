@@ -72,7 +72,8 @@ export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="${CLAUDE_CODE_DISABLE_NONESSENT
 export CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="${CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL:-1}"
 
 # Only an idle entrypoint builds the Java trust store (install_mitm_ca); an inherited value never counts. Each
-# agent-run sets it again, for --idle and --revive only, right after sourcing this file.
+# agent-run sets it again, for --idle and --revive only, right after sourcing this file. A task that is its container's
+# main process (an exec-less runtime, WARDYN_JAVA_IDLE=inline) has no idle entrypoint, so its install_mitm_ca builds.
 unset WARDYN_JAVA_BUILDER
 
 # ── TLS-MITM CA install ───────────────────────────────────────────────────────
@@ -98,11 +99,12 @@ install_mitm_ca() {
     local corp="${WARDYN_TRUSTED_CA_PATH:-/etc/wardyn-trusted-ca.pem}"
     local dir="${WARDYN_MITM_CA_DIR:-/tmp/wardyn}" sys="" c
     # The Java trust store (javatrust): only an idle entrypoint (agent-run --idle or --revive sets
-    # WARDYN_JAVA_BUILDER) prepares $j and builds; a task's agent-run only exports. The helper variables are local so
-    # none leaks into agent-run, which sources this file under set -u.
+    # WARDYN_JAVA_BUILDER, or a main-process task, WARDYN_JAVA_IDLE=inline) prepares $j and builds; any other task's
+    # agent-run only exports. The helper variables are local so none leaks into agent-run, which sources this file
+    # under set -u.
     local j="${dir}-java" jown="" jok="" id="" wid="" o="" k="" st="" h="" src="" f="" s="" p="" i=""
     local wardyn_jid="" wardyn_jw="" wardyn_jb="" wardyn_ar="" wardyn_js=""
-    if [[ "${WARDYN_JAVA_BUILDER:-}" == 1 ]]; then
+    if [[ "${WARDYN_JAVA_BUILDER:-}" == 1 || "${WARDYN_JAVA_IDLE:-}" == inline ]]; then
     jown=""; jok=""
     wid="${WARDYN_JAVA_BOOT:-c}"
     case "$wid" in ""|*[!0-9a-f]*) wid="";; esac

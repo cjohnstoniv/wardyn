@@ -260,41 +260,46 @@ func TestMoveImport_HonoursJavaTrustOffMarker(t *testing.T) {
 	}
 }
 
-// TestCreateSandbox_ExecLessAdvertisesNoJavaBuilder: an exec-less runtime (krun) runs the task as the container's
-// main process and never the idle script, so no builder is advertised there (the exporters would wait 15 s for a
-// store nothing builds); an exec runtime on the same spec still advertises one.
-func TestCreateSandbox_ExecLessAdvertisesNoJavaBuilder(t *testing.T) {
+// TestCreateSandbox_ExecLessBuildsInline: an exec-less runtime (krun) runs the task as the container's main process
+// and never the idle script, so it advertises an inline build (the task's agent-run builds before the task starts,
+// and nothing waits for an idle builder); an exec runtime on the same spec still advertises the idle script. With no
+// CA, neither says anything.
+func TestCreateSandbox_ExecLessBuildsInline(t *testing.T) {
 	for _, runtime := range []string{"krun", "exec"} {
-		f := newFakeDocker()
-		f.images["busybox:latest"] = true
-		spec := testSpec()
-		if runtime == "krun" {
-			f.info = infoWithRuntimes("krun") // CC3 via krun: exec-less, the agent is deferred
-			spec.ConfinementClass = types.CC3
-		}
-		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev"})
-		spec.Env = map[string]string{runner.JavaTrustEnv: "p12", "FOO": "bar"}
-		sb, err := d.CreateSandbox(context.Background(), spec)
-		if err != nil {
-			t.Fatalf("%s: %v", runtime, err)
-		}
-		var env []string
-		if runtime == "krun" {
-			d.mu.Lock()
-			p := d.pending[sb.Ref]
-			d.mu.Unlock()
-			if p == nil {
-				t.Fatalf("krun: no deferred agent for %s", sb.Ref)
+		for _, withCA := range []bool{true, false} {
+			f := newFakeDocker()
+			f.images["busybox:latest"] = true
+			spec := testSpec()
+			if runtime == "krun" {
+				f.info = infoWithRuntimes("krun") // CC3 via krun: exec-less, the agent is deferred
+				spec.ConfinementClass = types.CC3
 			}
-			env = p.cfg.Env
-		} else {
-			env = f.containers[sb.Ref].cfg.Env
-		}
-		if v, ok := envValue(env, runner.JavaTrustEnv); !ok || v != "p12" {
-			t.Errorf("%s: the store variable is %q, %v; want it kept", runtime, v, ok)
-		}
-		if v, has := envValue(env, runner.JavaIdleEnv); has != (runtime != "krun") || has && v != "script" {
-			t.Errorf("%s: idle marker %q, present %v", runtime, v, has)
+			d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev"})
+			spec.Env = map[string]string{"FOO": "bar"}
+			if withCA {
+				spec.Env[runner.JavaTrustEnv] = "p12"
+			}
+			sb, err := d.CreateSandbox(context.Background(), spec)
+			if err != nil {
+				t.Fatalf("%s: %v", runtime, err)
+			}
+			var env []string
+			if runtime == "krun" {
+				d.mu.Lock()
+				p := d.pending[sb.Ref]
+				d.mu.Unlock()
+				if p == nil {
+					t.Fatalf("krun: no deferred agent for %s", sb.Ref)
+				}
+				env = p.cfg.Env
+			} else {
+				env = f.containers[sb.Ref].cfg.Env
+			}
+			v, has := envValue(env, runner.JavaIdleEnv)
+			want := map[string]string{"krun": runner.JavaIdleInline, "exec": "script"}[runtime]
+			if withCA && (!has || v != want) || !withCA && has {
+				t.Errorf("%s ca=%v: idle marker %q, present %v, want %q when there is a CA and none otherwise", runtime, withCA, v, has, want)
+			}
 		}
 	}
 }

@@ -874,14 +874,13 @@ func (d *Driver) sweepOrphans(ctx context.Context, minAge time.Duration, isOrpha
 	return swept, heldN, errors.Join(errs...)
 }
 
-// javaTrustEnv is the spec's env with the Java trust store variables for this create: the runner's CA added, the idle
-// entrypoint named, and, on an exec-less runtime, no builder advertised. That runtime runs the task itself as the
-// container's main process and never the idle script, so nothing would build the store and the exporters would wait
-// 15 s for it.
+// javaTrustEnv is the spec's env with the Java trust store variables for this create: the runner's CA added and the
+// idle entrypoint named. An exec-less runtime runs the task itself as the container's main process and never the idle
+// script, so it names JavaIdleInline instead: the task's agent-run builds the store before the task starts.
 func (d *Driver) javaTrustEnv(ctx context.Context, spec runner.SandboxSpec, runtimeName string) map[string]string {
 	env := runner.WithJavaIdle(d.withRunnerTrustedCA(d.javaTrustFreshTmp(ctx, spec)), spec.Interactive, false)
-	if !runtimeSupportsExec(runtimeName) {
-		delete(env, runner.JavaIdleEnv)
+	if _, ok := env[runner.JavaIdleEnv]; ok && !runtimeSupportsExec(runtimeName) {
+		env[runner.JavaIdleEnv] = runner.JavaIdleInline
 	}
 	return env
 }

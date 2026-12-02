@@ -2457,7 +2457,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Wardyn then adds nothing, so import `/tmp/wardyn/mitm-ca.pem` into your store yourself.
 - The store needs a keytool that writes a password-less PKCS12 and reads the JDK's store.
 - An older JDK whose keytool cannot gets no store and a one-line notice; its JVMs trust only their own roots, as before.
-- A run on an exec-less runtime (krun) gets no Java store: its task is the main process, so nothing builds one, and the run says nothing about it.
+- A run on an exec-less runtime (krun) builds the store inline: its `agent-run` builds it, as the task's own user and within the same bounds, before the task starts.
 - The build has up to 15 seconds per keytool step.
 - A command that starts while it runs waits for it up to 15 seconds, then runs without the Java store and says so on stderr.
 - A launcher of your own that replaces `agent-run` without sourcing `agent-run-lib.sh` gets the file but not the variable; add the lines `ExecJavaTrust` in [`internal/runner/sandbox.go`](../internal/runner/sandbox.go) holds.

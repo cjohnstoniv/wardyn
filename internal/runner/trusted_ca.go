@@ -184,8 +184,13 @@ const JavaNoStateEnv = "WARDYN_JAVA_NOSTATE"
 const JavaBootEnv = "WARDYN_JAVA_BOOT"
 
 // JavaIdleEnv tells a sandbox's exporters that this start's idle entrypoint builds the Java store: "script" for
-// AgentIdleScript, "agent-run" for `agent-run --idle`. Only a runner sets it (WithJavaIdle).
+// AgentIdleScript, "agent-run" for `agent-run --idle`, and JavaIdleInline when the task is the container's main
+// process. Only a runner sets it (WithJavaIdle, and the Docker driver for an exec-less runtime).
 const JavaIdleEnv = "WARDYN_JAVA_IDLE"
+
+// JavaIdleInline is JavaIdleEnv's value on an exec-less runtime (krun): the task runs as the container's main process
+// and never an idle entrypoint, so the task's own agent-run builds the store before it starts, and no exporter waits.
+const JavaIdleInline = "inline"
 
 // JavaVolumeEnv is "1" when the pod mounts its own emptyDir at /tmp/wardyn-java, which the kubelet, not the agent
 // user, owns. Only a Kubernetes runner sets it (WithJavaIdle).
