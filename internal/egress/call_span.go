@@ -116,7 +116,8 @@ func (c *CallSpan) Answered(at time.Time, status int, stream, hasBody bool) {
 	c.sendFailed, c.bodyEnded, c.bodyComplete = false, false, false
 }
 
-// SendFailed records a send that got no answer.
+// SendFailed records a send that got no answer. An answer an earlier send got was discarded with it, so its
+// status, time and body state go too: a Deny written after this is no refusal of a response.
 func (c *CallSpan) SendFailed() {
 	if c == nil {
 		return
@@ -124,6 +125,8 @@ func (c *CallSpan) SendFailed() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sendFailed = true
+	c.answered, c.answeredAt, c.status, c.answerStream, c.hasBody = false, time.Time{}, 0, false, false
+	c.bodyEnded, c.bodyComplete = false, false
 }
 
 // BodyEnded records how the last answer's body ended: complete at EOF, else closed early.
