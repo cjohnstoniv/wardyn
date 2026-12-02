@@ -90,25 +90,29 @@ func forwardReadyOpts(goos, exe string, foreground bool) (opts []string, ok bool
 	return append(opts, "-o", "PermitLocalCommand=yes", "-o", "LocalCommand="+line), true
 }
 
-// forwardProbeBound bounds the ForkAfterAuthentication probe; a var so a test can shorten it.
+// forwardProbeBound bounds the ForkAfterAuthentication probe twice over: ssh is killed once it has run this long, and
+// its stderr is then given this long again to close, so the probe takes at most two bounds. A var so a test can
+// shorten it.
 var forwardProbeBound = 5 * time.Second
 
 // forwardSSHKnowsFork reports false only when ssh(1) on PATH says it does not know ForkAfterAuthentication: an offline
-// `ssh -G` that reads no config file (-F none) and is given only that option exits with status 255 and names the
-// option as a bad configuration option. Every other outcome (success, a timeout, no ssh, a signal, any other status
-// or message) keeps the pin, so a supervised ssh never runs without it on a guess; a client that cannot take it then
-// fails at start with its own error. It asks the client rather than parsing `ssh -V`, whose wording differs between
-// vendors and does not show backports. A var so a test can answer it.
+// `ssh -G` that reads no config file (-F none) and is given that option first exits normally with status 255 and
+// names the option as a bad configuration option. That answer counts whenever it arrives; a killed probe never exits
+// normally. Every other outcome (success, a timeout, no ssh, a signal, any other status or message) keeps the pin, so
+// a supervised ssh never runs without it on a guess; a client that cannot take it then fails at start with its own
+// error. The option comes before -G so that a client too old for -G (before 6.8) still refuses the option first. It
+// asks the client rather than parsing `ssh -V`, whose wording differs between vendors and does not show backports. A
+// var so a test can answer it.
 var forwardSSHKnowsFork = func(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, forwardProbeBound)
 	defer cancel()
-	c := exec.CommandContext(ctx, "ssh", "-G", "-F", "none", "-o", "ForkAfterAuthentication=no", "wardyn-probe.invalid")
+	c := exec.CommandContext(ctx, "ssh", "-o", "ForkAfterAuthentication=no", "-G", "-F", "none", "wardyn-probe.invalid")
 	c.Env = cliutil.ScrubChildEnv(os.Environ())
 	c.WaitDelay = forwardProbeBound
 	var stderr probeStderr
 	c.Stderr = &stderr
 	var exit *exec.ExitError
-	if err := c.Run(); ctx.Err() != nil || !errors.As(err, &exit) || !exit.Exited() || exit.ExitCode() != 255 {
+	if err := c.Run(); !errors.As(err, &exit) || !exit.Exited() || exit.ExitCode() != 255 {
 		return true
 	}
 	msg := strings.ToLower(string(stderr))

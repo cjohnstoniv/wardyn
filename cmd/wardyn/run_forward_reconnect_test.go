@@ -794,37 +794,45 @@ const (
 	legacyProbe    = legacyProbeMsg + "; exit 255"
 )
 
-// forkProbeSSH puts an ssh(1) on PATH that answers the ForkAfterAuthentication probe (`ssh -G ...`) by running the
-// shell line probe and records its arguments in the first returned file, and records any other run's arguments in the
-// second and exits 0.
+// forkProbeSSH puts an ssh(1) on PATH that answers the ForkAfterAuthentication probe (`ssh -o ... -G ...`) by running
+// the shell line probe and records its arguments in the first returned file, and records any other run's arguments in
+// the second and exits 0.
 func forkProbeSSH(t *testing.T, probe string) (probeLog, runLog string) {
 	t.Helper()
 	dir := t.TempDir()
 	probeLog, runLog = filepath.Join(dir, "probe-args"), filepath.Join(dir, "ssh-args")
-	fakeBinOnPath(t, "ssh", "#!/bin/sh\nif [ \"$1\" = -G ]; then\n  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+probeLog+
+	fakeBinOnPath(t, "ssh", "#!/bin/sh\nif [ \"$3\" = -G ]; then\n  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+probeLog+
 		"\n  "+probe+"\nfi\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+runLog+"\nexit 0\n")
 	return probeLog, runLog
 }
 
-// The foreground pin is left out only when ssh exits 255 naming ForkAfterAuthentication as a bad option. A timeout,
-// a signal, no ssh at all, another status or another message keeps it, even beside the legacy message.
+// The foreground pin is left out only when ssh exits 255 naming ForkAfterAuthentication as a bad option, however long
+// its stderr stays open. A timeout, a signal, no ssh at all, another status or another message keeps it, even beside
+// the legacy message. Only the rows marked short shrink the bound, since they need it to expire; the rest keep 5s.
 func TestForwardSSHKnowsFork_PinsUnlessSSHRefusesTheKeyword(t *testing.T) {
-	prev := forwardProbeBound
-	forwardProbeBound = 50 * time.Millisecond
-	t.Cleanup(func() { forwardProbeBound = prev })
 	for _, tc := range []struct {
 		name, probe string
-		pin         bool
+		short, pin  bool
 	}{
-		{"exits 0", "exit 0", true},
-		{"refuses the keyword", legacyProbe, false},
-		{"refuses it in capitals", "echo 'Bad configuration option: ForkAfterAuthentication' >&2; exit 255", false},
-		{"255 with another message", "echo 'ssh: Could not resolve hostname' >&2; exit 255", true},
-		{"another status with the legacy message", legacyProbeMsg + "; exit 1", true},
-		{"past the bound", legacyProbeMsg + "; exec sleep 5", true},
-		{"killed by a signal", legacyProbeMsg + "; kill -9 $$", true},
+		{"exits 0", "exit 0", false, true},
+		{"refuses the keyword", legacyProbe, false, false},
+		{"refuses it in capitals", "echo 'Bad configuration option: ForkAfterAuthentication' >&2; exit 255", false, false},
+		{"refuses while a child holds stderr past the bound", legacyProbeMsg + "; sleep 5 & exit 255", true, false},
+		{"255 with another message", "echo 'ssh: Could not resolve hostname' >&2; exit 255", false, true},
+		{"255 refusing another option", "echo 'command-line: line 0: Bad configuration option: foo' >&2; exit 255", false, true},
+		{"255 naming the keyword without a refusal", "echo 'forkafterauthentication: something else' >&2; exit 255", false, true},
+		{"255 with the keyword cut short", "echo 'command-line: line 0: Bad configuration option: forkafterauth' >&2; exit 255", false, true},
+		{"254 with the legacy message", legacyProbeMsg + "; exit 254", false, true},
+		{"another status with the legacy message", legacyProbeMsg + "; exit 1", false, true},
+		{"past the bound", legacyProbeMsg + "; exec sleep 5", true, true},
+		{"killed by a signal", legacyProbeMsg + "; kill -9 $$", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.short {
+				prev := forwardProbeBound
+				forwardProbeBound = 50 * time.Millisecond
+				t.Cleanup(func() { forwardProbeBound = prev })
+			}
 			forkProbeSSH(t, tc.probe)
 			start := time.Now()
 			if got := forwardSSHKnowsFork(context.Background()); got != tc.pin {
@@ -860,7 +868,7 @@ func TestRunForward_SupervisedOptionsComeFirst(t *testing.T) {
 		if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000"); err != nil {
 			t.Fatal(err)
 		}
-		eq(t, readArgs(t, probeLog), []string{"-G", "-F", "none", "-o", "ForkAfterAuthentication=no", "wardyn-probe.invalid"})
+		eq(t, readArgs(t, probeLog), []string{"-o", "ForkAfterAuthentication=no", "-G", "-F", "none", "wardyn-probe.invalid"})
 		argv := readArgs(t, runLog)
 		if len(argv) <= len(tc.pins)+4 || strings.Join(argv[:len(tc.pins)], " ") != strings.Join(tc.pins, " ") {
 			t.Fatalf("probe %q: argv %q, want %q first", tc.probe, argv, tc.pins)
