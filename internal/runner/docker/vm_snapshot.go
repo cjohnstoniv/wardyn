@@ -57,6 +57,8 @@ var (
 	snapshotUnlinked = func(string) {}
 	// snapshotFrozen runs between a cut's freeze and its backup; a test seam.
 	snapshotFrozen = func(uuid.UUID) {}
+	// snapshotQGAWait bounds each qemu-ga exchange of a freeze, a thaw or a check.
+	snapshotQGAWait = 10 * time.Second
 )
 
 // forkRecordGrace is how long a fork's record counts as a run backing onto its layer before the fork's run
@@ -86,6 +88,8 @@ type snapTable struct {
 	tombs     map[uuid.UUID]bool
 	committed map[uuid.UUID]runner.SnapshotLayer
 	runs      map[uuid.UUID]bool
+	// thawing is the pending-thaw markers a keepThawing loop is working on.
+	thawing map[string]bool
 }
 
 // snapTables holds each driver's snapTable for the life of the process.
@@ -93,7 +97,8 @@ var snapTables sync.Map
 
 func (d *Driver) snaps() *snapTable {
 	t, _ := snapTables.LoadOrStore(d, &snapTable{pending: map[uuid.UUID]*pendingSnap{}, tombs: map[uuid.UUID]bool{},
-		committed: map[uuid.UUID]runner.SnapshotLayer{}, runs: map[uuid.UUID]bool{}})
+		committed: map[uuid.UUID]runner.SnapshotLayer{}, runs: map[uuid.UUID]bool{},
+		thawing: map[string]bool{}})
 	return t.(*snapTable)
 }
 
@@ -200,11 +205,11 @@ func (d *Driver) cutSnapshot(ctx context.Context, ref string, v *vmRun, id uuid.
 		return fail(err)
 	}
 	// The pending thaw is on disk before the freeze: a runner lost before the thaw leaves the next one its VM.
-	mark, err := vmsnapstate.WriteThaw(vc.StateDir, vmsnapstate.Thaw{RunID: v.runID, SnapshotID: id, ContainerID: cid})
-	if err != nil {
+	mark := vmsnapstate.Marker{Thaw: vmsnapstate.Thaw{RunID: v.runID, SnapshotID: id, ContainerID: cid}}
+	if mark.Path, err = vmsnapstate.WriteThaw(vc.StateDir, mark.Thaw); err != nil {
 		return fail(fmt.Errorf("docker: record the guest's pending thaw: %w", err))
 	}
-	thaw := d.freezeGuest(ctx, v.runID, v.dir, mark)
+	thaw := d.freezeGuest(ctx, v.dir, mark)
 	snapshotFrozen(id)
 	err = q.StartBackup(ctx, dev, id)
 	thaw()
@@ -315,57 +320,76 @@ func (d *Driver) vmQMP(ctx context.Context, dir string) (*qemu.QMP, error) {
 }
 
 // freezeGuest freezes the guest's filesystems through qemu-ga and returns the thaw. A guest that cannot freeze
-// still gets its copy, crash-consistent as a power cut would leave the disk. The pending-thaw marker mark goes
-// once the thaw is confirmed, or at once when no freeze was sent; a thaw that fails twice leaves it for the
-// next runner start (SweepSnapshotTargets) and the run's teardown.
-func (d *Driver) freezeGuest(ctx context.Context, runID uuid.UUID, dir, mark string) func() {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	noFreeze := func() func() {
-		cancel()
-		_ = vmsnapstate.RemoveThaw(mark)
-		return func() {}
-	}
+// still gets its copy, crash-consistent as a power cut would leave the disk. The pending-thaw marker mark goes at
+// once when no freeze was sent or the guest answered that it did not freeze, and otherwise only once a freshly
+// synchronised stream reads the guest thawed (thawAfterCut).
+func (d *Driver) freezeGuest(ctx context.Context, dir string, mark vmsnapstate.Marker) func() {
+	ctx, cancel := context.WithTimeout(ctx, snapshotQGAWait)
+	defer cancel()
 	conn, err := d.dialUnix(ctx, filepath.Join(dir, "ctl", qemu.QGASocket))
 	if err != nil {
-		return noFreeze()
+		_ = vmsnapstate.RemoveThaw(mark.Path)
+		return func() {}
 	}
 	g, err := qemu.NewQGA(ctx, conn)
 	if err != nil {
 		_ = conn.Close()
-		return noFreeze()
+		_ = vmsnapstate.RemoveThaw(mark.Path)
+		return func() {}
 	}
-	if err := g.Execute(ctx, "guest-fsfreeze-freeze", nil, nil); err != nil {
+	err = g.Execute(ctx, "guest-fsfreeze-freeze", nil, nil)
+	var refused *qemu.ReplyError
+	switch {
+	case errors.As(err, &refused):
+		// The guest answered that it did not freeze (qemu-ga thaws what a failed freeze froze): no thaw is
+		// pending, and the stream is in step for the thaw sent anyway.
 		slog.Warn("docker: the VM's filesystems were not frozen for its snapshot", slog.String("err", err.Error()))
+		_ = vmsnapstate.RemoveThaw(mark.Path)
+		return func() {
+			tctx, tcancel := context.WithTimeout(context.Background(), snapshotQGAWait)
+			_ = g.Execute(tctx, "guest-fsfreeze-thaw", nil, nil)
+			tcancel()
+			_ = g.Close()
+		}
+	case err != nil:
+		slog.Warn("docker: the VM's filesystems may be frozen for its snapshot without an answer", slog.String("err", err.Error()))
+		// The freeze may still be answered late, and a qemu-ga answer carries no request id: the thaw's answer
+		// is never read from this stream.
+		_ = g.Close()
+		g = nil
 	}
-	return func() {
-		defer cancel()
-		// The thaw gets its own bound: a guest left frozen hangs every write in it. A failed thaw is tried once
-		// more on a new connection; the snapshot answers either way, and the log names the run.
-		tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		err := g.Execute(tctx, "guest-fsfreeze-thaw", nil, nil)
-		tcancel()
+	return func() { d.thawAfterCut(dir, mark, g) }
+}
+
+// thawAfterCut thaws the guest after its cut: on the freeze's stream g when the freeze was answered (nil
+// otherwise), then on a new, synchronised stream that thaws again while the guest reads frozen. The marker goes
+// once that stream reads thawed; otherwise keepThawing goes on trying in the background, and the log names the
+// run. The thaw gets its own bounds: a guest left frozen hangs every write in it.
+func (d *Driver) thawAfterCut(dir string, mark vmsnapstate.Marker, g *qemu.QGA) {
+	runID := slog.String("run_id", mark.Thaw.RunID.String())
+	if g != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), snapshotQGAWait)
+		err := g.Execute(ctx, "guest-fsfreeze-thaw", nil, nil)
+		cancel()
 		_ = g.Close()
 		if err != nil {
-			slog.Warn("docker: the VM's filesystems did not thaw after its snapshot; trying once more",
-				slog.String("run_id", runID.String()), slog.String("err", err.Error()))
-			err = d.withQGA(dir, func(ctx context.Context, g *qemu.QGA) error {
-				return g.Execute(ctx, "guest-fsfreeze-thaw", nil, nil)
-			})
+			slog.Warn("docker: the VM's filesystems did not thaw after its snapshot; trying on a new connection", runID, slog.String("err", err.Error()))
 		}
-		if err != nil {
-			slog.Error("docker: the VM's filesystems may still be frozen after its snapshot",
-				slog.String("run_id", runID.String()), slog.String("err", err.Error()))
-			return
-		}
-		if err := vmsnapstate.RemoveThaw(mark); err != nil {
-			slog.Warn("docker: the guest's pending-thaw marker was not removed", slog.String("run_id", runID.String()), slog.String("err", err.Error()))
-		}
+	}
+	if err := d.confirmThawed(dir); err != nil {
+		slog.Error("docker: the VM's filesystems may still be frozen after its snapshot; trying again", runID, slog.String("err", err.Error()))
+		go d.keepThawing(context.Background(), mark)
+		return
+	}
+	if err := vmsnapstate.RemoveThaw(mark.Path); err != nil {
+		slog.Warn("docker: the guest's pending-thaw marker was not removed", runID, slog.String("err", err.Error()))
 	}
 }
 
-// withQGA runs f on a new qemu-ga connection to the VM in dir, the whole bounded at 10 seconds.
+// withQGA runs f on a new qemu-ga connection to the VM in dir, synchronised by NewQGA's guest-sync, so no older
+// answer is read as one of f's. The whole is bounded by snapshotQGAWait.
 func (d *Driver) withQGA(dir string, f func(context.Context, *qemu.QGA) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotQGAWait)
 	defer cancel()
 	conn, err := d.dialUnix(ctx, filepath.Join(dir, "ctl", qemu.QGASocket))
 	if err != nil {
@@ -828,10 +852,6 @@ func (d *Driver) cancelRunSnapshots(ctx context.Context, runID uuid.UUID) {
 		d.abortPending(id)
 	}
 	_ = d.clearLeftovers(ctx, runID, false)
-	// The run's guest ends with its QEMU, which the teardown has removed: no thaw is pending any more.
-	if vc := d.vmConfig(); vc != nil {
-		_ = vmsnapstate.RemoveRunThaws(vc.StateDir, runID)
-	}
 	// A fork's record is marked ended, not removed: teardownVM removes the run directory after this, and a
 	// removal that fails leaves the overlay there, so layerInUse keeps honouring the record while that directory
 	// exists, and stops the moment it is gone.

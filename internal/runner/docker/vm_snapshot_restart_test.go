@@ -26,6 +26,20 @@ func (r *snapRig) qgaPath(runID uuid.UUID) string {
 	return filepath.Join(r.vc.runDir(runID), "ctl", qemu.QGASocket)
 }
 
+// fastThaws shortens the qemu-ga bound and keepThawing's waits for one test.
+func fastThaws(t *testing.T) {
+	t.Helper()
+	w, first, most := snapshotQGAWait, thawRetryFirst, thawRetryMax
+	snapshotQGAWait, thawRetryFirst, thawRetryMax = 300*time.Millisecond, 20*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { snapshotQGAWait, thawRetryFirst, thawRetryMax = w, first, most })
+}
+
+func (r *snapRig) setQGAAnswer(f func(conn int, cmd string) (time.Duration, bool, bool)) {
+	r.mu.Lock()
+	r.qgaAnswer = f
+	r.mu.Unlock()
+}
+
 func (r *snapRig) qgaCount(cmd string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -104,16 +118,18 @@ func TestSnapshot_RestartThawsAGuestLostWhileFrozen(t *testing.T) {
 
 // TestSnapshot_RestartThawsOnlyThatVM: a pending thaw is reconciled against its run's QEMU container by the id it
 // recorded. Another container under the run's name, a stopped VM or a VM gone gets no thaw and the marker goes;
-// a guest already thawed is only asked; an engine that cannot say keeps the marker for the next start.
+// a guest already thawed is only asked; an engine or a guest that cannot say at first is tried again until the
+// guest reads thawed.
 func TestSnapshot_RestartThawsOnlyThatVM(t *testing.T) {
 	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
 	r := newSnapRig(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name       string
-		frozen     bool
-		before     func(ref string) string // returns the container id the marker records
-		thaw, kept bool
+		name   string
+		frozen bool
+		before func(ref string) string // returns the container id the marker records
+		thaw   bool
 	}{
 		{name: "frozen", frozen: true, before: func(ref string) string { return ref }, thaw: true},
 		{name: "already thawed", before: func(ref string) string { return ref }},
@@ -130,12 +146,25 @@ func TestSnapshot_RestartThawsOnlyThatVM(t *testing.T) {
 			r.f.mu.Unlock()
 			return ref
 		}},
-		{name: "engine cannot say", frozen: true, before: func(ref string) string {
+		{name: "engine cannot say at first", frozen: true, before: func(ref string) string {
 			r.f.mu.Lock()
 			r.f.inspectFailures = 1
 			r.f.mu.Unlock()
 			return ref
-		}, kept: true},
+		}, thaw: true},
+		{name: "guest cannot say at first", frozen: true, before: func(ref string) string {
+			refused := false
+			r.mu.Lock()
+			r.qgaAnswer = func(_ int, cmd string) (time.Duration, bool, bool) {
+				if cmd == "guest-fsfreeze-status" && !refused {
+					refused = true
+					return 0, false, true
+				}
+				return 0, false, false
+			}
+			r.mu.Unlock()
+			return ref
+		}, thaw: true},
 	} {
 		spec, sb := r.boot(t, nil)
 		r.setFrozen(r.qgaPath(spec.RunID), tc.frozen)
@@ -150,13 +179,16 @@ func TestSnapshot_RestartThawsOnlyThatVM(t *testing.T) {
 		if thawed := r.qgaCount("guest-fsfreeze-thaw") > thaws; thawed != tc.thaw {
 			t.Errorf("%s: thaw sent %v, want %v", tc.name, thawed, tc.thaw)
 		}
-		if exists(mark) != tc.kept {
-			t.Errorf("%s: marker kept %v, want %v", tc.name, exists(mark), tc.kept)
+		if exists(mark) {
+			t.Errorf("%s: the marker outlived its sweep", tc.name)
 		}
 		if tc.thaw && r.isFrozen(r.qgaPath(spec.RunID)) {
 			t.Errorf("%s: the guest is still frozen", tc.name)
 		}
 		_ = os.Remove(mark)
+		r.mu.Lock()
+		r.qgaAnswer = nil
+		r.mu.Unlock()
 	}
 }
 
@@ -233,5 +265,182 @@ func TestSnapshot_StartSweepActsOnlyOnWhatItCaptured(t *testing.T) {
 	if !exists(r.d.layerDir(id)) || exists(oldTarget) || exists(oldHalf) || !exists(newHalf) {
 		t.Fatalf("layer kept %v, old target left %v, old half left %v, new half kept %v",
 			exists(r.d.layerDir(id)), exists(oldTarget), exists(oldHalf), exists(newHalf))
+	}
+}
+
+// TestSnapshot_LiveThawNeverReadsALateFreezeAnswer: a freeze answered after its bound leaves its stream unread.
+// Its late answer is not taken for the thaw's: the thaw goes on a new, synchronised stream, and the marker goes
+// only once the guest reads thawed. Here the freeze's stream would never carry the thaw out.
+func TestSnapshot_LiveThawNeverReadsALateFreezeAnswer(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	spec, sb := r.boot(t, nil)
+	r.qmp.set(func(q *snapQMP) { q.runFor = 0 })
+	freezeConn := 0
+	var thawOnFreezeConn bool
+	r.setQGAAnswer(func(conn int, cmd string) (time.Duration, bool, bool) {
+		switch {
+		case cmd == "guest-fsfreeze-freeze":
+			freezeConn = conn
+			return 3 * snapshotQGAWait / 2, false, false
+		case cmd == "guest-fsfreeze-thaw" && conn == freezeConn:
+			thawOnFreezeConn = true
+			return 0, true, false
+		}
+		return 0, false, false
+	})
+	if _, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	r.setQGAAnswer(nil)
+	r.mu.Lock()
+	onFreezeConn := thawOnFreezeConn
+	r.mu.Unlock()
+	if r.isFrozen(r.qgaPath(spec.RunID)) || onFreezeConn || r.qgaCount("guest-fsfreeze-status") == 0 {
+		t.Fatalf("frozen %v, thaw sent on the freeze's stream %v, status asked %d times",
+			r.isFrozen(r.qgaPath(spec.RunID)), onFreezeConn, r.qgaCount("guest-fsfreeze-status"))
+	}
+	if left := vmsnapstate.Capture(r.vc.StateDir).Thaws; len(left) != 0 {
+		t.Fatalf("markers left: %+v", left)
+	}
+}
+
+// TestSnapshot_LiveThawUnconfirmedKeepsTheMarker: a thaw refused or never answered leaves the guest frozen and
+// its marker in place; the runner tries again in the background and removes the marker once the guest reads
+// thawed.
+func TestSnapshot_LiveThawUnconfirmedKeepsTheMarker(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	for _, how := range []string{"refused", "unanswered"} {
+		spec, sb := r.boot(t, nil)
+		r.qmp.set(func(q *snapQMP) { q.runFor = 0 })
+		var mu sync.Mutex
+		blocked := true
+		r.setQGAAnswer(func(_ int, cmd string) (time.Duration, bool, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			if cmd == "guest-fsfreeze-thaw" && blocked {
+				return 0, how == "unanswered", how == "refused"
+			}
+			return 0, false, false
+		})
+		id := uuid.New()
+		if _, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		marks := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID)
+		if !r.isFrozen(r.qgaPath(spec.RunID)) || len(marks) != 1 || marks[0].Thaw.SnapshotID != id {
+			t.Fatalf("%s: frozen %v, markers %+v", how, r.isFrozen(r.qgaPath(spec.RunID)), marks)
+		}
+		mu.Lock()
+		blocked = false
+		mu.Unlock()
+		waitFor(t, func() bool { return !r.isFrozen(r.qgaPath(spec.RunID)) && !exists(marks[0].Path) })
+		r.setQGAAnswer(nil)
+	}
+}
+
+// TestSnapshot_VMsOffStillRecoverThaws: a runner whose VM sandboxes are off (a failed start-up check, or the switch
+// turned off) still thaws a VM an earlier process left frozen; it leaves the copy targets alone.
+func TestSnapshot_VMsOffStillRecoverThaws(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	spec, sb := r.boot(t, nil)
+	r.setFrozen(r.qgaPath(spec.RunID), true)
+	mark, err := vmsnapstate.WriteThaw(r.vc.StateDir, vmsnapstate.Thaw{RunID: spec.RunID, SnapshotID: uuid.New(), ContainerID: sb.Ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := r.target(spec.RunID, uuid.New())
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	left := r.vc.SnapshotLeftovers()
+	off := newTestDriver(r.f) // never enabled
+	off.SweepSnapshotTargets(ctx, left)
+	if r.isFrozen(r.qgaPath(spec.RunID)) || exists(mark) || !exists(target) {
+		t.Fatalf("frozen %v, marker left %v, target kept %v", r.isFrozen(r.qgaPath(spec.RunID)), exists(mark), exists(target))
+	}
+}
+
+// TestSnapshot_TeardownKeepsThePendingThawOfAVMItCouldNotRemove: a teardown whose ContainerRemove failed leaves
+// the original VM running, its guest maybe frozen. Its marker and the run directory that holds its qemu-ga socket
+// stay while that guest cannot be seen thawed; the runner goes on trying, and the marker goes once it reads
+// thawed. A guest that reads thawed at once lets the teardown remove both.
+func TestSnapshot_TeardownKeepsThePendingThawOfAVMItCouldNotRemove(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	for _, guestAnswers := range []bool{false, true} {
+		spec, sb := r.boot(t, nil)
+		r.setFrozen(r.qgaPath(spec.RunID), true)
+		mark, err := vmsnapstate.WriteThaw(r.vc.StateDir, vmsnapstate.Thaw{RunID: spec.RunID, SnapshotID: uuid.New(), ContainerID: sb.Ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		silent := !guestAnswers
+		r.setQGAAnswer(func(int, string) (time.Duration, bool, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return 0, silent, false
+		})
+		r.f.mu.Lock()
+		r.f.failRemove = map[string]int{sb.Ref: 1}
+		r.f.mu.Unlock()
+		if err := r.d.teardown(ctx, sb.Ref); err == nil {
+			t.Fatal("teardown with a failed removal answered success")
+		}
+		r.f.mu.Lock()
+		c := r.f.containers[sb.Ref]
+		present := c != nil && !c.removed && c.state != nil && c.state.Running
+		r.f.mu.Unlock()
+		if !present {
+			t.Fatal("the VM is not still there after the failed removal")
+		}
+		if guestAnswers {
+			if r.isFrozen(r.qgaPath(spec.RunID)) || exists(mark) || exists(r.vc.runDir(spec.RunID)) {
+				t.Fatalf("answering guest: frozen %v, marker left %v, run directory left %v",
+					r.isFrozen(r.qgaPath(spec.RunID)), exists(mark), exists(r.vc.runDir(spec.RunID)))
+			}
+			r.setQGAAnswer(nil)
+			continue
+		}
+		if !exists(mark) || !exists(r.qgaPath(spec.RunID)) {
+			t.Fatalf("silent guest: marker kept %v, qemu-ga socket kept %v", exists(mark), exists(r.qgaPath(spec.RunID)))
+		}
+		mu.Lock()
+		silent = false
+		mu.Unlock()
+		waitFor(t, func() bool { return !r.isFrozen(r.qgaPath(spec.RunID)) && !exists(mark) })
+		r.setQGAAnswer(nil)
+	}
+}
+
+// TestSnapshot_RefusedFreezeLeavesNoMarker: a guest that answers its freeze with an error did not freeze, so the
+// cut leaves no pending thaw and nothing tries to thaw it again.
+func TestSnapshot_RefusedFreezeLeavesNoMarker(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	spec, sb := r.boot(t, nil)
+	r.qmp.set(func(q *snapQMP) { q.runFor = 0 })
+	r.setQGAAnswer(func(_ int, cmd string) (time.Duration, bool, bool) {
+		return 0, false, cmd == "guest-fsfreeze-freeze"
+	})
+	if _, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	r.setQGAAnswer(nil)
+	if marks := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID); len(marks) != 0 || r.isFrozen(r.qgaPath(spec.RunID)) {
+		t.Fatalf("markers %+v, frozen %v", marks, r.isFrozen(r.qgaPath(spec.RunID)))
 	}
 }

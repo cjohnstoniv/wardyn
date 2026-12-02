@@ -910,6 +910,11 @@ func (d *Driver) teardownVM(ctx context.Context, agentRef string, runID uuid.UUI
 		return
 	}
 	d.warnVMSidecars(ctx, runID)
+	// A removal that failed can leave the VM running with its guest frozen for a cut: its pending thaw and the
+	// run directory that holds its qemu-ga socket stay until that VM reads thawed or is gone.
+	if d.settleRunThaws(ctx, vc.StateDir, runID) {
+		return
+	}
 	if err := os.RemoveAll(vc.runDir(runID)); err != nil {
 		slog.Warn("docker: remove a VM run directory", slog.String("run_id", runID.String()), slog.String("err", err.Error()))
 	}

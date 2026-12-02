@@ -95,15 +95,27 @@ func RemoveThaw(path string) error {
 	return nil
 }
 
-// RemoveRunThaws deletes every marker of runID, at the run's teardown: its guest ends with it.
-func RemoveRunThaws(stateDir string, runID uuid.UUID) error {
+// RunThaws is every readable marker of runID, at the run's teardown; one it cannot read is logged and left.
+func RunThaws(stateDir string, runID uuid.UUID) []Marker {
 	paths, _ := filepath.Glob(filepath.Join(stateDir, thawsDir, runID.String()+".*.json"))
-	var errs []error
-	for _, p := range paths {
-		errs = append(errs, RemoveThaw(p))
-	}
-	return errors.Join(errs...)
+	return readThaws(paths)
 }
+
+func readThaws(paths []string) []Marker {
+	var out []Marker
+	for _, p := range paths {
+		m, err := readThaw(p)
+		if err != nil {
+			slog.Warn("vmsnapstate: a pending-thaw marker that cannot be read is left in place", slog.String("file", p), slog.String("err", err.Error()))
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// StateDir is the VM state directory the marker is kept under.
+func (m Marker) StateDir() string { return filepath.Dir(filepath.Dir(m.Path)) }
 
 // readThaw reads the marker at path. A marker whose run or VM it does not name is an error, never a guess.
 func readThaw(path string) (Marker, error) {
@@ -115,7 +127,7 @@ func readThaw(path string) (Marker, error) {
 	if err := json.Unmarshal(b, &t); err != nil {
 		return Marker{}, err
 	}
-	if t.RunID == uuid.Nil || t.ContainerID == "" || path != thawPath(filepath.Dir(filepath.Dir(path)), t) {
+	if t.RunID == uuid.Nil || t.ContainerID == "" || path != thawPath(Marker{Path: path}.StateDir(), t) {
 		return Marker{}, errors.New("vmsnapstate: the marker does not name its run, cut and VM as its file does")
 	}
 	return Marker{Path: path, Thaw: t}, nil
@@ -156,14 +168,7 @@ func Capture(stateDir string) Leftovers {
 		l.Targets = append(l.Targets, Target{File: f, Dir: dir, RunID: runID})
 	}
 	marks, _ := filepath.Glob(filepath.Join(stateDir, thawsDir, "*.json"))
-	for _, p := range marks {
-		m, err := readThaw(p)
-		if err != nil {
-			slog.Warn("vmsnapstate: a pending-thaw marker that cannot be read is left in place", slog.String("file", p), slog.String("err", err.Error()))
-			continue
-		}
-		l.Thaws = append(l.Thaws, m)
-	}
+	l.Thaws = readThaws(marks)
 	return l
 }
 

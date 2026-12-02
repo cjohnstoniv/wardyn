@@ -119,19 +119,29 @@ func TestCapture_ListsOnlyWhatExistsNowGroupedByRun(t *testing.T) {
 	}
 }
 
-func TestRemoveRunThaws_OnlyThatRun(t *testing.T) {
+func TestRunThaws_OnlyThatRun(t *testing.T) {
 	state := t.TempDir()
 	run, other := uuid.New(), uuid.New()
+	var want []string
 	for _, r := range []uuid.UUID{run, run, other} {
-		if _, err := WriteThaw(state, Thaw{RunID: r, SnapshotID: uuid.New(), ContainerID: "c"}); err != nil {
+		p, err := WriteThaw(state, Thaw{RunID: r, SnapshotID: uuid.New(), ContainerID: "c"})
+		if err != nil {
 			t.Fatal(err)
 		}
+		if r == run {
+			want = append(want, p)
+		}
 	}
-	if err := RemoveRunThaws(state, run); err != nil {
-		t.Fatal(err)
+	var got []string
+	for _, m := range RunThaws(state, run) {
+		if m.Thaw.RunID != run || m.StateDir() != state {
+			t.Fatalf("marker %+v, state dir %s", m, m.StateDir())
+		}
+		got = append(got, m.Path)
 	}
-	l := Capture(state)
-	if len(l.Thaws) != 1 || l.Thaws[0].Thaw.RunID != other {
-		t.Fatalf("left = %+v, want only the other run's", l.Thaws)
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("run thaws = %q, want %q", got, want)
 	}
 }
