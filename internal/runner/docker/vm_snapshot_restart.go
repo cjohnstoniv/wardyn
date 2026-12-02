@@ -59,12 +59,14 @@ func (d *Driver) SweepSnapshotTargets(ctx context.Context, left SnapshotLeftover
 }
 
 func (d *Driver) sweepRun(ctx context.Context, runID uuid.UUID, run vmsnapstate.Run) {
-	var open []vmsnapstate.Marker
+	// A thaw not settled at its first try is tried again from that moment, never after the run's targets: a
+	// target's cleanup may wait for its QEMU to exit, and the guest is not left frozen meanwhile.
+	var wg sync.WaitGroup
 	for _, m := range run.Thaws {
 		if err := d.reconcileThaw(ctx, m); err != nil {
 			slog.Warn("docker: a guest an earlier runner process froze for a snapshot may still be frozen; trying again",
 				slog.String("run_id", runID.String()), slog.String("file", m.Path), slog.String("err", err.Error()))
-			open = append(open, m)
+			wg.Go(func() { d.keepThawing(ctx, m) })
 		}
 	}
 	if len(run.Targets) > 0 && d.holdRun(ctx, runID) {
@@ -75,27 +77,86 @@ func (d *Driver) sweepRun(ctx context.Context, runID uuid.UUID, run vmsnapstate.
 		}
 		d.releaseRun(runID)
 	}
-	var wg sync.WaitGroup
-	for _, m := range open {
-		wg.Go(func() { d.keepThawing(ctx, m) })
-	}
 	wg.Wait()
 }
 
-// settleRunThaws reconciles every pending thaw of runID at its teardown and reports whether any is still open:
-// its VM is live or the engine or its guest cannot say, so the run's directory, its qemu-ga socket in it, is
-// kept and keepThawing goes on in the background. A marker goes only once that VM reads thawed or is gone.
+// settleRunThaws settles runID's pending thaws at its teardown and reports whether the run's directory, its
+// qemu-ga socket in it, must stay: a thaw is still open (its VM live, or the engine or the guest cannot say), or
+// a marker of the run cannot be read or listed while its VM may still run. keepSettlingRun then goes on in the
+// background.
 func (d *Driver) settleRunThaws(ctx context.Context, stateDir string, runID uuid.UUID) bool {
-	open := false
-	for _, m := range vmsnapstate.RunThaws(stateDir, runID) {
-		if err := d.reconcileThaw(ctx, m); err != nil {
-			slog.Error("docker: a torn-down VM's guest may still be frozen; its run directory is kept while it is thawed",
-				slog.String("run_id", runID.String()), slog.String("err", err.Error()))
-			open = true
-			go d.keepThawing(context.WithoutCancel(ctx), m)
+	err := d.settleRunThawsOnce(ctx, stateDir, runID)
+	if err == nil {
+		return false
+	}
+	slog.Error("docker: a torn-down VM's guest may still be frozen; its run directory is kept until that is settled",
+		slog.String("run_id", runID.String()), slog.String("err", err.Error()))
+	go d.keepSettlingRun(context.WithoutCancel(ctx), stateDir, runID)
+	return true
+}
+
+// settleRunThawsOnce reconciles each readable marker of runID (reconcileThaw) and answers nil once none is open.
+// A marker it cannot read or decode, or a marker list it cannot read, never leads to a thaw: it is settled only
+// once the run's VM is seen stopped or gone (vmEnded), and then the unreadable markers go.
+func (d *Driver) settleRunThawsOnce(ctx context.Context, stateDir string, runID uuid.UUID) error {
+	marks, bad, err := vmsnapstate.RunThaws(stateDir, runID)
+	var errs []error
+	for _, m := range marks {
+		errs = append(errs, d.reconcileThaw(ctx, m))
+	}
+	if len(bad) > 0 || err != nil {
+		ended, verr := d.vmEnded(ctx, runID)
+		switch {
+		case verr != nil:
+			errs = append(errs, fmt.Errorf("pending-thaw markers that cannot be read (%q, %v), and the VM's state: %w", bad, err, verr))
+		case !ended:
+			errs = append(errs, fmt.Errorf("pending-thaw markers that cannot be read (%q, %v) while the VM may still run", bad, err))
+		default:
+			for _, p := range bad {
+				errs = append(errs, vmsnapstate.RemoveThaw(p))
+			}
 		}
 	}
-	return open
+	return errors.Join(errs...)
+}
+
+// keepSettlingRun tries settleRunThawsOnce again, as keepThawing tries a thaw, until it answers nil or ctx ends.
+func (d *Driver) keepSettlingRun(ctx context.Context, stateDir string, runID uuid.UUID) {
+	key := "run:" + runID.String()
+	if !d.startThawing(key) {
+		return
+	}
+	defer d.stopThawing(key)
+	wait := thawRetryFirst
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		err := d.settleRunThawsOnce(ctx, stateDir, runID)
+		if err == nil {
+			return
+		}
+		slog.Warn("docker: a torn-down VM's pending thaws are not yet settled", slog.String("run_id", runID.String()),
+			slog.String("retry_in", wait.String()), slog.String("err", err.Error()))
+		wait = min(2*wait, thawRetryMax)
+	}
+}
+
+// vmEnded reports whether runID's VM is seen stopped or gone: no container under its name, or one not running.
+// Any running container under the name may be that VM; an engine that cannot say answers an error.
+func (d *Driver) vmEnded(ctx context.Context, runID uuid.UUID) (bool, error) {
+	res, err := d.cli.ContainerInspect(ctx, agentContainerName(runID), client.ContainerInspectOptions{})
+	switch {
+	case isNotFound(err):
+		return true, nil
+	case err != nil:
+		return false, err
+	case res.Container.State == nil:
+		return false, errors.New("the engine did not say whether the VM runs")
+	}
+	return !res.Container.State.Running, nil
 }
 
 // holdRun waits until no cut or pending copy of runID is under way in this process, then holds the run as a
@@ -129,19 +190,10 @@ func (d *Driver) releaseRun(runID uuid.UUID) {
 // tries doubling from thawRetryFirst up to thawRetryMax. Each try holds no run, so it never waits on a cut and
 // never delays another VM. One loop runs per marker in this process; a marker already gone ends it.
 func (d *Driver) keepThawing(ctx context.Context, m vmsnapstate.Marker) {
-	t := d.snaps()
-	t.mu.Lock()
-	if t.thawing[m.Path] {
-		t.mu.Unlock()
+	if !d.startThawing(m.Path) {
 		return
 	}
-	t.thawing[m.Path] = true
-	t.mu.Unlock()
-	defer func() {
-		t.mu.Lock()
-		delete(t.thawing, m.Path)
-		t.mu.Unlock()
-	}()
+	defer d.stopThawing(m.Path)
 	wait := thawRetryFirst
 	for {
 		if _, err := os.Stat(m.Path); errors.Is(err, os.ErrNotExist) {
@@ -208,4 +260,23 @@ func (d *Driver) confirmThawed(dir string) error {
 		}
 		return nil
 	})
+}
+
+// startThawing claims key for one retry loop in this process, reporting false when a loop already holds it.
+func (d *Driver) startThawing(key string) bool {
+	t := d.snaps()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.thawing[key] {
+		return false
+	}
+	t.thawing[key] = true
+	return true
+}
+
+func (d *Driver) stopThawing(key string) {
+	t := d.snaps()
+	t.mu.Lock()
+	delete(t.thawing, key)
+	t.mu.Unlock()
 }

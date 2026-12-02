@@ -133,7 +133,11 @@ func TestRunThaws_OnlyThatRun(t *testing.T) {
 		}
 	}
 	var got []string
-	for _, m := range RunThaws(state, run) {
+	marks, bad, err := RunThaws(state, run)
+	if err != nil || len(bad) != 0 {
+		t.Fatalf("bad %q, err %v", bad, err)
+	}
+	for _, m := range marks {
 		if m.Thaw.RunID != run || m.StateDir() != state {
 			t.Fatalf("marker %+v, state dir %s", m, m.StateDir())
 		}
@@ -143,5 +147,45 @@ func TestRunThaws_OnlyThatRun(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("run thaws = %q, want %q", got, want)
+	}
+}
+
+// A marker of the run that cannot be read, or that is malformed, is reported, never dropped; so is a thaws
+// directory that cannot be listed. Another run's bad marker is not this run's.
+func TestRunThaws_KeepsWhatItCannotDecide(t *testing.T) {
+	state := t.TempDir()
+	run := uuid.New()
+	if marks, bad, err := RunThaws(state, run); marks != nil || bad != nil || err != nil {
+		t.Fatalf("no thaws directory = %+v, %q, %v", marks, bad, err)
+	}
+	if _, err := WriteThaw(state, Thaw{RunID: uuid.New(), SnapshotID: uuid.New(), ContainerID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(state, thawsDir)
+	unreadable := filepath.Join(dir, run.String()+"."+uuid.NewString()+".json")
+	if err := os.Mkdir(unreadable, 0o700); err != nil { // reading it fails for every user, root included
+		t.Fatal(err)
+	}
+	malformed := filepath.Join(dir, run.String()+"."+uuid.NewString()+".json")
+	if err := os.WriteFile(malformed, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, uuid.NewString()+"."+uuid.NewString()+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marks, bad, err := RunThaws(state, run)
+	slices.Sort(bad)
+	want := []string{unreadable, malformed}
+	slices.Sort(want)
+	if len(marks) != 0 || !slices.Equal(bad, want) || err != nil {
+		t.Fatalf("marks %+v, bad %q, err %v; want bad %q", marks, bad, err, want)
+	}
+
+	notDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(notDir, thawsDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RunThaws(notDir, run); err == nil {
+		t.Fatal("a thaws directory that cannot be listed answered no error")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -95,10 +96,32 @@ func RemoveThaw(path string) error {
 	return nil
 }
 
-// RunThaws is every readable marker of runID, at the run's teardown; one it cannot read is logged and left.
-func RunThaws(stateDir string, runID uuid.UUID) []Marker {
-	paths, _ := filepath.Glob(filepath.Join(stateDir, thawsDir, runID.String()+".*.json"))
-	return readThaws(paths)
+// RunThaws is runID's markers, at the run's teardown. A marker of the run that cannot be read or decoded is in
+// bad, never guessed at, and err is a failure to list the markers at all: either leaves undecided whether that
+// run's guest has a pending thaw.
+func RunThaws(stateDir string, runID uuid.UUID) (marks []Marker, bad []string, err error) {
+	dir := filepath.Join(stateDir, thawsDir)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, runID.String()+".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		m, rerr := readThaw(p)
+		if rerr != nil {
+			bad = append(bad, p)
+			continue
+		}
+		marks = append(marks, m)
+	}
+	return marks, bad, nil
 }
 
 func readThaws(paths []string) []Marker {

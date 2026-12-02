@@ -332,7 +332,7 @@ func TestSnapshot_LiveThawUnconfirmedKeepsTheMarker(t *testing.T) {
 		if _, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: id}); err != nil {
 			t.Fatal(err)
 		}
-		marks := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID)
+		marks, _, _ := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID)
 		if !r.isFrozen(r.qgaPath(spec.RunID)) || len(marks) != 1 || marks[0].Thaw.SnapshotID != id {
 			t.Fatalf("%s: frozen %v, markers %+v", how, r.isFrozen(r.qgaPath(spec.RunID)), marks)
 		}
@@ -440,7 +440,116 @@ func TestSnapshot_RefusedFreezeLeavesNoMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.setQGAAnswer(nil)
-	if marks := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID); len(marks) != 0 || r.isFrozen(r.qgaPath(spec.RunID)) {
+	if marks, bad, err := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID); len(marks)+len(bad) != 0 || err != nil || r.isFrozen(r.qgaPath(spec.RunID)) {
 		t.Fatalf("markers %+v, frozen %v", marks, r.isFrozen(r.qgaPath(spec.RunID)))
+	}
+}
+
+// TestSnapshot_SweepThawsBeforeAStuckTargetClears: a runner lost between a cut's target and its thaw leaves both
+// in one run. The target's job will not end, so its cleanup waits for the QEMU to exit; the thaw, not settled at
+// its first try, is tried again meanwhile, and the guest thaws while the VM runs and the target is still there.
+func TestSnapshot_SweepThawsBeforeAStuckTargetClears(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 300*time.Millisecond)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	spec, sb := r.boot(t, nil)
+	id := uuid.New()
+	target := r.target(spec.RunID, id)
+	if err := os.WriteFile(target, []byte("backing="+qemu.BaseDir+"/"+qemu.RootFS), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.qmp.set(func(q *snapQMP) { q.jobs[qemu.SnapshotNode(id)], q.runFor, q.stuck = "running", 1<<30, true })
+	r.setFrozen(r.qgaPath(spec.RunID), true)
+	mark, err := vmsnapstate.WriteThaw(r.vc.StateDir, vmsnapstate.Thaw{RunID: spec.RunID, SnapshotID: id, ContainerID: sb.Ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := false
+	r.setQGAAnswer(func(_ int, cmd string) (time.Duration, bool, bool) {
+		if cmd == "guest-fsfreeze-status" && !refused {
+			refused = true
+			return 0, false, true
+		}
+		return 0, false, false
+	})
+	d2, left := r.restarted(t)
+	done := make(chan struct{})
+	go func() { d2.SweepSnapshotTargets(ctx, left); close(done) }()
+	waitFor(t, func() bool { return !r.isFrozen(r.qgaPath(spec.RunID)) && !exists(mark) })
+	r.f.mu.Lock()
+	c := r.f.containers[sb.Ref]
+	running := c != nil && !c.removed && c.state != nil && c.state.Running
+	r.f.mu.Unlock()
+	select {
+	case <-done:
+		t.Fatal("the sweep finished while the target's job had not ended and its QEMU ran")
+	default:
+	}
+	if !running || !exists(target) {
+		t.Fatalf("thawed with the VM running %v and the target still there %v; want both", running, exists(target))
+	}
+	r.f.mu.Lock()
+	r.f.containers[sb.Ref].state = &container.State{Status: "exited"}
+	r.f.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep did not finish after the QEMU exited")
+	}
+	r.setQGAAnswer(nil)
+	r.qmp.set(func(q *snapQMP) { q.stuck = false })
+	if exists(target) {
+		t.Fatal("the target outlived its QEMU")
+	}
+}
+
+// TestSnapshot_TeardownKeepsTheRunWhileAMarkerCannotBeRead: a teardown whose ContainerRemove failed, with a marker
+// of the run it cannot read or decode, never thaws from it and keeps the run directory, its qemu-ga socket in it,
+// while that VM runs. Once the VM is seen stopped, the marker goes.
+func TestSnapshot_TeardownKeepsTheRunWhileAMarkerCannotBeRead(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	for _, how := range []string{"unreadable", "malformed"} {
+		spec, sb := r.boot(t, nil)
+		r.setFrozen(r.qgaPath(spec.RunID), true)
+		dir := filepath.Join(r.vc.StateDir, "thaws")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		bad := filepath.Join(dir, spec.RunID.String()+"."+uuid.NewString()+".json")
+		var err error
+		if how == "unreadable" {
+			err = os.Mkdir(bad, 0o700) // reading it fails for every user, root included
+		} else {
+			err = os.WriteFile(bad, []byte(`{"run_id": "`+spec.RunID.String()+`", "container_id": `), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		thaws := r.qgaCount("guest-fsfreeze-thaw")
+		r.f.mu.Lock()
+		r.f.failRemove = map[string]int{sb.Ref: 1}
+		r.f.mu.Unlock()
+		if err := r.d.teardown(ctx, sb.Ref); err == nil {
+			t.Fatalf("%s: teardown with a failed removal answered success", how)
+		}
+		if !exists(bad) || !exists(r.qgaPath(spec.RunID)) || r.qgaCount("guest-fsfreeze-thaw") != thaws {
+			t.Fatalf("%s: marker kept %v, qemu-ga socket kept %v, thaws sent %d", how, exists(bad), exists(r.qgaPath(spec.RunID)),
+				r.qgaCount("guest-fsfreeze-thaw")-thaws)
+		}
+		time.Sleep(5 * thawRetryMax / 2)
+		if !exists(bad) || !exists(r.qgaPath(spec.RunID)) {
+			t.Fatalf("%s: the marker or the socket went while the VM ran", how)
+		}
+		r.f.mu.Lock()
+		r.f.containers[sb.Ref].state = &container.State{Status: "exited"}
+		r.f.mu.Unlock()
+		waitFor(t, func() bool { return !exists(bad) })
+		if r.qgaCount("guest-fsfreeze-thaw") != thaws {
+			t.Fatalf("%s: a thaw was sent from a marker that could not be read", how)
+		}
 	}
 }

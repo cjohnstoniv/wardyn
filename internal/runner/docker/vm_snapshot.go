@@ -88,7 +88,7 @@ type snapTable struct {
 	tombs     map[uuid.UUID]bool
 	committed map[uuid.UUID]runner.SnapshotLayer
 	runs      map[uuid.UUID]bool
-	// thawing is the pending-thaw markers a keepThawing loop is working on.
+	// thawing is the markers (and torn-down runs) a keepThawing (or keepSettlingRun) loop is working on.
 	thawing map[string]bool
 }
 
