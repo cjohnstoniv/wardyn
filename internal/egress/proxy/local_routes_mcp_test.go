@@ -44,7 +44,7 @@ func TestMCPProxyServesNoLocalRoutes(t *testing.T) {
 		{http.MethodPost, routeMCPRelay + "tok"},
 	}
 	for _, mcp := range []bool{true, false} {
-		extra := `,"vm":true`
+		extra := `,"vm":true,"run_inputs":true`
 		if mcp {
 			extra = `,"control_plane_audience":"wardyn-mcp-sandbox","mcp_relay_inbound":{"listen":"10.77.0.5:3130","token_sha256":"` + mcpRelayDigest + `","upstream":"10.88.0.3:8765"}`
 		}

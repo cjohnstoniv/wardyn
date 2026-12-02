@@ -79,6 +79,8 @@ var proxySettingOfField = map[string]string{
 	"ProviderModels": ProxySettingProviderModels,
 	// Dropped, the run's proxy does not meter the routes a provider declared, so their calls go uncounted.
 	"InferencePaths": ProxySettingInferencePaths,
+	// Dropped, the run's proxy has no run-inputs route and the task starts without its inputs.
+	"RunInputs": ProxySettingRunInputs,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.

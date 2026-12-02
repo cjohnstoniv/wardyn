@@ -188,6 +188,10 @@ func TestConformanceK8s(t *testing.T) {
 		testRunService(t, r, agentImage)
 	})
 
+	t.Run("RunInputsVolume", func(t *testing.T) { testRunInputsVolume(t, r, agentImage) })
+
+	t.Run("RunInputsStaged", func(t *testing.T) { testRunInputsStaged(t, r, os.Getenv("WARDYN_TEST_K8S_INPUTS_IMAGE")) })
+
 	t.Run("LiveProxyNarrow", func(t *testing.T) {
 		liveProxyNarrow(t, r, cs, ns, agentImage)
 	})

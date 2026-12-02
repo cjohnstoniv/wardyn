@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,14 +34,51 @@ import (
 // refuses a run that sets one a runner does not name, so a runner that dropped them would refuse
 // those runs on every version.
 func TestRunnerRuntimeAdvertisesEveryProxySetting(t *testing.T) {
-	if got := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64"}).ProxySettings; !slices.Equal(got, runnerwire.ProxySettings) {
+	canonical := runtimeExtras{noPosture: true, arch: "amd64", runInputsImage: func() string { return releaseProxyImage() }}
+	withBuild := func(t *testing.T) {
+		old := buildVersion
+		buildVersion = func() string { return "0.11.0" }
+		t.Cleanup(func() { buildVersion = old })
+	}
+	withBuild(t)
+	if got := composedCaps(t, canonical).ProxySettings; !slices.Equal(got, runnerwire.ProxySettings) {
 		t.Fatalf("caps advertise proxy settings %v, want %v", got, runnerwire.ProxySettings)
 	}
 	// The Docker runtime relays a laptop local model (#2957), and says so; the org sends one to no
 	// runner that does not.
 	want := append(slices.Clone(runnerwire.ProxySettings), runnerwire.ProxySettingLocalModelRelay)
-	if got := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64", localModelRelay: true}).ProxySettings; !slices.Equal(got, want) {
+	canonical.localModelRelay = true
+	if got := composedCaps(t, canonical).ProxySettings; !slices.Equal(got, want) {
 		t.Fatalf("with the local model relay, caps advertise proxy settings %v, want %v", got, want)
+	}
+}
+
+// The runner names run_inputs, and staging, only while the proxy image its next sidecar starts on is exactly this
+// build's own: a mirror, a digest pin, a dev build or no image at all names neither.
+func TestRunnerRuntimeAdvertisesRunInputsOnlyOnTheCanonicalProxyImage(t *testing.T) {
+	old := buildVersion
+	buildVersion = func() string { return "0.11.0" }
+	t.Cleanup(func() { buildVersion = old })
+	has := func(c runnerwire.Caps) bool {
+		return slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs)
+	}
+	for name, tc := range map[string]struct {
+		image func() string
+		want  bool
+	}{
+		"the release image": {func() string { return releaseProxyImage() }, true},
+		"a mirror":          {func() string { return "registry.example/wardyn-proxy:0.11.0" }, false},
+		"a digest pin":      {func() string { return releaseProxyImage() + "@sha256:" + strings.Repeat("a", 64) }, false},
+		"no image reader":   {nil, false},
+	} {
+		caps := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64", runInputsImage: tc.image})
+		if has(caps) != tc.want {
+			t.Errorf("%s: run_inputs advertised = %v, want %v", name, has(caps), tc.want)
+		}
+		// The stage_inputs call needs the dispatcher's own support too, which a bare fake has not: never true here.
+		if caps.StageInputs {
+			t.Errorf("%s: stage_inputs advertised by a substrate that cannot stage", name)
+		}
 	}
 }
 

@@ -122,6 +122,7 @@ func newProxy(opts Options) *Proxy {
 		noNetwork:            opts.NoNetwork,
 		canonicalPushRepos:   opts.CanonicalPushRepos,
 		pushHoldRemovals:     opts.PushHoldRemovals,
+		runInputs:            opts.RunInputs,
 		attribution:          opts.Attribution,
 		gatewayVendor:        gatewayVendor,
 		channelHosts:         compileChannelHosts(opts.LLMChannelHosts),

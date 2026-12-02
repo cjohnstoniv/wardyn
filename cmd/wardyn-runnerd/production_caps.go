@@ -110,7 +110,9 @@ func (c *capsReporter) send(ctx context.Context, peer *runnerwire.Peer, reprobe,
 	}
 	caps.Capacity, caps.BYOISelftest, caps.Retire, caps.Resident = c.capacity(ctx), c.dispatcher.Selftests(), true, c.dispatcher.Residents()
 	caps.ViaOrgADO = true
-	caps.ProxySettings, caps.AllowedRoots, caps.LocalModelPorts = c.extra.proxySettings(), c.extra.driveRoots, c.extra.localModelPorts
+	matchesBuild := c.extra.effectiveProxyMatchesBuild() // one read of the image for both run-inputs bits
+	caps.ProxySettings, caps.AllowedRoots, caps.LocalModelPorts = c.extra.proxySettings(matchesBuild), c.extra.driveRoots, c.extra.localModelPorts
+	caps.StageInputs = c.dispatcher.StagesInputs() && matchesBuild
 	caps.LinuxVM, caps.WindowsVM, caps.MacOSVM, caps.LocalAttach = c.extra.linuxVM, c.extra.windowsVM, c.extra.macOSVM.current(), c.hasLocal
 	caps.LocalWindow = c.hasLocal && c.extra.linuxVM != nil
 	_, snapshots := c.sub.(runner.Snapshotter)
@@ -159,7 +161,7 @@ func (c *capsReporter) resendRelay(ctx context.Context) {
 }
 
 // netPolChanged is the Kubernetes driver's hook after a canary re-check changed its verdict, or the time
-// of the check behind it. It only marks the change, so the re-check loop never waits on the network;
+// of the check behind it; the proxy image followed to another release marks the same way (proxyImageSetter). It only marks the change, so the re-check loop never waits on the network;
 // marks made before resendNetPol takes one are sent as one.
 func (c *capsReporter) netPolChanged() {
 	select {
@@ -181,7 +183,7 @@ func (c *capsReporter) resendNetPol(ctx context.Context) {
 		c.dirty.Store(true)
 		if peer := c.online.Load(); peer != nil {
 			if err := c.send(ctx, peer, false, true); err != nil {
-				slog.WarnContext(ctx, "runner caps after a NetworkPolicy verdict change failed", "error", err)
+				slog.WarnContext(ctx, "runner caps after a NetworkPolicy verdict or proxy image change failed", "error", err)
 			}
 		}
 	}

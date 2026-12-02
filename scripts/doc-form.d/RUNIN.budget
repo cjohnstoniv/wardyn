@@ -1,2 +1,2 @@
 # Prose-word budgets (scripts/doc-form.sh): path=N share=S. N is the measured prose words of each new page, so growth fails.
-docs/operations/run-inputs.md=905 share=15 # 905 measured; earlier 886: the switch, the flow, where the files are, limits, support, erasure and the downgrade procedure
+docs/operations/run-inputs.md=1016 share=15 # 1016 measured (+15: the pooled krun row); earlier 1001 (+96: inputs on Kubernetes and runners, the memory volume, and run_move_inputs); earlier: 905 measured; earlier 886: the switch, the flow, where the files are, limits, support, erasure and the downgrade procedure

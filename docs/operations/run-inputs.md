@@ -3,7 +3,7 @@
 # Run inputs: give a run a file by reference
 
 - Upload bytes once, name them in `POST /runs`, and the task reads them as files before it starts. A run's input is then not held to the task's 32,000-character cap.
-- Docker sandboxes on this server are supported. Kubernetes sandboxes and registered runners are not yet.
+- Docker and Kubernetes sandboxes, on this server or on a registered runner that supports them, take inputs. Other placements do not.
 
 ## Turn it on
 
@@ -21,12 +21,16 @@ From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CL
 
 | Fact | Value |
 |---|---|
-| Folder | `/dev/shm/wardyn-inputs-<run id>`, memory-backed, mode `0700` |
+| Folder | `/run/wardyn-inputs/<run id>`, in a memory volume made for the run, mode `0700` |
 | Files | named by input id, mode `0400`, checked against their size and sha256 |
 | Gone | with the sandbox; no copy is kept on the work folder or the drive |
-| Staged by | the server, before the task's first process starts, through the run's own proxy |
+| Staged by | the server (or the runner, on its call), before the task's first process starts, through the run's own proxy |
 
-The image needs `/bin/sh`, `curl` and `sha256sum`, and the sandbox needs a memory-backed `/dev/shm` of at least the inputs' size. A BYOI image is staged after its selftest. If staging fails the run ends `FAILED` before the task, and its sentence names the step.
+- The image needs `/bin/sh`, `curl` and `sha256sum`.
+- The sandbox gets a memory volume of the inputs' size plus 1 MiB at `/run/wardyn-inputs`: tmpfs with `noexec` on Docker, an in-memory `emptyDir` on Kubernetes.
+- A registered runner takes the run only if it advertises `stage_inputs` and its proxy image is exactly this release's own. Others are not offered it.
+- A BYOI image is staged after its selftest. A failed staging ends the run `FAILED` before the task, and its sentence names the step.
+- A run with inputs cannot be moved: `409` `run_move_inputs`.
 
 ## Limits
 
@@ -43,13 +47,15 @@ The image needs `/bin/sh`, `curl` and `sha256sum`, and the sandbox needs a memor
 | Placement | Supported |
 |---|---|
 | Docker container sandbox on this server, stock or BYOI image | yes |
-| Kubernetes sandbox on this server | not yet: `422` `run_inputs_substrate_unsupported` |
-| Registered runners | not yet: `422` `run_input_unsupported` |
+| Kubernetes sandbox on this server | yes |
+| Registered runner that advertises `stage_inputs` | yes |
+| Registered runner without it, a substrate this server does not know | no: `422` `run_inputs_substrate_unsupported`, or `422` `placement_capability` from a pool or a named runner |
 | Linux, macOS and Windows VMs, interactive runs, runs with no task, krun | no: `422` `run_input_unsupported` |
+| Pooled run, member resolving its class to krun | skipped; `422` `placement_capability` when none is left |
 | Repeating schedules | no: `422` `run_input_unsupported` |
 | Workloads and templates | no: a document naming `inputs` is refused, as it is for any field not saved with a template |
 
-A pool that could place the run on a registered runner or on Kubernetes refuses it too. Create and preflight give the same answer, whichever target the run would hash to.
+A pool places the run on a member that stages inputs and refuses it when none does. Create and preflight give the same answer, whichever target the run would hash to.
 
 ## Who can read it
 
@@ -95,6 +101,7 @@ A staged or ended run is safe on the older release, because no release starts a 
 | `run_input_name_duplicate` | two inputs share a name |
 | `run_input_unavailable` | an input is not yours, is used by a run, or has expired; the answer is the same for an unknown id |
 | `run_input_unsupported`, `run_inputs_substrate_unsupported` | the placement cannot take inputs |
+| `run_move_inputs` | a move of a run that has inputs (`409`) |
 
 ## Why the task stays capped
 

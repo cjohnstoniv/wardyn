@@ -1,7 +1,7 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package api
+package runner
 
 import (
 	"crypto/sha256"
@@ -17,7 +17,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// scriptRun is one run of stageInputsScript with a temp directory standing in for /dev/shm and a fake curl that
+// scriptRun is one run of stageInputsScript with a temp directory standing in for /run/wardyn-inputs and a fake curl that
 // serves the manifest and the bytes from a directory.
 type scriptRun struct {
 	t     *testing.T
@@ -41,7 +41,7 @@ func newScriptRun(t *testing.T) *scriptRun {
 		}
 	}
 	fake := "#!/bin/sh\nfor a; do u=$a; done\ncase $u in\n*/run-inputs/*/*) cat \"$SRV/${u##*/}\" ;;\n" +
-		"*) cat \"$SRV/manifest\"\n   if [ -n \"$PLANT\" ]; then ln -s /nonexistent \"$SHM/wardyn-inputs-$RUN/.$PLANT.part\"; fi ;;\nesac\n"
+		"*) cat \"$SRV/manifest\"\n   if [ -n \"$PLANT\" ]; then ln -s /nonexistent \"$SHM/$RUN/.$PLANT.part\"; fi ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(base, "bin", "curl"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func (r *scriptRun) exec(manifest string, count int) (int, string) {
 	if err := os.WriteFile(filepath.Join(r.srv, "manifest"), []byte(manifest), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
-	script := strings.ReplaceAll(stageInputsScript, "/dev/shm", r.shm)
+	script := strings.ReplaceAll(stageInputsScript, InputsMount, r.shm)
 	script = strings.Replace(script, "grep -q '^[^ ]* "+r.shm+" tmpfs ' /proc/mounts || exit 11", "true", 1)
 	if strings.Contains(script, "/proc/mounts") {
 		r.t.Fatal("the mounts check was not substituted")
@@ -93,7 +93,7 @@ func (r *scriptRun) exec(manifest string, count int) (int, string) {
 	return 0, string(out)
 }
 
-func (r *scriptRun) dir() string { return filepath.Join(r.shm, "wardyn-inputs-"+r.run) }
+func (r *scriptRun) dir() string { return filepath.Join(r.shm, r.run) }
 
 func TestStageInputsScript_Success(t *testing.T) {
 	r := newScriptRun(t)

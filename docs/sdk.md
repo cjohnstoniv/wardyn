@@ -1317,7 +1317,7 @@ start.
 | `run_input_not_found` | `404`: no such unbound input of yours. |
 | `run_input_invalid` / `run_input_name_duplicate` | `422`: more than four inputs, a repeated id or over 16 MiB together; or two inputs with one name. |
 | `run_input_unavailable` | `422`: an input is not yours, is already used by a run, or has expired. An unknown id gets the same answer. |
-| `run_input_unsupported` / `run_inputs_substrate_unsupported` | `422`: inputs reach a background run's task in a container sandbox on this server only; a Kubernetes sandbox and a registered runner are not yet supported. |
+| `run_input_unsupported` / `run_inputs_substrate_unsupported` | `422`: inputs reach a background run's task in a Docker or Kubernetes sandbox, on this server or on a runner that supports them; any other placement is refused. |
 | `run_service_shape` | `422`: `service` rides a run that is not a background run of a command: it needs `experience` `background` and `workload` kind `command`. A VM `machine_kind` is `request_field_unavailable`. |
 | `run_containers_invalid` | `400`: a `containers` entry is malformed; `field` names it (`containers[i].name`, `.image`, `.command`, `.ports` or `.resources`). An image is one ref of at most 256 bytes pinned by digest, a name is not `agent` and does not start with `wardyn-` or `stage-`, ports are 1024 to 65535 and used once, and each container sets `cpu_millis` (1 to 1048576) and `memory_mib` (1 to 16777216). At most 4. A VM `machine_kind` is `request_field_unavailable`. |
 | `run_containers_over_budget` | `422`: an extra container does not fit what is left of the run's size, or the extras leave the agent less than 250 millicores or 256 MiB of it. |
@@ -1665,6 +1665,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_harness_login` | `409` on `POST /runs/{id}/move`: a run someone signed in to a harness inside does not move. |
 | `move_machine_kind_unsupported` | `409` on `POST /runs/{id}/move`: a macOS, Linux VM or Windows VM run. |
 | `move_gpu` | `409` on `POST /runs/{id}/move`: a run with a GPU does not move. |
+| `run_move_inputs` | `409` on `POST /runs/{id}/move`: a run with inputs does not move; they are in memory in its sandbox. |
 | `move_spec_unrecorded` | `409` on `POST /runs/{id}/move`: the run has no recorded sandbox spec. |
 | `move_pause_refused` | `409` on `POST /runs/{id}/move`, and a failed move's reason: the run cannot be stopped, or its pause's revoke is not complete. |
 | `move_locally_contained` | `409` on `POST /runs/{id}/move`, and a failed move's reason: the run is held contained on its runner. |

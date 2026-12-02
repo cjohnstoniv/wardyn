@@ -198,6 +198,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.netPolRefusal(ns); err != nil { // the canary's live verdict; running sandboxes are untouched
 		return runner.Sandbox{}, err
 	}
+	if err := d.checkRunInputsImage(spec); err != nil { // before anything exists
+		return runner.Sandbox{}, err
+	}
 
 	// (1) Preflight: fail closed BEFORE creating anything.
 	runtimeClassName, runtimeHandler, enforced, err := d.createPreflight(ctx, spec)
@@ -413,6 +416,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	keptWork := slices.ContainsFunc(spec.Drives, func(d types.DriveMount) bool { return d.Target == scratchWorkPath })
 	scratchVols, scratchMounts := ephemeralScratchVolumes(spec.Resources.DiskMiB, keptWork)
 	addMainContainerVolumes(agentPod, scratchVols, scratchMounts)
+	addInputsVolume(agentPod, spec.InputBytes)
 	// Managed files, read-only off the Secret, in the pod's filesystem before
 	// any container starts, so there's no window where the agent runs without them.
 	managedVols, managedMounts := managedFileVolumes(spec.RunID, spec.ManagedFiles)
@@ -529,21 +533,6 @@ func ownedByPod(owner *corev1.Pod) []metav1.OwnerReference {
 		return nil
 	}
 	return []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: owner.Name, UID: owner.UID}}
-}
-
-// addMainContainerVolumes attaches vols to pod and mounts them on the MAIN
-// container only (not an omission: exec.go copies the main container's
-// mounts onto the ephemeral container the agent actually runs in).
-func addMainContainerVolumes(pod *corev1.Pod, vols []corev1.Volume, mounts []corev1.VolumeMount) {
-	if len(vols) == 0 {
-		return
-	}
-	pod.Spec.Volumes = append(pod.Spec.Volumes, vols...)
-	for i := range pod.Spec.Containers {
-		if pod.Spec.Containers[i].Name == mainContainerName {
-			pod.Spec.Containers[i].VolumeMounts = append(pod.Spec.Containers[i].VolumeMounts, mounts...)
-		}
-	}
 }
 
 // waitContainerRunning polls podName until its named container reports

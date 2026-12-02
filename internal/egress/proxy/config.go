@@ -347,6 +347,9 @@ type Config struct {
 	// only for a run with review paths; false judges only what a push
 	// introduces.
 	PushHoldRemovals bool `json:"push_hold_removals,omitempty"`
+	// RunInputs has the proxy serve the run's inputs on routeRunInputs, which the staging before the task
+	// reads. Set only for a run created with inputs; unset, the route answers 404, so a run with none has no such door.
+	RunInputs bool `json:"run_inputs,omitempty"`
 	// VM marks a run whose only client is wardyn-vmnet, the network relay of a
 	// desktop VM (vmnet_flows.go): the port rule is on whatever PortRule says,
 	// and vmnet's two-stage CONNECT and refusal reports are honoured. Set only

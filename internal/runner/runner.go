@@ -128,6 +128,11 @@ type SandboxSpec struct {
 	// tmpfs only the person's uid can open, gone with the container. Set only
 	// with WARDYN_DESKTOP_SIGNINS=on, on a run whose policy declares a desktop.
 	DesktopSignins bool `json:"desktop_signins,omitempty"`
+	// InputBytes is the total size of the run's inputs (run inputs by reference), 0 for a run with none. The substrate
+	// mounts a memory-backed volume of that size, plus a manifest's share, at InputsMount, for the staging before the
+	// task to write into. Omitted when 0, so a runner that predates it gets the bytes it always did; the org sends a
+	// nonzero value only to a runner whose caps carry StageInputs.
+	InputBytes int64 `json:"input_bytes,omitempty"`
 	// ExecOutput, non-nil, receives a copy of the agent exec's combined
 	// stdout/stderr (GET /runs/{id}/output). Its Write must never block or
 	// fail: the driver drains the exec through it. A writer that also
@@ -251,6 +256,7 @@ type ProxyConfig struct {
 	ScrubResponses       bool                      // replace proxy-held credentials in relayed responses (proxy.Config.ScrubResponses)
 	CanonicalPushRepos   bool                      // one held-push key per github.com repository spelling (proxy.Config.CanonicalPushRepos)
 	PushHoldRemovals     bool                      `json:"push_hold_removals,omitempty"` // hold a push that removes a review path (proxy.Config.PushHoldRemovals)
+	RunInputs            bool                      `json:"run_inputs,omitempty"`         // serve the run's inputs on the brokered route (proxy.Config.RunInputs); set when the run has any
 	Attribution          *policyref.Ref            // the policy named in a policy-decided refusal; nil when none
 	PushRuleSets         []types.PushRuleSet       // push content rules per SCM entry (provider+org); proxy.Config.PushRuleSets
 	PushRuleBase         *types.PushRulesSpec      // the run's push rules after the ceiling, for an entry with no set; proxy.Config.PushRuleBase
@@ -679,6 +685,13 @@ var ErrNotRunnerSandbox = errors.New("runner: not a sandbox this runner created"
 // its output and exit stay off the run, and it spends no task generation.
 type Selftester interface {
 	Selftest(ctx context.Context, ref string) (int, error)
+}
+
+// InputStager is an OPTIONAL Runner capability: stage a run's inputs into its sandbox before its task
+// (stage_inputs.go). Only the orchestrator and the remote substrate implement it; any other substrate is staged
+// by StageViaExecStream through its own ExecStream.
+type InputStager interface {
+	StageInputs(ctx context.Context, ref string, runID uuid.UUID, count int) (int, error)
 }
 
 // ErrSelftestUnsupported is Selftester's answer from a router whose substrate

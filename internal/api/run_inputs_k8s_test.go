@@ -3,8 +3,9 @@
 
 package api
 
-// A run with inputs is refused where the server cannot stage them yet: the Kubernetes substrate (its runner takes one
-// exec per sandbox) and a registered runner. The refusal covers an explicit choice, an implicit one and a pool.
+// A run with inputs is placed by capability: Docker and Kubernetes substrates on this server stage them, a pool is
+// judged candidate by candidate by placement (run_inputs_placement_test.go), and any other or unknown substrate is
+// refused. The gate covers an explicit choice and an implicit one.
 
 import (
 	"context"
@@ -52,15 +53,17 @@ func TestRunInputsPlacementRefusal(t *testing.T) {
 		place  runPlacement
 		want   string
 	}{
-		"a runner named k8s":              {k8sNamed{&fakeRunner{}}, runPlacement{}, reasonRunInputsSubstrate},
-		"an implicit route to k8s":        {routedTo{&fakeRunner{}, "k8s"}, runPlacement{}, reasonRunInputsSubstrate},
+		"a runner named k8s":              {k8sNamed{&fakeRunner{}}, runPlacement{}, ""},
+		"an implicit route to k8s":        {routedTo{&fakeRunner{}, "k8s"}, runPlacement{}, ""},
 		"an implicit route to docker":     {routedTo{&fakeRunner{}, "docker"}, runPlacement{}, ""},
+		"an implicit route to localtmux":  {routedTo{&fakeRunner{}, "localtmux"}, runPlacement{}, reasonRunInputsSubstrate},
+		"a substrate that names nothing":  {routedTo{&fakeRunner{}, "x"}, runPlacement{}, reasonRunInputsSubstrate},
 		"a runner named docker":           {dockerNamed{&fakeRunner{}}, runPlacement{}, ""},
 		"a runner with an unknown name":   {&fakeRunner{}, runPlacement{}, reasonRunInputsSubstrate},
 		"an implicit route to an unknown": {routedTo{&fakeRunner{}, "mystery"}, runPlacement{}, reasonRunInputsSubstrate},
-		"a pool with an unknown executor": {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", executor: "mystery"}), reasonRunInputsSubstrate},
-		"a pool with a k8s target":        {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", executor: "k8s"}), reasonRunInputsSubstrate},
-		"a pool with a registered runner": {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", runnerID: &reg}), reasonRunInputUnsupported},
+		"a pool with an unknown executor": {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", executor: "mystery"}), ""},
+		"a pool with a k8s target":        {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", executor: "k8s"}), ""},
+		"a pool with a registered runner": {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", runnerID: &reg}), ""},
 		"a pool of docker only":           {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -112,7 +115,8 @@ func TestSubstrateStagesInputs_UnknownRefusesAndPinnedExecutorDecides(t *testing
 		"the namer names nothing":                   {byExecutor{&fakeRunner{}, "", nil, nil}, "", false},
 		"an executor of this deployment is unknown": {byExecutor{&fakeRunner{}, "docker", map[string]string{}, nil}, "missing", false},
 		"aggregate k8s, pinned docker":              {byExecutor{&fakeRunner{}, "k8s", map[string]string{"d": "docker"}, nil}, "d", true},
-		"aggregate docker, pinned k8s":              {byExecutor{&fakeRunner{}, "docker", map[string]string{"k": "k8s"}, nil}, "k", false},
+		"aggregate docker, pinned k8s":              {byExecutor{&fakeRunner{}, "docker", map[string]string{"k": "k8s"}, nil}, "k", true},
+		"aggregate docker, pinned to an unlisted":   {byExecutor{&fakeRunner{}, "docker", map[string]string{"u": "localtmux"}, nil}, "u", false},
 		"aggregate docker, nothing pinned":          {byExecutor{&fakeRunner{}, "docker", nil, nil}, "", true},
 		"a name that is not an allowed substrate":   {byExecutor{&fakeRunner{}, "mystery", nil, nil}, "", false},
 		"a plain runner of unknown name":            {&fakeRunner{}, "", false},

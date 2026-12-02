@@ -97,7 +97,7 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 				return
 			}
 		}
-		if !s.stageRunInputs(ctx, run, ref) {
+		if !s.stageRunInputs(ctx, run, ref, execution) {
 			return
 		}
 		argv := agentTaskArgv(run, harnesses)

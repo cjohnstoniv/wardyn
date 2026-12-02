@@ -172,7 +172,7 @@ func (d *Driver) createWinVM(ctx context.Context, spec runner.SandboxSpec) (runn
 		}
 		return runner.Sandbox{}, err
 	}
-	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, false, infoRes.Info.ServerVersion)
+	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, "", false, infoRes.Info.ServerVersion)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}

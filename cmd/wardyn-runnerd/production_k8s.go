@@ -110,6 +110,7 @@ func k8sRunnerHooks(ctx context.Context, identity runneridentity.Identity, state
 	drv, err = k8s.NewRunner(substrate.Deps{ProxyImage: opts.proxyImage, ConfinementRuntimes: env.confinement, Record: record}, func(c *k8s.Config) {
 		c.Namespaces = opts.runsNamespaces
 		c.RunnerID = runnerID
+		c.RunInputsProxyOK = runInputsProxyImage
 		c.Drives = env.drives
 		c.ControlPlaneRelay = relay.Ensure
 		c.RunnerdPeer = &k8s.RunnerdPeer{Namespace: ownNS, PodLabels: env.podSelector, RelayPort: env.relayPort, SinkPort: env.sink}
@@ -177,6 +178,8 @@ func k8sRunnerHooks(ctx context.Context, identity runneridentity.Identity, state
 		drives:         env.drives,
 		workloadStatus: workloads.statusFunc(),
 		netPolWatch:    drv.OnNetPolChange,
+		// A k8s runner's sidecars all start on the image it was served with: it follows no organisation's.
+		runInputsImage: func() string { return opts.proxyImage },
 	})
 	if err != nil {
 		return runnerRuntime{}, errors.Join(err, relay.Close(), sink.Close(), drv.Close())

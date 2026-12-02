@@ -164,6 +164,7 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 		return runPlacement{}, refusal
 	}
 	demand.holdRunnerCapacity = !capped && !f.promoted
+	demand.orgBarrier = org.Barrier
 	if demand.requireRecording, refusal = s.poolRecordingDemand(org, row.Pool); refusal != nil {
 		return runPlacement{}, refusal
 	}
@@ -855,10 +856,15 @@ type placementDemand struct {
 	reqCC    types.ConfinementClass
 	reqCCOK  bool // false: the request's class did not parse, and the confinement step answers it
 	baseline composer.Baseline
+	// orgBarrier is the organisation's default barrier (runner_pool_org_defaults): the class an untouched launch
+	// gets is chosen with it, so a class the run never asked for is not held to a candidate's runtime.
+	orgBarrier types.ConfinementClass
 	// cpu, mem and disk are what the run reserves on its runner; 0 is not known yet.
 	cpu, mem, disk int64
 	// holdRunnerCapacity refuses a runner with no room for the run now (fitRefusal).
 	holdRunnerCapacity bool
+	// inputs: the run names inputs, which a target takes only when it stages them (TargetFacts.StagesInputs).
+	inputs bool
 	// requireRecording refuses a target that does not record a run on its organisation's word: the
 	// organisation or the pool requires recording.
 	requireRecording bool
@@ -905,13 +911,20 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 	if !t.servesRunsNamespace() {
 		return placement.ReasonRunnerOffline
 	}
+	var enforced types.ConfinementClass
 	if d.reqCCOK {
-		// No org default here: it is chosen only from the candidate's own classes, so it never changes
-		// whether the resulting class is enforced.
-		enforced, _, err := enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, "", d.baseline)
+		// The organisation's default is chosen only from the candidate's own classes, so it never changes whether
+		// the resulting class is enforced; it does change which class a defaulted launch gets, which the
+		// exec requirement below is judged on.
+		var err error
+		enforced, _, err = enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, d.orgBarrier, d.baseline)
 		if err != nil || (enforced != "" && !slices.Contains(t.facts.Classes, enforced)) {
 			return placement.ReasonPlacementCapability
 		}
+	}
+	// Inputs need a target that stages them, at a class whose runtime has an exec to stage through.
+	if d.inputs && (!t.facts.StagesInputs || slices.Contains(t.facts.ExecLessClasses, enforced)) {
+		return placement.ReasonPlacementCapability
 	}
 	if d.requireRecording && !t.facts.Records {
 		return placement.ReasonRunnerRecordingOff

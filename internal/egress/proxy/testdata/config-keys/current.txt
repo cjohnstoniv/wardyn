@@ -296,6 +296,7 @@ resident_mints.known_hosts
 resident_mints.token
 resident_mints.username
 run_id
+run_inputs
 run_token
 runner_local_models
 scrub_responses

@@ -34,6 +34,7 @@ func TestBrokerRunInput_RelaysWithRunToken(t *testing.T) {
 			}))
 			defer cp.Close()
 			p, buf := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", upstreamAddr(cp), nil, nil)
+			p.runInputs = true
 			req := mustLocalReq(t, http.MethodGet, routeRunInputs+tc.rest, nil)
 			req.Header.Set("Authorization", "Bearer SANDBOX-SMUGGLED")
 			rec := httptest.NewRecorder()
@@ -56,6 +57,7 @@ func TestBrokerRunInput_BadIDs404(t *testing.T) {
 	cp := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	defer cp.Close()
 	p, _ := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", upstreamAddr(cp), nil, nil)
+	p.runInputs = true
 	id := uuid.NewString()
 	for _, rest := range []string{"", "x", id + "/", id + "/x", id + "/" + id + "/" + id, "../" + id, id + "/..%2f" + id} {
 		rec := httptest.NewRecorder()
@@ -109,5 +111,25 @@ func TestBrokerRunInput_RefusedOnMCPProxy(t *testing.T) {
 	defer mu.Unlock()
 	if reached {
 		t.Error("the control plane was reached through an MCP sandbox's proxy")
+	}
+}
+
+// A proxy of a run created without inputs has no such door: the route answers 404 and the control plane is never asked.
+func TestBrokerRunInput_404WithoutRunInputs(t *testing.T) {
+	called := false
+	cp := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer cp.Close()
+	p, _ := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", upstreamAddr(cp), nil, nil)
+	p.runInputs = false
+	runID := uuid.NewString()
+	for _, rest := range []string{runID, runID + "/" + uuid.NewString()} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, mustLocalReq(t, http.MethodGet, routeRunInputs+rest, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%q answered %d, want 404", rest, rec.Code)
+		}
+	}
+	if called {
+		t.Error("a run without inputs reached the control plane")
 	}
 }

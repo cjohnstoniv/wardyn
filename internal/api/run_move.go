@@ -278,10 +278,13 @@ func moveHeldRefusal(ctx context.Context, ms store.RunMoveStore, runID uuid.UUID
 	return nil, nil
 }
 
-// moveRunRefusal is step 1's terms on the run itself: RUNNING and not claimed by a Resume, interactive, keeping no
+// moveRunRefusal is step 1's terms on the run itself: no run inputs, RUNNING and not claimed by a Resume, interactive, keeping no
 // machine, not a provider sign-in, and a container with no GPU and no extra containers. The destination's sandbox
 // spec does not carry extras, so a run with any would lose them; a read of them that fails refuses the move.
 func (s *Server) moveRunRefusal(ctx context.Context, run types.AgentRun) (*moveRefusal, error) {
+	if refusal, err := s.moveInputsRefusal(ctx, run); refusal != nil || err != nil {
+		return refusal, err
+	}
 	switch {
 	case run.State != types.RunRunning || run.PausedReason == movePauseResuming:
 		return refuseMove(http.StatusConflict, reasonMoveNotRunning, "Only a running run can be moved."), nil

@@ -151,6 +151,9 @@ type Caps struct {
 	// BYOISelftest says the runner serves MethodSelftest; absent (an older
 	// runner) refuses a BYOI task run rather than skip its check.
 	BYOISelftest bool `json:"byoi_selftest,omitempty"`
+	// StageInputs says the runner serves MethodStageInputs and mounts SandboxSpec.InputBytes as a memory volume
+	// (0.11 on). Absent (an older runner), the org places no run with inputs on it and refuses one named for it.
+	StageInputs bool `json:"stage_inputs,omitempty"`
 	// Retire says the runner settles a retire_run receipt that carries
 	// no_output (0.9.3 on). The org queues retire_run only to a runner that
 	// says so; an older runner keeps every run's output, as before.
@@ -298,6 +301,10 @@ const (
 	// ProxySettingInferencePaths is inference_paths, the model routes each of the run's providers declares.
 	// Dropped, the run's proxy would not meter the declared routes, so such a runner is refused a run that has one.
 	ProxySettingInferencePaths = "inference_paths"
+	// ProxySettingRunInputs is run_inputs: the run's proxy serves its inputs' brokered route. Dropped, an older
+	// runner's proxy has no such route and the run would start without its inputs, so such a runner is refused
+	// a run that has inputs.
+	ProxySettingRunInputs = "run_inputs"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -328,6 +335,7 @@ var ProxySettings = []string{
 	ProxySettingProviderModels,
 	ProxySettingInjectionPathPrefixes,
 	ProxySettingInferencePaths,
+	ProxySettingRunInputs,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -347,7 +355,7 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.EgressCandidate != nil,
 		len(pc.ProviderModels) != 0,
 		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 }),
-		len(pc.InferencePaths) != 0} {
+		len(pc.InferencePaths) != 0, pc.RunInputs} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

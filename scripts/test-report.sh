@@ -447,6 +447,15 @@ if [ -z "${WARDYN_TEST_REPORT_SKIP_FLOOR:-}" ]; then
     # that suite, so without these a skip here read as a pass.
     REQUIRE_ALL="$REQUIRE_ALL TestL0_ProxyIsSoleEgressPath TestL0_HostAddressUnreachable TestRunnerTrustedCADocker"
   fi
+  # Run inputs, the candidate's real staging (test/conformance run_inputs_docker_test.go and run_inputs_k8s_test.go): the
+  # cases skip unless the job names the candidate's proxy image (Docker) or an image with curl (Kubernetes), so the floor
+  # names them exactly where the job does, and a skip, a rename or a failure goes red.
+  if { [ "$SUITE" = "conformance-docker" ] || [ "$SUITE" = "docker" ]; } && [ "${WARDYN_TEST_DOCKER:-}" = "1" ] && [ -n "${WARDYN_TEST_RUN_INPUTS_PROXY_IMAGE:-}" ]; then
+    REQUIRE_ALL="${REQUIRE_ALL:+$REQUIRE_ALL }TestRunInputsDockerThroughRemote/the_candidate_proxy_stages_the_inputs"
+  fi
+  if [ "$SUITE" = "conformance-k8s" ] && [ "${WARDYN_TEST_K8S:-}" = "1" ] && [ -n "${WARDYN_TEST_K8S_INPUTS_IMAGE:-}" ]; then
+    REQUIRE_ALL="${REQUIRE_ALL:+$REQUIRE_ALL }TestConformanceK8s/RunInputsStaged"
+  fi
   # The gateway recipes run the real LiteLLM, Portkey and Presidio images, which only the hosted job may
   # pull, so the test self-skips anywhere else; named here only where it can run, a rename or a skip goes red.
   if [ "$SUITE" = "docker" ] && [ "${WARDYN_TEST_DOCKER:-}" = "1" ] && [ "${GITHUB_ACTIONS:-}" = "true" ]; then

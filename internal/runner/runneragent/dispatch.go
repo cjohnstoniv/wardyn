@@ -69,6 +69,9 @@ type Config struct {
 	// CheckSelftest admits a BYOI selftest under the task's unattempted
 	// generation without spending it; nil refuses the selftest.
 	CheckSelftest func(context.Context, string, uuid.UUID) error
+	// CheckStageInputs admits the staging of a run's inputs under the task's unattempted generation without
+	// spending it, and answers the run id the binding names; nil refuses the staging.
+	CheckStageInputs func(context.Context, string, uuid.UUID) (uuid.UUID, error)
 	// CheckRelease admits a release_gate or await_gated_start on a local ref only while the runner would
 	// give the run an execution, and records nothing; nil admits every owned ref.
 	CheckRelease func(context.Context, string) error
@@ -106,6 +109,9 @@ type Dispatcher struct {
 	// selftests holds the local refs of BYOI sandboxes whose selftest has not
 	// run yet (awaitSelftest).
 	selftests sync.Map
+	// stages holds the local refs of sandboxes created with a run-inputs volume whose staging has not run yet
+	// (awaitStage).
+	stages sync.Map
 }
 
 // Residents reports whether the runner holds runner_resident credentials, its
@@ -180,6 +186,8 @@ func (d *Dispatcher) Call(ctx context.Context, peer *runnerwire.Peer, id uint32,
 		return d.sweep(ctx, args)
 	case runnerwire.MethodSelftest:
 		return d.selftest(ctx, args)
+	case runnerwire.MethodStageInputs:
+		return d.stageInputs(ctx, args)
 	case runnerwire.MethodReclaimDrive:
 		return d.reclaimDrive(ctx, args)
 	case runnerwire.MethodKeptMachine:
@@ -367,6 +375,7 @@ func (d *Dispatcher) create(ctx context.Context, peer *runnerwire.Peer, id uint3
 		}
 	}
 	d.awaitSelftest(sandbox.Ref, a.Spec.Image)
+	d.awaitStage(sandbox.Ref, a.Spec)
 	sandbox.Ref = placement.RunnerRefPrefix(d.cfg.RunnerID) + sandbox.Ref
 	return runnerwire.CreateSandboxResult{Sandbox: sandbox}, nil
 }
@@ -422,6 +431,7 @@ func (d *Dispatcher) refCall(ctx context.Context, method string, args json.RawMe
 			// An attempted Exec generation can no longer admit the selftest, and a
 			// killed or ended sandbox has none to run.
 			d.selftests.Delete(ref)
+			d.stages.Delete(ref)
 		}
 	}
 	result, err = d.dispatchRef(ctx, method, ref, a)
@@ -517,12 +527,15 @@ func (d *Dispatcher) dispatchRef(ctx context.Context, method, ref string, a refA
 		return sub.AgentStatus(ctx, ref, a.AgentExecID)
 	case runnerwire.MethodStop:
 		d.selftests.Delete(ref)
+		d.stages.Delete(ref)
 		return nil, sub.StopSandbox(ctx, ref)
 	case runnerwire.MethodKill:
 		d.selftests.Delete(ref)
+		d.stages.Delete(ref)
 		return nil, sub.KillSandbox(ctx, ref)
 	case runnerwire.MethodEnd:
 		d.selftests.Delete(ref)
+		d.stages.Delete(ref)
 		return nil, endRef(ctx, sub, ref, a.PolicyGeneration)
 	case runnerwire.MethodFenceProxy:
 		return nil, fenceRef(ctx, sub, ref)

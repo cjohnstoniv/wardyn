@@ -48,6 +48,10 @@ const (
 	// MethodSelftest runs a BYOI image's contract check on a runner that
 	// advertises Caps.BYOISelftest: never an Exec, so it spends no generation.
 	MethodSelftest = "byoi_selftest"
+	// MethodStageInputs stages a run's inputs into its sandbox on a runner that advertises Caps.StageInputs. It
+	// carries no argv and no run id: the runner runs runner.StageInputsArgv for the run its own binding names. It
+	// rides the task's issued Exec generation and never spends it, and runs at most once per sandbox.
+	MethodStageInputs = "stage_inputs"
 	// MethodCreateVM creates a Linux VM sandbox on a runner whose caps carry LinuxVM. It is its own
 	// method so a runner that predates VMs refuses it instead of reading it as create_sandbox and
 	// starting a container; every later verb on the VM's ref is the container one.
@@ -245,6 +249,20 @@ type SelftestArgs struct {
 }
 
 type SelftestResult struct {
+	ExitCode int `json:"exit_code"`
+}
+
+// StageInputsArgs carries no argv and no run id: the runner stages for the run its own binding names. The
+// generation is the task's issued, unattempted one, which the call must match and never spends. Count is the
+// number of inputs the run has, 1 to 4.
+type StageInputsArgs struct {
+	ExecutionGeneration uuid.UUID `json:"execution_generation"`
+	Ref                 string    `json:"ref"`
+	Count               int       `json:"count"`
+}
+
+// StageInputsResult is the staging script's exit code, 0 on success.
+type StageInputsResult struct {
 	ExitCode int `json:"exit_code"`
 }
 

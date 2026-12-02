@@ -257,6 +257,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		ScrubResponses:       pc.ScrubResponses,
 		CanonicalPushRepos:   pc.CanonicalPushRepos,
 		PushHoldRemovals:     pc.PushHoldRemovals,
+		RunInputs:            pc.RunInputs,
 		Attribution:          pc.Attribution,
 		Outage:               pc.Outage,
 		PushRuleSets:         pc.PushRuleSets,
@@ -313,6 +314,7 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		InferencePaths:      c.InferencePaths,
 		NoNetwork:           c.NoNetwork,
 		PushHoldRemovals:    c.PushHoldRemovals,
+		RunInputs:           c.RunInputs,
 		Outage:              c.Outage,
 	}
 }

@@ -6,33 +6,28 @@ package main
 import (
 	"context"
 	"log/slog"
-	"regexp"
 	"strings"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
 )
 
-// releaseVersion is a release (X.Y.Z) or a release candidate (X.Y.Z-rc.N). A development build's
-// version carries +<commit>, so it never matches. It is the same pattern as releaseTagRE in
-// internal/runner/k8s (sandbox.go), kept apart on purpose: change one and change the other.
-// TestReleaseVersionTable and the same table in internal/runner/k8s pin the pair.
-var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
+// releaseVersion is a release (X.Y.Z) or a release candidate (X.Y.Z-rc.N); see runner.ReleaseVersion.
+var releaseVersion = runner.ReleaseVersion
 
 // buildVersion is this binary's version, swapped in tests.
 var buildVersion = version.String
 
 // releaseProxyRepo is where release proxy images are published.
-const releaseProxyRepo = "ghcr.io/cjohnstoniv/wardyn-proxy"
+const releaseProxyRepo = runner.ReleaseProxyRepo
 
 // releaseProxyImage is the published proxy image built from this binary's version, or "" on a
 // development build, which has no matching image.
-func releaseProxyImage() string {
-	if v := buildVersion(); releaseVersion.MatchString(v) {
-		return releaseProxyRepo + ":" + v
-	}
-	return ""
-}
+func releaseProxyImage() string { return runner.ReleaseProxyImage(buildVersion()) }
+
+// runInputsProxyImage reports whether image is exactly this build's published proxy image (runner.RunInputsProxyImage).
+func runInputsProxyImage(image string) bool { return runner.RunInputsProxyImage(buildVersion(), image) }
 
 // proxyImageGiven is whether the proxy image was named for serve outside the environment: on the command
 // line, in a managed profile (which an administrator pushed on purpose) or in runnerd.json.

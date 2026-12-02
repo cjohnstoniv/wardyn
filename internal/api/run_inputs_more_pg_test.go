@@ -243,7 +243,7 @@ func TestRunInputs_CountReadOnceThenCarried(t *testing.T) {
 	if env["WARDYN_INPUTS_DIR"] == "" {
 		t.Error("the environment did not name the inputs folder")
 	}
-	if !srv.stageRunInputs(context.Background(), run, "ref") {
+	if !srv.stageRunInputs(context.Background(), run, "ref", runnerExecution{}) {
 		t.Error("staging refused though the count was read")
 	}
 	if n != 1 {
@@ -252,7 +252,7 @@ func TestRunInputs_CountReadOnceThenCarried(t *testing.T) {
 }
 
 // A queued run reloaded from the store has no count of its own: dispatch reads the durable one, and a reloaded run on
-// Kubernetes is refused before it is claimed.
+// a substrate that cannot stage is refused before it is claimed.
 func TestRunInputs_ReloadedQueuedRunReadsDurableCount(t *testing.T) {
 	e := newInputsEnv(t, true)
 	queued := e.seeded("tester", types.RunQueued, "x")
@@ -263,10 +263,10 @@ func TestRunInputs_ReloadedQueuedRunReadsDurableCount(t *testing.T) {
 	if reloaded.InputCount != 0 {
 		t.Fatalf("a reloaded run carries count %d before dispatch reads it", reloaded.InputCount)
 	}
-	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "k8s"}
+	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "localtmux"}
 	reloaded.State = types.RunPending
 	if e.srv.runInputsPlaceable(context.Background(), &reloaded) {
-		t.Fatal("a reloaded run with inputs was placed on Kubernetes")
+		t.Fatal("a reloaded run with inputs was placed on a substrate that cannot stage")
 	}
 	if reloaded.InputCount != 1 || e.state(queued.ID) != types.RunFailed || len(e.sr.calls()) != 0 {
 		t.Errorf("count = %d, state = %s, calls = %v; want the durable 1, FAILED and no exec", reloaded.InputCount, e.state(queued.ID), e.sr.calls())

@@ -337,7 +337,7 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 	// The proxy image that will launch is the one checked for the sensor's label: with no label the run starts
 	// without the sensor, and neither secret reaches the proxy's config bytes or the guest.
 	ctx, gateReason := d.gateGuestSensor(ctx, &spec)
-	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, false, infoRes.Info.ServerVersion)
+	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, "", false, infoRes.Info.ServerVersion)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
