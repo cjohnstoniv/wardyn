@@ -256,7 +256,7 @@ func TestTraceEnv_ComponentCollisionKeepsWardynValuesLocally(t *testing.T) {
 	}
 	policy := types.RunPolicySpec{}
 	orgKeys = withoutKeys(orgKeys, h.srv.applyRunTraceEnv(run, proxyURL, h.srv.runTraceExport(run, policy), env))
-	spec := runner.SandboxSpec{RunID: run.ID, Env: env}
+	spec := runner.SandboxSpec{RunID: run.ID, Env: env, ProxyConfig: runner.ProxyConfig{Trace: proxyTrace(run, h.srv.runTraceExport(run, policy))}}
 
 	wantSpan := tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID))
 	wantEndpoint := proxyURL + "/wardyn/v1/otlp/v1/traces"
@@ -282,6 +282,33 @@ func TestTraceEnv_ComponentCollisionKeepsWardynValuesLocally(t *testing.T) {
 	}
 	if _, in := local["ORG_ONLY"]; in {
 		t.Error("local spec still carries the component's ORG_ONLY")
+	}
+}
+
+// An untraced run keeps no part of an organisation's OTEL_RESOURCE_ATTRIBUTES locally, even a member that matches the
+// run's own id, in a local dispatch and in a move to a runner; the ordinary spec keeps the whole value.
+func TestTraceEnv_UntracedRunDropsOrgResourceAttributesLocally(t *testing.T) {
+	run := types.AgentRun{ID: uuid.New()}
+	org := "team=org,wardyn.run_id=" + run.ID.String()
+	env := map[string]string{"OTEL_RESOURCE_ATTRIBUTES": org}
+	spec := runner.SandboxSpec{RunID: run.ID, Env: env}
+	if got := localEnv(t, spec, []string{"OTEL_RESOURCE_ATTRIBUTES"}); got["OTEL_RESOURCE_ATTRIBUTES"] != "" {
+		t.Errorf("local dispatch kept OTEL_RESOURCE_ATTRIBUTES = %q for an untraced run", got["OTEL_RESOURCE_ATTRIBUTES"])
+	}
+	if spec.Env["OTEL_RESOURCE_ATTRIBUTES"] != org {
+		t.Error("the ordinary spec lost the component's value")
+	}
+	id := uuid.New()
+	rec := runSandboxSpecRecord{Image: "img", Env: map[string]string{"OTEL_RESOURCE_ATTRIBUTES": org}, OrgConfigKeys: []string{"OTEL_RESOURCE_ATTRIBUTES"}}
+	local := moveDest{Placement: types.PlacementLocal, RunnerID: &id}
+	if got := moveSandboxSpec(run, rec, local, moveDestPlan{}).Env["OTEL_RESOURCE_ATTRIBUTES"]; got != "" {
+		t.Errorf("a move of an untraced run kept OTEL_RESOURCE_ATTRIBUTES = %q", got)
+	}
+	traced := tracedRun()
+	own := "wardyn.run_id=" + traced.ID.String()
+	rec.Env = map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "team=org," + own}
+	if got := moveSandboxSpec(traced, rec, local, moveDestPlan{}).Env["OTEL_RESOURCE_ATTRIBUTES"]; got != own {
+		t.Errorf("a move of a traced run has OTEL_RESOURCE_ATTRIBUTES = %q, want %q", got, own)
 	}
 }
 

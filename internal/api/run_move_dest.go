@@ -48,7 +48,7 @@ func moveSandboxSpec(run types.AgentRun, rec runSandboxSpecRecord, d moveDest, p
 		Labels: map[string]string{"wardyn.run": run.ID.String(), "wardyn.agent": run.Agent},
 	}
 	if d.local() {
-		placement.StripOrgEnv(spec.Env, rec.OrgConfigKeys, run.ID)
+		placement.StripOrgEnv(spec.Env, rec.OrgConfigKeys, run.ID, run.TraceID != "")
 	}
 	for _, f := range rec.ManagedFiles {
 		if plan.DropSettings && f.Path == rec.AgentPolicy.Path {
