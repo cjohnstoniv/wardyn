@@ -51,6 +51,10 @@ The built image carries Tetragon's licence texts and source link at `/usr/share/
 - `runner_unsupported` means upgrade the runner.
 - `proxy_image_unsupported` means the runner's proxy image predates the sensor; move it to this release's image.
 
+## If it says `invalid_guest_response` or `invalid_runner_response`
+
+The start answer held a state or reason outside the fixed list, so Wardyn recorded this fixed reason in place of the text. The guest agent or the runner is not Wardyn's own; rebuild the guest image from this release or upgrade the runner.
+
 ## Cost
 
 The guest memory and boot time are measured by the `TestLinuxVMGuestSensor/CostLogged` conformance case, which logs `MemAvailable` before the guest is set up and 30 s after. No figure has been taken yet: this page gets it from that log.

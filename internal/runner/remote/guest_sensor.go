@@ -9,7 +9,7 @@ import (
 )
 
 // guestSensorRunnerUnsupported is the reason a start row names when the runner could not take the sensor.
-const guestSensorRunnerUnsupported = "runner_unsupported"
+const guestSensorRunnerUnsupported = runner.GuestSensorReasonRunnerUnsupported
 
 // dropUnofferedGuestSensor clears the guest-sensor token and proxy key from spec when the runner's linux_vm caps do
 // not name guest_sensor: an older runner would send both into a proxy config its proxy image may refuse. It

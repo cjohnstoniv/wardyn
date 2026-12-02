@@ -20,6 +20,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -455,5 +456,57 @@ func TestWorkspaceRecord_KernelSensorBlindForVM(t *testing.T) {
 	New(baseTestConfig(h, fake)).reconcileRecordRun(context.Background(), runID)
 	if res := fake.savedResult(t, "build"); !res.KernelSensorBlind {
 		t.Error("a Linux VM run's record must surface kernel_sensor_blind")
+	}
+}
+
+// A runner's reply is vetted at dispatch: a run that asked for no sensor records no start row, however the reply
+// answers, and a reply outside the fixed vocabulary records only the fixed invalid_runner_response.
+func TestSandboxConfirmed_VetsTheRunnersSensorReply(t *testing.T) {
+	forged := runner.GuestSensorReasonAgentTooOld + " <b>forged</b>"
+	for name, tc := range map[string]struct {
+		token     string
+		state     string
+		reason    string
+		wantRow   bool
+		wantState string
+		wantWhy   string
+	}{
+		"no sensor asked, ready answered": {"", runner.GuestSensorReady, "", false, "", ""},
+		"no sensor asked, runner reason":  {"", runner.GuestSensorUnsupported, "runner_unsupported", false, "", ""},
+		"asked, forged reason":            {"tok", runner.GuestSensorAbsent, forged, true, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidRunner},
+		"asked, oversized reason":         {"tok", runner.GuestSensorFailed, strings.Repeat("Z", 1<<16), true, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidRunner},
+		"asked, a guest's real failure":   {"tok", runner.GuestSensorFailed, "probe_not_seen", true, runner.GuestSensorFailed, "probe_not_seen"},
+	} {
+		g := newGateRig(t, store.ProxyStartExpected, false)
+		g.sb.GuestSensor, g.sb.GuestSensorReason = tc.state, tc.reason
+		spec := runner.SandboxSpec{}
+		spec.ProxyConfig.GuestSensorToken = tc.token
+		done := make(chan bool, 1)
+		go func() {
+			done <- g.srv.sandboxConfirmed(context.Background(), g.createCtx, g.d.run, spec, &g.sb, g.start, dispatchParams{})
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: sandboxConfirmed did not return", name)
+		}
+		var rows []types.AuditEvent
+		for _, ev := range g.d.audit.snapshot() {
+			if ev.Action == groundtruth.ActionGuestSensorStart {
+				rows = append(rows, ev)
+			}
+		}
+		if (len(rows) == 1) != tc.wantRow || len(rows) > 1 {
+			t.Errorf("%s: %d start rows", name, len(rows))
+			continue
+		}
+		if !tc.wantRow {
+			continue
+		}
+		var raw map[string]any
+		_ = json.Unmarshal(rows[0].Data, &raw)
+		if raw["state"] != tc.wantState || raw["reason"] != tc.wantWhy || strings.Contains(string(rows[0].Data), "forged") {
+			t.Errorf("%s: row data %v", name, raw)
+		}
 	}
 }

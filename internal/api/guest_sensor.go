@@ -301,14 +301,18 @@ func (s *Server) handleGuestSensorSilence(w http.ResponseWriter, r *http.Request
 }
 
 // auditGuestSensorStart records what became of the run's sensor at start: no row when no token was sent.
-// Outcome success only for ready. The state is the guest agent's own report, except unsupported and
-// guest_agent_too_old, which the runner reports.
+// Outcome success only for ready. The state is the guest agent's own report, except the pairs only the runner
+// states (runner.RunnerReportedSensorPair), which the runner reports. A pair outside the fixed vocabulary is never
+// written: the dispatch has already replaced it (runner.VetGuestSensorReply), and the row records the replacement.
 func (s *Server) auditGuestSensorStart(ctx context.Context, run types.AgentRun, sb runner.Sandbox) {
 	if sb.GuestSensor == "" {
 		return
 	}
 	reportedBy := "guest_agent"
-	if sb.GuestSensor == runner.GuestSensorUnsupported || sb.GuestSensorReason == "guest_agent_too_old" {
+	if runner.RunnerReportedSensorPair(sb.GuestSensor, sb.GuestSensorReason) {
+		reportedBy = "runner"
+	} else if !runner.GuestOwnedSensorPair(sb.GuestSensor, sb.GuestSensorReason) {
+		sb.GuestSensor, sb.GuestSensorReason = runner.GuestSensorFailed, runner.GuestSensorReasonInvalidRunner
 		reportedBy = "runner"
 	}
 	data := map[string]any{"stream": groundtruth.StreamGuest, "state": sb.GuestSensor, "reported_by": reportedBy}
