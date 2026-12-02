@@ -223,8 +223,11 @@ func (st *outputStream) observeRow(ctx context.Context, cur types.AgentRun, row 
 		}
 		return
 	}
-	st.finalSeen = true
 	a, ok := st.authority(ctx)
+	if ok {
+		st.switchGen(a) // the buffer is on the authoritative capture before any state of the row is installed
+	}
+	st.finalSeen = true
 	if !ok || !st.servableRow(cur, row, a) {
 		st.endNow = true
 		return
@@ -241,7 +244,6 @@ func (st *outputStream) observeRow(ctx context.Context, cur types.AgentRun, row 
 		n := int64(rowOutputLen(row))
 		st.rowStart, st.rowEnd = total-n, total
 		b := &st.lb
-		st.switchGen(a)
 		b.rewind(st.hasCursor && st.curGen == a, st.curOff)
 		if b.started && b.next > total {
 			st.endNow = true // a cursor ahead of the capture's total

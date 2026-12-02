@@ -499,6 +499,14 @@ func (st *outputStream) release(end, complete bool, state types.RunState) error 
 		st.pendTail, st.pendChunks = false, false
 	}
 	if end {
+		// The end names the authoritative boundary the stream reached, whether or not an output event moved it: the
+		// last released offset of this capture, or the total of a capture that was empty and read to its end.
+		switch {
+		case st.lb.relOK && st.lb.gen > 0:
+			st.cursor = fmt.Sprintf("%d:%d", st.lb.gen, st.lb.rel)
+		case st.lb.gen > 0 && st.lb.started && st.known && st.lb.next == st.total && len(st.lb.part) == 0:
+			st.cursor = fmt.Sprintf("%d:%d", st.lb.gen, st.lb.next)
+		}
 		data, _ := json.Marshal(map[string]any{"state": state, "cursor": st.cursor, "complete": complete})
 		fmt.Fprintf(&sb, "id: %s\nevent: end\ndata: %s\n\n", st.cursor, data)
 	}
