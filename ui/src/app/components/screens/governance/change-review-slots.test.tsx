@@ -121,7 +121,6 @@ beforeEach(() => {
   getChangeMock.mockReset();
   impactMock.mockReset().mockResolvedValue(TREE);
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Alpha" });
   preview.mockReset().mockResolvedValue({ provider: "Alpha", model: "m", sections: [], digest: "d", letters: {}, never_sent: [], tools: [] });
   create.mockReset().mockResolvedValue({ id: "s-1", state: "starting", provider: "Beta", model: "m", letters: {} });

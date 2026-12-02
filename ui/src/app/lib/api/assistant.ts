@@ -7,10 +7,10 @@
 // settings, which a super admin reads and replaces, and a person's own answer to whether they can use the
 // assistant for one purpose. A refusal throws the HttpError of core.ts, so the console shows the server's own
 // sentence and can match on `reason`.
-import { apiURL } from "../base-path";
 import type { ChangeReview, ChangeRiskSide, GovernanceChange } from "../types";
 import type { AssistantSettings } from "../types/site";
 import { asJson, asNoContent, PendingChangeError, wfetch } from "./core";
+import { readEventStream } from "./run-events";
 
 export type AssistantPurpose = "compose" | "review";
 
@@ -183,6 +183,54 @@ export interface AssistantSettingsSnapshot {
 /** A 200 applied the block; a 202 held it for approval, and `held` is the change waiting. */
 export type AssistantSaveResult = { applied: AssistantSettingsSnapshot } | { held: GovernanceChange };
 
+/** What `assistant.streamEvents` returns: the parts of an EventSource the composer uses. */
+export type AssistantEventStream = Pick<EventSource, "onopen" | "onerror" | "addEventListener" | "close">;
+
+/** Longer than the server's 5-minute hold of a quiet stream, so the server, not wfetch's deadline, ends it. */
+const ASSISTANT_STREAM_MS = 6 * 60_000;
+
+// An event stream over wfetch. Each event is dispatched as a MessageEvent of its type, so a listener that throws is
+// reported by the runtime and the next event still arrives, as with an EventSource. It ends once: `onerror` is told
+// when the stream ends or fails, and never after `close`.
+class FetchEventStream extends EventTarget {
+  onopen: ((ev: Event) => unknown) | null = null;
+  onerror: ((ev: Event) => unknown) | null = null;
+  private readonly ctrl = new AbortController();
+
+  close(): void {
+    this.ctrl.abort();
+  }
+
+  async run(path: string): Promise<void> {
+    try {
+      const res = await wfetch(path, { method: "GET", headers: { Accept: "text/event-stream" }, signal: this.ctrl.signal }, ASSISTANT_STREAM_MS);
+      if (!res.ok || !res.body || !(res.headers.get("Content-Type") ?? "").startsWith("text/event-stream")) {
+        await res.body?.cancel();
+      } else {
+        this.call(this.onopen, "open");
+        await readEventStream(res.body, (e) => {
+          if (this.ctrl.signal.aborted) return true;
+          if (e.type) this.dispatchEvent(new MessageEvent(e.type, { data: e.data }));
+          return false;
+        });
+      }
+    } catch {
+      /* the same end as a stream that closes: onerror below */
+    }
+    this.call(this.onerror, "error");
+  }
+
+  // A handler that throws is reported and does not end the stream.
+  private call(h: ((ev: Event) => unknown) | null, type: string): void {
+    if (this.ctrl.signal.aborted || !h) return;
+    try {
+      h.call(this, new Event(type));
+    } catch (err) {
+      console.error("assistant stream handler", err);
+    }
+  }
+}
+
 export const assistant = {
   // GET /api/v1/assistant/settings (super admin).
   async getAssistantSettings(): Promise<AssistantSettingsSnapshot> {
@@ -257,10 +305,17 @@ export const assistant = {
   endSession: (id: string): Promise<void> =>
     wfetch(`/assistant/sessions/${encodeURIComponent(id)}`, { method: "DELETE", asPerson: true }).then(asNoContent),
 
-  // GET .../events?after=N as a server-sent event stream. An EventSource is not made by wfetch, so its URL is built here
-  // with apiURL and stays same-origin: the session cookie rides it.
-  streamEvents: (id: string, after: number): EventSource =>
-    new EventSource(apiURL(`/assistant/sessions/${encodeURIComponent(id)}/events?after=${after}`)),
+  // GET .../events?after=N as a server-sent event stream, read through wfetch so it carries a stored token's
+  // Authorization header as well as the session cookie; its URL never carries a token. It is the EventSource's own
+  // shape (`onopen`, `onerror`, a listener per event type, `close`) and, as the composer closes it on an error, it
+  // does not reopen by itself: the stream ending, any failure and a refusal each give one `onerror`. Replay is the
+  // `after` the caller names.
+  streamEvents: (id: string, after: number): AssistantEventStream => {
+    const es = new FetchEventStream();
+    void es.run(`/assistant/sessions/${encodeURIComponent(id)}/events?after=${after}`);
+    // An EventTarget's addEventListener takes any Event; an EventSource's, the message it dispatches.
+    return es as unknown as AssistantEventStream;
+  },
 
   // GET .../events?after=N as a long-poll: the fallback when a stream cannot be held. It answers within 25 seconds.
   pollEvents: (id: string, after: number): Promise<AssistantEventsPage> =>

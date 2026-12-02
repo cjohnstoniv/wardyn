@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "./core";
-import { followRunEvents } from "./run-events";
+import { followRunEvents, readEventStream, type SseEvent } from "./run-events";
 
 const enc = new TextEncoder();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -106,5 +106,30 @@ describe("followRunEvents", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(headerOf(0, "Authorization")).toBe("Bearer tok");
     close();
+  });
+});
+
+describe("readEventStream line endings", () => {
+  // Reads `chunks` from a stream that stays open unless `close` is set, and returns what had been dispatched after the chunks alone.
+  async function dispatched(chunks: string[], close = false): Promise<string[]> {
+    const seen: string[] = [];
+    const body = stream(chunks, !close).body!;
+    void readEventStream(body, (e: SseEvent) => (seen.push(`${e.type}:${e.data}`), false));
+    await new Promise((r) => setTimeout(r, 20));
+    return seen;
+  }
+  it("dispatches an event that ends in two lone CRs at once, before any further bytes", async () => {
+    expect(await dispatched(["event: frame\rdata: x\r\r"])).toEqual(["frame:x"]);
+  });
+  it("does the same when the stream then ends", async () => {
+    expect(await dispatched(["event: frame\rdata: x\r\r"], true)).toEqual(["frame:x"]);
+  });
+  it("a CRLF split as CR then LF is one line end: no empty extra line, no spurious dispatch", async () => {
+    expect(await dispatched(["event: a\r", "\ndata: 1\r", "\n\r", "\n"])).toEqual(["a:1"]);
+    expect(await dispatched(["event: a\r", "\ndata: 1\r\n"])).toEqual([]);
+  });
+  it("CRLF pairs still separate events, and LF is unchanged", async () => {
+    expect(await dispatched(["event: a\r\ndata: 1\r\n\r\nevent: b\r\ndata: 2\r\n\r\n"])).toEqual(["a:1", "b:2"]);
+    expect(await dispatched(["event: a\ndata: 1\n\nevent: b\ndata: 2\n\n"])).toEqual(["a:1", "b:2"]);
   });
 });

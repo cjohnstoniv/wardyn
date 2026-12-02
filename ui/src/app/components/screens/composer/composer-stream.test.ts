@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The composer's event stream: which URL an EventSource is given (under the console's base path), where it resumes
+// The composer's event stream: which session and cursor the stream is opened with, where it resumes
 // after a drop, when it hands over to the long-poll, and how events fold into what the screen shows.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assistant, type AssistantEvent, type AssistantEventsPage } from "../../../lib/api/assistant";
@@ -37,7 +37,7 @@ const ID = "5b1d2f3a-0000-4000-8000-000000000001";
 
 beforeEach(() => {
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
+  vi.spyOn(assistant, "streamEvents").mockImplementation((id, after) => new FakeSource(`${id}?after=${after}`) as unknown as EventSource);
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -45,18 +45,10 @@ afterEach(() => {
   delete document.documentElement.dataset.wardynBase;
 });
 
-describe("the stream's URL", () => {
-  it("starts with the console's base path, never a root-absolute string", () => {
-    document.documentElement.dataset.wardynBase = "/wardyn";
-    const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, delayMs: () => 0 });
-    expect(FakeSource.all[0].url.startsWith("/wardyn/api/v1/")).toBe(true);
-    expect(FakeSource.all[0].url).toBe(`/wardyn/api/v1/assistant/sessions/${ID}/events?after=0`);
-    stop();
-  });
-
-  it("starts with /api/v1/ when the console has no base path", () => {
-    const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, delayMs: () => 0 });
-    expect(FakeSource.all[0].url.startsWith("/api/v1/")).toBe(true);
+describe("what the stream is opened with", () => {
+  it("asks for the session and the cursor it holds", () => {
+    const stop = openComposerStream({ sessionId: ID, after: 7, onEvents: () => {}, delayMs: () => 0 });
+    expect(FakeSource.all[0].url).toBe(`${ID}?after=7`);
     stop();
   });
 });
@@ -72,7 +64,7 @@ describe("resuming", () => {
     expect(FakeSource.all[0].closed).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeSource.all).toHaveLength(2);
-    expect(FakeSource.all[1].url).toBe(`/api/v1/assistant/sessions/${ID}/events?after=2`);
+    expect(FakeSource.all[1].url).toBe(`${ID}?after=2`);
     // A replay of what was already delivered is dropped.
     FakeSource.all[1].emit(ev(2, "text", { text: "b" }));
     FakeSource.all[1].emit(ev(3, "text", { text: "c" }));
@@ -164,7 +156,7 @@ describe("the long-poll fallback", () => {
   });
 
   it("keeps reading while an ended session's pages are full, and says it ended on the short one", async () => {
-    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("ReadableStream", undefined);
     const full = Array.from({ length: 48 }, (_, i) => ev(i + 1, "text", { text: `m${i + 1}` }));
     const last = [ev(49, "text", { text: "the last message" })];
     const poll = vi
@@ -181,7 +173,7 @@ describe("the long-poll fallback", () => {
   });
 
   it("says the session ended at the first ended page, full or not, while the next page is still on its way", async () => {
-    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("ReadableStream", undefined);
     const full = Array.from({ length: 48 }, (_, i) => ev(i + 1, "text", { text: `m${i + 1}` }));
     let last: (page: AssistantEventsPage) => void = () => undefined;
     const poll = vi
@@ -202,7 +194,7 @@ describe("the long-poll fallback", () => {
   });
 
   it("says the session ended at a page with its end event while the server still calls it live, and reads on until the server says ended", async () => {
-    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("ReadableStream", undefined);
     let next: (page: AssistantEventsPage) => void = () => undefined;
     const poll = vi
       .spyOn(assistant, "pollEvents")
@@ -222,8 +214,8 @@ describe("the long-poll fallback", () => {
     stop();
   });
 
-  it("polls straight away when the browser has no EventSource", async () => {
-    vi.stubGlobal("EventSource", undefined);
+  it("polls straight away when the browser has no streaming fetch", async () => {
+    vi.stubGlobal("ReadableStream", undefined);
     const poll = vi.spyOn(assistant, "pollEvents").mockResolvedValue({ events: [], state: "ended", letters: {} });
     const ended = vi.fn();
     const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, onEnded: ended, delayMs: () => 0 });
@@ -233,7 +225,7 @@ describe("the long-poll fallback", () => {
   });
 
   it("reads a poll answer whose letters are null as no letters", async () => {
-    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("ReadableStream", undefined);
     vi.spyOn(assistant, "pollEvents").mockResolvedValue({ events: [], state: "ended", letters: null });
     const letters = vi.fn();
     const ended = vi.fn();
@@ -244,7 +236,7 @@ describe("the long-poll fallback", () => {
   });
 
   it("reports a poll that keeps failing instead of looping forever", async () => {
-    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("ReadableStream", undefined);
     vi.spyOn(assistant, "pollEvents").mockRejectedValue(new Error("down"));
     const failed = vi.fn();
     const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, onFailed: failed, delayMs: () => 0 });
@@ -253,7 +245,7 @@ describe("the long-poll fallback", () => {
   });
 
   it("says where it stopped when the poll gives up, so a new read picks up there", async () => {
-    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("ReadableStream", undefined);
     vi.spyOn(assistant, "pollEvents")
       .mockResolvedValueOnce({ events: [ev(3, "state", { state: "starting" })], state: "starting", letters: {} })
       .mockRejectedValue(new Error("down"));

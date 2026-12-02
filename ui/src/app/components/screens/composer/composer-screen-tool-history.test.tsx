@@ -82,7 +82,6 @@ beforeEach(() => {
   resetEdits();
   seq = 0;
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
   vi.spyOn(workspaces, "listWorkspaces").mockResolvedValue([]);
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Org provider", model: "model-name" });
   preview.mockReset().mockResolvedValue(PREVIEW);

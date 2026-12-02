@@ -31,14 +31,18 @@ export async function readEventStream(body: ReadableStream<Uint8Array>, onEvent:
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  // A line ends in LF, CRLF or a lone CR. A CR at the end of a chunk waits for the next one, which may start with its LF.
-  let held = "";
+  // A line ends in LF, CRLF or a lone CR. A CR ends its line at once; if the next byte, even the first of the next
+  // chunk, is an LF, it belongs to that CR and is dropped. Nothing is held back.
+  let afterCR = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return;
-    const text = held + decoder.decode(value, { stream: true });
-    held = text.endsWith("\r") ? "\r" : "";
-    buf += (held ? text.slice(0, -1) : text).replace(/\r\n?/g, "\n");
+    let text = decoder.decode(value, { stream: true });
+    if (text === "") continue;
+    const last = text.endsWith("\r");
+    if (afterCR && text.startsWith("\n")) text = text.slice(1);
+    afterCR = last;
+    buf += text.replace(/\r\n?/g, "\n");
     for (let cut = buf.indexOf("\n\n"); cut >= 0; cut = buf.indexOf("\n\n")) {
       const block = buf.slice(0, cut);
       buf = buf.slice(cut + 2);
