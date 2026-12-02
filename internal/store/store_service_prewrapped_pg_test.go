@@ -461,11 +461,16 @@ func TestPG_RegisterServicePrewrapped_ConcurrentSameImageWritesNothing(t *testin
 		row, err := e.st.RegisterServicePrewrappedImage(e.ctx, r)
 		done <- result{row, err}
 	}()
-	// The registration is waiting on the uncommitted insert once a transaction waits for another's id.
+	// The registration is waiting on this test's uncommitted insert once a backend running the registration's
+	// ON CONFLICT insert is blocked by this transaction's own backend, and by no other.
+	var inserter int32
+	if err := tx.QueryRow(e.ctx, `SELECT pg_backend_pid()`).Scan(&inserter); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(10 * time.Second)
-	for e.count(`SELECT count(*)::int FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'`) == 0 {
+	for e.count(`SELECT count(*)::int FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%INSERT INTO base_images%ON CONFLICT%'`, inserter) == 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("the registration never waited on the concurrent insert")
+			t.Fatal("the registration never waited on this test's concurrent insert")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
