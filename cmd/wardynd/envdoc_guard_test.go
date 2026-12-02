@@ -135,6 +135,9 @@ var envDocShellOnly = map[string]bool{
 	// The harnesses image hands each agent of a background run with several its own
 	// prep mark (deploy/images/common/agent-run-set); set and read by shell only.
 	"WARDYN_TASK_PREPPED": true,
+	// The image's own agent-run sets it for --idle and --revive (deploy/images/*/agent-run), and
+	// agent-run-lib.sh reads it: Go only greps for the text, to see that an image's agent-run and library carry it.
+	"WARDYN_JAVA_BUILDER": true,
 	// The service supervisor's state-file path (deploy/images/common/agent-run-lib.sh
 	// service_state): a seam for scripts/test-service-supervisor.sh only. wardynd
 	// reads the default path over exec and never sets or reads this var.
