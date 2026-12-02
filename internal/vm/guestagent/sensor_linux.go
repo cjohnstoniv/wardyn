@@ -42,6 +42,15 @@ const (
 	sensorTmpfsOptions  = "mode=0700,uid=0,gid=0,size=32m"
 )
 
+// sensorProbeDeadline above is the budget, from the sensor's start, for the probe to reach Tetragon's export: Tetragon's
+// attach and the exec. A slow guest spends it there. Delivery has its own window once the export holds the probe.
+//
+// sensorDeliverAfterSeen is that window: the ingest's sink flushes on a 2 s ticker (the default flushIval in
+// cmd/wardyn-tetragon-ingest/sink.go, passed at guest.go), then posts within the ingest client's 10 s timeout
+// (guestClient in guest.go, doPost in sink.go), so 2 s + 10 s. A delivery not committed by then is not_delivered,
+// whatever was left of the probe-seen budget.
+const sensorDeliverAfterSeen = 12 * time.Second
+
 // MountSensorTmpfs mounts the sensor's own tmpfs at dir: nosuid, nodev, noexec, root's and 0700, 32 MiB. The token
 // and the raw export never touch a disk.
 func MountSensorTmpfs(dir string) error {
@@ -79,7 +88,7 @@ func (s *Server) startGuestSensor(in Init) (state, reason string) {
 		slog.Error("wardyn-guest-agent: the guest sensor did not start", "err", err)
 		return GuestSensorFailed, sensorStartFailed
 	}
-	if reason := sp.probe(run, groundtruth.GuestProbe(in.GuestSensor.Token), started.Add(sensorProbeDeadline)); reason != "" {
+	if reason := sp.probe(run, groundtruth.GuestProbe(in.GuestSensor.Token), started.Add(sensorProbeDeadline), sensorDeliverAfterSeen); reason != "" {
 		sp.stop()
 		return GuestSensorFailed, reason
 	}
@@ -232,23 +241,25 @@ func (sp *sensorProcs) stop() {
 	}
 }
 
-// probe drives the token-bound probe until the ingest says Wardyn committed it (the delivered file), within one
-// deadline that began when the sensor started. It answers "" for delivered, else probe_not_seen when the export
-// lacks the probe and not_delivered when the export has it.
-func (sp *sensorProcs) probe(run, probe string, deadline time.Time) string {
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	return probeUntil(ctx, run, probe, sp.exited, func(ctx context.Context) {
+// probe drives the token-bound probe until the ingest says Wardyn committed it (the delivered file). The probe has
+// until seenBy to reach Tetragon's export, and once it has, delivery has deliver from that moment, or until seenBy if
+// that is later. It answers "" for delivered, else probe_not_seen when the export lacks the probe and not_delivered
+// when the export has it.
+func (sp *sensorProcs) probe(run, probe string, seenBy time.Time, deliver time.Duration) string {
+	return probeUntil(context.Background(), run, probe, seenBy, deliver, sp.exited, func(ctx context.Context) {
 		_ = exec.CommandContext(ctx, "/bin/sh", "-c", ": "+probe).Run()
 	})
 }
 
 // probeUntil execs the probe as root through runProbe, at most once a second and only until Tetragon's export holds
 // it: Tetragon may not have attached when the first exec ran, so a missed exec is repeated, and a seen one never is,
-// so the control audit gets no duplicate. ctx carries the deadline; a probe still running at the deadline, or when
-// the sensor exits, is cancelled (exec.CommandContext kills and reaps it). Once the export has held the probe, the
-// answer is never probe_not_seen, even if the export has since rotated. It returns as probe does.
-func probeUntil(ctx context.Context, run, probe string, exited <-chan struct{}, runProbe func(context.Context)) string {
+// so the control audit gets no duplicate. The wait has two budgets in one loop. Until the export holds the probe it
+// ends at seenBy, and a probe still running then is cancelled (exec.CommandContext kills and reaps it). The loop that
+// finds the probe in the export moves the end to the later of seenBy and now+deliver, so a probe seen late still
+// gets its delivery window, but never past seenBy+deliver: a stall that delays the look cannot start a fresh wait
+// beyond that bound. ctx and the sensor's exit (exited) end the wait at once. Once the export has held the
+// probe, the answer is never probe_not_seen, even if the export has since rotated. It returns as probe does.
+func probeUntil(ctx context.Context, run, probe string, seenBy time.Time, deliver time.Duration, exited <-chan struct{}, runProbe func(context.Context)) string {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -258,21 +269,37 @@ func probeUntil(ctx context.Context, run, probe string, exited <-chan struct{}, 
 		case <-ctx.Done():
 		}
 	}()
+	probeCtx, probeCancel := context.WithDeadline(ctx, seenBy)
+	defer probeCancel()
+	deadline, latest := seenBy, seenBy.Add(deliver)
 	var lastExec time.Time
 	seen := false
 	for ctx.Err() == nil {
 		if _, err := os.Stat(filepath.Join(run, "delivered")); err == nil {
 			return ""
 		}
-		seen = seen || exportHolds(run, probe)
+		if !seen && exportHolds(run, probe) {
+			seen = true
+			// Never past latest, so a stall that delays this look cannot start a fresh window beyond it.
+			if deadline = time.Now().Add(deliver); deadline.Before(seenBy) {
+				deadline = seenBy
+			}
+			if deadline.After(latest) {
+				deadline = latest
+			}
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			break
+		}
 		if !seen && time.Since(lastExec) >= sensorProbeEvery {
-			runProbe(ctx)
+			runProbe(probeCtx)
 			lastExec = time.Now()
 			continue // look again at once: the exec may have been seen and the sensor may have exited
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(sensorProbePoll):
+		case <-time.After(min(sensorProbePoll, left)):
 		}
 	}
 	if _, err := os.Stat(filepath.Join(run, "delivered")); err == nil {

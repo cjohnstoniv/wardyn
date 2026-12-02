@@ -185,6 +185,23 @@ func startFakeControlPlane(t *testing.T, cli *dockerclient.Client, runID uuid.UU
 	return calls, cpErr
 }
 
+// logSensorEvidence prints what the fake control plane recorded, for a failed start or exec check: one line per call
+// with its path, event count, probe flag and whether it carried a bearer and a proxy key. It never prints a token, a
+// key or a body. The fake answers every forward 202 and every silence 201, so no status is recorded. The guest's own
+// journal and the ingest's log lines are not logged: this harness has no helper that reads them.
+func logSensorEvidence(t *testing.T, calls []recordedCall) {
+	t.Helper()
+	t.Logf("the fake control plane recorded %d call(s); the guest journal is not available to this test", len(calls))
+	for i, c := range calls {
+		var b struct {
+			Events []json.RawMessage `json:"events"`
+			Probe  bool              `json:"probe"`
+		}
+		_ = json.Unmarshal([]byte(c.Body), &b)
+		t.Logf("call %d: path %s, %d event(s), probe %v, bearer %v, proxy key %v", i, c.Path, len(b.Events), b.Probe, c.Auth != "", c.Key != "")
+	}
+}
+
 func hasCall(calls []recordedCall, path, bodyHas string) bool {
 	for _, c := range calls {
 		if c.Path == path && strings.Contains(c.Body, bodyHas) {
@@ -261,6 +278,11 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 	up := time.Now()
 
 	t.Run("StartsReadyBeforeAgent", func(t *testing.T) {
+		defer func() {
+			if t.Failed() {
+				logSensorEvidence(t, calls())
+			}
+		}()
 		if sb.GuestSensor != runner.GuestSensorReady {
 			t.Fatalf("Sandbox.GuestSensor = %q (%s), want ready", sb.GuestSensor, sb.GuestSensorReason)
 		}
@@ -285,6 +307,11 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 			booted.Round(time.Second), bootedBase.Round(time.Second), withSensor, without)
 	})
 	t.Run("ExecReachesControlPlane", func(t *testing.T) {
+		defer func() {
+			if t.Failed() {
+				logSensorEvidence(t, calls())
+			}
+		}()
 		nonce := "wardyn-nonce-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 		run(t, d, sb.Ref, "/usr/bin/env "+nonce+" || true")
 		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
