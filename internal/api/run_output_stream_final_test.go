@@ -279,3 +279,24 @@ func TestRunOutputStream_FinalRowAdoptedAcrossAGenerationSwitchIsStillFenced(t *
 		next = d.Offset + int64(len(d.Text))
 	}
 }
+
+// A finished tail with bytes, whose source the fence ends before anything was released (its memory TTL passed with
+// the bytes buffered), ends incomplete at the cursor the reader sent: not at the capture's total, which would
+// advertise the size of what was withheld and make a resume skip it.
+func TestRunOutputStream_ForcedEndKeepsTheInputCursor(t *testing.T) {
+	m := newMemStream(t, types.RunRunning, persistOff, func(c *Config) { c.ExecOutputTailTTL = time.Minute })
+	slowRelease(t, 400*time.Millisecond)
+	c := m.open(t, shortCtx(t, 10*time.Second), m.serve(t), "")
+	time.Sleep(500 * time.Millisecond) // the first tick read the empty tail and is waiting on it
+	m.write("abc\n")
+	if ok, err := m.srv.casRunState(t.Context(), m.id, types.RunRunning, types.RunCompleted); !ok || err != nil {
+		t.Fatalf("end the run: %v %v", ok, err)
+	}
+	m.srv.finishRunOutput(t.Context(), m.id)
+	m.clock.advance(2 * time.Minute) // before the next release
+	frames := c.drain()
+	last := frames[len(frames)-1]
+	if delivered(t, frames) != 0 || last.event != "end" || last.end(t).Complete || last.end(t).Cursor != "0:0" {
+		t.Fatalf("frames = %+v, want an incomplete end at 0:0 and no output", frames)
+	}
+}
