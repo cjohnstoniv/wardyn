@@ -183,19 +183,25 @@ func ticketMintError(verb string, err error) error {
 	}
 	switch ae.Reason {
 	case "support_door_not_granted":
-		return fmt.Errorf("%s: SSH tickets are for the run's owner; a support helper connects with a registered key: run again with --key", verb)
+		return mintRefusal(verb+": SSH tickets are for the run's owner; a support helper connects with a registered key: run again with --key", ae)
 	case "ssh_ticket_unsupported_caller":
-		return fmt.Errorf("%s: SSH tickets need a person signed in directly (wardyn login); run again with --key to use a registered key", verb)
+		return mintRefusal(verb+": SSH tickets need a person signed in directly (wardyn login); run again with --key to use a registered key", ae)
 	case "capability_feature":
-		return errors.New(verb + ": " + apiSentence(ae))
+		return mintRefusal(verb+": "+apiSentence(ae), ae)
 	}
 	return fmt.Errorf("%s: %w", verb, err)
+}
+
+// mintRefusal is a refused mint shown as line alone, with exit code 1, and with the server's API error still in the
+// chain, so a caller can tell a refusal from a transport failure (errors.As *sdk.APIError).
+func mintRefusal(line string, ae *sdk.APIError) error {
+	return &exitError{code: 1, err: &sentenceAPIError{sentence: line, err: ae}}
 }
 
 // runTicketSSH is the ticket path of `run ssh`, `exec` and `forward`: pin the gateway's host key, build the
 // ProxyCommand, mint, then run ssh(1) with the ticket in its environment only. front goes before the connection
 // options, tail after the target.
-func runTicketSSH(ctx context.Context, c *sdk.Client, gw sshGateway, verb, runID string, q url.Values, front, tail []string) error {
+func runTicketSSH(ctx context.Context, c *sdk.Client, gw sshGateway, verb, runID string, q url.Values, front, tail []string, env ...string) error {
 	runID = uuid.MustParse(runID).String() // resolveSSHAccess or runSSH checked it
 	if err := refreshGatewayHostKey(verb, c.BaseURL, gw); err != nil {
 		return err
@@ -209,7 +215,7 @@ func runTicketSSH(ctx context.Context, c *sdk.Client, gw sshGateway, verb, runID
 		return err
 	}
 	args := append(append(append([]string{}, front...), conn...), tail...)
-	return runSSHBinaryEnv(ctx, args, []string{sshTicketEnv + "=" + tok})
+	return runSSHBinaryEnv(ctx, args, append([]string{sshTicketEnv + "=" + tok}, env...))
 }
 
 // ticketExecArgs is `run exec`'s ticket-path argv around the connection options: no terminal, and each word quoted

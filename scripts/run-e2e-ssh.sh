@@ -810,6 +810,26 @@ ssh_tickets_block() {
   else
     fail "tickets: forward 3000 (row 25): probe echoed '${reply}' ($(cat "${TMPDIR}/t-forward.log"))"
   fi
+  # Reconnect: once the forward has been up past the 10s settle, end the CLI's ssh child; the forward must come back
+  # on a fresh ticket (a reused one is refused by the door).
+  sleep 12
+  fwd_cli="$(pgrep -P "${TFWD_PID}" | head -1)"
+  fwd_ssh="$(pgrep -x ssh -P "${fwd_cli:-0}" | head -1)"
+  [[ -n "${fwd_ssh}" ]] || fail "tickets: reconnect: no ssh child under the forward (cli ${fwd_cli:-none})"
+  kill "${fwd_ssh}" 2>/dev/null || true
+  reconnected=1
+  for _ in $(seq 1 40); do
+    if [[ "$(probe_port "${a_port}" wardyn-ticket-forward-probe)" == "wardyn-ticket-forward-probe" ]] \
+       && grep -q "reconnecting in" "${TMPDIR}/t-forward.log"; then
+      reconnected=0; break
+    fi
+    sleep 0.5
+  done
+  if [[ "${reconnected}" -eq 0 ]]; then
+    pass "tickets: run forward reconnected after its connection ended, on a new ticket"
+  else
+    fail "tickets: reconnect: log: $(tr '\n' '|' < "${TMPDIR}/t-forward.log")"
+  fi
   sleep 2
   kill "${TFWD_PID}" >/dev/null 2>&1 || true
   wait "${TFWD_PID}" 2>/dev/null || true

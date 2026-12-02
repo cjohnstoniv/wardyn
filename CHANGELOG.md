@@ -83,6 +83,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardyn_run_start_phase_seconds` gains a `confinement_class` label (`CC1`, `CC2`, `CC3` or `unknown`).
 - Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
 - Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
+- `wardyn run forward` reconnects on the gateway path, except on Windows. ssh reports when it has signed in and bound every local port, through a `wardyn run forward-ready` LocalCommand. Once that report has come and ssh has kept running 10 seconds, the forward is up. When it ends, the command starts ssh again after 1 second, backing off to 15, and each restart must report within 30 seconds. It stops with an error when the run ends, when the server refuses, or after 2 minutes with no forward up. Each attempt on the ticket path takes a new ticket. Whatever the ssh config says, a reconnecting ssh keeps its `-L` listeners, fails on one it cannot bind, uses no control master, and stays in the foreground (`ForkAfterAuthentication=no`, unless ssh refuses the setting). ssh now runs with `ServerAliveInterval=15` and `ServerAliveCountMax=4`. Ctrl-C exits 0, as the organisation path already did. `--reconnect=false` runs ssh once, as before.
 
 ### Fixed
 
@@ -124,6 +125,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Walls: when a refresh of the topology fails after an earlier read, the page keeps the last numbers and marks them stale until a refresh succeeds, instead of showing them as the latest 15 minutes.
 - Console: the Walls run and organisation live views, and the composer's live stream, now work on a console signed in with a bearer token.
 - **Granting `pods: patch` no longer needs a wardynd restart.** wardynd used to check once, at boot, whether it could hold an agent pod for `WARDYN_START_AFTER_READBACK=on`, and a Kubernetes runner never checked after boot. Both now check every 30 seconds in the background, so a grant or a revocation takes effect within about 35 seconds, and a runner reports the change to the organisation. A release the API server refuses (a missing grant or an admission policy) makes the next run refuse within 5 seconds instead of failing at its release. On Kubernetes the refusal sentence says no restart is needed, and setup status gains a `k8s_gated_start` warning naming what is missing on this server while the setting is on. A lost permission is logged at Warn.
+- SSH gateway: a connection is closed for liveness only after 90 seconds with no progress from its client, or when one keepalive has gone unanswered for 5 minutes. Progress is a keepalive answer, a global request, channel data read from the client, or a channel write that completed. Before, one keepalive answer later than 30 seconds closed it. On a forward sending toward a slow link, through a TLS listener on 443 especially, that answer could wait behind the forward's data until the whole connection was reset. A dead peer is now dropped within 90 to 120 seconds when nothing is being sent to it, not 30 to 60, and within about 5 minutes while output is still queued toward it. wardynd logs each such close. [Long forwards](docs/operations/ssh-443-only.md#long-forwards) says what else on the path to check.
 
 ### Before you upgrade
 
@@ -180,6 +182,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - On the next upgrade, a stored prefix works again only if the identity's sponsor did not change in between. To make sure it does not come back, remove it first with `--prewrapped-prefix ''`.
 - A held prefix change cannot be approved on an older `wardynd`: it answers `400`, because the held body has a field it does not know. Reject it, or let it expire.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `service_image_check_work` to every role that holds `UPDATE` on `base_images`, other than that table's owner. A role that is not one of those, nor a member of one, is granted it by hand.
+- A script that waits for `wardyn run forward` to exit when its connection drops now waits through reconnects. Pass `--reconnect=false` for the old behaviour.
 
 ## [0.11.0] — 2026-12-02
 

@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1991,8 +1992,8 @@ func TestSSHAuditAuthFailure_KeyMapIsCapped(t *testing.T) {
 	}
 }
 
-// FUG-L750 N4: the gateway probes an established connection, and closes one whose client stops
-// answering, so a dead SSH shell frees the attach slot it holds; a client that answers is left alone.
+// The gateway probes an established connection, and closes one whose client makes no progress for
+// three intervals, so a dead SSH shell frees the attach slot it holds; a client that answers is left alone.
 func TestSSHGateway_ClosesAConnectionThatStopsAnswering(t *testing.T) {
 	st, run, principal := sshOwnedRunningRun(t)
 	priv, pub := mustSSHKeypair(t)
@@ -2054,16 +2055,19 @@ func (panicConn) SendRequest(string, bool, []byte) (bool, []byte, error) { panic
 func (c panicConn) Close() error                                         { close(c.closed); return nil }
 
 // A panic in the keepalive request is contained like any other gateway goroutine: the probe goes on
-// and closes the connection when no answer comes.
+// and closes the connection as silent once three intervals pass with no answer.
 func TestSSHProbeConnContainsAPanickingRequest(t *testing.T) {
 	prev := setSSHKeepaliveEvery(20 * time.Millisecond)
 	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
 	c := panicConn{closed: make(chan struct{})}
-	go sshProbeConn(context.Background(), c, nil, nil)
+	res := probeAsync(context.Background(), c, nil, nil, nil)
 	select {
 	case <-c.closed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the connection was not closed after its keepalive request panicked")
+	}
+	if r := <-res; r.why != "silent" {
+		t.Errorf("why = %q, want silent", r.why)
 	}
 }
 
@@ -2098,7 +2102,7 @@ func TestSSHProbeConnRecheckArms(t *testing.T) {
 			defer cancel()
 			var checks atomic.Int32
 			b := testBudget(srv, time.Hour, 5*time.Millisecond)
-			go sshProbeConn(ctx, c, b, func() (string, bool) { checks.Add(1); return tc.reason, sshRecheckUnread(nil, tc.reason) })
+			go sshProbeConn(ctx, c, b, func() (string, bool) { checks.Add(1); return tc.reason, sshRecheckUnread(nil, tc.reason) }, nil)
 			select {
 			case <-c.closed:
 				if !tc.wantClosed {
@@ -2113,5 +2117,530 @@ func TestSSHProbeConnRecheckArms(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// probeResult is what sshProbeConn returned.
+type probeResult struct {
+	why   string
+	after time.Duration
+}
+
+// probeAsync runs sshProbeConn on its own goroutine and hands back what it returned.
+func probeAsync(ctx context.Context, c ssh.Conn, b *sessionBudget, recheck func() (string, bool), live *sshLiveness) <-chan probeResult {
+	res := make(chan probeResult, 1)
+	go func() {
+		why, after := sshProbeConn(ctx, c, b, recheck, live)
+		res <- probeResult{why, after}
+	}()
+	return res
+}
+
+// markEvery marks live every d until the test ends: a client whose traffic keeps flowing.
+func markEvery(t *testing.T, live *sshLiveness, d time.Duration) {
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		tick := time.NewTicker(d)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				live.mark()
+			}
+		}
+	}()
+}
+
+// stuckPeerConn is an ssh.Conn whose keepalive request never gets an answer until the test ends. It counts the
+// requests and records its Close.
+type stuckPeerConn struct {
+	ssh.Conn
+	calls   atomic.Int32
+	release chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func newStuckPeerConn(t *testing.T) *stuckPeerConn {
+	c := &stuckPeerConn{release: make(chan struct{}), closed: make(chan struct{})}
+	t.Cleanup(func() { close(c.release) })
+	return c
+}
+
+func (c *stuckPeerConn) SendRequest(string, bool, []byte) (bool, []byte, error) {
+	c.calls.Add(1)
+	<-c.release
+	return false, nil, io.EOF
+}
+
+func (c *stuckPeerConn) Close() error { c.once.Do(func() { close(c.closed) }); return nil }
+
+// slowReadConn drains what the gateway sends at a fixed rate, as a person's slow link does: each Read takes at most
+// 16 KiB and then waits as long as that many bytes take at rate bytes a second.
+type slowReadConn struct {
+	net.Conn
+	rate int
+}
+
+func (c slowReadConn) Read(p []byte) (int, error) {
+	if len(p) > 16<<10 {
+		p = p[:16<<10]
+	}
+	n, err := c.Conn.Read(p)
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(c.rate))
+	return n, err
+}
+
+// A forward that sends toward a slow client queues the gateway's keepalive behind its data, so the answer lags many
+// intervals. The client's window updates still arrive, so the gateway's channel writes complete and the connection
+// stays. The drain rate is set so the window updates (about every 96 KiB the client reads) come well inside the
+// silent bound while the answer lags by about a second, ten intervals.
+func TestSSHGateway_KeepsABusyConnectionWhoseAnswerLags(t *testing.T) {
+	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
+	prevN := sshUnansweredNS.Swap(1000)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
+
+	// The backend the forward's relay dials writes zeros until its connection closes.
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	go func() {
+		for {
+			c, err := backend.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				zeros := make([]byte, 32<<10)
+				for {
+					if _, err := c.Write(zeros); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	fr := &sshFakeRunner{execFn: func(runner.ExecSpec) (*runner.ExecSession, error) {
+		c, err := net.Dial("tcp", backend.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		return &runner.ExecSession{Stdout: c, Wait: func() (int, error) { return 0, nil }, Close: c.Close}, nil
+	}}
+	st, run, principal := sshOwnedRunningRun(t)
+	priv, pub := mustSSHKeypair(t)
+	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
+	h := newSSHTestHarness(t, st, fr)
+
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := net.DialTimeout("tcp", h.addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	cc, chans, reqs, err := ssh.NewClientConn(slowReadConn{Conn: nc, rate: 2 << 20}, h.addr, &ssh.ClientConfig{User: run.ID.String(),
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(h.hostPub), Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	client := ssh.NewClient(cc, chans, reqs)
+	defer client.Close()
+	gone := make(chan struct{})
+	go func() { _ = client.Wait(); close(gone) }()
+
+	fwd, err := client.Dial("tcp", "127.0.0.1:9999")
+	if err != nil {
+		t.Fatalf("forward: %v", err)
+	}
+	defer fwd.Close()
+	buf := make([]byte, 32<<10)
+	for start := time.Now(); time.Since(start) < 2*time.Second; {
+		if _, err := fwd.Read(buf); err != nil {
+			t.Fatalf("the forward ended while its client was reading: %v", err)
+		}
+	}
+	select {
+	case <-gone:
+		t.Fatal("the gateway closed a busy connection whose keepalive answer lagged behind its data")
+	default:
+	}
+}
+
+// A client that opens no channel and answers each keepalive stays, and the gateway still answers its global
+// requests with failure: a keepalive gets false, and so does "tcpip-forward", so -R stays refused.
+func TestSSHGateway_KeepsAQuietConnectionThatAnswers(t *testing.T) {
+	st, run, principal := sshOwnedRunningRun(t)
+	priv, pub := mustSSHKeypair(t)
+	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
+	prev := setSSHKeepaliveEvery(50 * time.Millisecond)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	h := newSSHTestHarness(t, st, &sshFakeRunner{})
+
+	client, err := sshDial(t, h, run.ID.String(), priv)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	if closedWithin(client, time.Second) {
+		t.Fatal("the gateway closed a quiet client that answers its keepalives")
+	}
+	if ok, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil || ok {
+		t.Errorf("keepalive = %v, %v; want false, nil", ok, err)
+	}
+	fwd := ssh.Marshal(struct {
+		Addr string
+		Port uint32
+	}{"127.0.0.1", 0})
+	if ok, _, err := client.SendRequest("tcpip-forward", true, fwd); err != nil || ok {
+		t.Errorf("tcpip-forward = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// rawAfterConn lets the ssh client use the connection for its handshake; once raw is set the client's own writes
+// are dropped, so only the test's bytes reach the gateway.
+type rawAfterConn struct {
+	net.Conn
+	raw atomic.Bool
+}
+
+func (c *rawAfterConn) Write(p []byte) (int, error) {
+	if c.raw.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+// Bytes that never complete an authenticated message are not progress: after the handshake the client starts an
+// AES-GCM packet, whose length travels in clear, and trickles its body a byte at a time. The gateway closes the
+// connection once three intervals pass with nothing decoded.
+func TestSSHGateway_ClosesATransportThatNeverCompletesAMessage(t *testing.T) {
+	st, run, principal := sshOwnedRunningRun(t)
+	priv, pub := mustSSHKeypair(t)
+	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
+	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	h := newSSHTestHarness(t, st, &sshFakeRunner{})
+
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := net.DialTimeout("tcp", h.addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	rc := &rawAfterConn{Conn: nc}
+	cfg := &ssh.ClientConfig{User: run.ID.String(), Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.FixedHostKey(h.hostPub), Timeout: 3 * time.Second}
+	cfg.Ciphers = []string{"aes128-gcm@openssh.com"}
+	cc, _, _, err := ssh.NewClientConn(rc, h.addr, cfg)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer cc.Close()
+	rc.raw.Store(true)
+	gone := make(chan struct{})
+	go func() { _ = cc.Wait(); close(gone) }()
+
+	start := time.Now()
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], 200000) // under maxPacket, so the gateway waits for the body
+	if _, err := nc.Write(length[:]); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if _, err := nc.Write([]byte{0}); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gateway kept a connection whose transport never completed a message")
+	}
+	// Three silent intervals are 300ms from the last mark, which came before start; a byte-counting liveness would
+	// keep it open past 2s.
+	if took := time.Since(start); took < 150*time.Millisecond || took > 2*time.Second {
+		t.Errorf("closed after %v, want between 150ms and 2s", took)
+	}
+}
+
+// A client whose traffic keeps flowing but which never answers one keepalive is closed once that keepalive has
+// waited sshUnansweredNS intervals, and no second keepalive goes out while the first is outstanding.
+func TestSSHProbeConnClosesOnTheUnansweredBound(t *testing.T) {
+	// 100ms intervals: the marker would have to stall for the whole 300ms silent bound to turn this into "silent".
+	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
+	prevN := sshUnansweredNS.Swap(5)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
+	c := newStuckPeerConn(t)
+	live := newSSHLiveness()
+	markEvery(t, live, 5*time.Millisecond)
+
+	start := time.Now()
+	res := probeAsync(context.Background(), c, nil, nil, live)
+	select {
+	case <-c.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a keepalive unanswered past the bound did not close the connection")
+	}
+	took := time.Since(start)
+	r := <-res
+	// The keepalive goes out at 100ms and is unanswered after five intervals more, at 600ms.
+	if took < 400*time.Millisecond || took > 2*time.Second {
+		t.Errorf("closed after %v, want between 400ms and 2s", took)
+	}
+	if r.why != "unanswered" {
+		t.Errorf("why = %q, want unanswered", r.why)
+	}
+	if n := c.calls.Load(); n != 1 {
+		t.Errorf("keepalive requests = %d, want 1", n)
+	}
+}
+
+// A client with no progress at all is closed after three intervals, with one keepalive sent.
+func TestSSHProbeConnClosesAfterThreeQuietIntervals(t *testing.T) {
+	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	c := newStuckPeerConn(t)
+
+	start := time.Now()
+	res := probeAsync(context.Background(), c, nil, nil, newSSHLiveness())
+	select {
+	case <-c.closed:
+		t.Fatalf("closed after %v, before one and a half intervals", time.Since(start))
+	case <-time.After(150 * time.Millisecond):
+	}
+	select {
+	case <-c.closed:
+	case <-time.After(time.Until(start.Add(time.Second))):
+		t.Fatal("a silent connection was not closed by 1s")
+	}
+	r := <-res
+	// after is the measured quiet time: three intervals or more, where one late answer used to close at two.
+	if r.why != "silent" || r.after < 300*time.Millisecond {
+		t.Errorf("why, after = %q, %v; want silent after at least 300ms", r.why, r.after)
+	}
+	if n := c.calls.Load(); n != 1 {
+		t.Errorf("keepalive requests = %d, want 1", n)
+	}
+}
+
+// fixedChannel is an ssh.Channel whose Read and Write return n and err.
+type fixedChannel struct {
+	ssh.Channel
+	n   int
+	err error
+}
+
+func (c fixedChannel) Read([]byte) (int, error)  { return c.n, c.err }
+func (c fixedChannel) Write([]byte) (int, error) { return c.n, c.err }
+func (c fixedChannel) Stderr() io.ReadWriter     { return fixedRW{n: c.n, err: c.err} }
+
+// fixedRW is a stderr stream whose Read and Write return n and err.
+type fixedRW struct {
+	n   int
+	err error
+}
+
+func (r fixedRW) Read([]byte) (int, error)  { return r.n, r.err }
+func (r fixedRW) Write([]byte) (int, error) { return r.n, r.err }
+
+// fixedNewChannel is an ssh.NewChannel whose Accept returns ch and err.
+type fixedNewChannel struct {
+	ssh.NewChannel
+	ch  ssh.Channel
+	err error
+}
+
+func (n fixedNewChannel) Accept() (ssh.Channel, <-chan *ssh.Request, error) { return n.ch, nil, n.err }
+
+// A channel marks progress only when a read returned data or a write completed bytes, and every accepted gateway
+// channel is wrapped.
+func TestSSHLiveChannelMarksOnlyOnData(t *testing.T) {
+	live := newSSHLiveness()
+	time.Sleep(time.Millisecond)
+	buf := make([]byte, 8)
+	if _, err := (sshLiveChannel{Channel: fixedChannel{err: io.EOF}, live: live}).Read(buf); err != io.EOF {
+		t.Fatalf("read err = %v, want EOF", err)
+	}
+	if _, err := (sshLiveChannel{Channel: fixedChannel{err: errors.New("channel closed")}, live: live}).Write(buf); err == nil {
+		t.Fatal("a failed write returned no error")
+	}
+	if got := live.last.Load(); got != 0 {
+		t.Fatalf("an empty read or a failed write marked progress (last = %d)", got)
+	}
+	data := sshLiveChannel{Channel: fixedChannel{n: 4}, live: live}
+	_, _ = data.Read(buf)
+	afterRead := live.last.Load()
+	if afterRead == 0 {
+		t.Fatal("a read that returned data did not mark progress")
+	}
+	time.Sleep(time.Millisecond)
+	_, _ = data.Write(buf)
+	if live.last.Load() <= afterRead {
+		t.Fatal("a completed write did not mark progress")
+	}
+
+	ch, _, err := sshLiveNewChannel{NewChannel: fixedNewChannel{ch: fixedChannel{n: 1}}, live: live}.Accept()
+	if lc, ok := ch.(sshLiveChannel); err != nil || !ok || lc.live != live {
+		t.Fatalf("Accept = %T, %v; want an sshLiveChannel on the connection's liveness", ch, err)
+	}
+	if ch, _, err := (sshLiveNewChannel{NewChannel: fixedNewChannel{err: errors.New("refused")}, live: live}).Accept(); err == nil || ch != nil {
+		t.Fatalf("a failed Accept = %v, %v; want nil and its error", ch, err)
+	}
+}
+
+// Traffic does not defer the access recheck: a key that is gone closes a connection whose client keeps marking at the
+// first tick, before any liveness bound.
+func TestSSHProbeConnRecheckRunsUnderTraffic(t *testing.T) {
+	prev := setSSHKeepaliveEvery(20 * time.Millisecond)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	srv := newHarness(t).srv
+	c := livePeerConn{closed: make(chan struct{})}
+	live := newSSHLiveness()
+	markEvery(t, live, 5*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var checks atomic.Int32
+	const reason = "SSH key registration changed"
+	res := probeAsync(ctx, c, testBudget(srv, time.Hour, 5*time.Millisecond), func() (string, bool) {
+		checks.Add(1)
+		return reason, sshRecheckUnread(nil, reason)
+	}, live)
+	select {
+	case <-c.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a key that is gone did not close a connection with traffic")
+	}
+	if r := <-res; r.why != "" {
+		t.Errorf("why = %q, want empty: the recheck closed it", r.why)
+	}
+	if n := checks.Load(); n != 1 {
+		t.Errorf("rechecks before the close = %d, want 1: the first tick", n)
+	}
+}
+
+// A channel's stderr marks progress as its data does, and a mark never moves the last progress back.
+func TestSSHLiveChannelStderrMarksAndMarksOnlyMoveForward(t *testing.T) {
+	live := newSSHLiveness()
+	time.Sleep(time.Millisecond)
+	buf := make([]byte, 8)
+	if _, err := (sshLiveChannel{Channel: fixedChannel{err: io.EOF}, live: live}).Stderr().Read(buf); err != io.EOF {
+		t.Fatalf("stderr read err = %v, want EOF", err)
+	}
+	if _, err := (sshLiveChannel{Channel: fixedChannel{err: errors.New("channel closed")}, live: live}).Stderr().Write(buf); err == nil {
+		t.Fatal("a failed stderr write returned no error")
+	}
+	if got := live.last.Load(); got != 0 {
+		t.Fatalf("an empty stderr read or a failed stderr write marked progress (last = %d)", got)
+	}
+	stderr := sshLiveChannel{Channel: fixedChannel{n: 4}, live: live}.Stderr()
+	_, _ = stderr.Read(buf)
+	afterRead := live.last.Load()
+	if afterRead == 0 {
+		t.Fatal("a stderr read that returned data did not mark progress")
+	}
+	time.Sleep(time.Millisecond)
+	_, _ = stderr.Write(buf)
+	if live.last.Load() <= afterRead {
+		t.Fatal("a completed stderr write did not mark progress")
+	}
+
+	later := int64(time.Hour)
+	live.last.Store(later)
+	live.mark()
+	if got := live.last.Load(); got != later {
+		t.Fatalf("a mark moved the last progress back from %d to %d", later, got)
+	}
+}
+
+// A command that writes only to stderr, toward a slow client, keeps its connection while the keepalive answer waits
+// behind that data: the gateway's stderr writes complete as the client's window updates arrive.
+func TestSSHGateway_KeepsAStderrOnlyCommandWhoseAnswerLags(t *testing.T) {
+	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
+	prevN := sshUnansweredNS.Swap(1000)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
+
+	fr := &sshFakeRunner{execFn: func(runner.ExecSpec) (*runner.ExecSession, error) {
+		stdoutR, stdoutW := io.Pipe() // stdout stays open and silent
+		stderrR, stderrW := io.Pipe()
+		go func() {
+			zeros := make([]byte, 32<<10)
+			for {
+				if _, err := stderrW.Write(zeros); err != nil {
+					return
+				}
+			}
+		}()
+		return &runner.ExecSession{Stdout: stdoutR, Stderr: stderrR, Wait: func() (int, error) { return 0, nil },
+			Close: func() error { _ = stdoutW.Close(); _ = stderrR.Close(); return nil }}, nil
+	}}
+	st, run, principal := sshOwnedRunningRun(t)
+	priv, pub := mustSSHKeypair(t)
+	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
+	h := newSSHTestHarness(t, st, fr)
+
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := net.DialTimeout("tcp", h.addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	cc, chans, reqs, err := ssh.NewClientConn(slowReadConn{Conn: nc, rate: 2 << 20}, h.addr, &ssh.ClientConfig{User: run.ID.String(),
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(h.hostPub), Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	client := ssh.NewClient(cc, chans, reqs)
+	defer client.Close()
+	gone := make(chan struct{})
+	go func() { _ = client.Wait(); close(gone) }()
+
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	defer sess.Close()
+	stderr, err := sess.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start("write-to-stderr"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	buf := make([]byte, 32<<10)
+	for start := time.Now(); time.Since(start) < 2*time.Second; {
+		if _, err := stderr.Read(buf); err != nil {
+			t.Fatalf("stderr ended while its client was reading: %v", err)
+		}
+	}
+	select {
+	case <-gone:
+		t.Fatal("the gateway closed a connection whose only traffic was a command's stderr")
+	default:
 	}
 }

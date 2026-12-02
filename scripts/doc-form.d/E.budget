@@ -253,3 +253,4 @@ docs/ENV.md=57938 share=5 # 57938 measured at the rc.11 join of the trace export
 # docs/ENV.md 38607 adds 38 over 38569, measured: where a run's output comes from: the runner that served it, and a recording store moving remote Kubernetes runs' output to the recording source.
 # docs/ENV.md 40042 adds 422 over 39620, measured: the WARDYN_AWS_SIGV4_AT_PROXY row and section: which lanes and hosts are re-signed, the named refusals, and the no-hold, placement and new-dispatch notes.
 # docs/ENV.md 45416 = ours 45352 + theirs 45164 - base 45100 at the 0.10 merge of main (rc2 wave 1) into the macOS VM runner lane.
+# docs/ENV.md 56602 adds 36 (0.11 SSH lane): the WARDYN_FORWARD_READY row.
