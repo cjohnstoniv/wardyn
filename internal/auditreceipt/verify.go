@@ -83,6 +83,7 @@ var RedactableActions = map[string]bool{
 	"model_provider.service_grant.mint": true, "model_provider.service_grant.secret_write": true,
 	"model_provider.service_grant.secret_delete": true,
 	"runners.mdm_device.set":                     true,
+	"audit.sink_resource.set":                    true,
 }
 
 // Failure is one failed check: the bundle's checkpoint index, the seq it concerns, and why.
