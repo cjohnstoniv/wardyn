@@ -18,6 +18,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - A client following `GET /runs/{id}/events` could wait for ever on a link that stopped delivering. The SDK now reconnects a stream with no event or keepalive for 45 s, and the server opens the stream at once and tells proxies not to buffer it.
+- A run's events stream admitted by an API token kept going after that token was revoked, expired or its CLI session ended, until the stream's 5-minute hold. It now ends at the next keepalive, for a person's token and a service identity's alike, as the output stream does before each release.
+- The SDK could hang on a stream refusal whose body arrived in part and then stalled, and its default client set no deadline for a stream's response headers. A refusal's body now has 10 s to arrive before the SDK returns its status, and the default client waits at most 30 s for headers. A caller's cancellation still returns its own error.
 
 ### Before you upgrade
 

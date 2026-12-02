@@ -667,7 +667,8 @@ var streamTransport = func() *http.Transport {
 }()
 
 // streamClient is httpClient with the WHOLE-REQUEST deadline shed, for the
-// methods that hand back an unread body.
+// methods that hand back an unread body, and with streamTransport's header
+// deadline whenever no Transport was supplied, the default client included.
 //
 // http.Client.Timeout covers reading that body, so the 30s the CLI sets to
 // stop a hung JSON poll from wedging `run --wait` (cmd/wardyn/main.go) also
@@ -679,7 +680,7 @@ var streamTransport = func() *http.Transport {
 // download from a hung server.
 func (c *Client) streamClient() *http.Client {
 	base := c.httpClient()
-	if base.Timeout == 0 {
+	if base.Timeout == 0 && base.Transport != nil {
 		return base
 	}
 	cp := *base
