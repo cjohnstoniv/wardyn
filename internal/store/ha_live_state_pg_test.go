@@ -31,7 +31,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 		t.Fatalf("a run with no chunks read %+v err=%v, want none found", got, err)
 	}
 	for _, p := range []string{"one ", "two ", "three"} {
-		if wrote, err := pg.AppendRunOutputChunk(ctx, run, "replica-a", []byte(p), 1<<20); err != nil || !wrote {
+		if wrote, err := pg.AppendRunOutputChunk(ctx, run, "replica-a", []byte(p), 0, 0, 1<<20); err != nil || !wrote {
 			t.Fatalf("append %q: wrote=%v err=%v", p, wrote, err)
 		}
 	}
@@ -46,7 +46,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	// Trimming keeps the fewest newest chunks that hold keep bytes.
 	run2 := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 	for _, p := range []string{"aaaa", "bbbb", "cccc", "dddd"} {
-		if _, err := pg.AppendRunOutputChunk(ctx, run2, "r", []byte(p), 6); err != nil {
+		if _, err := pg.AppendRunOutputChunk(ctx, run2, "r", []byte(p), 0, 0, 6); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,7 +61,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	if got, _ = pg.ReadRunOutputChunks(ctx, run, 100); got.Found {
 		t.Fatalf("chunks survived the final row: %q", got.Bytes)
 	}
-	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "slow", []byte("late"), 1<<20); err != nil || wrote {
+	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "slow", []byte("late"), 0, 0, 1<<20); err != nil || wrote {
 		t.Fatalf("a chunk after the final row: wrote=%v err=%v, want it dropped", wrote, err)
 	}
 	if got, _ = pg.ReadRunOutputChunks(ctx, run, 100); got.Found {
@@ -85,7 +85,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 
 	// An erasure deletes the chunks with the rows, and every writer and reader then refuses.
 	run3 := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	if _, err := pg.AppendRunOutputChunk(ctx, run3, "r", []byte("secret-ish output"), 1<<20); err != nil {
+	if _, err := pg.AppendRunOutputChunk(ctx, run3, "r", []byte("secret-ish output"), 0, 0, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 	if err := pg.EraseRunOutputs(ctx, []uuid.UUID{run3}); err != nil {
@@ -98,7 +98,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	if left != 0 {
 		t.Fatalf("%d chunks left after the erasure", left)
 	}
-	if _, err := pg.AppendRunOutputChunk(ctx, run3, "late", []byte("x"), 1<<20); !errors.Is(err, store.ErrRunOutputErased) {
+	if _, err := pg.AppendRunOutputChunk(ctx, run3, "late", []byte("x"), 0, 0, 1<<20); !errors.Is(err, store.ErrRunOutputErased) {
 		t.Errorf("a chunk after the erasure: %v, want ErrRunOutputErased", err)
 	}
 	if _, err := pg.ReadRunOutputChunks(ctx, run3, 10); !errors.Is(err, store.ErrRunOutputErased) {

@@ -30,7 +30,7 @@ var writerIsTerminal = func(w io.Writer) bool {
 // from the same endpoint the console reads.
 func runOutputCmd(client clientFn) *cobra.Command {
 	var tail int
-	var asJSON, raw bool
+	var asJSON, raw, follow bool
 	cmd := &cobra.Command{
 		Use:   "output <run-id>",
 		Short: "Print a run's kept output (the end of its stdout/stderr)",
@@ -42,6 +42,9 @@ carriage return and tab are printed as escapes (such as \x1b), because a run
 controls this text; --raw turns that off. A pane_snapshot (an interactive run's
 last screen) is plain text and is always filtered on a terminal.
 
+With --follow the output is streamed as it is written, a line at a time, until the
+run's capture is final; a note on stderr says when bytes were skipped or lost.
+
 A note on stderr says when the output is truncated, incomplete, has a capture
 gap, is a pane snapshot, or was masked against global secrets only. A refusal
 exits non-zero and names its run_output_* reason.`,
@@ -50,6 +53,12 @@ exits non-zero and names its run_output_* reason.`,
 			id, err := parseID("run", args[0])
 			if err != nil {
 				return err
+			}
+			if follow {
+				if tail != 0 || asJSON {
+					return errors.New("--follow takes neither --tail nor --json")
+				}
+				return followRunOutput(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), client(), id, raw)
 			}
 			if tail < 0 {
 				return fmt.Errorf("--tail must be a positive number of bytes")
@@ -76,6 +85,7 @@ exits non-zero and names its run_output_* reason.`,
 			return err
 		},
 	}
+	addFollowFlag(cmd, &follow)
 	cmd.Flags().IntVar(&tail, "tail", 0, "read only the last N bytes (0 = all the server keeps)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the response body as JSON")
 	cmd.Flags().BoolVar(&raw, "raw", false, "on a terminal, write the bytes unfiltered (a run can print terminal control sequences; a pane snapshot is always filtered)")

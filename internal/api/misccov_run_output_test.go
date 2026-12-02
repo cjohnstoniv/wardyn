@@ -76,7 +76,7 @@ func newMiscCovOutStore(inner *memRunOutputs) *miscCovOutStore {
 	return &miscCovOutStore{memRunOutputs: inner, appended: make(chan struct{}, 64)}
 }
 
-func (s *miscCovOutStore) AppendRunOutputChunk(_ context.Context, run uuid.UUID, replica string, b []byte, keep int) (bool, error) {
+func (s *miscCovOutStore) AppendRunOutputChunk(_ context.Context, run uuid.UUID, replica string, b []byte, _, _ int64, keep int) (bool, error) {
 	s.mu.Lock()
 	s.appends = append(s.appends, miscCovAppend{run, replica, bytes.Clone(b), keep})
 	call := len(s.appends)
@@ -311,7 +311,7 @@ func TestMiscCovChunkFlushWritesInOrderInBoundedChunks(t *testing.T) {
 	if !bytes.Equal(joined, data) {
 		t.Error("the chunks do not add up to the queued bytes in order")
 	}
-	if len(q.take()) != 0 {
+	if len(takeBytes(q)) != 0 {
 		t.Error("bytes are still queued after a complete flush")
 	}
 }
@@ -408,7 +408,7 @@ func TestMiscCovChunkQueueBoundsWhatItHolds(t *testing.T) {
 		t.Errorf("after one more write the queue holds %d bytes ending %q, want the cap and the new bytes last", len(q.pend), q.pend[len(q.pend)-4:])
 	}
 
-	got := q.take()
+	got, _ := q.take()
 	if len(got) != runOutputChunkQueueMax || len(q.pend) != 0 {
 		t.Errorf("take returned %d bytes leaving %d, want everything and nothing", len(got), len(q.pend))
 	}
@@ -899,4 +899,9 @@ func TestChunkQueueHoldsAtLeastTheKeptTail(t *testing.T) {
 	if !bytes.Equal(q.pend, data[10:]) {
 		t.Fatalf("queued %d bytes, want the newest %d", len(q.pend), keep)
 	}
+}
+
+func takeBytes(q *chunkQueue) []byte {
+	b, _ := q.take()
+	return b
 }

@@ -261,6 +261,19 @@ log or secret content:
 - The repository clone
   happens inside the sandbox after `ready`, so it is not a separate event.
 
+## Streaming a run's output
+
+`GET /api/v1/runs/{id}/output/stream` sends a run's stdout as it is written, one event per line, and ends when the run's capture is final. Whoever may read `GET /runs/{id}/output` may follow it. `RunOutputStream` follows it, resumes with the last cursor `fn` accepted, and returns the end event:
+
+```go
+end, err := c.RunOutputStream(ctx, created.ID, "", func(ev client.RunOutputEvent) error {
+    fmt.Print(ev.Text) // a gap has Type "gap" and no Text
+    return nil
+})
+```
+
+When `end.Complete` is false, read `RunOutput` for the final answer. The wire format, cursors and gaps are in [streaming output](operations/streaming-output.md).
+
 ## Reading a run's output
 
 `GET /api/v1/runs/{id}/output?tail=<bytes>` returns the end of a
@@ -1605,7 +1618,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `ssh_ticket_unsupported_caller` / `ssh_gateway_off` / `ssh_tickets_off` / `ssh_ticket_channel_off` | `POST /runs/{id}/attach/ticket` with an `ssh-*` purpose (`attach_ticket_purpose.go`): the caller is a portal, a device or a service, not a person signed in directly (`403`); the SSH gateway is off (`WARDYN_SSH_LISTEN`), `WARDYN_SSH_TICKETS` is off, or `WARDYN_SSH_CHANNELS` leaves out a kind the purpose needs (`409`). |
 | `ssh_gateway_unavailable` / `ssh_gateway_busy` / `ssh_ticket_unverifiable` | `GET /runs/{id}/ssh` (`sshgateway_ticket.go`), `503`: the gateway is not serving on this replica yet; the gateway's handshake bounds are full; the run or its governance profile could not be read. The door also answers `ssh_tickets_off` and `ssh_gateway_off` (`409`), a bad ticket as the terminal does (`403` `ui_gateway_ticket_invalid`), `run_owner_only`, `run_background_only` and `governance_unit`. |
 | `audit_unavailable` | Strict audit (`WARDYN_AUDIT_STRICT`, `audit_strict.go`), `503`: a covered change was refused because its audit intent row could not be written first. Nothing was changed; try again. Also `GET /runs/{id}/recording-chain`, `503` with `Retry-After`: an admin's check of another person's recording whose `recording.read` row neither the audit store nor its spool accepted; no result was returned. |
-| `run_output_tail_invalid` / `run_output_interactive` / `run_output_not_captured` / `run_output_off` / `run_output_not_kept` / `run_output_expired` / `run_output_erased` | `GET /runs/{id}/output` (`run_output.go`): `?tail=` is not a positive number of bytes (`400`); the run is interactive with no pane snapshot (`409`): with recording off the sentence says nothing was kept, with it on it points at the recording; the runner exposes no direct stdout and no authorized recording-derived output is available (`409`); this deployment keeps none, or refuses stored rows (`WARDYN_EXEC_OUTPUT_TAIL=off`, `409`); no output is kept for the run — it finished before output was persisted, its runner captures none and no recording arrived, or it is still being captured and a later read serves it (`409`); a sign-in run is interactive and answers `run_output_interactive`; the in-memory tail outlived `WARDYN_EXEC_OUTPUT_TAIL_TTL`, or the run ended longer ago than `WARDYN_RUN_OUTPUT_RETENTION_DAYS` and its row was deleted (`410`); the run's output was erased (`404`). |
+| `run_output_cursor_invalid` / `run_output_tail_invalid` / `run_output_interactive` / `run_output_not_captured` / `run_output_off` / `run_output_not_kept` / `run_output_expired` / `run_output_erased` | `GET /runs/{id}/output` (`run_output.go`) and its stream: `?tail=` is not a positive number of bytes, or the stream's cursor is not `<generation>:<offset>` (`400`); the run is interactive with no pane snapshot (`409`): with recording off the sentence says nothing was kept, with it on it points at the recording; the runner exposes no direct stdout and no authorized recording-derived output is available (`409`); this deployment keeps none, or refuses stored rows (`WARDYN_EXEC_OUTPUT_TAIL=off`, `409`); no output is kept for the run — it finished before output was persisted, its runner captures none and no recording arrived, or it is still being captured and a later read serves it (`409`); a sign-in run is interactive and answers `run_output_interactive`; the in-memory tail outlived `WARDYN_EXEC_OUTPUT_TAIL_TTL`, or the run ended longer ago than `WARDYN_RUN_OUTPUT_RETENTION_DAYS` and its row was deleted (`410`); the run's output was erased (`404`). |
 | `run_sign_in_not_aws` / `run_sign_in_unreadable` | `GET /runs/{id}/sign-in` (`run_sign_in.go`): the run is not an AWS sign-in run (`409`); the sign-in pane, or the capture's audit row, could not be read in time — a read a moment later may answer (`503`). |
 | `run_resume_not_running` / `run_resume_failed` | `POST /runs/{id}/resume` (`run_pause.go`): the run is not in a resumable state, or thawing it for exec failed. A resume refused by its owner check answers that check's own reason instead (such as `identity_deactivated` or `placement_denied`). |
 | `run_pause_unsupported` | `POST /runs/{id}/pause` (`run_pause_person.go`), `409`: neither method keeps this run (a macOS VM, a VM or task run its runtime cannot freeze, a Kubernetes run that is not kept, or a store that cannot record the pause), and the sentence says why; also when the agent stopped but the runtime could not stop the sandbox, which leaves the run paused. |

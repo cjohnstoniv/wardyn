@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/v1/runs/{id}/output/stream` streams a run's stdout as it is written: one `output` event per line, resumable on any replica with `Last-Event-ID` or `?cursor=`, and ending with an `end` event once the run's capture is final. Whoever may read `GET /runs/{id}/output` may follow it, and the stream stops the moment that stops being true. The SDK has `RunOutputStream`, the CLI has `wardyn run output --follow`, and [streaming output](docs/operations/streaming-output.md) describes the wire format.
+
 ### Fixed
 
 - A client following `GET /runs/{id}/events` could wait for ever on a link that stopped delivering. The SDK now reconnects a stream with no event or keepalive for 45 s, and the server opens the stream at once and tells proxies not to buffer it.

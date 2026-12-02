@@ -53,7 +53,7 @@ func TestPG_RunOutputChunkAppendWritesTheOwedRow(t *testing.T) {
 	}
 
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "r", []byte("out"), 1<<20); err != nil || !wrote {
+	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "r", []byte("out"), 0, 0, 1<<20); err != nil || !wrote {
 		t.Fatalf("append: wrote=%v err=%v", wrote, err)
 	}
 	if n := count(`SELECT count(*) FROM run_outputs WHERE run_id = $1 AND captured_at IS NULL`, run); n != 1 {
@@ -64,7 +64,7 @@ func TestPG_RunOutputChunkAppendWritesTheOwedRow(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO run_outputs (run_id, source, claimed_at) VALUES ($1, 'stdout', now() - interval '1 hour')`, claimed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pg.AppendRunOutputChunk(ctx, claimed, "r", []byte("out"), 1<<20); err != nil {
+	if _, err := pg.AppendRunOutputChunk(ctx, claimed, "r", []byte("out"), 0, 0, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(`SELECT count(*) FROM run_outputs WHERE run_id = $1 AND claimed_at < now() - interval '30 minutes'`, claimed); n != 1 {
@@ -83,7 +83,7 @@ func TestPG_RunOutputChunkAppendWritesTheOwedRow(t *testing.T) {
 	}
 	t.Cleanup(traced.Close)
 	failed := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	if _, err := store.NewPG(traced).AppendRunOutputChunk(ctx, failed, "r", []byte("lost with its row"), 1<<20); err == nil || !hook.fired.Load() {
+	if _, err := store.NewPG(traced).AppendRunOutputChunk(ctx, failed, "r", []byte("lost with its row"), 0, 0, 1<<20); err == nil || !hook.fired.Load() {
 		t.Fatalf("an append whose owed-row insert failed: err=%v fired=%v, want the error", err, hook.fired.Load())
 	}
 	if n := count(`SELECT count(*) FROM run_output_chunks WHERE run_id = $1`, failed); n != 0 {
@@ -108,7 +108,7 @@ func TestPG_OrphanRunOutputChunks(t *testing.T) {
 	chunked := func(state types.RunState, ended string, keepRow bool) uuid.UUID {
 		t.Helper()
 		id := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-		if _, err := pg.AppendRunOutputChunk(ctx, id, "r", []byte("chunk"), 1<<20); err != nil {
+		if _, err := pg.AppendRunOutputChunk(ctx, id, "r", []byte("chunk"), 0, 0, 1<<20); err != nil {
 			t.Fatal(err)
 		}
 		if !keepRow {

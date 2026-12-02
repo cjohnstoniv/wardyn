@@ -131,12 +131,13 @@ func (s PG) SaveRecordingRunOutput(ctx context.Context, claim RecordingOutputCla
 		if o.CaptureGap || len(o.Output) == 0 {
 			// A recording that gave no bytes never takes the place of the run's ordinary live chunks: they are its
 			// stdout. No recording finaliser holds a covered seal, so a recovery's chunks are never vouched for.
-			body, truncated, found, err := readGapChunks(ctx, tx, claim.RunID, "", limit)
+			body, truncated, found, align, err := readGapChunks(ctx, tx, claim.RunID, "", limit)
 			if err != nil {
 				return err
 			}
 			if found {
-				row = RunOutput{RunID: o.RunID, Output: body, Truncated: truncated, Source: "stdout", CaptureGap: true, MaskScope: chunkScope}
+				row = RunOutput{RunID: o.RunID, Output: body, Truncated: truncated, Source: "stdout", CaptureGap: true, MaskScope: chunkScope,
+					CaptureGen: alignGen(align), TotalBytes: alignTotal(align)}
 				as = RecordingSavedChunks
 			}
 		}
@@ -213,19 +214,20 @@ func saveRecordingOutputRow(ctx context.Context, tx pgx.Tx, o RunOutput, retenti
 	// Advisory, manifest and conflicting-row locks can outlast retention.
 	// Recheck wall time at both write branches, not the transaction's start.
 	tag, err := tx.Exec(ctx, `INSERT INTO run_outputs
-		(run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at)
-		SELECT $1, $2, $3, true, $4, $7::text, NULLIF($5, ''), clock_timestamp(), clock_timestamp()
+		(run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at, capture_gen, total_bytes)
+		SELECT $1, $2, $3, true, $4, $7::text, NULLIF($5, ''), clock_timestamp(), clock_timestamp(), $8::bigint, $9::bigint
 		FROM agent_runs WHERE id=$1 AND NOT interactive
 			AND ($6::double precision <= 0 OR ended_at IS NULL OR ended_at >= clock_timestamp() - make_interval(secs => $6))
 		ON CONFLICT (run_id) DO UPDATE SET output=EXCLUDED.output, truncated=EXCLUDED.truncated,
 			incomplete=true, capture_gap=EXCLUDED.capture_gap, source=EXCLUDED.source, mask_scope=EXCLUDED.mask_scope,
-			captured_at=EXCLUDED.captured_at, claimed_at=EXCLUDED.claimed_at
+			captured_at=EXCLUDED.captured_at, claimed_at=EXCLUDED.claimed_at,
+			capture_gen=EXCLUDED.capture_gen, total_bytes=EXCLUDED.total_bytes
 		WHERE (run_outputs.captured_at IS NULL OR (NOT EXCLUDED.capture_gap
 			AND (run_outputs.source='recording' OR (run_outputs.source='stdout' AND run_outputs.capture_gap
 				AND (octet_length(run_outputs.output) = 0 OR octet_length(EXCLUDED.output) > 0)))))
 			AND EXISTS (SELECT 1 FROM agent_runs WHERE id=$1 AND NOT interactive
 				AND ($6::double precision <= 0 OR ended_at IS NULL OR ended_at >= clock_timestamp() - make_interval(secs => $6)))`,
-		o.RunID, o.Output, o.Truncated, o.CaptureGap, o.MaskScope, retention.Seconds(), o.Source)
+		o.RunID, o.Output, o.Truncated, o.CaptureGap, o.MaskScope, retention.Seconds(), o.Source, o.CaptureGen, o.TotalBytes)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}

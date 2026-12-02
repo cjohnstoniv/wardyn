@@ -282,7 +282,7 @@ func TestPeerAdoptReplacesRunOutputChunks_PG(t *testing.T) {
 	}
 	plain := func(run uuid.UUID, replica, b string) bool {
 		t.Helper()
-		wrote, err := st.AppendRunOutputChunk(ctx, run, replica, []byte(b), keep)
+		wrote, err := st.AppendRunOutputChunk(ctx, run, replica, []byte(b), 0, 0, keep)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -290,7 +290,7 @@ func TestPeerAdoptReplacesRunOutputChunks_PG(t *testing.T) {
 	}
 	recovered := func(run uuid.UUID, replica, b string, first bool) bool {
 		t.Helper()
-		wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run, replica, []byte(b), keep, first)
+		wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run, replica, []byte(b), 0, 0, keep, first)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,9 +362,9 @@ func TestPeerAdoptReplacesRunOutputChunks_PG(t *testing.T) {
 	if err := st.EraseRunOutputs(ctx, []uuid.UUID{erased}); err != nil {
 		t.Fatal(err)
 	}
-	_, e1 := st.AppendRunOutputChunk(ctx, erased, "a", []byte("x"), keep)
-	_, e2 := st.AppendRecoveredRunOutputChunk(ctx, erased, "b", []byte("x"), keep, false)
-	_, e3 := st.AppendRecoveredRunOutputChunk(ctx, erased, "c", []byte("x"), keep, true)
+	_, e1 := st.AppendRunOutputChunk(ctx, erased, "a", []byte("x"), 0, 0, keep)
+	_, e2 := st.AppendRecoveredRunOutputChunk(ctx, erased, "b", []byte("x"), 0, 0, keep, false)
+	_, e3 := st.AppendRecoveredRunOutputChunk(ctx, erased, "c", []byte("x"), 0, 0, keep, true)
 	_, e4 := st.ReadRunOutputChunks(ctx, erased, keep)
 	_, e5 := st.SaveGapRunOutput(ctx, erased, "stdout", "", "", keep)
 	_, e6 := st.SaveGapRunOutput(ctx, erased, "stdout", "b", "", keep)
@@ -385,10 +385,10 @@ func TestPeerLauncherAppendKeepsRecoveredChunks_PG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, r.ID, "b", []byte("r"), keep, true); err != nil || !wrote {
+	if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, r.ID, "b", []byte("r"), 0, 0, keep, true); err != nil || !wrote {
 		t.Fatalf("the recovery's short write: %v %v", wrote, err)
 	}
-	wrote, err := st.AppendRunOutputChunk(ctx, r.ID, "a", bytes.Repeat([]byte("x"), keep), keep)
+	wrote, err := st.AppendRunOutputChunk(ctx, r.ID, "a", bytes.Repeat([]byte("x"), keep), 0, 0, keep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestPeerChunkedRowChecksOwnerInItsWrite_PG(t *testing.T) {
 	}
 	adopt := func(run uuid.UUID, replica, b string) {
 		t.Helper()
-		if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run, replica, []byte(b), keep, true); err != nil || !wrote {
+		if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run, replica, []byte(b), 0, 0, keep, true); err != nil || !wrote {
 			t.Fatalf("%s's first append: %v %v", replica, wrote, err)
 		}
 	}
@@ -431,7 +431,7 @@ func TestPeerChunkedRowChecksOwnerInItsWrite_PG(t *testing.T) {
 		t.Helper()
 		run := newRunID()
 		for _, b := range []string{"a1", "a2"} {
-			if wrote, err := st.AppendRunOutputChunk(ctx, run, "a", []byte(b), keep); err != nil || !wrote {
+			if wrote, err := st.AppendRunOutputChunk(ctx, run, "a", []byte(b), 0, 0, keep); err != nil || !wrote {
 				t.Fatalf("the launcher's append %q: %v %v", b, wrote, err)
 			}
 		}
@@ -491,11 +491,11 @@ func TestPeerGapRowArms_PG(t *testing.T) {
 		{"no chunks, recording", "recording", pending, store.GapRowEmpty,
 			store.RunOutput{Source: "recording", CaptureGap: true, Incomplete: true}},
 		{"ordinary chunks win over the recording source", "recording", func(run uuid.UUID) error {
-			_, err := st.AppendRunOutputChunk(ctx, run, "a", []byte("a1"), keep)
+			_, err := st.AppendRunOutputChunk(ctx, run, "a", []byte("a1"), 0, 0, keep)
 			return err
 		}, store.GapRowFromChunks, store.RunOutput{Source: "stdout", Output: []byte("a1"), MaskScope: "run", CaptureGap: true, Incomplete: true}},
 		{"an unsealed recovery is never the row", "recording", func(run uuid.UUID) error {
-			_, err := st.AppendRecoveredRunOutputChunk(ctx, run, "b", []byte("b1"), keep, true)
+			_, err := st.AppendRecoveredRunOutputChunk(ctx, run, "b", []byte("b1"), 0, 0, keep, true)
 			return err
 		}, store.GapRowEmpty, store.RunOutput{Source: "recording", CaptureGap: true, Incomplete: true}},
 		{"a final row is left as it is", "stdout", func(run uuid.UUID) error {

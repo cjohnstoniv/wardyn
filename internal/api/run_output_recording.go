@@ -242,6 +242,7 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID) (stor
 		return gap, "mask_uncovered"
 	}
 	tail := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
+	tail.gen = s.takeCaptureGen(ctx, runID)
 	tail.sink = &tailSink{ring: &tail.ring}
 	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: tail.sink, guard: s.maskGuard(runID)}
 	readCtx, cancel := context.WithTimeout(ctx, s.outputRecoverWait())

@@ -73,6 +73,7 @@ type chunkQueue struct {
 	run  uuid.UUID
 	st   store.RunOutputChunkStore
 	keep int
+	gen  int64 // the tail's capture generation: the chunks' capture_gen, 0 for none
 
 	wmu sync.Mutex // serialises writes, so chunks land in order
 	// rs is set, before the queue's first write, when the queue is a live adoption's recovery tail: its appends
@@ -82,6 +83,7 @@ type chunkQueue struct {
 
 	mu      sync.Mutex
 	pend    []byte
+	pendEnd int64 // the capture offset just past pend: a front drop moves pend's start, not this
 	running bool
 	stopped bool
 }
@@ -93,6 +95,7 @@ func (q *chunkQueue) add(p []byte) {
 		return
 	}
 	q.pend = append(q.pend, p...)
+	q.pendEnd += int64(len(p))
 	// Never below the tail the table keeps, or bytes inside it drop with nothing to say so.
 	if over := len(q.pend) - max(runOutputChunkQueueMax, q.keep); over > 0 {
 		q.pend = append(q.pend[:0], q.pend[over:]...)
@@ -103,16 +106,17 @@ func (q *chunkQueue) add(p []byte) {
 	}
 }
 
-// take removes and returns what is queued.
-func (q *chunkQueue) take() []byte {
+// take removes and returns what is queued, with the capture offset of its first byte.
+func (q *chunkQueue) take() (b []byte, start int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	b := q.pend
+	b = q.pend
 	q.pend = nil
-	return b
+	return b, q.pendEnd - int64(len(b))
 }
 
-// putBack returns bytes a failed write could not store, ahead of anything queued since.
+// putBack returns bytes a failed write could not store, ahead of anything queued since. b ended exactly where
+// the bytes queued meanwhile begin, so pendEnd stays and the start of pend stays true.
 func (q *chunkQueue) putBack(b []byte) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -164,17 +168,17 @@ func (q *chunkQueue) loop() {
 func (q *chunkQueue) flush(ctx context.Context) error {
 	q.wmu.Lock()
 	defer q.wmu.Unlock()
-	b := q.take()
+	b, start := q.take()
 	for len(b) > 0 {
 		n := min(len(b), runOutputChunkMax)
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runOutputChunkWriteTimeout)
 		var wrote bool
 		var err error
 		if q.rs != nil {
-			wrote, err = q.rs.AppendRecoveredRunOutputChunk(wctx, q.run, q.s.replicaName(), b[:n], q.keep, q.first)
+			wrote, err = q.rs.AppendRecoveredRunOutputChunk(wctx, q.run, q.s.replicaName(), b[:n], q.gen, start, q.keep, q.first)
 			q.first = q.first && !wrote
 		} else {
-			wrote, err = q.st.AppendRunOutputChunk(wctx, q.run, q.s.replicaName(), b[:n], q.keep)
+			wrote, err = q.st.AppendRunOutputChunk(wctx, q.run, q.s.replicaName(), b[:n], q.gen, start, q.keep)
 		}
 		cancel()
 		switch {
@@ -191,20 +195,20 @@ func (q *chunkQueue) flush(ctx context.Context) error {
 			q.stop() // the final row exists, or a later adoption's recovery replaced this one: nothing more to keep
 			return nil
 		}
-		b = b[n:]
+		b, start = b[n:], start+int64(n)
 	}
 	return nil
 }
 
 // newTailSink is the destination for runID's tail ring: with a queue into run_output_chunks when
 // the store keeps them and persistence is on.
-func (s *Server) newTailSink(runID uuid.UUID, ring *outputRing) *tailSink {
+func (s *Server) newTailSink(runID uuid.UUID, ring *outputRing, gen int64) *tailSink {
 	sink := &tailSink{ring: ring}
 	if s.runOutputStore() == nil {
 		return sink
 	}
 	if cs, ok := s.cfg.Store.(store.RunOutputChunkStore); ok {
-		sink.q = &chunkQueue{s: s, run: runID, st: cs, keep: s.cfg.RunOutputTailBytes}
+		sink.q = &chunkQueue{s: s, run: runID, st: cs, keep: s.cfg.RunOutputTailBytes, gen: gen}
 	}
 	return sink
 }

@@ -53,7 +53,7 @@ type adoptsBeforeChunkSave struct {
 
 func (a *adoptsBeforeChunkSave) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if a.landed.CompareAndSwap(false, true) {
-		if _, err := a.AppendRecoveredRunOutputChunk(ctx, runID, "adopting-replica", []byte("unsealed recovery bytes\n"), 1<<20, true); err != nil {
+		if _, err := a.AppendRecoveredRunOutputChunk(ctx, runID, "adopting-replica", []byte("unsealed recovery bytes\n"), 0, 0, 1<<20, true); err != nil {
 			return store.GapRowNone, err
 		}
 	}
@@ -70,7 +70,7 @@ type appendsBeforeGap struct {
 
 func (a *appendsBeforeGap) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if a.landed.CompareAndSwap(false, true) {
-		if _, err := a.AppendRunOutputChunk(ctx, runID, "launching-replica", []byte("launcher bytes\n"), 1<<20); err != nil {
+		if _, err := a.AppendRunOutputChunk(ctx, runID, "launching-replica", []byte("launcher bytes\n"), 0, 0, 1<<20); err != nil {
 			return store.GapRowNone, err
 		}
 	}
@@ -126,7 +126,7 @@ func TestRunOutputPG_AdoptionDuringTheChunkSaveIsNeverTheRow(t *testing.T) {
 	a := l.replica()
 	run := l.run()
 	st := &adoptsBeforeChunkSave{PG: store.NewPG(l.pool)}
-	if _, err := st.AppendRunOutputChunk(ctx, run.ID, "launching-replica", []byte("launcher bytes\n"), 1<<20); err != nil {
+	if _, err := st.AppendRunOutputChunk(ctx, run.ID, "launching-replica", []byte("launcher bytes\n"), 0, 0, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 	a.srv.cfg.Store = st
@@ -157,7 +157,7 @@ func TestRunOutputPG_AdoptionDuringTheChunkSaveIsNeverTheRow(t *testing.T) {
 func (l *maskLab) orphanChunks(runID uuid.UUID, b string) {
 	l.t.Helper()
 	ctx := context.Background()
-	if _, err := store.NewPG(l.pool).AppendRunOutputChunk(ctx, runID, "older-server", []byte(b), 1<<20); err != nil {
+	if _, err := store.NewPG(l.pool).AppendRunOutputChunk(ctx, runID, "older-server", []byte(b), 0, 0, 1<<20); err != nil {
 		l.t.Fatal(err)
 	}
 	if _, err := l.pool.Exec(ctx, `DELETE FROM run_outputs WHERE run_id=$1`, runID); err != nil {
