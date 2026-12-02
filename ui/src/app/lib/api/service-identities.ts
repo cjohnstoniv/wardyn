@@ -39,7 +39,7 @@ export const serviceIdentities = {
   // GET /api/v1/me/tokens -> the caller's own tokens (no plaintext). The claim card reads it for the name of
   // the token an invitation replaces, which the invitation carries by id only.
   async listMyTokens(): Promise<ApiToken[]> {
-    return unwrapList<ApiToken>(await asJson<unknown>(await wfetch(withLimit("/me/tokens"), { method: "GET" })));
+    return readAll<ApiToken>("/me/tokens");
   },
 
   // POST /api/v1/me/tokens -> 201 with the caller's own new token, `token` holding the plaintext.
@@ -74,9 +74,10 @@ export const serviceIdentities = {
     return asJson<ApiToken>(await wfetch(tokensPath(name), { method: "POST", asPerson: true, body: JSON.stringify(body) }));
   },
 
-  // GET /api/v1/me/service-identities/{name}/tokens -> the identity's tokens, revoked and expired included.
+  // GET /api/v1/me/service-identities/{name}/tokens -> the identity's tokens, revoked and expired included, newest
+  // first, every page: an older active token behind newer history must still be seen and revoked.
   async listTokens(name: string): Promise<ApiToken[]> {
-    return unwrapList<ApiToken>(await asJson<unknown>(await wfetch(withLimit(tokensPath(name)), { method: "GET" })));
+    return readAll<ApiToken>(tokensPath(name));
   },
 
   // DELETE /api/v1/me/service-identities/{name}/tokens/{id} -> 204; any other answer throws.

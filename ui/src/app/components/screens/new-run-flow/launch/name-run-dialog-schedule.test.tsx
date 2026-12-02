@@ -13,14 +13,16 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { HttpError } from "../../../../lib/api/core";
 import { runs } from "../../../../lib/api/runs";
+import { runSchedules } from "../../../../lib/api/run-schedules";
 import { SCENARIO_PREFLIGHT } from "../../../../lib/new-run-fixtures/scenarios/preflight";
 import { scheduleDaysAhead, whenText, type StartChoice } from "../../../../lib/schedule";
 import { SCHEDULE_REFUSAL } from "../../../../lib/schedule-refusals";
 import type { PreflightResult } from "../../../../lib/types/preflight";
 import { NR_LAUNCH } from "../../../wardyn/copy/new-run/launch";
 import { NR_RUN } from "../../../wardyn/copy/new-run/run";
+import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
 import { OperatorProvider } from "../../../wardyn/operator-context";
-import type { RunIntent } from "../draft/run-intent";
+import type { NewRunOrigin, RunIntent } from "../draft/run-intent";
 import { NewRunDraftProvider, useNewRunDispatch, useNewRunDraft } from "../new-run-route";
 import { NameRunDialog } from "./name-run-dialog";
 
@@ -56,22 +58,23 @@ const inDays = (days: number): StartChoice => {
 const withWait = (max_wait_sec: number | undefined) =>
   ({ ...CLEAR, runner_pool_slots: max_wait_sec === undefined ? undefined : { used: 1, waiting: 0, verdict: "starts_now", max_wait_sec } }) as PreflightResult;
 
-function Seeded({ intent, schedule, children }: { intent: RunIntent; schedule?: StartChoice; children: React.ReactNode }) {
+const SCRATCH: NewRunOrigin = { kind: "scratch" };
+function Seeded({ intent, schedule, origin = SCRATCH, children }: { intent: RunIntent; schedule?: StartChoice; origin?: NewRunOrigin; children: React.ReactNode }) {
   const dispatch = useNewRunDispatch();
   const draft = useNewRunDraft();
   React.useEffect(() => {
-    dispatch({ type: "seed", origin: { kind: "scratch" }, intent });
+    dispatch({ type: "seed", origin, intent });
     dispatch({ type: "schedule", schedule });
-  }, [dispatch, intent, schedule]);
+  }, [dispatch, intent, schedule, origin]);
   return draft.intent === intent ? <>{children}</> : null;
 }
 
-function open(schedule: StartChoice | undefined, intent: RunIntent = AUTONOMOUS) {
+function open(schedule: StartChoice | undefined, intent: RunIntent = AUTONOMOUS, origin?: NewRunOrigin) {
   render(
     <MemoryRouter>
       <OperatorProvider operator={false} principal="alice">
         <NewRunDraftProvider owner="alice">
-          <Seeded intent={intent} schedule={schedule}>
+          <Seeded intent={intent} schedule={schedule} origin={origin}>
             <NameRunDialog open onOpenChange={vi.fn()} onCreated={vi.fn()} />
           </Seeded>
         </NewRunDraftProvider>
@@ -227,5 +230,33 @@ describe("Name this run: a start later", () => {
     create.mockRejectedValue(new HttpError(422, SCHEDULE_REFUSAL.UNAVAILABLE(), "scheduled_runs_unavailable"));
     await userEvent.click(launchButton());
     expect(await within(box).findByText(SCHEDULE_REFUSAL.UNAVAILABLE())).toBeInTheDocument();
+  });
+});
+
+describe("Name this run: a repeating start from an assistant draft", () => {
+  const WEEKLY: StartChoice = { date: "", time: "09:00", zone: "UTC", repeat: "weekly" };
+  const SESSION = "6f1c2f6e-5d2a-4a43-9a53-0f0f6a1b2c3d";
+  const origin: NewRunOrigin = { kind: "assistant", assistantSession: SESSION };
+  const made = { id: "s-1", name: "Nightly", every: "weekly", time: "09:00", time_zone: "UTC", next_at: "2026-11-29T09:00:00Z" } as never;
+
+  it("names the assistant session on the schedule's create, as a run's create does", async () => {
+    const createSchedule = vi.spyOn(runSchedules, "create").mockResolvedValue(made);
+    open(WEEKLY, AUTONOMOUS, origin);
+    const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+    await named(box);
+    await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+    await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(1));
+    expect(createSchedule.mock.calls[0][1]).toEqual({ "X-Wardyn-Assistant-Session": SESSION });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("sends no session header for a draft that did not come from an assistant", async () => {
+    const createSchedule = vi.spyOn(runSchedules, "create").mockResolvedValue(made);
+    open(WEEKLY);
+    const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+    await named(box);
+    await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+    await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(1));
+    expect(createSchedule.mock.calls[0]).toHaveLength(1);
   });
 });

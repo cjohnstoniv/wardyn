@@ -87,7 +87,8 @@ const (
 // and its groups, and the erasure of one booked run: its mark, its blank and its kept create answer.
 type runScheduleStore interface {
 	CreateRunSchedule(ctx context.Context, sc store.RunSchedule, limit int) error
-	ListRunSchedules(ctx context.Context, owner string) ([]store.RunSchedule, error)
+	ListRunSchedules(ctx context.Context, owner string, p store.Page) ([]store.RunSchedule, error)
+	ListRunSchedulesAfter(ctx context.Context, owner string, after uuid.UUID, limit int) ([]store.RunSchedule, error)
 	GetRunSchedule(ctx context.Context, id uuid.UUID) (store.RunSchedule, error)
 	PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error)
 	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt, next time.Time) (bool, error)
@@ -313,35 +314,6 @@ func runScheduleOf(w http.ResponseWriter, r *http.Request, st runScheduleStore) 
 	return sc, true
 }
 
-// handleListRunSchedules is GET /run-schedules: the caller's own, or with ?view=admin every schedule for an
-// operator. A non-operator's view=admin fails closed to their own, as the runs list does.
-func (s *Server) handleListRunSchedules(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.runScheduleStoreOr(w)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	admin := r.URL.Query().Get("view") == "admin" && s.isSecurityOperator(ctx)
-	owner := oidcHumanFromContext(ctx)
-	out := []runScheduleView{}
-	if !admin && owner == "" {
-		writeJSON(w, http.StatusOK, out) // a caller with no SSO identity keeps no schedule
-		return
-	}
-	if admin {
-		owner = ""
-	}
-	rows, err := st.ListRunSchedules(ctx, owner)
-	if err != nil {
-		writeServerError(w, r, "list run schedules", err)
-		return
-	}
-	for _, sc := range rows {
-		out = append(out, runScheduleViewOf(sc, admin))
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
 // runScheduleBody is POST /run-schedules' body. It has no weekday: a weekly schedule repeats on its first
 // slot's weekday (scheduleRule.firstSlot).
 type runScheduleBody struct {
@@ -490,8 +462,11 @@ func (s *Server) handleCreateRunSchedule(w http.ResponseWriter, r *http.Request)
 		writeServerError(w, r, "create run schedule", err)
 		return
 	}
+	// A schedule from an assistant draft is marked as a run from one is (assistantProvenance); the runs it books carry none.
+	createData := map[string]any{"every": sc.Every, "time": sc.LocalTime, "time_zone": sc.TimeZone, "next_at": sc.NextAt}
+	s.stampAssistantProvenance(r, createData, types.AssistantTargetRun, "create", provenanceNewKey)
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "run.schedule.create",
-		sc.ID.String(), "success", mustJSON(map[string]any{"every": sc.Every, "time": sc.LocalTime, "time_zone": sc.TimeZone, "next_at": sc.NextAt})))
+		sc.ID.String(), "success", mustJSON(createData)))
 	writeJSON(w, http.StatusCreated, runScheduleViewOf(sc, false))
 }
 
@@ -615,8 +590,8 @@ func (s *Server) handleDeleteRunSchedule(w http.ResponseWriter, r *http.Request)
 
 // RunScheduleSweep books every repeating schedule due within the booking lead, on the sweeper leader every 30
 // seconds. It first finishes every erasure a run still owes (settleErasures), whatever WARDYN_SCHEDULED_RUNS says:
-// the switch governs new bookings only. Off, it then starts nothing and pauses nothing. It returns an error only
-// when the due read fails.
+// the switch governs new bookings only. Off, it also retries every cancel left pending (retryCancels), then starts
+// nothing and pauses nothing. It returns an error only when the due read fails.
 func (s *Server) RunScheduleSweep(ctx context.Context) error {
 	st, ok := s.cfg.Store.(runScheduleStore)
 	if !ok {
@@ -625,6 +600,7 @@ func (s *Server) RunScheduleSweep(ctx context.Context) error {
 	sw := s.newScheduleSweep(st)
 	sw.settleErasures(ctx)
 	if !envEnabled(envScheduledRuns) {
+		sw.retryCancels(ctx)
 		return nil
 	}
 	return sw.run(ctx)

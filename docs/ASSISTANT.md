@@ -150,4 +150,6 @@ Each row is in [AUDIT-ACTIONS.md](AUDIT-ACTIONS.md).
 
 - A session's events, draft and letters are removed once it has ended and the run-output retention window has passed. The audit rows stay. A live session is not swept, and a zero window keeps everything.
 - **Drafted with AI** is marked from the console's header, or from a matching session the server finds for your own compose session on that target.
+- A run a person launches from a draft is marked on its `run.create` row whether it starts at once or waits in a queue, for a one-time start or a full pool.
+- A repeating schedule made from an assistant draft is marked the same way, on its `run.schedule.create` row. The mark is the schedule's alone: the runs it books later carry no mark, so read an occurrence's origin from its schedule's create row.
 - The server's own match looks only at a session that is live or ended less than two hours ago, and that holds an edit of yours after a proposal. A draft copied out of the chat by hand leaves no such edit, so it is not marked.

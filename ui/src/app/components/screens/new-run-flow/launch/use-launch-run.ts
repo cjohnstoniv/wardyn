@@ -83,10 +83,12 @@ export function useLaunchRun(identity: DraftIdentity, onCreated: (created: Creat
       // A run that was created is shown even when the dialog is gone; one made for another person never is.
       if (still()) latest.current.onCreated(created);
     });
-  // A repeating start: the schedule is made, and the caller moves to the Schedules screen.
-  const schedule = (body: NewRunSchedule, onScheduled: () => void) =>
+  // A repeating start: the schedule is made, and the caller moves to the Schedules screen. `assistantSession` names
+  // the assistant session the draft came from, so the schedule's create row is marked as drafted.
+  const schedule = (body: NewRunSchedule, onScheduled: () => void, assistantSession?: string) =>
     send(async (still) => {
-      await runSchedules.create(body);
+      const session = assistantSession?.trim();
+      await (session ? runSchedules.create(body, assistantSessionHeader(session)) : runSchedules.create(body));
       if (still()) onScheduled();
     });
 

@@ -134,6 +134,30 @@ func TestChangesShow_NoReviewNoApprovals(t *testing.T) {
 	}
 }
 
+// A pending change one person decides still says who can: the top-level approvers the GET answers, a security
+// admin and a unit admin grant named for its unit. A decided change lists none.
+func TestChangesShow_OnePersonDecidesNamesTheApprovers(t *testing.T) {
+	id := uuid.New()
+	approvers := `,"approvers":[{"kind":"security"},{"kind":"unit_admin","name":"pat@example.com","unit_name":"Payments","subject_type":"user"}]`
+	_, url := newReviewServer(t, map[string]reviewAnswer{
+		"GET /api/v1/governance/changes/" + id.String(): {body: changeBody(id, "pending", "", approvers)},
+	})
+	out, _, err := runGovernance(t, url, "changes", "show", id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "One person decides.\nCan approve: any security admin, pat@example.com (unit admin, Payments)\n") {
+		t.Errorf("output:\n%s", out)
+	}
+	decided := uuid.New()
+	_, url = newReviewServer(t, map[string]reviewAnswer{
+		"GET /api/v1/governance/changes/" + decided.String(): {body: changeBody(decided, "applied", "", approvers)},
+	})
+	if out, _, err = runGovernance(t, url, "changes", "show", decided.String()); err != nil || strings.Contains(out, "Can approve") {
+		t.Errorf("a decided change listed approvers (err %v):\n%s", err, out)
+	}
+}
+
 func TestChangesShow_NarrowsHeld(t *testing.T) {
 	id := uuid.New()
 	review := `,"review":{"verdict":"narrows_held","held_because":["contact","rename"]}`

@@ -1340,3 +1340,128 @@ func TestSCIMPurgeDeletesTheLeaversSchedules(t *testing.T) {
 		t.Errorf("the bystander's schedules = %d, want 1 untouched", n)
 	}
 }
+
+// A schedule made from an assistant draft is marked on its create row, as a run made from one is: the session id and
+// how it was found. A header naming no session of the person's own on a new run marks nothing, and the row keeps
+// only the recurrence. The runs a schedule books carry no mark of their own.
+func TestRunSchedule_CreateRowCarriesTheAssistantSession_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	sess, err := e.pg.CreateAssistantSession(context.Background(), types.AssistantSession{ID: uuid.New(), Principal: e.personP,
+		Email: "person@corp.example", Role: oidc.RoleUser, Groups: []string{}, Purpose: types.AssistantCompose, TargetKind: types.AssistantTargetRun,
+		Binding: types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"}, State: types.AssistantSessionFetching})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(header string) map[string]any {
+		t.Helper()
+		w := doSSOHeader(t, e.srv, http.MethodPost, "/api/v1/run-schedules", e.person, header, e.scheduleBody(scheduleEveryDaily, ""))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create schedule = %d %s", w.Code, w.Body)
+		}
+		rows := e.scheduleAudits(decodeJSON[runScheduleView](t, w).ID, "run.schedule.create")
+		if len(rows) != 1 {
+			t.Fatalf("%d run.schedule.create rows, want 1", len(rows))
+		}
+		var data map[string]any
+		if err := json.Unmarshal(rows[0].Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	marked := create(sess.ID.String())
+	if marked["drafted_with_ai"] != true || marked["assistant_session"] != sess.ID.String() || marked["detected_by"] != draftedByHeader {
+		t.Errorf("create row from a draft = %v; want drafted_with_ai, session %s, detected_by %s", marked, sess.ID, draftedByHeader)
+	}
+	if _, has := marked["every"]; !has {
+		t.Errorf("create row from a draft = %v; want the recurrence kept", marked)
+	}
+	if plain := create(uuid.NewString()); plain["drafted_with_ai"] != nil || plain["assistant_session"] != nil {
+		t.Errorf("create row with a header naming no session = %v; want no mark", plain)
+	}
+}
+
+// draftSessionOf seeds the person's live compose session on a new run, with a proposal and an edit of theirs, so the
+// server's own match would find it for any launch of theirs, and returns its id.
+func (e *schedEnv) draftSessionOf(t *testing.T) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	sess, err := e.pg.CreateAssistantSession(ctx, types.AssistantSession{ID: uuid.New(), Principal: e.personP, Email: "person@corp.example",
+		Role: oidc.RoleUser, Groups: []string{}, Purpose: types.AssistantCompose, TargetKind: types.AssistantTargetRun,
+		Binding: types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"}, State: types.AssistantSessionFetching})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pg.AppendAssistantEvent(ctx, sess.ID, types.AssistantEventProposal, []byte(`{"parts":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pg.AppendAssistantEvent(ctx, sess.ID, types.AssistantEventPersonEdit, []byte(`{"changed":[{"field":"task","value":"x"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	return sess.ID
+}
+
+// launchWith posts a Background run into pool as the person with the assistant session header (none when empty),
+// and answers the run it created, QUEUED.
+func (e *schedEnv) launchWith(pool types.RunnerPool, header, extra string) uuid.UUID {
+	e.t.Helper()
+	body := endBody("background", `"runner_pool_id":"`+pool.ID.String()+`"`+extra)
+	w := doSSOHeader(e.t, e.srv, http.MethodPost, "/api/v1/runs", e.person, header, body)
+	var out types.AgentRun
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusCreated || out.State != types.RunQueued {
+		e.t.Fatalf("launch = %d %s; want 201 QUEUED", w.Code, w.Body)
+	}
+	return out.ID
+}
+
+func (e *schedEnv) createRow(runID uuid.UUID) map[string]any {
+	e.t.Helper()
+	rows := e.audits(runID, "run.create")
+	if len(rows) != 1 {
+		e.t.Fatalf("%d run.create rows for %s, want 1", len(rows), runID)
+	}
+	return queueAuditData(e.t, rows[0])
+}
+
+// A run a person launches from an assistant draft is marked on its run.create row whether it starts at once or waits:
+// a one-time start (single scheduled start) and a launch into a pool at its cap both queue, and both carry the
+// verified session, as an admitted run does.
+func TestRunQueue_QueuedLaunchCarriesTheDraftMark_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	sess := e.draftSessionOf(t).String()
+	marked := func(what string, row map[string]any) {
+		t.Helper()
+		if row["drafted_with_ai"] != true || row["assistant_session"] != sess || row["detected_by"] != draftedByHeader {
+			t.Errorf("%s: run.create = drafted %v, session %v, by %v; want the session %s by header", what, row["drafted_with_ai"], row["assistant_session"], row["detected_by"], sess)
+		}
+	}
+	marked("a one-time start", e.createRow(e.launchWith(e.runnerPool, sess, scheduleAt(2*time.Hour))))
+
+	full := e.cappedPool("Full", 1)
+	e.occupy(full)
+	waiting := e.launchWith(full, sess, "")
+	marked("a wait for a pool slot", e.createRow(waiting))
+}
+
+// A run the sweep books for a schedule is never marked, though the person's own recent run-draft session would match
+// a launch of theirs: the schedule's create row carries the mark, and its occurrences none. Control: the same
+// session marks the person's own launch by the server's match.
+func TestRunSchedule_OccurrenceCarriesNoDraftMark_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	sess := e.draftSessionOf(t).String()
+	own := e.createRow(e.launchWith(e.runnerPool, "", scheduleAt(2*time.Hour)))
+	if own["drafted_with_ai"] != true || own["assistant_session"] != sess || own["detected_by"] != draftedBySession {
+		t.Fatalf("control: the person's own launch = %v; want the session %s found by the server", own, sess)
+	}
+	before := len(e.bookedRuns())
+	v := e.createAs(e.person, "")
+	e.dueIn(v.ID, time.Minute)
+	e.tick()
+	runs := e.bookedRuns()
+	if len(runs) != before+1 {
+		t.Fatalf("booked runs = %d, want %d", len(runs), before+1)
+	}
+	row := e.createRow(runs[len(runs)-1])
+	if _, has := row["drafted_with_ai"]; has {
+		t.Errorf("a schedule's occurrence carries the draft mark: %v", row)
+	}
+}

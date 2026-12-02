@@ -7,13 +7,14 @@ package api
 // beside them. TestReasonDocsMatchReasonsGo and TestNoAdHocErrorBodyOrReasonLiteral read this file through
 // reasonsGoFiles.
 const (
-	reasonRunScheduleInvalid          = "run_schedule_invalid"           // 400: every, time, time_zone or a start field in request
+	reasonRunScheduleInvalid          = "run_schedule_invalid"           // 400: every, time, time_zone or a start field in request, or a list's order or cursor
 	reasonRunScheduleOwnerUnsupported = "run_schedule_owner_unsupported" // 422: only a person signed in through SSO keeps a schedule
 	reasonRunScheduleLimit            = "run_schedule_limit"             // 409: the owner has the most schedules
 	reasonRunScheduleNotFound         = "run_schedule_not_found"         // 404
 )
 
 const (
+	runScheduleListOrderMsg        = "The only list order is id, and a cursor is the id of the last schedule of the previous page, with order=id."
 	runScheduleInvalidMsg          = "A schedule needs every (daily, weekdays or weekly), time (HH:MM) and time_zone (an IANA zone such as Europe/London), and its request carries no start_at."
 	runScheduleOwnerUnsupportedMsg = "Only a person signed in with single sign-on can keep a repeating schedule."
 	runScheduleLimitMsg            = "You have 20 schedules, the most allowed. Delete one first."

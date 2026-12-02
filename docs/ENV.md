@@ -1933,6 +1933,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A booked start waits for its owner's model sign-in as any scheduled run does (`owner_sign_in`).
 - Unset (the default) refuses `start_at` and a new or resumed schedule with `422` `scheduled_runs_off`, and books no start. Turning it off later also ends each run already booked at its start time, `FAILED` `scheduled_runs_off`.
 - Set or not, each sweep finishes an erasure a run owes. A start booked while its schedule was deleted, or its owner's run tasks erased, has its text, commands and Run again document erased and is cancelled.
+- Set or not, each sweep also retries a cancel a schedule still owes (`cancel_pending:<reason>`), so a booking whose cancel failed before the switch went off is stopped and recorded once the store answers.
 - A deployment with no runner wired places no runs, so `start_at` is refused there with `scheduled_runs_unavailable`.
 - A value that is not a bool exits 2 at boot.
 
