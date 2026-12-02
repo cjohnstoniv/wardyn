@@ -19,6 +19,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -207,6 +208,34 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 		ev.SourceIP = sourceIP
 		return &ev, nil
 	}
+	// A call-end record (egress.CallEnd) is its own row: how a call the proxy sent went, never a decision.
+	if dl.Decision == egress.CallEnded {
+		call := dl.Call
+		if s.cfg.ModelUsageOff && call != nil { // WARDYN_MODEL_USAGE=off: no count and no model, whatever the proxy sent
+			c := *call
+			c.Usage, c.RequestModel = nil, ""
+			call = &c
+		}
+		fields := map[string]any{"evidence_source": decisionOrigin(ctx)}
+		if dl.Request.Host != "" {
+			fields["host"] = dl.Request.Host
+		}
+		if dl.Request.Port != 0 {
+			fields["port"] = dl.Request.Port
+		}
+		if dl.Request.Method != "" {
+			fields["method"] = dl.Request.Method
+		}
+		if dl.RuleSource != "" {
+			fields["rule_source"] = dl.RuleSource
+		}
+		now := s.cfg.Now()
+		call.AuditFields(fields, now) // a nil or invalid record writes call_invalid: true
+		data, _ := json.Marshal(fields)
+		ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, egress.CallEndAction, dl.Request.Host, call.AuditOutcome(now), data)
+		ev.SourceIP = sourceIP
+		return &ev, nil
+	}
 	// A synthetic "bypass" decision is PURELY an LLM-inspection coverage signal
 	// (an opaque CONNECT to a model host that could not be inspected). Emit only
 	// the llm.scan.bypass degradation event — not a duplicate egress.allow for
@@ -256,6 +285,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	if dl.GatewayCallID != "" {
 		fields["gateway_call_id"] = dl.GatewayCallID
 	}
+	// The call span the request was sent under (a traced run only), with who can attest it.
+	if tracectx.ValidSpanID(dl.SpanID) {
+		fields["span_id"], fields["evidence_source"] = dl.SpanID, decisionOrigin(ctx)
+	}
 	// The id the gateway or its provider assigned to the attempt; absent where none was read.
 	if dl.GatewayRequestID != "" {
 		fields["gateway_request_id"] = dl.GatewayRequestID
@@ -304,6 +337,9 @@ func (s *Server) llmScanAuditEvent(runID uuid.UUID, actor, sourceIP string, sc *
 // only the counter is scoped. llm_routes.go's gatewayTarget GUARD refusal
 // has its own rule_source, so it counts here like any other guard denial.
 func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept bool) {
+	if dl.Decision == egress.CallEnded { // a call record is no decision: no metric, no deny count
+		return
+	}
 	if dl.Decision == egress.Deny && isPolicyDeny(dl.RuleSource) {
 		s.metrics.egressDenied()
 	}

@@ -246,6 +246,11 @@ func (c *spoolReceipt) accept(r runnerspool.Record) (bool, error) {
 }
 
 func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, r runnerspool.Record) ([]types.AuditEvent, error) {
+	// Call records are taken only from a proxy posting to wardynd directly: a spool that holds
+	// one did not come from this release's proxy, so it is refused for good, as any record the replay cannot store.
+	if r.Decision.Decision == egress.CallEnded || r.Decision.Call != nil {
+		return nil, ErrRunnerSpoolRefused
+	}
 	var at time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 		return nil, err

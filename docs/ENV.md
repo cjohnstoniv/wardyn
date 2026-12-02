@@ -2625,6 +2625,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | Attributes | `wardyn.run_id` (run-scoped rows), `wardyn.actor`, `wardyn.target` (when set), `wardyn.outcome`, `wardyn.correlation_id` (when the row's `data` carries one, at most 128 characters), `wardyn.runner_label.<key>` (each of the row's `runner_labels`: the run's runner's operator labels) |
 
 - Nothing else from the row is sent: not the rest of `data`, `source_ip`, the hashes or the row id. The webhook sink's payload is the ceiling.
+- A traced run's rows carry `trace_id` on their way to every sink, and its spans add the attributes in [monitoring](operations/monitoring.md#call-spans).
 
 #### OpenTelemetry metrics (`otlp_metrics`)
 
