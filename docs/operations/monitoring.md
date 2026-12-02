@@ -92,6 +92,32 @@
 
 #### Run tracing
 
+- Turn on `features.run_tracing` in the site config (`PUT /site-config`) to give each new run its own W3C trace. It
+  needs the `otlp` sink with `"traces": true`; the switch is refused (`run_tracing_needs_traces`) otherwise. Run this
+  release's proxy image first: an older one refuses a traced run's configuration, and the run does not start.
+- Wardyn makes each traced run's trace id; `GET /runs/{id}` returns it as `trace_id`. When the run's `correlation_id`
+  is a W3C `traceparent`, the run's root span links to that span; the run does not join that trace.
+- The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
+- Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
+  `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
+  propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start
+  your root span under it.
+- With `"sandbox_traces": true` on the `otlp` sink, and while the run's `data_out` is `allowed`, the sandbox also gets
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the run's proxy), `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` and
+  `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none`. Its spans then reach your collector through Wardyn, with no
+  credential in the sandbox.
+- Wardyn sets these names after a component's config and before secret grants: a component's value is replaced, a
+  grant naming one is skipped, and Wardyn keeps a component's own `OTEL_RESOURCE_ATTRIBUTES` members except
+  `wardyn.`-prefixed ones.
+- A runner runs a traced run only when it is this release's wardyn-runnerd or later, and its proxy image is
+  `ghcr.io/cjohnstoniv/wardyn-proxy` at the runner's own release or a later one. The image must be named by tag,
+  not digest. It may be the image the organisation names or a pinned one.
+- A proxy image mirror, a digest pin, a custom image and an older release take no traced runs. The run is then
+  refused when it is created, revived or moved there, with `too old for trace`, even when the runner itself is
+  current.
+- To run traced runs there, turn the switch off, upgrade the runner, or change its image (`--proxy-image`, or remove
+  the pin and the mirror).
+- Runs on local runners get the trace, the run span and these variables, but no call spans.
 - wardynd decodes each export from the sandbox and sends its own copy on. It refuses the whole export when a span is not in the run's trace.
 - It also refuses an export that breaks a limit: 2048 spans, 128 attributes, events or links per item, 16 KiB per string, values nested 4 deep, no byte values. An export whose `service.name` or scope name starts with `wardyn` is refused too.
 - Wardyn removes every attribute whose key starts with `wardyn.`, then sets `wardyn.run_id` and `wardyn.evidence_source=sandbox` on each resource. Read the run from those two: the app cannot set them. Everything else in a span is the app's own claim.
@@ -102,6 +128,7 @@
 - A collector's failure reaches the app as `503 otlp_collector_unavailable` or `422 otlp_collector_refused`, in an OTLP `Status`.
 - When the collector rejects some spans, the app's SDK is told how many. When the collector's answer cannot be read, the SDK gets a warning that some spans may have been rejected.
 - When the collector takes every span with a warning, the SDK gets a Wardyn warning saying so. The collector's own text never reaches the app.
+- Traces only. Logs and metrics exporters are not pointed anywhere.
 
 ## OpenTelemetry metrics
 

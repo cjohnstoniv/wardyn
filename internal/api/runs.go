@@ -251,7 +251,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if f.queued {
 		now := s.cfg.Now().UTC()
 		row := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
-			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
+			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget, traceID: s.runTraceID(ctx)})
 		row.LaunchIntent = intent.doc
 		if ceiling.Unit != nil {
 			row.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns // a waiting run counts toward it, as one going does
@@ -275,7 +275,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 
 	now := s.cfg.Now().UTC()
 	run := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
-		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
+		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget, traceID: s.runTraceID(ctx)})
 	run.State, run.SPIFFEID = types.RunPending, id.SPIFFEID
 	s.captureRunLimits(&run, ceiling, &f.end)
 	if ceiling.Unit != nil {
@@ -388,7 +388,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		intent: intent, runID: runID, createdByType: createdByType, createdBy: createdBy})
 	s.recordAudit(ctx, s.auditEvent(&runID, createdByType, createdBy, "run.create",
 		runID.String(), "success", mustJSON(withRunUserType(ctx, run.UserType, createData))))
-	s.auditRunComponents(ctx, runID, createdByType, createdBy, comps)
+	s.auditRunCreated(ctx, created, createdByType, createdBy, comps)
 
 	// Model-resolution fail-fast, as a warning; see noModelAccessWarning.
 	warnings = append(warnings, noModelAccessWarning(req, mpChoice)...)
@@ -474,6 +474,7 @@ type runRowInput struct {
 	enforced      types.ConfinementClass
 	workspacePath string
 	runnerTarget  string
+	traceID       string // the run's trace id, "" for an untraced run
 }
 
 // newRunRow is the run row a launch inserts, without its state, its identity and the limits it
@@ -512,6 +513,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		Containers:       f.containers,
 		Shape:            storedRunShape(req),
 		CorrelationID:    correlationID(req.CorrelationID),
+		TraceID:          in.traceID,
 		Service:          service,
 		LocalFolder:      req.LocalFolder,
 		WorkspacePath:    in.workspacePath,

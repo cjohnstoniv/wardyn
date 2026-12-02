@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -73,7 +75,16 @@ func TestBrokerRunInput_BadIDs404(t *testing.T) {
 // and never reaches the control plane, so a server behind it cannot read what the run's task was given.
 func TestBrokerRunInput_RefusedOnMCPProxy(t *testing.T) {
 	reached := false
-	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { reached = true; w.WriteHeader(http.StatusNoContent) }))
+	var mu sync.Mutex
+	// The proxy's own token renewer also calls the control plane; only a run-inputs call counts as the route reaching it.
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/internal/run-inputs/") {
+			mu.Lock()
+			reached = true
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	t.Cleanup(cp.Close)
 	runID, inputID := uuid.NewString(), uuid.NewString()
 	cfg, err := LoadConfigBytes(fmt.Appendf(nil, `{"run_id":%q,"control_plane_url":%q,"run_token":"t","control_plane_audience":"wardyn-mcp-sandbox",`+
@@ -96,6 +107,8 @@ func TestBrokerRunInput_RefusedOnMCPProxy(t *testing.T) {
 			t.Errorf("GET %s%s = %d %q, want 404 unknown brokered route", routeRunInputs, rest, rec.Code, rec.Body.String())
 		}
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if reached {
 		t.Error("the control plane was reached through an MCP sandbox's proxy")
 	}

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/hostrules"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -49,6 +51,27 @@ func rulesOf(rows []Entry) ruleSet {
 	return r
 }
 
+// otelResourceAttributes is the one variable Wardyn writes into after an organisation component may have: its value
+// mixes the component's own members with the run's wardyn.run_id.
+const otelResourceAttributes = "OTEL_RESOURCE_ATTRIBUTES"
+
+// StripOrgEnv deletes the variables an organisation component's config set from env, which a laptop-bound copy
+// may not carry. OTEL_RESOURCE_ATTRIBUTES is rebuilt from the one member Wardyn wrote, wardyn.run_id=<runID>, and
+// deleted when it holds none, or when the run is not traced (traced comes from dispatch's own state, never from the
+// value): then the whole value is the component's.
+func StripOrgEnv(env map[string]string, keys []string, runID uuid.UUID, traced bool) {
+	for _, key := range keys {
+		if key == otelResourceAttributes {
+			own := "wardyn.run_id=" + runID.String()
+			if traced && runID != uuid.Nil && slices.Contains(strings.Split(env[key], ","), own) {
+				env[key] = own
+				continue
+			}
+		}
+		delete(env, key)
+	}
+}
+
 // stripper narrows a laptop-bound copy for one RuleStrip row, keyed
 // "Struct.Field[.Path]". A strip row with no stripper refuses.
 type stripper func(p LocalPlan, s *runner.SandboxSpec)
@@ -56,9 +79,7 @@ type stripper func(p LocalPlan, s *runner.SandboxSpec)
 var strippers = map[string]stripper{
 	"SandboxSpec.Env": func(p LocalPlan, s *runner.SandboxSpec) {
 		s.Env = maps.Clone(s.Env)
-		for _, key := range p.OrgConfigKeys {
-			delete(s.Env, key)
-		}
+		StripOrgEnv(s.Env, p.OrgConfigKeys, s.RunID, s.ProxyConfig.Trace != nil)
 	},
 	// A laptop-bound proxy is never this daemon's Kubernetes proxy, so it presents no run certificate.
 	"ProxyConfig.ControlPlanePeerID": func(_ LocalPlan, s *runner.SandboxSpec) { s.ProxyConfig.ControlPlanePeerID = "" },
