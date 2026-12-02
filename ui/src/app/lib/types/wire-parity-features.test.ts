@@ -77,7 +77,7 @@ describe("source parity — the site config features block vs its TS mirror", ()
 
   // The features block of the site config: one interface per key, each with its switch.
   it.each([
-    ["SiteFeatureSwitches", ["org_sites", "windows_vm", "run_move", "machine_snapshots", "local_window", "preview_urls", "component_request_rules", "org_runner_drives", "run_inputs", "run_tracing"]],
+    ["SiteFeatureSwitches", ["org_sites", "windows_vm", "run_move", "machine_snapshots", "local_window", "preview_urls", "component_request_rules", "org_runner_drives", "run_inputs", "guest_kernel_sensor", "run_tracing"]],
     ["OrgSitesFeature", ["enabled"]],
     ["WindowsVMFeature", ["enabled"]],
     ["RunMoveFeature", ["enabled", "to_personal_runners", "max_carried_gib"]],
@@ -88,6 +88,7 @@ describe("source parity — the site config features block vs its TS mirror", ()
     ["ComponentRequestRulesFeature", ["enabled"]],
     ["OrgRunnerDrivesFeature", ["enabled"]],
     ["RunInputsFeature", ["enabled"]],
+    ["GuestKernelSensorFeature", ["enabled"]],
     ["RunTracingFeature", ["enabled"]],
   ])("%s (`features` in site config): full parity with the TS mirror", (name, tags) => {
     const goTags = goJSONTags(readFileSync(join(root, "internal/types/site_features.go"), "utf8"), name);

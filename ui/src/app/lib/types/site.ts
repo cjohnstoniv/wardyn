@@ -802,6 +802,7 @@ export interface SiteFeatureSwitches {
   component_request_rules?: ComponentRequestRulesFeature;
   org_runner_drives?: OrgRunnerDrivesFeature;
   run_inputs?: RunInputsFeature;
+  guest_kernel_sensor?: GuestKernelSensorFeature;
   run_tracing?: RunTracingFeature;
 }
 
@@ -875,6 +876,12 @@ export interface OrgRunnerDrivesFeature {
 
 /** Go: types.RunInputsFeature (features.run_inputs). Inputs to a run by reference. */
 export interface RunInputsFeature {
+  /** Absent reads off; only true turns it on. */
+  enabled?: boolean;
+}
+
+/** Go: types.GuestKernelSensorFeature (features.guest_kernel_sensor). A kernel sensor inside each Linux VM sandbox on a Docker runner. */
+export interface GuestKernelSensorFeature {
   /** Absent reads off; only true turns it on. */
   enabled?: boolean;
 }
