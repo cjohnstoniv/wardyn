@@ -23,7 +23,7 @@ ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS usage_unobserved BOOLEAN NOT NUL
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS usage_observed_at TIMESTAMPTZ;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS usage_overflow BIGINT NOT NULL DEFAULT 0;
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_runs_usage_check') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'agent_runs'::regclass AND conname = 'agent_runs_usage_check') THEN
     ALTER TABLE agent_runs ADD CONSTRAINT agent_runs_usage_check CHECK (
       (usage_cpu_seconds IS NULL OR (usage_cpu_seconds >= 0 AND usage_cpu_seconds < 'Infinity')) AND
       (usage_peak_memory_bytes IS NULL OR usage_peak_memory_bytes >= 0) AND
