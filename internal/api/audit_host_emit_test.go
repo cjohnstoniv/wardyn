@@ -246,6 +246,28 @@ func TestAuditHostViewsMatchTheirEmits(t *testing.T) {
 	}
 }
 
+// TestPolicyResolveHostShapedKeysAreClassified: run.policy.resolve is the whole policy snapshot, so the census (which
+// reads the docs cell) and the key comparison above (which skips it) never see its keys. Every host-shaped key its
+// emits record is withheld by its view or reviewed with a reason.
+func TestPolicyResolveHostShapedKeysAreClassified(t *testing.T) {
+	const action = "run.policy.resolve"
+	keys := auditEmittedKeys(t)[action]
+	if len(keys) < 30 {
+		t.Fatalf("%s emits %d keys %v; the scan no longer reads the snapshot's embedded fields", action, len(keys), keys)
+	}
+	view, keep := auditHostViews[action], auditHostReviewed[action]
+	for _, k := range keys {
+		if auditHostShaped(k) && !view.withholds(k) && !slices.Contains(keep.keys, k) {
+			t.Errorf("%s records host-shaped key %q that is neither withheld (auditHostViews) nor reviewed (auditHostReviewed, with why)", action, k)
+		}
+	}
+	for _, k := range keep.keys {
+		if k != "request" && !slices.Contains(keys, k) {
+			t.Errorf("auditHostReviewed %q names %q, which its emits never record", action, k)
+		}
+	}
+}
+
 var auditDocParen = regexp.MustCompile(`\([^()]*\)`)
 
 // auditDocTopFields is the field names a doc cell lists outside any parenthesis, sorted.

@@ -52,6 +52,11 @@ const (
 	keepSandbox = "a directory inside the sandbox, not on the host"
 	keepValues  = "posture values (modes, ids, counts, booleans), never a path or a spec"
 	keepRule    = "an approval rule as its security-tier author wrote it: kinds, repo and preset predicates, and the egress hosts and tools it approves; it holds no policy's workspace_mounts"
+	// keepPolicySnapshot is run.policy.resolve's host-shaped keys: request is a disk_mib_basis value, and the other two
+	// are egress destinations the way the snapshot's allowed_domains and denied_domains are; its workspace_mounts is
+	// withheld by the view.
+	keepPolicySnapshot = "request is a disk_mib_basis value; host_marks (which allowed hosts the run's proxy opens for inspection) and host_rules (the " +
+		"hosts, methods and URL paths it refuses) are " + keepEgress
 	keepSigning = keepEgress + "; no_aws_host and unsigned_host are aws_signing_reason values about such a host"
 	keepGrant   = "the configured gateway's host name, never its URL: an egress destination its runs are allowed (the host resolveProviderLane derives from the provider's base URL), " +
 		"and the host the member-safe provider view names (providerHost); the token and refused-form hosts are withheld"
@@ -117,7 +122,7 @@ var auditHostReviewed = map[string]auditHostKeep{
 	"run.git_pat.drop":               {[]string{"dropped_hosts"}, keepEgress},
 	"run.injection.drop":             {[]string{"host"}, keepEgress},
 	"run.node.record":                {[]string{"source_id"}, "the security tier's by design (the containment read); withheld below it by withoutNodeRecordSource"},
-	"run.policy.resolve":             {[]string{"request"}, "a disk_mib_basis value"},
+	"run.policy.resolve":             {[]string{"host_marks", "host_rules", "request"}, keepPolicySnapshot},
 	"run.provider.admit":             {[]string{"host"}, keepEgress},
 	"run.requirement.inject":         {[]string{"injected_hosts"}, keepEgress},
 	"run.requirement.skip":           {[]string{"host", "hosts"}, keepEgress},
