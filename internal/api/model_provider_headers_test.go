@@ -68,6 +68,10 @@ func TestExtraHeaders_ValidationTable(t *testing.T) {
 		{"the same name twice", with(func(p *types.ModelProvider) {
 			p.ExtraHeaders = []types.ProviderHeader{provHdr("X-Team", "a"), provHdr("x-team", "b")}
 		}), "listed twice"},
+		{"the same name with other punctuation", with(func(p *types.ModelProvider) {
+			p.ExtraHeaders = []types.ProviderHeader{provHdr("X-Team", "a"), provHdr("X_Team", "b")}
+		}), "listed twice"},
+		{"a reserved name with underscores", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "Content_Type" }), "Content_Type"},
 		{"Authorization", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "Authorization" }), "Authorization"},
 		{"a credential-looking name", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "X-Portkey-Api-Key" }), "X-Portkey-Api-Key"},
 		{"a Wardyn header", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "X-Wardyn-Run" }), "X-Wardyn-Run"},
@@ -234,5 +238,57 @@ func TestExtraHeaders_TwoProvidersOnOneHostConflict(t *testing.T) {
 	}
 	if !harnessProviderPairsConflict("claude-code", a, "codex-cli", b) {
 		t.Error("the create door allows two providers with different headers on one host")
+	}
+}
+
+// A provider stored with an extra header that the current rule refuses (a spelling the older rule did not
+// see) never blocks a save that leaves its headers alone; a save that edits them is held to the current rule.
+// A write door decides this under its write lock with validateModelProviderHeaders.
+func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnUnrelatedSave(t *testing.T) {
+	stored := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/plain"))))
+
+	// (a) the save changes something else: the provider's headers are as stored.
+	same := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/plain"))))
+	same.Providers[0].Name = "Renamed"
+	if err := validateModelProviderHeaders(same, stored); err != nil {
+		t.Fatalf("an unrelated save was refused for a stored header: %v", err)
+	}
+
+	// (b) the save edits that provider's headers: the current rule applies.
+	edited := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/html"))))
+	if err := validateModelProviderHeaders(edited, stored); err == nil || !strings.Contains(err.Error(), "Content_type") {
+		t.Fatalf("an edited Content_Type header = %v, want a refusal naming it", err)
+	}
+	// And with no stored block (a new provider) the current rule applies too.
+	if err := validateModelProviderHeaders(same, nil); err == nil {
+		t.Fatal("a new provider with a Content_Type header was accepted")
+	}
+}
+
+// The same holds when another provider is edited: it is decided per provider id.
+func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnotherProviderEdit(t *testing.T) {
+	legacy := headerRow(provHdr("Content_Type", "text/plain"))
+	legacy.ID = "legacy"
+	other := headerRow(provHdr("X-Team", "a"))
+	other.ID, other.UID, other.Name, other.BaseURL = "other", "uid-other", "Other gateway", "https://other.corp.example"
+	stored := normalizeModelProviders(providerBlock(legacy, other))
+
+	// (a) the other provider is edited; the legacy one is carried as stored.
+	editedOther := other
+	editedOther.ExtraHeaders = []types.ProviderHeader{provHdr("X-Team", "b")}
+	next := normalizeModelProviders(providerBlock(legacy, editedOther))
+	if unchanged := unchangedProviderHeaders(next, stored); !unchanged["legacy"] || unchanged["other"] {
+		t.Fatalf("unchanged = %v, want only the legacy provider", unchanged)
+	}
+	if err := validateModelProviderHeaders(next, stored); err != nil {
+		t.Fatalf("editing another provider was refused for a stored header: %v", err)
+	}
+
+	// (b) the legacy provider's own headers are edited: the current rule applies.
+	editedLegacy := legacy
+	editedLegacy.ExtraHeaders = []types.ProviderHeader{provHdr("Content_Type", "text/html")}
+	next = normalizeModelProviders(providerBlock(editedLegacy, other))
+	if err := validateModelProviderHeaders(next, stored); err == nil || !strings.Contains(err.Error(), "Content_type") {
+		t.Fatalf("an edited Content_Type header = %v, want a refusal naming it", err)
 	}
 }

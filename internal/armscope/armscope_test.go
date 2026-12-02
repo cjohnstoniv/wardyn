@@ -116,6 +116,7 @@ func TestARMScope_UnreadableIsRefused(t *testing.T) {
 	for _, name := range []string{
 		"X-HTTP-Method-Override", "x-http-method", "X-Method-Override", "X_HTTP_Method_Override", "x_http_method",
 		"X-Ms-Http-Method", "X_MS_HTTP_METHOD", "X-Http-Method_Override", "X-MS-Method-Override",
+		"X.HTTP.Method.Override", "x~http~method~override", "X+Method+Override",
 	} {
 		if err := scope(false).Admit(http.MethodGet, base, http.Header{name: {"DELETE"}}); !errors.Is(err, ErrUnreadable) {
 			t.Errorf("%s = %v, want ErrUnreadable", name, err)
@@ -187,7 +188,7 @@ func TestAdmit_RefusesPathAndMethodOverrideHeaders(t *testing.T) {
 		"X-Rewrite-URI", "X-Forwarded-Uri", "X-Forwarded-Path", "X-Original-Path", "X-Envoy-Original-Path", "X-Override-URL",
 		"x_forwarded_path", "X-Override-Uri", "X-Forwarded-URL", "X-Override-Path", "x_rewrite_path",
 		"X-Forwarded-Host", "X-Script-Name", "x_script_name", "X-Original-Host", "Forwarded", "X-Replaced-Path",
-		"X-Host", "X-Forwarded-Server",
+		"X-Host", "X-Forwarded-Server", "X.Original.URL", "x~rewrite~url", "X+Forwarded+Prefix", "x.host",
 		"X-Method", "X-Http-Method", "X-Custom-Method-Hint",
 	} {
 		if err := scope(false).Admit(http.MethodGet, base, http.Header{name: {"/subscriptions/" + other}}); !errors.Is(err, ErrUnreadable) {
@@ -207,6 +208,32 @@ func TestSubscription(t *testing.T) {
 	for _, bad := range []string{"", "nope", pinned + "0", pinned[:35] + "g", strings.ReplaceAll(pinned, "-", "0"), "{" + pinned[2:] + "}"} {
 		if got, ok := Subscription(bad); ok {
 			t.Errorf("Subscription(%q) = %q, want refused", bad, got)
+		}
+	}
+}
+
+// Both predicates compare whole names, so a name that differs from a listed one only in punctuation or case is
+// the listed name; a name that adds or drops letters is not.
+func TestOverrideHeadersIgnorePunctuation(t *testing.T) {
+	for _, name := range []string{"X.HTTP.Method.Override", "x~http~method~override", "X+Method+Override", "x.method",
+		"X.Ms.Http.Method", "X_Original_Method", "x.forwarded.method"} {
+		if !MethodOverrideHeader(name) {
+			t.Errorf("MethodOverrideHeader(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"X.Original.URL", "x~rewrite~url", "X+Forwarded+Prefix", "x.host", "Forwarded", "X.Script.Name"} {
+		if !RouteOverrideHeader(name) {
+			t.Errorf("RouteOverrideHeader(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"X.Methods", "X-HTTP-Method-Hint", "Allow", "X.Hosted.By", "X.Forwarded.For"} {
+		if MethodOverrideHeader(name) {
+			t.Errorf("MethodOverrideHeader(%q) = true, want false", name)
+		}
+	}
+	for _, name := range []string{"X.Hosted.By", "X.Forwarded.For", "X.Host.Hint"} {
+		if RouteOverrideHeader(name) {
+			t.Errorf("RouteOverrideHeader(%q) = true, want false", name)
 		}
 	}
 }

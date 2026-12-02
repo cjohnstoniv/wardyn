@@ -38,6 +38,7 @@ import (
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -139,7 +140,7 @@ var kubeWriteMethods = []string{http.MethodPost, http.MethodPut, http.MethodPatc
 // admit judges one request: its headers, method and raw path.
 func (d *kubeAPIDoor) admit(method, raw string, h http.Header) error {
 	for name := range h {
-		if strings.HasPrefix(strings.ToLower(name), "impersonate-") {
+		if strings.HasPrefix(headerfold.Fold(name), headerfold.Fold("Impersonate-")) {
 			return errors.New("this run's kubectl acts as its organisation's service account and cannot impersonate another")
 		}
 	}

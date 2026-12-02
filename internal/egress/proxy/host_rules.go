@@ -113,7 +113,7 @@ func routeOverrideCause(r *http.Request) string {
 		return "host rules: the request carries a method override that names another method than the request line"
 	}
 	for _, k := range slices.Sorted(maps.Keys(r.Header)) {
-		if armscope.RouteOverrideHeader(k) { // any case, '-' or '_'
+		if armscope.RouteOverrideHeader(k) { // any case, ignoring punctuation
 			return "host rules: the request carries " + k + ", which a host may route by in place of the request line judged"
 		}
 	}

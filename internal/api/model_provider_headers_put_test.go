@@ -1,0 +1,104 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// lockAwareSiteStore answers a read outside any held lock with before, and one under a lock with the
+// embedded store's document: another save landed between the request's decode and the write lock.
+type lockAwareSiteStore struct {
+	*fakeSiteConfigStore
+	before types.SiteConfig
+}
+
+func (s lockAwareSiteStore) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
+	if len(db.HeldLocks(ctx)) == 0 {
+		return s.before, nil
+	}
+	return s.fakeSiteConfigStore.GetSiteConfig(ctx)
+}
+
+// extraHeaderPutRoutes are the two doors that save model providers: the body each takes for a block.
+var extraHeaderPutRoutes = []struct {
+	path string
+	body func(t *testing.T, block *types.ModelProviders) string
+}{
+	{"/api/v1/model-providers", func(t *testing.T, block *types.ModelProviders) string {
+		return putBodyJSON(t, block)
+	}},
+	{"/api/v1/site-config", func(t *testing.T, block *types.ModelProviders) string {
+		return putBodyJSON(t, types.SiteConfig{ScmHosts: []string{"github.com"}, ModelProviders: block})
+	}},
+}
+
+func putBodyJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func legacyHeaderBlock(name, value string) *types.ModelProviders {
+	return normalizeModelProviders(providerBlock(headerRow(provHdr(name, value))))
+}
+
+func putServer(t *testing.T, fake store.Store) *Server {
+	t.Helper()
+	return New(baseTestConfig(newHarness(t), fake))
+}
+
+// A save that leaves a stored provider's extra header alone is not refused for a spelling the current rule
+// refuses (Content_Type), on both doors; one that edits that header is.
+func TestPutKeepsAStoredLegacyExtraHeader(t *testing.T) {
+	for _, route := range extraHeaderPutRoutes {
+		t.Run(route.path, func(t *testing.T) {
+			stored := types.SiteConfig{ModelProviders: legacyHeaderBlock("Content_Type", "text/plain")}
+
+			// (a) the headers are as stored; the provider is renamed.
+			fake := &fakeSiteConfigStore{cfg: stored}
+			renamed := legacyHeaderBlock("Content_Type", "text/plain")
+			renamed.Providers[0].Name = "Renamed"
+			if w := do(t, putServer(t, fake), http.MethodPut, route.path, adminToken, route.body(t, renamed)); w.Code != http.StatusOK {
+				t.Fatalf("an unrelated save = %d, want 200; body=%s", w.Code, w.Body.String())
+			}
+
+			// (b) the headers are edited.
+			fake = &fakeSiteConfigStore{cfg: stored}
+			w := do(t, putServer(t, fake), http.MethodPut, route.path, adminToken, route.body(t, legacyHeaderBlock("Content_Type", "text/html")))
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Content_type") {
+				t.Fatalf("an edited Content_Type header = %d, want 400 naming it; body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+// Whether a header is unchanged is decided against the document read under the write lock: when another
+// save removed the legacy extra after this request's body was checked, a save that still carries it is
+// refused. A read outside the lock sees the older document here, so a decision made on it would let it in.
+func TestPutDecidesStoredExtraHeadersUnderTheWriteLock(t *testing.T) {
+	for _, route := range extraHeaderPutRoutes {
+		t.Run(route.path, func(t *testing.T) {
+			older := types.SiteConfig{ModelProviders: legacyHeaderBlock("Content_Type", "text/plain")}
+			current := types.SiteConfig{ModelProviders: legacyHeaderBlock("X-Team", "platform")}
+			fake := lockAwareSiteStore{fakeSiteConfigStore: &fakeSiteConfigStore{cfg: current}, before: older}
+			body := route.body(t, legacyHeaderBlock("Content_Type", "text/plain"))
+			w := do(t, putServer(t, fake), http.MethodPut, route.path, adminToken, body)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Content_type") {
+				t.Fatalf("a save carrying a legacy extra the store no longer holds = %d, want 400 naming it; body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

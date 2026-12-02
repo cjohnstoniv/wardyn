@@ -289,8 +289,12 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 		if err := validateProviderAzure(mp, env); err != nil {
 			return nil, err
 		}
+		headersCheck := validateProviderHeaders
+		if env.SkipHeaders {
+			headersCheck = func(types.ModelProvider) error { return nil }
+		}
 		for _, check := range []func(types.ModelProvider) error{
-			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, validateProviderHeaders,
+			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, headersCheck,
 			validateProviderModels,
 			validateProviderPathPrefixes,
 			validateProviderInferencePaths,

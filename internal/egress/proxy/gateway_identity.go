@@ -27,6 +27,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/contentscan"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -320,15 +321,19 @@ func (p *Proxy) inspectionDeferredTo(host string, port int, path string) *Gatewa
 }
 
 // stripGatewayHeaders deletes what the sandbox sent under the gateway's header
-// names, on every lane of a run with a route. An opaque tunnel is out of reach;
+// names, ignoring punctuation and case, on every lane of a run with a route. An opaque tunnel is out of reach;
 // a forged token fails the gateway's signature check there. No route: nothing
 // changes, and a sandbox's own header passes as any other does.
 func (p *Proxy) stripGatewayHeaders(h http.Header) {
 	if len(p.gatewayRoutes) == 0 {
 		return
 	}
-	h.Del(gatewayIdentityHeader)
-	h.Del(gatewayCallIDHeader)
+	identity, callID := headerfold.Fold(gatewayIdentityHeader), headerfold.Fold(gatewayCallIDHeader)
+	for k := range h {
+		if f := headerfold.Fold(k); f == identity || f == callID {
+			delete(h, k)
+		}
+	}
 }
 
 // attachGatewayIdentity sets the route's token on an outbound request, or
