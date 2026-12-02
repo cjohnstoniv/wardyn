@@ -217,6 +217,62 @@ describe("a new template and a copy", () => {
   });
 });
 
+describe("saving again in the same session", () => {
+  const answer = (body: Record<string, unknown>, status = 200) => fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify(body), { status }));
+
+  it("names the revision its own save made, so a second edit does not conflict with the first", async () => {
+    answer({ id: "t1", revision: 8 });
+    await editor({ target: { kind: "template", id: "t1" } });
+    accept("name");
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    expect(call(0)).toMatchObject({ method: "PUT", body: { expected_revision: 7 } });
+    accept("document");
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    expect(call(1).url).toMatch(/\/templates\/t1$/);
+    expect(call(1)).toMatchObject({ method: "PUT", body: { expected_revision: 8 } });
+    expect(screen.getByText(T.SAVED)).toBeInTheDocument();
+  });
+
+  it("updates the template a new draft's first save made instead of making another", async () => {
+    answer({ id: "t9", revision: 1 });
+    await editor({ target: { kind: "template" } });
+    accept("name");
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    expect(call(0)).toMatchObject({ method: "POST" });
+    accept("document");
+    await settle(400);
+    // The checks judge the template the first save made, as the server now ties the session to it.
+    expect(checks).toHaveBeenLastCalledWith(expect.objectContaining({ target_kind: "template", target: "t9" }), expect.anything());
+    fireEvent.click(save());
+    await settle();
+    expect(call(1).url).toMatch(/\/templates\/t9$/);
+    expect(call(1)).toMatchObject({ method: "PUT", body: { scope: "person", name: "Frontend 2", expected_revision: 1 } });
+  });
+
+  it("still conflicts when someone else saved after its own save", async () => {
+    answer({ id: "t1", revision: 8 });
+    answer({ error: "The template was saved since you opened it.", reason: "template_revision_conflict" }, 409);
+    await editor({ target: { kind: "template", id: "t1" } });
+    accept("name");
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    accept("document");
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    expect(call(1).body.expected_revision).toBe(8);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText(T.SAVED)).toBeNull();
+  });
+});
+
 describe("what holds a template's Save back", () => {
   const HELD: [string, Record<string, unknown>][] = [
     ["a host the ceiling refused", { host: "x.example", code: "outside_ceiling", unit: "Payments", admin_change_approvals: 2 }],

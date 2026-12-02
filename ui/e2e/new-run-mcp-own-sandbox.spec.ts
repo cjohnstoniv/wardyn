@@ -146,6 +146,13 @@ test.describe("New Run: an MCP server that starts from a command, in a sandbox o
     await dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole("switch", { name: NR_TOOLS.MCP_NARROW_ANY }).click();
+    // No method ticked would save as every method: the editor asks for one, and nothing is added.
+    for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE"]) await dialog.getByRole("checkbox", { name: m, exact: true }).uncheck();
+    await expect(dialog.getByRole("alert")).toHaveText(NR_TOOLS.MCP_METHODS_NONE);
+    await dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("checkbox", { name: "GET", exact: true }).check();
+    await expect(dialog.getByText(NR_TOOLS.MCP_METHODS_NONE)).toHaveCount(0);
     await dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_SAME }).check();
 
     await dialog.getByLabel(NR_TOOLS.SECRET_LABEL).selectOption("DOCS_TOKEN");

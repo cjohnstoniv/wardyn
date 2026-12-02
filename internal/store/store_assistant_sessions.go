@@ -631,6 +631,19 @@ func (s PG) SetAssistantDraft(ctx context.Context, session uuid.UUID, draft []by
 	return nil
 }
 
+// BindAssistantSessionTarget moves principal's compose session on a new draft of kind (no key yet, or "new") onto
+// key, the id its first save gave the draft. It answers false, and changes nothing, for a session of anyone else,
+// another purpose or kind, or one already on a key.
+func (s PG) BindAssistantSessionTarget(ctx context.Context, session uuid.UUID, principal, kind, key string) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions SET target_key = $4
+		WHERE id = $1 AND principal = $2 AND purpose = 'compose' AND target_kind = $3 AND target_key IN ('', 'new')`,
+		session, principal, kind, key)
+	if err != nil {
+		return false, fmt.Errorf("store: bind assistant session target: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s PG) TouchAssistantSession(ctx context.Context, session uuid.UUID, ready bool) error {
 	_, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions SET last_turn_at = now(),
 			state = CASE WHEN $2 AND state = 'starting' THEN 'ready' ELSE state END

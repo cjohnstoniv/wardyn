@@ -153,8 +153,8 @@ func (s *Server) auditTemplate(r *http.Request, action string, t types.RunTempla
 	_, isCopy := data["from_id"] // a copy of a saved template is not a draft
 	switch action {
 	case "template.create":
-		if !isCopy {
-			s.stampAssistantProvenance(r, data, types.AssistantTargetTemplate, "create", provenanceNewKey)
+		if !isCopy && s.stampAssistantProvenance(r, data, types.AssistantTargetTemplate, "create", provenanceNewKey) {
+			s.bindNewTemplateSession(r, data, t.ID)
 		}
 	case "template.update":
 		s.stampAssistantProvenance(r, data, types.AssistantTargetTemplate, "update", t.ID.String())

@@ -119,6 +119,33 @@ func (s *Server) stampAssistantProvenance(r *http.Request, data map[string]any, 
 	return ok
 }
 
+// assistantSessionBinder is the store's write that moves a compose session on a new template onto the template its
+// create made. Optional like the finder: a store without it leaves the session where it was.
+type assistantSessionBinder interface {
+	BindAssistantSessionTarget(ctx context.Context, session uuid.UUID, principal, kind, key string) (bool, error)
+}
+
+// bindNewTemplateSession moves the compose session a new template's create was drafted in onto the template it
+// made, when the save's verified header named it (data as stampAssistantProvenance left it). The session's next
+// save is that template's update, which provenanceMatches then ties to it as strictly as to a session opened on
+// the template; another session on a new template still matches no update. A session the server found without
+// the header is left as it is. The mark stays informational: a failed move is logged, never an error.
+func (s *Server) bindNewTemplateSession(r *http.Request, data map[string]any, template uuid.UUID) {
+	if data["detected_by"] != draftedByHeader {
+		return
+	}
+	raw, _ := data["assistant_session"].(string)
+	session, err := uuid.Parse(raw)
+	b, ok := s.cfg.Store.(assistantSessionBinder)
+	if err != nil || !ok {
+		return
+	}
+	ctx := r.Context()
+	if _, err := b.BindAssistantSessionTarget(ctx, session, oidcHumanFromContext(ctx), types.AssistantTargetTemplate, template.String()); err != nil {
+		slog.WarnContext(ctx, "api: could not move the assistant session onto the template it made", "err", err)
+	}
+}
+
 // stampDrafted adds drafted_with_ai, assistant_session and detected_by to an audit row's data.
 func stampDrafted(data map[string]any, id uuid.UUID, by string) {
 	data["drafted_with_ai"], data["assistant_session"], data["detected_by"] = true, id.String(), by
