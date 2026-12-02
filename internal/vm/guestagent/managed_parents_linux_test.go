@@ -104,13 +104,13 @@ func TestCeilingParents_OnlyCeilingDirs(t *testing.T) {
 
 	for _, d := range []string{"/tmp/wardyn", "/tmp", t.TempDir(), "/run/wardyn/secrets", "/etc", "/etc/chromium/policies"} {
 		asked = nil
-		if err := ceilingParents(d); err != nil || len(asked) != 0 {
+		if err := ceilingParents("", d); err != nil || len(asked) != 0 {
 			t.Errorf("ceilingParents(%s) = %v after lstat of %v, want nil with no lstat", d, err, asked)
 		}
 	}
 	for _, d := range ceilingDirs {
 		asked = nil
-		if err := ceilingParents(d); err != nil {
+		if err := ceilingParents("", d); err != nil {
 			t.Fatalf("ceilingParents(%s) = %v on an all-root chain", d, err)
 		}
 		want := []string{"/"}

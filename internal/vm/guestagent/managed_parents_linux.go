@@ -24,11 +24,15 @@ var managedLstat = os.Lstat
 
 // ceilingParents refuses a managed file in a ceiling directory whose chain the agent could re-point
 // (rootOwnedParents); a file anywhere else is not its business.
-func ceilingParents(dir string) error {
+// root is the directory the guest's "/" is (Server.Root, tests only); empty is "/".
+func ceilingParents(root, dir string) error {
 	if !slices.Contains(ceilingDirs, dir) {
 		return nil
 	}
-	return rootOwnedParents(dir, managedLstat)
+	if root == "" {
+		return rootOwnedParents(dir, managedLstat)
+	}
+	return rootOwnedParents(dir, func(p string) (fs.FileInfo, error) { return managedLstat(filepath.Join(root, p)) })
 }
 
 // rootOwnedParents refuses a directory chain the agent could re-point: every directory from / down to

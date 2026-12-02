@@ -4,6 +4,7 @@
 package guestagent
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -58,6 +59,9 @@ type Server struct {
 	// CADir and SystemRoots are where an Init that carries the run's CA writes mitm-ca.pem and
 	// ca-bundle.pem (the system roots, then the CA). Empty CADir writes none (tests only).
 	CADir, SystemRoots string
+	// Root is the directory managed files and CADir are written under, as the guest's "/"; empty is "/" (tests
+	// set a temp directory). A write walks down from it without following a link (writePinned).
+	Root string
 	// JavaRun runs one prepared command of the Java trust builder (javatrust); nil is cmd.Run. Tests record it.
 	JavaRun func(cmd *exec.Cmd) error
 	// Mount mounts one virtiofs share; nil refuses an Init that names one.
@@ -298,21 +302,24 @@ func (s *Server) writeRunCA(pem string) error {
 	if pem == "" || s.CADir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(s.CADir, 0o755); err != nil {
+	// Both files go through one descriptor of the directory, which openCADir verified before it changed its mode.
+	fd, err := openCADir(s.anchor(), s.CADir)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(s.CADir, 0o777|os.ModeSticky); err != nil {
-		return err
-	}
+	defer func() { _ = unix.Close(fd) }()
 	ca := []byte(strings.TrimRight(pem, "\n") + "\n")
-	if err := s.writeFile(File{Path: filepath.Join(s.CADir, "mitm-ca.pem"), Mode: 0o644, Content: ca}); err != nil {
+	if err := replaceInDir(fd, s.CADir, "mitm-ca.pem", 0o644, func(f *os.File) error {
+		_, err := f.Write(ca)
+		return err
+	}); err != nil {
 		return err
 	}
 	roots := s.SystemRoots
 	if roots == "" {
 		roots = SystemRoots
 	}
-	return writeCAFull(roots, ca, filepath.Join(s.CADir, "ca-bundle.pem"))
+	return writeCAFull(roots, ca, fd, s.CADir, "ca-bundle.pem")
 }
 
 // signalAgent sends sig to the latest detached exec's process group: the harness and every process
@@ -412,7 +419,9 @@ func writeFence(dir string, f PauseFence) error {
 }
 
 // writeFile writes a managed file: created fresh (an existing one is replaced, never followed), root's
-// unless AgentOwned, with exactly its mode.
+// unless AgentOwned, with exactly its mode, through the directory's descriptors: a link, or anything but a
+// directory, among its parents refuses the write (writePinned). The image's /etc, /var and /tmp are
+// directories, so no system alias is resolved.
 func (s *Server) writeFile(f File) error {
 	if !filepath.IsAbs(f.Path) || filepath.Clean(f.Path) != f.Path {
 		return fmt.Errorf("managed file %q is not a clean absolute path", f.Path)
@@ -420,36 +429,22 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	if err := ceilingParents(filepath.Dir(f.Path)); err != nil {
+	if err := ceilingParents(s.Root, filepath.Dir(f.Path)); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
-		return err
-	}
-	tmp := f.Path + ".wardyn-tmp"
-	_ = os.Remove(tmp)
-	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = fh.Write(f.Content)
-	if err == nil && f.AgentOwned && s.Cred != nil {
-		err = fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
-	}
-	if err == nil {
-		err = fh.Chmod(f.Mode.Perm())
-	}
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, f.Path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return writePinned(s.anchor(), f.Path, f.Mode.Perm(), func(fh *os.File) error {
+		if _, err := fh.Write(f.Content); err != nil {
+			return err
+		}
+		if f.AgentOwned && s.Cred != nil {
+			return fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
+		}
+		return nil
+	})
 }
+
+// anchor is the directory a write's walk starts at: Root, or "/".
+func (s *Server) anchor() string { return cmp.Or(s.Root, "/") }
 
 // errRestarted is the refusal of an exec after the agent restarted: its Init marker is there, but its
 // memory of the run's env is not, and an exec would run without the proxy, the CA and the secrets.
