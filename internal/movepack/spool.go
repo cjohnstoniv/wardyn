@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
 )
@@ -44,24 +45,38 @@ var spoolBudget = struct {
 	used, max int64
 }{max: DefaultSpoolBudget}
 
-// spoolDiskBytes is what a temporary spool of size plaintext bytes takes on disk: each chunk carries a tag.
+// spoolDiskBytes is what a temporary spool of size plaintext bytes (0 or more) takes on disk: each chunk carries a
+// tag. A total past math.MaxInt64 reads as math.MaxInt64.
 func spoolDiskBytes(size int64) int64 {
-	return size + max(1, (size+spoolChunk-1)/spoolChunk)*spoolTag
+	chunks := size / spoolChunk
+	if size%spoolChunk != 0 || size == 0 {
+		chunks++
+	}
+	tags := chunks * spoolTag // chunks is at most MaxInt64/spoolChunk + 1, so this does not overflow
+	if tags > math.MaxInt64-size {
+		return math.MaxInt64
+	}
+	return size + tags
 }
 
-// reserveSpool takes n bytes of the budget: ErrCarriedTooLarge where n is over the whole budget, ErrSpoolBusy where it
-// is over only what is left.
-func reserveSpool(n int64) error {
+// reserveSpool takes from the budget what a spool of size plaintext bytes takes on disk, and returns it:
+// ErrCarriedTooLarge where that is over the whole budget, ErrSpoolBusy where it is over only what is left. A size
+// declared past the budget is refused before any arithmetic on it, and a reservation never lowers what is used.
+func reserveSpool(size int64) (int64, error) {
 	spoolBudget.mu.Lock()
 	defer spoolBudget.mu.Unlock()
-	if n > spoolBudget.max {
-		return ErrCarriedTooLarge
+	if size < 0 || size > spoolBudget.max {
+		return 0, ErrCarriedTooLarge
 	}
-	if n > spoolBudget.max-spoolBudget.used {
-		return ErrSpoolBusy
+	need := spoolDiskBytes(size)
+	if need > spoolBudget.max {
+		return 0, ErrCarriedTooLarge
 	}
-	spoolBudget.used += n
-	return nil
+	if need > spoolBudget.max-spoolBudget.used {
+		return 0, ErrSpoolBusy
+	}
+	spoolBudget.used += need
+	return need, nil
 }
 
 func releaseSpool(n int64) {
@@ -101,8 +116,8 @@ func (r *Reader) spoolEntry(e *entry) (*spool, error) {
 		}
 		return nil, err
 	}
-	need := spoolDiskBytes(e.h.Size)
-	if err := reserveSpool(need); err != nil {
+	need, err := reserveSpool(e.h.Size)
+	if err != nil {
 		return refuse(fmt.Errorf("%w: file %q (%d bytes) awaiting its scan", err, e.h.Path, e.h.Size))
 	}
 	sp := &spool{r: r, reserved: need}

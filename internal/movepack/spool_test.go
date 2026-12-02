@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"testing"
 )
@@ -120,11 +121,12 @@ func TestSpool_BudgetBoundsAndReturns(t *testing.T) {
 	if err := read(stream(spoolMemBytes + 6)); !errors.Is(err, ErrCarriedTooLarge) || errors.Is(err, ErrSpoolBusy) {
 		t.Fatalf("a file past the whole budget: %v; want ErrCarriedTooLarge", err)
 	}
-	if err := reserveSpool(1); err != nil {
+	held, err := reserveSpool(1)
+	if err != nil {
 		t.Fatal(err)
 	}
-	err := read(stream(spoolMemBytes + 5))
-	releaseSpool(1)
+	err = read(stream(spoolMemBytes + 5))
+	releaseSpool(held)
 	if !errors.Is(err, ErrSpoolBusy) || errors.Is(err, ErrCarriedTooLarge) {
 		t.Fatalf("a file past what another spool leaves: %v; want ErrSpoolBusy", err)
 	}
@@ -143,3 +145,47 @@ type nopDetector struct{}
 
 func (nopDetector) Write(p []byte) (int, error) { return len(p), nil }
 func (nopDetector) Found() bool                 { return false }
+
+// A declared size at or past the budget is refused as too large, whatever its size, math.MaxInt64 included, and
+// leaves what is used as it was: no reservation wraps negative. The largest size that fits is taken whole.
+func TestSpool_OversizedDeclarationsLeaveTheBudget(t *testing.T) {
+	spoolBudget.mu.Lock()
+	savedMax, savedUsed := spoolBudget.max, spoolBudget.used
+	spoolBudget.mu.Unlock()
+	t.Cleanup(func() {
+		spoolBudget.mu.Lock()
+		spoolBudget.max, spoolBudget.used = savedMax, savedUsed
+		spoolBudget.mu.Unlock()
+	})
+	const ceiling = 10 * spoolChunk
+	spoolBudget.mu.Lock()
+	spoolBudget.max, spoolBudget.used = ceiling, 0
+	spoolBudget.mu.Unlock()
+	used := func() int64 {
+		spoolBudget.mu.Lock()
+		defer spoolBudget.mu.Unlock()
+		return spoolBudget.used
+	}
+	if got := spoolDiskBytes(math.MaxInt64); got != math.MaxInt64 {
+		t.Errorf("spoolDiskBytes(MaxInt64) = %d, want it held at MaxInt64", got)
+	}
+	for _, size := range []int64{math.MaxInt64, math.MaxInt64 - spoolChunk + 1, ceiling + 1, ceiling} {
+		need, err := reserveSpool(size)
+		if !errors.Is(err, ErrCarriedTooLarge) || need != 0 {
+			t.Errorf("a declared %d bytes reserved %d, %v; want ErrCarriedTooLarge", size, need, err)
+		}
+		if u := used(); u != 0 {
+			t.Fatalf("after refusing %d bytes the budget holds %d, want 0", size, u)
+		}
+	}
+	// The largest that fits: nine whole chunks and the rest of the tenth, after ten tags.
+	fits := int64(ceiling - 10*spoolTag)
+	need, err := reserveSpool(fits)
+	if err != nil || need != ceiling || used() != ceiling {
+		t.Fatalf("a declared %d bytes reserved %d, %v, holding %d; want the whole %d", fits, need, err, used(), ceiling)
+	}
+	releaseSpool(need)
+	if need, err := reserveSpool(fits + 1); !errors.Is(err, ErrCarriedTooLarge) || used() != 0 {
+		t.Fatalf("a declared %d bytes reserved %d, %v, holding %d; want ErrCarriedTooLarge and 0", fits+1, need, err, used())
+	}
+}
