@@ -340,7 +340,7 @@ func TestGuestSensorSilence_Results(t *testing.T) {
 		"live hold asks only": {func(*types.AgentRun) {}, hold, http.StatusOK, false, `"state":"live"`},
 		"paused":              {func(r *types.AgentRun) { r.PausedAt = &paused }, body, http.StatusOK, false, `"state":"paused"`},
 		"paused hold":         {func(r *types.AgentRun) { r.PausedAt = &paused }, hold, http.StatusOK, false, `"state":"paused"`},
-		"over":                {func(r *types.AgentRun) { r.State, r.EndedAt = types.RunCompleted, &ended }, body, http.StatusOK, false, `"state":"over"`},
+		"over":                {func(r *types.AgentRun) { r.State, r.EndedAt, r.UpdatedAt = types.RunCompleted, &ended, time.Now() }, body, http.StatusOK, false, `"state":"over"`},
 	} {
 		f := newGuestSensorFixture(t, types.RunRunning)
 		f.st.gatewayStore.set(func(s *gatewayStore) { tc.run(&s.run) })
