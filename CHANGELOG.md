@@ -15,7 +15,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - A security admin can give a service identity one registry prefix for prewrapped images with `wardyn service-identity update <name> --prewrapped-prefix 'registry.example.com/team/*'` (`PATCH /service-identities/{name}`, `prewrapped_prefix`).
   - It names a repository namespace, never a whole registry.
-  - It belongs to the sponsorship it was set under: a new sponsor starts with none, whichever server version made the change.
+  - It belongs to the sponsorship it was set under: a new sponsor starts with none, whichever server version made the change, unless the same change names a prefix, which then belongs to the new sponsorship.
   - Setting or changing it is held for a second person when `WARDYN_GOVERNANCE_SECOND_HUMAN` is on; removing it on its own applies at once.
   - `GET /service-identities/{name}` shows it, and `base_images` rows now record which service identity registered them (`registered_by`).
 

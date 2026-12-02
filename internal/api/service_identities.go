@@ -299,7 +299,9 @@ func (s *Server) serviceUpdateGate(w http.ResponseWriter, r *http.Request, ss st
 	if req.SponsorCap != nil && !*req.SponsorCap && !cur.SponsorCap {
 		req.SponsorCap = nil
 	}
-	if req.PrewrappedPrefix != nil && *req.PrewrappedPrefix == cur.PrewrappedPrefix {
+	// A prefix named beside a real sponsor move is kept even when it equals the old sponsorship's: it is then a grant
+	// to the new sponsorship (the store binds it to the new sponsor_since), not a no-op.
+	if req.PrewrappedPrefix != nil && req.Sponsor == nil && *req.PrewrappedPrefix == cur.PrewrappedPrefix {
 		req.PrewrappedPrefix = nil
 	}
 	if !serviceUpdateHeld(req) {
