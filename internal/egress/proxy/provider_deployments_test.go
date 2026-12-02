@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/modelusage"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -755,4 +757,115 @@ func TestProviderDeployments_RunListAppliesWithoutHostClassification(t *testing.
 			}
 		}
 	}
+}
+
+// A declared deployment route's query must not name a deployment or a model: a gateway that takes the selector
+// from the query would serve an unmapped one with the brokered key. Other parameters stay allowed.
+func TestProviderDeployments_QuerySelectorRefused(t *testing.T) {
+	for _, q := range []string{
+		"?deployment=dep-9", "?deployments=dep-9", "?engine=dep-9", "?model=other-9", "?model_id=other-9",
+		"?MODEL=other-9", "?Model_Id=other-9", "?api-version=1&deployment=dep-9&model=other-9", "?%6Dodel=other-9", "?x=1;model=other-9",
+	} {
+		t.Run(q, func(t *testing.T) {
+			p, up, buf := deploymentProxy(t, nil, depConfig())
+			rec := callDep(t, p, http.MethodPost, declaredURL+q, `{"input":"x"}`)
+			wantDepRefused(t, rec, up, buf, http.StatusForbidden, ruleSourceProviderModels, deploymentQuerySelectorFor+providerModelsList)
+			r := httptest.NewRequest(http.MethodPost, "/v1/deployments/dep-1/infer"+q, nil)
+			if _, _, ok := p.deploymentRouteUsage(r, modelGateHost, 443, "/v1/deployments/dep-1/infer"); ok {
+				t.Fatal("the meter read a declared route the resolver refused")
+			}
+		})
+	}
+	// Any other parameter is forwarded, and the call is metered.
+	p, up, _ := deploymentProxy(t, nil, depConfig())
+	wantDepForwarded(t, callDep(t, p, http.MethodPost, declaredURL+"?api-version=2024-01-01&stream=true", `{"input":"x"}`), up, `{"input":"x"}`)
+	r := httptest.NewRequest(http.MethodPost, "/v1/deployments/dep-1/infer?api-version=2024-01-01", nil)
+	if shape, model, ok := p.deploymentRouteUsage(r, modelGateHost, 443, "/v1/deployments/dep-1/infer"); !ok || model != "big-1" || shape != modelusage.ShapeOpenAIChat {
+		t.Fatalf("meter = %q %q %v, want openai_chat big-1", shape, model, ok)
+	}
+}
+
+// Every lane hands the resolver the path it forwards, each through its own entry point: the brokered route, the
+// plain forward lane, a terminated tunnel and a via_org request. On each, a declared route with an unmapped id
+// is refused by the deployment rule (so the route was matched), and an operation it does not declare is refused as
+// an unchecked route. A mapped id is forwarded where the lane can forward.
+func TestProviderDeployments_EveryLane(t *testing.T) {
+	const (
+		declared = "/deployments/{id}/infer"
+		unmapped = "deployments/dep-9/infer"
+		other    = "deployments/dep-1/other"
+		mapped   = "deployments/dep-1/infer"
+		body     = `{"input":"x"}`
+	)
+	cfg := ProviderDeploymentsConfig{Map: map[string]string{"dep-1": "big-1"}, Routes: []DeploymentRouteConfig{{Path: declared, Shape: "openai_chat"}}}
+	configure := func(p *Proxy, address string) {
+		p.providerModels = compileProviderModels(map[string][]string{address: {"big-1", "small-1"}})
+		p.providerDeployments = compileProviderDeployments(map[string]ProviderDeploymentsConfig{address: cfg})
+	}
+	const notMapped = "is not one the model provider maps to a listed model"
+	const unchecked = "cannot be checked against"
+
+	t.Run("brokered route", func(t *testing.T) {
+		for rest, want := range map[string]string{unmapped: notMapped, other: unchecked} {
+			p, up, _ := providerGateProxy(t, []string{"big-1"}, nil)
+			p.providerDeployments = compileProviderDeployments(map[string]ProviderDeploymentsConfig{depBase: {Map: cfg.Map, Routes: []DeploymentRouteConfig{{Path: "/v1" + declared, Shape: "openai_chat"}}}})
+			rec := callDep(t, p, http.MethodPost, llmAnthropicPrefix+rest, body)
+			if rec.Code != http.StatusForbidden || up.reached || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%s: status %d reached %v body %q", rest, rec.Code, up.reached, rec.Body.String())
+			}
+		}
+		p, up, _ := providerGateProxy(t, []string{"big-1"}, nil)
+		p.providerDeployments = compileProviderDeployments(map[string]ProviderDeploymentsConfig{depBase: {Map: cfg.Map, Routes: []DeploymentRouteConfig{{Path: "/v1" + declared, Shape: "openai_chat"}}}})
+		wantDepForwarded(t, callDep(t, p, http.MethodPost, llmAnthropicPrefix+mapped, body), up, body)
+	})
+
+	t.Run("plain lane", func(t *testing.T) {
+		spec := types.RunPolicySpec{AllowedDomains: []string{anthropicHost}}
+		for _, tc := range []struct {
+			rest, want string
+			status     int
+		}{{unmapped, notMapped, http.StatusForbidden}, {other, unchecked, http.StatusForbidden}, {mapped, "", http.StatusOK}} {
+			up := captureUpstream(t, false, `{"ok":true}`)
+			p, _ := newTestProxy(t, spec, upstreamAddr(up.srv), nil, nil)
+			configure(p, "http://"+anthropicHost)
+			req := mustProxyReq(t, http.MethodPost, "http://"+anthropicHost+"/"+tc.rest)
+			req.Body = io.NopCloser(strings.NewReader(body))
+			req.ContentLength = int64(len(body))
+			rec := httptest.NewRecorder()
+			p.servePlain(rec, req)
+			if rec.Code != tc.status || (tc.status == http.StatusOK) != up.reached || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Errorf("%s: status %d reached %v body %q", tc.rest, rec.Code, up.reached, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("terminated tunnel", func(t *testing.T) {
+		for _, tc := range []struct{ rest, want string }{{unmapped, notMapped}, {other, unchecked}} {
+			p := newProxy(Options{RunID: uuid.New(), Policy: CompilePolicy(types.RunPolicySpec{}), Resolver: publicResolver{}})
+			configure(p, "https://"+anthropicHost)
+			req := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/"+tc.rest, strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			p.serveMITMRequest(rec, req, anthropicHost, 443)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Errorf("%s: status %d body %q", tc.rest, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("via_org", func(t *testing.T) {
+		for _, tc := range []struct {
+			rest, want string
+			status     int
+		}{{unmapped, notMapped, http.StatusForbidden}, {other, unchecked, http.StatusForbidden}, {mapped, "", http.StatusOK}} {
+			f := newLaptopFixture(t)
+			f.p.viaOrgRoutes = append(f.p.viaOrgRoutes, ViaOrgRoute{GrantID: f.header, Host: anthropicHost})
+			configure(f.p, "https://"+anthropicHost)
+			req, _ := http.NewRequest(http.MethodPost, "http://"+anthropicHost+"/"+tc.rest, strings.NewReader(body))
+			resp := proxyDoHandler(t, f.p, req)
+			got := readAll(t, resp)
+			if resp.StatusCode != tc.status || !strings.Contains(got, tc.want) || (tc.status == http.StatusOK) != (f.cpSeen == 1) {
+				t.Errorf("%s: status %d reached the organisation %d times, body %q", tc.rest, resp.StatusCode, f.cpSeen, got)
+			}
+		}
+	})
 }

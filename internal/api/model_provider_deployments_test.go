@@ -217,6 +217,77 @@ func TestDispatch_DeploymentsReachProxyConfig(t *testing.T) {
 	}
 }
 
+// Only a lane that goes to an upstream is named: a lane on a vendor's own host adds no name, so a refusal there never
+// labels the vendor's host as a provider.
+func TestDispatch_ProviderNamesOnlyForUpstreamLanes(t *testing.T) {
+	gw := types.ModelProvider{ID: "gw", UID: "uid-gw", Name: "Corp gateway", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example/inference",
+		Models: []types.ProviderModel{{ID: "big-1"}, {ID: "small-1"}}, Deployments: oneDeployment(),
+		DeploymentRoutes: []types.ProviderDeploymentRoute{{Path: "/inference/deployments/{id}/infer", Shape: "openai_chat"}},
+		Harnesses:        []types.ProviderHarness{{Harness: "claude-code", Path: "/anthropic", Model: "big-1"}}}
+	vendor := mpKeyProvider("openai", "uid-openai", types.ModelProviderOpenAIAPIKey, types.ProviderHarness{Harness: laneSecondHarness, Model: "gpt-test"})
+	vendor.Name = "OpenAI"
+	st := &bearerGuardStore{
+		run:  types.AgentRun{ID: uuid.New(), Agent: "claude-code", CreatedBy: mpOwner, ModelProviderID: gw.ID},
+		site: types.SiteConfig{ModelProviders: providerBlock(gw, vendor)},
+	}
+	h, sec := bearerGuardHarness(t, st)
+	for _, uid := range []string{gw.UID, vendor.UID} {
+		if err := sec.For(mpOwner).Put(context.Background(), providerSecretName(uid, providerKeyPart), []byte(mpOwnerKey)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := harnessRows{{Harness: "claude-code", ModelProviderID: gw.ID, Starts: true}, {Harness: laneSecondHarness, ModelProviderID: vendor.ID}}
+	plan, _, _, ok := dispatchLanes(t, h, st, rows, &types.RunPolicySpec{}, nil)
+	if !ok {
+		t.Fatal("dispatch refused the run")
+	}
+	if want := map[string]string{"https://gw.corp.example:443": "Corp gateway"}; !mapsEqual(plan.providerNames, want) {
+		t.Fatalf("provider names = %v, want only the upstream lane %v", plan.providerNames, want)
+	}
+}
+
+// Two providers that put credentials on one gateway host never reach the proxy's maps: dispatch refuses the run
+// (laneConflict, the create door's own test) before either lane's deployments or name are recorded, so one address
+// never holds two providers' maps. One provider on two harnesses is one lane's address and one map.
+func TestDispatch_DeploymentsOnOneGatewayHost(t *testing.T) {
+	endpoint := func(id, uid string) types.ModelProvider {
+		return types.ModelProvider{ID: id, UID: uid, Name: id, Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example",
+			Models: []types.ProviderModel{{ID: "big-1"}, {ID: "small-1"}}, Deployments: oneDeployment(),
+			DeploymentRoutes: []types.ProviderDeploymentRoute{{Path: "/deployments/{id}/infer", Shape: "openai_chat"}},
+			Harnesses:        []types.ProviderHarness{{Harness: "claude-code", Path: "/anthropic", Model: "big-1"}, {Harness: laneSecondHarness, Path: "/openai", Model: "big-1"}}}
+	}
+	for _, tc := range []struct{ name, second string }{{"two providers", "gw-2"}, {"one provider on two harnesses", "gw"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := endpoint("gw", "uid-gw"), endpoint(tc.second, "uid-"+tc.second)
+			providers := []types.ModelProvider{first}
+			if second.ID != first.ID {
+				providers = append(providers, second)
+			}
+			st := &bearerGuardStore{
+				run:  types.AgentRun{ID: uuid.New(), Agent: "claude-code", CreatedBy: mpOwner, ModelProviderID: first.ID},
+				site: types.SiteConfig{ModelProviders: providerBlock(providers...)},
+			}
+			h, sec := bearerGuardHarness(t, st)
+			for _, p := range providers {
+				if err := sec.For(mpOwner).Put(context.Background(), providerSecretName(p.UID, providerKeyPart), []byte(mpOwnerKey)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := harnessRows{{Harness: "claude-code", ModelProviderID: first.ID, Starts: true}, {Harness: laneSecondHarness, ModelProviderID: second.ID}}
+			plan, _, _, ok := dispatchLanes(t, h, st, rows, &types.RunPolicySpec{}, nil)
+			if tc.second != "gw" {
+				if ok || plan.providerDeployments != nil || plan.providerNames != nil || !strings.Contains(auditDatums(h, "run.create"), "gw-2") {
+					t.Fatalf("ok=%v deployments=%v names=%v, want the run refused naming gw-2 with nothing recorded", ok, plan.providerDeployments, plan.providerNames)
+				}
+				return
+			}
+			if !ok || len(plan.providerDeployments) != 1 || len(plan.providerNames) != 1 {
+				t.Fatalf("ok=%v deployments=%v names=%v, want one map and one name for the one address", ok, plan.providerDeployments, plan.providerNames)
+			}
+		})
+	}
+}
+
 // A revive and a restart build the run's new proxy from its stored config, and the map, routes and names come back.
 func TestDeploymentsSurviveTheStoredConfig(t *testing.T) {
 	const addr = "https://gw.corp.example:443"

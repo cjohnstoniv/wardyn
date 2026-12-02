@@ -40,6 +40,8 @@ const (
 	deploymentBodyModelMalformed = "the request body's model must be a non-empty string"
 	// deploymentRouteAmbiguousFor starts the sentence of a path more than one deployment route matches.
 	deploymentRouteAmbiguousFor = "this path matches more than one of the model provider's deployment routes, so it cannot be checked against "
+	// deploymentQuerySelectorFor starts the sentence of a declared route whose query names a deployment or a model.
+	deploymentQuerySelectorFor = "a declared deployment route's query must not name a deployment or a model, so it cannot be checked against "
 	// deploymentRouteBuiltin is the sentence of a route the gate already reads as a model or batch route.
 	deploymentRouteBuiltin = "is a model or batch route the gate already reads, for some deployment id; list only the gateway's own operations"
 )
@@ -204,11 +206,28 @@ func (p *Proxy) deploymentRouteUsage(r *http.Request, host string, port int, ups
 		return "", "", false
 	}
 	routes, id := matchDeploymentRoute(set, cleaned)
-	if len(routes) != 1 {
+	if len(routes) != 1 || queryNamesSelector(r.URL.RawQuery) {
 		return "", "", false
 	}
 	model, ok := set.models[id]
 	return routes[0].shape, model, ok
+}
+
+// queryNamesSelector reports whether a query string carries a parameter that selects a deployment or a model, by
+// name in any case: deployment, deployments, engine, model or model_id. A query that cannot be parsed is refused too.
+// Other parameters, such as api-version, are left alone.
+func queryNamesSelector(rawQuery string) bool {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return true
+	}
+	for name := range q {
+		switch strings.ToLower(name) {
+		case "deployment", "deployments", "engine", "model", "model_id":
+			return true
+		}
+	}
+	return false
 }
 
 // deployment is a request's resolved deployment: id and the model its entry maps it to, and the string model
@@ -282,6 +301,8 @@ func (p *Proxy) resolveDeployment(w http.ResponseWriter, r *http.Request, host s
 			return deployment{}, noopRelease, false
 		case len(routes) > 1:
 			return refuse(http.StatusForbidden, reasonEgressDenied, deploymentRouteAmbiguousFor+providerModelsList)
+		case queryNamesSelector(r.URL.RawQuery):
+			return refuse(http.StatusForbidden, reasonEgressDenied, deploymentQuerySelectorFor+providerModelsList)
 		}
 		id = rid
 	default:
