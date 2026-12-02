@@ -41,6 +41,8 @@ type Engine struct {
 	StartFailures int
 	// IgnoreRequestStop makes machines ignore a graceful stop.
 	IgnoreRequestStop bool
+	// IgnoreStop makes machines ignore a hard stop as well, so only Crash ends them.
+	IgnoreStop bool
 	// LockAux makes each machine flock its aux storage for the life of the
 	// process, as Code-Hex/vz's installer VM does: nothing releases it.
 	LockAux bool
@@ -202,7 +204,13 @@ func (m *Machine) RequestStop() error {
 	return nil
 }
 
-func (m *Machine) Stop() error { m.end(macvm.StateStopped); return nil }
+func (m *Machine) Stop() error {
+	if m.e.IgnoreStop {
+		return nil
+	}
+	m.end(macvm.StateStopped)
+	return nil
+}
 
 // Crash ends the VM as if it died.
 func (m *Machine) Crash() { m.end(macvm.StateError) }

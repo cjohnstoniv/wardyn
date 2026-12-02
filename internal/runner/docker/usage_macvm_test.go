@@ -8,15 +8,18 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"golang.org/x/sys/unix"
 
 	"github.com/cjohnstoniv/wardyn/internal/macvm"
@@ -299,5 +302,81 @@ func TestSampleUsage_MacRefNoRelayPart(t *testing.T) {
 	f.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("%d container stats reads for a macOS VM run", n)
+	}
+}
+
+// A record that lost held_ns, or set it null, is no reading: read as 0 it would look like a counter that restarted, and
+// the next good file would add the whole lifetime again. After it the figure picks up where it was.
+func TestSampleUsage_MacRefHeldNSAbsentThenRecovers(t *testing.T) {
+	r := newMacRig(t)
+	runID, _ := r.macUsageRun(t, 4, 8<<30)
+	r.putVMTimes(t, runID, startedMacTimes(100*time.Second))
+	u, ok := r.sampleMac(t, runID)
+	if !ok || *onePart(t, u).CPUSecondsTotal != 400 {
+		t.Fatalf("first reading %+v %v, want 400 CPU-seconds", u, ok)
+	}
+	path := filepath.Join(r.c.runDir(runID), macvm.VMTimesFile)
+	started := time.Now().Add(-time.Minute).UnixMicro()
+	for name, body := range map[string]string{
+		"absent": `{"started_at":` + strconv.FormatInt(started, 10) + `}`,
+		"null":   `{"held_ns":null,"started_at":` + strconv.FormatInt(started, 10) + `}`,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if u, ok := r.sampleMac(t, runID); ok {
+			t.Fatalf("%s: a reading from a record with no held_ns: %+v", name, u)
+		}
+	}
+	r.putVMTimes(t, runID, startedMacTimes(150*time.Second))
+	u, ok = r.sampleMac(t, runID)
+	if !ok || *onePart(t, u).CPUSecondsTotal != 600 {
+		t.Fatalf("recovered reading %+v %v, want 600 CPU-seconds", u, ok)
+	}
+	// An explicit 0 is a held time, not a missing one.
+	r.putVMTimes(t, runID, startedMacTimes(0))
+	if u, ok := r.sampleMac(t, runID); !ok || *onePart(t, u).CPUSecondsTotal != 0 {
+		t.Fatalf("held_ns 0: %+v %v, want a reading of 0 CPU-seconds", u, ok)
+	}
+}
+
+// noListerClient is the engine with no way to list containers; failListClient lists with an error.
+type noListerClient struct{ dockerAPI }
+
+type failListClient struct{ dockerAPI }
+
+func (failListClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+	return client.ContainerListResult{}, errors.New("daemon unavailable")
+}
+
+// A macOS VM ref is read from the Mac's own records: a missing lister, or a daemon that fails to list, never costs it.
+func TestSampleUsage_MacRefNeedsNoDocker(t *testing.T) {
+	for name, wrap := range map[string]func(dockerAPI) dockerAPI{
+		"no lister":    func(c dockerAPI) dockerAPI { return noListerClient{c} },
+		"list failing": func(c dockerAPI) dockerAPI { return failListClient{c} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMacRig(t)
+			runID, _ := r.macUsageRun(t, 4, 8<<30)
+			r.putVMTimes(t, runID, startedMacTimes(300*time.Second))
+			r.d.cli = wrap(r.f)
+			u, ok := r.sampleMac(t, runID) // fails the test on any error: a Mac-only request needs no daemon
+			if !ok || *onePart(t, u).CPUSecondsTotal != 1200 {
+				t.Fatalf("reading %+v %v, want 1200 CPU-seconds", u, ok)
+			}
+			// A mixed request keeps the Mac reading; a failed listing is still reported for the containers.
+			other := SandboxRef(uuid.New())
+			got, err := r.d.SampleUsage(context.Background(), []string{SandboxRef(runID), other})
+			if mac, ok := got[SandboxRef(runID)]; !ok || *onePart(t, mac).CPUSecondsTotal != 1200 || len(got) != 1 {
+				t.Fatalf("mixed request %+v, want only the Mac reading", got)
+			}
+			if (name == "list failing") != (err != nil) {
+				t.Fatalf("mixed request error %v: want one only when the listing failed", err)
+			}
+			// A container-only request still fails when the daemon does.
+			if _, err := r.d.SampleUsage(context.Background(), []string{other}); (name == "list failing") != (err != nil) {
+				t.Fatalf("container-only request error %v", err)
+			}
+		})
 	}
 }

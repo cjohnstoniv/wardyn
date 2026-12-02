@@ -103,3 +103,10 @@ func SetEditLiveEvery(d time.Duration) func() {
 	editLiveEvery = d
 	return func() { editLiveEvery = old }
 }
+
+// SetHardStopWait shortens the wait for a VM to end after a hard stop; restore undoes it.
+func SetHardStopWait(d time.Duration) (restore func()) {
+	old := hardStopWait
+	hardStopWait = d
+	return func() { hardStopWait = old }
+}

@@ -32,7 +32,7 @@ import (
 // make the runner's one file change themselves (stopLikeRunner) or say it is untested.
 //
 // The rows are named TestKeptLive_*, not TestP*: TestSummaryRowsMatchTests pins the TestP list to the
-// window's 20 rows. Run them with run.sh's pattern argument: run.sh <bin> <out> '^TestKeptLive_'.
+// window's 21 rows. Run them with run.sh's pattern argument: run.sh <bin> <out> '^TestKeptLive_'.
 
 const keptIdleDays = 3
 

@@ -54,8 +54,8 @@ func vzProcs(out string, helperPID int) (vz []vzProc, helper *vzProc) {
 
 // TestP23_ProcessBinding: whether anything an unprivileged runner can read ties a run's VM to its Virtualization
 // process, which a measured cost figure would need. R reports a reserved figure and attributes no process, so this
-// row decides nothing today: it records what a real Mac shows, as notices, and reads BINDING_FOUND or NO_BINDING in its
-// EVIDENCE line (NOT_RUN anywhere but the rented Mac, never PASS). A BINDING_FOUND only reopens a measured design, through
+// row decides nothing today: it records what a real Mac shows, as notices, and its summary row reads BINDING_FOUND or
+// NO_BINDING, counted apart from PASS (NOT_RUN anywhere but the rented Mac, never PASS). A BINDING_FOUND only reopens a measured design, through
 // the lead; such a design must also pass a check in which two guests swap load and each run's charged CPU follows its
 // own guest. Distinct pids alone do not.
 func TestP23_ProcessBinding(t *testing.T) {
@@ -96,7 +96,7 @@ func TestP23_ProcessBinding(t *testing.T) {
 	if mine == 1 && parented == 1 {
 		verdict = "BINDING_FOUND"
 	}
-	t.Logf("EVIDENCE: P23 %s: %d Virtualization processes of this uid, %d with the helper as parent; no measured figure is built on this", verdict, mine, parented)
+	t.Logf(diagnosticMarker+"%s: %d Virtualization processes of this uid, %d with the helper as parent; no measured figure is built on this", verdict, mine, parented)
 
 	t.Run("host_sleep", func(t *testing.T) {
 		if !cfg.prompts {

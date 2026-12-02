@@ -23,16 +23,31 @@ type vmClock struct {
 	base time.Time
 	mono atomic.Int64
 	wall atomic.Int64
+	// block makes the wall clock wait on release, as a slow file write does; entered says a reader is waiting.
+	block   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
 }
 
-func newVMClock() *vmClock { return &vmClock{base: time.Now()} }
+func newVMClock() *vmClock {
+	return &vmClock{base: time.Now(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+}
 
 func (c *vmClock) options(every time.Duration) *macvm.VMTimesOptions {
 	return &macvm.VMTimesOptions{
 		Every: every, Boot: func() string { return "boot-1" },
 		// base.Add keeps base's monotonic reading, so Sub of two readings is the mono offset difference.
 		Mono: func() time.Time { return c.base.Add(time.Duration(c.mono.Load())) },
-		Wall: func() time.Time { return c.base.Round(0).Add(time.Duration(c.wall.Load())) },
+		Wall: func() time.Time {
+			if c.block.Load() {
+				select {
+				case c.entered <- struct{}{}:
+				default:
+				}
+				<-c.release
+			}
+			return c.base.Round(0).Add(time.Duration(c.wall.Load()))
+		},
 	}
 }
 
@@ -182,5 +197,88 @@ func TestVMTimes_ClockStepIgnored(t *testing.T) {
 	stopRun(t, r)
 	if last, _ := macvm.ReadVMTimes(r.dir); last.HeldNS != int64(30*time.Second) {
 		t.Fatalf("final held %d, want 30 s whatever the wall clock did", last.HeldNS)
+	}
+}
+
+// A VM that would not stop is held to the moment the helper gave up, the heartbeat ends, and the record is not stopped.
+func TestVMTimes_HardStopTimeoutNotStopped(t *testing.T) {
+	defer macvm.SetHardStopWait(50 * time.Millisecond)()
+	clk := newVMClock()
+	r := startRun(t, &macvmtest.Engine{IgnoreRequestStop: true, IgnoreStop: true}, func(_ *macvm.RunConfig, o *macvm.RunOptions) {
+		o.VMTimes = clk.options(2 * time.Millisecond)
+	})
+	r.attach(t)
+	waitState(t, r.cc, macvm.StateRunning)
+	clk.mono.Store(int64(40 * time.Second))
+	waitVMTimes(t, r.dir, func(v macvm.VMTimes) bool { return v.HeldNS == int64(40*time.Second) })
+	_ = r.cc.Stop(context.Background(), false, time.Second) // the helper answers that the VM is in error
+	if err := <-r.done; err != nil {
+		t.Fatalf("Run after a requested stop: %v", err)
+	}
+	last, err := macvm.ReadVMTimes(r.dir)
+	if err != nil || last.Stopped || last.HeldNS != int64(40*time.Second) {
+		t.Fatalf("final record %+v %v, want held 40 s and not stopped", last, err)
+	}
+	clk.mono.Store(int64(400 * time.Second))
+	time.Sleep(30 * time.Millisecond) // the heartbeat has ended: nothing moves the file
+	if again, _ := macvm.ReadVMTimes(r.dir); again != last {
+		t.Fatalf("file changed after the final write: %+v then %+v", last, again)
+	}
+}
+
+// The held time ends where the stop was seen: a heartbeat write still in flight, or a slow final write, never lengthens it.
+func TestVMTimes_DelayedFinalWriteKeepsConfirmedEnd(t *testing.T) {
+	clk := newVMClock()
+	r := startRun(t, &macvmtest.Engine{}, func(_ *macvm.RunConfig, o *macvm.RunOptions) { o.VMTimes = clk.options(2 * time.Millisecond) })
+	r.attach(t)
+	waitState(t, r.cc, macvm.StateRunning)
+	waitVMTimes(t, r.dir, func(macvm.VMTimes) bool { return true })
+	clk.block.Store(true) // the next heartbeat write stalls
+	select {
+	case <-clk.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the heartbeat never wrote")
+	}
+	clk.mono.Store(int64(50 * time.Second))
+	go func() { _ = r.cc.Stop(context.Background(), true, time.Second) }() // answers once the run has ended
+	watch, err := macvm.DialControl(context.Background(), filepath.Join(r.sock, macvm.ControlSock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	waitState(t, watch, macvm.StateStopped) // the stop is confirmed; the helper now waits on the stalled writer
+	clk.mono.Store(int64(500 * time.Second))
+	close(clk.release)
+	if err := <-r.done; err != nil {
+		t.Fatalf("Run after a requested stop: %v", err)
+	}
+	last, err := macvm.ReadVMTimes(r.dir)
+	if err != nil || !last.Stopped || last.HeldNS != int64(50*time.Second) {
+		t.Fatalf("final record %+v %v, want held 50 s, the confirmed end, and stopped", last, err)
+	}
+}
+
+// A record with no held_ns, a null one or one that is not a whole non-negative number is no record; an explicit 0 is.
+func TestReadVMTimes_HeldNSMustBePresent(t *testing.T) {
+	dir := t.TempDir()
+	read := func(body string) (macvm.VMTimes, error) {
+		if err := os.WriteFile(filepath.Join(dir, macvm.VMTimesFile), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return macvm.ReadVMTimes(dir)
+	}
+	for name, body := range map[string]string{
+		"absent": `{"started_at":1}`, "null": `{"held_ns":null,"started_at":1}`, "fraction": `{"held_ns":1.5,"started_at":1}`,
+		"negative": `{"held_ns":-1,"started_at":1}`, "string": `{"held_ns":"3","started_at":1}`, "empty": ``,
+	} {
+		if v, err := read(body); err == nil {
+			t.Errorf("%s: read as %+v", name, v)
+		}
+	}
+	if v, err := read(`{"held_ns":0,"started_at":1}`); err != nil || v.HeldNS != 0 || v.StartedAt != 1 {
+		t.Errorf("an explicit 0: %+v %v", v, err)
+	}
+	if v, err := read(`{"held_ns":7,"boot_session":"b","started_at":1,"written_at":2,"stopped":true}`); err != nil || v != (macvm.VMTimes{HeldNS: 7, BootSession: "b", StartedAt: 1, WrittenAt: 2, Stopped: true}) {
+		t.Errorf("a full record: %+v %v", v, err)
 	}
 }
