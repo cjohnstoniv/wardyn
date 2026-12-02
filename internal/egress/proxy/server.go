@@ -385,6 +385,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	p.mcp.setApproveEach(cfg.MCPApproveEach)
 	p.forgeHosts = forgeHostSet(cfg.ForgeHosts)
 	p.meterOff = cfg.DisableModelUsage
+	p.setTrace(cfg.Trace)
 	if p.hardDeny, err = compileHardDeny(cfg.HardDeny); err != nil {
 		_ = sink.close(context.Background())
 		return nil, fmt.Errorf("hard deny: %w", err)

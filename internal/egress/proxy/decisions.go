@@ -115,6 +115,7 @@ func (s *decisionSink) takesTrace() bool {
 // record is dropped and the drop counter is incremented. The record is
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
 func (s *decisionSink) emit(log egress.DecisionLog) {
+	log.Request.Call.NoteRow(&log)
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
 	s.mirror(log)

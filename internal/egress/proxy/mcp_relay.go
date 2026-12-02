@@ -135,7 +135,10 @@ func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 	if listActive {
 		out.Header.Set("Accept-Encoding", "identity")
 	}
+	p.stampTrace(out, false)
+	callOf(out.Context()).Sent(p.now())
 	resp, err := p.controlTransport.RoundTrip(out)
+	resp = p.traceAnswer(out, resp, err)
 	if err == nil && resp.StatusCode == http.StatusBadGateway {
 		// The MCP proxy is up but its host did not answer, or the server exited before answering:
 		// the server is down all the same.

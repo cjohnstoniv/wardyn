@@ -117,6 +117,7 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, resp *http.Re
 		RequestModel: cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes),
 		Header:       resp.Header,
 	})
+	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes), req.Stream)
 	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
 	m.emit = func(u modelusage.Usage) {
 		if !p.sink.takesUsage() { // the runner reconnected as one that cannot read the row
