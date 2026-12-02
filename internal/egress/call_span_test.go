@@ -273,3 +273,22 @@ func TestCallSpan_UsageIsCopied(t *testing.T) {
 		t.Fatal("two records alias one usage")
 	}
 }
+
+// A send that fails after an earlier send's answer was discarded leaves no status and no answer time, and a Deny
+// written for the failed dial does not make the call refused; a Deny after a kept answer still does.
+func TestCallSpan_FailedRetryDropsTheDiscardedAnswer(t *testing.T) {
+	c := sentSpan(t)
+	c.Answered(spanT0.Add(time.Second), 401, false, true)
+	c.SendFailed()
+	c.NoteRow(&DecisionLog{Decision: Deny, Request: Request{Host: "h"}})
+	rec, ok := c.End(uuid.New(), false, spanT0.Add(2*time.Second))
+	if !ok || rec.Call.Ending != CallEndingError || rec.Call.Status != 0 || rec.Call.AnsweredAt != nil {
+		t.Fatalf("call = %+v (ok=%v), want ending error, no status, no answer time", rec.Call, ok)
+	}
+	k := sentSpan(t)
+	k.Answered(spanT0.Add(time.Second), 403, false, true)
+	k.NoteRow(&DecisionLog{Decision: Deny, Request: Request{Host: "h"}})
+	if rec, _ := k.End(uuid.New(), false, spanT0.Add(2*time.Second)); rec.Call.Ending != CallEndingRefused || rec.Call.Status != 403 {
+		t.Fatalf("a withheld final answer: call = %+v, want refused with its status", rec.Call)
+	}
+}
