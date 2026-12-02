@@ -51,7 +51,7 @@ func (d *Driver) createImported(ctx context.Context, spec runner.SandboxSpec) (r
 	if err := d.ensureImage(ctx, spec.Image, runtimeName, func() { spec.NotifyWaiting("image: Pulling: " + spec.Image) }); err != nil {
 		return runner.Sandbox{}, "", nil, err
 	}
-	intNetID, err := d.createRunNetwork(ctx, spec.RunID, d.labels(spec.RunID, componentNetwork, spec.Labels), info.ServerVersion)
+	intNetID, err := d.createRunNetwork(ctx, spec.RunID, d.specLabels(spec, componentNetwork), info.ServerVersion)
 	if err != nil {
 		return runner.Sandbox{}, "", nil, err
 	}
@@ -79,7 +79,7 @@ func (d *Driver) createImported(ctx context.Context, spec runner.SandboxSpec) (r
 	if record {
 		env = append(env, "WARDYN_RECORDING"+"=1")
 	}
-	agentLabels := withRecordLabel(d.labels(spec.RunID, componentAgent, spec.Labels), record)
+	agentLabels := withRecordLabel(d.specLabels(spec, componentAgent), record)
 	if spec.Resources.DiskMiB > 0 && spec.Resources.DiskMiBSoft {
 		agentLabels[labelDiskSoft] = "true"
 	}

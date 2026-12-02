@@ -172,7 +172,7 @@ func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 	if err != nil {
 		return err
 	}
-	placement.apply(pod, spec.RunID, componentAgent, spec.Labels)
+	placement.apply(pod, spec.RunID, componentAgent, withClassLabel(spec.Labels, spec.ConfinementClass))
 	return nil
 }
 
@@ -349,7 +349,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	proxyPod, err := d.buildProxyPod(proxyPodInputs{
 		RunID: spec.RunID, Namespace: ns, SecretName: secretName(spec.RunID),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: spec.ProxyConfig.ControlPlaneURL,
-		Azure: len(spec.ProxyConfig.AzureGates) > 0, Labels: spec.Labels, CPPin: cpPin,
+		Azure: len(spec.ProxyConfig.AzureGates) > 0, Labels: withClassLabel(spec.Labels, spec.ConfinementClass), CPPin: cpPin,
 	})
 	if err != nil {
 		return fail(err)

@@ -401,7 +401,7 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 		{Type: mount.TypeBind, Source: part("fwcfg"), Target: qemu.FWCfgDir, ReadOnly: true},
 	}
 	host.Mounts = append(host.Mounts, d.vmSnapMounts(spec)...)
-	labels := d.labels(spec.RunID, componentAgent, spec.Labels)
+	labels := d.specLabels(spec, componentAgent)
 	labels[labelMachineKind] = string(types.MachineLinuxVM)
 	if spec.Env[runner.AWSProfileRecordEnv] != "" {
 		labels[labelAWSProfile] = "1"
@@ -651,7 +651,7 @@ func (d *Driver) startVirtiofsd(ctx context.Context, spec runner.SandboxSpec, n 
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: vmfsName(spec.RunID, n),
 		Config: &container.Config{Image: vc.QEMUImage, User: vc.user(), Cmd: qemu.VirtiofsdArgs(n, m.ReadOnly, vc.UID, vc.GID),
-			Labels: d.labels(spec.RunID, componentVMFS, spec.Labels)},
+			Labels: d.specLabels(spec, componentVMFS)},
 		HostConfig: host,
 	})
 	if err != nil {
@@ -688,7 +688,7 @@ func (d *Driver) startVMNet(ctx context.Context, spec runner.SandboxSpec, netDir
 		Name: vmnetName(spec.RunID),
 		Config: &container.Config{Image: d.proxyImage(), User: vc.user(), Entrypoint: []string{vmnetEntrypoint},
 			Cmd:    []string{"-listen", qemu.NetDir + "/" + qemu.NetSocket, "-proxy", guestProxy},
-			Labels: d.labels(spec.RunID, componentVMNet, spec.Labels)},
+			Labels: d.specLabels(spec, componentVMNet)},
 		HostConfig: host,
 	})
 	if err != nil {

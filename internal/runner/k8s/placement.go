@@ -15,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // safeToEvictKey is the one Kubernetes-owned annotation a placement may set: an operator who
@@ -173,6 +175,9 @@ func (p Placement) apply(pod *corev1.Pod, runID uuid.UUID, component string, ext
 	}
 	maps.Copy(labels, p.PodLabels)
 	pod.Labels = wardynLabels(runID, component, labels)
+	if types.ConfinementClass(pod.Labels[labelConfinementClass]).Rank() == 0 {
+		delete(pod.Labels, labelConfinementClass) // only CC1 to CC3
+	}
 	if len(p.PodAnnotations) > 0 {
 		if pod.Annotations == nil {
 			pod.Annotations = map[string]string{}

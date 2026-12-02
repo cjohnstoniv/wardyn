@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 const driverName = "k8s"
@@ -28,6 +29,9 @@ const (
 	labelRun       = "wardyn.run-id"
 	labelComponent = "wardyn.component" // "agent" | "proxy" | "canary" | "imagecheck" | "mcp" | "mcp-proxy" | "mcp-relay" | "mcp-deny"
 	labelManaged   = "wardyn.managed"   // "true"
+	// labelConfinementClass is the run's class (CC1, CC2 or CC3) on its pods, for an operator's own kube-state-metrics
+	// join by class. Informational: no selector, teardown or policy uses it.
+	labelConfinementClass = "wardyn.confinement-class"
 	// labelMCPOrdinal is the ordinal of the MCP server an object of an MCP sandbox belongs to.
 	labelMCPOrdinal = "wardyn.mcp-ordinal"
 
@@ -323,6 +327,20 @@ func secretEnvVarsFrom(secret string, secretEnv map[string]string) []corev1.EnvV
 				Key:                  secretEnvDataKey(k),
 			},
 		}})
+	}
+	return out
+}
+
+// withClassLabel is extra with the run's class set as labelConfinementClass, replacing any value there, and with no
+// such label for a spec with no class.
+func withClassLabel(extra map[string]string, class types.ConfinementClass) map[string]string {
+	out := maps.Clone(extra)
+	if out == nil {
+		out = map[string]string{}
+	}
+	delete(out, labelConfinementClass)
+	if class.Rank() > 0 {
+		out[labelConfinementClass] = string(class)
 	}
 	return out
 }

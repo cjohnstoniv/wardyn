@@ -100,6 +100,9 @@ const (
 	// MethodKeptMachine acts on one kept machine's folder on the Mac (KeptMachineArgs), answered with
 	// KeptMachineResult. It is sent only to a runner whose caps carry MacVMCaps.KeptMachines.
 	MethodKeptMachine = "kept_machine"
+	// MethodSandboxUsage reads what each of up to 256 sandboxes has used (SandboxUsageArgs, answered with
+	// SandboxUsageReply). An older runner refuses it, which the org reads as no reading.
+	MethodSandboxUsage = "sandbox_usage"
 	// MethodFenceProxy cuts a contained run's agent off every network it is attached to (RefArgs, an empty
 	// reply). Sent only to a runner whose caps carry ProxyFence.
 	MethodFenceProxy = "fence_proxy"
