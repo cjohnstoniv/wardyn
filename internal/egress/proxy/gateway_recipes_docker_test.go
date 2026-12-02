@@ -447,6 +447,49 @@ func TestGatewayRecipes_Live(t *testing.T) {
 
 		// 4: a fallbacks list is refused.
 		recipeRefusesFallbacks(t, p, front, stub)
+
+		// A gateway that serves deployments by id on its own route, here the stub, whose catch-all records and
+		// refuses what it is sent. The provider maps dep-1 to a listed model and declares the route.
+		address := "https://" + recipeGatewayHost + "/v1"
+		deploymentProxy := func(t *testing.T) *Proxy {
+			dep, _ := recipeProxy(t, recipeStartFront(t, "127.0.0.1:"+stub.port), recipeLiteLLMKey, nil)
+			dep.providerModels = compileProviderModels(map[string][]string{address: {"claude-sonnet-5", "gpt-5"}})
+			dep.providerDeployments = compileProviderDeployments(map[string]ProviderDeploymentsConfig{address: {
+				Map:    map[string]string{"dep-1": "claude-sonnet-5"},
+				Routes: []DeploymentRouteConfig{{Path: "/v1/deployments/{id}/infer", Shape: "anthropic_messages"}},
+			}})
+			dep.providerNames = compileProviderNames(map[string]string{address: "Corp gateway"})
+			return dep
+		}
+		t.Run("deployment-route", func(t *testing.T) {
+			dep := deploymentProxy(t)
+			before := len(stub.seen(t).Requests)
+			recipeSend(t, dep, llmAnthropicPrefix+"deployments/dep-1/infer", `{"input":"hello"}`)
+			seen := stub.seen(t).Requests
+			if len(seen) != before+1 || seen[before].Path != "/v1/deployments/dep-1/infer" {
+				t.Fatalf("the stub saw %d requests after %d, want the deployment route as the new one", len(seen), before)
+			}
+			if got := seen[before].Headers["authorization"]; len(got) != 1 || got[0] != "Bearer "+recipeLiteLLMKey {
+				t.Errorf("the stub received an Authorization that is not the brokered credential")
+			}
+			rec := recipeSend(t, dep, llmAnthropicPrefix+"deployments/dep-9/infer", `{"input":"hello"}`)
+			if rec.Code != http.StatusForbidden || len(stub.seen(t).Requests) != before+1 {
+				t.Fatalf("an unmapped id: status %d, stub saw %d requests, want a 403 that never reached it", rec.Code, len(stub.seen(t).Requests))
+			}
+		})
+		t.Run("refusal-names-provider", func(t *testing.T) {
+			body := `{"model":"claude-sonnet-5","max_tokens":16,"fallbacks":["gpt-5"],"messages":[{"role":"user","content":"hello"}]}`
+			rec := recipeSend(t, deploymentProxy(t), llmAnthropicPrefix+"messages", body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("a fallbacks body got status %d, want 403: %s", rec.Code, rec.Body)
+			}
+			if !strings.Contains(rec.Body.String(), `model provider \"Corp gateway\"`) {
+				t.Errorf("the refusal does not name the provider: %s", rec.Body)
+			}
+			if got := rec.Header().Get(egressHeaderProvider); got != `name="Corp%20gateway"` {
+				t.Errorf("%s = %q, want the provider's name", egressHeaderProvider, got)
+			}
+		})
 	})
 
 	t.Run("portkey", func(t *testing.T) {

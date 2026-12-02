@@ -161,7 +161,8 @@ func builtinModelRoute(cleaned string) bool {
 }
 
 // matchDeploymentRoute is the one matcher of a declared route: the routes whose template the cleaned path matches
-// segment for segment (literals byte-exact, {id} one segment), and the id in the first one's {id} slot. A path
+// segment for segment (literals byte-exact, {id} one segment, no deployments or engines segment naming anything but
+// the {id} slot), and the id in the first one's {id} slot. A path
 // builtinModelRoute reads as built-in matches nothing, so a built-in path is never a declared route even when
 // validation was skipped.
 func matchDeploymentRoute(set deploymentSet, cleaned string) (routes []compiledRoute, id string) {
@@ -173,7 +174,7 @@ func matchDeploymentRoute(set deploymentSet, cleaned string) (routes []compiledR
 		if len(rt.segs) != len(segs) {
 			continue
 		}
-		hit := true
+		hit := types.DeploymentSelectorsOnly(segs, rt.idAt)
 		for i, want := range rt.segs {
 			if i != rt.idAt && want != segs[i] {
 				hit = false
@@ -345,6 +346,8 @@ func (c *Config) validateProviderDeployments() error {
 			return fmt.Errorf("config: provider_deployments[%s]: want an http:// or https:// address", ref)
 		case len(cfg.Map) == 0:
 			return fmt.Errorf("config: provider_deployments[%s]: must map at least one deployment", ref)
+		case len(cfg.Map) > types.MaxProviderDeployments:
+			return fmt.Errorf("config: provider_deployments[%s]: %d deployments, at most %d", ref, len(cfg.Map), types.MaxProviderDeployments)
 		}
 		models, ok := listed[key]
 		if !ok {

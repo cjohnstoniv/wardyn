@@ -670,3 +670,89 @@ func TestConfig_ProviderNamesValidation(t *testing.T) {
 		}
 	}
 }
+
+// A template that names a deployment other than {id}, or a path that does, is never one call to the mapped
+// deployment: the resolver, the meter and the load check agree. A route with an unprefixed {id} stays valid.
+func TestProviderDeployments_ConflictingSelectorNotMatched(t *testing.T) {
+	for _, tc := range []struct {
+		name, template, route string
+	}{
+		{"a literal selector before the placeholder", "/v1/deployments/other/{id}/infer", "deployments/other/dep-1/infer"},
+		{"an engines selector in another case", "/v1/Engines/other/{id}/infer", "Engines/other/dep-1/infer"},
+		{"a selector after the placeholder", "/v1/{id}/deployments/other/infer", "dep-1/deployments/other/infer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ProviderDeploymentsConfig{Map: map[string]string{"dep-1": "big-1"}, Routes: []DeploymentRouteConfig{{Path: tc.template, Shape: "openai_chat"}}}
+			p, up, buf := deploymentProxy(t, nil, cfg)
+			rec := callDep(t, p, http.MethodPost, llmAnthropicPrefix+tc.route, `{"input":"x"}`)
+			wantDepRefused(t, rec, up, buf, http.StatusForbidden, ruleSourceProviderModels, uncheckedRouteRefusalFor+providerModelsList)
+			r := httptest.NewRequest(http.MethodPost, "/"+tc.route, nil)
+			if _, _, ok := p.deploymentRouteUsage(r, modelGateHost, 443, "/v1/"+tc.route); ok {
+				t.Fatal("the meter read a route the resolver refused")
+			}
+			c := Config{ProviderModels: map[string][]string{depBase: {"big-1"}}, ProviderDeployments: map[string]ProviderDeploymentsConfig{depBase: cfg}}
+			if err := c.validateProviderDeployments(); err == nil || !strings.Contains(err.Error(), "must not name") {
+				t.Fatalf("load err = %v, want a refusal of the template", err)
+			}
+		})
+	}
+}
+
+// The same agreement on a path that a valid template matches: only the selector the placeholder fills is allowed.
+func TestProviderDeployments_PlaceholderSelectorStillMatches(t *testing.T) {
+	for _, tc := range []struct{ template, route string }{
+		{"/v1/deployments/{id}/infer", "deployments/dep-1/infer"},
+		{"/v1/engines/{id}/infer", "engines/dep-1/infer"},
+		{"/v1/{id}/infer", "dep-1/infer"},
+	} {
+		cfg := ProviderDeploymentsConfig{Map: map[string]string{"dep-1": "big-1"}, Routes: []DeploymentRouteConfig{{Path: tc.template, Shape: "openai_chat"}}}
+		p, up, _ := deploymentProxy(t, nil, cfg)
+		wantDepForwarded(t, callDep(t, p, http.MethodPost, llmAnthropicPrefix+tc.route, `{"input":"x"}`), up, `{"input":"x"}`)
+		r := httptest.NewRequest(http.MethodPost, "/"+tc.route, nil)
+		if shape, model, ok := p.deploymentRouteUsage(r, modelGateHost, 443, "/v1/"+tc.route); !ok || model != "big-1" || shape != modelusage.ShapeOpenAIChat {
+			t.Fatalf("%s: meter = %q %q %v", tc.template, shape, model, ok)
+		}
+	}
+}
+
+// More deployments than the control plane stores is refused at load, before the map is walked.
+func TestConfig_ProviderDeploymentsCapAtLoad(t *testing.T) {
+	m := map[string]string{}
+	for i := range types.MaxProviderDeployments + 1 {
+		m[fmt.Sprintf("dep-%d", i)] = "big-1"
+	}
+	c := Config{ProviderModels: map[string][]string{depBase: {"big-1"}}, ProviderDeployments: map[string]ProviderDeploymentsConfig{depBase: {Map: m}}}
+	if err := c.validateProviderDeployments(); err == nil || !strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("err = %v, want the 64 cap", err)
+	}
+}
+
+// A resolved deployment is held to the run's allowed_models list whether or not the gateway's host is one the proxy
+// otherwise classifies as a model host: the provider's broader list never stands in for the run's narrower one.
+func TestProviderDeployments_RunListAppliesWithoutHostClassification(t *testing.T) {
+	const host, route = "gw.unclassified.test", "/v1/deployments/dep-1/infer"
+	for _, tc := range []struct {
+		allowed []string
+		refused bool
+	}{{[]string{"small-1"}, true}, {[]string{"big-1"}, false}} {
+		p, _, buf := modelGateProxy(t, tc.allowed)
+		address := "https://" + host + "/v1"
+		p.providerModels = compileProviderModels(map[string][]string{address: {"big-1", "small-1"}})
+		p.providerDeployments = compileProviderDeployments(map[string]ProviderDeploymentsConfig{address: depConfig()})
+		if p.isLLMHost(host) {
+			t.Fatal("the test host must not be classified as a model host")
+		}
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, route, strings.NewReader(`{"input":"x"}`))
+		release, refused := p.modelGatesRefused(rec, r, host, 443, route)
+		release()
+		if refused != tc.refused {
+			t.Fatalf("allowed %v: refused = %v (status %d), want %v", tc.allowed, refused, rec.Code, tc.refused)
+		}
+		if tc.refused {
+			if d := lastDecision(t, buf); d.RuleSource != ruleSourceAllowedModels || !strings.Contains(d.Cause, "dep-1") || !strings.Contains(d.Cause, "big-1") {
+				t.Fatalf("decision = %+v, want an allowed_models deny naming big-1", d)
+			}
+		}
+	}
+}

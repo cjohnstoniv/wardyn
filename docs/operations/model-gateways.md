@@ -171,6 +171,7 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - Before downgrading Wardyn, drain the runs of providers that map deployments and remove their `deployments` or disable them: an older server reads a deployment id as a model name.
 - A passing call is metered like any model call, with no `inference_paths` entry needed. A declared route's answer is read in the route's `shape`; a known route's by its own dialect. The usage row's request model is the deployment's model.
 - A route's path is the full path on the gateway, `base_url`'s path included, as in `inference_paths`. `{id}` is one segment bound to `deployments`. `{name}` in `inference_paths` matches any segment. A deployment route may not match the same paths as an `inference_paths` entry: declare it once, here.
+- A route names a deployment only by `{id}`: a `deployments` or `engines` segment, in any case, must be directly followed by `{id}`, and a path that names another deployment is not that route's call. With `path_prefixes`, the route's path for every mapped id must be under one, or the credential would not reach it.
 - A remote runner needs the `provider_deployments` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.
 - The provider's name appears in a refusal that names it, so a name is shown to the run; keep it free of anything a run should not read.
 
