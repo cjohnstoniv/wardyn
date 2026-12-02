@@ -99,10 +99,12 @@ func TestReapPrewrappedImageCheck_PendingPodAndWait(t *testing.T) {
 		if err := d.ReapPrewrappedImageCheck(ctx, attempt, testNamespace); err != nil {
 			t.Fatalf("ReapPrewrappedImageCheck = %v, want nil", err)
 		}
+		// Read before the counts below: their own lists are recorded by the fake too.
+		acts := cs.Actions()
+		graces := podDeleteGraces(cs)
 		if pods, pols := imageCheckObjectCounts(t, cs, testNamespace, attempt); pods != 0 || pols != 0 {
 			t.Fatalf("left %d pod(s) and %d polic(ies), want none", pods, pols)
 		}
-		graces := podDeleteGraces(cs)
 		if len(graces) == 0 {
 			t.Fatal("the reap deleted no pod")
 		}
@@ -113,11 +115,11 @@ func TestReapPrewrappedImageCheck_PendingPodAndWait(t *testing.T) {
 		}
 		// The pods went first, the wait saw them gone, and only then did the policy go.
 		podDeleted, listed, polDeleted := -1, -1, -1
-		for i, a := range cs.Actions() {
+		for i, a := range acts {
 			switch r := a.GetResource().Resource; {
 			case r == "pods" && strings.HasPrefix(a.GetVerb(), "delete") && podDeleted < 0:
 				podDeleted = i
-			case r == "pods" && a.GetVerb() == "list" && podDeleted >= 0:
+			case r == "pods" && a.GetVerb() == "list" && podDeleted >= 0 && listed < 0:
 				listed = i
 			case r == "networkpolicies" && strings.HasPrefix(a.GetVerb(), "delete"):
 				polDeleted = i
@@ -239,6 +241,8 @@ func TestContainPrewrappedImageCheck_PodsOnly(t *testing.T) {
 	if err := d.ContainPrewrappedImageCheck(context.Background(), attempt, testNamespace); err != nil {
 		t.Fatalf("ContainPrewrappedImageCheck = %v, want nil", err)
 	}
+	// Read before the counts below: their own lists are recorded by the fake too.
+	acts := cs.Actions()
 	if pods, pols := imageCheckObjectCounts(t, cs, testNamespace, attempt); pods != 0 || pols != 1 {
 		t.Fatalf("left %d pod(s) and %d polic(ies), want 0 and 1: the policy stays", pods, pols)
 	}
@@ -247,7 +251,6 @@ func TestContainPrewrappedImageCheck_PodsOnly(t *testing.T) {
 		t.Errorf("pod delete graces = %v, want exactly one delete with grace at least 1 s", graces)
 	}
 	// One pods delete-collection and nothing else: no list, get or watch (no wait), and no NetworkPolicy call.
-	acts := cs.Actions()
 	if len(acts) != 1 || acts[0].GetVerb() != "delete-collection" || acts[0].GetResource().Resource != "pods" {
 		t.Errorf("actions = %v, want one pods delete-collection", acts)
 	}
@@ -268,6 +271,8 @@ func TestCheckPrewrappedImageKeepingPolicy_LeavesPolicy(t *testing.T) {
 	})
 	attempt := uuid.New()
 	want := []runner.ImageArchVerdict{{Arch: "amd64", Code: runner.ImageCheckPassed}, {Arch: "arm64", Code: runner.ImageCheckPassed}}
+	// The driver's boot canary made and deleted its own pods: only the check's calls are counted below.
+	cs.ClearActions()
 
 	got := d.CheckPrewrappedImageKeepingPolicy(context.Background(), attempt, checkRef)
 
@@ -395,8 +400,13 @@ func TestCheckPrewrappedImageKeepingPolicy_StalledPodDeleteIsBounded(t *testing.
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check call stayed open on a stalled pod delete")
 	}
-	if n := len(stall.entered); n != 2 {
-		t.Fatalf("%d stalled delete(s) entered, want one per architecture", n)
+	// Received, not counted with len: the receive orders each delete's inflight.Add before the Wait below.
+	for i := range 2 {
+		select {
+		case <-stall.entered:
+		case <-time.After(time.Second):
+			t.Fatalf("%d stalled delete(s) entered, want one per architecture", i)
+		}
 	}
 	releaseAll()
 	stall.inflight.Wait()
