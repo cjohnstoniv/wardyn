@@ -763,15 +763,15 @@ func TestRunForward_SupervisedOptionsComeFirst(t *testing.T) {
 // the loop stops at the deadline.
 func TestForwardLoop_LateReportDoesNotStretchTheGiveUp(t *testing.T) {
 	shrinkForwardTiming(t)
-	forwardSettle, forwardStartup = 200*time.Millisecond, 5*time.Second
+	forwardSettle, forwardStartup = 400*time.Millisecond, 5*time.Second
 	_, c, _ := runReadServer(t, nil)
 	var a attempts
 	var stderr bytes.Buffer
 	err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, n int) error {
 		if n == 1 {
-			return upThenEnd(ctx, env, upFor)
+			return upThenEnd(ctx, env, 2*forwardSettle)
 		}
-		// Report 100ms before the deadline, so the settle would end 100ms after it.
+		// Report 100ms before the deadline, so the settle would end 300ms after it.
 		select {
 		case <-ctx.Done():
 			return nil
