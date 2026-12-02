@@ -17,7 +17,7 @@ import (
 const proxyGuestSensorLabel = "io.wardyn.proxy.guest-sensor"
 
 // guestSensorProxyImageReason is the start row's reason when the effective proxy image predates the sensor.
-const guestSensorProxyImageReason = "proxy_image_unsupported"
+const guestSensorProxyImageReason = runner.GuestSensorReasonProxyImageUnsupported
 
 // proxyReadsGuestSensor reports whether image says it reads the guest-sensor config keys. An image whose
 // labels cannot be read counts as without the label: the keys are never sent on a guess.
@@ -57,7 +57,9 @@ func (d *Driver) gateGuestSensor(ctx context.Context, spec *runner.SandboxSpec) 
 
 // guestSensorOutcome is the sandbox's sensor state and reason. Nothing when no token was sent. The image gate's
 // answer stands over the guest's: a proxy image that predates the sensor was never sent the key. A token sent and
-// no state back is a guest agent that predates the field.
+// no state back is a guest agent that predates the field. The guest's own pair passes only when it is one a guest
+// may answer (runner.GuestOwnedSensorPair); any other, a runner-owned reason or a string of its own, is the fixed
+// invalid_guest_response, so no guest text and no runner-attributed reason reaches a row.
 func guestSensorOutcome(tokenSent bool, gateReason string, res guestagent.InitResult) (state, reason string) {
 	switch {
 	case gateReason != "":
@@ -65,7 +67,9 @@ func guestSensorOutcome(tokenSent bool, gateReason string, res guestagent.InitRe
 	case !tokenSent:
 		return "", ""
 	case res.GuestSensor == "":
-		return runner.GuestSensorAbsent, "guest_agent_too_old"
+		return runner.GuestSensorAbsent, runner.GuestSensorReasonAgentTooOld
+	case !runner.GuestOwnedSensorPair(res.GuestSensor, res.GuestSensorReason):
+		return runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest
 	}
 	return res.GuestSensor, res.GuestSensorReason
 }

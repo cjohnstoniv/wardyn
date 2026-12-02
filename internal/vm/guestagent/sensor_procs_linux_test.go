@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // sensorBins writes a stand-in Tetragon and ingest, each a shell script, and returns their directory.
@@ -143,5 +145,18 @@ func TestProbeUntil_NeverSeen(t *testing.T) {
 	got := probeUntil(run, "p", time.Now().Add(300*time.Millisecond), make(chan struct{}), func() {})
 	if got != sensorProbeNotSeen {
 		t.Fatalf("reason %q, want %q", got, sensorProbeNotSeen)
+	}
+}
+
+// Every reason the guest agent answers is one the runner's fixed vocabulary lets a guest state: a reason added here
+// without a row there would turn a real answer into invalid_guest_response.
+func TestSensorReasonsAreGuestOwned(t *testing.T) {
+	for _, r := range []string{sensorBadProxyURL, sensorNoProxyURL, sensorDirUnsafe, sensorStartFailed, sensorProbeNotSeen, sensorNotDelivered} {
+		if !runner.GuestOwnedSensorPair(GuestSensorFailed, r) {
+			t.Errorf("failed/%s is not a guest-owned pair", r)
+		}
+	}
+	if !runner.GuestOwnedSensorPair(GuestSensorAbsent, sensorNoImage) || !runner.GuestOwnedSensorPair(GuestSensorReady, "") {
+		t.Error("absent/no_sensor_in_image or ready is not a guest-owned pair")
 	}
 }
