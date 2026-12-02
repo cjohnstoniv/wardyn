@@ -71,7 +71,7 @@ func (d *Dispatcher) stageInputs(ctx context.Context, args json.RawMessage) (any
 			class = se.Class
 		}
 		slog.Info("run inputs not staged", slog.String("ref", ref), slog.String("class", class))
-		return nil, runnerwire.Refuse("run inputs could not be staged: " + class)
+		return nil, runnerwire.Refuse("run inputs could not be staged: %s", class)
 	}
 	return runnerwire.StageInputsResult{ExitCode: code}, nil
 }
