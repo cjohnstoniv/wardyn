@@ -21,9 +21,9 @@ import (
 // TraceIDKey is the data key the fan-out stamps a traced run's trace id under, on the way to the sinks only.
 const TraceIDKey = "trace_id"
 
-// TraceUnavailableKey is the data key the fan-out stamps (true) when it could not read the run's trace id: the row
-// is not known to be untraced, so the otlp sink gives it no trace or span id rather than one the caller's
-// correlation id could choose. Like TraceIDKey it is removed from the caller's data first.
+// TraceUnavailableKey is the data key the otlp sink sets (true) on its own queued copy of a row whose run's trace id
+// the fan-out could not read: the row is not known to be untraced, so it gets no trace or span id rather than one
+// the caller's correlation id could choose. The fan-out removes it from the caller's data, as it removes TraceIDKey.
 const TraceUnavailableKey = "trace_unavailable"
 
 // RunTraceLookup reads a run's minted trace id ("" for an untraced run). found is false for a run that does not exist.
@@ -78,20 +78,53 @@ func (f *Fanout) EnrichTraces(lookup RunTraceLookup) {
 	f.traces = &traceEnricher{lookup: lookup, now: time.Now, ids: map[uuid.UUID]cachedCorrelation{}}
 }
 
-// stampTrace removes any trace id the caller's data holds, then adds the run's own when it has one. The caller's
-// event is never changed: a changed row gets a new data slice.
-func (f *Fanout) stampTrace(ctx context.Context, ev types.AuditEvent) types.AuditEvent {
+// traceUnavailableCtx marks the context a fan-out hands its children for a row whose run's trace id could not be
+// read. The mark does not depend on the row's data being an object that can take a key.
+type traceUnavailableCtx struct{}
+
+func traceUnavailableFrom(ctx context.Context) bool {
+	v, _ := ctx.Value(traceUnavailableCtx{}).(bool)
+	return v
+}
+
+// stampTrace removes any trace id the caller's data holds, then adds the run's own when it has one. When the run's
+// id could not be read it marks the returned context instead (the otlp sink gives the row no trace or span id).
+// The caller's event is never changed: a changed row gets a new data slice.
+func (f *Fanout) stampTrace(ctx context.Context, ev types.AuditEvent) (context.Context, types.AuditEvent) {
 	id, unavailable := "", false
 	if f.traces != nil && ev.RunID != nil && *ev.RunID != uuid.Nil {
 		id, unavailable = f.traces.idOf(ctx, *ev.RunID)
 	}
-	if id == "" && !unavailable && !mayHoldTraceKey(ev.Data) {
-		return ev
+	if unavailable {
+		ctx = context.WithValue(ctx, traceUnavailableCtx{}, true)
 	}
-	if data, ok := rewriteTraceID(ev.Data, id, unavailable); ok {
+	if id == "" && !mayHoldTraceKey(ev.Data) {
+		return ctx, ev
+	}
+	if data, ok := rewriteTraceID(ev.Data, id); ok {
 		ev.Data = data
 	}
-	return ev
+	return ctx, ev
+}
+
+// markTraceUnavailable is data with TraceUnavailableKey true, for the otlp sink's own queued copy of a row. Data that
+// is not exactly one JSON object has nothing the sink reads (a correlation id, runner labels, ids), so it is
+// replaced by the bare marker object there; every other sink and the stored row keep the original.
+func markTraceUnavailable(data json.RawMessage) json.RawMessage {
+	obj := map[string]json.RawMessage{}
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := decodeOneObject(trimmed, &obj); err != nil || obj == nil {
+			obj = map[string]json.RawMessage{}
+		}
+	}
+	for k := range obj {
+		if strings.EqualFold(k, TraceIDKey) || strings.EqualFold(k, TraceUnavailableKey) {
+			delete(obj, k)
+		}
+	}
+	obj[TraceUnavailableKey] = json.RawMessage("true")
+	out, _ := json.Marshal(obj) // a map of RawMessage cannot fail to marshal
+	return out
 }
 
 // mayHoldTraceKey is false only when data cannot spell either key: no backslash escape and no "trace_id" or
@@ -113,9 +146,9 @@ func mayHoldTraceKey(data json.RawMessage) bool {
 }
 
 // rewriteTraceID returns data without any top-level trace_id or trace_unavailable key (in any case) and, when id is
-// not "", with TraceIDKey set to it, or, when unavailable, with TraceUnavailableKey true. A payload that is not
-// exactly one JSON object is left alone (false), and the encoder reads it as not an object too (readSpanRow).
-func rewriteTraceID(data json.RawMessage, id string, unavailable bool) (json.RawMessage, bool) {
+// not "", with TraceIDKey set to it. A payload that is not exactly one JSON object is left alone (false), and the
+// encoder reads it as not an object too (readSpanRow).
+func rewriteTraceID(data json.RawMessage, id string) (json.RawMessage, bool) {
 	obj := map[string]json.RawMessage{}
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
 		if err := decodeOneObject(trimmed, &obj); err != nil || obj == nil {
@@ -128,10 +161,6 @@ func rewriteTraceID(data json.RawMessage, id string, unavailable bool) (json.Raw
 			delete(obj, k)
 			changed = true
 		}
-	}
-	if unavailable {
-		obj[TraceUnavailableKey] = json.RawMessage("true")
-		changed = true
 	}
 	if id != "" {
 		quoted, err := json.Marshal(id)

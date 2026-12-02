@@ -210,7 +210,10 @@ func (o *OTLPSink) Name() string { return "otlp" }
 
 // Emit enqueues ev for delivery; a full buffer drops it and counts the drop.
 // Emit never blocks.
-func (o *OTLPSink) Emit(_ context.Context, ev types.AuditEvent) error {
+func (o *OTLPSink) Emit(ctx context.Context, ev types.AuditEvent) error {
+	if traceUnavailableFrom(ctx) {
+		ev.Data = markTraceUnavailable(ev.Data) // this sink's copy only
+	}
 	select {
 	case o.queue <- ev:
 	default:

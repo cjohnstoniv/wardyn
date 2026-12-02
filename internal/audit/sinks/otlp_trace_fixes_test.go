@@ -176,3 +176,42 @@ func TestOTLPTraces_CallTimesAtTheEpoch(t *testing.T) {
 		}
 	}
 }
+
+// TestOTLPTraces_LookupFailureWithDataThatTakesNoKey: a failed lookup gives no ids and no span even when the row's
+// data is a JSON array, a scalar or malformed, which cannot carry a marker key; the log record is kept, and the
+// stored data and every other child sink's copy are unchanged.
+func TestOTLPTraces_LookupFailureWithDataThatTakesNoKey(t *testing.T) {
+	down := errors.New("store down")
+	for name, data := range map[string]string{
+		"array":     `[{"correlation_id":"` + validTP + `"}]`,
+		"scalar":    `"` + validTP + `"`,
+		"malformed": `{"correlation_id":"` + validTP + `"`,
+		"trailing":  `{"correlation_id":"` + validTP + `"}x`,
+		"null":      `null`,
+		"empty":     ``,
+		"object":    `{"correlation_id":"` + validTP + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := traceEv("egress.allow", "success", nil)
+			ev.Data = []byte(data)
+			x := exportRows(t, func(f *sinks.Fanout) { f.EnrichTraces(lookupOf("", false, down)) }, ev)
+			if len(x.spans) != 0 {
+				t.Errorf("spans for a row whose trace id could not be read: %s", x.rawSpans)
+			}
+			if len(x.logs) != 1 {
+				t.Fatalf("%d log records, want the row kept", len(x.logs))
+			}
+			if x.logs[0]["traceId"] != nil || x.logs[0]["spanId"] != nil {
+				t.Errorf("log record ids %v/%v", x.logs[0]["traceId"], x.logs[0]["spanId"])
+			}
+			other := &lastSink{}
+			f := sinks.NewFanout(other)
+			f.EnrichTraces(lookupOf("", false, down))
+			run := traceRun
+			stored := runEvent(&run, data)
+			if err := f.Emit(context.Background(), stored); err != nil || string(other.ev.Data) != data {
+				t.Errorf("another sink's data = %q (%v), want the original %q", other.ev.Data, err, data)
+			}
+		})
+	}
+}

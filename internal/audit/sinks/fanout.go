@@ -50,7 +50,7 @@ func (f *Fanout) Emit(ctx context.Context, ev types.AuditEvent) error {
 	if f.enrich != nil {
 		ev = f.enrich.apply(ctx, ev)
 	}
-	ev = f.stampTrace(ctx, ev)
+	ctx, ev = f.stampTrace(ctx, ev)
 	results := make(chan error, len(f.children))
 
 	for _, cs := range f.children {
