@@ -7,7 +7,6 @@
 package runusage
 
 import (
-	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -23,6 +22,14 @@ const (
 	MaxInstances = 64
 	// MaxInstanceKey is the longest instance key, in bytes.
 	MaxInstanceKey = 128
+	// The ranges a reading may take. They are far past anything a sandbox can do, and small enough that no product or
+	// sum of accepted values, over the 64 instances of a run, leaves the range a double and the database's histogram
+	// sums hold: a part past them is refused, and a reading that would take the run past MaxRunCPUSeconds is not applied.
+	MaxPartCPUSeconds = 1e11
+	MaxCPUCores       = 1e6
+	MaxRunCPUSeconds  = 1e13
+	MaxWorkingSet     = int64(1) << 50
+	MaxWindow         = time.Hour
 	// SampleInterval is how often the sampler ticks; a rate part's span is capped at twice the larger of this and
 	// its window.
 	SampleInterval = 30 * time.Second
@@ -37,18 +44,32 @@ func ValidInstance(s string) bool {
 	return len(s) > 0 && len(s) <= MaxInstanceKey && instanceKey.MatchString(s)
 }
 
-// ValidPart reports whether p has exactly one of a counter and a rate, finite non-negative values, a usable key and
-// a time.
+// ValidPart reports whether p has exactly one of a counter and a rate, non-negative values within the Max ranges, a
+// usable key and a time.
 func ValidPart(p runner.UsagePart) bool {
-	if (p.CPUSecondsTotal == nil) == (p.CPUCores == nil) || p.At.IsZero() || p.Window < 0 || p.WorkingSetBytes < 0 {
+	if (p.CPUSecondsTotal == nil) == (p.CPUCores == nil) || p.At.IsZero() || p.Window < 0 || p.Window > MaxWindow || p.WorkingSetBytes < 0 || p.WorkingSetBytes > MaxWorkingSet {
 		return false
 	}
-	for _, f := range []*float64{p.CPUSecondsTotal, p.CPUCores} {
-		if f != nil && (*f < 0 || math.IsNaN(*f) || math.IsInf(*f, 0)) {
+	for f, limit := range map[*float64]float64{p.CPUSecondsTotal: MaxPartCPUSeconds, p.CPUCores: MaxCPUCores} {
+		if f != nil && !(*f >= 0 && *f <= limit) { // false for NaN too
 			return false
 		}
 	}
 	return ValidInstance(p.Instance)
+}
+
+// Usable reports whether r carries a reading a teardown can call final: a well-formed reserved reading, or at least one
+// part that is valid and not from the future. An empty or refused reading is not, so it cannot make an old one final.
+func Usable(r runner.SandboxUsage, now time.Time) bool {
+	if r.Reserved && !ReservedShapeOK(r) {
+		return false
+	}
+	for _, p := range r.Parts {
+		if ValidPart(p) && !p.At.After(now.Add(futureSkew)) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReservedShapeOK reports whether r is a well-formed reserved reading: exactly one complete cumulative-counter part.
@@ -72,9 +93,10 @@ func SourceOf(r runner.SandboxUsage) string {
 
 // Apply folds one reading into a run's persisted usage state and returns the new state; it never lowers CPU,
 // the peak or SampledAt, and a part not newer than its instance's stored At adds nothing. st is not modified.
-// A reading whose reserved kind differs from the run's stored source, or a malformed reserved reading, changes
+// A reading that would take the run past MaxRunCPUSeconds changes nothing. A reading whose reserved kind differs from the run's stored source, or a malformed reserved reading, changes
 // nothing. A refused part (see ValidPart, a rate part timed at or before runStart, or an instance over the cap)
-// counts as an unread instance, so the reading cannot raise the peak.
+// counts as an unread instance, as does a repeated instance or a part not newer than its stored one, so the reading
+// cannot raise the peak.
 func Apply(st types.RunUsageState, r runner.SandboxUsage, runStart, now time.Time, interval time.Duration) types.RunUsageState {
 	if st.Source != "" && (st.Source == types.RunUsageSourceReserved) != r.Reserved {
 		return st
@@ -90,23 +112,30 @@ func Apply(st types.RunUsageState, r runner.SandboxUsage, runStart, now time.Tim
 	complete, fresh := r.Complete, 0
 	var ws int64
 	var latest time.Time
+	named := make(map[string]bool, len(r.Parts))
 	for _, p := range r.Parts {
+		if named[p.Instance] { // the same instance twice: the second would be counted again in the peak
+			complete = false
+			continue
+		}
+		named[p.Instance] = true
 		delta, ok, applied := foldPart(&out, p, runStart, now, interval)
-		if !ok {
+		if !ok || !applied { // a part not newer than the stored one is a past figure, so the sum is not of one moment
 			complete = false
 			continue
 		}
 		ws += p.WorkingSetBytes
-		if applied {
-			fresh++
-			out.CPUSeconds += delta
-			if p.At.After(latest) {
-				latest = p.At
-			}
+		fresh++
+		out.CPUSeconds += delta
+		if p.At.After(latest) {
+			latest = p.At
 		}
 	}
 	if fresh == 0 {
 		return out
+	}
+	if !(out.CPUSeconds <= MaxRunCPUSeconds) { // false for NaN too: nothing of this reading is kept, its counters included
+		return st
 	}
 	if complete {
 		out.Peak = max(out.Peak, ws)

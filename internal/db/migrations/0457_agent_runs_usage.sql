@@ -25,7 +25,7 @@ ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS usage_overflow BIGINT NOT NULL D
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_runs_usage_check') THEN
     ALTER TABLE agent_runs ADD CONSTRAINT agent_runs_usage_check CHECK (
-      (usage_cpu_seconds IS NULL OR usage_cpu_seconds >= 0) AND
+      (usage_cpu_seconds IS NULL OR (usage_cpu_seconds >= 0 AND usage_cpu_seconds < 'Infinity')) AND
       (usage_peak_memory_bytes IS NULL OR usage_peak_memory_bytes >= 0) AND
       usage_overflow >= 0 AND
       (usage_source IS NULL OR usage_source IN ('cgroup', 'metrics_api', 'runner', 'reserved'))) NOT VALID;
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS run_usage_aggregates (
     confinement_class TEXT             NOT NULL CHECK (confinement_class IN ('CC1', 'CC2', 'CC3', 'unknown')),
     source            TEXT             NOT NULL CHECK (source IN ('', 'cgroup', 'metrics_api', 'runner', 'reserved')),
     count             BIGINT           NOT NULL DEFAULT 0 CHECK (count >= 0),
-    sum               DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (sum >= 0),
+    sum               DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (sum >= 0 AND sum < 'Infinity'),
     buckets           BIGINT[]         NOT NULL DEFAULT '{}',
     PRIMARY KEY (metric, confinement_class, source)
 );

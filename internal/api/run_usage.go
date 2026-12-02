@@ -140,6 +140,7 @@ func (s *Server) applyRunUsage(ctx context.Context, id uuid.UUID, ref string, r 
 // observeRunUsage takes the observation of every terminal run that is owed one and is ready for it. Each is one
 // transaction in the store, so a replica that loses the race, or a crash, can neither lose nor repeat one.
 func (s *Server) observeRunUsage(ctx context.Context, us runUsageStore) error {
+	var failed []error
 	for {
 		ids, err := us.RunsUsageToObserve(ctx, runUsageSettle, runUsageBatch)
 		if err != nil {
@@ -147,11 +148,14 @@ func (s *Server) observeRunUsage(ctx context.Context, us runUsageStore) error {
 		}
 		for _, id := range ids {
 			if _, err := us.ObserveRunUsage(ctx, id); err != nil {
-				return err
+				// One run that cannot be taken does not hold up the rest; it stays owed and the next tick tries again.
+				slog.WarnContext(ctx, "api: could not take a run's usage observation", slog.String("run_id", id.String()), slog.Any("err", err))
+				failed = append(failed, err)
 			}
 		}
-		if len(ids) < runUsageBatch {
-			return nil
+		// A run that failed stays owed and would head the next page again, so a batch with a failure ends the pass.
+		if len(ids) < runUsageBatch || len(failed) > 0 {
+			return errors.Join(failed...)
 		}
 	}
 }

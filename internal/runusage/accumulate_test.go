@@ -274,3 +274,76 @@ func TestUsage_ReservedShape(t *testing.T) {
 		}
 	}
 }
+
+// Readings that are each finite but whose product or sum is not representable change nothing: the stored state, its
+// counters included, stays as it was, and an ordinary reading after them is applied.
+func TestApply_UnrepresentableCombinationChangesNothing(t *testing.T) {
+	st := apply(types.RunUsageState{}, rd(ctr("a", 10, t0.Add(time.Minute), 100)))
+	if st.CPUSeconds != 10 {
+		t.Fatalf("setup cpu = %g, want 10", st.CPUSeconds)
+	}
+	for name, r := range map[string]runner.SandboxUsage{
+		"one part over the range": rd(ctr("a", 1e300, t0.Add(2*time.Minute), 100)),
+		"rate over the range":     rd(rate("a", 1e300, time.Hour, t0.Add(2*time.Minute), 100)),
+		"infinite total":          rd(ctr("a", math.Inf(1), t0.Add(2*time.Minute), 100)),
+	} {
+		if got := apply(st, r); got.CPUSeconds != 10 || len(got.Counters) != 1 || !got.SampledAt.Equal(st.SampledAt) {
+			t.Errorf("%s: state = %+v, want it unchanged", name, got)
+		}
+	}
+	// A run already near the run's range: a part's delta takes it past, so the whole reading is refused
+	// and its counters are not advanced.
+	total := 0.0
+	near := types.RunUsageState{CPUSeconds: MaxRunCPUSeconds - 1, Source: types.RunUsageSourceCgroup, SampledAt: t0.Add(time.Minute),
+		Counters: map[string]types.RunUsageCounter{"a": {Total: &total, At: t0.Add(time.Minute)}}}
+	got := apply(near, rd(ctr("a", MaxPartCPUSeconds, t0.Add(2*time.Minute), 100)))
+	if got.CPUSeconds != near.CPUSeconds || *got.Counters["a"].Total != total || !got.SampledAt.Equal(near.SampledAt) {
+		t.Errorf("past the run range: state = %+v, want it unchanged", got)
+	}
+	if got := apply(st, rd(ctr("a", 25, t0.Add(2*time.Minute), 100))); got.CPUSeconds != 25 {
+		t.Errorf("ordinary reading after: cpu = %g, want 25", got.CPUSeconds)
+	}
+}
+
+// A peak is the sum of one complete moment: a repeated instance, or a part that is not newer than its stored one,
+// leaves the reading incomplete and the peak where it was, while the fresh parts' CPU still counts.
+func TestApply_PeakNeedsOneFreshCompleteMoment(t *testing.T) {
+	st := apply(types.RunUsageState{}, rd(ctr("a", 10, t0.Add(time.Minute), 100), ctr("b", 10, t0.Add(time.Minute), 100)))
+	if st.Peak != 200 {
+		t.Fatalf("setup peak = %d, want 200", st.Peak)
+	}
+	later := t0.Add(2 * time.Minute)
+	dup := apply(st, rd(ctr("a", 20, later, 5000), ctr("a", 20, later, 5000), ctr("b", 20, later, 100)))
+	if dup.Peak != 200 {
+		t.Errorf("duplicate part: peak = %d, want 200", dup.Peak)
+	}
+	// a is fresh, b is the old reading again.
+	mixed := apply(st, rd(ctr("a", 20, later, 5000), ctr("b", 10, t0.Add(time.Minute), 9000)))
+	if mixed.Peak != 200 || mixed.CPUSeconds != 30 {
+		t.Errorf("stale and fresh parts: peak %d cpu %g, want peak 200 and cpu 30", mixed.Peak, mixed.CPUSeconds)
+	}
+	if ok := apply(st, rd(ctr("a", 20, later, 5000), ctr("b", 20, later, 100))); ok.Peak != 5100 {
+		t.Errorf("both fresh: peak = %d, want 5100", ok.Peak)
+	}
+}
+
+func TestUsable(t *testing.T) {
+	now := t0.Add(time.Hour)
+	bad := ctr("a b", 1, now, 1)
+	for name, c := range map[string]struct {
+		r    runner.SandboxUsage
+		want bool
+	}{
+		"a valid part":         {rd(ctr("a", 1, now, 1)), true},
+		"no parts":             {rd(), false},
+		"only a refused part":  {rd(bad), false},
+		"only a future part":   {rd(ctr("a", 1, now.Add(time.Hour), 1)), false},
+		"one good among bad":   {rd(bad, ctr("a", 1, now, 1)), true},
+		"malformed reserved":   {runner.SandboxUsage{Reserved: true, Parts: []runner.UsagePart{ctr("a", 1, now, 1)}}, false},
+		"well-formed reserved": {runner.SandboxUsage{Reserved: true, Complete: true, Parts: []runner.UsagePart{ctr("vm", 1, now, 1)}}, true},
+	} {
+		if got := Usable(c.r, now); got != c.want {
+			t.Errorf("%s: Usable = %v, want %v", name, got, c.want)
+		}
+	}
+}

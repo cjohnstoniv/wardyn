@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,7 +28,7 @@ var _ runner.UsageSampler = (*Driver)(nil)
 // in the configured namespaces, the boot canary and an image check excluded. Readings are one PodMetrics list per
 // namespace (the Role already allows it), matched on namespace and name, one part per container. The metrics API
 // serves a CPU rate averaged over its window, so a part carries cores, window and timestamp and the organisation
-// integrates. A member pod with no fresh sample makes its run's reading incomplete. With no metrics-server, or a Role
+// integrates. A member pod with no fresh sample, or a running container its sample lacks, makes its run's reading incomplete. With no metrics-server, or a Role
 // that may not list it, the signal is unavailable.
 func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]runner.SandboxUsage, error) {
 	runOf := map[string]uuid.UUID{}
@@ -43,6 +44,7 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 	}
 	type podKey struct{ ns, name string }
 	members := map[uuid.UUID][]podKey{}
+	running := map[podKey][]string{} // the instance keys of each member's running containers, ephemeral and init ones included
 	for _, ns := range d.cfg.Namespaces {
 		pods, err := d.clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: labelManaged + "=true," + labelRun})
 		if err != nil {
@@ -54,6 +56,7 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 				continue
 			}
 			members[id] = append(members[id], podKey{ns, p.Name})
+			running[podKey{ns, p.Name}] = runningInstances(ns, p)
 		}
 	}
 	fresh := map[podKey][]runner.UsagePart{}
@@ -83,10 +86,21 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 	for ref, id := range runOf {
 		u := runner.SandboxUsage{Complete: true}
 		for _, m := range members[id] {
-			if parts, ok := fresh[m]; ok {
-				u.Parts = append(u.Parts, parts...)
-			} else {
+			parts, ok := fresh[m]
+			if !ok {
 				u.Complete = false
+				continue
+			}
+			u.Parts = append(u.Parts, parts...)
+			// A running container the metrics API did not report leaves the sum short of the pod's real working set.
+			have := make(map[string]bool, len(parts))
+			for _, part := range parts {
+				have[part.Instance] = true
+			}
+			for _, inst := range running[m] {
+				if !have[inst] {
+					u.Complete = false
+				}
 			}
 		}
 		if len(u.Parts) > 0 {
@@ -95,6 +109,20 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 		}
 	}
 	return out, nil
+}
+
+// runningInstances is the usage instance key of each container the pod's status shows running: its containers, the
+// init containers that keep running as sidecars, and ephemeral containers.
+func runningInstances(ns string, p corev1.Pod) []string {
+	var out []string
+	for _, group := range [][]corev1.ContainerStatus{p.Status.ContainerStatuses, p.Status.InitContainerStatuses, p.Status.EphemeralContainerStatuses} {
+		for _, cs := range group {
+			if cs.State.Running != nil {
+				out = append(out, ns+"/"+p.Name+"/"+cs.Name)
+			}
+		}
+	}
+	return out
 }
 
 // metricParts is one pod's containers as rate parts. ok is false when a container's quantity does not parse.

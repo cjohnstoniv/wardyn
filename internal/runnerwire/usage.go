@@ -103,18 +103,26 @@ func (r SandboxUsageReply) Check(asked []string, now time.Time) (map[string]runn
 }
 
 func (w UsageRefWire) check(now time.Time) (runner.SandboxUsage, error) {
-	if len(w.Parts) > usageMaxParts {
-		return runner.SandboxUsage{}, fmt.Errorf("%d parts for one ref", len(w.Parts))
+	parts := w.Parts
+	u := runner.SandboxUsage{Complete: w.Complete, Reserved: w.Reserved, Parts: make([]runner.UsagePart, 0, min(len(parts), usageMaxParts))}
+	if len(parts) > usageMaxParts {
+		// One oversized ref is cut to the cap and marked incomplete, so it costs the other refs nothing and cannot
+		// raise a peak from part of its instances.
+		parts, u.Complete = parts[:usageMaxParts], false
 	}
-	u := runner.SandboxUsage{Complete: w.Complete, Reserved: w.Reserved, Parts: make([]runner.UsagePart, 0, len(w.Parts))}
-	for _, p := range w.Parts {
+	named := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		if named[p.Instance] {
+			return u, errors.New("an instance named twice in one reading")
+		}
+		named[p.Instance] = true
 		part := runner.UsagePart{Instance: p.Instance, CPUSecondsTotal: p.CPUSecondsTotal, CPUCores: p.CPUCores,
 			Window: time.Duration(p.WindowSeconds * float64(time.Second)), At: p.At, WorkingSetBytes: p.WorkingSetBytes}
 		switch {
 		case p.WindowSeconds < 0 || p.WindowSeconds > 3600:
 			return u, errors.New("a window out of range")
 		case !runusage.ValidPart(part):
-			return u, errors.New("a part with both or neither CPU field, a bad value, or a bad instance key")
+			return u, errors.New("a part with both or neither CPU field, a value out of range, or a bad instance key")
 		case p.WorkingSetBytes > usageMaxWorkingSet:
 			return u, errors.New("a working set above 1 PiB")
 		case p.At.After(now.Add(usageFutureSkew)):

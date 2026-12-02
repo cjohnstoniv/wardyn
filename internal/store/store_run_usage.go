@@ -61,26 +61,31 @@ func (s PG) RunUsageTargets(ctx context.Context, after uuid.UUID, limit int) ([]
 // reports whether it was written. Nothing is written when the run's sandbox_ref is no longer ref (a reassigned run,
 // a cleared ref or another runner's ref), or when the reading's kind does not fit the run's machine_kind: a
 // macos_vm run takes only a well-formed reserved reading and every other run only a measured one, so a runner's
-// flag alone never chooses. final marks a teardown reading. It never touches usage_unobserved.
+// flag alone never chooses. final marks a teardown reading, and it sets the run's final flag only when the reading is
+// usable (runusage.Usable). A run that is observed or final takes no further tick. It never touches usage_unobserved.
 func (s PG) ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runner.SandboxUsage, final bool) (bool, error) {
 	var applied bool
 	err := s.inRunWriteTx(ctx, func(q Querier) error {
 		var (
 			cur, kind   string
 			created     time.Time
+			observed    bool
 			c           runUsageCols
 			countersRaw []byte
 		)
-		err := q.QueryRow(ctx, `SELECT sandbox_ref, created_at, machine_kind, usage_cpu_seconds, usage_peak_memory_bytes,
-			usage_source, usage_sampled_at, usage_final, usage_overflow, usage_counters FROM agent_runs WHERE id = $1 FOR UPDATE`, id).
-			Scan(&cur, &created, &kind, &c.cpu, &c.peak, &c.source, &c.sampledAt, &c.final, &c.overflow, &countersRaw)
+		err := q.QueryRow(ctx, `SELECT sandbox_ref, created_at, machine_kind, usage_observed_at IS NOT NULL, usage_cpu_seconds,
+			usage_peak_memory_bytes, usage_source, usage_sampled_at, usage_final, usage_overflow, usage_counters
+			FROM agent_runs WHERE id = $1 FOR UPDATE`, id).
+			Scan(&cur, &created, &kind, &observed, &c.cpu, &c.peak, &c.source, &c.sampledAt, &c.final, &c.overflow, &countersRaw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("store: lock run usage: %w", err)
 		}
-		if cur != ref {
+		// A run whose usage was observed, or whose final reading is in, is closed: a late tick would make the run's
+		// figures differ from the histograms that already counted it.
+		if cur != ref || observed || (c.final && !final) {
 			return nil
 		}
 		if (types.MachineKind(kind) == types.MachineMacOSVM) != r.Reserved || (r.Reserved && !runusage.ReservedShapeOK(r)) {
@@ -97,10 +102,10 @@ func (s PG) ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runne
 				slog.String("run_id", id.String()), slog.String("first", st.Source), slog.String("now", src))
 		}
 		next := runusage.Apply(st, r, created, s.now(), runusage.SampleInterval)
-		if next.Source == "" {
-			return nil // no usable part and never a reading: the NULLs stay
+		if next.Source == "" || !finiteWithin(next.CPUSeconds, runusage.MaxRunCPUSeconds) {
+			return nil // no usable part and never a reading, or one the run cannot hold: the stored state stays
 		}
-		next.Final = st.Final || final
+		next.Final = st.Final || (final && runusage.Usable(r, s.now()))
 		counters, err := json.Marshal(next.Counters)
 		if err != nil {
 			return fmt.Errorf("store: marshal run usage counters: %w", err)
@@ -194,7 +199,7 @@ func (s PG) ObserveRunUsage(ctx context.Context, id uuid.UUID) (bool, error) {
 // addRunUsageObservation adds one run to the aggregates: its CPU and peak to the histograms of its source, or one
 // unmeasured run when it has no reading, and one partial run when it hit the instance cap.
 func addRunUsageObservation(ctx context.Context, q Querier, class string, c runUsageCols) error {
-	if c.source != nil && c.cpu != nil && c.peak != nil {
+	if c.source != nil && c.cpu != nil && c.peak != nil && finiteWithin(*c.cpu, runusage.MaxRunCPUSeconds) {
 		if err := upsertUsageHistogram(ctx, q, types.RunUsageMetricCPU, class, *c.source, *c.cpu, types.RunUsageCPUBuckets); err != nil {
 			return err
 		}
@@ -210,6 +215,9 @@ func addRunUsageObservation(ctx context.Context, q Querier, class string, c runU
 	return nil
 }
 
+// finiteWithin reports whether v is a number from 0 to limit; NaN and infinity are not.
+func finiteWithin(v, limit float64) bool { return v >= 0 && v <= limit }
+
 func upsertUsageCounter(ctx context.Context, q Querier, metric, class string) error {
 	if _, err := q.Exec(ctx, `INSERT INTO run_usage_aggregates (metric, confinement_class, source, count) VALUES ($1, $2, '', 1)
 		ON CONFLICT (metric, confinement_class, source) DO UPDATE SET count = run_usage_aggregates.count + 1`, metric, class); err != nil {
@@ -218,7 +226,9 @@ func upsertUsageCounter(ctx context.Context, q Querier, metric, class string) er
 	return nil
 }
 
-// upsertUsageHistogram adds one value: count and sum, and one to every bucket whose bound is at or above it.
+// upsertUsageHistogram adds one value: count and sum, and one to every bucket whose bound is at or above it. The sum
+// stops growing past 1e300, far above what accepted readings add up to, so an addition can never leave the range of a
+// double and fail the observation.
 func upsertUsageHistogram(ctx context.Context, q Querier, metric, class, source string, v float64, bounds []float64) error {
 	add := make([]int64, len(bounds))
 	for i, le := range bounds {
@@ -228,7 +238,8 @@ func upsertUsageHistogram(ctx context.Context, q Querier, metric, class, source 
 	}
 	if _, err := q.Exec(ctx, `INSERT INTO run_usage_aggregates AS a (metric, confinement_class, source, count, sum, buckets)
 		VALUES ($1, $2, $3, 1, $4, $5)
-		ON CONFLICT (metric, confinement_class, source) DO UPDATE SET count = a.count + 1, sum = a.sum + EXCLUDED.sum,
+		ON CONFLICT (metric, confinement_class, source) DO UPDATE SET count = a.count + 1,
+			sum = CASE WHEN a.sum > 1e300 THEN a.sum ELSE a.sum + EXCLUDED.sum END,
 			buckets = ARRAY(SELECT COALESCE(x, 0) + COALESCE(y, 0) FROM unnest(a.buckets, EXCLUDED.buckets) WITH ORDINALITY AS t(x, y, n) ORDER BY n)`,
 		metric, class, source, v, add); err != nil {
 		return fmt.Errorf("store: add run usage %s: %w", metric, err)

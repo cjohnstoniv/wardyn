@@ -538,3 +538,83 @@ func TestMigration0457_RunUsage(t *testing.T) {
 		}
 	}
 }
+
+// A reading with a part past the accepted range, or one that would take the run past its range, writes nothing and
+// leaves the run's observation as it was; an ordinary reading and observation of another run still succeed, and the
+// database refuses an infinite figure outright.
+func TestApplyRunUsage_OutOfRangeWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	bad := usageRun(t, pg, types.RunRunning, "")
+	if ok, err := pg.ApplyRunUsage(ctx, bad.ID, usageRef, measuredUsage(usagePart("c1", 1e300, time.Now(), 1<<20)), true); err != nil || ok {
+		t.Fatalf("a part past the range: applied %v, %v; want not applied", ok, err)
+	}
+	if u := readUsage(t, pool, bad.ID); u.cpu != nil || u.source != nil || u.final {
+		t.Errorf("a refused reading wrote %+v", u)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET usage_cpu_seconds = 'Infinity' WHERE id = $1`, bad.ID); err == nil {
+		t.Error("the database accepted an infinite CPU figure")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET usage_cpu_seconds = 1e14, usage_peak_memory_bytes = 1, usage_source = 'cgroup', usage_unobserved = true WHERE id = $1`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetSandboxRef(ctx, bad.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.ObserveRunUsage(ctx, bad.ID); err != nil {
+		t.Fatalf("a stored figure past the range wedged the observation: %v", err)
+	}
+	if n := aggCount(t, pg, types.RunUsageMetricUnmeasured, "CC2", ""); n != 1 {
+		t.Errorf("the out-of-range run counts as unmeasured %d times, want 1", n)
+	}
+	ok := usageRun(t, pg, types.RunRunning, "")
+	if applied, err := pg.ApplyRunUsage(ctx, ok.ID, usageRef, measuredUsage(usagePart("c1", 7, time.Now(), 1<<20)), true); err != nil || !applied {
+		t.Fatalf("an ordinary run after: applied %v, %v", applied, err)
+	}
+}
+
+// An empty or refused teardown reading never makes an earlier reading final; a valid one does. After the run's
+// observation, and after its final reading, a late tick changes nothing, so the run's figures stay those the histograms
+// counted.
+func TestApplyRunUsage_FinalAndLateTick(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	now := time.Now()
+	r := usageRun(t, pg, types.RunRunning, "")
+	if _, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, measuredUsage(usagePart("c1", 4, now.Add(-time.Minute), 1<<20)), false); err != nil {
+		t.Fatal(err)
+	}
+	for name, empty := range map[string]runner.SandboxUsage{
+		"no parts":     measuredUsage(),
+		"refused part": measuredUsage(usagePart("a b", 9, now, 1<<30)),
+	} {
+		if _, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, empty, true); err != nil {
+			t.Fatal(name, err)
+		}
+		if u := readUsage(t, pool, r.ID); u.final || u.cpu == nil || *u.cpu != 4 {
+			t.Errorf("%s: after an unusable teardown read = %+v, want cpu 4 and not final", name, u)
+		}
+	}
+	if ok, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, measuredUsage(usagePart("c1", 6, now, 2<<20)), true); err != nil || !ok {
+		t.Fatalf("the valid teardown read: %v, %v", ok, err)
+	}
+	if ok, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, measuredUsage(usagePart("c1", 8, now.Add(time.Second), 9<<20)), false); err != nil || ok {
+		t.Errorf("a tick after the final reading: applied %v, %v; want not applied", ok, err)
+	}
+	if took, err := pg.ObserveRunUsage(ctx, r.ID); err != nil || !took {
+		t.Fatal(took, err)
+	}
+	// The ref is still held, so only the observed fence stops this.
+	if ok, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, measuredUsage(usagePart("c1", 99, now.Add(2*time.Second), 9<<20)), true); err != nil || ok {
+		t.Errorf("a reading after the observation: applied %v, %v; want not applied", ok, err)
+	}
+	u := readUsage(t, pool, r.ID)
+	if u.cpu == nil || *u.cpu != 6 || u.peak == nil || *u.peak != 2<<20 || !u.final {
+		t.Errorf("the run's figures = %+v, want cpu 6, peak 2 MiB, final", u)
+	}
+	if n := aggCount(t, pg, types.RunUsageMetricCPU, "CC2", types.RunUsageSourceCgroup); n != 1 {
+		t.Errorf("histogram count = %d, want 1: the one observation", n)
+	}
+}

@@ -139,3 +139,40 @@ func TestPodLabels_ConfinementClass(t *testing.T) {
 		t.Error("a value outside CC1 to CC3 was written")
 	}
 }
+
+// TestSampleUsage_MissingContainerIncomplete: a pod whose status shows a second container running, an extra or an
+// ephemeral one, but whose metrics name only one, is an incomplete reading; the same pod with both reported is complete.
+func TestSampleUsage_MissingContainerIncomplete(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	run := uuid.New()
+	name := agentPodName(run)
+	running := corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
+	main, extra, dbg := running, running, running
+	main.Name, extra.Name, dbg.Name = "c", "extra", "debugger"
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, Labels: wardynLabels(run, componentAgent, nil)},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{main, extra}, EphemeralContainerStatuses: []corev1.ContainerStatus{dbg}}}
+	if _, err := cs.CoreV1().Pods(testNamespace).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	d.metricsRead = func(_ context.Context, ns, _ string) ([]byte, error) {
+		return metricsList(nsMetric(ns, name, time.Second, "500m", "10Mi")), nil
+	}
+	got, err := d.SampleUsage(context.Background(), []string{name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := got[name]; u.Complete || len(u.Parts) != 1 {
+		t.Errorf("reading = %+v, want one part and Complete false (two running containers have no metric)", u)
+	}
+	all := fmt.Sprintf(`{"metadata":{"name":%q,"namespace":%q},"timestamp":%q,"window":"15s","containers":[`+
+		`{"name":"c","usage":{"cpu":"1","memory":"1Mi"}},{"name":"extra","usage":{"cpu":"1","memory":"1Mi"}},{"name":"debugger","usage":{"cpu":"1","memory":"1Mi"}}]}`,
+		name, testNamespace, time.Now().Add(-time.Second).UTC().Format(time.RFC3339))
+	d.metricsRead = func(context.Context, string, string) ([]byte, error) { return metricsList(all), nil }
+	got, err = d.SampleUsage(context.Background(), []string{name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := got[name]; !u.Complete || len(u.Parts) != 3 {
+		t.Errorf("reading = %+v, want three parts and Complete", u)
+	}
+}
