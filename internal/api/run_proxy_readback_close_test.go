@@ -139,7 +139,7 @@ func (s *pausesFailOnceStore) RunRecoveryLineage(context.Context, uuid.UUID) (st
 	return store.TokenLineage{}, nil
 }
 
-func (s *pausesFailOnceStore) StampRunTokenRecovered(context.Context, uuid.UUID, string, string) (bool, error) {
+func (s *pausesFailOnceStore) StampRunTokenRecovered(context.Context, uuid.UUID, string, string, []byte) (bool, error) {
 	return false, nil
 }
 

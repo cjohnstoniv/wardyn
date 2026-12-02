@@ -26,7 +26,8 @@ func (b *Broker) discardMinted(ctx context.Context, runID, grantID uuid.UUID, m 
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refRevokeTimeout)
 	defer cancel()
 	if err := b.github.Revoke(rctx, m.Token); err != nil {
+		class, status := githubErrClass(err)
 		slog.WarnContext(ctx, "broker: discarded github token could not be revoked; it stays live until GitHub expires it",
-			"run_id", runID, "grant_id", grantID, "jti", m.JTI, "err", err)
+			"run_id", runID, "grant_id", grantID, "jti", m.JTI, "class", class, "status", status)
 	}
 }

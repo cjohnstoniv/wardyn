@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -451,6 +452,44 @@ func isStaleInstallation(err error) bool {
 	default:
 		return false
 	}
+}
+
+// githubErrClass names a failed GitHub call for a log line by its kind alone, one of a closed set, with GitHub's answer
+// status (0 when none came back), as listCredErrClass names a secret store's. GitHub's message and errors, and any
+// body a proxy in the way answered with, are the provider's own text and can echo what the call carried, so a log
+// line takes these two and never err itself.
+func githubErrClass(err error) (class string, status int) {
+	var (
+		ghErr    *gh.ErrorResponse
+		rateErr  *gh.RateLimitError
+		abuseErr *gh.AbuseRateLimitError
+		netErr   net.Error
+	)
+	switch {
+	case errors.As(err, &rateErr):
+		return "github_rate_limited", respStatus(rateErr.Response)
+	case errors.As(err, &abuseErr):
+		return "github_secondary_rate_limited", respStatus(abuseErr.Response)
+	case errors.As(err, &ghErr):
+		return "github_status", respStatus(ghErr.Response)
+	case errors.Is(err, errGitHubRedirect):
+		return "redirect_refused", 0
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", 0
+	case errors.Is(err, context.Canceled):
+		return "canceled", 0
+	case errors.As(err, &netErr):
+		return "transport", 0
+	}
+	return "other", 0
+}
+
+// respStatus is r's status code, 0 for no response.
+func respStatus(r *http.Response) int {
+	if r == nil {
+		return 0
+	}
+	return r.StatusCode
 }
 
 // splitRepos validates "owner/name" form (exactly two segments; a GitHub repo

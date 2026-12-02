@@ -74,6 +74,20 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Saving an organisation's MCP server that starts from a command no longer rewrites its sandbox policy when the policy was not edited. A save of another field, such as the description, sends the stored policy back exactly, and an edit of the policy changes only the fields edited, so denied domains, host rules, the confinement class, a narrower host set and a method the editor does not show (such as HEAD) stay as they were. Under Its own policy, removing a declared host never grants another declared host the policy left out.
 - The sandbox policy of an MCP server that starts from a command now needs at least one method under Narrower than the run and Its own policy. With every method cleared, the Add an MCP server dialog and the organisation's component editor say "Pick at least one method." and do not save, because no methods would have been stored as every method (or, under Narrower, the run's). A Narrower policy stored with an empty method list, which the server refuses, opens the same way until a method is picked.
 - A template saved from the AI composer can be saved again in the same session. The next save names the revision the first one made, so it no longer conflicts with the session's own save, and a new template's next save updates the template the first save made instead of making another. A save by someone else in between still conflicts. The first save of a new template ties the session to the template it made, so the second save's audit row still names the session it was drafted in.
+- A run's proxy whose run token recovery answer was lost on the way back no longer asks forever with a token the
+  recovery already retired. The proxy now sends a recovery key it keeps in memory only, and the server stores the
+  answer sealed under that key. The same proxy asking again with the same expired token and key gets the same token
+  back while it is still the run's current token, the identity provider still accepts it (its own expiry and
+  revocation), and, for a service identity's run, the service is not retired and still has the sponsor that token
+  names. Nothing is minted or stamped again, and the ask is
+  audited as `run.token.recover.replay` beside the one `run.token.recover` row. Anyone holding only the expired token
+  is still refused `token_lineage_retired`, and so is a proxy from before this release, which sends no key. Migration
+  `0463_agent_runs_token_recovery_seal` adds the column that holds the sealed answer. The proxy's renew and recover
+  requests no longer follow an HTTP redirect, so the key never reaches another origin.
+- The broker's log lines for a GitHub token it could not hand back, by the hand-back worker or after a failed mint,
+  no longer carry GitHub's error text or a body a proxy on the way answered with. They name the failure by a fixed
+  class (`github_status`, `github_rate_limited`, `github_secondary_rate_limited`, `redirect_refused`, `timeout`,
+  `canceled`, `transport` or `other`) and GitHub's HTTP status.
 
 ### Before you upgrade
 

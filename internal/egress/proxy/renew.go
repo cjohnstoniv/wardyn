@@ -31,10 +31,13 @@ type tokenSource struct {
 	atMs int64
 	// nudge carries a request to renew sooner than the timed loop would; wake fills it, the plain loop drains it.
 	nudge chan struct{}
+	// recoveryKey is this proxy's recovery key (identity.RecoveryKeyHeader), drawn once and kept in memory only: a
+	// recovery whose answer is lost is taken back by asking again with it. Fixed for the source's life.
+	recoveryKey string
 }
 
 func newTokenSource(tok string) *tokenSource {
-	return &tokenSource{tok: tok, atMs: time.Now().UnixMilli(), nudge: make(chan struct{}, 1)}
+	return &tokenSource{tok: tok, atMs: time.Now().UnixMilli(), nudge: make(chan struct{}, 1), recoveryKey: identity.NewRecoveryKey()}
 }
 
 // wake asks the renew loop to try soon without blocking; a nil source or channel does nothing.
@@ -247,7 +250,7 @@ func runTokenRenewerGated(ctx context.Context, ts *tokenSource, base string, cli
 		rctx, cancel := context.WithTimeout(ctx, timeout)
 		var next time.Duration
 		if recovering {
-			tok, exp, err := recoverToken(rctx, base, ts.Get(), client)
+			tok, exp, err := recoverToken(rctx, base, ts.Get(), ts.recoveryKey, client)
 			cancel()
 			var stop bool
 			if next, stop = recoverAnswer(ctx, ts, g, sent, tok, err, tune); stop {
@@ -389,18 +392,25 @@ func (g *lapseGate) refuseIfClosed(cause string) {
 // plus its expiry. Any non-200 becomes a *renewStatusError carrying status, so the caller can tell a
 // permanent refusal from a blip.
 func renewToken(ctx context.Context, base, token string, client *http.Client) (string, time.Time, error) {
-	return tokenDoor(ctx, base, "/api/v1/internal/token/renew", token, client)
+	return tokenDoor(ctx, base, "/api/v1/internal/token/renew", token, "", client)
 }
 
-// tokenDoor POSTs path (the renew or the recover door) with token and returns the fresh token plus its
-// expiry; any non-200 is a *renewStatusError.
-func tokenDoor(ctx context.Context, base, path, token string, client *http.Client) (string, time.Time, error) {
+// tokenDoor POSTs path (the renew or the recover door) with token, and recoveryKey in identity.RecoveryKeyHeader
+// when it is set, and returns the fresh token plus its expiry; any non-200 is a *renewStatusError. It never follows a
+// redirect: net/http copies custom headers to the redirect's target, so the recovery key could reach another origin,
+// and a 3xx is answered as any other non-200. client's transport and timeout are kept.
+func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, client *http.Client) (string, time.Time, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlPlaneEndpoint(base, path), nil)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := client.Do(req)
+	if recoveryKey != "" {
+		req.Header.Set(identity.RecoveryKeyHeader, recoveryKey)
+	}
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("renew request: %w", err)
 	}
