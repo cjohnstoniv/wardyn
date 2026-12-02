@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -36,6 +37,7 @@ const (
 	sensorRunDirName    = "wardyn-sensor"
 	sensorProbeDeadline = 20 * time.Second
 	sensorProbePoll     = 200 * time.Millisecond
+	sensorProbeEvery    = time.Second
 	sensorTmpfsOptions  = "mode=0700,uid=0,gid=0,size=32m"
 )
 
@@ -70,12 +72,13 @@ func (s *Server) startGuestSensor(in Init) (state, reason string) {
 	if err := writeSensorToken(run, in.GuestSensor.Token); err != nil {
 		return GuestSensorFailed, sensorDirUnsafe
 	}
+	started := time.Now()
 	sp, err := startSensorProcesses(dir, run, endpoint)
 	if err != nil {
 		slog.Error("wardyn-guest-agent: the guest sensor did not start", "err", err)
 		return GuestSensorFailed, sensorStartFailed
 	}
-	if reason := sp.probe(run, groundtruth.GuestProbe(in.GuestSensor.Token)); reason != "" {
+	if reason := sp.probe(run, groundtruth.GuestProbe(in.GuestSensor.Token), started.Add(sensorProbeDeadline)); reason != "" {
 		sp.stop()
 		return GuestSensorFailed, reason
 	}
@@ -151,16 +154,25 @@ func writeSensorToken(dir, token string) error {
 	return f.Close()
 }
 
-// sensorProcs are the two processes of the sensor: Tetragon and the ingest that tails its export.
+// setOOMScoreAdj protects pid from the OOM killer. A variable so a test can run without the privilege.
+var setOOMScoreAdj = func(pid int) error {
+	return os.WriteFile("/proc/"+strconv.Itoa(pid)+"/oom_score_adj", []byte("-1000"), 0o644)
+}
+
+// sensorProcs are the two processes of the sensor: Tetragon and the ingest that tails its export. Both are started
+// before either is watched, so a watcher never reads a sibling that is still starting, and each child is waited on
+// exactly once: by its watcher, or by abortStart when the start fails.
 type sensorProcs struct {
-	cmds     [2]*exec.Cmd
-	exited   chan struct{} // closed when either exits
-	stopping atomic.Bool   // a deliberate stop is not logged as the sensor stopping
+	cmds       [2]*exec.Cmd
+	exited     chan struct{} // closed once, when either exits
+	exitedOnce sync.Once
+	watchers   sync.WaitGroup // the watchers still running; a test waits on it
+	stopping   atomic.Bool    // a deliberate stop is not logged as the sensor stopping
 }
 
 // startSensorProcesses starts Tetragon, then the ingest, both as root with the guest journal for their output, sets
 // each one's OOM score to -1000 (otherwise the agent could make the OOM killer stop the sensor without any
-// privilege) and supervises them.
+// privilege) and supervises them. A failure kills and reaps whatever started, before any watcher exists.
 func startSensorProcesses(dir, run, endpoint string) (*sensorProcs, error) {
 	tetragon := exec.Command(filepath.Join(dir, "tetragon"), "--bpf-lib", filepath.Join(dir, "bpf")+"/",
 		"--tracing-policy-dir", filepath.Join(dir, "policies"),
@@ -175,55 +187,76 @@ func startSensorProcesses(dir, run, endpoint string) (*sensorProcs, error) {
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := c.Start(); err != nil {
-			sp.stop()
+			sp.abortStart(i)
 			return nil, fmt.Errorf("start %s: %w", filepath.Base(c.Path), err)
 		}
-		if err := os.WriteFile("/proc/"+strconv.Itoa(c.Process.Pid)+"/oom_score_adj", []byte("-1000"), 0o644); err != nil {
-			sp.stop()
+		if err := setOOMScoreAdj(c.Process.Pid); err != nil {
+			sp.abortStart(i + 1)
 			return nil, fmt.Errorf("protect %s from the OOM killer: %w", filepath.Base(c.Path), err)
 		}
+	}
+	sp.watchers.Add(len(sp.cmds))
+	for i := range sp.cmds {
 		go sp.watch(i)
 	}
 	return sp, nil
 }
 
+// abortStart kills and reaps the first n commands, which started but have no watcher.
+func (sp *sensorProcs) abortStart(n int) {
+	for _, c := range sp.cmds[:n] {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+	}
+}
+
 // watch waits on process i. When it exits it kills the other and logs it, so a stopped sensor is never quiet in the
 // guest journal. A deliberate stop is not logged.
 func (sp *sensorProcs) watch(i int) {
+	defer sp.watchers.Done()
 	err := sp.cmds[i].Wait()
 	if !sp.stopping.Load() {
 		slog.Error("wardyn-guest-agent: the guest sensor stopped", "process", filepath.Base(sp.cmds[i].Path), "exit", fmt.Sprint(err))
 	}
 	sp.stop()
-	select {
-	case <-sp.exited:
-	default:
-		close(sp.exited)
-	}
+	sp.exitedOnce.Do(func() { close(sp.exited) })
 }
 
-// stop kills both processes. It is safe to call from either watcher and more than once.
+// stop kills both processes. It only signals: each watcher reaps its own. It is safe from either watcher, from the
+// probe, and more than once.
 func (sp *sensorProcs) stop() {
 	sp.stopping.Store(true)
 	for _, c := range sp.cmds {
-		if c != nil && c.Process != nil {
-			_ = c.Process.Kill()
-		}
+		_ = c.Process.Kill()
 	}
 }
 
-// probe execs the token-bound probe as root, then waits for the ingest to say Wardyn committed it (the delivered
-// file), up to sensorProbeDeadline. It answers "" for delivered, else probe_not_seen when the export lacks the
-// probe and not_delivered when the export has it.
-func (sp *sensorProcs) probe(run, probe string) string {
-	_ = exec.Command("/bin/sh", "-c", ": "+probe).Run()
-	deadline := time.Now().Add(sensorProbeDeadline)
+// probe drives the token-bound probe until the ingest says Wardyn committed it (the delivered file), within one
+// deadline that began when the sensor started. It answers "" for delivered, else probe_not_seen when the export
+// lacks the probe and not_delivered when the export has it.
+func (sp *sensorProcs) probe(run, probe string, deadline time.Time) string {
+	return probeUntil(run, probe, deadline, sp.exited, func() { _ = exec.Command("/bin/sh", "-c", ": "+probe).Run() })
+}
+
+// probeUntil execs the probe as root through runProbe, at most once a second and only until Tetragon's export holds
+// it: Tetragon may not have attached when the first exec ran, so a missed exec is repeated, and a seen one never is,
+// so the control audit gets no duplicate. It returns as probe does.
+func probeUntil(run, probe string, deadline time.Time, exited <-chan struct{}, runProbe func()) string {
+	var lastExec time.Time
+	seen := false
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(filepath.Join(run, "delivered")); err == nil {
 			return ""
 		}
+		if !seen && exportHolds(run, probe) {
+			seen = true
+		}
+		if !seen && time.Since(lastExec) >= sensorProbeEvery {
+			runProbe()
+			lastExec = time.Now()
+		}
 		select {
-		case <-sp.exited:
+		case <-exited:
 			return probeReason(run, probe)
 		case <-time.After(sensorProbePoll):
 		}
@@ -231,8 +264,14 @@ func (sp *sensorProcs) probe(run, probe string) string {
 	return probeReason(run, probe)
 }
 
+// exportHolds reports whether Tetragon's export holds the probe.
+func exportHolds(run, probe string) bool {
+	b, err := os.ReadFile(filepath.Join(run, "export.log"))
+	return err == nil && bytes.Contains(b, []byte(probe))
+}
+
 func probeReason(run, probe string) string {
-	if b, err := os.ReadFile(filepath.Join(run, "export.log")); err == nil && bytes.Contains(b, []byte(probe)) {
+	if exportHolds(run, probe) {
 		return sensorNotDelivered
 	}
 	return sensorProbeNotSeen
