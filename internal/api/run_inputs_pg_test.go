@@ -622,6 +622,33 @@ func TestDeleteSpentRunInputs(t *testing.T) {
 	}
 }
 
+// A sweep that cannot take every spent input takes the oldest upload first, so a backlog clears in the order it grew.
+func TestDeleteSpentRunInputs_OldestFirst(t *testing.T) {
+	e := newInputsEnv(t, true)
+	ctx := context.Background()
+	var ids []uuid.UUID
+	for _, name := range []string{"first", "second"} {
+		in, err := e.pg.InsertRunInput(ctx, store.RunInput{Owner: "tester", Name: name, Size: 1, SHA256: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour)}, []byte("x"), 32, 64<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, in.ID)
+	}
+	// The older upload is the second inserted: the sweep must go by age, not by insertion.
+	if _, err := e.pool.Exec(ctx, `UPDATE run_inputs SET expires_at = now() - interval '1 minute', created_at = now() - interval '2 hours' WHERE id = $1`, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE run_inputs SET expires_at = now() - interval '1 minute', created_at = now() - interval '1 hour' WHERE id = $1`, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if unbound, _, err := e.pg.DeleteSpentRunInputs(ctx, 1); err != nil || unbound != 1 {
+		t.Fatalf("DeleteSpentRunInputs(1) = %d, %v; want 1", unbound, err)
+	}
+	if e.count(`SELECT count(*) FROM run_inputs WHERE id = $1`, ids[1]) != 0 || e.count(`SELECT count(*) FROM run_inputs WHERE id = $1`, ids[0]) != 1 {
+		t.Error("the sweep took the newer upload first")
+	}
+}
+
 func TestRunInputs_DeletedWithRunAndPerson(t *testing.T) {
 	e := newInputsEnv(t, true)
 	ctx := context.Background()

@@ -159,7 +159,7 @@ func (s PG) DeleteSpentRunInputs(ctx context.Context, limit int) (unbound, bound
 		WITH spent AS (
 			SELECT i.id FROM run_inputs i LEFT JOIN agent_runs r ON r.id = i.run_id
 			 WHERE (i.run_id IS NULL AND i.expires_at <= now()) OR (i.run_id IS NOT NULL AND r.state = ANY($2))
-			 LIMIT $1 FOR UPDATE OF i SKIP LOCKED),
+			 ORDER BY i.created_at, i.id LIMIT $1 FOR UPDATE OF i SKIP LOCKED),
 		gone AS (DELETE FROM run_inputs WHERE id IN (SELECT id FROM spent) RETURNING run_id)
 		SELECT count(*) FILTER (WHERE run_id IS NULL), count(*) FILTER (WHERE run_id IS NOT NULL) FROM gone`,
 		limit, retentionTerminalStates).Scan(&unbound, &bound)
