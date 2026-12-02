@@ -178,6 +178,7 @@ processors:
 - Each call span says who saw it in `wardyn.evidence_source`: `wardyn` when the organisation's own proxy or engine did, `runner_asserted` when a runner reported it.
 - A row whose run's trace id could not be read at that moment keeps its log record, with no trace or span id, and gets no span; it is never placed in the caller's trace.
 - Runs on runners get call spans when the runner, its proxy image and the organisation are all this release or newer. Their call spans and rows say `evidence_source` `runner_asserted`: the runner reported them, and nobody else can check them. A runner that cannot take them runs the call unchanged, with no call span.
+- On a runner that takes call spans, a request whose method is over 64 bytes or whose host is over 253 is refused with `414` `audit_record_too_large` before it is sent. Its call record could not keep them whole.
 - When the runner or the organisation is 0.11.0-rc.11, a traced run on a runner gets its trace, its run span and its decision rows. It gets no call spans and no `span_id`, and its requests keep the sandbox's own trace headers. A runner older than that refuses a traced run, as above.
 
 ### Resource, trace ids and samplers

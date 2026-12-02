@@ -458,24 +458,28 @@ func TestRunnerTrace_LocalAPIReservesNoCallRoom(t *testing.T) {
 	}
 }
 
-// The largest call record the proxy writes (every string at its cap, every byte escaped six-fold) fits its
-// reservation as the runner's sink frames it. Caps: a host is a DNS name (253 bytes: a sent call's host resolved),
-// the model, tool and usage strings are cut as the proxy cuts them, and the method and rule source are generous
-// bounds for the tokens the proxy routes.
+// The largest call record a holder can make, fed every string far over its bound with every byte escaped to six,
+// marshals under spoolCallRecordBytes: the holder cuts each copy, so no row a request writes can outgrow the room
+// admission reserved.
 func TestRunnerTrace_LargestCallRecordFits(t *testing.T) {
 	long := strings.Repeat("\x01", 4096)
-	cut := func(n int) string { return long[:n] }
 	at := time.Unix(1<<33, 999999999).UTC()
 	most := int64(1<<63 - 1)
-	d := egress.DecisionLog{
-		Request: egress.Request{AuditReservation: uuid.New(), RunID: uuid.New(), Host: cut(253), Port: 65535, Method: cut(64),
-			Time: at, Relayed: true},
-		Decision: egress.CallEnded, RuleSource: cut(128), SpanID: runnerTestSpanID,
-		Call: &egress.CallEnd{SpanID: runnerTestSpanID, Context: egress.CallContextMalformed, StartedAt: at, SentAt: at, AnsweredAt: &at,
-			EndedAt: at, Status: 599, Ending: egress.CallEndingComplete, Stream: true,
-			RequestModel: cut(usageFieldBytes), Tool: cut(usageFieldBytes),
-			Usage: &egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: cut(253), Model: cut(usageFieldBytes),
-				Input: most, Output: most, CacheRead: most, CacheWrite: most, Reasoning: most, State: "partial", Reason: cut(64)}},
+	c := egress.NewCallSpan(at, uuid.New())
+	c.Prepare(runnerTestSpanID, egress.CallContextMalformed)
+	c.Sent(at)
+	c.Answered(at, 599, true, true)
+	c.NoteModel(long, true)
+	c.NoteTool(long)
+	c.NoteRow(&egress.DecisionLog{Request: egress.Request{Host: long, Port: 65535, Method: long}, Decision: egress.Allow, RuleSource: long})
+	c.NoteRow(&egress.DecisionLog{Decision: egress.Allow, Usage: &egress.ModelUsage{CallID: uuid.New(), Vendor: long, Host: long, Model: long,
+		Input: most, Output: most, CacheRead: most, CacheWrite: most, Reasoning: most, State: long, Reason: long}})
+	d, ok := c.End(uuid.New(), true, at)
+	if !ok {
+		t.Fatal("no call record")
+	}
+	if len(d.Request.Method) != egress.CallMethodBytes || len(d.Request.Host) != egress.CallHostBytes {
+		t.Fatalf("method %d bytes, host %d; want each cut to its bound", len(d.Request.Method), len(d.Request.Host))
 	}
 	body, err := json.Marshal(RecordBody{Admitted: true, Epoch: uuid.New(), Activity: true, V: 2, Decision: d})
 	if err != nil {
@@ -484,6 +488,7 @@ func TestRunnerTrace_LargestCallRecordFits(t *testing.T) {
 	if n := len(body); n > spoolCallRecordBytes {
 		t.Fatalf("the largest call record takes %d bytes, over its reservation %d", n, spoolCallRecordBytes)
 	}
+	t.Logf("largest call record: %d of %d bytes", len(body), spoolCallRecordBytes)
 }
 
 // A local spool never takes call records, whatever the run's config says.

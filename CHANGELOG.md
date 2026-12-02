@@ -23,8 +23,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   `span_id` as a run on the server, marked `evidence_source` `runner_asserted`, once the organisation, the runner
   and its proxy image are all this release. The organisation asks for them only from a runner whose caps say it
   keeps them, and the proxy starts them only while the runner's accept says it keeps them and its organisation
-  stores them. Admission reserves room for the call record of each request that can be sent upstream. A runner that
-  cannot take them runs the call unchanged, with no call span. See
+  stores them. Admission reserves room for the call record of each request that can be sent upstream, and refuses
+  such a request with `414` `audit_record_too_large` before it is sent when its method is longer than 64 bytes or its
+  host longer than 253. A runner that cannot take them runs the call unchanged, with no call span. See
   [Call spans](docs/operations/monitoring.md#call-spans).
 
 ### Before you upgrade
