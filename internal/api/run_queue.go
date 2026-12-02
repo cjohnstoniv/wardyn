@@ -383,6 +383,8 @@ func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName s
 		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonStale, Name: poolName})
 	case errors.Is(err, store.ErrPortalRevoked):
 		writePortalRevoked(w)
+	case errors.Is(err, store.ErrRunInputUnavailable):
+		writeRunInputUnavailable(w)
 	case errors.Is(err, store.ErrRunCreateKeySuperseded):
 		writeRunCreateKeyInFlight(w)
 	case err != nil:
@@ -597,7 +599,7 @@ func (s *Server) auditQueuedCreate(ctx context.Context, q queuedCreate, created 
 	stampIdempotencyKey(ctx, createData)
 	s.recordAudit(ctx, s.auditEvent(&created.ID, q.createdByType, created.CreatedBy, "run.create",
 		created.ID.String(), "success", mustJSON(withRunUserType(ctx, created.UserType, createData))))
-	s.auditRunComponents(ctx, created.ID, q.createdByType, created.CreatedBy, q.f.comps)
+	s.auditRunCreated(ctx, created, q.createdByType, created.CreatedBy, q.f.comps)
 }
 
 // warnings are the 201's advisories for a waiting launch: the ones create would carry that do not

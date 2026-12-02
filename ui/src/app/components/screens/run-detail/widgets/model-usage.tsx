@@ -42,6 +42,26 @@ type UsageState =
   | { kind: "error" };
 
 const count = (n: number) => n.toLocaleString("en-US");
+// How many templates the paragraph names; the API's "other" bucket is never shown as a route.
+const MAX_ROUTES = 3;
+const OTHER = "other";
+
+// The run's templates, like ones combined across model rows, most calls first (ties by template); the calls on
+// the rest, the hidden named templates and "other", are one count.
+function routesNotRead(data: ModelUsage): { shown: [string, number][]; more: number } {
+  const named = new Map<string, number>();
+  let other = 0;
+  for (const m of data.by_model)
+    for (const [t, n] of Object.entries(m.uncounted_url_templates ?? {})) {
+      if (n <= 0) continue;
+      if (t === OTHER) other += n;
+      else named.set(t, (named.get(t) ?? 0) + n);
+    }
+  const sorted = [...named.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const shown = sorted.slice(0, MAX_ROUTES);
+  return { shown, more: sorted.slice(MAX_ROUTES).reduce((s, [, n]) => s + n, other) };
+}
+
 const countedCalls = (m: { calls: number; uncounted_calls: number }) => m.calls - m.uncounted_calls;
 
 // A server with no model-usage route answers a bare 404 (no envelope) or 501 (no store for it); a 404 that
@@ -247,6 +267,7 @@ function Notes({ data }: { data: ModelUsage }) {
   const reasons: Record<string, number> = {};
   for (const m of data.by_model) for (const [code, n] of Object.entries(m.uncounted_reasons ?? {})) reasons[code] = (reasons[code] ?? 0) + n;
   const why = MODEL_USAGE.uncountedWhy(reasons, totals.uncounted_calls);
+  const routes = routesNotRead(data);
   if (totals.uncounted_calls <= 0 && totals.partial_calls <= 0 && data.opaque_tunnels <= 0) return null;
   return (
     <div className="mt-2.5 flex flex-col gap-1.5 border-t border-border pt-2 text-xs leading-snug text-muted-foreground">
@@ -254,6 +275,12 @@ function Notes({ data }: { data: ModelUsage }) {
         <p>
           <b className="font-semibold text-foreground">{MODEL_USAGE.uncountedHead(totals.uncounted_calls)}</b>
           {why && ` ${why}`}
+        </p>
+      )}
+      {totals.uncounted_calls > 0 && routes.shown.length > 0 && (
+        <p className="break-words font-mono">
+          {MODEL_USAGE.routesHead}{" "}
+          {[...routes.shown.map(([t, n]) => MODEL_USAGE.routeEntry(t, n)), ...(routes.more > 0 ? [MODEL_USAGE.routesMore(routes.more)] : [])].join(", ")}
         </p>
       )}
       {totals.partial_calls > 0 && (

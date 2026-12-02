@@ -30,11 +30,18 @@ var ErrRunOutputErased = errors.New("store: the run's output was erased")
 // RunOutput is one row of run_outputs. CapturedAt is nil while the row is
 // pending (a capture is owed); MaskScope is "" when the row carries none.
 type RunOutput struct {
-	RunID      uuid.UUID
-	Output     []byte
+	RunID  uuid.UUID
+	Output []byte
+	// OutputLen is the stored output's length in bytes, set by every read; GetRunOutputMeta leaves Output nil.
+	OutputLen  int
 	Truncated  bool
 	Incomplete bool
 	CaptureGap bool
+	// CaptureGen and TotalBytes name the capture a stdout row came from and the masked bytes it held in all, so
+	// Output is that capture's [TotalBytes-len(Output), TotalBytes). Both nil when no offsets are known: a
+	// SaveFinalRunOutput caller proposes them and the store keeps them only for the run's current generation.
+	CaptureGen *int64
+	TotalBytes *int64
 	Source     string // "stdout", "pane_snapshot" or "recording"
 	MaskScope  string // "run", "globals_only" or ""
 	CapturedAt *time.Time
@@ -190,17 +197,21 @@ func (s PG) SaveFinalRunOutput(ctx context.Context, o RunOutput) (bool, error) {
 			return err
 		}
 		row := tx.QueryRow(ctx, `
-			INSERT INTO run_outputs (run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at)
-			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), now(), now())
+			INSERT INTO run_outputs (run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at,
+				capture_gen, total_bytes)
+			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), now(), now(),
+				CASE WHEN $8::bigint > 0 AND $8::bigint = (SELECT gen FROM run_output_captures WHERE run_id = $1) THEN $8::bigint END,
+				CASE WHEN $8::bigint > 0 AND $8::bigint = (SELECT gen FROM run_output_captures WHERE run_id = $1) THEN $9::bigint END)
 			ON CONFLICT (run_id) DO UPDATE SET
 				output = EXCLUDED.output, truncated = EXCLUDED.truncated, incomplete = EXCLUDED.incomplete,
 				capture_gap = EXCLUDED.capture_gap, source = EXCLUDED.source, mask_scope = EXCLUDED.mask_scope,
+				capture_gen = EXCLUDED.capture_gen, total_bytes = EXCLUDED.total_bytes,
 				captured_at = GREATEST(EXCLUDED.captured_at, run_outputs.captured_at + interval '1 microsecond'), claimed_at = EXCLUDED.claimed_at
 			WHERE run_outputs.captured_at IS NULL
 			   OR (run_outputs.capture_gap AND run_outputs.source = 'stdout')
 			   OR (run_outputs.source='stdout' AND run_outputs.incomplete AND NOT run_outputs.capture_gap AND EXCLUDED.source='stdout' AND NOT EXCLUDED.incomplete AND NOT EXCLUDED.capture_gap AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope)
 			RETURNING captured_at`,
-			o.RunID, body, o.Truncated, o.Incomplete, o.CaptureGap, o.Source, o.MaskScope)
+			o.RunID, body, o.Truncated, o.Incomplete, o.CaptureGap, o.Source, o.MaskScope, deref(o.CaptureGen), deref(o.TotalBytes))
 		var capturedAt time.Time
 		switch err := row.Scan(&capturedAt); {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -279,6 +290,29 @@ func WithReplacedIncomplete(ctx context.Context) (context.Context, *ReplacedInco
 	return context.WithValue(ctx, replacedIncompleteKey{}, rep), rep
 }
 
+// deref is *p, or 0 for nil: the SQL treats a generation of 0 as none.
+func deref(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// alignGen and alignTotal are a gap row's capture_gen and total_bytes: NULL unless its chunks were aligned.
+func alignGen(a *gapAlign) *int64 {
+	if a == nil {
+		return nil
+	}
+	return &a.Gen
+}
+
+func alignTotal(a *gapAlign) *int64 {
+	if a == nil {
+		return nil
+	}
+	return &a.Total
+}
+
 // GapRow is how SaveGapRunOutput ended.
 type GapRow int
 
@@ -307,7 +341,7 @@ const (
 func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, maskScope string, limit int) (GapRow, error) {
 	res := GapRowNone
 	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
-		body, truncated, found, err := readGapChunks(ctx, tx, runID, mine, limit)
+		body, truncated, found, align, err := readGapChunks(ctx, tx, runID, mine, limit)
 		if err != nil {
 			return err
 		}
@@ -320,12 +354,14 @@ func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine,
 			WHERE run_outputs.captured_at IS NULL`, []any{runID, source}, GapRowEmpty
 		if found {
 			stmt, args, outcome = `
-			INSERT INTO run_outputs (run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at)
-			VALUES ($1, $2, $3, true, true, 'stdout', NULLIF($4, ''), now(), now())
+			INSERT INTO run_outputs (run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at,
+				capture_gen, total_bytes)
+			VALUES ($1, $2, $3, true, true, 'stdout', NULLIF($4, ''), now(), now(), $5, $6)
 			ON CONFLICT (run_id) DO UPDATE SET output = EXCLUDED.output, truncated = EXCLUDED.truncated,
 				incomplete = true, capture_gap = true, source = 'stdout', mask_scope = EXCLUDED.mask_scope,
+				capture_gen = EXCLUDED.capture_gen, total_bytes = EXCLUDED.total_bytes,
 				captured_at = now(), claimed_at = now()
-			WHERE run_outputs.captured_at IS NULL`, []any{runID, body, truncated, maskScope}, GapRowFromChunks
+			WHERE run_outputs.captured_at IS NULL`, []any{runID, body, truncated, maskScope, alignGen(align), alignTotal(align)}, GapRowFromChunks
 		}
 		tag, err := tx.Exec(ctx, stmt, args...)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -357,8 +393,46 @@ func (s PG) MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID, captur
 	return marked, err
 }
 
+// RunOutputRowReader reads a final row without fetching all of its bytes. Optional like RunOutputStore: the api
+// layer type-asserts and falls back to GetRunOutput.
+type RunOutputRowReader interface {
+	// GetRunOutputMeta is GetRunOutput with Output left nil and OutputLen set: the row's metadata and nothing more.
+	GetRunOutputMeta(ctx context.Context, runID uuid.UUID) (o RunOutput, found bool, err error)
+	// ReadRunOutputSlice returns up to limit bytes of the row's Output from byte offset from, taken in the database,
+	// of the row captured at capturedAt. found is false when the row is gone or a later write replaced it.
+	ReadRunOutputSlice(ctx context.Context, runID uuid.UUID, capturedAt time.Time, from, limit int) (b []byte, found bool, err error)
+}
+
+var _ RunOutputRowReader = PG{}
+
 // GetRunOutput — see RunOutputStore.
 func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool, error) {
+	return s.getRunOutput(ctx, runID, true)
+}
+
+// GetRunOutputMeta — see RunOutputRowReader.
+func (s PG) GetRunOutputMeta(ctx context.Context, runID uuid.UUID) (RunOutput, bool, error) {
+	return s.getRunOutput(ctx, runID, false)
+}
+
+// ReadRunOutputSlice — see RunOutputRowReader.
+func (s PG) ReadRunOutputSlice(ctx context.Context, runID uuid.UUID, capturedAt time.Time, from, limit int) ([]byte, bool, error) {
+	var b []byte
+	found := false
+	err := s.runOutputTx(ctx, runID, true, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT COALESCE(substring(output FROM $3::int + 1 FOR $4::int), ''::bytea) FROM run_outputs
+			WHERE run_id = $1 AND captured_at = $2`, runID, capturedAt, from, limit).Scan(&b)
+		found = err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return b, found, err
+}
+
+// getRunOutput reads runID's row, with its bytes or without them.
+func (s PG) getRunOutput(ctx context.Context, runID uuid.UUID, withOutput bool) (RunOutput, bool, error) {
 	var o RunOutput
 	found := false
 	err := s.runOutputTx(ctx, runID, true, func(tx pgx.Tx) error {
@@ -371,9 +445,11 @@ func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool,
 		}
 		var scope *string
 		err := tx.QueryRow(ctx, `
-			SELECT run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at
-			FROM run_outputs WHERE run_id = $1`, runID).
-			Scan(&o.RunID, &o.Output, &o.Truncated, &o.Incomplete, &o.CaptureGap, &o.Source, &scope, &o.CapturedAt, &o.ClaimedAt)
+			SELECT run_id, CASE WHEN $2::bool THEN output END, octet_length(output), truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at,
+				capture_gen, total_bytes
+			FROM run_outputs WHERE run_id = $1`, runID, withOutput).
+			Scan(&o.RunID, &o.Output, &o.OutputLen, &o.Truncated, &o.Incomplete, &o.CaptureGap, &o.Source, &scope, &o.CapturedAt, &o.ClaimedAt,
+				&o.CaptureGen, &o.TotalBytes)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil
@@ -385,7 +461,7 @@ func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool,
 		}
 		// An empty stdout gap on such a run is what a recovery that gave up wrote before it kept the recording as
 		// the gap's source: it reads as the recording gap it stands for.
-		if owed && o.Source == "stdout" && o.CaptureGap && o.CapturedAt != nil && len(o.Output) == 0 {
+		if owed && o.Source == "stdout" && o.CaptureGap && o.CapturedAt != nil && o.OutputLen == 0 {
 			o.Source, o.Incomplete = "recording", true
 		}
 		if o.RecordingErased && o.Source == "recording" {

@@ -19,9 +19,9 @@ import (
 var mcpSandboxRefusedFields = strings.Fields("SigninListen AllowedPeers SelfLapse DecisionSink GitGrants GitPushWithheld PATGrants " +
 	"BrokeredPATGrantIDs ResidentMints ADOGrant AzureGates GitHubAPI AzureARM AWSSigV4 KubeAPI MITMLLM UpstreamProxyURL " +
 	"UpstreamProxyNoProxy InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMUnavailableDetail LocalModels " +
-	"AllowedModels BedrockRoutes ProviderModels GatewayIdentity RunnerLocalModels Unattended CanonicalPushRepos PushHoldRemovals VM " +
+	"AllowedModels BedrockRoutes ProviderModels InferencePaths GatewayIdentity RunnerLocalModels Unattended CanonicalPushRepos PushHoldRemovals VM " +
 	"PortRule EgressCandidate Attribution PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules HarnessCredentials " +
-	"ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage NoNetwork Outage")
+	"ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage NoNetwork Outage GuestSensorToken GuestSensorProxyKey RunInputs Trace")
 
 const mcpRelayDigest = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
 

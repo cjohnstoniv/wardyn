@@ -413,6 +413,12 @@ export interface ProviderServiceGrant {
 }
 
 // One provider. No credential lives here — each person supplies their own.
+// One declared model route (Go: types.ProviderInferencePath). A {name} segment matches any one segment.
+export interface InferencePath {
+  path: string;
+  shape: string;
+}
+
 export interface ModelProvider {
   // The admin's slug ("corp-gateway"), what a run names.
   id: string;
@@ -446,6 +452,10 @@ export interface ModelProvider {
   // calls through the run proxy (a gateway serving /deployments beside /inference). Absent is none; at most 8.
   // Changing them removes everyone's stored credential, as changing base_url does.
   path_prefixes?: string[];
+  // Any kind with a base_url (not Bedrock or Azure): more model routes on base_url's host whose answers the meter
+  // reads, each with the usage shape it is in. The editor lists them for a custom endpoint and an Anthropic or
+  // OpenAI key; other kinds keep what is stored. Absent is none; at most 16.
+  inference_paths?: InferencePath[];
   // bedrock_sso / bedrock_bearer only.
   bedrock?: BedrockSettings;
   // azure_foundry only: the data-plane endpoint and the one route it serves.
@@ -791,6 +801,8 @@ export interface SiteFeatureSwitches {
   preview_urls?: PreviewURLsFeature;
   component_request_rules?: ComponentRequestRulesFeature;
   org_runner_drives?: OrgRunnerDrivesFeature;
+  run_inputs?: RunInputsFeature;
+  run_tracing?: RunTracingFeature;
 }
 
 /** Go: types.OrgSitesFeature (features.org_sites). Sites that group runner pools and drives. */
@@ -857,6 +869,18 @@ export interface ComponentRequestRulesFeature {
 
 /** Go: types.OrgRunnerDrivesFeature (features.org_runner_drives). Drives kept on an organisation Kubernetes runner. */
 export interface OrgRunnerDrivesFeature {
+  /** Absent reads off; only true turns it on. */
+  enabled?: boolean;
+}
+
+/** Go: types.RunInputsFeature (features.run_inputs). Inputs to a run by reference. */
+export interface RunInputsFeature {
+  /** Absent reads off; only true turns it on. */
+  enabled?: boolean;
+}
+
+/** Go: types.RunTracingFeature (features.run_tracing). Each new run gets its own trace. */
+export interface RunTracingFeature {
   /** Absent reads off; only true turns it on. */
   enabled?: boolean;
 }

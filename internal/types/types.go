@@ -383,6 +383,16 @@ type AgentRun struct {
 	// transaction when set. Never on the wire and never read back onto a listed run: the creator reads it by
 	// run id. On a created run it is set only when the store kept it.
 	LaunchIntent json.RawMessage `json:"-"`
+	// InputIDs are the run inputs (features.run_inputs) the create binds to the run in its insert transaction.
+	// Never stored on the row or on the wire, and nil on a run read back: agent_runs.input_count is what lasts.
+	InputIDs []uuid.UUID `json:"-"`
+	// InputCount is agent_runs.input_count as dispatch read it, once, before anything was claimed; never stored or sent.
+	InputCount int `json:"-"`
+	// InputBytes is the inputs' total size, read with InputCount (never stored or sent): it sizes the run's inputs volume.
+	InputBytes int64 `json:"-"`
+	// InputSubstrate is the local substrate the run was placed on before it was claimed, read with InputCount (never
+	// stored or sent): staging compares it with the substrate that holds the sandbox actually created.
+	InputSubstrate string `json:"-"`
 	// CapInputs are what the create decided EndsAt and LifetimeCapAt from, carried to the insert, which decides
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.
@@ -395,6 +405,9 @@ type AgentRun struct {
 	// Model is the model the run picked from its provider's list (ModelProvider.Models) for its own agent, frozen
 	// at create (migration 0456); empty when it picked none and the harness's model applies.
 	Model string `json:"model,omitempty"`
+	// TraceID is a traced run's W3C trace id, 32 lowercase hex digits that wardynd minted once at create
+	// (features.run_tracing); "" for an untraced run.
+	TraceID string `json:"trace_id,omitempty"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.

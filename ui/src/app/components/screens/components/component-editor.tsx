@@ -29,7 +29,7 @@ import { Field } from "../../wardyn/form-primitives";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
 import { Segmented } from "../../wardyn/segmented";
 import { NR_TOOLS } from "../../wardyn/copy/new-run/tools";
-import { McpSandboxPolicy, policyDraftOf, policyOf, widens } from "../new-run-flow/steps/tools/mcp-sandbox-policy";
+import { McpSandboxPolicy, noMethods, policyDraftOf, policyEdit, widens } from "../new-run-flow/steps/tools/mcp-sandbox-policy";
 import {
   audienceEditable,
   sandboxEditable,
@@ -296,8 +296,10 @@ export function ComponentEditor({
   const rulesOn = setup ? setup.features?.component_request_rules === true : null;
   const storedPolicy = component?.definition.mcp?.sandbox?.policy;
   const [policy, setPolicy] = React.useState(() => policyDraftOf(storedPolicy, hostLines(draft.hosts)));
+  // What the policy editor opened with: a save sends only the policy fields changed since.
+  const [openedPolicy] = React.useState(() => ({ draft: policy, hosts: hostLines(draft.hosts) }));
   const hostChoices = headerHostChoices(hostLines(draft.hosts));
-  const canSave = draft.name.trim() !== "" && !saving && !widens(policy);
+  const canSave = draft.name.trim() !== "" && !saving && !widens(policy) && !(sandboxEditable(component) && noMethods(policy));
 
   // Leaving with edits that were not saved asks first; a save closes this dialog (onSaved). Row keys are random, so they are left out.
   const edited = JSON.stringify(
@@ -314,7 +316,7 @@ export function ComponentEditor({
     const id = component?.id ?? newUuid();
     try {
       // The version this editor opened: a row someone saved since is refused, not overwritten.
-      const saved = await api.put(id, { ...withStored(requestOf(draft), component, audience, sandboxEditable(component) ? policyOf(policy, hostLines(draft.hosts)) : undefined), ...(component && { expected_version: component.version }) });
+      const saved = await api.put(id, { ...withStored(requestOf(draft), component, audience, sandboxEditable(component) ? policyEdit(storedPolicy, openedPolicy, policy, hostLines(draft.hosts)) : undefined), ...(component && { expected_version: component.version }) });
       onSaved(id, component === null, saved.warnings ?? []);
     } catch (e) {
       setError(getErrorMessage(e));

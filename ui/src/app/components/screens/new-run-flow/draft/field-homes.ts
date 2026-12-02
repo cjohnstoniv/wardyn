@@ -42,7 +42,7 @@ export const FIELD_HOME: Record<string, FieldHome> = {
   ...homes("document", "ends_after_sec no_end image allowed_image devcontainer_repo devcontainer_ref placement runner_id containers " +
     "policy_id preset preset_version agent task repo workspace_id interactive task_mode interactive_start seed_auto_tools " +
     "tool_approvals integration_id model_provider"),
-  ...homes("excluded", "title description correlation_id mode_contract max_wait_sec start_at start_time_zone policy_overlay local_folder keep_work_folder machine machine_kind gpu macos_base windows_image desktop_window wall_preset model"),
+  ...homes("excluded", "title description correlation_id mode_contract max_wait_sec start_at start_time_zone inputs policy_overlay local_folder keep_work_folder machine machine_kind gpu macos_base windows_image desktop_window wall_preset model"),
   ...homes("review", policy(POLICY_REVIEW)),
   ...homes("document", policy(POLICY_DOCUMENT)),
 };

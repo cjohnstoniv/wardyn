@@ -842,13 +842,14 @@ const (
 
 // GET /runs/{id}/output (run_output.go).
 const (
-	reasonRunOutputTailInvalid = "run_output_tail_invalid" // ?tail= is not a positive number of bytes
-	reasonRunOutputInteractive = "run_output_interactive"  // the run is interactive and has no pane snapshot to serve
-	reasonRunOutputOff         = "run_output_off"          // WARDYN_EXEC_OUTPUT_TAIL=off
-	reasonRunOutputNotKept     = "run_output_not_kept"     // no output is kept for the run (one never captured, or one still being captured)
-	reasonRunOutputExpired     = "run_output_expired"      // the tail outlived WARDYN_EXEC_OUTPUT_TAIL_TTL, or the run ended past WARDYN_RUN_OUTPUT_RETENTION_DAYS
-	reasonRunOutputErased      = "run_output_erased"       // the run's output was erased (404)
-	reasonRunOutputNotCaptured = "run_output_not_captured" // the runner cannot capture a run's output (Kubernetes under the recorder); the recording has it
+	reasonRunOutputTailInvalid   = "run_output_tail_invalid"   // ?tail= is not a positive number of bytes
+	reasonRunOutputCursorInvalid = "run_output_cursor_invalid" // the stream's cursor is not <generation>:<offset>
+	reasonRunOutputInteractive   = "run_output_interactive"    // the run is interactive and has no pane snapshot to serve
+	reasonRunOutputOff           = "run_output_off"            // WARDYN_EXEC_OUTPUT_TAIL=off
+	reasonRunOutputNotKept       = "run_output_not_kept"       // no output is kept for the run (one never captured, or one still being captured)
+	reasonRunOutputExpired       = "run_output_expired"        // the tail outlived WARDYN_EXEC_OUTPUT_TAIL_TTL, or the run ended past WARDYN_RUN_OUTPUT_RETENTION_DAYS
+	reasonRunOutputErased        = "run_output_erased"         // the run's output was erased (404)
+	reasonRunOutputNotCaptured   = "run_output_not_captured"   // the runner cannot capture a run's output (Kubernetes under the recorder); the recording has it
 )
 
 // GET /runs/{id}/sign-in (run_sign_in.go).
@@ -973,3 +974,19 @@ const (
 )
 
 const reasonGPUUnknown = "gpu_unknown" // 400: gpu is not "nvidia" or "render"
+
+// Inputs to a run by reference (run_inputs.go): POST /run-inputs, DELETE /run-inputs/{id} and the create's inputs.
+const (
+	reasonRunInputsOff        = "run_inputs_off"                   // 403 on an upload, 422 on a create or preflight naming inputs: features.run_inputs is off
+	reasonRunInputsDelegated  = "run_inputs_delegated"             // 403: a portal's delegated token cannot give a run inputs
+	reasonRunInputsUnavail    = "run_inputs_unavailable"           // 501: this store keeps no run inputs
+	reasonRunInputEmpty       = "run_input_empty"                  // 400: the upload has no bytes
+	reasonRunInputNameInvalid = "run_input_name_invalid"           // 400: the name is not 1 to 128 of letters, digits, dot, dash and underscore
+	reasonRunInputQuota       = "run_input_quota"                  // 429: the caller already holds the most unbound inputs, in number or bytes
+	reasonRunInputNotFound    = "run_input_not_found"              // 404: no such unbound input of the caller's, or no such input of the run
+	reasonRunInputInvalid     = "run_input_invalid"                // 422: more than 4 inputs, a repeated id, or over 16 MiB in all
+	reasonRunInputUnsupported = "run_input_unsupported"            // 422: inputs reach a background run's task in a container sandbox
+	reasonRunInputsSubstrate  = "run_inputs_substrate_unsupported" // 422: this server's sandboxes are neither Docker nor Kubernetes, so they cannot stage run inputs
+	reasonRunInputUnavailable = "run_input_unavailable"            // 422: an input is not the caller's, is already used by a run, or has expired
+	reasonRunInputNameDup     = "run_input_name_duplicate"         // 422: two named inputs share a name
+)

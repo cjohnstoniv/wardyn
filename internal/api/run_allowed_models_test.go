@@ -437,6 +437,7 @@ func TestRevive_NeedsARunnerThatCarriesItsProxySettings(t *testing.T) {
 		{"host_rules", without, hostRules, "too old for host_rules"},
 		{"no_network", without, runner.ProxyConfig{NoNetwork: true}, "too old for no_network"},
 		{"push_hold_removals", without, runner.ProxyConfig{PushHoldRemovals: true}, "too old for push_hold_removals"},
+		{"inference_paths", without, runner.ProxyConfig{InferencePaths: map[string][]types.ProviderInferencePath{"https://gw.corp.example:443": {{Path: "/a/infer", Shape: "ollama"}}}}, "too old for inference_paths"},
 	} {
 		rerr := proxySettingRunnerRefusal(tc.caps, true, tc.pc)
 		if rerr == nil || rerr.reason != reasonRunnerProxySetting || !strings.Contains(rerr.msg, tc.want) {

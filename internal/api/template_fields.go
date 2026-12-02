@@ -223,6 +223,8 @@ var templateRequestRules = []TemplateFieldRule{
 		"When a run starts is chosen at each launch; a template's runs start when they are launched."),
 	excludedField("start_time_zone", templateExcludeLaunch,
 		"The time zone only means something beside a start time."),
+	excludedField("inputs", templateExcludeLaunch,
+		"Inputs are uploaded and named at each launch, and each belongs to one run."),
 	excludedField("keep_work_folder", templateExcludeLaunch,
 		"Keeping the work folder makes a drive for the person launching, so it is chosen at each launch."),
 	excludedField("machine", templateExcludeLaunch,

@@ -116,7 +116,7 @@ func proxyAnswer(t *testing.T, r runner.Runner, ref, host string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	script := fmt.Sprintf(`printf 'CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n' | nc -w 5 wardyn-proxy 3128; echo %s`, host, host, probeDone)
-	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}, NoStdin: true})
 	if err != nil {
 		t.Fatalf("ExecStream (ask the proxy for %s): %v", host, err)
 	}
@@ -163,7 +163,7 @@ func holdConnection(t *testing.T, r runner.Runner, ref string) *heldConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	h := &heldConn{anchor: time.Now(), gone: make(chan struct{}), failed: make(chan struct{})}
-	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", heldScript}})
+	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", heldScript}, NoStdin: true})
 	if err != nil {
 		cancel()
 		t.Fatalf("ExecStream (hold a connection to the proxy): %v", err)

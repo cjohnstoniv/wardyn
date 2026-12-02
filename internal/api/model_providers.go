@@ -196,6 +196,7 @@ func normalizeModelProviders(p *types.ModelProviders) *types.ModelProviders {
 		normalizeProviderOIDC(mp.OIDC)
 		normalizeProviderHeaders(mp)
 		normalizeProviderPathPrefixes(mp)
+		normalizeProviderInferencePaths(mp)
 		if mp.Kind == types.ModelProviderCustomEndpoint {
 			if mp.Auth == nil {
 				mp.Auth = &types.ProviderAuth{}
@@ -288,10 +289,15 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 		if err := validateProviderAzure(mp, env); err != nil {
 			return nil, err
 		}
+		headersCheck := validateProviderHeaders
+		if env.SkipHeaders {
+			headersCheck = func(types.ModelProvider) error { return nil }
+		}
 		for _, check := range []func(types.ModelProvider) error{
-			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, validateProviderHeaders,
+			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, headersCheck,
 			validateProviderModels,
 			validateProviderPathPrefixes,
+			validateProviderInferencePaths,
 		} {
 			if err := check(mp); err != nil {
 				return nil, err

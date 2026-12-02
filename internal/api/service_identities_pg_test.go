@@ -340,13 +340,14 @@ func TestServiceIdentity_AllowListRouteWalk(t *testing.T) {
 	wantAllowed := []string{
 		"DELETE /api/v1/model-providers/{id}/credential", "GET /api/v1/audit", "GET /api/v1/me", "GET /api/v1/presets",
 		"GET /api/v1/presets/{name}", "GET /api/v1/runs", "GET /api/v1/runs/{id}",
-		"GET /api/v1/runs/{id}/events", "GET /api/v1/runs/{id}/output", "GET /api/v1/setup/status", "GET /api/v1/workspaces",
+		"GET /api/v1/runs/{id}/events", "GET /api/v1/runs/{id}/output", "GET /api/v1/runs/{id}/output/stream", "GET /api/v1/setup/status", "GET /api/v1/workspaces",
 		"PATCH /api/v1/runs/{id}", "POST /api/v1/runs", "POST /api/v1/runs/preflight", "POST /api/v1/runs/{id}/kill",
 		"PUT /api/v1/model-providers/{id}/credential",
 	}
 	wantAllowed = append(wantAllowed, "DELETE /api/v1/workloads/{name}", "GET /api/v1/workloads", "GET /api/v1/workloads/{name}",
 		"POST /api/v1/workloads/{name}/restart", "POST /api/v1/workloads/{name}/preview", "PUT /api/v1/workloads/{name}", "POST /api/v1/templates/import",
-		"PUT /api/v1/workloads/{name}/policy-pin", "DELETE /api/v1/workloads/{name}/policy-pin")
+		"PUT /api/v1/workloads/{name}/policy-pin", "DELETE /api/v1/workloads/{name}/policy-pin",
+		"POST /api/v1/run-inputs", "DELETE /api/v1/run-inputs/{id}")
 	slices.Sort(wantAllowed)
 	if got := slices.Sorted(maps.Keys(serviceAllowed)); !slices.Equal(got, wantAllowed) {
 		t.Errorf("the service allow-list = %v, want exactly %v", got, wantAllowed)

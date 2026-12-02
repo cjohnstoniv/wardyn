@@ -39,7 +39,7 @@ func TestModelUsageForUnitsPG(t *testing.T) {
 	call := func(run uuid.UUID, host, model string, in, out int64, state, reason string) {
 		t.Helper()
 		u := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: host, Model: model, Input: in, Output: out, State: state, Reason: reason}
-		if _, err := pg.InsertModelUsage(ctx, run, u, now, ""); err != nil {
+		if _, err := pg.InsertModelUsage(ctx, run, u, "", now, ""); err != nil {
 			t.Fatalf("insert usage: %v", err)
 		}
 	}
@@ -145,7 +145,7 @@ func TestModelUsageForUnitsPastInt64PG(t *testing.T) {
 	id := persistRun(t, ctx, pool, r).ID
 	for _, in := range []int64{math.MaxInt64, 1} {
 		u := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: "api.anthropic.com", Model: "claude-x", Input: in, Output: 1, State: "counted"}
-		if _, err := pg.InsertModelUsage(ctx, id, u, now, ""); err != nil {
+		if _, err := pg.InsertModelUsage(ctx, id, u, "", now, ""); err != nil {
 			t.Fatalf("insert usage: %v", err)
 		}
 	}

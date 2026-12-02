@@ -171,7 +171,7 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 			return types.AgentRun{}, fmt.Errorf("store: mark a booking whose schedule is gone: %w", err)
 		}
 	}
-	if err := insertRunContainers(ctx, tx, created.ID, containers); err != nil {
+	if err := insertRunChildren(ctx, tx, created.ID, r, containers); err != nil {
 		return types.AgentRun{}, err
 	}
 	created.Containers = containers

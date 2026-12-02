@@ -10,6 +10,7 @@
 
 - Off by default. Tested in CI on kind, Kubernetes v1.30.0 (kind v0.23.0, node image pinned by digest), Calico, with agent-sandbox v1.0.9 by digest, whose API is `v1beta1` (beta). Server mode only.
 - The CI job `conformance-k8s-agent-sandbox` runs twice, at CC1 (runc) and at CC2 (gVisor, a RuntimeClass whose handler is `runsc`), on train pull requests, pull requests into a release branch, and pushes to main only. It is not a required check. Its cluster is its own: this page says nothing about the Kubernetes version of Wardyn's plain `conformance-k8s` job.
+- CC3 is qualified under Kata 3.32 (`kata-qemu`) by the sandbox qualification, `scripts/kind-agent-sandbox-qual.sh` (the `sandbox_qual` run of `lane-check.yml`). It is run by hand, not on pull requests. It runs the same suite and the move cases on a tainted isolated node whose RuntimeClass handler is `kata-qemu`, plus `TestConformanceK8sKata`. Two Kata limits hold (see [Kata (CC3)](#kata-cc3)).
 - The job checks:
   - the plain conformance suite plus the backend's own cases, with the backend on. The job fails unless each backend case it names passes, the keep and warm-pool cases among them;
   - every decision of the two admission policies, on a real API server;
@@ -20,7 +21,6 @@
 - The suite itself runs as the wardynd ServiceAccount, which is bound to cluster-admin. So the chart's Role is not proven end to end.
 - Not tested:
   - a controller rewriting a pod for real (fake clients only);
-  - CC3 under a real Kata runtime (see [Still experimental](#still-experimental));
   - any other controller version.
 
 ## How a run is made
@@ -79,9 +79,13 @@
 > [!IMPORTANT]
 > Boot cannot see which controller release runs. The CRDs carry no release label, and the controller's Deployment is in a namespace Wardyn holds no rights in. Another release that serves the same `v1beta1` schema boots with no warning. The table above is what is supported, not the boot check.
 
+## Kata (CC3)
+
+- A Kata node must set `disable_guest_empty_dir = true` in the `[runtime]` section of its Kata configuration. By default, Kata 3.32 makes each disk-backed emptyDir inside the VM's own storage, outside the kubelet's volume directory. The kubelet then never measures it, so `disk_mib` (an emptyDir size limit the kubelet enforces by eviction) is not enforced.
+- An exec that writes to stdin and then closes it loses the output that follows the close. Kata 3.32's shim keeps one closed flag for an exec's stdin, stdout and stderr, so every read after a stdin close fails. Wardyn's own execs that send no input (the run's file list, resource and service checks, sign-in reads and the like) start with no stdin at all, so they keep all their output. Under Kata, a process in such an exec that reads stdin waits until the exec is cut, where elsewhere it reads end of file.
+
 ## Still experimental
 
-- CC3 (Kata) is not yet qualified with this backend.
 - Keep and the platform template are separate switches, and each stays experimental:
   - keep, until its signed-in walk runs green every night and gates releases;
   - the platform template, until CI installs its CRD and runs its cases on a real API server.

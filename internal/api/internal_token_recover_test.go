@@ -192,6 +192,7 @@ type ruNoRecovery struct{ identity.Provider }
 type ruStamp struct {
 	run              uuid.UUID
 	jti, presentedBy string
+	seal             []byte
 }
 
 // ruStore is a store the recover door and the outage hold read: a run table, the recovery facts and the outage
@@ -334,12 +335,12 @@ func (s *ruStore) RunRecoveryLineage(context.Context, uuid.UUID) (store.TokenLin
 	return s.lineage, s.lineageErr
 }
 
-func (s *ruStore) StampRunTokenRecovered(_ context.Context, id uuid.UUID, jti, presented string) (bool, error) {
+func (s *ruStore) StampRunTokenRecovered(_ context.Context, id uuid.UUID, jti, presented string, seal []byte) (bool, error) {
 	if err := s.enter("StampRunTokenRecovered"); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
-	s.stamps = append(s.stamps, ruStamp{run: id, jti: jti, presentedBy: presented})
+	s.stamps = append(s.stamps, ruStamp{run: id, jti: jti, presentedBy: presented, seal: seal})
 	stamped, err, hook := s.stamped, s.stampErr, s.onStamp
 	s.mu.Unlock()
 	if hook != nil {

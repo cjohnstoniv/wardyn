@@ -64,6 +64,7 @@ const OWN_SANDBOX_CANON = new Set([
   "MCP_SUMMARY_DECLARED",
   "MCP_REGISTRY_REFUSED",
   "MCP_SUMMARY_RESOURCES",
+  "MCP_METHODS_NONE",
 ]);
 const COPY_BARREL = resolve(process.cwd(), "src/app/components/wardyn/copy.ts");
 

@@ -46,6 +46,8 @@ type Server struct {
 	// read in Shutdown. Nil when no renewer was started.
 	renewStop    context.CancelFunc
 	renewStopped chan struct{}
+	// guestStop ends the in-guest sensor's silence watch (guest_sensor.go); nil without one.
+	guestStop func()
 	// maskKey is a ViaOrgEngine's own procRegistry key, evicted at Shutdown; uuid.Nil for a sidecar.
 	maskKey uuid.UUID
 	// allowedPeers is Config.AllowedPeers.
@@ -298,7 +300,6 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		_ = sink.close(context.Background())
 		return nil, err
 	}
-
 	// TLS-MITM CA: build whenever the per-run PEMs are provided. MITM serves
 	// TWO purposes — content inspection (scanner) AND subscription credential
 	// injection (which must terminate TLS to swap the Authorization header
@@ -369,22 +370,22 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		NoNetwork:            cfg.NoNetwork,
 		CanonicalPushRepos:   cfg.CanonicalPushRepos,
 		PushHoldRemovals:     cfg.PushHoldRemovals,
+		RunInputs:            cfg.RunInputs,
 		Attribution:          cfg.Attribution,
 		LocalSubnets:         localSubnets,
 		ControlPlaneIPs:      cpIPs,
 		ExclusionUnknown:     exclusionUnknown,
-		ViaOrgRoutes:         cfg.ViaOrgRoutes,
+		ViaOrgRoutes:         cfg.ViaOrgRoutes, ExportSpans: cfg.Trace != nil && cfg.Trace.ExportSpans,
 	})
-	p.residentMints = residentMintsByGrant(cfg.ResidentMints)
-	p.allowedModels = compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
-	p.providerModels = compileProviderModels(cfg.ProviderModels)
-	p.deferredScan = deferred
-	p.vm, p.portRule = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule)
+	p.residentMints, p.allowedModels = residentMintsByGrant(cfg.ResidentMints), compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
+	p.providerModels, p.inferencePaths = compileProviderModels(cfg.ProviderModels), compileInferencePaths(cfg.InferencePaths)
+	p.deferredScan, p.guest = deferred, newGuestSensor(p, cfg, hooks.maskKey)
+	p.vm, p.portRule, p.meterOff = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule), cfg.DisableModelUsage
 	p.setCandidate(cfg.EgressCandidate)
 	p.pushSets, p.pushBase, p.harnessRules, p.harnessCreds, p.mcp = cfg.PushRuleSets, compilePushRules(cfg.PushRuleBase), cfg.HarnessToolRules, cfg.HarnessCredentials, newMCPBroker(cfg.MCPServers, cfg.MCPBindings)
 	p.mcp.setApproveEach(cfg.MCPApproveEach)
 	p.forgeHosts = forgeHostSet(cfg.ForgeHosts)
-	p.meterOff = cfg.DisableModelUsage
+	p.setTrace(cfg.Trace)
 	if p.hardDeny, err = compileHardDeny(cfg.HardDeny); err != nil {
 		_ = sink.close(context.Background())
 		return nil, fmt.Errorf("hard deny: %w", err)
@@ -429,6 +430,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	// fresh for the life of the run and, alongside it, the activity reporter
 	// for the pause presence clock.
 	hooks.start(out, p, ts, cfg, client)
+	out.guestStop = p.guest.startWatch(hooks.engine)
 	started = true
 	return out, nil
 }
@@ -621,6 +623,9 @@ const shutdownDrainReserve = 2 * time.Second
 // Shutdown gracefully stops the HTTP server, stops the token renewer, and drains
 // the decision sink.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.guestStop != nil {
+		s.guestStop()
+	}
 	if s.renewStop != nil {
 		s.renewStop()
 		<-s.renewStopped

@@ -62,7 +62,7 @@ func runUnattended(p dispatchParams, policy types.RunPolicySpec) bool {
 //
 //nolint:funlen // Deliberate: one linear provision → CAS → compensate sequence whose phase ORDER is the security contract (see above). Each phase already lives in its own helper; splitting the sequence would hide the ordering behind a call graph and make it unauditable in one scope. Low branching — passes gocyclo/gocognit, just long.
 func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, p dispatchParams) {
-	if !s.dispatchStartable(ctx, run, ceiling, p) {
+	if !s.dispatchStartable(ctx, &run, ceiling, p) {
 		return
 	}
 	// The start's phases are timed from here (metrics_latency.go).
@@ -105,8 +105,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 
 	// The host sensor's blind spots (CC3 everywhere, CC2 under the Kubernetes
-	// sensor), recorded by wardynd itself; see recordSensorBypass.
-	s.recordSensorBypass(ctx, run)
+	// sensor, and every VM), recorded by wardynd itself; see recordSensorBypass.
+	guestToken, guestProxyKey := s.guestSensorSecrets(ctx, run)
+	s.recordSensorBypass(ctx, run, guestToken != "")
 
 	// Sandbox env: non-secret values only (invariant 1). The run token never
 	// appears here — the proxy holds it via ProxyConfig.RunToken and injects it
@@ -177,6 +178,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		brokeredPATIDs = patGrantIDsOf(grantRows)
 	}
 	droppedSSH, _ := applyDispatchModeEnv(sandboxEnv, run, p)
+	s.applyRunInputsEnv(sandboxEnv, run)
 	s.auditBrokeredGrantDrop(ctx, run.ID, "ssh_key", "run.ssh.drop", droppedSSH,
 		"this run is brokered for a repo on this forge, so the git-broker route is its only route to it BY NAME "+
 			"(confineGitBrokerEgress denies the forge and its SSH endpoint). Withholding the key is load-bearing, not "+
@@ -360,6 +362,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 	orgConfigKeys := s.applyComponentConfigEnv(ctx, run, p.Components.Config, sandboxEnv)
+	// After the component config, which it overrides, and before the env-secret grants, which then refuse to override it.
+	orgConfigKeys = withoutKeys(orgConfigKeys, s.applyRunTraceEnv(run, proxyURL, s.runTraceExport(run, policy), sandboxEnv))
 	secretEnvKeys, resident, placedEnv := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
 	addPlacedSecrets(&policy, placedEnv...) // before the sidecar policy and the audited snapshot copy it
 	// After every writer above, so a value an operator set for it stands.
@@ -452,6 +456,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			ControlPlaneURL:    s.cfg.ControlPlaneURL,
 			ControlPlaneCAPEM:  s.cfg.ControlPlaneCAPEM,
 			ControlPlanePeerID: s.proxyPeerID(run),
+			// The in-guest kernel sensor's two secrets; both empty unless the run is a Linux VM and the switch is on.
+			GuestSensorToken:    guestToken,
+			GuestSensorProxyKey: guestProxyKey,
 			// The proxy sidecar enforces THIS run's egress policy; a proxy
 			// without a policy fails closed (no egress at all).
 			Policy:    proxyPolicy,
@@ -529,6 +536,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			LocalModels: plan.localModels,
 			// What each key lane's provider lists, when it lists models; nil, so no key is written, otherwise.
 			ProviderModels: plan.providerModels,
+			// The model routes each key lane's provider declares; nil, so no key is written, otherwise.
+			InferencePaths: plan.inferencePaths,
 			// The governed allowed-models list every hosted model request is held to; nil, so no key is
 			// written, when no limit binds the run. Never an empty list.
 			ModelLimit: plan.modelLimit,
@@ -571,6 +580,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			DesktopSignins: signins,
 			// The run's outage terms; nil, so no key is written, for the default ones: an older proxy refuses the key.
 			Outage: proxyOutage(outage),
+			// A traced run's trace id, and whether its proxy serves the run's own span export; nil, so no key is
+			// written, for an untraced run: an older proxy refuses the key.
+			Trace: proxyTrace(run, s.runTraceExport(run, policy)),
 		},
 		DesktopSignins: signins,
 		// Hard resource caps. A nil policy block (or a zero field) becomes the
@@ -590,6 +602,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// After the config is whole, and stored with it so a revive replays it: a runner too old for the scrub refuses
 	// a run that carries it, and must not refuse one with nothing to scrub (scrubResponsesFor).
 	spec.ProxyConfig.ScrubResponses = s.scrubResponsesFor(run, spec.ProxyConfig, grantRows)
+	// A run created with inputs gets its memory volume, sized by the total dispatch read once with the count, and its
+	// proxy serves the inputs' route; any other run has neither.
+	spec.InputBytes, spec.ProxyConfig.RunInputs = run.InputBytes, run.InputCount > 0
 
 	// Authorization envelope — the append-only answer to "what was this agent
 	// actually allowed to do?". The run row cannot answer it: agent_runs.policy_id
@@ -917,6 +932,7 @@ func redirectPlanScope(sc types.SiteConfig, preDomains []string, probe *types.Eg
 // false means the run must not start: a failure and a stop were attempted, and a store or runner failure can
 // leave the run STARTING or its stop unconfirmed.
 func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
+	sb.GuestSensor, sb.GuestSensorReason = runner.VetGuestSensorReply(spec.ProxyConfig.GuestSensorToken != "", sb.GuestSensor, sb.GuestSensorReason)
 	return s.gateHonoured(ctx, run, spec, *sb) && s.recordConfirmedSandbox(ctx, run, *sb, start) &&
 		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p)
 }

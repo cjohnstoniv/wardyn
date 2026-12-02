@@ -79,6 +79,7 @@ describe("template field registry", () => {
       "description",
       "desktop_window",
       "gpu",
+      "inputs",
       "integration_id",
       "keep_work_folder",
       "local_folder",

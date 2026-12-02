@@ -213,7 +213,7 @@ func (p *Proxy) handleMCPBroker(w http.ResponseWriter, r *http.Request) {
 	if s := p.mcp.server(key); s != nil {
 		x.server, host, port = s, s.host, s.port
 	}
-	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), RunID: p.runID, Host: host, Port: port,
+	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), Call: callOf(r.Context()), RunID: p.runID, Host: host, Port: port,
 		Method: strings.ToUpper(r.Method), Path: mcpRedactedPath(harness, key), Time: p.now(), Relayed: p.relayLane(r.Context())}
 	switch {
 	case harness == "":
@@ -394,6 +394,9 @@ func (x *mcpExchange) refuseBlockedCalls(w http.ResponseWriter, body []byte) boo
 		x.emit(egress.Deny, ruleSourceMCPRequest)
 		writeJSONRPC(w, jsonRPCError(nil, -32700, "Wardyn could not read this MCP request: "+err.Error()))
 		return true
+	}
+	if !batch && len(msgs) == 1 && msgs[0].tool != "" {
+		callOf(x.r.Context()).NoteTool(cutUsageField(msgs[0].tool, usageFieldBytes)) // the record's own limit; routing keeps the name
 	}
 	if !slices.ContainsFunc(msgs, func(m mcpMessage) bool {
 		return m.tool != "" && x.p.mcpCallEffect(x.harness, x.server.key, m.tool) == types.ToolDeny

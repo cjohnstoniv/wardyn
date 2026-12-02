@@ -46,3 +46,19 @@ func TestExecStreamArgs_AgentDirIsOneOptionalMember(t *testing.T) {
 		}
 	}
 }
+
+// An exec's no-input choice (runner.ExecSpec.NoStdin) rides exec_stream as one optional member too, so a runner's
+// Kubernetes substrate can start an output-only exec with no stdin.
+func TestExecStreamArgs_NoStdinIsOneOptionalMember(t *testing.T) {
+	b, err := Marshal(ExecStreamArgs{Ref: "sbx", Spec: runner.ExecSpec{Argv: []string{"cat"}, NoStdin: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"ref":"sbx","spec":{"Argv":["cat"],"Env":null,"TTY":false,"Cols":0,"Rows":0,"NoStdin":true}}`; string(b) != want {
+		t.Fatalf("wire form %s, want %s", b, want)
+	}
+	var back ExecStreamArgs
+	if err := Unmarshal(b, &back); err != nil || !back.Spec.NoStdin {
+		t.Fatalf("round trip = %+v, %v; want NoStdin", back, err)
+	}
+}

@@ -144,6 +144,10 @@ type ModelProvider struct {
 	// calls through the run proxy; the brokered route still goes to base_url. ProviderPathPrefixRefusal holds
 	// the rules; a change removes every person's stored credential, as a base_url change does.
 	PathPrefixes []string `json:"path_prefixes,omitempty"`
+	// InferencePaths are more model routes on base_url's host whose answers the run proxy's meter reads, each in
+	// one vendor usage dialect (any provider with a base_url; none by default). They change no credential, route
+	// or check: only what is counted. ProviderInferencePathRefusal holds the rules.
+	InferencePaths []ProviderInferencePath `json:"inference_paths,omitempty"`
 	// GatewayIdentity turns on a signed token, naming the person, the run and the runner, on each model call
 	// to this provider's gateway. Absent is off, and off changes nothing a run sends.
 	GatewayIdentity *ModelProviderGatewayIdentity `json:"gateway_identity,omitempty"`

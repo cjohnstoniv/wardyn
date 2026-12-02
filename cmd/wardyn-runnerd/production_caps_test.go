@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,14 +34,185 @@ import (
 // refuses a run that sets one a runner does not name, so a runner that dropped them would refuse
 // those runs on every version.
 func TestRunnerRuntimeAdvertisesEveryProxySetting(t *testing.T) {
-	if got := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64"}).ProxySettings; !slices.Equal(got, runnerwire.ProxySettings) {
+	canonical := runtimeExtras{noPosture: true, arch: "amd64", runInputsImage: func() string { return releaseProxyImage() }}
+	withBuild := func(t *testing.T) {
+		old := buildVersion
+		buildVersion = func() string { return "0.11.0" }
+		t.Cleanup(func() { buildVersion = old })
+	}
+	withBuild(t)
+	if got := composedCaps(t, canonical).ProxySettings; !slices.Equal(got, runnerwire.ProxySettings) {
 		t.Fatalf("caps advertise proxy settings %v, want %v", got, runnerwire.ProxySettings)
+	}
+	// Extras that read no image name neither run_inputs nor trace.
+	bare := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64"}).ProxySettings
+	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace} {
+		if slices.Contains(bare, s) {
+			t.Fatalf("extras with no proxy image advertise %s", s)
+		}
 	}
 	// The Docker runtime relays a laptop local model (#2957), and says so; the org sends one to no
 	// runner that does not.
 	want := append(slices.Clone(runnerwire.ProxySettings), runnerwire.ProxySettingLocalModelRelay)
-	if got := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64", localModelRelay: true}).ProxySettings; !slices.Equal(got, want) {
+	canonical.localModelRelay = true
+	if got := composedCaps(t, canonical).ProxySettings; !slices.Equal(got, want) {
 		t.Fatalf("with the local model relay, caps advertise proxy settings %v, want %v", got, want)
+	}
+}
+
+// The runner names run_inputs, and staging, only while the proxy image its next sidecar starts on is exactly this
+// build's own: a mirror, a digest pin, a dev build or no image at all names neither.
+func TestRunnerRuntimeAdvertisesRunInputsOnlyOnTheCanonicalProxyImage(t *testing.T) {
+	old := buildVersion
+	buildVersion = func() string { return "0.11.0" }
+	t.Cleanup(func() { buildVersion = old })
+	has := func(c runnerwire.Caps) bool {
+		return slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs)
+	}
+	for name, tc := range map[string]struct {
+		image func() string
+		want  bool
+	}{
+		"the release image": {func() string { return releaseProxyImage() }, true},
+		"a mirror":          {func() string { return "registry.example/wardyn-proxy:0.11.0" }, false},
+		"a digest pin":      {func() string { return releaseProxyImage() + "@sha256:" + strings.Repeat("a", 64) }, false},
+		"no image reader":   {nil, false},
+	} {
+		caps := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64", runInputsImage: tc.image})
+		if has(caps) != tc.want {
+			t.Errorf("%s: run_inputs advertised = %v, want %v", name, has(caps), tc.want)
+		}
+		// The stage_inputs call needs the dispatcher's own support too, which a bare fake has not: never true here.
+		if caps.StageInputs {
+			t.Errorf("%s: stage_inputs advertised by a substrate that cannot stage", name)
+		}
+	}
+}
+
+// The runner names trace only while the image its next sidecar starts on is a release image of its own release or
+// later, read now: through the hook the organisation's answer drives (followOrgProxyImage, mirroredProxyImageHook),
+// or the pin, or k8s's --proxy-image.
+func TestCaps_TraceFollowsEffectiveProxyImage(t *testing.T) {
+	old := buildVersion
+	buildVersion = func() string { return "0.11.0" }
+	t.Cleanup(func() { buildVersion = old })
+	const v = "0.11.0"
+	r := releaseProxyRepo
+	custom := "example.com/other/wardyn-proxy:" + v
+	traced := func(e runtimeExtras) bool {
+		return slices.Contains(e.proxySettings(e.effectiveProxyImage()), runnerwire.ProxySettingTrace)
+	}
+
+	// rig is a Docker runtime's image read, its hook and the resend count of the caps (proxyImageSetter).
+	type rig struct {
+		extras  runtimeExtras
+		answer  func(string)
+		image   *string
+		resends *int
+		sets    *int
+	}
+	newRig := func(start, mirror string, pinned bool) rig {
+		image, resends, sets := start, 0, 0
+		watch, apply := proxyImageSetter(func(s string) { image = s; sets++ })
+		watch(func() { resends++ })
+		return rig{
+			extras:  runtimeExtras{runInputsImage: func() string { return image }},
+			answer:  mirroredProxyImageHook(mirror, pinned, followOrgProxyImage(start, pinned, apply)),
+			image:   &image,
+			resends: &resends,
+			sets:    &sets,
+		}
+	}
+
+	t.Run("an unpinned runner follows the organisation", func(t *testing.T) {
+		g := newRig(r+":0.10.6", "", false)
+		if traced(g.extras) {
+			t.Fatal("trace named on an older start image before any answer")
+		}
+		g.answer(r + ":" + v)
+		if !traced(g.extras) || *g.sets != 1 || *g.resends != 1 {
+			t.Fatalf("after the organisation's answer: trace=%v sets=%d resends=%d, want trace and one of each", traced(g.extras), *g.sets, *g.resends)
+		}
+		// An answer the hook refuses leaves the image, and trace, where they were.
+		g.answer("not an image")
+		if !traced(g.extras) || *g.sets != 1 || *g.image != r+":"+v {
+			t.Fatalf("an unusable answer changed the image to %q (sets=%d)", *g.image, *g.sets)
+		}
+		g.answer(custom)
+		if traced(g.extras) || *g.sets != 2 || *g.resends != 2 {
+			t.Fatalf("a custom repository: trace=%v sets=%d resends=%d, want no trace and a resend", traced(g.extras), *g.sets, *g.resends)
+		}
+	})
+	t.Run("an unusable answer on an older image", func(t *testing.T) {
+		g := newRig(r+":0.10.6", "", false)
+		g.answer("not an image")
+		if traced(g.extras) || *g.sets != 0 || *g.image != r+":0.10.6" {
+			t.Fatalf("image %q trace=%v sets=%d", *g.image, traced(g.extras), *g.sets)
+		}
+	})
+	t.Run("a custom repository answer", func(t *testing.T) {
+		g := newRig(r+":0.10.6", "", false)
+		g.answer(custom)
+		if traced(g.extras) || *g.sets != 1 {
+			t.Fatalf("custom answer: trace=%v sets=%d", traced(g.extras), *g.sets)
+		}
+	})
+	t.Run("a mirror", func(t *testing.T) {
+		g := newRig(r+":0.10.6", "mirror.example", false)
+		g.answer(r + ":" + v)
+		if *g.image != "mirror.example:"+v || traced(g.extras) {
+			t.Fatalf("image %q trace=%v, want the mirror's image and no trace", *g.image, traced(g.extras))
+		}
+	})
+	t.Run("pinned", func(t *testing.T) {
+		for _, answer := range []string{r + ":" + v, custom, "not an image"} {
+			ok := newRig(r+":"+v, "", true)
+			ok.answer(answer)
+			if !traced(ok.extras) || *ok.sets != 0 {
+				t.Errorf("pinned to the release image, answered %q: trace=%v sets=%d", answer, traced(ok.extras), *ok.sets)
+			}
+			no := newRig(custom, "", true)
+			no.answer(answer)
+			if traced(no.extras) || *no.sets != 0 {
+				t.Errorf("pinned to a custom image, answered %q: trace=%v sets=%d", answer, traced(no.extras), *no.sets)
+			}
+		}
+	})
+	t.Run("k8s reads --proxy-image", func(t *testing.T) {
+		for image, want := range map[string]bool{r + ":" + v: true, custom: false} {
+			if got := traced(runtimeExtras{runInputsImage: func() string { return image }}); got != want {
+				t.Errorf("--proxy-image %q: trace=%v, want %v", image, got, want)
+			}
+		}
+	})
+	t.Run("no image read", func(t *testing.T) {
+		if traced(runtimeExtras{}) {
+			t.Fatal("extras with no image read name trace")
+		}
+	})
+}
+
+// One caps send reads the effective proxy image once, and run_inputs, stage_inputs and trace all come from that read:
+// an image that answers differently the second time cannot split them.
+func TestCaps_OneImageReadPerSend(t *testing.T) {
+	old := buildVersion
+	buildVersion = func() string { return "0.11.0" }
+	t.Cleanup(func() { buildVersion = old })
+	var reads atomic.Int32
+	image := func() string {
+		if reads.Add(1) == 1 {
+			return releaseProxyImage()
+		}
+		return "example.com/other/wardyn-proxy:0.11.0"
+	}
+	caps := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64", runInputsImage: image})
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("the image was read %d times for one send, want 1", n)
+	}
+	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace} {
+		if !slices.Contains(caps.ProxySettings, s) {
+			t.Errorf("%s missing from caps built on one read of the release image: %v", s, caps.ProxySettings)
+		}
 	}
 }
 

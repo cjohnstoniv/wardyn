@@ -242,7 +242,7 @@ func TestHALivePG_ErasureDeletesRunTokenAndChunkRowsAndNoLateWriteRecreatesThem(
 	// The fenced manifest already stops the masker passing a byte on; the tombstone stops the
 	// table itself for any writer that got that far.
 	writeExecOutput(t, w, "printed after the erasure\n")
-	if _, err := store.NewPG(l.pool).AppendRunOutputChunk(ctx, run.ID, "late", []byte("x"), 1<<20); !errors.Is(err, store.ErrRunOutputErased) {
+	if _, err := store.NewPG(l.pool).AppendRunOutputChunk(ctx, run.ID, "late", []byte("x"), 0, 0, 1<<20); !errors.Is(err, store.ErrRunOutputErased) {
 		t.Fatalf("a chunk written after the erasure: %v, want ErrRunOutputErased", err)
 	}
 	time.Sleep(4 * runOutputChunkEvery)

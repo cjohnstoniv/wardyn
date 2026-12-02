@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -596,14 +598,29 @@ func registerBasicAuthCredential(key uuid.UUID, user, tok string) {
 // X-Amz-Security-Token, X-Functions-Key, X-Access-Token, Anthropic-Api-Key, Cookie).
 // Proxy-Authorization is hop-by-hop, already stripped elsewhere. owned is stripped alongside the
 // list since it can't know a rule-specific header; an injected request overwrites it, a pin-withheld one doesn't.
+// Names are compared ignoring punctuation and case.
 func stripSandboxCredentials(h http.Header, owned string) {
-	if owned != "" {
-		h.Del(owned)
-	}
-	for _, name := range strippedCredentialHeaders {
-		h.Del(name)
+	ownedFold := headerfold.Fold(owned)
+	for k := range h {
+		kf := headerfold.Fold(k)
+		if owned != "" && kf == ownedFold {
+			delete(h, k)
+			continue
+		}
+		if slices.Contains(strippedCredentialFolds, kf) {
+			delete(h, k)
+		}
 	}
 }
+
+// strippedCredentialFolds is strippedCredentialHeaders as headerfold.Fold reads each name.
+var strippedCredentialFolds = func() []string {
+	out := make([]string, len(strippedCredentialHeaders))
+	for i, name := range strippedCredentialHeaders {
+		out[i] = headerfold.Fold(name)
+	}
+	return out
+}()
 
 // strippedCredentialHeaders is the fixed list stripSandboxCredentials removes. An admin's extra gateway
 // header may not take any of these names (ReservedExtraHeader).

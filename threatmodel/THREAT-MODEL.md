@@ -784,7 +784,7 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
 - Under TLS the console's own cookies are `__Host-` cookies, which a planted `Domain=` cookie cannot
   override — see residual 18 for what that leaves open (#1258).
 - `Referrer-Policy: no-referrer` keeps the enter URL's ticket out of outbound links; `X-Forwarded-*`
-  is removed and deliberately not re-added.
+  is removed (names are compared ignoring punctuation and case, so `X_Forwarded_For` goes too) and not re-added, except `X-Forwarded-Prefix`, which the relay sets from the session to the app's own prefix (no hostname, address or principal) and which nothing in Wardyn reads back.
 - `Service-Worker-Allowed` is removed from every relayed response and set to the app's own
   `/r/<run-id>/<app>/` on the worker-script fetch (`uiConfineServiceWorker`),
   - so a relayed service worker never controls more than its own app — pinned by
@@ -1626,7 +1626,7 @@ These risks are **not closed by v1 Wardyn**.
 
 | Area | Residuals |
 |---|---|
-| Model channel and egress | 1, 2, 3, 42, 43, 46, 54, 66, 93, 99, 102 |
+| Model channel and egress | 1, 2, 3, 42, 43, 46, 54, 66, 93, 99, 102, 104 |
 | Isolation and confinement | 4, 5, 6, 10, 12, 47, 53, 74 |
 | Identity, tokens and approvals | 7, 8, 11, 17, 38, 39, 44, 60, 61, 78, 100, 101, 103 |
 | Admin reach and authorization | 9, 14, 15, 16, 20, 23, 24, 27, 30, 31, 55, 92 |
@@ -3415,6 +3415,14 @@ These risks are **not closed by v1 Wardyn**.
 
     </details>
 
+104. **A run's own spans reach the site's collector through its proxy.**
+    <details><summary>Details</summary>
+
+    - A traced run on a site with `sandbox_traces`, whose `data_out` is `allowed`, may send its own spans to the site's collector through its proxy. Their names, attributes and times are the sandbox's words and may be false; Wardyn sets the run and the evidence source and removes `wardyn.` attributes.
+    - The check finds only the run's registered secret values as decoded; an encoded or split secret passes, as `data_out: allowed` already lets content leave.
+
+    </details>
+
 ### The injected call is pinned on the wire [shipped]
 
 - Residual #46 above named what the proxy injects; this narrows WHICH requests it injects onto.
@@ -4469,6 +4477,16 @@ The labelled series, every label, and where its values come from:
 - A run with a route is refused on a person's own runner, and the mint is not relayed (`relayedInternalRoutes`).
 - It goes to a remote executor only if that executor reports the setting. An older executor would drop the route and send the sandbox's own header, so the run is refused there rather than sent unsigned.
 - **Residual: rolling a control plane back under a newer runner.** A newer runner's proxy records `gateway_call_id` and `gateway_request_id` on its spooled decision rows. A control plane from before those fields decodes spooled rows strictly (`DecisionIngestFromRunner`), refuses such a row for good and acknowledges it, so that decision row is lost and only a bounded `runner.event.refuse` row with its hash remains. End those runs before rolling back.
+
+### In-guest kernel sensor is guest-trust
+
+- `features.guest_kernel_sensor` (off by default) runs Tetragon inside a Linux VM guest. Its rows, `kernel.guest_*` with `data.stream` `ebpf-guest`, are detection from inside the thing being watched. They are not the tamper-proof host stream, and carry no host action name.
+- Root in the guest can stop the sensor, read the run's guest-sensor token and forge rows. On the reference image the agent runs as `agent` with no `sudo`, and cannot. An image that gives the agent a way to root removes that: treat every row from such a run as agent-controlled.
+- A custom image's guest agent can report `ready` falsely. The runner authenticates the channel it arrives on, not the image behind it.
+- The facts made outside the guest are the proxy's. The run's proxy, which the guest cannot reach beyond its own listener, writes `kernel.guest_sensor.probe` through wardynd, and sends the silence notice behind `kernel.guest_sensor.silence`. It needs a second key the guest never holds (`proxy.Config.GuestSensorProxyKey`), checked by `guestSensorAssigned`.
+- The silence notice is sent at least once, so one silence can leave a duplicate row.
+- A stopped sensor, an event Tetragon drops in the kernel and an exec through the dynamic loader leave no row. Silence is reported only while the run is live and not paused.
+- The host's own sensor stays blind to VM runs, and `kernel.sensor.bypass` is still recorded for each of them.
 
 ### Known latent vulnerabilities
 

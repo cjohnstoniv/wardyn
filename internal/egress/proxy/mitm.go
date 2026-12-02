@@ -617,11 +617,13 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 		return
 	}
 	var release func()
-	r, release = p.admitSpoolHTTP(w, r, host)
+	r, release = p.admitSpoolHTTP(w, r, host, port)
 	if r == nil {
 		return
 	}
 	defer release()
+	r, endCall := p.beginCall(r)
+	defer endCall()
 	// A route's host and port is sent only what a route covers: refused here, before a gate below can hold it.
 	if p.gatewayOffRouteRefusedInTunnel(w, r, host, port) {
 		return

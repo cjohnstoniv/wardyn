@@ -15,10 +15,11 @@
 // automates); it is a curated subset, NOT a 1:1 mirror of every route:
 //
 //   - runs (/api/v1/runs):               CreateRun, CreateRunWith, Preflight, GetRun, ListRuns, ListRunsPage,
-//     ListGrants, ListGrantsPage, KillRun, PauseRun, ResumeRun, EditRunEgress, ExecRun, SynthesizeProfile, GetRecording, RunFiles, RunEvents, RunOutput,
+//     ListGrants, ListGrantsPage, KillRun, PauseRun, ResumeRun, EditRunEgress, ExecRun, SynthesizeProfile, GetRecording, RunFiles, RunEvents, RunOutput, RunOutputStream,
 //     RunSignIn, GetRunPolicy, GetRunSyncRules, GetRunAllowedModels, GetRunWallPreset, RunContainment, RecordRunNode,
 //     OpenMacWindow, GetMacWindow, OpenLocalWindow, GetRunMachine, and a help session on a run (/api/v1/runs/{id}/support): RequestSupport,
 //     SupportStatus, AcceptSupport, DeclineSupport, EndSupport
+//   - run inputs (/api/v1/run-inputs):   UploadRunInput, DeleteRunInput
 //   - approvals (/api/v1/approvals):     ListApprovals, ListApprovalsPage, ListApprovalsDecidable, Approve, Deny
 //   - policies (/api/v1/policies):       CreatePolicy, GetPolicy, GetPolicyDocument, GetDefaultPolicy, ListPolicies,
 //     ListPoliciesPage, UpdatePolicy, DeletePolicy

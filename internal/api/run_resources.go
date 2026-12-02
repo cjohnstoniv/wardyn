@@ -507,7 +507,7 @@ func (s *Server) execRunResourcesScript(ctx context.Context, run types.AgentRun,
 	if enforced == types.StorageEnforcementEviction {
 		argv = append(argv, runner.ScratchTmpPath, runner.ScratchWorkPath, runner.ScratchCachePath)
 	}
-	sess, err := s.cfg.Runner.ExecStream(ctx, run.SandboxRef, runner.ExecSpec{Argv: argv})
+	sess, err := s.cfg.Runner.ExecStream(ctx, run.SandboxRef, runner.ExecSpec{Argv: argv, NoStdin: true})
 	if err != nil {
 		return nil, err
 	}

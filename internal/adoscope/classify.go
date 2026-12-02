@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // Request is ONE candidate Azure DevOps request, as much of it as a classifier
@@ -100,6 +102,9 @@ func Classify(req Request) (Verdict, error) {
 	if method == http.MethodOptions {
 		return locationDiscovery(r), nil
 	}
+	if identityPickerSearch(method, r) {
+		return Verdict{Capability: CapIdentityRead}, nil
+	}
 	if slices.Contains(readMethods, method) || readWrite(method, r) {
 		if a, ok := readAreaOf(r); ok {
 			return Verdict{Capability: a.cap}, nil
@@ -157,7 +162,10 @@ func effectiveMethod(method string, h http.Header) (string, error) {
 	if !knownMethod(base) {
 		return "", fmt.Errorf("adoscope: %q is not an HTTP method this catalogue classifies", method)
 	}
-	ov := headerValues(h, "X-HTTP-Method-Override")
+	if k, ok := punctuatedOverride(h); ok {
+		return "", fmt.Errorf("adoscope: %q reads as X-HTTP-Method-Override to some servers — which method the server acts on is not knowable", k)
+	}
+	ov := headerValues(h, methodOverrideHeader)
 	switch {
 	case len(ov) == 0:
 		return base, nil
@@ -196,6 +204,22 @@ func headerValues(h http.Header, name string) []string {
 		}
 	}
 	return out
+}
+
+// methodOverrideHeader is the one header Azure DevOps reads a method override from.
+const methodOverrideHeader = "X-HTTP-Method-Override"
+
+// punctuatedOverride is a header key that differs from X-HTTP-Method-Override only in punctuation (not in
+// case alone): a server that reads it as the override would act on a method this gate never classified, and
+// the request goes out with the header unchanged, so it is refused.
+func punctuatedOverride(h http.Header) (string, bool) {
+	want := headerfold.Fold(methodOverrideHeader)
+	for k := range h {
+		if headerfold.Fold(k) == want && !strings.EqualFold(k, methodOverrideHeader) {
+			return k, true
+		}
+	}
+	return "", false
 }
 
 // knownMethod reports whether m is a method this catalogue has an opinion
@@ -440,6 +464,15 @@ func readWrite(method string, r route) bool {
 		return strings.HasPrefix(r.host, "almsearch.") || strings.HasSuffix(r.host, ".almsearch.visualstudio.com")
 	}
 	return false
+}
+
+// identityPickerSearch reports the identity picker's search, POST _apis/IdentityPicker/Identities at the
+// organisation and nothing else: Azure DevOps' own clients send it to find a person, and it returns directory
+// identities, so it is CapIdentityRead. Not a readWrite entry, and not in readAreas: every other method and
+// every other IdentityPicker path (its most-recently-used list under Identities/{id} is written) keeps the
+// verdict it had, and the route is undocumented, so nothing wider is read into it.
+func identityPickerSearch(method string, r route) bool {
+	return method == http.MethodPost && r.apis == 0 && r.area == "identitypicker" && r.res == "identities" && r.at(3) == ""
 }
 
 // gitQueryResources are the repository sub-resources whose POST only reads:

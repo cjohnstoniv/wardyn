@@ -78,6 +78,11 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 		{"recording part upload", http.MethodPut, "/api/v1/internal/recordings/" + runID.String() + "/parts/2", "cast"},
 		{"scan-result upload", http.MethodPut, "/api/v1/internal/scan-results/" + runID.String(), `{}`},
 		{"sso-token upload", http.MethodPut, "/api/v1/internal/sso-token/" + runID.String(), `{}`},
+		{"run-input manifest", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String(), ""},
+		{"otlp traces", http.MethodPost, "/api/v1/internal/otlp/v1/traces", ""},
+		{"run-input bytes", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String() + "/" + grantID.String(), ""},
+		{"guest-sensor events", http.MethodPost, "/api/v1/internal/guest-sensor", `{"events":[]}`},
+		{"guest-sensor silence", http.MethodPost, "/api/v1/internal/guest-sensor/silence", `{}`},
 		// EXEMPT from refuseTerminalRun (internalSelfGatedRoutes) and in the table
 		// anyway: renew runs its own, stricter check, and the only structural proof
 		// that the exemption is still safe is asserting the refusal is STILL 403
@@ -141,7 +146,7 @@ func TestInternalAuth_RenewRunNotFoundReasonIsPinned(t *testing.T) {
 
 // tailGraceDoors are the internalDoors rows terminalGraceRoutes lets a run that is over reach inside its grace.
 var tailGraceDoors = map[string]bool{"decisions": true, "recording upload": true, "recording part upload": true,
-	"scan-result upload": true, "sso-token upload": true}
+	"scan-result upload": true, "sso-token upload": true, "guest-sensor events": true, "guest-sensor silence": true}
 
 // TestInternalAuth_TailUploadsLandInsideTheGrace is the asserted exemption.
 // wardyn-rec, wardyn-scan and wardyn-aws-sso all PUT their artifact as the run

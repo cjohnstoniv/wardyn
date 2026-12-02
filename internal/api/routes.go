@@ -203,6 +203,9 @@ func (s *Server) routes() chi.Router {
 			// then simply select it. Profile authoring lives at /governance below.
 			securityOps := r.With(s.requireSecurityOperator)
 			r.Post("/runs", s.handleCreateRunRoute)
+			// Bytes a run is given by reference (run_inputs.go); not on delegationAllowed, so a portal has no door.
+			r.Post("/run-inputs", s.handleUploadRunInput)
+			r.Delete("/run-inputs/{id}", s.handleDeleteRunInput)
 			// Dry-run of the create-run resolution + gating: same resolveRunPolicy
 			// chokepoint (real 4xx errors), the enforced confinement class, and the
 			// deterministic setup checklist — mints/persists/dispatches nothing. The
@@ -213,8 +216,9 @@ func (s *Server) routes() chi.Router {
 			r.Post("/runs/policy-preview", s.handlePolicyPreview)
 			r.Get("/runs", s.handleListRuns)
 			r.Get("/runs/{id}", s.handleGetRun)
-			r.Get("/runs/{id}/events", s.handleRunEvents) // same gate as GET /runs/{id}
-			r.Get("/runs/{id}/output", s.handleRunOutput) // same gate as GET /runs/{id}
+			r.Get("/runs/{id}/events", s.handleRunEvents)              // same gate as GET /runs/{id}
+			r.Get("/runs/{id}/output", s.handleRunOutput)              // same gate as GET /runs/{id}
+			r.Get("/runs/{id}/output/stream", s.handleRunOutputStream) // the same gate as /output, followed
 			// A waiting sign-in's device code: the owner only (getRunForEntry, run_sign_in.go).
 			r.Get("/runs/{id}/sign-in", s.handleRunSignIn)
 			s.mountRunLeaseRoutes(r)
@@ -873,14 +877,21 @@ func (s *Server) adminRoutes(operatorOnly chi.Router, securityOps chi.Router) {
 func (s *Server) mountInternalRoutes(r chi.Router) {
 	r.Use(s.mcpSandboxAuth, s.internalAuth)
 	r.Post("/internal/decisions", s.handlePostDecision)
+	r.Post("/internal/otlp/v1/traces", s.handleInternalOTLPTraces)
 	// The proxy's "bytes moved" presence signal (#572), run from the token.
 	r.Post("/internal/activity", s.handleInternalActivity)
 	r.Post("/internal/proxy/loaded", s.handleInternalProxyLoaded)
+	// The in-guest kernel sensor's events and silence notices, from the run's own proxy (guest_sensor.go).
+	r.Post("/internal/guest-sensor", s.handleGuestSensorEvents)
+	r.Post("/internal/guest-sensor/silence", s.handleGuestSensorSilence)
 	r.Post("/internal/approvals", s.handleInternalRequestApproval)
 	r.Get("/internal/approvals/{id}", s.handleInternalGetApproval)
 	// wardyn-toolgate's give-up (#811) and a keyed MCP call's send record (approvals_mcp_call_send.go).
 	s.mountInternalApprovalSettleRoutes(r)
 	r.Post("/internal/credentials/mint", s.handleInternalMint)
+	// The run's own inputs, fetched by its proxy and staged by the server before the task starts (run_inputs_internal.go).
+	r.Get("/internal/run-inputs/{runID}", s.handleInternalRunInputs)
+	r.Get("/internal/run-inputs/{runID}/{inputID}", s.handleInternalRunInput)
 	// The run proxy's sign-in lane asks whether a credential is the run's
 	// open sign-in's (run_desktop_signin.go).
 	r.Post("/internal/desktop-signin/check", s.handleInternalDesktopSigninCheck)

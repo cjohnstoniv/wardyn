@@ -26,7 +26,7 @@ import (
 // discardChunks takes every chunk write and keeps nothing.
 type discardChunks struct{ store.RunOutputChunkStore }
 
-func (discardChunks) AppendRunOutputChunk(context.Context, uuid.UUID, string, []byte, int) (bool, error) {
+func (discardChunks) AppendRunOutputChunk(context.Context, uuid.UUID, string, []byte, int64, int64, int) (bool, error) {
 	return true, nil
 }
 
@@ -103,7 +103,7 @@ type peerChunkStore struct {
 
 var _ store.RunOutputChunkReplacer = (*peerChunkStore)(nil)
 
-func (s *peerChunkStore) AppendRecoveredRunOutputChunk(_ context.Context, run uuid.UUID, replica string, b []byte, keep int, first bool) (bool, error) {
+func (s *peerChunkStore) AppendRecoveredRunOutputChunk(_ context.Context, run uuid.UUID, replica string, b []byte, _, _ int64, keep int, first bool) (bool, error) {
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
 	s.recs = append(s.recs, miscCovAppend{run, replica, bytes.Clone(b), keep})
@@ -324,7 +324,7 @@ func TestPeerAdoptUncoveredAtSealWritesPlainGap(t *testing.T) {
 				time.Sleep(3 * runOutputChunkEvery) // no byte: no append can land
 			}
 			if tc.otherRec {
-				_, _ = ps.AppendRecoveredRunOutputChunk(t.Context(), f.run.ID, "another-replica", []byte("x"), 1, true)
+				_, _ = ps.AppendRecoveredRunOutputChunk(t.Context(), f.run.ID, "another-replica", []byte("x"), 0, 0, 1, true)
 			}
 			close(release)
 			recoveryEnded(t, e)
@@ -458,7 +458,7 @@ func TestPeerUncoveredGapSkipsRecoveredChunks(t *testing.T) {
 func TestPeerAdoptionDuringTheChunkSaveWritesPlainGap(t *testing.T) {
 	f, ps, _ := peerOutputFixture(t)
 	ps.beforeSave = func() {
-		_, _ = ps.AppendRecoveredRunOutputChunk(t.Context(), f.run.ID, "adopting-replica", []byte("unsealed\n"), 1, true)
+		_, _ = ps.AppendRecoveredRunOutputChunk(t.Context(), f.run.ID, "adopting-replica", []byte("unsealed\n"), 0, 0, 1, true)
 	}
 	f.srv.writeGapRow(t.Context(), ps, f.run.ID, "replica_gone")
 	if g, c := ps.gapCount(), ps.chunkedSaves(); g != 1 || c != 0 {

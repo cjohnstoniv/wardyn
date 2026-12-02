@@ -21,7 +21,9 @@ var sponsorReachRoutes = map[string]string{
 	"handleGetRun":    `r.Get("/runs/{id}", s.handleGetRun)`,
 	"handleRunEvents": `r.Get("/runs/{id}/events", s.handleRunEvents)`,
 	"handleRunOutput": `r.Get("/runs/{id}/output", s.handleRunOutput)`,
-	"handleKillRun":   `r.Post("/runs/{id}/kill", s.handleKillRun)`,
+	// The output stream opens through the same read gate as the events stream and asks the predicate again at every release.
+	"handleRunOutputStream": `r.Get("/runs/{id}/output/stream", s.handleRunOutputStream)`,
+	"handleKillRun":         `r.Post("/runs/{id}/kill", s.handleKillRun)`,
 	// The containment hold is part of what run detail shows; its pod and node identities stay with security operators.
 	"handleGetRunContainment": `r.Get("/runs/{id}/containment", s.handleGetRunContainment)`,
 }
@@ -31,11 +33,15 @@ var sponsorReachRoutes = map[string]string{
 // issuer portal's stream reads its run under its opening's bound; it asks once on each of its two paths, that
 // stream's and every other's (getRunAuthorizedBy).
 var sponsorReachHelpers = map[string]struct {
-	handler string
-	asks    int
+	handlers []string
+	asks     int
 }{
-	"runEventsOpeningRun": {"handleRunEvents", 2},
+	"runEventsOpeningRun": {[]string{"handleRunEvents", "handleRunOutputStream"}, 2},
 }
+
+// sponsorReachRechecks ask the predicate again on a stream already open, at each release: the stream's own handler
+// opened it through a read gate above, and this only ends it when the reader's access has gone.
+var sponsorReachRechecks = map[string]int{"stillAuthorized": 1}
 
 // sponsorReachAssistantChecks are the assistant's checks strip and replay (POST /assistant/checks and
 // /assistant/replay), which a sponsor also reaches: the function that asks ownsRunOrSponsorOrAdmin, how many
@@ -103,11 +109,21 @@ func TestSponsorReach_RouteCensus(t *testing.T) {
 		if found[helper] != h.asks {
 			t.Errorf("%s asks ownsRunOrSponsorOrAdmin %d times, want %d", helper, found[helper], h.asks)
 		}
-		if want := map[string]int{h.handler: 1}; !maps.Equal(callers[helper], want) {
-			t.Errorf("%s is called by %v, want %v: a helper is one handler's read gate, not a route of its own", helper, callers[helper], want)
+		want := map[string]int{}
+		for _, hn := range h.handlers {
+			want[hn] = 1
+			found[hn]++ // the handler asks it through the helper
 		}
-		found[h.handler]++ // the handler asks it through the helper
+		if !maps.Equal(callers[helper], want) {
+			t.Errorf("%s is called by %v, want %v: a helper is its handlers' read gate, not a route of its own", helper, callers[helper], want)
+		}
 		delete(found, helper)
+	}
+	for fn, asks := range sponsorReachRechecks {
+		if found[fn] != asks {
+			t.Errorf("%s asks ownsRunOrSponsorOrAdmin %d times, want %d", fn, found[fn], asks)
+		}
+		delete(found, fn)
 	}
 	for fn, route := range sponsorReachRoutes {
 		if found[fn] != 1 {

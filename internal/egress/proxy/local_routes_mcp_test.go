@@ -32,6 +32,7 @@ func TestMCPProxyServesNoLocalRoutes(t *testing.T) {
 		{http.MethodPut, routeRecordings + id},
 		{http.MethodPut, routeScanResults + id},
 		{http.MethodPut, routeSSOToken + id},
+		{http.MethodGet, routeRunInputs + id}, // refused on an MCP sandbox proxy (localRoutesRefused), served on a run's
 		{http.MethodPost, routeVMNetDNS},
 		{http.MethodPost, llmAnthropicPrefix + "v1/messages"},
 		{http.MethodPost, llmOpenAIPrefix + "v1/chat/completions"},
@@ -43,7 +44,7 @@ func TestMCPProxyServesNoLocalRoutes(t *testing.T) {
 		{http.MethodPost, routeMCPRelay + "tok"},
 	}
 	for _, mcp := range []bool{true, false} {
-		extra := `,"vm":true`
+		extra := `,"vm":true,"run_inputs":true`
 		if mcp {
 			extra = `,"control_plane_audience":"wardyn-mcp-sandbox","mcp_relay_inbound":{"listen":"10.77.0.5:3130","token_sha256":"` + mcpRelayDigest + `","upstream":"10.88.0.3:8765"}`
 		}

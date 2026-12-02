@@ -121,7 +121,9 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 		}
 		internalHosts = stored.InternalHosts
 	}
-	warnings, err := validateModelProviders(block, s.providerWriteEnv(internalHosts))
+	env := s.providerWriteEnv(internalHosts)
+	env.SkipHeaders = true // the extra-header rule runs under the write lock, below
+	warnings, err := validateModelProviders(block, env)
 	if err != nil {
 		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
 		return
@@ -137,6 +139,12 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	existing, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {
 		writeServerError(w, r, "get site config", err)
+		return
+	}
+	// A provider whose extra headers this save leaves as stored keeps the rule they passed when saved; decided
+	// on the read this save persists against, since another save may have changed them since the body was checked.
+	if err := validateModelProviderHeaders(block, existing.ModelProviders); err != nil {
+		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
 		return
 	}
 	if !ifMatchSatisfied(r, computeETag(storedModelProviders(existing))) {

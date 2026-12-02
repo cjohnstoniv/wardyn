@@ -247,6 +247,14 @@ func (s *Server) tailFor(runID uuid.UUID) *execOutputTail {
 	return s.execOutputs.m[runID]
 }
 
+// tailForRead is tailFor for a read of its bytes: the memory TTL is applied first, as readExecOutput applies it.
+func (s *Server) tailForRead(runID uuid.UUID) *execOutputTail {
+	s.execOutputs.mu.Lock()
+	defer s.execOutputs.mu.Unlock()
+	s.pruneExecOutputsLocked()
+	return s.execOutputs.m[runID]
+}
+
 func (s *Server) outputDrainWait() time.Duration {
 	if s.runOutputDrainWaitOverride > 0 {
 		return s.runOutputDrainWaitOverride
@@ -445,6 +453,14 @@ func (s *Server) finishRunOutput(ctx context.Context, runID uuid.UUID) {
 	row := store.RunOutput{
 		RunID: runID, Output: out, Truncated: truncated, Incomplete: incomplete,
 		Source: "stdout", MaskScope: s.liveMaskScope(uncovered),
+	}
+	// The ring only drops its front, so out is the consecutive suffix [total-len(out), total) of this capture.
+	// The store keeps the pair only while e.gen is still the run's current generation.
+	if e.gen > 0 {
+		e.mw.mu.Lock()
+		total := e.ring.total
+		e.mw.mu.Unlock()
+		row.CaptureGen, row.TotalBytes = &e.gen, &total
 	}
 	s.persistFinalOutput(ctx, e, st, row, reasons)
 }

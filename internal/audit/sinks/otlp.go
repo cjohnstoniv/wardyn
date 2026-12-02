@@ -54,6 +54,12 @@ type OTLPConfig struct {
 	// "<endpoint>/v1/traces", and puts the span's trace and span ids on the row's
 	// log record. Off by default: a collector that takes logs only sees no change.
 	Traces bool `json:"traces,omitempty"`
+	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
+	Redact   *RedactConfig `json:"redact,omitempty"`
+	redactor *redactor
+	// SandboxTraces, when true, lets a traced run export its own spans through its proxy: wardynd checks each export
+	// and posts its own re-encoding to <endpoint>/v1/traces with this sink's bearer_token and headers. Needs Traces.
+	SandboxTraces bool `json:"sandbox_traces,omitempty"`
 }
 
 func (c OTLPConfig) withDefaults() OTLPConfig {
@@ -100,6 +106,9 @@ func (c OTLPConfig) validate() (target string, interval, base, timeout time.Dura
 	}
 	if err := c.validateHeaders(); err != nil {
 		return "", 0, 0, 0, err
+	}
+	if c.SandboxTraces && !c.Traces {
+		return "", 0, 0, 0, fmt.Errorf("sinks.otlp: sandbox_traces needs traces: true")
 	}
 	interval, err = time.ParseDuration(c.FlushInterval)
 	if err != nil {
@@ -205,6 +214,7 @@ func (o *OTLPSink) Name() string { return "otlp" }
 // Emit enqueues ev for delivery; a full buffer drops it and counts the drop.
 // Emit never blocks.
 func (o *OTLPSink) Emit(_ context.Context, ev types.AuditEvent) error {
+	ev, _ = o.cfg.redactor.apply(ev)
 	select {
 	case o.queue <- ev:
 	default:

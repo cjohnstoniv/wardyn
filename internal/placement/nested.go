@@ -22,15 +22,16 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.Config](): strings.Fields("RunID ControlPlaneURL ControlPlaneCAPEM ControlPlanePeerID RunToken Policy Injection Listen DecisionBufferSize SelfLapse DecisionSink HardDeny MITMCACertPEM MITMCAKeyPEM MITMHosts GitGrants GitPushWithheld PATGrants " +
 		"BrokeredPATGrantIDs ResidentMints ADOGrant AzureGates GitHubAPI AzureARM AWSSigV4 KubeAPI MITMLLM UpstreamProxyURL UpstreamProxyNoProxy AllowedPeers " +
 		"TrustedCAPEM InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMUnavailableDetail LocalModels GatewayIdentity RunnerLocalModels Unattended ScrubResponses CanonicalPushRepos PushHoldRemovals Attribution DecisionSpoolDir " +
-		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage " +
+		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage GuestSensorToken GuestSensorProxyKey " +
 		// SigninListen is ProxyConfig.DesktopSignins as stored (localStoredSpec), refused by its row.
 		// LiveDenies is the hosts a live egress edit denied: it only narrows egress and carries no credential.
 		// ControlPlaneAudience and MCPRelayInbound are an MCP sandbox's proxy's: its token's audience, and its relay
 		// listener with the relay token's digest, never the token. Neither is a credential. RelayScrubValues is the
 		// same proxy's list of its MCP server's own secret values, to scrub from answers; a run's proxy is refused it.
 		// EgressCandidate is the unit's candidate allowlist: it labels allowed requests and carries no credential.
-		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate"),
+		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace"),
 	reflect.TypeFor[proxy.OutageConfig]():          strings.Fields("AllowanceS Strict"),
+	reflect.TypeFor[proxy.TraceConfig]():           strings.Fields("TraceID ExportSpans"),
 	reflect.TypeFor[proxy.EgressCandidateConfig](): strings.Fields("Revision AllowedDomains"),
 	reflect.TypeFor[proxy.InjectionConfig]():       strings.Fields("InjectionRule GrantID"),
 	reflect.TypeFor[proxy.DecisionSinkConfig]():    strings.Fields("URL SPKISHA256 Key"),
@@ -44,6 +45,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.MCPRelayInboundConfig](): strings.Fields("Listen TokenSHA256 Upstream"),
 	reflect.TypeFor[proxy.MCPBinding]():            strings.Fields("Harness SHA256 Servers"),
 	reflect.TypeFor[types.LocalModelSettings]():    strings.Fields("Models MaxContext MaxOutput KeepAliveSeconds AllowOnLaptopRunners"),
+	reflect.TypeFor[types.ProviderInferencePath](): strings.Fields("Path Shape"),
 	reflect.TypeFor[LocalPlan](): strings.Fields("Spec Origins CredentialIntents OrgConfigKeys VerifiedLocalPaths UpstreamProxySecretRef TrustedOutput SelfDefinedComponents LocalSelfDefinedComponents Delivery Posture ConfinementFloor Trust OwnerKind RequireManagedDevice MachineKind MachineKindDenials MacOSHostGateLater " +
 		"SiteID SiteName"),
 	reflect.TypeFor[types.MachineKindDenial]():    strings.Fields("Trust MachineKind SiteID"),

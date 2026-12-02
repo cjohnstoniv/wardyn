@@ -248,7 +248,7 @@ func TestPG_RecordingEmptyOutcomeKeepsStdout(t *testing.T) {
 	const keep = 1 << 20
 	chunk := func(t *testing.T, id uuid.UUID, b string) {
 		t.Helper()
-		if wrote, err := pg.AppendRunOutputChunk(ctx, id, "a", []byte(b), keep); err != nil || !wrote {
+		if wrote, err := pg.AppendRunOutputChunk(ctx, id, "a", []byte(b), 0, 0, keep); err != nil || !wrote {
 			t.Fatalf("append %q: %v %v", b, wrote, err)
 		}
 	}
@@ -297,7 +297,7 @@ func TestPG_RecordingEmptyOutcomeKeepsStdout(t *testing.T) {
 		{"a recording gap with no stdout is kept", pending, gap,
 			store.RecordingSavedRow, "recording", "", true, 0},
 		{"an unsealed recovery is never the row", func(t *testing.T, id uuid.UUID) {
-			if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, id, "b", []byte("b1"), keep, true); err != nil || !wrote {
+			if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, id, "b", []byte("b1"), 0, 0, keep, true); err != nil || !wrote {
 				t.Fatalf("recovered append: %v %v", wrote, err)
 			}
 		}, gap, store.RecordingSavedRow, "recording", "", true, 0},

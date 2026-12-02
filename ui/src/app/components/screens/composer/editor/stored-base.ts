@@ -4,12 +4,17 @@
  */
 
 // What a template draft started from: the revision it read and the body it is laid over. Kept per session and template,
-// so a reopened draft sheet sends the revision the draft began on, and carried into the session that takes over (Try
+// so a reopened draft sheet sends the revision the draft began on (or last saved), and carried into the session that takes over (Try
 // again), so a template saved since still answers with today's conflict instead of being overwritten.
 export interface Started {
   readonly revision: number;
   readonly base: Record<string, unknown>;
+  /** A new template's draft once saved: the id the save gave it, so the next save updates that one. */
+  readonly id?: string;
 }
+
+/** The key a new template's draft is kept under until a save gives it an id. */
+export const UNSAVED_TEMPLATE = "new";
 
 const started = new Map<string, Started>();
 const keyOf = (session: string, id: string) => `${session}:${id}`;

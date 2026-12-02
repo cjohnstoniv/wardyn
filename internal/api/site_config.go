@@ -577,7 +577,9 @@ func (s *Server) validateSiteConfigBody(cfg types.SiteConfig) ([]string, error) 
 	if err := s.validateMemberDriveTarget(cfg.WorkspaceProviders); err != nil {
 		return nil, err
 	}
-	return validateModelProviders(cfg.ModelProviders, s.providerWriteEnv(cfg.InternalHosts))
+	env := s.providerWriteEnv(cfg.InternalHosts)
+	env.SkipHeaders = true // the extra-header rule runs under the write lock (handlePutSiteConfig)
+	return validateModelProviders(cfg.ModelProviders, env)
 }
 
 // handlePutSiteConfig validates and persists the operator-wide site config.
@@ -660,6 +662,13 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	existing, err := s.cfg.Store.GetSiteConfig(r.Context())
 	if err != nil {
 		writeServerError(w, r, "get existing site config", err)
+		return
+	}
+	// A provider whose extra headers this save leaves as stored keeps the rule they passed when saved; decided
+	// here, on the read this save persists against, since another save may have changed them since the body
+	// was checked.
+	if err := validateModelProviderHeaders(cfg.ModelProviders, existing.ModelProviders); err != nil {
+		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error(), refusalField(err))
 		return
 	}
 	// Checked under the site-config lock, against the SAME read this handler's own

@@ -117,8 +117,9 @@ var (
 // parity in both directions.
 func routeFamilies() map[string][]string {
 	return map[string][]string{
-		"runs":        {"CreateRun", "CreateRunWith", "Preflight", "GetRun", "ListGrants", "ListGrantsPage", "KillRun", "PauseRun", "ResumeRun", "EditRunEgress", "ExecRun", "SynthesizeProfile", "GetRecording", "RunFiles", "RunEvents", "RunOutput", "RunSignIn", "GetRunPolicy", "GetRunSyncRules", "GetRunAllowedModels", "GetRunWallPreset", "RunContainment", "RecordRunNode", "OpenMacWindow", "GetMacWindow", "OpenLocalWindow", "GetRunMachine", "RequestSupport", "SupportStatus", "AcceptSupport", "DeclineSupport", "EndSupport"},
+		"runs":        {"CreateRun", "CreateRunWith", "Preflight", "GetRun", "ListGrants", "ListGrantsPage", "KillRun", "PauseRun", "ResumeRun", "EditRunEgress", "ExecRun", "SynthesizeProfile", "GetRecording", "RunFiles", "RunEvents", "RunOutput", "RunOutputStream", "RunSignIn", "GetRunPolicy", "GetRunSyncRules", "GetRunAllowedModels", "GetRunWallPreset", "RunContainment", "RecordRunNode", "OpenMacWindow", "GetMacWindow", "OpenLocalWindow", "GetRunMachine", "RequestSupport", "SupportStatus", "AcceptSupport", "DeclineSupport", "EndSupport"},
 		"runs.list":   {"ListRuns", "ListRunsPage"},
+		"run-inputs":  {"UploadRunInput", "DeleteRunInput"},
 		"approvals":   {"ListApprovals", "ListApprovalsPage", "ListApprovalsDecidable", "Approve", "Deny"},
 		"policies":    {"CreatePolicy", "GetPolicy", "GetPolicyDocument", "GetDefaultPolicy", "ListPolicies", "ListPoliciesPage", "UpdatePolicy", "DeletePolicy"},
 		"workspaces":  {"CreateWorkspace", "GetWorkspace", "ListWorkspaces", "ListWorkspacesPage", "UpdateWorkspace", "DeleteWorkspace", "ScanWorkspace", "RecordWorkspaceTask", "GetWorkspaceBuild", "BuildWorkspace", "SetWorkspaceOwningUnit", "SetWorkspaceOwningUnitStrict"},

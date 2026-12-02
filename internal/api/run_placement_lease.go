@@ -56,6 +56,16 @@ func (e runnerExecution) selftest() runnerExecution {
 	return e
 }
 
+// stageInputs is e's run-input staging: it rides the task's issued Exec generation without spending it, and carries
+// an operation of its own, so it authorizes the staging call only and never the task's Exec.
+func (e runnerExecution) stageInputs() runnerExecution {
+	if e.operation != runnerwire.MethodExec {
+		return runnerExecution{}
+	}
+	e.operation = runnerwire.MethodStageInputs
+	return e
+}
+
 var (
 	errRunnerExecutionUnbound = runnerwire.Refuse("this call carries no execution generation the organisation issued")
 	// errRunnerContained: the runner contained the run while it was offline and refuses it a lease until a
@@ -556,7 +566,7 @@ func (s *Server) dispatchedGeneration(ctx context.Context, runnerID uuid.UUID, m
 	if !ok || e.runnerID != runnerID || e.operation != method {
 		return uuid.Nil, errRunnerExecutionUnbound
 	}
-	if method == runnerwire.MethodSelftest {
+	if method == runnerwire.MethodSelftest || method == runnerwire.MethodStageInputs {
 		method = runnerwire.MethodExec
 	}
 	st, err := s.runnerExecutionStore()

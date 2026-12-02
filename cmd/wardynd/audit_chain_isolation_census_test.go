@@ -82,6 +82,8 @@ var auditWriterPins = map[string]string{
 // act; the alternative — an unlisted bare Begin — is what shipped the false
 // claim in the first place.
 var declaredNonAuditTx = map[string]string{
+	"internal/store/model_usage.go:PG.RunModelUsage": "reads a run's usage groups, reasons and url templates from one READ ONLY " +
+		"repeatable-read snapshot, so the three describe one instant. Postgres refuses any write in it, audit_events included",
 	"internal/store/auditchain.go:PG.VerifyAuditChain": "the verify sweep: one READ ONLY repeatable-read snapshot, so the " +
 		"chain, the anchors, the high-water mark and the manifest are one instant. Postgres refuses any write in it, " +
 		"audit_events included, so there is no head for it to chain onto stale",

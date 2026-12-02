@@ -271,7 +271,7 @@ func (s *Server) runAgentScript(ctx context.Context, ref, script string) error {
 func (s *Server) sandboxExecOutput(ctx context.Context, ref string, argv ...string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, bringBackExecBound)
 	defer cancel()
-	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: argv})
+	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: argv, NoStdin: true})
 	if err != nil {
 		return "", -1, err
 	}

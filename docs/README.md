@@ -81,6 +81,7 @@
 | Offboard a person: sessions, tokens, runs, credentials, drives | [operations/ownership-and-offboarding.md](operations/ownership-and-offboarding.md) |
 | Keep a run declared from a file or a WardynWorkload resource | [operations/workloads.md](operations/workloads.md) |
 | Set a run's lease, extend it, or revive a kept run | [operations/run-lifetime.md](operations/run-lifetime.md) |
+| Give a run a file by reference, past the task's 32,000-character cap | [operations/run-inputs.md](operations/run-inputs.md) |
 | Keep run branches and pull requests from starting pipelines | [operations/ci-trigger-guard.md](operations/ci-trigger-guard.md) |
 
 ## Govern as an admin
@@ -118,6 +119,7 @@
 | Run each CI job as a confined one-shot run on a control plane you operate | [ci-jobs-as-runs.md](ci-jobs-as-runs.md) |
 | Build against the API in Go, or with curl | [sdk.md](sdk.md) |
 | Drive Wardyn from a workflow engine, one governed run per step | [operations/orchestrators.md](operations/orchestrators.md) |
+| Follow a run's stdout as it is written | [operations/streaming-output.md](operations/streaming-output.md) |
 | Tell apart the gateways, proxies and brokers in and around Wardyn | [GLOSSARY.md](GLOSSARY.md) |
 | Understand or debug a devcontainer / BYOI image build | [ENVBUILD.md](ENVBUILD.md) |
 | Swap a component (identity, secret store, recording, substrate) | [PLUGGABILITY.md](PLUGGABILITY.md) |

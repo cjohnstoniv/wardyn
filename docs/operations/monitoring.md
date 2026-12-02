@@ -22,6 +22,7 @@
 | `wardyn_audit_outcome_refused_total` | Audit events refused before the store because their `outcome` was not `success`, `failure` or `denied`, each also logged at error level with its action. Non-zero is a code defect: report the logged action. |
 | `wardyn_lock_holds_over_limit_total` | Counter, per replica. Holds of a run's lock past their 10-minute limit, each counted once and logged at WARN with the functions that took it. The watchdog never frees the lock or cancels the holder's work. |
 | `wardyn_audit_sink_drops_total{sink}` | Events an off-box SIEM sink dropped (buffer overflow or retry exhaustion). Counts sink loss only: a row can reach a sink whether or not Postgres took it. For rows Postgres did not take, see the spool gauges above. |
+| `wardyn_audit_sink_redaction_config{sink,digest}` | Gauge, always `1`, one series per audit sink on this replica. `digest` names the sink's `redact` rules and key id, or `none`. `count by (sink, digest)` across replicas shows whether every replica runs the same rules. See [Export redaction](../ENV.md#export-redaction-redact). |
 | `wardyn_otlp_metrics_push_failures_total` | OTLP metrics pushes that did not reach the collector: an encode error, a transport error or a non-2xx reply. Present only with an `otlp_metrics` block; per replica. See [OpenTelemetry metrics](#opentelemetry-metrics). |
 | `wardyn_audit_checkpoint_lag_rows` | Gauge. Audit rows appended since the last signed checkpoint, as of this replica's last signer tick. Process-local: only the replica that signs a tick updates it, so read it from every replica. Staying high means signing stopped or fell behind. |
 | `wardyn_audit_checkpoint_last_timestamp_seconds` | Gauge, Unix seconds this replica last wrote a signed checkpoint; 0 if it never did. Process-local. |
@@ -73,6 +74,7 @@
 
 - Each run's page shows input, output and cache-read tokens per model; `GET /api/v1/runs/{id}/model-usage` adds cache-write and reasoning. All come from the provider, never estimated. They are readable by the run's owner and admins, for a finished run too.
 - Counts are the provider's. Anthropic and Bedrock input excludes cache tokens; OpenAI input includes cached tokens. Read each model's line by its `vendor`; the totals add the fields as reported.
+- A call reported `unknown_shape` keeps its path only as an OpenTelemetry `url.template`. The brokered route's prefix, public model-API words (`deployments`, `chat`, `infer`) and versions (`v1`) are kept; every other segment is `{id}`, with no query string. Token counts, batches and files are not recorded. A route a provider declares (`inference_paths`, [gateways](model-gateways.md#inference-paths-a-provider-declares)) is counted, not `unknown_shape`.
 - It is on by default. `WARDYN_MODEL_USAGE=off` stops it ([ENV.md](../ENV.md)). A remote or hybrid laptop runner needs it set on the runner too; until then wardynd drops and does not count that runner's records.
 
 | Not counted | Shown as |
@@ -81,6 +83,7 @@
 | A Chat Completions stream without `stream_options.include_usage` (Wardyn does not rewrite the request) | uncounted, `stream_without_usage` |
 | A stream cut before its final usage | partial, `stream_cut` |
 | An answer whose `usage` is missing, for example from a gateway that omits it | uncounted, `no_usage` |
+| A brokered model call (the `/wardyn/llm/*` route or an Azure Foundry gate) to a path no parser reads, such as a gateway's own inference route | uncounted, `unknown_shape`, with its route in `uncounted_url_templates` (at most 20 per model line, the rest under `other`) |
 | A body over 8 MiB, one that does not parse, or a coding Wardyn cannot decode | uncounted, `body_oversize`, `parse_error`, `undecodable` |
 | The meter itself failing | uncounted, `meter_error` |
 | The calls of a model line whose counts add up past 9,223,372,036,854,775,807, or would take a total of the view past it | uncounted, `count_out_of_range`, in the line and the totals |
@@ -96,7 +99,60 @@
   - A correlation id that is a valid W3C `traceparent` puts the span in the caller's trace, under the caller's span. Valid means `00-<32 hex>-<16 hex>-<2 hex>`, lowercase, with a trace id and parent id that are not all zeros.
   - Any other correlation id gives a trace id derived from it. A run with none uses its run id. A row with no run has no span.
   - Spans use the logs' batching, retries and drop counter, counted per span. A row's ids are fixed by the row, so a retry sends the same ones.
+- With a Collector in front of the `otlp` sink, redact there with the `redaction` processor and leave the sink's `redact` unset. With no Collector in front, use the sink's `redact` block.
+
+```yaml
+processors:
+  redaction/wardyn:
+    allow_all_keys: true
+    blocked_key_patterns: ["^wardyn\\.actor$", "^wardyn\\.target$"]
+    hash_function: hmac-sha256
+    hmac_key: ${env:WARDYN_REDACT_KEY}
+    summary: info
+```
+
+- The Collector sees `wardyn.target` on every log record, so it hashes run and person targets too. Spans carry no actor or target.
 - The sink exports no metrics. The separate `otlp_metrics` block does; see [OpenTelemetry metrics](#opentelemetry-metrics).
+
+#### Run tracing
+
+- Turn on `features.run_tracing` in the site config (`PUT /site-config`) to give each new run its own W3C trace. It
+  needs the `otlp` sink with `"traces": true`; the switch is refused (`run_tracing_needs_traces`) otherwise. Run this
+  release's proxy image first: an older one refuses a traced run's configuration, and the run does not start.
+- Wardyn makes each traced run's trace id; `GET /runs/{id}` returns it as `trace_id`. When the run's `correlation_id`
+  is a W3C `traceparent`, the run's root span links to that span; the run does not join that trace.
+- The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
+- Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
+  `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
+  propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start
+  your root span under it.
+- With `"sandbox_traces": true` on the `otlp` sink, and while the run's `data_out` is `allowed`, the sandbox also gets
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the run's proxy), `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` and
+  `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none`. Its spans then reach your collector through Wardyn, with no
+  credential in the sandbox.
+- Wardyn sets these names after a component's config and before secret grants: a component's value is replaced, a
+  grant naming one is skipped, and Wardyn keeps a component's own `OTEL_RESOURCE_ATTRIBUTES` members except
+  `wardyn.`-prefixed ones.
+- A runner runs a traced run only when it is this release's wardyn-runnerd or later, and its proxy image is
+  `ghcr.io/cjohnstoniv/wardyn-proxy` at the runner's own release or a later one. The image must be named by tag,
+  not digest. It may be the image the organisation names or a pinned one.
+- A proxy image mirror, a digest pin, a custom image and an older release take no traced runs. The run is then
+  refused when it is created, revived or moved there, with `too old for trace`, even when the runner itself is
+  current.
+- To run traced runs there, turn the switch off, upgrade the runner, or change its image (`--proxy-image`, or remove
+  the pin and the mirror).
+- Runs on local runners get the trace, the run span and these variables, but no call spans.
+- wardynd decodes each export from the sandbox and sends its own copy on. It refuses the whole export when a span is not in the run's trace.
+- It also refuses an export that breaks a limit: 2048 spans, 128 attributes, events or links per item, 16 KiB per string, values nested 4 deep, no byte values. An export whose `service.name` or scope name starts with `wardyn` is refused too.
+- Wardyn removes every attribute whose key starts with `wardyn.`, then sets `wardyn.run_id` and `wardyn.evidence_source=sandbox` on each resource. Read the run from those two: the app cannot set them. Everything else in a span is the app's own claim.
+- OTLP over HTTP with protobuf only, uncompressed. JSON and gRPC are refused.
+- The check refuses an export that holds a value registered as one of the run's secrets, and answers `503 otlp_export_unchecked` while it cannot check them all. It does not find a secret the app encoded or split.
+- A run whose `data_out` is `review` or `blocked` cannot export its spans at all: use `data_out` to keep content in.
+- Each export is an egress decision with `rule_source` `brokered:otlp`, and never counts as activity.
+- A collector's failure reaches the app as `503 otlp_collector_unavailable` or `422 otlp_collector_refused`, in an OTLP `Status`.
+- When the collector rejects some spans, the app's SDK is told how many. When the collector's answer cannot be read, the SDK gets a warning that some spans may have been rejected.
+- When the collector takes every span with a warning, the SDK gets a Wardyn warning saying so. The collector's own text never reaches the app.
+- Traces only. Logs and metrics exporters are not pointed anywhere.
 
 ## OpenTelemetry metrics
 

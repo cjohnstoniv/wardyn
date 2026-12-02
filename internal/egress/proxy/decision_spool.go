@@ -239,8 +239,8 @@ func (s *decisionSink) release(id uuid.UUID) {
 }
 
 // admitSpoolHTTP reserves r's audit record before r is served. mitmHost is the
-// terminated tunnel's host for an inner request, "" for one ServeHTTP admits.
-func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost string) (*http.Request, func()) {
+// terminated tunnel's host and port for an inner request, "" and 0 for one ServeHTTP admits.
+func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost string, mitmPort int) (*http.Request, func()) {
 	// Also the gate for a terminated tunnel's inner requests: no credential is
 	// injected once a self-lapsing proxy has closed.
 	if !p.lapse.serving() {
@@ -263,7 +263,7 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 	id, err := p.sink.reserve(ctx, p.spoolReservationBytes(r))
 	usageID := uuid.Nil
 	if err == nil {
-		if usageID, err = p.reserveUsageRow(ctx, r); err != nil {
+		if usageID, err = p.reserveUsageRow(ctx, r, mitmHost, mitmPort); err != nil {
 			p.sink.release(id)
 		}
 	}

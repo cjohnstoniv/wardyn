@@ -31,6 +31,8 @@ export interface ModelUsageModel extends ModelUsageTokens {
   model: string;
   /** Why the uncounted calls were not counted, by reason code. */
   uncounted_reasons: Record<string, number>;
+  /** Where the line's unknown_shape calls went, by url template; the rest sit under "other". Absent when none. */
+  uncounted_url_templates?: Record<string, number>;
 }
 
 export interface ModelUsage {

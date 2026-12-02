@@ -50,6 +50,13 @@ type vmRig struct {
 	mounts []guestagent.Mount
 	init   *guestagent.Init
 	lns    []net.Listener
+
+	// frozen is each qemu-ga socket's guest filesystems, frozen or not.
+	frozen map[string]bool
+	// qgaConns numbers the connections served; qgaAnswer, when set, may delay a qemu-ga answer (its effect applied
+	// first), drop a command (no effect, no answer) or fail it (an error answer, no effect). It runs under mu.
+	qgaConns  int
+	qgaAnswer func(conn int, cmd string) (delay time.Duration, drop, fail bool)
 }
 
 func newVMRig(t *testing.T) *vmRig {
@@ -181,6 +188,10 @@ func (r *vmRig) serveLines(t *testing.T, path string, qmp bool) {
 			if err != nil {
 				return
 			}
+			r.mu.Lock()
+			r.qgaConns++
+			n := r.qgaConns
+			r.mu.Unlock()
 			go func() {
 				defer conn.Close()
 				if qmp {
@@ -199,7 +210,19 @@ func (r *vmRig) serveLines(t *testing.T, path string, qmp bool) {
 					} else {
 						r.qga = append(r.qga, req.Execute)
 					}
+					var delay time.Duration
+					var drop, fail bool
+					if r.qgaAnswer != nil && !qmp { // under r.mu, so a test's answer needs no lock of its own
+						delay, drop, fail = r.qgaAnswer(n, req.Execute)
+					}
 					r.mu.Unlock()
+					if drop {
+						continue
+					}
+					if fail {
+						_, _ = conn.Write([]byte(`{"error": {"class": "GenericError", "desc": "fake: refused"}}` + "\n"))
+						continue
+					}
 					ret := `{}`
 					switch req.Execute {
 					case "guest-sync":
@@ -211,12 +234,32 @@ func (r *vmRig) serveLines(t *testing.T, path string, qmp bool) {
 						ret = string(b)
 					case "query-kvm":
 						ret = `{"enabled": true, "present": true}`
+					case "guest-fsfreeze-freeze", "guest-fsfreeze-thaw":
+						r.setFrozen(path, req.Execute == "guest-fsfreeze-freeze")
+					case "guest-fsfreeze-status":
+						ret = map[bool]string{true: `"frozen"`, false: `"thawed"`}[r.isFrozen(path)]
 					}
+					time.Sleep(delay)
 					_, _ = conn.Write([]byte(`{"return": ` + ret + "}\n"))
 				}
 			}()
 		}
 	}()
+}
+
+func (r *vmRig) setFrozen(path string, frozen bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.frozen == nil {
+		r.frozen = map[string]bool{}
+	}
+	r.frozen[path] = frozen
+}
+
+func (r *vmRig) isFrozen(path string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.frozen[path]
 }
 
 func vmSpec() runner.SandboxSpec {

@@ -31,6 +31,9 @@ const (
 	featurePreviewURLs           siteFeatureKey = "preview_urls"
 	featureComponentRequestRules siteFeatureKey = "component_request_rules"
 	featureOrgRunnerDrives       siteFeatureKey = "org_runner_drives"
+	featureRunInputs             siteFeatureKey = "run_inputs"
+	featureGuestKernelSensor     siteFeatureKey = "guest_kernel_sensor"
+	featureRunTracing            siteFeatureKey = "run_tracing"
 )
 
 // siteFeatureRow is one key: its Go field in types.SiteFeatureSwitches and the feature as a refusal names it.
@@ -50,6 +53,9 @@ var siteFeatureRows = []siteFeatureRow{
 	{featurePreviewURLs, "PreviewURLs", "preview URLs"},
 	{featureComponentRequestRules, "ComponentRequestRules", "request rules on custom components"},
 	{featureOrgRunnerDrives, "OrgRunnerDrives", "keeping a drive on an organisation runner"},
+	{featureRunInputs, "RunInputs", "inputs to a run by reference"},
+	{featureGuestKernelSensor, "GuestKernelSensor", "the kernel sensor inside Linux VM sandboxes"},
+	{featureRunTracing, "RunTracing", "run tracing"},
 }
 
 // siteFeatureHook is what a feature registers for its key.
@@ -265,6 +271,8 @@ func siteFeatureFlags(f SetupFeatures, sc types.SiteConfig, ok bool) SetupFeatur
 	f.LocalWindow = siteFeatureOn(sc, featureLocalWindow)
 	f.ComponentRequestRules = siteFeatureOn(sc, featureComponentRequestRules)
 	f.OrgRunnerDrives = siteFeatureOn(sc, featureOrgRunnerDrives)
+	f.GuestKernelSensor = siteFeatureOn(sc, featureGuestKernelSensor)
+	f.RunTracing = siteFeatureOn(sc, featureRunTracing)
 	if f.PreviewURLs = siteFeatureOn(sc, featurePreviewURLs); f.PreviewURLs {
 		f.PreviewMaxVisibility = "private" // an absent ceiling reads private
 		if p := siteFeatureSettings(sc).PreviewURLs; p != nil && p.MaxVisibility == "org" {

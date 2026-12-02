@@ -774,3 +774,31 @@ func TestDecodeSegments_RefusesAnEmptySegment(t *testing.T) {
 		}
 	}
 }
+
+// The identity picker's search is the one request that reads; every other method and path under IdentityPicker
+// keeps the verdict it had, and no read area is added for it.
+func TestClassifyIdentityPickerSearchOnly(t *testing.T) {
+	const search = "/acme/_apis/IdentityPicker/Identities"
+	const mru = search + "/abc/mru/common"
+	override := adoReq(http.MethodPost, search, `{}`)
+	override.Header = hdr("X-HTTP-Method-Override", "PATCH")
+	otherOrg := adoReq(http.MethodPost, "/other/_apis/IdentityPicker/Identities", `{}`)
+	withheld := adoReq(http.MethodPost, search, "")
+	withheld.BodyWithheld = true
+	runCases(t, []caseT{
+		{name: "GET search", req: adoReq(http.MethodGet, search, ""), want: CapUnclassifiedRead},
+		{name: "HEAD search", req: adoReq(http.MethodHead, search, ""), want: CapUnclassifiedRead},
+		{name: "GET mru", req: adoReq(http.MethodGet, mru, ""), want: CapUnclassifiedRead},
+		{name: "GET project-level", req: adoReq(http.MethodGet, "/acme/proj/_apis/IdentityPicker/Identities", ""), want: CapUnclassifiedRead},
+		{name: "OPTIONS area", req: adoReq(http.MethodOptions, "/acme/_apis/IdentityPicker", ""), want: CapDiscovery},
+		{name: "OPTIONS search", req: adoReq(http.MethodOptions, search, ""), want: CapUnclassifiedRead},
+		{name: "PATCH search", req: adoReq(http.MethodPatch, search, `{}`), want: CapUnclassifiedWrite},
+		{name: "PUT search", req: adoReq(http.MethodPut, search, `{}`), want: CapUnclassifiedWrite},
+		{name: "DELETE search", req: adoReq(http.MethodDelete, search, ""), want: CapUnclassifiedWrite},
+		{name: "PATCH mru", req: adoReq(http.MethodPatch, mru, `{}`), want: CapUnclassifiedWrite},
+		{name: "POST raised to PATCH by override", req: override, want: CapUnclassifiedWrite},
+		{name: "POST encoded separator", req: adoReq(http.MethodPost, "/acme/_apis/IdentityPicker/Identities%2Fx", `{}`), wantErr: true},
+		{name: "POST other organisation", req: otherOrg, wantErr: true},
+		{name: "POST body withheld needs no body", req: withheld, want: CapIdentityRead},
+	})
+}

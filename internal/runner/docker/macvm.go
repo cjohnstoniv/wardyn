@@ -479,7 +479,7 @@ func (d *Driver) createMacVM(ctx context.Context, spec runner.SandboxSpec) (runn
 	if err != nil {
 		return fail(err)
 	}
-	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, insp.proxy, false, version)
+	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, insp.proxy, "", false, version)
 	if err != nil {
 		return fail(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 
@@ -45,12 +46,14 @@ func moveHelperNetPolName(runID uuid.UUID) string { return "wardyn-move-netpol-"
 // helperClaim is one claim the helper mounts, and where: the path the sandbox sees it at.
 type helperClaim struct{ claim, target string }
 
-// moveHelper is one helper pod: the run it serves, the claims it mounts, read-only for an export.
+// moveHelper is one helper pod: the run it serves, the claims it mounts, read-only for an export, and run, the run's
+// agent pod as Wardyn writes it, whose RuntimeClass and placement the helper takes.
 type moveHelper struct {
 	ns       string
 	runID    uuid.UUID
 	claims   []helperClaim
 	readOnly bool
+	run      *corev1.Pod
 }
 
 // moveHelperPod is the helper's pod: the proxy image, idle until wardynd execs a move mode into it, run as the agent's
@@ -82,6 +85,9 @@ func (d *Driver) moveHelperPod(h moveHelper) *corev1.Pod {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
 	d.placement.apply(pod, h.runID, componentMoveHelper, nil)
+	if h.run != nil {
+		inheritRunPlacement(pod, h.run)
+	}
 	pod.Labels = d.stampRunner(pod.Labels)
 	for i, c := range h.claims {
 		name := driveVolumeNameAt(i)
@@ -99,6 +105,25 @@ func (d *Driver) moveHelperPod(h moveHelper) *corev1.Pod {
 		pod.Spec.SecurityContext = &corev1.PodSecurityContext{FSGroup: int64Ptr(driveFSGroup), FSGroupChangePolicy: &policy}
 	}
 	return pod
+}
+
+// inheritRunPlacement gives the helper pod the run's RuntimeClass, node selector, tolerations and affinity in place of
+// the deployment's. The helper reads files the agent wrote, so it runs under the run's isolation, and RuntimeClass
+// admission adds the class's scheduling (an isolated pool's selector and toleration) to it as it does to the run, so it
+// can reach the nodes the run's claims are on. It replaces rather than joins, so the helper never tolerates a taint the
+// run does not.
+func inheritRunPlacement(pod, run *corev1.Pod) {
+	pod.Spec.RuntimeClassName = nil
+	if run.Spec.RuntimeClassName != nil {
+		name := *run.Spec.RuntimeClassName
+		pod.Spec.RuntimeClassName = &name
+	}
+	pod.Spec.NodeSelector = maps.Clone(run.Spec.NodeSelector)
+	pod.Spec.Tolerations = nil
+	for i := range run.Spec.Tolerations {
+		pod.Spec.Tolerations = append(pod.Spec.Tolerations, *run.Spec.Tolerations[i].DeepCopy())
+	}
+	pod.Spec.Affinity = run.Spec.Affinity.DeepCopy()
 }
 
 // moveHelperNetPol denies the helper pod every connection, both ways.

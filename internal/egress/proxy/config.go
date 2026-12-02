@@ -25,6 +25,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/ipguard"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -305,6 +306,11 @@ type Config struct {
 	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty
 	// (the default) => no provider list, byte-identical to before.
 	ProviderModels map[string][]string `json:"provider_models,omitempty"`
+	// InferencePaths maps a model provider's address (an LLMUpstreams value) to the model routes its provider
+	// declares (inference_paths.go): a POST to that host and port whose path matches one is metered in its shape.
+	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default)
+	// => metering is byte-identical to before.
+	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
 	// GatewayIdentity lists the routes that carry the run's signed identity
 	// (gateway_identity.go). Control-plane-authored, same trust boundary as
 	// LLMUpstreams; it holds no token and no key. Empty (the default) => off,
@@ -342,6 +348,9 @@ type Config struct {
 	// only for a run with review paths; false judges only what a push
 	// introduces.
 	PushHoldRemovals bool `json:"push_hold_removals,omitempty"`
+	// RunInputs has the proxy serve the run's inputs on routeRunInputs, which the staging before the task
+	// reads. Set only for a run created with inputs; unset, the route answers 404, so a run with none has no such door.
+	RunInputs bool `json:"run_inputs,omitempty"`
 	// VM marks a run whose only client is wardyn-vmnet, the network relay of a
 	// desktop VM (vmnet_flows.go): the port rule is on whatever PortRule says,
 	// and vmnet's two-stage CONNECT and refusal reports are honoured. Set only
@@ -349,6 +358,12 @@ type Config struct {
 	// wardyn-vmnet (runner/docker prepareProxy); never by the control plane,
 	// and never for a container run or a Kubernetes VM pod.
 	VM bool `json:"vm,omitempty"`
+	// GuestSensorToken authenticates the in-guest kernel sensor of a Linux VM run to this proxy
+	// (guest_sensor.go); GuestSensorProxyKey authenticates this proxy to wardynd's guest-sensor doors and
+	// never reaches the guest. Set and cleared together, by the runner and proxy-image gates; omitempty, so a
+	// config without them is byte-for-byte what an older proxy accepts.
+	GuestSensorToken    string `json:"guest_sensor_token,omitempty"`
+	GuestSensorProxyKey string `json:"guest_sensor_proxy_key,omitempty"`
 	// PortRule is the container runs' port rule (port_rule.go): "" or "off"
 	// (today: a bare host is open on every port), "dry_run" (nothing refused,
 	// the allows the rule would refuse are marked) or "on". wardynd's
@@ -441,12 +456,33 @@ type Config struct {
 	// Outage is the run's outage terms (#4082): how long the proxy keeps serving without reaching the control plane,
 	// and whether it then ends instead of pausing. Absent for the default terms: one hour, not strict.
 	Outage *OutageConfig `json:"outage,omitempty"`
+	// Trace is a traced run's trace context: the run's trace id, from which the proxy derives the run
+	// span (tracectx.RunSpanID), and whether the run may export its own spans through the proxy. Nil, and no key, for
+	// an untraced run, so an older proxy never sees it; an older proxy refuses a config that carries it.
+	Trace *TraceConfig `json:"trace,omitempty"`
+}
+
+// TraceConfig is Config.Trace.
+type TraceConfig struct {
+	TraceID     string `json:"trace_id"`
+	ExportSpans bool   `json:"export_spans,omitempty"` // serve POST /wardyn/v1/otlp/v1/traces
 }
 
 // OutageConfig is Config.Outage.
 type OutageConfig struct {
 	AllowanceS int64 `json:"allowance_s"`
 	Strict     bool  `json:"strict,omitempty"`
+}
+
+// validateRunTerms refuses outage terms outside their range and a trace id that is not 32 lowercase hex digits.
+func (c *Config) validateRunTerms() error {
+	switch {
+	case c.Outage != nil && (c.Outage.AllowanceS < 30*60 || c.Outage.AllowanceS > 24*60*60):
+		return fmt.Errorf("outage.allowance_s %d is outside 1800 to 86400", c.Outage.AllowanceS)
+	case c.Trace != nil && !tracectx.ValidTraceID(c.Trace.TraceID):
+		return errors.New("trace.trace_id is not 32 lowercase hex digits")
+	}
+	return nil
 }
 
 // MCPServerConfig is one MCP server on the broker route: remote (URL) or in its own sandbox (Relay).
@@ -529,9 +565,10 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	c := raw.Config
+	if err := c.validateRunTerms(); err != nil {
+		return nil, err
+	}
 	switch {
-	case c.Outage != nil && (c.Outage.AllowanceS < 30*60 || c.Outage.AllowanceS > 24*60*60):
-		return nil, fmt.Errorf("outage.allowance_s %d is outside 1800 to 86400", c.Outage.AllowanceS)
 	case len(raw.LegacyADOGrants) > 1:
 		return nil, fmt.Errorf("config: ado_grants carries %d grants; a sidecar holds one Azure DevOps grant", len(raw.LegacyADOGrants))
 	case len(raw.LegacyADOGrants) == 1 && c.ADOGrant != nil:
@@ -582,6 +619,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	if err := c.checkMCPApproveEach(); err != nil {
+		return nil, err
+	}
+	if err := c.validateGuestSensor(); err != nil {
 		return nil, err
 	}
 	if err := c.applyDefaultsAndValidate(); err != nil {
@@ -773,7 +813,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels())
+	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside

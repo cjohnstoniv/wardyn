@@ -3,7 +3,13 @@
 
 package egress
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // TestCountsAsActivity_Matrix pins the one rule every ingest path shares: only an allowed decision is the
 // run doing something. A refusal, a hold, a model call's token counts and the toolgate's poll of the request
@@ -70,5 +76,59 @@ func TestCountsAsActivityFor_IgnoredHosts(t *testing.T) {
 		if got := CountsAsActivityFor(c.d, c.ignore); got != c.want {
 			t.Errorf("%s: CountsAsActivityFor = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestCountsAsActivity_CallEndIsNot(t *testing.T) {
+	if CountsAsActivity(DecisionLog{Decision: CallEnded, RuleSource: "policy:allowlist"}) {
+		t.Fatal("a call-end record counted as activity")
+	}
+}
+
+func TestCountsAsActivity_OTLPExportIsNot(t *testing.T) {
+	if CountsAsActivity(DecisionLog{Decision: Allow, RuleSource: RuleSourceOTLP}) {
+		t.Fatal("a span export counted as activity")
+	}
+	if !CountsAsActivity(DecisionLog{Decision: Allow, RuleSource: "brokered:mint"}) {
+		t.Fatal("a brokered allow stopped counting as activity")
+	}
+}
+
+// An older control plane drops the keys it does not know and writes "egress." + the decision, so a call-end
+// record must read there as egress.call.end and never as activity.
+func TestOlderReaderSeesCallEndNotAllow(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ans := at.Add(time.Second)
+	d := DecisionLog{
+		Request:    Request{RunID: uuid.New(), Host: "api.example.com", Port: 443, Method: "POST", Time: at},
+		Decision:   CallEnded,
+		RuleSource: "policy:allowlist",
+		SpanID:     "00f067aa0ba902b7",
+		Call: &CallEnd{SpanID: "00f067aa0ba902b7", Context: CallContextRun, StartedAt: at, SentAt: at, AnsweredAt: &ans,
+			EndedAt: ans, Status: 200, Ending: CallEndingComplete, Usage: &ModelUsage{Model: "m", Input: 1}},
+	}
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["call"]; !ok {
+		t.Fatalf("call-end record has no call key: %s", b)
+	}
+	delete(m, "call")
+	delete(m, "span_id")
+	b, _ = json.Marshal(m)
+	var old DecisionLog
+	if err := json.Unmarshal(b, &old); err != nil {
+		t.Fatal(err)
+	}
+	if got := "egress." + string(old.Decision); got != "egress.call.end" {
+		t.Fatalf("audit action = %q, want egress.call.end", got)
+	}
+	if CountsAsActivity(old) {
+		t.Fatal("the older reader's view of a call-end record counts as activity")
 	}
 }

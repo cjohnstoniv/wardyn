@@ -178,6 +178,10 @@ func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID 
 		writePortalRevoked(w)
 		return
 	}
+	if errors.Is(err, store.ErrRunInputUnavailable) {
+		writeRunInputUnavailable(w)
+		return
+	}
 	if refusal := insertRoomRefusal(err, pool); refusal != nil {
 		refusal.write(s, w, r)
 		return
@@ -238,13 +242,16 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if f.place.apply(&placed, enforced).write(s, w, r) || s.macWindowRecordPending(w, r, runID, req.DesktopWindow, createdByType, createdBy, true) {
 		return
 	}
+	if s.runInputsRefusal(ctx, req, types.AgentRun{CreatedBy: createdBy, ConfinementClass: enforced}, f.place).write(s, w, r) {
+		return
+	}
 	intent := launchIntentFor(asked)
 	// A run bound for a capped pool waits for a slot instead of starting: nothing is minted, renewed or
 	// delivered for it, and the start does all of that when the pool has room.
 	if f.queued {
 		now := s.cfg.Now().UTC()
 		row := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
-			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
+			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget, traceID: s.runTraceID(ctx)})
 		row.LaunchIntent = intent.doc
 		if ceiling.Unit != nil {
 			row.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns // a waiting run counts toward it, as one going does
@@ -268,7 +275,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 
 	now := s.cfg.Now().UTC()
 	run := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
-		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
+		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget, traceID: s.runTraceID(ctx)})
 	run.State, run.SPIFFEID = types.RunPending, id.SPIFFEID
 	s.captureRunLimits(&run, ceiling, &f.end)
 	if ceiling.Unit != nil {
@@ -381,7 +388,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		intent: intent, runID: runID, createdByType: createdByType, createdBy: createdBy})
 	s.recordAudit(ctx, s.auditEvent(&runID, createdByType, createdBy, "run.create",
 		runID.String(), "success", mustJSON(withRunUserType(ctx, run.UserType, createData))))
-	s.auditRunComponents(ctx, runID, createdByType, createdBy, comps)
+	s.auditRunCreated(ctx, created, createdByType, createdBy, comps)
 
 	// Model-resolution fail-fast, as a warning; see noModelAccessWarning.
 	warnings = append(warnings, noModelAccessWarning(req, mpChoice)...)
@@ -467,6 +474,7 @@ type runRowInput struct {
 	enforced      types.ConfinementClass
 	workspacePath string
 	runnerTarget  string
+	traceID       string // the run's trace id, "" for an untraced run
 }
 
 // newRunRow is the run row a launch inserts, without its state, its identity and the limits it
@@ -494,6 +502,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		ConfinementClass: in.enforced,
 		RunnerTarget:     in.runnerTarget,
 		Interactive:      req.Interactive,
+		InputIDs:         req.Inputs,
 		MachineKind:      types.MachineKind(req.MachineKind).Normalize(),
 		GPU:              types.GPUKind(req.GPU),
 		Image:            f.windowsRef,          // a Windows VM run's registered ref, which its insert takes a seat by; "" otherwise
@@ -504,6 +513,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		Containers:       f.containers,
 		Shape:            storedRunShape(req),
 		CorrelationID:    correlationID(req.CorrelationID),
+		TraceID:          in.traceID,
 		Service:          service,
 		LocalFolder:      req.LocalFolder,
 		WorkspacePath:    in.workspacePath,
@@ -714,6 +724,9 @@ func createRunAuditData(req createRunRequest, policyID *uuid.UUID, enforced type
 	}
 	if service, _ := frozenRunService(req.Service); service != nil {
 		data["service"] = service // the spec the run keeps, defaults filled
+	}
+	if len(req.Inputs) > 0 {
+		data["inputs"] = req.Inputs // ids only: never a name, a digest or a byte
 	}
 	if req.Shape != "" {
 		// The New Run choice the run was set up from. The run row keeps it too,

@@ -313,11 +313,14 @@ func peerTextClass(err error) (string, bool) {
 // request resent ONCE over HTTP/2 when its body can be replayed. Only an
 // incomplete request returns as an error, so an allow decision always
 // follows a successful round trip.
-func (p *Proxy) roundTripUpstream(req *http.Request) (*http.Response, error) {
-	req, err := p.outboundHostRuleRefused(req) // every brokered route sends here (host_rules.go)
+func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err error) {
+	req, err = p.outboundHostRuleRefused(req) // every brokered route sends here (host_rules.go)
 	if err != nil {
 		return nil, err
 	}
+	p.stampTrace(req, false)
+	callOf(req.Context()).Sent(p.now())
+	defer func() { resp = p.traceAnswer(req, resp, err) }()
 	if isExactSend(req) {
 		return p.sendExactOnce(req)
 	}
@@ -342,7 +345,7 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (*http.Response, error) {
 	}
 	ctx, alpnState := alpnCapture(req.Context())
 	ctx, head := tapResponseHead(ctx, p.transport.MaxResponseHeaderBytes)
-	resp, err := p.transport.RoundTrip(req.WithContext(ctx))
+	resp, err = p.transport.RoundTrip(req.WithContext(ctx))
 	if err == nil {
 		head.stripFolded(resp)
 	}

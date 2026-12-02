@@ -27,6 +27,7 @@ const REASON: Record<string, string> = {
   body_oversize: "had a response larger than Wardyn reads",
   undecodable: "arrived compressed in a way Wardyn can't read",
   meter_error: "failed to count",
+  unknown_shape: "went to a model route Wardyn doesn't read",
 };
 
 export const MODEL_USAGE = {
@@ -69,6 +70,10 @@ export const MODEL_USAGE = {
     if (rows.length === 1) return total === 1 ? `(${rows[0][0]})` : `(all ${rows[0][0]})`;
     return `(${rows.map(([phrase, n]) => `${n.toLocaleString("en-US")} ${phrase}`).join(", ")})`;
   },
+  // The routes paragraph under the uncounted line: the most-called templates, then the rest as a call count.
+  routesHead: "Routes Wardyn doesn't read:",
+  routeEntry: (template: string, n: number) => `${template} (${n.toLocaleString("en-US")})`,
+  routesMore: (n: number) => `+${n.toLocaleString("en-US")} more`,
   cutOffHead: (n: number) => `${plural(n, "call", "calls")} cut off`,
   cutOffTail: "before the answer ended; the tokens reported so far are counted",
   encryptedHead: (n: number) => plural(n, "encrypted connection", "encrypted connections"),

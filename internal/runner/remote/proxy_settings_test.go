@@ -48,6 +48,7 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 		pc.MCPApproveEach = &proxy.MCPApproveEachConfig{SendOnce: true}
 	},
 	runnerwire.ProxySettingNoNetwork: func(pc *runner.ProxyConfig) { pc.NoNetwork = true },
+	runnerwire.ProxySettingRunInputs: func(pc *runner.ProxyConfig) { pc.RunInputs = true },
 	runnerwire.ProxySettingOutage:    func(pc *runner.ProxyConfig) { pc.Outage = &proxy.OutageConfig{AllowanceS: 1800, Strict: true} },
 	runnerwire.ProxySettingEgressCandidate: func(pc *runner.ProxyConfig) {
 		pc.EgressCandidate = &proxy.EgressCandidateConfig{Revision: "sha256:00", AllowedDomains: []string{}}
@@ -64,9 +65,15 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingProviderModels: func(pc *runner.ProxyConfig) {
 		pc.ProviderModels = map[string][]string{"https://gw.corp.example/inference": {"model-a"}}
 	},
+	runnerwire.ProxySettingInferencePaths: func(pc *runner.ProxyConfig) {
+		pc.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example/inference": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
+	},
 	runnerwire.ProxySettingInjectionPathPrefixes: func(pc *runner.ProxyConfig) {
 		pc.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 			PathPrefixes: []string{"/inference", "/deployments"}}}}
+	},
+	runnerwire.ProxySettingTrace: func(pc *runner.ProxyConfig) {
+		pc.Trace = &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}
 	},
 	runnerwire.ProxySettingAWSSigV4Gateways: func(pc *runner.ProxyConfig) {
 		pc.AWSSigV4 = &proxy.AWSSigV4Config{Gateways: []proxy.AWSSigV4Gateway{{Host: "ai-gw.corp.example", Port: 443,
@@ -277,6 +284,72 @@ func TestCreateSandboxRefusesOutageTermsOnARunnerWithoutThem(t *testing.T) {
 	spec.RunID, spec.ProxyConfig.Outage = uuid.New(), nil
 	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
 		t.Fatalf("a run with the default outage terms was refused: %v", err)
+	}
+}
+
+// capsWithoutSetting publishes the caps of a runner of the given version that names every proxy setting but setting.
+func capsWithoutSetting(t *testing.T, rig *runnertest.Rig, setting, version string) {
+	t.Helper()
+	older := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == setting })
+	named, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"`+version+`","proxy_settings":`+string(named)+`}`)
+}
+
+func TestCreateSandboxRefusesTraceOnARunnerWithoutIt(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	capsWithoutSetting(t, rig, runnerwire.ProxySettingTrace, "0.10.4")
+	spec := runner.SandboxSpec{RunID: uuid.New(), Image: "img", ConfinementClass: types.CC1}
+	proxySettingCases[runnerwire.ProxySettingTrace](&spec.ProxyConfig)
+	_, err := rig.Sub.CreateSandbox(ctxT(t), spec)
+	var pe *remote.ProxySettingError
+	if !errors.As(err, &pe) || pe.Setting != runnerwire.ProxySettingTrace {
+		t.Fatalf("create = %v, want a ProxySettingError naming %s", err, runnerwire.ProxySettingTrace)
+	}
+	if len(rig.Fake.Created) != 0 {
+		t.Fatal("the refused create reached the runner")
+	}
+	// A run with no trace is admitted by the same runner.
+	spec.RunID, spec.ProxyConfig.Trace = uuid.New(), nil
+	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
+		t.Fatalf("an untraced run was refused: %v", err)
+	}
+	// A runner that names trace admits a traced run.
+	capsWithoutSetting(t, rig, "", "0.10.5")
+	spec.RunID = uuid.New()
+	proxySettingCases[runnerwire.ProxySettingTrace](&spec.ProxyConfig)
+	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
+		t.Fatalf("a runner naming trace refused a traced run: %v", err)
+	}
+}
+
+func TestReplaceProxyRefusesTraceOnARunnerWithoutIt(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	sb, _ := create(t, rig, nil)
+	var pc runner.ProxyConfig
+	proxySettingCases[runnerwire.ProxySettingTrace](&pc)
+	cfg, err := runner.BuildProxyConfig(uuid.New(), pc, 8080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := strings.TrimPrefix(sb.Ref, "runner:"+rid+"/")
+	capsWithoutSetting(t, rig, runnerwire.ProxySettingTrace, "0.10.4")
+	err = rig.Sub.ReplaceProxy(ctxT(t), sb.Ref, cfg)
+	var pe *remote.ProxySettingError
+	if !errors.As(err, &pe) || pe.Setting != runnerwire.ProxySettingTrace {
+		t.Fatalf("replace = %v, want a ProxySettingError naming %s", err, runnerwire.ProxySettingTrace)
+	}
+	if rig.Fake.Called("replace_proxy "+string(cfg), ref) {
+		t.Fatal("the refused replace reached the runner")
+	}
+	capsWithoutSetting(t, rig, "", "0.10.5")
+	if err := rig.Sub.ReplaceProxy(ctxT(t), sb.Ref, cfg); err != nil {
+		t.Fatalf("a runner naming trace refused the replace: %v", err)
+	}
+	if !rig.Fake.Called("replace_proxy "+string(cfg), ref) {
+		t.Fatal("the admitted replace never reached the runner")
 	}
 }
 

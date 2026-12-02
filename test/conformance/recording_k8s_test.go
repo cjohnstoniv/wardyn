@@ -341,8 +341,14 @@ func waitForPodRunning(ctx context.Context, cs *kubernetes.Clientset, ns, name s
 // execInPod runs cmd in pod/container over the exec subresource, feeding it
 // stdin and returning its combined stdout+stderr. This is the k8s analogue
 // of docker's CopyToContainer — the same mechanism `kubectl cp` and `kubectl
-// exec` use (a POST to the exec subresource, SPDY-streamed).
+// exec` use (a POST to the exec subresource, SPDY-streamed). An empty stdin
+// attaches none, as the driver's ExecStream does for a caller that sends no
+// input: under Kata a stdin close ends the exec's output after its first read.
 func execInPod(ctx context.Context, restCfg *rest.Config, cs *kubernetes.Clientset, ns, pod, container string, cmd []string, stdin *bytes.Buffer) (string, error) {
+	var in io.Reader
+	if stdin != nil && stdin.Len() > 0 {
+		in = stdin
+	}
 	req := cs.CoreV1().RESTClient().Post().
 		Namespace(ns).
 		Resource("pods").
@@ -351,7 +357,7 @@ func execInPod(ctx context.Context, restCfg *rest.Config, cs *kubernetes.Clients
 		VersionedParams(&corev1.PodExecOptions{
 			Container: container,
 			Command:   cmd,
-			Stdin:     true,
+			Stdin:     in != nil,
 			Stdout:    true,
 			Stderr:    true,
 		}, scheme.ParameterCodec)
@@ -361,7 +367,7 @@ func execInPod(ctx context.Context, restCfg *rest.Config, cs *kubernetes.Clients
 	}
 	var out execOutput
 	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{
-		Stdin:  stdin,
+		Stdin:  in,
 		Stdout: &out,
 		Stderr: &out,
 	})

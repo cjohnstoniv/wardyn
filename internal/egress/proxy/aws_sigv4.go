@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // AWS SigV4 re-signing at the proxy (WARDYN_AWS_SIGV4_AT_PROXY, on by default since 0.11.0).
@@ -521,8 +522,11 @@ func (p *Proxy) serveAWSSigV4(w http.ResponseWriter, r *http.Request, host strin
 // the regional host and the path with the gateway's prefix cut, which is what AWS verifies once
 // the gateway forwards the call, and leaves out the identity headers the gateway strips.
 func awsSigV4Sign(s *v4.Signer, out *http.Request, signed []string, payload string, scope awsSigV4HostScope, creds aws.Credentials, now time.Time) error {
-	for _, k := range []string{"Authorization", "X-Amz-Date", "X-Amz-Security-Token"} {
-		out.Header.Del(k)
+	for k := range out.Header { // every spelling a server reads as one of the three the signature sets
+		switch headerfold.Fold(k) {
+		case "authorization", "xamzdate", "xamzsecuritytoken":
+			delete(out.Header, k)
+		}
 	}
 	u := *out.URL
 	host := out.Host

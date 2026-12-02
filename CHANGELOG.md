@@ -11,8 +11,29 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **Relayed UI requests carry `X-Forwarded-Prefix`** (rc.11). Every request the UI-sandbox gateway relays to an app
+  carries the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode).
+  It reaches every deployment with the UI gateway on. An app that trusts its proxy's prefix header and was also
+  started with that path as its base path now gets the prefix twice. No setting removes the header; an app that
+  ignores it is unchanged, and an app that reads it should keep one source of its base path.
+- Model calls Wardyn cannot parse are now recorded: a call on the brokered route or through an Azure Foundry gate to a path no parser reads is shown as not counted (`unknown_shape`) with its route template, so `uncounted_calls` can rise where it read 0, each such call stores one more usage row, and on a runner whose audit spool is full such a call can be refused. Reaches every deployment with model usage on (the default). No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every token count.
+- **Runs record their CPU time and peak memory** (rc.11). Read from outside the sandbox every 30 seconds and once at
+  teardown. For no readings, set `WARDYN_RUN_USAGE=off`; the label on the start histogram stays.
+
 ### Added
 
+- UI apps: every relayed request carries `X-Forwarded-Prefix`, the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode). The gateway sets it in path mode and in host mode and removes any value the browser or a front proxy sent. An app that writes root-absolute URLs can build them under it; host mode alone does not make such an app work ([UI-SANDBOXES.md](docs/UI-SANDBOXES.md#apps-that-write-root-absolute-urls)).
+- `features.guest_kernel_sensor`, off by default: a Linux VM on a Docker runner can run a kernel sensor inside its guest. The guest's process starts, connections and sensitive-path writes become `kernel.guest_*` audit rows on the run, sent through the run's proxy. The guest image must carry the sensor, and the reference image's Dockerfile adds it ([Kernel sensor in a VM guest](docs/operations/vm-guest-sensor.md)).
+- [What a kernel sensor can see](docs/CONFINEMENT.md#what-a-kernel-sensor-can-see): for each barrier and VM kind, what a host eBPF agent sees, whether the sandbox has a sensor of its own, and which `kernel.sensor.bypass` row the run records.
+- **Export redaction per audit sink.** Each `syslog`, `webhook` (best-effort and acknowledged), `file` and `otlp` block takes `redact` with `drop` and `hash` lists of field classes (`path`, `requester`, `tool_arguments`, `hostname`, `client_address`) or fields.
+  - `hash` is HMAC-SHA256 under a new top-level `redact_key`.
+  - The database copy and the hash chain are unchanged, and JSON sink rows say which fields changed.
+  - `wardyn_audit_sink_redaction_config` shows each replica's rules, and `audit.sink_redaction.set` records them at each replica start.
+- Inputs to a run by reference. A caller uploads bytes once (`POST /api/v1/run-inputs`, at most 8 MiB), names the id in `POST /api/v1/runs` `inputs`, and the server stages each as a `0400` file in a memory volume in the sandbox, `$WARDYN_INPUTS_DIR/<id>`, before the task starts. The task's 32,000-character cap is unchanged. It is off by default: an admin turns it on with `features.run_inputs.enabled` in the site config. It works on Docker and Kubernetes sandboxes, on this server and on a registered runner that advertises `stage_inputs` (a pool places the run on such a member; any other or unknown substrate is refused with `run_inputs_substrate_unsupported` or `placement_capability`). The files sit in a memory volume mounted at `/run/wardyn-inputs`, and a run with inputs cannot be moved (`409` `run_move_inputs`). A runner offers inputs only on this release's own proxy image. The SDK has `UploadRunInput` and `CreateRunRequest.Inputs`, and the CLI `wardyn run --input`. See [run inputs](docs/operations/run-inputs.md).
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0460_run_inputs` grants `SELECT, INSERT, UPDATE, DELETE` on `run_inputs` to every role granted `UPDATE` on `agent_runs`, other than its owner; without it an upload and a run with inputs fail.
+- A model provider with a `base_url` can list `inference_paths`, its gateway's own model routes and the usage dialect each answers in (`anthropic_messages`, `openai_chat`, `openai_responses`, `ollama`), so the run's meter counts calls to them. A remote runner needs the `inference_paths` proxy setting.
 - **What a sandbox costs.** A run's API object carries `usage` (`cpu_seconds`, `peak_memory_bytes`, `source`,
   `sampled_at`, `final`, and `partial` when instances over the per-run cap were left out), read from outside the
   sandbox: Docker's cgroup counters, the Kubernetes metrics API, or a remote runner's own report.
@@ -25,24 +46,90 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - A macOS VM run's `source: "reserved"` is what the VM held, not measured use. Until its runner reports one, such a
     run has no reading and counts as unmeasured.
   - `WARDYN_RUN_USAGE=off` takes no readings.
+- `GET /api/v1/runs/{id}/output/stream` streams a run's stdout as it is written: one `output` event per line, resumable on any replica with `Last-Event-ID` or `?cursor=`, and ending with an `end` event once the run's capture is final. Whoever may read `GET /runs/{id}/output` may follow it, and the stream stops the moment that stops being true. The SDK has `RunOutputStream`, the CLI has `wardyn run output --follow`, and [streaming output](docs/operations/streaming-output.md) describes the wire format.
+- **Run tracing.** With `features.run_tracing` on, each new run gets its own W3C trace, and its root span links to the
+  caller's when `correlation_id` is a `traceparent`. The run proxy sends a valid `traceparent` from the sandbox on
+  unchanged, and adds one naming its own span, a child of the run's, where there is none. Each sent request is
+  recorded as an `egress.call.end` row with its start, end, status and outcome, and rows written after the send carry
+  `span_id`. The `otlp` sink exports each call as a span with the OpenTelemetry GenAI attributes on model and MCP
+  tool calls. The sandbox gets `TRACEPARENT` and `OTEL_RESOURCE_ATTRIBUTES`; with `"sandbox_traces": true` on the
+  sink it also gets OTLP exporter variables, and its own spans reach your collector through the run's proxy, checked
+  and marked as the sandbox's. Runs on local runners get no call spans. Off by default.
 
 ### Changed
 
 - `wardyn_run_start_phase_seconds` gains a `confinement_class` label (`CC1`, `CC2`, `CC3` or `unknown`).
+- Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
+- Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
 
-### Defaults changed by this upgrade
+### Fixed
 
-- **Runs record their CPU time and peak memory** (rc.11). Read from outside the sandbox every 30 seconds and once at
-  teardown. For no readings, set `WARDYN_RUN_USAGE=off`; the label on the start histogram stays.
+- Azure DevOps: the identity picker's search (`POST /<org>/_apis/IdentityPicker/Identities`), which clients send to find a person by name, is classified as an `identity_read` read instead of being refused as an unrecognized write. A run needs `identity_read` for it; every other identity-picker request is handled as before.
+- UI apps: the relay now compares inbound header names ignoring punctuation and case, so `X_Forwarded_For`, `X.Wardyn.Caller` and the like are removed the same as their hyphen spelling.
+- A model call on the brokered route to a path Wardyn does not parse, such as a gateway's own inference route, is now recorded as an uncounted call (reason `unknown_shape`) with its route template instead of not at all.
+- A client following `GET /runs/{id}/events` could wait for ever on a link that stopped delivering. The SDK now reconnects a stream with no event or keepalive for 45 s, and the server opens the stream at once and tells proxies not to buffer it.
+- Egress: the proxy now also removes a sandbox's credential header or gateway routing header whose name differs from the listed one only in punctuation or case (`X_Api_Key`, `x.portkey.config`), the same as its hyphen spelling. Names are compared ignoring punctuation and case.
+- Egress: the proxy's own gateway identity and call-id headers, the sandbox's request-id headers, the method and path override headers (including an operation's own override header in a work-item batch), the headers an AWS re-signing sets, the Kubernetes impersonation headers and a gateway's configured extra headers are likewise matched ignoring punctuation and case, so a sandbox spelling such as `X.Http.Method.Override` or `Impersonate_User` is treated as its hyphen spelling. A request to Azure DevOps that carries a punctuated spelling of its method override header (`X_HTTP_Method_Override`) is refused, since whether the server reads it is not knowable. A save of the site configuration or of the model providers that leaves a provider's extra headers as stored is not refused for a spelling the earlier rule accepted. A provider's extra header whose name is reserved or reads as a credential once punctuation is ignored (`Content_Type`, `Pass_Word`) is now refused when it is saved, as are two extra headers that differ only in punctuation or case. A stored configuration is never refused for this: at startup the proxy skips every stored extra whose name a save would now refuse (an extra that matches the gateway's own credential header is left out on each request instead), with one warning naming the header and the reason (never the value), keeps the first of two that differ only in punctuation or case, and leaves the real header alone.
+- A Linux VM snapshot no longer leaves the guest's filesystems frozen when the runner stops between the freeze and the thaw: the restarted runner thaws that same VM if it still runs, with VM sandboxes on or off, and keeps trying until the guest reads thawed or the VM is gone. A thaw whose answer is lost or late is checked the same way, and a teardown that cannot remove the VM keeps what that thaw needs. The runner's start-up cleanup no longer cancels or deletes a snapshot that the new runner process starts while that cleanup runs.
+- Saving an organisation's MCP server that starts from a command no longer rewrites its sandbox policy when the policy was not edited. A save of another field, such as the description, sends the stored policy back exactly, and an edit of the policy changes only the fields edited, so denied domains, host rules, the confinement class, a narrower host set and a method the editor does not show (such as HEAD) stay as they were. Under Its own policy, removing a declared host never grants another declared host the policy left out.
+- The sandbox policy of an MCP server that starts from a command now needs at least one method under Narrower than the run and Its own policy. With every method cleared, the Add an MCP server dialog and the organisation's component editor say "Pick at least one method." and do not save, because no methods would have been stored as every method (or, under Narrower, the run's). A Narrower policy stored with an empty method list, which the server refuses, opens the same way until a method is picked.
+- A template saved from the AI composer can be saved again in the same session. The next save names the revision the first one made, so it no longer conflicts with the session's own save, and a new template's next save updates the template the first save made instead of making another. A save by someone else in between still conflicts. The first save of a new template ties the session to the template it made, so the second save's audit row still names the session it was drafted in.
+- A run's proxy whose run token recovery answer was lost on the way back no longer asks forever with a token the
+  recovery already retired. The proxy now sends a recovery key it keeps in memory only, and the server stores the
+  answer sealed under that key. The same proxy asking again with the same expired token and key gets the same token
+  back while it is still the run's current token, the identity provider still accepts it (its own expiry and
+  revocation), and, for a service identity's run, the service is not retired and still has the sponsor that token
+  names. Nothing is minted or stamped again, and the ask is
+  audited as `run.token.recover.replay` beside the one `run.token.recover` row. Anyone holding only the expired token
+  is still refused `token_lineage_retired`, and so is a proxy from before this release, which sends no key. Migration
+  `0462_agent_runs_token_recovery_seal` adds the column that holds the sealed answer. The proxy's renew and recover
+  requests no longer follow an HTTP redirect, so the key never reaches another origin.
+- The broker's log lines for a GitHub token it could not hand back, by the hand-back worker or after a failed mint,
+  no longer carry GitHub's error text or a body a proxy on the way answered with. They name the failure by a fixed
+  class (`github_status`, `github_rate_limited`, `github_secondary_rate_limited`, `redirect_refused`, `timeout`,
+  `canceled`, `transport` or `other`) and GitHub's HTTP status.
 
 ### Before you upgrade
 
+- Double-prefixing depends on how an app combines a configured base path with `X-Forwarded-Prefix`. It reaches only an app that both trusts its proxy's prefix header and was started with `/r/<run-id>/<app>` as its base path. Such an app should keep one source. In path mode the base path the browser uses is `WARDYN_BASE_PATH` followed by `/r/<run-id>/<app>`, so a start-time base must use that published external path. No setting turns the header off.
+- Nothing to do when you add no `redact` block.
+- To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).
+- To roll back to an earlier release, remove the whole sink block of every restricted destination (or pause its ingest) before any older replica starts. Removing only `redact` sends that destination clear rows.
+- Nothing. Run inputs are off until you set `features.run_inputs.enabled`. Defaults changed: None.
+- Before you downgrade to a release without run inputs, which would start a run without its inputs:
+  1. Turn `features.run_inputs` off: `PUT /api/v1/site-config` with `{"features":{"run_inputs":{"enabled":false}}}`. New creates and preflights with inputs then answer `422` `run_inputs_off` on every replica.
+  2. List the runs not yet given their inputs, in every state that has not ended, queued or not:
+     ```sql
+     SELECT id, state FROM agent_runs
+      WHERE input_count > 0 AND inputs_staged_at IS NULL
+        AND state IN ('QUEUED','PENDING','STARTING','RUNNING','WAITING_FOR_CONFIRMATION');
+     ```
+     Let each start, which stamps it, or kill it (`wardyn run kill <id>`). Repeat until the query returns no row.
+  3. Stop every replica: the upgrade strategy is `Recreate`. Run the query once more while none runs, which catches a create that was in flight when the switch went off.
+  4. Only when it returns no row, start the older release. When it lists a row, start this release again, kill that run, and go back to step 3.
+  A run that is staged or has ended is safe on the older release, because no release starts a task twice.
+- Runs whose apps call model routes Wardyn does not parse now show those calls as not counted (`unknown_shape`), so `uncounted_calls` can rise after the upgrade where it read 0. Migration `0458_run_model_usage_url_template` adds a column; rolling back leaves it in place and an older server ignores it.
+- A run whose provider declares `inference_paths` needs a runner that carries the `inference_paths` proxy setting; an older runner is refused that run with `runner_proxy_setting_unsupported`. A runner of this release carries it.
 - Migration `0457_agent_runs_usage` adds nine columns to `agent_runs`, validates one check, creates one partial index,
   and creates the small `run_usage_aggregates` table. No row is rewritten. On a large `agent_runs`, build
   `agent_runs_usage_unobserved_idx` `CONCURRENTLY` first.
 - Un-aggregated `wardyn_run_start_phase_seconds` queries now return one series per class.
 - Upgrade remote runners to read their runs' usage; an older runner's runs have none.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0457_agent_runs_usage` grants `SELECT, INSERT, UPDATE` on `run_usage_aggregates` to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then no run's usage is counted in `/metrics`.
+- None. Defaults changed: None.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0459_run_output_offsets` grants `SELECT, INSERT, UPDATE` on `run_output_captures`. It grants them to every role that was granted UPDATE on the agent_runs table, other than its owner. Without them a run's output keeps no offsets and its stream ends incomplete.
+- A rule keyed on `kernel.sensor.bypass` reasons sees three new values, on VM runs that had no row before.
+- To use the in-guest sensor, upgrade the runner and its proxy image to this release, rebuild the Linux VM guest image, then set `features.guest_kernel_sensor.enabled` to true in site config. An older runner or proxy image starts the run without the sensor and records why. To stop it, set `features.guest_kernel_sensor.enabled` back to false.
+- `features.run_tracing.enabled` needs this release's proxy image (`WARDYN_PROXY_IMAGE`, `k8s.proxyImage`, digest-pinned
+  desktop examples). Upgrade it before you turn the switch on: an older proxy refuses a traced run's configuration,
+  and the run does not start or revive. Migration `0461` adds `agent_runs.trace_id`.
+- With the switch on, every new run is traced. A runner is refused traced runs at create, revive and move
+  (`too old for trace`) when it is older than this release, or when its proxy image is not
+  `ghcr.io/cjohnstoniv/wardyn-proxy` by tag at its own release or later. That includes a proxy image mirror, a
+  digest pin and a custom image. Upgrade such runners or change their image before you turn the switch on.
+- To go back: turn the switch off, then let every traced run end (or end it) before you start an older wardynd, and
+  do not revive a kept traced run on the older release. An older wardynd stores a live traced run's call records
+  without their times.
 
 ## [0.11.0] — 2026-12-02
 
@@ -105,13 +192,14 @@ Each entry names the candidate that first shipped it; its notes have the detail.
 ### Changed
 
 - The agent-sandbox backend (`k8s.agentSandbox.enabled`, `WARDYN_K8S_AGENT_SANDBOX`) is no longer experimental. It is
-  supported with agent-sandbox `v1.0.9` only; tested at CC1 and CC2 in CI. CC3 stays experimental, as everywhere in
-  Wardyn; keep and the platform template stay experimental too.
+  supported with agent-sandbox `v1.0.9` only; tested at CC1 and CC2 in CI, and qualified at CC3 under Kata 3.32
+  (`kata-qemu`) by the hand-run sandbox qualification. Keep and the platform template stay experimental.
 
 ### Known issues
 
-- Kata (CC3) with the agent-sandbox backend is not qualified in 0.11.0, and stays experimental. The planned Kata run
-  moves to 0.11.1.
+- Kata (CC3) with the agent-sandbox backend has two limits. A Kata node must set `disable_guest_empty_dir = true`, or
+  `disk_mib` is not enforced. An exec that writes to stdin and then closes it loses the output that follows the close
+  (Kata 3.32's shim); Wardyn's own execs that send no input start with no stdin and keep all their output.
 
 ## [0.11.0-rc.10] — 2026-12-01
 
@@ -208,7 +296,7 @@ Each entry names the candidate that first shipped it; its notes have the detail.
   is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES`
   step in Operations, grant it the same on the table as soon as the migration has run. Until then no schedule can be made,
   and a person's run tasks or credentials erasure fails until the grant is given.
-- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, DELETE` on `identity_token_bindings` to every role that was granted `DELETE` on run_attach_leases, other than that table's owner.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `cp_heartbeat`,
   and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows`, to every role that was granted `UPDATE` on `agent_runs`, other
@@ -420,7 +508,7 @@ Each entry names the candidate that first shipped it; its notes have the detail.
   is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES`
   step in Operations, grant it the same on the table as soon as the migration has run. Until then no schedule can be made,
   and a person's run tasks or credentials erasure fails until the grant is given.
-- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, DELETE` on `identity_token_bindings` to every role that was granted `DELETE` on run_attach_leases, other than that table's owner.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `cp_heartbeat`,
   and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows`, to every role that was granted `UPDATE` on `agent_runs`, other
@@ -617,7 +705,7 @@ Each entry names the candidate that first shipped it; its notes have the detail.
   is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES`
   step in Operations, grant it the same on the table as soon as the migration has run. Until then no schedule can be made,
   and a person's run tasks or credentials erasure fails until the grant is given.
-- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, DELETE` on `identity_token_bindings` to every role that was granted `DELETE` on run_attach_leases, other than that table's owner.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `cp_heartbeat`,
   and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows`, to every role that was granted `UPDATE` on `agent_runs`, other
@@ -868,7 +956,7 @@ Each entry names the candidate that first shipped it; its notes have the detail.
   is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES`
   step in Operations, grant it the same on the table as soon as the migration has run. Until then no schedule can be made,
   and a person's run tasks or credentials erasure fails until the grant is given.
-- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, DELETE` on `identity_token_bindings` to every role that was granted `DELETE` on run_attach_leases, other than that table's owner.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `cp_heartbeat`,
   and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows`, to every role that was granted `UPDATE` on `agent_runs`, other
@@ -1071,7 +1159,7 @@ Each entry names the candidate that first shipped it; its notes have the detail.
 ### Before you upgrade
 
 - Raising the site's outage allowance, or a policy that shortens the outage allowance or sets `strict`, makes runs fail at start on a run proxy older than this release. An operator who pins the proxy image upgrades it first.
-- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
 - A connected runner older than this release is refused a run whose outage allowance is not the default one or whose outage terms are strict; upgrade the runner first. Every other run still starts on it, one that only ends unattended runs after an outage included.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, DELETE` on `identity_token_bindings` to every role that was granted `DELETE` on run_attach_leases, other than that table's owner.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `cp_heartbeat`,

@@ -52,7 +52,7 @@ const (
 // a write is not a read, and none of the admitted rows needs one.
 func patAPIMethodMismatch(r *http.Request) bool {
 	for h, vs := range r.Header {
-		if !armscope.MethodOverrideHeader(h) { // any case, '-' or '_'
+		if !armscope.MethodOverrideHeader(h) { // any case, ignoring punctuation
 			continue
 		}
 		for _, v := range vs {
@@ -232,14 +232,20 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	if !isExactSend(out) {
-		return d.rt.RoundTrip(out)
-	}
-	if d.exactRT == nil {
+	exact := isExactSend(out)
+	if exact && d.exactRT == nil {
 		_ = out.Body.Close() // gives the exact slot back
 		return nil, errExactNoTransport
 	}
-	return sendExactOn(d.exactRT, out)
+	p.stampTrace(out, false)
+	callOf(out.Context()).Sent(p.now())
+	var resp *http.Response
+	if exact {
+		resp, err = sendExactOn(d.exactRT, out)
+	} else {
+		resp, err = d.rt.RoundTrip(out)
+	}
+	return p.traceAnswer(out, resp, err), err
 }
 
 // forwardAPIDoor is the forward half the API doors share (servePATAPI,
@@ -347,6 +353,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		sentToken = out.Header.Get(gatewayIdentityHeader)
 	}
 	if d.sign != nil {
+		p.stampTrace(out, true) // before the signature, so it covers the header that is sent
 		if err := d.sign(out); err != nil {
 			p.emitPATAPIDecision(r, host, port, egress.Deny, d.denied)
 			p.httpError(w, d.mintFailed, err, http.StatusBadGateway)
@@ -367,7 +374,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 	allow.ApprovalID = d.approvalID
 	p.emitDialledAllow(allow, host)
 	if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {
-		p.meterUsage(r, host, port, resp, callID) // a re-signed Bedrock call, direct or at a gateway
+		p.meterUsage(r, host, port, out.URL.Path, false, resp, callID) // a re-signed Bedrock call, direct or at a gateway
 	}
 	if d.gateway != nil {
 		p.relayGatewayRoute(w, r, host, port, resp, d.denied, sentToken, callID)

@@ -72,6 +72,8 @@ github_api
 github_api.capabilities
 github_api.grants
 github_api.repos
+guest_sensor_proxy_key
+guest_sensor_token
 hard_deny
 hard_deny.cidrs
 hard_deny.hosts
@@ -85,6 +87,9 @@ harness_tool_rules.harness
 harness_tool_rules.rules
 harness_tool_rules.rules.effect
 harness_tool_rules.rules.tool
+inference_paths
+inference_paths.*.path
+inference_paths.*.shape
 injection
 injection.format
 injection.grant_id
@@ -291,11 +296,15 @@ resident_mints.known_hosts
 resident_mints.token
 resident_mints.username
 run_id
+run_inputs
 run_token
 runner_local_models
 scrub_responses
 self_lapse
 signin_listen
+trace
+trace.export_spans
+trace.trace_id
 trusted_ca_pem
 unattended
 upstream_proxy_no_proxy

@@ -12,7 +12,7 @@ import { assistantSessionHeader, type AssistantTarget } from "../../../../lib/ap
 import { PendingChangeError } from "../../../../lib/api/core";
 import { governance, type GovernanceUnitInput } from "../../../../lib/api/governance";
 import { getErrorMessage } from "../../../../lib/format";
-import type { GovernanceChange, TemplateSaveRequest } from "../../../../lib/types";
+import type { GovernanceChange, Template, TemplateSaveRequest } from "../../../../lib/types";
 import { Button } from "../../../ui/button";
 import { Input } from "../../../ui/input";
 import { Textarea } from "../../../ui/textarea";
@@ -45,6 +45,8 @@ export interface SaveBarProps {
   guard?: () => Promise<boolean>;
   /** A unit change names the unit's updated_at, read once the guard has run: a unit saved after it refuses the write. */
   expectedUpdatedAt?: () => string | undefined;
+  /** A template saved: the body sent and the server's answer, whose id and revision the next save of this draft names. */
+  onTemplateSaved?: (body: Record<string, unknown>, saved: Template) => void;
 }
 
 type Outcome =
@@ -52,7 +54,7 @@ type Outcome =
   | { done: "held"; change: GovernanceChange; noteFailed?: string }
   | { failed: string; details?: readonly string[] };
 
-export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard, expectedUpdatedAt }: SaveBarProps) {
+export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard, expectedUpdatedAt, onTemplateSaved }: SaveBarProps) {
   const id = React.useId();
   const key = JSON.stringify(draft);
   const [why, setWhy] = React.useState("");
@@ -104,8 +106,11 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
 
   const saveTemplateDraft = async (answer: (o: Outcome) => void) => {
     // An update names the revision the draft started from; a new template names none.
-    const req = { ...latest.current, ...(updating ? { expected_revision: revision } : {}) } as unknown as TemplateSaveRequest;
-    await (updating && target.id ? templatesApi.update(target.id, req, undefined, headers) : saveTemplate(req, undefined, headers));
+    const body = latest.current;
+    const req = { ...body, ...(updating ? { expected_revision: revision } : {}) } as unknown as TemplateSaveRequest;
+    const saved = await (updating && target.id ? templatesApi.update(target.id, req, undefined, headers) : saveTemplate(req, undefined, headers));
+    // The save moved the stored revision (or made the template): the editor's next save is an update of this one.
+    onTemplateSaved?.(body, saved);
     answer({ done: "saved", warnings: [] });
   };
 

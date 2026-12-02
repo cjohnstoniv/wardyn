@@ -60,6 +60,7 @@ var delegationAllowed = map[string]bool{
 	"GET /api/v1/runs/{id}":                true,
 	"GET /api/v1/runs/{id}/events":         true,
 	"GET /api/v1/runs/{id}/output":         true,
+	"GET /api/v1/runs/{id}/output/stream":  true,
 	"PATCH /api/v1/runs/{id}":              true,
 	"POST /api/v1/runs/{id}/kill":          true,
 	"POST /api/v1/runs/{id}/attach-ticket": true,

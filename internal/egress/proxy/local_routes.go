@@ -46,6 +46,8 @@ const (
 	routeSSOToken = "/wardyn/v1/sso-token/"
 	// routeAssistant carries a governed assistant run's turns, events and tool calls.
 	routeAssistant = "/wardyn/v1/assistant/"
+	// routeRunInputs serves a run its own inputs: {runID} is the manifest, {runID}/{inputID} the bytes.
+	routeRunInputs = "/wardyn/v1/run-inputs/"
 
 	// rule_source values emitted for the brokered routes (audit pipeline).
 	ruleSourceMint        = "brokered:mint"
@@ -70,6 +72,8 @@ const (
 	ruleSourceCredentialReauthTimeout = "credential:reauth-timeout"
 	// ruleSourceAssistant: a brokered call of a governed assistant run.
 	ruleSourceAssistant = "brokered:assistant"
+	// ruleSourceRunInput: a run's own input, fetched by the server's staging before the task starts.
+	ruleSourceRunInput = "brokered:run-input"
 
 	// maxBrokeredBody caps mint/approvals forward bodies. LLM bodies are
 	// unbounded (streamed) — Anthropic is the size authority there.
@@ -111,8 +115,14 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 		p.handleBrokerScanResult(w, r)
 	case r.Method == http.MethodPut && strings.HasPrefix(path, routeSSOToken):
 		p.handleBrokerSSOToken(w, r)
+	case p.servesOTLP(r):
+		p.handleBrokerOTLP(w, r)
 	case strings.HasPrefix(path, routeAssistant):
 		p.handleBrokerAssistant(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, routeRunInputs):
+		p.handleBrokerRunInput(w, r)
+	case path == routeGuestSensor:
+		p.handleGuestSensor(w, r)
 	case strings.HasPrefix(path, routeVMNetPrefix):
 		p.handleVMNetReport(w, r)
 	case strings.HasPrefix(path, llmAnthropicPrefix):
@@ -486,6 +496,31 @@ func (p *Proxy) handleBrokerScanResult(w http.ResponseWriter, r *http.Request) {
 		ruleSourceScanResults, "read scan result body", maxScanResultBody)
 }
 
+// handleBrokerRunInput forwards GET /wardyn/v1/run-inputs/{runID} (the manifest) and
+// /wardyn/v1/run-inputs/{runID}/{inputID} (the bytes) to the control plane's internal route with the run token
+// injected. Both parts must parse as UUIDs, so the forwarded path cannot be traversed; the control plane refuses a
+// run id that is not the token's. A proxy of a run created without inputs (Config.RunInputs) answers 404 and never
+// reaches the control plane.
+func (p *Proxy) handleBrokerRunInput(w http.ResponseWriter, r *http.Request) {
+	if !p.runInputs {
+		http.Error(w, "unknown brokered route", http.StatusNotFound)
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, routeRunInputs)
+	parts := strings.Split(rest, "/")
+	if len(parts) > 2 {
+		http.Error(w, "invalid run input path", http.StatusNotFound)
+		return
+	}
+	for _, part := range parts {
+		if _, err := uuid.Parse(part); err != nil {
+			http.Error(w, "invalid run input path", http.StatusNotFound)
+			return
+		}
+	}
+	p.relayControlPlane(w, r, http.MethodGet, "/api/v1/internal/run-inputs/"+rest, nil, "", ruleSourceRunInput, nil)
+}
+
 // handleBrokerSSOToken forwards PUT /wardyn/v1/sso-token/{runID} to the
 // control plane's internal sso-token endpoint, the exact sibling of
 // handleBrokerScanResult. Carries the AWS SSO session wardyn-aws-sso captured
@@ -539,13 +574,21 @@ func (p *Proxy) forwardToControlPlaneWith(ctx context.Context, method, path stri
 	}
 	// Inject the run token ONLY toward the control plane.
 	req.Header.Set("Authorization", "Bearer "+p.runToken.Get())
-	return p.localClient.Do(req)
+	client := p.localClient
+	if hdr.Get(headerGuestSensorProxy) != "" {
+		// The proxy key goes to the control plane and nowhere else: a redirect is an answer, never followed.
+		c := *client
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &c
+	}
+	return client.Do(req)
 }
 
 // reqOf builds the egress.Request every handler-side emitter records.
 // Paired with decisionLog (policy.go), which wraps it into a DecisionLog.
 func (p *Proxy) reqOf(r *http.Request, host string, port int) egress.Request {
 	return egress.Request{AuditReservation: spoolTicket(r.Context()),
+		Call:    callOf(r.Context()),
 		RunID:   p.runID,
 		Host:    host,
 		Port:    port,

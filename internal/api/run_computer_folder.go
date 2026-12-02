@@ -584,7 +584,7 @@ func (s *Server) killKeptAgent(ctx context.Context, run types.AgentRun, ref stri
 	if run.AgentExecID == "" {
 		return errors.New("its agent's process is not known")
 	}
-	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: keptAgentKill})
+	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: keptAgentKill, NoStdin: true})
 	if err != nil {
 		return s.unlessStopped(ctx, ref, fmt.Errorf("its agent could not be stopped: %w", err))
 	}

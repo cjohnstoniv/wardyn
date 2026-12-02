@@ -96,7 +96,7 @@ func (p *Proxy) serveSignin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var release func()
-	r, release = p.admitSpoolHTTP(w, r, "")
+	r, release = p.admitSpoolHTTP(w, r, "", 0)
 	if r == nil {
 		return
 	}

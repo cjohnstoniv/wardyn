@@ -65,6 +65,11 @@ type Config struct {
 	// ProxyImage is the wardyn-proxy sidecar image — ALSO the image the
 	// boot-time egress canary launches (with -egress-canary).
 	ProxyImage string
+	// RunInputsProxyOK says whether the proxy image is known to serve a run's inputs
+	// (SandboxSpec.ProxyConfig.RunInputs). CreateSandbox refuses a run with inputs when this is false for ProxyImage,
+	// the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by wardyn-runnerd; this
+	// server's own driver leaves it nil and trusts its configured image.
+	RunInputsProxyOK func(image string) bool
 	// ImagePullSecret optionally names a pre-existing Secret (imagePullSecrets)
 	// threaded onto every pod this substrate creates.
 	ImagePullSecret string

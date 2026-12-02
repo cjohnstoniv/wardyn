@@ -66,7 +66,7 @@ func meteredResponse(t *testing.T, p *Proxy, path string, hdr http.Header, body 
 	p.sink = &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 	r := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+path, strings.NewReader(`{}`))
 	resp := &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(bytes.NewReader(body))}
-	p.meterUsage(r, anthropicHost, 443, resp, "")
+	p.meterUsage(r, anthropicHost, 443, path, false, resp, "")
 	got := read(resp.Body)
 	_ = resp.Body.Close()
 	return got, buf
@@ -452,12 +452,12 @@ func TestUsageMeter_OffLeavesTheAnswerAlone(t *testing.T) {
 
 		body := io.NopCloser(strings.NewReader("x"))
 		resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: body}
-		p.meterUsage(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil), anthropicHost, 443, resp, "")
+		p.meterUsage(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil), anthropicHost, 443, "/v1/messages", false, resp, "")
 		if wrapped := resp.Body != body; wrapped == off {
 			t.Errorf("off=%v: wrapped=%v", off, wrapped)
 		}
-		if _, _, metered := p.usageShape(httptest.NewRequest(http.MethodPost, "/v1/messages", nil)); metered == off {
-			t.Errorf("off=%v: usageShape metered=%v", off, metered)
+		if _, _, kind := p.usagePlan(httptest.NewRequest(http.MethodPost, "/v1/messages", nil), anthropicHost, 443, "/v1/messages", false); (kind != usageNone) == off {
+			t.Errorf("off=%v: usagePlan kind=%v", off, kind)
 		}
 	}
 }
@@ -495,7 +495,7 @@ func TestUsageMeter_WhatIsNotMetered(t *testing.T) {
 		buf := &bytes.Buffer{}
 		p.sink = &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 		resp := &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":1,"output_tokens":1}}`))}
-		p.meterUsage(httptest.NewRequest(tc.method, "https://"+anthropicHost+tc.path, nil), anthropicHost, 443, resp, "")
+		p.meterUsage(httptest.NewRequest(tc.method, "https://"+anthropicHost+tc.path, nil), anthropicHost, 443, tc.path, true, resp, "")
 		_, _ = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if n := len(usageRows(t, buf)); n != 0 {
@@ -626,8 +626,8 @@ func TestUsageMeter_RemoteRunnerMustSayItReplaysUsage(t *testing.T) {
 	rs, f := startedSink(t)
 	p := &Proxy{sink: &decisionSink{remote: rs}}
 	metered := func() bool {
-		_, _, ok := p.usageShape(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil))
-		return ok
+		_, _, kind := p.usagePlan(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil), anthropicHost, 443, "/v1/messages", false)
+		return kind != usageNone
 	}
 	c := accept(t, rs, f.next(), 1, 0, 10, 1<<20)
 	if metered() {

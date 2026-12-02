@@ -361,7 +361,7 @@ func runSelfLapseRenewer(ctx context.Context, ts *tokenSource, base string, clie
 		var exp time.Time
 		var err error
 		if recover {
-			tok, exp, err = recoverToken(rctx, base, ts.Get(), client)
+			tok, exp, err = recoverToken(rctx, base, ts.Get(), ts.recoveryKey, client)
 		} else {
 			tok, exp, err = renewToken(rctx, base, ts.Get(), client)
 		}

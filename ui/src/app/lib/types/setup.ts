@@ -381,6 +381,10 @@ export interface SetupStatus {
     component_request_rules?: boolean;
     /** The site config's features.org_runner_drives: a drive may be kept on an organisation runner. Absent when off. */
     org_runner_drives?: boolean;
+    /** The site config's features.guest_kernel_sensor: a Linux VM run on a Docker runner may run a kernel sensor in its guest. Absent when off. */
+    guest_kernel_sensor?: boolean;
+    /** The site config's features.run_tracing: each new run gets its own trace. Absent when off. */
+    run_tracing?: boolean;
     /** The site config's features.preview_urls.max_visibility while preview URLs are on; an absent value reads private. Absent when off. */
     preview_max_visibility?: "private" | "org" | "public";
   };

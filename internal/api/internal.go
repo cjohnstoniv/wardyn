@@ -58,7 +58,7 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 	// stored as usage and write no egress row, so a metered call is one decision row plus one usage row.
 	// Nor are they agent activity, so they do not touch the idle clock.
 	if dl.Usage != nil {
-		s.ingestModelUsage(w, r, runID, dl.Usage)
+		s.ingestModelUsage(w, r, runID, dl.Usage, dl.Request.Path)
 		return
 	}
 	// A batch record posted alone carries its identity, and is then recorded as a batch of one record is

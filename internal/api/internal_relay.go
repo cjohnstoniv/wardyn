@@ -41,6 +41,7 @@ import (
 // until every /internal/ route is classified here.
 var relayedInternalRoutes = map[string]bool{
 	"POST /api/v1/internal/decisions":                      true,
+	"POST /api/v1/internal/otlp/v1/traces":                 true, // a traced run's own spans, from its own proxy through its runner's relay
 	"POST /api/v1/internal/activity":                       true,
 	"POST /api/v1/internal/approvals":                      true,
 	"GET /api/v1/internal/approvals/{id}":                  true,
@@ -60,6 +61,8 @@ var relayedInternalRoutes = map[string]bool{
 	"PATCH /api/v1/internal/via-org/{grantID}/*":           true,
 	"DELETE /api/v1/internal/via-org/{grantID}/*":          true,
 	"OPTIONS /api/v1/internal/via-org/{grantID}/*":         true,
+	"POST /api/v1/internal/guest-sensor":                   true, // the run's own proxy, through its runner's relay
+	"POST /api/v1/internal/guest-sensor/silence":           true,
 	"PUT /api/v1/internal/scan-results/{runID}":            false, // trusted output is cluster-only
 	"PUT /api/v1/internal/sso-token/{runID}":               false, // container login is cluster-only
 	"POST /api/v1/internal/groundtruth":                    false, // no host sensor on a laptop
@@ -69,6 +72,8 @@ var relayedInternalRoutes = map[string]bool{
 	"POST /api/v1/internal/assistant/events":               false,
 	"GET /api/v1/internal/assistant/tools":                 false,
 	"POST /api/v1/internal/assistant/tools/{name}":         false,
+	"GET /api/v1/internal/run-inputs/{runID}":              true,  // own run only: the token's run must be the path's
+	"GET /api/v1/internal/run-inputs/{runID}/{inputID}":    true,  // own run only: the token's run must be the path's
 	"GET /api/v1/internal/runner-peer":                     false, // replica to replica on the internal listener; never through a runner's relay
 }
 

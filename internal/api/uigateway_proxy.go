@@ -50,9 +50,9 @@ func (s *Server) uiReverseProxy() *httputil.ReverseProxy {
 // — an app that assumes it is mounted at / is no more and no less broken than
 // under /r/<run-id>), the
 // dial target becomes "<run-id>:<port>" (parsed back apart in uiDial — there
-// is no IP to name), and the inbound hygiene runs. httputil.ProxyRequest has
-// already removed the client's X-Forwarded-* headers and we deliberately do
-// NOT re-add them: the sandbox has no business learning the operator's IP.
+// is no IP to name), and the inbound hygiene runs. httputil.ProxyRequest has already removed the client's
+// X-Forwarded-For/Host/Proto, uiStripInbound removes every other X-Forwarded-* name, and none is re-added but
+// X-Forwarded-Prefix, which the relay sets itself: the sandbox has no business learning the operator's IP or hostnames.
 func (s *Server) uiRewrite(pr *httputil.ProxyRequest) {
 	sess, ok := uiSessionFromContext(pr.In.Context())
 	if !ok {
@@ -79,9 +79,13 @@ func (s *Server) uiRewrite(pr *httputil.ProxyRequest) {
 		pr.Out.Header.Set("Origin", "http://"+pr.Out.Host)
 	}
 	uiStripInbound(pr.Out, s.cfg.UICookiePolicy)
+	// The one X-Forwarded-* name the app is sent: the path the browser used up to the app's root, so an app that
+	// writes root-absolute URLs can put them under it. Set after uiStripInbound, which removed any value the client
+	// or a front proxy sent; nothing in Wardyn reads it back.
+	pr.Out.Header.Set("X-Forwarded-Prefix", s.uiBasePath()+prefix)
 	uiCallerHeaders(pr.Out.Header, sess)
 	if sess.desktopApp() {
-		pr.Out.Header.Del("Sec-WebSocket-Extensions") // compression would hide the RFB stream (uiFilterUpgrade)
+		uiDeleteNamed(pr.Out.Header, "Sec-WebSocket-Extensions") // compression would hide the RFB stream (uiFilterUpgrade)
 		pr.Out = desktopConnTrace(pr.Out)
 	}
 }

@@ -331,6 +331,8 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/org-sites":                {class: classAdmin},
 	"PUT /api/v1/org-sites/{id}":            {class: classAdmin},
 	"DELETE /api/v1/org-sites/{id}":         {class: classAdmin},
+	"DELETE /api/v1/run-inputs/{id}":        {class: classMember},
+	"POST /api/v1/run-inputs":               {class: classMember},
 	"PUT /api/v1/runner-pools/{id}/site":    {class: classAdmin},
 	"DELETE /api/v1/runner-pools/{id}/site": {class: classAdmin},
 	"PUT /api/v1/drives/{id}/site":          {class: classAdmin},
@@ -1040,6 +1042,7 @@ var routeMatrix = map[string]classifiedRoute{
 	"GET /api/v1/runs/{id}":                   {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/events":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/output":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
+	"GET /api/v1/runs/{id}/output/stream":     {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/grants":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/clones":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/policy":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
@@ -1208,9 +1211,12 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/internal/approvals/{id}/expire":          {class: classInternal},
 	"POST /api/v1/internal/approvals/{id}/sent":            {class: classInternal},
 	"POST /api/v1/internal/credentials/mint":               {class: classInternal},
+	"GET /api/v1/internal/run-inputs/{runID}":              {class: classInternal},
+	"GET /api/v1/internal/run-inputs/{runID}/{inputID}":    {class: classInternal},
 	"POST /api/v1/internal/desktop-signin/check":           {class: classInternal},
 	"POST /api/v1/internal/gateway-identity":               {class: classInternal},
 	"POST /api/v1/internal/decisions":                      {class: classInternal},
+	"POST /api/v1/internal/otlp/v1/traces":                 {class: classInternal},
 	"POST /api/v1/internal/activity":                       {class: classInternal},
 	"POST /api/v1/internal/proxy/loaded":                   {class: classInternal},
 	"POST /api/v1/internal/groundtruth":                    {class: classInternal},
@@ -1411,7 +1417,7 @@ func (fakeAuthzSessionRevocations) RevokeAll(context.Context) error         { re
 // row for claude-code. The attended macOS window's site switch is on, so the
 // owner of a run reaches POST /runs/{id}/desktop/window's handler; the switch
 // is off by default, and TestAuthzMatrixMacWindowSiteSwitch pins that answer. Preview URLs are on, up to org, so
-// the owner of a run reaches the preview routes' own rows (the key is available in this release).
+// the owner of a run reaches the preview routes' own rows (the key is available in this release). Run inputs are on, so POST /run-inputs reaches its own answer for every role (off, it is 403 run_inputs_off).
 func authzMatrixSiteConfig() types.SiteConfig {
 	on := true
 	return types.SiteConfig{
@@ -1422,6 +1428,7 @@ func authzMatrixSiteConfig() types.SiteConfig {
 		FeatureSwitches: &types.SiteFeatureSwitches{
 			PreviewURLs: &types.PreviewURLsFeature{Enabled: &on, MaxVisibility: "org"},
 			LocalWindow: &types.LocalWindowFeature{Enabled: &on},
+			RunInputs:   &types.RunInputsFeature{Enabled: &on},
 		},
 	}
 }
@@ -2180,9 +2187,10 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 		// since rc.5 added GET /runs/{id}/clones (tierSecurity); 67 since 0.11 added GET
 		// /runs/{id}/mcp-servers and POST .../{key}/restart (tierSuper) and .../{key}/stop; 68 since 0.11 added POST
 		// /runs/{id}/pause (tierSuper, as resume); 69 since rc.10 added POST
-		// /approvals/{id}/close-stale (tierSecurity, as deny).
-		if probed != 69 {
-			t.Errorf("probed %d classOwner routes, want 69 — a route that left classOwner takes its tier "+
+		// /approvals/{id}/close-stale (tierSecurity, as deny); 70 since rc.11 added
+		// GET /runs/{id}/output/stream (tierSecurity, as output).
+		if probed != 70 {
+			t.Errorf("probed %d classOwner routes, want 70 — a route that left classOwner takes its tier "+
 				"assertion with it", probed)
 		}
 	})

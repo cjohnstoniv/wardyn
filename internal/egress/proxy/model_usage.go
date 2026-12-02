@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,11 +43,36 @@ type usageTicketKey struct{}
 // reservation its allow row spends: the allow row is sent before the answer, so without its own
 // reservation the usage row could find the sink's last credit spent. No room refuses the request, as
 // a request the sink has no room for is refused, so a forwarded call never loses its usage row.
-func (p *Proxy) reserveUsageRow(ctx context.Context, r *http.Request) (uuid.UUID, error) {
-	if _, _, metered := p.usageShape(r); !metered {
+func (p *Proxy) reserveUsageRow(ctx context.Context, r *http.Request, mitmHost string, mitmPort int) (uuid.UUID, error) {
+	host, port, path, brokered := p.usageTargetAtAdmission(r, mitmHost, mitmPort)
+	if _, _, kind := p.usagePlan(r, host, port, path, brokered); kind == usageNone {
 		return uuid.Nil, nil
 	}
 	return p.sink.reserve(ctx, spoolUsageRecordBytes)
+}
+
+// usageTargetAtAdmission is the upstream host, port and full forwarded path of r, and whether it is a brokered
+// call, computed before the forward as the forward will: the brokered route's (llmUpstream plus joinLLMPath, as
+// handleLLMAnthropic and handleLLMOpenAI feed forwardInspectedLLM), or a terminated tunnel's own host and path
+// (an Azure gate's admitted pin is brokered, as azure_gate.go matches it). Any other local route reads as the
+// host-less target, which only a built-in parser can make eligible.
+func (p *Proxy) usageTargetAtAdmission(r *http.Request, mitmHost string, mitmPort int) (host string, port int, upstreamPath string, brokered bool) {
+	if r.URL == nil {
+		return "", 0, "", false
+	}
+	if mitmHost != "" {
+		return mitmHost, mitmPort, r.URL.Path, p.azure.match(mitmHost, r.Method, adoRawPath(r)) != nil
+	}
+	if r.URL.Host != "" { // an absolute-form request is the forward proxy's, never a local route
+		return "", 0, r.URL.Path, false
+	}
+	for _, route := range [...]struct{ prefix, vendor string }{{llmAnthropicPrefix, anthropicHost}, {llmOpenAIPrefix, openaiHost}} {
+		if strings.HasPrefix(r.URL.Path, route.prefix) {
+			host, port, gwPrefix := p.llmUpstream(route.vendor)
+			return host, port, "/" + joinLLMPath(gwPrefix, strings.TrimPrefix(r.URL.Path, route.prefix)), true
+		}
+	}
+	return "", 0, r.URL.Path, false
 }
 
 // releaseUsageRow gives back a usage reservation its row did not spend (an answer that was not
@@ -61,13 +87,37 @@ func (p *Proxy) releaseUsageRow(id uuid.UUID) {
 // meter stops reading (the answer still relays whole) and the call is uncounted, body_oversize.
 const maxDecodedUsageBytes = 256 << 20
 
-// usageShape is the metered format of r: a POST to a path naming a model API the parsers read, on a
-// proxy that meters and a sink whose reader replays usage rows.
-func (p *Proxy) usageShape(r *http.Request) (modelusage.Shape, string, bool) {
+// usageKind is what the meter does with one request: nothing, parse its answer, or record it unparsed.
+type usageKind int
+
+const (
+	usageNone usageKind = iota
+	usageParsed
+	usageUnparsed
+)
+
+// usagePlan decides metering for a POST to upstream host:port at upstreamPath (the full path the proxy
+// forwards), on a proxy that meters and a sink whose reader replays usage rows. brokered is true for the
+// brokered route and an Azure gate's admitted calls. Admission and the answer both ask it, with the same
+// inputs, so a call reserves a usage row exactly when it can emit one.
+func (p *Proxy) usagePlan(r *http.Request, host string, port int, upstreamPath string, brokered bool) (modelusage.Shape, string, usageKind) {
 	if p.meterOff || !p.sink.takesUsage() || r.Method != http.MethodPost || r.URL == nil {
-		return "", "", false
+		return "", "", usageNone
 	}
-	return modelusage.Classify(r.URL.EscapedPath())
+	// A route the provider declared on this host and port: its own shape, ahead of the built-in parsers and
+	// the not-billed exclusions (inference_paths.go).
+	if shape, ok := p.inferencePaths.match(host, port, upstreamPath); ok {
+		return shape, "", usageParsed
+	}
+	if shape, pathModel, ok := modelusage.Classify(r.URL.EscapedPath()); ok {
+		return shape, pathModel, usageParsed
+	}
+	// The classifier reads the escaped form of the path as forwarded: upstreamPath is decoded, so a literal ? or #
+	// in a segment would otherwise read as the start of a query and cut the path short.
+	if brokered && !modelusage.NotBilledPerCall((&url.URL{Path: upstreamPath}).EscapedPath()) {
+		return "", "", usageUnparsed
+	}
+	return "", "", usageNone
 }
 
 // takesUsage reports whether the sink's reader replays usage rows. A runner's spool is replayed by
@@ -94,15 +144,17 @@ func meteredSource(ruleSource string) bool {
 
 // meterUsage wraps a 2xx answer to a metered call so one usage row is sent once it has been
 // relayed (at EOF, or at Close for a cut stream). The bytes pass through unchanged; nothing about
-// the request or the answer's headers changes. gatewayCallID is the attempt's gateway id, if any.
-func (p *Proxy) meterUsage(r *http.Request, host string, port int, resp *http.Response, gatewayCallID string) {
-	shape, pathModel, ok := p.usageShape(r)
-	if !ok || p.sink == nil || resp.StatusCode < 200 || resp.StatusCode > 299 || resp.Body == nil {
+// the request or the answer's headers changes. A brokered call whose path no parser reads sends its row
+// at once, uncounted, with only its url.template. upstreamPath is the full path forwarded to host:port.
+// gatewayCallID is the attempt's gateway id, if any.
+func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath string, brokered bool, resp *http.Response, gatewayCallID string) {
+	shape, pathModel, kind := p.usagePlan(r, host, port, upstreamPath, brokered)
+	if kind == usageNone || p.sink == nil || resp.StatusCode < 200 || resp.StatusCode > 299 || resp.Body == nil {
 		return
 	}
 	// On a runner's sink a call meters only if its admission reserved the usage row: the runner's
 	// answer can change on a reconnect while the call waits, and a row with no reservation could be
-	// dropped. usageShape above still turns metering off for a runner that stopped taking the rows.
+	// dropped. usagePlan above still turns metering off for a runner that stopped taking the rows.
 	ticket, _ := r.Context().Value(usageTicketKey{}).(uuid.UUID)
 	if (p.sink.local != nil || p.sink.remote != nil) && ticket == uuid.Nil {
 		return
@@ -111,32 +163,54 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, resp *http.Re
 	if body, held := r.Context().Value(chargedBodyKey{}).([]byte); held {
 		req = modelusage.ReadRequest(body) // only bytes the proxy already holds; never read again for this
 	}
-	parser := modelusage.NewParser(shape, modelusage.Options{
-		Stream:       req.Stream || eventStream(resp.Header),
-		IncludeUsage: req.IncludeUsage,
-		RequestModel: cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes),
-		Header:       resp.Header,
-	})
-	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
-	m.emit = func(u modelusage.Usage) {
+	row := func(vendor string, u modelusage.Usage, path string) {
 		if !p.sink.takesUsage() { // the runner reconnected as one that cannot read the row
 			return
 		}
 		dl := decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceLLMUsage)
 		dl.Request.AuditReservation = ticket
 		dl.Request.Host = cutUsageField(dl.Request.Host, usageFieldBytes)
-		dl.Request.Path = cutUsageField(dl.Request.Path, usagePathBytes)
+		dl.Request.Path = cutUsageField(cmp.Or(path, dl.Request.Path), usagePathBytes)
 		dl.GatewayCallID = gatewayCallID
 		dl.Usage = &egress.ModelUsage{
-			CallID: uuid.New(), Vendor: usageVendor(shape), Host: dl.Request.Host,
+			CallID: uuid.New(), Vendor: vendor, Host: dl.Request.Host,
 			Model: cutUsageField(u.Model, usageFieldBytes),
 			Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning,
 			State: string(u.State), Reason: string(u.Reason),
 		}
 		p.sink.emit(dl)
 	}
+	if kind == usageUnparsed {
+		// The path the app called, as a url.template: never the raw path, which can carry an id or a key.
+		row(usageRouteVendor(p.shapeOf(r, host)), modelusage.Usage{Model: req.Model, State: modelusage.StateUncounted, Reason: modelusage.ReasonUnknownShape},
+			modelusage.URLTemplate(r.URL.EscapedPath()))
+		return
+	}
+	parser := modelusage.NewParser(shape, modelusage.Options{
+		Stream:       req.Stream || eventStream(resp.Header),
+		IncludeUsage: req.IncludeUsage,
+		RequestModel: cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes),
+		Header:       resp.Header,
+	})
+	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes), req.Stream)
+	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
+	m.emit = func(u modelusage.Usage) { row(usageVendor(shape), u, "") }
 	m.decodeFrom(resp.Header)
 	resp.Body = m
+}
+
+// usageRouteVendor is the provider a brokered route's answer comes from, for a call the meter cannot read
+// (the OpenTelemetry gen_ai.provider.name): the route's own, or other.
+func usageRouteVendor(s errShape) string {
+	switch s {
+	case shapeAnthropic:
+		return "anthropic"
+	case shapeOpenAI:
+		return "openai"
+	case shapeAWS:
+		return "bedrock"
+	}
+	return "other"
 }
 
 // usageMeter tees an answer into its parser. A compressed answer is inflated on a goroutine fed

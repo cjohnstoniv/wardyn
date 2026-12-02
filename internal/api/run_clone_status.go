@@ -146,7 +146,7 @@ const (
 // cloneStateMaxBytes. The caller puts cloneProbeTimeout on ctx, so a slow file is unreachable. The file is returned
 // with cloneProbeRead and cloneProbeCloning.
 func (s *Server) readCloneState(ctx context.Context, ref string) (cloneStateFile, cloneProbe) {
-	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: cloneStateArgv})
+	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: cloneStateArgv, NoStdin: true})
 	if sess != nil && sess.Close != nil {
 		defer func() { _ = sess.Close() }() // tears down only this exec, never the sandbox
 	}

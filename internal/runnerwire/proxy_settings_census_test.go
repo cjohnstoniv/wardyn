@@ -77,6 +77,12 @@ var proxySettingOfField = map[string]string{
 	"EgressCandidate": ProxySettingEgressCandidate,
 	// Dropped, the run's proxy forwards a model call naming any model to a provider that lists its models.
 	"ProviderModels": ProxySettingProviderModels,
+	// Dropped, the run's proxy does not meter the routes a provider declared, so their calls go uncounted.
+	"InferencePaths": ProxySettingInferencePaths,
+	// Dropped, the run's proxy has no run-inputs route and the task starts without its inputs.
+	"RunInputs": ProxySettingRunInputs,
+	// Dropped, the run's calls get no trace context and no span id: the run's trace misses them unseen.
+	"Trace": ProxySettingTrace,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.
@@ -100,6 +106,10 @@ var proxyNestedSettings = map[string]string{
 var proxyFieldExemptions = map[string]string{
 	"ActivityIgnoreHosts": "advisory: an older runner keeps counting boot-host traffic as activity",
 	"ControlPlanePeerID":  "a run's SPIFFE ID; an older runner drops the field, so its proxy presents no SVID and, with the switch on, is refused internal_peer_required: fail closed",
+	"GuestSensorProxyKey": "set and cleared with GuestSensorToken, by the same two gates; never sent to the guest",
+	"GuestSensorToken": "a Linux VM run only, sent only where the runner's linux_vm caps name guest_sensor (remote.Substrate drops it otherwise) " +
+		"and the effective proxy image carries io.wardyn.proxy.guest-sensor (the Docker driver drops it otherwise): an older proxy gets today's " +
+		"config bytes and the run records kernel.guest_sensor.start unsupported, never an unbootable or widened proxy",
 	"DesktopSignins": "the org sets it only when signinTarget holds, which is false for a run with a runner or a pool " +
 		"(internal/api run_desktop_signin.go signinTarget; remote.Substrate is no runner.SigninExecer either), so a " +
 		"wardyn-runnerd never receives it set; dropped, " +
@@ -308,5 +318,15 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 				t.Errorf("the stored config reads back %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestProxySettingsSet_Trace(t *testing.T) {
+	traced := runner.ProxyConfig{Trace: &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}}
+	if got := ProxySettingsSet(traced); !slices.Equal(got, []string{ProxySettingTrace}) {
+		t.Errorf("a traced config names %v, want [trace]", got)
+	}
+	if got := ProxySettingsSet(runner.ProxyConfig{}); len(got) != 0 {
+		t.Errorf("an unset config names %v, want none", got)
 	}
 }

@@ -161,7 +161,7 @@ func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptio
 	if err != nil {
 		return nil, err
 	}
-	stream := newK8sStream(ctx, exec, true)
+	stream := newK8sStream(ctx, exec, true, true)
 	if opts.Cols > 0 && opts.Rows > 0 {
 		_ = stream.resize(opts.Cols, opts.Rows) // seed the initial PTY size
 	}
@@ -232,11 +232,15 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 		cmd = []string{"/bin/sh", "-c", envWrapScript(spec.Env, spec.Argv)}
 	}
 
-	exec, err := d.newExecutor(ns, ref, container, cmd, true, spec.TTY)
+	// A caller that sends no input gets an exec with no stdin, so no stdin close ever reaches the node: Kata 3.32's shim
+	// keeps one closed flag for an exec's stdin, stdout and stderr (virtcontainers/iostream.go), and after a stdin close
+	// every later stdout and stderr read fails, so the output still to come is lost.
+	stdin := spec.TTY || !spec.NoStdin
+	exec, err := d.newExecutor(ns, ref, container, cmd, stdin, spec.TTY)
 	if err != nil {
 		return nil, err
 	}
-	stream := newK8sStream(ctx, exec, spec.TTY)
+	stream := newK8sStream(ctx, exec, spec.TTY, stdin)
 	if spec.TTY && spec.Cols > 0 && spec.Rows > 0 {
 		_ = stream.resize(spec.Cols, spec.Rows)
 	}
@@ -367,9 +371,16 @@ type k8sStream struct {
 }
 
 // newK8sStream starts the background goroutine and returns immediately; the
-// exec begins connecting asynchronously.
-func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty bool) *k8sStream {
+// exec begins connecting asynchronously. With stdin false the exec gets no
+// stdin, and the stream's stdin pipe is closed at its read end: a Write fails
+// with io.ErrClosedPipe, and Close does nothing.
+func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty, stdin bool) *k8sStream {
 	stdinR, stdinW := io.Pipe()
+	var execStdin io.Reader = stdinR
+	if !stdin {
+		_ = stdinR.Close()
+		execStdin = nil
+	}
 	stdoutR, stdoutW := io.Pipe()
 	var stderrR *io.PipeReader
 	var stderrW *io.PipeWriter
@@ -389,7 +400,7 @@ func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty bool) *k
 
 	go func() {
 		opts := remotecommand.StreamOptions{
-			Stdin:             stdinR,
+			Stdin:             execStdin,
 			Stdout:            readySignal{stdoutW, s.markReady},
 			Tty:               tty,
 			TerminalSizeQueue: s.sizeQ,

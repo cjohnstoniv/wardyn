@@ -120,6 +120,10 @@ type Options struct {
 	CanonicalPushRepos bool
 	// PushHoldRemovals is Config.PushHoldRemovals.
 	PushHoldRemovals bool
+	// RunInputs is Config.RunInputs.
+	RunInputs bool
+	// ExportSpans is Config.Trace.ExportSpans: serve the OTLP trace route.
+	ExportSpans bool
 	// Attribution is Config.Attribution, already re-projected by LoadConfigBytes.
 	Attribution *policyref.Ref
 

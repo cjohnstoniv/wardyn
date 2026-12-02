@@ -169,6 +169,21 @@ describe("Add an MCP server", () => {
     expect(added()).toBeUndefined();
   });
 
+  it.each([["own", NR_TOOLS.MCP_POLICY_OWN], ["narrower", NR_TOOLS.MCP_POLICY_NARROWER]])("with no method ticked under %s, its error shows and nothing is added", async (_mode, choice) => {
+    on();
+    const dialog = await openMcp();
+    await fill(dialog);
+    await userEvent.click(dialog.getByRole("radio", { name: choice }));
+    for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE"]) await userEvent.click(dialog.getByRole("checkbox", { name: m }));
+    expect(dialog.getByRole("alert")).toHaveTextContent(NR_TOOLS.MCP_METHODS_NONE);
+    await userEvent.click(dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }));
+    expect(added()).toBeUndefined();
+    await userEvent.click(dialog.getByRole("checkbox", { name: "GET" }));
+    expect(dialog.queryByText(NR_TOOLS.MCP_METHODS_NONE)).toBeNull();
+    await userEvent.click(dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }));
+    await waitFor(() => expect(JSON.stringify(added()?.sandbox.policy)).toContain('"allowed_methods":["GET"]'));
+  });
+
   it("Its own policy sends the declared hosts and a size", async () => {
     on();
     const dialog = await openMcp();

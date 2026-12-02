@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -215,7 +216,7 @@ func TestMCPRelayHeaders(t *testing.T) {
 			})
 		}
 	}
-	// A name that folds to a call header ("_" for "-", any case) is never sent, on either server.
+	// A name that matches a call header ignoring punctuation and case is never sent, on either server.
 	for _, key := range []string{"docs", "github"} {
 		f := newMCPFixture(t, types.RunPolicySpec{}, nil, nil)
 		up := map[string]*mcpUpstream{"docs": f.relay, "github": f.up}[key]
@@ -223,13 +224,15 @@ func TestMCPRelayHeaders(t *testing.T) {
 		req.Header["Mcp_Method"] = []string{"tools/list"}
 		req.Header["mcp_name"] = []string{"delete_all"}
 		req.Header["MCP_NAME"] = []string{"delete_all"}
+		req.Header["mcp.method"] = []string{"tools/list"}
+		req.Header["Mcp~Name"] = []string{"delete_all"}
 		rec := httptest.NewRecorder()
 		f.p.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || up.hitCount() != 1 {
 			t.Fatalf("%s: folded names: answer %d, server hits %d", key, rec.Code, up.hitCount())
 		}
 		for k, v := range up.hdr {
-			if folded := strings.ToLower(strings.ReplaceAll(k, "_", "-")); (folded == "mcp-method" || folded == "mcp-name") && k != mcpMethodHeader && k != mcpNameHeader {
+			if folded := headerfold.Fold(k); (folded == "mcpmethod" || folded == "mcpname") && k != mcpMethodHeader && k != mcpNameHeader {
 				t.Fatalf("%s: folded header %s: %v reached the server", key, k, v)
 			}
 		}

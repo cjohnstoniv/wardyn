@@ -86,7 +86,7 @@ func NewOTLPMetrics(cfgJSON []byte) (*OTLPMetrics, error) {
 	}
 	cfg, err := decodeConfig(cfgJSON)
 	if err != nil {
-		return nil, fmt.Errorf("sinks.NewOTLPMetrics: invalid JSON: %w", err)
+		return nil, configErr("sinks.NewOTLPMetrics", err)
 	}
 	if cfg.OTLPMetrics == nil {
 		return nil, nil

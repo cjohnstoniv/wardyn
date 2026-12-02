@@ -58,6 +58,8 @@ type SyslogSink struct {
 	Addr    string // syslog endpoint, e.g. "host:514"; ignored when Network is ""
 
 	w syslogWriter
+	// redactor drops or hashes fields of every event before it is serialised; nil sends them all.
+	redactor *redactor
 	// pending is a write that outlived its timeout and has not returned yet, nil when there is none. Only
 	// writeLoop touches it, so it needs no lock.
 	pending chan error
@@ -108,6 +110,7 @@ func (s *SyslogSink) Emit(ctx context.Context, ev types.AuditEvent) error {
 		return nil
 	default:
 	}
+	ev, _ = s.redactor.apply(ev)
 	b, err := marshalEvent(ev)
 	if err != nil {
 		return fmt.Errorf("sinks.syslog: marshal: %w", err)

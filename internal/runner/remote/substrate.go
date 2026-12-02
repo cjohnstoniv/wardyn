@@ -208,7 +208,7 @@ func (s *Substrate) Advertised() (runner.TargetFacts, bool) {
 	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
 		EphemeralDiskEnforcement: c.Support.EphemeralDiskEnforcement, KeepsEnded: !c.EndsUnkept, UserDrives: c.Support.UserDrives,
 		Records: c.Support.SessionRecording && c.Support.RecordPerRun, RecordsUnasked: c.Support.SessionRecording && !c.Support.RecordPerRun,
-		RunsNamespaces: slices.Clone(c.RunsNamespaces)}, true
+		RunsNamespaces: slices.Clone(c.RunsNamespaces), StagesInputs: c.StageInputs && slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs), ExecLessClasses: runner.ExecLessOf(c.Support.Resolved)}, true
 }
 
 // HandleEvent keeps the `caps` event and passes the rest to Options.OnEvent.
@@ -347,7 +347,15 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 			return runner.Sandbox{}, runner.ErrGatedStartUnsupported
 		}
 	}
+	guestSensorDropped := false
+	if spec.ProxyConfig.GuestSensorToken != "" {
+		caps, _ := s.Caps()
+		guestSensorDropped = dropUnofferedGuestSensor(caps, &spec)
+	}
 	if err := s.checkProxySettings(spec.ProxyConfig); err != nil {
+		return runner.Sandbox{}, err
+	}
+	if err := s.checkInputBytes(spec); err != nil {
 		return runner.Sandbox{}, err
 	}
 	args := runnerwire.CreateSandboxArgs{Spec: spec, ExecOutput: spec.ExecOutput != nil}
@@ -409,6 +417,9 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		sink := s.outputs[spec.RunID] // registered here or by an earlier try of this create
 		s.mu.Unlock()
 		s.setSinkRef(sink, res.Sandbox.Ref)
+	}
+	if guestSensorDropped {
+		res.Sandbox.GuestSensor, res.Sandbox.GuestSensorReason = runner.GuestSensorUnsupported, guestSensorRunnerUnsupported
 	}
 	return res.Sandbox, nil
 }

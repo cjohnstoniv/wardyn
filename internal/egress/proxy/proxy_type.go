@@ -119,6 +119,10 @@ type Proxy struct {
 	canonicalPushRepos bool
 	// pushHoldRemovals is Options.PushHoldRemovals (forgeRepo.removedFromTip).
 	pushHoldRemovals bool
+	// runInputs is Options.RunInputs: handleBrokerRunInput serves only when set.
+	runInputs bool
+	// exportSpans is Config.Trace.ExportSpans: handleBrokerOTLP serves only when set.
+	exportSpans bool
 	// patGrants is the per-run git_pat broker allowlist: lowercased host -> the
 	// grant to mint from. Empty/nil == no host brokered (the route always 403s),
 	// which is also what a deployment with the lane switched off looks like.
@@ -265,6 +269,8 @@ type Proxy struct {
 	allowedModels *modelLimit
 	// providerModels is Config.ProviderModels compiled, keyed by localModelKey (provider_models.go); nil when none.
 	providerModels map[string]*modelLimit
+	// inferencePaths is Config.InferencePaths compiled, keyed by localModelKey (inference_paths.go); nil when none.
+	inferencePaths inferenceRoutes
 	// gatewayRoutes is Options.GatewayIdentity, gatewayHolders each route's token (gateway_identity.go)
 	// and gatewayCert the run's client certificate (gateway_client_cert.go). Empty and nil == off.
 	gatewayRoutes  []GatewayIdentityRoute
@@ -301,6 +307,9 @@ type Proxy struct {
 
 	now func() time.Time
 
+	// guest is the run's in-guest kernel sensor (guest_sensor.go); nil unless the config carries its token.
+	guest *guestSensor
+
 	// openTunnels counts the run's CONNECT tunnels, opaque (openTunnel) and terminated
 	// (mitmConnect), from before the dial or hijack to the tunnel's end; maxTunnels bounds it
 	// (maxOpenTunnels; tests lower it).
@@ -308,6 +317,8 @@ type Proxy struct {
 	maxTunnels  int32
 	meterOff    bool // Config.DisableModelUsage: no model-token metering; the zero value meters
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
+	// trace is the run's trace id and runSpanID its run span (tracectx.RunSpanID), both "" for an untraced run.
+	trace, runSpanID string
 }
 
 // maxOpenTunnels is the most CONNECT tunnels a run's proxy holds at once, opaque and

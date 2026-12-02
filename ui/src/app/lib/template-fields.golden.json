@@ -965,6 +965,11 @@
       "why": "The time zone only means something beside a start time."
     },
     {
+      "name": "inputs",
+      "excluded": "launch",
+      "why": "Inputs are uploaded and named at each launch, and each belongs to one run."
+    },
+    {
       "name": "keep_work_folder",
       "excluded": "launch",
       "why": "Keeping the work folder makes a drive for the person launching, so it is chosen at each launch."

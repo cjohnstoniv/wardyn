@@ -4,8 +4,8 @@
 package api
 
 // The assistant draft mark on the four saves it covers, on a unit save applied directly and on a new unit, on a
-// real Postgres: the value table, the stored column, and that a marked save is judged exactly as an unmarked one. Guarded by
-// WARDYN_TEST_PG: skipped cleanly when unset, must PASS when set.
+// real Postgres: the value table, the stored column, that a marked save is judged exactly as an unmarked one, and a new
+// template saved twice from one session. Guarded by WARDYN_TEST_PG: skipped cleanly when unset, must PASS when set.
 
 import (
 	"context"
@@ -583,4 +583,71 @@ func TestPG_AssistantProvenanceEquality(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A new template saved twice from one compose session: the create moves the session its header named onto the
+// template it made, so the update that follows is marked with that session by its header. Another of the person's
+// sessions on a new template claims no update, and a session the server found without the header is not moved.
+func TestPG_AssistantProvenanceNewTemplateSavedTwice(t *testing.T) {
+	f := &draftFixture{presetFixture: newPresetFixture(t)}
+	person := func(t *testing.T) (string, *http.Cookie) {
+		t.Helper()
+		p := f.fresh("sub-prov-twice")
+		return p, ssoSession(t, p, p+"@corp.example", oidc.RoleUser)
+	}
+	create := func(t *testing.T, c *http.Cookie, header string) (string, map[string]any) {
+		t.Helper()
+		w := doSSOHeader(t, f.srv, http.MethodPost, "/api/v1/templates", c, header, templateSaveBody("person", "", f.fresh("prov-twice")))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create = %d %s, want 201", w.Code, w.Body)
+		}
+		id := decodeTemplate(t, w.Body.String()).ID.String()
+		return id, f.auditData(t, "template.create", id)
+	}
+	update := func(t *testing.T, c *http.Cookie, header, id string) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"name": f.fresh("prov-twice"), "expected_revision": 1, "document": json.RawMessage(templateDocBody(templateIntentEgress))})
+		w := doSSOHeader(t, f.srv, http.MethodPut, "/api/v1/templates/"+id, c, header, string(b))
+		if w.Code != http.StatusOK {
+			t.Fatalf("update = %d %s, want 200", w.Code, w.Body)
+		}
+		return f.auditData(t, "template.update", id)
+	}
+	keyOf := func(t *testing.T, principal string, session uuid.UUID) string {
+		t.Helper()
+		sess, err := f.pg.GetAssistantSession(context.Background(), session, principal)
+		if err != nil {
+			t.Fatalf("read the session: %v", err)
+		}
+		return sess.TargetKey
+	}
+	t.Run("own-session-saves-twice", func(t *testing.T) {
+		p, c := person(t)
+		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
+		id, row := create(t, c, sess.String())
+		draftWant(t, draftSaved{audit: row}, sess, draftedByHeader)
+		if got := keyOf(t, p, sess); got != id {
+			t.Errorf("the session's target key = %q, want the template %s", got, id)
+		}
+		draftWant(t, draftSaved{audit: update(t, c, sess.String(), id)}, sess, draftedByHeader)
+	})
+	t.Run("another-new-template-session-claims-no-update", func(t *testing.T) {
+		p, c := person(t)
+		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
+		other := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
+		id, _ := create(t, c, sess.String())
+		draftWant(t, draftSaved{audit: update(t, c, other.String(), id)}, uuid.Nil, "")
+		if got := keyOf(t, p, other); got != "" {
+			t.Errorf("the other session's target key = %q, want none", got)
+		}
+	})
+	t.Run("a-session-found-without-the-header-is-not-moved", func(t *testing.T) {
+		p, c := person(t)
+		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate, proposal: true, edit: true})
+		_, row := create(t, c, "")
+		draftWant(t, draftSaved{audit: row}, sess, draftedBySession)
+		if got := keyOf(t, p, sess); got != "" {
+			t.Errorf("the session's target key = %q, want none", got)
+		}
+	})
 }

@@ -401,6 +401,9 @@ type dispatchLLMPlan struct {
 	// providerModels is ProxyConfig.ProviderModels: each key lane's address -> the models its provider lists;
 	// nil, so no key is written, unless a chosen provider lists models (provider_models.go).
 	providerModels map[string][]string
+	// inferencePaths is ProxyConfig.InferencePaths: each key lane's address -> the model routes its provider
+	// declares; nil, so no key is written, unless a chosen provider declares some (model_provider_inference_paths.go).
+	inferencePaths map[string][]types.ProviderInferencePath
 	// localModels is ProxyConfig.LocalModels: each local_model upstream's model
 	// allowlist and request bounds, for the proxy's route gate.
 	localModels map[string]types.LocalModelSettings
@@ -572,7 +575,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 		kubectlCLI:           kubectlCLI,
 		mitmLLM:              subscription || mitmForInspect || limited,
 		llmUnavailableDetail: prov.detail, llmUpstreams: prov.upstreams, llmHeaders: prov.extraHeaders, localModels: prov.localModels, localAllowlists: prov.localAllowlists,
-		gatewayRoutes: prov.gatewayRoutes, modelLimit: p.modelLimit.runnerLimit(laneBedrockRoutes(llms)), providerModels: prov.providerModels,
+		gatewayRoutes: prov.gatewayRoutes, modelLimit: p.modelLimit.runnerLimit(laneBedrockRoutes(llms)), providerModels: prov.providerModels, inferencePaths: prov.inferencePaths,
 	}, true
 }
 

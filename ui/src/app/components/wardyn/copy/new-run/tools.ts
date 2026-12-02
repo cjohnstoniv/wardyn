@@ -228,6 +228,7 @@ export const NR_TOOLS = {
   MCP_NARROW_ANY_HINT: "Off: only the hosts checked above.",
   MCP_NARROW_WIDENS: "This would reach more than the run. Narrower can only remove access.",
   MCP_METHODS: "Methods",
+  MCP_METHODS_NONE: "Pick at least one method.",
   MCP_SIZE: "Size",
   MCP_CLAMP_HOST: (host: string) => `${host} is outside your organisation's limits and is removed.`,
   MCP_CLAMP_CPU: (cpu: string) => `Lowered to ${cpu} CPU, your limit.`,

@@ -114,9 +114,15 @@ func (q *QMP) exec(cmd string, args, out any) error {
 	}
 }
 
+// ReplyError is an error answer QEMU or the guest agent gave to a command: the command was read and answered,
+// so the stream is still in step, unlike after a write or read that failed.
+type ReplyError struct{ msg string }
+
+func (e *ReplyError) Error() string { return e.msg }
+
 func decodeReply(what string, rep reply, out any) error {
 	if rep.Error != nil {
-		return fmt.Errorf("qemu: %s: %q: %q", what, rep.Error.Class[:min(len(rep.Error.Class), maxGuestText)], rep.Error.Desc[:min(len(rep.Error.Desc), maxGuestText)])
+		return &ReplyError{msg: fmt.Sprintf("qemu: %s: %q: %q", what, rep.Error.Class[:min(len(rep.Error.Class), maxGuestText)], rep.Error.Desc[:min(len(rep.Error.Desc), maxGuestText)])}
 	}
 	if out == nil {
 		return nil

@@ -79,7 +79,7 @@ func newGHServer(t *testing.T, answer func(token string, n int) int) *ghServer {
 		}
 		w.WriteHeader(status)
 		if status >= 300 {
-			_, _ = w.Write([]byte(`{"message":"test"}`))
+			_, _ = w.Write([]byte(`{"message":"` + ghProviderText + `"}`))
 		}
 	}))
 	t.Cleanup(g.srv.Close)
@@ -164,8 +164,13 @@ func TestPG_GitHubRevokeWorker_RetriesAFailedDeleteWithBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := f.workerBroker(t, g)
+	logs := captureLog(t)
 	before := time.Now()
 	b.githubRevokePass(t.Context())
+	if out := logs.String(); !strings.Contains(out, "class=github_status") || !strings.Contains(out, "status=502") ||
+		strings.Contains(out, "provider-text") {
+		t.Fatalf("hand-back log = %q, want class github_status and status 502 with none of GitHub's text", out)
+	}
 	r := f.row(t, "jti-r")
 	if r.outcome != "" || r.attempts != 1 || r.next == nil {
 		t.Fatalf("row after the 502 = %+v, want held with attempts 1 and a next try", r)

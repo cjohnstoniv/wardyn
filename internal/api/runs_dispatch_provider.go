@@ -262,6 +262,8 @@ type providerDispatch struct {
 	extraHeaders map[string]map[string]string
 	// providerModels is ProxyConfig.ProviderModels: {lane address → the models its provider lists} (provider_models.go).
 	providerModels map[string][]string
+	// inferencePaths is ProxyConfig.InferencePaths: {lane address → the model routes its provider declares}.
+	inferencePaths map[string][]types.ProviderInferencePath
 	// prefixMITMHosts is the "host:port" of each gateway whose provider lists path_prefixes, for
 	// ProxyConfig.MITMHosts (addPathPrefixMITM).
 	prefixMITMHosts []string
@@ -407,6 +409,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		if lane.chosen != nil && !s.takeProviderGatewayRoute(ctx, lr, &prov, lane.chosen.provider, llm) {
 			return nil, nil, injections, providerDispatch{}, false
 		}
+		prov.addSubscriptionLaneInferencePaths(lane)
 		if lane.chosen == nil || !providerKeyKind(lane.chosen.provider.Kind) {
 			continue
 		}
@@ -423,6 +426,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		}
 		prov.addLocalModel(lane.key)
 		prov.addProviderModels(lane.key)
+		prov.addInferencePaths(lane.key)
 		if lane.key.upstream != "" {
 			if prov.upstreams == nil {
 				prov.upstreams = map[string]string{}

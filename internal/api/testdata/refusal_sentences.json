@@ -400,6 +400,11 @@
     "sentence": "fmt.Sprintf(\"too many open event streams (max %d) — close one and retry\", maxRunEventStreams)"
   },
   {
+    "reason": "event_stream_cap",
+    "target": "id.String()",
+    "sentence": "fmt.Sprintf(\"too many open event streams (max %d) — close one and retry\", maxRunEventStreams)"
+  },
+  {
     "reason": "governance_overlay_unsatisfiable",
     "target": "\"governance.ceiling\"",
     "sentence": "u.Error()"

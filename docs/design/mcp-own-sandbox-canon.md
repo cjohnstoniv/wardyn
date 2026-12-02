@@ -86,4 +86,6 @@ Every new or changed string of the console surfaces for an MCP server that start
 
 ## Proposed strings
 
-None at present.
+| Key | String |
+|---|---|
+| `NR_TOOLS.MCP_METHODS_NONE` | Pick at least one method. |

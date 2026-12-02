@@ -176,6 +176,7 @@ func echoControlPlane(t *testing.T, inj *injector) {
 type frontReq struct {
 	path, token string
 	body        []byte
+	traceparent string
 }
 
 // adoFront sits between the proxy and the fake: it records every request with
@@ -202,7 +203,7 @@ func (f *adoFront) wrap(next http.Handler) http.Handler {
 			token = pass
 		}
 		f.mu.Lock()
-		f.seen = append(f.seen, frontReq{path: r.URL.Path, token: token, body: body})
+		f.seen = append(f.seen, frontReq{path: r.URL.Path, token: token, body: body, traceparent: r.Header.Get("Traceparent")})
 		refuse := f.refuse
 		f.mu.Unlock()
 		status := 0

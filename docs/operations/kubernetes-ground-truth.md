@@ -63,6 +63,7 @@ helm upgrade wardyn deploy/helm/wardyn --reuse-values \
 - Host eBPF sees the host kernel only. A gVisor (CC2) or Kata (CC3) guest has its own kernel, so its processes never reach the export.
 - With the Kubernetes sensor on, each CC2 and CC3 run gets one `kernel.sensor.bypass` row at dispatch (`cc2-gvisor-host-ebpf-blind` or `cc3-kata-host-ebpf-blind`). Actor `wardynd`.
 - Compose differs: a CC3 run gets that row on every install, and a CC2 run gets none. A Compose CC2 run is blind to the sensor with no row saying so.
+- Every barrier and VM kind side by side: [What a kernel sensor can see](../CONFINEMENT.md#what-a-kernel-sensor-can-see).
 
 ### Limits of the shipped sensor
 

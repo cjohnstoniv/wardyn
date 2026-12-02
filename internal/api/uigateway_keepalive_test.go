@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
@@ -95,5 +96,49 @@ func TestUIGateway_RelayedWebSocketKeepsTheRunAlive(t *testing.T) {
 	if got := h.store.touchCount(); got <= 1 {
 		t.Fatalf("TouchRun called %d time(s) over a live relayed WebSocket, want > 1 — "+
 			"the run's idle clock is frozen at the upgrade and the reaper will stop it under the editor", got)
+	}
+}
+
+// TestUIGateway_UpgradeCarriesThePrefix: a relayed WebSocket upgrade goes through the same Rewrite as any request, so
+// the app's upgrade request carries the one X-Forwarded-Prefix the gateway sets, and not a value the client sent.
+func TestUIGateway_UpgradeCarriesThePrefix(t *testing.T) {
+	held := make(chan struct{})
+	defer close(held)
+	seen := make(chan http.Header, 1)
+	inner := upgradeBackend(t, held)
+	h := newUIHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		inner.ServeHTTP(w, r)
+	}))
+	gw := httptest.NewServer(h.gateway)
+	defer gw.Close()
+	cookie := h.openSession()
+
+	conn, err := net.Dial("tcp", gw.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial gateway: %v", err)
+	}
+	defer conn.Close()
+	req, err := http.NewRequest(http.MethodGet, gw.URL+uiRelayPrefix(h.run.ID, "code")+"/ide", nil)
+	if err != nil {
+		t.Fatalf("build upgrade request: %v", err)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("X-Forwarded-Prefix", "/evil")
+	req.AddCookie(cookie)
+	if err := req.Write(conn); err != nil {
+		t.Fatalf("write upgrade request: %v", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		t.Fatalf("read upgrade response: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("relayed upgrade: status = %d, want 101", resp.StatusCode)
+	}
+	want := []string{h.srv.uiBasePath() + uiRelayPrefix(h.run.ID, "code")}
+	if got := (<-seen).Values("X-Forwarded-Prefix"); !slices.Equal(got, want) {
+		t.Fatalf("X-Forwarded-Prefix at the app on an upgrade = %q, want %q", got, want)
 	}
 }

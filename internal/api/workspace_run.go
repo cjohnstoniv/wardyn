@@ -457,7 +457,7 @@ func (s *Server) takeRecordCapture(ctx context.Context, run types.AgentRun, res 
 	res.Clean, res.Caught, res.FailureHint, res.SecretNamesMinted, res.EvidenceSeq = nil, 0, "", nil, evidenceSeq
 	obs := recordmode.Capture(events, res.Confined, s.kernelWindow(ctx, run))
 	res.Observations = &obs
-	res.KernelSensorBlind = run.ConfinementClass == types.CC3
+	res.KernelSensorBlind = run.ConfinementClass == types.CC3 || run.MachineKind.IsVM()
 	res.Caveats = []string{recordMaskingCaveat}
 	truncated := len(events) >= maxCaptureAuditEvents
 	if truncated {

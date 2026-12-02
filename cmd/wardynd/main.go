@@ -413,6 +413,8 @@ func run() error {
 	receiptKeys, checkpointStatus := startAuditCheckpoints(rootCtx, *f.auditCheckpointInterval, bootKeys, st, maskedRec)
 	// Nil unless WARDYN_AUDIT_SINKS has an otlp_metrics block; started after the workers below.
 	otlpMetrics := newOTLPMetrics(*f.auditSinks)
+	// Each audit sink's export redaction on this replica: one audit row, and the gauge's digests.
+	sinkRedaction := bootSinkRedaction(rootCtx, *f.auditSinks, maskedRec)
 	gatewayClientCA := bootKeys.gatewayClientCA()
 	bootKeys.ensureGatewayClientCA(bootCtx, gatewayClientCA)
 	// Console sign-in's issuer is recorded, and refused when a portal binding already uses it, after the
@@ -425,7 +427,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	otlpRelay := newOTLPTraceRelay(fan, runValueMasker(maskReg, maskScopes.covers))
 	srv := api.New(api.Config{
+		OTLPTraceRelay:        otlpRelay,
 		EgressReasonPatterns:  reasonPatterns,
 		PortalIssuers:         portalIssuers,
 		PortalRefreshFailures: portalFailures,
@@ -462,6 +466,7 @@ func run() error {
 		AuditSpool:           auditSpool,
 		AuditDrainRecorder:   auditDrainRec,
 		AuditSinkDrops:       sinkDropsReporter(fan),
+		AuditSinkRedaction:   sinkRedaction,
 		ForgetRunCorrelation: forgetRunCorrelation(fan),
 		AuditDelivery:        auditDeliveryReporter(*f.auditSinks, st),
 		AuditCoalesceWindow:  *f.auditCoalesceWindow,
@@ -477,6 +482,8 @@ func run() error {
 		TrustedCAPEM:         trustedCAPEM,
 		EgressPortRule:       egressPortRule(*f.egressPortRule),
 		ModelUsageOff:        modelUsageOff,
+		TraceSpans:           fan.ExportsSpans(),
+		SandboxTraces:        fan.RelaysSandboxSpans(),
 		DesktopSignins:       *f.desktopSignins == "on",
 		BrowserPolicy:        f.browserPolicy,
 		StartAfterReadback:   *f.startAfterReadback == "on",

@@ -5,9 +5,12 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -85,6 +88,58 @@ func (r *closeHeldRunner) ExecStream(ctx context.Context, ref string, spec runne
 		return inner()
 	}
 	return sess, nil
+}
+
+// An issuer portal's request goes out on the single-use proxy, which shares the relay's rewrite: the app gets the
+// gateway's X-Forwarded-Prefix and none of a client's punctuation spellings. REVERT PROOF: with the fold
+// replaced by http.CanonicalHeaderKey, X_Forwarded_Prefix, X.Wardyn.Caller and the like reach the app.
+func TestUIRelayIssuerPortal_DropsPunctuationSpellings(t *testing.T) {
+	seen := make(chan http.Header, 2)
+	rig := newIssuerUIRig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		_, _ = io.WriteString(w, "ok")
+	}))
+	dr := &dispatchRunner{sshFakeRunner: rig.runner}
+	rig.srv.cfg.Runner = dr
+	c := rig.session(rig.is.grant(rig.principal, uuid.Nil, rig.clock.now().Add(10*time.Minute)))
+	var got, reused atomic.Int32
+	for i := 0; i < 2; i++ {
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			got.Add(1)
+			if info.Reused {
+				reused.Add(1)
+			}
+		}})
+		req := httptest.NewRequest(http.MethodGet, uiRelayPrefix(rig.run.ID, "code")+"/", nil).WithContext(ctx)
+		req.AddCookie(c)
+		for _, k := range []string{"X_Forwarded_Prefix", "X.Forwarded.Prefix", "X~Forwarded~Prefix", "X+Forwarded+Prefix"} {
+			req.Header[k] = []string{"/evil3"}
+		}
+		for _, k := range []string{"X_Wardyn_Caller", "X.Wardyn.Caller", "X~Wardyn~Caller", "X+Wardyn+Caller"} {
+			req.Header[k] = []string{"spoof"}
+		}
+		rec := httptest.NewRecorder()
+		rig.gateway.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("portal request %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+		hdr := <-seen
+		want := []string{rig.srv.uiBasePath() + uiRelayPrefix(rig.run.ID, "code")}
+		if v := hdr.Values("X-Forwarded-Prefix"); !slices.Equal(v, want) {
+			t.Fatalf("X-Forwarded-Prefix at the app = %q, want exactly %q", v, want)
+		}
+		for k, vs := range hdr {
+			for _, v := range vs {
+				if strings.Contains(v, "evil3") || strings.Contains(v, "spoof") {
+					t.Fatalf("a client value reached the app under %q: %q", k, v)
+				}
+			}
+		}
+	}
+	// Two fresh dials and no reuse show the requests went out on the portal proxy, not the shared pool.
+	if got.Load() != 2 || reused.Load() != 0 {
+		t.Fatalf("two portal requests: %d GotConn, %d reused; want 2, 0", got.Load(), reused.Load())
+	}
 }
 
 func TestUIRelayIssuerPortal_FreshDialPerRequest(t *testing.T) {

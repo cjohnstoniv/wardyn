@@ -20,17 +20,27 @@ type GroundtruthSensorConfig struct {
 	GroundtruthK8sSensor bool
 }
 
-// sensorBypassReason is why the host sensor cannot see a run of this class, or
-// "" when it can. Host eBPF sees the host kernel only: a Kata (CC3) guest has
-// its own kernel, and a gVisor (CC2) guest's syscalls are served by the gVisor
-// kernel, so the agent's processes never reach the host's process events.
-// CC3 is recorded on every deployment (the long-standing behaviour); CC2 only
-// where the Kubernetes sensor runs, which is where it replaces a static list.
-func sensorBypassReason(class types.ConfinementClass, k8sSensor bool) string {
+// sensorBypassReason is why the host sensor cannot see a run, or "" when it can.
+// Host eBPF sees the host kernel only: a VM guest has its own kernel, a Kata (CC3)
+// guest likewise, and a gVisor (CC2) guest's syscalls are served by the gVisor
+// kernel, so the agent's processes never reach the host's process events. A VM's
+// machine kind decides first, whatever class it asked for. CC3 is recorded on every
+// deployment (the long-standing behaviour); CC2 only where the Kubernetes sensor
+// runs, which is where it replaces a static list.
+//
+// The reason reads only the run and the control plane's switch, never where the run
+// runs: a CC2 container run on a registered runner still gets the gVisor reason.
+func sensorBypassReason(run types.AgentRun, k8sSensor bool) string {
 	switch {
-	case class == types.CC3:
+	case run.MachineKind == types.MachineLinuxVM:
+		return "linux-vm-host-ebpf-blind"
+	case run.MachineKind == types.MachineMacOSVM:
+		return "macos-vm-host-ebpf-blind"
+	case run.MachineKind == types.MachineWindowsVM:
+		return "windows-vm-host-ebpf-blind"
+	case run.ConfinementClass == types.CC3:
 		return "cc3-kata-host-ebpf-blind"
-	case class == types.CC2 && k8sSensor:
+	case run.ConfinementClass == types.CC2 && k8sSensor:
 		return "cc2-gvisor-host-ebpf-blind"
 	}
 	return ""
@@ -40,14 +50,20 @@ func sensorBypassReason(class types.ConfinementClass, k8sSensor bool) string {
 // daemon (actor_type system, actor wardynd, never the sensor's identity), so
 // the gap is visible whether or not an operator listed the run anywhere. Same
 // data shape as the sensor's own bypass event (reason, run_id), so downstream
-// correlation reads both alike.
-func (s *Server) recordSensorBypass(ctx context.Context, run types.AgentRun) {
-	reason := sensorBypassReason(run.ConfinementClass, s.cfg.GroundtruthK8sSensor)
+// correlation reads both alike, plus guest_sensor: "requested" when the run was
+// minted an in-guest sensor token, else "off". The row is written either way: the
+// host stays blind, and the in-guest stream is the weaker one.
+func (s *Server) recordSensorBypass(ctx context.Context, run types.AgentRun, guestSensor bool) {
+	reason := sensorBypassReason(run, s.cfg.GroundtruthK8sSensor)
 	if reason == "" {
 		return
 	}
+	requested := "off"
+	if guestSensor {
+		requested = "requested"
+	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "kernel.sensor.bypass",
 		run.ID.String(), "success", mustJSON(map[string]any{
-			"reason": reason, "run_id": run.ID.String(),
+			"reason": reason, "run_id": run.ID.String(), "guest_sensor": requested,
 		})))
 }

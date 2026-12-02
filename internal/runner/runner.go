@@ -128,6 +128,11 @@ type SandboxSpec struct {
 	// tmpfs only the person's uid can open, gone with the container. Set only
 	// with WARDYN_DESKTOP_SIGNINS=on, on a run whose policy declares a desktop.
 	DesktopSignins bool `json:"desktop_signins,omitempty"`
+	// InputBytes is the total size of the run's inputs (run inputs by reference), 0 for a run with none. The substrate
+	// mounts a memory-backed volume of that size, plus a manifest's share, at InputsMount, for the staging before the
+	// task to write into. Omitted when 0, so a runner that predates it gets the bytes it always did; the org sends a
+	// nonzero value only to a runner whose caps carry StageInputs.
+	InputBytes int64 `json:"input_bytes,omitempty"`
 	// ExecOutput, non-nil, receives a copy of the agent exec's combined
 	// stdout/stderr (GET /runs/{id}/output). Its Write must never block or
 	// fail: the driver drains the exec through it. A writer that also
@@ -251,6 +256,7 @@ type ProxyConfig struct {
 	ScrubResponses       bool                      // replace proxy-held credentials in relayed responses (proxy.Config.ScrubResponses)
 	CanonicalPushRepos   bool                      // one held-push key per github.com repository spelling (proxy.Config.CanonicalPushRepos)
 	PushHoldRemovals     bool                      `json:"push_hold_removals,omitempty"` // hold a push that removes a review path (proxy.Config.PushHoldRemovals)
+	RunInputs            bool                      `json:"run_inputs,omitempty"`         // serve the run's inputs on the brokered route (proxy.Config.RunInputs); set when the run has any
 	Attribution          *policyref.Ref            // the policy named in a policy-decided refusal; nil when none
 	PushRuleSets         []types.PushRuleSet       // push content rules per SCM entry (provider+org); proxy.Config.PushRuleSets
 	PushRuleBase         *types.PushRulesSpec      // the run's push rules after the ceiling, for an entry with no set; proxy.Config.PushRuleBase
@@ -265,10 +271,17 @@ type ProxyConfig struct {
 	// ProviderModels is proxy.Config.ProviderModels: a key lane's address -> the models its provider lists.
 	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
 	ProviderModels map[string][]string `json:"provider_models,omitempty"`
+	// InferencePaths is proxy.Config.InferencePaths: a key lane's address -> the model routes its provider
+	// declares. Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
+	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
 	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds the
 	// key itself for a desktop VM, whose proxy's only client is the wardyn-vmnet
 	// relay it starts.
 	VM bool
+	// GuestSensorToken authenticates the in-guest kernel sensor to this run's proxy (guest_sensor.go); a Linux VM run only. omitempty, so a config without it is byte-for-byte today's.
+	GuestSensorToken string `json:"guest_sensor_token,omitempty"`
+	// GuestSensorProxyKey authenticates this run's proxy to wardynd's guest-sensor doors; set and cleared with GuestSensorToken, and never given to the guest.
+	GuestSensorProxyKey string `json:"guest_sensor_proxy_key,omitempty"`
 	// PortRule is a container run's port rule, "" (off), "dry_run" or "on"
 	// (WARDYN_EGRESS_PORT_RULE; proxy.Config.PortRule).
 	PortRule string
@@ -289,6 +302,8 @@ type ProxyConfig struct {
 	NoNetwork bool `json:"no_network,omitempty"`
 	// Outage is the run's outage terms (#4082); nil for the default ones, so an older proxy never sees the key.
 	Outage *proxy.OutageConfig `json:"outage,omitempty"`
+	// Trace is proxy.Config.Trace: set only for a traced run, so an older proxy never sees the key.
+	Trace *proxy.TraceConfig `json:"trace,omitempty"`
 }
 
 // InjectionGrant pairs an api_key grant with its proxy-side injection rule (never the secret value).
@@ -409,6 +424,10 @@ type ExecSpec struct {
 	// (ErrAgentDirNotMounted), and runs it in the pod's main container once that container has ended
 	// (ErrAgentDirUnshared when the folder is on no volume the two share); other substrates ignore it.
 	AgentDir string `json:",omitempty"`
+	// NoStdin says the caller sends no input. Kubernetes then starts the exec with no stdin at all, so no stdin close
+	// reaches the node: under Kata a stdin close ends the exec's output after the reads already waiting. ExecSession.Stdin
+	// stays non-nil; its Close is harmless and a Write may fail. Ignored with TTY, and by other substrates.
+	NoStdin bool `json:",omitempty"`
 }
 
 // ExecSession is a live, bidirectional stream into ONE exec started by Runner.ExecStream. A PLAIN STRUCT of
@@ -438,6 +457,15 @@ type ExecSession struct {
 	Abort func()
 }
 
+// Sandbox.GuestSensor values. GuestSensorUnsupported is the runner's own answer, for a runner or proxy image that
+// cannot take the sensor; the others are what the guest agent reported.
+const (
+	GuestSensorReady       = "ready"
+	GuestSensorAbsent      = "absent"
+	GuestSensorFailed      = "failed"
+	GuestSensorUnsupported = "unsupported"
+)
+
 // Sandbox is a handle to a created sandbox.
 type Sandbox struct {
 	Ref           string // container ID / pod name
@@ -448,6 +476,10 @@ type Sandbox struct {
 	// SignIns is what a VM's guest made of its sign-in store (guestagent.SignInsMemory or
 	// SignInsNone); empty for a container, or a guest or runner that predates the store.
 	SignIns string `json:",omitempty"`
+	// GuestSensor is what became of the in-guest kernel sensor (GuestSensorReady and its siblings); empty when
+	// no token was sent. GuestSensorReason says why it is not ready. "unsupported" is the runner's own answer.
+	GuestSensor       string `json:",omitempty"`
+	GuestSensorReason string `json:",omitempty"`
 	// KeychainTrust is what a macOS guest made of trusting this run's proxy CA in its System
 	// keychain; nil when nothing was attempted (a container, a Linux guest, a run with no proxy CA,
 	// or a guest or runner that predates it). Read it through Known.
@@ -661,6 +693,13 @@ type Selftester interface {
 	Selftest(ctx context.Context, ref string) (int, error)
 }
 
+// InputStager is an OPTIONAL Runner capability: stage a run's inputs into its sandbox before its task
+// (stage_inputs.go). Only the orchestrator and the remote substrate implement it; any other substrate is staged
+// by StageViaExecStream through its own ExecStream.
+type InputStager interface {
+	StageInputs(ctx context.Context, ref string, runID uuid.UUID, count int) (int, error)
+}
+
 // ErrSelftestUnsupported is Selftester's answer from a router whose substrate
 // for ref has no selftest of its own.
 var ErrSelftestUnsupported = errors.New("runner: this substrate has no BYOI selftest of its own")
@@ -851,11 +890,9 @@ type ImageDescriber interface {
 	DescribeImage(ctx context.Context, ref string) (string, error)
 }
 
-// ImageRemover is an OPTIONAL Runner capability: a substrate with a local
-// image store (docker) implements this so a superseded workspace-built image
-// can be reclaimed instead of leaking forever. Best-effort, same posture as
-// ImageChecker; a substrate that pulls fresh per launch (k8s) doesn't
-// implement this.
+// ImageRemover is an OPTIONAL Runner capability: a substrate with a local image store (docker) implements this so a
+// superseded workspace-built image can be reclaimed instead of leaking forever. Best-effort, same posture as
+// ImageChecker; a substrate that pulls fresh per launch (k8s) doesn't implement this.
 type ImageRemover interface {
 	ImageRemove(ctx context.Context, ref string) error // a ref already absent is NOT an error
 }

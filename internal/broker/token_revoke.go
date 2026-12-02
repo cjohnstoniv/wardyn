@@ -214,7 +214,9 @@ func (b *Broker) recordGitHubRevoke(ctx context.Context, r dueRow, claimedAt tim
 		b.endGitHubRevoke(ctx, r, sealHandedBack, attempts, "success", map[string]any{"target_outcome": outcome})
 		return
 	}
-	slog.WarnContext(ctx, "broker: github token hand-back failed", "run_id", r.runID, "jti", r.jti, "target_outcome", outcome, "err", err)
+	class, status := githubErrClass(err)
+	slog.WarnContext(ctx, "broker: github token hand-back failed", "run_id", r.runID, "jti", r.jti, "target_outcome", outcome,
+		"class", class, "status", status)
 	at := claimedAt.Add(githubRevokeBackoff(attempts))
 	if !at.Before(r.expiresAt) {
 		b.endGitHubRevoke(ctx, r, sealAbandoned, attempts, "failure", map[string]any{"target_outcome": outcome, "abandoned": true})

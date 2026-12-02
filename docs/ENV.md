@@ -927,7 +927,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Off by default (`-tags k8s`). The agent pod is made by a [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller from a `Sandbox`; the proxy pod, Secret and NetworkPolicies stay Wardyn's.
 - Boot refuses under `wardyn-runnerd`, beside `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` or `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, and when wardynd lacks a needed verb.
 - Boot also refuses when the cluster does not serve `agents.x-k8s.io/v1beta1` `sandboxes`. With a platform template set, it refuses too when the cluster does not serve `extensions.agents.x-k8s.io/v1beta1` `sandboxtemplates`. It warns when a group it reads also serves, or prefers, another version ([details](operations/kubernetes-agent-sandbox.md#when-the-api-changes)).
-- Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI ([supported versions](operations/kubernetes-agent-sandbox.md#supported-versions)). Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
+- Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI, and at CC3 under Kata by the hand-run sandbox qualification ([supported versions](operations/kubernetes-agent-sandbox.md#supported-versions)). Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
 
 ### `WARDYN_K8S_AGENT_SANDBOX_KEEP`
 
@@ -2616,6 +2616,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Each audit row becomes one OTLP/HTTP JSON log record, POSTed in batches to `<endpoint>/v1/logs` (the path is added unless `endpoint` already ends in it). Stdlib only, no SDK.
 - Best-effort, like the webhook sink: a full queue or a batch that fails every retry is shed and counted in `wardyn_audit_sink_drops_total{sink="otlp"}`. It is not lossless; use the acknowledged webhook for that.
 - Spans are off unless `traces` is `true`; see [monitoring](operations/monitoring.md#opentelemetry-logs).
+- With `traces` on, `features.run_tracing` gives each run its own trace; see [monitoring](operations/monitoring.md#run-tracing).
 
 | Field | Default | Notes |
 |---|---|---|
@@ -2624,6 +2625,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `headers` | (unset) | extra request headers, for example a tenant id; sent as written, so a secret in one travels in cleartext over `http://`. `Authorization`, `Content-Type`, `Content-Length` and `Host` are refused |
 | `batch_size` | `100` | records per POST |
 | `traces` | `false` | also POST one span per run-scoped row to `<endpoint>/v1/traces`, and add the span's `traceId` and `spanId` to the row's log record |
+| `sandbox_traces` | `false` | needs `traces`. A traced run may post its own spans to its proxy (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) while its `data_out` is `allowed`. wardynd checks each export and posts its own re-encoding to `<endpoint>/v1/traces` with this sink's `bearer_token` and `headers`. See [monitoring](operations/monitoring.md#run-tracing) |
 | `flush_interval`, `buffer_size`, `max_retries`, `retry_base_delay`, `timeout` | as `webhook` | same meaning and limits, including the `15s` timeout cap |
 
 | Record part | Value |
@@ -2645,6 +2647,98 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `endpoint` | (required) | collector base URL, `http://` or `https://`; `/v1/metrics` is added to its path |
 | `bearer_token`, `headers`, `timeout` | as `otlp` | same meaning and limits |
 | `interval` | `60s` | how often the series are pushed; at least `1s` |
+
+#### Export redaction (`redact`)
+
+- Each audit sink block (`syslog`, `webhook`, `file`, `otlp`) takes an optional `redact` block, `{"drop": [...], "hash": [...]}`. It changes only what that sink sends. The database copy, the hash chain and the other sinks keep every field.
+- `otlp_metrics` takes none, and boot refuses one.
+- An entry is a field class or a selector:
+  - `path` (request paths and path lists);
+  - `requester` (every person or principal a row names: a human or service actor, `run_owner`, `subject`, `sponsor`, the person a row targets, and the other person fields, at any depth);
+  - `tool_arguments` (`argv`, `command`, MCP `arguments`, and the digests of a command or call);
+  - `hostname` (`host`, host lists and URLs, and the `target` of egress, scan and DNS rows);
+  - `client_address` (`source_ip` and client address fields);
+  - `actor`, `target`, `source_ip`, or `data.<key>[.<key>...]`.
+- The exact keys are in [AUDIT-ACTIONS.md](AUDIT-ACTIONS.md#redacted-exports).
+- `drop` removes the value. `hash` replaces it with the lowercase hex HMAC-SHA256 under `redact_key.secret`. Anyone who holds the key can test a guess, and nobody else can.
+- Where both reach a field, `drop` wins.
+- `id`, `time`, `run_id`, `actor_type`, `action`, `outcome`, `prev_hash`, `row_hash` and `seq` cannot be redacted.
+- A JSON sink's row that a rule changed carries `data.redacted_fields`. Compare its `row_hash` with Wardyn's copy; do not recompute it.
+
+```json
+{
+  "redact_key": {"id": "2026-12", "secret": "<at least 32 bytes>"},
+  "webhook": {"url": "https://siem.eu.example.com/ingest", "bearer_token": "...",
+              "redact": {"drop": ["tool_arguments", "path"], "hash": ["requester", "hostname"]}},
+  "file":    {"path": "/var/log/wardyn/audit.log", "redact": {"drop": ["data.correlation_id"]}},
+  "otlp":    {"endpoint": "https://otel.example.com:4318"}
+}
+```
+
+- The `redact_key` has an `id` of 1 to 32 characters of `A-Z`, `a-z`, `0-9`, `.`, `_` or `-`, and a `secret` of at least 32 bytes, used as raw bytes.
+- Deliver the config through `WARDYN_AUDIT_SINKS_FILE`.
+- Under `WARDYN_AUDIT_SEAL`, a sealed field is ciphertext before any sink sees it, so its digest differs on every row.
+- Boot refuses an unknown class or selector, a protected field, a duplicate, an empty block, or a `hash` rule with no key.
+- **OTLP:**
+  - The `otlp` sink sends no `data` and no hashes. Its rules change the `wardyn.actor`, `wardyn.target`, `wardyn.correlation_id` and `wardyn.runner_label.*` attributes, and the trace id derived from the correlation id.
+  - Redacting `data.correlation_id` stops a W3C `traceparent` from joining the caller's trace on that sink.
+- **Collector match:** a string value hashed under the same key bytes gives the same digest as the OpenTelemetry Collector `redaction` processor with `hash_function: hmac-sha256` and that `hmac_key`.
+  - Arrays are hashed here one element at a time, and numbers through their JSON text.
+  - A Collector rule over a different projection of the same value can give a different digest.
+- Each replica records `audit.sink_redaction.set` at start and reports `wardyn_audit_sink_redaction_config{sink,digest}`; see [monitoring](operations/monitoring.md).
+
+##### Rollout, rotation and rollback
+
+The rule: a restricted destination must never receive a row from a sender that is not running its rules.
+
+- `WARDYN_AUDIT_SINKS` is read once per replica at boot.
+- During a rolling change, old and new replicas send at once.
+- The acknowledged loop runs on whichever replica leads, and resends its backlog from the checkpoint.
+
+To turn rules on, or change them, for a destination that already receives rows:
+
+1. Pause the destination's ingest from Wardyn, at the destination: revoke or rotate its token, or block the source.
+   - The acknowledged webhook then gets a terminal 4xx and halts at its checkpoint, losing nothing.
+   - The best-effort webhook and `otlp` shed and count in `wardyn_audit_sink_drops_total`.
+   - `syslog`: stop the receiver or block the port.
+   - `file`: this does not pause it. Use "A restricted file destination" below.
+2. Put the new config on every replica, and restart every replica.
+3. Check that `count by (sink, digest) (wardyn_audit_sink_redaction_config)` shows one digest per sink, with a count equal to your replica count. Then check one exported row at a staging copy of the destination.
+4. Restore ingest. The acknowledged loop resends its backlog from the checkpoint. It reads the stored rows and redacts each batch as it sends, so the backlog goes out under the new rules.
+
+##### A restricted file destination
+
+Use this when a shipper or tailer carries the `file` sink's output to a restricted consumer. Moving the active file aside is not a pause. The sink keeps its open descriptor and rotates by renaming to `<path>.1`, `.2` and so on, so a tailer can follow the old inode or read the rotation set.
+
+1. Stop or isolate every reader of that path on every replica: the shipper, tailer or collector agent. Quarantine or clear a shipper's unsent spool before it reconnects.
+2. Stop every wardynd that writes the path under the old rules. A writer holds its descriptor until it exits.
+3. Quarantine the clear files. Move the active file and every rotated file (`<path>.1` to `<path>.<keep>`) out of every reader's inputs, and delete the reader's saved offsets or registry entries for those files.
+4. Start the redacting replicas with a new `file.path` that no reader has seen, and run the gauge check from step 3 above.
+5. Inspect the new file's first rows. Then point the readers at the new path and start them.
+
+To roll back such a destination:
+
+- Remove its entire file sink block from every replica's config before any older wardynd starts.
+- Then apply steps 1 to 3 to the files the redacting replicas wrote, if the older consumer must not read them.
+
+Acceptance check, to run once per site before relying on it:
+
+1. Set up a tailer following the path, with at least one rotated file present, then run steps 1 to 5.
+2. After step 5, cause one known row that a rule matches. For example, edit a test run's egress as a known person when `requester` is hashed or dropped.
+3. It passes when all of these hold:
+   - that row reaches the consumer with the person's clear value absent (dropped, or the expected digest);
+   - its `data.redacted_fields` names that field;
+   - no clear active or rotated file, and no unsent pre-cutover spool, remains in the readers' inputs.
+4. Rows that no rule touches carry no `redacted_fields`, so the check is never "every row has a marker".
+
+Other changes:
+
+- **Rotating `redact_key`:** run the same four steps, or the five above for a file destination. During them nothing reaches the destination, so no consumer sees digests from two keys mixed.
+- **Adding a new restricted destination:** give it a new sink config with its rules from the first boot. Stop every replica that does not have that config before the destination's ingest opens.
+- **Rolling back to a release without `redact`:**
+  - An older wardynd refuses `redact` and `redact_key` and cannot redact.
+  - Before any older replica starts, remove the whole sink block of every destination that needs redaction from the config every replica will read, or pause that destination's ingest as in step 1. Removing only `redact` makes the older replica send clear rows there.
+  - The acknowledged checkpoint is kept when the block is removed. Re-upgrading resends from it under the rules then configured.
 
 #### Acknowledged delivery (`delivery: acknowledged`)
 
@@ -2797,8 +2891,10 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_GROUNDTRUTH_BUFFER` | int | `4096` | event buffer before backpressure drops (flag `-buffer`) |
 | `WARDYN_GROUNDTRUTH_BLIND_RUNS` | CSV | (unset) | run ids the host sensor is blind to, CC3/Kata (flag `-blind-runs`) |
 | `WARDYN_GROUNDTRUTH_FORWARD_UNMAPPED_HOST_EVENTS` | bool | `false` | opt-in: forward kernel exec/connect/write events the host sensor could not correlate to a Wardyn-managed run (other containers, the bare host) to the audit sink/SIEM. OFF by default so the undeletable audit log stays sandbox-scoped (flag `-forward-unmapped-host-events`) |
-| `WARDYN_GROUNDTRUTH_SOURCE` | string | `docker` | where container→run correlation comes from: `docker` (the Compose sidecar) or `k8s` (a Kubernetes DaemonSet: each event names its own pod, and docker is never touched). Any other value refuses start (flag `-source`) |
+| `WARDYN_GROUNDTRUTH_SOURCE` | string | `docker` | where container→run correlation comes from: `docker` (the Compose sidecar), `k8s` (a Kubernetes DaemonSet: each event names its pod) or `guest` (inside a Linux VM guest). Any other value refuses start (flag `-source`) |
 | `WARDYN_GROUNDTRUTH_K8S_NAMESPACES` | CSV | (unset) | `k8s` source only: the namespaces Wardyn runs agent pods in; events from any other namespace stay unmapped. Required with `WARDYN_GROUNDTRUTH_SOURCE=k8s`: unset or empty refuses start (flag `-k8s-namespaces`) |
+| `WARDYN_GROUNDTRUTH_GUEST_ENDPOINT` | URL | (unset) | `guest` source only: the run proxy's route, `http://<host>:<port>/wardyn/v1/guest-sensor`, with no user info, query or fragment. Required with `WARDYN_GROUNDTRUTH_SOURCE=guest`: anything else refuses start (flag `-guest-endpoint`) |
+| `WARDYN_GROUNDTRUTH_GUEST_READY_FILE` | path | (unset) | `guest` source only: a file written once, mode `0600`, after the control plane answers 2xx to a batch holding the start probe (flag `-guest-ready-file`) |
 | `WARDYN_NODE_NAME` | string | (unset) | `k8s` source only: this sensor's node (downward API `spec.nodeName`), carried on the heartbeat and on events whose export line has no `node_name` (flag `-node-name`) |
 
 ### `WARDYN_CONTROL_PLANE_CA_FILE`
@@ -2871,6 +2967,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_REPO_SLUG` | string | (unset) | repo slug for the run |
 | `WARDYN_REPOS` | string (JSON) | (unset) | multi-repo spec for the run. `agent-run` writes each clone's outcome to `~/.wardyn/clones.json`, which wardynd reads once; `WARDYN_CLONE_STATE_FILE` moves that file for [`scripts/test-clone-state.sh`](../scripts/test-clone-state.sh) only |
 | `WARDYN_EPHEMERAL_DIRS` | string (CSV) | (unset) | scratch targets a workspace's ephemeral sources ask for: `agent-run` mkdirs them in the sandbox. No host path is involved — they die with the run |
+| `WARDYN_INPUTS_DIR` | string | (unset) | a run created with [run inputs](operations/run-inputs.md) gets the folder the server staged them in, in the run's memory volume, `/run/wardyn-inputs/<run id>`. Wardyn sets it; user env cannot |
 | `WARDYN_START_FOLDER` | string | (unset) | the run's `start_folder`: a folder inside one attachment, or `image_default` for the image's own directory. `agent-run` fails rather than start elsewhere |
 | `WARDYN_USER_DRIVE` | string (`<target>:ro\|rw`) | (unset) | the run's USER DRIVE, present ONLY when one is mounted: the in-container target and the mode. An ANNOUNCEMENT, never the mechanism: the mount is made by the runner (`applyUserDriveEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)). [Details](#wardyn_user_drive) |
 | `WARDYN_SSH_GRANTS` 🔒 | string (JSON) | (unset) | brokered SSH grants |

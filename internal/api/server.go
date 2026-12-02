@@ -107,13 +107,17 @@ type Config struct {
 	SubjectKeys *subjectkey.Manager
 	// AuditSinkDrops, when set, reports per-sink audit-delivery drop counts for the wardyn_audit_sink_drops_total metric
 	// (cmd/wardynd wires it to the audit Fanout's DropsByName). Nil omits the metric: no SIEM sinks configured, nothing to report.
-	AuditSinkDrops       func() map[string]int64
+	AuditSinkDrops func() map[string]int64
+	// AuditSinkRedaction maps each configured audit sink to the digest of its export redaction rules, "none" with
+	// no rules, for wardyn_audit_sink_redaction_config (cmd/wardynd fills it from WARDYN_AUDIT_SINKS). Nil with no sinks.
+	AuditSinkRedaction   map[string]string
 	ForgetRunCorrelation func(runIDs []uuid.UUID) // cmd/wardynd: the audit Fanout's ForgetRuns; person erasure calls it after clearing the ids. Nil with no sinks.
 	// AuditDelivery, when set, reports each acknowledged-delivery destination's checkpoint and the head it
 	// lags behind for the wardyn_audit_delivery_* metrics (cmd/wardynd wires it to the store only when the
 	// webhook sink is configured with delivery "acknowledged"). Nil omits the series.
 	AuditDelivery func(ctx context.Context) ([]store.AuditDeliveryStatus, error)
 	OTLPPushConfig
+	OTLPTraceRelay OTLPTraceRelay // a traced run's own spans to the collector; nil unless sandbox_traces
 	// Runner launches sandboxes. Nil => headless API-only mode.
 	Runner runner.Runner
 	// RunnerOrgURL is the public organisation URL bound into runner identities.
@@ -214,6 +218,8 @@ type Config struct {
 	EgressPortRule     string
 	ModelUsageOff      bool // WARDYN_MODEL_USAGE=off: store no model usage record, whatever a proxy sends; on by default
 	RunUsageOff        bool // WARDYN_RUN_USAGE=off: take no usage readings; the observe sweep still runs (run_usage.go); on by default
+	TraceSpans         bool // the otlp sink exports spans (traces: true); features.run_tracing needs it
+	SandboxTraces      bool // the otlp sink relays a traced run's own spans (sandbox_traces: true)
 	StartAfterReadback bool // WARDYN_START_AFTER_READBACK=on: a run goes RUNNING only once its proxy confirms its policy (run_start_after_readback.go)
 	// DesktopSignins is WARDYN_DESKTOP_SIGNINS=on: a run whose policy declares the desktop gets the
 	// person's sign-in store and the proxy's sign-in lane, and its owner may sign in to websites there
