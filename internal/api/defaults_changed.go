@@ -63,6 +63,8 @@ type upgradeEstate struct {
 	UIGatewayOn bool
 	// ModelUsageOn: the server stores model usage (WARDYN_MODEL_USAGE is not off).
 	ModelUsageOn bool
+	// RunUsageOn: runs' CPU and memory are read from outside the sandbox (WARDYN_RUN_USAGE is not off).
+	RunUsageOn bool
 }
 
 // defaultChange is one registry entry.
@@ -243,6 +245,14 @@ var defaultChanges = []defaultChange{
 			"token count, on the run page, the API and wardyn_model_tokens_total.",
 		Applies: func(e upgradeEstate) bool { return e.ModelUsageOn },
 	},
+	{
+		Release: "0.11.0-rc.11", Name: "run_usage",
+		Changed: "Runs record the CPU time and peak memory their sandbox used, read from outside it every 30 seconds " +
+			"and once at teardown (Docker stats, the Kubernetes metrics API, or the runner), and the run start histogram " +
+			"gains a confinement_class label.",
+		Old:     "Set WARDYN_RUN_USAGE=off to stop the readings; the label stays.",
+		Applies: func(e upgradeEstate) bool { return e.RunUsageOn },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -391,6 +401,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
 		UIGatewayOn:  s.uiGatewayEnabled(),
 		ModelUsageOn: !s.cfg.ModelUsageOff,
+		RunUsageOn:   s.usageOn(),
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.

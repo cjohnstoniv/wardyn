@@ -28,7 +28,7 @@ import (
 // (-stdio) instead of a socket, and answers the attach connection's descriptor. It attaches before the
 // start, so nothing is buffered on the connection that the helper would miss.
 func (d *Driver) startMacVMNet(ctx context.Context, spec runner.SandboxSpec, proxyIP string) (*os.File, error) {
-	labels := d.labels(spec.RunID, componentVMNet, spec.Labels)
+	labels := d.specLabels(spec, componentVMNet)
 	labels[labelMachineKind] = string(types.MachineMacOSVM)
 	guestProxy, err := guestProxyAddr(spec.Env)
 	if err != nil {

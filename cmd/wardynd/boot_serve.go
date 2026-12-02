@@ -279,6 +279,10 @@ func startBackgroundWorkers(rootCtx context.Context, f *bootFlags, srv *api.Serv
 		leaderGo(rootCtx, leader, "run_move.sweeper", srv.RunMoveSweeper)
 	}
 
+	// The run usage sampler: readings (when WARDYN_RUN_USAGE is on) and the observe sweep, which runs either way. It
+	// needs no runner here: the sampler asks the runner only when there is one.
+	leaderGo(rootCtx, leader, "run.usage.sampler", srv.RunUsageSampler)
+
 	// D28: re-apply decided `always`-scoped egress decisions onto their
 	// workspaces, healing any allow/deny the non-atomic post-Decide write-back
 	// dropped on a PG blip. In a goroutine — it walks the decided always-egress

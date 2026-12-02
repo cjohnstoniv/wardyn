@@ -127,7 +127,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		// Split literal: the envdoc guard scans raw file bytes for the quote-delimited var name alone.
 		env = append(env, "WARDYN_RECORDING"+"=1")
 	}
-	agentLabels := withRecordLabel(d.labels(spec.RunID, componentAgent, spec.Labels), record)
+	agentLabels := withRecordLabel(d.specLabels(spec, componentAgent), record)
 	if spec.Resources.DiskMiB > 0 && spec.Resources.DiskMiBSoft {
 		agentLabels[labelDiskSoft] = "true" // read by a revive: see checkKeptVolumesUnderCap
 	}
@@ -269,7 +269,7 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 	// (1) Per-run internal network. Internal=true takes away its route off the host, and the isolated
 	// gateway mode leaves no address on the host's side (run_network_shape.go): together these uphold
 	// L0 even though the agent is *connected* to it.
-	intNetID, err = d.createRunNetwork(ctx, spec.RunID, d.labels(spec.RunID, componentNetwork, spec.Labels), engineVersion)
+	intNetID, err = d.createRunNetwork(ctx, spec.RunID, d.specLabels(spec, componentNetwork), engineVersion)
 	if err != nil {
 		return "", "", "", nil, err
 	}
@@ -298,7 +298,7 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 	prep, err := d.prepareProxy(ctx, spec.RunID, proxyCfg, spec.MachineKind.IsVM())
 	var proxyID string
 	if err == nil {
-		proxyID, proxySHA, err = d.startProxy(ctx, spec.RunID, d.labels(spec.RunID, componentProxy, spec.Labels),
+		proxyID, proxySHA, err = d.startProxy(ctx, spec.RunID, d.specLabels(spec, componentProxy),
 			proxyEnvs, prep, netip.Addr{})
 	}
 	if err != nil {

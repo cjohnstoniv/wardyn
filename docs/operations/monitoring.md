@@ -40,7 +40,10 @@
 | `wardyn_drive_probe_errors_total` | Counter. Docker `host_path` drive agent-readability probes that could not run at all. The probe fails open: the caller falls back to "cannot tell" rather than refusing (`WARDYN_DRIVE_PROBE_IMAGE`, [ENV.md](../ENV.md)). |
 | `wardyn_runner_pool_queue_depth{pool_id}`, `wardyn_runner_pool_slots_used{pool_id}` | Gauges. Runs waiting in each runner pool's queue and runs holding a slot there, from a 15-second snapshot; aggregate with `max()` across replicas, never `sum()`. The label is the pool's id, never its name or an owner. |
 | `wardyn_runner_pool_queue_wait_seconds{outcome}` | Histogram. How long runs waited in a pool's queue, by how they left it: `started`, `timeout`, `cancelled` or `refused`. A run cancelled by its pool's removal counts the time it waited. |
-| `wardyn_run_start_phase_seconds{phase}` | Histogram, for runs that reached RUNNING: `before_dispatch` (creation to dispatch, any pool queue wait included), `prepare`, `create` (the runner's sandbox create), `confirm` (the proxy's confirmation) and `total`. |
+| `wardyn_run_start_phase_seconds{phase,confinement_class}` | Histogram, for runs that reached RUNNING: `before_dispatch` (any pool queue wait included), `prepare`, `create`, `confirm` (the proxy's confirmation) and `total`. The class is `CC1`, `CC2`, `CC3` or `unknown`. |
+| `wardyn_run_cpu_usage_seconds{confinement_class,source}`, `wardyn_run_memory_working_set_peak_bytes{confinement_class,source}` | Histograms. One observation per run after its end: CPU seconds, and peak working set. See [What a sandbox costs](#what-a-sandbox-costs). |
+| `wardyn_run_usage_unmeasured_total{confinement_class}`, `wardyn_run_usage_partial_total{confinement_class}` | Counters. Ended runs with no reading, and runs that hit the 64-instance cap. |
+| `wardyn_run_usage_tick_seconds` | Histogram. How long the leader's usage ticks take, readings and observations together. It is the leader's own, in process, so it is zero on a replica that is not the leader. |
 | `wardyn_http_request_seconds{route}` | Histogram. Time to answer a request, by the route pattern it matched, or `unmatched`. An attach or stream counts its whole session, so read those routes apart. Per replica. |
 | `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd saving its `allow`, `deny` or `hold` decision row, for proxies that post directly. Unsaved rows and runners' spooled rows are not counted. Includes any approval wait. Clock skew reads as 0. |
 | `wardyn_run_start_wait_seconds{reason}` | Summary (sum and count). Time a sandbox still being created spent waiting on each substrate reason, such as pulling an image, waiting for a node, or a reference that will not pull. See [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
@@ -55,6 +58,11 @@
 | `wardyn_model_tokens_total{vendor,direction}` | Model tokens counted from providers' answers. `vendor`: `anthropic`, `openai`, `bedrock`, `ollama` or `other`. `direction`: `input`, `output`, `cache_read`, `cache_write` or `reasoning`. No run label. A count that would pass 9,223,372,036,854,775,807 is left out. |
 | `wardyn_org_federation_lag` | Gauge, on a hybrid laptop only. Local audit rows the organisation has not yet acknowledged. See [Managed laptops](hybrid-laptops.md). |
 
+- `wardyn_run_start_phase_seconds` writes every phase and class pair, zeros included. Use `sum by (le, phase)` for the old shape.
+- The four run usage families above are cumulative since the upgrade and are read from the database on a 15-second snapshot, so every replica reports the same values.
+  - Aggregate across replicas with `max()`, never `sum()`.
+  - They are omitted, never zero, while the store cannot be read.
+  - `source` is `cgroup`, `metrics_api`, `runner` or `reserved`, and every pair is written.
 - The `wardyn_runner_up` probe is one read-only call (Kubernetes: a namespaced pod list of limit 1, which the chart's Role already grants; Docker: a daemon ping), cached for 5 seconds and bounded by a 3-second deadline.
 - The held figures are summed per runner kind, never across kinds: the basis is requests for `k8s` and caps for `docker`. They are configured reservations, not observed use.
 - `wardyn_sso_refresh_total{outcome="spent"}` increments once per refresh token AWS retires, at the `CreateToken` call that discovers it. Later dispatches on that token short-circuit uncounted, so the series reads how many sessions AWS retired, not how many times people hit a dead one.
@@ -120,10 +128,38 @@ processors:
 | summary (`_sum`, `_count`, any `quantile` samples) | summary |
 | histogram (`_bucket`, `_sum`, `_count`) | cumulative histogram with the same bucket bounds |
 
-- Six counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series, `wardyn_audit_delivery_resets_total` and `wardyn_audit_spool_quarantined_total`.
+- Six counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series, `wardyn_audit_delivery_resets_total` and `wardyn_audit_spool_quarantined_total`. The four run usage families that come from the database are sent the same way, with no start time.
 - The resource is `service.name=wardynd` and `service.instance.id`: the host name, or `<WARDYN_AUDIT_SOURCE>/<host name>` when the source is set. Each replica pushes its own totals under its own id.
 - A sample whose value is NaN or infinite, or a line that does not parse, is left out of the push.
 - A failed push is logged, counted in `wardyn_otlp_metrics_push_failures_total` and not retried; the next push carries the same running totals. Changes after the last push are not sent at shutdown.
+
+## What a sandbox costs
+
+Each run records the CPU time and the peak memory its sandbox used, on the run (`usage` in [`GET /runs/{id}`](../sdk.md#run-usage)) and in the usage histograms above. `WARDYN_RUN_USAGE=off` takes no readings.
+
+- **What counts:** every container or pod of the run (the agent, extra containers, the proxy and MCP sandboxes), measured from outside the sandbox. Nothing runs in it and nothing it says is read.
+- **Definitions:** CPU is cumulative CPU seconds. Memory is the peak working set, usage minus inactive file cache, which is cAdvisor's and the metrics API's definition.
+- **Sources** (`source`, derived by Wardyn, never reported by a runner):
+  - `cgroup`: an exact CPU counter per container, from the Docker stats API. The peak is the highest complete reading.
+  - `metrics_api`: Kubernetes. CPU is integrated from the metrics API's average rate over each window, so a burst shorter than the window is averaged in and a missed window adds at most twice the window. The peak is sampled.
+  - `runner`: a remote runner's own report, which a person's own machine can misstate. It is shown and counted, never used to gate or bill.
+  - `reserved`: what a macOS VM run **held**, not what it used: its virtual CPUs times its running time, and its configured memory. Treat it as a ceiling, and leave it out of a usage dashboard with `source!="reserved"`.
+  - A macOS VM run has no reading until its runner reports one, and counts as unmeasured.
+- **Gaps:**
+  - Readings are taken every 30 seconds, or slower when a tick runs long (`wardyn_run_usage_tick_seconds`), and once at teardown when the sandbox is stopped normally.
+  - A spike between readings is missed, so read the peak as a floor.
+  - CPU between the last reading and the end is missed when no teardown reading was taken: a lost lock, a failed read, or a stop outside the normal end.
+  - A run with more than 64 container or pod instances counts the first 64 and reads `usage.partial`.
+- **Kata (CC3) on Docker:** the figures are what the runtime reports to the engine; whether they include the VM monitor is not verified.
+- **Exact numbers from your own scrape:** `wardyn.run-id` and `wardyn.confinement-class` are on every run container and pod, so your cAdvisor and kube-state-metrics series join to a run or a class without Wardyn. The labels are informational: Wardyn never selects by the class label.
+
+```promql
+# Kubernetes, with kube-state-metrics --metric-labels-allowlist=pods=[wardyn.run-id,wardyn.confinement-class]
+sum by (label_wardyn_confinement_class) (
+  rate(container_cpu_usage_seconds_total{container!=""}[5m])
+  * on (namespace, pod) group_left(label_wardyn_confinement_class) kube_pod_labels{label_wardyn_confinement_class!=""}
+)
+```
 
 ## Substrate and sweep health
 
@@ -158,6 +194,7 @@ Each sweep and its interval:
 | `run_queue` | 10s | Always: ends waiting runs past their wait, fails promoted runs whose start died, and promotes for every pool with waiting runs. Runs on the sweeper leader |
 | `aws_sso_renewal` | 1m | Always: renews a live run's captured AWS SSO session inside `WARDYN_AWS_SSO_REFRESH_SKEW` of its expiry. Runs on the sweeper leader |
 | `egress_list_refresh` | 1m | Always: retires stale list-source credential versions and refreshes each list source whose interval has passed. A source's fetch failure is its own status, not a failed tick. Runs on the sweeper leader |
+| `run_usage` | 30s | Always: reads each live run's usage when `WARDYN_RUN_USAGE` is on (the default) and takes the observations of ended runs, counting a run with no reading as unmeasured. Runs on the sweeper leader |
 
 - Every replica registers every sweep whose condition holds, whichever replica holds the sweeper lock, so a follower notices a stopped leader.
 - A sweep whose condition does not hold has no series and can never be stale.

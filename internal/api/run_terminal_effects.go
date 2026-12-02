@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/google/uuid"
@@ -63,6 +64,12 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 	}
 	tctx, cancel := teardownCtxWithin(ctx, budget)
 	defer cancel()
+	// The usage read goes before the lock and hold checks below, so a slow read can only make them say no; the lines
+	// from lockLost to StopSandbox stay adjacent. Its write waits for the stop decision (settleRunUsage).
+	var endUsage *runner.SandboxUsage
+	if stops && s.usageOn() {
+		endUsage = s.teardownUsageSample(tctx, ref)
+	}
 	teardownOK := false
 	lost := stops && lockLost(tctx) // asked once: a lock lost between two asks would skip the stop silently
 	if lost {
@@ -91,6 +98,9 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 		} else {
 			teardownOK = true
 		}
+	}
+	if endUsage != nil && !lost {
+		s.settleRunUsage(ctx, runID, ref, *endUsage)
 	}
 	if finishAfterStop {
 		settleAfterTeardown(ctx, func(sctx context.Context) { s.FinishRunOutput(sctx, runID) })

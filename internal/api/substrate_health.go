@@ -236,5 +236,8 @@ func (s *Server) HealthSweeps() []sweephealth.Sweep {
 	if _, ok := s.cfg.ImageBuilder.(ImageBuildSweeper); ok {
 		out = append(out, sweephealth.Sweep{Name: sweephealth.OrphanedBuild, Interval: buildSweepInterval})
 	}
+	if _, ok := s.cfg.Store.(runUsageStore); ok {
+		out = append(out, sweephealth.Sweep{Name: sweephealth.RunUsage, Interval: runUsageInterval})
+	}
 	return out
 }

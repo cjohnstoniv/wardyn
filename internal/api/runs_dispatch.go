@@ -765,7 +765,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// audit stream does not carry.
 	running := s.cfg.Now()
 	s.metrics.sandboxLaunched(running.Sub(run.CreatedAt))
-	s.metrics.runStarted(run.CreatedAt, dispatchedAt, createStart, createEnd, running)
+	s.metrics.runStarted(run.ConfinementClass, run.CreatedAt, dispatchedAt, createStart, createEnd, running)
 
 	// A boot seed held for the readback starts now, after it (run_held_seed.go).
 	if !s.releaseHeldSeed(ctx, run, sb.Ref, spec) {

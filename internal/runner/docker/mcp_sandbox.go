@@ -377,7 +377,7 @@ func (d *Driver) createMCPProxy(ctx context.Context, spec runner.MCPSandboxSpec,
 		return "", fmt.Errorf("docker: MCP proxy config: %w", err)
 	}
 	env := append(proxyEnvFromJSON(runID, cp.URL), proxy.DNSListenEnv+"="+net.JoinHostPort(addrs.proxy.String(), "53"))
-	labels := d.labels(runID, componentMCPProxy, spec.Labels)
+	labels := d.mcpLabels(spec, componentMCPProxy)
 	labels[labelMCPRelayAddr] = relayAddr
 	cfg := &container.Config{
 		Image:    d.proxyImage(),
@@ -454,7 +454,7 @@ func (d *Driver) createMCPContainer(ctx context.Context, spec runner.MCPSandboxS
 			Image:      spec.Image,
 			Hostname:   "mcp",
 			Env:        env,
-			Labels:     d.labels(runID, componentMCP, spec.Labels),
+			Labels:     d.mcpLabels(spec, componentMCP),
 			Entrypoint: []string{runner.MCPHostPath},
 		},
 		HostConfig: host,

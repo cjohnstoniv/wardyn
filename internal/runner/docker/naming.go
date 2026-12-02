@@ -7,9 +7,13 @@ package docker
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 const (
@@ -34,6 +38,11 @@ const (
 	// labelDeployment names the deployment that created an object (labels), so the orphan sweeps of
 	// two control planes sharing one Docker daemon each keep to their own sandboxes.
 	labelDeployment = "wardyn.deployment"
+
+	// labelConfinementClass is the run's confinement class (CC1, CC2 or CC3) on every container a sandbox create
+	// makes, so an operator's own cAdvisor series can be grouped by class. It is informational: no teardown, placement
+	// or policy decision selects on it.
+	labelConfinementClass = "wardyn.confinement-class"
 
 	componentAgent = "agent"
 	componentProxy = "proxy"
@@ -106,7 +115,38 @@ func wardynLabels(runID uuid.UUID, component string, extra map[string]string) ma
 func (d *Driver) labels(runID uuid.UUID, component string, extra map[string]string) map[string]string {
 	l := wardynLabels(runID, component, extra)
 	l[labelDeployment] = d.cfg.InternalNetwork
+	if types.ConfinementClass(l[labelConfinementClass]).Rank() == 0 {
+		delete(l, labelConfinementClass) // only CC1 to CC3, never a caller's free text
+	}
 	return l
+}
+
+// specLabels is labels for a sandbox create: the class label always comes from the spec's own class, whatever
+// spec.Labels carries, and is left off for a spec with no class.
+func (d *Driver) specLabels(spec runner.SandboxSpec, component string) map[string]string {
+	extra := maps.Clone(spec.Labels)
+	if extra == nil {
+		extra = map[string]string{}
+	}
+	delete(extra, labelConfinementClass)
+	if spec.ConfinementClass.Rank() > 0 {
+		extra[labelConfinementClass] = string(spec.ConfinementClass)
+	}
+	return d.labels(spec.RunID, component, extra)
+}
+
+// mcpLabels is labels for one of an MCP server's containers: the class label comes from the server's own id, which
+// carries the run's class, and is left off for an id with none.
+func (d *Driver) mcpLabels(spec runner.MCPSandboxSpec, component string) map[string]string {
+	extra := maps.Clone(spec.Labels)
+	if extra == nil {
+		extra = map[string]string{}
+	}
+	delete(extra, labelConfinementClass)
+	if spec.ID.Class.Rank() > 0 {
+		extra[labelConfinementClass] = string(spec.ID.Class)
+	}
+	return d.labels(spec.ID.RunID, component, extra)
 }
 
 // otherDeployment says an object's labels name a deployment other than this one: the orphan sweeps

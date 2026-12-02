@@ -327,6 +327,17 @@ From a shell, `wardyn run output <run-id>` prints the same bytes (below).
 - `not_reported` is a run whose launcher started its clones and sent no outcome for a repository. Wardyn got none, so the repository may or may not have been cloned.
 - Each entry in `repos` has `repo` (the repository as the run asked for it), `dest` (its folder), `outcome` (`ok`, `present`, `skipped`, `failed` or `not_reported`) and, for a skipped or failed clone, `cause` (`not_a_checkout`, `cannot_create`, `clone_failed` or `ref_failed`).
 
+## Run usage
+
+`GET /api/v1/runs/{id}` and `GET /api/v1/runs` carry `usage` once a reading exists, read from outside the sandbox, never from the agent. It is absent before the first reading and when none is possible: `WARDYN_RUN_USAGE=off`, a runner too old to report, or a macOS VM run whose runner has no reading yet.
+
+- `cpu_seconds` is the cumulative CPU time of every container or pod of the run, rounded to a millisecond.
+- `peak_memory_bytes` is the highest complete working-set reading, a floor: a spike between two readings is missed.
+- `source` is `cgroup` (Docker's counters), `metrics_api` (Kubernetes, CPU integrated from its rate), `runner` (a remote runner's own report) or `reserved` (what a macOS VM run held, not what it used).
+- `sampled_at` is the time of the newest reading. `final` is true when a reading was taken at teardown; otherwise the figures are measured until `sampled_at`.
+- `partial` is true when the run had more than 64 instances and the rest were not counted. It is absent otherwise.
+- [Monitoring](operations/monitoring.md#what-a-sandbox-costs) covers the sources, the gaps and the metrics.
+
 ## Running a command in a run
 
 An automation can create, execute, inspect and destroy a run without a terminal.

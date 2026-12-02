@@ -21,6 +21,7 @@ var sweepFamilies = map[string]string{
 	"run_output.sweeper":       db.SweeperFamilyRuns,
 	"run_schedule.sweeper":     db.SweeperFamilyRuns,
 	"run_move.sweeper":         db.SweeperFamilyRuns,
+	"run.usage.sampler":        db.SweeperFamilyRuns,
 	"egress.reconcile":         db.SweeperFamilyRuns,
 	"portal.lifecycle.sweeper": db.SweeperFamilyRuns,
 	"run.retention":            db.SweeperFamilyRuns,

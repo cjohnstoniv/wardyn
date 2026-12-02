@@ -230,7 +230,7 @@ func (d *Driver) createWinVM(ctx context.Context, spec runner.SandboxSpec) (runn
 		{Type: mount.TypeBind, Source: part("net"), Target: qemu.NetDir},
 		{Type: mount.TypeBind, Source: part("disk"), Target: qemu.DiskDir},
 	}
-	labels := d.labels(spec.RunID, componentAgent, spec.Labels)
+	labels := d.specLabels(spec, componentAgent)
 	labels[labelMachineKind] = string(types.MachineWindowsVM)
 	name := agentContainerName(spec.RunID)
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
@@ -280,7 +280,7 @@ func (d *Driver) startWinTPM(ctx context.Context, spec runner.SandboxSpec, ctlDi
 	host.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: ctlDir, Target: qemu.CtlDir}}
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:       vmtpmName(spec.RunID),
-		Config:     &container.Config{Image: vc.QEMUImage, User: vc.user(), Cmd: qemu.SWTPMArgs(), Labels: d.labels(spec.RunID, componentVMTPM, spec.Labels)},
+		Config:     &container.Config{Image: vc.QEMUImage, User: vc.user(), Cmd: qemu.SWTPMArgs(), Labels: d.specLabels(spec, componentVMTPM)},
 		HostConfig: host,
 	})
 	if err != nil {

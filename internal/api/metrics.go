@@ -543,6 +543,7 @@ func (s *Server) MetricsText(ctx context.Context) []byte {
 	s.cfg.PortalRefreshFailures.write(&body)
 	s.writeHealthGauges(ctx, &body)
 	s.writeFleetGauges(ctx, &body)
+	s.writeRunUsage(ctx, &body)
 	s.writeQueueGauges(ctx, &body)
 	return body.Bytes()
 }
