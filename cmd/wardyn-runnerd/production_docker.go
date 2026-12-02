@@ -602,6 +602,7 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 			}
 			return manager.Replay(ctx, peer)
 		},
+		SpoolVersion: (&orgSpoolVersion{}).connectHook(manager.SetOrgSpoolVersion), // each connect, before the replay
 		Online: func(peer *runnerwire.Peer, resumed bool) {
 			caps.online.Store(peer)
 			manager.Online(peer)

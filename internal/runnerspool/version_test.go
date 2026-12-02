@@ -1,0 +1,409 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package runnerspool
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/ackcursor"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
+)
+
+const testSpanID = "00f067aa0ba902b7"
+
+func spanDecision(id uuid.UUID) egress.DecisionLog {
+	d := decision(id)
+	d.SpanID = testSpanID
+	return d
+}
+
+func callDecision(id uuid.UUID) egress.DecisionLog {
+	d := decision(id)
+	d.Decision, d.SpanID = egress.CallEnded, testSpanID
+	d.Call = &egress.CallEnd{SpanID: testSpanID, Context: egress.CallContextRun, Ending: egress.CallEndingError}
+	return d
+}
+
+func appendAll(t *testing.T, s *Spool, logs ...egress.DecisionLog) {
+	t.Helper()
+	for _, d := range logs {
+		if err := s.Append(context.Background(), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func manifestOf(t *testing.T, s *Spool) manifest {
+	t.Helper()
+	var m manifest
+	if err := s.locked(context.Background(), func() (e error) { m, e = s.readManifest(); return }); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// overwrite replaces record seq's file with b, as another writer would have left it.
+func overwrite(t *testing.T, s *Spool, seq int64, b []byte) {
+	t.Helper()
+	if err := s.locked(context.Background(), func() error { return s.writeBytes(recordName(seq), b) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// laterRecord is record seq as a later release would write it: version 3, a top-level field and a decision field
+// this build does not know, and a hash over those bytes, which this build's digest cannot reproduce.
+func laterRecord(t *testing.T, spoolID, runID uuid.UUID, seq int64) []byte {
+	t.Helper()
+	rec := map[string]any{"spool_id": spoolID, "seq": seq, "hash": "", "v": 3, "future": map[string]any{"x": 1},
+		"decision": map[string]any{"request": map[string]any{"RunID": runID, "Host": "example.test", "Time": "2026-12-01T00:00:00Z"},
+			"decision": "allow", "rule_source": "policy:allowed", "future_field": "FUTUREMARKER"}}
+	return rehash(t, rec)
+}
+
+// rehash sets rec's hash to the SHA-256 of rec marshalled with an empty hash, and returns rec's bytes.
+func rehash(t *testing.T, rec map[string]any) []byte {
+	t.Helper()
+	rec["hash"] = ""
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	rec["hash"] = hex.EncodeToString(sum[:])
+	if b, err = json.Marshal(rec); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// files is every file in dir by name, with its bytes.
+func files(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = b
+	}
+	return out
+}
+
+// replaySeqs runs ReplayVersion at maxV and returns the seqs it delivered, in order.
+func replaySeqs(s *Spool, maxV int) ([]int64, error) {
+	var seqs []int64
+	err := s.ReplayVersion(context.Background(), maxV, each(func(r Record) error {
+		seqs = append(seqs, r.Seq)
+		return nil
+	}))
+	return seqs, err
+}
+
+func seqRange(from, to int64) []int64 {
+	var out []int64
+	for n := from; n <= to; n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
+// The spool in testdata/v1 was written by Spool.Append at 6de21abeb7, before records had versions: a state.json
+// and three records (an allow, a deny and a usage row). This build opens it, reads each record as version 1, and
+// marshals each back to the bytes on disk, so its digest and every backlog written before it are unchanged.
+func TestSpool_V1RecordBytesUnchanged(t *testing.T) {
+	src := filepath.Join("testdata", "v1")
+	dir := filepath.Join(t.TempDir(), "spool")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := files(t, src)
+	for name, b := range want {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var m manifest
+	if err := json.Unmarshal(want["state.json"], &m); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, m.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.After(context.Background(), 0, 10)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("After = %d rows, %v; want 3", len(rows), err)
+	}
+	for _, r := range rows {
+		file := want[recordName(r.Seq)]
+		if v, err := RecordVersionOfBytes(file); err != nil || v != 1 || r.V != 0 {
+			t.Fatalf("seq %d: version %d %v, V %d; want 1 and V omitted", r.Seq, v, err, r.V)
+		}
+		if !r.ValidHash() {
+			t.Fatalf("seq %d fails ValidHash", r.Seq)
+		}
+		b, err := json.Marshal(r)
+		if err != nil || !bytes.Equal(b, file) {
+			t.Fatalf("seq %d re-marshals to\n%s\nwant the file\n%s", r.Seq, b, file)
+		}
+	}
+	if got := files(t, dir)[recordName(3)]; !bytes.Equal(got, want[recordName(3)]) {
+		t.Fatal("opening the spool changed a record file")
+	}
+}
+
+// A record with nothing new is written without v; one with a span id, and a call record, are written at version 2.
+// Each passes ValidHash.
+func TestSpool_RecordVersion(t *testing.T) {
+	s, dir, id := testSpool(t)
+	appendAll(t, s, decision(id), spanDecision(id), callDecision(id))
+	got := files(t, dir)
+	for seq, want := range map[int64]int{1: 1, 2: 2, 3: 2} {
+		b := got[recordName(seq)]
+		if v, err := RecordVersionOfBytes(b); err != nil || v != want {
+			t.Fatalf("seq %d is version %d %v, want %d", seq, v, err, want)
+		}
+		if has := bytes.Contains(b, []byte(`"v":`)); has != (want > 1) {
+			t.Fatalf("seq %d: names v %v, want %v:\n%s", seq, has, want > 1, b)
+		}
+	}
+	rows, err := s.After(context.Background(), 0, 10)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("After = %d rows, %v", len(rows), err)
+	}
+	for _, r := range rows {
+		if !r.ValidHash() || r.V != map[int64]int{1: 0, 2: 2, 3: 2}[r.Seq] {
+			t.Fatalf("seq %d: ValidHash %v, V %d", r.Seq, r.ValidHash(), r.V)
+		}
+	}
+	if RecordVersionOf(decision(id)) != 1 || RecordVersionOf(spanDecision(id)) != 2 || RecordVersionOf(callDecision(id)) != 2 {
+		t.Fatal("RecordVersionOf disagrees with the records written")
+	}
+}
+
+// At version 1 the replay delivers and acknowledges the rows before the first version-2 row, then holds; a second
+// call delivers nothing new. At version 2 the held row and the one after it go, in order.
+func TestSpool_ReplayVersionHolds(t *testing.T) {
+	s, dir, id := testSpool(t)
+	appendAll(t, s, decision(id), decision(id), spanDecision(id), decision(id))
+	for pass, want := range [][]int64{{1, 2}, nil} {
+		seqs, err := replaySeqs(s, 1)
+		if !errors.Is(err, ErrRecordAhead) {
+			t.Fatalf("ReplayVersion(1) = %v, want ErrRecordAhead", err)
+		}
+		if pos, _ := s.Get(context.Background()); pos.Seq != 2 {
+			t.Fatalf("ack at %d, want 2", pos.Seq)
+		}
+		if !slices.Equal(seqs, want) {
+			t.Fatalf("pass %d delivered %v, want %v", pass, seqs, want)
+		}
+		on := files(t, dir)
+		if on[recordName(3)] == nil || on[recordName(4)] == nil {
+			t.Fatal("a held row was reclaimed")
+		}
+	}
+	seqs, err := replaySeqs(s, 2)
+	if err != nil || !slices.Equal(seqs, []int64{3, 4}) {
+		t.Fatalf("ReplayVersion(2) = %v %v, want 3 and 4", seqs, err)
+	}
+}
+
+// The version-2 row is the 10th of a 64-row batch: the nine before it are delivered and acknowledged, and the
+// batch is cut there, not held whole.
+func TestSpool_ReplayVersionHoldsMidBatch(t *testing.T) {
+	s, _, id := testSpool(t)
+	for n := 1; n <= ReplayBatch; n++ {
+		d := decision(id)
+		if n == 10 {
+			d = spanDecision(id)
+		}
+		appendAll(t, s, d)
+	}
+	seqs, err := replaySeqs(s, 1)
+	if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, seqRange(1, 9)) {
+		t.Fatalf("ReplayVersion(1) = %v %v, want rows 1-9 and ErrRecordAhead", seqs, err)
+	}
+	if pos, _ := s.Get(context.Background()); pos.Seq != 9 {
+		t.Fatalf("ack at %d, want 9", pos.Seq)
+	}
+}
+
+// A 64-row backlog whose 10th row a later release wrote: the nine before it go, and it and every row after it stay
+// on disk byte for byte, unacknowledged, unreclaimed and not counted as lost, through ReplayVersion and Replay alike.
+func TestSpool_FutureRecordHeldMidBatch(t *testing.T) {
+	for _, viaReplay := range []bool{false, true} {
+		s, dir, id := testSpool(t)
+		for range ReplayBatch {
+			appendAll(t, s, decision(id))
+		}
+		overwrite(t, s, 10, laterRecord(t, manifestOf(t, s).SpoolID, id, 10))
+		before := files(t, dir)
+		run := func() ([]int64, error) {
+			if !viaReplay {
+				return replaySeqs(s, RecordVersion)
+			}
+			var seqs []int64
+			err := s.Replay(context.Background(), each(func(r Record) error { seqs = append(seqs, r.Seq); return nil }))
+			return seqs, err
+		}
+		seqs, err := run()
+		if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, seqRange(1, 9)) {
+			t.Fatalf("replay %v: %v %v, want rows 1-9 and ErrRecordAhead", viaReplay, seqs, err)
+		}
+		if seqs, err := run(); !errors.Is(err, ErrRecordAhead) || len(seqs) != 0 {
+			t.Fatalf("second replay %v: %v %v, want nothing and ErrRecordAhead", viaReplay, seqs, err)
+		}
+		m := manifestOf(t, s)
+		if m.Ack.Seq != 9 || m.Last != ReplayBatch || m.PendingLoss != nil || m.Drops != 0 {
+			t.Fatalf("manifest ack %d last %d loss %v drops %d; want 9, %d, none, 0", m.Ack.Seq, m.Last, m.PendingLoss, m.Drops, ReplayBatch)
+		}
+		after := files(t, dir)
+		for n := int64(10); n <= ReplayBatch; n++ {
+			if !bytes.Equal(after[recordName(n)], before[recordName(n)]) {
+				t.Fatalf("row %d changed or went", n)
+			}
+		}
+		if after[recordName(ReplayBatch+1)] != nil {
+			t.Fatal("a record past the backlog was written")
+		}
+		if !bytes.Contains(after[recordName(10)], []byte("FUTUREMARKER")) {
+			t.Fatal("the later record lost its field")
+		}
+	}
+}
+
+// A malformed record at a version this build reads is today's mismatch, never a hold, and stays on disk.
+func TestSpool_MalformedSupportedRecordFails(t *testing.T) {
+	type mutate func(t *testing.T, real []byte) []byte
+	asMap := func(t *testing.T, b []byte) map[string]any {
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	setV := func(v any) mutate {
+		return func(t *testing.T, real []byte) []byte {
+			m := asMap(t, real)
+			m["v"] = v
+			return rehash(t, m)
+		}
+	}
+	cases := map[string]mutate{
+		"v2 with one byte of its decision changed": func(t *testing.T, real []byte) []byte {
+			return bytes.Replace(real, []byte("example.test"), []byte("examplf.test"), 1)
+		},
+		"v2 with an extra field": func(t *testing.T, real []byte) []byte {
+			m := asMap(t, real)
+			m["decision"].(map[string]any)["extra"] = 1
+			return rehash(t, m)
+		},
+		"no v and a wrong hash": func(t *testing.T, real []byte) []byte {
+			m := asMap(t, real)
+			delete(m, "v")
+			b, _ := json.Marshal(m)
+			return b
+		},
+		`v "2"`:  setV("2"),
+		"v -1":   setV(-1),
+		"v 1.5":  setV(1.5),
+		"v null": setV(nil),
+		"top-level V": func(t *testing.T, real []byte) []byte {
+			m := asMap(t, real)
+			delete(m, "v")
+			m["V"] = 2
+			return rehash(t, m)
+		},
+		"not an object": func(*testing.T, []byte) []byte { return []byte(`[1]`) },
+		"only null":     func(*testing.T, []byte) []byte { return []byte(`null`) },
+	}
+	for name, mut := range cases {
+		t.Run(name, func(t *testing.T) {
+			s, dir, id := testSpool(t)
+			appendAll(t, s, spanDecision(id))
+			real := files(t, dir)[recordName(1)]
+			b := mut(t, real)
+			overwrite(t, s, 1, b)
+			seqs, err := replaySeqs(s, RecordVersion)
+			if err == nil || errors.Is(err, ErrRecordAhead) || !strings.Contains(err.Error(), "spool row identity or hash mismatch") || len(seqs) != 0 {
+				t.Fatalf("replay = %v %v, want the mismatch and nothing delivered", seqs, err)
+			}
+			if got := files(t, dir)[recordName(1)]; !bytes.Equal(got, b) {
+				t.Fatal("the malformed record changed or went")
+			}
+		})
+	}
+}
+
+func TestRecordVersionOfBytes(t *testing.T) {
+	for in, want := range map[string]int{
+		`{"seq":1}`: 1, `{"v":0}`: 1, `{"v":2}`: 2, `{"v":3,"future":{"x":1}}`: 3,
+		`null`: -1, `{"v":null}`: -1, `{"v": null }`: -1, `{"v":"2"}`: -1, `{"v":1.5}`: -1, `{"v":1e3}`: -1,
+		`{"v":-1}`: -1, `{"v":99999999999999999999}`: -1, `{"V":3}`: -1, `[1]`: -1, `"x"`: -1, `7`: -1, ``: -1, `{`: -1,
+	} {
+		v, err := RecordVersionOfBytes([]byte(in))
+		if want < 0 {
+			if err == nil {
+				t.Errorf("%q = %d, want an error", in, v)
+			}
+			continue
+		}
+		if err != nil || v != want {
+			t.Errorf("%q = %d %v, want %d", in, v, err, want)
+		}
+	}
+}
+
+// Set naming a record this build cannot read refuses and changes nothing: no acknowledgement can name one, since it
+// is never sent.
+func TestSpool_SetRefusesUnreadableRecord(t *testing.T) {
+	s, dir, id := testSpool(t)
+	appendAll(t, s, decision(id), decision(id))
+	b := laterRecord(t, manifestOf(t, s).SpoolID, id, 2)
+	overwrite(t, s, 2, b)
+	var rec struct{ Hash string }
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	before := files(t, dir)
+	err := s.Set(context.Background(), ackcursor.Pos{Seq: 2, Hash: rec.Hash})
+	if err == nil || err.Error() != "acknowledgement names a record this build cannot read" {
+		t.Fatalf("Set = %v, want the refusal", err)
+	}
+	if after := files(t, dir); !maps.EqualFunc(before, after, bytes.Equal) {
+		t.Fatal("a refused Set changed the spool")
+	}
+}
+
+// A record file over MaxRecordBytes is refused by the file checks, so its version is never read from unbounded bytes.
+func TestSpool_OversizedRecordRefusedBeforeDecode(t *testing.T) {
+	s, _, id := testSpool(t)
+	appendAll(t, s, decision(id))
+	overwrite(t, s, 1, append([]byte(`{"v":3,"pad":"`), append(bytes.Repeat([]byte("a"), MaxRecordBytes), '"', '}')...))
+	if _, err := s.After(context.Background(), 0, 10); err == nil || err.Error() != "unsafe or oversized spool file" {
+		t.Fatalf("After = %v, want the oversized refusal", err)
+	}
+	if _, err := replaySeqs(s, RecordVersion); err == nil || errors.Is(err, ErrRecordAhead) {
+		t.Fatalf("replay = %v, want the oversized refusal, not a hold", err)
+	}
+}

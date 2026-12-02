@@ -71,6 +71,10 @@ type (
 		// identities (EventDeviceCert). Re-sent on every connect; absent or false (no CA, or an older
 		// organisation) means the runner reads no keychain; an older runner ignores it.
 		DeviceCert bool `json:"device_cert,omitempty"`
+		// SpoolVersion is the newest runner spool record version the organisation stores (runnerspool.RecordVersion).
+		// Absent (an older organisation) reads as 1: the runner then sends it no record above version 1, holds
+		// those it has, and grants no proxy call spans. Re-sent on every connect; an older runner ignores it.
+		SpoolVersion int `json:"spool_version,omitempty"`
 	}
 	// Reason is the payload of REVOKED and GOAWAY.
 	Reason struct {
@@ -240,6 +244,9 @@ type Caps struct {
 	// create_vm whose spec names a snapshot). An older runner never sends it, and the org sends such a
 	// runner neither: it would drop the spec's snapshot and boot a plain VM.
 	Snapshots bool `json:"snapshots,omitempty"`
+	// SpoolVersion is the newest spool record version this runner writes and replays. Absent (an older runner) reads
+	// as 1: the organisation then never asks its proxies for call records (trace.spool_calls).
+	SpoolVersion int `json:"spool_version,omitempty"`
 }
 
 // The run proxy settings a runner names in Caps.ProxySettings, each its proxy.Config key.

@@ -258,6 +258,41 @@ func (m *Manager) runIDs() []uuid.UUID {
 // errReplayHeld ends one run's spool replay when the run was quarantined or retired while it ran.
 var errReplayHeld = errors.New("offline: the run was quarantined or retired during its spool replay")
 
+// SetOrgSpoolVersion records the spool record version the organisation's AUTH_OK named on this connect (1 when it
+// named none). Each replay sends a run's records up to it and holds the rest, with the run's exit, until a connect
+// names a version that covers them.
+func (m *Manager) SetOrgSpoolVersion(v int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.orgSpoolV = max(v, 1)
+	m.heldLogged = nil // each connect logs each held run once
+}
+
+// orgSpoolVersion is the organisation's spool record version as this process last heard it, never above this
+// build's: 1 until the first connect.
+func (m *Manager) orgSpoolVersion() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return min(max(m.orgSpoolV, 1), runnerspool.RecordVersion)
+}
+
+// noteHeld logs, once per connect, that run id's replay is held for a record newer than the organisation stores.
+func (m *Manager) noteHeld(id uuid.UUID, orgV int) {
+	m.mu.Lock()
+	first := !m.heldLogged[id]
+	if first {
+		if m.heldLogged == nil {
+			m.heldLogged = map[uuid.UUID]bool{}
+		}
+		m.heldLogged[id] = true
+	}
+	m.mu.Unlock()
+	if first {
+		slog.Warn("runnerd: holding a run's audit replay until the organisation stores its records", "run_id", id,
+			"record_version", runnerspool.RecordVersion, "organisation_version", orgV)
+	}
+}
+
 // Replay uses only the authenticated runner peer; expired run tokens are never
 // involved. Spool ACKs and durable exit results survive reconnect and restart.
 // It is the replay before READY: every run is tried.
@@ -331,7 +366,8 @@ func (m *Manager) replayRun(ctx context.Context, id uuid.UUID, send func(context
 	if err != nil {
 		return fmt.Errorf("open the spool: %w", err)
 	}
-	err = spool.Replay(ctx, func(ctx context.Context, rows []runnerspool.Record) error {
+	orgV := m.orgSpoolVersion()
+	err = spool.ReplayVersion(ctx, orgV, func(ctx context.Context, rows []runnerspool.Record) error {
 		// A quarantine or retirement that lands mid-replay stops the rest of this run's backlog, as
 		// one that landed before the replay began does.
 		m.mu.Lock()
@@ -351,6 +387,12 @@ func (m *Manager) replayRun(ctx context.Context, id uuid.UUID, send func(context
 		return send(ctx, evs)
 	})
 	closeErr := spool.Close()
+	if errors.Is(err, runnerspool.ErrRecordAhead) {
+		// The organisation does not store a record in the backlog yet: the run's exit, sent only after the whole
+		// backlog, waits with it, and the runner still comes ready.
+		m.noteHeld(id, orgV)
+		return closeErr
+	}
 	if errors.Is(err, errReplayHeld) {
 		// Held mid-replay: like a run held before it began, its exit is not sent either.
 		return closeErr

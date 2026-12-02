@@ -1,0 +1,38 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"math"
+	"sync/atomic"
+)
+
+// orgSpoolVersion is the spool record version runnerd's organisation stores, as its last AUTH_OK in this process
+// said: 1 until the first connect, so a runner that starts offline grants no call spans. The sink's accept and the
+// replay read it; onChange runs when it goes down, so live proxy sessions granted call spans are ended and
+// reconnect without them.
+type orgSpoolVersion struct {
+	v        atomic.Int32
+	onChange func(from, to int)
+}
+
+// Set records v, read as at least 1.
+func (o *orgSpoolVersion) Set(v int) {
+	v = min(max(v, 1), math.MaxInt32)
+	from := max(int(o.v.Swap(int32(v))), 1)
+	if v < from && o.onChange != nil {
+		o.onChange(from, v)
+	}
+}
+
+// Get is the version, never below 1.
+func (o *orgSpoolVersion) Get() int { return max(int(o.v.Load()), 1) }
+
+// connectHook is RunnerHooks.SpoolVersion: it records the version an AUTH_OK named and tells the replay (set).
+func (o *orgSpoolVersion) connectHook(set func(int)) func(int) {
+	return func(v int) {
+		o.Set(v)
+		set(o.Get())
+	}
+}

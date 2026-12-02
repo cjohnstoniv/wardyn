@@ -72,6 +72,10 @@ type Manager struct {
 	ticks <-chan time.Time
 	// replayWaits holds each run whose replay failed until its next try (replay); guarded by mu.
 	replayWaits map[uuid.UUID]replayWait
+	// orgSpoolV is the organisation's spool record version (SetOrgSpoolVersion), 0 until the first connect and read
+	// as 1; heldLogged is each run whose held replay was logged since that connect. Both guarded by mu.
+	orgSpoolV  int
+	heldLogged map[uuid.UUID]bool
 	// replayTicks and replaySend replace the replay loop's 1 s ticker and the peer's EventsAck, and
 	// replayTick runs at the start of each of its passes, as tick does for Run: test seams, nil in use.
 	replayTicks <-chan time.Time
