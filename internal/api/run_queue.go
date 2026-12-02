@@ -267,6 +267,10 @@ type queuedCreate struct {
 	taskWarning   string
 	workspacePath string
 	intent        launchIntent // run.LaunchIntent carries its document
+	// drafted and draftedBy are the verified assistant session this launch was drafted in and how it was found
+	// (assistantProvenance), set by answer for a person's launch and zero for an automatic booking.
+	drafted   uuid.UUID
+	draftedBy string
 }
 
 // answer inserts the QUEUED run and its queue row in one transaction, audits it, makes one bounded
@@ -290,6 +294,9 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	entry.Schedule = scheduleBookingFrom(ctx) // a booking's insert holds its schedule (store.RunQueueEntry.Schedule)
+	if entry.Schedule == nil {                // an automatic occurrence carries no mark of its own: the schedule's create row has it
+		q.drafted, q.draftedBy, _ = s.assistantProvenance(r, types.AssistantTargetRun, "create", provenanceNewKey)
+	}
 	q.run.State = types.RunQueued
 	// The waiting row carries the unit the launch resolved to, as the queue row does, so a portal pin and a
 	// unit scope read the waiting run in its own unit; the start stamps it again.
@@ -576,6 +583,9 @@ func (s *Server) auditQueuedCreate(ctx context.Context, q queuedCreate, created 
 	stampConfinementRaisedBy(createData, confinementRaisedBy(q.req, q.f.carriedImage, q.f.wsRefs, q.f.comps, q.f.spec, q.f.ceiling))
 	createData["end"] = q.f.end.audit(created)
 	q.intent.stamp(createData, created.LaunchIntent != nil)
+	if q.drafted != uuid.Nil {
+		stampDrafted(createData, q.drafted, q.draftedBy)
+	}
 	stampDriveAudit(createData, q.f.drives, q.f.keep != nil, created.ID)
 	stampHarnessSet(createData, q.f.harnesses, q.f.image)
 	queue := map[string]any{

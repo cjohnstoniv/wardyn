@@ -14,8 +14,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - Switching `WARDYN_SCHEDULED_RUNS` off no longer strands a schedule's booking cancel that had failed: the sweep still retries it, settles the slot and writes its `run.schedule.fire` row once the store answers.
-- `GET /run-schedules` pages by `?limit=` and `?offset=`, soonest first, and sets `X-Wardyn-Truncated` while more remain, so an admin's `?view=admin` list is no longer cut at 500 schedules across owners. The Schedules page reads every page.
+- `GET /run-schedules` pages by `?limit=` and `?offset=`, soonest first, and sets `X-Wardyn-Truncated` while more remain, so an admin's `?view=admin` list is no longer cut at 500 schedules across owners. `?order=id` with `?cursor=` reads every schedule once even while the sweep moves their start times, and the Schedules page reads every page that way.
 - A repeating schedule made from an assistant draft is marked drafted with AI on its `run.schedule.create` audit row, as a run made from one is. The runs it books carry no mark.
+- A run launched from an assistant draft that waits in a queue, for a one-time start or a full pool, is marked drafted with AI on its `run.create` audit row, as an admitted run is. A run the sweep books for a schedule is not.
 - `wardyn governance changes show` names who can approve a pending change that one person decides.
 - The service identity token panel in Settings reads every page of tokens, so an older active token behind newer history can be seen and revoked.
 
