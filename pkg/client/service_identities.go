@@ -33,6 +33,9 @@ type UpdateServiceIdentityRequest struct {
 	Sponsor     *string `json:"sponsor,omitempty"`
 	Suspended   *bool   `json:"suspended,omitempty"`
 	SponsorCap  *bool   `json:"sponsor_cap,omitempty"`
+	// PrewrappedPrefix sets the one registry prefix ("<host>/<path>/*") under which the identity may register a
+	// prewrapped image; "" removes it.
+	PrewrappedPrefix *string `json:"prewrapped_prefix,omitempty"`
 }
 
 // MintServiceTokenRequest is the POST /api/v1/me/service-identities/{name}/tokens body. internal/api

@@ -158,6 +158,8 @@ var namespaceCensusExempt = map[string]string{
 	"run_support_grants.owner_email":            "an email address; a principal is never stored in it",
 	"run_mcp_sandboxes.reserved":                "an MCP sandbox's CPU and memory; never a principal",
 	"runner_drains.created_by":                  "the administrator who drained a runner; it confers and restricts nothing about that person",
+	"base_images.registered_by":                 "the principal of the service identity that registered the row (service:<name>), '' for a person; the server writes it from the authenticated service identity and it confers nothing",
+	"service_image_check_work.registered_by":    "the principal of the service identity whose registration started the check (service:<name>); it only counts the identity's checks",
 	"runner_pending_actions.subject":            "the action's subject kind (run or asserted), not a person",
 	"runner_registration_tokens.owner_kind":     "a kind word, not a principal",
 	"runners.owner_kind":                        "a kind word, not a principal",

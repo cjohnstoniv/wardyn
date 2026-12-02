@@ -5,6 +5,7 @@
 // that changes the sponsor are held as one governance change of kind service_identity, the whole PATCH
 // included, and apply only when a distinct human on the security tier approves them, against the state
 // the proposal saw. A description or suspend PATCH, unsuspend and retire apply directly.
+// A PATCH that sets or changes the prewrapped image prefix is held the same way; removing it on its own applies directly.
 package api
 
 import (
@@ -27,11 +28,13 @@ type serviceIdentityDiffView struct {
 	UserType    string `json:"user_type"`
 	Suspended   bool   `json:"suspended,omitempty"`
 	SponsorCap  bool   `json:"sponsor_cap"`
+	// PrewrappedPrefix is the bound value: "" once the sponsor has changed since it was set.
+	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
 }
 
 func serviceIdentityViewOf(si types.ServiceIdentity) *serviceIdentityDiffView {
 	return &serviceIdentityDiffView{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor,
-		UserType: si.UserType, Suspended: si.SuspendedAt != nil, SponsorCap: si.SponsorCap}
+		UserType: si.UserType, Suspended: si.SuspendedAt != nil, SponsorCap: si.SponsorCap, PrewrappedPrefix: si.PrewrappedPrefix}
 }
 
 // serviceIdentityBase is the state a held sponsor change is reviewed against: the identity's creation
@@ -47,11 +50,15 @@ type serviceIdentityBase struct {
 	SuspendedAt  *time.Time `json:"suspended_at,omitempty"`
 	Description  string     `json:"description,omitempty"`
 	SponsorCap   bool       `json:"sponsor_cap,omitempty"`
+	// PrewrappedPrefix is the bound value, so a prefix changed after the proposal, or unbound by any writer's sponsor
+	// move, makes the held change stale. omitempty keeps the hash of an identity without one unchanged.
+	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
 }
 
 func serviceIdentityBaseOf(si types.ServiceIdentity) serviceIdentityBase {
 	b := serviceIdentityBase{Name: si.Name, CreatedAt: si.CreatedAt.UTC(), Sponsor: si.Sponsor,
-		SponsorSince: si.SponsorSince.UTC(), RetiredAt: si.RetiredAt, Description: si.Description, SponsorCap: si.SponsorCap}
+		SponsorSince: si.SponsorSince.UTC(), RetiredAt: si.RetiredAt, Description: si.Description, SponsorCap: si.SponsorCap,
+		PrewrappedPrefix: si.PrewrappedPrefix}
 	if si.SuspendedAt != nil {
 		at := si.SuspendedAt.UTC()
 		b.SuspendedAt = &at
@@ -105,7 +112,7 @@ func (s *Server) holdServiceIdentityUpdate(w http.ResponseWriter, r *http.Reques
 
 func serviceIdentityChangeOf(req updateServiceIdentityRequest, by string) store.ServiceIdentityChange {
 	return store.ServiceIdentityChange{Description: req.Description, Sponsor: req.Sponsor, Suspended: req.Suspended,
-		SponsorCap: req.SponsorCap, By: by}
+		SponsorCap: req.SponsorCap, PrewrappedPrefix: req.PrewrappedPrefix, By: by}
 }
 
 // applyServiceIdentityChange applies a held create, sponsor change or cap-off inside the decision transaction.

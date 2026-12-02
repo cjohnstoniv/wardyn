@@ -265,10 +265,10 @@ func (s *Server) sponsorCapNeedsSSO(w http.ResponseWriter) bool {
 	return false
 }
 
-// serviceUpdateHeld reports whether a PATCH is a governance write: it changes the sponsor or turns the
-// sponsor cap off. Only these are held for a second person.
+// serviceUpdateHeld reports whether a PATCH is a governance write: it changes the sponsor, turns the
+// sponsor cap off or sets a prewrapped image prefix. Only these are held for a second person.
 func serviceUpdateHeld(req updateServiceIdentityRequest) bool {
-	return req.Sponsor != nil || (req.SponsorCap != nil && !*req.SponsorCap)
+	return req.Sponsor != nil || (req.SponsorCap != nil && !*req.SponsorCap) || (req.PrewrappedPrefix != nil && *req.PrewrappedPrefix != "")
 }
 
 // updateServiceIdentityRequest IS the SDK's body (dto_alias_test.go pins it): the fields present change.
@@ -277,7 +277,9 @@ type updateServiceIdentityRequest = client.UpdateServiceIdentityRequest
 // serviceUpdateGate applies the four-eyes hold to a PATCH. A PATCH that changes the sponsor or turns the sponsor
 // cap off is a governance write, held whole. A sponsor that names the current one, or a cap-off on an uncapped
 // identity, changes nothing there and is dropped first; the rest applies directly unless it still does one of
-// the two. It returns the request left to apply and the write mode, and done when it has answered.
+// the two. A PATCH that sets or changes the prewrapped prefix is held the same way. A removal applies directly,
+// unless the same PATCH carries a held write: the PATCH is then held whole, the removal included, as a suspend sent
+// with a sponsor change is. It returns the request left to apply and the write mode, and done when it has answered.
 func (s *Server) serviceUpdateGate(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, req updateServiceIdentityRequest) (updateServiceIdentityRequest, govWriteMode, bool) {
 	mode := govDirect
 	if !serviceUpdateHeld(req) || !envEnabled(envGovernanceSecondHuman) {
@@ -296,6 +298,9 @@ func (s *Server) serviceUpdateGate(w http.ResponseWriter, r *http.Request, ss st
 	}
 	if req.SponsorCap != nil && !*req.SponsorCap && !cur.SponsorCap {
 		req.SponsorCap = nil
+	}
+	if req.PrewrappedPrefix != nil && *req.PrewrappedPrefix == cur.PrewrappedPrefix {
+		req.PrewrappedPrefix = nil
 	}
 	if !serviceUpdateHeld(req) {
 		return req, mode, false
@@ -320,8 +325,8 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if !decodeStrict(w, r, &req) {
 		return
 	}
-	if req.Description == nil && req.Sponsor == nil && req.Suspended == nil && req.SponsorCap == nil {
-		writeErrorReason(w, http.StatusBadRequest, reasonServiceIdentityPatchEmpty, "name at least one of description, sponsor, suspended or sponsor_cap")
+	if req.Description == nil && req.Sponsor == nil && req.Suspended == nil && req.SponsorCap == nil && req.PrewrappedPrefix == nil {
+		writeErrorReason(w, http.StatusBadRequest, reasonServiceIdentityPatchEmpty, "name at least one of description, sponsor, suspended, sponsor_cap or prewrapped_prefix")
 		return
 	}
 	if req.Description != nil && !serviceDescriptionOK(w, *req.Description) {
@@ -329,6 +334,10 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	if req.Sponsor != nil && !s.serviceSponsorShape(*req.Sponsor) {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
+		return
+	}
+	if req.PrewrappedPrefix != nil && *req.PrewrappedPrefix != "" && !servicePrewrappedPrefixOK(*req.PrewrappedPrefix) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentityPrewrappedPrefixInvalid, servicePrewrappedPrefixMsg)
 		return
 	}
 	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
@@ -371,9 +380,13 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 }
 
 // serviceUpdateAuditData is service_identity.update's data without the state: the tokens revoked, and
-// what changed.
+// what changed, and how many running prewrapped image checks it ended.
 func serviceUpdateAuditData(changed store.ServiceIdentityChanged) map[string]any {
-	data := map[string]any{"tokens_revoked": changed.TokensRevoked, "trusts_removed": changed.TrustsRemoved}
+	data := map[string]any{"tokens_revoked": changed.TokensRevoked, "trusts_removed": changed.TrustsRemoved,
+		"checks_ended": changed.ChecksEnded}
+	if changed.After.PrewrappedPrefix != changed.Before.PrewrappedPrefix {
+		data["prewrapped_prefix_from"], data["prewrapped_prefix_to"] = changed.Before.PrewrappedPrefix, changed.After.PrewrappedPrefix
+	}
 	if changed.After.Sponsor != changed.Before.Sponsor {
 		data["sponsor_from"], data["sponsor_to"] = changed.Before.Sponsor, changed.After.Sponsor
 	}
@@ -427,7 +440,8 @@ func (s *Server) handleRetireServiceIdentity(w http.ResponseWriter, r *http.Requ
 		return
 	default:
 		s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "service_identity.retire", retired.After.Principal(), "success",
-			mustJSON(map[string]any{"tokens_revoked": retired.TokensRevoked, "trusts_removed": retired.TrustsRemoved})))
+			mustJSON(map[string]any{"tokens_revoked": retired.TokensRevoked, "trusts_removed": retired.TrustsRemoved,
+				"checks_ended": retired.ChecksEnded})))
 	}
 	// So do its runs waiting in a pool's queue: a retired identity's run never starts.
 	if _, err := s.cancelQueuedRunsOf(ctx, retired.After.Principal(), queueCancelServiceRetired); err != nil {

@@ -11,6 +11,21 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- A security admin can give a service identity one registry prefix for prewrapped images with `wardyn service-identity update <name> --prewrapped-prefix 'registry.example.com/team/*'` (`PATCH /service-identities/{name}`, `prewrapped_prefix`).
+  - It names a repository namespace, never a whole registry.
+  - It belongs to the sponsorship it was set under: a new sponsor starts with none, whichever server version made the change.
+  - Setting or changing it is held for a second person when `WARDYN_GOVERNANCE_SECOND_HUMAN` is on; removing it on its own applies at once.
+  - `GET /service-identities/{name}` shows it, and `base_images` rows now record which service identity registered them (`registered_by`).
+
+### Before you upgrade
+
+- Migration `0461_service_prewrapped_prefix` adds `service_identities.prewrapped_prefix` and `prewrapped_prefix_since`, and `base_images.registered_by`, all empty on existing rows, and the empty table `service_image_check_work`, granted to the app role on split-role installs.
+  - No row is rewritten.
+  - An older `wardynd` ignores the new columns and the table.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `service_image_check_work` to every role that holds `UPDATE` on `base_images`, other than that table's owner. A role that is not one of those, nor a member of one, is granted it by hand.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

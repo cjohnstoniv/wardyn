@@ -75,6 +75,9 @@ type BaseImageEntry struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// Check is a prewrapped row's registration check, nil on every other kind. Only the server writes it.
 	Check *BaseImageCheck `json:"check,omitempty"`
+	// RegisteredBy is the principal of the service identity that registered the row, "" when a person did (the
+	// base_image.write row names them). Only the server writes it.
+	RegisteredBy string `json:"registered_by,omitempty"`
 }
 
 // BaseImageKindPrewrapped is an image built FROM agent-base and pinned by digest, which runs as is with no

@@ -68,7 +68,9 @@ type ServiceIdentityChange struct {
 	Sponsor     *string
 	Suspended   *bool
 	SponsorCap  *bool
-	By          string
+	// PrewrappedPrefix sets (or, "", removes) the prefix the identity may register prewrapped images under.
+	PrewrappedPrefix *string
+	By               string
 }
 
 // ServiceIdentityChanged is what a committed change did.
@@ -77,15 +79,20 @@ type ServiceIdentityChanged struct {
 	TokensRevoked int
 	// TrustsRemoved counts the inbound trusts a sponsor change or a retire deleted with the tokens.
 	TrustsRemoved int
+	// ChecksEnded counts the running prewrapped image checks of rows the identity registered that the change ended.
+	ChecksEnded int
 }
 
+// serviceIdentityCols is the column list every read of a service identity uses. The prefix reads as ” unless it
+// was granted under the current sponsor_since: a sponsor change by any writer, an older server's included, ends it.
 const serviceIdentityCols = `name, description, sponsor, sponsor_since, user_type, sponsor_cap, created_by, created_at,
-	suspended_at, COALESCE(suspended_by, ''), retired_at, COALESCE(retired_by, '')`
+	suspended_at, COALESCE(suspended_by, ''), retired_at, COALESCE(retired_by, ''),
+	CASE WHEN prewrapped_prefix_since = sponsor_since THEN prewrapped_prefix ELSE '' END`
 
 func scanServiceIdentity(row pgx.Row) (types.ServiceIdentity, error) {
 	var si types.ServiceIdentity
 	err := row.Scan(&si.Name, &si.Description, &si.Sponsor, &si.SponsorSince, &si.UserType, &si.SponsorCap, &si.CreatedBy, &si.CreatedAt,
-		&si.SuspendedAt, &si.SuspendedBy, &si.RetiredAt, &si.RetiredBy)
+		&si.SuspendedAt, &si.SuspendedBy, &si.RetiredAt, &si.RetiredBy, &si.PrewrappedPrefix)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.ServiceIdentity{}, ErrNotFound
 	}
@@ -238,6 +245,20 @@ func revokeServiceTokens(ctx context.Context, tx Querier, name string) (int, err
 	return int(tag.RowsAffected()), nil
 }
 
+// endServicePrewrappedChecks sets the deadline of every running check of a row service:<name> registered to now. Its
+// verdict is then never published (FinishImageCheck and FinishServiceImageCheck refuse a late one), its row reads as
+// interrupted, and the check's own worker stops at its next liveness test. A prefix change, a new sponsor, a suspension
+// and a retirement run it.
+func endServicePrewrappedChecks(ctx context.Context, tx Querier, name string) (int, error) {
+	tag, err := tx.Exec(ctx, `UPDATE base_images SET check_deadline = clock_timestamp()
+		WHERE registered_by = $1 AND check_status = 'checking' AND check_deadline > clock_timestamp()`,
+		types.ServicePrincipalPrefix+name)
+	if err != nil {
+		return 0, fmt.Errorf("store: end the service identity's image checks: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 func (s PG) UpdateServiceIdentity(ctx context.Context, name string, ch ServiceIdentityChange) (ServiceIdentityChanged, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -252,6 +273,33 @@ func (s PG) UpdateServiceIdentity(ctx context.Context, name string, ch ServiceId
 		return ServiceIdentityChanged{}, fmt.Errorf("store: commit service identity update: %w", err)
 	}
 	return out, nil
+}
+
+// updateServicePrewrappedPrefix writes the identity's prewrapped prefix for ch and ends the running checks that a
+// prefix change, a sponsor move or a suspension makes unwelcome, returning how many it ended. It runs after the
+// sponsor-move write, so sponsor_since is already the new one.
+func updateServicePrewrappedPrefix(ctx context.Context, tx Querier, name string, before types.ServiceIdentity, ch ServiceIdentityChange, moving bool) (int, error) {
+	// The prefix is bound to the sponsorship it is granted under (prewrapped_prefix_since = sponsor_since, the read
+	// rule in serviceIdentityCols). A new sponsor starts with none unless this same change names one, which is then
+	// bound to the new sponsor_since. A sponsor move always rewrites both columns, so no stale value is left behind.
+	prefixTo := before.PrewrappedPrefix
+	switch {
+	case ch.PrewrappedPrefix != nil:
+		prefixTo = *ch.PrewrappedPrefix
+	case moving:
+		prefixTo = ""
+	}
+	if prefixTo != before.PrewrappedPrefix || moving {
+		if _, err := tx.Exec(ctx, `UPDATE service_identities SET prewrapped_prefix = $2,
+			prewrapped_prefix_since = CASE WHEN $2 = '' THEN NULL ELSE sponsor_since END WHERE name = $1`, name, prefixTo); err != nil {
+			return 0, fmt.Errorf("store: update service identity: %w", err)
+		}
+	}
+	suspending := ch.Suspended != nil && *ch.Suspended && before.SuspendedAt == nil
+	if prefixTo != before.PrewrappedPrefix || moving || suspending {
+		return endServicePrewrappedChecks(ctx, tx, name)
+	}
+	return 0, nil
 }
 
 // UpdateServiceIdentityQ is UpdateServiceIdentity's statements on tx (a pgx.Tx), which a held governance
@@ -305,6 +353,9 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 			return ServiceIdentityChanged{}, fmt.Errorf("store: end the previous sponsor's attach tickets: %w", err)
 		}
 	}
+	if out.ChecksEnded, err = updateServicePrewrappedPrefix(ctx, tx, name, before, ch, moving); err != nil {
+		return ServiceIdentityChanged{}, err
+	}
 	if ch.SponsorCap != nil && *ch.SponsorCap != before.SponsorCap {
 		if _, err = tx.Exec(ctx, `UPDATE service_identities SET sponsor_cap = $2 WHERE name = $1`, name, *ch.SponsorCap); err != nil {
 			return ServiceIdentityChanged{}, fmt.Errorf("store: update service identity: %w", err)
@@ -336,7 +387,8 @@ func (s PG) RetireServiceIdentity(ctx context.Context, name, by string) (Service
 		return ServiceIdentityChanged{}, err
 	}
 	after, err := scanServiceIdentity(tx.QueryRow(ctx, `
-		UPDATE service_identities SET retired_at = clock_timestamp(), retired_by = $2 WHERE name = $1 RETURNING `+serviceIdentityCols, name, by))
+		UPDATE service_identities SET retired_at = clock_timestamp(), retired_by = $2,
+			prewrapped_prefix = '', prewrapped_prefix_since = NULL WHERE name = $1 RETURNING `+serviceIdentityCols, name, by))
 	if err != nil {
 		return ServiceIdentityChanged{}, err
 	}
@@ -352,10 +404,14 @@ func (s PG) RetireServiceIdentity(ctx context.Context, name, by string) (Service
 	if _, err = tx.Exec(ctx, `DELETE FROM workload_bindings WHERE service = $1`, name); err != nil {
 		return ServiceIdentityChanged{}, fmt.Errorf("store: delete retired service identity's workload bindings: %w", err)
 	}
+	checks, err := endServicePrewrappedChecks(ctx, tx, name)
+	if err != nil {
+		return ServiceIdentityChanged{}, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return ServiceIdentityChanged{}, fmt.Errorf("store: commit service identity retire: %w", err)
 	}
-	return ServiceIdentityChanged{Before: before, After: after, TokensRevoked: revoked, TrustsRemoved: trusts}, nil
+	return ServiceIdentityChanged{Before: before, After: after, TokensRevoked: revoked, TrustsRemoved: trusts, ChecksEnded: checks}, nil
 }
 
 func (s PG) CreateServiceToken(ctx context.Context, name, sponsor string, maxLive int, t types.APIToken, raw string) (types.APIToken, error) {
