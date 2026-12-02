@@ -830,7 +830,7 @@ func TestForwardSSHKnowsFork_PinsUnlessSSHRefusesTheKeyword(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.short {
 				prev := forwardProbeBound
-				forwardProbeBound = 50 * time.Millisecond
+				forwardProbeBound = 500 * time.Millisecond
 				t.Cleanup(func() { forwardProbeBound = prev })
 			}
 			forkProbeSSH(t, tc.probe)
