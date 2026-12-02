@@ -87,6 +87,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- A Linux VM's guest sensor no longer reports `not_delivered` when its kernel probe is seen late in the start window. The probe still has 20 s from the sensor's start to appear in Tetragon's export; once it has, delivery gets its own 12 s window (the ingest's 2 s flush plus one post within its 10 s timeout) from that moment. A probe that is never seen is still `probe_not_seen` at 20 s.
 - Azure DevOps: the identity picker's search (`POST /<org>/_apis/IdentityPicker/Identities`), which clients send to find a person by name, is classified as an `identity_read` read instead of being refused as an unrecognized write. A run needs `identity_read` for it; every other identity-picker request is handled as before.
 - UI apps: the relay now compares inbound header names ignoring punctuation and case, so `X_Forwarded_For`, `X.Wardyn.Caller` and the like are removed the same as their hyphen spelling.
 - A model call on the brokered route to a path Wardyn does not parse, such as a gateway's own inference route, is now recorded as an uncounted call (reason `unknown_shape`) with its route template instead of not at all.

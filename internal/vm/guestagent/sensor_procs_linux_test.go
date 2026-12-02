@@ -104,11 +104,66 @@ func TestStartSensorProcesses_BothExitTogether(t *testing.T) {
 	}
 }
 
-// within runs probeUntil under a deadline d from now.
+// within runs probeUntil with d from now for the probe to be seen and a short delivery window after that.
 func within(d time.Duration, run, probe string, exited <-chan struct{}, runProbe func(context.Context)) string {
-	ctx, cancel := context.WithTimeout(context.Background(), d)
-	defer cancel()
-	return probeUntil(ctx, run, probe, exited, runProbe)
+	return probeUntil(context.Background(), run, probe, time.Now().Add(d), 300*time.Millisecond, exited, runProbe)
+}
+
+// writeAfter writes name in dir after d, from its own goroutine.
+func writeAfter(d time.Duration, dir, name, body string) {
+	go func() {
+		time.Sleep(d)
+		_ = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)
+	}()
+}
+
+// A probe seen late, just before the seen budget ends, still gets its delivery window: a delivery that lands after
+// the seen budget is delivered.
+func TestProbeUntil_SeenLateDeliveredAfterTheSeenBudget(t *testing.T) {
+	run := t.TempDir()
+	const probe = "wardyn-sensor-probe-abc"
+	writeAfter(800*time.Millisecond, run, "export.log", probe)
+	writeAfter(1600*time.Millisecond, run, "delivered", "")
+	began := time.Now()
+	got := probeUntil(context.Background(), run, probe, began.Add(time.Second), 2*time.Second, make(chan struct{}), func(context.Context) {})
+	if took := time.Since(began); got != "" || took < 1500*time.Millisecond {
+		t.Fatalf("reason %q after %s, want delivered at about 1.6 s, after the 1 s seen budget", got, took)
+	}
+}
+
+// A probe seen but never delivered is not_delivered at seenAt plus the window, not at the seen budget.
+func TestProbeUntil_SeenNeverDeliveredEndsAtTheDeliveryWindow(t *testing.T) {
+	run := t.TempDir()
+	const probe = "wardyn-sensor-probe-abc"
+	fake := func(context.Context) { _ = os.WriteFile(filepath.Join(run, "export.log"), []byte(probe), 0o600) }
+	began := time.Now()
+	got := probeUntil(context.Background(), run, probe, began.Add(300*time.Millisecond), time.Second, make(chan struct{}), fake)
+	if took := time.Since(began); got != sensorNotDelivered || took < 900*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("reason %q after %s, want not_delivered at about 1 s (the window), not at 0.3 s", got, took)
+	}
+}
+
+// A probe never seen is probe_not_seen at the seen budget, whatever the delivery window.
+func TestProbeUntil_NeverSeenEndsAtTheSeenBudget(t *testing.T) {
+	began := time.Now()
+	got := probeUntil(context.Background(), t.TempDir(), "p", began.Add(500*time.Millisecond), 10*time.Second, make(chan struct{}), func(context.Context) {})
+	if took := time.Since(began); got != sensorProbeNotSeen || took < 450*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("reason %q after %s, want probe_not_seen at about 0.5 s", got, took)
+	}
+}
+
+// The sensor exiting after the probe was seen ends the wait at once, not at the end of the delivery window.
+func TestProbeUntil_SensorExitAfterSeenReturnsAtOnce(t *testing.T) {
+	run := t.TempDir()
+	const probe = "wardyn-sensor-probe-abc"
+	exited := make(chan struct{})
+	writeAfter(0, run, "export.log", probe)
+	go func() { time.Sleep(400 * time.Millisecond); close(exited) }()
+	began := time.Now()
+	got := probeUntil(context.Background(), run, probe, began.Add(time.Second), 30*time.Second, exited, func(context.Context) {})
+	if took := time.Since(began); got != sensorNotDelivered || took > 3*time.Second {
+		t.Fatalf("reason %q after %s, want not_delivered soon after the sensor exited", got, took)
+	}
 }
 
 func TestProbeUntil_DelayedObserverMissesFirstExec(t *testing.T) {
@@ -202,7 +257,7 @@ func TestProbeUntil_SensorExitDuringProbe(t *testing.T) {
 func TestProbe_RealShellBoundedByDeadline(t *testing.T) {
 	sp := &sensorProcs{exited: make(chan struct{})}
 	began := time.Now()
-	got := sp.probe(t.TempDir(), "sleep 30; wardyn-sensor-probe-x", time.Now().Add(1500*time.Millisecond))
+	got := sp.probe(t.TempDir(), "sleep 30; wardyn-sensor-probe-x", time.Now().Add(1500*time.Millisecond), sensorDeliverAfterSeen)
 	if took := time.Since(began); got != sensorProbeNotSeen || took > 5*time.Second {
 		t.Fatalf("answer %q after %s", got, took)
 	}
