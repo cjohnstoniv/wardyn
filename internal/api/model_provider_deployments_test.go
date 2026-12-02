@@ -16,6 +16,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
+	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -398,6 +399,7 @@ func TestProviderDeploymentsNeedARunnerThatCarriesTheSetting(t *testing.T) {
 	connect := func(t *testing.T, caps runnerwire.Caps) (*remote.Substrate, *callCountingTransport) {
 		t.Helper()
 		caps.Version = "test"
+		caps.Support = substrate.ClassSupport{Classes: []types.ConfinementClass{types.CC1}} // a create is judged on the runner's class first
 		data, err := json.Marshal(caps)
 		if err != nil {
 			t.Fatal(err)
