@@ -112,16 +112,23 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	block := normalizeModelProviders(&body)
 	ctx := r.Context()
 	// The private-endpoint advisory reads the stored InternalHosts, which this door's body does not carry.
+	// The stored providers say which extra headers this save leaves as stored (they keep the rule they passed
+	// when saved); a failed read leaves every provider on the current rule, and refuses the save only where
+	// the advisory needs it.
+	stored, storedErr := s.cfg.Store.GetSiteConfig(ctx)
 	var internalHosts []types.InternalHost
 	if hasAzureFoundry(block) {
-		stored, err := s.cfg.Store.GetSiteConfig(ctx)
-		if err != nil {
-			writeServerError(w, r, "get site config", err)
+		if storedErr != nil {
+			writeServerError(w, r, "get site config", storedErr)
 			return
 		}
 		internalHosts = stored.InternalHosts
 	}
-	warnings, err := validateModelProviders(block, s.providerWriteEnv(internalHosts))
+	env := s.providerWriteEnv(internalHosts)
+	if storedErr == nil {
+		env.StoredHeaders = unchangedProviderHeaders(block, stored.ModelProviders)
+	}
+	warnings, err := validateModelProviders(block, env)
 	if err != nil {
 		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
 		return

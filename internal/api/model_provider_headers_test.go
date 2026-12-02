@@ -265,3 +265,35 @@ func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnUnrelatedSave(t *testing
 		t.Fatal("a new provider with a Content_Type header was accepted")
 	}
 }
+
+// The same holds for the model-providers door: it hands validateModelProviders the stored providers' headers
+// the same way (unchangedProviderHeaders), so an edit to one provider is not refused for another's stored
+// extra header, while editing that provider's own headers is.
+func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnotherProviderEdit(t *testing.T) {
+	legacy := headerRow(provHdr("Content_Type", "text/plain"))
+	legacy.ID = "legacy"
+	other := headerRow(provHdr("X-Team", "a"))
+	other.ID, other.UID, other.Name, other.BaseURL = "other", "uid-other", "Other gateway", "https://other.corp.example"
+	stored := normalizeModelProviders(providerBlock(legacy, other))
+
+	// (a) the other provider is edited; the legacy one is carried as stored.
+	editedOther := other
+	editedOther.ExtraHeaders = []types.ProviderHeader{provHdr("X-Team", "b")}
+	next := normalizeModelProviders(providerBlock(legacy, editedOther))
+	env := providerWriteEnv{StoredHeaders: unchangedProviderHeaders(next, stored)}
+	if !env.StoredHeaders["legacy"] || env.StoredHeaders["other"] {
+		t.Fatalf("StoredHeaders = %v, want only the legacy provider", env.StoredHeaders)
+	}
+	if _, err := validateModelProviders(next, env); err != nil {
+		t.Fatalf("editing another provider was refused for a stored header: %v", err)
+	}
+
+	// (b) the legacy provider's own headers are edited: the current rule applies.
+	editedLegacy := legacy
+	editedLegacy.ExtraHeaders = []types.ProviderHeader{provHdr("Content_Type", "text/html")}
+	next = normalizeModelProviders(providerBlock(editedLegacy, other))
+	env = providerWriteEnv{StoredHeaders: unchangedProviderHeaders(next, stored)}
+	if _, err := validateModelProviders(next, env); err == nil || !strings.Contains(err.Error(), "Content_type") {
+		t.Fatalf("an edited Content_Type header = %v, want a refusal naming it", err)
+	}
+}
