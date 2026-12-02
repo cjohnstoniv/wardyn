@@ -21,8 +21,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -296,14 +296,33 @@ func (h *harness) idleScript() string {
 	return strings.ReplaceAll(s, "command -v update-ca-certificates", "false") // never touch the host's store
 }
 
-// startIdle starts the idle script in its own process group and kills the group at cleanup.
+// lockedBuffer is a buffer exec's copier goroutine can write while the test reads it: the idle script never exits on
+// its own, so its stderr is read while it runs.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// startIdle starts the idle script in its own process group and kills the group at cleanup. Its stderr is a
+// lockedBuffer.
 func (h *harness) startIdle(extra ...string) *exec.Cmd {
 	h.t.Helper()
 	cmd := exec.Command("sh", "-c", h.idleScript())
 	cmd.Env = h.envList(extra...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
+	cmd.Stderr = &lockedBuffer{}
 	if err := cmd.Start(); err != nil {
 		h.t.Fatal(err)
 	}
@@ -394,8 +413,7 @@ func idleOutcome(t *testing.T, mutate func(h *harness)) (*harness, string) {
 		mutate(h)
 	}
 	cmd := h.startIdle()
-	var errBuf *bytes.Buffer
-	errBuf, _ = cmd.Stderr.(*bytes.Buffer)
+	errBuf := cmd.Stderr.(*lockedBuffer)
 	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
 		if s := h.state(); strings.HasPrefix(s, "ok") || strings.HasPrefix(s, "failed") || strings.HasPrefix(s, "none") {
 			break
@@ -596,7 +614,7 @@ func TestAgentIdleScript_MalformedNonce(t *testing.T) {
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !exists(filepath.Join(h.dir, "ca-bundle.pem")); time.Sleep(20 * time.Millisecond) {
 	}
 	time.Sleep(200 * time.Millisecond)
-	errOut := cmd.Stderr.(*bytes.Buffer).String()
+	errOut := cmd.Stderr.(*lockedBuffer).String()
 	if exists(h.j) || strings.TrimSpace(h.ktLog()) != "" || strings.Count(errOut, "malformed") != 1 {
 		t.Errorf("j exists=%v keytool log %q stderr %q", exists(h.j), h.ktLog(), errOut)
 	}
@@ -857,14 +875,20 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 		})
 	}
 	t.Run("idle-sets-the-variable", func(t *testing.T) {
-		for _, f := range []string{"common/agent-run-stub", "aws-sso/agent-run", "codex-cli/agent-run", "claude-code/agent-run"} {
+		// The images with a held seed adopt it on the line right after the source line (TestHeldSeed_EveryAgentRunAdopts),
+		// so their case line follows that one. aws-sso has no --revive mode, so its line names --idle alone.
+		const src, seed = "source /usr/local/bin/agent-run-lib.sh\n", "held_seed_adopt\n"
+		const both, idle = `case "${1:-}" in --idle|--revive) WARDYN_JAVA_BUILDER=1;; esac` + "\n", `case "${1:-}" in --idle) WARDYN_JAVA_BUILDER=1;; esac` + "\n"
+		for f, want := range map[string]string{
+			"common/agent-run-stub": src + seed + both, "codex-cli/agent-run": src + seed + both, "claude-code/agent-run": src + seed + both,
+			"aws-sso/agent-run": src + idle,
+		} {
 			b, err := os.ReadFile(repoFile(t, "deploy/images/"+f))
 			if err != nil {
 				t.Fatal(err)
 			}
-			re := regexp.MustCompile(`source /usr/local/bin/agent-run-lib\.sh\ncase "\$\{1:-\}" in --idle\|--revive\) WARDYN_JAVA_BUILDER=1;; esac\n`)
-			if len(re.FindAll(b, -1)) != 1 {
-				t.Errorf("%s: the one case line right after the source line is missing", f)
+			if strings.Count(string(b), want) != 1 || strings.Count(string(b), "WARDYN_JAVA_BUILDER=1") != 1 {
+				t.Errorf("%s: want the one case line, after the source line (and held_seed_adopt where the image has one): %q", f, want)
 			}
 		}
 	})
