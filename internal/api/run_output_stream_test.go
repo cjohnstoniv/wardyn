@@ -43,11 +43,22 @@ type outputStreamConn struct {
 // openOutputStream opens GET /runs/{id}/output/stream as cookie's reader; the status is the answer's.
 func openOutputStream(t *testing.T, ctx context.Context, base string, id uuid.UUID, cookie *http.Cookie, lastEventID, query string) (*outputStreamConn, int) {
 	t.Helper()
+	return openOutputStreamAs(t, ctx, base, id, func(r *http.Request) { r.AddCookie(cookie) }, lastEventID, query)
+}
+
+// bearerAuth authenticates a request with token.
+func streamBearer(token string) func(*http.Request) {
+	return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
+}
+
+// openOutputStreamAs is openOutputStream for any caller: auth authenticates the request.
+func openOutputStreamAs(t *testing.T, ctx context.Context, base string, id uuid.UUID, auth func(*http.Request), lastEventID, query string) (*outputStreamConn, int) {
+	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/runs/"+id.String()+"/output/stream"+query, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.AddCookie(cookie)
+	auth(req)
 	if lastEventID != "" {
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}
@@ -57,6 +68,19 @@ func openOutputStream(t *testing.T, ctx context.Context, base string, id uuid.UU
 	}
 	t.Cleanup(func() { resp.Body.Close() })
 	return &outputStreamConn{t: t, resp: resp, sc: bufio.NewScanner(resp.Body)}, resp.StatusCode
+}
+
+// drain reads every event until the server closes the stream.
+func (c *outputStreamConn) drain() []outFrame {
+	c.t.Helper()
+	var out []outFrame
+	for {
+		f, ok := c.next()
+		if !ok {
+			return out
+		}
+		out = append(out, f)
+	}
 }
 
 // next reads one event, skipping comments and the retry line. ok is false once the server closed the stream.
@@ -112,8 +136,14 @@ func (f outFrame) end(t *testing.T) outEnd {
 
 func streamFixture(t *testing.T, state types.RunState) (*Server, uuid.UUID, *httptest.Server, *http.Cookie, func(...string)) {
 	t.Helper()
+	return streamFixtureWith(t, state)
+}
+
+// streamFixtureWith is streamFixture on a server shaped by shape.
+func streamFixtureWith(t *testing.T, state types.RunState, shape ...func(*Config)) (*Server, uuid.UUID, *httptest.Server, *http.Cookie, func(...string)) {
+	t.Helper()
 	streamTimers(t)
-	srv, _, seed := runOutputServer(t)
+	srv, _, seed := runOutputServer(t, shape...)
 	id := seed(types.AgentRun{State: state})
 	w := srv.openExecOutput(types.AgentRun{ID: id}, false)
 	ts := httptest.NewServer(panicFails(t, srv.Handler()))
