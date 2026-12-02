@@ -36,7 +36,10 @@ var developmentVersion = version.Version + "+0123456789abc"
 func inputsRunner(t *testing.T, image string, ok func(string) bool, proxyCmd []string, fx *runInputsFixture) *boundRemoteRunner {
 	t.Helper()
 	fx.advertise = ok(image)
-	sub, err := docker.New(docker.Config{ProxyImage: image, ProxyCmd: proxyCmd, RunnerID: "conformance-runner",
+	// No RunnerID: a driver in runner mode refuses to start a proxy until it is given wardyn-runnerd's decision sink
+	// (runner_sink.go), and this test has no runnerd. The other remote conformance cases build theirs the same way,
+	// and the proxy-image predicate below is what makes this driver check the run's inputs image.
+	sub, err := docker.New(docker.Config{ProxyImage: image, ProxyCmd: proxyCmd,
 		InternalNetwork: remoteConformanceNetwork(t), RunInputsProxyOK: ok})
 	if err != nil {
 		t.Fatal(err)
