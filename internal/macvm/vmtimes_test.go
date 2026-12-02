@@ -186,13 +186,18 @@ func TestVMTimes_ClockStepIgnored(t *testing.T) {
 
 	clk.wall.Store(int64(-time.Hour)) // the wall clock steps back an hour, then the VM's time moves on
 	clk.mono.Store(int64(15 * time.Second))
-	back := waitVMTimes(t, r.dir, func(v macvm.VMTimes) bool { return v.HeldNS == int64(15*time.Second) })
+	// The two clocks are stored apart, so one write can read the new held time with the old wall time; wait for both.
+	back := waitVMTimes(t, r.dir, func(v macvm.VMTimes) bool {
+		return v.HeldNS == int64(15*time.Second) && before.WrittenAt-v.WrittenAt >= int64(time.Hour/time.Microsecond)-int64(time.Minute/time.Microsecond)
+	})
 	if got := before.WrittenAt - back.WrittenAt; got < int64(time.Hour/time.Microsecond)-int64(time.Minute/time.Microsecond) {
 		t.Fatalf("written_at did not follow the stepped wall clock: %d then %d", before.WrittenAt, back.WrittenAt)
 	}
 	clk.wall.Store(int64(24 * time.Hour)) // and a day ahead of the start
 	clk.mono.Store(int64(30 * time.Second))
-	fwd := waitVMTimes(t, r.dir, func(v macvm.VMTimes) bool { return v.HeldNS == int64(30*time.Second) })
+	fwd := waitVMTimes(t, r.dir, func(v macvm.VMTimes) bool {
+		return v.HeldNS == int64(30*time.Second) && v.WrittenAt-back.WrittenAt >= int64(23*time.Hour/time.Microsecond)
+	})
 	if fwd.WrittenAt-back.WrittenAt < int64((23 * time.Hour / time.Microsecond)) {
 		t.Fatalf("written_at did not follow the forward step: %d then %d", back.WrittenAt, fwd.WrittenAt)
 	}
