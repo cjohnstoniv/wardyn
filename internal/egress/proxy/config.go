@@ -25,6 +25,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/ipguard"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -455,12 +456,33 @@ type Config struct {
 	// Outage is the run's outage terms (#4082): how long the proxy keeps serving without reaching the control plane,
 	// and whether it then ends instead of pausing. Absent for the default terms: one hour, not strict.
 	Outage *OutageConfig `json:"outage,omitempty"`
+	// Trace is a traced run's trace context: the run's trace id, from which the proxy derives the run
+	// span (tracectx.RunSpanID), and whether the run may export its own spans through the proxy. Nil, and no key, for
+	// an untraced run, so an older proxy never sees it; an older proxy refuses a config that carries it.
+	Trace *TraceConfig `json:"trace,omitempty"`
+}
+
+// TraceConfig is Config.Trace.
+type TraceConfig struct {
+	TraceID     string `json:"trace_id"`
+	ExportSpans bool   `json:"export_spans,omitempty"` // serve POST /wardyn/v1/otlp/v1/traces
 }
 
 // OutageConfig is Config.Outage.
 type OutageConfig struct {
 	AllowanceS int64 `json:"allowance_s"`
 	Strict     bool  `json:"strict,omitempty"`
+}
+
+// validateRunTerms refuses outage terms outside their range and a trace id that is not 32 lowercase hex digits.
+func (c *Config) validateRunTerms() error {
+	switch {
+	case c.Outage != nil && (c.Outage.AllowanceS < 30*60 || c.Outage.AllowanceS > 24*60*60):
+		return fmt.Errorf("outage.allowance_s %d is outside 1800 to 86400", c.Outage.AllowanceS)
+	case c.Trace != nil && !tracectx.ValidTraceID(c.Trace.TraceID):
+		return errors.New("trace.trace_id is not 32 lowercase hex digits")
+	}
+	return nil
 }
 
 // MCPServerConfig is one MCP server on the broker route: remote (URL) or in its own sandbox (Relay).
@@ -543,9 +565,10 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	c := raw.Config
+	if err := c.validateRunTerms(); err != nil {
+		return nil, err
+	}
 	switch {
-	case c.Outage != nil && (c.Outage.AllowanceS < 30*60 || c.Outage.AllowanceS > 24*60*60):
-		return nil, fmt.Errorf("outage.allowance_s %d is outside 1800 to 86400", c.Outage.AllowanceS)
 	case len(raw.LegacyADOGrants) > 1:
 		return nil, fmt.Errorf("config: ado_grants carries %d grants; a sidecar holds one Azure DevOps grant", len(raw.LegacyADOGrants))
 	case len(raw.LegacyADOGrants) == 1 && c.ADOGrant != nil:

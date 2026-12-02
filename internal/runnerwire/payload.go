@@ -305,6 +305,10 @@ const (
 	// runner's proxy has no such route and the run would start without its inputs, so such a runner is refused
 	// a run that has inputs.
 	ProxySettingRunInputs = "run_inputs"
+	// ProxySettingTrace is trace, a traced run's trace context. Dropped by an older runner, the run's proxy stamps no
+	// trace context and writes no span id, and the run's trace silently misses the run's calls. A runner names it only
+	// when its run proxies' image knows the key: a proxy image older than the key refuses the whole config.
+	ProxySettingTrace = "trace"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -336,6 +340,7 @@ var ProxySettings = []string{
 	ProxySettingInjectionPathPrefixes,
 	ProxySettingInferencePaths,
 	ProxySettingRunInputs,
+	ProxySettingTrace,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -355,7 +360,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.EgressCandidate != nil,
 		len(pc.ProviderModels) != 0,
 		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 }),
-		len(pc.InferencePaths) != 0, pc.RunInputs} {
+		len(pc.InferencePaths) != 0, pc.RunInputs,
+		pc.Trace != nil} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

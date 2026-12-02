@@ -302,6 +302,8 @@ type ProxyConfig struct {
 	NoNetwork bool `json:"no_network,omitempty"`
 	// Outage is the run's outage terms (#4082); nil for the default ones, so an older proxy never sees the key.
 	Outage *proxy.OutageConfig `json:"outage,omitempty"`
+	// Trace is proxy.Config.Trace: set only for a traced run, so an older proxy never sees the key.
+	Trace *proxy.TraceConfig `json:"trace,omitempty"`
 }
 
 // InjectionGrant pairs an api_key grant with its proxy-side injection rule (never the secret value).

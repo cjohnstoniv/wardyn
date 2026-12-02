@@ -57,6 +57,9 @@ type OTLPConfig struct {
 	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
 	Redact   *RedactConfig `json:"redact,omitempty"`
 	redactor *redactor
+	// SandboxTraces, when true, lets a traced run export its own spans through its proxy: wardynd checks each export
+	// and posts its own re-encoding to <endpoint>/v1/traces with this sink's bearer_token and headers. Needs Traces.
+	SandboxTraces bool `json:"sandbox_traces,omitempty"`
 }
 
 func (c OTLPConfig) withDefaults() OTLPConfig {
@@ -103,6 +106,9 @@ func (c OTLPConfig) validate() (target string, interval, base, timeout time.Dura
 	}
 	if err := c.validateHeaders(); err != nil {
 		return "", 0, 0, 0, err
+	}
+	if c.SandboxTraces && !c.Traces {
+		return "", 0, 0, 0, fmt.Errorf("sinks.otlp: sandbox_traces needs traces: true")
 	}
 	interval, err = time.ParseDuration(c.FlushInterval)
 	if err != nil {

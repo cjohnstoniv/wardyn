@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"strings"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -28,6 +30,18 @@ func releaseProxyImage() string { return runner.ReleaseProxyImage(buildVersion()
 
 // runInputsProxyImage reports whether image is exactly this build's published proxy image (runner.RunInputsProxyImage).
 func runInputsProxyImage(image string) bool { return runner.RunInputsProxyImage(buildVersion(), image) }
+
+// traceProxyImage reports whether image is a published release proxy image that loads the trace key: exactly
+// the release repository, a release tag no older than this runner's own release, and no digest. The key is in
+// this runner's release, and a later release's proxy loads every key an earlier one did (removing one changes
+// the config-keys golden, a reviewed change). A mirror, a digest pin, a custom repository, an older release and a
+// development build of this runner never qualify, whatever the image holds.
+func traceProxyImage(image string) bool {
+	own := buildVersion()
+	tag, ok := strings.CutPrefix(image, releaseProxyRepo+":")
+	return ok && releaseVersion.MatchString(own) && releaseVersion.MatchString(tag) &&
+		semver.Compare("v"+tag, "v"+own) >= 0
+}
 
 // proxyImageGiven is whether the proxy image was named for serve outside the environment: on the command
 // line, in a managed profile (which an administrator pushed on purpose) or in runnerd.json.

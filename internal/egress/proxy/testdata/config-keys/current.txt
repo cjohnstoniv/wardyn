@@ -302,6 +302,9 @@ runner_local_models
 scrub_responses
 self_lapse
 signin_listen
+trace
+trace.export_spans
+trace.trace_id
 trusted_ca_pem
 unattended
 upstream_proxy_no_proxy
