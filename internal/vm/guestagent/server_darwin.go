@@ -421,10 +421,27 @@ func (s *Server) path(p string) string { return filepath.Join(cmp.Or(s.Root, "/"
 func (s *Server) buildCA(files []File) error {
 	for _, f := range files {
 		if f.Path == MacCABundlePath {
-			return writeCAFull(s.path(MacSystemRoots), f.Content, s.path(MacCAFullPath))
+			b, err := caFullBundle(s.path(MacSystemRoots), f.Content)
+			if err != nil {
+				return err
+			}
+			return s.writePinned(MacCAFullPath, 0o644, func(fh *os.File) error {
+				_, err := fh.Write(b)
+				return err
+			})
 		}
 	}
 	return nil
+}
+
+// writePinned writes the guest path p, root's, with mode perm, through descriptors: no link on p's parents
+// redirects it (writePinned, pinnedDir). Under Root the walk starts at Root; otherwise at "/", with a leading
+// /etc, /var or /tmp spelled through /private.
+func (s *Server) writePinned(p string, perm os.FileMode, fill func(*os.File) error) error {
+	if s.Root != "" {
+		return writePinned(s.Root, p, perm, fill)
+	}
+	return writePinned("/", resolveSystemLinks(p), perm, fill)
 }
 
 // initDesktop sets the run's VNC password (pw, from Init), adds the agent account to Screen Sharing's access list
@@ -573,33 +590,15 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	dst := s.path(f.Path)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	tmp := dst + ".wardyn-tmp"
-	_ = os.Remove(tmp)
-	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = fh.Write(f.Content)
-	if err == nil && f.AgentOwned && s.Cred != nil {
-		err = fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
-	}
-	if err == nil {
-		err = fh.Chmod(f.Mode.Perm())
-	}
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, dst)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return s.writePinned(f.Path, f.Mode.Perm(), func(fh *os.File) error {
+		if _, err := fh.Write(f.Content); err != nil {
+			return err
+		}
+		if f.AgentOwned && s.Cred != nil {
+			return fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
+		}
+		return nil
+	})
 }
 
 func (s *Server) command(er ExecRequest) (*exec.Cmd, error) {

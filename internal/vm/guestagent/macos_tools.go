@@ -560,10 +560,6 @@ func replaceFile(dst string, perm os.FileMode, fill func(*os.File) error) error 
 // replaceFileOutside is replaceFile that also refuses, with ErrItemDest, a dst that is, or whose walk
 // passes through, an existing path of refused, by its inode however dst spells it.
 func replaceFileOutside(dst string, perm os.FileMode, refused []string, fill func(*os.File) error) (err error) {
-	var r [8]byte
-	if _, err := rand.Read(r[:]); err != nil {
-		return err
-	}
 	inodes := refusedInodes(refused)
 	dir, base := filepath.Dir(dst), filepath.Base(dst)
 	dirFD, err := walkDir(dst, dir, 0, inodes)
@@ -577,6 +573,17 @@ func replaceFileOutside(dst string, perm os.FileMode, refused []string, fill fun
 			return err
 		}
 	}
+	return replaceInDir(dirFD, dir, base, perm, fill)
+}
+
+// replaceInDir is the write of replaceFile on a directory already opened: the temp file is made in dirFD,
+// filled, fsynced and renamed to base in dirFD. dir only labels errors.
+func replaceInDir(dirFD int, dir, base string, perm os.FileMode, fill func(*os.File) error) (err error) {
+	var r [8]byte
+	if _, err := rand.Read(r[:]); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, base)
 	tmp := "." + base + ".wardyn-" + hex.EncodeToString(r[:])
 	fd, err := unix.Openat(dirFD, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(perm.Perm()))
 	if err != nil {
