@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,17 +22,19 @@ import (
 
 // sinkResourceRow is the data of an audit.sink_resource.set row.
 type sinkResourceRow struct {
-	Sink               string            `json:"sink"`
-	ReplicaID          string            `json:"replica_id"`
-	ReplicaHost        string            `json:"replica_host,omitempty"`
-	Instance           string            `json:"instance,omitempty"`
-	ServiceName        string            `json:"service_name"`
-	ResourceAttributes map[string]string `json:"resource_attributes"`
+	Sink        string `json:"sink"`
+	ReplicaID   string `json:"replica_id"`
+	ReplicaHost string `json:"replica_host,omitempty"`
+	Instance    string `json:"instance,omitempty"`
+	ServiceName string `json:"service_name"`
+	// ResourceAttributeKeys are the attribute names only, sorted: a value can be a host or node label that no
+	// redaction class or host-detail rule would see under a nested key.
+	ResourceAttributeKeys []string `json:"resource_attribute_keys"`
 }
 
 // recordSinkResource writes one audit.sink_resource.set row when the otlp sink sets service_name or
 // resource_attributes: the resource the replica named by holder (replica_host and replica_id) sends on its logs and spans, as this boot
-// configured it. A boot that sets neither writes no row, and a boot can still fail after the row is written, so the
+// configured it: the service name and the attribute names, never the attribute values. A boot that sets neither writes no row, and a boot can still fail after the row is written, so the
 // rows are not a continuous serving history.
 func recordSinkResource(ctx context.Context, sinksJSON, holder string, rec audit.Recorder) error {
 	name, attrs, set, err := sinks.OTLPResource([]byte(sinksJSON))
@@ -40,8 +44,9 @@ func recordSinkResource(ctx context.Context, sinksJSON, holder string, rec audit
 	if !set {
 		return nil
 	}
-	if attrs == nil {
-		attrs = map[string]string{}
+	keys := slices.Sorted(maps.Keys(attrs)) // nil attrs gives an empty, non-nil list
+	if keys == nil {
+		keys = []string{}
 	}
 	// holder is "<host name>/<per-process id>"; the host name sits under its own key so the hostname redaction
 	// class and the host-detail projection see it.
@@ -49,7 +54,7 @@ func recordSinkResource(ctx context.Context, sinksJSON, holder string, rec audit
 	if i := strings.LastIndex(holder, "/"); i >= 0 {
 		host, id = holder[:i], holder[i+1:]
 	}
-	b, err := json.Marshal(sinkResourceRow{Sink: "otlp", ReplicaID: id, ReplicaHost: host, Instance: sinks.Source, ServiceName: name, ResourceAttributes: attrs})
+	b, err := json.Marshal(sinkResourceRow{Sink: "otlp", ReplicaID: id, ReplicaHost: host, Instance: sinks.Source, ServiceName: name, ResourceAttributeKeys: keys})
 	if err != nil {
 		return fmt.Errorf("audit sink resource: %w", err)
 	}

@@ -35,7 +35,7 @@ func TestRecordSinkResource_WritesOneRow(t *testing.T) {
 		ev.Target != "audit_sinks" || ev.Outcome != "success" {
 		t.Fatalf("row = %+v after %d calls", ev, rec.calls)
 	}
-	const want = `{"sink":"otlp","replica_id":"0f0e0000","replica_host":"host-a","instance":"prod-us-east","service_name":"agents-staging","resource_attributes":{"deployment.environment.name":"staging"}}`
+	const want = `{"sink":"otlp","replica_id":"0f0e0000","replica_host":"host-a","instance":"prod-us-east","service_name":"agents-staging","resource_attribute_keys":["deployment.environment.name"]}`
 	if string(ev.Data) != want {
 		t.Errorf("data = %s\nwant   %s", ev.Data, want)
 	}
@@ -72,15 +72,15 @@ func TestRecordSinkResource_NoRowWhenUnset(t *testing.T) {
 }
 
 // Not t.Parallel(): sinks.Source is process-global.
-func TestRecordSinkResource_EmptyMapNotNull(t *testing.T) {
+func TestRecordSinkResource_EmptyKeysNotNull(t *testing.T) {
 	withAuditSource(t, "")
 	rec := &fakeAuditRecorder{}
 	cfg := `{"otlp":{"endpoint":"https://o.example.com","service_name":"agents-staging"}}`
 	if err := recordSinkResource(context.Background(), cfg, "host-a/aaaa", rec); err != nil || rec.calls != 1 {
 		t.Fatalf("%d rows, %v", rec.calls, err)
 	}
-	if !strings.Contains(string(rec.last.Data), `"resource_attributes":{}`) {
-		t.Errorf("data = %s, want resource_attributes {}", rec.last.Data)
+	if !strings.Contains(string(rec.last.Data), `"resource_attribute_keys":[]`) {
+		t.Errorf("data = %s, want resource_attribute_keys []", rec.last.Data)
 	}
 }
 
@@ -109,5 +109,41 @@ func TestRecordSinkResource_HostnameClassRedactsTheHost(t *testing.T) {
 	}
 	if strings.Contains(string(b), "host-a") || !strings.Contains(string(b), "0f0e0000") {
 		t.Errorf("exported row = %s, want the host name gone and the replica id kept", b)
+	}
+}
+
+// A host or node label in resource_attributes is a free-form value under a key no redaction class or host-detail
+// rule names, so the row carries the attribute names only: the value reaches neither a reader below the
+// super-admin tier nor another sink, while replica_id and a non-host key behave as designed.
+// Not t.Parallel(): sinks.Source is process-global.
+func TestRecordSinkResource_RowNeverCarriesAttributeValues(t *testing.T) {
+	withAuditSource(t, "")
+	const hostValue = "HOSTMARK-node-7.corp.example"
+	cfg := `{"otlp":{"endpoint":"https://o.example.com","resource_attributes":{"host.name":"` + hostValue + `","k8s.node.name":"` + hostValue + `","deployment.environment.name":"staging"}}}`
+	rec := &fakeAuditRecorder{}
+	if err := recordSinkResource(context.Background(), cfg, "host-a/0f0e0000", rec); err != nil || rec.calls != 1 {
+		t.Fatalf("%d rows, %v", rec.calls, err)
+	}
+	if strings.Contains(string(rec.last.Data), "HOSTMARK") || strings.Contains(string(rec.last.Data), "staging") {
+		t.Errorf("the row carries an attribute value: %s", rec.last.Data)
+	}
+	const want = `"resource_attribute_keys":["deployment.environment.name","host.name","k8s.node.name"]`
+	if !strings.Contains(string(rec.last.Data), want) || !strings.Contains(string(rec.last.Data), `"replica_id":"0f0e0000"`) {
+		t.Errorf("data = %s, want the sorted keys and replica_id", rec.last.Data)
+	}
+	path := filepath.Join(t.TempDir(), "audit.log")
+	got, err := sinks.ParseSinks([]byte(`{"file":{"path":"` + path + `","redact":{"drop":["hostname"]}}}`))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ParseSinks: %v, %v", got, err)
+	}
+	if err := got[0].Emit(context.Background(), rec.last); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := got[0].(interface{ Close() error }); ok {
+		_ = c.Close()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(b), "HOSTMARK") || strings.Contains(string(b), "host-a") || !strings.Contains(string(b), "0f0e0000") {
+		t.Errorf("exported row = %s (%v)", b, err)
 	}
 }

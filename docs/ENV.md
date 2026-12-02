@@ -2630,7 +2630,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A traced run's rows carry `trace_id` on their way to every sink, and its spans add the attributes in [monitoring](operations/monitoring.md#call-spans).
 - A `resource_attributes` key is letters, digits, `_` and `-` in `.`-separated segments, starting with a letter, up to 128 bytes. A value is 1 to 256 bytes of UTF-8 with no control characters.
 - `service.name` (use `service_name`), `service.instance.id` (set by `WARDYN_AUDIT_SOURCE`) and keys starting with `wardyn.` are refused, in any case.
-- Invalid UTF-8 or an unpaired `\u` surrogate escape in `service_name`, a key or a value fails boot; it is never replaced. A value that is not a string fails boot. A key given twice keeps its last value.
+- Invalid UTF-8 or an unpaired `\u` surrogate escape in `service_name`, a key or a value fails boot; it is never replaced. A value that is not a string fails boot. `service_name` and `resource_attributes` match without case, and a repeat of either fails boot. Attribute keys are case-sensitive: `a` and `A` are distinct, and a repeated `a` fails boot.
 - These two fields play the part of `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`. wardynd does not read those variables, so a value a platform puts in the pod's environment does not change what the sink sends.
 - A traced run's own spans relayed through Wardyn (`sandbox_traces`) keep the app's resource; see [monitoring](operations/monitoring.md#resource-trace-ids-and-samplers).
 
