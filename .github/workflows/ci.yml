@@ -3999,8 +3999,10 @@ jobs:
           since="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
           gh workflow run nightly.yml --ref "$HEAD_REF" -f scope=candidate -f publish="$publish" -f dispatch_id="$DISPATCH_ID"
           id=
+          # No --branch: GitHub's branch-filtered list can leave out a run still queued for a runner. The head sha and
+          # the dispatch id below pin the run.
           for _ in $(seq 40); do
-            id="$(gh run list --workflow nightly.yml --branch "$HEAD_REF" --event workflow_dispatch --limit 20 \
+            id="$(gh run list --workflow nightly.yml --event workflow_dispatch --limit 50 \
               --json databaseId,headSha,createdAt,displayTitle | ./scripts/ci-pick-dispatched-run.sh "$HEAD_SHA" "$since" "$DISPATCH_ID")"
             [ -z "$id" ] || break
             sleep 15
