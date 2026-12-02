@@ -130,3 +130,33 @@ func TestAgentPod_JavaStateVolume(t *testing.T) {
 		t.Errorf("exec.go no longer copies the main container's mounts and env onto the ephemeral container (%v)", err)
 	}
 }
+
+// A revive admits a new pod, so /tmp (and the Java state directory) is empty at every start; that holds only
+// while the agent pod, the imported pod and the Sandbox template never restart a container in place.
+func TestAgentPod_NeverRestarts(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	installProxyIPReactor(t, cs, "10.244.0.9")
+	installAgentRunningReactor(t, cs)
+	sb, err := d.CreateSandbox(context.Background(), testSandboxSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	pod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := agentSandboxObject(pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "wardyn-run", UID: "svc-uid"}, Spec: corev1.ServiceSpec{ClusterIP: "10.96.0.9"}}
+	imported, err := (&keepDriver{Driver: d}).importedAgentPod(testSandboxSpec(), importPlan{ns: testNamespace}, svc)
+	if err != nil {
+		t.Fatalf("importedAgentPod: %v", err)
+	}
+	for name, p := range map[string]*corev1.Pod{"agent pod": pod, "move-import pod": imported, "Sandbox podTemplate": podTemplateOf(t, obj)} {
+		if p.Spec.RestartPolicy != corev1.RestartPolicyNever {
+			t.Errorf("%s: RestartPolicy = %q, want Never", name, p.Spec.RestartPolicy)
+		}
+	}
+}

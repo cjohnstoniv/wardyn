@@ -462,6 +462,62 @@ func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 
 const linkNotice = "link or not this user's"
 
+// ShPrepare works only inside $j: a stand-in /tmp holds Wardyn's stale names in $j (including links that point
+// out of it) beside siblings, and only those names go. $j stays, and nothing outside it changes.
+func TestShPrepare_OnlyTouchesJ(t *testing.T) {
+	for _, sh := range shells {
+		for _, withCA := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/ca=%v", sh, withCA), func(t *testing.T) {
+				tmp := t.TempDir()
+				j := filepath.Join(tmp, "wardyn-java")
+				outsideFile := filepath.Join(tmp, "outside.txt")
+				outsideDir := filepath.Join(tmp, "outdir")
+				mustWrite(t, outsideFile, "keep")
+				mustWrite(t, filepath.Join(outsideDir, "f"), "f")
+				mustWrite(t, filepath.Join(tmp, "wardyn", "ca-bundle.pem"), "pem")
+				mustWrite(t, filepath.Join(tmp, "wardyn-java2", "state"), "ok r0.c QUJD\n")
+				mustWrite(t, filepath.Join(tmp, "other.txt"), "other")
+				mustWrite(t, filepath.Join(j, "state"), "ok r0.c QUJD\n")
+				mustWrite(t, filepath.Join(j, "truststore.p12"), "stale")
+				mustWrite(t, filepath.Join(j, ".build.old", "src.out"), "s")
+				mustLink(t, outsideFile, filepath.Join(j, ".state"))
+				mustLink(t, outsideDir, filepath.Join(j, ".lock.link"))
+				mustLink(t, outsideDir, filepath.Join(j, ".build.link"))
+				mustWrite(t, filepath.Join(j, "unrelated.txt"), "u")
+				before := snapshot(t, tmp)
+				run(t, sh, "j="+j+"\n"+ShPrepare+ShBuild, prepEnv(withCA))
+				after := snapshot(t, tmp)
+				if fi, err := os.Lstat(j); err != nil || !fi.IsDir() {
+					t.Fatalf("$j is not a directory afterwards: %v", err)
+				}
+				for _, gone := range []string{"truststore.p12", ".build.old", ".state", ".lock.link", ".build.link"} {
+					if exists(filepath.Join(j, gone)) {
+						t.Errorf("%s survived in $j", gone)
+					}
+				}
+				if !exists(filepath.Join(j, "unrelated.txt")) {
+					t.Error("an unrelated child of $j was removed")
+				}
+				for p, v := range before {
+					if rel, _ := filepath.Rel(j, p); rel != ".." && !strings.HasPrefix(rel, "..") {
+						continue // inside $j
+					}
+					if after[p] != v {
+						t.Errorf("outside $j, %s changed: %s => %s", p, v, after[p])
+					}
+				}
+				for p, v := range after {
+					if rel, _ := filepath.Rel(j, p); strings.HasPrefix(rel, "..") {
+						if _, ok := before[p]; !ok {
+							t.Errorf("outside $j, new path %s: %s", p, v)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestShPrepare_KeepsUnrelatedData(t *testing.T) {
 	for _, sh := range shells {
 		for _, withCA := range []bool{true, false} {
