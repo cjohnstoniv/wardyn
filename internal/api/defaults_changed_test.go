@@ -181,7 +181,8 @@ func TestDefaultChanges_ReleaseWindow(t *testing.T) {
 	}
 	all := upgradeEstate{
 		CustomComponentOpen: true, RunMaxAge: time.Hour, SelfHostRestricted: true, AWSSSOProxyInject: true, ClaimedPersonal: 1, RecordingStoreOn: true,
-		Site: types.SiteConfig{InternalHosts: []types.InternalHost{{HostSuffix: "corp.internal"}}, ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{ID: "aws", Kind: types.ModelProviderBedrockSSO}}}},
+		JavaTrustOff: true, // the one entry that applies unless switched off; these releases predate it
+		Site:         types.SiteConfig{InternalHosts: []types.InternalHost{{HostSuffix: "corp.internal"}}, ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{ID: "aws", Kind: types.ModelProviderBedrockSSO}}}},
 	}
 	names := func(ds []defaultChange) (out []string) {
 		for _, d := range ds {
@@ -370,8 +371,8 @@ func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
 // defaults shipped in 0.9.3-rc.2, so an estate on rc.2 is not told again at rc.3 or at 0.9.3, and one
 // coming from 0.9.2 is told both.
 func TestDefaultChanges_CandidateLabels(t *testing.T) {
-	storeOn := upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true}
-	storeOff := upgradeEstate{ClaimedPersonal: 1}
+	storeOn := upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true, JavaTrustOff: true} // the Java trust entry applies unless switched off
+	storeOff := upgradeEstate{ClaimedPersonal: 1, JavaTrustOff: true}
 	shown := func(prev, current string) (out []string) {
 		p, ok := previousRelease(store.UpgradeOrigin{Recorded: true, Previous: prev}, current)
 		if !ok {
