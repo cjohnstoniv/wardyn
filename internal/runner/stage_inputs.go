@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
 	"strconv"
 	"sync"
 
@@ -21,6 +22,33 @@ const InputsMount = "/run/wardyn-inputs"
 // into it: the Docker and Kubernetes drivers, and no other. It is an allowlist, so a substrate that does not name
 // itself, or that is added later, takes no run with inputs until it is listed here.
 func SubstrateStagesInputs(name string) bool { return name == "docker" || name == "k8s" }
+
+// ReleaseVersion is a release (X.Y.Z) or a release candidate (X.Y.Z-rc.N). A development build's version carries
+// +<commit>, so it never matches. It is the same pattern as releaseTagRE in internal/runner/k8s (sandbox_release.go),
+// kept apart on purpose: change one and change the other. cmd/wardyn-runnerd's TestReleaseVersionTable and the same
+// table in internal/runner/k8s pin the pair.
+var ReleaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
+
+// ReleaseProxyRepo is where release proxy images are published.
+const ReleaseProxyRepo = "ghcr.io/cjohnstoniv/wardyn-proxy"
+
+// ReleaseProxyImage is the published proxy image built from the build version v, or "" for a development build, which
+// has no matching image.
+func ReleaseProxyImage(v string) string {
+	if ReleaseVersion.MatchString(v) {
+		return ReleaseProxyRepo + ":" + v
+	}
+	return ""
+}
+
+// RunInputsProxyImage reports whether image is exactly build v's published proxy image: the release repository, this
+// release's tag, and no digest. Only that image is known to serve run inputs; a mirror, a digest pin, a custom
+// repository or a development build is not, whatever its tag says. wardyn-runnerd decides with it, and the conformance
+// suite holds a candidate to it.
+func RunInputsProxyImage(v, image string) bool {
+	want := ReleaseProxyImage(v)
+	return want != "" && image == want
+}
 
 // StageInputsArgv is the one staging command: a POSIX sh script, the run's id and its input count. The org and a
 // runner both use it, and neither takes an argv from the other side.

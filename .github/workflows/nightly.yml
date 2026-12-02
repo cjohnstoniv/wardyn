@@ -746,6 +746,20 @@ jobs:
         run: docker build -f deploy/images/claude-code/Dockerfile -t wardyn/agent-claude-code:local .
       - name: Build conformance agent image (busybox + wardyn-rec — the recorded sandbox)
         run: make build-conformance-agent-image
+      # Run inputs' candidate positive (test/conformance TestRunInputsDockerThroughRemote): this job is a watched lane, so a
+      # release candidate runs it. The task image needs curl (Alpine, built here), and the proxy image built above is the
+      # candidate's own, named as wardynd's release gate names it (runner.RunInputsProxyImage), so the real proxy sidecar
+      # runs under the production predicate. Tagged here only; nothing is pushed. scripts/test-report.sh's docker floor
+      # requires the case to pass once the variable is set.
+      - name: Build the run inputs conformance agent image (Alpine + curl + wardyn-rec)
+        run: make build-conformance-inputs-image
+      - name: Name the candidate's proxy image for the run inputs positive
+        run: |
+          set -euo pipefail
+          v="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)"
+          [ -n "$v" ]
+          docker tag wardyn/wardyn-proxy:local "ghcr.io/cjohnstoniv/wardyn-proxy:${v}"
+          echo "WARDYN_TEST_RUN_INPUTS_PROXY_IMAGE=ghcr.io/cjohnstoniv/wardyn-proxy:${v}" >> "$GITHUB_ENV"
       # #703 (T-43): test/awsssofake.requireDockerBinary skips (not fails) every
       # test that needs wardyn/agent-aws-sso:local when the image is absent —
       # TestDeviceCodeLoginRealCLI here, and TestParseRealAWSCLICacheFile /

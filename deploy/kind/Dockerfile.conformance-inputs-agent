@@ -1,0 +1,9 @@
+# The run inputs conformance cases' agent image: the conformance agent's contents (a REAL wardyn-rec, an idle agent-run stub,
+# the agent user with its home folder) on Alpine, whose busybox carries sha256sum and stat and which gains curl. The staging
+# script (internal/runner/stage_inputs.go) needs /bin/sh, curl and sha256sum, and the busybox of Dockerfile.conformance-agent
+# has no curl. wardyn-rec is staged into the build context by the caller (make build-conformance-inputs-image).
+FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+RUN apk add --no-cache curl
+COPY wardyn-rec /usr/local/bin/wardyn-rec
+RUN printf '%s\n' '#!/bin/sh' '[ "$1" = --idle ] || exit 2' 'trap "exit 143" TERM' 'while :; do sleep 3600 & wait $!; done' > /usr/local/bin/agent-run && chmod 0755 /usr/local/bin/agent-run
+RUN echo 'agent:x:1000:1000::/home/agent:/bin/sh' >> /etc/passwd && echo 'agent:x:1000:' >> /etc/group && mkdir -p /home/agent && chown 1000:1000 /home/agent
