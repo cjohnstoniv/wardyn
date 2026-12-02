@@ -124,12 +124,21 @@ func (s *Server) servicePrewrappedStopCause(ctx context.Context, w servicePrewra
 		}
 		return cause
 	}
+	// A read that came back after the absolute deadline, or after the context ended, is stale whatever it says:
+	// a client that ignores its context may answer late, and only an answer inside the bound counts as live.
+	expired := func() bool {
+		d, _ := rctx.Deadline()
+		return !servicePrewrappedBeforeDeadline(time.Now(), d, rctx.Err())
+	}
 	live, err := ps.ServiceImageCheckLive(rctx, w.check, startBy)
 	if err != nil {
 		return unreadable("store_unreadable")
 	}
 	if !live {
 		return "revoked"
+	}
+	if expired() {
+		return "timeout"
 	}
 	if s.cfg.SessionRevocations == nil {
 		return "session_unreadable"
@@ -140,6 +149,9 @@ func (s *Server) servicePrewrappedStopCause(ctx context.Context, w servicePrewra
 	}
 	if status != oidc.SessionLive {
 		return "revoked"
+	}
+	if expired() {
+		return "timeout"
 	}
 	return ""
 }

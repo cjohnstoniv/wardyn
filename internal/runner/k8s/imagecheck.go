@@ -40,6 +40,9 @@ var (
 	// imageCheckNoNodeAfter is how long a pod may stay unschedulable before its architecture counts as having
 	// no node to check on (an autoscaler may still be adding one).
 	imageCheckNoNodeAfter = 2 * time.Minute
+	// imageCheckPodDeleteBound caps the early per-architecture pod delete after a verdict: it is best effort
+	// (the attempt's teardown or the reaper retries), so it never holds the check call open.
+	imageCheckPodDeleteBound = 10 * time.Second
 )
 
 const imageCheckContainerName = "check"
@@ -148,10 +151,25 @@ func (d *Driver) checkImageOnArch(ctx context.Context, attempt uuid.UUID, ref, a
 	// Early, per architecture; the attempt's teardown is what waits for every pod to be gone. Never a force
 	// delete (grace 0): that drops the pod from the API before the kubelet stops it, and the teardown's wait
 	// would then let the policy go while the container may still run (teardownByRunID's H3).
+	// Bounded: this delete is optional, so a stalled API call must not hold the attempt's check call (and, on the
+	// service path, its slot) open. The wait ends at the bound whatever the client does with its context; a
+	// delete that does not finish in time is left to the attempt's teardown or reap.
 	zero := int64(0)
-	if err := d.clientset.CoreV1().Pods(ns).Delete(context.WithoutCancel(ctx), podName, metav1.DeleteOptions{GracePeriodSeconds: runnerGrace(&zero)}); err != nil && !isNotFound(err) {
-		slog.DebugContext(ctx, "wardynd: k8s substrate: image check pod delete failed; the attempt's teardown retries",
-			slog.String("pod", podName), slog.Any("err", err))
+	dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), imageCheckPodDeleteBound)
+	defer dcancel()
+	deleted := make(chan error, 1)
+	go func() {
+		deleted <- d.clientset.CoreV1().Pods(ns).Delete(dctx, podName, metav1.DeleteOptions{GracePeriodSeconds: runnerGrace(&zero)})
+	}()
+	select {
+	case err := <-deleted:
+		if err != nil && !isNotFound(err) {
+			slog.DebugContext(ctx, "wardynd: k8s substrate: image check pod delete failed; the attempt's teardown retries",
+				slog.String("pod", podName), slog.Any("err", err))
+		}
+	case <-dctx.Done():
+		slog.DebugContext(ctx, "wardynd: k8s substrate: image check pod delete timed out; the attempt's teardown retries",
+			slog.String("pod", podName))
 	}
 	return v
 }

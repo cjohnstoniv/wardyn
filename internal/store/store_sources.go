@@ -457,11 +457,14 @@ func lockedImageCheckQ(ctx context.Context, tx Querier, id uuid.UUID, what strin
 	return out, nil
 }
 
-// LiveImageCheckAttempts returns the attempt IDs of prewrapped rows still checking within their deadline: the
-// orphan sweep spares the check pods carrying one of these, and reclaims every other check pod.
+// LiveImageCheckAttempts returns the attempt IDs of prewrapped rows still checking within their deadline, and every
+// attempt a service registration's work row still names (whatever its base-image row says now): the orphan sweep
+// spares the check pods and policies carrying one of these, and reclaims every other check object. A work row's
+// attempt belongs to the service check's own fenced reaper until that reaper releases the row.
 func (s PG) LiveImageCheckAttempts(ctx context.Context) (map[uuid.UUID]bool, error) {
 	ids, err := collect(ctx, s.Pool, "list", "live image check attempts",
-		`SELECT check_attempt FROM base_images WHERE check_status='checking' AND check_deadline > clock_timestamp()`,
+		`SELECT check_attempt FROM base_images WHERE check_status='checking' AND check_deadline > clock_timestamp()
+		 UNION SELECT attempt FROM service_image_check_work`,
 		nil, func(row pgx.Row) (uuid.UUID, error) {
 			var id uuid.UUID
 			return id, row.Scan(&id)

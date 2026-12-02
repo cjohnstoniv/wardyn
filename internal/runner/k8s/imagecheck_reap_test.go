@@ -326,3 +326,37 @@ func TestPrewrappedCheckNamespace(t *testing.T) {
 		t.Errorf("runner mode: PrewrappedCheckNamespace = %q, want \"\"", got)
 	}
 }
+
+// A check pod's early delete is best effort: one that stalls after the verdict must not hold the check call
+// (and with it the service path's slot) open, and the policy stays for the fenced reap.
+func TestCheckPrewrappedImageKeepingPolicy_StalledPodDeleteIsBounded(t *testing.T) {
+	old := imageCheckPodDeleteBound
+	imageCheckPodDeleteBound = 100 * time.Millisecond
+	t.Cleanup(func() { imageCheckPodDeleteBound = old })
+	d, cs := newTestDriver(t, Config{})
+	scriptImageCheckPods(t, cs, func(string) corev1.PodStatus { return terminated(0, "") })
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	cs.PrependReactor("delete", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if da, ok := action.(clienttesting.DeleteAction); ok && strings.HasPrefix(da.GetName(), "wardyn-imagecheck-") {
+			<-release
+		}
+		return false, nil, nil
+	})
+	attempt := uuid.New()
+	done := make(chan []runner.ImageArchVerdict, 1)
+	go func() { done <- d.CheckPrewrappedImageKeepingPolicy(context.Background(), attempt, checkRef) }()
+
+	select {
+	case got := <-done:
+		if len(got) != 2 || got[0].Code != runner.ImageCheckPassed || got[1].Code != runner.ImageCheckPassed {
+			t.Fatalf("verdicts = %+v, want both passed", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the check call stayed open on a stalled pod delete")
+	}
+	if _, pols := imageCheckObjectCounts(t, cs, testNamespace, attempt); pols != 1 {
+		t.Fatalf("%d polic(ies) left, want the attempt's one", pols)
+	}
+}

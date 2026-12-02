@@ -1935,3 +1935,57 @@ func TestPG_ServicePrewrapped_ReplicaGoneReapedElsewhere(t *testing.T) {
 	b2.rn.setStuck(a, cwNS, false)
 	e.workGone(t, a)
 }
+
+// cwSweepRunner is the substrate side of the general sandbox sweep: it asks isOrphan about each id it was given, as
+// the k8s driver does for every old policy-only or pod candidate, and records the answers.
+type cwSweepRunner struct {
+	*ctxPrewrapRunner
+	ids     []uuid.UUID
+	answers map[uuid.UUID]bool
+}
+
+func (r *cwSweepRunner) SweepOrphanedSandboxes(_ context.Context, _ time.Duration, isOrphan func(uuid.UUID) bool) (int, error) {
+	r.answers = map[uuid.UUID]bool{}
+	for _, id := range r.ids {
+		r.answers[id] = isOrphan(id)
+	}
+	return 0, nil
+}
+
+// The general boot and periodic sandbox sweep reserves every attempt a work row still names: whatever the base-image
+// row says (past its deadline, or gone), its policy and pods are the service reaper's until it releases the row. After
+// the release the same attempt is an orphan again, so late leftovers are still reclaimed.
+func TestPG_ServicePrewrapped_GeneralSweepSparesLedgerAttempts(t *testing.T) {
+	e := newCWEnv(t, cwTimes{})
+	expired := e.registerStore(t, 1, cwNS).check.Attempt // its row is past the check deadline
+	gone := e.registerStore(t, 2, cwNS).check
+	if _, err := e.pool.Exec(context.Background(), `UPDATE base_images SET check_deadline = clock_timestamp() - interval '1 second' WHERE check_attempt = $1`, expired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(context.Background(), `DELETE FROM base_images WHERE id = $1`, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	stranger := uuid.New() // an attempt no row of any kind names: a real orphan
+	sw := &cwSweepRunner{ctxPrewrapRunner: e.rn, ids: []uuid.UUID{expired, gone.Attempt, stranger}}
+	e.srv.cfg.Runner = sw
+
+	if err := e.srv.sweepOrphanedSandboxes(context.Background()); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	if sw.answers[expired] || sw.answers[gone.Attempt] || !sw.answers[stranger] {
+		t.Fatalf("isOrphan = %v (expired %s, row gone %s, stranger %s), want the two ledger attempts spared and the stranger an orphan",
+			sw.answers, expired, gone.Attempt, stranger)
+	}
+
+	for _, a := range []uuid.UUID{expired, gone.Attempt} {
+		if err := e.fs.PG.ReleaseServiceImageCheckWork(context.Background(), a); err != nil {
+			t.Fatalf("release %s: %v", a, err)
+		}
+	}
+	if err := e.srv.sweepOrphanedSandboxes(context.Background()); err != nil {
+		t.Fatalf("the sweep after the release: %v", err)
+	}
+	if !sw.answers[expired] || !sw.answers[gone.Attempt] || !sw.answers[stranger] {
+		t.Fatalf("isOrphan after the release = %v, want every attempt an orphan again", sw.answers)
+	}
+}

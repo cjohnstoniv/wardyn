@@ -397,9 +397,10 @@ func TestPG_RegisterServicePrewrapped_ProcessStopAfterCommit(t *testing.T) {
 		spwWant(t, what, err, store.ErrPrewrappedChecksBusy)
 	}
 	e.exec(`UPDATE base_images SET check_deadline = clock_timestamp() - interval '1 second' WHERE id = $1`, row.ID)
+	// The general sweep still spares the attempt: its work row is the service reaper's until it releases it.
 	live, err := e.st.LiveImageCheckAttempts(e.ctx)
-	if err != nil || live[row.Check.Attempt] {
-		t.Errorf("LiveImageCheckAttempts after the deadline = %v, %v; want the attempt omitted", live, err)
+	if err != nil || !live[row.Check.Attempt] {
+		t.Errorf("LiveImageCheckAttempts after the deadline = %v, %v; want the attempt kept while its work row stands", live, err)
 	}
 	busy("a registration while the first attempt's deadline has passed")
 	if _, err := e.st.ClaimImageCheck(e.ctx, row.ID, uuid.New()); err != nil {
@@ -873,8 +874,14 @@ func TestPG_EndServicePrewrappedChecks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if live[endedRow.Check.Attempt] || !live[controlRow.Check.Attempt] {
-				t.Errorf("live attempts = %v; want the ended one omitted and the other identity's kept", live)
+			if !live[endedRow.Check.Attempt] || !live[controlRow.Check.Attempt] {
+				t.Errorf("live attempts = %v; want both kept while their work rows stand", live)
+			}
+			if err := e.st.ReleaseServiceImageCheckWork(e.ctx, endedRow.Check.Attempt); err != nil {
+				t.Fatal(err)
+			}
+			if live, err = e.st.LiveImageCheckAttempts(e.ctx); err != nil || live[endedRow.Check.Attempt] || !live[controlRow.Check.Attempt] {
+				t.Errorf("live attempts after the release = %v, %v; want the released one omitted and the other kept", live, err)
 			}
 		})
 	}

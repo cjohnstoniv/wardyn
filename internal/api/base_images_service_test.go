@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -171,4 +173,64 @@ func TestServicePrewrappedBeforeDeadline(t *testing.T) {
 	if servicePrewrappedBeforeDeadline(time.Now(), deadline, context.Canceled) {
 		t.Error("an instant before the deadline with an error is true, want false")
 	}
+}
+
+// lateLiveStore answers the work row's liveness test true, but only after sleeping past delay and ignoring its context,
+// as a client that does not honour cancellation would.
+type lateLiveStore struct {
+	store.Store
+	store.ServicePrewrappedStore
+	delay time.Duration
+}
+
+func (l lateLiveStore) ServiceImageCheckLive(context.Context, store.ServiceImageCheck, time.Duration) (bool, error) {
+	time.Sleep(l.delay)
+	return true, nil
+}
+
+// lateLiveRevocations reports the session unrevoked after sleeping past delay, ignoring its context.
+type lateLiveRevocations struct {
+	oidc.SessionRevocations
+	delay time.Duration
+}
+
+func (l lateLiveRevocations) IsSessionRevoked(context.Context, string, string, time.Time) (bool, error) {
+	time.Sleep(l.delay)
+	return false, nil
+}
+
+// TestServicePrewrappedStopCause_LateLiveAnswerStops: a store read or a session read that answers live after the read
+// bound is a timeout, not a live check; the same reads inside the bound are live.
+func TestServicePrewrappedStopCause_LateLiveAnswerStops(t *testing.T) {
+	old := servicePrewrappedLiveRead
+	servicePrewrappedLiveRead = 150 * time.Millisecond
+	t.Cleanup(func() { servicePrewrappedLiveRead = old })
+	for _, tc := range []struct {
+		name            string
+		storeDelay, rev time.Duration
+		want            string
+	}{
+		{"both inside the bound", 0, 0, ""},
+		{"the store answers live after the bound", 400 * time.Millisecond, 0, "timeout"},
+		{"the session read answers live after the bound", 0, 400 * time.Millisecond, "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{cfg: Config{
+				Store:              lateLiveStore{delay: tc.storeDelay},
+				SessionRevocations: lateLiveRevocations{delay: tc.rev},
+			}}
+			got := s.servicePrewrappedStopCause(context.Background(), servicePrewrappedWork{sponsor: "sponsor"}, 0)
+			if got != tc.want {
+				t.Fatalf("stop cause = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	t.Run("the context ended before the answer", func(t *testing.T) {
+		s := &Server{cfg: Config{Store: lateLiveStore{}, SessionRevocations: lateLiveRevocations{}}}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if got := s.servicePrewrappedStopCause(ctx, servicePrewrappedWork{sponsor: "sponsor"}, 0); got != "timeout" {
+			t.Fatalf("stop cause = %q, want timeout", got)
+		}
+	})
 }
