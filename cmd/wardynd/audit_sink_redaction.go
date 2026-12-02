@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,9 @@ import (
 // the export redaction each sink on THIS replica applies from its start (never the key's secret). It is not a
 // fleet cutover, since other replicas may still send under other rules; sinkRedactionDigests is the fleet view.
 func recordSinkRedaction(ctx context.Context, sinksJSON string, rec audit.Recorder) error {
+	if strings.TrimSpace(sinksJSON) == "" {
+		return nil // WARDYN_AUDIT_SINKS unset: no sinks, so no redaction to record
+	}
 	red, keyID, err := sinks.Redactions([]byte(sinksJSON))
 	if err != nil {
 		return fmt.Errorf("audit sink redaction: %w", err)
