@@ -53,10 +53,11 @@ var issuersJava string
 var getJava string
 
 // javaTrustImages are the JDK images the Java trust store is built and read on, each pinned by the digest of its
-// index (read with an anonymous registry request, never the docker CLI). 8u302 is the oldest supported 8 update and
-// 11.0.12 the oldest supported 11 update.
+// index (read with an anonymous registry request, never the docker CLI). 8u342 (8u342-b07-jdk) is the oldest supported
+// 8 update: OpenJDK 8u342 is the first 8 update whose keytool honours the PKCS12 generation properties (JDK-8076190),
+// and the hosted matrix showed 8u302 declining. 11.0.12 is the oldest supported 11 update.
 var javaTrustImages = []struct{ name, ref string }{
-	{"8u302", "eclipse-temurin@sha256:ba207c700b801d4e6118a594f16f7fec0fe346cf66da10e58769cde92843a48d"},
+	{"8u342", "eclipse-temurin@sha256:92637815fc16d4f6db61c0accdc94cc25da7a2ed3f4ca2f6b64737f9500b0748"},
 	{"11.0.12", "eclipse-temurin@sha256:08c608c75bd1874015929a2813680793fe55c8a611e70387ca1466ecd59c656f"},
 	{"8", "eclipse-temurin@sha256:dafe6ad218800adf864e5e1f8cac3d98853dba6c3aa4bf7895db49f0a61826c3"},
 	{"11", "eclipse-temurin@sha256:09063c388f8fd8d18fa3d2f1f3652a46ff97334d059759c84f2eb2e9d22bcfb7"},
@@ -65,12 +66,9 @@ var javaTrustImages = []struct{ name, ref string }{
 	{"25", "eclipse-temurin@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3"},
 }
 
-// javaBelowFloorImage is the JDK one 8 update below the oldest supported one: 8u292. Adoptium publishes no 8u292
-// image (its first 8 tag is 8u302), so this is the same release's AdoptOpenJDK image, which resolved anonymously.
-// Had it not, the row would be 8u312 (eclipse-temurin@sha256:a1c81fe1d271d53bc7d5e83195ec686fd561bb564857de8d431db4c0d69a3115).
-// The test states what the build does there; if the hosted run shows 8u292 builds a store, the floor in docs/ENV.md
-// moves down to it and this row moves into the matrix.
-const javaBelowFloorImage = "adoptopenjdk/openjdk8@sha256:2e7f7bbd1284db8049376d49bc5998b53866b2ec89ff5aa04f3deeef6fa3288b"
+// javaBelowFloorImage is the JDK one 8 update below the oldest supported one: 8u332 (8u332-b09-jdk), whose keytool
+// predates JDK-8076190 and so writes a store with a MAC, which the build declines.
+const javaBelowFloorImage = "eclipse-temurin@sha256:42902e305feb7fb28b37ec7b4a332a1f87a1aa741c7b18de158d566b31262495"
 
 // javaCurrentImage is the current 21 image the end-to-end and restart tests run on.
 const javaCurrentImage = "eclipse-temurin@sha256:73dd209efe96942232140009bcd46ed51ce706dee0e42f6107656c25a0eab7ba"
@@ -296,7 +294,8 @@ const javaPrepare = `mkdir -p /tmp/jt && printf '%s' "$ISSUERS_JAVA" > /tmp/jt/I
 
 var javaSources = []string{"ISSUERS_JAVA=" + issuersJava, "GET_JAVA=" + getJava}
 
-// imageRoots is the fingerprints of the image's own cacerts, read with keytool before any build can matter.
+// imageRoots is the fingerprints of the image's own cacerts, read with keytool before any build can matter. Each is the
+// SHA-256 of the PEM block's DER, as the JVM fingerprints it, unparsed: an old cacerts can hold a root Go's x509 refuses.
 func imageRoots(t *testing.T, cli *dockerclient.Client, id string) []string {
 	t.Helper()
 	_, rfc := javaExec(t, cli, id, nil, javaLocate+`keytool -list -rfc -keystore "$cacerts" -storepass changeit 2>/dev/null`)
@@ -308,8 +307,9 @@ func imageRoots(t *testing.T, cli *dockerclient.Client, id string) []string {
 		if blk == nil {
 			break
 		}
-		if c, err := x509.ParseCertificate(blk.Bytes); err == nil {
-			out = append(out, javaFingerprint(c))
+		if blk.Type == "CERTIFICATE" {
+			sum := sha256.Sum256(blk.Bytes)
+			out = append(out, hex.EncodeToString(sum[:]))
 		}
 	}
 	slices.Sort(out)
@@ -595,10 +595,11 @@ func TestJavaTrustDocker(t *testing.T) {
 // before. Once per idle entrypoint: the non-interactive script (AgentIdleScript) and the interactive `agent-run
 // --idle` (the agent-base stub and its library, copied into the image), on the current 21 image. After the first start's
 // build the sandbox user writes a stale set into /tmp/wardyn and /tmp/wardyn-java with the same run id and bundle
-// (certificate files, a state of ok, a garbage store and a lock). The container is stopped and started, and the first
-// exec runs at once, before PID 1 has published anything: its listing of the state directory shows none of the stale
-// files, it never names the garbage store, and the store it names lists the run's certificate. This drives the
-// container API, not the driver's revive start: the state is the container's own tmpfs, which both starts share.
+// (certificate files, a state of ok, a garbage store, a lock and a marker file no Wardyn shell names). The container is
+// stopped and started, and the first exec runs at once. Docker removed the tmpfs at the stop, so its listing of the
+// state directory has no marker (PID 1 may already have written this start's own lock and state, which carry the
+// stale ones' names), it never names the garbage store, and the store it names lists the run's certificate once.
+// This drives the container API, not the driver's revive start.
 func TestJavaTrustDocker_RestartStartsClean(t *testing.T) {
 	cli := javaDockerClient(t)
 	run1 := newJavaCA(t, "Wardyn Java conformance run CA 1")
@@ -631,7 +632,7 @@ func TestJavaTrustDocker_RestartStartsClean(t *testing.T) {
 				t.Fatalf("the first start's state = %q, want ok for run %s", state, runID)
 			}
 			const stale = `printf x > /tmp/wardyn/mitm-ca.pem; printf x > /tmp/wardyn/ca-bundle.pem; printf 'ok %s.c %s\n' "$WARDYN_RUN_ID" "$WARDYN_MITM_CA_P12" > /tmp/wardyn-java/state; ` +
-				`printf garbage > /tmp/wardyn-java/truststore.p12; mkdir -p /tmp/wardyn-java/.lock."$WARDYN_RUN_ID".c`
+				`printf garbage > /tmp/wardyn-java/truststore.p12; mkdir -p /tmp/wardyn-java/.lock."$WARDYN_RUN_ID".c; printf x > /tmp/wardyn-java/stale-marker`
 			if code, out := javaExec(t, cli, id, nil, stale); code != 0 {
 				t.Fatalf("write the stale set: exit %d\n%s", code, out)
 			}
@@ -645,14 +646,12 @@ func TestJavaTrustDocker_RestartStartsClean(t *testing.T) {
 			}
 			script := `ls -A /tmp/wardyn-java 2>/dev/null; echo ---; ` + runner.ExecCAWait +
 				`echo "OPT=$JAVA_TOOL_OPTIONS"; s=${JAVA_TOOL_OPTIONS##*trustStore=}; s=${s%% *}; ` +
-				`[ -n "$s" ] && keytool -list -v -keystore "$s" -storetype PKCS12 -storepass wardyn-unused 2>/dev/null | grep -c 'CN=Wardyn Java conformance run CA 1'; ` +
+				`[ -n "$s" ] && keytool -list -v -keystore "$s" -storetype PKCS12 -storepass wardyn-unused 2>/dev/null | grep -c '^Owner: CN=Wardyn Java conformance run CA 1'; ` +
 				`echo "STATE=$(cat /tmp/wardyn-java/state 2>/dev/null | cut -d' ' -f1)"`
 			code, out := javaExec(t, cli, id, nil, script)
 			listing, rest, _ := strings.Cut(out, "---")
-			for _, stalef := range []string{"truststore.p12", "state", ".lock."} {
-				if strings.Contains(listing, stalef) {
-					t.Errorf("the first exec saw %q in /tmp/wardyn-java before the entrypoint published (exit %d):\n%s", stalef, code, listing)
-				}
+			if strings.Contains(listing, "stale-marker") {
+				t.Errorf("the first exec saw the stale marker in /tmp/wardyn-java, so the directory outlived the stop (exit %d):\n%s", code, listing)
 			}
 			if strings.Contains(rest, "garbage") || !strings.Contains(rest, "OPT=-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12") {
 				t.Errorf("the exec's store: %q", rest)
