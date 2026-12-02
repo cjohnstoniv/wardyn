@@ -36,13 +36,11 @@ type Capabilities struct {
 	NetworkPolicyAcknowledged bool                              `json:"network_policy_acknowledged,omitempty"` // operator accepted a canary failure as expected rather than proven
 	SessionRecording          bool                              `json:"session_recording"`                     // wardyn-rec sidecar support
 	// UserDrives and ManagedFiles are fail-closed: false means the control plane refuses rather than admit a request the driver would reject.
-	UserDrives      bool `json:"user_drives,omitempty"`
-	ManagedFiles    bool `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
-	ExtraContainers bool `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
-	// GatedStart: the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser).
-	GatedStart bool `json:"gated_start,omitempty"`
-	// GatedStartRefusal is why GatedStart is false here; never on the wire.
-	GatedStartRefusal string `json:"-"`
+	UserDrives        bool   `json:"user_drives,omitempty"`
+	ManagedFiles      bool   `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
+	ExtraContainers   bool   `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
+	GatedStart        bool   `json:"gated_start,omitempty"`      // the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser)
+	GatedStartRefusal string `json:"-"`                          // why GatedStart is false here; never on the wire
 	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes (MCPSandboxer). Fail closed: absent means none.
 	MCPSandboxKinds []types.MachineKind `json:"mcp_sandbox_kinds,omitempty"`
 	// EphemeralDiskEnforcement names what binds Resources.DiskMiB:
