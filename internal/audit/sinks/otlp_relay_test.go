@@ -140,10 +140,7 @@ func TestOTLPRelay_Outcomes(t *testing.T) {
 	}
 
 	t.Run("refused dial", func(t *testing.T) {
-		dead := httptest.NewServer(http.NotFoundHandler())
-		url := dead.URL
-		dead.Close()
-		res, err := relaySink(t, url, nil).RelayTraces(context.Background(), relayReq())
+		res, err := relaySink(t, "http://127.0.0.1:1", nil).RelayTraces(context.Background(), relayReq())
 		if err == nil || res.Outcome != RelayRetry {
 			t.Errorf("res = %+v, err = %v, want RelayRetry with an error", res, err)
 		}
@@ -321,10 +318,7 @@ func TestTraceExportAnswer_Fresh(t *testing.T) {
 }
 
 func TestOTLPRelay_ErrorHasNoURL(t *testing.T) {
-	dead := httptest.NewServer(http.NotFoundHandler())
-	addr := strings.TrimPrefix(dead.URL, "http://")
-	dead.Close()
-	s := relaySink(t, "http://user:pass@"+addr, nil)
+	s := relaySink(t, "http://user:pass@127.0.0.1:1", nil)
 	res, err := s.RelayTraces(context.Background(), relayReq())
 	if err == nil || res.Outcome != RelayRetry {
 		t.Fatalf("res = %+v, err = %v, want RelayRetry with an error", res, err)

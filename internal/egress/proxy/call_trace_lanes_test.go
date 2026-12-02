@@ -10,7 +10,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -150,13 +149,7 @@ func TestCallTrace_EndingAndTimes(t *testing.T) {
 		ordered(t, c)
 	})
 	t.Run("a dial failure after the first send is an error", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		dead := ln.Addr().String()
-		_ = ln.Close()
-		p, buf := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{"allowed.test"}}, dead, nil, nil)
+		p, buf := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{"allowed.test"}}, "127.0.0.1:1", nil, nil)
 		traceRun(p)
 		rec := httptest.NewRecorder()
 		p.ServeHTTP(rec, mustProxyReq(t, http.MethodGet, "http://allowed.test/path"))
