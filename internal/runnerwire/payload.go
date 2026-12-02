@@ -367,6 +367,8 @@ type VMCaps struct {
 	// Drives says the runner shares a drive bound to it into a VM, by virtiofs (#3846). A runner
 	// without it (older, or a Kubernetes one) takes no VM run that carries a drive.
 	Drives bool `json:"drives,omitempty"`
+	// GuestSensor says the runner checks its proxy image, hands each Linux VM its guest-sensor token and reports what the guest made of it.
+	GuestSensor bool `json:"guest_sensor,omitempty"`
 }
 
 // MacVMCaps is what a Mac runner's macOS VM sandboxes can be given right now. The org reads it through

@@ -372,8 +372,10 @@ type fakeDocker struct {
 	// legacyProxyImages are proxy images from before the ready marker: they carry no label and
 	// their proxy prints no marker. A tag the fake has not seen is a current image.
 	legacyProxyImages map[string]bool
-	proxyReadyAt      time.Time
-	createdAt         map[string]time.Time
+	// noGuestSensorImages are proxy images from before the guest sensor: ready marker only, no sensor label.
+	noGuestSensorImages map[string]bool
+	proxyReadyAt        time.Time
+	createdAt           map[string]time.Time
 
 	// startedAtOverride, keyed by container name, overrides ContainerStart's default (real, current-time)
 	// StartedAt for that container: it simulates a daemon whose clock lags the host's, to prove
@@ -579,6 +581,9 @@ func (f *fakeDocker) ImageInspect(ctx context.Context, imageID string, _ ...clie
 		if !f.legacyProxyImages[imageID] {
 			resp.Config = &dockerspec.DockerOCIImageConfig{}
 			resp.Config.Labels = map[string]string{proxyReadyLabel: "1"}
+			if !f.noGuestSensorImages[imageID] {
+				resp.Config.Labels[proxyGuestSensorLabel] = "1"
+			}
 		}
 		if vols := f.imageVolumes[imageID]; len(vols) > 0 {
 			if resp.Config == nil {

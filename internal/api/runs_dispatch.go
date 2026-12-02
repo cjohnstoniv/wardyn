@@ -105,8 +105,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 
 	// The host sensor's blind spots (CC3 everywhere, CC2 under the Kubernetes
-	// sensor), recorded by wardynd itself; see recordSensorBypass.
-	s.recordSensorBypass(ctx, run)
+	// sensor, and every VM), recorded by wardynd itself; see recordSensorBypass.
+	guestToken, guestProxyKey := s.guestSensorSecrets(ctx, run)
+	s.recordSensorBypass(ctx, run, guestToken != "")
 
 	// Sandbox env: non-secret values only (invariant 1). The run token never
 	// appears here — the proxy holds it via ProxyConfig.RunToken and injects it
@@ -452,6 +453,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			ControlPlaneURL:    s.cfg.ControlPlaneURL,
 			ControlPlaneCAPEM:  s.cfg.ControlPlaneCAPEM,
 			ControlPlanePeerID: s.proxyPeerID(run),
+			// The in-guest kernel sensor's two secrets; both empty unless the run is a Linux VM and the switch is on.
+			GuestSensorToken:    guestToken,
+			GuestSensorProxyKey: guestProxyKey,
 			// The proxy sidecar enforces THIS run's egress policy; a proxy
 			// without a policy fails closed (no egress at all).
 			Policy:    proxyPolicy,

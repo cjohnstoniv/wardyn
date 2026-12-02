@@ -199,7 +199,7 @@ func (d *Driver) runSubnets(ctx context.Context, runID uuid.UUID) ([]netip.Prefi
 // It also answers proxy.ConfigSHA256 of the bytes written to the proxy that started: the retry's
 // when the first attempt was refused.
 func (d *Driver) startProxy(ctx context.Context, runID uuid.UUID, labels map[string]string, env []string, prep proxyPrep, ip netip.Addr) (string, string, error) {
-	image := d.proxyImage()
+	image := d.proxyImageFor(ctx)
 	id, sum, err := d.startProxyOn(ctx, image, runID, labels, env, prep, ip)
 	var refused *refusedSettingError
 	switch {

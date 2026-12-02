@@ -100,6 +100,7 @@ COPY licenses/texts/ /usr/share/doc/wardyn/licenses/
 # Wardyn's own code is licensed under -- enterprise registries and scanners key off
 # it, and a bare "Apache-2.0" here would be a false declaration.
 LABEL io.wardyn.proxy.ready-marker="1" \
+      io.wardyn.proxy.guest-sensor="1" \
       org.opencontainers.image.title="wardyn-proxy" \
       org.opencontainers.image.description="Wardyn egress proxy" \
       org.opencontainers.image.licenses="Apache-2.0" \

@@ -53,9 +53,10 @@ func enableLinuxVM(ctx context.Context, sub *docker.Driver, stateDir string, get
 // vmCaps is what the runner's caps offer for the VMs the probe found it can start. Desktop: the driver
 // opens every VM's display (docker.Driver.DialDesktop). SignIns: it hands every VM its sign-in store
 // and pauses its agent (docker.Driver.PauseAgent). Drives: a drive bound to the runner is shared as a
-// folder is, so it needs what a folder needs.
+// folder is, so it needs what a folder needs. GuestSensor: it checks the proxy image's label, hands each
+// VM its guest-sensor token and reports what the guest made of it (docker.Driver.createVM).
 func vmCaps(c docker.VMConfig) *runnerwire.VMCaps {
-	return &runnerwire.VMCaps{MachineType: c.MachineType, CPUModel: c.CPUModel, QEMUVersion: c.QEMUVersion, Virtiofs: c.Virtiofs, Desktop: true, SignIns: true, Drives: c.Virtiofs}
+	return &runnerwire.VMCaps{MachineType: c.MachineType, CPUModel: c.CPUModel, QEMUVersion: c.QEMUVersion, Virtiofs: c.Virtiofs, Desktop: true, SignIns: true, Drives: c.Virtiofs, GuestSensor: true}
 }
 
 // vmStateDir is where the runner keeps its Linux VMs' images and run directories.
