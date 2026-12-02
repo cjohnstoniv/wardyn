@@ -7,6 +7,7 @@ package store_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -150,27 +151,44 @@ func TestSaveFinalRunOutput_CaptureGenAndTotal_pg(t *testing.T) {
 	}
 }
 
+// gapAlignChunk is one stored chunk of a gap-row case.
+type gapAlignChunk struct {
+	gen, start int64
+	b          string
+}
+
+// gapAlignCases are the chunk histories a gap row is built from, and whether its body is described as an offset
+// range of the current capture. They run through the gap row and through the recording path's chunk fallback.
+var gapAlignCases = map[string]struct {
+	chunks    []gapAlignChunk
+	current   int64
+	aligned   bool
+	wantTotal int64
+}{
+	"contiguous current":     {[]gapAlignChunk{{1, 0, "aa"}, {1, 2, "bb"}}, 1, true, 4},
+	"mixed generations":      {[]gapAlignChunk{{1, 0, "aa"}, {2, 2, "bb"}}, 2, false, 0},
+	"interior drop":          {[]gapAlignChunk{{1, 0, "aa"}, {1, 5, "bb"}}, 1, false, 0},
+	"a NULL row":             {[]gapAlignChunk{{1, 0, "aa"}, {0, 0, "bb"}}, 1, false, 0},
+	"older rows still there": {[]gapAlignChunk{{1, 0, "aa"}, {1, 2, "bb"}}, 2, false, 0},
+}
+
+// wantAligned fails unless row's offsets say what the case says.
+func wantAligned(t *testing.T, row store.RunOutput, aligned bool, total int64) {
+	t.Helper()
+	if got := row.CaptureGen != nil && row.TotalBytes != nil && *row.TotalBytes == total; got != aligned {
+		t.Fatalf("row offsets = %v / %v, want aligned=%v at %d", row.CaptureGen, row.TotalBytes, aligned, total)
+	}
+	if !aligned && (row.CaptureGen != nil || row.TotalBytes != nil) {
+		t.Fatalf("an unaligned row kept offsets: %v / %v", row.CaptureGen, row.TotalBytes)
+	}
+}
+
 // A gap row built from chunks carries offsets only for a consecutive suffix of the current capture.
 func TestReadGapChunks_AlignmentOnlyForConsecutiveCurrentSuffix_pg(t *testing.T) {
 	ctx := context.Background()
 	pool := runsPGPoolIsolated(t)
 	pg := store.NewPG(pool)
-	type chunk struct {
-		gen, start int64
-		b          string
-	}
-	for name, tc := range map[string]struct {
-		chunks    []chunk
-		current   int64
-		aligned   bool
-		wantTotal int64
-	}{
-		"contiguous current":     {[]chunk{{1, 0, "aa"}, {1, 2, "bb"}}, 1, true, 4},
-		"mixed generations":      {[]chunk{{1, 0, "aa"}, {2, 2, "bb"}}, 2, false, 0},
-		"interior drop":          {[]chunk{{1, 0, "aa"}, {1, 5, "bb"}}, 1, false, 0},
-		"a NULL row":             {[]chunk{{1, 0, "aa"}, {0, 0, "bb"}}, 1, false, 0},
-		"older rows still there": {[]chunk{{1, 0, "aa"}, {1, 2, "bb"}}, 2, false, 0},
-	} {
+	for name, tc := range gapAlignCases {
 		t.Run(name, func(t *testing.T) {
 			run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 			for _, c := range tc.chunks {
@@ -187,12 +205,156 @@ func TestReadGapChunks_AlignmentOnlyForConsecutiveCurrentSuffix_pg(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := row.CaptureGen != nil && row.TotalBytes != nil && *row.TotalBytes == tc.wantTotal; got != tc.aligned {
-				t.Fatalf("row offsets = %v / %v, want aligned=%v at %d", row.CaptureGen, row.TotalBytes, tc.aligned, tc.wantTotal)
+			wantAligned(t, row, tc.aligned, tc.wantTotal)
+		})
+	}
+}
+
+// The same table through the recording path: a recording with no bytes gives way to the run's live chunks, and
+// the row it writes from them carries offsets under the same rule.
+func TestReadGapChunks_AlignmentThroughTheRecordingPath_pg(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	for name, tc := range gapAlignCases {
+		t.Run(name, func(t *testing.T) {
+			run := persistRun(t, ctx, pool, newRun(types.RunCompleted)).ID
+			for _, c := range tc.chunks {
+				takeCaptures(t, pg, run, c.gen)
+				if _, err := pg.AppendRunOutputChunk(ctx, run, "gone", []byte(c.b), c.gen, c.start, 1<<20); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if !tc.aligned && (row.CaptureGen != nil || row.TotalBytes != nil) {
-				t.Fatalf("an unaligned row kept offsets: %v / %v", row.CaptureGen, row.TotalBytes)
+			takeCaptures(t, pg, run, tc.current)
+			claim := queuedRecordingClaim(t, pg, run)
+			empty := store.RunOutput{RunID: run, Source: "recording", Incomplete: true}
+			if saved, err := pg.SaveRecordingRunOutput(ctx, claim, empty, 0, "run", 1<<20); err != nil || saved != store.RecordingSavedChunks {
+				t.Fatalf("SaveRecordingRunOutput = %v %v, want the chunks to become the row", saved, err)
+			}
+			row, _, err := pg.GetRunOutput(ctx, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAligned(t, row, tc.aligned, tc.wantTotal)
+		})
+	}
+}
+
+// A body cut to the limit is still a suffix of the capture: its offsets name the cut body's range.
+func TestSaveGapRunOutput_CaptureGenFromChunks(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	gen, err := pg.NextRunOutputCapture(ctx, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []gapAlignChunk{{gen, 0, "aaaa"}, {gen, 4, "bbbb"}} {
+		if _, err := pg.AppendRunOutputChunk(ctx, run, "gone", []byte(c.b), c.gen, c.start, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := pg.SaveGapRunOutput(ctx, run, "stdout", "", "run", 6); err != nil || res != store.GapRowFromChunks {
+		t.Fatalf("SaveGapRunOutput = %v %v", res, err)
+	}
+	row, _, err := pg.GetRunOutput(ctx, run)
+	if err != nil || string(row.Output) != "aabbbb" || row.CaptureGen == nil || *row.CaptureGen != gen || row.TotalBytes == nil || *row.TotalBytes != 8 {
+		t.Fatalf("row = %q gen %v total %v (%v), want the last 6 bytes of generation %d ending at 8", row.Output, row.CaptureGen, row.TotalBytes, err, gen)
+	}
+}
+
+// A tail of generation 1 that finishes after generation 2 was allocated proposes its offsets, and the store keeps
+// none: its row is a final row with NULL offsets, which a stream serves nothing from. A writer of the current
+// generation keeps them.
+func TestSaveFinalRunOutput_SupersededWriterNullOffsets_pg(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	save := func(run uuid.UUID, gen, total int64) {
+		t.Helper()
+		if _, err := pg.SaveFinalRunOutput(ctx, store.RunOutput{RunID: run, Output: []byte("tail"), Source: "stdout", CaptureGen: &gen, TotalBytes: &total}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct{ writer, current int64 }{"superseded": {1, 2}, "current": {2, 2}} {
+		t.Run(name, func(t *testing.T) {
+			run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+			takeCaptures(t, pg, run, tc.current)
+			save(run, tc.writer, 40)
+			row, found, err := pg.GetRunOutput(ctx, run)
+			if err != nil || !found || row.CapturedAt == nil || string(row.Output) != "tail" {
+				t.Fatalf("row = %+v found %v (%v), want the final row stored", row, found, err)
+			}
+			if kept := row.CaptureGen != nil || row.TotalBytes != nil; kept != (tc.writer == tc.current) {
+				t.Fatalf("offsets kept = %v for a writer of generation %d at %d", kept, tc.writer, tc.current)
 			}
 		})
+	}
+}
+
+// A writer of a superseded capture changes nothing: not the recovery's first append, which deletes the run's chunks,
+// nor an ordinary append, whose trim could evict the current capture's bytes; and it is told to stop. A writer of
+// generation 0 stays fail-soft and writes.
+func TestAppendRunOutputChunk_SupersededWriterChangesNothing_pg(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	takeCaptures(t, pg, run, 1)
+	// Two captures on one replica: the first is superseded, and its delayed first recovery append comes last.
+	takeCaptures(t, pg, run, 2)
+	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, run, "r", []byte("current"), 2, 0, 1<<20, true); err != nil || !wrote {
+		t.Fatalf("the current capture's first recovery append = %v %v", wrote, err)
+	}
+	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, run, "r", []byte("stale"), 1, 0, 1<<20, true); err != nil || wrote {
+		t.Fatalf("a superseded capture's first recovery append = %v %v, want it refused and nothing changed", wrote, err)
+	}
+	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "r", []byte("stale ordinary"), 1, 0, 1); err != nil || wrote {
+		t.Fatalf("a superseded capture's ordinary append = %v %v, want it refused", wrote, err)
+	}
+	got, err := pg.ReadRunOutputChunksFrom(ctx, run, 2, 0, 1<<20)
+	if err != nil || len(got.Segments) != 1 || string(got.Segments[0].Bytes) != "current" {
+		t.Fatalf("generation 2 = %+v (%v), want its chunk untouched", got, err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_output_chunks WHERE run_id = $1 AND capture_gen = 1`, run).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d chunks of the superseded capture were written (%v)", n, err)
+	}
+	other := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	if wrote, err := pg.AppendRunOutputChunk(ctx, other, "r", []byte("no generation"), 0, 0, 1<<20); err != nil || !wrote {
+		t.Fatalf("a writer with no generation = %v %v, want it to write", wrote, err)
+	}
+}
+
+// A read reports a recovery's chunk, and a reader near the end of a large retained tail is served exactly the bytes
+// it asked for.
+func TestReadRunOutputChunksFrom_RecoveredAndNearTheEnd_pg(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	takeCaptures(t, pg, run, 1)
+	const chunk, n = 1 << 10, 300
+	var all []byte
+	for i := range n {
+		b := []byte(strings.Repeat(string(rune('a'+i%26)), chunk))
+		all = append(all, b...)
+		if wrote, err := pg.AppendRunOutputChunk(ctx, run, "r", b, 1, int64(i*chunk), 1<<30); err != nil || !wrote {
+			t.Fatalf("append %d: %v %v", i, wrote, err)
+		}
+	}
+	from := int64(len(all) - 3000)
+	got, err := pg.ReadRunOutputChunksFrom(ctx, run, 1, from, 2000)
+	if err != nil || got.Recovered || len(got.Segments) != 1 || got.Segments[0].Start != from || string(got.Segments[0].Bytes) != string(all[from:from+2000]) {
+		t.Fatalf("a read near the end = %+v (%v), want exactly [%d,%d) in one segment", got, err, from, from+2000)
+	}
+	other := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	takeCaptures(t, pg, other, 1)
+	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, other, "r", []byte("rec"), 1, 0, 1<<20, true); err != nil || !wrote {
+		t.Fatalf("recovered append = %v %v", wrote, err)
+	}
+	if got, err := pg.ReadRunOutputChunksFrom(ctx, other, 1, 0, 1<<20); err != nil || !got.Recovered || !got.Found {
+		t.Fatalf("a recovery's chunk read as %+v (%v), want Recovered", got, err)
 	}
 }
