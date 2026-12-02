@@ -27,15 +27,15 @@ It refuses a run that `GET /runs/{id}/output` refuses, with the same answer, and
 retry: 1000
 : open
 
-id: 3:1834
+id: 3:1820
 event: output
 data: {"offset":1800,"text":"Cloning org/repo...\n"}
 
 : keepalive
 
-id: 3:2400
+id: 3:1820
 event: end
-data: {"state":"COMPLETED","cursor":"3:2400","complete":false}
+data: {"state":"COMPLETED","cursor":"3:1820","complete":false}
 ```
 
 This connection opened after the front of the kept tail was trimmed, so its first line starts at offset 1800 with no `gap`, and `complete` is false: the stream did not deliver bytes `[0,1800)`.
