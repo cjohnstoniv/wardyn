@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -922,5 +923,33 @@ func TestAWSSigV4_StreamedResponseIsFlushedPerChunk(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first event did not arrive while the upstream was still streaming: the relay buffers")
+	}
+}
+
+// The three headers a signature sets are cleared in every spelling before it is made, so a sandbox's own
+// copy never rides beside the signed one.
+func TestAWSSigV4SignClearsPunctuationSpellings(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/invoke", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"X_Amz_Date", "x.amz.date", "x_amz_security_token", "X~Amz~Security~Token", "authorization", "Authorization"} {
+		req.Header[k] = []string{"sandbox"}
+	}
+	req.Header["X-Kept"] = []string{"kept"}
+	creds := aws.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret", SessionToken: "session"}
+	if err := awsSigV4Sign(v4.NewSigner(), req, []string{"host"}, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", awsSigV4HostScope{service: "bedrock", region: "us-east-1"}, creds, time.Unix(1700000000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range req.Header {
+		switch headerfold.Fold(k) {
+		case "authorization", "xamzdate", "xamzsecuritytoken":
+			if k != "Authorization" && k != "X-Amz-Date" && k != "X-Amz-Security-Token" || slices.Contains(v, "sandbox") {
+				t.Errorf("header %q = %v survived beside the signed one", k, v)
+			}
+		}
+	}
+	if req.Header.Get("X-Kept") != "kept" || req.Header.Get("X-Amz-Date") == "" || req.Header.Get("Authorization") == "" {
+		t.Errorf("headers after signing = %v", req.Header)
 	}
 }

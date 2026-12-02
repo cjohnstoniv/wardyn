@@ -14,7 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - Egress: the proxy now also removes a sandbox's credential header or gateway routing header whose name differs from the listed one only in punctuation or case (`X_Api_Key`, `x.portkey.config`), the same as its hyphen spelling. Names are compared ignoring punctuation and case.
-- Egress: the proxy's own gateway identity and call-id headers, the sandbox's request-id headers, the method and path override headers, the Kubernetes impersonation headers and a gateway's configured extra headers are likewise matched ignoring punctuation and case, so a sandbox spelling such as `X.Http.Method.Override` or `Impersonate_User` is treated as its hyphen spelling.
+- Egress: the proxy's own gateway identity and call-id headers, the sandbox's request-id headers, the method and path override headers (including the Azure DevOps method override and an operation's own override header in a work-item batch), the headers an AWS re-signing sets, the Kubernetes impersonation headers and a gateway's configured extra headers are likewise matched ignoring punctuation and case, so a sandbox spelling such as `X.Http.Method.Override` or `Impersonate_User` is treated as its hyphen spelling. A provider's extra header named like a reserved header with other punctuation (`Content_Type`) is now refused when it is saved, as are two extra headers that differ only in punctuation or case. A stored configuration is never refused for this: the proxy skips such an extra at startup with a warning, keeps the first of two that differ only in punctuation or case, and leaves the real header alone.
 
 ## [0.11.0] — 2026-12-02
 

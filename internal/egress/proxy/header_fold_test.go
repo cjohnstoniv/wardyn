@@ -4,6 +4,8 @@
 package proxy
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -197,5 +199,97 @@ func TestApplyExtraHeadersReplacesPunctuationSpellings(t *testing.T) {
 	}
 	if got := h["X-Owned"]; len(got) != 1 || got[0] != "brokered" {
 		t.Errorf("the owned header = %v, want it left as the rule set it", got)
+	}
+}
+
+// captureSlogDuring runs fn with a temporary slog default and returns what it logged.
+func captureSlogDuring(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prev)
+	fn()
+	return buf.String()
+}
+
+// When an admin saves a provider, a name that is reserved once punctuation is ignored is refused.
+func TestReservedExtraHeaderIgnoresPunctuation(t *testing.T) {
+	for _, name := range []string{"Content_Type", "content.type", "X_Wardyn_Identity", "X.Wardyn.Run", "Au_thorization",
+		"Proxy_Authorization", "Transfer~Encoding", "X_Api_Key", "X.Original.URL", "X_HTTP_Method_Override", "Pass_Word", "x_portkey_api_key"} {
+		if ReservedExtraHeader(name) == nil {
+			t.Errorf("ReservedExtraHeader(%q) = nil, want a refusal", name)
+		}
+	}
+	if err := ReservedExtraHeader("X.Gateway.Pass", "X-Gateway-Pass"); err == nil {
+		t.Error("a provider's own credential header in another spelling was accepted")
+	}
+	for _, name := range []string{"X_Team", "x.team", "X-Portkey-Provider", "x_portkey_provider", "X-Teams"} {
+		if err := ReservedExtraHeader(name); err != nil {
+			t.Errorf("ReservedExtraHeader(%q) = %v, want it accepted", name, err)
+		}
+	}
+}
+
+// A config stored before this rule is never refused for such a name: it loads, the extra is skipped with one
+// warning at load, and the request keeps its real header.
+func TestStoredReservedExtraHeaderLoadsAndIsSkipped(t *testing.T) {
+	const gw = portkeyGatewayHost
+	gwUp := map[string]string{anthropicHost: "https://" + gw + "/v1"}
+	stored := map[string]string{"Content_Type": "text/plain", "X_Wardyn_Identity": "x", "Au_thorization": "x", "X-Team": "platform"}
+	raw := llmHeadersConfig(t, gwUp, map[string]map[string]string{gw: stored})
+	cfg, err := LoadConfigBytes(raw)
+	if err != nil {
+		t.Fatalf("LoadConfigBytes = %v, want a stored config accepted", err)
+	}
+	var p *Proxy
+	logged := captureSlogDuring(t, func() { p = foldedProxy(gw, cfg.LLMHeaders, false) })
+	if got := strings.Count(logged, "extra gateway header is skipped"); got != 3 {
+		t.Errorf("%d skip warnings at load, want one per skipped extra (3):\n%s", got, logged)
+	}
+	for i := 0; i < 3; i++ { // requests never log it again
+		logged = captureSlogDuring(t, func() {
+			h := http.Header{"Content-Type": {"application/json"}, "X-Wardyn-Identity": {"real"}, "Authorization": {"Bearer real"}}
+			p.applyExtraHeaders(h, gw, "")
+			if h.Get("Content-Type") != "application/json" || h.Get("X-Wardyn-Identity") != "real" || h.Get("Authorization") != "Bearer real" {
+				t.Errorf("a real header was replaced: %v", h)
+			}
+			if h.Get("X-Team") != "platform" {
+				t.Errorf("the allowed extra was not set: %v", h)
+			}
+			for k := range h {
+				if strings.Contains(k, "_") {
+					t.Errorf("a skipped extra was set as %q", k)
+				}
+			}
+		})
+		if logged != "" {
+			t.Errorf("a request logged %q", logged)
+		}
+	}
+	// The exact-name rule still refuses what it always refused.
+	bad := llmHeadersConfig(t, gwUp, map[string]map[string]string{gw: {"content-type": "x"}})
+	if _, err := LoadConfigBytes(bad); err == nil {
+		t.Error("a lower-case Content-Type extra loaded")
+	}
+}
+
+// Two extras that differ only in punctuation: the first in sorted order of the raw names is kept, whatever
+// the map order, and the other is skipped with a warning.
+func TestExtraHeadersDuplicateByFoldIsDeterministic(t *testing.T) {
+	const gw = "gw.corp.test"
+	for i := 0; i < 100; i++ {
+		var p *Proxy
+		logged := captureSlogDuring(t, func() {
+			p = foldedProxy(gw, map[string]map[string]string{gw: {"X_Team": "b", "X-Team": "a", "x.team": "c"}}, false)
+		})
+		h := http.Header{}
+		p.applyExtraHeaders(h, gw, "")
+		if len(h) != 1 || h.Get("X-Team") != "a" {
+			t.Fatalf("run %d: headers = %v, want only X-Team=a", i, h)
+		}
+		if got := strings.Count(logged, "another header with the same name"); got != 2 {
+			t.Fatalf("run %d: %d duplicate warnings, want 2:\n%s", i, got, logged)
+		}
 	}
 }

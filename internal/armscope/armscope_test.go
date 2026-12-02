@@ -211,3 +211,29 @@ func TestSubscription(t *testing.T) {
 		}
 	}
 }
+
+// Both predicates compare whole names, so a name that differs from a listed one only in punctuation or case is
+// the listed name; a name that adds or drops letters is not.
+func TestOverrideHeadersIgnorePunctuation(t *testing.T) {
+	for _, name := range []string{"X.HTTP.Method.Override", "x~http~method~override", "X+Method+Override", "x.method",
+		"X.Ms.Http.Method", "X_Original_Method", "x.forwarded.method"} {
+		if !MethodOverrideHeader(name) {
+			t.Errorf("MethodOverrideHeader(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"X.Original.URL", "x~rewrite~url", "X+Forwarded+Prefix", "x.host", "Forwarded", "X.Script.Name"} {
+		if !RouteOverrideHeader(name) {
+			t.Errorf("RouteOverrideHeader(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"X.Methods", "X-HTTP-Method-Hint", "Allow", "X.Hosted.By", "X.Forwarded.For"} {
+		if MethodOverrideHeader(name) {
+			t.Errorf("MethodOverrideHeader(%q) = true, want false", name)
+		}
+	}
+	for _, name := range []string{"X.Hosted.By", "X.Forwarded.For", "X.Host.Hint"} {
+		if RouteOverrideHeader(name) {
+			t.Errorf("RouteOverrideHeader(%q) = true, want false", name)
+		}
+	}
+}

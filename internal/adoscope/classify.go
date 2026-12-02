@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // Request is ONE candidate Azure DevOps request, as much of it as a classifier
@@ -157,7 +159,7 @@ func effectiveMethod(method string, h http.Header) (string, error) {
 	if !knownMethod(base) {
 		return "", fmt.Errorf("adoscope: %q is not an HTTP method this catalogue classifies", method)
 	}
-	ov := headerValues(h, "X-HTTP-Method-Override")
+	ov := foldedHeaderValues(h, methodOverrideHeader)
 	switch {
 	case len(ov) == 0:
 		return base, nil
@@ -192,6 +194,23 @@ func headerValues(h http.Header, name string) []string {
 	var out []string
 	for k, v := range h {
 		if strings.EqualFold(k, name) {
+			out = append(out, v...)
+		}
+	}
+	return out
+}
+
+// methodOverrideHeader is the one header Azure DevOps reads a method override from.
+const methodOverrideHeader = "X-HTTP-Method-Override"
+
+// foldedHeaderValues is h's values for every key that is name ignoring punctuation and case: a server
+// that reads "X.HTTP.Method.Override" or "X_HTTP_Method_Override" as the override must not see one this
+// gate classified as the request line's method.
+func foldedHeaderValues(h http.Header, name string) []string {
+	var out []string
+	want := headerfold.Fold(name)
+	for k, v := range h {
+		if headerfold.Fold(k) == want {
 			out = append(out, v...)
 		}
 	}

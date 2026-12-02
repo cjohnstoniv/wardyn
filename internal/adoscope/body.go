@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // MaxBodyPeek bounds what the classifier will look at. Far above any of the
@@ -539,7 +541,7 @@ func batchCapability(req Request) (Capability, error) {
 			return "", fmt.Errorf("adoscope: $batch operation %q: method %q is not one this catalogue classifies", op.URI, op.Method)
 		}
 		for k := range op.Headers {
-			if strings.EqualFold(strings.TrimSpace(k), "X-HTTP-Method-Override") {
+			if headerfold.Fold(k) == headerfold.Fold(methodOverrideHeader) {
 				return "", fmt.Errorf("adoscope: $batch operation %q carries a method override — which method the server acts on is not knowable", op.URI)
 			}
 		}

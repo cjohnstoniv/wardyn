@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -22,7 +23,7 @@ import (
 const (
 	mp400HeadersUnused = "model_providers: %q: extra_headers applies only to a custom_endpoint provider"
 	mp400HeadersMany   = "model_providers: %q: extra_headers: %d headers, at most %d"
-	mp400HeaderDup     = "model_providers: %q: extra_headers: %q is listed twice (names are case-insensitive)"
+	mp400HeaderDup     = "model_providers: %q: extra_headers: %q is listed twice (names are compared ignoring punctuation and case)"
 	mp400HeaderName    = "model_providers: %q: extra_headers: %w"
 	mp400HeaderValue   = "model_providers: %q: extra_headers: header %q: %w"
 )
@@ -60,7 +61,7 @@ func validateProviderHeaders(mp types.ModelProvider) error {
 	}
 	seen := map[string]bool{}
 	for _, h := range mp.ExtraHeaders {
-		lower := strings.ToLower(h.Name)
+		lower := headerfold.Fold(h.Name)
 		if seen[lower] {
 			return fmt.Errorf(mp400HeaderDup, mp.ID, h.Name)
 		}
