@@ -100,6 +100,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			off: upgradeEstate{},
 		},
 		"model_usage_unknown_shape": {on: upgradeEstate{ModelUsageOn: true}, off: upgradeEstate{}},
+		"sandbox_java_trust": {
+			on:  upgradeEstate{},
+			off: upgradeEstate{JavaTrustOff: true},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
@@ -595,6 +599,18 @@ func TestDefaultsChangedRow_AWSLanesDispatchWouldReSign(t *testing.T) {
 		}
 		if len(f.owners) != c.reads || slices.ContainsFunc(f.owners, func(o string) bool { return o != "" }) {
 			t.Errorf("%s: component reads for owners %q, want %d of the organisation's", c.name, f.owners, c.reads)
+		}
+	}
+}
+
+// TestUpgradeEstate_JavaTrustOff: the estate reads WARDYN_SANDBOX_JAVA_TRUST from the server's configuration.
+func TestUpgradeEstate_JavaTrustOff(t *testing.T) {
+	f := &upgradeFake{restricted: map[string]map[string]bool{}, runners: []types.Runner{{State: types.RunnerClaimed}}}
+	for _, on := range []bool{true, false} {
+		s := &Server{cfg: Config{Store: f, SandboxJavaTrust: on}}
+		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
+		if !ok || e.JavaTrustOff == on {
+			t.Errorf("SandboxJavaTrust=%v: JavaTrustOff=%v ok=%v", on, e.JavaTrustOff, ok)
 		}
 	}
 }

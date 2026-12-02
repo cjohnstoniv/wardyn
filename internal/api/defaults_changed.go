@@ -51,8 +51,10 @@ type upgradeEstate struct {
 	// IdentityNarrowingEnforced: WARDYN_IDENTITY_NARROWING is enforce.
 	IdentityNarrowingEnforced bool
 	// CLISignIn: CLI sign-in is served (cliStore); CLISignInRequireCode is WARDYN_CLI_SIGN_IN_REQUIRE_CODE.
-	CLISignIn, CLISignInRequireCode                                         bool
-	PushHoldRemovals, ScrubProxyResponses                                   bool
+	CLISignIn, CLISignInRequireCode       bool
+	PushHoldRemovals, ScrubProxyResponses bool
+	// JavaTrustOff: WARDYN_SANDBOX_JAVA_TRUST is false, so no sandbox builds a Java trust store.
+	JavaTrustOff                                                            bool
 	EnvSecretPlaceholders, FileSecretPlaceholders, RunnerSecretPlaceholders bool
 	GitPATBrokerOff, RefuseGitPATBrokerOff                                  bool
 	// BedrockSigV4Lane: an enabled bedrock_sso provider whose lane dispatch would re-sign at the proxy.
@@ -253,6 +255,14 @@ var defaultChanges = []defaultChange{
 		Old:     "Set WARDYN_RUN_USAGE=off to stop the readings; the label stays.",
 		Applies: func(e upgradeEstate) bool { return e.RunUsageOn },
 	},
+	{
+		Release: "0.11.0-rc.11", Name: "sandbox_java_trust",
+		Changed: "Where a sandbox's image has a keytool, JAVA_TOOL_OPTIONS gains -Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12 " +
+			"(the JDK's default trust plus the run's CAs), and a JVM prints Picked up JAVA_TOOL_OPTIONS on stderr.",
+		Old: "Set WARDYN_SANDBOX_JAVA_TRUST=false. For one image or command, name your own trust store on the java command line, " +
+			"or as -Djavax.net.ssl.trustStore in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS.",
+		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -396,6 +406,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		IdentityNarrowingEnforced: identityNarrowingEnforced(),
 		CLISignIn:                 s.cliStore() != nil, CLISignInRequireCode: s.cfg.CLISignIn.RequireCode,
 		PushHoldRemovals: s.cfg.PushHoldRemovals, ScrubProxyResponses: s.cfg.ScrubProxyResponses,
+		JavaTrustOff:          !s.cfg.SandboxJavaTrust,
 		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
 		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,

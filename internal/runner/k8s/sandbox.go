@@ -405,7 +405,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 				// SECURITY: credential-bearing env is a secretKeyRef into the run
 				// Secret, never inlined; Exec copies this whole slice onto the
 				// ephemeral container it adds.
-				Env:             append(envVars(d.withRunnerTrustedCA(d.proxyWaitEnv(spec))), secretEnvVars(spec.RunID, spec.SecretEnv)...),
+				Env:             append(envVars(runner.WithJavaIdle(d.withRunnerTrustedCA(d.proxyWaitEnv(spec)), spec.Interactive, true)), secretEnvVars(spec.RunID, spec.SecretEnv)...),
 				SecurityContext: agentSecurityContext(),
 				Resources:       resourceRequirements(agentRes),
 			}},
@@ -421,6 +421,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// any container starts, so there's no window where the agent runs without them.
 	managedVols, managedMounts := managedFileVolumes(spec.RunID, spec.ManagedFiles)
 	addMainContainerVolumes(agentPod, managedVols, managedMounts)
+	javaVols, javaMounts := javaStateVolume()
+	addMainContainerVolumes(agentPod, javaVols, javaMounts)
 	// The browser lockdown's image check, first, so no other container starts on an image it refuses.
 	if check := chromiumPolicyCheck(spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources)); check != nil {
 		agentPod.Spec.InitContainers = append(agentPod.Spec.InitContainers, *check)

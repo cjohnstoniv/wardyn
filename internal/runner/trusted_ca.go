@@ -5,10 +5,15 @@ package runner
 
 import (
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // TrustedCAMountPath is where a laptop runner's own CA bundle is bind-mounted, read-only, into a
@@ -91,9 +96,9 @@ func TrustedCABundle(raw []byte) (string, []*x509.Certificate, error) {
 // AWS CLI v2 needs its own entry because it ships its own Python and its own
 // CA store and reads none of the other four. git needs its own too: the
 // agent-base git is built on libcurl-gnutls, which reads none of the others,
-// so GIT_SSL_CAINFO takes the combined bundle. The JVM keystore and Deno's
-// DENO_CERT are covered by no variable at all and are documented as not
-// covered (deploy/images/README.md).
+// so GIT_SSL_CAINFO takes the combined bundle. The JVM gets a store instead
+// (SetSandboxJavaTrust); Deno's DENO_CERT is covered by no variable at all and
+// is documented as not covered (deploy/images/README.md).
 func sandboxCATrustVars() map[string]string {
 	return map[string]string{
 		"NODE_EXTRA_CA_CERTS": "/tmp/wardyn/mitm-ca.pem",
@@ -141,7 +146,7 @@ func SetSandboxCATrustVars(sandboxEnv map[string]string, onlyIfUnset bool) {
 // ships its OWN Python and its OWN CA store — it reads none of the other four.
 // Without AWS_CA_BUNDLE a MITM'd Bedrock/STS call still fails, in a lane the
 // product drives itself. deploy/images/README.md carries the per-toolchain
-// table; the JVM keystore is addressed by no variable at all.
+// table; the JVM gets a store instead (SetSandboxJavaTrust).
 func InstallSandboxTrustedCA(corpPEM string, sandboxEnv map[string]string) {
 	if corpPEM == "" {
 		return
@@ -152,6 +157,99 @@ func InstallSandboxTrustedCA(corpPEM string, sandboxEnv map[string]string) {
 		sandboxEnv["WARDYN_MITM_CA_PEM"] = corpPEM
 	}
 	SetSandboxCATrustVars(sandboxEnv, true)
+	SetSandboxJavaTrust(sandboxEnv)
+}
+
+// JavaTrustEnv carries the run's CA certificates (WARDYN_MITM_CA_PEM's) as a password-less PKCS #12, base64, for the
+// sandbox user's keytool to merge into the JDK's default trust store (javatrust). Public certificates only. Its value
+// is also the bundle identity in the store's state.
+const JavaTrustEnv = "WARDYN_MITM_CA_P12"
+
+// JavaTrustSumsEnv carries the SHA-256 fingerprints of JavaTrustEnv's certificates (javatrust.Fingerprints): the
+// builder declines a merged store that lacks any of them.
+const JavaTrustSumsEnv = "WARDYN_MITM_CA_SHA256"
+
+// JavaTrustOffEnv is set to "off" in a sandbox's env when the server's WARDYN_SANDBOX_JAVA_TRUST is false. It rides
+// SandboxSpec.Env to every substrate, a runner's included, so the runner's own SetSandboxJavaTrust and the VM guests
+// honour the server's setting without a protocol change.
+const JavaTrustOffEnv = "WARDYN_SANDBOX_JAVA_TRUST"
+
+// JavaBootEnv is the start identity a VM guest hands its Java builder (a fresh nonce per Init). Only a guest sets it;
+// SetSandboxJavaTrust drops it from every container's env.
+const JavaBootEnv = "WARDYN_JAVA_BOOT"
+
+// JavaIdleEnv tells a sandbox's exporters that this start's idle entrypoint builds the Java store: "script" for
+// AgentIdleScript, "agent-run" for `agent-run --idle`. Only a runner sets it (WithJavaIdle).
+const JavaIdleEnv = "WARDYN_JAVA_IDLE"
+
+// JavaVolumeEnv is "1" when the pod mounts its own emptyDir at /tmp/wardyn-java, which the kubelet, not the agent
+// user, owns. Only a Kubernetes runner sets it (WithJavaIdle).
+const JavaVolumeEnv = "WARDYN_JAVA_VOLUME"
+
+// maxJavaTrustEnv keeps the variable under Linux's 128 KiB cap on one environment string.
+const maxJavaTrustEnv = 120 << 10
+
+// SetSandboxJavaTrust derives JavaTrustEnv and JavaTrustSumsEnv from sandboxEnv's WARDYN_MITM_CA_PEM, or removes both
+// when there is none, or when JavaTrustOffEnv is "off". It first drops the three names only a runner or guest may
+// set (JavaBootEnv, JavaIdleEnv, JavaVolumeEnv). A PEM that does not parse, or a store over maxJavaTrustEnv, removes
+// both with one Warn: JVM clients then trust the JDK's own roots only, as before. It never fails a run.
+func SetSandboxJavaTrust(sandboxEnv map[string]string) {
+	delete(sandboxEnv, JavaBootEnv)
+	delete(sandboxEnv, JavaIdleEnv)
+	delete(sandboxEnv, JavaVolumeEnv)
+	drop := func() {
+		delete(sandboxEnv, JavaTrustEnv)
+		delete(sandboxEnv, JavaTrustSumsEnv)
+	}
+	pemText := sandboxEnv["WARDYN_MITM_CA_PEM"]
+	if sandboxEnv[JavaTrustOffEnv] == "off" || pemText == "" {
+		drop()
+		return
+	}
+	certs, err := ParseCertsPEM([]byte(pemText))
+	if err != nil {
+		slog.Warn("runner: the sandbox CA bundle does not parse; this sandbox gets no Java trust store", "err", err)
+		drop()
+		return
+	}
+	der, err := javatrust.Encode(certs)
+	if err != nil {
+		slog.Warn("runner: the Java trust store could not be encoded; this sandbox gets no Java trust store", "err", err)
+		drop()
+		return
+	}
+	enc := base64.StdEncoding.EncodeToString(der)
+	if len(enc) > maxJavaTrustEnv {
+		slog.Warn("runner: the sandbox CA bundle is too large for a Java trust store; this sandbox gets none", "bytes", len(enc))
+		drop()
+		return
+	}
+	sandboxEnv[JavaTrustEnv] = enc
+	sandboxEnv[JavaTrustSumsEnv] = javatrust.Fingerprints(certs)
+}
+
+// WithJavaIdle returns a copy of env that says which idle entrypoint this sandbox's start has, so a reader that
+// arrives before PID 1 has done anything knows whether a build is coming (JavaIdleEnv: "agent-run" when interactive,
+// else "script"), and, when volume is true, that the pod mounts its own Java state volume (JavaVolumeEnv). With no
+// JavaTrustEnv in env (no CA, or the switch off) the copy has neither key. Runners call it after withRunnerTrustedCA.
+func WithJavaIdle(env map[string]string, interactive, volume bool) map[string]string {
+	out := maps.Clone(env)
+	if out == nil {
+		out = map[string]string{}
+	}
+	delete(out, JavaIdleEnv)
+	delete(out, JavaVolumeEnv)
+	if out[JavaTrustEnv] == "" {
+		return out
+	}
+	out[JavaIdleEnv] = "script"
+	if interactive {
+		out[JavaIdleEnv] = "agent-run"
+	}
+	if volume {
+		out[JavaVolumeEnv] = "1"
+	}
+	return out
 }
 
 // WithTrustedCA returns the proxy config b with trusted_ca_pem set to a runner's own bundle. Both

@@ -582,6 +582,7 @@ func run() error {
 		DisableGitPATBroker:      strings.EqualFold(strings.TrimSpace(*f.gitPATBroker), "off"),
 		RefuseGitPATBrokerOff:    *f.gitPATBrokerOffRefused,
 		ScrubProxyResponses:      *f.proxyResponseScrub,
+		SandboxJavaTrust:         *f.sandboxJavaTrust,
 		CanonicalPushRepos:       *f.pushHoldCanonicalRepos,
 		PushHoldRemovals:         *f.pushHoldRemovals,
 		AttachLocal:              strings.EqualFold(strings.TrimSpace(*f.attachLocal), "on"),

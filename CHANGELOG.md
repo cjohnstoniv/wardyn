@@ -21,9 +21,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Model calls Wardyn cannot parse are now recorded: a call on the brokered route or through an Azure Foundry gate to a path no parser reads is shown as not counted (`unknown_shape`) with its route template, so `uncounted_calls` can rise where it read 0, each such call stores one more usage row, and on a runner whose audit spool is full such a call can be refused. Reaches every deployment with model usage on (the default). No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every token count.
 - **Runs record their CPU time and peak memory** (rc.11). Read from outside the sandbox every 30 seconds and once at
   teardown. For no readings, set `WARDYN_RUN_USAGE=off`; the label on the start histogram stays.
+- **Java sandboxes trust the run's CA** (rc.11). Where a sandbox's image has a `keytool`, `JAVA_TOOL_OPTIONS` gains
+  `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12` (the JDK's default trust plus the run's CAs), and a JVM
+  prints `Picked up JAVA_TOOL_OPTIONS` on stderr. For none of it, set `WARDYN_SANDBOX_JAVA_TRUST=false`; for one image
+  or command, name your own trust store on the `java` command line, or as `-Djavax.net.ssl.trustStore` in
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.
 
 ### Added
 
+- A JVM in a sandbox trusts the run's CA: the sandbox builds a password-less PKCS12 trust store from the image's own `keytool` (the JDK's default trust plus every certificate in `mitm-ca.pem`) and adds it to `JAVA_TOOL_OPTIONS` for `agent-run`, `wardyn exec`, SSH commands and attach shells, on Docker, Kubernetes and the Linux and macOS VM guests. `WARDYN_SANDBOX_JAVA_TRUST=false` turns it off. A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` itself trusts only the bundle it sets; point it at `/tmp/wardyn/ca-bundle.pem` ([ENV.md](docs/ENV.md#wardyn_trusted_ca_file)).
 - UI apps: every relayed request carries `X-Forwarded-Prefix`, the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode). The gateway sets it in path mode and in host mode and removes any value the browser or a front proxy sent. An app that writes root-absolute URLs can build them under it; host mode alone does not make such an app work ([UI-SANDBOXES.md](docs/UI-SANDBOXES.md#apps-that-write-root-absolute-urls)).
 - `features.guest_kernel_sensor`, off by default: a Linux VM on a Docker runner can run a kernel sensor inside its guest. The guest's process starts, connections and sensitive-path writes become `kernel.guest_*` audit rows on the run, sent through the run's proxy. The guest image must carry the sensor, and the reference image's Dockerfile adds it ([Kernel sensor in a VM guest](docs/operations/vm-guest-sensor.md)).
 - [What a kernel sensor can see](docs/CONFINEMENT.md#what-a-kernel-sensor-can-see): for each barrier and VM kind, what a host eBPF agent sees, whether the sandbox has a sensor of its own, and which `kernel.sensor.bypass` row the run records.
@@ -91,6 +97,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Before you upgrade
 
+- A Java process that already sets its own `-Djavax.net.ssl.trustStore` (on its command line or in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`) keeps it, and Wardyn adds nothing. One that relied on the JDK's default trust alone now also trusts the run's CA, and prints `Picked up JAVA_TOOL_OPTIONS` on stderr; a tool that fails on any stderr output should set `WARDYN_SANDBOX_JAVA_TRUST=false`.
 - Double-prefixing depends on how an app combines a configured base path with `X-Forwarded-Prefix`. It reaches only an app that both trusts its proxy's prefix header and was started with `/r/<run-id>/<app>` as its base path. Such an app should keep one source. In path mode the base path the browser uses is `WARDYN_BASE_PATH` followed by `/r/<run-id>/<app>`, so a start-time base must use that published external path. No setting turns the header off.
 - Nothing to do when you add no `redact` block.
 - To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).

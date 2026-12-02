@@ -4,6 +4,8 @@
 package guestagent
 
 import (
+	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +23,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 const (
@@ -53,6 +58,8 @@ type Server struct {
 	// CADir and SystemRoots are where an Init that carries the run's CA writes mitm-ca.pem and
 	// ca-bundle.pem (the system roots, then the CA). Empty CADir writes none (tests only).
 	CADir, SystemRoots string
+	// JavaRun runs one prepared command of the Java trust builder (javatrust); nil is cmd.Run. Tests record it.
+	JavaRun func(cmd *exec.Cmd) error
 	// Mount mounts one virtiofs share; nil refuses an Init that names one.
 	Mount func(Mount) error
 	// MarkerDir holds the marker of this boot's Init and the order of its pauses (PauseFence). In a
@@ -225,6 +232,7 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the run's CA: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	javaTrustOpt, javaTrustOK := s.buildJavaTrust(r.Context(), in)
 	for _, m := range in.Mounts {
 		if s.Mount == nil {
 			http.Error(w, "this agent cannot mount shares", http.StatusInternalServerError)
@@ -244,8 +252,43 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 			s.env = append(s.env, k+"="+v)
 		}
 	}
+	if javaTrustOK {
+		s.env = slices.DeleteFunc(s.env, func(e string) bool { return strings.HasPrefix(e, "JAVA_TOOL_OPTIONS=") })
+		s.env = append(s.env, "JAVA_TOOL_OPTIONS="+javaTrustOpt)
+	}
 	s.inited = true
 	writeJSON(w, res)
+}
+
+// buildJavaTrust runs the Java trust builder as the exec user on every Init: it removes what a previous start left in
+// the Java state directory (beside CADir, not in it) and, when the run carries a CA and the switch is on, builds this
+// run's store. It reports the JAVA_TOOL_OPTIONS value to export when the store was published for this Init, and
+// never fails the Init. The state is the guest's /tmp, which the exec user owns and root makes no path call in.
+func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
+	if s.CADir == "" {
+		return "", false
+	}
+	boot, err := javaTrustBoot()
+	if err != nil {
+		slog.Warn("guest agent: the Java trust store was not built; JVM clients trust only the JDK's roots")
+		return "", false
+	}
+	var certs []*x509.Certificate
+	if in.Env[javaTrustOffEnv] != "off" {
+		certs = javaTrustCerts(in.Env[runCAEnv])
+	}
+	env, err := javaTrustEnv(s.Home, boot, in.Env, certs, "")
+	if err != nil {
+		slog.Warn("guest agent: the Java trust store was not built; JVM clients trust only the JDK's roots")
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, javaTrustBound)
+	defer cancel()
+	script := "j=" + s.CADir + "-java\n" + javatrust.ShPrepare + javatrust.ShBuild + "\n[ \"${st:-none}\" = ok ]\n"
+	if !runJavaTrust(s.JavaRun, javaTrustCmd(ctx, s.Home, s.Cred, env, "/bin/sh", "-c", script)) || len(certs) == 0 {
+		return "", false
+	}
+	return javatrust.Merge(in.Env, in.SecretEnv, s.CADir+"-java/"+javatrust.StoreName)
 }
 
 // writeRunCA writes the run's CA (a PEM) as CADir/mitm-ca.pem and, after the system roots, as

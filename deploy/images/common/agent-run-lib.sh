@@ -71,6 +71,10 @@ export DISABLE_AUTOUPDATER="${DISABLE_AUTOUPDATER:-1}"
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-1}"
 export CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="${CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL:-1}"
 
+# Only an idle entrypoint builds the Java trust store (install_mitm_ca); an inherited value never counts. Each
+# agent-run sets it again, for --idle and --revive only, right after sourcing this file.
+unset WARDYN_JAVA_BUILDER
+
 # ── TLS-MITM CA install ───────────────────────────────────────────────────────
 # When the run opts into intercept_tls, dispatch delivers the per-run CA PUBLIC
 # cert in WARDYN_MITM_CA_PEM and points NODE_EXTRA_CA_CERTS at the bare CA
@@ -92,8 +96,49 @@ export CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="${CLAUDE_CODE_DISAB
 # mounted file for tests that run the script on a shared host; no run sets them.
 install_mitm_ca() {
     local corp="${WARDYN_TRUSTED_CA_PATH:-/etc/wardyn-trusted-ca.pem}"
-    [[ -n "${WARDYN_MITM_CA_PEM:-}" || -s "$corp" ]] || return 0
     local dir="${WARDYN_MITM_CA_DIR:-/tmp/wardyn}" sys="" c
+    # The Java trust store (javatrust): only an idle entrypoint (agent-run --idle or --revive sets
+    # WARDYN_JAVA_BUILDER) prepares $j and builds; a task's agent-run only exports. The helper variables are local so
+    # none leaks into agent-run, which sources this file under set -u.
+    local j="${dir}-java" jown="" jok="" id="" wid="" o="" k="" st="" h="" src="" f="" s="" p="" i=""
+    local wardyn_jid="" wardyn_jw="" wardyn_jb="" wardyn_ar="" wardyn_js=""
+    if [[ "${WARDYN_JAVA_BUILDER:-}" == 1 ]]; then
+    jown=""; jok=""
+    wid="${WARDYN_JAVA_BOOT:-c}"
+    case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
+    if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
+    id="$wid"
+    wardyn_rmstage() {
+      if [ -L "$1" ]; then rm -f "$1" 2>/dev/null
+      elif [ -d "$1" ] && [ -O "$1" ]; then
+        rm -f "$1/src.out" "$1/src.fps" "$1/t.p12" "$1/merge.out" "$1/list.out" "$1/dst.fps" 2>/dev/null
+        rmdir "$1" 2>/dev/null || true
+      fi
+      return 0
+    }
+    if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdir "$j" 2>/dev/null && chmod 0755 "$j" 2>/dev/null; fi
+    if [ -L "$j" ]; then jok=""
+    elif [ -d "$j" ] && { [ -O "$j" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; then jok=1
+    fi
+    if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+      echo "wardyn: the Java trust directory is a link or not this user's, so this sandbox has no Java trust store; JVM clients trust only the JDK's own roots" >&2
+    fi
+    if [ -z "$id" ]; then
+      if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then echo "wardyn: this sandbox's start identity is malformed, so it has no Java trust store; JVM clients trust only the JDK's own roots" >&2; fi
+    elif [ -n "$jok" ] && mkdir "$j/.lock.$id" 2>/dev/null; then
+      jown=1
+      rm -f "$j/state" "$j/.state" "$j/truststore.p12" 2>/dev/null
+      for o in "$j"/.lock.*; do
+        if [ "$o" = "$j/.lock.$id" ]; then continue; fi
+        if [ -L "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
+      done
+      for o in "$j"/.build.*; do wardyn_rmstage "$o"; done
+      if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+        { printf 'pending %s %s\n' "$id" "$WARDYN_MITM_CA_P12" > "$j/.state"; } 2>/dev/null && mv -f "$j/.state" "$j/state" 2>/dev/null
+      fi
+    fi
+    fi
+    [[ -n "${WARDYN_MITM_CA_PEM:-}" || -s "$corp" ]] || return 0
     mkdir -p "$dir" 2>/dev/null || true
     chmod 1777 "$dir" 2>/dev/null || true
     # Each file goes to a temp file in the same directory and is renamed into place,
@@ -115,6 +160,92 @@ install_mitm_ca() {
     if command -v update-ca-certificates >/dev/null 2>&1; then
         cp "$dir/mitm-ca.pem" /usr/local/share/ca-certificates/wardyn-mitm.crt 2>/dev/null \
             && update-ca-certificates >/dev/null 2>&1 || true
+    fi
+    wardyn_kt() {
+      o="$1"; shift
+      ( unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS CLASSPATH; exec "$k" "$@" ) > "$o" 2>&1 < /dev/null &
+      p=$!; i=0
+      while kill -0 "$p" 2>/dev/null; do
+        if [ "$i" -ge 75 ]; then kill -9 "$p" 2>/dev/null; break; fi
+        if sleep 0.2 2>/dev/null; then i=`expr "$i" + 1`; else sleep 1; i=`expr "$i" + 5`; fi
+      done
+      wait "$p"
+    }
+    wardyn_fpset() {
+      awk '/^Certificate fingerprints:/ { f = 1; next }
+           f && /^[ \t]*SHA256: / { v = $0; sub(/^[ \t]*SHA256: */, "", v); sub(/[ \t]*$/, "", v)
+                                    if (length(v) == 95 && v ~ /^[0-9A-F][0-9A-F](:[0-9A-F][0-9A-F])*$/) print v; f = 0; next }
+           /^$/ { f = 0 }' "$1"
+    }
+    wardyn_fps() {
+      [ -s "$1" ] || return 1
+      for f in $WARDYN_MITM_CA_SHA256; do grep -Fx "$f" "$2" >/dev/null 2>&1 || return 1; done
+      grep -Fxv -f "$2" "$1" >/dev/null 2>&1 && return 1
+      return 0
+    }
+    if [ -n "${jown:-}" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -d "$j" ]; then
+      k="${WARDYN_KEYTOOL:-}"
+      if [ -z "$k" ]; then
+        if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/keytool" ]; then k="$JAVA_HOME/bin/keytool"; fi
+        [ -n "$k" ] || k=`command -v keytool 2>/dev/null` || k=""
+      fi
+      st=none
+      if [ -n "$k" ] && [ -x "$k" ]; then
+        st=failed
+        h=`readlink -f "$k" 2>/dev/null` || h="$k"; h="${h%/bin/keytool}"; if [ -d "$h/jre/lib/security" ]; then h="$h/jre"; fi
+        src=""; for f in "$h/lib/security/jssecacerts" "$h/lib/security/cacerts"; do if [ -f "$f" ]; then src="$f"; break; fi; done
+        s=`mktemp -d "$j/.build.XXXXXX" 2>/dev/null` || s=""
+        if [ -n "$src" ] && [ -n "$s" ] && [ -n "${WARDYN_MITM_CA_SHA256:-}" ] \
+          && wardyn_kt "$s/src.out" -list -v -keystore "$src" -storepass changeit -J-Duser.language=en -J-Duser.country=US \
+          && wardyn_fpset "$s/src.out" > "$s/src.fps" \
+          && { printf '%s' "$WARDYN_MITM_CA_P12" | base64 -d > "$s/t.p12" 2>/dev/null || printf '%s' "$WARDYN_MITM_CA_P12" | base64 -D > "$s/t.p12" 2>/dev/null; } \
+          && wardyn_kt "$s/merge.out" -importkeystore -noprompt -srckeystore "$src" -srcstorepass changeit -destkeystore "$s/t.p12" -deststoretype PKCS12 -deststorepass changeit \
+               -J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -J-Dkeystore.pkcs12.macAlgorithm=NONE \
+          && wardyn_kt "$s/list.out" -list -v -keystore "$s/t.p12" -storetype PKCS12 -storepass wardyn-unused -J-Duser.language=en -J-Duser.country=US \
+          && ! grep -E 'PrivateKeyEntry|SecretKeyEntry' "$s/list.out" >/dev/null 2>&1 \
+          && wardyn_fpset "$s/list.out" > "$s/dst.fps" \
+          && wardyn_fps "$s/src.fps" "$s/dst.fps" \
+          && chmod 0644 "$s/t.p12" && mv -f "$s/t.p12" "$j/truststore.p12"; then st=ok; fi
+        if [ -n "$s" ]; then wardyn_rmstage "$s"; fi
+        if [ "$st" != ok ]; then echo "wardyn: could not build the Java trust store; JVM clients in this sandbox trust only the JDK's own roots" >&2; fi
+      fi
+      { printf '%s %s %s\n' "$st" "$id" "$WARDYN_MITM_CA_P12" > "$j/.state"; } 2>/dev/null && mv -f "$j/.state" "$j/state" 2>/dev/null
+    fi
+    if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+      case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+      *-Djavax.net.ssl.trustStore*) ;;
+      *)
+        wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+    wid="${WARDYN_JAVA_BOOT:-c}"
+    case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
+    if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
+        wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
+        case "${WARDYN_JAVA_IDLE:-}" in
+        script) wardyn_jb=1;;
+        agent-run)
+          wardyn_ar=`command -v agent-run 2>/dev/null` || wardyn_ar=""
+          if [ -n "$wardyn_ar" ] && grep -q 'WARDYN_JAVA_BUILDER=1' "$wardyn_ar" 2>/dev/null \
+            && grep -q 'WARDYN_JAVA_BUILDER' /usr/local/bin/agent-run-lib.sh 2>/dev/null; then wardyn_jb=1; fi;;
+        esac
+        if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
+        while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ]; do
+          if { [ -L $j ] || [ -e $j ]; } && ! wardyn_jok $j; then break; fi
+          case "`cat $j/state 2>/dev/null`" in
+          "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;
+          esac
+          if sleep 0.2 2>/dev/null; then wardyn_jw=`expr "$wardyn_jw" + 1`; else sleep 1; wardyn_jw=`expr "$wardyn_jw" + 5`; fi
+        done
+        wardyn_js=""
+        if wardyn_jok $j && [ ! -L $j/state ] && [ ! -L $j/truststore.p12 ]; then
+          wardyn_js="`cat $j/state 2>/dev/null`"
+        elif [ -L $j ] || [ -e $j ]; then wardyn_jb=""
+        fi
+        case "$wardyn_js" in
+        "ok $wardyn_jid $WARDYN_MITM_CA_P12") JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=$j/truststore.p12"; export JAVA_TOOL_OPTIONS;;
+        "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) ;;
+        *) if [ -n "$wardyn_jb" ]; then echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2; fi;;
+        esac;;
+      esac
     fi
 }
 

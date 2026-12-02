@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -209,5 +210,52 @@ func TestDispatch_StripsEveryBedrockKeyInjection(t *testing.T) {
 		!strings.Contains(string(ev.Data), "model_credential_not_provider_authored") {
 		t.Fatalf("drop audit = target %s outcome %s data %s, want the stale grant %s denied with its reason",
 			ev.Target, ev.Outcome, ev.Data, stale.GrantID)
+	}
+}
+
+// TestResolveLLMInjections_StagesJavaTrust: a run with the per-run CA and no corporate CA carries the Java trust
+// store's variable, and a run with no CA carries none.
+func TestResolveLLMInjections_StagesJavaTrust(t *testing.T) {
+	certPEM, _, err := generateRunCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, withCA := range map[string]bool{"with a CA": true, "no CA": false} {
+		st := &bearerGuardStore{run: types.AgentRun{ID: uuid.New(), Agent: "claude-code", Task: "t", CreatedBy: bedrockGuardMember}}
+		h, _ := bearerGuardHarness(t, st)
+		h.srv.cfg.SandboxJavaTrust = true
+		env := map[string]string{}
+		if withCA {
+			env["WARDYN_MITM_CA_PEM"] = string(certPEM)
+		}
+		if _, ok := h.srv.resolveLLMInjections(context.Background(), st.run, dispatchParams{}, &types.RunPolicySpec{}, env, nil, "",
+			artifactRedirectPlan{}, false, types.SiteConfig{}, true, false, bedrockCredUngraded()); !ok {
+			t.Fatalf("%s: dispatch refused", name)
+		}
+		if got := env[runner.JavaTrustEnv] != ""; got != withCA {
+			t.Errorf("%s: WARDYN_MITM_CA_P12 set = %v, want %v", name, got, withCA)
+		}
+		if _, off := env[runner.JavaTrustOffEnv]; off {
+			t.Errorf("%s: the off marker is set with the switch on", name)
+		}
+	}
+}
+
+// TestResolveLLMInjections_JavaTrustSwitchOff: with the switch off, the run carries the marker and no store.
+func TestResolveLLMInjections_JavaTrustSwitchOff(t *testing.T) {
+	certPEM, _, err := generateRunCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &bearerGuardStore{run: types.AgentRun{ID: uuid.New(), Agent: "claude-code", Task: "t", CreatedBy: bedrockGuardMember}}
+	h, _ := bearerGuardHarness(t, st)
+	h.srv.cfg.SandboxJavaTrust = false
+	env := map[string]string{"WARDYN_MITM_CA_PEM": string(certPEM)}
+	if _, ok := h.srv.resolveLLMInjections(context.Background(), st.run, dispatchParams{}, &types.RunPolicySpec{}, env, nil, "",
+		artifactRedirectPlan{}, false, types.SiteConfig{}, true, false, bedrockCredUngraded()); !ok {
+		t.Fatal("dispatch refused")
+	}
+	if env[runner.JavaTrustOffEnv] != "off" || env[runner.JavaTrustEnv] != "" {
+		t.Errorf("marker %q, P12 set %v; want the marker and no store", env[runner.JavaTrustOffEnv], env[runner.JavaTrustEnv] != "")
 	}
 }

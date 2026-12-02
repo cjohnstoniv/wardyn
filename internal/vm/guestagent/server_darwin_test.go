@@ -640,3 +640,105 @@ func TestDarwinExecRefusedAfterAServiceRestart(t *testing.T) {
 		t.Errorf("an exec before a new boot's Init = %d %s, want 200", w.Code, w.Body)
 	}
 }
+
+// javaDarwinServer is newDarwinServer with the Java seams recorded: workdir calls, and each builder command answered
+// by answer (nil: success, with java_home printing /jdk).
+func javaDarwinServer(t *testing.T, answer func(cmd *exec.Cmd) error) (*Server, http.Handler, *[]*exec.Cmd, *[]uint32) {
+	t.Helper()
+	s, _, _ := newDarwinServer(t)
+	var cmds []*exec.Cmd
+	var dirs []uint32
+	s.Cred = &syscall.Credential{Uid: 501, Gid: 20}
+	s.JavaWorkDir = func(root string, uid, gid uint32) error {
+		if root != MacJavaRoot || gid != 20 {
+			t.Errorf("work dir %q %d %d", root, uid, gid)
+		}
+		dirs = append(dirs, uid)
+		return nil
+	}
+	s.JavaRun = func(cmd *exec.Cmd) error {
+		cmds = append(cmds, cmd)
+		if cmd.Path == "/usr/libexec/java_home" && cmd.Stdout != nil {
+			_, _ = cmd.Stdout.Write([]byte("/jdk\n"))
+		}
+		if answer != nil {
+			return answer(cmd)
+		}
+		return nil
+	}
+	h, err := s.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, h, &cmds, &dirs
+}
+
+func javaInitWithCA(t *testing.T) Init {
+	return Init{Env: map[string]string{"WARDYN_RUN_ID": "r1"}, Files: []File{{Path: MacCABundlePath, Content: []byte(javaTestCA(t, "run"))}}}
+}
+
+func TestMacJavaTrust_Init(t *testing.T) {
+	s, h, cmds, dirs := javaDarwinServer(t, nil)
+	if w := postInit(h, javaInitWithCA(t)); w.Code != 200 {
+		t.Fatalf("init = %d %s", w.Code, w.Body)
+	}
+	if len(*dirs) != 1 {
+		t.Errorf("work directory calls = %d, want 1", len(*dirs))
+	}
+	want := "JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=" + MacJavaTrustPath
+	if !slices.Contains(s.env, want) {
+		t.Errorf("env lacks %q: %v", want, s.env)
+	}
+	if got := (*cmds)[len(*cmds)-1]; got.Path != "/bin/sh" || got.Args[len(got.Args)-1] != macJavaScript() {
+		t.Errorf("the builder = %v", got.Args)
+	}
+	// No CA: no work directory, a cleaning builder with no store; a second Init is a new identity.
+	s2, h2, cmds2, dirs2 := javaDarwinServer(t, nil)
+	if w := postInit(h2, Init{Env: map[string]string{"A": "1"}}); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if len(*dirs2) != 0 || len(*cmds2) != 1 || slices.ContainsFunc((*cmds2)[0].Env, func(e string) bool { return strings.HasPrefix(e, "WARDYN_MITM_CA_P12=") }) {
+		t.Errorf("no CA: %d work directory calls, %d commands", len(*dirs2), len(*cmds2))
+	}
+	if slices.ContainsFunc(s2.env, func(e string) bool { return strings.HasPrefix(e, "JAVA_TOOL_OPTIONS=") }) {
+		t.Errorf("JAVA_TOOL_OPTIONS set with no CA: %v", s2.env)
+	}
+	b1, _ := javaTrustBoot()
+	b2, _ := javaTrustBoot()
+	if b1 == b2 || len(b1) != 32 {
+		t.Errorf("boots %q %q", b1, b2)
+	}
+}
+
+func TestMacJavaTrust_JavaHomeAsAgent(t *testing.T) {
+	_, h, cmds, _ := javaDarwinServer(t, nil)
+	postInit(h, javaInitWithCA(t))
+	if len(*cmds) < 2 {
+		t.Fatalf("commands = %d", len(*cmds))
+	}
+	first := (*cmds)[0]
+	if first.Path != "/usr/libexec/java_home" || first.SysProcAttr == nil || first.SysProcAttr.Credential == nil || first.SysProcAttr.Credential.Uid != 501 {
+		t.Errorf("first command = %q %+v", first.Path, first.SysProcAttr)
+	}
+	build := (*cmds)[1]
+	if got, _ := javaEnvOf(build.Env, "WARDYN_KEYTOOL"); got != "/jdk/bin/keytool" {
+		t.Errorf("WARDYN_KEYTOOL = %q", got)
+	}
+	for _, c := range *cmds {
+		if strings.Contains(strings.Join(c.Args, " "), "/usr/bin/keytool") {
+			t.Errorf("a command names /usr/bin/keytool: %v", c.Args)
+		}
+	}
+	// java_home fails: the builder only cleans.
+	_, h2, cmds2, _ := javaDarwinServer(t, func(cmd *exec.Cmd) error {
+		if cmd.Path == "/usr/libexec/java_home" {
+			return errors.New("exit status 1")
+		}
+		return nil
+	})
+	postInit(h2, javaInitWithCA(t))
+	last := (*cmds2)[len(*cmds2)-1]
+	if _, ok := javaEnvOf(last.Env, "WARDYN_MITM_CA_P12"); ok {
+		t.Error("the builder got a store with no JDK")
+	}
+}

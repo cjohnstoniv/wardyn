@@ -375,6 +375,10 @@ func macGuestInit(spec runner.SandboxSpec, trustedPEM string) (guestagent.Init, 
 		if lv, ok := linux[k]; ok && v == lv {
 			continue
 		}
+		// The guest encodes its own store from its CA file, and these ride only on a container.
+		if k == runner.JavaTrustEnv || k == runner.JavaTrustSumsEnv {
+			continue
+		}
 		env[k] = v
 	}
 	// The pinned harness CLIs are root's under /usr/local/bin, so the run's agent user cannot update them:

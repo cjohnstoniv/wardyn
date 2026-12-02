@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -92,6 +93,37 @@ func TestMoveDest_StripsOrgConfigForRunner(t *testing.T) {
 	}
 	if rec.Env["ORG_COMPONENT_URL"] == "" {
 		t.Error("the strip changed the record")
+	}
+}
+
+// TestMoveDest_KeepsJavaTrustOffMarker: a record whose env holds the Java trust switch's off marker gives a move spec
+// with it, local or remote, whatever the server's setting now; a record from before the marker gets none, so the
+// destination applies the default.
+func TestMoveDest_KeepsJavaTrustOffMarker(t *testing.T) {
+	id := uuid.New()
+	run := types.AgentRun{ID: uuid.New()}
+	certPEM, _, err := generateRunCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]moveDest{"runner": {Placement: types.PlacementLocal, RunnerID: &id}, "org": {Placement: types.PlacementRemote}} {
+		off := moveSandboxSpec(run, runSandboxSpecRecord{Image: "img", Env: map[string]string{runner.JavaTrustOffEnv: "off"}}, d, moveDestPlan{})
+		old := moveSandboxSpec(run, runSandboxSpecRecord{Image: "img", Env: map[string]string{}}, d, moveDestPlan{})
+		if off.Env[runner.JavaTrustOffEnv] != "off" {
+			t.Errorf("%s: the marker was lost: %v", name, off.Env)
+		}
+		if _, ok := old.Env[runner.JavaTrustOffEnv]; ok {
+			t.Errorf("%s: a pre-marker record gained one: %v", name, old.Env)
+		}
+		if old.Env == nil {
+			old.Env = map[string]string{}
+		}
+		off.Env["WARDYN_MITM_CA_PEM"], old.Env["WARDYN_MITM_CA_PEM"] = string(certPEM), string(certPEM)
+		runner.SetSandboxJavaTrust(off.Env)
+		runner.SetSandboxJavaTrust(old.Env)
+		if off.Env[runner.JavaTrustEnv] != "" || old.Env[runner.JavaTrustEnv] == "" {
+			t.Errorf("%s: P12 with the marker %v, without %v; want none, then one", name, off.Env[runner.JavaTrustEnv] != "", old.Env[runner.JavaTrustEnv] != "")
+		}
 	}
 }
 

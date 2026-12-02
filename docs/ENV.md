@@ -319,6 +319,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` | bool | `true` | 0.10.0: while `WARDYN_GIT_PAT_BROKER` is `off`, refuse a PAT in the sandbox on operators' runs too; a member's run is refused it either way (flag `-git-pat-broker-off-refused`). [Details](#wardyn_git_pat_broker) |
 | `WARDYN_MULTI_AGENT_TASKS` | bool | `false` | 0.10.0: a background agent task may run several agents in one sandbox, each on its own `tools[].task`. Off, such a request is `422` `multi_agent_tasks_off`. Needs a 0.10.0 harnesses image ([sdk.md](sdk.md#several-agents-in-one-background-run); flag `-multi-agent-tasks`) |
 | `WARDYN_PROXY_RESPONSE_SCRUB` | bool | `true` | 0.10.0 switch: a run's proxy, not an MCP server sandbox's, replaces a credential it added with `<secret-hidden>` when a response echoes it; a scrubbed answer with a body is sent without the upstream's Content-Length (flag `-proxy-response-scrub`). [Limits](CREDENTIALS.md#residuals) |
+| `WARDYN_SANDBOX_JAVA_TRUST` | bool | `true` | 0.11.0 switch: a sandbox builds a Java trust store (the JDK's roots plus the run's CA) and adds it to `JAVA_TOOL_OPTIONS`; `false` leaves Java as the image set it (flag `-sandbox-java-trust`). Read when a run starts. [Details](#wardyn_trusted_ca_file) |
 | `WARDYN_PUSH_HOLD_REMOVALS` | bool | `true` | A GitHub or Azure DevOps push that removes a `require_review_paths` file from a branch it updates is held like one that changes it, or refused on an unattended run unless `hold_unattended` is `hold` (flag `-push-hold-removals`). `false` stops it; see POLICIES.md |
 | `WARDYN_PUSH_HOLD_CANONICAL_REPOS` | bool | `false` | 0.10.0 switch: a held `git_pat` push to github.com names its repository lowercased and without `.git`, so one admin decision covers every spelling (flag `-push-hold-canonical-repos`). Other forges keep the spelling git sent |
 | `WARDYN_ENV_SECRET_PLACEHOLDERS` | bool | `true` | 0.10.0 switch: an `env_secret` grant whose scope names a `host` gets a placeholder in its variable, which the run's proxy fills in the `Authorization` header to that host. [POLICIES.md](POLICIES.md#env_secret) has the limits (flag `-env-secret-placeholders`) |
@@ -2445,8 +2446,24 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Grep for whichever yours reads: `NODE_EXTRA_CA_CERTS` (Node — ADDS to its bundled roots, so it gets the bare CA)
 - Plus `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` / `AWS_CA_BUNDLE` / `GIT_SSL_CAINFO` (OpenSSL-Python, `requests`, curl, AWS CLI v2, git — each REPLACES its trust store, so all five get the combined bundle
 - AWS CLI v2 needs its own because it ships its own Python and CA store and reads none of the other four).
-- **Java is reached by none of them**: the JVM's `cacerts` keystore sits behind no environment variable, so a Java toolchain in a custom image needs its own build-time `keytool -importcert` step.
-- Wardyn does not do it for you (same for Deno's `DENO_CERT`).
+- **Java gets a trust store, not a variable**: the JVM's default trust sits behind no environment variable.
+- Where the image has a `keytool` (every JDK and JRE ships one), the sandbox writes `/tmp/wardyn-java/truststore.p12` as the sandbox user.
+- It is PKCS12 with no password, and holds the JDK's own default trust (`jssecacerts` if the image has one, else `cacerts`) plus every certificate in `mitm-ca.pem` (this run's CA, `WARDYN_TRUSTED_CA_FILE` and a runner's own bundle).
+- It holds trusted certificates only: a JDK store with a key entry gets no Wardyn store.
+- `agent-run`, `wardyn exec` and SSH commands and attach shells then add `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12` to `JAVA_TOOL_OPTIONS`, after any value the image or the run set; a JVM prints `Picked up JAVA_TOOL_OPTIONS` on stderr.
+- To turn this off for the whole deployment, set `WARDYN_SANDBOX_JAVA_TRUST=false` on the server: no sandbox builds a store and `JAVA_TOOL_OPTIONS` is left as the image and the run set it, on every substrate.
+- The setting is read when a run starts; runs already started, moved or revived keep the value they started with.
+- To use your own trust store, name it anywhere: on the `java` command line, or as any `-Djavax.net.ssl.trustStore...` option in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.
+- Wardyn then adds nothing, so import `/tmp/wardyn/mitm-ca.pem` into your store yourself.
+- The store needs a keytool that writes a password-less PKCS12 and reads the JDK's store.
+- An older JDK whose keytool cannot gets no store and a one-line notice; its JVMs trust only their own roots, as before.
+- The build has up to 15 seconds per keytool step.
+- A command that starts while it runs waits for it up to 15 seconds, then runs without the Java store and says so on stderr.
+- A launcher of your own that replaces `agent-run` without sourcing `agent-run-lib.sh` gets the file but not the variable; add the lines `ExecJavaTrust` in [`internal/runner/sandbox.go`](../internal/runner/sandbox.go) holds.
+- On a laptop runner whose own bundle rides only the mounted file (over 64 KiB with the organisation's), the Java store lacks that bundle.
+- A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` (a vendored `certifi`, a client that sets its own bundle) trusts only what that bundle holds, and the run's CA is not in it.
+- For such a library, point it at `/tmp/wardyn/ca-bundle.pem` (the system roots plus the CA), or add `/tmp/wardyn/mitm-ca.pem` to the bundle it uses.
+- Deno's `DENO_CERT` is not set for you.
 - Per-toolchain table: [deploy/images/README.md](../deploy/images/README.md).
 - **Named ceiling**: on a BYOI base image missing every system CA-bundle path, OpenSSL-shaped clients (curl, Python, Ruby) inside the sandbox lose public trust entirely once this is set — see [docs/ENVBUILD.md](ENVBUILD.md#base-image-trust-byoi) and [docs/adoption/corp-image-authoring.md](adoption/corp-image-authoring.md).
 - Not a `SiteConfig` field: posture is operator-set at process boot, never a live API write, never agent-reachable.

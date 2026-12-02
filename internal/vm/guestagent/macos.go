@@ -84,12 +84,18 @@ func caEnvFor(files []File) []string {
 
 // initEnv is the environment Init gives every exec: env, then secret, then ca. The dispatcher already
 // names these variables in Init's Env, with Linux guest paths, and on macOS they would point at files
-// that are not there; so when ca is set, its values win over Init's for exactly the CA variables.
+// that are not there; so each entry of ca wins over Init's value of the same name (the CA variables, and
+// JAVA_TOOL_OPTIONS when the Java trust store was built).
 func initEnv(env, secret map[string]string, ca []string) []string {
 	var out []string
+	replaced := map[string]bool{}
+	for _, e := range ca {
+		k, _, _ := strings.Cut(e, "=")
+		replaced[k] = true
+	}
 	for _, m := range []map[string]string{env, secret} {
 		for k, v := range m {
-			if len(ca) > 0 && isCAKey(k) {
+			if replaced[k] {
 				continue
 			}
 			out = append(out, k+"="+v)

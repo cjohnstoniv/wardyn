@@ -56,6 +56,48 @@ if [ -n "$_ws" ] || { [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ ! -e "$
 fi
 unset _ws
 
+# Java trust store (javatrust.ShExport, the same text runner.ExecJavaTrust and install_mitm_ca carry): once this
+# start's build reports ok, add -Djavax.net.ssl.trustStore to JAVA_TOOL_OPTIONS, so a JVM started from this shell, or
+# by the CLI it starts, trusts this run's CA. It waits at most 15 s for the idle entrypoint's build.
+if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+  case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+  *-Djavax.net.ssl.trustStore*) ;;
+  *)
+    wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+wid="${WARDYN_JAVA_BOOT:-c}"
+case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
+if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
+    wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
+    case "${WARDYN_JAVA_IDLE:-}" in
+    script) wardyn_jb=1;;
+    agent-run)
+      wardyn_ar=`command -v agent-run 2>/dev/null` || wardyn_ar=""
+      if [ -n "$wardyn_ar" ] && grep -q 'WARDYN_JAVA_BUILDER=1' "$wardyn_ar" 2>/dev/null \
+        && grep -q 'WARDYN_JAVA_BUILDER' /usr/local/bin/agent-run-lib.sh 2>/dev/null; then wardyn_jb=1; fi;;
+    esac
+    if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
+    while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ]; do
+      if { [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; } && ! wardyn_jok /tmp/wardyn-java; then break; fi
+      case "`cat /tmp/wardyn-java/state 2>/dev/null`" in
+      "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;
+      esac
+      if sleep 0.2 2>/dev/null; then wardyn_jw=`expr "$wardyn_jw" + 1`; else sleep 1; wardyn_jw=`expr "$wardyn_jw" + 5`; fi
+    done
+    wardyn_js=""
+    if wardyn_jok /tmp/wardyn-java && [ ! -L /tmp/wardyn-java/state ] && [ ! -L /tmp/wardyn-java/truststore.p12 ]; then
+      wardyn_js="`cat /tmp/wardyn-java/state 2>/dev/null`"
+    elif [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; then wardyn_jb=""
+    fi
+    case "$wardyn_js" in
+    "ok $wardyn_jid $WARDYN_MITM_CA_P12") JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS;;
+    "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) ;;
+    *) if [ -n "$wardyn_jb" ]; then echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2; fi;;
+    esac;;
+  esac
+fi
+unset -f wardyn_jok 2>/dev/null
+unset wid wardyn_jid wardyn_jw wardyn_jb wardyn_ar wardyn_js
+
 # Per-image attach hint, when the image ships one. An image whose box is not a
 # coding agent has something to say that no generic shell greeting can (the
 # aws-sso login image ships the chained login command here); every other image

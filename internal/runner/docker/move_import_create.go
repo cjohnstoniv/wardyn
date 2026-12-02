@@ -73,7 +73,7 @@ func (d *Driver) createImported(ctx context.Context, spec runner.SandboxSpec) (r
 	if spec.Interactive {
 		idleCmd = []string{"agent-run", "--idle"}
 	}
-	spec.Env = d.withRunnerTrustedCA(spec.Env)
+	spec.Env = runner.WithJavaIdle(d.withRunnerTrustedCA(d.javaTrustFreshTmp(ctx, spec)), spec.Interactive, false)
 	env := append(envSlice(spec.Env), envSlice(spec.SecretEnv)...)
 	record := spec.RecordWithin(d.cfg.Record)
 	if record {
