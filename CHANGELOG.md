@@ -137,7 +137,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Nothing to do when you add no `redact` block.
 - To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).
 - To roll back to an earlier release, remove the whole sink block of every restricted destination (or pause its ingest) before any older replica starts. Removing only `redact` sends that destination clear rows.
-- Nothing. Run inputs are off until you set `features.run_inputs.enabled`. Defaults changed: None.
+- Run inputs: nothing to do before you upgrade. They stay off until you set `features.run_inputs.enabled`.
 - Before you downgrade to a release without run inputs, which would start a run without its inputs:
   1. Turn `features.run_inputs` off: `PUT /api/v1/site-config` with `{"features":{"run_inputs":{"enabled":false}}}`. New creates and preflights with inputs then answer `422` `run_inputs_off` on every replica.
   2. List the runs not yet given their inputs, in every state that has not ended, queued or not:
@@ -158,7 +158,6 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Un-aggregated `wardyn_run_start_phase_seconds` queries now return one series per class.
 - Upgrade remote runners to read their runs' usage; an older runner's runs have none.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0457_agent_runs_usage` grants `SELECT, INSERT, UPDATE` on `run_usage_aggregates` to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then no run's usage is counted in `/metrics`.
-- None. Defaults changed: None.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0459_run_output_offsets` grants `SELECT, INSERT, UPDATE` on `run_output_captures`. It grants them to every role that was granted UPDATE on the agent_runs table, other than its owner. Without them a run's output keeps no offsets and its stream ends incomplete.
 - A rule keyed on `kernel.sensor.bypass` reasons sees three new values, on VM runs that had no row before.
 - To use the in-guest sensor, upgrade the runner and its proxy image to this release, rebuild the Linux VM guest image, then set `features.guest_kernel_sensor.enabled` to true in site config. An older runner or proxy image starts the run without the sensor and records why. To stop it, set `features.guest_kernel_sensor.enabled` back to false.
