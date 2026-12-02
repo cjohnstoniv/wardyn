@@ -263,18 +263,46 @@ func auditDocTopFields(cell string) []string {
 	return out
 }
 
-// structJSONSelfTest is a struct of every field form the scan reads, as source; structJSONSelfTestRow is the same
-// struct as a real type, so the keys the scan reads can be held to what encoding/json writes for it.
-var structJSONSelfTest = "struct {\n" +
-	"\tTagged string `json:\"tagged\"`\n" +
-	"\tUntagged string\n" +
-	"\tOmitOnly string `json:\",omitempty\"`\n" +
-	"\tNamed string `json:\"named,omitempty\"`\n" +
-	"\tDash string `json:\"-\"`\n" +
-	"\thidden string `json:\"hidden\"`\n" +
-	"\tplain string\n" +
-	"\tA, B string\n" +
-	"}"
+// The self-test of structJSONKeys: structJSONSelfTest is source of every field form the scan reads, and
+// structJSONSelfTestRow the same struct as a real type, so the keys the scan reads can be held to what encoding/json
+// writes for it. "~" stands for a backquote in the source.
+const structJSONSelfTest = `
+package p
+
+import "github.com/cjohnstoniv/wardyn/internal/types"
+
+type selfTestFlat struct{ Flat string }
+type selfTestPtr struct{ Ptr string ~json:"ptr"~ }
+type selfTestWrapped struct{ Inside string ~json:"inside"~ }
+type selfTestSkipped struct{ Skipped string }
+
+type row struct {
+	Tagged   string ~json:"tagged"~
+	Untagged string
+	OmitOnly string ~json:",omitempty"~
+	Named    string ~json:"named,omitempty"~
+	Dash     string ~json:"-"~
+	hidden   string ~json:"hidden"~
+	plain    string
+	A, B     string
+	selfTestFlat
+	*selfTestPtr
+	selfTestWrapped ~json:"wrapped"~
+	selfTestSkipped ~json:"-"~
+	types.LocalFolderWallLayer
+}
+`
+
+type (
+	selfTestFlat struct{ Flat string }
+	selfTestPtr  struct {
+		Ptr string `json:"ptr"`
+	}
+	selfTestWrapped struct {
+		Inside string `json:"inside"`
+	}
+	selfTestSkipped struct{ Skipped string }
+)
 
 type structJSONSelfTestRow struct {
 	Tagged   string `json:"tagged"`
@@ -282,27 +310,45 @@ type structJSONSelfTestRow struct {
 	OmitOnly string `json:",omitempty"`
 	Named    string `json:"named,omitempty"`
 	Dash     string `json:"-"`
-	hidden   string //nolint:unused // unexported: encoding/json skips it, tagged or not (vet refuses the tag on a real field)
-	plain    string //nolint:unused // likewise
-	A, B     string
+	//lint:ignore U1000 unexported: encoding/json skips it, tagged or not (vet refuses the tag on a real field)
+	hidden string //nolint:unused // see above
+	//lint:ignore U1000 likewise
+	plain string //nolint:unused // see above
+	A, B  string
+	selfTestFlat
+	*selfTestPtr
+	selfTestWrapped `json:"wrapped"`
+	selfTestSkipped `json:"-"`
+	types.LocalFolderWallLayer
 }
 
-// TestStructJSONKeysMirrorsEncodingJSON holds structJSONKeys to the keys encoding/json writes: a tag's name, else the Go name (an untagged field, or a tag
-// of options only), nothing for "-" or an unexported field; and it refuses what it cannot read (an embedded field).
-func TestStructJSONKeysMirrorsEncodingJSON(t *testing.T) {
-	parse := func(src string) *ast.StructType {
-		t.Helper()
-		e, err := parser.ParseExpr(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return e.(*ast.StructType)
+// selfTestSource is code parsed as a scanned file, and keysOfDecl the keys structJSONKeys reads for its struct name.
+func selfTestSource(t *testing.T, code string) auditEmitSource {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), "p.go", strings.ReplaceAll(code, "~", "`"), 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, problem := structJSONKeys(parse(structJSONSelfTest))
+	src := auditEmitSource{structs: map[string]structDecl{}, pkgs: map[string]map[string]structDecl{}, problems: new([]string)}
+	collectStructs(f, "", src.structs)
+	return src
+}
+
+func (src auditEmitSource) keysOfDecl(name string) ([]string, string) {
+	return src.structJSONKeys(src.structs[name], map[*ast.StructType]bool{})
+}
+
+// TestStructJSONKeysMirrorsEncodingJSON holds structJSONKeys to the keys encoding/json writes: a tag's name, else the
+// Go name (an untagged field, or a tag of options only), nothing for "-" or an unexported field; an embedded struct
+// of the package or of another package of the module is flattened, one with a tag name is one key, and an embedded
+// type it cannot read as a struct of this module (or one that embeds itself) is refused.
+func TestStructJSONKeysMirrorsEncodingJSON(t *testing.T) {
+	src := selfTestSource(t, structJSONSelfTest)
+	got, problem := src.keysOfDecl("row")
 	if problem != "" {
 		t.Fatalf("the self-test struct is refused: %s", problem)
 	}
-	b, err := json.Marshal(structJSONSelfTestRow{})
+	b, err := json.Marshal(structJSONSelfTestRow{selfTestPtr: &selfTestPtr{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,8 +356,9 @@ func TestStructJSONKeysMirrorsEncodingJSON(t *testing.T) {
 	if err := json.Unmarshal(b, &written); err != nil {
 		t.Fatal(err)
 	}
-	// Named is omitempty and empty, so the written row lacks it; the scan still reads it, as the row can write it.
-	want := []string{"tagged", "Untagged", "OmitOnly", "named", "A", "B"}
+	// Named is omitempty and empty, so the written row lacks it, and so do the other omitempty keys of the embedded
+	// layer; the scan still reads them, as the row can write them.
+	want := []string{"tagged", "Untagged", "OmitOnly", "named", "A", "B", "Flat", "ptr", "wrapped", "layer", "name", "locked"}
 	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
@@ -322,13 +369,22 @@ func TestStructJSONKeysMirrorsEncodingJSON(t *testing.T) {
 			t.Errorf("encoding/json writes %q, which structJSONKeys missed", k)
 		}
 	}
-	for _, k := range []string{"hidden", "plain", "Dash", "-"} {
+	for _, k := range []string{"hidden", "plain", "Dash", "-", "Skipped", "Inside", "Ptr", "selfTestFlat"} {
 		if slices.Contains(got, k) {
 			t.Errorf("structJSONKeys reads %q, which encoding/json never writes", k)
 		}
 	}
-	if _, problem := structJSONKeys(parse("struct {\n\tOther\n\tName string\n}")); problem == "" {
-		t.Error("structJSONKeys read a struct with an embedded field; it must refuse it")
+	for name, code := range map[string]string{
+		"a type of another module":        `import "time"; type row struct{ time.Time }`,
+		"a type the source does not hold": `type row struct{ error }`,
+		"a type that is not a struct":     `type word string; type row struct{ word }`,
+		"a type of a package not named":   `type row struct{ other.Thing }`,
+		"a struct that embeds itself":     `type row struct{ *row }`,
+		"a key written twice":             "type row struct{ A string ~json:\"k\"~; B string ~json:\"k\"~ }",
+	} {
+		if keys, problem := selfTestSource(t, "package p\n"+code).keysOfDecl("row"); problem == "" {
+			t.Errorf("%s: structJSONKeys read %v; it must refuse", name, keys)
+		}
 	}
 }
 
@@ -339,14 +395,17 @@ type auditEmitSource struct {
 	decls   []*ast.FuncDecl
 	funcs   map[string]*ast.FuncDecl
 	consts  map[string]string
-	structs map[string]*ast.StructType
+	structs map[string]structDecl
+	// pkgs are the structs of the module packages the embedded fields name, by import path, read on first use; nil
+	// for a path that is not under the module.
+	pkgs map[string]map[string]structDecl
 	// problems are the marshalled structs whose keys the scan cannot read; the scan fails on each.
 	problems *[]string
 }
 
 func auditEmittedKeys(t *testing.T) map[string][]string {
 	t.Helper()
-	src := auditEmitSource{funcs: map[string]*ast.FuncDecl{}, consts: map[string]string{}, structs: map[string]*ast.StructType{}, problems: new([]string)}
+	src := auditEmitSource{funcs: map[string]*ast.FuncDecl{}, consts: map[string]string{}, structs: map[string]structDecl{}, pkgs: map[string]map[string]structDecl{}, problems: new([]string)}
 	fset := token.NewFileSet()
 	var files []*ast.File
 	for _, pat := range auditEmitFiles {
@@ -370,6 +429,7 @@ func auditEmittedKeys(t *testing.T) map[string][]string {
 		}
 	}
 	for _, f := range files {
+		collectStructs(f, "", src.structs)
 		for _, d := range f.Decls {
 			switch d := d.(type) {
 			case *ast.FuncDecl:
@@ -379,14 +439,7 @@ func auditEmittedKeys(t *testing.T) map[string][]string {
 				}
 			case *ast.GenDecl:
 				if d.Tok == token.TYPE {
-					for _, spec := range d.Specs {
-						if ts, ok := spec.(*ast.TypeSpec); ok {
-							if st, ok := ts.Type.(*ast.StructType); ok {
-								src.structs[ts.Name.Name] = st
-							}
-						}
-					}
-					continue
+					continue // collected below, with the file's imports
 				}
 				if d.Tok != token.CONST {
 					continue
@@ -594,15 +647,104 @@ func (src auditEmitSource) actionsOf(fn *ast.FuncDecl, args []ast.Expr) []string
 	return out
 }
 
-// structJSONKeys is the key names encoding/json writes for a struct: each exported field's json tag name, or its
-// Go name when the tag gives none (an untagged field, or a tag of only options such as ",omitempty"); a field
-// tagged "-" and an unexported field write nothing. A struct it cannot read like that (an embedded field, whose
-// fields encoding/json flattens, or a tag it cannot unquote) answers a problem, and the scan fails on it.
-func structJSONKeys(st *ast.StructType) (keys []string, problem string) {
-	for _, f := range st.Fields.List {
-		if len(f.Names) == 0 {
-			return nil, "it has an embedded field, which encoding/json flattens into the row"
+// auditModulePath is the module's import path prefix: a type of a package under it is read from the repo.
+const auditModulePath = "github.com/cjohnstoniv/wardyn/"
+
+// structDecl is a struct type's source and what to resolve names inside it against: the imports of the file that
+// declares it, and its package ("" for the scanned sources, else an import path under the module).
+type structDecl struct {
+	st      *ast.StructType
+	imports map[string]string
+	pkg     string
+}
+
+// collectStructs adds each struct type f declares to into, with f's imports (local name to path).
+func collectStructs(f *ast.File, pkg string, into map[string]structDecl) {
+	imports := map[string]string{}
+	for _, im := range f.Imports {
+		p, err := strconv.Unquote(im.Path.Value)
+		if err != nil {
+			continue
 		}
+		name := p[strings.LastIndex(p, "/")+1:]
+		if im.Name != nil {
+			name = im.Name.Name
+		}
+		imports[name] = p
+	}
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			if ts, ok := spec.(*ast.TypeSpec); ok {
+				if st, ok := ts.Type.(*ast.StructType); ok {
+					into[ts.Name.Name] = structDecl{st: st, imports: imports, pkg: pkg}
+				}
+			}
+		}
+	}
+}
+
+// pkgStructs is the struct types of the non-test files of the module package importPath, read from the repo
+// (this test runs in internal/api). A path outside the module is not read.
+func (src auditEmitSource) pkgStructs(importPath string) (map[string]structDecl, bool) {
+	if m, ok := src.pkgs[importPath]; ok {
+		return m, m != nil
+	}
+	rest, ok := strings.CutPrefix(importPath, auditModulePath)
+	if !ok {
+		src.pkgs[importPath] = nil
+		return nil, false
+	}
+	paths, _ := filepath.Glob(filepath.Join("..", "..", rest, "*.go"))
+	m := map[string]structDecl{}
+	for _, p := range paths {
+		if strings.HasSuffix(p, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
+		if err != nil {
+			continue
+		}
+		collectStructs(f, importPath, m)
+	}
+	src.pkgs[importPath] = m
+	return m, true
+}
+
+// declNamed is the struct type name of package pkg ("" is the scanned sources).
+func (src auditEmitSource) declNamed(pkg, name string) (structDecl, bool) {
+	if pkg == "" {
+		d, ok := src.structs[name]
+		return d, ok
+	}
+	m, ok := src.pkgStructs(pkg)
+	if !ok {
+		return structDecl{}, false
+	}
+	d, ok := m[name]
+	return d, ok
+}
+
+// structJSONKeys is the key names encoding/json writes for a struct, read the way it reads one:
+//   - an exported field writes its tag name, or its Go name when the tag gives none (an untagged field, or a tag of
+//     only options such as ",omitempty"); a field tagged "-" and an unexported field write nothing;
+//   - an embedded field with a tag name is one key under that name; one without has its exported fields written as
+//     the row's own, recursively, whether the embedded type is exported or not, and whether or not it is a pointer.
+//
+// Its type is read from the scanned sources or from a package of this module. What it cannot read as that (a type
+// of another module, a type that is not a struct, a struct that embeds itself, a tag that does not unquote) answers
+// a problem, and so does a key written twice (encoding/json keeps the shallowest and drops equals, which this does
+// not follow), and the scan fails on it.
+func (src auditEmitSource) structJSONKeys(d structDecl, seen map[*ast.StructType]bool) (keys []string, problem string) {
+	if seen[d.st] {
+		return nil, "it embeds itself"
+	}
+	seen[d.st] = true
+	defer delete(seen, d.st)
+	for _, f := range d.st.Fields.List {
 		tag := ""
 		if f.Tag != nil {
 			raw, err := strconv.Unquote(f.Tag.Value)
@@ -615,24 +757,68 @@ func structJSONKeys(st *ast.StructType) (keys []string, problem string) {
 			continue
 		}
 		name, _, _ := strings.Cut(tag, ",")
-		for _, n := range f.Names {
-			if !n.IsExported() {
+		if len(f.Names) == 0 {
+			if name != "" {
+				keys = append(keys, name)
 				continue
 			}
-			keys = append(keys, cmp.Or(name, n.Name))
+			sub, problem := src.embeddedKeys(d, f.Type, seen)
+			if problem != "" {
+				return nil, problem
+			}
+			keys = append(keys, sub...)
+			continue
+		}
+		for _, n := range f.Names {
+			if n.IsExported() {
+				keys = append(keys, cmp.Or(name, n.Name))
+			}
+		}
+	}
+	for i, k := range keys {
+		if slices.Contains(keys[:i], k) {
+			return nil, fmt.Sprintf("it writes the key %q more than once", k)
 		}
 	}
 	return keys, ""
 }
 
-// structKeys is the keys of the named struct, when the source declares it; one the scan cannot read is recorded
-// as a problem and read as no keys.
+// embeddedKeys is the keys an untagged embedded field of type typ in d writes: those of the struct it names.
+func (src auditEmitSource) embeddedKeys(d structDecl, typ ast.Expr, seen map[*ast.StructType]bool) ([]string, string) {
+	if star, ok := typ.(*ast.StarExpr); ok {
+		typ = star.X
+	}
+	pkg, name := d.pkg, ""
+	switch t := typ.(type) {
+	case *ast.Ident:
+		name = t.Name
+	case *ast.SelectorExpr:
+		x, ok := t.X.(*ast.Ident)
+		if !ok {
+			return nil, "it embeds a type the scan cannot name"
+		}
+		if pkg = d.imports[x.Name]; pkg == "" {
+			return nil, fmt.Sprintf("it embeds %s.%s, whose package it cannot find among the file's imports", x.Name, t.Sel.Name)
+		}
+		name = t.Sel.Name
+	default:
+		return nil, "it embeds a type the scan cannot name"
+	}
+	sub, ok := src.declNamed(pkg, name)
+	if !ok {
+		return nil, fmt.Sprintf("it embeds %s, which is not a struct of this module that the scan can read", name)
+	}
+	return src.structJSONKeys(sub, seen)
+}
+
+// structKeys is the keys of the named struct, when the scanned source declares it; one the scan cannot read is
+// recorded as a problem and read as no keys.
 func (src auditEmitSource) structKeys(name string) ([]string, bool) {
-	st, ok := src.structs[name]
+	d, ok := src.structs[name]
 	if !ok {
 		return nil, false
 	}
-	keys, problem := structJSONKeys(st)
+	keys, problem := src.structJSONKeys(d, map[*ast.StructType]bool{})
 	if problem != "" {
 		*src.problems = append(*src.problems, fmt.Sprintf("struct %s is marshalled into an audit row and %s: list its keys by hand or marshal a map", name, problem))
 		return nil, false
