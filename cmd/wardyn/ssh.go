@@ -423,15 +423,15 @@ var runSSHChild = (*exec.Cmd).Run
 // in its own environment.
 func runSSHBinaryEnv(ctx context.Context, args, extra []string) error {
 	sub := exec.CommandContext(ctx, "ssh", args...)
-	// A cancelled ssh gets SIGTERM first, so one stopped at a passphrase prompt puts the terminal's echo back; it is
-	// killed only if it is still running 2 seconds later (always, on Windows, where Signal refuses SIGTERM).
-	sub.Cancel = func() error { return sub.Process.Signal(syscall.SIGTERM) }
-	sub.WaitDelay = 2 * time.Second
 	// ssh(1) is a third-party binary that runs the operator's own
 	// ProxyCommand/LocalCommand children and can SendEnv to the remote host.
 	// It has no use for the admin bearer, the age master key or an API key.
 	sub.Env = cliutil.ScrubChildEnv(os.Environ())
 	sub.Env = append(sub.Env, extra...)
+	// A cancelled ssh gets SIGTERM first, so one stopped at a passphrase prompt puts the terminal's echo back; it is
+	// killed only if it is still running 2 seconds later (always, on Windows, where Signal refuses SIGTERM).
+	sub.Cancel = func() error { return sub.Process.Signal(syscall.SIGTERM) }
+	sub.WaitDelay = 2 * time.Second
 	sub.Stdin = os.Stdin
 	sub.Stdout = os.Stdout
 	sub.Stderr = os.Stderr
