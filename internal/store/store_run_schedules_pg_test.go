@@ -38,14 +38,46 @@ func TestRunSchedules_LimitIsPerOwner_PG(t *testing.T) {
 	if err := pg.CreateRunSchedule(ctx, runScheduleRow("sub-a", next), 2); !errors.Is(err, store.ErrRunScheduleLimit) {
 		t.Fatalf("a third schedule at a limit of 2 = %v, want ErrRunScheduleLimit", err)
 	}
-	if got, err := pg.ListRunSchedules(ctx, "sub-a"); err != nil || len(got) != 2 {
+	if got, err := pg.ListRunSchedules(ctx, "sub-a", store.Page{}); err != nil || len(got) != 2 {
 		t.Fatalf("sub-a's schedules = %d, %v; want 2", len(got), err)
 	}
 	if err := pg.CreateRunSchedule(ctx, runScheduleRow("sub-b", next), 2); err != nil {
 		t.Fatalf("another owner's schedule = %v, want it created", err)
 	}
-	if all, err := pg.ListRunSchedules(ctx, ""); err != nil || len(all) != 3 {
+	if all, err := pg.ListRunSchedules(ctx, "", store.Page{}); err != nil || len(all) != 3 {
 		t.Fatalf("every schedule = %d, %v; want 3", len(all), err)
+	}
+}
+
+// A page of the list is a window of the next_at, id order: the pages together are every row once, in that order.
+func TestRunSchedules_ListPages_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	next := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	for i := range 5 {
+		if err := pg.CreateRunSchedule(ctx, runScheduleRow("sub-"+string(rune('a'+i%2)), next.Add(time.Duration(i/2)*time.Minute)), 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := pg.ListRunSchedules(ctx, "", store.Page{})
+	if err != nil || len(all) != 5 {
+		t.Fatalf("every schedule = %d, %v; want 5", len(all), err)
+	}
+	var paged []store.RunSchedule
+	for offset := 0; offset < 5; offset += 2 {
+		got, err := pg.ListRunSchedules(ctx, "", store.Page{Limit: 2, Offset: offset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		paged = append(paged, got...)
+	}
+	if len(paged) != len(all) {
+		t.Fatalf("pages of 2 read %d schedules, want %d", len(paged), len(all))
+	}
+	for i := range all {
+		if paged[i].ID != all[i].ID {
+			t.Errorf("row %d of the pages is %s, want %s", i, paged[i].ID, all[i].ID)
+		}
 	}
 }
 

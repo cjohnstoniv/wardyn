@@ -4,12 +4,14 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -166,8 +168,26 @@ func (f *fakeScheduleStore) CreateRunSchedule(_ context.Context, sc store.RunSch
 	return nil
 }
 
-func (f *fakeScheduleStore) ListRunSchedules(context.Context, string) ([]store.RunSchedule, error) {
-	return nil, nil
+func (f *fakeScheduleStore) ListRunSchedules(_ context.Context, owner string, p store.Page) ([]store.RunSchedule, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var all []store.RunSchedule
+	for _, sc := range f.rows {
+		if owner == "" || sc.Owner == owner {
+			all = append(all, sc)
+		}
+	}
+	slices.SortFunc(all, func(a, b store.RunSchedule) int {
+		return cmp.Or(a.NextAt.Compare(b.NextAt), strings.Compare(a.ID.String(), b.ID.String()))
+	})
+	if p.Offset >= len(all) {
+		return nil, nil
+	}
+	all = all[p.Offset:]
+	if p.Limit > 0 && len(all) > p.Limit {
+		all = all[:p.Limit]
+	}
+	return all, nil
 }
 
 func (f *fakeScheduleStore) GetRunSchedule(_ context.Context, id uuid.UUID) (store.RunSchedule, error) {
@@ -1115,5 +1135,87 @@ func TestScheduleOwnerAuthority_EachArmRefusesAlone(t *testing.T) {
 	w := httptest.NewRecorder()
 	if a, ok := scheduleOwnerAuthority(w, scheduleRequest(person(), http.MethodPost, "/api/v1/run-schedules", "", "")); !ok || a.Sub != "sub-person" {
 		t.Errorf("a plain person's session = %+v, %v (%d %s); want it kept", a, ok, w.Code, w.Body)
+	}
+}
+
+// A cancel left pending is still retried and recorded once WARDYN_SCHEDULED_RUNS is off: the switch governs new
+// bookings only, so a failed cancel stays pending while the store is down and settles, with its one fire row, when
+// the store answers, with the switch off throughout.
+func TestRunScheduleSweep_OffStillSettlesAPendingCancel(t *testing.T) {
+	t.Setenv(envScheduledRuns, "")
+	st := newFakeScheduleStore()
+	sc := st.seed(time.Now().Add(time.Hour), false)
+	runID, due := uuid.New(), time.Now().Add(-time.Minute)
+	sc.LastRunID, sc.LastDueAt, sc.LastOutcome = &runID, &due, scheduleOutcomeCancelPending+scheduleCancelPaused
+	st.rows[sc.ID] = sc
+	srv := scheduleTestServer(st)
+
+	st.getRunErr = errors.New("fake: run read failed")
+	if err := srv.RunScheduleSweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeCancelPending+scheduleCancelPaused {
+		t.Errorf("the schedule while the cancel still fails = %q; want it still pending", got.LastOutcome)
+	}
+	if rows := fireRowsNaming(srv, scheduleCancelPaused); len(rows) != 0 {
+		t.Errorf("fire rows while the cancel still fails = %v; want none", rows)
+	}
+
+	st.getRunErr = nil // the run is gone: stopped
+	for range 2 {      // a second tick finds nothing pending and writes no second row
+		if err := srv.RunScheduleSweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeCancelled+scheduleCancelPaused {
+		t.Errorf("the schedule after the store recovered = %q; want %s%s", got.LastOutcome, scheduleOutcomeCancelled, scheduleCancelPaused)
+	}
+	if rows := fireRowsNaming(srv, scheduleCancelPaused); len(rows) != 1 || rows[0]["run_id"] != runID.String() {
+		t.Errorf("fire rows after the store recovered = %v; want one for run %s", rows, runID)
+	}
+	if st.dueCalls != 0 {
+		t.Errorf("the sweep with the switch off read due schedules %d times", st.dueCalls)
+	}
+}
+
+// The admin list pages past one page of schedules, soonest first, and says so with X-Wardyn-Truncated until the
+// last page: 450 schedules of several owners are all read, once each, by following the header.
+func TestRunScheduleList_AdminPagesPastOnePage(t *testing.T) {
+	st := newFakeScheduleStore()
+	base := time.Now().Add(time.Hour)
+	for i := range 450 {
+		sc := st.seed(base.Add(time.Duration(i)*time.Minute), false)
+		sc.Owner = "sub-" + strconv.Itoa(i%3)
+		st.rows[sc.ID] = sc
+	}
+	srv := scheduleTestServer(st)
+	ctx := operatorCtx("sub-admin", "admin@corp.example", oidc.RoleAdmin)
+	seen := map[string]bool{}
+	var last time.Time
+	pages := 0
+	for offset := 0; ; {
+		w := httptest.NewRecorder()
+		srv.handleListRunSchedules(w, scheduleRequest(ctx, http.MethodGet, "/api/v1/run-schedules?view=admin&limit=200&offset="+strconv.Itoa(offset), "", ""))
+		if w.Code != http.StatusOK {
+			t.Fatalf("list at offset %d = %d %s", offset, w.Code, w.Body)
+		}
+		var got []runScheduleView
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		pages++
+		for _, v := range got {
+			if seen[v.ID.String()] || v.NextAt.Before(last) {
+				t.Fatalf("schedule %s repeated or out of next_at order at offset %d", v.ID, offset)
+			}
+			seen[v.ID.String()], last = true, v.NextAt
+		}
+		offset += len(got)
+		if w.Header().Get("X-Wardyn-Truncated") != "true" {
+			break
+		}
+	}
+	if len(seen) != 450 || pages != 3 {
+		t.Errorf("the admin list read %d schedules in %d pages; want 450 in 3", len(seen), pages)
 	}
 }

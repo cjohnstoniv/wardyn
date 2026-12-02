@@ -194,13 +194,13 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
         onSubmit={(e) => {
           e.preventDefault();
           if (!canLaunch) return;
+          const session = draft.origin.kind === "assistant" ? draft.origin.assistantSession : undefined;
           if (start && repeat) {
             // A repeating start is a schedule: the create request goes in it, with no start time of its own.
             const request = intentToWire(draft.intent, { title: title.trim(), description: description.trim() }).body;
-            void create.schedule({ name: title.trim(), every: repeat, time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.());
+            void create.schedule({ name: title.trim(), every: repeat, time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
             return;
           }
-          const session = draft.origin.kind === "assistant" ? draft.origin.assistantSession : undefined;
           void create.launch(intentToWire(draft.intent, { title: title.trim(), description: description.trim(), start: start && startWire(start.choice) }).body, session);
         }}
       >

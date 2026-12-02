@@ -24,7 +24,7 @@ import (
 // ErrRunScheduleLimit is CreateRunSchedule's refusal: the owner already keeps the most schedules allowed.
 var ErrRunScheduleLimit = errors.New("store: the owner keeps the most run schedules allowed")
 
-// runScheduleListMax bounds one list read.
+// runScheduleListMax bounds one list read that names no page.
 const runScheduleListMax = 500
 
 // RunSchedule is one run_schedules row.
@@ -95,11 +95,16 @@ func (s PG) CreateRunSchedule(ctx context.Context, sc RunSchedule, limit int) er
 }
 
 // ListRunSchedules is owner's schedules, or every schedule when owner is "" (the admin view), soonest
-// first, at most runScheduleListMax.
-func (s PG) ListRunSchedules(ctx context.Context, owner string) ([]RunSchedule, error) {
+// first (next_at, then id, so a page boundary is stable), one page of it: p.Limit rows from p.Offset, or the first
+// runScheduleListMax when p names no limit.
+func (s PG) ListRunSchedules(ctx context.Context, owner string, p Page) ([]RunSchedule, error) {
+	limit := p.Limit
+	if limit <= 0 {
+		limit = runScheduleListMax
+	}
 	return collect(ctx, s.Pool, "list", "run schedules",
-		`SELECT `+runScheduleCols+` FROM run_schedules WHERE ($1 = '' OR owner = $1) ORDER BY next_at, id LIMIT $2`,
-		[]any{owner, runScheduleListMax}, scanRunSchedule)
+		`SELECT `+runScheduleCols+` FROM run_schedules WHERE ($1 = '' OR owner = $1) ORDER BY next_at, id LIMIT $2 OFFSET $3`,
+		[]any{owner, limit, max(p.Offset, 0)}, scanRunSchedule)
 }
 
 // GetRunSchedule is one schedule, or ErrNotFound.

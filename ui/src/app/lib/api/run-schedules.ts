@@ -6,7 +6,7 @@
 // /api/v1/run-schedules: a person's repeating schedules (internal/api/run_schedule_repeat.go). pkg/client has no
 // methods for them yet. A refusal throws an HttpError carrying the server's sentence and reason.
 import type { ScheduleEvery } from "../schedule";
-import { asJson, asNoContent, wfetch } from "./core";
+import { asJson, asNoContent, LIST_LIMIT, wfetch } from "./core";
 
 /** A schedule as the server answers it (runScheduleView). It never carries the stored request. */
 export interface RunSchedule {
@@ -37,10 +37,20 @@ const path = (id: string, verb = "") => `/run-schedules/${encodeURIComponent(id)
 
 export const runSchedules = {
   /** The caller's own schedules, or everyone's in an operator's admin view. */
-  list: async (admin = false): Promise<RunSchedule[]> =>
-    (await asJson<RunSchedule[] | null>(await wfetch(admin ? "/run-schedules?view=admin" : "/run-schedules", { method: "GET" }))) ?? [],
-  create: async (body: NewRunSchedule): Promise<RunSchedule> =>
-    asJson<RunSchedule>(await wfetch("/run-schedules", { method: "POST", body: JSON.stringify(body), asPerson: true })),
+  list: async (admin = false): Promise<RunSchedule[]> => {
+    // The route pages by limit and offset and sets X-Wardyn-Truncated while more remain: follow it, so an admin's
+    // list is every schedule, not the first page.
+    const all: RunSchedule[] = [];
+    for (;;) {
+      const res = await wfetch(`/run-schedules?${admin ? "view=admin&" : ""}limit=${LIST_LIMIT}&offset=${all.length}`, { method: "GET" });
+      const page = (await asJson<RunSchedule[] | null>(res)) ?? [];
+      all.push(...page);
+      if (page.length === 0 || res.headers.get("X-Wardyn-Truncated") !== "true") return all;
+    }
+  },
+  /** `headers` names the assistant session a draft came from (assistantSessionHeader); the server marks the schedule's create row. */
+  create: async (body: NewRunSchedule, headers?: Record<string, string>): Promise<RunSchedule> =>
+    asJson<RunSchedule>(await wfetch("/run-schedules", { method: "POST", body: JSON.stringify(body), asPerson: true, ...(headers ? { headers } : {}) })),
   pause: async (id: string): Promise<RunSchedule> => asJson<RunSchedule>(await wfetch(path(id, "pause"), { method: "POST", asPerson: true })),
   resume: async (id: string): Promise<RunSchedule> =>
     asJson<RunSchedule>(await wfetch(path(id, "resume"), { method: "POST", asPerson: true })),

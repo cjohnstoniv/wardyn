@@ -11,6 +11,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching `WARDYN_SCHEDULED_RUNS` off no longer strands a schedule's booking cancel that had failed: the sweep still retries it, settles the slot and writes its `run.schedule.fire` row once the store answers.
+- `GET /run-schedules` pages by `?limit=` and `?offset=`, soonest first, and sets `X-Wardyn-Truncated` while more remain, so an admin's `?view=admin` list is no longer cut at 500 schedules across owners. The Schedules page reads every page.
+- A repeating schedule made from an assistant draft is marked drafted with AI on its `run.schedule.create` audit row, as a run made from one is. The runs it books carry no mark.
+- `wardyn governance changes show` names who can approve a pending change that one person decides.
+- The service identity token panel in Settings reads every page of tokens, so an older active token behind newer history can be seen and revoked.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

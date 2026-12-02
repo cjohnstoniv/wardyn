@@ -1340,3 +1340,42 @@ func TestSCIMPurgeDeletesTheLeaversSchedules(t *testing.T) {
 		t.Errorf("the bystander's schedules = %d, want 1 untouched", n)
 	}
 }
+
+// A schedule made from an assistant draft is marked on its create row, as a run made from one is: the session id and
+// how it was found. A header naming no session of the person's own on a new run marks nothing, and the row keeps
+// only the recurrence. The runs a schedule books carry no mark of their own.
+func TestRunSchedule_CreateRowCarriesTheAssistantSession_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	sess, err := e.pg.CreateAssistantSession(context.Background(), types.AssistantSession{ID: uuid.New(), Principal: e.personP,
+		Email: "person@corp.example", Role: oidc.RoleUser, Groups: []string{}, Purpose: types.AssistantCompose, TargetKind: types.AssistantTargetRun,
+		Binding: types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"}, State: types.AssistantSessionFetching})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(header string) map[string]any {
+		t.Helper()
+		w := doSSOHeader(t, e.srv, http.MethodPost, "/api/v1/run-schedules", e.person, header, e.scheduleBody(scheduleEveryDaily, ""))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create schedule = %d %s", w.Code, w.Body)
+		}
+		rows := e.scheduleAudits(decodeJSON[runScheduleView](t, w).ID, "run.schedule.create")
+		if len(rows) != 1 {
+			t.Fatalf("%d run.schedule.create rows, want 1", len(rows))
+		}
+		var data map[string]any
+		if err := json.Unmarshal(rows[0].Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	marked := create(sess.ID.String())
+	if marked["drafted_with_ai"] != true || marked["assistant_session"] != sess.ID.String() || marked["detected_by"] != draftedByHeader {
+		t.Errorf("create row from a draft = %v; want drafted_with_ai, session %s, detected_by %s", marked, sess.ID, draftedByHeader)
+	}
+	if _, has := marked["every"]; !has {
+		t.Errorf("create row from a draft = %v; want the recurrence kept", marked)
+	}
+	if plain := create(uuid.NewString()); plain["drafted_with_ai"] != nil || plain["assistant_session"] != nil {
+		t.Errorf("create row with a header naming no session = %v; want no mark", plain)
+	}
+}

@@ -219,6 +219,9 @@ func printApprovals(w io.Writer, ch sdk.GovernanceChange) {
 		// The server sends the block for a pending change only, so a decided change says nothing here.
 		if ch.State == "pending" {
 			fmt.Fprintln(w, "One person decides.")
+			if len(ch.Approvers) > 0 {
+				fmt.Fprintf(w, "Can approve: %s\n", changeApproversWords(ch.Approvers))
+			}
 		}
 		return
 	}
@@ -251,6 +254,23 @@ func printApprovals(w io.Writer, ch sdk.GovernanceChange) {
 		}
 	}
 	fmt.Fprintln(w, reachLine(a))
+}
+
+// changeApproversWords lists who may decide a change by itself (GET answers them beside it): any security admin, or
+// a unit admin grant, named for the unit it is held on.
+func changeApproversWords(as []sdk.GovernanceChangeApprover) string {
+	words := make([]string, 0, len(as))
+	for _, a := range as {
+		switch {
+		case a.Kind == "security":
+			words = append(words, "any security admin")
+		case a.UnitName != "":
+			words = append(words, fmt.Sprintf("%s (unit admin, %s)", firstNonEmpty(a.Name, "a unit admin"), a.UnitName))
+		default:
+			words = append(words, firstNonEmpty(a.Name, a.Kind))
+		}
+	}
+	return strings.Join(words, ", ")
 }
 
 // firstNonEmpty is a, or b when a is empty.
