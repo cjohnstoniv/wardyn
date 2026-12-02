@@ -29,8 +29,12 @@ var redactClasses = map[string]fieldClass{
 	"requester": {
 		exact: []string{"run_owner", "sponsor", "owner", "principal", "email", "sub", "subject", "subjects",
 			"idp_subject", "secret_owner", "workspace_owner", "row_owner", "requested_by", "by", "previous_holder",
-			"helper", "person", "people", "member", "members", "approver", "delegate", "user", "users"},
+			"helper", "person", "people", "member", "members", "approver", "delegate", "user", "users",
+			"actor", "target_key"},
 		suffixes: []string{"_by", "_owner", "_sponsor", "_holder", "_subject"},
+		// A drive mount names the member's home: data.drive is the home, data.object the share path or managed
+		// object that ends in it (a username under a sub or email_local template or a home_override).
+		scoped: func(action, k string) bool { return action == "run.drive.mount" && (k == "drive" || k == "object") },
 		column: func(ev types.AuditEvent, col string) bool {
 			switch col {
 			case colActor:
@@ -59,7 +63,8 @@ var redactClasses = map[string]fieldClass{
 }
 
 // requesterTargetActions is audit.PersonTargetActions plus every action whose target may be a person or embeds
-// one, each read off its When-cell in docs/AUDIT-ACTIONS.md. It is a superset of the seal list on purpose:
+// one, each read off its When-cell in docs/AUDIT-ACTIONS.md. run.drive.mount's target is the drive's home or an
+// object name ending in it (driveAuditTarget). It is a superset of the seal list on purpose:
 // sealing exempts erasure records so an erasure stays readable, and export redaction has no such reason.
 var requesterTargetActions = slices.Concat(audit.PersonTargetActions(), []string{
 	"ssh_key.delete", "principal_key.destroyed",
@@ -68,11 +73,13 @@ var requesterTargetActions = slices.Concat(audit.PersonTargetActions(), []string
 	"harness.credential.capture", "cli.signin.capture",
 	"workload.apply", "workload.launch", "workload.launch_refused", "workload.replace", "workload.restart",
 	"workload.delete", "workload.policy_pin.set",
+	"run.drive.mount",
 })
 
 // hostTargetActions are the actions that pass a host as the target (decisionEvents, llmScanAuditEvent);
-// hostTargetAction also takes every llm.scan.* action.
-var hostTargetActions = []string{"egress.allow", "egress.deny", "egress.hold", "run.dns.query"}
+// hostTargetAction also takes every llm.scan.* action. egress.pending is the pre-0.8 name of egress.hold: a
+// persisted row keeps its action forever and the acknowledged sink replays it, so redaction matches it too.
+var hostTargetActions = []string{"egress.allow", "egress.deny", "egress.hold", "egress.pending", "run.dns.query"}
 
 func hostTargetAction(action string) bool {
 	return slices.Contains(hostTargetActions, action) || strings.HasPrefix(action, "llm.scan.")

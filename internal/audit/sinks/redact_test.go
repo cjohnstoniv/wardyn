@@ -26,6 +26,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -381,7 +383,7 @@ func TestRedact_MarkerListsConcretePaths(t *testing.T) {
 }
 
 func TestRedact_NonObjectData(t *testing.T) {
-	for _, data := range []string{`["a"]`, `"str"`, `7`, `{bad`, `{"a":1} {"b":2}`} {
+	for _, data := range []string{`["a"]`, `"str"`, `7`, `{bad`, `{"a":1} {"b":2}`, `{"a":1}}`, `{"a":1}]`, `{}]`, `{"a":1} x`} {
 		got, changed := mustRedactor(t, []string{"path"}, nil).apply(testEvent("x.y", data))
 		if !changed || string(got.Data) != `{"redacted_fields":["data"]}` {
 			t.Errorf("data %s -> %s changed=%v", data, got.Data, changed)
@@ -637,5 +639,122 @@ func TestRedact_AckedBatchCarriesNoSalt(t *testing.T) {
 	}
 	if string(rows[0].Data) != `{"path":"/p"}` {
 		t.Errorf("encodeAckedBatch changed the caller's rows: %s", rows[0].Data)
+	}
+}
+
+// TestRedact_DriveMountHomes: a drive's home can be the member's username (a sub or email_local home on a share,
+// a home_override on a managed volume), and run.drive.mount carries it in the target, data.drive and data.object.
+// None of the three may survive a requester drop or hash on any sink, OTLP included.
+func TestRedact_DriveMountHomes(t *testing.T) {
+	share := types.UserDrive{ID: uuid.New(), Name: "shared", Backend: types.DriveBackendHostPath, HostRoot: "/srv/drives", HomeTemplate: types.HomeTemplateEmailLocal}
+	shareSub := share
+	shareSub.HomeTemplate = types.HomeTemplateSub
+	managed := types.UserDrive{ID: uuid.New(), Name: "scratch", Backend: types.DriveBackendDockerVolume}
+	type mount struct{ name, home, object string }
+	var mounts []mount
+	for _, c := range []struct {
+		name              string
+		d                 types.UserDrive
+		subject, override string
+	}{
+		{"share email_local", share, "Alice@Example.com", ""},
+		{"share sub", shareSub, "alice", ""},
+		{"managed override", managed, "ignored", "alice"},
+	} {
+		home, err := types.DriveHomeName(c.d, c.subject, c.override)
+		if err != nil || home != "alice" {
+			t.Fatalf("%s: home %q, %v; want the username", c.name, home, err)
+		}
+		// driveAuditTarget: a share's row names <drive>/<home>, a managed volume its object name.
+		object := types.DriveObjectName(c.d, home)
+		if c.d.Backend == types.DriveBackendHostPath {
+			object = c.d.Name + "/" + home
+		}
+		mounts = append(mounts, mount{c.name, home, object})
+	}
+	for _, m := range mounts {
+		ev := testEvent("run.drive.mount", `{"backend":"x","drive":"`+m.home+`","drive_id":"d1","enforcement":"none","mode":"rw","object":"`+m.object+`","target":"/mnt/drive"}`)
+		ev.ActorType, ev.Actor, ev.Target = types.ActorSystem, "wardynd", m.object
+		for name, b := range export(t, "null", ev).all() {
+			if name != "otlp spans" && !bytes.Contains(b, []byte("alice")) {
+				t.Fatalf("%s %s: the fixture carries no username to redact: %s", m.name, name, b)
+			}
+		}
+		for _, rules := range []string{`{"drop":["requester"]}`, `{"hash":["requester"]}`} {
+			for name, b := range export(t, rules, ev).all() {
+				if bytes.Contains(bytes.ToLower(b), []byte("alice")) {
+					t.Errorf("%s %s with %s still names the member: %s", m.name, name, rules, b)
+				}
+			}
+		}
+		got, _ := mustRedactor(t, nil, []string{"requester"}).apply(ev)
+		d := dataMap(t, got)
+		if got.Target != hmacHex(m.object) || d["drive"] != hmacHex(m.home) || d["object"] != hmacHex(m.object) || d["target"] != "/mnt/drive" {
+			t.Errorf("%s: target %q data %s", m.name, got.Target, got.Data)
+		}
+	}
+}
+
+// TestRedact_LegacyEgressPending: a row written before the hold rename keeps its action, seq and hashes, and its
+// host is redacted like a current hold's, on the plain sinks and through the acknowledged encoder.
+func TestRedact_LegacyEgressPending(t *testing.T) {
+	const host = "evil.example.org"
+	ev := testEvent("egress.pending", `{"host":"`+host+`","reason":"first use"}`)
+	ev.ActorType, ev.Actor, ev.Target = types.ActorAgent, "spiffe://wardyn/agent-run/x", host
+	for _, rules := range []string{`{"drop":["hostname"]}`, `{"hash":["hostname"]}`} {
+		w := export(t, rules, ev)
+		for name, b := range w.all() {
+			if bytes.Contains(b, []byte(host)) {
+				t.Errorf("%s with %s still names the host: %s", name, rules, b)
+			}
+			if !bytes.Contains(b, []byte("egress.pending")) {
+				t.Errorf("%s with %s lost the row's action: %s", name, rules, b)
+			}
+		}
+		for name, b := range map[string][]byte{"syslog": w.syslog, "file": w.file, "webhook": w.webhook, "acked": w.acked} {
+			var row map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(b), &row); err != nil {
+				t.Fatal(err)
+			}
+			if row["id"] != ev.ID.String() || row["prev_hash"] != "prev-hash" || row["row_hash"] != "row-hash" || row["action"] != "egress.pending" ||
+				(name == "acked") != (row["seq"] == float64(41)) {
+				t.Errorf("%s with %s changed the row's identity: %s", name, rules, b)
+			}
+			if strings.Contains(rules, "hash") && !bytes.Contains(b, []byte(hmacHex(host))) {
+				t.Errorf("%s lacks the host's digest: %s", name, b)
+			}
+		}
+	}
+}
+
+// TestRedact_ProducerBackedActions: the host-target and person-target sets cover what the producers emit, now
+// and in history, not only what the doc's wildcard rows say.
+func TestRedact_ProducerBackedActions(t *testing.T) {
+	// The proxy's decision enum is the suffix of every egress.* row (decisionEvents, store_runner_spool).
+	for _, d := range []egress.Decision{egress.Allow, egress.Deny, egress.Pending} {
+		if a := "egress." + string(d); !hostTargetAction(a) {
+			t.Errorf("%s is emitted with the host as its target but is not a host-target action", a)
+		}
+	}
+	// The store's walls reader names every egress.* action a retained row can carry, the pre-0.8 egress.pending included.
+	src, err := os.ReadFile("../../store/audit_walls.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`"(egress\.[a-z]+)"`).FindAllSubmatch(src, -1)
+	if len(found) < 3 {
+		t.Fatalf("found %d egress.* literals in the store's walls reader; the scan is stale", len(found))
+	}
+	for _, m := range found {
+		got, _ := mustRedactor(t, nil, []string{"hostname"}).apply(testEvent(string(m[1]), `{}`))
+		if got.Target != hmacHex("example.org") {
+			t.Errorf("%s: the host target stays in clear", m[1])
+		}
+	}
+	for _, a := range append(audit.PersonTargetActions(), "run.drive.mount") {
+		got, _ := mustRedactor(t, nil, []string{"requester"}).apply(testEvent(a, `{}`))
+		if got.Target != hmacHex("example.org") {
+			t.Errorf("%s: a person-capable target stays in clear", a)
+		}
 	}
 }

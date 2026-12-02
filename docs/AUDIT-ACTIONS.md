@@ -1529,7 +1529,7 @@ These are emitted by background sweepers, not request handlers — `ActorType` i
 | Class | Columns | Data keys (exact) | Data keys (suffix) |
 |---|---|---|---|
 | path | none | `path`, `paths`, `paths_digest`, `deny_paths` | none |
-| requester | `actor` when `actor_type` is `human` or `service`; `target` for an action in `requesterTargetActions` | `run_owner`, `sponsor`, `owner`, `principal`, `email`, `sub`, `subject`, `subjects`, `idp_subject`, `secret_owner`, `workspace_owner`, `row_owner`, `requested_by`, `by`, `previous_holder`, `helper`, `person`, `people`, `member`, `members`, `approver`, `delegate`, `user`, `users` | `_by`, `_owner`, `_sponsor`, `_holder`, `_subject` |
+| requester | `actor` when `actor_type` is `human` or `service`; `target` for an action in `requesterTargetActions` | `run_owner`, `sponsor`, `owner`, `principal`, `email`, `sub`, `subject`, `subjects`, `idp_subject`, `secret_owner`, `workspace_owner`, `row_owner`, `requested_by`, `by`, `previous_holder`, `helper`, `person`, `people`, `member`, `members`, `approver`, `delegate`, `user`, `users`, `actor`, `target_key`, and `drive` and `object` on `run.drive.mount` only | `_by`, `_owner`, `_sponsor`, `_holder`, `_subject` |
 | tool_arguments | none | `argv`, `command`, `arguments`, `extra`, `args`, `tool_input`, `command_sha256`, `call_sha256` | none |
 | hostname | `target` for an action in `hostTargetActions` | `host`, `hosts`, `domain`, `domains`, `endpoint`, `endpoint_override`, and `name` on `run.dns.query` only | `_host`, `_hosts`, `_domain`, `_domains`, `_url`, `_urls` |
 | client_address | `source_ip` | `address`, `client_addr` | `_address`, `_addr` |
@@ -1538,9 +1538,10 @@ These are emitted by background sweepers, not request handlers — `ActorType` i
   - `ssh_key.delete`, `principal_key.destroyed`, `person.create`, `person.suspend`, `person.reactivate`, `person.purge`, `person.erasure` and `credential.erase`;
   - `key_domain.assignment.set` and `key_domain.assignment.delete`;
   - `harness.credential.capture` and `cli.signin.capture`;
+  - `run.drive.mount` (the target and `data.object` name the member's home, which can be their username);
   - `workload.apply`, `workload.launch`, `workload.launch_refused`, `workload.replace`, `workload.restart`, `workload.delete` and `workload.policy_pin.set`.
 - It is a superset of the seal list on purpose: sealing exempts erasure records so an erasure stays readable, and export redaction has no such reason.
-- `hostTargetActions` is `egress.allow`, `egress.deny`, `egress.hold`, `run.dns.query`, and every action starting with `llm.scan.`.
+- `hostTargetActions` is `egress.allow`, `egress.deny`, `egress.hold`, the pre-0.8 `egress.pending` (a retained row keeps its action), `run.dns.query`, and every action starting with `llm.scan.`.
 - `subject` is also a group name or `all` on grant rows. It is hashed there too.
 - The unkeyed digests `command_sha256`, `call_sha256` and `paths_digest` sit in their content's class: a bare SHA-256 of a short input is guessable.
 - An `agent` actor (a SPIFFE id) and a `system` actor (`wardynd`, `policy:<rule_id>`) are not people and are left alone.

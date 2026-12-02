@@ -42,8 +42,7 @@ var redactTargetReviewed = map[string]string{
 	"governance.elevation.expire":   "the target is a membership id",
 	"governance.membership.promote": "the target is a membership id",
 	"session.revoke_hold.coalesce":  "the target is never a person",
-	"credential.expired.delete":     "the target is a secret name; the row carries no secret_owner",
-	"run.drive.mount":               "the target names the storage, an object Wardyn named, never a member",
+	"credential.expired.delete":     "the target is a secret name, and the row's data.secret_owner names the owner (class requester)",
 }
 
 // redactHostReviewed are documented host-shaped data fields that no class names, with why.
@@ -53,7 +52,7 @@ var redactHostReviewed = map[string]string{}
 // host as the target, with why.
 var redactHostTargetReviewed = map[string]string{
 	"run.artifact.redirect":     "the target is the run id; the host is data.host",
-	"credential.revoke":         "the prose names the data field target_revoke; the target is a credential id",
+	"credential.revoke":         "the prose names the data field target_revoke; the target is the workload's SPIFFE id",
 	"audit.delivery.reset":      "the target is the destination name, webhook",
 	"governance.change.approve": "the prose names the reason code credential_destination; the target is a change id",
 }

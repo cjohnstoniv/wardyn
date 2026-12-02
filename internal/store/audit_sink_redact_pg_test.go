@@ -37,6 +37,7 @@ func TestSinkRedaction_StoreToExport(t *testing.T) {
 		admin = "admin@example.com"
 		owner = "owner@example.com"
 		host  = "evil.example.org"
+		user  = "alice"
 	)
 	secret := strings.Repeat("0123456789abcdef", 2) // built, not written out, so no key-shaped literal sits in the source
 	pool := runsPGPoolIsolated(t)
@@ -81,6 +82,10 @@ func TestSinkRedaction_StoreToExport(t *testing.T) {
 			Data: json.RawMessage(`{"subject":"` + owner + `","path":"/etc/shadow","before":{"hosts":["` + host + `"]},"after":{"subject":"` + owner + `"}}`)},
 		{ID: uuid.New(), Time: time.Now().UTC(), RunID: &run, ActorType: types.ActorAgent, Actor: "spiffe://wardyn/run/x", Action: "egress.allow",
 			Target: host, Outcome: "success", Data: json.RawMessage(`{"host":"` + host + `","path":"/etc/shadow","reason":"policy"}`)},
+		// A managed volume whose home_override is the member's username: target, drive and object all name them.
+		{ID: uuid.New(), Time: time.Now().UTC(), RunID: &run, ActorType: types.ActorSystem, Actor: "wardynd", Action: "run.drive.mount",
+			Target: "wardyn-drive-scratch-" + user, Outcome: "success",
+			Data: json.RawMessage(`{"backend":"docker_volume","drive":"` + user + `","object":"wardyn-drive-scratch-` + user + `","target":"/mnt/drive"}`)},
 	}
 	for i := range events {
 		if err := store.InsertAuditEvent(ctx, pool, &events[i]); err != nil {
@@ -158,9 +163,9 @@ func TestSinkRedaction_StoreToExport(t *testing.T) {
 		clear []string
 		want  []string
 	}{
-		{"file", fileOut, []string{admin, owner, "/etc/shadow"}, []string{host, `"redacted_fields"`}},
-		{"webhook", hook.Bytes(), []string{admin, owner, host}, []string{digest(admin), digest(owner), digest(host), "/etc/shadow"}},
-		{"acknowledged", acked.Bytes(), []string{admin, owner}, []string{digest(admin), digest(owner), host, "/etc/shadow"}},
+		{"file", fileOut, []string{admin, owner, "/etc/shadow", user}, []string{host, `"redacted_fields"`}},
+		{"webhook", hook.Bytes(), []string{admin, owner, host, user}, []string{digest(admin), digest(owner), digest(host), "/etc/shadow"}},
+		{"acknowledged", acked.Bytes(), []string{admin, owner, user}, []string{digest(admin), digest(owner), host, "/etc/shadow"}},
 	}
 	for _, o := range outs {
 		for _, c := range o.clear {

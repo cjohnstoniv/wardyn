@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"regexp"
 	"slices"
@@ -202,7 +203,12 @@ func decodeData(raw json.RawMessage) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil || dec.More() {
+	if err := dec.Decode(&obj); err != nil {
+		return nil, errors.New("data is not one JSON object")
+	}
+	// dec.More is not an end check: a stray closing delimiter reads as no next value. Only EOF is the end.
+	var rest json.RawMessage
+	if err := dec.Decode(&rest); err != io.EOF {
 		return nil, errors.New("data is not one JSON object")
 	}
 	return obj, nil
