@@ -11,6 +11,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- Saving an organisation's MCP server that starts from a command no longer rewrites its sandbox policy when the policy was not edited. A save of another field, such as the description, sends the stored policy back exactly, and an edit of the policy changes only the fields edited, so denied domains, host rules, the confinement class and a narrower host set written through the API stay as they were.
+- The sandbox policy of an MCP server that starts from a command now needs at least one method under Narrower than the run and Its own policy. With every method cleared, the Add an MCP server dialog and the organisation's component editor say "Pick at least one method." and do not save, because no methods would have been stored as every method (or, under Narrower, the run's).
+- A template saved from the AI composer can be saved again in the same session. The next save names the revision the first one made, so it no longer conflicts with the session's own save, and a new template's next save updates the template the first save made instead of making another. A save by someone else in between still conflicts.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

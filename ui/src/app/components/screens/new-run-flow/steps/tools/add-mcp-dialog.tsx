@@ -21,7 +21,7 @@ import { FILE_NAME } from "./add-secret-dialog";
 import { httpsParts, mcpLocalRef, mcpRef } from "./catalogue-edits";
 import type { LocalMcpMode } from "./local-mcp";
 import { commandProblem, defaultName, splitCommand } from "./mcp-local-form";
-import { DEFAULT_POLICY, McpSandboxPolicy, policyOf, widens, type McpPolicyDraft } from "./mcp-sandbox-policy";
+import { DEFAULT_POLICY, McpSandboxPolicy, noMethods, policyOf, widens, type McpPolicyDraft } from "./mcp-sandbox-policy";
 import { NamesFailed, SELECT_CLASS, ToolDialog, ToolField, type NamesFailure } from "./tool-dialog";
 
 type Tab = "remote" | "local";
@@ -82,7 +82,7 @@ export function AddMcpDialog({ names, namesFailure, localMode = "soon", resident
   const confirm = () => {
     setSubmitted(true);
     if (local) {
-      if (commandError || hostsError || deliveryError || widens(policy)) return;
+      if (commandError || hostsError || deliveryError || widens(policy) || noMethods(policy)) return;
       const delivery: ComponentDelivery =
         mode === "header" ? { mode, host: headerHost.trim() } : mode === "env" ? { mode, var: variable.trim() } : { mode, file: file.trim() };
       // A header goes to one of the component's hosts, so the one it names is among them.

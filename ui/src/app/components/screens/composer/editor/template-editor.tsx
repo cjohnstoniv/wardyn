@@ -10,12 +10,13 @@
 // session lives: a template saved since answers with today's conflict, however often the draft sheet is reopened.
 import * as React from "react";
 import type { AssistantTarget } from "../../../../lib/api/assistant";
+import type { Template } from "../../../../lib/types";
 import { getErrorMessage } from "../../../../lib/format";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { templatesApi } from "../../templates/templates-api";
 import { RunEditor, type EditorProposal } from "./run-editor";
 import { SaveBar } from "./save-bar";
-import { keepStarted, startedFor, type Started } from "./stored-base";
+import { keepStarted, startedFor, UNSAVED_TEMPLATE, type Started } from "./stored-base";
 
 export interface TemplateEditorProps {
   proposal: EditorProposal | null;
@@ -57,11 +58,20 @@ function inSync(body: Record<string, unknown>): Record<string, unknown> {
 }
 
 export function TemplateEditor({ proposal, sessionId, target = { kind: "template" }, debounceMs, shownElsewhere }: TemplateEditorProps) {
-  const editing = !!target.id;
-  const [from, setFrom] = React.useState<Started | null>(() => (sessionId && target.id ? startedFor(sessionId, target.id) ?? null : null));
+  const [from, setFrom] = React.useState<Started | null>(() => (sessionId ? startedFor(sessionId, target.id ?? UNSAVED_TEMPLATE) ?? null : null));
+  // A new template's draft, once saved, edits the template the save made.
+  const id = target.id ?? from?.id;
+  const editing = !!id;
   const [failed, setFailed] = React.useState<string | null>(null);
+  // A save moves the stored revision: the next save names the new one, over the body just saved, and a new template's
+  // next save updates the one it made instead of making another. A save by someone else since still conflicts.
+  const saved = (body: Record<string, unknown>, t: Template) => {
+    const next: Started = { revision: t.revision, base: body, ...(!target.id && { id: t.id }) };
+    if (sessionId) keepStarted(sessionId, target.id ?? UNSAVED_TEMPLATE, next);
+    setFrom(next);
+  };
   React.useEffect(() => {
-    if (!editing || from) return;
+    if (!target.id || from) return;
     let live = true;
     readStored(target.id as string)
       .then((read) => {
@@ -74,7 +84,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
     return () => {
       live = false;
     };
-  }, [editing, from, sessionId, target.id]);
+  }, [from, sessionId, target.id]);
   if (editing && !from) {
     return failed ? (
       <p role="alert" className="text-body text-danger">
@@ -109,7 +119,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
                 {T.TEMPLATE_KIND}
               </p>
             )}
-            <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current && !moved && !rekinded} revision={from?.revision ?? null} />
+            <SaveBar kind="template" target={id ? { ...target, id } : target} sessionId={sessionId} draft={draft} ready={current && !moved && !rekinded} revision={from?.revision ?? null} onTemplateSaved={saved} />
           </>
         );
       }}

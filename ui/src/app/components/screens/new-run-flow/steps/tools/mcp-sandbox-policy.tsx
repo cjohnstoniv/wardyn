@@ -40,13 +40,13 @@ export function policyDraftOf(stored: ComponentMCPSandboxPolicy | undefined, hos
   if (!stored || stored.mode === "same") return { ...DEFAULT_POLICY };
   if (stored.mode === "narrower") {
     const o = stored.overlay;
-    return { ...DEFAULT_POLICY, mode: "narrower", picked: (o?.allowed_domains ?? hosts).filter((h) => hosts.includes(h)), anyHost: o?.allow_all_egress === true, methods: o?.allowed_methods ? [...o.allowed_methods] : [...METHODS] };
+    return { ...DEFAULT_POLICY, mode: "narrower", picked: (o?.allowed_domains ?? hosts).filter((h) => hosts.includes(h)), anyHost: o?.allow_all_egress === true, methods: o?.allowed_methods?.length ? [...o.allowed_methods] : [...METHODS] };
   }
   const spec = stored.spec;
   return {
     ...DEFAULT_POLICY,
     mode: "own",
-    methods: spec?.allowed_methods ? [...spec.allowed_methods] : [...METHODS],
+    methods: spec?.allowed_methods?.length ? [...spec.allowed_methods] : [...METHODS],
     cpu: spec?.resources?.cpu_millis ? cpuWords(spec.resources.cpu_millis) : DEFAULT_CPU,
     memoryMiB: spec?.resources?.memory_mib ? String(spec.resources.memory_mib) : String(DEFAULT_MEMORY_MIB),
   };
@@ -64,9 +64,15 @@ const cpuWords = (millis: number): string => String(millis / 1000);
 /** True when the Narrower choice asks for more than the run reaches: nothing can be added to the run's access. */
 export const widens = (d: McpPolicyDraft): boolean => d.mode === "narrower" && d.anyHost;
 
+/** True when Narrower or Its own policy has no method ticked: absent would read every method (or the run's), so none saves. */
+export const noMethods = (d: McpPolicyDraft): boolean => d.mode !== "same" && d.methods.length === 0;
+
+/** The allowed_methods a choice stands for: every method is the field left out. */
+const methodsOf = (methods: readonly string[]) => (methods.length > 0 && methods.length < METHODS.length ? { allowed_methods: [...methods] } : {});
+
 /** The mcp.sandbox.policy the choice stands for; `hosts` are the server's declared hosts. */
 export function policyOf(d: McpPolicyDraft, hosts: readonly string[]): ComponentMCPSandboxPolicy {
-  const methods = d.methods.length > 0 && d.methods.length < METHODS.length ? { allowed_methods: [...d.methods] } : {};
+  const methods = methodsOf(d.methods);
   if (d.mode === "narrower") {
     return { mode: "narrower", overlay: { allowed_domains: d.picked.filter((h) => hosts.includes(h)), allow_all_egress: false, ...methods } };
   }
@@ -86,6 +92,59 @@ export function policyOf(d: McpPolicyDraft, hosts: readonly string[]): Component
     };
   }
   return { mode: "same" };
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
+
+/**
+ * The stored policy with only what the person changed in this editor laid over it, or undefined when nothing
+ * changed (the stored policy goes back exactly as it was). The editor shows part of a policy; denied domains,
+ * host rules, a class, a narrower host set or anything else the API wrote stays as stored unless its own field
+ * here was edited. `opened` is the draft and hosts the editor opened with.
+ */
+export function policyEdit(stored: ComponentMCPSandboxPolicy | undefined, opened: { draft: McpPolicyDraft; hosts: readonly string[] }, d: McpPolicyDraft, hosts: readonly string[]): ComponentMCPSandboxPolicy | undefined {
+  const o = opened.draft;
+  const methods = !sameSet(d.methods, o.methods);
+  const picked = !sameSet(d.picked, o.picked);
+  const anyHost = d.anyHost !== o.anyHost;
+  const cpu = d.cpu !== o.cpu;
+  const memory = d.memoryMiB !== o.memoryMiB;
+  // Its own policy reaches the server's declared hosts, so editing those edits its reach.
+  const reach = d.mode === "own" && !sameSet(hosts, opened.hosts);
+  if (d.mode === o.mode && !methods && !picked && !anyHost && !cpu && !memory && !reach) return undefined;
+  if (!stored || stored.mode !== d.mode || d.mode === "same") return policyOf(d, hosts);
+  if (d.mode === "narrower") {
+    const overlay = { ...stored.overlay };
+    if (picked) overlay.allowed_domains = d.picked.filter((h) => hosts.includes(h));
+    if (anyHost) overlay.allow_all_egress = false; // on is a widening, which keeps Save off
+    if (methods) {
+      delete overlay.allowed_methods;
+      Object.assign(overlay, methodsOf(d.methods));
+    }
+    return { ...stored, overlay };
+  }
+  if (!stored.spec) return policyOf(d, hosts);
+  const spec = { ...stored.spec };
+  if (reach) spec.allowed_domains = [...hosts];
+  if (methods) {
+    delete spec.allowed_methods;
+    Object.assign(spec, methodsOf(d.methods));
+  }
+  if (cpu || memory) {
+    const resources = { ...spec.resources };
+    const millis = cpuMillisOf(d.cpu);
+    const mib = Number.parseInt(d.memoryMiB, 10);
+    if (cpu) {
+      delete resources.cpu_millis;
+      if (millis > 0) resources.cpu_millis = millis;
+    }
+    if (memory) {
+      delete resources.memory_mib;
+      if (mib > 0) resources.memory_mib = mib;
+    }
+    spec.resources = resources;
+  }
+  return { ...stored, spec };
 }
 
 /** The warnings under Its own policy: a host outside the organisation's limits, and a size above them. */
@@ -123,17 +182,20 @@ export function McpSandboxPolicy({ idPrefix, value, onChange, hosts, outsideHost
   const warnings = clampWarnings(value, outsideHosts, limits);
   const widening = widens(value);
   const errorId = `${idPrefix}-widens`;
+  const methodsErrorId = `${idPrefix}-methods-err`;
+  const methodsMissing = noMethods(value);
   const methodBoxes = (
-    <fieldset className="flex flex-col gap-2">
+    <fieldset className="flex flex-col gap-2" aria-describedby={methodsMissing ? methodsErrorId : undefined}>
       <legend className="mb-1 text-sm font-medium">{NR_TOOLS.MCP_METHODS}</legend>
       <div className="flex flex-wrap gap-x-4 gap-y-1">
         {METHODS.map((m) => (
           <label key={m} className="flex items-center gap-2 font-mono text-sm">
-            <input type="checkbox" checked={value.methods.includes(m)} onChange={() => set({ methods: toggle(value.methods, m) })} />
+            <input type="checkbox" checked={value.methods.includes(m)} aria-invalid={methodsMissing || undefined} onChange={() => set({ methods: toggle(value.methods, m) })} />
             {m}
           </label>
         ))}
       </div>
+      {methodsMissing && <p id={methodsErrorId} role="alert" className="text-sm text-danger">{NR_TOOLS.MCP_METHODS_NONE}</p>}
     </fieldset>
   );
   return (
