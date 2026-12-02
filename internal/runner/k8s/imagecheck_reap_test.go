@@ -19,7 +19,9 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -327,23 +329,60 @@ func TestPrewrappedCheckNamespace(t *testing.T) {
 	}
 }
 
+// stallPodDeletes is a clientset whose check-pod DELETE blocks, outside the fake clientset's own lock (its reactor
+// chain holds one mutex for a whole call, so a blocking reactor would stall every other call too), until release is
+// closed. It ignores its context, as a client that does not honour cancellation would. Every blocked call is
+// counted in inflight, so a test joins them before reading the fake.
+type stallPodDeletes struct {
+	kubernetes.Interface
+	entered  chan string
+	release  chan struct{}
+	inflight sync.WaitGroup
+}
+
+func (c *stallPodDeletes) CoreV1() corev1client.CoreV1Interface {
+	return stallCore{CoreV1Interface: c.Interface.CoreV1(), c: c}
+}
+
+type stallCore struct {
+	corev1client.CoreV1Interface
+	c *stallPodDeletes
+}
+
+func (s stallCore) Pods(ns string) corev1client.PodInterface {
+	return stallPods{PodInterface: s.CoreV1Interface.Pods(ns), c: s.c}
+}
+
+type stallPods struct {
+	corev1client.PodInterface
+	c *stallPodDeletes
+}
+
+func (p stallPods) Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error {
+	if !strings.HasPrefix(name, "wardyn-imagecheck-") {
+		return p.PodInterface.Delete(ctx, name, opts)
+	}
+	p.c.inflight.Add(1)
+	defer p.c.inflight.Done()
+	p.c.entered <- name
+	<-p.c.release
+	return p.PodInterface.Delete(ctx, name, opts)
+}
+
 // A check pod's early delete is best effort: one that stalls after the verdict must not hold the check call
-// (and with it the service path's slot) open, and the policy stays for the fenced reap.
+// (and with it the service path's slot) open, and the policy stays for the fenced reap. Both architectures' deletes
+// stall, so neither call is helped by the other; once released, the stalled deletes still land.
 func TestCheckPrewrappedImageKeepingPolicy_StalledPodDeleteIsBounded(t *testing.T) {
 	old := imageCheckPodDeleteBound
 	imageCheckPodDeleteBound = 100 * time.Millisecond
 	t.Cleanup(func() { imageCheckPodDeleteBound = old })
 	d, cs := newTestDriver(t, Config{})
 	scriptImageCheckPods(t, cs, func(string) corev1.PodStatus { return terminated(0, "") })
-	release := make(chan struct{})
+	stall := &stallPodDeletes{Interface: cs, entered: make(chan string, 8), release: make(chan struct{})}
 	var once sync.Once
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
-	cs.PrependReactor("delete", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
-		if da, ok := action.(clienttesting.DeleteAction); ok && strings.HasPrefix(da.GetName(), "wardyn-imagecheck-") {
-			<-release
-		}
-		return false, nil, nil
-	})
+	releaseAll := func() { once.Do(func() { close(stall.release) }) }
+	t.Cleanup(func() { releaseAll(); stall.inflight.Wait() })
+	d.clientset = stall
 	attempt := uuid.New()
 	done := make(chan []runner.ImageArchVerdict, 1)
 	go func() { done <- d.CheckPrewrappedImageKeepingPolicy(context.Background(), attempt, checkRef) }()
@@ -356,7 +395,12 @@ func TestCheckPrewrappedImageKeepingPolicy_StalledPodDeleteIsBounded(t *testing.
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check call stayed open on a stalled pod delete")
 	}
-	if _, pols := imageCheckObjectCounts(t, cs, testNamespace, attempt); pols != 1 {
-		t.Fatalf("%d polic(ies) left, want the attempt's one", pols)
+	if n := len(stall.entered); n != 2 {
+		t.Fatalf("%d stalled delete(s) entered, want one per architecture", n)
+	}
+	releaseAll()
+	stall.inflight.Wait()
+	if pods, pols := imageCheckObjectCounts(t, cs, testNamespace, attempt); pods != 0 || pols != 1 {
+		t.Fatalf("after the stalled deletes landed: %d pod(s) and %d polic(ies), want 0 and the attempt's one", pods, pols)
 	}
 }
