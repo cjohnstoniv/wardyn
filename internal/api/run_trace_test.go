@@ -21,6 +21,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
+	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
@@ -369,7 +370,7 @@ func (c *callCountingTransport) SetHandler(remote.Handler) {}
 // before anything is sent; the same run untraced (the switch off) goes on to the call.
 func TestDispatch_TracedRunOnOldRunnerRefused(t *testing.T) {
 	old := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(n string) bool { return n == runnerwire.ProxySettingTrace })
-	data, err := json.Marshal(runnerwire.Caps{ProxySettings: old, Version: "test"})
+	data, err := json.Marshal(runnerwire.Caps{ProxySettings: old, Version: "test", Support: substrate.ClassSupport{Classes: []types.ConfinementClass{types.CC1}}})
 	if err != nil {
 		t.Fatal(err)
 	}
