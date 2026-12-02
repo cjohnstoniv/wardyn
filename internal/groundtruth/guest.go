@@ -42,7 +42,7 @@ var guestActions = map[string]string{
 	ActionSensorHeartbeat: ActionGuestSensorPing,
 }
 
-// GuestActionFor maps exactly the four host actions an in-guest sensor posts to their kernel.guest.* names.
+// GuestActionFor maps exactly the four host actions an in-guest sensor posts to their kernel.guest_* names.
 // It reports false for anything else, a guest name itself and kernel.sensor.bypass included.
 func GuestActionFor(action string) (string, bool) {
 	g, ok := guestActions[action]

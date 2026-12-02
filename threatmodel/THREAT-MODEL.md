@@ -4472,10 +4472,10 @@ The labelled series, every label, and where its values come from:
 
 ### In-guest kernel sensor is guest-trust
 
-- `features.guest_kernel_sensor` (off by default) runs Tetragon inside a Linux VM guest. Its rows, `kernel.guest.*` with `data.stream` `ebpf-guest`, are detection from inside the thing being watched. They are not the tamper-proof host stream, and carry no host action name.
+- `features.guest_kernel_sensor` (off by default) runs Tetragon inside a Linux VM guest. Its rows, `kernel.guest_*` with `data.stream` `ebpf-guest`, are detection from inside the thing being watched. They are not the tamper-proof host stream, and carry no host action name.
 - Root in the guest can stop the sensor, read the run's guest-sensor token and forge rows. On the reference image the agent runs as `agent` with no `sudo`, and cannot. An image that gives the agent a way to root removes that: treat every row from such a run as agent-controlled.
 - A custom image's guest agent can report `ready` falsely. The runner authenticates the channel it arrives on, not the image behind it.
-- The facts made outside the guest are the proxy's. The run's proxy, which the guest cannot reach beyond its own listener, writes `kernel.guest.sensor.probe` through wardynd, and sends the silence notice behind `kernel.guest.sensor.silent`. It needs a second key the guest never holds (`proxy.Config.GuestSensorProxyKey`), checked by `guestSensorAssigned`.
+- The facts made outside the guest are the proxy's. The run's proxy, which the guest cannot reach beyond its own listener, writes `kernel.guest_sensor.probe` through wardynd, and sends the silence notice behind `kernel.guest_sensor.silence`. It needs a second key the guest never holds (`proxy.Config.GuestSensorProxyKey`), checked by `guestSensorAssigned`.
 - The silence notice is sent at least once, so one silence can leave a duplicate row.
 - A stopped sensor, an event Tetragon drops in the kernel and an exec through the dynamic loader leave no row. Silence is reported only while the run is live and not paused.
 - The host's own sensor stays blind to VM runs, and `kernel.sensor.bypass` is still recorded for each of them.

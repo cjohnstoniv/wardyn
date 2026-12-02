@@ -87,11 +87,11 @@ func (f *guestSensorFixture) post(t *testing.T, path, key, body string) *httptes
 	return w
 }
 
-// rows are the kernel.guest.* rows recorded.
+// rows are the kernel.guest_* rows recorded.
 func (f *guestSensorFixture) rows() []types.AuditEvent {
 	var out []types.AuditEvent
 	for _, ev := range f.h.audit.snapshot() {
-		if strings.HasPrefix(ev.Action, "kernel.guest.") {
+		if strings.HasPrefix(ev.Action, "kernel.guest_") {
 			out = append(out, ev)
 		}
 	}
@@ -172,7 +172,7 @@ func TestGuestSensorIngest_ProbeAcceptedDuringCreate(t *testing.T) {
 	for _, ev := range f.rows() {
 		actions = append(actions, ev.Action)
 	}
-	if strings.Join(actions, ",") != "kernel.guest.process.exec,kernel.guest.sensor.probe" {
+	if strings.Join(actions, ",") != "kernel.guest_process.exec,kernel.guest_sensor.probe" {
 		t.Fatalf("rows %v: the events first, the probe row after them", actions)
 	}
 }
@@ -273,7 +273,7 @@ func TestGuestSensorIngest_PingRowNumbersOnly(t *testing.T) {
 
 func TestGuestSensorIngest_RefusesUnmappedAction(t *testing.T) {
 	f := newGuestSensorFixture(t, types.RunRunning)
-	for _, action := range []string{"kernel.sensor.bypass", "kernel.guest.process.exec", "kernel.guest.sensor.silent", "credential.mint", ""} {
+	for _, action := range []string{"kernel.sensor.bypass", "kernel.guest_process.exec", "kernel.guest_sensor.silence", "credential.mint", ""} {
 		ev := `{"action":"` + action + `","outcome":"success","target":"x","data":{}}`
 		if w := f.post(t, guestSensorEventsPath, guestFixtureKey, guestBatch(guestExec("ok"), ev)); w.Code != http.StatusBadRequest {
 			t.Errorf("%q: code %d, want 400", action, w.Code)
