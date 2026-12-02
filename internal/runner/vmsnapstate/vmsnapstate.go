@@ -9,7 +9,7 @@ package vmsnapstate
 import (
 	"encoding/json"
 	"errors"
-	"log/slog"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +100,12 @@ func RemoveThaw(path string) error {
 // bad, never guessed at, and err is a failure to list the markers at all: either leaves undecided whether that
 // run's guest has a pending thaw.
 func RunThaws(stateDir string, runID uuid.UUID) (marks []Marker, bad []string, err error) {
+	return listThaws(stateDir, runID.String()+".")
+}
+
+// listThaws reads every marker whose file name starts with prefix: the readable ones, the paths of those it
+// cannot read or decode, and a failure to list the directory. A directory not there holds none.
+func listThaws(stateDir, prefix string) (marks []Marker, bad []string, err error) {
 	dir := filepath.Join(stateDir, thawsDir)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -110,11 +116,11 @@ func RunThaws(stateDir string, runID uuid.UUID) (marks []Marker, bad []string, e
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if !strings.HasPrefix(name, runID.String()+".") || !strings.HasSuffix(name, ".json") {
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		p := filepath.Join(dir, name)
-		m, rerr := readThaw(p)
+		m, rerr := ReadThaw(p)
 		if rerr != nil {
 			bad = append(bad, p)
 			continue
@@ -124,36 +130,37 @@ func RunThaws(stateDir string, runID uuid.UUID) (marks []Marker, bad []string, e
 	return marks, bad, nil
 }
 
-func readThaws(paths []string) []Marker {
-	var out []Marker
-	for _, p := range paths {
-		m, err := readThaw(p)
-		if err != nil {
-			slog.Warn("vmsnapstate: a pending-thaw marker that cannot be read is left in place", slog.String("file", p), slog.String("err", err.Error()))
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
-}
-
 // StateDir is the VM state directory the marker is kept under.
 func (m Marker) StateDir() string { return filepath.Dir(filepath.Dir(m.Path)) }
 
-// readThaw reads the marker at path. A marker whose run or VM it does not name is an error, never a guess.
-func readThaw(path string) (Marker, error) {
+// ErrInvalid marks a marker file that was read but does not decode, or does not name its run, cut and VM as its
+// file name does: it never says which VM to thaw. Any other ReadThaw error is the read's own, which may pass.
+var ErrInvalid = errors.New("vmsnapstate: not a valid pending-thaw marker")
+
+// ReadThaw reads the marker at path. A marker whose run or VM it does not name is an error, never a guess.
+func ReadThaw(path string) (Marker, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return Marker{}, err
 	}
 	var t Thaw
 	if err := json.Unmarshal(b, &t); err != nil {
-		return Marker{}, err
+		return Marker{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if t.RunID == uuid.Nil || t.ContainerID == "" || path != thawPath(Marker{Path: path}.StateDir(), t) {
-		return Marker{}, errors.New("vmsnapstate: the marker does not name its run, cut and VM as its file does")
+		return Marker{}, fmt.Errorf("%w: it does not name its run, cut and VM as its file does", ErrInvalid)
 	}
 	return Marker{Path: path, Thaw: t}, nil
+}
+
+// RunOf is the run a marker's file name gives, or false: what a marker that cannot be read still says.
+func RunOf(path string) (uuid.UUID, bool) {
+	name, _, ok := strings.Cut(filepath.Base(path), ".")
+	if !ok {
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(name)
+	return id, err == nil && id.String() == name
 }
 
 // Target is a copy target found in a run's disk part.
@@ -164,19 +171,24 @@ type Target struct {
 	RunID uuid.UUID
 }
 
-// Leftovers is what the start sweep may act on: read once, before this process accepts snapshot work, so
-// nothing this process makes later is in it.
+// Leftovers is what the start sweep may act on: read before this process accepts snapshot work, so nothing this
+// process makes later is in it.
 type Leftovers struct {
+	// StateDir is the VM state directory they were read under.
+	StateDir string
 	// Half are half-kept layer directories and half-written markers.
 	Half    []string
 	Targets []Target
 	Thaws   []Marker
+	// BadThaws are the markers that could not be read or decoded, and ThawsErr a failure to list the markers at
+	// all: the inventory of pending thaws is not complete while either is set.
+	BadThaws []string
+	ThawsErr error
 }
 
-// Capture lists what earlier runner processes left under the VM state directory stateDir. A marker it cannot
-// read is logged and left in place: it cannot say which VM to thaw.
+// Capture lists what earlier runner processes left under the VM state directory stateDir.
 func Capture(stateDir string) Leftovers {
-	var l Leftovers
+	l := Leftovers{StateDir: stateDir}
 	for _, pat := range []string{filepath.Join(stateDir, "snapshots", "*.tmp-*"), filepath.Join(stateDir, thawsDir, "*.tmp-*")} {
 		half, _ := filepath.Glob(pat)
 		l.Half = append(l.Half, half...)
@@ -190,8 +202,7 @@ func Capture(stateDir string) Leftovers {
 		}
 		l.Targets = append(l.Targets, Target{File: f, Dir: dir, RunID: runID})
 	}
-	marks, _ := filepath.Glob(filepath.Join(stateDir, thawsDir, "*.json"))
-	l.Thaws = readThaws(marks)
+	l.Thaws, l.BadThaws, l.ThawsErr = listThaws(stateDir, "")
 	return l
 }
 

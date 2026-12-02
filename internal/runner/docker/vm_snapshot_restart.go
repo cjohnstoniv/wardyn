@@ -25,9 +25,20 @@ import (
 // copy targets and half-kept layers.
 type SnapshotLeftovers = vmsnapstate.Leftovers
 
-// SnapshotLeftovers lists what earlier runner processes left under c's state directory. wardyn-runnerd reads it
-// before EnableVM lets this process cut or commit a snapshot, so the start sweep acts only on that list.
-func (c VMConfig) SnapshotLeftovers() SnapshotLeftovers { return vmsnapstate.Capture(c.StateDir) }
+// CaptureSnapshotLeftovers lists what earlier runner processes left under the VM state directory stateDir.
+// wardyn-runnerd calls it before EnableVM lets this process cut or commit a snapshot, so the start sweep acts
+// only on that list. A list of pending thaws that could not be read refuses every cut (ErrSnapshotBusy) until
+// the sweep has read a complete one.
+func (d *Driver) CaptureSnapshotLeftovers(stateDir string) SnapshotLeftovers {
+	left := vmsnapstate.Capture(stateDir)
+	if left.ThawsErr != nil {
+		t := d.snaps()
+		t.mu.Lock()
+		t.unlisted = true
+		t.mu.Unlock()
+	}
+	return left
+}
 
 // thawRetryFirst and thawRetryMax are keepThawing's first and longest waits between tries; variables so the
 // tests can shorten them.
@@ -45,17 +56,84 @@ var (
 // copy or Commit of this process overlaps them, even one that reuses a leftover's id. A thaw not yet confirmed
 // is tried again (keepThawing) without holding its run or any other. It returns once all are done.
 func (d *Driver) SweepSnapshotTargets(ctx context.Context, left SnapshotLeftovers) {
+	left, ok := d.completeInventory(ctx, left)
+	if !ok {
+		return
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for _, p := range left.BadThaws {
+		wg.Go(func() { d.keepReadingThaw(ctx, p) })
+	}
 	if d.vmConfig() == nil {
 		left.Half, left.Targets = nil, nil
 	}
 	for _, h := range left.Half {
 		_ = os.RemoveAll(h)
 	}
-	var wg sync.WaitGroup
 	for runID, run := range left.ByRun() {
 		wg.Go(func() { d.sweepRun(ctx, runID, run) })
 	}
-	wg.Wait()
+}
+
+// completeInventory reads the leftovers again, the wait doubling from thawRetryFirst up to thawRetryMax, until
+// the pending thaws can be listed, then admits cuts. No cut runs meanwhile (CaptureSnapshotLeftovers), so all a
+// later read finds is still an earlier process's. It reports false once ctx ends first.
+func (d *Driver) completeInventory(ctx context.Context, left SnapshotLeftovers) (SnapshotLeftovers, bool) {
+	wait := thawRetryFirst
+	for left.ThawsErr != nil {
+		slog.Warn("docker: the pending thaws an earlier runner process left cannot be listed; snapshots wait for them",
+			slog.String("retry_in", wait.String()), slog.String("err", left.ThawsErr.Error()))
+		select {
+		case <-ctx.Done():
+			return left, false
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, thawRetryMax)
+		left = vmsnapstate.Capture(left.StateDir)
+	}
+	t := d.snaps()
+	t.mu.Lock()
+	t.unlisted = false
+	t.mu.Unlock()
+	return left, true
+}
+
+// keepReadingThaw reads again, as keepThawing tries a thaw, a marker the start could not read or decode. Once it
+// reads and is valid it is settled as any other (keepThawing). One that reads but is invalid never leads to a
+// thaw: it goes once the run its file name gives has its VM seen stopped or gone (vmEnded), and one that names
+// no run is left alone. A marker gone ends it.
+func (d *Driver) keepReadingThaw(ctx context.Context, path string) {
+	wait := thawRetryFirst
+	for {
+		m, err := vmsnapstate.ReadThaw(path)
+		switch {
+		case err == nil:
+			d.keepThawing(ctx, m)
+			return
+		case errors.Is(err, os.ErrNotExist):
+			return
+		case errors.Is(err, vmsnapstate.ErrInvalid):
+			runID, ok := vmsnapstate.RunOf(path)
+			if !ok {
+				slog.Warn("docker: a file among the pending-thaw markers names no run; it is left alone", slog.String("file", path), slog.String("err", err.Error()))
+				return
+			}
+			if ended, verr := d.vmEnded(ctx, runID); verr == nil && ended {
+				if rerr := vmsnapstate.RemoveThaw(path); rerr == nil {
+					return
+				}
+			}
+		}
+		slog.Warn("docker: a pending-thaw marker an earlier runner process left is not yet settled", slog.String("file", path),
+			slog.String("retry_in", wait.String()), slog.String("err", err.Error()))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, thawRetryMax)
+	}
 }
 
 func (d *Driver) sweepRun(ctx context.Context, runID uuid.UUID, run vmsnapstate.Run) {

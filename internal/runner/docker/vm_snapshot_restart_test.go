@@ -7,6 +7,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,8 +57,8 @@ func (r *snapRig) qgaCount(cmd string) int {
 // the earlier process's leftovers before its VMs are enabled.
 func (r *snapRig) restarted(t *testing.T) (*Driver, SnapshotLeftovers) {
 	t.Helper()
-	left := r.vc.SnapshotLeftovers()
 	d2 := newTestDriver(r.f)
+	left := d2.CaptureSnapshotLeftovers(r.vc.StateDir)
 	if err := d2.EnableVM(r.vc); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,7 @@ func TestSnapshot_StartSweepActsOnlyOnWhatItCaptured(t *testing.T) {
 	}
 	r.qmp.set(func(q *snapQMP) { q.jobs[qemu.SnapshotNode(oldID)], q.runFor = "running", 0 })
 	oldHalf := mkdir(filepath.Join(r.vc.StateDir, "snapshots", uuid.NewString()+".tmp-1"))
-	left := r.vc.SnapshotLeftovers()
+	left := r.d.CaptureSnapshotLeftovers(r.vc.StateDir)
 	newHalf := mkdir(filepath.Join(r.vc.StateDir, "snapshots", uuid.NewString()+".tmp-2"))
 
 	id := uuid.New()
@@ -361,9 +362,8 @@ func TestSnapshot_VMsOffStillRecoverThaws(t *testing.T) {
 	if err := os.WriteFile(target, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	left := r.vc.SnapshotLeftovers()
 	off := newTestDriver(r.f) // never enabled
-	off.SweepSnapshotTargets(ctx, left)
+	off.SweepSnapshotTargets(ctx, off.CaptureSnapshotLeftovers(r.vc.StateDir))
 	if r.isFrozen(r.qgaPath(spec.RunID)) || exists(mark) || !exists(target) {
 		t.Fatalf("frozen %v, marker left %v, target kept %v", r.isFrozen(r.qgaPath(spec.RunID)), exists(mark), exists(target))
 	}
@@ -550,6 +550,137 @@ func TestSnapshot_TeardownKeepsTheRunWhileAMarkerCannotBeRead(t *testing.T) {
 		waitFor(t, func() bool { return !exists(bad) })
 		if r.qgaCount("guest-fsfreeze-thaw") != thaws {
 			t.Fatalf("%s: a thaw was sent from a marker that could not be read", how)
+		}
+	}
+}
+
+// TestSnapshot_StartRetriesAMarkerItCouldNotRead: a marker the start cannot read is read again until it can be;
+// once it reads and is valid, its guest is thawed, with no restart. Cuts of other VMs meanwhile are not held up
+// and settle their own markers. The same with VM sandboxes off.
+func TestSnapshot_StartRetriesAMarkerItCouldNotRead(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	for _, enabled := range []bool{true, false} {
+		r := newSnapRig(t)
+		ctx := context.Background()
+		r.qmp.set(func(q *snapQMP) { q.runFor = 0 })
+		spec, sb := r.boot(t, nil)
+		otherSpec, other := r.boot(t, nil)
+		r.setFrozen(r.qgaPath(spec.RunID), true)
+		p, err := vmsnapstate.WriteThaw(r.vc.StateDir, vmsnapstate.Thaw{RunID: spec.RunID, SnapshotID: uuid.New(), ContainerID: sb.Ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(p)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(p, 0o700); err != nil { // reading it fails for every user, root included
+			t.Fatal(err)
+		}
+		d2 := newTestDriver(r.f)
+		left := d2.CaptureSnapshotLeftovers(r.vc.StateDir)
+		if enabled {
+			if err := d2.EnableVM(r.vc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !slices.Equal(left.BadThaws, []string{p}) || left.ThawsErr != nil {
+			t.Fatalf("enabled %v: bad %q, err %v", enabled, left.BadThaws, left.ThawsErr)
+		}
+		done := make(chan struct{})
+		go func() { d2.SweepSnapshotTargets(ctx, left); close(done) }()
+		if enabled {
+			if _, err := d2.SnapshotSandbox(ctx, other.Ref, runner.SnapshotRequest{ID: uuid.New()}); err != nil {
+				t.Fatalf("a cut while a marker could not be read: %v", err)
+			}
+		}
+		time.Sleep(5 * thawRetryMax / 2)
+		if !r.isFrozen(r.qgaPath(spec.RunID)) || !exists(p) {
+			t.Fatalf("enabled %v: before the marker reads, frozen %v, marker there %v", enabled, r.isFrozen(r.qgaPath(spec.RunID)), exists(p))
+		}
+		if marks, _, _ := vmsnapstate.RunThaws(r.vc.StateDir, otherSpec.RunID); len(marks) != 0 {
+			t.Fatalf("enabled %v: the other VM's cut left markers %+v", enabled, marks)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { return !r.isFrozen(r.qgaPath(spec.RunID)) && !exists(p) })
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("enabled %v: the sweep did not finish once the marker was settled", enabled)
+		}
+	}
+}
+
+// TestSnapshot_StartWaitsForAListOfPendingThaws: when the start cannot list the pending thaws, cuts are refused
+// as busy until it can, so no new cut's marker is taken for a leftover. Once the list reads, the earlier guest
+// is thawed with no restart, and cuts run and settle their own markers. The same with VM sandboxes off.
+func TestSnapshot_StartWaitsForAListOfPendingThaws(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	for _, enabled := range []bool{true, false} {
+		r := newSnapRig(t)
+		ctx := context.Background()
+		r.qmp.set(func(q *snapQMP) { q.runFor = 0 })
+		spec, sb := r.boot(t, nil)
+		otherSpec, other := r.boot(t, nil)
+		r.setFrozen(r.qgaPath(spec.RunID), true)
+		p, err := vmsnapstate.WriteThaw(r.vc.StateDir, vmsnapstate.Thaw{RunID: spec.RunID, SnapshotID: uuid.New(), ContainerID: sb.Ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(p)
+		if err := os.Rename(dir, dir+".away"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, nil, 0o600); err != nil { // listing it fails for every user, root included
+			t.Fatal(err)
+		}
+		d2 := newTestDriver(r.f)
+		left := d2.CaptureSnapshotLeftovers(r.vc.StateDir)
+		if enabled {
+			if err := d2.EnableVM(r.vc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if left.ThawsErr == nil {
+			t.Fatalf("enabled %v: the unlistable thaws answered no error", enabled)
+		}
+		done := make(chan struct{})
+		go func() { d2.SweepSnapshotTargets(ctx, left); close(done) }()
+		time.Sleep(5 * thawRetryMax / 2)
+		if enabled {
+			if _, err := d2.SnapshotSandbox(ctx, other.Ref, runner.SnapshotRequest{ID: uuid.New()}); !errors.Is(err, runner.ErrSnapshotBusy) {
+				t.Fatalf("a cut before the list reads = %v, want ErrSnapshotBusy", err)
+			}
+		}
+		if !r.isFrozen(r.qgaPath(spec.RunID)) {
+			t.Fatalf("enabled %v: thawed before its marker could be listed", enabled)
+		}
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(dir+".away", dir); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { return !r.isFrozen(r.qgaPath(spec.RunID)) && !exists(p) })
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("enabled %v: the sweep did not finish once the list read", enabled)
+		}
+		if enabled {
+			if _, err := d2.SnapshotSandbox(ctx, other.Ref, runner.SnapshotRequest{ID: uuid.New()}); err != nil {
+				t.Fatalf("a cut once the list read: %v", err)
+			}
+			if marks, bad, err := vmsnapstate.RunThaws(r.vc.StateDir, otherSpec.RunID); len(marks)+len(bad) != 0 || err != nil {
+				t.Fatalf("the cut left markers %+v, bad %q, err %v", marks, bad, err)
+			}
 		}
 	}
 }

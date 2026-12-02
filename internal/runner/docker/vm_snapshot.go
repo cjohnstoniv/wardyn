@@ -90,6 +90,9 @@ type snapTable struct {
 	runs      map[uuid.UUID]bool
 	// thawing is the markers (and torn-down runs) a keepThawing (or keepSettlingRun) loop is working on.
 	thawing map[string]bool
+	// unlisted is set while the start has no complete list of the pending thaws an earlier process left: no
+	// cut is admitted until it has one (SweepSnapshotTargets), so no cut's marker is taken for a leftover.
+	unlisted bool
 }
 
 // snapTables holds each driver's snapTable for the life of the process.
@@ -138,6 +141,9 @@ func (d *Driver) SnapshotSandbox(ctx context.Context, ref string, req runner.Sna
 	t.mu.Lock()
 	_, done := t.committed[req.ID]
 	switch {
+	case t.unlisted:
+		t.mu.Unlock()
+		return runner.SnapshotCut{}, fmt.Errorf("%w: the runner has not yet read the snapshot state an earlier process left", runner.ErrSnapshotBusy)
 	case t.runs[v.runID]:
 		t.mu.Unlock()
 		return runner.SnapshotCut{}, runner.ErrSnapshotBusy

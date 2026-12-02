@@ -745,7 +745,7 @@ func TestSnapshotLayer_NoCommitNoRename(t *testing.T) {
 	if err := d2.EnableVM(r.vc); err != nil {
 		t.Fatal(err)
 	}
-	d2.SweepSnapshotTargets(ctx, r.vc.SnapshotLeftovers())
+	d2.SweepSnapshotTargets(ctx, d2.CaptureSnapshotLeftovers(r.vc.StateDir))
 	if exists(r.target(spec.RunID, id)) {
 		t.Fatal("the restarted runner left the earlier process's copy")
 	}
@@ -796,7 +796,7 @@ func TestSnapshotLayer_LeftoverJobCancelledBeforeUnlink(t *testing.T) {
 			}
 		}
 	})
-	r.d.SweepSnapshotTargets(ctx, r.vc.SnapshotLeftovers())
+	r.d.SweepSnapshotTargets(ctx, r.d.CaptureSnapshotLeftovers(r.vc.StateDir))
 	r.qmp.set(func(q *snapQMP) { q.beforeAns = nil })
 	if !slices.Equal(order, []string{"job-cancel:file", "blockdev-del:file"}) || exists(f) {
 		t.Fatalf("sweep order %q, file left %v", order, exists(f))
@@ -808,7 +808,7 @@ func TestSnapshotLayer_LeftoverJobCancelledBeforeUnlink(t *testing.T) {
 		_, f := leftover(spec.RunID)
 		r.qmp.set(func(q *snapQMP) { q.silent, q.stuck = how == "silent", how == "stuck" })
 		done := make(chan struct{})
-		go func() { r.d.SweepSnapshotTargets(ctx, r.vc.SnapshotLeftovers()); close(done) }()
+		go func() { r.d.SweepSnapshotTargets(ctx, r.d.CaptureSnapshotLeftovers(r.vc.StateDir)); close(done) }()
 		time.Sleep(3 * snapshotCancelWait)
 		if !exists(f) || !running(sb.Ref) {
 			t.Fatalf("%s: file left %v, QEMU running %v, before the QEMU exited", how, exists(f), running(sb.Ref))
