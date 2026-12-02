@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -25,6 +26,31 @@ type PrewrappedImageChecker interface {
 	// orphan sweep when that fails.
 	CheckPrewrappedImage(ctx context.Context, attempt uuid.UUID, ref string) []ImageArchVerdict
 }
+
+// FencedPrewrappedImageChecker is a PrewrappedImageChecker whose cleanup is bound to where the check ran, and whose
+// NetworkPolicy can be kept until a creation fence has passed.
+type FencedPrewrappedImageChecker interface {
+	PrewrappedImageChecker
+	// PrewrappedCheckNamespace is where a check's objects are created, "" when this substrate checks none.
+	PrewrappedCheckNamespace() string
+	// CheckPrewrappedImageKeepingPolicy is CheckPrewrappedImage that leaves the attempt's NetworkPolicy in place: each
+	// architecture's pod is still deleted once its verdict is read.
+	CheckPrewrappedImageKeepingPolicy(ctx context.Context, attempt uuid.UUID, ref string) []ImageArchVerdict
+	// ContainPrewrappedImageCheck asks for every pod of attempt in namespace to be deleted, never by force, without
+	// waiting and without touching the NetworkPolicy. It proves nothing.
+	ContainPrewrappedImageCheck(ctx context.Context, attempt uuid.UUID, namespace string) error
+	// ReapPrewrappedImageCheck deletes every pod and the NetworkPolicy of attempt in namespace, never by force, and returns
+	// nil only once the substrate lists none of attempt's pods there. The policy goes after the pods. An error leaves
+	// whatever is left for a later call. It is idempotent: an attempt with nothing left answers nil.
+	ReapPrewrappedImageCheck(ctx context.Context, attempt uuid.UUID, namespace string) error
+}
+
+var (
+	// ErrNoPrewrappedReaper is the answer where no substrate can contain or reap a check: nothing is proven gone.
+	ErrNoPrewrappedReaper = errors.New("runner: no substrate here reaps prewrapped image checks")
+	// ErrPlacementNotServed is the answer for a namespace this substrate does not serve: nothing there was touched.
+	ErrPlacementNotServed = errors.New("runner: the image check's namespace is not served here")
+)
 
 // PrewrappedCandidateArches are the architectures a prewrapped image is checked on.
 var PrewrappedCandidateArches = []string{"amd64", "arm64"}

@@ -37,3 +37,42 @@ func (o *Orchestrator) prewrappedChecker() runner.PrewrappedImageChecker {
 	}
 	return nil
 }
+
+// fencedChecker is prewrappedChecker's substrate when it is fenced, else nil.
+func (o *Orchestrator) fencedChecker() runner.FencedPrewrappedImageChecker {
+	f, _ := o.prewrappedChecker().(runner.FencedPrewrappedImageChecker)
+	return f
+}
+
+// PrewrappedCheckNamespace implements runner.FencedPrewrappedImageChecker; "" with no fenced substrate.
+func (o *Orchestrator) PrewrappedCheckNamespace() string {
+	if f := o.fencedChecker(); f != nil {
+		return f.PrewrappedCheckNamespace()
+	}
+	return ""
+}
+
+// CheckPrewrappedImageKeepingPolicy implements runner.FencedPrewrappedImageChecker; no verdict with no fenced
+// substrate, which runner.AggregateImageCheck refuses.
+func (o *Orchestrator) CheckPrewrappedImageKeepingPolicy(ctx context.Context, attempt uuid.UUID, ref string) []runner.ImageArchVerdict {
+	if f := o.fencedChecker(); f != nil {
+		return f.CheckPrewrappedImageKeepingPolicy(ctx, attempt, ref)
+	}
+	return nil
+}
+
+// ContainPrewrappedImageCheck implements runner.FencedPrewrappedImageChecker; runner.ErrNoPrewrappedReaper with none.
+func (o *Orchestrator) ContainPrewrappedImageCheck(ctx context.Context, attempt uuid.UUID, namespace string) error {
+	if f := o.fencedChecker(); f != nil {
+		return f.ContainPrewrappedImageCheck(ctx, attempt, namespace)
+	}
+	return runner.ErrNoPrewrappedReaper
+}
+
+// ReapPrewrappedImageCheck implements runner.FencedPrewrappedImageChecker; runner.ErrNoPrewrappedReaper with none.
+func (o *Orchestrator) ReapPrewrappedImageCheck(ctx context.Context, attempt uuid.UUID, namespace string) error {
+	if f := o.fencedChecker(); f != nil {
+		return f.ReapPrewrappedImageCheck(ctx, attempt, namespace)
+	}
+	return runner.ErrNoPrewrappedReaper
+}
