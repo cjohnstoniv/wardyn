@@ -6,7 +6,7 @@
 // The phone's draft bar counts the draft the sheet shows, through the screen that picks how it counts: a part the person
 // discarded on an editable draft (a run's or a template's) is not counted once the sheet is closed.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantEvent, type AssistantSessionView } from "../../../lib/api/assistant";
@@ -16,6 +16,8 @@ import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { ComposerScreen } from "./composer-screen";
 import { resetEdits } from "./editor/edit-queue";
+import { NR_SAVE } from "../../wardyn/copy/new-run/save";
+import { templatesApi } from "../templates/templates-api";
 
 class FakeSource {
   static all: FakeSource[] = [];
@@ -87,5 +89,55 @@ describe("the phone's draft bar", () => {
     await userEvent.click(within(sheet).getByRole("button", { name: T.PART_DISCARD }));
     await userEvent.click(within(sheet).getByRole("button", { name: T.HIDE_DRAFT }));
     expect(screen.getByTestId("composer-draft-bar")).toHaveTextContent(T.DRAFT_BAR(0, 0));
+  });
+});
+
+describe("the phone's draft sheet hidden while a template save is under way", () => {
+  it("shows the save still under way when shown again, and the next save updates the template the first one made", async () => {
+    vi.spyOn(templatesApi, "list").mockResolvedValue({ templates: [], publish: {} } as never);
+    let answer: (r: Response) => void = () => undefined;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({ id: "t9", revision: 2 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <MemoryRouter initialEntries={[composerHref({ kind: "template" })]}>
+        <OperatorProvider operator={false} principal="alice">
+          <ComposerScreen />
+        </OperatorProvider>
+      </MemoryRouter>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }));
+    await push(ev("proposal", { parts: [{ section: "name", value: "Frontend 2" }, { section: "description", value: "For the web team" }], dropped: [] }));
+    const sheet = async () => {
+      await userEvent.click(screen.getByRole("button", { name: T.SHOW_DRAFT }));
+      return screen.getByTestId("composer-draft-sheet");
+    };
+    const accept = (s: HTMLElement, section: string) =>
+      userEvent.click(within(s.querySelector(`[data-section=${section}]`) as HTMLElement).getByRole("button", { name: T.PART_ACCEPT }));
+    const saveIn = (s: HTMLElement) => within(s).getByRole("button", { name: NR_SAVE.CONFIRM_TEMPLATE });
+
+    let open = await sheet();
+    await accept(open, "name");
+    await waitFor(() => expect(saveIn(open)).toBeEnabled());
+    await userEvent.click(saveIn(open));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await userEvent.click(within(open).getByRole("button", { name: T.HIDE_DRAFT }));
+
+    // Shown again before the POST is answered: the save under way holds Save, so no second template is posted.
+    open = await sheet();
+    await waitFor(() => expect(saveIn(open)).toBeDisabled());
+    answer(new Response(JSON.stringify({ id: "t9", revision: 1 }), { status: 201 }));
+    await accept(open, "description");
+    await waitFor(() => expect(saveIn(open)).toBeEnabled());
+    await userEvent.click(saveIn(open));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toMatch(/\/templates\/t9$/);
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body as string)).toMatchObject({ expected_revision: 1 });
   });
 });
