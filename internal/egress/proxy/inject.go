@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -606,14 +607,20 @@ func stripSandboxCredentials(h http.Header, owned string) {
 			delete(h, k)
 			continue
 		}
-		for _, name := range strippedCredentialHeaders {
-			if kf == headerfold.Fold(name) {
-				delete(h, k)
-				break
-			}
+		if slices.Contains(strippedCredentialFolds, kf) {
+			delete(h, k)
 		}
 	}
 }
+
+// strippedCredentialFolds is strippedCredentialHeaders as headerfold.Fold reads each name.
+var strippedCredentialFolds = func() []string {
+	out := make([]string, len(strippedCredentialHeaders))
+	for i, name := range strippedCredentialHeaders {
+		out[i] = headerfold.Fold(name)
+	}
+	return out
+}()
 
 // strippedCredentialHeaders is the fixed list stripSandboxCredentials removes. An admin's extra gateway
 // header may not take any of these names (ReservedExtraHeader).

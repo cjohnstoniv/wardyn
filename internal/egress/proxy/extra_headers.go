@@ -17,6 +17,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/armscope"
 	"github.com/cjohnstoniv/wardyn/internal/contentscan"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // Extra gateway headers are the non-secret headers an admin sets on a custom_endpoint provider, for a
@@ -165,8 +166,8 @@ func (i *injector) llmHeadersFor(host string) map[string]string {
 }
 
 // applyExtraHeaders sets host's extra headers on h, last, once the gateway strip and the credential are
-// done: a sandbox header of the same name is overwritten. The header the credential rule owns is never
-// replaced, whatever a config says, and a host that is no configured gateway's gets nothing.
+// done: a sandbox header of the same name, ignoring punctuation and case, is removed and replaced. The
+// header the credential rule owns is never replaced in any such spelling, whatever a config says, and a host that is no configured gateway's gets nothing.
 func (p *Proxy) applyExtraHeaders(h http.Header, host, ownedHeader string) {
 	hs := p.inject.llmHeadersFor(host)
 	if len(hs) == 0 {
@@ -176,8 +177,13 @@ func (p *Proxy) applyExtraHeaders(h http.Header, host, ownedHeader string) {
 		return
 	}
 	for name, value := range hs {
-		if ownedHeader != "" && strings.EqualFold(name, ownedHeader) {
+		if ownedHeader != "" && headerfold.Fold(name) == headerfold.Fold(ownedHeader) {
 			continue
+		}
+		for k := range h { // a sandbox spelling of the name never rides beside the configured value
+			if headerfold.Fold(k) == headerfold.Fold(name) {
+				delete(h, k)
+			}
 		}
 		h.Set(name, value)
 	}

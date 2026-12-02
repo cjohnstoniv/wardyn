@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // gatewayRequestIDMax is the longest request id a row records.
@@ -50,14 +51,14 @@ func gatewayRequestID(h http.Header) string {
 }
 
 // stripSandboxRequestIDs deletes from the outbound request of a gateway attempt every header the
-// sandbox sent under one of gatewayRequestIDHeaders, in any case and with an underscore for a
-// dash (Go keeps X_Request_Id as "X_request_id", which a gateway may fold into x-request-id).
+// sandbox sent under one of gatewayRequestIDHeaders, ignoring punctuation and case
+// (Go keeps X_Request_Id as "X_request_id", which a gateway may fold into x-request-id).
 // The gateway then mints its own id instead of echoing, sanitising or truncating the sandbox's.
 // Direct calls keep them. h may be nil.
 func stripSandboxRequestIDs(h http.Header) {
 	for k := range h {
-		switch strings.ToLower(strings.ReplaceAll(k, "_", "-")) {
-		case "request-id", "x-request-id", "x-amzn-requestid":
+		switch headerfold.Fold(k) {
+		case "requestid", "xrequestid", "xamznrequestid":
 			delete(h, k)
 		}
 	}

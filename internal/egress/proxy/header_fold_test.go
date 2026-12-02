@@ -1,4 +1,4 @@
-// Copyright 2025 The Wardyn Authors
+// Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
 package proxy
@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -104,5 +105,97 @@ func TestStripGatewayRoutingHeadersPunctuationSpellings(t *testing.T) {
 	p.stripGatewayRoutingHeaders(other, "other.example", "")
 	if _, ok := other["x_portkey_config"]; !ok {
 		t.Error("a host that is no gateway had a header removed")
+	}
+}
+
+// foldedProxy is a proxy whose Anthropic upstream is the gateway host gw, with extra headers set on it
+// and, when route is true, one identity route (so stripGatewayHeaders acts).
+func foldedProxy(gw string, extra map[string]map[string]string, route bool) *Proxy {
+	inj := staticInj(nil)
+	inj.setLLMHeaders(extra)
+	o := Options{
+		RunID:        uuid.New(),
+		Policy:       CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{gw}}),
+		Injector:     inj,
+		LLMUpstreams: map[string]string{anthropicHost: "https://" + gw + "/v1"},
+	}
+	p := newProxy(o)
+	if route {
+		p.gatewayRoutes = []GatewayIdentityRoute{{}}
+	}
+	return p
+}
+
+// The proxy's own identity and call-id headers are its to set: a sandbox spelling that differs only in
+// punctuation or case is removed too, and it runs before the proxy sets its own (llm_routes.go and
+// plain_lane.go strip first; attachGatewayIdentity sets afterwards).
+func TestStripGatewayHeadersPunctuationSpellings(t *testing.T) {
+	p := foldedProxy("gw.corp.test", nil, true)
+	for _, name := range []string{gatewayIdentityHeader, gatewayCallIDHeader} {
+		for _, spelling := range punctuationSpellings(name) {
+			h := http.Header{}
+			h[spelling] = []string{"sandbox"}
+			h["X-Wardyn-Identity-Extra"] = []string{"kept"}
+			h.Set("X-Keep", "kept")
+			p.stripGatewayHeaders(h)
+			if _, ok := h[spelling]; ok {
+				t.Errorf("%q survived stripGatewayHeaders", spelling)
+			}
+			if h.Get("X-Keep") != "kept" || h.Get("X-Wardyn-Identity-Extra") != "kept" {
+				t.Errorf("an unrelated header was removed while stripping %q", spelling)
+			}
+		}
+	}
+	// No route: nothing changes.
+	h := http.Header{"x_wardyn_identity": {"sandbox"}}
+	foldedProxy("gw.corp.test", nil, false).stripGatewayHeaders(h)
+	if _, ok := h["x_wardyn_identity"]; !ok {
+		t.Error("a run with no route had a header removed")
+	}
+}
+
+func TestStripSandboxRequestIDsPunctuationSpellings(t *testing.T) {
+	for _, name := range []string{"Request-Id", "X-Request-Id", "X-Amzn-Requestid"} {
+		for _, spelling := range punctuationSpellings(name) {
+			h := http.Header{}
+			h[spelling] = []string{"sandbox"}
+			h.Set("X-Keep", "kept")
+			stripSandboxRequestIDs(h)
+			if _, ok := h[spelling]; ok {
+				t.Errorf("%q survived stripSandboxRequestIDs", spelling)
+			}
+			if h.Get("X-Keep") != "kept" {
+				t.Errorf("an unrelated header was removed while stripping %q", spelling)
+			}
+		}
+	}
+}
+
+// A configured extra header replaces every sandbox spelling of its name; the header the credential rule
+// owns is never replaced in any spelling.
+func TestApplyExtraHeadersReplacesPunctuationSpellings(t *testing.T) {
+	const gw = "gw.corp.test"
+	p := foldedProxy(gw, map[string]map[string]string{gw: {"X-Team": "platform", "X-Owned": "extra"}}, false)
+	h := http.Header{}
+	for _, k := range append(punctuationSpellings("X-Team"), "X-Team") {
+		h[k] = []string{"sandbox"}
+	}
+	h["X.Teammate"] = []string{"kept"}
+	h["X-Owned"] = []string{"brokered"}
+	p.applyExtraHeaders(h, gw, "X_Owned")
+	var team []string
+	for k, v := range h {
+		if headerfold.Fold(k) == "xteam" {
+			team = append(team, k+"="+strings.Join(v, ","))
+		}
+	}
+	if len(team) != 1 || team[0] != "X-Team=platform" {
+		t.Errorf("X-Team spellings after applyExtraHeaders = %v, want only X-Team=platform", team)
+	}
+	if h["X.Teammate"] == nil {
+		t.Error("an unrelated header was removed")
+	}
+	if got := h["X-Owned"]; len(got) != 1 || got[0] != "brokered" {
+		t.Errorf("the owned header = %v, want it left as the rule set it", got)
 	}
 }

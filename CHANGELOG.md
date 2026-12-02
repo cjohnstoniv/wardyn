@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - Egress: the proxy now also removes a sandbox's credential header or gateway routing header whose name differs from the listed one only in punctuation or case (`X_Api_Key`, `x.portkey.config`), the same as its hyphen spelling. Names are compared ignoring punctuation and case.
+- Egress: the proxy's own gateway identity and call-id headers, the sandbox's request-id headers, the method and path override headers, the Kubernetes impersonation headers and a gateway's configured extra headers are likewise matched ignoring punctuation and case, so a sandbox spelling such as `X.Http.Method.Override` or `Impersonate_User` is treated as its hyphen spelling.
 
 ## [0.11.0] — 2026-12-02
 

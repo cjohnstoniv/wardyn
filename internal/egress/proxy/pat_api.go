@@ -52,7 +52,7 @@ const (
 // a write is not a read, and none of the admitted rows needs one.
 func patAPIMethodMismatch(r *http.Request) bool {
 	for h, vs := range r.Header {
-		if !armscope.MethodOverrideHeader(h) { // any case, '-' or '_'
+		if !armscope.MethodOverrideHeader(h) { // any case, ignoring punctuation
 			continue
 		}
 		for _, v := range vs {
