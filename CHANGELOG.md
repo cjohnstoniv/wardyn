@@ -17,7 +17,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- SSH gateway: a connection is closed for liveness only after 90 seconds with no SSH message from its client, or when one keepalive has gone unanswered for 5 minutes. Before, one keepalive answer later than 30 seconds closed it. On a forward sending toward a slow link, through a TLS listener on 443 especially, that answer could wait behind the forward's data until the whole connection was reset. A dead peer is now dropped within 90 to 120 seconds, not 30 to 60, and wardynd logs each such close. [Long forwards](docs/operations/ssh-443-only.md#long-forwards) says what else on the path to check.
+- SSH gateway: a connection is closed for liveness only after 90 seconds with no progress from its client, or when one keepalive has gone unanswered for 5 minutes. Progress is a keepalive answer, a global request, channel data read from the client, or a channel write that completed. Before, one keepalive answer later than 30 seconds closed it. On a forward sending toward a slow link, through a TLS listener on 443 especially, that answer could wait behind the forward's data until the whole connection was reset. A dead peer is now dropped within 90 to 120 seconds when nothing is being sent to it, not 30 to 60, and within about 5 minutes while output is still queued toward it. wardynd logs each such close. [Long forwards](docs/operations/ssh-443-only.md#long-forwards) says what else on the path to check.
 
 ### Before you upgrade
 

@@ -480,8 +480,10 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
 ## Bounds
 
 - **Keepalive.** The gateway sends each established connection a `keepalive@openssh.com` request every 30 seconds.
-  - It closes the connection after 90 seconds (three intervals) with no SSH message from the client, or when one keepalive has gone unanswered for 5 minutes. A dead peer is dropped within 90 to 120 seconds and frees its run's attach slot.
-  - Any message counts: data, window updates, the client's own keepalives and its answers. Bytes that never complete a message do not. A connection busy sending toward a slow link is not closed while the answer waits behind that data.
+  - It closes the connection after 90 seconds (three intervals) with no progress from the client, or when one keepalive has gone unanswered for 5 minutes.
+  - Progress is a keepalive answer, a global request from the client (its own keepalives among them), channel data read from the client, or a channel write that completed. Bytes that never complete a message count for nothing.
+  - A write completes into window the client granted earlier and into kernel buffers. So a connection busy sending toward a slow link is not closed while the answer waits behind that data.
+  - A dead peer is dropped within 90 to 120 seconds when nothing is being sent to it. While output is still queued toward it, such as a status line or `tail -f`, it is dropped after about 5 minutes. Either close frees its run's attach slot.
   - A failure reply counts as an answer; OpenSSH, PuTTY, paramiko and `wardyn sync` all give one.
   - A client suspended or asleep for more than 90 seconds can lose its session, where TCP alone would have kept it for minutes.
   - The same check re-reads each connection's key every 30 seconds whatever the traffic, so a deleted key or revoked session closes its connections too.

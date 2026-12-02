@@ -2326,7 +2326,7 @@ func TestSSHGateway_ClosesATransportThatNeverCompletesAMessage(t *testing.T) {
 	st, run, principal := sshOwnedRunningRun(t)
 	priv, pub := mustSSHKeypair(t)
 	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
-	prev := setSSHKeepaliveEvery(50 * time.Millisecond)
+	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
 	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
 	h := newSSHTestHarness(t, st, &sshFakeRunner{})
 
@@ -2379,15 +2379,18 @@ func TestSSHGateway_ClosesATransportThatNeverCompletesAMessage(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the gateway kept a connection whose transport never completed a message")
 	}
-	if took := time.Since(start); took < 100*time.Millisecond || took > time.Second {
-		t.Errorf("closed after %v, want between 100ms and 1s", took)
+	// Three silent intervals are 300ms from the last mark, which came before start; a byte-counting liveness would
+	// keep it open past 2s.
+	if took := time.Since(start); took < 150*time.Millisecond || took > 2*time.Second {
+		t.Errorf("closed after %v, want between 150ms and 2s", took)
 	}
 }
 
 // A client whose traffic keeps flowing but which never answers one keepalive is closed once that keepalive has
 // waited sshUnansweredNS intervals, and no second keepalive goes out while the first is outstanding.
 func TestSSHProbeConnClosesOnTheUnansweredBound(t *testing.T) {
-	prevEvery := setSSHKeepaliveEvery(20 * time.Millisecond)
+	// 100ms intervals: the marker would have to stall for the whole 300ms silent bound to turn this into "silent".
+	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
 	prevN := sshUnansweredNS.Swap(5)
 	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
 	c := newStuckPeerConn(t)
@@ -2403,8 +2406,9 @@ func TestSSHProbeConnClosesOnTheUnansweredBound(t *testing.T) {
 	}
 	took := time.Since(start)
 	r := <-res
-	if took < 80*time.Millisecond || took > 400*time.Millisecond {
-		t.Errorf("closed after %v, want between 80ms and 400ms", took)
+	// The keepalive goes out at 100ms and is unanswered after five intervals more, at 600ms.
+	if took < 400*time.Millisecond || took > 2*time.Second {
+		t.Errorf("closed after %v, want between 400ms and 2s", took)
 	}
 	if r.why != "unanswered" {
 		t.Errorf("why = %q, want unanswered", r.why)
@@ -2416,7 +2420,7 @@ func TestSSHProbeConnClosesOnTheUnansweredBound(t *testing.T) {
 
 // A client with no progress at all is closed after three intervals, with one keepalive sent.
 func TestSSHProbeConnClosesAfterThreeQuietIntervals(t *testing.T) {
-	prev := setSSHKeepaliveEvery(20 * time.Millisecond)
+	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
 	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
 	c := newStuckPeerConn(t)
 
@@ -2424,17 +2428,18 @@ func TestSSHProbeConnClosesAfterThreeQuietIntervals(t *testing.T) {
 	res := probeAsync(context.Background(), c, nil, nil, newSSHLiveness())
 	select {
 	case <-c.closed:
-		t.Fatalf("closed after %v, before two intervals", time.Since(start))
-	case <-time.After(40 * time.Millisecond):
+		t.Fatalf("closed after %v, before one and a half intervals", time.Since(start))
+	case <-time.After(150 * time.Millisecond):
 	}
 	select {
 	case <-c.closed:
-	case <-time.After(time.Until(start.Add(200 * time.Millisecond))):
-		t.Fatal("a silent connection was not closed by 200ms")
+	case <-time.After(time.Until(start.Add(time.Second))):
+		t.Fatal("a silent connection was not closed by 1s")
 	}
 	r := <-res
-	if r.why != "silent" || r.after < 60*time.Millisecond {
-		t.Errorf("why, after = %q, %v; want silent after at least 60ms", r.why, r.after)
+	// after is the measured quiet time: three intervals or more, where one late answer used to close at two.
+	if r.why != "silent" || r.after < 300*time.Millisecond {
+		t.Errorf("why, after = %q, %v; want silent after at least 300ms", r.why, r.after)
 	}
 	if n := c.calls.Load(); n != 1 {
 		t.Errorf("keepalive requests = %d, want 1", n)

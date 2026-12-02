@@ -127,8 +127,9 @@ extraObjects:
 
 - The gateway sets no lifetime on a connection. It closes one when its client stops making progress (below), when the key or sign-in behind it no longer holds ([Bounds](../SSH.md#bounds)), or when wardynd stops.
 - **Keepalive.** The gateway sends each connection a keepalive request every 30 seconds.
-  - Progress is any SSH message from the client: data, window updates, its own keepalives and its answers. A forward busy sending toward a slow link keeps making progress while its answer waits behind that data.
+  - Progress is a keepalive answer, a global request from the client (its own keepalives among them), channel data read from the client, or a channel write that completed. A forward busy sending toward a slow link keeps making progress while its answer waits behind that data.
   - The gateway closes a connection after 90 seconds with no progress, or when one keepalive has gone unanswered for 5 minutes.
+  - A dead peer goes within 90 to 120 seconds when nothing is being sent to it, and after about 5 minutes while output is still queued toward it.
   - Before 0.11.0-rc.11 one answer later than 30 seconds closed the connection. On this path that answer waits behind every byte in the listener's and the TLS proxy's buffers.
 - **What wardynd logs.** A liveness close logs `ssh gateway: closing a connection whose client stopped making progress`, with the reason, the run id and the time. A close because the key or sign-in no longer holds logs `ssh gateway: closing a connection whose key is no longer authorized or could not be confirmed`.
   - Other ends, such as wardynd stopping, write neither line, so their absence alone does not say who closed a connection.

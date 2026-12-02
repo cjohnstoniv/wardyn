@@ -59,8 +59,9 @@ func setSSHHandshakeTimeout(d time.Duration) (prev time.Duration) {
 	return time.Duration(sshHandshakeTimeoutNS.Swap(int64(d)))
 }
 
-// sshKeepaliveNS is how often the gateway asks an established connection's client to answer, and
-// how long it waits for the answer. Like sshHandshakeTimeoutNS an atomic only so a test can shrink it.
+// sshKeepaliveNS is how often the gateway asks an established connection's client to answer; the
+// liveness bounds (sshSilentIntervals, sshUnansweredNS) count in these intervals. Like
+// sshHandshakeTimeoutNS an atomic only so a test can shrink it.
 // The web terminal's sockets are probed on this cadence (attachPingInterval); an SSH shell never was,
 // so a dead peer held one of its run's attach slots until TCP noticed.
 var sshKeepaliveNS = func() *atomic.Int64 {
@@ -710,8 +711,9 @@ func (s *Server) handleSSHConn(ctx context.Context, nc net.Conn, cfg *ssh.Server
 	live := newSSHLiveness()
 	// No global requests are served. This is also how "-R" (remote/reverse
 	// port forwarding, the "tcpip-forward" global request) is refused:
-	// DiscardRequests replies false to every request that wants a reply,
-	// which is exactly a `ssh -R` client's "request denied by peer" path.
+	// the loop below replies false to every request that wants a reply (the
+	// rule ssh.DiscardRequests applies), which is exactly a `ssh -R` client's
+	// "request denied by peer" path. Each request also marks progress.
 	go func() {
 		for req := range globalReqs {
 			live.mark()
