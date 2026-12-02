@@ -31,7 +31,7 @@ vi.mock("./walls-store", async (importOriginal) => ({
   // The org stop reads the list fixture: its model is built from the same topology, and it has no stream.
   useWallsOrg: () => {
     const l = store.list as WallsListStore | null;
-    return { model: l?.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l?.status ?? { kind: "loading" }, error: null };
+    return { model: l?.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l?.status ?? { kind: "loading" }, error: null, stale: l?.stale ?? false };
   },
   useWallsOrgStream: () => ({ live: null, liveRef: { current: {} }, marksRef: { current: [] }, onBeatRef: { current: null }, baseCurrent: true }),
 }));
@@ -163,7 +163,7 @@ const unitTopology = (): WallsTopology => ({
 
 const ready = { kind: "ready" } as const;
 const unavailable = { kind: "error", reason: "walls_view_unavailable" } as const;
-const setList = (l: WallsListStore) => (store.list = l);
+const setList = (l: Omit<WallsListStore, "stale"> & { stale?: boolean }) => (store.list = { stale: false, ...l });
 const setRun = (projection: "security" | "unit", scene: RunScene | null, status: WallsRunStore["status"] = ready) =>
   (store.run = { projection, sceneKey: `${projection}:${RUN}`, status, scene, live: "open", impactsRef: { current: createImpactQueue() } } satisfies WallsRunStore);
 
@@ -338,6 +338,47 @@ describe("walls screen: a run", () => {
     setRun(projection, null, unavailable);
     renderAt(`/admin/walls/runs/${RUN}`);
     expect(screen.getByText(C.VIEW_UNAVAILABLE).className).toContain("text-info");
+  });
+});
+
+describe("walls screen: a failed refresh after a read", () => {
+  const stale = () => screen.queryByText(C.COUNTS_STALE);
+  const showing = () => screen.getAllByTestId("walls-slot")[0].querySelectorAll('tr[data-row="run"]');
+  // 2D quality and the list view both draw tables, with no stream; the default path has no WebGL 2 here, so it does too.
+  const views: [string, () => void][] = [
+    ["the default 2D tables", () => {}],
+    ["2D quality", () => void fireEvent.click(screen.getByRole("radio", { name: C.QUALITY_2D }))],
+    ["the list view", () => void fireEvent.click(screen.getByText(C.LIST_VIEW))],
+  ];
+  it.each(views)("keeps the numbers and shows the stale line on %s, then clears it when a read succeeds", (_name, pick) => {
+    setList({ projection: "security", status: ready, topology: securityTopology(), stale: true });
+    const { rerender } = renderAt("/admin/walls");
+    pick();
+    expect(stale()).not.toBeNull();
+    expect(screen.getAllByText(runStateLabel("FAILED")).length).toBeGreaterThan(0);
+    setList({ projection: "security", status: ready, topology: securityTopology(), stale: false });
+    rerender(
+      <MemoryRouter initialEntries={["/admin/walls"]}>
+        <Routes>
+          <Route path="/admin/walls" element={<WallsScreen />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(stale()).toBeNull();
+  });
+  it("shows no stale line while every read is current", () => {
+    setList({ projection: "security", status: ready, topology: securityTopology() });
+    renderAt("/admin/walls");
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
+    expect(stale()).toBeNull();
+    expect(showing()).toHaveLength(2);
+  });
+  it("a refused read hides the rows: the error shows and no stale line", () => {
+    setList({ projection: "security", status: unavailable, topology: null });
+    renderAt("/admin/walls");
+    expect(stale()).toBeNull();
+    expect(screen.queryByTestId("walls-slot")).toBeNull();
+    expect(screen.getByText(C.VIEW_UNAVAILABLE)).toBeTruthy();
   });
 });
 

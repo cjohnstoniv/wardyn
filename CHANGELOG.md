@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- Walls: when a refresh of the topology fails after an earlier read, the page keeps the last numbers and marks them stale until a refresh succeeds, instead of showing them as the latest 15 minutes.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

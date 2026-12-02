@@ -88,7 +88,7 @@ describe("walls screen: the Ultra quality", () => {
       hosts: [],
       edges: {},
     };
-    store.org = { model: buildOrgModel(topo, topo.runs.items, "security", "machine"), status: { kind: "ready" }, error: null } satisfies WallsOrgStore;
+    store.org = { model: buildOrgModel(topo, topo.runs.items, "security", "machine"), status: { kind: "ready" }, error: null, stale: false } satisfies WallsOrgStore;
     render(
       <MemoryRouter initialEntries={["/admin/walls"]}>
         <Routes>

@@ -394,3 +394,47 @@ describe("walls store: the organisation stop", () => {
     expect([count(isTopology), result.current.status]).toEqual([2, { kind: "ready" }]);
   });
 });
+
+describe("walls store: a failed refresh after a read", () => {
+  const failures: [string, () => Response | Promise<Response>][] = [
+    ["a 500", () => json({ error: "broke", reason: "internal" }, 500)],
+    ["a 429", () => limited("5")],
+    ["a network rejection", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ];
+  const both = () => renderHook(() => ({ list: useWallsList(), org: useWallsOrg() }));
+  const allowedOf = (t: WallsTopology | null | undefined) => t?.runs.items[0]?.counters;
+  it.each(failures)("walls store: %s keeps the last numbers and marks them stale; the next good read clears it", async (_name, fail) => {
+    const { result } = both();
+    await tick(0);
+    expect([result.current.list.stale, result.current.org.stale, result.current.list.status]).toEqual([false, false, { kind: "ready" }]);
+    const before = allowedOf(result.current.list.topology);
+    respond = fail;
+    await tick(WALLS_BASE_MS + 1_000);
+    expect(count(isTopology)).toBeGreaterThan(1);
+    expect([result.current.list.stale, result.current.org.stale, result.current.list.status, result.current.org.status]).toEqual([true, true, { kind: "ready" }, { kind: "ready" }]);
+    expect([allowedOf(result.current.list.topology), result.current.org.model === null]).toEqual([before, false]);
+    respond = defaultRespond;
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([result.current.list.stale, result.current.org.stale, result.current.org.error]).toEqual([false, false, null]);
+  });
+  it("walls store: a first read that fails is an error with nothing to keep, so it is not stale", async () => {
+    respond = () => json({ error: "broke", reason: "internal" }, 500);
+    const { result } = both();
+    await tick(0);
+    expect([result.current.list.status.kind, result.current.list.topology, result.current.list.stale]).toEqual(["error", null, false]);
+  });
+  it("walls store: a refused read still hides the rows and is not stale", async () => {
+    const { result } = both();
+    await tick(0);
+    respond = () => json({ error: "no", reason: "forbidden" }, 403);
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([result.current.list.status.kind, result.current.list.topology, result.current.org.model, result.current.list.stale, result.current.org.stale]).toEqual(["error", null, null, false, false]);
+  });
+  it("walls store: an expired snapshot is read again at once and is not marked stale", async () => {
+    const { result } = both();
+    await tick(0);
+    respond = (u) => (isPage(u) ? json({ error: "gone", reason: "walls_snapshot_gone" }, 409) : paged(2)(u));
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([result.current.list.stale, result.current.org.stale]).toEqual([false, false]);
+  });
+});
