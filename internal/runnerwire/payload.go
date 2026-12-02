@@ -301,6 +301,10 @@ const (
 	// ProxySettingInferencePaths is inference_paths, the model routes each of the run's providers declares.
 	// Dropped, the run's proxy would not meter the declared routes, so such a runner is refused a run that has one.
 	ProxySettingInferencePaths = "inference_paths"
+	// ProxySettingProviderDeployments is provider_deployments, each provider's deployment map and routes. Dropped,
+	// the run's proxy reads a deployment id as a model name on a known route, and the run's allowed_models never
+	// sees the model the deployment serves, so such a runner is refused a run that has one.
+	ProxySettingProviderDeployments = "provider_deployments"
 	// ProxySettingRunInputs is run_inputs: the run's proxy serves its inputs' brokered route. Dropped, an older
 	// runner's proxy has no such route and the run would start without its inputs, so such a runner is refused
 	// a run that has inputs.
@@ -339,6 +343,7 @@ var ProxySettings = []string{
 	ProxySettingProviderModels,
 	ProxySettingInjectionPathPrefixes,
 	ProxySettingInferencePaths,
+	ProxySettingProviderDeployments,
 	ProxySettingRunInputs,
 	ProxySettingTrace,
 }
@@ -360,7 +365,9 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.EgressCandidate != nil,
 		len(pc.ProviderModels) != 0,
 		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 }),
-		len(pc.InferencePaths) != 0, pc.RunInputs,
+		len(pc.InferencePaths) != 0,
+		len(pc.ProviderDeployments) != 0,
+		pc.RunInputs,
 		pc.Trace != nil} {
 		if on {
 			out = append(out, ProxySettings[i])

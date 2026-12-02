@@ -173,7 +173,7 @@ func (p *Proxy) refuseLocalModel(w http.ResponseWriter, r *http.Request, host st
 	}
 	shape := p.shapeOf(r, host)
 	writeProviderError(w, shape, status, reason,
-		brokeredMessage(reason, p.hostPortLabel(shape, host, port), ruleSourceLocalModel, cause, ""), nil)
+		brokeredMessage(reason, p.destLabel(w, shape, host, port), ruleSourceLocalModel, cause, ""), nil)
 	return true
 }
 

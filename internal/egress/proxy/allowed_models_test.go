@@ -201,7 +201,7 @@ func TestAllowedModels_OffReadsNothing(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, tc.path, failReader{t})
 			req.Header.Set("Content-Encoding", "gzip")
 			rec := httptest.NewRecorder()
-			release, refused := p.allowedModelRefused(rec, req, tc.host, 443, strings.TrimPrefix(tc.path, "/"))
+			release, refused := p.allowedModelRefused(rec, req, tc.host, 443, strings.TrimPrefix(tc.path, "/"), deployment{})
 			if refused || release == nil || rec.Body.Len() != 0 || rec.Code != http.StatusOK {
 				t.Fatalf("%s %s: refused = %v, wrote %d bytes, want an untouched pass", tc.host, tc.path, refused, rec.Body.Len())
 			}
@@ -220,13 +220,13 @@ func TestAllowedModels_NonModelRequestsReadNothing(t *testing.T) {
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, failReader{t})
 		rec := httptest.NewRecorder()
-		if release, refused := p.allowedModelRefused(rec, req, tc.host, 443, strings.TrimPrefix(tc.path, "/")); refused || release == nil {
+		if release, refused := p.allowedModelRefused(rec, req, tc.host, 443, strings.TrimPrefix(tc.path, "/"), deployment{}); refused || release == nil {
 			t.Fatalf("%s %s %s: refused = %v, want a pass", tc.host, tc.method, tc.path, refused)
 		}
 	}
 	// A route the gate refuses without a model to check is refused unread too.
 	req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", failReader{t})
-	if _, refused := p.allowedModelRefused(httptest.NewRecorder(), req, openaiHost, 443, "v1/embeddings"); !refused {
+	if _, refused := p.allowedModelRefused(httptest.NewRecorder(), req, openaiHost, 443, "v1/embeddings", deployment{}); !refused {
 		t.Fatal("embeddings must be refused")
 	}
 }
@@ -312,7 +312,7 @@ func TestAllowedModels_Bedrock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, failReader{t}) // a Bedrock model rides the path: no body read
 			rec := httptest.NewRecorder()
-			release, refused := p.allowedModelRefused(rec, req, host, 443, "")
+			release, refused := p.allowedModelRefused(rec, req, host, 443, "", deployment{})
 			if tc.status == 0 {
 				if refused || release == nil {
 					t.Fatalf("refused = %v (%d %q), want a pass", refused, rec.Code, rec.Body.String())
@@ -467,7 +467,7 @@ func TestAllowedModels_EmptyListRefusesEveryModel(t *testing.T) {
 	bedrock := newProxy(Options{})
 	bedrock.allowedModels = modelSet([]string{})
 	if _, refused := bedrock.allowedModelRefused(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/model/x/invoke", nil),
-		"bedrock-runtime.us-east-1.amazonaws.com", 443, ""); !refused {
+		"bedrock-runtime.us-east-1.amazonaws.com", 443, "", deployment{}); !refused {
 		t.Fatal("an empty list must refuse a Bedrock model too")
 	}
 }
@@ -540,7 +540,7 @@ func TestAllowedModels_DotAndEmptySegments(t *testing.T) {
 	} {
 		req := httptest.NewRequest(tc.method, tc.target, failReader{t})
 		rec := httptest.NewRecorder()
-		if _, refused := p.allowedModelRefused(rec, req, tc.host, 443, strings.TrimPrefix(req.URL.Path, "/")); !refused ||
+		if _, refused := p.allowedModelRefused(rec, req, tc.host, 443, strings.TrimPrefix(req.URL.Path, "/"), deployment{}); !refused ||
 			rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "dot, empty or unreadable") {
 			t.Errorf("%s %s: refused = %v status = %d body = %q, want a 400 refusal", tc.method, tc.target, refused, rec.Code, rec.Body.String())
 		}
@@ -636,7 +636,7 @@ func TestAllowedModels_BedrockBatchPathsRefused(t *testing.T) {
 		{"bedrock.us-east-1.amazonaws.com", http.MethodGet, "/model-invocation-job/abc", false},
 	} {
 		rec := httptest.NewRecorder()
-		_, refused := p.allowedModelRefused(rec, httptest.NewRequest(tc.method, tc.path, nil), tc.host, 443, "")
+		_, refused := p.allowedModelRefused(rec, httptest.NewRequest(tc.method, tc.path, nil), tc.host, 443, "", deployment{})
 		if refused != tc.refused || (refused && !strings.Contains(rec.Body.String(), batchRefusal)) {
 			t.Errorf("%s %s %s: refused = %v body = %q", tc.host, tc.method, tc.path, refused, rec.Body.String())
 		}
@@ -731,7 +731,7 @@ func TestAllowedModels_FileAndSkillUploadsRefused(t *testing.T) {
 		p.allowedModels = modelSet([]string{"model-a"})
 		req := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/"+rest, failReader{t})
 		rec := httptest.NewRecorder()
-		if _, refused := p.allowedModelRefused(rec, req, anthropicHost, 443, rest); !refused || rec.Code != http.StatusForbidden {
+		if _, refused := p.allowedModelRefused(rec, req, anthropicHost, 443, rest, deployment{}); !refused || rec.Code != http.StatusForbidden {
 			t.Fatalf("POST %s: refused = %v status = %d, want a 403", rest, refused, rec.Code)
 		}
 		d := lastDecision(t, buf)
@@ -740,7 +740,7 @@ func TestAllowedModels_FileAndSkillUploadsRefused(t *testing.T) {
 		}
 		buf.Reset()
 		get := httptest.NewRequest(http.MethodGet, "https://"+anthropicHost+"/"+rest, nil)
-		if _, refused := p.allowedModelRefused(httptest.NewRecorder(), get, anthropicHost, 443, rest); refused || buf.Len() != 0 {
+		if _, refused := p.allowedModelRefused(httptest.NewRecorder(), get, anthropicHost, 443, rest, deployment{}); refused || buf.Len() != 0 {
 			t.Fatalf("GET %s was refused=%v or wrote %q", rest, refused, buf.String())
 		}
 	}

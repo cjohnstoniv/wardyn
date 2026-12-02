@@ -311,6 +311,15 @@ type Config struct {
 	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default)
 	// => metering is byte-identical to before.
 	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
+	// ProviderDeployments maps a model provider's address (a ProviderModels key) to its gateway's deployment ids,
+	// the listed model each serves, and the gateway's own deployment routes (provider_deployments.go). Control-
+	// plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default) => a
+	// request that names a deployment is judged as before.
+	ProviderDeployments map[string]ProviderDeploymentsConfig `json:"provider_deployments,omitempty"`
+	// ProviderNames maps a model provider's address (an LLMUpstreams value) to the provider's name as people see
+	// it: a refusal on that host and port names the provider, never the address (hostPortLabel), and carries it in
+	// X-Wardyn-Provider. No credential. Empty (the default) => a gateway is named by the vendor it fronts.
+	ProviderNames map[string]string `json:"provider_names,omitempty"`
 	// GatewayIdentity lists the routes that carry the run's signed identity
 	// (gateway_identity.go). Control-plane-authored, same trust boundary as
 	// LLMUpstreams; it holds no token and no key. Empty (the default) => off,
@@ -813,7 +822,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths())
+	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths(), c.validateProviderDeployments(), c.validateProviderNames())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside

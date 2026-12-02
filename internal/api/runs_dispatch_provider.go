@@ -264,6 +264,10 @@ type providerDispatch struct {
 	providerModels map[string][]string
 	// inferencePaths is ProxyConfig.InferencePaths: {lane address → the model routes its provider declares}.
 	inferencePaths map[string][]types.ProviderInferencePath
+	// providerDeployments is ProxyConfig.ProviderDeployments: {lane address → its provider's deployment map and routes}.
+	providerDeployments map[string]runner.ProviderDeployments
+	// providerNames is ProxyConfig.ProviderNames: {lane address → the provider's name} for a refusal's label.
+	providerNames map[string]string
 	// prefixMITMHosts is the "host:port" of each gateway whose provider lists path_prefixes, for
 	// ProxyConfig.MITMHosts (addPathPrefixMITM).
 	prefixMITMHosts []string
@@ -427,6 +431,8 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		prov.addLocalModel(lane.key)
 		prov.addProviderModels(lane.key)
 		prov.addInferencePaths(lane.key)
+		prov.addProviderDeployments(lane.key)
+		prov.addProviderName(lane.key)
 		if lane.key.upstream != "" {
 			if prov.upstreams == nil {
 				prov.upstreams = map[string]string{}

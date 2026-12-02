@@ -208,7 +208,7 @@ func (p *Proxy) denyEgress(w http.ResponseWriter, host string, port int, log *eg
 	}
 	if shape != shapePlain {
 		// The SDK shows the message, never the headers, so the attribution rides in it.
-		msg := brokeredMessage(reasonEgressDenied, p.hostPortLabel(shape, host, port), reason, faultHint(host, reasonEgressDenied, reason, nil), "")
+		msg := brokeredMessage(reasonEgressDenied, p.destLabel(w, shape, host, port), reason, faultHint(host, reasonEgressDenied, reason, nil), "")
 		if attribution != "" {
 			msg += ". " + attribution
 		}
@@ -219,6 +219,7 @@ func (p *Proxy) denyEgress(w http.ResponseWriter, host string, port int, log *eg
 	if attribution != "" {
 		body["attribution"] = attribution
 	}
+	p.setProviderHeader(w, host, port)
 	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
 	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": body})
 }

@@ -541,10 +541,11 @@ func (p *Proxy) writeUpstreamProtocolMismatch(w http.ResponseWriter, shape errSh
 	slog.Warn("proxy error returned to the sandbox", "msg", msg, "status", http.StatusBadRequest,
 		"err", cause, "raw_err", string(maskDecisionBytes([]byte(err.Error()))))
 	if shape == shapePlain {
+		p.setProviderHeader(w, host, port)
 		http.Error(w, msg+": "+cause, http.StatusBadRequest)
 		return
 	}
-	message := brokeredMessage(reasonProtocolMismatch, p.hostPortLabel(shape, host, port), ruleSource,
+	message := brokeredMessage(reasonProtocolMismatch, p.destLabel(w, shape, host, port), ruleSource,
 		"it answered HTTP/2 on a connection that did not negotiate it", cause)
 	if shape == shapeAWS {
 		w.Header().Set(egressHeaderWardynReason, reasonProtocolMismatch)

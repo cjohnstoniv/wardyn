@@ -538,6 +538,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			ProviderModels: plan.providerModels,
 			// The model routes each key lane's provider declares; nil, so no key is written, otherwise.
 			InferencePaths: plan.inferencePaths,
+			// Each key lane's deployment map and routes, and its provider's name; nil, so no key is written, otherwise.
+			ProviderDeployments: plan.providerDeployments,
+			ProviderNames:       plan.providerNames,
 			// The governed allowed-models list every hosted model request is held to; nil, so no key is
 			// written, when no limit binds the run. Never an empty list.
 			ModelLimit: plan.modelLimit,

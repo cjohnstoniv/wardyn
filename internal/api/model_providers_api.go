@@ -327,6 +327,7 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	if len(modelsChanged) > 0 { // the providers whose list this write changed; absent when none did
 		data["models_changed"] = modelsChanged
 	}
+	deploymentsAuditData(data, before, after)
 	return data
 }
 

@@ -63,6 +63,7 @@ import { ModelChips } from "./model-chips";
 import { LaptopRunnersSwitch } from "./model-provider-laptop";
 import { GatewayInspection } from "./model-provider-gateway-inspection";
 import { ExtraHeaders } from "./model-provider-extra-headers";
+import { ProviderDeployments } from "./model-provider-deployments";
 import { ProviderModels } from "./model-provider-models";
 import { modelListProblems } from "./model-provider-models-draft";
 import { InferencePaths } from "./model-provider-inference-paths";
@@ -820,6 +821,7 @@ function ProviderFields({
       />
 
       <ProviderModels draft={draft} harnesses={harnesses} onChange={(modelRows) => set({ modelRows })} />
+      <ProviderDeployments draft={draft} onChange={(patch) => set(patch)} refused={refused} refusedAt={refusedAt} />
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{PROVIDER_EDITOR.USE_WITH}</legend>

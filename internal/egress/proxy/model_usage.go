@@ -104,6 +104,11 @@ func (p *Proxy) usagePlan(r *http.Request, host string, port int, upstreamPath s
 	if p.meterOff || !p.sink.takesUsage() || r.Method != http.MethodPost || r.URL == nil {
 		return "", "", usageNone
 	}
+	// A deployment route the provider declared (provider_deployments.go): metered in its shape with no
+	// inference_paths entry, the same path and config the resolver admitted it on.
+	if shape, model, ok := p.deploymentRouteUsage(r, host, port, upstreamPath); ok {
+		return shape, model, usageParsed
+	}
 	// A route the provider declared on this host and port: its own shape, ahead of the built-in parsers and
 	// the not-billed exclusions (inference_paths.go).
 	if shape, ok := p.inferencePaths.match(host, port, upstreamPath); ok {
@@ -189,10 +194,10 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 	parser := modelusage.NewParser(shape, modelusage.Options{
 		Stream:       req.Stream || eventStream(resp.Header),
 		IncludeUsage: req.IncludeUsage,
-		RequestModel: cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes),
+		RequestModel: cutUsageField(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes),
 		Header:       resp.Header,
 	})
-	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes), req.Stream)
+	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes), req.Stream)
 	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
 	m.emit = func(u modelusage.Usage) { row(usageVendor(shape), u, "") }
 	m.decodeFrom(resp.Header)

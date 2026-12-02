@@ -273,10 +273,10 @@ type ProxyConfig struct {
 	ProviderModels map[string][]string `json:"provider_models,omitempty"`
 	// InferencePaths is proxy.Config.InferencePaths: a key lane's address -> the model routes its provider
 	// declares. Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
-	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
-	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds the
-	// key itself for a desktop VM, whose proxy's only client is the wardyn-vmnet
-	// relay it starts.
+	InferencePaths      map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
+	ProviderDeployments map[string]ProviderDeployments           `json:"provider_deployments,omitempty"` // proxy.Config.ProviderDeployments: a key lane's address -> its deployments and routes; omitted when empty
+	ProviderNames       map[string]string                        `json:"provider_names,omitempty"`       // proxy.Config.ProviderNames: a key lane's address -> its provider's name; omitted when empty
+	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds it for a desktop VM, whose proxy's only client is the wardyn-vmnet relay.
 	VM bool
 	// GuestSensorToken authenticates the in-guest kernel sensor to this run's proxy (guest_sensor.go); a Linux VM run only. omitempty, so a config without it is byte-for-byte today's.
 	GuestSensorToken string `json:"guest_sensor_token,omitempty"`

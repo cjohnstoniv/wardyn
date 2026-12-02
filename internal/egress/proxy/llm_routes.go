@@ -172,7 +172,7 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 		p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLM, nil)
 		extra := map[string]any{"wardyn": "no_llm_credential", "detail": llm404Detail(p.llmUnavailableDetail)}
 		if shape := p.shapeOf(r, host); shape != shapePlain {
-			dest := p.hostPortLabel(shape, host, port)
+			dest := p.destLabel(w, shape, host, port)
 			writeProviderError(w, shape, http.StatusNotFound, reasonCredentialUnavailable,
 				brokeredMessage(reasonCredentialUnavailable, dest, ruleSourceLLM, extra["detail"].(string), ""), extra)
 			return

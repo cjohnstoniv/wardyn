@@ -159,6 +159,14 @@ type ModelProvider struct {
 	// one of them and its default, a run may pick another, and the run's proxy refuses a model call
 	// naming any model not listed.
 	Models []ProviderModel `json:"models,omitempty"`
+	// Deployments map a gateway's deployment ids to the listed models they serve (custom_endpoint only; none by
+	// default). A request that names a deployment, on a known model route or a DeploymentRoutes route, is held to
+	// the model its entry maps it to. ProviderDeploymentRefusal holds the rules.
+	Deployments []ProviderDeployment `json:"deployments,omitempty"`
+	// DeploymentRoutes are the gateway's own inference operations that name a deployment and carry no model field:
+	// absolute path templates with one {id} segment, always a POST (none by default). A POST whose path matches one
+	// exactly, with a mapped id, is admitted as a call to that deployment's model; no other unknown operation is.
+	DeploymentRoutes []ProviderDeploymentRoute `json:"deployment_routes,omitempty"`
 }
 
 // ProviderHeader is one extra header of a custom_endpoint provider.

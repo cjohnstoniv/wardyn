@@ -95,9 +95,14 @@ func (p *Proxy) providerHostListed(host string) bool {
 // modelGatesRefused runs the run's allowed_models gate and then this one, and returns the release of
 // the body's retained-budget charge the first one took. True means a gate refused (and answered).
 func (p *Proxy) modelGatesRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string) (func(), bool) {
-	release, refused := p.allowedModelRefused(w, r, host, port, rest)
+	// A request that names a deployment is resolved once, before both gates, so each holds the mapped model.
+	dep, depRelease, refused := p.resolveDeployment(w, r, host, port, rest)
 	if refused {
-		return release, true
+		return noopRelease, true
+	}
+	release, refused := p.allowedModelRefused(w, r, host, port, rest, dep)
+	if refused {
+		return func() { release(); depRelease() }, true
 	}
 	l := p.providerModelLimit(host, port)
 	if l == nil {
@@ -105,14 +110,17 @@ func (p *Proxy) modelGatesRefused(w http.ResponseWriter, r *http.Request, host s
 		// binds it to base_url's port over TLS), so another port of a host with a list
 		// would get the key with no list held: it is refused. An opaque tunnel there gets no key, and is left alone.
 		if p.providerHostListed(host) {
-			return release, p.refuseModelLimit(w, r, host, port, http.StatusForbidden, ruleSourceProviderModels, reasonEgressDenied, providerOtherPortRefusal)
+			return func() { release(); depRelease() }, p.refuseModelLimit(w, r, host, port, http.StatusForbidden, ruleSourceProviderModels, reasonEgressDenied, providerOtherPortRefusal)
 		}
-		return release, false
+		return func() { release(); depRelease() }, false
 	}
 	// A body the first gate read is held charged (holdChargedBody), so this one reads nothing again, and
 	// a body it reads is charged to this request until the returned release.
-	second, refused := p.modelLimitRefused(w, r, host, port, rest, l)
-	return func() { second(); release() }, refused
+	second, refused := p.modelLimitRefused(w, r, host, port, rest, l, dep)
+	if !refused && dep.id != "" {
+		holdDeploymentModel(r, dep.model)
+	}
+	return func() { second(); release(); depRelease() }, refused
 }
 
 // refuseOpaqueProviderTunnel refuses a CONNECT to a provider's address that the proxy would pass as an
@@ -127,6 +135,7 @@ func (p *Proxy) refuseOpaqueProviderTunnel(w http.ResponseWriter, r *http.Reques
 		p.sink.emit(log)
 	}
 	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, host, ruleSourceProviderModels)
+	p.setProviderHeader(w, host, port)
 	w.Header().Set(egressHeaderDetail, opaqueModelTunnelRefusal)
 	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
 	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": map[string]string{

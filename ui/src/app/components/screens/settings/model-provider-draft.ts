@@ -13,7 +13,16 @@ import { LOCAL_MODEL_EDITOR } from "../../../lib/local-model-copy";
 import { MODEL_PROVIDERS, PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
 import type { AzureSettings, InferencePath, ModelProvider, ModelProviderKind, ProviderHarness } from "../../../lib/types/site";
 import { agentCapabilityFor } from "../providers/agents-tab";
-import { modelRowsFrom, withModels, type ModelRowDraft } from "./model-provider-models-draft";
+import {
+  deploymentRoutesFrom,
+  deploymentRowsFrom,
+  modelRowsFrom,
+  withDeployments,
+  withModels,
+  type DeploymentRouteDraft,
+  type DeploymentRowDraft,
+  type ModelRowDraft,
+} from "./model-provider-models-draft";
 
 // The seven kinds the editor draws, in the kind step's order (mp-packet-B.html
 // "Case (a) first", M9's one added row, and the Azure Foundry row after it): Claude subscription, Amazon
@@ -125,6 +134,9 @@ export interface ProviderDraft {
   headers: HeaderDraft[];
   // anthropic_api_key, openai_api_key, custom_endpoint and local_model: the models a run may pick (models).
   modelRows: ModelRowDraft[];
+  // custom_endpoint only: deployments and deployment_routes, one row each as typed (model-provider-deployments.tsx).
+  deploymentRows: DeploymentRowDraft[];
+  deploymentRoutes: DeploymentRouteDraft[];
   // custom_endpoint only: path_prefixes, one row each as typed.
   prefixes: string[];
   // custom_endpoint, and anthropic_api_key / openai_api_key with a base_url: inference_paths, one row each as typed.
@@ -235,6 +247,8 @@ export function newDraft(kind: EditorKind, harnesses: HarnessRow[]): ProviderDra
     azureRoute: AZURE_DEFAULT_ROUTE,
     headers: [],
     modelRows: [],
+    deploymentRows: [],
+    deploymentRoutes: [],
     prefixes: [],
     inferencePaths: [],
     harnesses: Object.fromEntries(
@@ -285,6 +299,8 @@ export function draftFrom(p: ModelProvider, harnesses: HarnessRow[]): ProviderDr
     azureRoute: p.azure?.route ?? AZURE_DEFAULT_ROUTE,
     headers: (p.extra_headers ?? []).map((h) => ({ name: h.name, value: h.value })),
     modelRows: modelRowsFrom(p.models),
+    deploymentRows: deploymentRowsFrom(p.deployments),
+    deploymentRoutes: deploymentRoutesFrom(p.deployment_routes),
     prefixes: p.path_prefixes ?? [],
     inferencePaths: (p.inference_paths ?? []).map((r) => ({ ...r })),
     harnesses: rows,
@@ -345,7 +361,7 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
       // The fast deployment is the Messages harness's only, on its own route; any other kind keeps what is stored.
       ...(azure && { fast_model: id === AZURE_FAST_HARNESS && draft.azureRoute === "anthropic" ? h.fastModel?.trim() || undefined : undefined }),
     }));
-  return withModels({
+  return withDeployments(withModels({
     ...base,
     id: base?.id ?? providerIdFrom(name || MODEL_PROVIDERS.KIND[draft.kind], taken),
     name,
@@ -403,7 +419,7 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
     path_prefixes: prefixes.length > 0 ? prefixes : undefined,
     inference_paths: inferencePaths.length > 0 ? inferencePaths : undefined,
     harnesses,
-  }, draft);
+  }, draft), draft);
 }
 
 const normURL = (u?: string) => (u ?? "").trim().replace(/\/$/, "");
@@ -530,6 +546,7 @@ export function refusedField(message: string | null): RefusedField | null {
   const rest = message.replace(/^.*?model_providers: "[a-z0-9._-]*": /s, "");
   if (rest.includes("model must be one of local.models")) return null; // a harness's, see refusedHarness
   if (rest.startsWith("inference_paths")) return null; // the inference path rows', marked by the server's own field
+  if (rest.startsWith("deployment")) return null; // the deployment rows', marked by the server's own field
   if (rest.startsWith("path_prefixes")) return null; // the path rows', marked by the server's own field, never base_url
   // The audience's refusals, matched at their fixed opening: the duplicate one quotes what the admin typed.
   if (/^(gateway_identity[.:] ?audience|moved to a new address, so gateway_identity\.audience)/.test(rest)) return "gateway_audience";

@@ -261,7 +261,13 @@ policy.workspace_repos.ref
 policy.workspace_repos.repo
 policy.workspace_repos.target
 port_rule
+provider_deployments
+provider_deployments.*.map
+provider_deployments.*.routes
+provider_deployments.*.routes.path
+provider_deployments.*.routes.shape
 provider_models
+provider_names
 push_hold_removals
 push_rule_base
 push_rule_base.deny_all

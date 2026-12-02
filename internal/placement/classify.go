@@ -233,6 +233,8 @@ var Table = []Entry{
 	{Struct: StructProxyConfig, Field: "HarnessToolRules", Class: ClassExempt, Rule: RuleExempt, Variant: "tool rules per included harness; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "ModelLimit", Class: ClassExempt, Rule: RuleExempt, Variant: "the run's governed model list and its Bedrock gateway routes; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "InferencePaths", Class: ClassExempt, Rule: RuleExempt, Variant: "the model routes each of the run's providers declares, by its address; policy content, no credential"},
+	{Struct: StructProxyConfig, Field: "ProviderDeployments", Class: ClassExempt, Rule: RuleExempt, Variant: "each of the run's providers' deployment ids, the listed model each serves and its deployment routes, by its address; policy content, no credential"},
+	{Struct: StructProxyConfig, Field: "ProviderNames", Class: ClassExempt, Rule: RuleExempt, Variant: "each of the run's providers' names, by its address, for a refusal's label and header; no credential"},
 	{Struct: StructProxyConfig, Field: "ProviderModels", Class: ClassExempt, Rule: RuleExempt, Variant: "the models each of the run's providers lists, by its address; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "ViaOrgRoutes", Class: ClassExempt, Rule: RuleExempt, Variant: "grant id and destination host of each via_org grant; no credential, and the organisation re-checks both"},
 	{Struct: StructProxyConfig, Field: "MCPServers", Class: ClassExempt, Rule: RuleExempt, Variant: "key, URL and the grant id of each remote MCP server's header credential, which the broker resolves per request; a server in its own sandbox has its relay address and relay token, which reach only its relay listener"},
