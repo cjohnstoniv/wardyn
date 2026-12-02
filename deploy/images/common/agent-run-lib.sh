@@ -103,7 +103,7 @@ install_mitm_ca() {
     # agent-run only exports. The helper variables are local so none leaks into agent-run, which sources this file
     # under set -u.
     local j="${dir}-java" jown="" jok="" id="" wid="" o="" k="" st="" h="" src="" f="" s="" p="" i=""
-    local wardyn_jid="" wardyn_jw="" wardyn_jb="" wardyn_ar="" wardyn_js=""
+    local wardyn_jid="" wardyn_jw="" wardyn_jb="" wardyn_ar="" wardyn_js="" wardyn_jt0=""
     if [[ "${WARDYN_JAVA_BUILDER:-}" == 1 || "${WARDYN_JAVA_IDLE:-}" == inline ]]; then
     jown=""; jok=""
     wid="${WARDYN_JAVA_BOOT:-c}"
@@ -118,12 +118,12 @@ install_mitm_ca() {
       fi
       return 0
     }
-    if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdir "$j" 2>/dev/null && chmod 0755 "$j" 2>/dev/null; fi
+    if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdir "$j" 2>/dev/null && chmod 0755 "$j" 2>/dev/null; fi
     if [ -L "$j" ]; then jok=""
     elif [ -d "$j" ] && { [ -O "$j" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; then jok=1
     fi
     if [ -n "${WARDYN_JAVA_NOSTATE:-}" ]; then jok=""; fi
-    if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+    if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
       echo "wardyn: the Java trust directory is a link or not this user's, so this sandbox has no Java trust store; JVM clients trust only the JDK's own roots" >&2
     fi
     if [ -z "$id" ]; then
@@ -215,16 +215,30 @@ install_mitm_ca() {
       fi
       { printf '%s %s %s\n' "$st" "$id" "$WARDYN_MITM_CA_P12" > "$j/.state"; } 2>/dev/null && mv -f "$j/.state" "$j/state" 2>/dev/null
     fi
-    if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+    if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
       case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
       *-Djavax.net.ssl.trustStore*) ;;
       *)
         wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+        wardyn_jrem() {
+          wardyn_jn=`date +%s 2>/dev/null` || wardyn_jn=""
+          case "${wardyn_jt0:-}.$wardyn_jn" in *[!0-9.]*|.*|*.) echo 2; return 0;; esac
+          wardyn_jn=`expr "$wardyn_jn" - "$wardyn_jt0"` || true
+          case "$wardyn_jn" in -*) wardyn_jn=0;; esac
+          wardyn_jn=`expr 15 - "$wardyn_jn"` || true
+          case "$wardyn_jn" in -*|0) echo 0;; 1) echo 1;; *) echo 2;; esac
+          return 0
+        }
         wardyn_jrd() {
           if [ -f "$1" ] && [ ! -L "$1" ]; then
-            if command -v timeout >/dev/null 2>&1; then timeout 2 cat "$1" 2>/dev/null || true
-            elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then dd if="$1" iflag=nonblock bs=65536 2>/dev/null || true
-            else cat "$1" 2>/dev/null || true
+            wardyn_jl=`expr ${#wardyn_jid} + ${#WARDYN_MITM_CA_P12} + 17` || wardyn_jl=0
+            wardyn_jr=`wardyn_jrem`
+            if [ "$wardyn_jr" != 0 ]; then
+              if command -v timeout >/dev/null 2>&1; then wardyn_jv=`timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; echo x`
+              elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=`dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; echo x`
+              else wardyn_jv=x
+              fi
+              if [ "${#wardyn_jv}" -le "$wardyn_jl" ]; then printf '%s' "${wardyn_jv%x}"; fi
             fi
           fi
           return 0
@@ -233,6 +247,7 @@ install_mitm_ca() {
     case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
     if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
         wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
+        wardyn_jt0=`date +%s 2>/dev/null` || wardyn_jt0=""
         case "${WARDYN_JAVA_IDLE:-}" in
         script) wardyn_jb=1;;
         agent-run)
@@ -241,7 +256,7 @@ install_mitm_ca() {
             && grep -q 'WARDYN_JAVA_BUILDER' /usr/local/bin/agent-run-lib.sh 2>/dev/null; then wardyn_jb=1; fi;;
         esac
         if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
-        while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ]; do
+        while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ] && [ "`wardyn_jrem`" != 0 ]; do
           if { [ -L $j ] || [ -e $j ]; } && ! wardyn_jok $j; then break; fi
           case "`wardyn_jrd $j/state`" in
           "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;

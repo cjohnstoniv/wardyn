@@ -59,16 +59,30 @@ unset _ws
 # Java trust store (javatrust.ShExport, the same text runner.ExecJavaTrust and install_mitm_ca carry): once this
 # start's build reports ok, add -Djavax.net.ssl.trustStore to JAVA_TOOL_OPTIONS, so a JVM started from this shell, or
 # by the CLI it starts, trusts this run's CA. It waits at most 15 s for the idle entrypoint's build.
-if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
   case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
   *-Djavax.net.ssl.trustStore*) ;;
   *)
     wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+    wardyn_jrem() {
+      wardyn_jn=`date +%s 2>/dev/null` || wardyn_jn=""
+      case "${wardyn_jt0:-}.$wardyn_jn" in *[!0-9.]*|.*|*.) echo 2; return 0;; esac
+      wardyn_jn=`expr "$wardyn_jn" - "$wardyn_jt0"` || true
+      case "$wardyn_jn" in -*) wardyn_jn=0;; esac
+      wardyn_jn=`expr 15 - "$wardyn_jn"` || true
+      case "$wardyn_jn" in -*|0) echo 0;; 1) echo 1;; *) echo 2;; esac
+      return 0
+    }
     wardyn_jrd() {
       if [ -f "$1" ] && [ ! -L "$1" ]; then
-        if command -v timeout >/dev/null 2>&1; then timeout 2 cat "$1" 2>/dev/null || true
-        elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then dd if="$1" iflag=nonblock bs=65536 2>/dev/null || true
-        else cat "$1" 2>/dev/null || true
+        wardyn_jl=`expr ${#wardyn_jid} + ${#WARDYN_MITM_CA_P12} + 17` || wardyn_jl=0
+        wardyn_jr=`wardyn_jrem`
+        if [ "$wardyn_jr" != 0 ]; then
+          if command -v timeout >/dev/null 2>&1; then wardyn_jv=`timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; echo x`
+          elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=`dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; echo x`
+          else wardyn_jv=x
+          fi
+          if [ "${#wardyn_jv}" -le "$wardyn_jl" ]; then printf '%s' "${wardyn_jv%x}"; fi
         fi
       fi
       return 0
@@ -77,6 +91,7 @@ wid="${WARDYN_JAVA_BOOT:-c}"
 case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
 if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
     wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
+    wardyn_jt0=`date +%s 2>/dev/null` || wardyn_jt0=""
     case "${WARDYN_JAVA_IDLE:-}" in
     script) wardyn_jb=1;;
     agent-run)
@@ -85,7 +100,7 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
         && grep -q 'WARDYN_JAVA_BUILDER' /usr/local/bin/agent-run-lib.sh 2>/dev/null; then wardyn_jb=1; fi;;
     esac
     if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
-    while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ]; do
+    while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ] && [ "`wardyn_jrem`" != 0 ]; do
       if { [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; } && ! wardyn_jok /tmp/wardyn-java; then break; fi
       case "`wardyn_jrd /tmp/wardyn-java/state`" in
       "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;
@@ -109,8 +124,8 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
     esac;;
   esac
 fi
-unset -f wardyn_jok wardyn_jrd 2>/dev/null
-unset wid wardyn_jid wardyn_jw wardyn_jb wardyn_ar wardyn_js
+unset -f wardyn_jok wardyn_jrd wardyn_jrem 2>/dev/null
+unset wid wardyn_jid wardyn_jw wardyn_jb wardyn_ar wardyn_js wardyn_jt0
 
 # Per-image attach hint, when the image ships one. An image whose box is not a
 # coding agent has something to say that no generic shell greeting can (the

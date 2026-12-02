@@ -88,11 +88,18 @@ func TestJavaTrustFreshTmp(t *testing.T) {
 			}
 		})
 	}
-	t.Run("no CA at all makes no inspect and no marker", func(t *testing.T) {
+	t.Run("no CA at all makes no inspect and issues the no-state marker", func(t *testing.T) {
 		f := newFakeDocker() // the image is absent: an inspect would fail
-		env := newTestDriver(f).javaTrustFreshTmp(ctx, javaSpec(map[string]string{"FOO": "bar"}))
-		if len(env) != 1 || env["FOO"] != "bar" {
-			t.Errorf("env = %v, want it as it was", env)
+		spec := javaSpec(map[string]string{"FOO": "bar"})
+		env := newTestDriver(f).javaTrustFreshTmp(ctx, spec)
+		if len(env) != 2 || env["FOO"] != "bar" || env[runner.JavaNoStateEnv] != "1" {
+			t.Errorf("env = %v, want FOO and the no-state marker only", env)
+		}
+		if len(spec.Env) != 1 {
+			t.Errorf("the caller's map changed: %v", spec.Env)
+		}
+		if env := newTestDriver(f).javaTrustFreshTmp(ctx, javaSpec(nil)); env[runner.JavaNoStateEnv] != "1" {
+			t.Errorf("a nil env got %v, want the no-state marker", env)
 		}
 	})
 	t.Run("a mount there is left alone even with no CA", func(t *testing.T) {
@@ -106,17 +113,53 @@ func TestJavaTrustFreshTmp(t *testing.T) {
 	t.Run("a runner bundle alone counts as a CA", func(t *testing.T) {
 		f := newFakeDocker() // the image is absent: the inspect fails, which is a hit
 		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", TrustedCAPEM: "runner-ca-pem"})
-		if env := d.javaTrustFreshTmp(ctx, javaSpec(map[string]string{"FOO": "bar"})); env[runner.JavaTrustOffEnv] != "off" {
-			t.Errorf("env = %v, want the off marker", env)
+		if env := d.javaTrustFreshTmp(ctx, javaSpec(map[string]string{"FOO": "bar"})); env[runner.JavaTrustOffEnv] != "off" || env[runner.JavaNoStateEnv] != "1" {
+			t.Errorf("env = %v, want the off and no-state markers", env)
 		}
 	})
-	t.Run("already off makes no inspect", func(t *testing.T) {
-		f := newFakeDocker() // the image is absent: an inspect would fail
-		env := newTestDriver(f).javaTrustFreshTmp(ctx, javaSpec(map[string]string{runner.JavaTrustOffEnv: "off"}))
-		if env[runner.JavaTrustOffEnv] != "off" || len(env) != 1 {
-			t.Errorf("env = %v", env)
-		}
-	})
+	for name, mut := range map[string]func(*runner.SandboxSpec){
+		"nothing there": func(*runner.SandboxSpec) {},
+		"a mount there": func(s *runner.SandboxSpec) { s.Mounts = []runner.Mount{{Source: "/h", Target: "/tmp/wardyn-java"}} },
+		"a drive there": func(s *runner.SandboxSpec) { s.Drives = []types.DriveMount{{Target: "/tmp/wardyn-java/x"}} },
+	} {
+		t.Run("already off makes no inspect and issues the no-state marker, "+name, func(t *testing.T) {
+			f := newFakeDocker() // the image is absent: an inspect would fail
+			spec := javaSpec(map[string]string{runner.JavaTrustOffEnv: "off"})
+			mut(&spec)
+			env := newTestDriver(f).javaTrustFreshTmp(ctx, spec)
+			if env[runner.JavaTrustOffEnv] != "off" || env[runner.JavaNoStateEnv] != "1" || len(env) != 2 {
+				t.Errorf("env = %v, want the off and no-state markers", env)
+			}
+		})
+	}
+}
+
+// TestCreateSandbox_NoStateMarkerReachesTheContainer: the marker rides the container's own env, which wins over any
+// ENV the image sets, so a run with no CA or with Java trust off tells every shell to leave /tmp/wardyn-java alone
+// even when the image supplies a trust variable of its own (the shell tests cover that side); a run that builds a store does not carry it.
+func TestCreateSandbox_NoStateMarkerReachesTheContainer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want bool
+	}{
+		"no CA":            {env: map[string]string{"FOO": "bar"}, want: true},
+		"switched off":     {env: map[string]string{runner.JavaTrustOffEnv: "off", "WARDYN_MITM_CA_PEM": "pem"}, want: true},
+		"a store is built": {env: map[string]string{"WARDYN_MITM_CA_PEM": "pem", runner.JavaTrustEnv: "p12"}, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeDocker()
+			f.images["busybox:latest"] = true
+			spec := testSpec()
+			spec.Env = tc.env
+			sb, err := newTestDriver(f).CreateSandbox(context.Background(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v, has := envValue(f.containers[sb.Ref].cfg.Env, runner.JavaNoStateEnv); has != tc.want || has && v != "1" {
+				t.Errorf("env %v: the no-state marker is %q, present %v, want present %v", f.containers[sb.Ref].cfg.Env, v, has, tc.want)
+			}
+		})
+	}
 }
 
 // TestAgentHostConfig_TmpIsTmpfs pins the freshness the Java state relies on: the agent's /tmp is a tmpfs, which the

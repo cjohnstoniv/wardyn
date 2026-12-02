@@ -16,14 +16,32 @@ import (
 
 // javaTrustFreshTmp keeps the Java trust state start-scoped. The agent's /tmp is a tmpfs, which Docker removes when
 // the container stops, so every start, a revive included, finds /tmp/wardyn-java empty before any process of the start
-// exists. A mount, a drive or an image VOLUME at or under that path would sit over the tmpfs and outlive a stop, and a
-// reader could then take an earlier start's state for this one's. When any of them is there, or the image cannot be
-// read to tell, it returns a copy of spec.Env with the Java trust switch off and the no-state marker set, so the sandbox gets no store
-// and no Wardyn shell reads, writes or cleans that path (a mounted directory may hold another run's state). A VOLUME at
-// /tmp itself does not count: the tmpfs covers it. An env already off, and a run with no CA at all (none in its env and no runner bundle) and no mount or drive there, make no image read. A mount or drive there is left alone even with no CA, since the cleanup the shells do would otherwise remove a state another run published in it.
+// exists. Docker therefore needs no cleanup of that path across starts (only a VM guest, whose disk survives a boot,
+// does), and a mount, a drive or an image VOLUME at or under it would sit over the tmpfs and outlive a stop, holding
+// whatever an earlier start or another run left there.
+//
+// The no-state marker (JavaNoStateEnv) makes every Wardyn shell leave that path alone from its first mkdir and first
+// read: no lock, read, write or removal. It is set, with no image read, whenever the run has no CA to build for (none
+// in its env and no runner bundle) or has Java trust explicitly off, because then there is nothing to build and no
+// state of this start to protect. The shells honour it even when the image's own ENV supplies a trust variable.
+//
+// With a CA, a mount or drive there, an image VOLUME there, or an image that cannot be read to tell, returns a copy of
+// spec.Env with the Java trust switch off as well, so the sandbox gets no store. A VOLUME at /tmp itself does not
+// count: the tmpfs covers it. Otherwise it returns spec.Env as it is and the sandbox builds a store.
 func (d *Driver) javaTrustFreshTmp(ctx context.Context, spec runner.SandboxSpec) map[string]string {
+	noState := func() map[string]string {
+		env := maps.Clone(spec.Env)
+		if env == nil {
+			env = map[string]string{}
+		}
+		env[runner.JavaNoStateEnv] = "1"
+		return env
+	}
 	if spec.Env[runner.JavaTrustOffEnv] == "off" {
-		return spec.Env
+		return noState()
+	}
+	if spec.Env["WARDYN_MITM_CA_PEM"] == "" && d.cfg.TrustedCAPEM == "" {
+		return noState()
 	}
 	under := func(target string) bool {
 		t := path.Clean(target)
@@ -35,10 +53,6 @@ func (d *Driver) javaTrustFreshTmp(ctx context.Context, spec runner.SandboxSpec)
 	}
 	for _, dr := range spec.Drives {
 		hit = hit || under(dr.Target)
-	}
-	noCA := spec.Env["WARDYN_MITM_CA_PEM"] == "" && d.cfg.TrustedCAPEM == ""
-	if !hit && noCA {
-		return spec.Env // no store to give or hold back, and no mount or drive of a start-surviving directory to leave alone
 	}
 	if !hit {
 		insp, err := d.cli.ImageInspect(ctx, spec.Image)
@@ -54,12 +68,8 @@ func (d *Driver) javaTrustFreshTmp(ctx context.Context, spec runner.SandboxSpec)
 		return spec.Env
 	}
 	slog.Warn("docker: /tmp/wardyn-java is under a mount that outlives a container start; this sandbox gets no Java trust store")
-	env := maps.Clone(spec.Env)
-	if env == nil {
-		env = map[string]string{}
-	}
+	env := noState()
 	env[runner.JavaTrustOffEnv] = "off"
-	env[runner.JavaNoStateEnv] = "1"
 	delete(env, runner.JavaTrustEnv)
 	delete(env, runner.JavaTrustSumsEnv)
 	return env

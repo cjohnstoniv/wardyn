@@ -336,16 +336,33 @@ func issuers(t *testing.T, cli *dockerclient.Client, id string, javaArgs string)
 	return fingerprintLines(out)
 }
 
-// get is one handshake to https://jt.test:<port>/, run the way a person's command runs.
-func get(t *testing.T, cli *dockerclient.Client, id, port string) string {
-	t.Helper()
-	_, out := javaExec(t, cli, id, javaSources, runner.ExecCAWait+javaPrepare+`java -cp /tmp/jt Get https://jt.test:`+port+`/`)
+// getAnswer is what Get.java printed and the exit status of the java command that printed it. A handshake that
+// completed is "OK 202" with status 0; one the server's certificate failed is "UNTRUSTED ..." with status 2; any other
+// failure (DNS, the proxy, a timeout) is "FAIL ..." with status 1 and counts as neither.
+type getAnswer struct {
+	code int
+	line string
+}
+
+func parseGet(code int, out string) getAnswer {
 	for _, l := range strings.Split(out, "\n") {
-		if l = strings.TrimSpace(l); strings.HasPrefix(l, "OK ") || strings.HasPrefix(l, "FAIL ") {
-			return l
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "OK ") || strings.HasPrefix(l, "UNTRUSTED ") || strings.HasPrefix(l, "FAIL ") {
+			return getAnswer{code, l}
 		}
 	}
-	return "NO ANSWER: " + out
+	return getAnswer{code, "NO ANSWER: " + out}
+}
+
+func (a getAnswer) trusted() bool { return a.code == 0 && a.line == "OK 202" }
+
+// untrusted is true only for a handshake refused over the server's certificate, with the nonzero exit Get.java gives it.
+func (a getAnswer) untrusted() bool { return a.code == 2 && strings.HasPrefix(a.line, "UNTRUSTED ") }
+
+// get is one handshake to https://jt.test:<port>/, run the way a person's command runs.
+func get(t *testing.T, cli *dockerclient.Client, id, port string) getAnswer {
+	t.Helper()
+	code, out := javaExec(t, cli, id, javaSources, runner.ExecCAWait+javaPrepare+`java -cp /tmp/jt Get https://jt.test:`+port+`/`)
+	return parseGet(code, out)
 }
 
 // jssecacerts makes a JDK store holding only ca, by running the image's own keytool, and returns a host directory
@@ -426,15 +443,15 @@ func TestJavaTrustJDKMatrix(t *testing.T) {
 				if got := issuers(t, cli, id, `-Djavax.net.ssl.trustStore="$cacerts"`); !slices.Equal(got, roots) {
 					t.Errorf("a command-line trust store: %d fingerprints, want the image's %d", len(got), len(roots))
 				}
-				if got := get(t, cli, id, portRun); !strings.HasPrefix(got, "OK ") {
-					t.Errorf("a server signed by the run's certificate: %s", got)
+				if got := get(t, cli, id, portRun); !got.trusted() {
+					t.Errorf("a server signed by the run's certificate: %+v, want exit 0 and OK 202", got)
 				}
-				if got := get(t, cli, id, portB); !strings.HasPrefix(got, "FAIL ") {
-					t.Errorf("a server signed by an unknown CA: %s, want a failed handshake", got)
+				if got := get(t, cli, id, portB); !got.untrusted() {
+					t.Errorf("a server signed by an unknown CA: %+v, want exit 2 and an UNTRUSTED handshake failure (not a DNS, proxy or timeout error)", got)
 				}
 				if withJSSE {
-					if got := get(t, cli, id, portA); !strings.HasPrefix(got, "OK ") {
-						t.Errorf("a server signed by the jssecacerts' CA: %s", got)
+					if got := get(t, cli, id, portA); !got.trusted() {
+						t.Errorf("a server signed by the jssecacerts' CA: %+v, want exit 0 and OK 202", got)
 					}
 				}
 			})
@@ -553,23 +570,23 @@ func TestJavaTrustDocker(t *testing.T) {
 			}
 		}
 	}
-	getVia := func(t *testing.T, ref, host string) string {
+	getVia := func(t *testing.T, ref, host string) getAnswer {
 		t.Helper()
-		_, out := javaExec(t, cli, ref, []string{"GET_JAVA=" + getJava}, `printf '%s' "$GET_JAVA" > /tmp/Get.java && sh -c '`+strings.ReplaceAll(runner.ExecCAWait, "'", `'\''`)+` exec "$@"' sh java /tmp/Get.java https://`+host+`:8443/`)
-		return out
+		code, out := javaExec(t, cli, ref, []string{"GET_JAVA=" + getJava}, `printf '%s' "$GET_JAVA" > /tmp/Get.java && sh -c '`+strings.ReplaceAll(runner.ExecCAWait, "'", `'\''`)+` exec "$@"' sh java /tmp/Get.java https://`+host+`:8443/`)
+		return parseGet(code, out)
 	}
 	t.Run("both upstreams", func(t *testing.T) {
 		ref := start(t, nil)
 		for _, host := range []string{mitmHost, tunnelHost} {
-			if out := getVia(t, ref, host); !strings.Contains(out, "OK 202") {
-				t.Errorf("%s: %q, want OK 202", host, out)
+			if got := getVia(t, ref, host); !got.trusted() {
+				t.Errorf("%s: %+v, want exit 0 and OK 202", host, got)
 			}
 		}
 	})
 	t.Run("a trust store of the run's own", func(t *testing.T) {
 		ref := start(t, map[string]string{"JAVA_TOOL_OPTIONS": "-Djavax.net.ssl.trustStore=/opt/java/openjdk/lib/security/cacerts"})
-		if out := getVia(t, ref, mitmHost); !strings.Contains(out, "FAIL ") {
-			t.Errorf("the intercepted host with the image's own trust only: %q, want a failed handshake", out)
+		if got := getVia(t, ref, mitmHost); !got.untrusted() {
+			t.Errorf("the intercepted host with the image's own trust only: %+v, want exit 2 and an UNTRUSTED handshake failure", got)
 		}
 	})
 }

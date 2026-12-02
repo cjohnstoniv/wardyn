@@ -269,3 +269,150 @@ func TestShExport_EmptyStateDirDoesNotEndTheShell(t *testing.T) {
 		})
 	}
 }
+
+// With WARDYN_JAVA_NOSTATE the marker holds from the very first command: a $j that is absent is not created (its
+// parent may be a mount), and an exporter, whatever the image's own ENV put in WARDYN_MITM_CA_P12, neither waits for
+// nor reads a state there and exports nothing. Without the marker the same state is read and exported.
+func TestShNoState_FirstMkdirAndFirstRead(t *testing.T) {
+	for _, sh := range shells {
+		t.Run(sh+"/prepare-creates-nothing", func(t *testing.T) {
+			j := filepath.Join(t.TempDir(), "j")
+			env := prepEnv(true)
+			env["WARDYN_JAVA_NOSTATE"] = "1"
+			env["WARDYN_KEYTOOL"] = "/nonexistent/keytool"
+			_, errOut, code := run(t, sh, "j="+j+"\n"+ShPrepare+ShBuild, env)
+			if exists(j) || errOut != "" || code != 0 {
+				t.Errorf("dir %v err %q code %d, want no directory, no notice and a clean exit", exists(j), errOut, code)
+			}
+		})
+		for name, noState := range map[string]bool{"export-reads-nothing": true, "export-control-reads": false} {
+			t.Run(sh+"/"+name, func(t *testing.T) {
+				j := filepath.Join(t.TempDir(), "j")
+				mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+				mustWrite(t, filepath.Join(j, StoreName), "store")
+				env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD", "WARDYN_JAVA_IDLE": "script"}
+				if noState {
+					env["WARDYN_JAVA_NOSTATE"] = "1"
+				}
+				start := time.Now()
+				out, errOut, _ := run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)
+				want := ""
+				if !noState {
+					want = Option(filepath.Join(j, StoreName))
+				}
+				if out != want || errOut != "" || time.Since(start) > 3*time.Second {
+					t.Errorf("out %q err %q after %v, want %q", out, errOut, time.Since(start), want)
+				}
+			})
+		}
+	}
+}
+
+// The state is one line (a status, the start id and the bundle), so a read takes at most the longest such line plus
+// one byte: a state file of any size cannot make the shell hold more than that, and a longer one is declined.
+func TestShExport_OversizedStateIsBounded(t *testing.T) {
+	for _, sh := range shells {
+		t.Run(sh+"/huge-state-exports-nothing-and-is-fast", func(t *testing.T) {
+			j := filepath.Join(t.TempDir(), "j")
+			mustWrite(t, filepath.Join(j, StoreName), "store")
+			f, err := os.Create(filepath.Join(j, "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunk := []byte(strings.Repeat("x", 1<<20))
+			if _, err := f.WriteString("ok r1.c QUJDx"); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 64; i++ {
+				if _, err := f.Write(chunk); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.Close()
+			out, errOut, took := exportAt(t, sh, j, false)
+			if out != "" || errOut != "" || took > 4*time.Second {
+				t.Errorf("out %q err %q after %v", out, errOut, took)
+			}
+		})
+		// The longest record this start can write is its identity and bundle plus 16 bytes (here "r1.c" and "QUJD", so 24),
+		// and a longer one is declined whole, though the first 24 bytes are the valid line: only a read that can see it is
+		// longer can tell the two apart, since the extra bytes are newlines the shell would strip.
+		for name, tc := range map[string]struct {
+			pad  int
+			want bool
+		}{"record-at-the-longest-exports": {12, true}, "one-byte-over-declines": {13, false}} {
+			t.Run(sh+"/"+name, func(t *testing.T) {
+				j := filepath.Join(t.TempDir(), "j")
+				mustWrite(t, filepath.Join(j, StoreName), "store")
+				mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD"+strings.Repeat("\n", tc.pad))
+				want := ""
+				if tc.want {
+					want = Option(filepath.Join(j, StoreName))
+				}
+				if out, errOut, _ := exportAt(t, sh, j, false); out != want || errOut != "" {
+					t.Errorf("out %q err %q, want %q", out, errOut, want)
+				}
+			})
+		}
+	}
+}
+
+// Every read of the state shares the exporter's one 15 s allowance. Here the state is a regular file at each check and
+// a FIFO by each read (a swap on every poll), and a blocked read gives up after at most 2 s, so the polls cannot add up
+// to more than the stated bound: the exporter finishes with its one notice and exports nothing.
+func TestShExport_BlockedReadOnEveryPollStaysWithinTheBound(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes 15 s")
+	}
+	realTimeout, err := exec.LookPath("timeout")
+	if err != nil {
+		t.Skip("no timeout")
+	}
+	for _, sh := range shells {
+		t.Run(sh, func(t *testing.T) {
+			j := filepath.Join(t.TempDir(), "j")
+			state := filepath.Join(j, "state")
+			mustWrite(t, state, "pending r1.c QUJD\n")
+			mustWrite(t, filepath.Join(j, StoreName), "store")
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "timeout"), "#!/bin/sh\nif [ -f '"+state+"' ] && [ ! -L '"+state+"' ]; then rm -f '"+state+"'; mkfifo '"+state+"'; fi\n"+realTimeout+" \"$@\"; rc=$?\nrm -f '"+state+"'; printf 'pending r1.c QUJD\\n' > '"+state+"'\nexit $rc\n")
+			if err := os.Chmod(filepath.Join(dir, "timeout"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD", "WARDYN_JAVA_IDLE": "script", "PATH": dir + ":" + os.Getenv("PATH")}
+			start := time.Now()
+			out, errOut, _ := run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)
+			took := time.Since(start)
+			if out != "" || strings.Count(errOut, "was not ready") != 1 || took < 13*time.Second || took > 17*time.Second {
+				t.Errorf("out %q err %q after %v, want one notice and nothing exported within the 15 s bound", out, errOut, took)
+			}
+		})
+	}
+}
+
+// With neither timeout nor a dd that opens without blocking there is no bounded reader, and the exporter does not fall
+// back to a plain read: the state counts as not ready, silently, and nothing is exported.
+func TestShExport_NoBoundedReaderDeclines(t *testing.T) {
+	for _, sh := range shells {
+		t.Run(sh, func(t *testing.T) {
+			farm := pathWithout(t, "timeout")
+			realDD, err := exec.LookPath("dd")
+			if err != nil {
+				t.Skip("no dd")
+			}
+			_ = os.Remove(filepath.Join(farm, "dd"))
+			mustWrite(t, filepath.Join(farm, "dd"), "#!/bin/sh\ncase \" $* \" in *iflag=nonblock*) exit 1;; esac\nexec "+realDD+" \"$@\"\n")
+			if err := os.Chmod(filepath.Join(farm, "dd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			j := filepath.Join(t.TempDir(), "j")
+			mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+			mustWrite(t, filepath.Join(j, StoreName), "store")
+			env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD", "PATH": farm}
+			out, errOut, _ := run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)
+			if out != "" || errOut != "" {
+				t.Errorf("out %q err %q, want a silent decline", out, errOut)
+			}
+		})
+	}
+}
