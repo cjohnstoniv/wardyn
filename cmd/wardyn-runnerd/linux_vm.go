@@ -27,6 +27,14 @@ const defaultVMCPUModel = "Haswell-v4"
 // the probe, and returns what the runner's caps offer. Off by default; a failed probe logs its fix
 // and offers none, and container runs are untouched either way.
 func enableLinuxVM(ctx context.Context, sub *docker.Driver, stateDir string, getenv func(string) string) *runnerwire.VMCaps {
+	// What earlier runner processes left is read first, before EnableVM below lets this process cut or commit a
+	// snapshot, so the sweep acts on this list only. The sweep starts on every return: as endVMsOnFullSpool keeps
+	// ending them, a VM made before (its guest frozen for a cut, maybe) outlives a failed probe or the switch
+	// turned off, and its pending thaw is recovered either way. With VM sandboxes off, only the thaws.
+	left := docker.VMConfig{StateDir: vmStateDir(stateDir)}.SnapshotLeftovers()
+	if sub != nil {
+		defer func() { go sub.SweepSnapshotTargets(context.WithoutCancel(ctx), left) }()
+	}
 	if getenv("WARDYN_RUNNER_LINUX_VM") != "1" {
 		return nil
 	}
@@ -45,7 +53,6 @@ func enableLinuxVM(ctx context.Context, sub *docker.Driver, stateDir string, get
 		slog.WarnContext(ctx, "Linux VM sandboxes are off on this runner", "reason", err.Error())
 		return nil
 	}
-	go sub.SweepSnapshotTargets(context.WithoutCancel(ctx)) // no snapshot copy outlives the runner process that cut it
 	slog.InfoContext(ctx, "Linux VM sandboxes are on", "machine_type", c.MachineType, "cpu_model", c.CPUModel, "qemu", c.QEMUVersion, "folder_shares", c.Virtiofs)
 	return vmCaps(c)
 }
