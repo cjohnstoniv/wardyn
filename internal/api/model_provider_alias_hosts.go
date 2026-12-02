@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -180,16 +181,17 @@ func (d *providerDispatch) addAliasHosts(l providerKeyLane) {
 	}
 }
 
-// aliasOriginsFor is ProxyConfig.AliasOrigins: each alias whose gateway host is one of the run's llm_upstreams
-// hosts, as the proxy requires; nil, so no key is written, when none. An alias whose gateway is not an upstream
+// aliasOriginsFor is ProxyConfig.AliasOrigins: each alias whose gateway is one of the run's llm_upstreams served
+// over https on the same host and port (443 when the URL names none), as the proxy requires; nil, so no key is
+// written, when none. An alias whose gateway is not an upstream
 // of the run is classified as its gateway is: not a model host.
 func aliasOriginsFor(origins, upstreams map[string]string) map[string]string {
 	var out map[string]string
 	for a, o := range origins {
-		host, _, _ := net.SplitHostPort(o)
-		if !slices.ContainsFunc(slices.Collect(maps.Values(upstreams)), func(raw string) bool {
+		host, port, _ := net.SplitHostPort(o)
+		if !slices.ContainsFunc(slices.Collect(maps.Values(upstreams)), func(raw string) bool { // the proxy's own test (httpsUpstreamAt)
 			u, err := url.Parse(raw)
-			return err == nil && hostEqual(u.Hostname(), host)
+			return err == nil && u.Scheme == "https" && hostEqual(u.Hostname(), host) && cmp.Or(u.Port(), "443") == port
 		}) {
 			continue
 		}

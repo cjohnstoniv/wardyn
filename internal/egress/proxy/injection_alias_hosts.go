@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cjohnstoniv/wardyn/internal/armscope"
+	"github.com/cjohnstoniv/wardyn/internal/ghscope"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -92,11 +94,75 @@ func (c *Config) validateAliasOrigins() error {
 		case !c.httpsUpstreamAt(host, n):
 			return fmt.Errorf("config: alias_origins: %q maps to %q, which is no https llm_upstreams entry's host and port", a, o)
 		}
-		if perOrigin[o]++; perOrigin[o] > types.MaxProviderAliasHosts {
-			return fmt.Errorf("config: alias_origins: more than %d host names map to %q", types.MaxProviderAliasHosts, o)
+		// Counted by the parsed endpoint, so no spelling of the same port (":0443") opens a second count.
+		endpoint := net.JoinHostPort(host, strconv.Itoa(n))
+		if perOrigin[endpoint]++; perOrigin[endpoint] > types.MaxProviderAliasHosts {
+			return fmt.Errorf("config: alias_origins: more than %d host names map to %q", types.MaxProviderAliasHosts, endpoint)
+		}
+	}
+	return c.validateAliasOriginOwners()
+}
+
+// validateAliasOriginOwners refuses an alias_origins name that another credential, door or gate owns. An entry
+// kept after its grant was withheld has no rule left for the per-rule checks (the doors', the gates' and the
+// injector's one entry per name) to walk, yet its name still joins provider classification, routing-header
+// stripping and the endpoint's extra headers. A rule that declares the alias is held by those checks itself.
+func (c *Config) validateAliasOriginOwners() error {
+	owners := c.aliasNameOwners()
+	for _, a := range slices.Sorted(maps.Keys(c.AliasOrigins)) {
+		if who, ok := owners[a]; ok {
+			return fmt.Errorf("config: alias_origins: %q is %s; a host carries one credential", a, who)
 		}
 	}
 	return nil
+}
+
+// aliasNameOwners maps each host another credential, door or gate in the config owns to who owns it: each
+// injection rule's own host, the GitHub CLI, Azure CLI and kubectl doors' hosts, the hosts and gateways
+// aws_sigv4 re-signs for, each MCP server's host, each Azure gate host and each git grant's host.
+func (c *Config) aliasNameOwners() map[string]string {
+	out := map[string]string{}
+	add := func(h, who string) {
+		if k := hostKey(h); k != "" && out[k] == "" {
+			out[k] = who
+		}
+	}
+	for i, inj := range c.Injection {
+		add(inj.Host, fmt.Sprintf("injection[%d]'s host", i))
+	}
+	if c.GitHubAPI != nil {
+		add(ghscope.APIHost, "the GitHub CLI door's host")
+	}
+	if c.AzureARM != nil {
+		add(AzureLoginHost, "the Azure CLI sign-in host")
+		add(armscope.Host, "the Azure CLI door's host")
+	}
+	if g := c.KubeAPI; g != nil {
+		add(g.Host, "the kubectl door's host")
+	}
+	if g := c.AWSSigV4; g != nil {
+		for _, h := range g.Hosts {
+			add(h, "a host aws_sigv4 re-signs for")
+		}
+		for _, gw := range g.Gateways {
+			add(gw.Host, "an aws_sigv4 gateway")
+		}
+	}
+	for i, s := range c.MCPServers {
+		if d, err := types.MCPURLDestination(s.URL); err == nil && s.Relay == nil {
+			add(d.Host, fmt.Sprintf("mcp_servers[%d]'s host", i))
+		}
+	}
+	for i, g := range c.AzureGates {
+		add(g.Host, fmt.Sprintf("azure_gates[%d]'s host", i))
+	}
+	for _, h := range slices.Sorted(maps.Keys(c.PATGrants)) {
+		add(h, "a pat_grants host")
+	}
+	for _, h := range slices.Sorted(maps.Keys(c.GitGrants)) {
+		add(h, "a git_grants host")
+	}
+	return out
 }
 
 // httpsUpstreamAt reports whether some llm_upstreams entry is https on host at port (443 when the URL names

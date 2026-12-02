@@ -103,6 +103,57 @@ func TestConfig_AliasOriginsValidation(t *testing.T) {
 	}
 }
 
+// A retained alias_origins entry, with no rule left to declare it, may not take a name another credential, door
+// or gate owns; a declaring rule's own alias is allowed. The cap counts parsed endpoints, not their spelling.
+func TestConfig_AliasOriginsOwnersAndCap(t *testing.T) {
+	retained := func(alias string, mut func(*Config)) error {
+		c := gatewayConfig(nil)
+		c.Injection, c.AliasOrigins = nil, map[string]string{alias: ahGW + ":443"}
+		if mut != nil {
+			mut(c)
+		}
+		return c.validateInjectionAliasHosts()
+	}
+	for name, tc := range map[string]struct {
+		alias string
+		mut   func(*Config)
+		want  string
+	}{
+		"kubectl door": {"k8s.corp.example", func(c *Config) { c.KubeAPI = &KubeAPIGrant{Host: "k8s.corp.example"} }, "the kubectl door's host"},
+		"GitHub door":  {"api.github.com", func(c *Config) { c.GitHubAPI = &GitHubAPIGrant{} }, "the GitHub CLI door's host"},
+		"Azure login":  {AzureLoginHost, func(c *Config) { c.AzureARM = &AzureARMGrant{} }, "the Azure CLI sign-in host"},
+		"Azure gate":   {"foundry.corp.example", func(c *Config) { c.AzureGates = []AzureGateConfig{{Host: "Foundry.corp.example."}} }, "azure_gates[0]'s host"},
+		"another injection's primary": {"other.corp.example", func(c *Config) {
+			c.Injection = []InjectionConfig{{InjectionRule: egress.InjectionRule{Host: "other.corp.example", Header: "Authorization", SecretName: "k"}}}
+		}, "injection[0]'s host"},
+	} {
+		if err := retained(tc.alias, tc.mut); err == nil || !strings.Contains(err.Error(), `alias_origins: "`+tc.alias+`" is `+tc.want) {
+			t.Errorf("%s: err = %v, want it refused as %s", name, err, tc.want)
+		}
+	}
+	if err := retained("free.corp.example", nil); err != nil {
+		t.Errorf("a retained alias no one else owns was refused: %v", err)
+	}
+	declared := gatewayConfig(nil)
+	declared.AliasOrigins = map[string]string{ahAlias: ahGW + ":443"}
+	if err := declared.validateInjectionAliasHosts(); err != nil {
+		t.Errorf("the declaring rule's own alias was refused: %v", err)
+	}
+
+	capped := gatewayConfig(nil)
+	capped.Injection, capped.AliasOrigins = nil, map[string]string{}
+	for _, a := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		capped.AliasOrigins[a+".corp.example"] = ahGW + ":443"
+	}
+	if err := capped.validateInjectionAliasHosts(); err != nil {
+		t.Fatalf("eight alias hosts were refused: %v", err)
+	}
+	capped.AliasOrigins["i.corp.example"] = ahGW + ":0443"
+	if err := capped.validateInjectionAliasHosts(); err == nil || !strings.Contains(err.Error(), `more than 8 host names map to "`+ahGW+`:443"`) {
+		t.Errorf("a ninth alias spelled :0443: err = %v, want the cap on the parsed endpoint", err)
+	}
+}
+
 // An alias in a transport or TLS error is redacted whatever its case, and as an absolute name.
 func TestAliasHost_RedactedInAnySpelling(t *testing.T) {
 	p, _ := aliasProxy(t, nil, aliasRule(), nil, nil)
