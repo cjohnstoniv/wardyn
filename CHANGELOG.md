@@ -11,9 +11,26 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **Relayed UI requests carry `X-Forwarded-Prefix`** (rc.11). Every request the UI-sandbox gateway relays to an app
+  carries the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode).
+  It reaches every deployment with the UI gateway on. An app that trusts its proxy's prefix header and was also
+  started with that path as its base path now gets the prefix twice. No setting removes the header; an app that
+  ignores it is unchanged, and an app that reads it should keep one source of its base path.
+
+### Added
+
+- UI apps: every relayed request carries `X-Forwarded-Prefix`, the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode). The gateway sets it in path mode and in host mode and removes any value the browser or a front proxy sent. An app that writes root-absolute URLs can build them under it; host mode alone does not make such an app work ([UI-SANDBOXES.md](docs/UI-SANDBOXES.md#apps-that-write-root-absolute-urls)).
+
 ### Fixed
 
 - Azure DevOps: the identity picker's search (`POST /<org>/_apis/IdentityPicker/Identities`), which clients send to find a person by name, is classified as an `identity_read` read instead of being refused as an unrecognized write. A run needs `identity_read` for it; every other identity-picker request is handled as before.
+- UI apps: the relay now compares inbound header names ignoring punctuation and case, so `X_Forwarded_For`, `X.Wardyn.Caller` and the like are removed the same as their hyphen spelling.
+
+### Before you upgrade
+
+- Double-prefixing depends on how an app combines a configured base path with `X-Forwarded-Prefix`. It reaches only an app that both trusts its proxy's prefix header and was started with `/r/<run-id>/<app>` as its base path. Such an app should keep one source. In path mode the base path the browser uses is `WARDYN_BASE_PATH` followed by `/r/<run-id>/<app>`, so a start-time base must use that published external path. No setting turns the header off.
 
 ## [0.11.0] — 2026-12-02
 

@@ -784,7 +784,7 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
 - Under TLS the console's own cookies are `__Host-` cookies, which a planted `Domain=` cookie cannot
   override — see residual 18 for what that leaves open (#1258).
 - `Referrer-Policy: no-referrer` keeps the enter URL's ticket out of outbound links; `X-Forwarded-*`
-  is removed and deliberately not re-added.
+  is removed (names are compared ignoring punctuation and case, so `X_Forwarded_For` goes too) and not re-added, except `X-Forwarded-Prefix`, which the relay sets from the session to the app's own prefix (no hostname, address or principal) and which nothing in Wardyn reads back.
 - `Service-Worker-Allowed` is removed from every relayed response and set to the app's own
   `/r/<run-id>/<app>/` on the worker-script fetch (`uiConfineServiceWorker`),
   - so a relayed service worker never controls more than its own app — pinned by

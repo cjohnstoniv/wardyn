@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // UICookiePolicy is WARDYN_UI_SANDBOX_STRIP_COOKIES parsed: which inbound
@@ -139,8 +141,7 @@ func (w uiInterimWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter 
 // app's access log is still a ticket in a log). Every other cookie is the
 // operator's policy (UICookiePolicy; the default forwards it).
 func uiStripInbound(out *http.Request, policy UICookiePolicy) {
-	out.Header.Del("Authorization")
-	out.Header.Del("Proxy-Authorization")
+	uiDeleteNamed(out.Header, "Authorization", "Proxy-Authorization")
 	uiStripIngressHeaders(out.Header)
 	// Filtered off the RAW header, never rebuilt from out.Cookies(): net/http's
 	// parser silently DROPS any cookie whose value is not RFC-6265-valid (a
@@ -185,18 +186,42 @@ var (
 		"X-Goog-Iap-Jwt-Assertion"}
 )
 
-// uiStripIngressHeaders removes the caller's address and the front proxy's sign-in headers from a
-// request bound for sandbox-authored code: they are the operator's, and an inbound app learns its
-// caller from uiCallerHeaders, which runs after this. A front proxy that names the caller under a
-// header not listed here passes it on to the app.
-func uiStripIngressHeaders(h http.Header) {
+// uiDeleteNamed removes every raw key of h whose name, compared ignoring punctuation and case
+// (headerfold), is one of names, so an app server that reads X_Real_Ip or X.Real.Ip as X-Real-Ip
+// finds neither.
+func uiDeleteNamed(h http.Header, names ...string) {
+	folded := uiFoldAll(names)
 	for k := range h {
-		ck := http.CanonicalHeaderKey(k)
-		if slices.ContainsFunc(uiIngressHeaderPrefixes, func(p string) bool { return strings.HasPrefix(ck, p) }) {
+		if slices.Contains(folded, headerfold.Fold(k)) {
 			delete(h, k)
 		}
 	}
-	for _, name := range uiIngressHeaders {
-		h.Del(name)
+}
+
+// uiFoldAll is each of names after headerfold.Fold.
+func uiFoldAll(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = headerfold.Fold(n)
+	}
+	return out
+}
+
+var (
+	uiIngressPrefixFolds = uiFoldAll(uiIngressHeaderPrefixes)
+	uiIngressNameFolds   = uiFoldAll(uiIngressHeaders)
+)
+
+// uiStripIngressHeaders removes the caller's address and the front proxy's sign-in headers from a
+// request bound for sandbox-authored code: they are the operator's, and an inbound app learns its
+// caller from uiCallerHeaders, which runs after this. Names are compared ignoring punctuation and case, so
+// X_Forwarded_For and X.Forwarded.For go the same as X-Forwarded-For. A front proxy that names the caller
+// under a header not listed here passes it on to the app.
+func uiStripIngressHeaders(h http.Header) {
+	for k := range h {
+		f := headerfold.Fold(k)
+		if slices.ContainsFunc(uiIngressPrefixFolds, func(p string) bool { return strings.HasPrefix(f, p) }) || slices.Contains(uiIngressNameFolds, f) {
+			delete(h, k)
+		}
 	}
 }

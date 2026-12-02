@@ -59,6 +59,8 @@ type upgradeEstate struct {
 	// AWSCLISigV4Lane: the same for an organisation component row that runs the AWS CLI. Both are
 	// judged by dispatch's own awsSigV4Lane, so a lane that keeps its old path counts for neither.
 	BedrockSigV4Lane, AWSCLISigV4Lane bool
+	// UIGatewayOn: the UI-sandbox gateway is configured (uiGatewayEnabled), so relayed UI requests carry X-Forwarded-Prefix.
+	UIGatewayOn bool
 }
 
 // defaultChange is one registry entry.
@@ -221,6 +223,15 @@ var defaultChanges = []defaultChange{
 			return e.BedrockSigV4Lane || e.AWSCLISigV4Lane
 		},
 	},
+	{
+		Release: "0.11.0-rc.11", Name: "ui_forwarded_prefix",
+		Changed: "Every request the UI-sandbox gateway relays to an app carries X-Forwarded-Prefix, the path the browser used up to the app's root " +
+			"(/r/<run-id>/<app>, behind WARDYN_BASE_PATH in path mode). An app that trusts its proxy's prefix header and was also started with that path as its base path now gets the prefix twice.",
+		Old: "No setting removes the header; an app that ignores it is unchanged, and an app that reads it should keep one source of its base path.",
+		Applies: func(e upgradeEstate) bool {
+			return e.UIGatewayOn
+		},
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -367,6 +378,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
 		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
+		UIGatewayOn: s.uiGatewayEnabled(),
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
