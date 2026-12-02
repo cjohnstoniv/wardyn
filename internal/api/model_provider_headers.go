@@ -42,7 +42,38 @@ func normalizeProviderHeaders(mp *types.ModelProvider) {
 
 // validateProviderHeaders holds a provider's extra headers to the proxy's name and value rules. No
 // refusal carries a value: the field is non-secret, and a pasted secret must not come back in a response.
-func validateProviderHeaders(mp types.ModelProvider) error {
+func validateProviderHeaders(mp types.ModelProvider) error { return checkProviderHeaders(mp, false) }
+
+// validateStoredProviderHeaders is validateProviderHeaders for a provider whose extra headers this save leaves
+// as stored: the rule they passed when saved (names compared ignoring case only), so a save that does not
+// touch them is not refused for a spelling the older rule did not see.
+func validateStoredProviderHeaders(mp types.ModelProvider) error {
+	return checkProviderHeaders(mp, true)
+}
+
+// unchangedProviderHeaders is the ids of the providers in next whose extra headers equal those the stored block
+// holds for the same id.
+func unchangedProviderHeaders(next, stored *types.ModelProviders) map[string]bool {
+	if next == nil || stored == nil {
+		return nil
+	}
+	old := map[string][]types.ProviderHeader{}
+	for _, p := range stored.Providers {
+		old[p.ID] = p.ExtraHeaders
+	}
+	var out map[string]bool
+	for _, p := range next.Providers {
+		if prev, ok := old[p.ID]; ok && len(p.ExtraHeaders) > 0 && slices.Equal(prev, p.ExtraHeaders) {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[p.ID] = true
+		}
+	}
+	return out
+}
+
+func checkProviderHeaders(mp types.ModelProvider, stored bool) error {
 	if len(mp.ExtraHeaders) == 0 {
 		return nil
 	}
@@ -59,14 +90,19 @@ func validateProviderHeaders(mp types.ModelProvider) error {
 	for _, h := range mp.Harnesses {
 		own = append(own, h.AuthHeader)
 	}
+	refusal := proxy.ReservedExtraHeader
+	key := headerfold.Fold
+	if stored {
+		refusal, key = proxy.StoredExtraHeaderRefusal, strings.ToLower
+	}
 	seen := map[string]bool{}
 	for _, h := range mp.ExtraHeaders {
-		lower := headerfold.Fold(h.Name)
+		lower := key(h.Name)
 		if seen[lower] {
 			return fmt.Errorf(mp400HeaderDup, mp.ID, h.Name)
 		}
 		seen[lower] = true
-		if err := proxy.ReservedExtraHeader(h.Name, own...); err != nil {
+		if err := refusal(h.Name, own...); err != nil {
 			return fmt.Errorf(mp400HeaderName, mp.ID, err)
 		}
 		if err := proxy.ExtraHeaderValueRefusal(h.Value); err != nil {

@@ -65,6 +65,17 @@ func ReservedExtraHeader(name string, own ...string) error {
 	return credentialNameRefusal(name, true)
 }
 
+// StoredExtraHeaderRefusal is the rule a header already stored passed when it was saved: names are compared
+// ignoring case only, and an override name is held to its older reading. A save that leaves a provider's
+// extra headers as stored is checked by this, never by ReservedExtraHeader, so an upgrade does not block an
+// unrelated save.
+func StoredExtraHeaderRefusal(name string, own ...string) error {
+	if !egress.ValidHeaderName(name) {
+		return fmt.Errorf("%q is not a valid HTTP header name", name)
+	}
+	return cmp.Or(reservedHeaderName(name, own, false), credentialNameRefusal(name, false))
+}
+
 // reservedHeaderName is ReservedExtraHeader's check against the lists of names the proxy owns. folded
 // reads names ignoring punctuation and case; otherwise only case is ignored.
 func reservedHeaderName(name string, own []string, folded bool) error {

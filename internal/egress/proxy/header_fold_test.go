@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -320,5 +321,46 @@ func TestStoredOverrideNamedExtraHeaderLoadsAndIsSkipped(t *testing.T) {
 		if err == nil {
 			t.Errorf("a stored %s extra loaded, want it refused as before", name)
 		}
+	}
+}
+
+// A Azure DevOps request carrying a punctuated spelling of the method override is refused by the gate's
+// check, and one carrying the exact name (in any case) is judged as it always was.
+func TestADOCheckRefusesPunctuatedMethodOverride(t *testing.T) {
+	runRule := func(refs []string) string {
+		for _, ref := range refs {
+			if !strings.HasPrefix(ref, "refs/heads/wardyn/run/") {
+				return "outside the run's branch: " + ref
+			}
+		}
+		return ""
+	}
+	grant := ADOGrant{Organization: "acme", Capabilities: []adoscope.Capability{adoscope.CapCodeWrite}}
+	body := `[{"name":"refs/heads/main","oldObjectId":"2222222222222222222222222222222222222222","newObjectId":"1111111111111111111111111111111111111111"}]`
+	check := func(header string) (string, *adoscope.Verdict) {
+		r, err := http.NewRequest(http.MethodPost, "https://dev.azure.com/acme/proj/_apis/git/repositories/r/refs?filter=heads/wardyn/run/x&api-version=7.1", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		if header != "" {
+			r.Header[header] = []string{"PATCH"}
+		}
+		return adoCheck(r, "dev.azure.com", grant, runRule)
+	}
+	for _, header := range []string{"X_http_method_override", "X.http.method.override", "x~http~method~override", "X+HTTP+Method+Override"} {
+		if msg, v := check(header); msg == "" {
+			t.Errorf("a POST moving main with %s was admitted (%+v)", header, v)
+		}
+	}
+	// The controls: no header, and the exact name, are judged as before (here the exact name makes it an
+	// Update Ref on the run branch, which the grant allows).
+	if msg, _ := check(""); msg == "" {
+		t.Error("a POST moving main with no override header was admitted")
+	}
+	msg, v := check("x-http-method-override")
+	t.Logf("exact-name control: msg=%q verdict=%v", msg, v)
+	if msg != "" {
+		t.Errorf("the exact-name control = %q, want it judged as the PATCH it names", msg)
 	}
 }

@@ -240,3 +240,28 @@ func TestExtraHeaders_TwoProvidersOnOneHostConflict(t *testing.T) {
 		t.Error("the create door allows two providers with different headers on one host")
 	}
 }
+
+// A provider stored with an extra header that the current rule refuses (a spelling the older rule did not
+// see) never blocks a save that leaves its headers alone; a save that edits them is held to the current rule.
+func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnUnrelatedSave(t *testing.T) {
+	stored := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/plain"))))
+
+	// (a) the save changes something else: the provider's headers are as stored.
+	same := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/plain"))))
+	same.Providers[0].Name = "Renamed"
+	env := providerWriteEnv{StoredHeaders: unchangedProviderHeaders(same, stored)}
+	if _, err := validateModelProviders(same, env); err != nil {
+		t.Fatalf("an unrelated save was refused for a stored header: %v", err)
+	}
+
+	// (b) the save edits that provider's headers: the current rule applies.
+	edited := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/html"))))
+	env = providerWriteEnv{StoredHeaders: unchangedProviderHeaders(edited, stored)}
+	if _, err := validateModelProviders(edited, env); err == nil || !strings.Contains(err.Error(), "Content_type") {
+		t.Fatalf("an edited Content_Type header = %v, want a refusal naming it", err)
+	}
+	// And with no stored block (a new provider) the current rule applies too.
+	if _, err := validateModelProviders(same, providerWriteEnv{StoredHeaders: unchangedProviderHeaders(same, nil)}); err == nil {
+		t.Fatal("a new provider with a Content_Type header was accepted")
+	}
+}

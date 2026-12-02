@@ -564,7 +564,7 @@ func carryForwardUnnamedSiteConfigFields(cfg *types.SiteConfig, existing types.S
 // validateSiteConfigBody runs PUT /site-config's shape checks on the normalized body, in order;
 // any error is the request's 400. It returns the model-provider block's advisories, which are
 // reported, never refused.
-func (s *Server) validateSiteConfigBody(cfg types.SiteConfig) ([]string, error) {
+func (s *Server) validateSiteConfigBody(cfg types.SiteConfig, stored *types.ModelProviders) ([]string, error) {
 	if err := validateAgentProviders(cfg.AgentProviders, s.cfg.AgentImages); err != nil {
 		return nil, err
 	}
@@ -577,7 +577,9 @@ func (s *Server) validateSiteConfigBody(cfg types.SiteConfig) ([]string, error) 
 	if err := s.validateMemberDriveTarget(cfg.WorkspaceProviders); err != nil {
 		return nil, err
 	}
-	return validateModelProviders(cfg.ModelProviders, s.providerWriteEnv(cfg.InternalHosts))
+	env := s.providerWriteEnv(cfg.InternalHosts)
+	env.StoredHeaders = unchangedProviderHeaders(cfg.ModelProviders, stored)
+	return validateModelProviders(cfg.ModelProviders, env)
 }
 
 // handlePutSiteConfig validates and persists the operator-wide site config.
@@ -634,7 +636,13 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	// ScmHosts / EgressRedirects[].{From,To} / UpstreamProxyURL on the
 	// same terms — see normalizeSiteConfigTopology's doc.
 	normalizeSiteConfigTopology(&cfg)
-	providerWarnings, err := s.validateSiteConfigBody(cfg)
+	// A provider whose extra headers this save leaves as stored is held to the rule they passed when saved. A
+	// failed read leaves every provider on the current rule; the locked read below reports the failure.
+	var storedProviders *types.ModelProviders
+	if prior, rerr := s.cfg.Store.GetSiteConfig(r.Context()); rerr == nil {
+		storedProviders = prior.ModelProviders
+	}
+	providerWarnings, err := s.validateSiteConfigBody(cfg, storedProviders)
 	if err != nil {
 		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error(), refusalField(err))
 		return
