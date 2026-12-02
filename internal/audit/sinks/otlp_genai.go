@@ -6,6 +6,8 @@ package sinks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -49,13 +51,30 @@ type spanRow map[string]any
 
 // readSpanRow reads data as a JSON object, numbers exact; nil when it is not one.
 func readSpanRow(data json.RawMessage) spanRow {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
 	var m map[string]any
-	if dec.Decode(&m) != nil || m == nil {
+	if decodeOneObject(data, &m, (*json.Decoder).UseNumber) != nil || m == nil {
 		return nil
 	}
 	return m
+}
+
+// errNotOneObject is a payload that is not exactly one JSON value.
+var errNotOneObject = errors.New("sinks: not exactly one JSON value")
+
+// decodeOneObject decodes data into v and requires nothing but white space after the value, as json.Unmarshal
+// does: the scrub and the encoder both read a row through it, so neither accepts what the other refuses.
+func decodeOneObject(data []byte, v any, opts ...func(*json.Decoder)) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for _, o := range opts {
+		o(dec)
+	}
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errNotOneObject
+	}
+	return nil
 }
 
 func (r spanRow) str(key string) string {
@@ -85,7 +104,7 @@ func (r spanRow) obj(key string) spanRow {
 // nanos is the Unix time of a recorded RFC 3339 time, as a decimal string for OTLP.
 func (r spanRow) nanos(key string) (string, int64, bool) {
 	t, err := time.Parse(time.RFC3339Nano, r.str(key))
-	if err != nil || t.IsZero() {
+	if err != nil || t.IsZero() || !egress.NanosRepresentable(t) {
 		return "", 0, false
 	}
 	n := t.UnixNano()
@@ -304,15 +323,13 @@ func usageAttrs(usage spanRow, requestModel, ruleSource string, stream bool) []o
 	count := func(key string) int64 { n, _ := usage.num(key); return n }
 	in, out := count("input_tokens"), count("output_tokens")
 	cacheRead, cacheWrite, reasoning := count("cache_read_tokens"), count("cache_write_tokens"), count("reasoning_tokens")
-	if vendor == "anthropic" || vendor == "bedrock" {
-		in += cacheRead + cacheWrite
-	}
+	in, inOK := egress.CallInput(vendor, in, cacheRead, cacheWrite)
 	state := usage.str("state")
 	if state != "counted" && state != "partial" {
 		return attrs
 	}
 	partial := state == "partial"
-	if !partial || in > 0 {
+	if inOK && (!partial || in > 0) {
 		attrs = append(attrs, intAttr(attrInputTokens, in))
 	}
 	if !partial || out > 0 {

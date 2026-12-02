@@ -21,6 +21,11 @@ import (
 // TraceIDKey is the data key the fan-out stamps a traced run's trace id under, on the way to the sinks only.
 const TraceIDKey = "trace_id"
 
+// TraceUnavailableKey is the data key the fan-out stamps (true) when it could not read the run's trace id: the row
+// is not known to be untraced, so the otlp sink gives it no trace or span id rather than one the caller's
+// correlation id could choose. Like TraceIDKey it is removed from the caller's data first.
+const TraceUnavailableKey = "trace_unavailable"
+
 // RunTraceLookup reads a run's minted trace id ("" for an untraced run). found is false for a run that does not exist.
 type RunTraceLookup func(ctx context.Context, runID uuid.UUID) (traceID string, found bool, err error)
 
@@ -35,24 +40,25 @@ type traceEnricher struct {
 	ids    map[uuid.UUID]cachedCorrelation
 }
 
-// idOf is the run's valid trace id, "" for an untraced run, a failed read, an unknown run and an id that is not one.
-func (t *traceEnricher) idOf(ctx context.Context, runID uuid.UUID) string {
+// idOf is the run's valid trace id, "" for an untraced run, an unknown run and an id that is not one. unavailable
+// is true for a failed read, which says nothing about whether the run is traced.
+func (t *traceEnricher) idOf(ctx context.Context, runID uuid.UUID) (id string, unavailable bool) {
 	t.mu.Lock()
 	hit, ok := t.ids[runID]
 	t.mu.Unlock()
 	if ok && t.now().Before(hit.expires) {
-		return hit.id
+		return hit.id, false
 	}
 	started := t.now()
 	ctx, cancel := context.WithTimeout(ctx, correlationLookupBudget)
 	defer cancel()
 	id, found, err := t.lookup(ctx, runID)
 	if err != nil {
-		slog.WarnContext(ctx, "sinks: reading a run's trace id failed; its event goes out without it", slog.Any("err", err))
-		return ""
+		slog.WarnContext(ctx, "sinks: reading a run's trace id failed; its event goes out without trace ids", slog.Any("err", err))
+		return "", true
 	}
 	if !found {
-		return ""
+		return "", false
 	}
 	if !tracectx.ValidTraceID(id) {
 		id = ""
@@ -63,7 +69,7 @@ func (t *traceEnricher) idOf(ctx context.Context, runID uuid.UUID) string {
 		clear(t.ids)
 	}
 	t.ids[runID] = cachedCorrelation{id: id, expires: started.Add(correlationCacheTTL)}
-	return id
+	return id, false
 }
 
 // EnrichTraces makes the fan-out stamp TraceIDKey on each row of a traced run. The value is the id wardynd minted,
@@ -75,48 +81,57 @@ func (f *Fanout) EnrichTraces(lookup RunTraceLookup) {
 // stampTrace removes any trace id the caller's data holds, then adds the run's own when it has one. The caller's
 // event is never changed: a changed row gets a new data slice.
 func (f *Fanout) stampTrace(ctx context.Context, ev types.AuditEvent) types.AuditEvent {
-	id := ""
+	id, unavailable := "", false
 	if f.traces != nil && ev.RunID != nil && *ev.RunID != uuid.Nil {
-		id = f.traces.idOf(ctx, *ev.RunID)
+		id, unavailable = f.traces.idOf(ctx, *ev.RunID)
 	}
-	if id == "" && !mayHoldTraceID(ev.Data) {
+	if id == "" && !unavailable && !mayHoldTraceKey(ev.Data) {
 		return ev
 	}
-	if data, ok := rewriteTraceID(ev.Data, id); ok {
+	if data, ok := rewriteTraceID(ev.Data, id, unavailable); ok {
 		ev.Data = data
 	}
 	return ev
 }
 
-// mayHoldTraceID is false only when data cannot spell the key: no backslash escape and no "trace_id" in any case.
-func mayHoldTraceID(data json.RawMessage) bool {
+// mayHoldTraceKey is false only when data cannot spell either key: no backslash escape and no "trace_id" or
+// "trace_unavailable" in any case.
+func mayHoldTraceKey(data json.RawMessage) bool {
 	if bytes.IndexByte(data, '\\') >= 0 {
 		return true
 	}
-	n := len(TraceIDKey)
-	for i := 0; i+n <= len(data); i++ {
-		if (data[i] == 't' || data[i] == 'T') && bytes.EqualFold(data[i:i+n], []byte(TraceIDKey)) {
+	for i := 0; i+len(TraceIDKey) <= len(data); i++ {
+		if data[i] != 't' && data[i] != 'T' {
+			continue
+		}
+		if bytes.EqualFold(data[i:i+len(TraceIDKey)], []byte(TraceIDKey)) ||
+			(i+len(TraceUnavailableKey) <= len(data) && bytes.EqualFold(data[i:i+len(TraceUnavailableKey)], []byte(TraceUnavailableKey))) {
 			return true
 		}
 	}
 	return false
 }
 
-// rewriteTraceID returns data without any top-level trace_id key (in any case) and, when id is not "", with
-// TraceIDKey set to it. A payload that is not a JSON object is left alone (false).
-func rewriteTraceID(data json.RawMessage, id string) (json.RawMessage, bool) {
+// rewriteTraceID returns data without any top-level trace_id or trace_unavailable key (in any case) and, when id is
+// not "", with TraceIDKey set to it, or, when unavailable, with TraceUnavailableKey true. A payload that is not
+// exactly one JSON object is left alone (false), and the encoder reads it as not an object too (readSpanRow).
+func rewriteTraceID(data json.RawMessage, id string, unavailable bool) (json.RawMessage, bool) {
 	obj := map[string]json.RawMessage{}
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-		if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		if err := decodeOneObject(trimmed, &obj); err != nil || obj == nil {
 			return data, false
 		}
 	}
 	changed := false
 	for k := range obj {
-		if strings.EqualFold(k, TraceIDKey) {
+		if strings.EqualFold(k, TraceIDKey) || strings.EqualFold(k, TraceUnavailableKey) {
 			delete(obj, k)
 			changed = true
 		}
+	}
+	if unavailable {
+		obj[TraceUnavailableKey] = json.RawMessage("true")
+		changed = true
 	}
 	if id != "" {
 		quoted, err := json.Marshal(id)

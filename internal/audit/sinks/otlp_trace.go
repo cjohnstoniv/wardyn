@@ -90,6 +90,17 @@ func tracedRow(ev types.AuditEvent) spanRow {
 	return row
 }
 
+// traceUnavailable reports whether the fan-out could not read the row's run's trace id (TraceUnavailableKey). Such
+// a row has no trace ids at all: only the minted id may place a traced run's row, and the caller's correlation id
+// is never a fallback for it. Its log record is kept, without trace or span id, and it has no span.
+func traceUnavailable(ev types.AuditEvent) bool {
+	if !hasTrace(ev) || !bytes.Contains(ev.Data, []byte(`"`+TraceUnavailableKey+`"`)) {
+		return false
+	}
+	row := readSpanRow(ev.Data)
+	return row != nil && row[TraceUnavailableKey] == true
+}
+
 // idsFor derives a row's ids from the row alone, so a retry and both deliveries
 // (logs and spans) agree. ok is false for a row with no run, which has no trace.
 func idsFor(ev types.AuditEvent) (traceIDs, bool) {
@@ -111,6 +122,9 @@ func idsOf(ev types.AuditEvent, row spanRow) (traceIDs, bool) {
 	}
 	var ids traceIDs
 	if row == nil {
+		if traceUnavailable(ev) {
+			return traceIDs{}, false
+		}
 		corr := correlationID(ev.Data)
 		var tid [16]byte
 		if tp, ok := parseTraceparent(corr); ok {

@@ -4,6 +4,7 @@
 package egress
 
 import (
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,6 +47,11 @@ func (c *CallEnd) Valid(now time.Time) bool {
 	if c.Ending != CallEndingError && c.AnsweredAt == nil {
 		return false
 	}
+	// Every time must be one OTLP's unsigned nanosecond field can carry: from the epoch, and within int64 nanoseconds.
+	if !NanosRepresentable(c.StartedAt) || !NanosRepresentable(c.SentAt) || !NanosRepresentable(c.EndedAt) ||
+		(c.AnsweredAt != nil && !NanosRepresentable(*c.AnsweredAt)) {
+		return false
+	}
 	// A zero start is no time at all: it is not a span the sink can place.
 	if c.StartedAt.IsZero() || c.SentAt.Before(c.StartedAt) || c.EndedAt.Before(c.SentAt) {
 		return false
@@ -80,6 +86,9 @@ func (u *ModelUsage) validForCall() bool {
 		if n != 0 && u.State == "uncounted" {
 			return false
 		}
+	}
+	if _, ok := CallInput(u.Vendor, u.Input, u.CacheRead, u.CacheWrite); !ok {
+		return false
 	}
 	switch u.State {
 	case "counted", "partial", "uncounted":
@@ -127,4 +136,31 @@ func (c *CallEnd) AuditOutcome(now time.Time) string {
 		return "success"
 	}
 	return "failure"
+}
+
+// CallInput is a metered call's gen_ai.usage.input_tokens: for anthropic and bedrock, which report cache apart from
+// input, the sum of input, cache reads and cache writes; for every other vendor, whose input counts the cache, the
+// input. ok is false for a negative count or a sum int64 cannot hold.
+func CallInput(vendor string, input, cacheRead, cacheWrite int64) (n int64, ok bool) {
+	if input < 0 || cacheRead < 0 || cacheWrite < 0 {
+		return 0, false
+	}
+	if vendor != "anthropic" && vendor != "bedrock" {
+		return input, true
+	}
+	n = input
+	for _, c := range [...]int64{cacheRead, cacheWrite} {
+		if c > math.MaxInt64-n {
+			return 0, false
+		}
+		n += c
+	}
+	return n, true
+}
+
+// NanosRepresentable reports whether t is a time OTLP's unsigned nanosecond field carries: the epoch or later, and
+// before int64 nanoseconds wrap (the year 2262). It sets no retention cutoff.
+func NanosRepresentable(t time.Time) bool {
+	n := t.UnixNano()
+	return n >= 0 && time.Unix(0, n).Equal(t)
 }
