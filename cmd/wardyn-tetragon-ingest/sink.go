@@ -164,7 +164,7 @@ type eventSink struct {
 	observedByKind map[string]uint64
 	batchSize      int
 	flushIval      time.Duration
-	// onAccepted, when set, sees each batch the control plane answered with a 2xx (guest mode's ready file).
+	// onAccepted, when set, sees each batch the control plane answered with a 202 (guest mode's ready file).
 	onAccepted func(batch []types.AuditEvent)
 
 	wg     sync.WaitGroup
@@ -393,7 +393,8 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			return
 		default:
 			s.posted.Add(uint64(len(batch)))
-			if s.onAccepted != nil {
+			// Only a 202 is a committed batch: a 200 or 204 from anything on the way is not a delivery.
+			if s.onAccepted != nil && status == http.StatusAccepted {
 				s.onAccepted(batch)
 			}
 			return

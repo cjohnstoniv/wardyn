@@ -124,6 +124,8 @@ type guestSensor struct {
 	lastPingSent time.Time
 	pingAfter    bool // the next ping is the first after a notice: forward it at once
 	probeMarked  bool
+	pingPending  bool // a batch holding the first or a due ping is in flight: no other batch claims it
+	probePending bool // a batch holding the probe is in flight
 }
 
 // newGuestSensor is the proxy's guest sensor, or nil when the config names none. Its clock starts now.
@@ -217,16 +219,25 @@ func (p *Proxy) handleGuestSensor(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "guest sensor batch invalid")
 		return
 	}
+	// A batch wardynd would refuse for its actions is refused here, before anything counts it as heard.
+	for _, e := range in.Events {
+		if _, ok := groundtruth.GuestActionFor(e.Action); !ok {
+			refuse(http.StatusBadRequest, "guest sensor batch invalid")
+			return
+		}
+	}
 	g.forwardBatch(w, r, in.Events)
 }
 
 // admit picks what to forward from a batch: every event but the pings, and a ping only when the first, five
-// minutes after the last forwarded, or the first after a notice. Pings and the probe mark the sensor as heard.
+// minutes after the last forwarded, or the first after a notice. A beat marks the sensor as heard when it arrives,
+// forwarded or not: it was seen. The first or due ping and the probe are reserved while their batch is in flight,
+// so two overlapping batches never both claim one; the reservation ends in accepted or released.
 func (g *guestSensor) admit(events []guestSensorEventIn) (out []guestSensorEventIn, probe, ping bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	sendPing := !g.pingSent || g.pingAfter || now.Sub(g.lastPingSent) >= guestSensorPingEvery
+	sendPing := !g.pingPending && (!g.pingSent || g.pingAfter || now.Sub(g.lastPingSent) >= guestSensorPingEvery)
 	out = make([]guestSensorEventIn, 0, len(events))
 	for _, e := range events {
 		if e.Action == groundtruth.ActionSensorHeartbeat {
@@ -235,8 +246,10 @@ func (g *guestSensor) admit(events []guestSensorEventIn) (out []guestSensorEvent
 				continue
 			}
 			sendPing, ping = false, true
-		} else if !g.probeMarked && groundtruth.IsGuestProbe(e.Action, e.Data, g.probe) {
+			g.pingPending = true
+		} else if !probe && !g.probeMarked && !g.probePending && groundtruth.IsGuestProbe(e.Action, e.Data, g.probe) {
 			probe = true
+			g.probePending = true
 		}
 		out = append(out, e)
 	}
@@ -253,36 +266,54 @@ func (g *guestSensor) forwardBatch(w http.ResponseWriter, r *http.Request, event
 	}
 	b, err := json.Marshal(guestSensorForward{Events: out, Probe: probe})
 	if err != nil {
+		g.release(probe, ping)
 		g.p.emitLocalDecision(r, egress.Deny, ruleSourceGuestSensor, nil)
 		http.Error(w, "guest sensor forward failed", http.StatusBadGateway)
 		return
 	}
 	resp, err := g.p.forwardToControlPlaneWith(r.Context(), http.MethodPost, guestSensorEventsPath, b, g.header())
 	if err != nil {
+		g.release(probe, ping)
 		g.p.emitLocalDecision(r, egress.Deny, ruleSourceGuestSensor, nil)
 		http.Error(w, "guest sensor forward failed", http.StatusBadGateway)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	answer, err := readWholeAnswer(resp.Body)
-	if err != nil || (resp.StatusCode >= 300 && resp.StatusCode < 400) {
+	// Only a committed batch, 202 with every event counted, is a delivery. Any other 2xx is not one: the guest is
+	// told the forward failed, so its probe is not marked delivered and the batch is sent again.
+	committed := guestBatchCommitted(resp.StatusCode, answer, len(out))
+	if err != nil || (resp.StatusCode >= 300 && resp.StatusCode < 400) || (resp.StatusCode/100 == 2 && !committed) {
+		g.release(probe, ping)
 		g.p.emitLocalDecision(r, egress.Deny, ruleSourceGuestSensor, nil)
 		http.Error(w, "guest sensor forward failed", http.StatusBadGateway)
 		return
 	}
-	if resp.StatusCode/100 == 2 {
+	if committed {
 		g.accepted(probe, ping)
 	} else {
+		g.release(probe, ping)
 		g.p.emitLocalDecision(r, egress.Deny, ruleSourceGuestSensor, nil)
 	}
 	writeGuestSensorAnswer(w, resp.StatusCode, answer)
 }
 
-// accepted records a 2xx for a forward: the probe is marked once, and counts as heard.
+// guestBatchCommitted is whether wardynd's answer to a forward of sent events says all of them were written: 202
+// with an accepted count equal to sent.
+func guestBatchCommitted(status int, body []byte, sent int) bool {
+	var a struct {
+		Accepted *int `json:"accepted"`
+	}
+	return status == http.StatusAccepted && json.Unmarshal(body, &a) == nil && a.Accepted != nil && *a.Accepted == sent
+}
+
+// accepted records a committed forward: the probe is marked once, and counts as heard.
 func (g *guestSensor) accepted(probe, ping bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
+	g.pingPending = g.pingPending && !ping
+	g.probePending = g.probePending && !probe
 	if ping {
 		g.pingSent, g.lastPingSent, g.pingAfter = true, now, false
 	}
@@ -290,6 +321,14 @@ func (g *guestSensor) accepted(probe, ping bool) {
 		g.probeMarked = true
 		g.heardLocked(now)
 	}
+}
+
+// release gives back what a forward that was not committed had reserved, so a later batch can claim it.
+func (g *guestSensor) release(probe, ping bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pingPending = g.pingPending && !ping
+	g.probePending = g.probePending && !probe
 }
 
 // writeGuestSensorAnswer passes wardynd's status and body, and nothing of its headers.

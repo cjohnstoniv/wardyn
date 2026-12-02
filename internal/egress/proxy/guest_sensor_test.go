@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,7 +61,11 @@ func (c *guestCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.calls = append(c.calls, guestCall{r.URL.Path, r.Header.Clone(), b})
 	c.mu.Unlock()
-	status, body := http.StatusAccepted, `{"accepted":1}`
+	var sent struct {
+		Events []json.RawMessage `json:"events"`
+	}
+	_ = json.Unmarshal(b, &sent)
+	status, body := http.StatusAccepted, fmt.Sprintf(`{"accepted":%d}`, len(sent.Events))
 	switch {
 	case r.URL.Path == guestSensorSilencePath && c.silence != nil:
 		var in guestSensorSilenceIn
@@ -608,5 +613,94 @@ func TestLoadConfig_GuestSensorPairRequired(t *testing.T) {
 	}
 	if _, err := LoadConfigBytes(fmt.Appendf(nil, `{"run_id":%q,"control_plane_url":"http://127.0.0.1:8080","run_token":"t","guest_sensor_token":%q,"guest_sensor_proxy_key":%q}`, uuid.New(), guestTok, guestKey)); err != nil {
 		t.Errorf("the pair: %v", err)
+	}
+}
+
+// A 2xx that is not a committed batch (not a 202, or a count that is not what was sent) is no delivery: the guest
+// sees a failed forward, nothing is marked, and the retry that is committed marks the probe once.
+func TestGuestSensor_OnlyACommittedBatchMarksTheProbe(t *testing.T) {
+	r := newGuestRig(t)
+	status, body := http.StatusOK, `{"accepted":1}`
+	r.cp.events = func() (int, string) { return status, body }
+	for name, c := range map[string]struct {
+		status int
+		body   string
+	}{
+		"200 with a count":         {http.StatusOK, `{"accepted":1}`},
+		"204":                      {http.StatusNoContent, ``},
+		"202 without a count":      {http.StatusAccepted, `{}`},
+		"202 with the wrong count": {http.StatusAccepted, `{"accepted":7}`},
+		"202 not json":             {http.StatusAccepted, `ok`},
+	} {
+		status, body = c.status, c.body
+		if rec := r.post(guestTok, guestProbeBody()); rec.Code != http.StatusBadGateway {
+			t.Fatalf("%s: the guest saw %d, want 502", name, rec.Code)
+		}
+		if r.g.probeMarked || r.g.probePending {
+			t.Fatalf("%s: probe marked %v pending %v", name, r.g.probeMarked, r.g.probePending)
+		}
+	}
+	status, body = http.StatusAccepted, `{"accepted":1}`
+	if rec := r.post(guestTok, guestProbeBody()); rec.Code != http.StatusAccepted || !r.g.probeMarked || r.g.probePending {
+		t.Fatalf("a committed probe batch: %d, marked %v pending %v", rec.Code, r.g.probeMarked, r.g.probePending)
+	}
+}
+
+// A batch wardynd would refuse for its actions never reaches the heard clock, and does not clear a silence notice.
+func TestGuestSensor_InvalidBatchIsNotHeard(t *testing.T) {
+	r := newGuestRig(t)
+	before := r.clock.now()
+	r.clock.add(time.Minute)
+	bad := `{"events":[{"action":"kernel.sensor.ping","outcome":"success","target":"","data":{}},{"action":"kernel.sensor.bypass","outcome":"success","target":"","data":{}}]}`
+	if rec := r.post(guestTok, bad); rec.Code != http.StatusBadRequest {
+		t.Fatalf("an invalid action batch: %d, want 400", rec.Code)
+	}
+	if !r.g.lastHeard.Equal(before) || r.g.phase != watchStarting || len(r.cp.on(guestSensorEventsPath)) != 0 {
+		t.Fatalf("an invalid batch was heard or forwarded: heard %s phase %d", r.g.lastHeard, r.g.phase)
+	}
+}
+
+// A valid beat that is throttled, not forwarded, is still heard.
+func TestGuestSensor_ThrottledBeatIsStillHeard(t *testing.T) {
+	r := newGuestRig(t)
+	r.post(guestTok, guestPingBody)
+	r.clock.add(time.Minute)
+	r.post(guestTok, guestPingBody)
+	if n := len(r.cp.on(guestSensorEventsPath)); n != 1 || !r.g.lastHeard.Equal(r.clock.now()) {
+		t.Fatalf("%d forwards, heard %s, want 1 forward and the beat seen now %s", n, r.g.lastHeard, r.clock.now())
+	}
+}
+
+// Two overlapping batches never both claim the probe or the first ping: the second goes without the flag while
+// the first is in flight, and the first's commit marks the probe once.
+func TestGuestSensor_OverlappingBatchesClaimTheProbeOnce(t *testing.T) {
+	r := newGuestRig(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var n atomic.Int32
+	r.cp.events = func() (int, string) {
+		if n.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return http.StatusAccepted, `{"accepted":1}`
+	}
+	first := make(chan int, 1)
+	go func() { first <- r.post(guestTok, guestProbeBody()).Code }()
+	<-entered
+	if rec := r.post(guestTok, guestProbeBody()); rec.Code != http.StatusAccepted {
+		t.Fatalf("the overlapping batch: %d", rec.Code)
+	}
+	close(release)
+	if code := <-first; code != http.StatusAccepted {
+		t.Fatalf("the first batch: %d", code)
+	}
+	probes := 0
+	for _, c := range r.cp.on(guestSensorEventsPath) {
+		if bytes.Contains(c.body, []byte(`"probe":true`)) {
+			probes++
+		}
+	}
+	if probes != 1 || !r.g.probeMarked {
+		t.Fatalf("%d probe flags, marked %v: want exactly one", probes, r.g.probeMarked)
 	}
 }
