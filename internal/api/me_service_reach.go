@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
 // meServiceReach is GET /me's `service` block, present only for a service identity's token: the routes
@@ -20,6 +22,9 @@ type meServiceReach struct {
 	Routes         []string           `json:"routes"`                     // the allow-list keys, sorted
 	Presets        []meReachPreset    `json:"presets"`                    // what GET /presets lists for this caller
 	Workspaces     []meReachWorkspace `json:"workspaces"`                 // what GET /workspaces lists for this caller
+
+	// PrewrappedPrefix is the identity's bound prewrapped image prefix, "" for none: what POST /base-images accepts.
+	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
 }
 
 type meReachPreset struct {
@@ -39,6 +44,13 @@ func (s *Server) meServiceReach(r *http.Request) (meServiceReach, error) {
 	name, sponsor, _ := serviceIdentityFromContext(r.Context())
 	reach := meServiceReach{Name: name, Sponsor: sponsor, TokenExpiresAt: serviceTokenExpiryFromContext(r.Context()),
 		Routes: slices.Sorted(maps.Keys(serviceAllowed)), Presets: []meReachPreset{}, Workspaces: []meReachWorkspace{}}
+	if ss, ok := s.cfg.Store.(store.ServiceIdentityStore); ok {
+		si, err := ss.GetServiceIdentity(r.Context(), name)
+		if err != nil {
+			return meServiceReach{}, reachReadError{"read service identity", err}
+		}
+		reach.PrewrappedPrefix = si.PrewrappedPrefix
+	}
 	presets, err := s.cfg.Store.ListLaunchPresets(r.Context())
 	if err != nil {
 		return meServiceReach{}, reachReadError{"list presets", err}

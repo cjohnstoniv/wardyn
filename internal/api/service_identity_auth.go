@@ -76,7 +76,7 @@ var serviceActorType = types.ActorService
 // serviceAllowed is the whole of what a service identity's token may reach, keyed as chi reports a
 // matched route: "METHOD pattern". Anything not here, including any route added later, answers 403
 // service_scope. Absent on purpose: attach, approvals, secrets, tokens, SSH keys, invitations, runner
-// claims and every admin route. The four read routes, three reads (audit, presets, workspaces), answer only what the service
+// claims and every admin route but POST /base-images. The four read routes, three reads (audit, presets, workspaces), answer only what the service
 // may already launch with: its own runs' audit, the presets open to its type, the workspaces it may launch.
 // The workspace detail and the audit export stay off.
 var serviceAllowed = map[string]bool{
@@ -111,6 +111,10 @@ var serviceAllowed = map[string]bool{
 	// no policy, secret, grant, workload or person. The answer is that text, normalised, and the caller's
 	// own body cap (maxTemplateImportBody) is the only limit, as for a person.
 	"POST /api/v1/templates/import": true,
+	// A prewrapped image under the identity's own prefix only (base_images_service.go). servicePrewrappedDoor sends a
+	// service's call to handleServiceRegisterPrewrapped ahead of the security tier's gate, so handleCreateBaseImage
+	// never serves one. GET /base-images, "Check again" and delete stay off.
+	"POST /api/v1/base-images": true,
 }
 
 // serviceScopeRefusal is the 403 body a service identity's token gets on any other route.

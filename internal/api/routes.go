@@ -102,7 +102,7 @@ func (s *Server) routes() chi.Router {
 			//   adminRoutes            (this file)  one per group, plus
 			//       mountUserTypeRoutes (user_types.go) securityOps, and
 			//       mountKeyDomainRoutes (key_domains.go) securityOps
-			//   mountLibraryRoutes     (sources.go) operatorOnly; /base-images securityOps,
+			//   mountLibraryRoutes     (sources.go) operatorOnly; /base-images securityOps (POST behind servicePrewrappedDoor),
 			//       prewrapped rows only for a security admin (+ member reads on r)
 			//   mountSetupMutationRoutes            operatorOnly
 			//   mountAccessRoutes      (access.go)  operatorOnly

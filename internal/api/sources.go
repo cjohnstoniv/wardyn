@@ -42,6 +42,7 @@ import (
 // The base-image routes sit on securityOps because a security admin registers, checks again and
 // deletes PREWRAPPED images; each handler refuses them every other kind (mayWriteBaseImageKind), and
 // their list carries prewrapped rows only, so the operator's registry coordinate stays withheld.
+// A service identity's POST /base-images is servicePrewrappedDoor's: it never reaches the security tier's gate or handleCreateBaseImage.
 func (s *Server) mountLibraryRoutes(r chi.Router, operatorOnly, securityOps chi.Router) {
 	operatorOnly.Get("/sources", s.handleListSources)
 	operatorOnly.Post("/sources", s.handleCreateSource)
@@ -49,7 +50,7 @@ func (s *Server) mountLibraryRoutes(r chi.Router, operatorOnly, securityOps chi.
 	operatorOnly.Post("/sources/{id}/scan", s.handleScanSource)
 	operatorOnly.Delete("/sources/{id}", s.handleDeleteSource)
 	securityOps.Get("/base-images", s.handleListBaseImages)
-	securityOps.Post("/base-images", s.handleCreateBaseImage)
+	r.With(s.servicePrewrappedDoor, s.requireSecurityOperator).Post("/base-images", s.handleCreateBaseImage)
 	securityOps.Post("/base-images/{id}/check", s.handleCheckBaseImage)
 	securityOps.Delete("/base-images/{id}", s.handleDeleteBaseImage)
 }
