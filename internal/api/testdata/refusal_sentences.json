@@ -695,6 +695,11 @@
     "sentence": "(audit only)"
   },
   {
+    "reason": "reason",
+    "target": "servicePrewrappedRoute",
+    "sentence": "sentence"
+  },
+  {
     "reason": "recording_governed",
     "target": "\"workspaces.record\"",
     "sentence": "recordingGovernedRefusal"
@@ -782,6 +787,16 @@
   {
     "reason": "service_scope",
     "target": "r.URL.Path",
+    "sentence": "serviceScopeRefusal"
+  },
+  {
+    "reason": "service_scope",
+    "target": "servicePrewrappedRoute",
+    "sentence": "serviceScopeRefusal"
+  },
+  {
+    "reason": "service_scope",
+    "target": "servicePrewrappedRoute",
     "sentence": "serviceScopeRefusal"
   },
   {
