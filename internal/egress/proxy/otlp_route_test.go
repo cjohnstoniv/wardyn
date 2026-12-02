@@ -30,7 +30,8 @@ import (
 // plantedRunHeader is a run-identity header a sandbox might send; the route must not pass it on.
 const plantedRunHeader = "X-Wardyn-" + "Run-Id"
 
-// otlpStub is a control plane that records the export it is sent and answers as it is told.
+// otlpStub is a control plane that records the export it is sent and answers as it is told. It counts and records
+// only requests to the OTLP export path: anything else, such as the proxy's own run-token renewal, gets a 404.
 type otlpStub struct {
 	mu     sync.Mutex
 	calls  int
@@ -43,6 +44,10 @@ type otlpStub struct {
 }
 
 func (s *otlpStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != otlpControlPlanePath {
+		http.NotFound(w, r)
+		return
+	}
 	b, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	s.calls++
