@@ -146,6 +146,8 @@ On a Kubernetes runner, run the same command in the runnerd pod (`kubectl exec`)
   lease for the run without ending its session.
 - `contain` waits up to `--wait` (default 60 seconds) for serve's receipt. Exit 0 means every proxy is confirmed
   stopped, 3 that one is not yet (each run is printed with why), 5 that no receipt came.
+- Serve replaces an applied request with `<id>.applied` in the same inbox, naming the runs it targeted, and keeps it
+  until the receipt is written, so a serve restart in between still answers the request for those runs.
 - Exit 4 means serve is not running: the latch is applied when serve next starts, before it connects, and nothing is
   stopped now. To stop the proxies now, run `docker stop wardyn-proxy-<run-id>` on Docker (the run's network is
   internal with no gateway); on a Kubernetes runner whose runnerd pod is down, `kubectl delete pod

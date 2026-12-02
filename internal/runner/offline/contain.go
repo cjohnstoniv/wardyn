@@ -21,16 +21,23 @@ import (
 
 // The local containment latch (wardyn-runnerd contain). The command writes a request into the inbox, a directory in
 // the private offline state directory; the running manager latches each named run (or every run) on its next tick, or
-// in New when serve was down, saves the latch durably and answers with a receipt. A latched run's proxy is stopped
+// in New when serve was down, saves the latch durably, records the request's receipt work as <id>.applied (the fixed
+// set of runs it targets) and only then removes the request; the receipt is written after the next CheckLapses, and
+// the applied record is removed once it is. A latched run's proxy is stopped
 // by CheckLapses like any contained run, every later lease for it is dropped, and the organisation learns of it from
 // the next fresh session's STATE page. Nothing clears a latch but the run's retirement.
 const (
 	containInbox     = "contain"
 	containReqSuffix = ".req"
 	containDone      = ".done"
+	// containApplied ends a request's durable receipt work: what it targeted, kept until its receipt is written, so a
+	// restart between the latch and the receipt still answers the request.
+	containApplied = ".applied"
 	// containReceiptKeep is how long an unread receipt stays: a contain that found no serve never reads its own.
 	containReceiptKeep = time.Hour
 	containReqLimit    = 1 << 20
+	// appliedLimit bounds an applied record: its runs come from one request or the runner's own state.
+	appliedLimit = stateLimit
 	// containTmp ends a request or receipt still being written; containTmpKeep is how long one may sit unrenamed.
 	containTmp     = ".tmp"
 	containTmpKeep = time.Minute
@@ -53,6 +60,14 @@ type containRequest struct {
 	UID         int         `json:"uid"`
 }
 
+// appliedRequest is one <id>.applied record: the runs a request targets, those this runner did not hold, or why it
+// was refused.
+type appliedRequest struct {
+	Runs    []uuid.UUID `json:"runs,omitempty"`
+	Unknown []uuid.UUID `json:"unknown,omitempty"`
+	Error   string      `json:"error,omitempty"`
+}
+
 // containReceipt is one request's answer: each targeted run's outcome, or why the request could not be read.
 type containReceipt struct {
 	Runs  map[uuid.UUID]string `json:"runs,omitempty"`
@@ -65,7 +80,11 @@ type latchState struct {
 	// RequireFresh, which only marks the next session fresh, so its STATE page carries the latch before READY (a
 	// resume after a link blip would send none).
 	onLatch func()
-	// waits are the requests applied and not yet answered: their receipts are written after the next CheckLapses.
+	// notify is a latch the connection has not yet been told of. It is cleared only once the latch is saved and
+	// onLatch is called, so a failed save or a pass with no onLatch yet keeps it for the next pass.
+	notify bool
+	// waits are this pass's applied requests, read back from their .applied records: their receipts are written after
+	// this pass's CheckLapses.
 	waits []containWait
 	// leaseLogged is each latched run whose dropped lease was logged.
 	leaseLogged map[uuid.UUID]bool
@@ -117,49 +136,79 @@ func (m *Manager) dropLatchedLease(ctx context.Context, l runnerwire.Lease) bool
 	return true
 }
 
-// applyContainRequests latches the runs each inbox request names, saves the latch, then deletes the request; its
-// receipt waits for the next CheckLapses. A request that cannot be read is refused, logged and answered with why.
+// applyContainRequests latches the runs each inbox request names, saves the latch, records the request's receipt
+// work durably, then deletes the request; its receipt waits for the next CheckLapses. A request that cannot be read
+// is refused, logged and answered with why. A pass also tells the connection of any latch not yet told.
 func (m *Manager) applyContainRequests(ctx context.Context) {
-	reqs := m.readContainInbox(ctx)
-	if len(reqs) == 0 {
-		return
-	}
+	reqs, applied := m.readContainInbox(ctx)
 	m.mu.Lock()
-	latched := false
-	var waits []containWait
+	var fresh []containWait
 	for _, q := range reqs {
 		w := containWait{id: q.id, err: q.err, unknown: map[uuid.UUID]bool{}}
 		if q.err == "" {
 			var got bool
 			w.runs, got = m.latchRuns(q.req, w.unknown)
-			latched = latched || got
+			m.latch.notify = m.latch.notify || got
 		}
-		waits = append(waits, w)
+		fresh = append(fresh, w)
 	}
 	var err error
-	if latched {
-		err = m.save()
-	} else {
+	if len(fresh) > 0 || m.latch.notify {
 		err = m.ensureDurable()
 	}
+	var cb func()
+	if err == nil && m.latch.notify && m.latch.onLatch != nil {
+		cb, m.latch.notify = m.latch.onLatch, false
+	}
+	m.latch.waits = applied
+	m.mu.Unlock()
 	if err != nil {
-		// The latch stays in memory, so CheckLapses still stops the proxies; the requests stay for the next pass.
-		m.mu.Unlock()
+		// The latch stays in memory, so CheckLapses still stops the proxies; the requests and the notification stay
+		// for the next pass.
 		slog.ErrorContext(ctx, "runner could not save a local containment; it retries next tick", "err", err)
 		return
 	}
-	m.latch.waits = append(m.latch.waits, waits...)
-	notify := latched && m.latch.onLatch != nil
-	cb := m.latch.onLatch
-	m.mu.Unlock()
-	for _, q := range reqs {
-		if err := m.root.Remove(containInbox + "/" + q.id.String() + containReqSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.WarnContext(ctx, "runner could not remove an applied containment request", "request", q.id, "err", err)
+	for _, w := range fresh {
+		if err := m.writeApplied(w); err != nil {
+			// The request stays and is applied again next pass; its latch is already saved.
+			slog.WarnContext(ctx, "runner could not record an applied containment request; it retries next tick", "request", w.id, "err", err)
+			continue
 		}
+		if err := m.root.Remove(containInbox + "/" + w.id.String() + containReqSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.WarnContext(ctx, "runner could not remove an applied containment request", "request", w.id, "err", err)
+		}
+		m.mu.Lock()
+		m.latch.waits = append(m.latch.waits, w)
+		m.mu.Unlock()
 	}
-	if notify {
+	if cb != nil {
 		cb()
 	}
+}
+
+// writeApplied writes w's receipt work as <id>.applied: under a temporary name, synced, renamed into place, and the
+// inbox synced, so the request it replaces is removed only once the record is durable.
+func (m *Manager) writeApplied(w containWait) error {
+	rec := appliedRequest{Runs: w.runs, Error: w.err}
+	for _, id := range w.runs {
+		if w.unknown[id] {
+			rec.Unknown = append(rec.Unknown, id)
+		}
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	name := containInbox + "/" + w.id.String() + containApplied
+	if err := m.writeInboxFile(name, b); err != nil {
+		return err
+	}
+	dir, err := m.root.Open(containInbox)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // latchRuns sets the latch on each run req names (every non-retired run for all) that has none, and answers the runs
@@ -187,6 +236,7 @@ func (m *Manager) latchRuns(req containRequest, unknown map[uuid.UUID]bool) (ids
 		}
 		r.LocalContain = &runnerwire.LocalContain{At: req.RequestedAt.UTC(), Scope: scope, UID: req.UID}
 		m.state.Runs[id] = r
+		m.dirty = true
 		latched = true
 	}
 	return ids, latched
@@ -198,33 +248,45 @@ type inboxRequest struct {
 	err string
 }
 
-// readContainInbox reads every request in the inbox through the offline root. The inbox must be a private directory,
-// and each request a regular 0600 file named <uuid>.req, never a symlink; anything else is refused and logged, and a
-// refused request named <uuid>.req is answered with why and removed.
-func (m *Manager) readContainInbox(ctx context.Context) []inboxRequest {
+// readContainInbox reads every request and every applied record in the inbox through the offline root. The inbox must
+// be a private directory, and each file a regular 0600 file named <uuid>.req or <uuid>.applied, never a symlink;
+// anything else is refused and logged, and a refused request named <uuid>.req is answered with why and removed. A
+// request whose applied record exists was applied already: it is removed, not applied again.
+func (m *Manager) readContainInbox(ctx context.Context) ([]inboxRequest, []containWait) {
 	st, err := m.root.Lstat(containInbox)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err == nil && (!st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0077 != 0) {
 		err = errors.New("it is not a private directory")
 	}
 	if err != nil {
 		m.logRetry(ctx, slog.LevelError, "runner refuses its containment inbox", err)
-		return nil
+		return nil, nil
 	}
 	dir, err := m.root.Open(containInbox)
 	if err != nil {
 		m.logRetry(ctx, slog.LevelError, "runner could not read its containment inbox", err)
-		return nil
+		return nil, nil
 	}
 	names, err := dir.Readdirnames(-1)
 	dir.Close()
 	if err != nil {
 		m.logRetry(ctx, slog.LevelError, "runner could not read its containment inbox", err)
-		return nil
+		return nil, nil
 	}
 	var out []inboxRequest
+	var applied []containWait
+	done := map[uuid.UUID]bool{}
+	for _, name := range names {
+		if base, ok := strings.CutSuffix(name, containApplied); ok {
+			if id, perr := uuid.Parse(base); perr == nil && id.String() == base {
+				applied = append(applied, m.readApplied(ctx, id, name))
+				done[id] = true
+			}
+			continue
+		}
+	}
 	for _, name := range names {
 		if base, ok := strings.CutSuffix(name, containDone); ok {
 			m.pruneReceipt(base, name)
@@ -239,6 +301,11 @@ func (m *Manager) readContainInbox(ctx context.Context) []inboxRequest {
 		if !ok || perr != nil || id.String() != base {
 			continue // a request still being written (contain renames it into place), or not one of ours
 		}
+		if done[id] {
+			// Its receipt work was recorded before a restart or a failed remove ended the last pass.
+			_ = m.root.Remove(containInbox + "/" + name)
+			continue
+		}
 		q := inboxRequest{id: id}
 		if q.req, err = m.readContainRequest(name); err != nil {
 			slog.ErrorContext(ctx, "runner refuses a containment request", "request", id, "err", err)
@@ -246,27 +313,38 @@ func (m *Manager) readContainInbox(ctx context.Context) []inboxRequest {
 		}
 		out = append(out, q)
 	}
-	return out
+	return out, applied
+}
+
+// readApplied reads one applied record back as the receipt work it holds; one that cannot be read is answered with
+// why.
+func (m *Manager) readApplied(ctx context.Context, id uuid.UUID, name string) containWait {
+	w := containWait{id: id, unknown: map[uuid.UUID]bool{}}
+	var rec appliedRequest
+	f, err := m.openInboxFile(name)
+	if err == nil {
+		err = json.NewDecoder(io.LimitReader(f, appliedLimit)).Decode(&rec)
+		f.Close()
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "runner could not read an applied containment request", "request", id, "err", err)
+		w.err = "the applied request could not be read: " + err.Error()
+		return w
+	}
+	w.runs, w.err = rec.Runs, rec.Error
+	for _, u := range rec.Unknown {
+		w.unknown[u] = true
+	}
+	return w
 }
 
 func (m *Manager) readContainRequest(name string) (containRequest, error) {
 	var req containRequest
-	path := containInbox + "/" + name
-	link, err := m.root.Lstat(path)
-	if err != nil {
-		return req, err
-	}
-	if link.Mode()&os.ModeSymlink != 0 || !link.Mode().IsRegular() || link.Mode().Perm() != 0600 {
-		return req, errors.New("the request is not a regular 0600 file")
-	}
-	f, err := m.root.Open(path)
+	f, err := m.openInboxFile(name)
 	if err != nil {
 		return req, err
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || !os.SameFile(st, link) {
-		return req, errors.New("the request changed while it was read")
-	}
 	if err := json.NewDecoder(io.LimitReader(f, containReqLimit)).Decode(&req); err != nil {
 		return req, errors.New("the request is not valid JSON")
 	}
@@ -274,6 +352,27 @@ func (m *Manager) readContainRequest(name string) (containRequest, error) {
 		return req, errors.New("the request names neither runs nor all, or both")
 	}
 	return req, nil
+}
+
+// openInboxFile opens an inbox file that must be a regular 0600 file, never a symlink.
+func (m *Manager) openInboxFile(name string) (*os.File, error) {
+	path := containInbox + "/" + name
+	link, err := m.root.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if link.Mode()&os.ModeSymlink != 0 || !link.Mode().IsRegular() || link.Mode().Perm() != 0600 {
+		return nil, errors.New("the request is not a regular 0600 file")
+	}
+	f, err := m.root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !os.SameFile(st, link) {
+		f.Close()
+		return nil, errors.New("the request changed while it was read")
+	}
+	return f, nil
 }
 
 // pruneTmp removes a request or receipt left half-written (its writer died before the rename) once it is
@@ -296,7 +395,8 @@ func (m *Manager) pruneReceipt(base, name string) {
 
 // writeContainReceipts answers each applied request with each run's outcome after lapses, the CheckLapses result of
 // this tick: stopped once the proxy's stop is confirmed, pending while the run is held containment-pending, or the
-// containment error. A receipt that cannot be written is retried next tick.
+// containment error. A written receipt removes its applied record; one that cannot be written keeps it, so the
+// receipt is retried next tick, across a restart too.
 func (m *Manager) writeContainReceipts(lapses error) {
 	m.mu.Lock()
 	waits := m.latch.waits
@@ -313,17 +413,14 @@ func (m *Manager) writeContainReceipts(lapses error) {
 		}
 	}
 	m.mu.Unlock()
-	var retry []containWait
 	for i, w := range waits {
 		if err := m.writeReceipt(w.id, receipts[i]); err != nil {
 			slog.Warn("runner could not write a containment receipt; it retries next tick", "request", w.id, "err", err)
-			retry = append(retry, w)
+			continue
 		}
-	}
-	if len(retry) > 0 {
-		m.mu.Lock()
-		m.latch.waits = append(retry, m.latch.waits...)
-		m.mu.Unlock()
+		if err := m.root.Remove(containInbox + "/" + w.id.String() + containApplied); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("runner could not remove an answered containment request", "request", w.id, "err", err)
+		}
 	}
 }
 
@@ -356,7 +453,12 @@ func (m *Manager) writeReceipt(id uuid.UUID, rc containReceipt) error {
 	if err != nil {
 		return err
 	}
-	tmp := containInbox + "/" + id.String() + ".done.tmp"
+	return m.writeInboxFile(containInbox+"/"+id.String()+containDone, b)
+}
+
+// writeInboxFile writes b to name as a private file: under name.tmp, synced, then renamed into place.
+func (m *Manager) writeInboxFile(name string, b []byte) error {
+	tmp := name + containTmp
 	_ = m.root.Remove(tmp)
 	f, err := m.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -366,5 +468,5 @@ func (m *Manager) writeReceipt(id uuid.UUID, rc containReceipt) error {
 	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return m.root.Rename(tmp, containInbox+"/"+id.String()+containDone)
+	return m.root.Rename(tmp, name)
 }

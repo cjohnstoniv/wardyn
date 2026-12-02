@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,7 +24,7 @@ const (
 	outageWindowKeep       = 30 * 24 * time.Hour
 	outageWindowPruneEach  = time.Hour
 	runnerLinkWriteTimeout = 5 * time.Second
-	// outageWindowUpkeepTimeout bounds one pass's heal and prune.
+	// outageWindowUpkeepTimeout bounds one upkeep pass's heal and prune, which run beside the heartbeat, not in it.
 	outageWindowUpkeepTimeout = 30 * time.Second
 	// serverOutageGroupMin is how many of the server's own runs a no-renewals or mass-lapse census must count before
 	// it opens a server_outage window: one run's dead proxy is not an outage of the server, and must not cover its own
@@ -31,61 +33,76 @@ const (
 )
 
 // runCPHeartbeat beats for this replica until ctx ends, so that a gap no replica filled is recorded as a cp_outage
-// window (#4082). It beats once at start and then on every tick. It also closes runner-link windows that will never
-// close by themselves, and prunes old windows once an hour.
+// window (#4082). It beats once at start and then on every tick. After a beat it also closes runner-link windows that
+// will never close by themselves, and prunes old windows once an hour. That upkeep runs on its own goroutine, one pass
+// at a time and bounded: a slow heal or prune never delays a beat, so it cannot read as this replica's own outage.
 func (s *Server) runCPHeartbeat(ctx context.Context) {
 	ow, ok := s.cfg.Store.(store.OutageWindows)
 	if !ok {
 		return
 	}
-	failing := false
-	var lastPrune time.Time
-	pass := func() {
-		err := func() error {
-			beatCtx, cancel := context.WithTimeout(ctx, cpHeartbeatEvery)
-			w, err := ow.BeatControlPlane(beatCtx, store.ControlPlaneGapOver)
-			cancel()
-			if err != nil {
-				return err
-			}
-			if w != nil && w.EndedAt != nil {
-				slog.InfoContext(ctx, "wardynd: recorded a control-plane outage window", slog.Time("started_at", w.StartedAt),
-					slog.Time("ended_at", *w.EndedAt), slog.Duration("gap", w.EndedAt.Sub(w.StartedAt)))
-			}
-			// A heal or prune that waits must not hold up the next beat for long: past 30 s that is a gap of its own.
-			upkeepCtx, cancel := context.WithTimeout(ctx, outageWindowUpkeepTimeout)
-			defer cancel()
-			if _, err := ow.HealRunnerLinkWindows(upkeepCtx); err != nil {
-				return err
-			}
-			if time.Since(lastPrune) >= outageWindowPruneEach {
-				if _, err := ow.PruneOutageWindows(upkeepCtx, outageWindowKeep); err != nil {
-					return err
-				}
-				lastPrune = time.Now()
-			}
-			return nil
-		}()
-		switch {
-		case err != nil && ctx.Err() != nil:
-		case err != nil && !failing:
-			failing = true
-			slog.WarnContext(ctx, "wardynd: the control-plane heartbeat failed; it is retried every tick and not logged again until it succeeds", slog.Any("err", err))
-		case err == nil:
-			failing = false
-		}
-	}
-	pass()
 	t := time.NewTicker(cpHeartbeatEvery)
 	defer t.Stop()
+	var upkeep sync.WaitGroup
+	defer upkeep.Wait()
+	var upkeepBusy atomic.Bool
+	// lastPrune and upkeepFailing belong to the upkeep goroutine; upkeepBusy orders one pass before the next.
+	var lastPrune time.Time
+	beatFailing, upkeepFailing := false, false
 	for {
+		beatCtx, cancel := context.WithTimeout(ctx, cpHeartbeatEvery)
+		w, err := ow.BeatControlPlane(beatCtx, store.ControlPlaneGapOver)
+		cancel()
+		switch {
+		case err != nil && ctx.Err() != nil:
+		case err != nil && !beatFailing:
+			beatFailing = true
+			slog.WarnContext(ctx, "wardynd: the control-plane heartbeat failed; it is retried every tick and not logged again until it succeeds", slog.Any("err", err))
+		case err == nil:
+			beatFailing = false
+		}
+		if err == nil && w != nil && w.EndedAt != nil {
+			slog.InfoContext(ctx, "wardynd: recorded a control-plane outage window", slog.Time("started_at", w.StartedAt),
+				slog.Time("ended_at", *w.EndedAt), slog.Duration("gap", w.EndedAt.Sub(w.StartedAt)))
+		}
+		if err == nil && upkeepBusy.CompareAndSwap(false, true) {
+			upkeep.Add(1)
+			go func() {
+				defer upkeep.Done()
+				defer upkeepBusy.Store(false)
+				err := outageWindowUpkeep(ctx, ow, &lastPrune)
+				switch {
+				case err != nil && ctx.Err() != nil:
+				case err != nil && !upkeepFailing:
+					upkeepFailing = true
+					slog.WarnContext(ctx, "wardynd: outage-window upkeep failed; it is retried after a later beat and not logged again until it succeeds", slog.Any("err", err))
+				case err == nil:
+					upkeepFailing = false
+				}
+			}()
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pass()
 		}
 	}
+}
+
+// outageWindowUpkeep heals runner-link windows and, once an hour, prunes old windows, within outageWindowUpkeepTimeout.
+func outageWindowUpkeep(ctx context.Context, ow store.OutageWindows, lastPrune *time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, outageWindowUpkeepTimeout)
+	defer cancel()
+	if _, err := ow.HealRunnerLinkWindows(ctx); err != nil {
+		return err
+	}
+	if time.Since(*lastPrune) >= outageWindowPruneEach {
+		if _, err := ow.PruneOutageWindows(ctx, outageWindowKeep); err != nil {
+			return err
+		}
+		*lastPrune = time.Now()
+	}
+	return nil
 }
 
 // runnerAdmissibleNow says whether this server would admit runner id now: claimed (the test the hub's

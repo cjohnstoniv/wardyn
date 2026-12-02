@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- `wardyn-runnerd contain`: a latch whose first save failed still makes the runner's next session fresh once a later save succeeds, so the organisation learns of it from that session's STATE page. A request serve has applied keeps its receipt owed, with the runs it targeted, in `<id>.applied` until the receipt is written, so a serve restart in between still answers it. See [Break-glass](docs/runner-offline.md#break-glass-contain-a-run-on-its-runner-host).
+- The control-plane heartbeat no longer waits for its outage-window upkeep. The heal and prune run beside it, one pass at a time within 30 seconds, so a slow pass on a healthy replica is no longer recorded as a `cp_outage` window; a real gap between beats still is.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on
