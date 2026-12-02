@@ -11,6 +11,20 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- `features.guest_kernel_sensor`, off by default: a Linux VM on a Docker runner can run a kernel sensor inside its guest. The guest's process starts, connections and sensitive-path writes become `kernel.guest.*` audit rows on the run, sent through the run's proxy. The guest image must carry the sensor, and the reference image's Dockerfile adds it ([Kernel sensor in a VM guest](docs/operations/vm-guest-sensor.md)).
+
+### Changed
+
+- Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
+- Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
+
+### Before you upgrade
+
+- A rule keyed on `kernel.sensor.bypass` reasons sees three new values, on VM runs that had no row before.
+- To use the in-guest sensor, upgrade the runner and its proxy image to this release, rebuild the Linux VM guest image, then turn on `features.guest_kernel_sensor`. An older runner or proxy image starts the run without the sensor and records why. To stop it, turn the switch off.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

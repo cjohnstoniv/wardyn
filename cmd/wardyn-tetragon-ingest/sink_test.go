@@ -76,7 +76,7 @@ func TestEventSink_RefreshesTokenOn401(t *testing.T) {
 		return current, nil
 	}
 
-	sink := newEventSinkWithSource(srv.URL, tokenSource, 16, 8, 50*time.Millisecond, srv.Client())
+	sink := newEventSinkWithSource(srv.URL+hostIngestPath, tokenSource, 16, 8, 50*time.Millisecond, srv.Client())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -209,7 +209,7 @@ func TestEventSink_Persistent401Drops(t *testing.T) {
 		refreshes++
 		return "never-valid", nil
 	}
-	sink := newEventSinkWithSource(srv.URL, src, 16, 8, 50*time.Millisecond, srv.Client())
+	sink := newEventSinkWithSource(srv.URL+hostIngestPath, src, 16, 8, 50*time.Millisecond, srv.Client())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -244,7 +244,7 @@ func TestEventSink_ConcurrentEmitDuringCloseNoPanic(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	src := func() (string, error) { return "tok", nil }
-	sink := newEventSinkWithSource(srv.URL, src, 4, 2, time.Millisecond, srv.Client())
+	sink := newEventSinkWithSource(srv.URL+hostIngestPath, src, 4, 2, time.Millisecond, srv.Client())
 
 	var wg sync.WaitGroup
 	for i := 0; i < 32; i++ {

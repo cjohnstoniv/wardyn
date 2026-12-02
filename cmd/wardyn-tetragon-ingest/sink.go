@@ -164,6 +164,8 @@ type eventSink struct {
 	observedByKind map[string]uint64
 	batchSize      int
 	flushIval      time.Duration
+	// onAccepted, when set, sees each batch the control plane answered with a 2xx (guest mode's ready file).
+	onAccepted func(batch []types.AuditEvent)
 
 	wg     sync.WaitGroup
 	mu     sync.Mutex
@@ -181,7 +183,7 @@ type eventSink struct {
 // than retried forever (it does NOT "recover").
 func newEventSink(controlPlaneURL, token string, bufferSize, batchSize int, flushIval time.Duration, client *http.Client) *eventSink {
 	src := func() (string, error) { return tokenFromEnv(token) }
-	return newEventSinkWithSource(controlPlaneURL, src, bufferSize, batchSize, flushIval, client)
+	return newEventSinkWithSource(strings.TrimRight(controlPlaneURL, "/")+hostIngestPath, src, bufferSize, batchSize, flushIval, client)
 }
 
 // tokenFromEnv resolves the host-sensor bearer token from its configured source,
@@ -209,10 +211,13 @@ func tokenFromEnv(fallback string) (string, error) {
 	return "", fmt.Errorf("no token from WARDYN_GROUNDTRUTH_TOKEN_FILE or WARDYN_GROUNDTRUTH_TOKEN")
 }
 
-// newEventSinkWithSource builds a sink whose bearer token is fetched from src.
+// hostIngestPath is the control plane's host ground-truth door, appended to its base URL by the host path.
+const hostIngestPath = "/api/v1/internal/groundtruth"
+
+// newEventSinkWithSource builds a sink that posts to endpoint, a full URL, with a bearer token fetched from src.
 // src is invoked once at construction to seed the cached token, and again on a
 // 401 to obtain a refreshed/re-minted token before retrying the POST once.
-func newEventSinkWithSource(controlPlaneURL string, src tokenSource, bufferSize, batchSize int, flushIval time.Duration, client *http.Client) *eventSink {
+func newEventSinkWithSource(endpoint string, src tokenSource, bufferSize, batchSize int, flushIval time.Duration, client *http.Client) *eventSink {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -226,7 +231,7 @@ func newEventSinkWithSource(controlPlaneURL string, src tokenSource, bufferSize,
 		src = func() (string, error) { return "", nil }
 	}
 	s := &eventSink{
-		endpoint:       strings.TrimRight(controlPlaneURL, "/") + "/api/v1/internal/groundtruth",
+		endpoint:       endpoint,
 		tokSrc:         src,
 		client:         client,
 		ch:             make(chan types.AuditEvent, bufferSize),
@@ -388,6 +393,9 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			return
 		default:
 			s.posted.Add(uint64(len(batch)))
+			if s.onAccepted != nil {
+				s.onAccepted(batch)
+			}
 			return
 		}
 	}

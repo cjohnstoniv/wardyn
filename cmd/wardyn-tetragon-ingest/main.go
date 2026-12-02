@@ -105,8 +105,10 @@ func run() error {
 		statsFlag       = cliutil.FlagDuration("stats", "WARDYN_GROUNDTRUTH_STATS", 60*time.Second, "how often to log throughput/drop stats")
 		bufferSize      = flagIntEnv("buffer", "WARDYN_GROUNDTRUTH_BUFFER", 4096, "event buffer size before backpressure drops")
 		batchSize       = flagIntEnv("batch", "WARDYN_GROUNDTRUTH_BATCH", 64, "max events per POST batch")
-		source          = flagEnv("source", "WARDYN_GROUNDTRUTH_SOURCE", "docker", "where container->run correlation comes from: docker (the Compose sidecar, default) or k8s (a Kubernetes DaemonSet; events carry their pod)")
+		source          = flagEnv("source", "WARDYN_GROUNDTRUTH_SOURCE", "docker", "where container->run correlation comes from: docker (the Compose sidecar, default), k8s (a Kubernetes DaemonSet; events carry their pod) or guest (inside a Linux VM guest, where every event is the run's own)")
 		k8sNamespaces   = flagEnv("k8s-namespaces", "WARDYN_GROUNDTRUTH_K8S_NAMESPACES", "", "k8s source: comma-separated namespaces Wardyn runs agent pods in; events from any other namespace stay unmapped")
+		guestEndpoint   = flagEnv("guest-endpoint", "WARDYN_GROUNDTRUTH_GUEST_ENDPOINT", "", "guest source: the run proxy's route, http://<host>:<port>/wardyn/v1/guest-sensor; REQUIRED with -source guest")
+		guestReadyFile  = flagEnv("guest-ready-file", "WARDYN_GROUNDTRUTH_GUEST_READY_FILE", "", "guest source: a file written once, after the control plane accepts the start probe")
 		nodeName        = flagEnv("node-name", "WARDYN_NODE_NAME", "", "k8s source: this sensor's node (downward API spec.nodeName); carried on the heartbeat and on events whose export line has no node_name")
 	)
 	flag.Parse()
@@ -115,6 +117,14 @@ func run() error {
 		os.Exit(2)
 	}
 
+	guest := strings.TrimSpace(*source) == guestSource
+	if guest {
+		if err := checkGuestFlags(*guestEndpoint, *token, *blindRuns, *k8sNamespaces); err != nil {
+			fmt.Fprintln(os.Stderr, "wardyn-tetragon-ingest:", err)
+			os.Exit(2)
+		}
+		return runGuest(*exportPath, *guestEndpoint, *guestReadyFile, *heartbeatFlag, *statsFlag, *bufferSize, *batchSize, *nodeName)
+	}
 	if err := checkBootTokenSource(*token); err != nil {
 		return err
 	}
@@ -335,7 +345,14 @@ func handleReadChunk(ctx context.Context, path string, chunk []byte, err error, 
 // mapped events. It re-opens the file on truncation/rotation and waits for it to
 // appear if it does not exist yet (Tetragon may start after this sidecar).
 func tailExport(ctx context.Context, path string, mapper mapLiner, sink *eventSink) {
+	tailExportFrom(ctx, path, mapper, sink, false)
+}
+
+// tailExportFrom is tailExport, with fromStart making the first open read the file from its start. The guest's
+// export is a new file on a per-boot tmpfs, so there is no history to skip and its first lines must not be lost.
+func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eventSink, fromStart bool) {
 	var (
+		opened bool // the file has been opened once
 		f      *os.File
 		reader *bufio.Reader
 		// pending holds the bytes of a line not yet '\n'-terminated. ReadBytes
@@ -413,12 +430,13 @@ func tailExport(ctx context.Context, path string, mapper mapLiner, sink *eventSi
 			)
 			openFailStreak = 0
 		}
-		if seekEnd {
+		if seekEnd && !(fromStart && !opened) {
 			_, _ = nf.Seek(0, io.SeekEnd)
 		} else {
 			_, _ = nf.Seek(0, io.SeekStart)
 		}
 		f = nf
+		opened = true
 		reader = bufio.NewReader(f)
 		return true
 	}

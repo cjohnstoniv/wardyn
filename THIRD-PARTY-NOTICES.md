@@ -341,3 +341,8 @@ The agent container images apt-install `asciinema` (GPL-3.0), which `wardyn-rec`
 executes as a subprocess and never links. Publishing those images nonetheless
 conveys that binary; see `deploy/images/THIRD-PARTY-GPL.md` for the corresponding
 source offer covering it and every other GPL/LGPL package in the base images.
+
+The reference Linux VM guest image (`deploy/images/vm-linux`, not published) copies Tetragon v1.7.1
+unmodified when you build it: the binary under Apache-2.0, the BPF objects under the terms in Tetragon's
+`bpf/COPYING`. The licence texts and the source link are in the built image at
+`/usr/share/doc/wardyn-sensor/tetragon/`. Whoever publishes an image built from it conveys Tetragon.

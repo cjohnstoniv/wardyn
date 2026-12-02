@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/cjohnstoniv/wardyn/internal/version"
 	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
@@ -62,7 +64,8 @@ func run(port, out string) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	srv := &guestagent.Server{Version: version.String(), Cred: cred, Home: guestagent.AgentHome, OutDir: out, CADir: guestagent.CADir, SystemRoots: guestagent.SystemRoots, Mount: guestagent.MountVirtiofs, MarkerDir: "/run",
-		Swaps:       "/proc/swaps",
+		Swaps:  "/proc/swaps",
+		RunDir: "/run", MountSensorTmpfs: guestagent.MountSensorTmpfs, Statfs: unix.Statfs,
 		SignInStore: func(off bool) error { return guestagent.MountSignInStore(guestagent.AgentHome, off) }}
 	h, err := srv.Handler()
 	if err != nil {
