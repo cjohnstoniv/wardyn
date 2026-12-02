@@ -61,6 +61,28 @@ func TestPlacementDemand_InputsSkipExecLessClass(t *testing.T) {
 	}
 }
 
+// A launch that names no class gets the organisation's default, so a candidate is held to that class's runtime and not to
+// the strongest it offers: krun at CC3 does not refuse a run that was never going to be at CC3. With no default the
+// strongest class still decides.
+func TestPlacementDemand_InputsJudgeTheDefaultedClass(t *testing.T) {
+	krun := target("krun", false, true, 1000, 1024, types.CC1, types.CC3)
+	krun.facts.StagesInputs = true
+	krun.facts.ExecLessClasses = []types.ConfinementClass{types.CC3}
+	d := demand(types.CC1, "", 0, 0)
+	d.inputs = true
+	if got, reason := eligibleTargets([]poolTarget{krun}, d); len(got) != 0 || reason != placement.ReasonPlacementCapability {
+		t.Errorf("no org default: eligible %v (%q), want none (the default is CC3, exec-less)", ids(got), reason)
+	}
+	d.orgBarrier = types.CC1
+	if got, _ := eligibleTargets([]poolTarget{krun}, d); len(got) != 1 {
+		t.Errorf("org default CC1: eligible %v, want the runtime that has an exec at CC1", ids(got))
+	}
+	d.orgBarrier = types.CC3
+	if got, _ := eligibleTargets([]poolTarget{krun}, d); len(got) != 0 {
+		t.Errorf("org default CC3: eligible %v, want none", ids(got))
+	}
+}
+
 func TestRunnerExecution_StageInputsRidesOnlyTheExecGeneration(t *testing.T) {
 	e := runnerExecution{operation: "exec"}
 	if got := e.stageInputs(); got.operation != "stage_inputs" {

@@ -171,16 +171,24 @@ func (s *Server) stagesOnItsSubstrate(ctx context.Context, run types.AgentRun, r
 }
 
 // inputsExecLess reports whether the run's runtime is exec-less (krun): its container is the agent, so nothing can
-// be staged beside it. It reads the same label byoiExecLessRefused does; for a run on a registered runner, the classes the
-// runner advertised as exec-less. A
-// capability read that fails answers true: where the runtime cannot be established, nothing is staged.
+// be staged beside it. For a run on a registered runner it reads the classes that runner advertised as exec-less; for a
+// run on a local substrate it reads the facts of the one executor the run is bound to (the substrate placement named, or
+// the one its class routes to), never the deployment's aggregate, whose first answer for a class can be another
+// substrate's. A lookup that fails answers true: where the runtime cannot be established, nothing is staged.
 func (s *Server) inputsExecLess(ctx context.Context, run types.AgentRun) bool {
 	if run.RunnerID != nil {
 		facts, known := s.runnerFacts(*run.RunnerID)
 		return !known || slices.Contains(facts.ExecLessClasses, run.ConfinementClass)
 	}
-	caps, err := s.runCapabilities(ctx, run)
-	return err != nil || strings.HasPrefix(caps.Resolved[run.ConfinementClass], runner.ExecLessRuntimePrefix)
+	name := run.InputSubstrate
+	if name == "" {
+		var err error
+		if name, err = s.substrateName(ctx, run.RunnerPoolExecutor, run.ConfinementClass); err != nil {
+			return true
+		}
+	}
+	facts, known := s.executorFacts(ctx, name)
+	return !known || slices.Contains(facts.ExecLessClasses, run.ConfinementClass)
 }
 
 // stageInputsCall stages through the wired runner's own call when it has one (the orchestrator's, which forwards a

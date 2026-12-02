@@ -96,6 +96,56 @@ func TestRunInputs_ExecLessRuntimeRefusedAtCreateAndStaging(t *testing.T) {
 	}
 }
 
+// twoExecutors is a deployment with two local executors that disagree about exec at one class. Each answers for itself; the
+// aggregate capabilities (fakeRunner.capsResolved) answer for neither.
+type twoExecutors struct {
+	*stageRunner
+	byExec map[string]runner.TargetFacts
+}
+
+func (r *twoExecutors) RunnerFacts(string) (runner.TargetFacts, bool) {
+	return runner.TargetFacts{}, false
+}
+func (r *twoExecutors) ExecutorFacts(_ context.Context, name string) (runner.TargetFacts, bool) {
+	f, ok := r.byExec[name]
+	return f, ok
+}
+func (r *twoExecutors) SubstrateNameFor(_ context.Context, executor string, _ types.ConfinementClass) (string, error) {
+	return executor, nil
+}
+
+// Staging asks the executor the run is bound to, not the deployment's first answer for the class: with docker holding an
+// exec and k8s not at one class, a run pinned to either is judged on its own executor, whatever the aggregate says.
+func TestStageRunInputs_PinnedExecutorJudgedOnItsOwnFacts(t *testing.T) {
+	for _, tc := range []struct {
+		pinned    string
+		aggregate string // what the deployment's first-substrate-wins label says for the class
+		wantStage bool
+	}{
+		{"docker", "oci/krun", true},
+		{"k8s", "oci/runsc", false},
+	} {
+		t.Run(tc.pinned, func(t *testing.T) {
+			e := newInputsEnv(t, true)
+			e.sr.exitingRunner.fakeRunner.capsResolved = map[types.ConfinementClass]string{types.CC2: tc.aggregate}
+			tw := &twoExecutors{stageRunner: e.sr, byExec: map[string]runner.TargetFacts{
+				"docker": {StagesInputs: true},
+				"k8s":    {StagesInputs: true, ExecLessClasses: []types.ConfinementClass{types.CC2}},
+			}}
+			tw.refSubstrate = tc.pinned
+			e.srv.cfg.Runner = tw
+			run := e.seeded("tester", types.RunRunning, "x")
+			run.RunnerPoolExecutor, run.InputSubstrate = tc.pinned, tc.pinned
+			if got := e.stage(run); got != tc.wantStage {
+				t.Fatalf("staging on %s = %v, want %v", tc.pinned, got, tc.wantStage)
+			}
+			if streamed := strings.Contains(strings.Join(e.sr.calls(), ","), "stream"); streamed != tc.wantStage {
+				t.Errorf("calls = %v: exec'd = %v, want %v", e.sr.calls(), streamed, tc.wantStage)
+			}
+		})
+	}
+}
+
 // A pool places a run with inputs on the member that stages them at a runtime with an exec, through create and preflight,
 // and answers placement_capability when no member does.
 func TestPlacement_MixedCapPoolPicksTheCapableMember(t *testing.T) {
