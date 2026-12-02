@@ -339,13 +339,12 @@ func TestStageRunInputs_RefusesWhenTheSandboxIsOnAnotherSubstrate(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newInputsEnv(t, true)
-			run := e.seeded("tester", types.RunPending, "x")
+			run := e.seeded("tester", types.RunRunning, "x") // staging ends a run that is RUNNING
 			run.InputCount = 0
 			if !e.srv.runInputsPlaceable(context.Background(), &run) {
 				t.Fatal("the pre-claim screen refused a Docker run")
 			}
 			set(e.sr) // the capability cache changed between the screen and the create
-			run.State = types.RunRunning
 			if e.stage(run) {
 				t.Fatal("staging went on for a sandbox on another substrate")
 			}
