@@ -4,8 +4,10 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -261,6 +263,75 @@ func auditDocTopFields(cell string) []string {
 	return out
 }
 
+// structJSONSelfTest is a struct of every field form the scan reads, as source; structJSONSelfTestRow is the same
+// struct as a real type, so the keys the scan reads can be held to what encoding/json writes for it.
+var structJSONSelfTest = "struct {\n" +
+	"\tTagged string `json:\"tagged\"`\n" +
+	"\tUntagged string\n" +
+	"\tOmitOnly string `json:\",omitempty\"`\n" +
+	"\tNamed string `json:\"named,omitempty\"`\n" +
+	"\tDash string `json:\"-\"`\n" +
+	"\thidden string `json:\"hidden\"`\n" +
+	"\tplain string\n" +
+	"\tA, B string\n" +
+	"}"
+
+type structJSONSelfTestRow struct {
+	Tagged   string `json:"tagged"`
+	Untagged string
+	OmitOnly string `json:",omitempty"`
+	Named    string `json:"named,omitempty"`
+	Dash     string `json:"-"`
+	hidden   string //nolint:unused // unexported: encoding/json skips it, tagged or not (vet refuses the tag on a real field)
+	plain    string //nolint:unused // likewise
+	A, B     string
+}
+
+// TestStructJSONKeysMirrorsEncodingJSON holds structJSONKeys to the keys encoding/json writes: a tag's name, else the Go name (an untagged field, or a tag
+// of options only), nothing for "-" or an unexported field; and it refuses what it cannot read (an embedded field).
+func TestStructJSONKeysMirrorsEncodingJSON(t *testing.T) {
+	parse := func(src string) *ast.StructType {
+		t.Helper()
+		e, err := parser.ParseExpr(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.(*ast.StructType)
+	}
+	got, problem := structJSONKeys(parse(structJSONSelfTest))
+	if problem != "" {
+		t.Fatalf("the self-test struct is refused: %s", problem)
+	}
+	b, err := json.Marshal(structJSONSelfTestRow{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written map[string]json.RawMessage
+	if err := json.Unmarshal(b, &written); err != nil {
+		t.Fatal(err)
+	}
+	// Named is omitempty and empty, so the written row lacks it; the scan still reads it, as the row can write it.
+	want := []string{"tagged", "Untagged", "OmitOnly", "named", "A", "B"}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("structJSONKeys = %v, want %v", got, want)
+	}
+	for k := range written {
+		if !slices.Contains(got, k) {
+			t.Errorf("encoding/json writes %q, which structJSONKeys missed", k)
+		}
+	}
+	for _, k := range []string{"hidden", "plain", "Dash", "-"} {
+		if slices.Contains(got, k) {
+			t.Errorf("structJSONKeys reads %q, which encoding/json never writes", k)
+		}
+	}
+	if _, problem := structJSONKeys(parse("struct {\n\tOther\n\tName string\n}")); problem == "" {
+		t.Error("structJSONKeys read a struct with an embedded field; it must refuse it")
+	}
+}
+
 // auditEmitSource is the parsed emit sources: every function and method, every plain function by name (the
 // callees followed), every string constant, and the json key names of every struct type (a row built from a
 // marshalled struct, as audit.sink_resource.set is).
@@ -268,12 +339,14 @@ type auditEmitSource struct {
 	decls   []*ast.FuncDecl
 	funcs   map[string]*ast.FuncDecl
 	consts  map[string]string
-	structs map[string][]string
+	structs map[string]*ast.StructType
+	// problems are the marshalled structs whose keys the scan cannot read; the scan fails on each.
+	problems *[]string
 }
 
 func auditEmittedKeys(t *testing.T) map[string][]string {
 	t.Helper()
-	src := auditEmitSource{funcs: map[string]*ast.FuncDecl{}, consts: map[string]string{}, structs: map[string][]string{}}
+	src := auditEmitSource{funcs: map[string]*ast.FuncDecl{}, consts: map[string]string{}, structs: map[string]*ast.StructType{}, problems: new([]string)}
 	fset := token.NewFileSet()
 	var files []*ast.File
 	for _, pat := range auditEmitFiles {
@@ -309,7 +382,7 @@ func auditEmittedKeys(t *testing.T) map[string][]string {
 					for _, spec := range d.Specs {
 						if ts, ok := spec.(*ast.TypeSpec); ok {
 							if st, ok := ts.Type.(*ast.StructType); ok {
-								src.structs[ts.Name.Name] = structJSONKeys(st)
+								src.structs[ts.Name.Name] = st
 							}
 						}
 					}
@@ -348,15 +421,23 @@ func auditEmittedKeys(t *testing.T) map[string][]string {
 			if !ok {
 				return true
 			}
+			before := len(*src.problems)
 			keys := src.keysOf(fn, data, 0)
-			for _, a := range src.actionsOf(fn, args) {
+			actions, passed := src.actionsOf(fn, args), src.passedActions(fn, args)
+			if len(actions) == 0 && len(passed) == 0 {
+				*src.problems = (*src.problems)[:before] // an emit of no auditHostViews action: its struct is not ours to read
+			}
+			for _, a := range actions {
 				record(a, keys)
 			}
-			for a, extra := range src.passedActions(fn, args) {
+			for a, extra := range passed {
 				record(a, append(slices.Clone(keys), extra...))
 			}
 			return true
 		})
+	}
+	for _, p := range *src.problems {
+		t.Error(p)
 	}
 	return out
 }
@@ -513,22 +594,50 @@ func (src auditEmitSource) actionsOf(fn *ast.FuncDecl, args []ast.Expr) []string
 	return out
 }
 
-// structJSONKeys is the key names a marshalled struct writes: each exported field's json tag name.
-func structJSONKeys(st *ast.StructType) []string {
-	var out []string
+// structJSONKeys is the key names encoding/json writes for a struct: each exported field's json tag name, or its
+// Go name when the tag gives none (an untagged field, or a tag of only options such as ",omitempty"); a field
+// tagged "-" and an unexported field write nothing. A struct it cannot read like that (an embedded field, whose
+// fields encoding/json flattens, or a tag it cannot unquote) answers a problem, and the scan fails on it.
+func structJSONKeys(st *ast.StructType) (keys []string, problem string) {
 	for _, f := range st.Fields.List {
-		if f.Tag == nil {
+		if len(f.Names) == 0 {
+			return nil, "it has an embedded field, which encoding/json flattens into the row"
+		}
+		tag := ""
+		if f.Tag != nil {
+			raw, err := strconv.Unquote(f.Tag.Value)
+			if err != nil {
+				return nil, "it has a field tag that does not unquote: " + f.Tag.Value
+			}
+			tag = reflect.StructTag(raw).Get("json")
+		}
+		if tag == "-" {
 			continue
 		}
-		tag, err := strconv.Unquote(f.Tag.Value)
-		if err != nil {
-			continue
-		}
-		if name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ","); name != "" && name != "-" {
-			out = append(out, name)
+		name, _, _ := strings.Cut(tag, ",")
+		for _, n := range f.Names {
+			if !n.IsExported() {
+				continue
+			}
+			keys = append(keys, cmp.Or(name, n.Name))
 		}
 	}
-	return out
+	return keys, ""
+}
+
+// structKeys is the keys of the named struct, when the source declares it; one the scan cannot read is recorded
+// as a problem and read as no keys.
+func (src auditEmitSource) structKeys(name string) ([]string, bool) {
+	st, ok := src.structs[name]
+	if !ok {
+		return nil, false
+	}
+	keys, problem := structJSONKeys(st)
+	if problem != "" {
+		*src.problems = append(*src.problems, fmt.Sprintf("struct %s is marshalled into an audit row and %s: list its keys by hand or marshal a map", name, problem))
+		return nil, false
+	}
+	return keys, true
 }
 
 // keysOf is the top-level keys data expression e records in fn: a map literal's, mustJSON's argument's, a
@@ -541,8 +650,10 @@ func (src auditEmitSource) keysOf(fn *ast.FuncDecl, e ast.Expr, depth int) []str
 	switch e := e.(type) {
 	case *ast.CompositeLit:
 		var out []string
-		if id, ok := e.Type.(*ast.Ident); ok && src.structs[id.Name] != nil {
-			return src.structs[id.Name]
+		if id, ok := e.Type.(*ast.Ident); ok {
+			if keys, ok := src.structKeys(id.Name); ok {
+				return keys
+			}
 		}
 		for _, el := range e.Elts {
 			if kv, ok := el.(*ast.KeyValueExpr); ok {
@@ -555,8 +666,10 @@ func (src auditEmitSource) keysOf(fn *ast.FuncDecl, e ast.Expr, depth int) []str
 	case *ast.CallExpr:
 		if sel, ok := e.Fun.(*ast.SelectorExpr); ok && isIdent(sel.X, "json") && sel.Sel.Name == "Marshal" && len(e.Args) == 1 {
 			if lit, ok := e.Args[0].(*ast.CompositeLit); ok {
-				if id, ok := lit.Type.(*ast.Ident); ok && src.structs[id.Name] != nil {
-					return src.structs[id.Name]
+				if id, ok := lit.Type.(*ast.Ident); ok {
+					if keys, ok := src.structKeys(id.Name); ok {
+						return keys
+					}
 				}
 			}
 		}
