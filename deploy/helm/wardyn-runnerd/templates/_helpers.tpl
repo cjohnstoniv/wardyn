@@ -52,10 +52,11 @@ is not a YAML boolean is refused, as the control-plane chart refuses its own: a 
 string, and a truthiness test would turn the feature and its Role rule on.
 */}}
 {{- define "runnerd.drives" -}}
-{{- $d := .Values.drives | default dict -}}
-{{- if not (kindIs "map" $d) -}}
+{{- $d := .Values.drives -}}
+{{- if and (not (kindIs "invalid" $d)) (not (kindIs "map" $d)) -}}
 {{- fail (printf "wardyn-runnerd: drives must be a map holding enabled, got %v (%s)." $d (kindOf $d)) -}}
 {{- end -}}
+{{- $d = $d | default dict -}}
 {{- if and (hasKey $d "enabled") (not (kindIs "invalid" $d.enabled)) (not (kindIs "bool" $d.enabled)) -}}
 {{- fail (printf "wardyn-runnerd: drives.enabled must be true or false, got %v (%s). Write it unquoted, and use --set, not --set-string." $d.enabled (kindOf $d.enabled)) -}}
 {{- end -}}

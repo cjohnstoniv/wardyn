@@ -185,6 +185,9 @@ refused "drives.enabled is the string true" "drives.enabled must be true or fals
 refused "drives.enabled is a number" "drives.enabled must be true or false" -f "$VALUES" --set drives.enabled=1
 refused "drives.enabled is the string false, rbac.create=false" "drives.enabled must be true or false" -f "$VALUES" --set rbac.create=false --set-string drives.enabled=false
 refused "drives is not a map" "drives must be a map" -f "$VALUES" --set drives=on
+refused "drives is false, an empty non-map" "drives must be a map" -f "$VALUES" --set drives=false
+refused "drives is zero, an empty non-map" "drives must be a map" -f "$VALUES" --set drives=0
+refused "drives is an empty list, an empty non-map" "drives must be a map" -f "$VALUES" --set-json 'drives=[]'
 
 # Several runs namespaces: every one gets the same Role, a RoleBinding to runnerd's ServiceAccount and a
 # --runs-namespace flag (the default first), and the ingress rule names all of them in one In list.
