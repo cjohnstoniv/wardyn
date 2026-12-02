@@ -1,7 +1,7 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Postgres-backed test for agent_runs.trace_id (migration 0462): a traced run's trace id, written once at create.
+// Postgres-backed test for agent_runs.trace_id (migration 0461): a traced run's trace id, written once at create.
 // Guarded by WARDYN_TEST_PG; skipped cleanly when unset.
 package store_test
 

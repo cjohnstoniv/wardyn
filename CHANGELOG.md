@@ -59,6 +59,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - `wardyn_run_start_phase_seconds` gains a `confinement_class` label (`CC1`, `CC2`, `CC3` or `unknown`).
+- Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
+- Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
 
 ### Fixed
 
@@ -98,21 +100,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0457_agent_runs_usage` grants `SELECT, INSERT, UPDATE` on `run_usage_aggregates` to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then no run's usage is counted in `/metrics`.
 - None. Defaults changed: None.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0459_run_output_offsets` grants `SELECT, INSERT, UPDATE` on `run_output_captures`. It grants them to every role that was granted UPDATE on the agent_runs table, other than its owner. Without them a run's output keeps no offsets and its stream ends incomplete.
-
-
-### Changed
-
-- Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
-- Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
-
-### Before you upgrade
-
 - A rule keyed on `kernel.sensor.bypass` reasons sees three new values, on VM runs that had no row before.
 - To use the in-guest sensor, upgrade the runner and its proxy image to this release, rebuild the Linux VM guest image, then set `features.guest_kernel_sensor.enabled` to true in site config. An older runner or proxy image starts the run without the sensor and records why. To stop it, set `features.guest_kernel_sensor.enabled` back to false.
-
-- `features.run_tracing` needs this release's proxy image (`WARDYN_PROXY_IMAGE`, `k8s.proxyImage`, digest-pinned
+- `features.run_tracing.enabled` needs this release's proxy image (`WARDYN_PROXY_IMAGE`, `k8s.proxyImage`, digest-pinned
   desktop examples). Upgrade it before you turn the switch on: an older proxy refuses a traced run's configuration,
-  and the run does not start or revive. Migration `0462` adds `agent_runs.trace_id`.
+  and the run does not start or revive. Migration `0461` adds `agent_runs.trace_id`.
 - With the switch on, every new run is traced. A runner is refused traced runs at create, revive and move
   (`too old for trace`) when it is older than this release, or when its proxy image is not
   `ghcr.io/cjohnstoniv/wardyn-proxy` by tag at its own release or later. That includes a proxy image mirror, a
