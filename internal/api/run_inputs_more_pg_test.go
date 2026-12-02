@@ -140,7 +140,7 @@ func TestStageRunInputs_BYOIAfterSelftest(t *testing.T) {
 	if a := e.sr.argvs[2]; len(a) > 3 && a[3] == "wardyn-stage-inputs" {
 		t.Errorf("third exec = %q, want the task", a)
 	}
-	if got := strings.Join(e.sr.log[:4], " "); got != "exec wait exec wait" {
+	if got := strings.Join(e.sr.log[:4], " "); got != "exec wait stream wait" { // the staging is its own unrecorded stream, never the generic exec
 		t.Errorf("calls = %q, want the selftest and its wait before the staging and its wait", got)
 	}
 }
