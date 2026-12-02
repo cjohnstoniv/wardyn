@@ -32,7 +32,24 @@ describe("serviceIdentities - request shape", () => {
   it("listMyTokens GETs /me/tokens", async () => {
     const sent = stub(json([{ id: "t1", name: "ci-old-key" }]));
     expect(await serviceIdentities.listMyTokens()).toEqual([{ id: "t1", name: "ci-old-key" }]);
-    expect(sent()).toMatchObject({ url: "/api/v1/me/tokens?limit=1000", method: "GET" });
+    expect(sent()).toMatchObject({ url: "/api/v1/me/tokens?limit=1000&offset=0", method: "GET" });
+  });
+
+  // /me/tokens lists newest first and sets X-Wardyn-Truncated while more remain: an active token behind a full page
+  // of newer history is on the second page.
+  it("listMyTokens reads every page, so an active token past the first page is listed", async () => {
+    const newer = Array.from({ length: 1000 }, (_, i) => ({ id: `new-${i}`, revoked_at: "2026-11-01T00:00:00Z" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(newer), { status: 200, headers: { "Content-Type": "application/json", "X-Wardyn-Truncated": "true" } }),
+      )
+      .mockResolvedValueOnce(json([{ id: "old-active", name: "ci-old-key" }]));
+    vi.stubGlobal("fetch", fetchMock);
+    const got = await serviceIdentities.listMyTokens();
+    expect(got).toHaveLength(1001);
+    expect(got.at(-1)).toEqual({ id: "old-active", name: "ci-old-key" });
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual(["/api/v1/me/tokens?limit=1000&offset=0", "/api/v1/me/tokens?limit=1000&offset=1000"]);
   });
 
   it("mintMyToken POSTs to /me/tokens as the person, naming the inbound kind, and returns the plaintext once", async () => {

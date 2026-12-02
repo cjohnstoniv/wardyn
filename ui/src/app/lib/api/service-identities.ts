@@ -39,7 +39,7 @@ export const serviceIdentities = {
   // GET /api/v1/me/tokens -> the caller's own tokens (no plaintext). The claim card reads it for the name of
   // the token an invitation replaces, which the invitation carries by id only.
   async listMyTokens(): Promise<ApiToken[]> {
-    return unwrapList<ApiToken>(await asJson<unknown>(await wfetch(withLimit("/me/tokens"), { method: "GET" })));
+    return readAll<ApiToken>("/me/tokens");
   },
 
   // POST /api/v1/me/tokens -> 201 with the caller's own new token, `token` holding the plaintext.
