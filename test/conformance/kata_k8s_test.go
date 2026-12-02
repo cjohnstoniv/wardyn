@@ -7,6 +7,8 @@ package conformance_test
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -77,10 +79,53 @@ func TestConformanceK8sKata(t *testing.T) {
 		}
 		return code
 	}
+	kataExecOutput(t, ctx, sub, sb.Ref)
 	if code := run(`[ "$(cat /proc/sys/kernel/osrelease)" != "` + strings.TrimSpace(string(hostKernel)) + `" ]`); code != 0 {
 		t.Fatalf("the guest runs the host's kernel %s (exit %d): the pod is not a VM", hostKernel, code)
 	}
 	if code := run(apiServerProbeScript); code != 0 {
 		t.Fatalf("apiserver probe from the VM exited %d (93 = breach; 90-92 = could not run)", code)
 	}
+}
+
+// kataExecOutput holds the driver's exec stream to its output under Kata: a caller that closes stdin before writing
+// gets every line, spread over several reads. It also logs, without a verdict, what Kata does with a stdin a caller
+// writes to and then closes (output after the close is lost under Kata 3.32), with an exec that only reads, and with a
+// process that reads a stdin it was not given, so a round that fails here says which shape broke.
+func kataExecOutput(t *testing.T, ctx context.Context, r interface {
+	ExecStream(context.Context, string, runner.ExecSpec) (*runner.ExecSession, error)
+}, ref string) {
+	t.Helper()
+	const lines = `for i in 1 2 3 4 5; do echo line$i; sleep 0.2; done`
+	exec := func(script, input string, closeStdin bool) (string, int, error) {
+		ectx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		sess, err := r.ExecStream(ectx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+		if err != nil {
+			return "", 0, err
+		}
+		defer func() { _ = sess.Close() }()
+		go func() { _, _ = io.Copy(io.Discard, sess.Stderr) }()
+		if input != "" {
+			if _, err := io.WriteString(sess.Stdin, input); err != nil {
+				return "", 0, err
+			}
+		}
+		if closeStdin {
+			_ = sess.Stdin.Close()
+		}
+		out, rerr := io.ReadAll(sess.Stdout)
+		code, werr := sess.Wait()
+		return string(out), code, errors.Join(rerr, werr, ectx.Err())
+	}
+	out, code, err := exec(lines, "", true)
+	if got := strings.Count(out, "line"); got != 5 || code != 0 || err != nil {
+		t.Errorf("exec stream with stdin closed first: %d of 5 lines (exit %d, %v): %q", got, code, err, out)
+	}
+	out, code, err = exec("cat; "+lines, "in\n", true)
+	t.Logf("kata exec note: stdin written then closed: %d of 5 lines (exit %d, %v): %q", strings.Count(out, "line"), code, err, out)
+	out, code, err = exec(lines, "", false)
+	t.Logf("kata exec note: stdin never touched: %d of 5 lines (exit %d, %v)", strings.Count(out, "line"), code, err)
+	out, code, err = exec("cat; echo after-cat=$?", "", true)
+	t.Logf("kata exec note: a process reading the stdin it was not given: %q (exit %d, %v)", out, code, err)
 }

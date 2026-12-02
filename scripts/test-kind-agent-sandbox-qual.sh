@@ -845,7 +845,8 @@ vols_are "(hg) compile" go '^go test -tags k8s -count=1 -timeout ' bridge "${G_}
 vols_are "(hg) wardyn-rec build" go '^go build ' bridge "${G_}" "${R_}" "${state}/rec:${state}/rec"
 T_="${state}/go/reports:${repo}/test/reports" S_="${state}/wardynd.kubeconfig:${state}/wardynd.kubeconfig:ro"
 vols_are "(hg) suite" go '^bash scripts/test-report.sh conformance-k8s ' kind "${G_}" "${R_}" "${T_}" "${S_}"
-vols_are "(hg) move and kata" go ' -json ' kind "${G_}" "${R_}" "${T_}" "${S_}"
+vols_are "(hg) move" go ' -json .*internal/runner/k8s/' kind "${G_}" "${R_}" "${T_}" "${S_}"
+vols_are "(hg) kata" go ' -json .*TestConformanceK8sKata' kind "${G_}" "${R_}" "${T_}" "${S_}" /dev/kvm:/dev/kvm:ro
 [[ "$(awk -F'\t' '$1 == "go" && $2 ~ /^(bash|go test .* -json )/' "${c}/log" | wc -l)" == 5 ]] || fail "(hg): expected 5 test runs"
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^go test .* -tags k8s / && $2 !~ / -run \^\$ / && $2 !~ / -json /' "${c}/log")" ]] || fail "(hg): a go test of another shape"
 [[ -z "$(awk -F'\t' '$1 == "go" && $3 != "KC=" && $3 != "KC='"${state}"'/wardynd.kubeconfig"' "${c}/log")" ]] || fail "(hg): a go container has another kubeconfig than the suite's"

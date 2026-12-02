@@ -106,7 +106,7 @@ func (k *keepDriver) ExportState(ctx context.Context, ref string, set runner.Car
 	if err != nil {
 		return runner.StateExport{}, err
 	}
-	h := moveHelper{ns: ns, runID: runID, claims: claims, readOnly: true}
+	h := moveHelper{ns: ns, runID: runID, claims: claims, readOnly: true, run: tmpl}
 	argv := []string{proxyBinary, "-move-export", "-move-set", string(setJSON)}
 	pr, pw := io.Pipe()
 	go func() {

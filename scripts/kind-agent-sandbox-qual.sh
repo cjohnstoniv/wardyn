@@ -626,6 +626,8 @@ shims:
       [hypervisor.qemu]
       default_memory = 512
       default_vcpus = 1
+      [runtime]
+      disable_guest_empty_dir = true
 nodeSelector:
   pool: isolated
 snapshotter:
@@ -922,7 +924,8 @@ do_pass() { # <CLASS> <runtimeclass>
     mkdir -p "${dir}/kata"
     local kenv=()
     for w in "${base[@]}"; do [[ "${w}" == WARDYN_TEST_K8S_AGENT_SANDBOX=* ]] || kenv+=(-e "${w}"); done
-    go_cmd kind "${SRC_MOUNT[@]}" "${tvols[@]}" "${kenv[@]}" -e WARDYN_TEST_K8S_KATA_RUNTIMECLASS=wardyn-qual-kata \
+    # The case skips without /dev/kvm on the host it runs on: the node, read-only, so only its presence is seen.
+    go_cmd kind "${SRC_MOUNT[@]}" "${tvols[@]}" -v /dev/kvm:/dev/kvm:ro "${kenv[@]}" -e WARDYN_TEST_K8S_KATA_RUNTIMECLASS=wardyn-qual-kata \
       go test -tags k8s -json -count=1 -run '^TestConformanceK8sKata$' ./test/conformance/
     run_pass "${dir}/kata/test-output.json" "${GOARGV[@]}"
     echo "go test (kata) rc=${PASS_RC}" >"${dir}/kata/rc.txt"
