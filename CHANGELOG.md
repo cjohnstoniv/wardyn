@@ -38,9 +38,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - To downgrade a runner that served traced runs to an earlier release, drain it first. Turn `features.run_tracing`
   off or stop placing runs there, then wait until every run it served has ended and shows its exit in the
   organisation. A run's exit is sent only after its whole audit backlog, so the runner then holds no record an
-  earlier release cannot read. A runner downgraded sooner does not come ready until it is upgraded again. Nothing is
-  deleted, and the upgrade replays it. A run still live during the downgrade stops sending its newer records to the
-  older runner, and its requests are refused once its audit room is spent.
+  earlier release cannot read. A runner downgraded sooner does not come ready until it is upgraded again. What it
+  already stored is kept, and the upgrade replays it. Never downgrade a runner under a live traced run. That run's
+  proxy holds its newer records, and every record queued after them, and refuses its requests once its audit room is
+  spent. If the run ends before the runner is upgraded again, the records it held are counted as lost.
 
 ## [0.11.0-rc.11] — 2026-12-02
 
