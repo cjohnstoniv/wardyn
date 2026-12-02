@@ -29,7 +29,8 @@ func TestSpool_SealedRoundTripAndTamper(t *testing.T) {
 		if err := w.close(); err != nil {
 			t.Fatal(err)
 		}
-		if size > 0 && bytes.Contains(sealed.Bytes(), plain[:min(size, 64)]) {
+		// Only from 16 bytes: a 1-byte plaintext shows up in random ciphertext by chance about one run in sixteen.
+		if size >= 16 && bytes.Contains(sealed.Bytes(), plain[:min(size, 64)]) {
 			t.Fatalf("size %d: the spool holds plaintext", size)
 		}
 		open := func(b []byte) ([]byte, error) {
