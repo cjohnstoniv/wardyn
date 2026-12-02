@@ -207,6 +207,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
+	if spec.MachineKind.Normalize() != "" {
+		spec.ConfinementClass = enforced // a VM's pods are the CC3 pods, so they carry the class they run under
+	}
 	// A No network run's proxy pod reaches only Wardyn: the plan that says how is made before anything
 	// exists (a PVC included), so a refusal is returned bare, with nothing to tear down.
 	proxyEgress, cpPin, err := d.proxyEgressPlan(ctx, spec)
