@@ -988,3 +988,24 @@ func TestMCPSandboxVerbsInRole(t *testing.T) {
 		}
 	}
 }
+
+// TestMCPPodsClassIsNotTheOperators: a podLabels entry for the confinement class never replaces the run's own on the
+// server's pod or its proxy pod.
+func TestMCPPodsClassIsNotTheOperators(t *testing.T) {
+	d, cs, _ := newMCPTestDriver(t, Config{
+		SandboxPlacement:    `{"podLabels":{"wardyn.confinement-class":"CC1","team":"x"}}`,
+		ConfinementRuntimes: map[types.ConfinementClass]string{types.CC2: "gvisor"},
+	})
+	mustCreateRuntimeClass(t, cs, "gvisor", "runsc")
+	spec := mcpTestSpec(uuid.New(), 0)
+	spec.ID.Class = types.CC2
+	if _, err := d.CreateMCPSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	p := pendingOf(t, d, spec.ID)
+	for name, pod := range map[string]*corev1.Pod{"server": p.mcpPod, "proxy": p.proxyPod} {
+		if pod.Labels[labelConfinementClass] != "CC2" || pod.Labels["team"] != "x" {
+			t.Errorf("%s pod labels = %v, want CC2 from the id and the operator's other label kept", name, pod.Labels)
+		}
+	}
+}

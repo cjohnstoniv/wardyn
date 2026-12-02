@@ -166,14 +166,21 @@ func (p Placement) withArches(arches []string) (Placement, error) {
 }
 
 // apply puts the placement on pod and (re)writes its labels: the operator's podLabels join extra, and
-// wardynLabels writes the reserved managed, run and component labels last. The one place every pod
+// wardynLabels writes the reserved managed, run and component labels last. The confinement class label is the
+// caller's alone: an operator's podLabels value for it never lands, and a caller with no class leaves it off. The one place every pod
 // the substrate creates takes its placement from.
 func (p Placement) apply(pod *corev1.Pod, runID uuid.UUID, component string, extra map[string]string) {
 	labels := maps.Clone(extra)
 	if labels == nil {
 		labels = map[string]string{}
 	}
+	class, hasClass := labels[labelConfinementClass] // the caller's, never the operator's podLabels
 	maps.Copy(labels, p.PodLabels)
+	if hasClass {
+		labels[labelConfinementClass] = class
+	} else {
+		delete(labels, labelConfinementClass)
+	}
 	pod.Labels = wardynLabels(runID, component, labels)
 	if types.ConfinementClass(pod.Labels[labelConfinementClass]).Rank() == 0 {
 		delete(pod.Labels, labelConfinementClass) // only CC1 to CC3
