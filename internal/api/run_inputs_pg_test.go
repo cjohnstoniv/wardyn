@@ -540,12 +540,17 @@ func TestStageRunInputs_RehydratedRunKeepsCount_pg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded.State = types.RunRunning
-	if !e.srv.runInputsPlaceable(context.Background(), &reloaded) || reloaded.InputCount != 1 {
-		t.Fatalf("the reloaded run's count = %d, want the durable 1", reloaded.InputCount)
+	// Dispatch sees the run after the queue promoted it, so the row is PENDING when the refusal ends it.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'PENDING' WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
 	}
-	if e.stage(reloaded) {
-		t.Fatal("a reloaded run whose rows are gone started")
+	reloaded.State = types.RunPending
+	// Dispatch reads the durable count, finds fewer rows than it, and fails the run before it is claimed.
+	if e.srv.runInputsPlaceable(context.Background(), &reloaded) {
+		t.Fatal("a reloaded run whose rows are gone was placed")
+	}
+	if reloaded.InputCount != 1 || e.state(run.ID) != types.RunFailed {
+		t.Errorf("count = %d, state = %s; want the durable 1 and FAILED", reloaded.InputCount, e.state(run.ID))
 	}
 	if n := e.count(`SELECT input_count FROM agent_runs WHERE id = $1`, run.ID); n != 1 {
 		t.Errorf("input_count = %d after the rows went, want it kept at 1", n)
