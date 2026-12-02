@@ -4,6 +4,11 @@
 package proxy
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -59,5 +64,37 @@ func TestBrokerRunInput_BadIDs404(t *testing.T) {
 	}
 	if called {
 		t.Error("a malformed path reached the control plane")
+	}
+}
+
+// An MCP sandbox's proxy serves neither the manifest nor the bytes of a run's inputs: it answers the unknown-route 404
+// and never reaches the control plane, so a server behind it cannot read what the run's task was given.
+func TestBrokerRunInput_RefusedOnMCPProxy(t *testing.T) {
+	reached := false
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { reached = true; w.WriteHeader(http.StatusNoContent) }))
+	t.Cleanup(cp.Close)
+	runID, inputID := uuid.NewString(), uuid.NewString()
+	cfg, err := LoadConfigBytes(fmt.Appendf(nil, `{"run_id":%q,"control_plane_url":%q,"run_token":"t","control_plane_audience":"wardyn-mcp-sandbox",`+
+		`"mcp_relay_inbound":{"listen":"10.77.0.5:3130","token_sha256":"`+mcpRelayDigest+`","upstream":"10.88.0.3:8765"}}`, uuid.New(), cp.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDial := func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("no network in this test")
+	}
+	srv, err := newServer(context.Background(), cfg, cp.Client(), &bytes.Buffer{}, serverHooks{dial: noDial, res: publicResolver{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	for _, rest := range []string{runID, runID + "/" + inputID} {
+		rec := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(rec, mustLocalReq(t, http.MethodGet, routeRunInputs+rest, nil))
+		if rec.Code != http.StatusNotFound || rec.Body.String() != "unknown brokered route\n" {
+			t.Errorf("GET %s%s = %d %q, want 404 unknown brokered route", routeRunInputs, rest, rec.Code, rec.Body.String())
+		}
+	}
+	if reached {
+		t.Error("the control plane was reached through an MCP sandbox's proxy")
 	}
 }

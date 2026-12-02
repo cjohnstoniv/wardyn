@@ -53,7 +53,7 @@ func TestRunInputFlag_UploadsAndNames(t *testing.T) {
 
 	root := rootCmd()
 	var errOut strings.Builder
-	root.SetArgs([]string{"run", "--url", srv.URL, "--token", "t", "--agent", "claude-code", "--task", "t",
+	root.SetArgs([]string{"run", "--url", srv.URL, "--token", "t", "--agent", types.AssistantHarness, "--task", "t",
 		"--input", hist, "--input", other + "=readme.txt"})
 	root.SetOut(&strings.Builder{})
 	root.SetErr(&errOut)
@@ -77,14 +77,14 @@ func TestRunInputFlag_DryRunRefuses(t *testing.T) {
 	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := execCmd(t, "run", "--url", srv.URL, "--token", "t", "--agent", "claude-code", "--task", "t", "--dry-run", "--input", f)
+	err := execCmd(t, "run", "--url", srv.URL, "--token", "t", "--agent", types.AssistantHarness, "--task", "t", "--dry-run", "--input", f)
 	if err == nil || !strings.Contains(err.Error(), "--input is not sent with --dry-run") {
 		t.Fatalf("err = %v, want the dry-run refusal", err)
 	}
 	if got := srv.last(); got.method != "" {
 		t.Errorf("a request was sent: %s %s", got.method, got.path)
 	}
-	if err := execCmd(t, "run", "--url", srv.URL, "--token", "t", "--agent", "claude-code", "--task", "t",
+	if err := execCmd(t, "run", "--url", srv.URL, "--token", "t", "--agent", types.AssistantHarness, "--task", "t",
 		"--input", f, "--input", f, "--input", f, "--input", f, "--input", f); err == nil || !strings.Contains(err.Error(), "at most 4") {
 		t.Errorf("err = %v, want the at-most-4 refusal", err)
 	}

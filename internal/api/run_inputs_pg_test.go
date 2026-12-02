@@ -30,7 +30,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-const inputsRunBody = `{"agent":"claude-code","task":"t","inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true}`
+var inputsRunBody = `{"agent":"` + types.AssistantHarness + `","task":"t","inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true}`
 
 // stageRunner records every exec and wait the server makes, in order, and answers the staging exec as told.
 type stageRunner struct {
@@ -156,7 +156,7 @@ func (e *inputsEnv) seeded(owner string, state types.RunState, data string) type
 		e.t.Fatal(err)
 	}
 	id := uuid.New()
-	run := types.AgentRun{ID: id, CreatedBy: owner, Agent: "claude-code", ConfinementClass: types.CC2, State: state,
+	run := types.AgentRun{ID: id, CreatedBy: owner, Agent: types.AssistantHarness, ConfinementClass: types.CC2, State: state,
 		SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker", InputIDs: []uuid.UUID{in.ID}}
 	if _, err := e.pg.CreateRun(ctx, run); err != nil {
 		e.t.Fatal(err)
@@ -257,7 +257,7 @@ func TestRunCreate_InputRefusals(t *testing.T) {
 	id := e.uploaded(nil, "a.bin", []byte("x"))
 	post := func(extra string, ids ...uuid.UUID) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(ids)
-		return e.admin(http.MethodPost, "/api/v1/runs", `{"agent":"claude-code",`+extra+`"inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true},"inputs":`+string(b)+`}`)
+		return e.admin(http.MethodPost, "/api/v1/runs", `{"agent":"`+types.AssistantHarness+`",`+extra+`"inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true},"inputs":`+string(b)+`}`)
 	}
 	wantReason(t, post(`"task":"t","interactive":true,`, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
 	wantReason(t, post(`"task":"t","machine_kind":"linux_vm",`, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
@@ -298,7 +298,7 @@ func TestRunInputDelete_OnlyOwnerUnbound(t *testing.T) {
 func TestStageRunInputs_NoInputsNoExec(t *testing.T) {
 	e := newInputsEnv(t, true)
 	id := uuid.New()
-	run := types.AgentRun{ID: id, CreatedBy: "tester", Agent: "claude-code", ConfinementClass: types.CC2, State: types.RunRunning,
+	run := types.AgentRun{ID: id, CreatedBy: "tester", Agent: types.AssistantHarness, ConfinementClass: types.CC2, State: types.RunRunning,
 		SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker"}
 	if _, err := e.pg.CreateRun(context.Background(), run); err != nil {
 		t.Fatal(err)
@@ -456,7 +456,7 @@ func TestRunInputs_DowngradeQueryListsEveryUnstagedState_pg(t *testing.T) {
 	e.seeded("tester", types.RunCompleted, "x")
 	e.seeded("tester", types.RunFailed, "x")
 	none := uuid.New()
-	if _, err := e.pg.CreateRun(context.Background(), types.AgentRun{ID: none, CreatedBy: "tester", Agent: "claude-code", ConfinementClass: types.CC2,
+	if _, err := e.pg.CreateRun(context.Background(), types.AgentRun{ID: none, CreatedBy: "tester", Agent: types.AssistantHarness, ConfinementClass: types.CC2,
 		State: types.RunRunning, SPIFFEID: "spiffe://wardyn.local/agent-run/" + none.String(), RunnerTarget: "docker"}); err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +511,7 @@ func TestRunInputs_BindRollsBackWithInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := uuid.New()
-	run := types.AgentRun{ID: id, CreatedBy: "someone-else", Agent: "claude-code", ConfinementClass: types.CC2, State: types.RunPending,
+	run := types.AgentRun{ID: id, CreatedBy: "someone-else", Agent: types.AssistantHarness, ConfinementClass: types.CC2, State: types.RunPending,
 		SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker", InputIDs: []uuid.UUID{in.ID}}
 	if _, err := e.pg.CreateRun(ctx, run); !errors.Is(err, store.ErrRunInputUnavailable) {
 		t.Fatalf("CreateRun err = %v, want ErrRunInputUnavailable", err)
