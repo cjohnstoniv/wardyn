@@ -379,6 +379,36 @@ func withStoredProviderConfig(t *testing.T, f *reviveFixture, deployments bool) 
 	f.rs.cfg = raw
 }
 
+// encodeRevivedConfig is the one place a stored config becomes the bytes a revive hands the new proxy. It omits
+// provider_names unless the config maps deployments, on the copy it marshals and never on the stored struct, so the
+// config a proxy from before the key is handed loads on it, and one that maps deployments keeps its names.
+func TestEncodeRevivedConfig_ProviderNamesOnlyWithDeployments(t *testing.T) {
+	const addr = "https://gw.corp.example:443"
+	for _, deployments := range []bool{false, true} {
+		f, _, _ := newGenerationFixture(t)
+		withStoredProviderConfig(t, f, deployments)
+		cfg, err := proxy.LoadConfigBytes(f.rs.cfg)
+		if err != nil {
+			t.Fatalf("deployments=%v: the stored config does not load: %v", deployments, err)
+		}
+		raw, rerr := encodeRevivedConfig(context.Background(), cfg)
+		if rerr != nil {
+			t.Fatalf("deployments=%v: encode: %+v", deployments, rerr)
+		}
+		if has := strings.Contains(string(raw), `"provider_names"`); has != deployments {
+			t.Errorf("deployments=%v: the encoded config has provider_names = %v:\n%s", deployments, has, raw)
+		}
+		if !deployments {
+			if k := refusedByPreviousProxy(t, raw); k != "" {
+				t.Errorf("the previous release's proxy refuses the encoded config's key %q", k)
+			}
+		}
+		if cfg.ProviderNames[addr] != "Corp gateway" {
+			t.Errorf("deployments=%v: the stored struct's names were changed: %v", deployments, cfg.ProviderNames)
+		}
+	}
+}
+
 // A revive rebuilds the proxy's config from the stored one under the same rule dispatch applies: provider_names is
 // written only with provider_deployments, so a stored config that carries a name alone does not give a proxy from
 // before the key a config it refuses, and one that maps deployments keeps its names.
