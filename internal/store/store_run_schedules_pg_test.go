@@ -81,6 +81,51 @@ func TestRunSchedules_ListPages_PG(t *testing.T) {
 	}
 }
 
+// The id-ordered read continues after an id, and a schedule's next_at moving between two pages does not make it
+// skip or repeat a row.
+func TestRunSchedules_ListAfterIDSurvivesAdvance_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	next := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	for i := range 5 {
+		if err := pg.CreateRunSchedule(ctx, runScheduleRow("sub-a", next.Add(time.Duration(i)*time.Minute)), 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := pg.ListRunSchedulesAfter(ctx, "", uuid.Nil, 2)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("first page = %d, %v; want 2", len(first), err)
+	}
+	for _, sc := range first {
+		if _, err := pg.Pool.Exec(ctx, `UPDATE run_schedules SET next_at = next_at + interval '1 day' WHERE id = $1`, sc.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[uuid.UUID]int{first[0].ID: 1, first[1].ID: 1}
+	after := first[1].ID
+	for {
+		page, err := pg.ListRunSchedulesAfter(ctx, "", after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sc := range page {
+			seen[sc.ID]++
+			after = sc.ID
+		}
+		if len(page) < 2 {
+			break
+		}
+	}
+	if len(seen) != 5 {
+		t.Errorf("the walk read %d schedules, want 5", len(seen))
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("schedule %s read %d times", id, n)
+		}
+	}
+}
+
 // The due read skips a paused schedule and one not yet due; the advance is a compare-and-set on next_at.
 func TestRunSchedules_DueSkipsPaused_PG(t *testing.T) {
 	pg := store.NewPG(runsPGPoolIsolated(t))

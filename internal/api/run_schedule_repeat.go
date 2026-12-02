@@ -88,6 +88,7 @@ const (
 type runScheduleStore interface {
 	CreateRunSchedule(ctx context.Context, sc store.RunSchedule, limit int) error
 	ListRunSchedules(ctx context.Context, owner string, p store.Page) ([]store.RunSchedule, error)
+	ListRunSchedulesAfter(ctx context.Context, owner string, after uuid.UUID, limit int) ([]store.RunSchedule, error)
 	GetRunSchedule(ctx context.Context, id uuid.UUID) (store.RunSchedule, error)
 	PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error)
 	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt, next time.Time) (bool, error)
@@ -311,43 +312,6 @@ func runScheduleOf(w http.ResponseWriter, r *http.Request, st runScheduleStore) 
 		return store.RunSchedule{}, false
 	}
 	return sc, true
-}
-
-// handleListRunSchedules is GET /run-schedules: the caller's own, or with ?view=admin every schedule for an
-// operator, soonest first and paged by ?limit=&offset= (parseListPage). X-Wardyn-Truncated says another page exists.
-// A non-operator's view=admin fails closed to their own, as the runs list does.
-func (s *Server) handleListRunSchedules(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.runScheduleStoreOr(w)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	admin := r.URL.Query().Get("view") == "admin" && s.isSecurityOperator(ctx)
-	owner := oidcHumanFromContext(ctx)
-	out := []runScheduleView{}
-	if !admin && owner == "" {
-		writeJSON(w, http.StatusOK, out) // a caller with no SSO identity keeps no schedule
-		return
-	}
-	if admin {
-		owner = ""
-	}
-	page, ok := parseListPage(w, r, defaultListLimit)
-	if !ok {
-		return
-	}
-	rows, truncated, err := pagedItems(page, func(p store.Page) ([]store.RunSchedule, error) { return st.ListRunSchedules(ctx, owner, p) }, nil)
-	if err != nil {
-		writeServerError(w, r, "list run schedules", err)
-		return
-	}
-	for _, sc := range rows {
-		out = append(out, runScheduleViewOf(sc, admin))
-	}
-	if truncated {
-		w.Header().Set("X-Wardyn-Truncated", "true")
-	}
-	writeJSON(w, http.StatusOK, out)
 }
 
 // runScheduleBody is POST /run-schedules' body. It has no weekday: a weekly schedule repeats on its first

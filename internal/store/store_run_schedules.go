@@ -95,7 +95,7 @@ func (s PG) CreateRunSchedule(ctx context.Context, sc RunSchedule, limit int) er
 }
 
 // ListRunSchedules is owner's schedules, or every schedule when owner is "" (the admin view), soonest
-// first (next_at, then id, so a page boundary is stable), one page of it: p.Limit rows from p.Offset, or the first
+// first (next_at, then id), one page of it: p.Limit rows from p.Offset, or the first
 // runScheduleListMax when p names no limit.
 func (s PG) ListRunSchedules(ctx context.Context, owner string, p Page) ([]RunSchedule, error) {
 	limit := p.Limit
@@ -105,6 +105,19 @@ func (s PG) ListRunSchedules(ctx context.Context, owner string, p Page) ([]RunSc
 	return collect(ctx, s.Pool, "list", "run schedules",
 		`SELECT `+runScheduleCols+` FROM run_schedules WHERE ($1 = '' OR owner = $1) ORDER BY next_at, id LIMIT $2 OFFSET $3`,
 		[]any{owner, limit, max(p.Offset, 0)}, scanRunSchedule)
+}
+
+// ListRunSchedulesAfter is owner's schedules, or every schedule when owner is "", in id order, those with an id above
+// after, at most limit (runScheduleListMax when limit is not positive). The id never changes, so a read that follows
+// the last id of each page sees every schedule that existed throughout it exactly once, whatever the sweep advances
+// meanwhile; ListRunSchedules' next_at order does not hold still between two pages.
+func (s PG) ListRunSchedulesAfter(ctx context.Context, owner string, after uuid.UUID, limit int) ([]RunSchedule, error) {
+	if limit <= 0 {
+		limit = runScheduleListMax
+	}
+	return collect(ctx, s.Pool, "list", "run schedules",
+		`SELECT `+runScheduleCols+` FROM run_schedules WHERE ($1 = '' OR owner = $1) AND id > $2 ORDER BY id LIMIT $3`,
+		[]any{owner, after, limit}, scanRunSchedule)
 }
 
 // GetRunSchedule is one schedule, or ErrNotFound.

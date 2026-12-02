@@ -36,16 +36,21 @@ export interface NewRunSchedule {
 const path = (id: string, verb = "") => `/run-schedules/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`;
 
 export const runSchedules = {
-  /** The caller's own schedules, or everyone's in an operator's admin view. */
+  /**
+   * The caller's own schedules, or everyone's in an operator's admin view: every page, soonest first. The server's
+   * next_at order moves as the sweep books a schedule, so the pages are read in id order, each after the last id of
+   * the one before (X-Wardyn-Truncated says another follows), and sorted here.
+   */
   list: async (admin = false): Promise<RunSchedule[]> => {
-    // The route pages by limit and offset and sets X-Wardyn-Truncated while more remain: follow it, so an admin's
-    // list is every schedule, not the first page.
     const all: RunSchedule[] = [];
     for (;;) {
-      const res = await wfetch(`/run-schedules?${admin ? "view=admin&" : ""}limit=${LIST_LIMIT}&offset=${all.length}`, { method: "GET" });
+      const cursor = all.length ? `&cursor=${encodeURIComponent(all[all.length - 1].id)}` : "";
+      const res = await wfetch(`/run-schedules?${admin ? "view=admin&" : ""}order=id&limit=${LIST_LIMIT}${cursor}`, { method: "GET" });
       const page = (await asJson<RunSchedule[] | null>(res)) ?? [];
       all.push(...page);
-      if (page.length === 0 || res.headers.get("X-Wardyn-Truncated") !== "true") return all;
+      if (page.length === 0 || res.headers.get("X-Wardyn-Truncated") !== "true") {
+        return all.sort((a, b) => Date.parse(a.next_at) - Date.parse(b.next_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      }
     }
   },
   /** `headers` names the assistant session a draft came from (assistantSessionHeader); the server marks the schedule's create row. */

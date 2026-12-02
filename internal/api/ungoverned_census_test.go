@@ -102,7 +102,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"member_drive_fill.go:driveFillKeeps":                      {1, "R: the drive fill skips the secret and egress capability pre-checks as the create does; the create it passes through resolves the run against the boundary"},
 	"member_drives.go:memberDriveDoorRefusal":                  {1, "authz-only: a drive door the boundary holds no knob for"},
 	"membermode.go:refuseAdminViewLaunch":                      {1, "authz-only: the User view launch door"},
-	"run_schedule_repeat.go:handleListRunSchedules":            {1, "authz-only: a list scope"},
+	"run_schedule_repeat_list.go:handleListRunSchedules":       {1, "authz-only: a list scope"},
 	"run_schedule_repeat.go:handlePauseRunSchedule":            {1, "authz-only: who may pause a schedule; a pause admits no run"},
 	"run_schedule_repeat.go:handleDeleteRunSchedule":           {1, "authz-only: who may delete a schedule; a delete admits no run"},
 	"run_schedule_repeat.go:scheduleResumeDoorRefusal":         {1, "R: the scheduled-runs decision at resume; every booking meets the door again at create"},

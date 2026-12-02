@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -186,6 +187,22 @@ func (f *fakeScheduleStore) ListRunSchedules(_ context.Context, owner string, p 
 	all = all[p.Offset:]
 	if p.Limit > 0 && len(all) > p.Limit {
 		all = all[:p.Limit]
+	}
+	return all, nil
+}
+
+func (f *fakeScheduleStore) ListRunSchedulesAfter(_ context.Context, owner string, after uuid.UUID, limit int) ([]store.RunSchedule, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var all []store.RunSchedule
+	for _, sc := range f.rows {
+		if (owner == "" || sc.Owner == owner) && bytes.Compare(sc.ID[:], after[:]) > 0 {
+			all = append(all, sc)
+		}
+	}
+	slices.SortFunc(all, func(a, b store.RunSchedule) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	if limit > 0 && len(all) > limit {
+		all = all[:limit]
 	}
 	return all, nil
 }
@@ -1178,26 +1195,28 @@ func TestRunScheduleSweep_OffStillSettlesAPendingCancel(t *testing.T) {
 	}
 }
 
-// The admin list pages past one page of schedules, soonest first, and says so with X-Wardyn-Truncated until the
-// last page: 450 schedules of several owners are all read, once each, by following the header.
-func TestRunScheduleList_AdminPagesPastOnePage(t *testing.T) {
+// The admin list's stable read (?order=id) walks past one page of schedules by an id cursor and says so with
+// X-Wardyn-Truncated until the last page: 450 schedules of several owners are each read exactly once, even though the
+// sweep advances a schedule's next_at between two page fetches, which the soonest-first order cannot survive.
+func TestRunScheduleList_AdminStableReadSurvivesAdvances(t *testing.T) {
 	st := newFakeScheduleStore()
 	base := time.Now().Add(time.Hour)
+	want := map[uuid.UUID]bool{}
 	for i := range 450 {
 		sc := st.seed(base.Add(time.Duration(i)*time.Minute), false)
 		sc.Owner = "sub-" + strconv.Itoa(i%3)
 		st.rows[sc.ID] = sc
+		want[sc.ID] = true
 	}
 	srv := scheduleTestServer(st)
 	ctx := operatorCtx("sub-admin", "admin@corp.example", oidc.RoleAdmin)
-	seen := map[string]bool{}
-	var last time.Time
-	pages := 0
-	for offset := 0; ; {
+	seen := map[uuid.UUID]int{}
+	pages, cursor := 0, ""
+	for {
 		w := httptest.NewRecorder()
-		srv.handleListRunSchedules(w, scheduleRequest(ctx, http.MethodGet, "/api/v1/run-schedules?view=admin&limit=200&offset="+strconv.Itoa(offset), "", ""))
+		srv.handleListRunSchedules(w, scheduleRequest(ctx, http.MethodGet, "/api/v1/run-schedules?view=admin&order=id&limit=200&cursor="+cursor, "", ""))
 		if w.Code != http.StatusOK {
-			t.Fatalf("list at offset %d = %d %s", offset, w.Code, w.Body)
+			t.Fatalf("list after %q = %d %s", cursor, w.Code, w.Body)
 		}
 		var got []runScheduleView
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
@@ -1205,17 +1224,49 @@ func TestRunScheduleList_AdminPagesPastOnePage(t *testing.T) {
 		}
 		pages++
 		for _, v := range got {
-			if seen[v.ID.String()] || v.NextAt.Before(last) {
-				t.Fatalf("schedule %s repeated or out of next_at order at offset %d", v.ID, offset)
-			}
-			seen[v.ID.String()], last = true, v.NextAt
+			seen[v.ID]++
 		}
-		offset += len(got)
 		if w.Header().Get("X-Wardyn-Truncated") != "true" {
 			break
 		}
+		cursor = got[len(got)-1].ID.String()
+		// The sweep books each schedule due and moves its next_at on, between two fetches: every schedule of the first
+		// page jumps a day ahead, past the rest, which a next_at order would then repeat or skip.
+		for _, v := range got {
+			sc := st.rows[v.ID]
+			sc.NextAt = sc.NextAt.Add(24 * time.Hour)
+			st.rows[v.ID] = sc
+		}
 	}
 	if len(seen) != 450 || pages != 3 {
-		t.Errorf("the admin list read %d schedules in %d pages; want 450 in 3", len(seen), pages)
+		t.Errorf("the stable read found %d schedules in %d pages; want 450 in 3", len(seen), pages)
+	}
+	for id, n := range seen {
+		if !want[id] || n != 1 {
+			t.Errorf("schedule %s read %d times, want once", id, n)
+		}
+	}
+}
+
+// The soonest-first read pages by offset, and the stable read refuses an order it does not know, a cursor outside
+// order=id and a cursor that is not an id.
+func TestRunScheduleList_OrderAndCursorValidated(t *testing.T) {
+	st := newFakeScheduleStore()
+	st.seed(time.Now().Add(time.Hour), false)
+	srv := scheduleTestServer(st)
+	ctx := operatorCtx("sub-admin", "admin@corp.example", oidc.RoleAdmin)
+	for query, want := range map[string]int{
+		"?view=admin":          http.StatusOK,
+		"?view=admin&order=id": http.StatusOK,
+		"?view=admin&order=id&cursor=" + uuid.NewString(): http.StatusOK,
+		"?view=admin&order=next_at":                       http.StatusBadRequest,
+		"?view=admin&cursor=" + uuid.NewString():          http.StatusBadRequest,
+		"?view=admin&order=id&cursor=nope":                http.StatusBadRequest,
+	} {
+		w := httptest.NewRecorder()
+		srv.handleListRunSchedules(w, scheduleRequest(ctx, http.MethodGet, "/api/v1/run-schedules"+query, "", ""))
+		if w.Code != want {
+			t.Errorf("GET /run-schedules%s = %d, want %d", query, w.Code, want)
+		}
 	}
 }
