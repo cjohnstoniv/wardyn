@@ -204,10 +204,11 @@ func (c *Config) isLLMGatewayHost(host string) bool {
 }
 
 // setLLMHeaders keys Config.LLMHeaders by hostKey, like every host lookup. Called once, before the proxy serves.
-// An extra whose name is reserved once punctuation is ignored (Content_Type) is skipped, since setting it
-// would replace the real header, and of several names that differ only in punctuation or case the first in
-// sorted order of the raw names is kept: the result never depends on map order. Each skip is logged once,
-// here, never per request.
+// An extra whose name the save rule (ReservedExtraHeader) refuses is skipped, whether reserved or reading as
+// a credential once punctuation is ignored (Content_Type, Pass_Word), since setting it would replace the
+// real header or send a credential in plain text; and of several names that differ only in punctuation or
+// case the first in sorted order of the raw names is kept: the result never depends on map order. Each
+// skip is logged once, here, naming the header and the reason, never the value and never per request.
 func (i *injector) setLLMHeaders(m map[string]map[string]string) {
 	if len(m) == 0 {
 		return
@@ -217,8 +218,8 @@ func (i *injector) setLLMHeaders(m map[string]map[string]string) {
 		kept := make(map[string]string, len(hs))
 		winner := map[string]string{} // fold -> the raw name kept
 		for _, name := range slices.Sorted(maps.Keys(hs)) {
-			if err := reservedHeaderName(name, nil, true); err != nil {
-				slog.Warn("proxy: an extra gateway header is skipped: its name is reserved", "host", host, "header", name, "err", err)
+			if err := ReservedExtraHeader(name); err != nil { // the rule a save applies to a new name
+				slog.Warn("proxy: an extra gateway header is skipped: the current rule refuses its name", "host", host, "header", name, "reason", err.Error())
 				continue
 			}
 			f := headerfold.Fold(name)

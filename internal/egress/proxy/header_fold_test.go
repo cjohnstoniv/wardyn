@@ -364,3 +364,39 @@ func TestADOCheckRefusesPunctuatedMethodOverride(t *testing.T) {
 		t.Errorf("the exact-name control = %q, want it judged as the PATCH it names", msg)
 	}
 }
+
+// A stored extra whose name reads as a credential once punctuation is ignored (Pass_Word) loads, and is
+// skipped at startup like the save rule would refuse it: it never goes out in any spelling, the warning
+// names the header and the reason but not the value, and an ordinary extra in the same config still does.
+func TestStoredCredentialLookingExtraHeaderIsSkipped(t *testing.T) {
+	const gw = portkeyGatewayHost
+	gwUp := map[string]string{anthropicHost: "https://" + gw + "/v1"}
+	stored := map[string]string{"Pass_Word": "hunter2-value", "X.To.Ken": "tok-value", "X-Team": "platform"}
+	cfg, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{gw: stored}))
+	if err != nil {
+		t.Fatalf("LoadConfigBytes = %v, want a stored config accepted", err)
+	}
+	var p *Proxy
+	logged := captureSlogDuring(t, func() { p = foldedProxy(gw, cfg.LLMHeaders, false) })
+	if got := strings.Count(logged, "extra gateway header is skipped"); got != 2 {
+		t.Errorf("%d skip warnings at load, want 2:\n%s", got, logged)
+	}
+	for _, want := range []string{"Pass_Word", "X.To.Ken", "credential"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("the warnings do not name %q:\n%s", want, logged)
+		}
+	}
+	if strings.Contains(logged, "hunter2-value") || strings.Contains(logged, "tok-value") {
+		t.Errorf("a warning carries a value:\n%s", logged)
+	}
+	h := http.Header{}
+	p.applyExtraHeaders(h, gw, "")
+	for k := range h {
+		if f := headerfold.Fold(k); strings.Contains(f, "password") || strings.Contains(f, "token") {
+			t.Errorf("the credential-looking extra went out as %q", k)
+		}
+	}
+	if h.Get("X-Team") != "platform" {
+		t.Errorf("the ordinary extra did not go out: %v", h)
+	}
+}
