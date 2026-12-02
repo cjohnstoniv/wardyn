@@ -461,7 +461,7 @@ func TestRecover_LostAnswerTakenBackWithKey_PG(t *testing.T) {
 		if first == "" {
 			first = retry.token
 		} else if retry.token != first {
-			t.Fatalf("round %d handed back another token than round 0", round)
+			t.Fatalf("retry %d handed back another token than the first retry", round)
 		}
 		if after := f.lineage(t, run.run.ID); !rdSameLineage(stamped, after) {
 			t.Fatalf("round %d: a replay changed the lineage: %+v -> %+v", round, stamped, after)
