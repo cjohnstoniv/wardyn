@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -93,15 +92,17 @@ func (p *Proxy) stampTrace(out *http.Request, proxySigns bool) {
 	}
 }
 
-var cavageHeaders = regexp.MustCompile(`(?i)\bheaders="([^"]*)"`)
-
 // signatureCovers reports whether a signature on out names the header name: an AWS SigV4 Authorization's
 // SignedHeaders, the X-Amz-SignedHeaders query parameter, an RFC 9421 Signature-Input component, or the headers
 // parameter of a Signature header or a Signature Authorization. A Signature-Input value it cannot read to the end
 // counts as covering, so a signed field is left as the sandbox sent it. It keeps nothing.
 func signatureCovers(out *http.Request, name string) bool {
 	for _, auth := range out.Header.Values("Authorization") {
-		scheme, params, _ := strings.Cut(strings.TrimSpace(auth), " ")
+		auth = strings.TrimSpace(auth)
+		scheme, params := auth, ""
+		if i := strings.IndexAny(auth, " \t"); i >= 0 {
+			scheme, params = auth[:i], auth[i+1:]
+		}
 		switch {
 		case strings.EqualFold(scheme, "AWS4-HMAC-SHA256"):
 			for _, param := range strings.Split(params, ",") {
@@ -110,7 +111,7 @@ func signatureCovers(out *http.Request, name string) bool {
 				}
 			}
 		case strings.EqualFold(scheme, "Signature"):
-			if m := cavageHeaders.FindStringSubmatch(params); m != nil && listNames(m[1], " ", name) {
+			if cavageCovers(params, name) {
 				return true
 			}
 		}
@@ -128,7 +129,62 @@ func signatureCovers(out *http.Request, name string) bool {
 		}
 	}
 	for _, v := range out.Header.Values("Signature") {
-		if m := cavageHeaders.FindStringSubmatch(v); m != nil && listNames(m[1], " ", name) {
+		if cavageCovers(v, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// cavageCovers reads a list of HTTP auth-params (name, optional whitespace, "=", optional whitespace, then a token
+// or a quoted string with escapes, separated by commas) for the parameter named exactly "headers", and reports
+// whether its space-separated list holds name. A list it cannot read counts as covering.
+func cavageCovers(params, name string) bool {
+	for i := 0; i < len(params); {
+		for i < len(params) && (params[i] == ',' || params[i] == ' ' || params[i] == '\t') {
+			i++
+		}
+		start := i
+		for i < len(params) && !strings.ContainsRune(" \t,=", rune(params[i])) {
+			i++
+		}
+		key := params[start:i]
+		for i < len(params) && (params[i] == ' ' || params[i] == '\t') {
+			i++
+		}
+		if i >= len(params) || params[i] != '=' {
+			continue // a token68 or a bare word: no value to read
+		}
+		i++
+		for i < len(params) && (params[i] == ' ' || params[i] == '\t') {
+			i++
+		}
+		var val strings.Builder
+		if i < len(params) && params[i] == '"' {
+			i++
+			closed := false
+			for i < len(params) && !closed {
+				switch c := params[i]; {
+				case c == '"':
+					closed = true
+				case c == '\\' && i+1 < len(params):
+					i++
+					val.WriteByte(params[i])
+				default:
+					val.WriteByte(c)
+				}
+				i++
+			}
+			if !closed {
+				return true
+			}
+		} else {
+			for i < len(params) && params[i] != ',' {
+				val.WriteByte(params[i])
+				i++
+			}
+		}
+		if strings.EqualFold(key, "headers") && listNames(val.String(), " ", name) {
 			return true
 		}
 	}
@@ -285,6 +341,7 @@ func (r *sfReader) bare() bool {
 // params reads zero or more ";key" or ";key=value" parameters.
 func (r *sfReader) params() bool {
 	for r.eat(';') {
+		r.space() // RFC 8941 allows spaces before a parameter's name
 		if !r.key() {
 			return false
 		}

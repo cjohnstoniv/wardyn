@@ -292,6 +292,18 @@ func signedForms(name string) map[string]func(*http.Request) {
 		"cavage authorization, mixed-case scheme": func(r *http.Request) {
 			r.Header.Set("Authorization", `sIgNaTuRe keyId="k",headers="(request-target) host `+name+`",signature="x"`)
 		},
+		"cavage authorization, the real list after an x-headers extension": func(r *http.Request) {
+			r.Header.Set("Authorization", `Signature keyId="k", x-headers="host", headers="host `+name+`", signature="x"`)
+		},
+		"cavage authorization, whitespace around the equals sign": func(r *http.Request) {
+			r.Header.Set("Authorization", `Signature keyId = "k",headers	=  "host `+name+`",signature="x"`)
+		},
+		"cavage signature header, escapes before the list": func(r *http.Request) {
+			r.Header.Set("Signature", `keyId="a\"headers=\"b",headers="host `+name+`",signature="x"`)
+		},
+		"signature-input, spaces after semicolons": func(r *http.Request) {
+			r.Header.Set("Signature-Input", `sig1=("@method"; sf;  note="x" "`+name+`"; sf);  created=1`)
+		},
 		"cavage signature header": func(r *http.Request) {
 			r.Header.Set("Signature", `keyId="k",headers="host `+strings.ToUpper(name)+`",signature="x"`)
 		},
@@ -394,6 +406,33 @@ func TestCallTrace_SignatureCoversTracestateOnly(t *testing.T) {
 	}
 }
 
+// An unrelated, valid signature (spaces after semicolons included) leaves the header free for the proxy to set.
+func TestCallTrace_UnrelatedSignatureStillInjects(t *testing.T) {
+	for name, set := range map[string]func(*http.Request){
+		"signature-input": func(r *http.Request) {
+			r.Header.Set("Signature-Input", `sig1=("@method"; sf; note="x" "@path"; sf); created=1`)
+			r.Header.Set("Signature", "sig1=:YWJj:")
+		},
+		"cavage": func(r *http.Request) {
+			r.Header.Set("Signature", `keyId = "k", x-headers="host traceparent", headers = "host date", signature="x"`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, buf, rec := plainTraced(t, nil)
+			req := mustProxyReq(t, http.MethodGet, "http://allowed.test/path")
+			set(req)
+			p.ServeHTTP(httptest.NewRecorder(), req)
+			tp := rec.only(t, 1)[0].Get("Traceparent")
+			if tp == "" || tp != tracectx.Traceparent(traceTestID, parentOf(tp)) {
+				t.Fatalf("upstream got traceparent %q, want the proxy's", tp)
+			}
+			if call := oneCall(t, buf); call.Context != egress.CallContextRun {
+				t.Fatalf("context %q, want run", call.Context)
+			}
+		})
+	}
+}
+
 func TestCallTrace_SignatureCoversForms(t *testing.T) {
 	r := func(h map[string]string, rawQuery string) *http.Request {
 		req := httptest.NewRequest(http.MethodGet, "http://x.test/?"+rawQuery, nil)
@@ -422,6 +461,12 @@ func TestCallTrace_SignatureCoversForms(t *testing.T) {
 		{"9421 empty list", r(map[string]string{"Signature-Input": `sig1=()`}, ""), false},
 		{"sigv4 mixed-case scheme", r(map[string]string{"Authorization": "Aws4-Hmac-Sha256 Credential=a/b, signedheaders=host;traceparent, Signature=c"}, ""), true},
 		{"cavage mixed-case scheme", r(map[string]string{"Authorization": `SIGNATURE keyId="k",headers="host traceparent",signature="x"`}, ""), true},
+		{"cavage x-headers is not headers", r(map[string]string{"Signature": `keyId="k",x-headers="host traceparent",headers="host",signature="x"`}, ""), false},
+		{"cavage x-headers first, real list second", r(map[string]string{"Signature": `x-headers="host",headers="host traceparent"`}, ""), true},
+		{"cavage whitespace around equals", r(map[string]string{"Authorization": `Signature headers = "host traceparent"`}, ""), true},
+		{"cavage unterminated quote is kept", r(map[string]string{"Signature": `headers="host`}, ""), true},
+		{"9421 spaces after semicolons", r(map[string]string{"Signature-Input": `sig1=("@method"; sf; note="x" "@path"; sf); created=1`}, ""), false},
+		{"9421 spaces after semicolons, covered", r(map[string]string{"Signature-Input": `sig1=("@method"; sf "traceparent"; sf); created=1`}, ""), true},
 		{"9421 keyid only", r(map[string]string{"Signature-Input": `sig1=("@method");keyid="traceparent"`}, ""), false},
 		{"cavage signature header", r(map[string]string{"Signature": `keyId="k",headers="(request-target) host traceparent",signature="x"`}, ""), true},
 		{"cavage authorization", r(map[string]string{"Authorization": `Signature keyId="k",headers="host date",signature="x"`}, ""), false},
