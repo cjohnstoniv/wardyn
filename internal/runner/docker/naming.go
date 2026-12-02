@@ -39,9 +39,9 @@ const (
 	// two control planes sharing one Docker daemon each keep to their own sandboxes.
 	labelDeployment = "wardyn.deployment"
 
-	// labelConfinementClass is the run's confinement class (CC1, CC2 or CC3) on every container a sandbox create
-	// makes, so an operator's own cAdvisor series can be grouped by class. It is informational: no teardown, placement
-	// or policy decision selects on it.
+	// labelConfinementClass is the class a run's sandbox runs under (CC1, CC2 or CC3) on every container a sandbox
+	// create makes, so an operator's own cAdvisor series can be grouped by class. A VM run is CC3 whatever class it
+	// named. It is informational: no teardown, placement or policy decision selects on it.
 	labelConfinementClass = "wardyn.confinement-class"
 
 	componentAgent = "agent"
@@ -121,16 +121,25 @@ func (d *Driver) labels(runID uuid.UUID, component string, extra map[string]stri
 	return l
 }
 
-// specLabels is labels for a sandbox create: the class label always comes from the spec's own class, whatever
-// spec.Labels carries, and is left off for a spec with no class.
+// labelClass is the class the sandbox's objects are labelled with: the one the sandbox is enforced under, which for
+// a VM run is CC3 (every VM path answers EnforcedClass CC3) whatever class the run named. It feeds the label only.
+func labelClass(spec runner.SandboxSpec) types.ConfinementClass {
+	if spec.MachineKind.IsVM() {
+		return types.CC3
+	}
+	return spec.ConfinementClass
+}
+
+// specLabels is labels for a sandbox create: the class label always comes from labelClass, whatever spec.Labels
+// carries, and is left off for a spec with no class.
 func (d *Driver) specLabels(spec runner.SandboxSpec, component string) map[string]string {
 	extra := maps.Clone(spec.Labels)
 	if extra == nil {
 		extra = map[string]string{}
 	}
 	delete(extra, labelConfinementClass)
-	if spec.ConfinementClass.Rank() > 0 {
-		extra[labelConfinementClass] = string(spec.ConfinementClass)
+	if class := labelClass(spec); class.Rank() > 0 {
+		extra[labelConfinementClass] = string(class)
 	}
 	return d.labels(spec.RunID, component, extra)
 }

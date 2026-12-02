@@ -1613,3 +1613,41 @@ func TestVMNestedShareGetsItsMountpointOnTheHost(t *testing.T) {
 		t.Fatalf("the mountpoint was made outside the outer folder: %v", err)
 	}
 }
+
+// requireClassLabel fails unless every container and network of the run the fake holds carries the class label class,
+// and the fake holds some of each: a VM run's helper and proxy containers are labelled as its agent is. The short-lived
+// disk-prep containers and the probes are not the run's sandbox and carry no class label.
+func requireClassLabel(t *testing.T, f *fakeDocker, class types.ConfinementClass) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.containers) < 2 || len(f.networks) == 0 {
+		t.Fatalf("the create made %d containers and %d networks, want its agent, a proxy and a network", len(f.containers), len(f.networks))
+	}
+	for name, c := range f.containers {
+		if c.cfg.Labels[labelRun] == "" || c.cfg.Labels[labelComponent] == componentVMPrep {
+			continue
+		}
+		if got := c.cfg.Labels[labelConfinementClass]; got != string(class) {
+			t.Errorf("container %s class label = %q, want %s", name, got, class)
+		}
+	}
+	for name, n := range f.networks {
+		if got := n.Labels[labelConfinementClass]; got != string(class) {
+			t.Errorf("network %s class label = %q, want %s", name, got, class)
+		}
+	}
+}
+
+// A Linux VM run that named CC1 is the CC3 sandbox, and every object its create makes says so.
+func TestCreateVM_ObjectsCarryTheEnforcedClass(t *testing.T) {
+	r := newVMRig(t)
+	spec := vmSpec()
+	if spec.ConfinementClass != types.CC1 {
+		t.Fatalf("the fixture names %s, want CC1", spec.ConfinementClass)
+	}
+	if sb, err := r.d.CreateSandbox(context.Background(), spec); err != nil || sb.EnforcedClass != types.CC3 {
+		t.Fatalf("CreateSandbox = %+v, %v; want CC3", sb, err)
+	}
+	requireClassLabel(t, r.f, types.CC3)
+}

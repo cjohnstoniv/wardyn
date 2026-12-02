@@ -233,6 +233,7 @@ Each run records the CPU time and the peak memory its sandbox used, on the run (
   - A run with more than 64 container or pod instances counts the first 64 and reads `usage.partial`.
 - **Kata (CC3) on Docker:** the figures are what the runtime reports to the engine; whether they include the VM monitor is not verified.
 - **Exact numbers from your own scrape:** `wardyn.run-id` and `wardyn.confinement-class` are on every run container and pod, so your cAdvisor and kube-state-metrics series join to a run or a class without Wardyn. The labels are informational: Wardyn never selects by the class label.
+- **Which class a label names:** the `wardyn.confinement-class` object label is the class the sandbox runs under: CC3 on every object of a Linux, Windows or macOS VM run, even one that named CC1. The `confinement_class` label on the series above is the class recorded on the run, which a VM run can differ from.
 
 ```promql
 # Kubernetes, with kube-state-metrics --metric-labels-allowlist=pods=[wardyn.run-id,wardyn.confinement-class]
