@@ -859,6 +859,8 @@ type placementDemand struct {
 	cpu, mem, disk int64
 	// holdRunnerCapacity refuses a runner with no room for the run now (fitRefusal).
 	holdRunnerCapacity bool
+	// inputs: the run names inputs, which a target takes only when it stages them (TargetFacts.StagesInputs).
+	inputs bool
 	// requireRecording refuses a target that does not record a run on its organisation's word: the
 	// organisation or the pool requires recording.
 	requireRecording bool
@@ -912,6 +914,9 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 		if err != nil || (enforced != "" && !slices.Contains(t.facts.Classes, enforced)) {
 			return placement.ReasonPlacementCapability
 		}
+	}
+	if d.inputs && !t.facts.StagesInputs {
+		return placement.ReasonPlacementCapability
 	}
 	if d.requireRecording && !t.facts.Records {
 		return placement.ReasonRunnerRecordingOff

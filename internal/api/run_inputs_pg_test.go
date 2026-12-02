@@ -192,7 +192,7 @@ func (e *inputsEnv) seeded(owner string, state types.RunState, data string) type
 
 // stage is staging a run as dispatch would run it, with the count already read.
 func (e *inputsEnv) stage(run types.AgentRun) bool {
-	return e.srv.stageRunInputs(context.Background(), run, "ref")
+	return e.srv.stageRunInputs(context.Background(), run, "ref", runnerExecution{})
 }
 
 func (e *inputsEnv) state(id uuid.UUID) types.RunState {
@@ -351,7 +351,7 @@ func TestStageRunInputs_RunsBeforeTaskAndWaits(t *testing.T) {
 	run := e.seeded("tester", types.RunRunning, "x")
 	env := map[string]string{}
 	e.srv.applyRunInputsEnv(env, run)
-	if env["WARDYN_INPUTS_DIR"] != "/dev/shm/wardyn-inputs-"+run.ID.String() {
+	if env["WARDYN_INPUTS_DIR"] != "/run/wardyn-inputs/"+run.ID.String() {
 		t.Errorf("env = %v", env)
 	}
 	if !e.stage(run) {
@@ -360,7 +360,7 @@ func TestStageRunInputs_RunsBeforeTaskAndWaits(t *testing.T) {
 	if got := fmt.Sprint(e.sr.calls()); got != "[stream wait]" {
 		t.Errorf("calls = %s, want the stream, then its wait", got)
 	}
-	want := []string{"/bin/sh", "-c", stageInputsScript, "wardyn-stage-inputs", run.ID.String(), "1"}
+	want := runner.StageInputsArgv(run.ID, 1)
 	if got := e.sr.argvs[0]; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("argv = %q, want exactly the script, the run id and the count", got)
 	}
@@ -443,7 +443,7 @@ func TestStageRunInputs_MarkWriteFailsClosed(t *testing.T) {
 	run := e.seeded("tester", types.RunRunning, "x")
 	n := 0
 	srv := e.otherServer(func(c *Config) { c.Store = markFails{PG: e.pg, calls: &n} })
-	if srv.stageRunInputs(context.Background(), run, "ref") {
+	if srv.stageRunInputs(context.Background(), run, "ref", runnerExecution{}) {
 		t.Fatal("staging reported success with the stamp unwritten")
 	}
 	if n != 2 {
@@ -661,11 +661,11 @@ func TestInternalRunInput_OwnRunOnly(t *testing.T) {
 	}
 }
 
-// A run whose default route lands on the Kubernetes substrate is refused at create and at preflight, before a row
-// or a sandbox exists, and a run that reaches dispatch there is failed before any sandbox is made.
-func TestRunInputs_KubernetesRefusedAtCreatePreflightAndDispatch(t *testing.T) {
+// A run whose default route lands on a substrate that does not stage inputs is refused at create and at preflight, before a
+// row or a sandbox exists, and a run that reaches dispatch there is failed before any sandbox is made.
+func TestRunInputs_UnstagingSubstrateRefusedAtCreatePreflightAndDispatch(t *testing.T) {
 	e := newInputsEnv(t, true)
-	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "k8s"}
+	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "localtmux"}
 	id := e.uploaded(nil, "a.bin", []byte("x"))
 	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, reasonRunInputsSubstrate)
 	b, _ := json.Marshal([]uuid.UUID{id})
@@ -676,7 +676,7 @@ func TestRunInputs_KubernetesRefusedAtCreatePreflightAndDispatch(t *testing.T) {
 	}
 	run := e.seeded("tester", types.RunPending, "x")
 	if e.srv.runInputsPlaceable(context.Background(), &run) {
-		t.Fatal("dispatch went on for a run with inputs on Kubernetes")
+		t.Fatal("dispatch went on for a run with inputs on a substrate that cannot stage them")
 	}
 	if e.state(run.ID) != types.RunFailed {
 		t.Errorf("state = %s, want FAILED before any sandbox", e.state(run.ID))

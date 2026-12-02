@@ -119,6 +119,8 @@ type Proxy struct {
 	canonicalPushRepos bool
 	// pushHoldRemovals is Options.PushHoldRemovals (forgeRepo.removedFromTip).
 	pushHoldRemovals bool
+	// runInputs is Options.RunInputs: handleBrokerRunInput serves only when set.
+	runInputs bool
 	// patGrants is the per-run git_pat broker allowlist: lowercased host -> the
 	// grant to mint from. Empty/nil == no host brokered (the route always 403s),
 	// which is also what a deployment with the lane switched off looks like.

@@ -172,6 +172,32 @@ func (m *Manager) CheckSelftest(ctx context.Context, ref string, generation uuid
 	return nil
 }
 
+// CheckStageInputs admits the staging of a run's inputs on ref under the same terms as CheckSelftest: a durable
+// binding, a lease the run could still execute under, and the lease's own generation, not yet attempted. It
+// records nothing: the staging is not that execution. It answers the binding's run id, which is what the runner
+// stages for, so the org's call never names one.
+func (m *Manager) CheckStageInputs(ctx context.Context, ref string, generation uuid.UUID) (uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return uuid.Nil, err
+	}
+	if err := m.ensureDurable(); err != nil {
+		return uuid.Nil, err
+	}
+	id, r, ok := m.findRef(ref)
+	if !ok {
+		return uuid.Nil, errors.New("runner reference has no durable binding")
+	}
+	if m.refusesExecution(id, r) {
+		return uuid.Nil, runner.ErrRunnerOffline
+	}
+	if generation == uuid.Nil || r.Lease.ExecutionGeneration != generation || r.Executions[generation] != "" {
+		return uuid.Nil, errors.New("input staging generation is not the lease's unattempted execution")
+	}
+	return id, nil
+}
+
 // CheckRelease is runneragent.Config.CheckRelease: it admits a release_gate or await_gated_start on ref
 // only while the runner's state is saved and the run could be given an execution (refusesExecution), and
 // otherwise refuses, naming why. It records nothing, not even the pending save BeforeRefCall would retry:

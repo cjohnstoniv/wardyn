@@ -34,6 +34,14 @@ func releaseProxyImage() string {
 	return ""
 }
 
+// runInputsProxyImage reports whether image is exactly this build's published proxy image: the release
+// repository, this release's tag, and no digest. Only that image is known to serve run inputs; a mirror, a
+// digest pin, a custom repository or a development build is not, whatever its tag says.
+func runInputsProxyImage(image string) bool {
+	want := releaseProxyImage()
+	return want != "" && image == want
+}
+
 // proxyImageGiven is whether the proxy image was named for serve outside the environment: on the command
 // line, in a managed profile (which an administrator pushed on purpose) or in runnerd.json.
 func proxyImageGiven(cfg runnerConfig) bool {

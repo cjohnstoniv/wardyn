@@ -387,6 +387,8 @@ type AgentRun struct {
 	InputIDs []uuid.UUID `json:"-"`
 	// InputCount is agent_runs.input_count as dispatch read it, once, before anything was claimed; never stored or sent.
 	InputCount int `json:"-"`
+	// InputBytes is the inputs' total size, read with InputCount (never stored or sent): it sizes the run's inputs volume.
+	InputBytes int64 `json:"-"`
 	// CapInputs are what the create decided EndsAt and LifetimeCapAt from, carried to the insert, which decides
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.

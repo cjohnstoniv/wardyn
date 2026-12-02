@@ -591,6 +591,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// After the config is whole, and stored with it so a revive replays it: a runner too old for the scrub refuses
 	// a run that carries it, and must not refuse one with nothing to scrub (scrubResponsesFor).
 	spec.ProxyConfig.ScrubResponses = s.scrubResponsesFor(run, spec.ProxyConfig, grantRows)
+	// A run created with inputs gets its memory volume, sized by the total dispatch read once with the count, and its
+	// proxy serves the inputs' route; any other run has neither.
+	spec.InputBytes, spec.ProxyConfig.RunInputs = run.InputBytes, run.InputCount > 0
 
 	// Authorization envelope — the append-only answer to "what was this agent
 	// actually allowed to do?". The run row cannot answer it: agent_runs.policy_id

@@ -1,0 +1,126 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package remote_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
+	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+func stageInputsCaps(stage bool) json.RawMessage {
+	data, _ := json.Marshal(runnerwire.Caps{Version: "0.11.0", StageInputs: stage,
+		Support: substrate.ClassSupport{Classes: []types.ConfinementClass{types.CC1}}})
+	return data
+}
+
+// A runner that does not advertise staging is refused before anything reaches the wire.
+func TestStageInputs_RefusedWithoutCaps(t *testing.T) {
+	ref := placement.RunnerRefPrefix(rid) + "ctr-1"
+	for name, caps := range map[string]json.RawMessage{"without the capability": stageInputsCaps(false), "no caps": nil} {
+		t.Run(name, func(t *testing.T) {
+			var calls gatedCalls
+			org := gatedOrg(t, rid, caps, &calls, gatedNeverAnswer)
+			_, err := org.StageInputs(ctxT(t), ref, uuid.New(), 1)
+			if err == nil || !strings.Contains(err.Error(), remote.StageInputsUnsupportedMsg) {
+				t.Fatalf("StageInputs = %v, want the upgrade sentence", err)
+			}
+			if got := calls.all(); len(got) != 0 {
+				t.Fatalf("the refused staging reached the runner: %v", got)
+			}
+		})
+	}
+}
+
+// A runner that advertises it is sent the count and the ref, and no argv and no run id.
+func TestStageInputs_SendsCountAndNoRunID(t *testing.T) {
+	ref := placement.RunnerRefPrefix(rid) + "ctr-1"
+	var calls gatedCalls
+	org := gatedOrg(t, rid, stageInputsCaps(true), &calls, func(context.Context, *runnerwire.Peer, uint32, string, json.RawMessage) (any, error) {
+		return runnerwire.StageInputsResult{ExitCode: 15}, nil
+	})
+	runID := uuid.New()
+	code, err := org.StageInputs(ctxT(t), ref, runID, 2)
+	if err != nil || code != 15 {
+		t.Fatalf("StageInputs = %d, %v; want 15, nil", code, err)
+	}
+	got := calls.all()
+	if len(got) != 1 || got[0].method != runnerwire.MethodStageInputs {
+		t.Fatalf("calls = %v, want one %s", got, runnerwire.MethodStageInputs)
+	}
+	if strings.Contains(string(got[0].args), runID.String()) || strings.Contains(string(got[0].args), "argv") {
+		t.Errorf("the call carries the run id or an argv: %s", got[0].args)
+	}
+	var sent runnerwire.StageInputsArgs
+	if err := json.Unmarshal(got[0].args, &sent); err != nil || sent.Count != 2 || sent.Ref != ref {
+		t.Errorf("args = %+v (%v), want count 2 for %s", sent, err, ref)
+	}
+}
+
+// A create that asks for the inputs volume is refused on a runner that would drop the field, and goes to one that
+// advertises it; a create without inputs is never refused by this check.
+func TestCreateSandbox_InputBytesRefusedWithoutCaps(t *testing.T) {
+	withInputs := func(s *runner.SandboxSpec) { s.InputBytes = 1 << 20 }
+	for name, tc := range map[string]struct {
+		caps    json.RawMessage
+		mut     func(*runner.SandboxSpec)
+		refused bool
+	}{
+		"older runner, inputs":    {stageInputsCaps(false), withInputs, true},
+		"no caps, inputs":         {nil, withInputs, true},
+		"older runner, no inputs": {stageInputsCaps(false), nil, false},
+		"capable runner, inputs":  {stageInputsCaps(true), withInputs, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls gatedCalls
+			org := gatedOrg(t, rid, tc.caps, &calls, func(context.Context, *runnerwire.Peer, uint32, string, json.RawMessage) (any, error) {
+				return runnerwire.CreateSandboxResult{Sandbox: runner.Sandbox{Ref: placement.RunnerRefPrefix(rid) + "ctr-1"}}, nil
+			})
+			_, err := org.CreateSandbox(ctxT(t), gatedHoldSpec(func(s *runner.SandboxSpec) {
+				s.GateAgent = false
+				if tc.mut != nil {
+					tc.mut(s)
+				}
+			}))
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), remote.StageInputsUnsupportedMsg) || len(calls.all()) != 0 {
+					t.Fatalf("create = %v after %d calls, want the upgrade sentence and none", err, len(calls.all()))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("create = %v", err)
+			}
+		})
+	}
+}
+
+// An older runner is refused a run whose proxy serves inputs, with the sentence naming the setting.
+func TestCheckProxySettings_RunInputs(t *testing.T) {
+	pc := runner.ProxyConfig{RunInputs: true}
+	old := runnerwire.Caps{ProxySettings: []string{runnerwire.ProxySettingNoNetwork}}
+	err := remote.CheckProxySettings(old, pc)
+	var pe *remote.ProxySettingError
+	if !errors.As(err, &pe) || pe.Setting != runnerwire.ProxySettingRunInputs ||
+		err.Error() != "this runner's wardyn-runnerd is too old for run_inputs; upgrade it" {
+		t.Fatalf("older runner: %v", err)
+	}
+	if err := remote.CheckProxySettings(runnerwire.Caps{ProxySettings: runnerwire.ProxySettings}, pc); err != nil {
+		t.Errorf("a runner that names run_inputs was refused: %v", err)
+	}
+	if err := remote.CheckProxySettings(old, runner.ProxyConfig{}); err != nil {
+		t.Errorf("a run without inputs was refused: %v", err)
+	}
+}

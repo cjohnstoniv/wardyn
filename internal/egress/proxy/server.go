@@ -369,6 +369,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		NoNetwork:            cfg.NoNetwork,
 		CanonicalPushRepos:   cfg.CanonicalPushRepos,
 		PushHoldRemovals:     cfg.PushHoldRemovals,
+		RunInputs:            cfg.RunInputs,
 		Attribution:          cfg.Attribution,
 		LocalSubnets:         localSubnets,
 		ControlPlaneIPs:      cpIPs,

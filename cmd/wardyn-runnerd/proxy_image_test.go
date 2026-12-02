@@ -223,3 +223,28 @@ func TestReleaseVersionTable(t *testing.T) {
 		}
 	}
 }
+
+// run_inputs is offered on exactly this build's published proxy image: no mirror, no digest pin, no other tag, and
+// nothing on a build that has no published image.
+func TestRunInputsProxyImage_ExactCanonicalOnly(t *testing.T) {
+	old := buildVersion
+	t.Cleanup(func() { buildVersion = old })
+	buildVersion = func() string { return "0.11.0" }
+	canonical := "ghcr.io/cjohnstoniv/wardyn-proxy:0.11.0"
+	for image, want := range map[string]bool{
+		canonical: true,
+		canonical + "@sha256:" + strings.Repeat("a", 64): false,
+		"ghcr.io/cjohnstoniv/wardyn-proxy:0.11.1":        false,
+		"registry.example/wardyn-proxy:0.11.0":           false,
+		"ghcr.io/cjohnstoniv/wardyn-proxy":               false,
+		"":                                               false,
+	} {
+		if got := runInputsProxyImage(image); got != want {
+			t.Errorf("runInputsProxyImage(%q) = %v, want %v", image, got, want)
+		}
+	}
+	buildVersion = func() string { return "0.11.0+abc123" }
+	if runInputsProxyImage(canonical) || runInputsProxyImage("") {
+		t.Error("a dev build offered run inputs")
+	}
+}

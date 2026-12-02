@@ -99,6 +99,11 @@ type proxyPrep struct {
 	localModelPorts []uint16
 	// allowedPeers says cfgJSON carries allowed_peers (Config.ProxyServesAnyPeer off).
 	allowedPeers bool
+	// image, when set, is the one read of the proxy image a create made and checked (runInputs): the sidecar starts on
+	// it. Empty, startProxy reads the current image itself.
+	image string
+	// runInputs says cfgJSON serves the run's inputs, so the image the sidecar starts on is checked.
+	runInputs bool
 }
 
 // prepareProxy computes runID's proxyPrep from the control plane's cfgJSON, marked vm for a desktop VM
@@ -153,7 +158,8 @@ func (d *Driver) prepareProxy(ctx context.Context, runID uuid.UUID, cfgJSON []by
 			return proxyPrep{}, err
 		}
 	}
-	return proxyPrep{extraHosts: hosts, cfgJSON: cfgJSON, localModelPorts: modelPorts, allowedPeers: !d.cfg.ProxyServesAnyPeer}, nil
+	return proxyPrep{extraHosts: hosts, cfgJSON: cfgJSON, localModelPorts: modelPorts, allowedPeers: !d.cfg.ProxyServesAnyPeer,
+		runInputs: proxyConfigRunInputs(cfgJSON)}, nil
 }
 
 // EnvProxySandboxPeersOnly is the inverse of Config.ProxyServesAnyPeer: on unless set off.
@@ -199,7 +205,15 @@ func (d *Driver) runSubnets(ctx context.Context, runID uuid.UUID) ([]netip.Prefi
 // It also answers proxy.ConfigSHA256 of the bytes written to the proxy that started: the retry's
 // when the first attempt was refused.
 func (d *Driver) startProxy(ctx context.Context, runID uuid.UUID, labels map[string]string, env []string, prep proxyPrep, ip netip.Addr) (string, string, error) {
-	image := d.proxyImage()
+	image := prep.image
+	if image == "" {
+		image = d.proxyImage()
+	}
+	if prep.runInputs {
+		if err := d.checkRunInputsImage(image); err != nil {
+			return "", "", err
+		}
+	}
 	id, sum, err := d.startProxyOn(ctx, image, runID, labels, env, prep, ip)
 	var refused *refusedSettingError
 	switch {

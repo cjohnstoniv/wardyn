@@ -84,12 +84,27 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// it — without this pull, the one-line install and desktop tier reach a healthy console and then
 	// fail the FIRST RUN with an unresolvable ref. No-ops where the image is already resident; k8s is
 	// untouched, since kubelet pulls the sidecar there.
-	if err := d.ensureImage(ctx, d.proxyImage(), "", func() { spec.NotifyWaiting("image: Pulling: " + d.proxyImage()) }); err != nil {
+	// A run with inputs reads the proxy image once: that string is checked here and the sidecar starts on it, so an
+	// image changed since placement cannot start a proxy no one checked. Any other run reads it where it always did.
+	proxyImg := ""
+	if spec.ProxyConfig.RunInputs {
+		proxyImg = d.proxyImage()
+		if err := d.checkRunInputsImage(proxyImg); err != nil {
+			return runner.Sandbox{}, err
+		}
+	}
+	pullImg := func() string {
+		if proxyImg != "" {
+			return proxyImg
+		}
+		return d.proxyImage()
+	}
+	if err := d.ensureImage(ctx, pullImg(), "", func() { spec.NotifyWaiting("image: Pulling: " + pullImg()) }); err != nil {
 		return runner.Sandbox{}, err
 	}
 
 	// (1) Per-run internal network and (2) the wardyn-proxy sidecar on it.
-	intNetID, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, d.resolvConfMountSupported(info.ServerVersion), info.ServerVersion)
+	intNetID, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, proxyImg, d.resolvConfMountSupported(info.ServerVersion), info.ServerVersion)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -143,6 +158,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// default route. The endpoint carries the "agent" alias so the proxy can identify its segment.
 	agentHost := hardenedHostConfig(internalNetName(spec.RunID), runtimeName, spec.Resources, info)
 	gpu.apply(agentHost)
+	withInputsTmpfs(agentHost, spec.InputBytes)
 	if spec.DesktopSignins {
 		agentHost.Tmpfs[runner.SigninStorePath] = runner.SigninStoreTmpfs
 	}
@@ -265,7 +281,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 // already undone them. dnsListen has the proxy answer DNS on :53 (proxy.DNSListenEnv): only for a container
 // run whose agent resolver is mounted to point at it, since a proxy told to open the listener exits when it
 // cannot bind. engineVersion is the engine's version, read once by the caller for this create.
-func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec, dnsListen bool, engineVersion string) (intNetID, proxyIP, proxySHA string, undo func(), err error) {
+func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec, proxyImage string, dnsListen bool, engineVersion string) (intNetID, proxyIP, proxySHA string, undo func(), err error) {
 	// (1) Per-run internal network. Internal=true takes away its route off the host, and the isolated
 	// gateway mode leaves no address on the host's side (run_network_shape.go): together these uphold
 	// L0 even though the agent is *connected* to it.
@@ -296,6 +312,7 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 		proxyEnvs = withDNSListen(proxyEnvs)
 	}
 	prep, err := d.prepareProxy(ctx, spec.RunID, proxyCfg, spec.MachineKind.IsVM())
+	prep.image = proxyImage
 	var proxyID string
 	if err == nil {
 		proxyID, proxySHA, err = d.startProxy(ctx, spec.RunID, d.labels(spec.RunID, componentProxy, spec.Labels),

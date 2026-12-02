@@ -984,8 +984,8 @@ const (
 	reasonRunInputQuota       = "run_input_quota"                  // 429: the caller already holds the most unbound inputs, in number or bytes
 	reasonRunInputNotFound    = "run_input_not_found"              // 404: no such unbound input of the caller's, or no such input of the run
 	reasonRunInputInvalid     = "run_input_invalid"                // 422: more than 4 inputs, a repeated id, or over 16 MiB in all
-	reasonRunInputUnsupported = "run_input_unsupported"            // 422: inputs reach a background run's task in a container sandbox on this server only
-	reasonRunInputsSubstrate  = "run_inputs_substrate_unsupported" // 422: this server runs sandboxes on Kubernetes, which cannot stage run inputs yet
+	reasonRunInputUnsupported = "run_input_unsupported"            // 422: inputs reach a background run's task in a container sandbox
+	reasonRunInputsSubstrate  = "run_inputs_substrate_unsupported" // 422: this server's sandboxes are neither Docker nor Kubernetes, so they cannot stage run inputs
 	reasonRunInputUnavailable = "run_input_unavailable"            // 422: an input is not the caller's, is already used by a run, or has expired
 	reasonRunInputNameDup     = "run_input_name_duplicate"         // 422: two named inputs share a name
 )

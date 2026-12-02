@@ -286,7 +286,7 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	if err != nil {
 		return out, err
 	}
-	demand := placementDemand{reqCC: in.reqCC, reqCCOK: in.reqCCOK, fits: fits,
+	demand := placementDemand{reqCC: in.reqCC, reqCCOK: in.reqCCOK, fits: fits, inputs: len(req.Inputs) > 0,
 		requireRecording: runnerRecordingDemand(requireRecording, types.MachineKind(req.MachineKind))}
 	out.needs = map[string]types.RunnerAmounts{}
 	out.pool, out.fits = row.Pool.Name, fits

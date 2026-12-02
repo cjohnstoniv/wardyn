@@ -495,8 +495,13 @@ func (p *Proxy) handleBrokerScanResult(w http.ResponseWriter, r *http.Request) {
 // handleBrokerRunInput forwards GET /wardyn/v1/run-inputs/{runID} (the manifest) and
 // /wardyn/v1/run-inputs/{runID}/{inputID} (the bytes) to the control plane's internal route with the run token
 // injected. Both parts must parse as UUIDs, so the forwarded path cannot be traversed; the control plane refuses a
-// run id that is not the token's.
+// run id that is not the token's. A proxy of a run created without inputs (Config.RunInputs) answers 404 and never
+// reaches the control plane.
 func (p *Proxy) handleBrokerRunInput(w http.ResponseWriter, r *http.Request) {
+	if !p.runInputs {
+		http.Error(w, "unknown brokered route", http.StatusNotFound)
+		return
+	}
 	rest := strings.TrimPrefix(r.URL.Path, routeRunInputs)
 	parts := strings.Split(rest, "/")
 	if len(parts) > 2 {

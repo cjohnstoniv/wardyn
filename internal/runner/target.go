@@ -31,6 +31,10 @@ type TargetFacts struct {
 	// Records: the target records a run its organisation asks it to (Capabilities.SessionRecording,
 	// and for a self-hosted runner one that takes the per-run SandboxSpec.Record).
 	Records bool
+	// StagesInputs: the target mounts a run's inputs volume and stages them before the task (SandboxSpec.InputBytes).
+	// A registered runner says so in Caps.StageInputs; an executor of this deployment is true, and the checks that
+	// govern its eligibility stay with the server (run_inputs.go).
+	StagesInputs bool
 	// ExecOutputUncaptured: the target cannot capture an exec's output (Capabilities.ExecOutputUncaptured).
 	ExecOutputUncaptured bool
 	// GPU is, per class, the GPU kinds the target hands a run (substrate.ClassSupport.GPU of one executor of this

@@ -120,6 +120,8 @@ type Options struct {
 	CanonicalPushRepos bool
 	// PushHoldRemovals is Config.PushHoldRemovals.
 	PushHoldRemovals bool
+	// RunInputs is Config.RunInputs.
+	RunInputs bool
 	// Attribution is Config.Attribution, already re-projected by LoadConfigBytes.
 	Attribution *policyref.Ref
 

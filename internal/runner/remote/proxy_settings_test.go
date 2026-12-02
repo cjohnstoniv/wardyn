@@ -48,6 +48,7 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 		pc.MCPApproveEach = &proxy.MCPApproveEachConfig{SendOnce: true}
 	},
 	runnerwire.ProxySettingNoNetwork: func(pc *runner.ProxyConfig) { pc.NoNetwork = true },
+	runnerwire.ProxySettingRunInputs: func(pc *runner.ProxyConfig) { pc.RunInputs = true },
 	runnerwire.ProxySettingOutage:    func(pc *runner.ProxyConfig) { pc.Outage = &proxy.OutageConfig{AllowanceS: 1800, Strict: true} },
 	runnerwire.ProxySettingEgressCandidate: func(pc *runner.ProxyConfig) {
 		pc.EgressCandidate = &proxy.EgressCandidateConfig{Revision: "sha256:00", AllowedDomains: []string{}}

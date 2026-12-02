@@ -483,7 +483,7 @@ func (o *Orchestrator) ExecutorFacts(ctx context.Context, executor string) (runn
 	}
 	_, keeps := sub.(runner.SandboxEnder)
 	return runner.TargetFacts{Classes: slices.Clone(cs.Classes), EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement,
-		KeepsEnded: keeps, UserDrives: cs.UserDrives, Records: cs.SessionRecording, ExecOutputUncaptured: cs.ExecOutputUncaptured, GPU: maps.Clone(cs.GPU)}, true
+		KeepsEnded: keeps, UserDrives: cs.UserDrives, Records: cs.SessionRecording, ExecOutputUncaptured: cs.ExecOutputUncaptured, GPU: maps.Clone(cs.GPU), StagesInputs: runner.SubstrateStagesInputs(sub.Name())}, true
 }
 
 // MeasureExecutor implements runner.ExecutorMeasurer: what one configured executor has, when its

@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,7 +101,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	sub, err := docker.New(docker.Config{RunnerID: identity.RunnerID.String(), ProxyImage: opts.proxyImage, InternalNetwork: opts.network, Record: record,
 		ControlPlaneRelay: relay.Ensure, LocalModelRelay: relay, TrustedCAPEM: opts.trustedCA, TrustedCAFile: opts.trustedCAPath, UpstreamProxyURL: opts.upstreamProxy,
 		DecisionSink: sinkAdapter{s: sink.spoolSink, url: sink.proxyURL}, Evidence: ev,
-		ProxyServesAnyPeer: docker.ProxyServesAnyPeerFromEnv(), UserDriveHostRoots: driveRoots,
+		ProxyServesAnyPeer: docker.ProxyServesAnyPeerFromEnv(), UserDriveHostRoots: driveRoots, RunInputsProxyOK: runInputsProxyImage,
 		ProxyPeersOnlyByDefault: docker.ProxyPeersOnlyByDefaultFromEnv(), PeersOnlyFallback: opts.offline.peersOnlyChanged,
 		RunSubnetPool: runSubnets, RunSubnetBits: runSubnetBits, AllowHostReachableRunNetwork: docker.AllowHostReachableRunNetworkFromEnv()})
 	if err != nil {
@@ -113,6 +112,9 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 		return runnerRuntime{}, errors.Join(err, sink.Close())
 	}
 	extras := sink.extras(sub, ev)
+	extras.runInputsImage = sub.ProxyImage
+	watchImage, setImage := proxyImageSetter(sub.SetProxyImage)
+	extras.proxyImageWatch = watchImage
 	watch := newRelayWatch(relayReprobe(relay), opts.offline.secretsOrNil())
 	watch.onChange = opts.offline.relayChanged
 	extras.report = connectReport{log: opts.offline, relay: watch}
@@ -128,7 +130,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	if err != nil {
 		return runnerRuntime{}, errors.Join(err, sink.Close())
 	}
-	rt.hooks.ProxyImage = mirroredProxyImageHook(opts.proxyImageMirror, opts.proxyImagePinned, followOrgProxyImage(opts.proxyImage, opts.proxyImagePinned, sub.SetProxyImage))
+	rt.hooks.ProxyImage = mirroredProxyImageHook(opts.proxyImageMirror, opts.proxyImagePinned, followOrgProxyImage(opts.proxyImage, opts.proxyImagePinned, setImage))
 	var pair relayPair
 	err = waitForProxyImage(ctx, opts.proxyImage, func(ctx context.Context) (err error) {
 		pair, err = chooseRelay(ctx, sub, opts.proxyImage, eng, want)
@@ -439,15 +441,10 @@ type runtimeExtras struct {
 	// netPolWatch, set by the k8s runner (the driver's OnNetPolChange), takes the hook a canary re-check
 	// calls when the NetworkPolicy verdict changes; the caps go again after it. nil on Docker.
 	netPolWatch func(func())
-}
-
-// proxySettings are the run proxy settings the caps name: every one this build carries, and the
-// local model relay where the substrate serves it.
-func (e runtimeExtras) proxySettings() []string {
-	if !e.localModelRelay {
-		return runnerwire.ProxySettings
-	}
-	return append(slices.Clip(runnerwire.ProxySettings), runnerwire.ProxySettingLocalModelRelay)
+	// runInputsImage is the proxy image this runner's next sidecar starts on (runtime_extras.go); nil, or "", takes no run
+	// with inputs. proxyImageWatch, as netPolWatch, takes the hook the runner calls when that image changes.
+	runInputsImage  func() string
+	proxyImageWatch func(func())
 }
 
 func localRunnerRuntime(ctx context.Context, identity runneridentity.Identity, stateDir string, sub substrate.Substrate, ref func(uuid.UUID) string, relay *localRelay, capacity func(context.Context) placement.Capacity, extra runtimeExtras) (runnerRuntime, error) {
@@ -555,7 +552,7 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 			}
 			return manager.BeforeRefCall(ctx, method, ref, generation)
 		},
-		AfterRefCall: manager.AfterRefCall, CheckSelftest: manager.CheckSelftest, CheckRelease: manager.CheckRelease,
+		AfterRefCall: manager.AfterRefCall, CheckSelftest: manager.CheckSelftest, CheckStageInputs: manager.CheckStageInputs, CheckRelease: manager.CheckRelease,
 		MutationFinished: manager.MutationFinished,
 		ExecutionResult:  manager.ExecutionResult,
 		Streams:          streams.Call, Output: streams.Output, BindOutput: streams.BindOutput, ForgetOutput: streams.ForgetOutput,
@@ -573,6 +570,9 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 	caps := &capsReporter{sub: sub, extra: extra, capacity: capacity, dispatcher: dispatcher, hasLocal: local != nil, netPol: make(chan struct{}, 1)}
 	if extra.netPolWatch != nil {
 		extra.netPolWatch(caps.netPolChanged)
+	}
+	if extra.proxyImageWatch != nil {
+		extra.proxyImageWatch(caps.netPolChanged)
 	}
 	if extra.macOSVM != nil {
 		reportWindowsOn(ctx, caps.online.Load)
@@ -648,7 +648,7 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 		if w := extra.report.relay; w != nil {
 			go w.run(ctx, func() { caps.resendRelay(ctx) })
 		}
-		if extra.netPolWatch != nil {
+		if extra.netPolWatch != nil || extra.proxyImageWatch != nil {
 			go caps.resendNetPol(ctx)
 		}
 		go func() {

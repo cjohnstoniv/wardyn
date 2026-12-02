@@ -77,6 +77,8 @@ var proxySettingOfField = map[string]string{
 	"EgressCandidate": ProxySettingEgressCandidate,
 	// Dropped, the run's proxy forwards a model call naming any model to a provider that lists its models.
 	"ProviderModels": ProxySettingProviderModels,
+	// Dropped, the run's proxy has no run-inputs route and the task starts without its inputs.
+	"RunInputs": ProxySettingRunInputs,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.
