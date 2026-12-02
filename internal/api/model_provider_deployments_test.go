@@ -184,8 +184,12 @@ func TestDispatch_DeploymentsReachProxyConfig(t *testing.T) {
 		if !ok {
 			t.Fatal("dispatch refused the run")
 		}
-		if got := plan.providerNames[addr]; got != "Corp gateway" {
-			t.Errorf("provider names = %v, want Corp gateway under %s", plan.providerNames, addr)
+		if mapped {
+			if got := plan.providerNames[addr]; got != "Corp gateway" {
+				t.Errorf("provider names = %v, want Corp gateway under %s", plan.providerNames, addr)
+			}
+		} else if plan.providerNames != nil {
+			t.Errorf("a provider that maps no deployment sent names %v: a proxy from before provider_names refuses the key", plan.providerNames)
 		}
 		if !mapped {
 			pc := runner.ProxyConfig{ProviderDeployments: plan.providerDeployments, ProviderNames: plan.providerNames}
@@ -230,6 +234,21 @@ func TestDeploymentsSurviveTheStoredConfig(t *testing.T) {
 	}
 	if spec.ProxyConfig.ProviderNames[addr] != "Corp gateway" {
 		t.Errorf("stored spec names = %v", spec.ProxyConfig.ProviderNames)
+	}
+	// The names ride only with deployments, however the config is rebuilt: the same stored names without them are
+	// dropped by the config written for the proxy, and kept with them.
+	for _, withDeployments := range []bool{true, false} {
+		c := cfg
+		if !withDeployments {
+			c.ProviderDeployments = nil
+		}
+		raw, err := runner.BuildProxyConfig(uuid.New(), localStoredSpec(c).ProxyConfig, runner.ProxyListenPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has := strings.Contains(string(raw), `"provider_names"`); has != withDeployments {
+			t.Errorf("deployments=%v: rebuilt config has provider_names = %v:\n%s", withDeployments, has, raw)
+		}
 	}
 	if spec := localStoredSpec(proxy.Config{}); spec.ProxyConfig.ProviderDeployments != nil {
 		t.Errorf("a config with none restored %v", spec.ProxyConfig.ProviderDeployments)

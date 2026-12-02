@@ -340,13 +340,65 @@ func TestRevive_UntouchedProxyAbandonsTheGeneration(t *testing.T) {
 // The revived config meets an operator's pinned previous-release proxy too: the generation rides the
 // token, never a new config key, so a default revived config carries no key that proxy refuses.
 func TestRevivedConfigLoadsOnPreviousProxy(t *testing.T) {
-	f, _, _ := newGenerationFixture(t)
-	if code := f.revive(t); code != http.StatusOK {
-		t.Fatalf("revive: code %d, want 200", code)
+	for _, customEndpoint := range []bool{false, true} {
+		f, _, _ := newGenerationFixture(t)
+		if customEndpoint { // a custom endpoint whose stored config names its provider and maps no deployment
+			withStoredProviderConfig(t, f, false)
+		}
+		if code := f.revive(t); code != http.StatusOK {
+			t.Fatalf("custom endpoint %v: revive: code %d, want 200", customEndpoint, code)
+		}
+		f.newConfig(t)
+		if k := refusedByPreviousProxy(t, f.rr.replaced[0]); k != "" {
+			t.Errorf("custom endpoint %v: the previous release's proxy refuses the revived config's key %q", customEndpoint, k)
+		}
+		if strings.Contains(string(f.rr.replaced[0]), `"provider_names"`) {
+			t.Errorf("custom endpoint %v: the revived config carries provider_names without deployments:\n%s", customEndpoint, f.rr.replaced[0])
+		}
 	}
-	f.newConfig(t)
-	if k := refusedByPreviousProxy(t, f.rr.replaced[0]); k != "" {
-		t.Errorf("the previous release's proxy refuses the revived config's key %q", k)
+}
+
+// withStoredProviderConfig adds a custom endpoint's address to the fixture's stored proxy config: its models, and
+// its provider name, with deployments when asked.
+func withStoredProviderConfig(t *testing.T, f *reviveFixture, deployments bool) {
+	t.Helper()
+	const addr = "https://gw.corp.example:443"
+	var doc map[string]any
+	if err := json.Unmarshal(f.rs.cfg, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["provider_names"] = map[string]any{addr: "Corp gateway"}
+	if deployments { // a map needs the provider's list; neither key is one the v0.10.6 proxy knows
+		doc["provider_models"] = map[string]any{addr: []string{"big-1"}}
+		doc["provider_deployments"] = map[string]any{addr: map[string]any{"map": map[string]string{"dep-1": "big-1"}}}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rs.cfg = raw
+}
+
+// A revive rebuilds the proxy's config from the stored one under the same rule dispatch applies: provider_names is
+// written only with provider_deployments, so a stored config that carries a name alone does not give a proxy from
+// before the key a config it refuses, and one that maps deployments keeps its names.
+func TestRevivedConfigCarriesProviderNamesOnlyWithDeployments(t *testing.T) {
+	for _, deployments := range []bool{false, true} {
+		f, _, _ := newGenerationFixture(t)
+		withStoredProviderConfig(t, f, deployments)
+		if code := f.revive(t); code != http.StatusOK {
+			t.Fatalf("deployments=%v: revive: code %d, want 200", deployments, code)
+		}
+		f.newConfig(t)
+		raw := f.rr.replaced[0]
+		if has := strings.Contains(string(raw), `"provider_names"`); has != deployments {
+			t.Errorf("deployments=%v: the revived config has provider_names = %v:\n%s", deployments, has, raw)
+		}
+		if !deployments {
+			if k := refusedByPreviousProxy(t, raw); k != "" {
+				t.Errorf("the previous release's proxy refuses the revived config's key %q", k)
+			}
+		}
 	}
 }
 

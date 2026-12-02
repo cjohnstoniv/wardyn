@@ -581,7 +581,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 		mitmLLM:              subscription || mitmForInspect || limited,
 		llmUnavailableDetail: prov.detail, llmUpstreams: prov.upstreams, llmHeaders: prov.extraHeaders, localModels: prov.localModels, localAllowlists: prov.localAllowlists,
 		gatewayRoutes: prov.gatewayRoutes, modelLimit: p.modelLimit.runnerLimit(laneBedrockRoutes(llms)), providerModels: prov.providerModels, inferencePaths: prov.inferencePaths,
-		providerDeployments: prov.providerDeployments, providerNames: prov.providerNames,
+		providerDeployments: prov.providerDeployments, providerNames: runner.ProviderNamesFor(prov.providerNames, prov.providerDeployments),
 	}, true
 }
 

@@ -249,7 +249,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		ProviderModels:       pc.ProviderModels,
 		InferencePaths:       pc.InferencePaths,
 		ProviderDeployments:  proxyProviderDeployments(pc.ProviderDeployments),
-		ProviderNames:        pc.ProviderNames,
+		ProviderNames:        ProviderNamesFor(pc.ProviderNames, pc.ProviderDeployments),
 		LLMUnavailableDetail: pc.LLMUnavailableDetail,
 		LocalModels:          pc.LocalModels,
 		AllowedModels:        pc.ModelLimit.proxyList(),

@@ -100,7 +100,7 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - It fails closed the same way. These are refused: a body with no readable `model`; an encoded or over-limit body; a batch or upload; any other request on that address that is not a read. An operation the provider does not declare in `deployment_routes` is refused too.
 - A refusal is a `403` or `400` in the route's provider error shape, with a `brokered:provider-models` decision row.
 - A body the proxy has no room to hold at that moment is a `502` with a `brokered:llm` row instead, as under `allowed_models`.
-- The refusal names the provider as `model provider "<name>"`, its name in Settings → Model providers, and carries the name in the `X-Wardyn-Provider` header. The gateway's address is never shown. A provider with no gateway is named by its host.
+- A run whose providers map deployments names the provider in a refusal, as `model provider "<name>"`, and sets the `X-Wardyn-Provider` header. Any other run's refusal on a configured gateway says `the configured model gateway`, so an older proxy image still loads its config. The address is never shown.
 - The context window is shown to people only. The Claude Code and Codex CLI images read no context-window setting from Wardyn.
 
 ## More paths on the same host

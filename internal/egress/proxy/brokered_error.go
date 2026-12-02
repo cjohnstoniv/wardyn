@@ -296,17 +296,21 @@ func awsErrorType(status int) string {
 	return "InternalServerException"
 }
 
+// unnamedGatewayLabel names a configured gateway that has no provider name: a run whose proxy was not given
+// provider_names (see runner.ProviderNamesFor) says this and not the vendor host, and never the gateway's address.
+const unnamedGatewayLabel = "the configured model gateway"
+
 // hostPortLabel is the destination as the SDK's user reads it. A model provider's
 // address is named by the provider (provider_names), never by its own address; a
-// configured gateway with no name is named by the vendor it fronts (gatewayFront);
-// the masked cause after it has the gateway's host redacted too (gatewayPatterns),
-// and so does X-Wardyn-Host on a shaped deny.
+// configured gateway with no name is "the configured model gateway", never the vendor
+// the request did not reach; the masked cause after it has the gateway's host redacted
+// too (gatewayPatterns), and so does X-Wardyn-Host on a shaped deny.
 func (p *Proxy) hostPortLabel(shape errShape, host string, port int) string {
 	if name, ok := p.providerNames[localModelKey(host, port)]; ok {
 		return p.redactTopology(fmt.Sprintf("model provider %q", name))
 	}
-	if front, ok := p.gatewayFront(shape, host); ok {
-		return front + " (via the configured gateway)"
+	if _, ok := p.gatewayFront(shape, host); ok {
+		return unnamedGatewayLabel
 	}
 	return p.redactTopology(net.JoinHostPort(host, strconv.Itoa(port)))
 }

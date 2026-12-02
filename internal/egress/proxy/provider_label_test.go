@@ -111,7 +111,7 @@ func TestProviderHeader_ClientVisible(t *testing.T) {
 	// With no name, no header and the answer is today's.
 	q, _, _ := providerGateProxy(t, []string{"big-1"}, nil)
 	rec = callDep(t, q, http.MethodPost, llmAnthropicPrefix+"messages", `{"model":"other"}`)
-	if got := rec.Header().Get(egressHeaderProvider); got != "" || !strings.Contains(rec.Body.String(), "api.anthropic.com (via the configured gateway)") {
+	if got := rec.Header().Get(egressHeaderProvider); got != "" || !strings.Contains(rec.Body.String(), "the configured model gateway") {
 		t.Fatalf("unnamed: header %q body %q", got, rec.Body.String())
 	}
 }
@@ -146,12 +146,19 @@ func TestProviderHeader_Redacted(t *testing.T) {
 	}
 }
 
-func TestHostPortLabel_UnnamedGatewayKeepsTheVendor(t *testing.T) {
+// A configured gateway with no provider name is "the configured model gateway": the vendor host of the route the
+// call came in on is a host the request never reached, and the gateway's own address stays hidden.
+func TestHostPortLabel_UnnamedGatewayNamesNoVendor(t *testing.T) {
 	p, _, _ := modelGateProxy(t, nil)
-	if got := p.hostPortLabel(shapeAnthropic, modelGateHost, 443); got != "api.anthropic.com (via the configured gateway)" {
-		t.Fatalf("label = %q", got)
+	for _, shape := range []errShape{shapeAnthropic, shapeOpenAI} {
+		got := p.hostPortLabel(shape, modelGateHost, 443)
+		if got != "the configured model gateway" || strings.Contains(got, anthropicHost) || strings.Contains(got, openaiHost) || strings.Contains(got, modelGateHost) {
+			t.Fatalf("label = %q", got)
+		}
 	}
-	if got := p.hostPortLabel(shapeOpenAI, modelGateHost, 443); got != "api.openai.com (via the configured gateway)" {
-		t.Fatalf("label = %q", got)
+	// A named provider still wins over the fallback.
+	p.providerNames = compileProviderNames(map[string]string{namedGateway: "Corp gateway"})
+	if got := p.hostPortLabel(shapeAnthropic, modelGateHost, 443); got != `model provider "Corp gateway"` {
+		t.Fatalf("named label = %q", got)
 	}
 }
