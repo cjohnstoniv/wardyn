@@ -2638,6 +2638,98 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `bearer_token`, `headers`, `timeout` | as `otlp` | same meaning and limits |
 | `interval` | `60s` | how often the series are pushed; at least `1s` |
 
+#### Export redaction (`redact`)
+
+- Each audit sink block (`syslog`, `webhook`, `file`, `otlp`) takes an optional `redact` block, `{"drop": [...], "hash": [...]}`. It changes only what that sink sends. The database copy, the hash chain and the other sinks keep every field.
+- `otlp_metrics` takes none, and boot refuses one.
+- An entry is a field class or a selector:
+  - `path` (request paths and path lists);
+  - `requester` (every person or principal a row names: a human or service actor, `run_owner`, `subject`, `sponsor`, the person a row targets, and the other person fields, at any depth);
+  - `tool_arguments` (`argv`, `command`, MCP `arguments`, and the digests of a command or call);
+  - `hostname` (`host`, host lists and URLs, and the `target` of egress, scan and DNS rows);
+  - `client_address` (`source_ip` and client address fields);
+  - `actor`, `target`, `source_ip`, or `data.<key>[.<key>...]`.
+- The exact keys are in [AUDIT-ACTIONS.md](AUDIT-ACTIONS.md#redacted-exports).
+- `drop` removes the value. `hash` replaces it with the lowercase hex HMAC-SHA256 under `redact_key.secret`. Anyone who holds the key can test a guess, and nobody else can.
+- Where both reach a field, `drop` wins.
+- `id`, `time`, `run_id`, `actor_type`, `action`, `outcome`, `prev_hash`, `row_hash` and `seq` cannot be redacted.
+- A JSON sink's row that a rule changed carries `data.redacted_fields`. Compare its `row_hash` with Wardyn's copy; do not recompute it.
+
+```json
+{
+  "redact_key": {"id": "2026-12", "secret": "<at least 32 bytes>"},
+  "webhook": {"url": "https://siem.eu.example.com/ingest", "bearer_token": "...",
+              "redact": {"drop": ["tool_arguments", "path"], "hash": ["requester", "hostname"]}},
+  "file":    {"path": "/var/log/wardyn/audit.log", "redact": {"drop": ["data.correlation_id"]}},
+  "otlp":    {"endpoint": "https://otel.example.com:4318"}
+}
+```
+
+- The `redact_key` has an `id` of 1 to 32 characters of `A-Z`, `a-z`, `0-9`, `.`, `_` or `-`, and a `secret` of at least 32 bytes, used as raw bytes.
+- Deliver the config through `WARDYN_AUDIT_SINKS_FILE`.
+- Under `WARDYN_AUDIT_SEAL`, a sealed field is ciphertext before any sink sees it, so its digest differs on every row.
+- Boot refuses an unknown class or selector, a protected field, a duplicate, an empty block, or a `hash` rule with no key.
+- **OTLP:**
+  - The `otlp` sink sends no `data` and no hashes. Its rules change the `wardyn.actor`, `wardyn.target`, `wardyn.correlation_id` and `wardyn.runner_label.*` attributes, and the trace id derived from the correlation id.
+  - Redacting `data.correlation_id` stops a W3C `traceparent` from joining the caller's trace on that sink.
+- **Collector match:** a string value hashed under the same key bytes gives the same digest as the OpenTelemetry Collector `redaction` processor with `hash_function: hmac-sha256` and that `hmac_key`.
+  - Arrays are hashed here one element at a time, and numbers through their JSON text.
+  - A Collector rule over a different projection of the same value can give a different digest.
+- Each replica records `audit.sink_redaction.set` at start and reports `wardyn_audit_sink_redaction_config{sink,digest}`; see [monitoring](operations/monitoring.md).
+
+##### Rollout, rotation and rollback
+
+The rule: a restricted destination must never receive a row from a sender that is not running its rules.
+
+- `WARDYN_AUDIT_SINKS` is read once per replica at boot.
+- During a rolling change, old and new replicas send at once.
+- The acknowledged loop runs on whichever replica leads, and resends its backlog from the checkpoint.
+
+To turn rules on, or change them, for a destination that already receives rows:
+
+1. Pause the destination's ingest from Wardyn, at the destination: revoke or rotate its token, or block the source.
+   - The acknowledged webhook then gets a terminal 4xx and halts at its checkpoint, losing nothing.
+   - The best-effort webhook and `otlp` shed and count in `wardyn_audit_sink_drops_total`.
+   - `syslog`: stop the receiver or block the port.
+   - `file`: this does not pause it. Use "A restricted file destination" below.
+2. Put the new config on every replica, and restart every replica.
+3. Check that `count by (sink, digest) (wardyn_audit_sink_redaction_config)` shows one digest per sink, with a count equal to your replica count. Then check one exported row at a staging copy of the destination.
+4. Restore ingest. The acknowledged loop resends its backlog from the checkpoint. It reads the stored rows and redacts each batch as it sends, so the backlog goes out under the new rules.
+
+##### A restricted file destination
+
+Use this when a shipper or tailer carries the `file` sink's output to a restricted consumer. Moving the active file aside is not a pause. The sink keeps its open descriptor and rotates by renaming to `<path>.1`, `.2` and so on, so a tailer can follow the old inode or read the rotation set.
+
+1. Stop or isolate every reader of that path on every replica: the shipper, tailer or collector agent. Quarantine or clear a shipper's unsent spool before it reconnects.
+2. Stop every wardynd that writes the path under the old rules. A writer holds its descriptor until it exits.
+3. Quarantine the clear files. Move the active file and every rotated file (`<path>.1` to `<path>.<keep>`) out of every reader's inputs, and delete the reader's saved offsets or registry entries for those files.
+4. Start the redacting replicas with a new `file.path` that no reader has seen, and run the gauge check from step 3 above.
+5. Inspect the new file's first rows. Then point the readers at the new path and start them.
+
+To roll back such a destination:
+
+- Remove its entire file sink block from every replica's config before any older wardynd starts.
+- Then apply steps 1 to 3 to the files the redacting replicas wrote, if the older consumer must not read them.
+
+Acceptance check, to run once per site before relying on it:
+
+1. Set up a tailer following the path, with at least one rotated file present, then run steps 1 to 5.
+2. After step 5, cause one known row that a rule matches. For example, edit a test run's egress as a known person when `requester` is hashed or dropped.
+3. It passes when all of these hold:
+   - that row reaches the consumer with the person's clear value absent (dropped, or the expected digest);
+   - its `data.redacted_fields` names that field;
+   - no clear active or rotated file, and no unsent pre-cutover spool, remains in the readers' inputs.
+4. Rows that no rule touches carry no `redacted_fields`, so the check is never "every row has a marker".
+
+Other changes:
+
+- **Rotating `redact_key`:** run the same four steps, or the five above for a file destination. During them nothing reaches the destination, so no consumer sees digests from two keys mixed.
+- **Adding a new restricted destination:** give it a new sink config with its rules from the first boot. Stop every replica that does not have that config before the destination's ingest opens.
+- **Rolling back to a release without `redact`:**
+  - An older wardynd refuses `redact` and `redact_key` and cannot redact.
+  - Before any older replica starts, remove the whole sink block of every destination that needs redaction from the config every replica will read, or pause that destination's ingest as in step 1. Removing only `redact` makes the older replica send clear rows there.
+  - The acknowledged checkpoint is kept when the block is removed. Re-upgrading resends from it under the rules then configured.
+
 #### Acknowledged delivery (`delivery: acknowledged`)
 
 - Webhook only. Set `"delivery": "acknowledged"` on the `webhook` block; the default (`best_effort`) is unchanged. Syslog has no acceptance signal and stays best-effort.

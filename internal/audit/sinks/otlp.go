@@ -57,6 +57,9 @@ type OTLPConfig struct {
 	// SandboxTraces, when true, lets a traced run export its own spans through its proxy: wardynd checks each export
 	// and posts its own re-encoding to <endpoint>/v1/traces with this sink's bearer_token and headers. Needs Traces.
 	SandboxTraces bool `json:"sandbox_traces,omitempty"`
+	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
+	Redact   *RedactConfig `json:"redact,omitempty"`
+	redactor *redactor
 }
 
 func (c OTLPConfig) withDefaults() OTLPConfig {
@@ -211,8 +214,11 @@ func (o *OTLPSink) Name() string { return "otlp" }
 // Emit enqueues ev for delivery; a full buffer drops it and counts the drop.
 // Emit never blocks.
 func (o *OTLPSink) Emit(ctx context.Context, ev types.AuditEvent) error {
-	if traceUnavailableFrom(ctx) {
-		ev.Data = markTraceUnavailable(ev.Data) // this sink's copy only
+	ev, _ = o.cfg.redactor.apply(ev)
+	// The fan-out's trace authority, read from the context and stamped after redaction, so no selector can drop or
+	// hash the state that routes the row's ids; this sink's queued copy only.
+	if a, ok := traceAuthorityFrom(ctx); ok {
+		ev.Data = a.stamp(ev.Data)
 	}
 	select {
 	case o.queue <- ev:

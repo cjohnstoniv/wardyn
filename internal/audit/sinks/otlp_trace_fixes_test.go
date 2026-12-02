@@ -5,13 +5,16 @@ package sinks_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit/sinks"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -98,11 +101,21 @@ func TestOTLPTraces_MalformedDataAgreesOnBothPaths(t *testing.T) {
 				if len(x.spans) != 1 {
 					t.Fatalf("%d spans", len(x.spans))
 				}
-				if got := x.spans[0]["traceId"]; got == tpTraceID || got == minted || got != runHex {
-					t.Errorf("trace id %v from malformed data; want only the run-id fallback %s", got, runHex)
+				// Through the fan-out the run's own id places the row; straight to the sink nothing does, and the
+				// run id's bytes are the fallback. Never the trace id the payload spells.
+				want := runHex
+				if via == "fanout" {
+					want = minted
 				}
-				if x.spans[0]["parentSpanId"] != nil {
-					t.Errorf("parent %v from malformed data", x.spans[0]["parentSpanId"])
+				if got := x.spans[0]["traceId"]; got == tpTraceID || got != want {
+					t.Errorf("trace id %v from malformed data; want %s", got, want)
+				}
+				var wantParent any // the run span for a traced row, none for an untraced one
+				if via == "fanout" {
+					wantParent = tracectx.RunSpanID(minted, traceRun)
+				}
+				if x.spans[0]["parentSpanId"] != wantParent {
+					t.Errorf("parent %v from malformed data, want %v", x.spans[0]["parentSpanId"], wantParent)
 				}
 			})
 		}
@@ -213,5 +226,130 @@ func TestOTLPTraces_LookupFailureWithDataThatTakesNoKey(t *testing.T) {
 				t.Errorf("another sink's data = %q (%v), want the original %q", other.ev.Data, err, data)
 			}
 		})
+	}
+}
+
+// TestOTLPTraces_KnownTraceWithDataThatTakesNoKey: a run whose minted trace id was read keeps every row in that
+// trace when the row's data is a scalar, an array or malformed (the id travels in the context, not the data), and
+// the other sinks' copies stay as they were.
+func TestOTLPTraces_KnownTraceWithDataThatTakesNoKey(t *testing.T) {
+	for name, data := range map[string]string{
+		"scalar":    `"` + validTP + `"`,
+		"array":     `[1,2]`,
+		"malformed": `{"correlation_id":`,
+		"trailing":  `{"a":1}x`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := traceEv("egress.allow", "success", nil)
+			ev.Data = []byte(data)
+			x := exportRows(t, traced, ev)
+			if len(x.spans) != 1 || x.spans[0]["traceId"] != minted {
+				t.Fatalf("spans = %s, want one in the minted trace %s", x.rawSpans, minted)
+			}
+			if len(x.logs) != 1 || x.logs[0]["traceId"] != minted || x.logs[0]["spanId"] != x.spans[0]["spanId"] {
+				t.Errorf("the log record is not in the span's trace: %v", x.logs)
+			}
+			other := &lastSink{}
+			f := sinks.NewFanout(other)
+			f.EnrichTraces(lookupOf(minted, true, nil))
+			run := traceRun
+			if err := f.Emit(context.Background(), runEvent(&run, data)); err != nil || string(other.ev.Data) != data {
+				t.Errorf("another sink's data = %q (%v), want the original %q", other.ev.Data, err, data)
+			}
+		})
+	}
+}
+
+// exportRedacted sends one row through a fan-out over an otlp sink built from config (redact rules included) and
+// returns what the collector got.
+func exportRedacted(t *testing.T, redact string, lookup sinks.RunTraceLookup, ev types.AuditEvent, requests int) exported {
+	t.Helper()
+	rcv := newOTLPReceiver(t, nil)
+	cfg := `{"redact_key":{"id":"k1","secret":"test-value-not-a-secret-0123456789"},"otlp":{"endpoint":"` + rcv.srv.URL +
+		`","batch_size":1,"flush_interval":"20ms","traces":true,"redact":` + redact + `}}`
+	built, err := sinks.ParseSinks([]byte(cfg))
+	if err != nil || len(built) != 1 {
+		t.Fatalf("ParseSinks: %v (%d sinks)", err, len(built))
+	}
+	sink := built[0].(*sinks.OTLPSink)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { sink.Run(ctx); close(done) }()
+	f := sinks.NewFanout(sink)
+	f.EnrichRuns(lookupCorr(validTP), nil, nil)
+	f.EnrichTraces(lookup)
+	if err := f.Emit(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	waitThenSettle(t, 60*time.Millisecond, func() bool { return rcv.count() >= requests })
+	cancel()
+	<-done
+	var out exported
+	for i := 0; i < rcv.count(); i++ {
+		req := rcv.get(i)
+		var body map[string]any
+		if err := json.Unmarshal(req.body, &body); err != nil {
+			t.Fatalf("request %d is not JSON: %v", i, err)
+		}
+		switch req.path {
+		case "/v1/logs":
+			out.rawLogs += string(req.body)
+			out.logs = append(out.logs, allOf(body, "resourceLogs", "scopeLogs", "logRecords")...)
+		case "/v1/traces":
+			out.rawSpans += string(req.body)
+			out.spans = append(out.spans, allOf(body, "resourceSpans", "scopeSpans", "spans")...)
+		}
+	}
+	return out
+}
+
+// TestOTLPTraces_RedactionNeverMovesTheTrace: whatever the sink's drop and hash rules do to data.trace_id,
+// data.trace_unavailable, the correlation id or the whole payload, a row of a run whose id was read stays in the
+// minted trace, and a row of a run whose id could not be read has no trace or span id, never the caller's trace.
+func TestOTLPTraces_RedactionNeverMovesTheTrace(t *testing.T) {
+	rules := map[string]string{
+		"drop trace_id":              `{"drop":["data.trace_id"]}`,
+		"hash trace_id":              `{"hash":["data.trace_id"]}`,
+		"drop trace_unavailable":     `{"drop":["data.trace_unavailable"]}`,
+		"hash trace_unavailable":     `{"hash":["data.trace_unavailable"]}`,
+		"drop both and correlation":  `{"drop":["data.trace_id","data.trace_unavailable","data.correlation_id"]}`,
+		"hash both and correlation":  `{"hash":["data.trace_id","data.trace_unavailable","data.correlation_id"]}`,
+		"drop the call span id":      `{"drop":["data.span_id"]}`,
+		"hash the trace id and path": `{"hash":["data.trace_id","path"]}`,
+	}
+	datas := map[string]string{
+		"object": `{"host":"example.com","path":"/x"}`,
+		"scalar": `"` + validTP + `"`,
+		"array":  `[{"trace_id":"` + tpTraceID + `"}]`,
+	}
+	for rname, rule := range rules {
+		for dname, data := range datas {
+			mk := func() types.AuditEvent {
+				ev := traceEv("egress.allow", "success", nil)
+				ev.Data = []byte(data)
+				return ev
+			}
+			t.Run(rname+" "+dname+" known", func(t *testing.T) {
+				x := exportRedacted(t, rule, lookupOf(minted, true, nil), mk(), 2)
+				if len(x.spans) != 1 || x.spans[0]["traceId"] != minted {
+					t.Fatalf("spans = %s, want one in %s", x.rawSpans, minted)
+				}
+				if len(x.logs) != 1 || x.logs[0]["traceId"] != minted {
+					t.Errorf("log = %v, want trace %s", x.logs, minted)
+				}
+			})
+			t.Run(rname+" "+dname+" unavailable", func(t *testing.T) {
+				x := exportRedacted(t, rule, lookupOf("", false, errors.New("store down")), mk(), 1)
+				if len(x.spans) != 0 {
+					t.Errorf("spans for an unreadable trace id: %s", x.rawSpans)
+				}
+				if len(x.logs) != 1 || x.logs[0]["traceId"] != nil || x.logs[0]["spanId"] != nil {
+					t.Errorf("log = %v, want the record with no ids", x.logs)
+				}
+				if strings.Contains(x.rawSpans+x.rawLogs, `"traceId":"`+tpTraceID) {
+					t.Errorf("the caller's trace id was used: %s %s", x.rawSpans, x.rawLogs)
+				}
+			})
+		}
 	}
 }

@@ -1257,6 +1257,7 @@ row_hash = SHA-256( prev_hash || canonical(id, time, run_id, actor_type,
   `prev_hash`/`row_hash` onto the audit sink stream (`WARDYN_AUDIT_SINKS`), so a SIEM holds head hashes Wardyn
   cannot later disown.
 - That comparison, not the sweep, is the control.
+- A sink's `redact` block never touches `prev_hash`, `row_hash`, `id` or `seq`, so the comparison holds on a redacted JSON sink. See [Export redaction](ENV.md#export-redaction-redact).
 - The qualifier is load-bearing, because the hashes are computed by the write itself.
 - An event written while Postgres is down still reaches your sinks, but unchained, and the drain does not re-stream
   it — see "A failed Postgres write falls back to a local spool, under conditions" above.

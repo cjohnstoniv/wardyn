@@ -107,7 +107,10 @@ type Config struct {
 	SubjectKeys *subjectkey.Manager
 	// AuditSinkDrops, when set, reports per-sink audit-delivery drop counts for the wardyn_audit_sink_drops_total metric
 	// (cmd/wardynd wires it to the audit Fanout's DropsByName). Nil omits the metric: no SIEM sinks configured, nothing to report.
-	AuditSinkDrops       func() map[string]int64
+	AuditSinkDrops func() map[string]int64
+	// AuditSinkRedaction maps each configured audit sink to the digest of its export redaction rules, "none" with
+	// no rules, for wardyn_audit_sink_redaction_config (cmd/wardynd fills it from WARDYN_AUDIT_SINKS). Nil with no sinks.
+	AuditSinkRedaction   map[string]string
 	ForgetRunCorrelation func(runIDs []uuid.UUID) // cmd/wardynd: the audit Fanout's ForgetRuns; person erasure calls it after clearing the ids. Nil with no sinks.
 	// AuditDelivery, when set, reports each acknowledged-delivery destination's checkpoint and the head it
 	// lags behind for the wardyn_audit_delivery_* metrics (cmd/wardynd wires it to the store only when the

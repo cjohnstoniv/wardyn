@@ -15,9 +15,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - Inputs to a run by reference. A caller uploads bytes once (`POST /api/v1/run-inputs`, at most 8 MiB), names the id in `POST /api/v1/runs` `inputs`, and the server stages each as a `0400` file in a memory volume in the sandbox, `$WARDYN_INPUTS_DIR/<id>`, before the task starts. The task's 32,000-character cap is unchanged. It is off by default: an admin turns it on with `features.run_inputs.enabled` in the site config. It works on Docker and Kubernetes sandboxes, on this server and on a registered runner that advertises `stage_inputs` (a pool places the run on such a member; any other or unknown substrate is refused with `run_inputs_substrate_unsupported` or `placement_capability`). The files sit in a memory volume mounted at `/run/wardyn-inputs`, and a run with inputs cannot be moved (`409` `run_move_inputs`). A runner offers inputs only on this release's own proxy image. The SDK has `UploadRunInput` and `CreateRunRequest.Inputs`, and the CLI `wardyn run --input`. See [run inputs](docs/operations/run-inputs.md).
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0460_run_inputs` grants `SELECT, INSERT, UPDATE, DELETE` on `run_inputs` to every role granted `UPDATE` on `agent_runs`, other than its owner; without it an upload and a run with inputs fail.
+- **Export redaction per audit sink.** Each `syslog`, `webhook` (best-effort and acknowledged), `file` and `otlp` block takes `redact` with `drop` and `hash` lists of field classes (`path`, `requester`, `tool_arguments`, `hostname`, `client_address`) or fields.
+  - `hash` is HMAC-SHA256 under a new top-level `redact_key`.
+  - The database copy and the hash chain are unchanged, and JSON sink rows say which fields changed.
+  - `wardyn_audit_sink_redaction_config` shows each replica's rules, and `audit.sink_redaction.set` records them at each replica start.
 
 ### Before you upgrade
-
 - Nothing. Run inputs are off until you set `features.run_inputs.enabled`. Defaults changed: None.
 - Before you downgrade to a release without run inputs, which would start a run without its inputs:
   1. Turn `features.run_inputs` off: `PUT /api/v1/site-config` with `{"features":{"run_inputs":{"enabled":false}}}`. New creates and preflights with inputs then answer `422` `run_inputs_off` on every replica.
@@ -34,6 +37,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   4. Only when it returns no row, start the older release. When it lists a row, start this release again, kill that run, and go back to step 3.
 
   A run that is staged or has ended is safe on the older release, because no release starts a task twice.
+- Nothing to do when you add no `redact` block.
+- To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).
+- To roll back to an earlier release, remove the whole sink block of every restricted destination (or pause its ingest) before any older replica starts. Removing only `redact` sends that destination clear rows.
 
 ## [0.11.0] — 2026-12-02
 

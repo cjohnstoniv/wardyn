@@ -78,39 +78,26 @@ func (f *Fanout) EnrichTraces(lookup RunTraceLookup) {
 	f.traces = &traceEnricher{lookup: lookup, now: time.Now, ids: map[uuid.UUID]cachedCorrelation{}}
 }
 
-// traceUnavailableCtx marks the context a fan-out hands its children for a row whose run's trace id could not be
-// read. The mark does not depend on the row's data being an object that can take a key.
-type traceUnavailableCtx struct{}
-
-func traceUnavailableFrom(ctx context.Context) bool {
-	v, _ := ctx.Value(traceUnavailableCtx{}).(bool)
-	return v
+// traceAuthority is what the fan-out knows of a run's trace when it hands a row to its children: the run's minted
+// id, or that the id could not be read. It travels in the context, never in the row's data, so a payload that is
+// not an object, and a sink's redaction of the data, cannot change which trace the otlp sink puts the row in.
+type traceAuthority struct {
+	id          string // the run's valid minted trace id; "" when unavailable
+	unavailable bool
 }
 
-// stampTrace removes any trace id the caller's data holds, then adds the run's own when it has one. When the run's
-// id could not be read it marks the returned context instead (the otlp sink gives the row no trace or span id).
-// The caller's event is never changed: a changed row gets a new data slice.
-func (f *Fanout) stampTrace(ctx context.Context, ev types.AuditEvent) (context.Context, types.AuditEvent) {
-	id, unavailable := "", false
-	if f.traces != nil && ev.RunID != nil && *ev.RunID != uuid.Nil {
-		id, unavailable = f.traces.idOf(ctx, *ev.RunID)
-	}
-	if unavailable {
-		ctx = context.WithValue(ctx, traceUnavailableCtx{}, true)
-	}
-	if id == "" && !mayHoldTraceKey(ev.Data) {
-		return ctx, ev
-	}
-	if data, ok := rewriteTraceID(ev.Data, id); ok {
-		ev.Data = data
-	}
-	return ctx, ev
+type traceAuthorityCtx struct{}
+
+func traceAuthorityFrom(ctx context.Context) (traceAuthority, bool) {
+	a, ok := ctx.Value(traceAuthorityCtx{}).(traceAuthority)
+	return a, ok
 }
 
-// markTraceUnavailable is data with TraceUnavailableKey true, for the otlp sink's own queued copy of a row. Data that
-// is not exactly one JSON object has nothing the sink reads (a correlation id, runner labels, ids), so it is
-// replaced by the bare marker object there; every other sink and the stored row keep the original.
-func markTraceUnavailable(data json.RawMessage) json.RawMessage {
+// stamp is data, for the otlp sink's own queued copy, with TraceIDKey the authority's id, or TraceUnavailableKey
+// true when the id could not be read; any key of those names that was there (the caller's, or a redaction's hash)
+// is removed first. Data that is not exactly one JSON object has nothing the sink reads (a correlation id, runner
+// labels, ids), so it is replaced by the bare object there. Every other sink and the stored row keep the original.
+func (a traceAuthority) stamp(data json.RawMessage) json.RawMessage {
 	obj := map[string]json.RawMessage{}
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
 		if err := decodeOneObject(trimmed, &obj); err != nil || obj == nil {
@@ -122,9 +109,34 @@ func markTraceUnavailable(data json.RawMessage) json.RawMessage {
 			delete(obj, k)
 		}
 	}
-	obj[TraceUnavailableKey] = json.RawMessage("true")
+	if a.unavailable {
+		obj[TraceUnavailableKey] = json.RawMessage("true")
+	} else {
+		quoted, _ := json.Marshal(a.id) // a string cannot fail to marshal
+		obj[TraceIDKey] = quoted
+	}
 	out, _ := json.Marshal(obj) // a map of RawMessage cannot fail to marshal
 	return out
+}
+
+// stampTrace removes any trace id the caller's data holds, then adds the run's own when it has one. It also puts the
+// run's trace authority in the returned context. The caller's event is never changed: a changed row gets a new data
+// slice.
+func (f *Fanout) stampTrace(ctx context.Context, ev types.AuditEvent) (context.Context, types.AuditEvent) {
+	id, unavailable := "", false
+	if f.traces != nil && ev.RunID != nil && *ev.RunID != uuid.Nil {
+		id, unavailable = f.traces.idOf(ctx, *ev.RunID)
+	}
+	if id != "" || unavailable {
+		ctx = context.WithValue(ctx, traceAuthorityCtx{}, traceAuthority{id: id, unavailable: unavailable})
+	}
+	if id == "" && !mayHoldTraceKey(ev.Data) {
+		return ctx, ev
+	}
+	if data, ok := rewriteTraceID(ev.Data, id); ok {
+		ev.Data = data
+	}
+	return ctx, ev
 }
 
 // mayHoldTraceKey is false only when data cannot spell either key: no backslash escape and no "trace_id" or
