@@ -27,7 +27,8 @@ import (
 
 // The move's executor: "stop-pause, export, relay and scan, import, commit, resume" on the same run id. The run is
 // stopped under its lock only once the destination is accepted, its files go from the source runner through this
-// process to the destination as one verified stream that is never written to disk here, and the run row is bound to
+// process to the destination as one verified stream whose plaintext is never written to disk here (a large file
+// waits for its scan sealed under a key held only in memory, movepack's spool), and the run row is bound to
 // the destination in one conditional transaction. Every path from admission to commit ends the move's row in a named
 // state with a reason and one run.move audit row. The executor holds the run with a heartbeat until it releases it;
 // a hold that goes stale is failed or released by the move sweep, which also tears down a failed move's destination,
@@ -102,7 +103,7 @@ type moveExec struct {
 	drained  bool
 	manifest runner.CarriedManifest
 	lapsed   atomic.Bool
-	// successAudit is the success row commit could not write on its transaction (moveSuccessEvent), which afterCommit
+	// successAudit is the success row of a server with no audit preparation (moveSuccessEvent), which afterCommit
 	// records first; nil once the row committed with the move.
 	successAudit *types.AuditEvent
 }
@@ -483,7 +484,8 @@ func (x *moveExec) relayAndImport(ctx context.Context, b moveDestBuild, set runn
 }
 
 // moveRelay reads the source's stream under the hostile-archive rules and the move's byte bound, scans it for the
-// run's secret values, and re-emits it onto dst. Nothing is written to disk: dst is a pipe the import reads.
+// run's secret values, and re-emits it onto dst, a pipe the import reads. No plaintext is written to disk: a file
+// over 4 MiB waits for its verdict sealed in a temporary file under a key held only in memory (movepack spool.go).
 func moveRelay(src io.Reader, dst io.Writer, set runner.CarriedSet, maxBytes int64, m secretmask.Masker) (movepack.Manifest, error) {
 	rd, err := movepack.NewReader(src, movepack.Options{Set: set, Limits: movepack.Limits{MaxBytes: maxBytes},
 		Detect: func() movepack.Detector { return secretmask.NewDetector(m) }})
@@ -559,6 +561,7 @@ func moveRelayReason(err error) string {
 		movepack.ErrScanUnreadable:  reasonMoveScanUnreadable,
 		movepack.ErrGitOutsideRoots: reasonMoveGitOutsideRoots,
 		movepack.ErrValueFound:      reasonMoveScanHit,
+		movepack.ErrSpoolBusy:       reasonMoveBusy,
 	} {
 		if errors.Is(err, sentinel) {
 			return reason
@@ -664,7 +667,12 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 	if err != nil {
 		return failMove(reasonMoveCreateFailed, "The run's sandbox spec could not be recorded for the destination.")
 	}
-	ev, prepared := x.moveSuccessEvent(ctx)
+	ev, prepared, err := x.moveSuccessEvent(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: a move's audit row could not be built; the move does not commit",
+			slog.String("run_id", x.run.ID.String()), slog.String("move_id", x.mv.ID.String()), slog.Any("err", err))
+		return failMove(reasonMoveAuditUnavailable, "The move's audit row could not be written, so the run stays where it is; move it again.")
+	}
 	var inTx *types.AuditEvent
 	if prepared {
 		inTx = &ev
@@ -744,16 +752,16 @@ func (x *moveExec) afterCommit(ctx context.Context) {
 }
 
 // priorDeliveries is each grant's delivery as the source recorded it, for the success row.
-func (x *moveExec) priorDeliveries(ctx context.Context) map[string]string {
+func (x *moveExec) priorDeliveries(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
 	rows, err := x.s.cfg.Store.ListGrantsByRun(ctx, x.run.ID)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	for _, g := range rows {
 		out[g.ID.String()] = string(g.Delivery)
 	}
-	return out
+	return out, nil
 }
 
 // release ends the executor's hold on a committed move it gives up at stage, with one run.move failure row; a

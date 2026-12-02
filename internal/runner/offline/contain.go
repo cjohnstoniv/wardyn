@@ -20,11 +20,10 @@ import (
 )
 
 // The local containment latch (wardyn-runnerd contain). The command writes a request into the inbox, a directory in
-// the private offline state directory; the running manager latches each named run (or every run) on its next tick, or
-// in New when serve was down, saves the latch durably, records the request's receipt work as <id>.applied (the fixed
-// set of runs it targets) and only then removes the request; the receipt is written after the next CheckLapses, and
-// the applied record is removed once it is. A latched run's proxy is stopped
-// by CheckLapses like any contained run, every later lease for it is dropped, and the organisation learns of it from
+// the private offline state directory. On its next tick, or in New when serve was down, the running manager first
+// records the fixed set of runs the request targets as <id>.applied, then latches each of them and saves the latch,
+// and only then removes the request; the receipt is written after the next CheckLapses, and the applied record is
+// removed once it is and the request is gone. A latched run's proxy is stopped by CheckLapses like any contained run, every later lease for it is dropped, and the organisation learns of it from
 // the next fresh session's STATE page. Nothing clears a latch but the run's retirement.
 const (
 	containInbox     = "contain"
@@ -60,12 +59,17 @@ type containRequest struct {
 	UID         int         `json:"uid"`
 }
 
-// appliedRequest is one <id>.applied record: the runs a request targets, those this runner did not hold, or why it
-// was refused.
+// appliedRequest is one <id>.applied record, written before the request latches anything: the runs it targets, fixed
+// when it was first read (every non-retired run for --all), those this runner did not hold, the latch it sets, or
+// why it was refused. Every pass applies it again until its receipt is written, so a restart anywhere in between
+// latches the same runs and answers for them.
 type appliedRequest struct {
 	Runs    []uuid.UUID `json:"runs,omitempty"`
 	Unknown []uuid.UUID `json:"unknown,omitempty"`
 	Error   string      `json:"error,omitempty"`
+	Scope   string      `json:"scope,omitempty"`
+	At      time.Time   `json:"at"`
+	UID     int         `json:"uid"`
 }
 
 // containReceipt is one request's answer: each targeted run's outcome, or why the request could not be read.
@@ -83,9 +87,12 @@ type latchState struct {
 	// notify is a latch the connection has not yet been told of. It is cleared only once the latch is saved and
 	// onLatch is called, so a failed save or a pass with no onLatch yet keeps it for the next pass.
 	notify bool
-	// waits are this pass's applied requests, read back from their .applied records: their receipts are written after
-	// this pass's CheckLapses.
+	// waits are this pass's applied requests, read back from their .applied records, once their latches are saved:
+	// their receipts are written after this pass's CheckLapses.
 	waits []containWait
+	// pins are requests whose targets were resolved but whose .applied record could not be written yet: the next pass
+	// writes the same targets, not ones resolved again over runs created since.
+	pins map[uuid.UUID]containWait
 	// leaseLogged is each latched run whose dropped lease was logged.
 	leaseLogged map[uuid.UUID]bool
 }
@@ -95,6 +102,11 @@ type containWait struct {
 	runs    []uuid.UUID
 	unknown map[uuid.UUID]bool
 	err     string
+	scope   string
+	at      time.Time
+	uid     int
+	// reqLeft: the request file is still in the inbox beside the record, so the record must stay until it is gone.
+	reqLeft bool
 }
 
 // SetOnLatch sets the callback a pass that latched a run calls (once per pass, outside m.mu).
@@ -136,60 +148,84 @@ func (m *Manager) dropLatchedLease(ctx context.Context, l runnerwire.Lease) bool
 	return true
 }
 
-// applyContainRequests latches the runs each inbox request names, saves the latch, records the request's receipt
-// work durably, then deletes the request; its receipt waits for the next CheckLapses. A request that cannot be read
-// is refused, logged and answered with why. A pass also tells the connection of any latch not yet told.
+// applyContainRequests runs each inbox request in three durable steps. First its targets are resolved once and
+// written as <id>.applied; then every applied record's latch is set over its fixed targets and saved; only then is
+// the request removed. Its receipt waits for the next CheckLapses, and the record goes once the receipt is written
+// and the request is gone. A request that cannot be read is refused, logged and answered with why. A pass also tells
+// the connection of any latch not yet told.
 func (m *Manager) applyContainRequests(ctx context.Context) {
 	reqs, applied := m.readContainInbox(ctx)
 	m.mu.Lock()
-	var fresh []containWait
+	fresh := make([]containWait, 0, len(reqs))
 	for _, q := range reqs {
-		w := containWait{id: q.id, err: q.err, unknown: map[uuid.UUID]bool{}}
-		if q.err == "" {
-			var got bool
-			w.runs, got = m.latchRuns(q.req, w.unknown)
-			m.latch.notify = m.latch.notify || got
+		w, ok := m.latch.pins[q.id]
+		if !ok {
+			w = m.resolveTargets(q)
 		}
 		fresh = append(fresh, w)
 	}
+	m.mu.Unlock()
+	pins := map[uuid.UUID]containWait{}
+	for _, w := range fresh {
+		if err := m.writeApplied(w); err != nil {
+			// Nothing is latched for it yet; the next pass writes these same targets.
+			pins[w.id] = w
+			slog.ErrorContext(ctx, "runner could not record a local containment request's targets; it retries next tick", "request", w.id, "err", err)
+			continue
+		}
+		w.reqLeft = true
+		applied = append(applied, w)
+	}
+	m.mu.Lock()
+	m.latch.pins = pins
+	for _, w := range applied {
+		if w.err == "" && m.latchFixed(w) {
+			m.latch.notify = true
+		}
+	}
 	var err error
-	if len(fresh) > 0 || m.latch.notify {
+	if len(applied) > 0 || m.latch.notify {
 		err = m.ensureDurable()
 	}
 	var cb func()
 	if err == nil && m.latch.notify && m.latch.onLatch != nil {
 		cb, m.latch.notify = m.latch.onLatch, false
 	}
-	m.latch.waits = applied
+	m.latch.waits = nil
 	m.mu.Unlock()
 	if err != nil {
-		// The latch stays in memory, so CheckLapses still stops the proxies; the requests and the notification stay
-		// for the next pass.
+		// The latch stays in memory, so CheckLapses still stops the proxies; the requests, their records and the
+		// notification stay for the next pass, and no receipt is written for a latch not yet saved.
 		slog.ErrorContext(ctx, "runner could not save a local containment; it retries next tick", "err", err)
 		return
 	}
-	for _, w := range fresh {
-		if err := m.writeApplied(w); err != nil {
-			// The request stays and is applied again next pass; its latch is already saved.
-			slog.WarnContext(ctx, "runner could not record an applied containment request; it retries next tick", "request", w.id, "err", err)
-			continue
+	for i, w := range applied {
+		if w.reqLeft && m.removeContainReq(ctx, w.id) {
+			applied[i].reqLeft = false
 		}
-		if err := m.root.Remove(containInbox + "/" + w.id.String() + containReqSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.WarnContext(ctx, "runner could not remove an applied containment request", "request", w.id, "err", err)
-		}
-		m.mu.Lock()
-		m.latch.waits = append(m.latch.waits, w)
-		m.mu.Unlock()
 	}
+	m.mu.Lock()
+	m.latch.waits = applied
+	m.mu.Unlock()
 	if cb != nil {
 		cb()
 	}
 }
 
-// writeApplied writes w's receipt work as <id>.applied: under a temporary name, synced, renamed into place, and the
-// inbox synced, so the request it replaces is removed only once the record is durable.
+// removeContainReq removes request id's file, reporting whether it is gone.
+func (m *Manager) removeContainReq(ctx context.Context, id uuid.UUID) bool {
+	err := m.root.Remove(containInbox + "/" + id.String() + containReqSuffix)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.WarnContext(ctx, "runner could not remove an applied containment request; its record stays until it is gone", "request", id, "err", err)
+		return false
+	}
+	return true
+}
+
+// writeApplied writes w as <id>.applied: under a temporary name, synced, renamed into place, and the inbox synced,
+// so nothing is latched for the request before its targets are durable.
 func (m *Manager) writeApplied(w containWait) error {
-	rec := appliedRequest{Runs: w.runs, Error: w.err}
+	rec := appliedRequest{Runs: w.runs, Error: w.err, Scope: w.scope, At: w.at, UID: w.uid}
 	for _, id := range w.runs {
 		if w.unknown[id] {
 			rec.Unknown = append(rec.Unknown, id)
@@ -211,35 +247,44 @@ func (m *Manager) writeApplied(w containWait) error {
 	return dir.Sync()
 }
 
-// latchRuns sets the latch on each run req names (every non-retired run for all) that has none, and answers the runs
-// it targets and whether it latched one; a named run this runner does not hold goes into unknown. The caller holds
-// m.mu.
-func (m *Manager) latchRuns(req containRequest, unknown map[uuid.UUID]bool) (ids []uuid.UUID, latched bool) {
-	scope := "run"
-	ids = req.Runs
-	if req.All {
-		scope, ids = "all", nil
+// resolveTargets fixes the runs q targets: those it names, or every non-retired run for all; a named run this runner
+// does not hold goes into unknown. The caller holds m.mu.
+func (m *Manager) resolveTargets(q inboxRequest) containWait {
+	w := containWait{id: q.id, err: q.err, unknown: map[uuid.UUID]bool{}, scope: "run", at: q.req.RequestedAt.UTC(), uid: q.req.UID}
+	if q.err != "" {
+		return w
+	}
+	w.runs = q.req.Runs
+	if q.req.All {
+		w.scope, w.runs = "all", nil
 		for _, id := range m.runIDs() {
 			if !m.state.Runs[id].Retired {
-				ids = append(ids, id)
+				w.runs = append(w.runs, id)
 			}
 		}
 	}
-	for _, id := range ids {
+	for _, id := range w.runs {
+		if _, ok := m.state.Runs[id]; !ok {
+			w.unknown[id] = true
+		}
+	}
+	return w
+}
+
+// latchFixed sets w's latch on each of its targets this runner holds that has none and is not retired, and reports
+// whether it set one. The caller holds m.mu.
+func (m *Manager) latchFixed(w containWait) (latched bool) {
+	for _, id := range w.runs {
 		r, ok := m.state.Runs[id]
-		if !ok {
-			unknown[id] = true
+		if !ok || w.unknown[id] || r.LocalContain != nil || r.Retired {
 			continue
 		}
-		if r.LocalContain != nil || r.Retired {
-			continue
-		}
-		r.LocalContain = &runnerwire.LocalContain{At: req.RequestedAt.UTC(), Scope: scope, UID: req.UID}
+		r.LocalContain = &runnerwire.LocalContain{At: w.at, Scope: w.scope, UID: w.uid}
 		m.state.Runs[id] = r
 		m.dirty = true
 		latched = true
 	}
-	return ids, latched
+	return latched
 }
 
 type inboxRequest struct {
@@ -251,7 +296,7 @@ type inboxRequest struct {
 // readContainInbox reads every request and every applied record in the inbox through the offline root. The inbox must
 // be a private directory, and each file a regular 0600 file named <uuid>.req or <uuid>.applied, never a symlink;
 // anything else is refused and logged, and a refused request named <uuid>.req is answered with why and removed. A
-// request whose applied record exists was applied already: it is removed, not applied again.
+// request whose applied record exists is not read again: the record says what it does, and notes the file is left.
 func (m *Manager) readContainInbox(ctx context.Context) ([]inboxRequest, []containWait) {
 	st, err := m.root.Lstat(containInbox)
 	if errors.Is(err, os.ErrNotExist) {
@@ -277,12 +322,12 @@ func (m *Manager) readContainInbox(ctx context.Context) ([]inboxRequest, []conta
 	}
 	var out []inboxRequest
 	var applied []containWait
-	done := map[uuid.UUID]bool{}
+	done := map[uuid.UUID]int{}
 	for _, name := range names {
 		if base, ok := strings.CutSuffix(name, containApplied); ok {
 			if id, perr := uuid.Parse(base); perr == nil && id.String() == base {
+				done[id] = len(applied)
 				applied = append(applied, m.readApplied(ctx, id, name))
-				done[id] = true
 			}
 			continue
 		}
@@ -301,9 +346,9 @@ func (m *Manager) readContainInbox(ctx context.Context) ([]inboxRequest, []conta
 		if !ok || perr != nil || id.String() != base {
 			continue // a request still being written (contain renames it into place), or not one of ours
 		}
-		if done[id] {
-			// Its receipt work was recorded before a restart or a failed remove ended the last pass.
-			_ = m.root.Remove(containInbox + "/" + name)
+		if i, ok := done[id]; ok {
+			// Recorded before a restart or a failed remove ended the last pass: removed once its latch is saved.
+			applied[i].reqLeft = true
 			continue
 		}
 		q := inboxRequest{id: id}
@@ -331,7 +376,7 @@ func (m *Manager) readApplied(ctx context.Context, id uuid.UUID, name string) co
 		w.err = "the applied request could not be read: " + err.Error()
 		return w
 	}
-	w.runs, w.err = rec.Runs, rec.Error
+	w.runs, w.err, w.scope, w.at, w.uid = rec.Runs, rec.Error, rec.Scope, rec.At, rec.UID
 	for _, u := range rec.Unknown {
 		w.unknown[u] = true
 	}
@@ -417,6 +462,9 @@ func (m *Manager) writeContainReceipts(lapses error) {
 		if err := m.writeReceipt(w.id, receipts[i]); err != nil {
 			slog.Warn("runner could not write a containment receipt; it retries next tick", "request", w.id, "err", err)
 			continue
+		}
+		if w.reqLeft && !m.removeContainReq(context.Background(), w.id) {
+			continue // the record stays while the request does, so the request is never applied as new
 		}
 		if err := m.root.Remove(containInbox + "/" + w.id.String() + containApplied); err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("runner could not remove an answered containment request", "request", w.id, "err", err)

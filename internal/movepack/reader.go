@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -35,15 +34,12 @@ type Options struct {
 	// Detect, when set, scans the stream: it is called for each byte stream the scan reads, and the reader
 	// also decodes the git directories in the stream and checks where they point. Nil reads without a scan.
 	// With a scan, Next reads each file whole and judges it before the caller gets any of its bytes: a file up to
-	// spoolMemBytes is held in memory, a larger one in a temporary file in SpoolDir, no larger than the stream's
-	// own bound (Limits.MaxBytes) and removed by the next Next or Close.
+	// spoolMemBytes is held in memory, a larger one sealed in a temporary file in SpoolDir (spool.go), so no
+	// plaintext of it reaches the disk.
 	Detect func() Detector
-	// SpoolDir is where a scanned file larger than spoolMemBytes waits for its verdict; empty is os.TempDir().
+	// SpoolDir is where a scanned file larger than spoolMemBytes waits for its verdict, sealed; empty is os.TempDir().
 	SpoolDir string
 }
-
-// spoolMemBytes is the largest scanned file a Reader holds in memory while it judges it.
-const spoolMemBytes = 4 << 20
 
 // Reader reads one stream and applies every rule of it before a caller sees an entry's bytes. Next
 // returns entries in order; its io.EOF comes only after the manifest has been read and matched.
@@ -148,69 +144,10 @@ func (r *Reader) Next() (Header, io.Reader, error) {
 	r.cur = nil
 	sp, err := r.spoolEntry(e)
 	if err != nil {
+		r.dropSpool()
 		return Header{}, nil, r.fail(err)
 	}
 	return h, sp, nil
-}
-
-// spool is one scanned file's bytes, judged, as the caller reads them: in memory, or in a temporary file.
-type spool struct {
-	r    *Reader
-	src  io.Reader
-	file *os.File
-	name string // the file's name while it could not be removed at once
-}
-
-func (s *spool) Read(p []byte) (int, error) {
-	if s.r.err != nil {
-		return 0, s.r.err
-	}
-	return s.src.Read(p)
-}
-
-// spoolEntry reads e whole into a spool through finish, so it is judged before the caller reads it.
-func (r *Reader) spoolEntry(e *entry) (*spool, error) {
-	if e.h.Size <= spoolMemBytes {
-		buf := bytes.NewBuffer(make([]byte, 0, e.h.Size))
-		if err := r.finish(e, buf); err != nil {
-			return nil, err
-		}
-		return &spool{r: r, src: buf}, nil
-	}
-	f, err := os.CreateTemp(r.o.SpoolDir, "wardyn-movepack-*")
-	if err != nil {
-		err = fmt.Errorf("%w: spooling file %q: %v", ErrArchiveRefused, e.h.Path, err)
-		if e.git != nil {
-			_ = e.git.pw.CloseWithError(err)
-		}
-		return nil, err
-	}
-	sp := &spool{r: r, file: f}
-	// Removed at once where the system allows an open file to be (its handle keeps the bytes), else when dropped.
-	if os.Remove(f.Name()) != nil {
-		sp.name = f.Name()
-	}
-	r.spool = sp
-	if err := r.finish(e, f); err != nil {
-		return nil, err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("%w: spooling file %q: %v", ErrArchiveRefused, e.h.Path, err)
-	}
-	sp.src = io.LimitReader(f, e.h.Size)
-	return sp, nil
-}
-
-// dropSpool closes and removes the previous file's temporary spool, if any.
-func (r *Reader) dropSpool() {
-	if r.spool == nil {
-		return
-	}
-	_ = r.spool.file.Close()
-	if r.spool.name != "" {
-		_ = os.Remove(r.spool.name)
-	}
-	r.spool = nil
 }
 
 // Close stops the current entry's git decoder, if any, for a caller that leaves a stream unfinished.

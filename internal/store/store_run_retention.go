@@ -99,7 +99,8 @@ var runRetentionReceiptTimeout = 30 * time.Second
 // DeleteExpiredRuns deletes up to limit ended runs whose end time is older than olderThan, with every row that
 // cascades from them, and records a run_history_tombstones row for each in the same statement. A run held by
 // runRetentionHeldSQL is kept, and so is one whose sandbox was never confirmed gone (sandbox_ref set): the
-// sandbox sweeps find it through its row. The statement runs under runRetentionStatementTimeout. It adds the count
+// sandbox sweeps find it through its row. A run whose recordings an erasure has marked erased
+// (MarkRunRecordingsErased) gets a tombstone with no creator. The statement runs under runRetentionStatementTimeout. It adds the count
 // to run_retention_receipts in the same transaction, so the deletion and the count it owes an audit row commit
 // together (RecordRunRetentionReceipt writes the row). A count already owed keeps the window and the tick it was owed under;
 // a batch of another tick finds it and fails with ErrRunRetentionOwed, its delete rolled back. It returns how many runs it deleted.
@@ -115,7 +116,8 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 		RETURNING r.id, r.unit_id, r.created_by, r.created_at, ` + runEndTimeR + ` AS ended_at
 	)
 	INSERT INTO run_history_tombstones (run_id, unit_id, created_by, created_at, ended_at)
-	SELECT id, unit_id, created_by, created_at, ended_at FROM gone`
+	SELECT id, unit_id, CASE WHEN EXISTS (SELECT 1 FROM recording_erasures e WHERE e.run_id = gone.id::text) THEN ''
+		ELSE created_by END, created_at, ended_at FROM gone`
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, fmt.Errorf("store: delete expired runs: %w", err)

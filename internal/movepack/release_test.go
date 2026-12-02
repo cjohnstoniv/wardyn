@@ -6,7 +6,9 @@ package movepack_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,5 +102,86 @@ func TestMoveScan_SpooledFileRoundTrips(t *testing.T) {
 	}
 	if left, err := os.ReadDir(spoolDir); err != nil || len(left) != 0 {
 		t.Errorf("spool directory after the stream holds %d files (%v), want none", len(left), err)
+	}
+}
+
+// diskWatch reads a stream for the relay and, every so often while it is read, opens every file the process holds
+// in dir, unlinked ones included, through /proc/self/fd: a spool's bytes on disk are seen while it exists.
+type diskWatch struct {
+	t        *testing.T
+	src      io.Reader
+	dir      string
+	marker   []byte
+	reads    int
+	seen     int
+	plainHit bool
+}
+
+func (d *diskWatch) Read(p []byte) (int, error) {
+	n, err := d.src.Read(p)
+	if d.reads++; d.reads%16 == 0 {
+		d.look()
+	}
+	return n, err
+}
+
+func (d *diskWatch) look() {
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		d.t.Skipf("no /proc/self/fd: %v", err)
+	}
+	for _, fd := range fds {
+		target, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+		if err != nil || !strings.HasPrefix(target, d.dir+string(filepath.Separator)) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("/proc/self/fd", fd.Name()))
+		if err != nil {
+			continue
+		}
+		d.seen++
+		if bytes.Contains(b, d.marker) {
+			d.plainHit = true
+		}
+	}
+}
+
+// TestMoveScan_SpoolHoldsNoPlaintext: a file over the in-memory bound, clean or refused, waits for its verdict in a
+// temporary file that holds none of its plaintext while it exists, and the file is gone once the stream ends.
+func TestMoveScan_SpoolHoldsNoPlaintext(t *testing.T) {
+	marker := "plain-marker-5c2e-"
+	body := strings.Repeat(marker, (5<<20)/len(marker)+1)
+	for _, refused := range []bool{false, true} {
+		content := body
+		var want error
+		if refused {
+			content, want = body+secret, movepack.ErrValueFound
+		}
+		stream, _ := pack(t, dir("home/agent/work"), reg("home/agent/work/big.bin", content))
+		spoolDir := t.TempDir()
+		opts := scanning(movepack.Limits{})
+		opts.SpoolDir = spoolDir
+		watch := &diskWatch{t: t, src: bytes.NewReader(stream), dir: spoolDir, marker: []byte(marker)}
+		r, err := movepack.NewReader(watch, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := movepack.NewWriter(io.Discard, set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := movepack.Copy(w, r); !errors.Is(err, want) {
+			t.Fatalf("refused=%v: copy = %v; want %v", refused, err, want)
+		}
+		r.Close()
+		if watch.seen == 0 {
+			t.Fatalf("refused=%v: no spool file was seen on disk; the test proves nothing", refused)
+		}
+		if watch.plainHit {
+			t.Errorf("refused=%v: a spool file on disk held the file's plaintext", refused)
+		}
+		if left, err := os.ReadDir(spoolDir); err != nil || len(left) != 0 {
+			t.Errorf("refused=%v: spool directory holds %d files (%v), want none", refused, len(left), err)
+		}
 	}
 }

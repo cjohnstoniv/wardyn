@@ -4,6 +4,7 @@
 package offline
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,8 +46,8 @@ func TestContain_FailedSaveKeepsTheNotification(t *testing.T) {
 	if notified != 0 {
 		t.Fatalf("the connection was told %d times of a latch not yet saved", notified)
 	}
-	if !exists(t, inboxPath(m, rid, containReqSuffix)) || exists(t, inboxPath(m, rid, containApplied)) || exists(t, inboxPath(m, rid, containDone)) {
-		t.Fatal("a request whose latch was not saved left the inbox or was answered")
+	if !exists(t, inboxPath(m, rid, containReqSuffix)) || !exists(t, inboxPath(m, rid, containApplied)) || exists(t, inboxPath(m, rid, containDone)) {
+		t.Fatal("a request whose latch was not saved left the inbox, lost its record or was answered")
 	}
 	if err := os.RemoveAll(blocker); err != nil {
 		t.Fatal(err)
@@ -125,5 +126,115 @@ func TestContain_RequestBesideItsAppliedRecordIsDropped(t *testing.T) {
 	}
 	if rc := readReceipt(t, m, rid); len(rc.Runs) != 1 || rc.Runs[id] == "" {
 		t.Fatalf("receipt = %+v from record %s, want the applied run only", rc, b)
+	}
+}
+
+// A request whose record cannot be written latches nothing yet, and keeps the targets it resolved: once the record
+// is written, an --all request latches and answers for the runs that existed when it was first read, not a run
+// created while the write failed.
+func TestContain_FailedRecordKeepsItsTargets(t *testing.T) {
+	m, _, _, org := managerFixture(t)
+	id := createLocal(t, m, org)
+	rid := putContainRequest(t, m, containRequest{All: true, RequestedAt: time.Now().UTC(), UID: 501})
+	// A non-empty directory where the record's temporary file goes makes every write of it fail.
+	blocker := inboxPath(m, rid, containApplied+containTmp)
+	if err := os.MkdirAll(filepath.Join(blocker, "keep"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = containTick(t, m)
+	if m.state.Runs[id].LocalContain != nil {
+		t.Fatal("a request whose targets were not recorded latched a run")
+	}
+	if !exists(t, inboxPath(m, rid, containReqSuffix)) || exists(t, inboxPath(m, rid, containApplied)) || exists(t, inboxPath(m, rid, containDone)) {
+		t.Fatal("a request whose record failed left the inbox, or was recorded or answered")
+	}
+	later := createLocal(t, m, org)
+	if err := os.RemoveAll(blocker); err != nil {
+		t.Fatal(err)
+	}
+	_ = containTick(t, m)
+	if m.state.Runs[id].LocalContain == nil || m.state.Runs[later].LocalContain != nil {
+		t.Fatalf("latches: first %v, later %v; want only the run that existed when the request was read",
+			m.state.Runs[id].LocalContain, m.state.Runs[later].LocalContain)
+	}
+	if rc := readReceipt(t, m, rid); len(rc.Runs) != 1 || rc.Runs[id] == "" {
+		t.Fatalf("receipt = %+v, want the first run only", rc.Runs)
+	}
+}
+
+// putApplied writes rid's record as a manager that stopped right after recording it would have left it.
+func putApplied(t *testing.T, m *Manager, rid uuid.UUID, rec appliedRequest) {
+	t.Helper()
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inboxPath(m, rid, containApplied), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A manager that stopped after recording an --all request's targets but before saving its latch latches those runs
+// when it starts again, not a run created since, removes the request, and answers for them.
+func TestContain_RestartBetweenRecordAndLatch(t *testing.T) {
+	m, sub, _, org := managerFixture(t)
+	id := createLocal(t, m, org)
+	at := time.Now().UTC().Truncate(time.Second)
+	rid := putContainRequest(t, m, containRequest{All: true, RequestedAt: at, UID: 501})
+	putApplied(t, m, rid, appliedRequest{Runs: []uuid.UUID{id}, Scope: "all", At: at, UID: 501})
+	later := createLocal(t, m, org)
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := New(m.dir, m.runnerID, sub, uuid.UUID.String, noOutput, noErase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got := reopened.state.Runs[id].LocalContain
+	if got == nil || !got.At.Equal(at) || got.Scope != "all" || got.UID != 501 || reopened.state.Runs[later].LocalContain != nil {
+		t.Fatalf("after the restart: first %+v, later %+v; want only the recorded run latched as recorded", got, reopened.state.Runs[later].LocalContain)
+	}
+	if exists(t, inboxPath(reopened, rid, containReqSuffix)) {
+		t.Fatal("the request stayed after its recorded latch was saved")
+	}
+	_ = containTick(t, reopened)
+	if rc := readReceipt(t, reopened, rid); len(rc.Runs) != 1 || rc.Runs[id] == "" {
+		t.Fatalf("receipt = %+v, want the recorded run only", rc.Runs)
+	}
+	if exists(t, inboxPath(reopened, rid, containApplied)) {
+		t.Fatal("an answered request kept its record")
+	}
+}
+
+// A request file that cannot be removed keeps its record, even after its receipt is written, so it is never read
+// as a new request; once it is gone the record goes too.
+func TestContain_RecordStaysWhileTheRequestDoes(t *testing.T) {
+	m, _, _, org := managerFixture(t)
+	id := createLocal(t, m, org)
+	other := createLocal(t, m, org)
+	rid := putContainRequest(t, m, containRequest{Runs: []uuid.UUID{id}, RequestedAt: time.Now().UTC(), UID: 501})
+	putApplied(t, m, rid, appliedRequest{Runs: []uuid.UUID{id}, Scope: "run", At: time.Now().UTC(), UID: 501})
+	// A non-empty directory in the request's place cannot be removed.
+	req := inboxPath(m, rid, containReqSuffix)
+	if err := os.Remove(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(req, "keep"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = containTick(t, m)
+	if m.state.Runs[id].LocalContain == nil || m.state.Runs[other].LocalContain != nil {
+		t.Fatal("the recorded latch was not applied, or another run was latched")
+	}
+	if !exists(t, inboxPath(m, rid, containDone)) || !exists(t, inboxPath(m, rid, containApplied)) {
+		t.Fatal("want the receipt written and the record kept while the request stays")
+	}
+	if err := os.RemoveAll(req); err != nil {
+		t.Fatal(err)
+	}
+	_ = containTick(t, m)
+	if exists(t, inboxPath(m, rid, containApplied)) {
+		t.Fatal("the record outlived its request and its receipt")
 	}
 }
