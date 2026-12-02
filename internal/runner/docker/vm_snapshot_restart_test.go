@@ -548,6 +548,14 @@ func TestSnapshot_TeardownKeepsTheRunWhileAMarkerCannotBeRead(t *testing.T) {
 		r.f.containers[sb.Ref].state = &container.State{Status: "exited"}
 		r.f.mu.Unlock()
 		waitFor(t, func() bool { return !exists(bad) })
+		// The settling loop's last read of the shortened waits is before it releases its claim: wait for the claim to go,
+		// so fastThaws's cleanup restores them only after the loop is done with them.
+		waitFor(t, func() bool {
+			s := r.d.snaps()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return !s.thawing["run:"+spec.RunID.String()]
+		})
 		if r.qgaCount("guest-fsfreeze-thaw") != thaws {
 			t.Fatalf("%s: a thaw was sent from a marker that could not be read", how)
 		}
