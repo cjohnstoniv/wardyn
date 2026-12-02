@@ -95,7 +95,7 @@
 - The `otlp` audit sink sends each audit row to an OpenTelemetry collector as an OTLP/HTTP JSON log record; setup and the record shape are in [ENV.md](../ENV.md#opentelemetry-logs-otlp).
 - It is best-effort logs, not lossless: a full queue or a batch that fails every retry is dropped and shows in `wardyn_audit_sink_drops_total{sink="otlp"}`. The drop says nothing about the database copy; the spool gauges do.
 - A 2xx reply that reports rejected records in `partialSuccess` adds that count to the same counter; the accepted records are not resent and the collector's message is not logged.
-- Spans are opt-in. With `"traces": true` on the sink, each run-scoped audit row also goes to `<endpoint>/v1/traces` as one zero-length span named for its action, with `wardyn.run_id`, `wardyn.correlation_id` and `wardyn.outcome`. The row's log record then carries the same `traceId` and `spanId`.
+- Spans are opt-in. With `"traces": true` on the sink, each run-scoped audit row also goes to `<endpoint>/v1/traces` as one zero-length span named for its action, with `wardyn.run_id`, `wardyn.correlation_id` and `wardyn.outcome`. The row's log record then carries the same `traceId` and `spanId`. A traced run's spans are zero-length, except its call spans (see [Call spans](#call-spans)).
   - A correlation id that is a valid W3C `traceparent` puts the span in the caller's trace, under the caller's span. Valid means `00-<32 hex>-<16 hex>-<2 hex>`, lowercase, with a trace id and parent id that are not all zeros.
   - Any other correlation id gives a trace id derived from it. A run with none uses its run id. A row with no run has no span.
   - Spans use the logs' batching, retries and drop counter, counted per span. A row's ids are fixed by the row, so a retry sends the same ones.
@@ -153,6 +153,26 @@ processors:
 - When the collector rejects some spans, the app's SDK is told how many. When the collector's answer cannot be read, the SDK gets a warning that some spans may have been rejected.
 - When the collector takes every span with a warning, the SDK gets a Wardyn warning saying so. The collector's own text never reaches the app.
 - Traces only. Logs and metrics exporters are not pointed anywhere.
+### Call spans
+
+- A traced run's proxy writes one `egress.call.end` row per request it sent upstream. The `otlp` sink exports it as a CLIENT span, a child of the run span, from when the proxy took the request to when it was done.
+- When the proxy set the `traceparent`, the call span's id is the parent-id the upstream received, so the upstream's own span is its direct child. When the app sent a valid one, the proxy sent it unchanged, and `wardyn.trace.context` is `sandbox` or `foreign`.
+- The request's decision rows are zero-length children of its call span and keep their decision fields, the path among them. The call span carries no path.
+- Model calls use the OpenTelemetry GenAI semantic conventions (status Development; keys as in Semantic Conventions v1.41.0), MCP tool calls its MCP conventions, other calls the HTTP client conventions.
+
+| Call | Name | Attributes beyond `wardyn.*`, `http.request.method`, `server.address`, `server.port`, `http.response.status_code`, `error.type` |
+|---|---|---|
+| metered model call | `chat <model>` | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens` (cache tokens included, for every vendor), `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens`, `gen_ai.usage.reasoning.output_tokens`, `gen_ai.request.stream` |
+| MCP `tools/call` | `tools/call <tool>` | `mcp.method.name`, `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name` |
+| anything else | the method | none |
+
+- A partly counted call carries only the counts that were read; an uncounted call carries none.
+- With `WARDYN_MODEL_USAGE=off` the call row keeps its times, status and ending but not the model or the counts, so a metered call's span has no GenAI usage attributes.
+- Prompts, answers, tool arguments and results, headers, paths and query strings are never on a call span.
+- Times are the run proxy's clock; a decision row's span uses wardynd's, so the two can differ by the hosts' skew.
+- Each call span says who saw it in `wardyn.evidence_source`: `wardyn` when the organisation's own proxy or engine did, `runner_asserted` when a runner reported it.
+- A row whose run's trace id could not be read at that moment keeps its log record, with no trace or span id, and gets no span; it is never placed in the caller's trace.
+- Runs on local runners get no call spans in this release.
 
 ## OpenTelemetry metrics
 

@@ -27,8 +27,9 @@ import (
 // TestInternalDecision_MeteredCallIsOneDecisionRowAndOneUsageRow); DNS (one sandbox
 // DNS query) is its own run.dns.query row and writes no egress row
 // (TestPostDecision_DNSQueryIsItsOwnRow); and Candidate, which is written flat as candidate_rev and
-// candidate_verdict (TestDecisionIngest_CandidateLandsInTheAuditRow).
-var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true, "candidate": true}
+// candidate_verdict (TestDecisionIngest_CandidateLandsInTheAuditRow); and Call (a call-end record), which is its
+// own egress.call.end row (TestDecisionEvents_CallEndRow) and rides no decision row.
+var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true, "candidate": true, "call": true}
 
 // TestHandlePostDecisionCarriesEveryDecisionLogField pins decisionEvents'
 // CLOSED map[string]any literal (internal_decisions_batch.go) to egress.DecisionLog's actual

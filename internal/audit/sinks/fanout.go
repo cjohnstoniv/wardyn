@@ -28,6 +28,7 @@ type childState struct {
 type Fanout struct {
 	children []*childState
 	enrich   *correlationEnricher // nil until EnrichRuns
+	traces   *traceEnricher       // nil until EnrichTraces
 }
 
 // NewFanout creates a Fanout over the supplied sinks.
@@ -49,6 +50,7 @@ func (f *Fanout) Emit(ctx context.Context, ev types.AuditEvent) error {
 	if f.enrich != nil {
 		ev = f.enrich.apply(ctx, ev)
 	}
+	ctx, ev = f.stampTrace(ctx, ev)
 	results := make(chan error, len(f.children))
 
 	for _, cs := range f.children {

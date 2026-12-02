@@ -213,14 +213,19 @@ func (o *OTLPSink) Name() string { return "otlp" }
 
 // Emit enqueues ev for delivery; a full buffer drops it and counts the drop.
 // Emit never blocks.
-func (o *OTLPSink) Emit(_ context.Context, ev types.AuditEvent) error {
+func (o *OTLPSink) Emit(ctx context.Context, ev types.AuditEvent) error {
 	ev, _ = o.cfg.redactor.apply(ev)
+	// The fan-out's trace authority, read from the context and stamped after redaction, so no selector can drop or
+	// hash the state that routes the row's ids; this sink's queued copy only.
+	if a, ok := traceAuthorityFrom(ctx); ok {
+		ev.Data = a.stamp(ev.Data)
+	}
 	select {
 	case o.queue <- ev:
 	default:
 		// A shed row loses its log record and, with traces on, its span too.
 		lost := int64(1)
-		if o.traces != "" && hasTrace(ev) {
+		if o.traces != "" && hasSpan(ev) {
 			lost = 2
 		}
 		o.drops.Add(lost)

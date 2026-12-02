@@ -46,7 +46,7 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 	// Capped generously (maxJSONBody, 1 MiB): a decision log is a host/port/path
 	// plus an optional scan summary, so nothing legitimate comes near it, and a
 	// too-tight cap here would DROP an egress audit record behind a 413.
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &dl, false); err != nil {
+	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &dl, false); err != nil || !consistentDecision(dl) {
 		s.refuseDecisionLog(w, r, claims.RunID)
 		return
 	}

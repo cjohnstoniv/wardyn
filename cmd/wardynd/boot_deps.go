@@ -260,6 +260,9 @@ func buildAuditChain(rootCtx context.Context, sinksJSON, spoolPath, source strin
 			fan.EnrichRuns(func(ctx context.Context, runID uuid.UUID) (string, bool, error) {
 				return store.RunCorrelationID(ctx, pool, runID)
 			}, runValueMasker(maskReg, enrichCoverage(serve)), enrichCoverage(serve))
+			fan.EnrichTraces(func(ctx context.Context, runID uuid.UUID) (string, bool, error) {
+				return store.RunTraceID(ctx, pool, runID)
+			})
 		}
 		auditRec = fanoutRecorder{primary: storeRec, fanout: fan}
 		resealed = landedRecorder{primary: storeRec, fanout: fan}

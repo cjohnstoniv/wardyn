@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -207,6 +209,34 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 		ev.SourceIP = sourceIP
 		return &ev, nil
 	}
+	// A call-end record (egress.CallEnd) is its own row: how a call the proxy sent went, never a decision.
+	if dl.Decision == egress.CallEnded {
+		call := dl.Call
+		if s.cfg.ModelUsageOff && call != nil { // WARDYN_MODEL_USAGE=off: no count and no model, whatever the proxy sent
+			c := *call
+			c.Usage, c.RequestModel = nil, ""
+			call = &c
+		}
+		fields := map[string]any{"evidence_source": decisionOrigin(ctx)}
+		if dl.Request.Host != "" {
+			fields["host"] = dl.Request.Host
+		}
+		if dl.Request.Port != 0 {
+			fields["port"] = dl.Request.Port
+		}
+		if dl.Request.Method != "" {
+			fields["method"] = dl.Request.Method
+		}
+		if dl.RuleSource != "" {
+			fields["rule_source"] = dl.RuleSource
+		}
+		now := s.cfg.Now()
+		call.AuditFields(fields, now) // a nil or invalid record writes call_invalid: true
+		data, _ := json.Marshal(fields)
+		ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, egress.CallEndAction, dl.Request.Host, call.AuditOutcome(now), data)
+		ev.SourceIP = sourceIP
+		return &ev, nil
+	}
 	// A synthetic "bypass" decision is PURELY an LLM-inspection coverage signal
 	// (an opaque CONNECT to a model host that could not be inspected). Emit only
 	// the llm.scan.bypass degradation event — not a duplicate egress.allow for
@@ -256,6 +286,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	if dl.GatewayCallID != "" {
 		fields["gateway_call_id"] = dl.GatewayCallID
 	}
+	// The call span the request was sent under (a traced run only), with who can attest it.
+	if tracectx.ValidSpanID(dl.SpanID) {
+		fields["span_id"], fields["evidence_source"] = dl.SpanID, decisionOrigin(ctx)
+	}
 	// The id the gateway or its provider assigned to the attempt; absent where none was read.
 	if dl.GatewayRequestID != "" {
 		fields["gateway_request_id"] = dl.GatewayRequestID
@@ -304,6 +338,9 @@ func (s *Server) llmScanAuditEvent(runID uuid.UUID, actor, sourceIP string, sc *
 // only the counter is scoped. llm_routes.go's gatewayTarget GUARD refusal
 // has its own rule_source, so it counts here like any other guard denial.
 func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept bool) {
+	if dl.Decision == egress.CallEnded { // a call record is no decision: no metric, no deny count
+		return
+	}
 	if dl.Decision == egress.Deny && isPolicyDeny(dl.RuleSource) {
 		s.metrics.egressDenied()
 	}
@@ -313,15 +350,31 @@ func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept 
 	s.countReauthTimeout(ctx, dl)
 }
 
+// consistentDecision is false for a call-end record that carries anything a decision carries beyond what the proxy
+// writes into one (the decision "call.end", the request's run, host, port, method and time, the rule source, the span
+// id and the call), and for a call on any other decision. A call-end post then has one route, one durability and no side effect, whichever
+// door (single, identified single or batch) it comes through: the sibling fields that would route it elsewhere (usage,
+// DNS, scan, upstream fault) are refused, as is any field a later release adds to the record.
+func consistentDecision(dl egress.DecisionLog) bool {
+	if dl.Decision != egress.CallEnded {
+		return dl.Call == nil
+	}
+	rest := dl
+	rest.Request.RunID, rest.Request.Host, rest.Request.Port, rest.Request.Method, rest.Request.Time = uuid.Nil, "", 0, "", time.Time{}
+	rest.Decision, rest.RuleSource, rest.SpanID, rest.Call = "", "", "", nil
+	return reflect.DeepEqual(rest, egress.DecisionLog{})
+}
+
 // validDecisionBatch refuses a batch the proxy never sends: no records, a record without an id or with one
-// another record has, a usage record (posted alone), or a contact label other than "lost".
+// another record has, a usage record (posted alone), an inconsistent call-end envelope (consistentDecision), or a
+// contact label other than "lost".
 func validDecisionBatch(b proxy.DecisionBatch) bool {
 	if len(b.Records) == 0 {
 		return false
 	}
 	seen := make(map[uuid.UUID]bool, len(b.Records))
 	for _, rec := range b.Records {
-		if rec.ID == uuid.Nil || seen[rec.ID] || rec.Decision.Usage != nil || (rec.CPContact != "" && rec.CPContact != "lost") {
+		if rec.ID == uuid.Nil || seen[rec.ID] || rec.Decision.Usage != nil || !consistentDecision(rec.Decision) || (rec.CPContact != "" && rec.CPContact != "lost") {
 			return false
 		}
 		seen[rec.ID] = true
