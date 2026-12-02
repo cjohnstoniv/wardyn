@@ -310,9 +310,11 @@ type structJSONSelfTestRow struct {
 	OmitOnly string `json:",omitempty"`
 	Named    string `json:"named,omitempty"`
 	Dash     string `json:"-"`
-	hidden   string //nolint:unused // unexported: encoding/json skips it, tagged or not (vet refuses the tag on a real field)
-	plain    string //nolint:unused // likewise
-	A, B     string
+	//lint:ignore U1000 unexported: encoding/json skips it, tagged or not (vet refuses the tag on a real field)
+	hidden string //nolint:unused // see above
+	//lint:ignore U1000 likewise
+	plain string //nolint:unused // see above
+	A, B  string
 	selfTestFlat
 	*selfTestPtr
 	selfTestWrapped `json:"wrapped"`
