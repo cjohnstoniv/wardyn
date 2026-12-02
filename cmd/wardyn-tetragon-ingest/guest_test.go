@@ -162,10 +162,17 @@ func TestGuestMode_ReadyFileOnlyAfterProbeAccepted(t *testing.T) {
 	if exists() {
 		t.Fatal("the ready file was written for a probe batch the control plane refused")
 	}
+	for _, other := range []int{http.StatusOK, http.StatusNoContent, http.StatusCreated} {
+		status.Store(int32(other)) // a 2xx that is not a committed batch is not a delivery
+		sink.post(mapped(guestExecLine("/bin/sh", "-c ': "+probe+"'")))
+		if exists() {
+			t.Fatalf("the ready file was written for a %d answer", other)
+		}
+	}
 	status.Store(http.StatusAccepted)
 	sink.post(mapped(guestExecLine("/bin/sh", "-c ': "+probe+"'")))
 	if !exists() {
-		t.Fatal("no ready file after a 2xx for the probe batch")
+		t.Fatal("no ready file after a 202 for the probe batch")
 	}
 	if fi, err := os.Stat(ready); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("ready file mode %v err %v, want 0600", fi.Mode(), err)
