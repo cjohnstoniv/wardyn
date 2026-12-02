@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/audit/sinks"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -329,10 +331,15 @@ func TestOTLPTraces_QueueOverflowDropAccounting(t *testing.T) {
 		traces bool
 		second types.AuditEvent
 		want   int64
+		lookup sinks.RunTraceLookup // when set, both rows go through a fan-out that reads the run's trace id this way
 	}{
-		"traces on, run-scoped":  {true, traceEvent(validTP), 2},
-		"traces on, no run":      {true, noRun, 1},
-		"traces off, run-scoped": {false, traceEvent(validTP), 1},
+		"traces on, run-scoped":                  {true, traceEvent(validTP), 2, nil},
+		"traces on, no run":                      {true, noRun, 1, nil},
+		"traces off, run-scoped":                 {false, traceEvent(validTP), 1, nil},
+		"traces on, minted trace id":             {true, traceEvent(validTP), 2, func(context.Context, uuid.UUID) (string, bool, error) { return minted, true, nil }},
+		"traces on, untraced run":                {true, traceEvent(validTP), 2, func(context.Context, uuid.UUID) (string, bool, error) { return "", true, nil }},
+		"traces on, trace id could not be read":  {true, traceEvent(validTP), 1, func(context.Context, uuid.UUID) (string, bool, error) { return "", false, errors.New("store down") }},
+		"traces off, trace id could not be read": {false, traceEvent(validTP), 1, func(context.Context, uuid.UUID) (string, bool, error) { return "", false, errors.New("store down") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -341,8 +348,14 @@ func TestOTLPTraces_QueueOverflowDropAccounting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var emitter audit.Sink = sink
+			if tc.lookup != nil {
+				f := sinks.NewFanout(sink)
+				f.EnrichTraces(tc.lookup)
+				emitter = f
+			}
 			for _, ev := range []types.AuditEvent{traceEvent(validTP), tc.second} {
-				if err := sink.Emit(context.Background(), ev); err != nil {
+				if err := emitter.Emit(context.Background(), ev); err != nil {
 					t.Fatal(err)
 				}
 			}

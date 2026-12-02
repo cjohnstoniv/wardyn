@@ -225,7 +225,7 @@ func (o *OTLPSink) Emit(ctx context.Context, ev types.AuditEvent) error {
 	default:
 		// A shed row loses its log record and, with traces on, its span too.
 		lost := int64(1)
-		if o.traces != "" && hasTrace(ev) {
+		if o.traces != "" && hasSpan(ev) {
 			lost = 2
 		}
 		o.drops.Add(lost)

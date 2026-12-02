@@ -107,6 +107,14 @@ func idsFor(ev types.AuditEvent) (traceIDs, bool) {
 	return idsOf(ev, tracedRow(ev))
 }
 
+// hasSpan reports whether the encoder gives ev a span: the test delivery applies (idsFor), so the loss count of a
+// shed row agrees with what its delivery would have sent. A row whose run's trace id could not be read has a log
+// record and no span.
+func hasSpan(ev types.AuditEvent) bool {
+	_, ok := idsFor(ev)
+	return ok
+}
+
 // idsOf is idsFor for a row whose traced data (nil when untraced) is already read.
 //
 // An untraced row's trace id is the correlation id's traceparent when it is a valid one, else
