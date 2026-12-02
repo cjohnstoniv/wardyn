@@ -180,7 +180,7 @@ spec:
             - name: WARDYN_RUNNER_LINUX_VM
               value: "1"
             {{- end }}
-            {{- if .Values.drives.enabled }}
+            {{- if include "runnerd.drives" . }}
             - name: WARDYN_RUNNERD_DRIVES
               value: "1"
             {{- end }}

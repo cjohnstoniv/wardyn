@@ -657,16 +657,22 @@ spec:
             {{- end }}
             # This replica's internal address, where another replica reaches a registered runner whose session this
             # one holds. The internal listener's certificate names the control-plane URL's host, which the peer
-            # client verifies while it dials the pod IP. wardynd brackets an IPv6 pod IP.
-            {{- if not (or (hasKey $eff "WARDYN_PEER_URL") (hasKey $eff "POD_IP")) }}
-            - name: POD_IP
+            # client verifies while it dials the pod IP. wardynd brackets an IPv6 pod IP. The URL names a variable of the
+            # chart's own, declared on the line above it: Kubernetes expands $(VAR) only from an entry listed before
+            # the one that uses it, and an env or extraEnv entry renders before or after this block, so a POD_IP set there
+            # could not serve.
+            {{- if and (hasKey $eff "WARDYN_POD_IP_PEER") (not (hasKey $eff "WARDYN_PEER_URL")) }}
+            {{- fail "wardyn: WARDYN_POD_IP_PEER is the chart's own variable for the generated WARDYN_PEER_URL, and an env or extraEnv entry of that name renders after it, where the URL cannot expand it. Remove it, or set WARDYN_PEER_URL yourself (an explicit WARDYN_PEER_URL replaces both)." }}
+            {{- end }}
+            {{- if not (or (hasKey $eff "WARDYN_PEER_URL") (hasKey $eff "WARDYN_POD_IP_PEER")) }}
+            - name: WARDYN_POD_IP_PEER
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
             {{- end }}
             {{- if not (hasKey $eff "WARDYN_PEER_URL") }}
             - name: WARDYN_PEER_URL
-              value: "https://$(POD_IP):{{ $internalPort }}"
+              value: "https://$(WARDYN_POD_IP_PEER):{{ $internalPort }}"
             {{- end }}
             {{- end }}
             {{- if not (hasKey $eff "WARDYN_RECORDING_STORE") }}
