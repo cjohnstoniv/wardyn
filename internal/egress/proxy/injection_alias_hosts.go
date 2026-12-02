@@ -59,6 +59,9 @@ func (c *Config) validateInjectionAliasHosts() error {
 			if c.isLLMGatewayHost(a) || types.VendorModelHost(hostKey(a)) {
 				return fmt.Errorf("config: injection rule for %q: alias_hosts[%d] %q is an llm_upstreams or model vendor's host; a gateway's own host is no other gateway's alias", inj.Host, i, a)
 			}
+			if c.hasGatewayRouteAt(a, inj.Port) {
+				return fmt.Errorf("config: injection rule for %q: alias_hosts[%d] %q has a gateway_identity route on its own host and port %d: the run identity token goes only to that route's host", inj.Host, i, a, inj.Port)
+			}
 			if o, ok := c.AliasOrigins[hostKey(a)]; ok && o != net.JoinHostPort(hostKey(inj.Host), strconv.Itoa(inj.Port)) {
 				return fmt.Errorf("config: injection rule for %q: alias_hosts[%d] %q has alias_origins %q, not this rule's host and port", inj.Host, i, a, o)
 			}
@@ -105,6 +108,8 @@ func (c *Config) validateAliasOrigins() error {
 			return fmt.Errorf("config: alias_origins: %q maps to %q, not host:port with a port from 1 to 65535", a, o)
 		case !c.httpsUpstreamAt(host, n):
 			return fmt.Errorf("config: alias_origins: %q maps to %q, which is no https llm_upstreams entry's host and port", a, o)
+		case c.hasGatewayRouteAt(a, n):
+			return fmt.Errorf("config: alias_origins: %q has a gateway_identity route on its own host and port %d: the run identity token goes only to that route's host", a, n)
 		case c.hasGatewayRouteAt(host, n):
 			return fmt.Errorf("config: alias_origins: %q maps to %q, which has a gateway_identity route: the run identity token goes only to that host", a, o)
 		}

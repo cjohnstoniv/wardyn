@@ -215,6 +215,25 @@ func TestConfig_AliasHostsRefusedBesideGatewayIdentity(t *testing.T) {
 	if err := retained.validateInjectionAliasHosts(); err == nil || !strings.Contains(err.Error(), `alias_origins: "`+ahAlias+`" maps to "`+ahGW+`:443", which has a gateway_identity route`) {
 		t.Errorf("retained alias beside a gateway route: err = %v, want it refused", err)
 	}
+	// A route on the alias name itself, at the alias's effective port (the rule's, or the origin's).
+	aliasRoute := GatewayIdentityRoute{Host: ahAlias, Port: 443, ProviderID: "p2", Audience: "aud"}
+	declaredAlias := gatewayConfig(nil)
+	declaredAlias.GatewayIdentity = []GatewayIdentityRoute{aliasRoute}
+	if err := declaredAlias.validateInjectionAliasHosts(); err == nil || !strings.Contains(err.Error(), `alias_hosts[0] "`+ahAlias+`" has a gateway_identity route on its own host and port 443`) {
+		t.Errorf("declared alias with its own gateway route: err = %v, want it refused", err)
+	}
+	retainedAlias := gatewayConfig(nil)
+	retainedAlias.Injection, retainedAlias.AliasOrigins = nil, map[string]string{ahAlias: ahGW + ":443"}
+	retainedAlias.GatewayIdentity = []GatewayIdentityRoute{{Host: strings.ToUpper(ahAlias) + ".", Port: 443, ProviderID: "p2", Audience: "aud"}}
+	if err := retainedAlias.validateInjectionAliasHosts(); err == nil || !strings.Contains(err.Error(), `alias_origins: "`+ahAlias+`" has a gateway_identity route on its own host and port 443`) {
+		t.Errorf("retained alias with its own gateway route: err = %v, want it refused", err)
+	}
+	for name, c := range map[string]*Config{"declared": gatewayConfig(nil), "retained": retainedAlias} {
+		c.GatewayIdentity = []GatewayIdentityRoute{{Host: ahAlias, Port: 8443, ProviderID: "p2", Audience: "aud"}}
+		if err := c.validateInjectionAliasHosts(); err != nil {
+			t.Errorf("%s alias with a gateway route on the same name at another port was refused: %v", name, err)
+		}
+	}
 	if err := gatewayConfig(nil).validateInjectionAliasHosts(); err != nil {
 		t.Errorf("an alias with no gateway route was refused: %v", err)
 	}
