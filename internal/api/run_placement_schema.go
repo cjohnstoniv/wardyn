@@ -50,33 +50,33 @@ var localDispatchFields = map[reflect.Type][]string{
 		"InteractiveStart SeedAutoTools ToolApprovals ApprovalExpiryAfter ExtraEnv Toolchains UserMounts EphemeralDirs Drives MemberDrives PortalDrives MainDrive Components " +
 		"GitPushWithheld PolicyOverridden Provenance PushRuleSets HarnessToolRules Harnesses ADOLaneRepo RedirectProbe SigninImageUngranted DesktopWindowAtStart Machine modelLimit LocalFolderLayers"), // DesktopWindowAtStart: a bool asking for a window on the person's own Mac; LocalFolderLayers: which policy layer set each folder wall; no credential
 	// keptMachinePlan: which kept machine dispatch inserts or claims, on which Mac, from which base; names and ids, no credential.
-	reflect.TypeFor[keptMachinePlan]():               strings.Fields("mode id name owner runner mac base prepared limit idleDays"),
-	reflect.TypeFor[allowedModelsLimit]():            strings.Fields("models profileID profile"), // the run's model list and the profile that set it; no credential
-	reflect.TypeFor[domainReasonLayer]():             strings.Fields("layer unitID reasons"),     // a governance layer, its unit id and its written reason per allowlist entry, read only for the run.policy.resolve record; no credential
-	reflect.TypeFor[mainDriveDecision]():             strings.Fields("MiB Soft Basis DefaultSource"),
-	reflect.TypeFor[dispatchListRevision]():          strings.Fields("Layer UnitID Knob Source Revision"), // a governance layer, its unit id, the knob, the list source's name and the digest of the list its stamp named, read only for the run.policy.resolve record; no credential
-	reflect.TypeFor[llmTransport]():                  strings.Fields("bedrock bedrockReady injectBedrockBearer injectBedrockSSO azure provider secretEnvKeys bedrockAudit"),
-	reflect.TypeFor[providerAzureLane]():             strings.Fields("provider owner harness endpoint host route audience model fast"),
-	reflect.TypeFor[toolchainNeeds]():                strings.Fields("goTools jvmTools"),
-	reflect.TypeFor[userMountPosture]():              strings.Fields("Roots Sources Writable Bound"),
-	reflect.TypeFor[policyref.Contact]():             strings.Fields("Owner Email RequestURL RequestText"),
-	reflect.TypeFor[policyref.Provenance]():          strings.Fields("Layer Name Contact Locked"),
-	reflect.TypeFor[types.ADOEntraConfig]():          strings.Fields("TenantID ClientID CapabilityCeiling DefaultProfile TokenMode PATMaxHours PATMaxDays RESTAPI RunnerResident RunnerResidentSandbox RunnerViaOrg"),
-	reflect.TypeFor[types.AgentProvider]():           strings.Fields("ID Disabled DefaultProvider DesktopSignInsOff"),
-	reflect.TypeFor[types.AgentProviders]():          strings.Fields("Agents"),
-	reflect.TypeFor[types.AzureSettings]():           strings.Fields("Endpoint Route"),
-	reflect.TypeFor[types.BedrockSettings]():         strings.Fields("Region BaseURL SSOStartURL SSOAccountID SSORoleName"),
-	reflect.TypeFor[types.CLIServiceAccount]():       strings.Fields("Namespace Name"),
-	reflect.TypeFor[types.ComponentSettings]():       strings.Fields("RequireVaultForCredentials DenyResidentDelivery AutonomyCap LocalMCPServers"),
-	reflect.TypeFor[types.ComponentMCPLaunch]():      strings.Fields("Command Args"),
-	reflect.TypeFor[types.EgressRedirect]():          strings.Fields("From To TokenSecretRef TokenIntegrationRef Ecosystem GoChecksumDBOff"),
-	reflect.TypeFor[types.EphemeralProvider]():       strings.Fields("DefaultDiskMiB MaxDiskMiB"),
-	reflect.TypeFor[types.GitProvider]():             strings.Fields("ID Kind Disabled BaseURLs Lanes GitHubAppInstallURL CredentialSource Entra"),
-	reflect.TypeFor[types.Integration]():             strings.Fields("ID Name Kind Disabled Secrets Egress Config Docs DisabledCapabilities CreatedAt UpdatedAt legacyTopology"),
-	reflect.TypeFor[types.IntegrationDelivery]():     strings.Fields("Mode Header Format Path Var"),
-	reflect.TypeFor[types.IntegrationSecret]():       strings.Fields("Role SecretName Delivery"),
-	reflect.TypeFor[types.LocalFolderWallLayer]():    strings.Fields("Layer Name Locked"),
-	reflect.TypeFor[types.MemberDrivePolicy]():       strings.Fields("Enabled KeepMainDrive MaxPerPerson SizeMiB StorageClass TeamDrives"),
+	reflect.TypeFor[keptMachinePlan]():            strings.Fields("mode id name owner runner mac base prepared limit idleDays"),
+	reflect.TypeFor[allowedModelsLimit]():         strings.Fields("models profileID profile"), // the run's model list and the profile that set it; no credential
+	reflect.TypeFor[domainReasonLayer]():          strings.Fields("layer unitID reasons"),     // a governance layer, its unit id and its written reason per allowlist entry, read only for the run.policy.resolve record; no credential
+	reflect.TypeFor[mainDriveDecision]():          strings.Fields("MiB Soft Basis DefaultSource"),
+	reflect.TypeFor[dispatchListRevision]():       strings.Fields("Layer UnitID Knob Source Revision"), // a governance layer, its unit id, the knob, the list source's name and the digest of the list its stamp named, read only for the run.policy.resolve record; no credential
+	reflect.TypeFor[llmTransport]():               strings.Fields("bedrock bedrockReady injectBedrockBearer injectBedrockSSO azure provider secretEnvKeys bedrockAudit"),
+	reflect.TypeFor[providerAzureLane]():          strings.Fields("provider owner harness endpoint host route audience model fast"),
+	reflect.TypeFor[toolchainNeeds]():             strings.Fields("goTools jvmTools"),
+	reflect.TypeFor[userMountPosture]():           strings.Fields("Roots Sources Writable Bound"),
+	reflect.TypeFor[policyref.Contact]():          strings.Fields("Owner Email RequestURL RequestText"),
+	reflect.TypeFor[policyref.Provenance]():       strings.Fields("Layer Name Contact Locked"),
+	reflect.TypeFor[types.ADOEntraConfig]():       strings.Fields("TenantID ClientID CapabilityCeiling DefaultProfile TokenMode PATMaxHours PATMaxDays RESTAPI RunnerResident RunnerResidentSandbox RunnerViaOrg"),
+	reflect.TypeFor[types.AgentProvider]():        strings.Fields("ID Disabled DefaultProvider DesktopSignInsOff"),
+	reflect.TypeFor[types.AgentProviders]():       strings.Fields("Agents"),
+	reflect.TypeFor[types.AzureSettings]():        strings.Fields("Endpoint Route"),
+	reflect.TypeFor[types.BedrockSettings]():      strings.Fields("Region BaseURL SSOStartURL SSOAccountID SSORoleName"),
+	reflect.TypeFor[types.CLIServiceAccount]():    strings.Fields("Namespace Name"),
+	reflect.TypeFor[types.ComponentSettings]():    strings.Fields("RequireVaultForCredentials DenyResidentDelivery AutonomyCap LocalMCPServers"),
+	reflect.TypeFor[types.ComponentMCPLaunch]():   strings.Fields("Command Args"),
+	reflect.TypeFor[types.EgressRedirect]():       strings.Fields("From To TokenSecretRef TokenIntegrationRef Ecosystem GoChecksumDBOff"),
+	reflect.TypeFor[types.EphemeralProvider]():    strings.Fields("DefaultDiskMiB MaxDiskMiB"),
+	reflect.TypeFor[types.GitProvider]():          strings.Fields("ID Kind Disabled BaseURLs Lanes GitHubAppInstallURL CredentialSource Entra"),
+	reflect.TypeFor[types.Integration]():          strings.Fields("ID Name Kind Disabled Secrets Egress Config Docs DisabledCapabilities CreatedAt UpdatedAt legacyTopology"),
+	reflect.TypeFor[types.IntegrationDelivery]():  strings.Fields("Mode Header Format Path Var"),
+	reflect.TypeFor[types.IntegrationSecret]():    strings.Fields("Role SecretName Delivery"),
+	reflect.TypeFor[types.LocalFolderWallLayer](): strings.Fields("Layer Name Locked"),
+	reflect.TypeFor[types.MemberDrivePolicy]():    strings.Fields("Enabled KeepMainDrive MaxPerPerson SizeMiB StorageClass TeamDrives"),
 	// ModelProvider: AliasHosts are more host names of base_url's own gateway, no credential.
 	reflect.TypeFor[types.ModelProvider]():           strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity Harnesses OIDC ExtraHeaders Models PathPrefixes AliasHosts InferencePaths Deployments DeploymentRoutes"),
 	reflect.TypeFor[types.ProviderOIDC]():            strings.Fields("Issuer AuthorizeURL TokenURL ClientID ClientSecretRef Scopes IdentityBinding RequireIDToken ServiceGrant"), // ClientSecretRef names an operator secret, never its value
