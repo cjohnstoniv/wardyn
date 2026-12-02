@@ -62,7 +62,7 @@ func (s PG) RunUsageTargets(ctx context.Context, after uuid.UUID, limit int) ([]
 // a cleared ref or another runner's ref), or when the reading's kind does not fit the run's machine_kind: a
 // macos_vm run takes only a well-formed reserved reading and every other run only a measured one, so a runner's
 // flag alone never chooses. final marks a teardown reading, and it sets the run's final flag only when the reading is
-// usable (runusage.Usable). A run that is observed or final takes no further tick. It never touches usage_unobserved.
+// a read of the run (runusage.ApplyRead: it added accepted data or repeated a stored time exactly). A run that is observed or final takes no further tick. It never touches usage_unobserved.
 func (s PG) ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runner.SandboxUsage, final bool) (bool, error) {
 	var applied bool
 	err := s.inRunWriteTx(ctx, func(q Querier) error {
@@ -101,11 +101,11 @@ func (s PG) ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runne
 			slog.WarnContext(ctx, "store: run usage reading from a different source than the first, kept the first",
 				slog.String("run_id", id.String()), slog.String("first", st.Source), slog.String("now", src))
 		}
-		next := runusage.Apply(st, r, created, s.now(), runusage.SampleInterval)
+		next, read := runusage.ApplyRead(st, r, created, s.now(), runusage.SampleInterval)
 		if next.Source == "" || !finiteWithin(next.CPUSeconds, runusage.MaxRunCPUSeconds) {
 			return nil // no usable part and never a reading, or one the run cannot hold: the stored state stays
 		}
-		next.Final = st.Final || (final && runusage.Usable(r, s.now()))
+		next.Final = st.Final || (final && read)
 		counters, err := json.Marshal(next.Counters)
 		if err != nil {
 			return fmt.Errorf("store: marshal run usage counters: %w", err)

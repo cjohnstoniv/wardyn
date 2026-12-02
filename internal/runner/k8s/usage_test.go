@@ -25,7 +25,8 @@ import (
 
 func usagePod(t *testing.T, cs kubernetes.Interface, ns, name string, run uuid.UUID, component string) {
 	t.Helper()
-	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: wardynLabels(run, component, nil)}}
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: wardynLabels(run, component, nil)},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "c", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}}
 	if _, err := cs.CoreV1().Pods(ns).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -174,5 +175,52 @@ func TestSampleUsage_MissingContainerIncomplete(t *testing.T) {
 	}
 	if u := got[name]; !u.Complete || len(u.Parts) != 3 {
 		t.Errorf("reading = %+v, want three parts and Complete", u)
+	}
+}
+
+// TestSampleUsage_OnlyRunningContainersCount: a sidecar that just ended and is still in PodMetrics is not part of the
+// sum, which stays complete; a pod whose status shows nothing running vouches for no sample, so it is incomplete and
+// contributes no part.
+func TestSampleUsage_OnlyRunningContainersCount(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	run := uuid.New()
+	name := agentPodName(run)
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, Labels: wardynLabels(run, componentAgent, nil)},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+			{Name: "c", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+			{Name: "side", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}},
+		}}}
+	if _, err := cs.CoreV1().Pods(testNamespace).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	both := fmt.Sprintf(`{"metadata":{"name":%q,"namespace":%q},"timestamp":%q,"window":"15s","containers":[`+
+		`{"name":"c","usage":{"cpu":"1","memory":"1Mi"}},{"name":"side","usage":{"cpu":"1","memory":"900Mi"}}]}`,
+		name, testNamespace, time.Now().Add(-time.Second).UTC().Format(time.RFC3339))
+	d.metricsRead = func(context.Context, string, string) ([]byte, error) { return metricsList(both), nil }
+	got, err := d.SampleUsage(context.Background(), []string{name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := got[name]; !u.Complete || len(u.Parts) != 1 || u.Parts[0].WorkingSetBytes != 1<<20 {
+		t.Errorf("reading = %+v, want the running container alone and Complete", u)
+	}
+	// Nothing running in the status (or none reported yet): the metrics are not vouched for.
+	other := uuid.New()
+	oname := agentPodName(other)
+	usagePod(t, cs, testNamespace, oname, other, componentAgent)
+	op, _ := cs.CoreV1().Pods(testNamespace).Get(context.Background(), oname, metav1.GetOptions{})
+	op.Status = corev1.PodStatus{}
+	if _, err := cs.CoreV1().Pods(testNamespace).Update(context.Background(), op, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	d.metricsRead = func(_ context.Context, ns, _ string) ([]byte, error) {
+		return metricsList(nsMetric(ns, oname, time.Second, "1", "1Mi")), nil
+	}
+	got, err = d.SampleUsage(context.Background(), []string{oname})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, ok := got[oname]; ok && (u.Complete || len(u.Parts) > 0) {
+		t.Errorf("a pod with no running container: reading = %+v, want no complete sum and no part", u)
 	}
 }

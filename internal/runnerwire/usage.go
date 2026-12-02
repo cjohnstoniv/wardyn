@@ -6,6 +6,7 @@ package runnerwire
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -17,6 +18,14 @@ const (
 	UsageMaxRefs = 256
 	// usageMaxParts is the most instances one ref's reading may carry.
 	usageMaxParts = 64
+	// UsageRefsPerCall is how many refs the org asks about in one sandbox_usage call: 32 refs of 64 parts of at
+	// most ~300 bytes stay well under the control frame (MaxControlFrame, 1 MiB).
+	UsageRefsPerCall = 32
+	// usageReplyBudget is the most a reply is allowed to weigh, by the estimate usageWeight, so a request for the
+	// 256 refs an older org may send still fits in a frame.
+	usageReplyBudget = 800 << 10
+	// usageMaxOmitted bounds the omitted count a reply may claim.
+	usageMaxOmitted = 1 << 20
 	// usageMaxWorkingSet is the largest working set accepted for one instance: 1 PiB.
 	usageMaxWorkingSet = int64(1) << 50
 	// usageFutureSkew is how far past the org's clock a part's time may be.
@@ -57,6 +66,9 @@ type UsageRefWire struct {
 	Complete bool            `json:"complete"`
 	Reserved bool            `json:"reserved,omitempty"`
 	Parts    []UsagePartWire `json:"parts"`
+	// Omitted is how many instances the runner left out of Parts to keep the reply small. A runner that knows
+	// nothing of it sends none, and an older org ignores it.
+	Omitted int `json:"omitted,omitempty"`
 }
 
 // SandboxUsageReply is the answer, keyed by the refs asked.
@@ -65,17 +77,48 @@ type SandboxUsageReply struct {
 }
 
 // UsageToWire is the runner side: its driver's readings as a reply.
+//
+// The reply is bounded before it is encoded: each ref keeps at most usageMaxParts parts, the rest counted in Omitted
+// and the ref marked incomplete, and once the refs taken so far weigh usageReplyBudget the remaining refs, in ref
+// order, go with no parts and all of them omitted. So a reply cannot outgrow a control frame, whatever the driver read.
 func UsageToWire(in map[string]runner.SandboxUsage) SandboxUsageReply {
 	out := SandboxUsageReply{Usage: make(map[string]UsageRefWire, len(in))}
-	for ref, u := range in {
-		w := UsageRefWire{Complete: u.Complete, Reserved: u.Reserved, Parts: make([]UsagePartWire, 0, len(u.Parts))}
-		for _, p := range u.Parts {
+	refs := make([]string, 0, len(in))
+	for ref := range in {
+		refs = append(refs, ref)
+	}
+	slices.Sort(refs)
+	weight := 0
+	for _, ref := range refs {
+		u := in[ref]
+		w := UsageRefWire{Complete: u.Complete, Reserved: u.Reserved, Omitted: max(u.Omitted, 0)}
+		keep := u.Parts
+		if len(keep) > usageMaxParts {
+			keep = keep[:usageMaxParts]
+		}
+		if weight += usageRefWeight(ref, keep); weight > usageReplyBudget {
+			keep = nil
+		}
+		w.Omitted += len(u.Parts) - len(keep)
+		w.Complete = w.Complete && w.Omitted == 0
+		w.Parts = make([]UsagePartWire, 0, len(keep))
+		for _, p := range keep {
 			w.Parts = append(w.Parts, UsagePartWire{Instance: p.Instance, CPUSecondsTotal: p.CPUSecondsTotal, CPUCores: p.CPUCores,
 				WindowSeconds: p.Window.Seconds(), At: p.At, WorkingSetBytes: p.WorkingSetBytes})
 		}
 		out.Usage[ref] = w
 	}
 	return out
+}
+
+// usageRefWeight is an upper estimate of a ref's encoded size: its key and the fixed fields, plus each part's
+// instance key and its numbers and time.
+func usageRefWeight(ref string, parts []runner.UsagePart) int {
+	n := len(ref) + 96
+	for _, p := range parts {
+		n += len(p.Instance) + 200
+	}
+	return n
 }
 
 // ErrUsageReply is a reply the org refuses whole: the runner's word is not used in part.
@@ -103,12 +146,17 @@ func (r SandboxUsageReply) Check(asked []string, now time.Time) (map[string]runn
 }
 
 func (w UsageRefWire) check(now time.Time) (runner.SandboxUsage, error) {
+	if w.Omitted < 0 || w.Omitted > usageMaxOmitted {
+		return runner.SandboxUsage{}, errors.New("an omitted count out of range")
+	}
 	parts := w.Parts
-	u := runner.SandboxUsage{Complete: w.Complete, Reserved: w.Reserved, Parts: make([]runner.UsagePart, 0, min(len(parts), usageMaxParts))}
+	u := runner.SandboxUsage{Complete: w.Complete && w.Omitted == 0, Reserved: w.Reserved, Omitted: w.Omitted,
+		Parts: make([]runner.UsagePart, 0, min(len(parts), usageMaxParts))}
 	if len(parts) > usageMaxParts {
-		// One oversized ref is cut to the cap and marked incomplete, so it costs the other refs nothing and cannot
-		// raise a peak from part of its instances.
-		parts, u.Complete = parts[:usageMaxParts], false
+		// An untrusted reply may still carry more: the ref is cut to the cap, counts the rest as omitted and is
+		// incomplete, so it costs the other refs nothing and cannot raise a peak from part of its instances.
+		u.Omitted, u.Complete = u.Omitted+len(parts)-usageMaxParts, false
+		parts = parts[:usageMaxParts]
 	}
 	named := make(map[string]bool, len(parts))
 	for _, p := range parts {

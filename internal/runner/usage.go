@@ -24,6 +24,9 @@ type SandboxUsage struct {
 	Complete bool
 	Origin   string
 	Reserved bool
+	// Omitted is how many instances the reading left out to stay in bounds (a runner's reply is cut to 64 per ref).
+	// It makes the run's usage partial and the reading incomplete.
+	Omitted int
 }
 
 // UsagePart is one instance. Exactly one of CPUSecondsTotal (a cumulative counter) and CPUCores (a rate averaged

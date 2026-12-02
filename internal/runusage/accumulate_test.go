@@ -327,23 +327,42 @@ func TestApply_PeakNeedsOneFreshCompleteMoment(t *testing.T) {
 	}
 }
 
-func TestUsable(t *testing.T) {
-	now := t0.Add(time.Hour)
-	bad := ctr("a b", 1, now, 1)
+// A teardown is a read of the run only when it added accepted data or repeated a stored time exactly: a rate part from
+// before the run began, an older timestamp, a reading the run's range rolled back, and nothing at all are not.
+func TestApplyRead_OnlyARealReadIsEligibleForFinal(t *testing.T) {
+	st := apply(types.RunUsageState{}, rd(ctr("a", 10, t0.Add(time.Minute), 100)))
+	total := 0.0
+	near := types.RunUsageState{CPUSeconds: MaxRunCPUSeconds - 1, Source: types.RunUsageSourceCgroup, SampledAt: t0.Add(time.Minute),
+		Counters: map[string]types.RunUsageCounter{"a": {Total: &total, At: t0.Add(time.Minute)}}}
+	rateState := apply(types.RunUsageState{}, rd(rate("r", 1, 30*time.Second, t0.Add(time.Minute), 100)))
 	for name, c := range map[string]struct {
+		st   types.RunUsageState
 		r    runner.SandboxUsage
 		want bool
 	}{
-		"a valid part":         {rd(ctr("a", 1, now, 1)), true},
-		"no parts":             {rd(), false},
-		"only a refused part":  {rd(bad), false},
-		"only a future part":   {rd(ctr("a", 1, now.Add(time.Hour), 1)), false},
-		"one good among bad":   {rd(bad, ctr("a", 1, now, 1)), true},
-		"malformed reserved":   {runner.SandboxUsage{Reserved: true, Parts: []runner.UsagePart{ctr("a", 1, now, 1)}}, false},
-		"well-formed reserved": {runner.SandboxUsage{Reserved: true, Complete: true, Parts: []runner.UsagePart{ctr("vm", 1, now, 1)}}, true},
+		"no parts":                  {st, rd(), false},
+		"a refused part":            {st, rd(ctr("a b", 1, t0.Add(2*time.Minute), 1)), false},
+		"an older timestamp":        {st, rd(ctr("a", 5, t0.Add(30*time.Second), 100)), false},
+		"a rate part before start":  {rateState, rd(rate("n", 1, time.Second, t0.Add(-time.Minute), 100)), false},
+		"rolled back by run range":  {near, rd(ctr("a", MaxPartCPUSeconds, t0.Add(2*time.Minute), 100)), false},
+		"the stored time again":     {st, rd(ctr("a", 10, t0.Add(time.Minute), 100)), true},
+		"a newer part":              {st, rd(ctr("a", 12, t0.Add(2*time.Minute), 100)), true},
+		"a new instance, new time":  {st, rd(ctr("b", 1, t0.Add(2*time.Minute), 100)), true},
+		"older plus a newer other":  {st, rd(ctr("a", 5, t0.Add(30*time.Second), 1), ctr("b", 1, t0.Add(2*time.Minute), 1)), true},
+		"a mismatched reserved one": {st, runner.SandboxUsage{Reserved: true, Complete: true, Parts: []runner.UsagePart{ctr("vm", 1, t0.Add(2*time.Minute), 1)}}, false},
 	} {
-		if got := Usable(c.r, now); got != c.want {
-			t.Errorf("%s: Usable = %v, want %v", name, got, c.want)
+		if _, got := ApplyRead(c.st, c.r, t0, t0.Add(24*time.Hour), interval); got != c.want {
+			t.Errorf("%s: read = %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// A reading that left instances out is incomplete and counts them as overflow, so the run's usage reads partial.
+func TestApply_OmittedInstancesAreOverflow(t *testing.T) {
+	r := rd(ctr("a", 10, t0.Add(time.Minute), 100))
+	r.Omitted = 3
+	got := apply(types.RunUsageState{}, r)
+	if got.Overflow != 3 || got.Peak != 0 || got.CPUSeconds != 10 {
+		t.Errorf("state = %+v, want overflow 3, cpu 10 and no peak from an incomplete reading", got)
 	}
 }

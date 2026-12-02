@@ -6,6 +6,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ type usageTransport struct {
 	reply   runnerwire.SandboxUsageReply
 	offline bool
 	asked   []runnerwire.SandboxUsageArgs
+	answer  func(refs []string) runnerwire.SandboxUsageReply // when set, the reply is built from the refs asked
 }
 
 func (t *usageTransport) Online() bool     { return !t.offline }
@@ -31,7 +33,11 @@ func (t *usageTransport) Call(_ context.Context, _ string, args, result any, _ .
 	if t.err != nil {
 		return t.err
 	}
-	b, _ := json.Marshal(t.reply)
+	reply := t.reply
+	if t.answer != nil {
+		reply = t.answer(args.(runnerwire.SandboxUsageArgs).Refs)
+	}
+	b, _ := json.Marshal(reply)
 	return json.Unmarshal(b, result)
 }
 
@@ -97,5 +103,47 @@ func TestRemoteUsage_InnerRefMapping(t *testing.T) {
 	tr.offline = true
 	if got, err := s.SampleUsage(context.Background(), []string{"runner:r1/a"}); err != nil || got != nil || len(tr.asked) != 1 {
 		t.Errorf("offline: %v %v asked %d", got, err, len(tr.asked))
+	}
+}
+
+// TestRemoteUsage_RefsGoInBoundedCalls: more refs than one call may carry are asked in calls of at most
+// UsageRefsPerCall, and every ref's reading comes back, an oversized one marked incomplete with its omitted count.
+func TestRemoteUsage_RefsGoInBoundedCalls(t *testing.T) {
+	now := time.Now()
+	var refs []string
+	for i := 0; i < 2*runnerwire.UsageRefsPerCall+5; i++ {
+		refs = append(refs, fmt.Sprintf("runner:r1/%d", i))
+	}
+	big := make([]runner.UsagePart, 70)
+	for i := range big {
+		big[i] = counter(fmt.Sprintf("i%d", i), 1, now)
+	}
+	tr := &usageTransport{answer: func(asked []string) runnerwire.SandboxUsageReply {
+		in := map[string]runner.SandboxUsage{}
+		for _, r := range asked {
+			in[r] = runner.SandboxUsage{Complete: true, Parts: []runner.UsagePart{counter("c", 1, now)}}
+		}
+		if _, ok := in["runner:r1/0"]; ok {
+			in["runner:r1/0"] = runner.SandboxUsage{Complete: true, Parts: big}
+		}
+		return runnerwire.UsageToWire(in)
+	}}
+	got, err := New("r1", tr, Options{}).SampleUsage(context.Background(), refs)
+	if err != nil || len(got) != len(refs) {
+		t.Fatalf("got %d readings, err %v; want %d", len(got), err, len(refs))
+	}
+	if len(tr.asked) != 3 {
+		t.Errorf("%d calls, want 3", len(tr.asked))
+	}
+	for _, a := range tr.asked {
+		if len(a.Refs) > runnerwire.UsageRefsPerCall {
+			t.Errorf("a call asked for %d refs, want at most %d", len(a.Refs), runnerwire.UsageRefsPerCall)
+		}
+	}
+	if u := got["runner:r1/0"]; u.Complete || u.Omitted != 6 || len(u.Parts) != 64 {
+		t.Errorf("oversized ref = complete %v, omitted %d, %d parts; want incomplete, 6, 64", u.Complete, u.Omitted, len(u.Parts))
+	}
+	if u := got["runner:r1/40"]; !u.Complete || len(u.Parts) != 1 {
+		t.Errorf("an ordinary ref in a later call = %+v", u)
 	}
 }

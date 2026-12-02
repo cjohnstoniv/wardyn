@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -589,6 +590,8 @@ func TestApplyRunUsage_FinalAndLateTick(t *testing.T) {
 	for name, empty := range map[string]runner.SandboxUsage{
 		"no parts":     measuredUsage(),
 		"refused part": measuredUsage(usagePart("a b", 9, now, 1<<30)),
+		"older time":   measuredUsage(usagePart("c1", 9, now.Add(-time.Hour), 1<<30)),
+		"before start": measuredUsage(runner.UsagePart{Instance: "r", CPUCores: new(float64), Window: time.Second, At: r.CreatedAt.Add(-time.Hour), WorkingSetBytes: 1 << 30}),
 	} {
 		if _, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, empty, true); err != nil {
 			t.Fatal(name, err)
@@ -616,5 +619,60 @@ func TestApplyRunUsage_FinalAndLateTick(t *testing.T) {
 	}
 	if n := aggCount(t, pg, types.RunUsageMetricCPU, "CC2", types.RunUsageSourceCgroup); n != 1 {
 		t.Errorf("histogram count = %d, want 1: the one observation", n)
+	}
+}
+
+// An ordinary run with more instances than a reply may carry, as a runner sends it (cut to 64, the rest omitted), and
+// an unrelated run: through the wire check and the store, the big run reads partial on the run and counts once in the
+// fleet's partial series, the other run does neither, and both are observed.
+func TestApplyRunUsage_OmittedInstancesReachPartial(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	now := time.Now()
+	big, other := usageRun(t, pg, types.RunRunning, ""), usageRun(t, pg, types.RunRunning, "")
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET sandbox_ref = 'runner:r1/other' WHERE id = $1`, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET sandbox_ref = 'runner:r1/big' WHERE id = $1`, big.ID); err != nil {
+		t.Fatal(err)
+	}
+	parts := make([]runner.UsagePart, 70)
+	for i := range parts {
+		parts[i] = usagePart(fmt.Sprintf("i%d", i), 1, now, 1<<20)
+	}
+	reply := runnerwire.UsageToWire(map[string]runner.SandboxUsage{
+		"runner:r1/big":   {Complete: true, Parts: parts},
+		"runner:r1/other": {Complete: true, Parts: []runner.UsagePart{usagePart("c", 2, now, 1<<20)}},
+	})
+	got, err := reply.Check([]string{"runner:r1/big", "runner:r1/other"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, id := range map[string]uuid.UUID{"runner:r1/big": big.ID, "runner:r1/other": other.ID} {
+		r := got[ref]
+		r.Origin = "runner:r1" // what the remote substrate sets after the check
+		got[ref] = r
+		if ok, err := pg.ApplyRunUsage(ctx, id, ref, got[ref], true); err != nil || !ok {
+			t.Fatalf("%s: applied %v, %v", ref, ok, err)
+		}
+		if err := pg.SetSandboxRef(ctx, id, ""); err != nil {
+			t.Fatal(err)
+		}
+		if took, err := pg.ObserveRunUsage(ctx, id); err != nil || !took {
+			t.Fatalf("%s: observed %v, %v", ref, took, err)
+		}
+	}
+	if b, _ := pg.GetRun(ctx, big.ID); b.Usage == nil || !b.Usage.Partial || b.Usage.CPUSeconds != 64 {
+		t.Errorf("the oversized run's usage = %+v, want partial with the 64 instances that were counted", b.Usage)
+	}
+	if o, _ := pg.GetRun(ctx, other.ID); o.Usage == nil || o.Usage.Partial || o.Usage.CPUSeconds != 2 {
+		t.Errorf("the unrelated run's usage = %+v, want 2 CPU seconds and not partial", o.Usage)
+	}
+	if n := aggCount(t, pg, types.RunUsageMetricPartial, "CC2", ""); n != 1 {
+		t.Errorf("partial runs in the fleet = %d, want 1", n)
+	}
+	if n := aggCount(t, pg, types.RunUsageMetricCPU, "CC2", types.RunUsageSourceRunner); n != 2 {
+		t.Errorf("observed runs = %d, want 2", n)
 	}
 }
