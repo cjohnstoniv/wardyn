@@ -144,7 +144,7 @@ extraObjects:
   - When a forward that was up ends, the command starts ssh again after 1 second, then 2, 4 and up to 15. Each restart must report within 30 seconds.
   - The 30 seconds bound only the report. The 10 seconds ssh then keeps running are not part of that deadline: they decide whether the restart counts as up and resets the 2-minute limit.
   - For that connection this replaces any `LocalCommand` your ssh config sets for the host. On Windows the command runs ssh once. The command stops with an error when the run ends, when the server refuses, or when no forward has been up for 2 minutes. `--reconnect=false` runs ssh once.
-  - Whatever your ssh config says, a reconnecting ssh keeps its `-L` listeners (`ClearAllForwardings=no`), fails on one it cannot bind, and uses no control master. It also stays in the foreground (`ForkAfterAuthentication=no`, on an ssh that knows the setting), so a config that forks ssh does not detach the forward.
+  - Whatever your ssh config says, a reconnecting ssh keeps its `-L` listeners (`ClearAllForwardings=no`), fails on one it cannot bind, and uses no control master. It also stays in the foreground (`ForkAfterAuthentication=no`, unless ssh refuses the setting), so a config that forks ssh does not detach the forward.
   - Connections open through the forward when it drops are lost. On the ticket path each attempt takes a new ticket.
 - **Channels per run.** Each TCP connection through a forward is one SSH channel.
   - A run holds at most `WARDYN_SSH_MAX_SESSIONS_PER_RUN` (8 by default) across terminals, commands and forwards.

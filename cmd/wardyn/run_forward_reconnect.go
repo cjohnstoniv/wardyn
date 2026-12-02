@@ -65,8 +65,8 @@ var errForwardNotUp = errors.New("forward: ssh did not bring the forward up in t
 var forwardSupervised = []string{"-o", "ClearAllForwardings=no", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
 
 // forwardForeground keeps a supervised ssh in the foreground, so a ForkAfterAuthentication in the user's config cannot
-// leave a detached forward the command no longer watches. It goes on argv only for a client that knows the keyword
-// (OpenSSH 8.7 and later): an older one refuses it and would not start, and cannot fork from its config either.
+// leave a detached forward the command no longer watches. It is left out only for a client that refuses the keyword
+// (older than OpenSSH 8.7), which would not start with it and cannot fork from its config either.
 // IgnoreUnknown is no way around that: ssh keeps the first IgnoreUnknown it reads, so one on argv would replace the
 // user's own and break a config that leans on it.
 var forwardForeground = []string{"-o", "ForkAfterAuthentication=no"}
@@ -90,19 +90,40 @@ func forwardReadyOpts(goos, exe string, foreground bool) (opts []string, ok bool
 	return append(opts, "-o", "PermitLocalCommand=yes", "-o", "LocalCommand="+line), true
 }
 
-// forwardSSHKnowsFork reports whether ssh(1) on PATH knows ForkAfterAuthentication: an offline `ssh -G` that reads
-// no config file (-F none) and is given only that option exits 0. It asks the client itself rather than parsing
-// `ssh -V`, whose wording differs between vendors and does not show backports. A client too old for -G fails, and is
-// too old for the keyword too. A var so a test can answer it.
+// forwardProbeBound bounds the ForkAfterAuthentication probe; a var so a test can shorten it.
+var forwardProbeBound = 5 * time.Second
+
+// forwardSSHKnowsFork reports false only when ssh(1) on PATH says it does not know ForkAfterAuthentication: an offline
+// `ssh -G` that reads no config file (-F none) and is given only that option exits with status 255 and names the
+// option as a bad configuration option. Every other outcome (success, a timeout, no ssh, a signal, any other status
+// or message) keeps the pin, so a supervised ssh never runs without it on a guess; a client that cannot take it then
+// fails at start with its own error. It asks the client rather than parsing `ssh -V`, whose wording differs between
+// vendors and does not show backports. A var so a test can answer it.
 var forwardSSHKnowsFork = func(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, forwardProbeBound)
 	defer cancel()
 	c := exec.CommandContext(ctx, "ssh", "-G", "-F", "none", "-o", "ForkAfterAuthentication=no", "wardyn-probe.invalid")
 	c.Env = cliutil.ScrubChildEnv(os.Environ())
-	return c.Run() == nil
+	c.WaitDelay = forwardProbeBound
+	var stderr probeStderr
+	c.Stderr = &stderr
+	var exit *exec.ExitError
+	if err := c.Run(); ctx.Err() != nil || !errors.As(err, &exit) || !exit.Exited() || exit.ExitCode() != 255 {
+		return true
+	}
+	msg := strings.ToLower(string(stderr))
+	return !strings.Contains(msg, "bad configuration option") || !strings.Contains(msg, "forkafterauthentication")
 }
 
-// thisForwardReadyOpts is forwardReadyOpts for this program on this OS, with forwardForeground when ssh knows it.
+// probeStderr keeps the first 4 KiB written to it and drops the rest.
+type probeStderr []byte
+
+func (w *probeStderr) Write(p []byte) (int, error) {
+	*w = append(*w, p[:min(len(p), max(0, 4096-len(*w)))]...)
+	return len(p), nil
+}
+
+// thisForwardReadyOpts is forwardReadyOpts for this program on this OS, with forwardForeground unless ssh refuses it.
 func thisForwardReadyOpts(ctx context.Context) ([]string, bool) {
 	exe, err := os.Executable()
 	if err != nil {

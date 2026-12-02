@@ -70,7 +70,7 @@ key that needs a passphrase asks again on each restart; load it into your agent
 instead. --reconnect=false runs ssh once, and so does Windows. ssh runs with
 ServerAliveInterval=15 and ServerAliveCountMax=4. A reconnecting ssh also runs
 with ClearAllForwardings=no, ExitOnForwardFailure=yes, no control master and,
-on an ssh that knows it, ForkAfterAuthentication=no, so it stays in the
+unless ssh refuses it, ForkAfterAuthentication=no, so it stays in the
 foreground whatever your ssh config says.
 `,
 		Args: cobra.MinimumNArgs(2),

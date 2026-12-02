@@ -787,44 +787,89 @@ func knowsFork(t *testing.T, known bool) {
 	t.Cleanup(func() { forwardSSHKnowsFork = prev })
 }
 
-// forkProbeSSH puts an ssh(1) on PATH that answers the ForkAfterAuthentication probe (`ssh -G ...`) with probeExit and
-// records its arguments in the first returned file, and records any other run's arguments in the second and exits 0.
-func forkProbeSSH(t *testing.T, probeExit string) (probeLog, runLog string) {
+// legacyProbeMsg is how OpenSSH 9.6 refuses an option it does not know (measured with a made-up keyword in place of
+// ForkAfterAuthentication), and legacyProbe answers the probe that way.
+const (
+	legacyProbeMsg = "echo 'command-line: line 0: Bad configuration option: forkafterauthentication' >&2"
+	legacyProbe    = legacyProbeMsg + "; exit 255"
+)
+
+// forkProbeSSH puts an ssh(1) on PATH that answers the ForkAfterAuthentication probe (`ssh -G ...`) by running the
+// shell line probe and records its arguments in the first returned file, and records any other run's arguments in the
+// second and exits 0.
+func forkProbeSSH(t *testing.T, probe string) (probeLog, runLog string) {
 	t.Helper()
 	dir := t.TempDir()
 	probeLog, runLog = filepath.Join(dir, "probe-args"), filepath.Join(dir, "ssh-args")
 	fakeBinOnPath(t, "ssh", "#!/bin/sh\nif [ \"$1\" = -G ]; then\n  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+probeLog+
-		"\n  exit "+probeExit+"\nfi\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+runLog+"\nexit 0\n")
+		"\n  "+probe+"\nfi\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+runLog+"\nexit 0\n")
 	return probeLog, runLog
 }
 
+// The foreground pin is left out only when ssh exits 255 naming ForkAfterAuthentication as a bad option. A timeout,
+// a signal, no ssh at all, another status or another message keeps it, even beside the legacy message.
+func TestForwardSSHKnowsFork_PinsUnlessSSHRefusesTheKeyword(t *testing.T) {
+	prev := forwardProbeBound
+	forwardProbeBound = 50 * time.Millisecond
+	t.Cleanup(func() { forwardProbeBound = prev })
+	for _, tc := range []struct {
+		name, probe string
+		pin         bool
+	}{
+		{"exits 0", "exit 0", true},
+		{"refuses the keyword", legacyProbe, false},
+		{"refuses it in capitals", "echo 'Bad configuration option: ForkAfterAuthentication' >&2; exit 255", false},
+		{"255 with another message", "echo 'ssh: Could not resolve hostname' >&2; exit 255", true},
+		{"another status with the legacy message", legacyProbeMsg + "; exit 1", true},
+		{"past the bound", legacyProbeMsg + "; exec sleep 5", true},
+		{"killed by a signal", legacyProbeMsg + "; kill -9 $$", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forkProbeSSH(t, tc.probe)
+			start := time.Now()
+			if got := forwardSSHKnowsFork(context.Background()); got != tc.pin {
+				t.Errorf("pin = %v, want %v", got, tc.pin)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("probe took %v, want it bounded", d)
+			}
+		})
+	}
+	t.Run("no ssh on PATH", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if !forwardSSHKnowsFork(context.Background()) {
+			t.Error("pin = false, want it kept when there is no ssh to ask")
+		}
+	})
+}
+
 // On the key path the supervised options come first on argv, so they win over the user's ssh config (ssh keeps the
-// first value it reads, and argv is read before any file). ForkAfterAuthentication=no joins them only when the
-// client says it knows the keyword. With reconnect off the argv is the one-shot one and no probe runs.
+// first value it reads, and argv is read before any file). ForkAfterAuthentication=no joins them unless the
+// client refuses the keyword. With reconnect off the argv is the one-shot one and no probe runs.
 func TestRunForward_SupervisedOptionsComeFirst(t *testing.T) {
 	conflictingSSHConfig(t, homeWithKey(t, true))
 	f := newGatewayFixture(t, gatewayOnHealthz, oneKey)
 	for _, tc := range []struct {
-		probeExit string
-		pins      []string
+		probe string
+		pins  []string
 	}{
-		{"0", append(slices.Clip(forwardSupervised), forwardForeground...)},
-		{"255", forwardSupervised},
+		{"exit 0", append(slices.Clip(forwardSupervised), forwardForeground...)},
+		{legacyProbe, forwardSupervised},
 	} {
-		probeLog, runLog := forkProbeSSH(t, tc.probeExit)
+		probeLog, runLog := forkProbeSSH(t, tc.probe)
 		if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000"); err != nil {
 			t.Fatal(err)
 		}
 		eq(t, readArgs(t, probeLog), []string{"-G", "-F", "none", "-o", "ForkAfterAuthentication=no", "wardyn-probe.invalid"})
 		argv := readArgs(t, runLog)
 		if len(argv) <= len(tc.pins)+4 || strings.Join(argv[:len(tc.pins)], " ") != strings.Join(tc.pins, " ") {
-			t.Fatalf("probe exit %s: argv %q, want %q first", tc.probeExit, argv, tc.pins)
+			t.Fatalf("probe %q: argv %q, want %q first", tc.probe, argv, tc.pins)
 		}
 		if rest := argv[len(tc.pins):]; rest[0] != "-o" || rest[1] != "PermitLocalCommand=yes" || !strings.HasPrefix(rest[3], "LocalCommand=") || rest[4] != "-N" {
-			t.Errorf("probe exit %s: argv %q, want the LocalCommand options and then the forward's own", tc.probeExit, argv)
+			t.Errorf("probe %q: argv %q, want the LocalCommand options and then the forward's own", tc.probe, argv)
 		}
 	}
-	probeLog, runLog := forkProbeSSH(t, "0")
+	probeLog, runLog := forkProbeSSH(t, "exit 0")
 	if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000", "--reconnect=false"); err != nil {
 		t.Fatal(err)
 	}
