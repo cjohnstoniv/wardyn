@@ -2459,7 +2459,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The setting is read when a run starts; runs already started, moved or revived keep the value they started with.
 - To use your own trust store, name it anywhere: on the `java` command line, or as any `-Djavax.net.ssl.trustStore...` option in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.
 - Wardyn then adds nothing, so import `/tmp/wardyn/mitm-ca.pem` into your store yourself.
-- The store needs a keytool that writes a password-less PKCS12 and reads the JDK's store.
+- The store needs a keytool that writes a password-less PKCS12 and reads the JDK's store: JDK 8u342 or later, 11.0.12 or later, or 17, 21 or 25. These are the oldest updates each release is tested on.
 - An older JDK whose keytool cannot gets no store and a one-line notice; its JVMs trust only their own roots, as before.
 - A run on an exec-less runtime (krun) builds the store inline: its `agent-run` builds it, as the task's own user and within the same bounds, before the task starts.
 - The build has up to 15 seconds per keytool step.
