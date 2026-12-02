@@ -603,6 +603,8 @@ func TestGatewayRecipes_Live(t *testing.T) {
 			}
 			p, _ := aliasProxyWith(t, aliasRule(), nil, nil, func(o *Options) {
 				o.CA, o.MITMLLM = ca, true
+				// Dispatch lists each alias on base_url's port as a terminated host (addAliasHosts); the other port is not.
+				o.MITMHosts = append(o.MITMHosts, net.JoinHostPort(ahAlias, "443"))
 				o.Resolver = fakeResolver{m: map[string][]net.IP{ahGW: ips(gatewayIP), ahAlias: ips(aliasIP)}}
 				o.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 					dialMu.Lock()
