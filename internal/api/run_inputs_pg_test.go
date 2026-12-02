@@ -685,10 +685,11 @@ func TestRunInputs_UnstagingSubstrateRefusedAtCreatePreflightAndDispatch(t *test
 	e := newInputsEnv(t, true)
 	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "localtmux"}
 	id := e.uploaded(nil, "a.bin", []byte("x"))
-	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, reasonRunInputsSubstrate)
+	// The organisation's default pool places the run, and its only candidate is the substrate that cannot stage.
+	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, "placement_capability")
 	b, _ := json.Marshal([]uuid.UUID{id})
 	wantReason(t, e.admin(http.MethodPost, "/api/v1/runs/preflight", inputsRunBody+`,"inputs":`+string(b)+`}`),
-		http.StatusUnprocessableEntity, reasonRunInputsSubstrate)
+		http.StatusUnprocessableEntity, "placement_capability")
 	if n := e.count(`SELECT count(*) FROM agent_runs`); n != 0 {
 		t.Errorf("a refused create left %d run rows", n)
 	}

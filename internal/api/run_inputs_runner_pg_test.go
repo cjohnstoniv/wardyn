@@ -79,7 +79,9 @@ func TestRunInputs_ExecLessRuntimeRefusedAtCreateAndStaging(t *testing.T) {
 	fake := e.sr.exitingRunner.fakeRunner
 	fake.capsResolved = map[types.ConfinementClass]string{types.CC1: "oci/krun", types.CC2: "oci/krun", types.CC3: "oci/krun"}
 	id := e.uploaded(nil, "a.bin", []byte("x"))
-	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
+	// Every launch goes through the organisation's default pool, whose only candidate here resolves to krun, so the
+	// refusal is placement's.
+	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, "placement_capability")
 	if n := e.count(`SELECT count(*) FROM agent_runs`); n != 0 {
 		t.Errorf("a refused create left %d run rows", n)
 	}
