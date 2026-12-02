@@ -148,13 +148,20 @@ func (s PG) AppendRecoveredRunOutputChunk(ctx context.Context, runID uuid.UUID, 
 	return wrote, err
 }
 
-// writerCurrent is whether a writer of capture gen may still change runID's chunks: any positive gen only while it is
-// the run's current generation, and a gen of 0 (no generation could be taken: its chunks store no offsets) always. The
-// row is read FOR SHARE, the row NextRunOutputCapture updates, so no allocation commits between this read and the
-// writer's commit: a capture taken later waits for this write, and a write after it finds it superseded.
+// writerCurrent is whether a writer of capture gen may still change runID's chunks: a positive gen only while it is
+// the run's current generation, and a gen of 0 (no generation could be taken: its chunks store no offsets) only while
+// the run has no generation at all, since it could otherwise delete or trim a capture it knows nothing about. The
+// caller holds the run's output lock, which NextRunOutputCapture takes too, so the decision cannot interleave with a
+// first allocation, whether or not the run's capture row exists yet. The row is also read FOR SHARE, so no allocation
+// commits between this read and the writer's commit: a capture taken later waits for this write, and a write after
+// it finds it superseded.
 func writerCurrent(ctx context.Context, tx pgx.Tx, runID uuid.UUID, gen int64) (bool, error) {
 	if gen <= 0 {
-		return true, nil
+		var taken bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_output_captures WHERE run_id = $1)`, runID).Scan(&taken); err != nil {
+			return false, err
+		}
+		return !taken, nil
 	}
 	var cur int64
 	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT gen FROM run_output_captures WHERE run_id = $1 FOR SHARE), 0)`, runID).Scan(&cur); err != nil {
@@ -292,13 +299,19 @@ func readGapChunks(ctx context.Context, tx pgx.Tx, runID uuid.UUID, mine string,
 	return body, truncated, found, align, nil
 }
 
-// NextRunOutputCapture — see RunOutputCaptureStore. The upsert serialises on the run's row, so every replica sees
-// one strictly increasing integer per run.
+// NextRunOutputCapture — see RunOutputCaptureStore. The allocation holds the run's output lock, the one every chunk write
+// holds, and the upsert serialises on the run's row, so every replica sees one strictly increasing integer per run and a
+// write sees either none of an allocation or all of it.
 func (s PG) NextRunOutputCapture(ctx context.Context, runID uuid.UUID) (int64, error) {
 	var gen int64
-	err := s.Pool.QueryRow(ctx, `INSERT INTO run_output_captures (run_id, gen) VALUES ($1, 1)
-		ON CONFLICT (run_id) DO UPDATE SET gen = run_output_captures.gen + 1 RETURNING gen`, runID).Scan(&gen)
+	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO run_output_captures (run_id, gen) VALUES ($1, 1)
+			ON CONFLICT (run_id) DO UPDATE SET gen = run_output_captures.gen + 1 RETURNING gen`, runID).Scan(&gen)
+	})
 	if err != nil {
+		if errors.Is(err, ErrRunOutputErased) {
+			return 0, err
+		}
 		return 0, fmt.Errorf("store: take a run output capture generation: %w", err)
 	}
 	return gen, nil
@@ -336,12 +349,17 @@ func (s PG) ReadRunOutputChunksFrom(ctx context.Context, runID uuid.UUID, gen, f
 		if !out.Found || out.Unaligned || limit <= 0 {
 			return nil
 		}
-		rows, err := tx.Query(ctx, `SELECT start_off, bytes_masked FROM (
-				SELECT seq, start_off, bytes_masked, COALESCE(sum(octet_length(bytes_masked) - GREATEST(0::bigint, $3 - start_off))
-					OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before
+		// The window runs over the rows' lengths alone, and the database cuts each row to the bytes the read may take, so
+		// no more than limit bytes of chunk data leave it however large the retained tail is.
+		rows, err := tx.Query(ctx, `WITH w AS (
+				SELECT seq, start_off, GREATEST(0::bigint, $3 - start_off) AS skip,
+					COALESCE(sum(octet_length(bytes_masked) - GREATEST(0::bigint, $3 - start_off))
+						OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before
 				FROM run_output_chunks
-				WHERE run_id = $1 AND capture_gen = $2 AND start_off IS NOT NULL AND start_off + octet_length(bytes_masked) > $3) t
-			WHERE before < $4 ORDER BY seq`, runID, gen, from, limit)
+				WHERE run_id = $1 AND capture_gen = $2 AND start_off IS NOT NULL AND start_off + octet_length(bytes_masked) > $3)
+			SELECT w.start_off + w.skip, substring(c.bytes_masked FROM w.skip::int + 1 FOR ($4::bigint - w.before)::int)
+			FROM w JOIN run_output_chunks c ON c.run_id = $1 AND c.seq = w.seq
+			WHERE w.before < $4 ORDER BY w.seq`, runID, gen, from, limit)
 		if err != nil {
 			return err
 		}
@@ -355,9 +373,6 @@ func (s PG) ReadRunOutputChunksFrom(ctx context.Context, runID uuid.UUID, gen, f
 			}
 			if budget <= 0 {
 				break
-			}
-			if start < from {
-				b, start = b[from-start:], from
 			}
 			if len(b) > budget {
 				b = b[:budget]

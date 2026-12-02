@@ -30,8 +30,10 @@ var ErrRunOutputErased = errors.New("store: the run's output was erased")
 // RunOutput is one row of run_outputs. CapturedAt is nil while the row is
 // pending (a capture is owed); MaskScope is "" when the row carries none.
 type RunOutput struct {
-	RunID      uuid.UUID
-	Output     []byte
+	RunID  uuid.UUID
+	Output []byte
+	// OutputLen is the stored output's length in bytes, set by every read; GetRunOutputMeta leaves Output nil.
+	OutputLen  int
 	Truncated  bool
 	Incomplete bool
 	CaptureGap bool
@@ -391,8 +393,46 @@ func (s PG) MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID, captur
 	return marked, err
 }
 
+// RunOutputRowReader reads a final row without fetching all of its bytes. Optional like RunOutputStore: the api
+// layer type-asserts and falls back to GetRunOutput.
+type RunOutputRowReader interface {
+	// GetRunOutputMeta is GetRunOutput with Output left nil and OutputLen set: the row's metadata and nothing more.
+	GetRunOutputMeta(ctx context.Context, runID uuid.UUID) (o RunOutput, found bool, err error)
+	// ReadRunOutputSlice returns up to limit bytes of the row's Output from byte offset from, taken in the database,
+	// of the row captured at capturedAt. found is false when the row is gone or a later write replaced it.
+	ReadRunOutputSlice(ctx context.Context, runID uuid.UUID, capturedAt time.Time, from, limit int) (b []byte, found bool, err error)
+}
+
+var _ RunOutputRowReader = PG{}
+
 // GetRunOutput — see RunOutputStore.
 func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool, error) {
+	return s.getRunOutput(ctx, runID, true)
+}
+
+// GetRunOutputMeta — see RunOutputRowReader.
+func (s PG) GetRunOutputMeta(ctx context.Context, runID uuid.UUID) (RunOutput, bool, error) {
+	return s.getRunOutput(ctx, runID, false)
+}
+
+// ReadRunOutputSlice — see RunOutputRowReader.
+func (s PG) ReadRunOutputSlice(ctx context.Context, runID uuid.UUID, capturedAt time.Time, from, limit int) ([]byte, bool, error) {
+	var b []byte
+	found := false
+	err := s.runOutputTx(ctx, runID, true, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT COALESCE(substring(output FROM $3::int + 1 FOR $4::int), ''::bytea) FROM run_outputs
+			WHERE run_id = $1 AND captured_at = $2`, runID, capturedAt, from, limit).Scan(&b)
+		found = err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return b, found, err
+}
+
+// getRunOutput reads runID's row, with its bytes or without them.
+func (s PG) getRunOutput(ctx context.Context, runID uuid.UUID, withOutput bool) (RunOutput, bool, error) {
 	var o RunOutput
 	found := false
 	err := s.runOutputTx(ctx, runID, true, func(tx pgx.Tx) error {
@@ -405,10 +445,10 @@ func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool,
 		}
 		var scope *string
 		err := tx.QueryRow(ctx, `
-			SELECT run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at,
+			SELECT run_id, CASE WHEN $2::bool THEN output END, octet_length(output), truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at,
 				capture_gen, total_bytes
-			FROM run_outputs WHERE run_id = $1`, runID).
-			Scan(&o.RunID, &o.Output, &o.Truncated, &o.Incomplete, &o.CaptureGap, &o.Source, &scope, &o.CapturedAt, &o.ClaimedAt,
+			FROM run_outputs WHERE run_id = $1`, runID, withOutput).
+			Scan(&o.RunID, &o.Output, &o.OutputLen, &o.Truncated, &o.Incomplete, &o.CaptureGap, &o.Source, &scope, &o.CapturedAt, &o.ClaimedAt,
 				&o.CaptureGen, &o.TotalBytes)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -421,7 +461,7 @@ func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool,
 		}
 		// An empty stdout gap on such a run is what a recovery that gave up wrote before it kept the recording as
 		// the gap's source: it reads as the recording gap it stands for.
-		if owed && o.Source == "stdout" && o.CaptureGap && o.CapturedAt != nil && len(o.Output) == 0 {
+		if owed && o.Source == "stdout" && o.CaptureGap && o.CapturedAt != nil && o.OutputLen == 0 {
 			o.Source, o.Incomplete = "recording", true
 		}
 		if o.RecordingErased && o.Source == "recording" {
