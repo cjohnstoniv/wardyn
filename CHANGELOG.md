@@ -55,9 +55,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   tool calls. The sandbox gets `TRACEPARENT` and `OTEL_RESOURCE_ATTRIBUTES`; with `"sandbox_traces": true` on the
   sink it also gets OTLP exporter variables, and its own spans reach your collector through the run's proxy, checked
   and marked as the sandbox's. Runs on local runners get no call spans. Off by default.
+- The `otlp` audit sink takes `service_name` (default `wardynd`) and `resource_attributes` (string to string, for example `deployment.environment.name`). Both set the resource on every log and span it sends, so a shared collector can route and sample each deployment apart. `service.name`, `service.instance.id` and `wardyn.*` keys are refused in `resource_attributes`. A replica that sets either records `audit.sink_resource.set` at start. See [ENV.md](docs/ENV.md#opentelemetry-logs-otlp).
 
 ### Changed
 
+- The `otlp` sink marks the spans it builds from audit rows, and the log records that carry their ids, as sampled (W3C trace flag `01`). This records that Wardyn kept them; it is not a retention promise. Where a Collector's `tail_sampling` has an unconditional `trace_flags` policy, that policy now keeps every trace containing a Wardyn span. That includes a run with no `traceparent` correlation id, which it dropped before, and a caller-correlated trace whose incoming `traceparent` was `00`. Relayed app spans keep their own flags. [Monitoring](docs/operations/monitoring.md#resource-trace-ids-and-samplers) says what each sampler sees.
 - `wardyn_run_start_phase_seconds` gains a `confinement_class` label (`CC1`, `CC2`, `CC3` or `unknown`).
 - Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
 - Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
@@ -130,6 +132,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - To go back: turn the switch off, then let every traced run end (or end it) before you start an older wardynd, and
   do not revive a kept traced run on the older release. An older wardynd stores a live traced run's call records
   without their times.
+- Defaults changed: with `"traces": true` on the `otlp` sink, Wardyn's spans and the log records carrying their ids now carry the sampled flag. A collector whose `tail_sampling` has an unconditional `trace_flags` policy keeps every trace containing a Wardyn span, caller-correlated mixed-service traces included. A policy added beside it does not reduce that. To sample Wardyn down, replace or scope the `trace_flags` policy, then sample Wardyn with a `string_attribute` policy on the sink's `service_name` inside an `and` with a `probabilistic` one. Check what the change does to other services' traces. `service_name` and `resource_attributes` change nothing until set.
+- Rollback: an older wardynd refuses a sinks config that has `service_name` or `resource_attributes` (unknown key) and does not boot. Remove both from the `otlp` block before you start an older release. Spans then go back to carrying no flag.
 
 ## [0.11.0] — 2026-12-02
 

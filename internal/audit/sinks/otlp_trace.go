@@ -224,6 +224,7 @@ type otlpSpan struct {
 	TraceID           string          `json:"traceId"`
 	SpanID            string          `json:"spanId"`
 	ParentSpanID      string          `json:"parentSpanId,omitempty"`
+	Flags             uint32          `json:"flags,omitempty"`
 	Name              string          `json:"name"`
 	Kind              int             `json:"kind"`
 	StartTimeUnixNano string          `json:"startTimeUnixNano"`
@@ -290,22 +291,29 @@ func span(ev types.AuditEvent, ids traceIDs, row spanRow) otlpSpan {
 	return tracedSpan(ev, ids, row)
 }
 
+// w3cSampled is the W3C trace-flags sampled bit: the producer's decision to record, not a retention promise. Each
+// span Wardyn builds from a row and exports carries it, as does each log record carrying that span's ids, because
+// Wardyn records every row. A record with no ids, and every relayed sandbox span, keep their own flags.
+const w3cSampled = 0x01
+
 // encodeOTLPSpans serialises the run-scoped rows of batch as one
 // ExportTraceServiceRequest, with the resource the logs request carries. n is the
 // number of spans; a batch with no run-scoped row yields n == 0 and no body.
-func encodeOTLPSpans(batch []types.AuditEvent) (body []byte, n int, err error) {
+func encodeOTLPSpans(batch []types.AuditEvent, resource []otlpAttr) (body []byte, n int, err error) {
 	spans := make([]otlpSpan, 0, len(batch))
 	for i := range batch {
 		row := tracedRow(batch[i])
 		if ids, ok := idsOf(batch[i], row); ok {
-			spans = append(spans, span(batch[i], ids, row))
+			sp := span(batch[i], ids, row)
+			sp.Flags = w3cSampled
+			spans = append(spans, sp)
 		}
 	}
 	if len(spans) == 0 {
 		return nil, 0, nil
 	}
 	var rs otlpResourceSpans
-	rs.Resource.Attributes = resourceAttrs()
+	rs.Resource.Attributes = resource
 	var scope otlpScopeSpans
 	scope.Scope.Name = "wardynd"
 	scope.Spans = spans

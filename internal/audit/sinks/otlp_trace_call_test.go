@@ -203,12 +203,13 @@ func meteredSpan(t *testing.T, vendor string, u modelusage.Usage, requestModel, 
 }
 
 const (
-	goldenAllowSpans  = `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"wardynd"}}]},"scopeSpans":[{"scope":{"name":"wardynd"},"spans":[{"traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"eac5c8a9e606a4b6","parentSpanId":"b7ad6b7169203331","name":"egress.allow","kind":1,"startTimeUnixNano":"1793707200123456789","endTimeUnixNano":"1793707200123456789","attributes":[{"key":"wardyn.run_id","value":{"stringValue":"11111111-2222-3333-4444-555555555555"}},{"key":"wardyn.outcome","value":{"stringValue":"allowed"}},{"key":"wardyn.correlation_id","value":{"stringValue":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}}]}]}]}]}`
-	goldenCreateSpans = `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"wardynd"}}]},"scopeSpans":[{"scope":{"name":"wardynd"},"spans":[{"traceId":"9bf1b5433aade46f7da23e241669eca2","spanId":"eac5c8a9e606a4b6","name":"run.create","kind":1,"startTimeUnixNano":"1793707200123456789","endTimeUnixNano":"1793707200123456789","attributes":[{"key":"wardyn.run_id","value":{"stringValue":"11111111-2222-3333-4444-555555555555"}},{"key":"wardyn.outcome","value":{"stringValue":"success"}},{"key":"wardyn.correlation_id","value":{"stringValue":"build-42"}}]}]}]}]}`
+	goldenAllowSpans  = `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"wardynd"}}]},"scopeSpans":[{"scope":{"name":"wardynd"},"spans":[{"traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"eac5c8a9e606a4b6","parentSpanId":"b7ad6b7169203331","flags":1,"name":"egress.allow","kind":1,"startTimeUnixNano":"1793707200123456789","endTimeUnixNano":"1793707200123456789","attributes":[{"key":"wardyn.run_id","value":{"stringValue":"11111111-2222-3333-4444-555555555555"}},{"key":"wardyn.outcome","value":{"stringValue":"allowed"}},{"key":"wardyn.correlation_id","value":{"stringValue":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}}]}]}]}]}`
+	goldenCreateSpans = `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"wardynd"}}]},"scopeSpans":[{"scope":{"name":"wardynd"},"spans":[{"traceId":"9bf1b5433aade46f7da23e241669eca2","spanId":"eac5c8a9e606a4b6","flags":1,"name":"run.create","kind":1,"startTimeUnixNano":"1793707200123456789","endTimeUnixNano":"1793707200123456789","attributes":[{"key":"wardyn.run_id","value":{"stringValue":"11111111-2222-3333-4444-555555555555"}},{"key":"wardyn.outcome","value":{"stringValue":"success"}},{"key":"wardyn.correlation_id","value":{"stringValue":"build-42"}}]}]}]}]}`
 )
 
 // TestOTLPTraces_UntracedRowsUnchanged: the span bytes of rows with no trace id are the ones the sink wrote before
-// traced runs existed, whatever else their data holds (a span_id and a run_owner are ignored).
+// traced runs existed, plus the sampled flag every span carries, whatever else their
+// data holds (a span_id and a run_owner are ignored).
 func TestOTLPTraces_UntracedRowsUnchanged(t *testing.T) {
 	allow := goldenEvent()
 	allow.Action, allow.Outcome = "egress.allow", "allowed"

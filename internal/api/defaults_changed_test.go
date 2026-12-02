@@ -100,6 +100,7 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			off: upgradeEstate{},
 		},
 		"model_usage_unknown_shape": {on: upgradeEstate{ModelUsageOn: true}, off: upgradeEstate{}},
+		"otlp_spans_sampled":        {on: upgradeEstate{OTLPSpans: true}, off: upgradeEstate{}},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]

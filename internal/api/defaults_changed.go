@@ -65,6 +65,8 @@ type upgradeEstate struct {
 	ModelUsageOn bool
 	// RunUsageOn: runs' CPU and memory are read from outside the sandbox (WARDYN_RUN_USAGE is not off).
 	RunUsageOn bool
+	// OTLPSpans: the otlp audit sink sends spans (traces: true).
+	OTLPSpans bool
 }
 
 // defaultChange is one registry entry.
@@ -253,6 +255,16 @@ var defaultChanges = []defaultChange{
 		Old:     "Set WARDYN_RUN_USAGE=off to stop the readings; the label stays.",
 		Applies: func(e upgradeEstate) bool { return e.RunUsageOn },
 	},
+	{
+		Release: "0.11.0-rc.11", Name: "otlp_spans_sampled",
+		Changed: "The otlp audit sink marks the spans it builds from audit rows, and the log records carrying their ids, as sampled (W3C trace flag 01). " +
+			"Where a Collector tail_sampling configuration has an unconditional trace_flags policy, it now keeps every trace containing a Wardyn span, " +
+			"including a caller-correlated trace whose incoming traceparent was not sampled; before, no Wardyn span carried the flag.",
+		Old: "Replace or scope the unconditional trace_flags policy, for example to the services that should keep it, and sample Wardyn's traces with a " +
+			"string_attribute policy on the sink's service_name inside an and policy with a probabilistic one. A policy added beside an unconditional " +
+			"trace_flags policy does not reduce what it keeps.",
+		Applies: func(e upgradeEstate) bool { return e.OTLPSpans },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -402,6 +414,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		UIGatewayOn:  s.uiGatewayEnabled(),
 		ModelUsageOn: !s.cfg.ModelUsageOff,
 		RunUsageOn:   s.usageOn(),
+		OTLPSpans:    s.cfg.TraceSpans,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
