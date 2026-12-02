@@ -413,12 +413,19 @@ func (s *spoolSink) pump(ctx context.Context, ss *sinkSession) error {
 		case proxy.FrameRecord:
 			// The version first, from the raw bytes: a body newer than this build keeps would lose its new fields
 			// in the decode below. The session ends with nothing persisted and nothing acknowledged.
-			if v, err := runnerspool.RecordVersionOfBytes(f.Body); err != nil || v > runnerspool.RecordVersion {
+			v, err := runnerspool.RecordVersionOfBytes(f.Body)
+			if err != nil || v > runnerspool.RecordVersion {
 				return errors.New("a record body newer than this runner keeps")
 			}
 			var body proxy.RecordBody
 			if err := json.Unmarshal(f.Body, &body); err != nil {
 				return err
+			}
+			// A body that declares less than its decision needs (a span id or a call under v 1) is malformed: the
+			// spool would store it at the version its fields need, under bytes that say otherwise. It ends the
+			// session the same way, before any receipt or activity.
+			if v < runnerspool.RecordVersionOf(body.Decision) {
+				return errors.New("a record body that declares a lower version than its fields need")
 			}
 			sum := sha256.Sum256(f.Body)
 			disp, fresh, err := r.spool.Produce(ctx, runnerspool.Produced{Gen: ss.gen, Instance: ss.instance, Seq: f.Seq,
