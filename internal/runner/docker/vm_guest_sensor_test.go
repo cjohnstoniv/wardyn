@@ -127,12 +127,13 @@ func TestGuestSensorOutcome(t *testing.T) {
 		"older guest agent":  {true, "", guestagent.InitResult{}, runner.GuestSensorAbsent, "guest_agent_too_old"},
 		"image gate wins":    {false, "proxy_image_unsupported", ready, runner.GuestSensorUnsupported, "proxy_image_unsupported"},
 		// Reasons only the runner may state, unknown text and oversized text from the guest are never passed on.
-		"guest says too old":  {true, "", guestagent.InitResult{GuestSensor: runner.GuestSensorAbsent, GuestSensorReason: "guest_agent_too_old"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
-		"guest says unsupp":   {true, "", guestagent.InitResult{GuestSensor: runner.GuestSensorUnsupported, GuestSensorReason: "runner_unsupported"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
-		"guest unknown text":  {true, "", guestagent.InitResult{GuestSensor: guestagent.GuestSensorFailed, GuestSensorReason: "<script>forged</script>"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
-		"guest unknown state": {true, "", guestagent.InitResult{GuestSensor: "great", GuestSensorReason: "start_failed"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
-		"guest oversized":     {true, "", guestagent.InitResult{GuestSensor: guestagent.GuestSensorFailed, GuestSensorReason: strings.Repeat("A", 1<<20)}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
-		"ready with reason":   {true, "", guestagent.InitResult{GuestSensor: guestagent.GuestSensorReady, GuestSensorReason: "ok"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
+		"guest says too old":    {true, "", guestagent.InitResult{GuestSensor: runner.GuestSensorAbsent, GuestSensorReason: "guest_agent_too_old"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
+		"guest says unsupp":     {true, "", guestagent.InitResult{GuestSensor: runner.GuestSensorUnsupported, GuestSensorReason: "runner_unsupported"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
+		"empty state, a reason": {true, "", guestagent.InitResult{GuestSensorReason: "start_failed"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
+		"guest unknown text":    {true, "", guestagent.InitResult{GuestSensor: guestagent.GuestSensorFailed, GuestSensorReason: "<script>forged</script>"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
+		"guest unknown state":   {true, "", guestagent.InitResult{GuestSensor: "great", GuestSensorReason: "start_failed"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
+		"guest oversized":       {true, "", guestagent.InitResult{GuestSensor: guestagent.GuestSensorFailed, GuestSensorReason: strings.Repeat("A", 1<<20)}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
+		"ready with reason":     {true, "", guestagent.InitResult{GuestSensor: guestagent.GuestSensorReady, GuestSensorReason: "ok"}, runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest},
 	} {
 		state, reason := guestSensorOutcome(tc.sent, tc.gate, tc.res)
 		if state != tc.state || reason != tc.reason {

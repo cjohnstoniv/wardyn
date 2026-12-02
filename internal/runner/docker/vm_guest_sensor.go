@@ -89,7 +89,7 @@ func guestSensorOutcome(tokenSent bool, gateReason string, res guestagent.InitRe
 		return runner.GuestSensorUnsupported, gateReason
 	case !tokenSent:
 		return "", ""
-	case res.GuestSensor == "":
+	case res.GuestSensor == "" && res.GuestSensorReason == "":
 		return runner.GuestSensorAbsent, runner.GuestSensorReasonAgentTooOld
 	case !runner.GuestOwnedSensorPair(res.GuestSensor, res.GuestSensorReason):
 		return runner.GuestSensorFailed, runner.GuestSensorReasonInvalidGuest
