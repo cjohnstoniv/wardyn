@@ -301,3 +301,47 @@ func TestOTLPMetrics_RunPushesEachTickUntilCancelled(t *testing.T) {
 		t.Errorf("pushes = %d, want at least 2", rcv.count())
 	}
 }
+
+// The run usage families come from a database table that outlives a restart, so none of them is stamped with the
+// process start: a counter or a histogram that carried it would read as reset at every boot. The tick histogram is the
+// process's own and keeps its start.
+func TestOTLPMetrics_RunUsageSeriesCarryNoProcessStart(t *testing.T) {
+	const usage = `# TYPE wardyn_run_cpu_usage_seconds histogram
+wardyn_run_cpu_usage_seconds_bucket{confinement_class="CC1",source="cgroup",le="1"} 0
+wardyn_run_cpu_usage_seconds_bucket{confinement_class="CC1",source="cgroup",le="10"} 2
+wardyn_run_cpu_usage_seconds_bucket{confinement_class="CC1",source="cgroup",le="+Inf"} 3
+wardyn_run_cpu_usage_seconds_sum{confinement_class="CC1",source="cgroup"} 40
+wardyn_run_cpu_usage_seconds_count{confinement_class="CC1",source="cgroup"} 3
+# TYPE wardyn_run_memory_working_set_peak_bytes histogram
+wardyn_run_memory_working_set_peak_bytes_bucket{confinement_class="CC1",source="cgroup",le="67108864"} 1
+wardyn_run_memory_working_set_peak_bytes_bucket{confinement_class="CC1",source="cgroup",le="+Inf"} 1
+wardyn_run_memory_working_set_peak_bytes_sum{confinement_class="CC1",source="cgroup"} 1000
+wardyn_run_memory_working_set_peak_bytes_count{confinement_class="CC1",source="cgroup"} 1
+# TYPE wardyn_run_usage_unmeasured_total counter
+wardyn_run_usage_unmeasured_total{confinement_class="CC1"} 4
+# TYPE wardyn_run_usage_partial_total counter
+wardyn_run_usage_partial_total{confinement_class="CC1"} 1
+# TYPE wardyn_run_usage_tick_seconds histogram
+wardyn_run_usage_tick_seconds_bucket{le="0.1"} 1
+wardyn_run_usage_tick_seconds_bucket{le="+Inf"} 1
+wardyn_run_usage_tick_seconds_sum 0.05
+wardyn_run_usage_tick_seconds_count 1
+`
+	rcv := newOTLPReceiver(t, nil)
+	_, _, got := pushOnce(t, rcv, "", usage)
+	for _, name := range []string{"wardyn_run_cpu_usage_seconds", "wardyn_run_memory_working_set_peak_bytes"} {
+		h := got[name].Histogram
+		if h == nil || len(h.DataPoints) != 1 || h.DataPoints[0].StartTimeUnixNano != "" {
+			t.Errorf("%s = %+v, want one point with no start time", name, h)
+		}
+	}
+	for _, name := range []string{"wardyn_run_usage_unmeasured_total", "wardyn_run_usage_partial_total"} {
+		s := got[name].Sum
+		if s == nil || len(s.DataPoints) != 1 || s.DataPoints[0].StartTimeUnixNano != "" {
+			t.Errorf("%s = %+v, want one point with no start time", name, s)
+		}
+	}
+	if h := got["wardyn_run_usage_tick_seconds"].Histogram; h == nil || len(h.DataPoints) != 1 || h.DataPoints[0].StartTimeUnixNano == "" {
+		t.Errorf("tick histogram = %+v, want the process start", h)
+	}
+}

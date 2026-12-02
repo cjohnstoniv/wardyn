@@ -112,7 +112,7 @@
 | summary (`_sum`, `_count`, any `quantile` samples) | summary |
 | histogram (`_bucket`, `_sum`, `_count`) | cumulative histogram with the same bucket bounds |
 
-- Six counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series, `wardyn_audit_delivery_resets_total` and `wardyn_audit_spool_quarantined_total`.
+- Six counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series, `wardyn_audit_delivery_resets_total` and `wardyn_audit_spool_quarantined_total`. The four run usage families that come from the database are sent the same way, with no start time.
 - The resource is `service.name=wardynd` and `service.instance.id`: the host name, or `<WARDYN_AUDIT_SOURCE>/<host name>` when the source is set. Each replica pushes its own totals under its own id.
 - A sample whose value is NaN or infinite, or a line that does not parse, is left out of the push.
 - A failed push is logged, counted in `wardyn_otlp_metrics_push_failures_total` and not retried; the next push carries the same running totals. Changes after the last push are not sent at shutdown.
