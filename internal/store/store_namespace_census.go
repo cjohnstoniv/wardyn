@@ -91,6 +91,7 @@ var namespaceCensusColumns = []censusColumn{
 	{"run_create_keys", "principal", false, ""},
 	{"run_github_token_seals", "owner", false, ""},
 	{"run_history_tombstones", "created_by", false, ""},
+	{"run_inputs", "owner", false, ""},
 	{"run_launch_intents", "created_by", false, ""},
 	{"run_mask_manifest", "owner", false, ""},
 	{"run_mask_values", "owner", false, ""},

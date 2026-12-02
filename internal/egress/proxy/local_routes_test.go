@@ -784,6 +784,7 @@ func brokeredRouteFailClosedCases(runID uuid.UUID) []brokeredRouteCase {
 		{"scan-result", "routeScanResults", http.MethodPut, routeScanResults + runID.String(), `{"facts":1}`, ruleSourceScanResults},
 		{"run-input", "routeRunInputs", http.MethodGet, routeRunInputs + runID.String(), "", ruleSourceRunInput},
 		{"sso-token", "routeSSOToken", http.MethodPut, routeSSOToken + runID.String(), `{"accessToken":"x"}`, ruleSourceSSOToken},
+		{"run-input", "routeRunInputs", http.MethodGet, routeRunInputs + runID.String() + "/" + uuid.New().String(), "", ruleSourceRunInput},
 	}
 }
 

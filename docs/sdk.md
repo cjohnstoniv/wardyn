@@ -950,6 +950,7 @@ block's `token_expires_at` (RFC 3339) is when the calling token stops authentica
 - Lengths count characters, not bytes. The message names the field, its length and its maximum.
 - A control character in any of these fields is `400` `run_field_control_char`. Only `description` and `task` may hold newlines and tabs.
 - For input larger than a task can hold, do not send it inline. Name an onboarded workspace in `workspace_id`, commit the input to the repository the run clones, or put it on a [drive](operations/user-drives.md), and name its path in the task.
+- `inputs` names files uploaded once with `UploadRunInput` (`POST /api/v1/run-inputs`, deleted with `DeleteRunInput`); the task reads them under `$WARDYN_INPUTS_DIR`. See [Run inputs](operations/run-inputs.md).
 - `workspace_id` is the first choice. The run starts from the workspace's stored source, its approved egress and its credentials. A workspace with a stored base image sets the run's `image` from it, and the same image checks apply as for an explicit `image`: a custom image is refused when the server has no image builder.
 
 ```json
