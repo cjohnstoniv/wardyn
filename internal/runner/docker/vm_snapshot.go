@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/vmsnapstate"
 	"github.com/cjohnstoniv/wardyn/internal/vm/qemu"
 )
 
@@ -34,7 +35,9 @@ import (
 // changed and its memory never saved: the only commands sent are qemu.SnapshotCommands. The copy stays pending
 // in this process until the caller commits it (the job ends, a fork's copy is flattened onto the image's base,
 // and the closed file moves to StateDir/snapshots/<id>/layer.qcow2) or aborts it. A pending copy never
-// outlives this process: a restart cancels what it finds before it deletes the file (SweepSnapshotTargets).
+// outlives this process: a restart cancels what it finds before it deletes the file (SweepSnapshotTargets). A guest
+// frozen for a cut has a pending-thaw marker on the runner's disk until it is seen thawed, so a restart thaws a
+// guest this process froze and lost before its thaw.
 
 // The snapshot timings, variables so the tests can shorten them.
 var (
@@ -52,6 +55,8 @@ var (
 	snapshotBeforeAbort = func(uuid.UUID) {}
 	// snapshotUnlinked runs after a copy target an earlier process left is deleted; a test seam.
 	snapshotUnlinked = func(string) {}
+	// snapshotFrozen runs between a cut's freeze and its backup; a test seam.
+	snapshotFrozen = func(uuid.UUID) {}
 )
 
 // forkRecordGrace is how long a fork's record counts as a run backing onto its layer before the fork's run
@@ -155,7 +160,7 @@ func (d *Driver) cutSnapshot(ctx context.Context, ref string, v *vmRun, id uuid.
 	if err := d.clearLeftovers(ctx, v.runID, false); err != nil {
 		return nil, err
 	}
-	base, layer, err := d.vmDisks(ctx, ref)
+	base, layer, cid, err := d.vmDisks(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +199,13 @@ func (d *Driver) cutSnapshot(ctx context.Context, ref string, v *vmRun, id uuid.
 	if err != nil {
 		return fail(err)
 	}
-	thaw := d.freezeGuest(ctx, v.runID, v.dir)
+	// The pending thaw is on disk before the freeze: a runner lost before the thaw leaves the next one its VM.
+	mark, err := vmsnapstate.WriteThaw(vc.StateDir, vmsnapstate.Thaw{RunID: v.runID, SnapshotID: id, ContainerID: cid})
+	if err != nil {
+		return fail(fmt.Errorf("docker: record the guest's pending thaw: %w", err))
+	}
+	thaw := d.freezeGuest(ctx, v.runID, v.dir, mark)
+	snapshotFrozen(id)
 	err = q.StartBackup(ctx, dev, id)
 	thaw()
 	if err != nil {
@@ -239,11 +250,12 @@ func snapshotNeeds(overlay, layerDir string) (int64, error) {
 	return need + snapshotHeadroom, nil
 }
 
-// vmDisks are the sources the QEMU container ref mounts at the base and, for a fork, the layer.
-func (d *Driver) vmDisks(ctx context.Context, ref string) (base, layer string, err error) {
+// vmDisks are the sources the QEMU container ref mounts at the base and, for a fork, the layer, and that
+// container's id.
+func (d *Driver) vmDisks(ctx context.Context, ref string) (base, layer, id string, err error) {
 	res, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
 	if err != nil {
-		return "", "", fmt.Errorf("docker: inspect the VM: %w", err)
+		return "", "", "", fmt.Errorf("docker: inspect the VM: %w", err)
 	}
 	for _, m := range res.Container.Mounts {
 		switch m.Destination {
@@ -254,9 +266,12 @@ func (d *Driver) vmDisks(ctx context.Context, ref string) (base, layer string, e
 		}
 	}
 	if base == "" {
-		return "", "", errors.New("docker: the VM mounts no image base")
+		return "", "", "", errors.New("docker: the VM mounts no image base")
 	}
-	return base, layer, nil
+	if res.Container.ID == "" {
+		return "", "", "", errors.New("docker: the engine names no id for the VM's container")
+	}
+	return base, layer, res.Container.ID, nil
 }
 
 // baseStamp is the base file's inode, size, mtime and ctime. A conversion of the same image again writes a
@@ -300,19 +315,24 @@ func (d *Driver) vmQMP(ctx context.Context, dir string) (*qemu.QMP, error) {
 }
 
 // freezeGuest freezes the guest's filesystems through qemu-ga and returns the thaw. A guest that cannot freeze
-// still gets its copy, crash-consistent as a power cut would leave the disk.
-func (d *Driver) freezeGuest(ctx context.Context, runID uuid.UUID, dir string) func() {
+// still gets its copy, crash-consistent as a power cut would leave the disk. The pending-thaw marker mark goes
+// once the thaw is confirmed, or at once when no freeze was sent; a thaw that fails twice leaves it for the
+// next runner start (SweepSnapshotTargets) and the run's teardown.
+func (d *Driver) freezeGuest(ctx context.Context, runID uuid.UUID, dir, mark string) func() {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	noFreeze := func() func() {
+		cancel()
+		_ = vmsnapstate.RemoveThaw(mark)
+		return func() {}
+	}
 	conn, err := d.dialUnix(ctx, filepath.Join(dir, "ctl", qemu.QGASocket))
 	if err != nil {
-		cancel()
-		return func() {}
+		return noFreeze()
 	}
 	g, err := qemu.NewQGA(ctx, conn)
 	if err != nil {
 		_ = conn.Close()
-		cancel()
-		return func() {}
+		return noFreeze()
 	}
 	if err := g.Execute(ctx, "guest-fsfreeze-freeze", nil, nil); err != nil {
 		slog.Warn("docker: the VM's filesystems were not frozen for its snapshot", slog.String("err", err.Error()))
@@ -325,20 +345,26 @@ func (d *Driver) freezeGuest(ctx context.Context, runID uuid.UUID, dir string) f
 		err := g.Execute(tctx, "guest-fsfreeze-thaw", nil, nil)
 		tcancel()
 		_ = g.Close()
-		if err == nil {
-			return
+		if err != nil {
+			slog.Warn("docker: the VM's filesystems did not thaw after its snapshot; trying once more",
+				slog.String("run_id", runID.String()), slog.String("err", err.Error()))
+			err = d.withQGA(dir, func(ctx context.Context, g *qemu.QGA) error {
+				return g.Execute(ctx, "guest-fsfreeze-thaw", nil, nil)
+			})
 		}
-		slog.Warn("docker: the VM's filesystems did not thaw after its snapshot; trying once more",
-			slog.String("run_id", runID.String()), slog.String("err", err.Error()))
-		if err := d.thawGuest(dir); err != nil {
+		if err != nil {
 			slog.Error("docker: the VM's filesystems may still be frozen after its snapshot",
 				slog.String("run_id", runID.String()), slog.String("err", err.Error()))
+			return
+		}
+		if err := vmsnapstate.RemoveThaw(mark); err != nil {
+			slog.Warn("docker: the guest's pending-thaw marker was not removed", slog.String("run_id", runID.String()), slog.String("err", err.Error()))
 		}
 	}
 }
 
-// thawGuest thaws the guest's filesystems over a new qemu-ga connection, bounded at 10 seconds.
-func (d *Driver) thawGuest(dir string) error {
+// withQGA runs f on a new qemu-ga connection to the VM in dir, the whole bounded at 10 seconds.
+func (d *Driver) withQGA(dir string, f func(context.Context, *qemu.QGA) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	conn, err := d.dialUnix(ctx, filepath.Join(dir, "ctl", qemu.QGASocket))
@@ -351,7 +377,7 @@ func (d *Driver) thawGuest(dir string) error {
 		return err
 	}
 	defer g.Close()
-	return g.Execute(ctx, "guest-fsfreeze-thaw", nil, nil)
+	return f(ctx, g)
 }
 
 // CommitSnapshot finishes the pending copy id and keeps it as the snapshot's layer.
@@ -802,6 +828,10 @@ func (d *Driver) cancelRunSnapshots(ctx context.Context, runID uuid.UUID) {
 		d.abortPending(id)
 	}
 	_ = d.clearLeftovers(ctx, runID, false)
+	// The run's guest ends with its QEMU, which the teardown has removed: no thaw is pending any more.
+	if vc := d.vmConfig(); vc != nil {
+		_ = vmsnapstate.RemoveRunThaws(vc.StateDir, runID)
+	}
 	// A fork's record is marked ended, not removed: teardownVM removes the run directory after this, and a
 	// removal that fails leaves the overlay there, so layerInUse keeps honouring the record while that directory
 	// exists, and stops the moment it is gone.
@@ -883,35 +913,4 @@ func (d *Driver) qemuRunning(ctx context.Context, runID uuid.UUID) bool {
 		return false
 	}
 	return err != nil || res.Container.State == nil || res.Container.State.Running
-}
-
-// SweepSnapshotTargets runs once at wardyn-runnerd's start: a pending copy never outlives the process that cut
-// it, so every copy target left in a run directory is cancelled and deleted (clearLeftover, waiting for a QEMU
-// whose job will not end), and every half-kept layer directory is removed. It returns once all are gone.
-func (d *Driver) SweepSnapshotTargets(ctx context.Context) {
-	vc := d.vmConfig()
-	if vc == nil {
-		return
-	}
-	half, _ := filepath.Glob(filepath.Join(vc.StateDir, "snapshots", "*.tmp-*"))
-	for _, h := range half {
-		_ = os.RemoveAll(h)
-	}
-	files, _ := filepath.Glob(filepath.Join(vc.StateDir, "runs", "*", "disk", "snap-*.qcow2"))
-	var wg sync.WaitGroup
-	for _, f := range files {
-		dir := filepath.Dir(filepath.Dir(f))
-		runID, err := uuid.Parse(filepath.Base(dir))
-		if err != nil || d.heldPending(f) {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := d.clearLeftover(ctx, runID, dir, f, true); err != nil {
-				slog.Warn("docker: a snapshot copy left by an earlier runner process", slog.String("file", f), slog.String("err", err.Error()))
-			}
-		}()
-	}
-	wg.Wait()
 }

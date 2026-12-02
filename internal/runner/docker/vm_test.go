@@ -50,6 +50,9 @@ type vmRig struct {
 	mounts []guestagent.Mount
 	init   *guestagent.Init
 	lns    []net.Listener
+
+	// frozen is each qemu-ga socket's guest filesystems, frozen or not.
+	frozen map[string]bool
 }
 
 func newVMRig(t *testing.T) *vmRig {
@@ -211,12 +214,31 @@ func (r *vmRig) serveLines(t *testing.T, path string, qmp bool) {
 						ret = string(b)
 					case "query-kvm":
 						ret = `{"enabled": true, "present": true}`
+					case "guest-fsfreeze-freeze", "guest-fsfreeze-thaw":
+						r.setFrozen(path, req.Execute == "guest-fsfreeze-freeze")
+					case "guest-fsfreeze-status":
+						ret = map[bool]string{true: `"frozen"`, false: `"thawed"`}[r.isFrozen(path)]
 					}
 					_, _ = conn.Write([]byte(`{"return": ` + ret + "}\n"))
 				}
 			}()
 		}
 	}()
+}
+
+func (r *vmRig) setFrozen(path string, frozen bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.frozen == nil {
+		r.frozen = map[string]bool{}
+	}
+	r.frozen[path] = frozen
+}
+
+func (r *vmRig) isFrozen(path string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.frozen[path]
 }
 
 func vmSpec() runner.SandboxSpec {

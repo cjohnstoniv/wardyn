@@ -48,9 +48,10 @@ func ForkOverlayArgs() []string {
 	return []string{"qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", SnapDir + "/" + SnapLayer, DiskDir + "/" + Overlay}
 }
 
-// SnapshotCommands are the only QMP and qemu-ga commands the snapshot code sends: a frozen filesystem, a
-// copy into a new node, and that copy's job and node. None saves guest memory or changes a live disk's chain.
-var SnapshotCommands = []string{"guest-fsfreeze-freeze", "guest-fsfreeze-thaw", "query-block", "blockdev-add",
+// SnapshotCommands are the only QMP and qemu-ga commands the snapshot code sends: a frozen filesystem and its
+// state, a copy into a new node, and that copy's job and node. None saves guest memory or changes a live disk's
+// chain.
+var SnapshotCommands = []string{"guest-fsfreeze-freeze", "guest-fsfreeze-thaw", "guest-fsfreeze-status", "query-block", "blockdev-add",
 	"blockdev-backup", "query-jobs", "job-cancel", "job-dismiss", "blockdev-del"}
 
 // DiskDevice is the block device QEMU opened DiskDir/Overlay as: its backend name, or its node name when it

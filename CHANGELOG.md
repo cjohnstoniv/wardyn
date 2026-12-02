@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A Linux VM snapshot no longer leaves the guest's filesystems frozen when the runner stops between the freeze and the thaw: the restarted runner thaws that same VM if it still runs. Its start-up cleanup no longer cancels or deletes a snapshot that the new runner process starts while that cleanup runs.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on
