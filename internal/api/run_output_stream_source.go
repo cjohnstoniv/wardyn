@@ -98,7 +98,7 @@ func (st *outputStream) switchGen(a int64) {
 	}
 	first := b.gen == 0
 	b.gen = a
-	st.finalSeen, st.known, st.fed = false, false, false
+	st.finalSeen, st.known, st.fed, st.rowBody = false, false, false, nil
 	switch {
 	case first && st.hasCursor && st.curGen == a:
 		b.started, b.next, b.rel, b.relOK, b.first = true, st.curOff, st.curOff, true, 0
@@ -109,7 +109,8 @@ func (st *outputStream) switchGen(a int64) {
 	}
 }
 
-// readLive reads generation A from this process's tail, or from the chunks another replica wrote.
+// readLive reads generation A from this process's tail, or from the chunks another replica wrote. It reads nothing
+// while the line buffer holds as much as one release may carry: the next release makes room.
 func (st *outputStream) readLive(ctx context.Context) {
 	a, ok := st.authority(ctx)
 	if !ok || a == 0 {
@@ -118,7 +119,10 @@ func (st *outputStream) readLive(ctx context.Context) {
 	st.switchGen(a)
 	s := st.s
 	cs := s.captureStore()
-	if e := s.tailFor(st.id); e != nil && (cs == nil || e.gen == a) {
+	if st.lb.room() == 0 {
+		return
+	}
+	if e := s.tailForRead(st.id); e != nil && e.gen == a {
 		for range 16 {
 			if !st.readTail(e) {
 				break
@@ -130,7 +134,7 @@ func (st *outputStream) readLive(ctx context.Context) {
 		return
 	}
 	st.lastPoll = time.Now()
-	rng, err := cs.ReadRunOutputChunksFrom(ctx, st.id, a, st.readFrom(), runOutputStreamRead)
+	rng, err := cs.ReadRunOutputChunksFrom(ctx, st.id, a, st.readFrom(), min(runOutputStreamRead, st.lb.room()))
 	if errors.Is(err, store.ErrRunOutputErased) {
 		s.fenceRunOutput(st.id)
 		return
@@ -138,19 +142,27 @@ func (st *outputStream) readLive(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	st.recovered = st.recovered || rng.Recovered
 	if rng.Unaligned {
 		st.endNow = true
 		return
 	}
 	reason := "trimmed"
 	for _, seg := range rng.Segments {
-		st.lb.feed(seg.Start, seg.Bytes, time.Now(), true, reason)
+		p := st.lb.fit(seg.Bytes)
+		if len(p) > 0 {
+			st.lb.feed(seg.Start, p, time.Now(), true, reason)
+			st.pendChunks = true
+		}
+		if len(p) < len(seg.Bytes) {
+			break
+		}
 		reason = "dropped"
 	}
 }
 
-// readTail feeds the line buffer from e's ring and reports whether more is waiting. It never includes the masker's
-// holdback: the finisher flushes it into the ring before the tail is finished.
+// readTail feeds the line buffer from e's ring and reports whether more is waiting and fits. It never includes the
+// masker's holdback: the finisher flushes it into the ring before the tail is finished.
 func (st *outputStream) readTail(e *execOutputTail) (more bool) {
 	e.flushIn()
 	e.mw.mu.Lock()
@@ -164,28 +176,41 @@ func (st *outputStream) readTail(e *execOutputTail) (more bool) {
 	from := max(st.readFrom(), front)
 	var p []byte
 	if from < total {
-		p = append(p, e.ring.buf[from-front:min(total, from+runOutputStreamRead)-front]...)
+		end := min(total, from+int64(min(runOutputStreamRead, st.lb.room())))
+		p = append(p, e.ring.buf[from-front:end-front]...)
 	}
 	if e.ring.wake == nil {
 		e.ring.wake = make(chan struct{})
 	}
 	st.wake = e.ring.wake
 	e.mw.mu.Unlock()
+	if from > total {
+		// A cursor past everything this capture wrote cannot be one it issued: the stream restarts on its front.
+		st.lb.discard()
+		st.lb.started, st.lb.relOK, st.lb.restarts = false, false, true
+		return true
+	}
 	e.fmu.Lock()
 	finished, incomplete := e.finished, e.incomplete
 	e.fmu.Unlock()
+	reached := from + int64(len(p))
+	p = st.lb.fit(p)
 	if len(p) > 0 {
 		st.lb.feed(from, p, time.Now(), true, "trimmed")
+		st.pendTail = true
 	}
-	if finished && st.s.captureStore() == nil && from+int64(len(p)) >= total {
+	if exact := from + int64(len(p)); finished && st.s.captureStore() == nil && exact == total && reached == exact {
+		if !st.lb.started { // an empty capture, finished: it starts and ends at its total
+			st.lb.started, st.lb.next, st.lb.first = true, from, from
+		}
 		st.total, st.known, st.complete = total, true, !incomplete && !dropped
 	}
-	return len(p) > 0 && from+int64(len(p)) < total
+	return len(p) > 0 && from+int64(len(p)) < total && st.lb.room() > 0
 }
 
 // observeRow reads the fence's final-row read. Once a row is captured it is the only source: when it cannot be
 // served to this reader, whatever is buffered is discarded and the stream ends incomplete, never falling back to a
-// tail or to chunks.
+// tail or to chunks. Its bytes are fed as the buffer has room for them.
 func (st *outputStream) observeRow(ctx context.Context, cur types.AgentRun, row store.RunOutput, found bool) {
 	if !found || row.CapturedAt == nil {
 		return
@@ -198,19 +223,35 @@ func (st *outputStream) observeRow(ctx context.Context, cur types.AgentRun, row 
 	}
 	total := *row.TotalBytes
 	st.total, st.known = total, true
-	if st.fed {
-		return
+	if !st.fed {
+		st.fed = true
+		b := &st.lb
+		st.switchGen(a)
+		b.rewind(st.hasCursor && st.curGen == a, st.curOff)
+		if b.started && b.next > total {
+			st.endNow = true // a cursor ahead of the capture's total
+			return
+		}
+		st.complete = !row.Incomplete && !row.CaptureGap
+		st.rowBody, st.rowAt = row.Output, total-int64(len(row.Output))
+		if len(row.Output) == 0 {
+			b.feed(total, nil, time.Now(), false, "trimmed") // an empty capture still starts the stream at its total
+		}
 	}
-	st.fed = true
-	b := &st.lb
-	st.switchGen(a)
-	b.rewind(st.hasCursor && st.curGen == a, st.curOff)
-	if b.started && b.next > total {
-		st.endNow = true // a cursor ahead of the capture's total
-		return
+	st.feedRow()
+}
+
+// feedRow feeds the final row's bytes that the line buffer has room for.
+func (st *outputStream) feedRow() {
+	for len(st.rowBody) > 0 {
+		p := st.lb.fit(st.rowBody)
+		if len(p) == 0 {
+			return
+		}
+		st.lb.feed(st.rowAt, p, time.Now(), false, "trimmed")
+		st.rowBody, st.rowAt = st.rowBody[len(p):], st.rowAt+int64(len(p))
 	}
-	st.complete = !row.Incomplete && !row.CaptureGap
-	b.feed(total-int64(len(row.Output)), row.Output, time.Now(), false, "trimmed")
+	st.rowBody = nil
 }
 
 // servableRow is whether this reader may be served row: a stdout capture of generation a with offsets, that

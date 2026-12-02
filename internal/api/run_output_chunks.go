@@ -256,6 +256,12 @@ func (e *execOutputTail) mirrored() bool {
 	return q.rs != nil && !q.first
 }
 
+// sharedChunksWithheld is the one rule for chunks another replica wrote, which GET /output and the stream share: a
+// recovery's chunks are never a terminal run's output.
+func sharedChunksWithheld(run types.AgentRun, recovered bool) bool {
+	return recovered && run.State.IsTerminal()
+}
+
 // readSharedOutput answers a live read from the chunks another replica wrote, when this replica
 // holds no tail for the run. true: the response is written. A run that ended longer ago than
 // WARDYN_RUN_OUTPUT_RETENTION_DAYS on the database's clock (runOutputExpiredNow) is never answered
@@ -287,7 +293,7 @@ func (s *Server) readSharedOutput(w http.ResponseWriter, r *http.Request, run ty
 		return true
 	case !ch.Found:
 		return false
-	case ch.Recovered && run.State.IsTerminal():
+	case sharedChunksWithheld(run, ch.Recovered):
 		return false // a recovery's chunks are never a terminal run's output: the pending row answers
 	}
 	// Door 5 for chunks: another replica masked them, but only this read can prove the corpus whole now, in any

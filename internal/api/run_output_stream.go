@@ -36,8 +36,10 @@ var (
 )
 
 const (
-	runOutputStreamMaxLine = 16 << 10 // a longer line is split
-	runOutputStreamRead    = 64 << 10 // the most bytes one read takes from a source
+	runOutputStreamMaxLine = 16 << 10  // a longer line is split
+	runOutputStreamRead    = 64 << 10  // the most bytes one read takes from a source
+	runOutputStreamPend    = 512 << 10 // the most bytes held between two releases; a source is not read past it
+	runOutputStreamEvents  = 8192      // the most events held between two releases
 )
 
 // streamItem is one event waiting for its release: an output line, or a gap.
@@ -64,6 +66,8 @@ type lineBuf struct {
 	since    time.Time // when part began
 	items    []streamItem
 	live     bool // an unreleased byte came from a tail or from chunks
+	partLive bool // the partial line holds such a byte: it keeps live set across releases until it goes out
+	pendB    int  // bytes fed and not released: the partial line and the items
 	gaps     bool // a gap or restart was queued, so the stream cannot be complete
 	restarts bool // the next feed opens with a restarted gap
 }
@@ -71,7 +75,7 @@ type lineBuf struct {
 // discard drops the partial line and every unreleased item, as a history change requires.
 func (b *lineBuf) discard() {
 	clear(b.part)
-	b.part, b.items, b.live, b.gaps = nil, nil, false, b.relGaps
+	b.part, b.items, b.live, b.partLive, b.pendB, b.gaps = nil, nil, false, false, 0, b.relGaps
 }
 
 // rewind drops what is unreleased and points the buffer at the last released byte, or at the client's cursor
@@ -98,6 +102,8 @@ func (b *lineBuf) released(it streamItem) {
 }
 
 func (b *lineBuf) emitPart() {
+	b.live = b.live || b.partLive
+	b.partLive = false
 	b.items = append(b.items, streamItem{output: true, offset: b.partAt, end: b.partAt + int64(len(b.part)), text: string(b.part)})
 	clear(b.part)
 	b.part = nil
@@ -140,12 +146,40 @@ func (b *lineBuf) feed(start int64, p []byte, now time.Time, live bool, reason s
 			n = room
 		}
 		b.part = append(b.part, p[:n]...)
+		b.pendB += n
+		b.partLive = b.partLive || live
 		b.next += int64(n)
 		p = p[n:]
 		if b.part[len(b.part)-1] == '\n' || len(b.part) >= runOutputStreamMaxLine {
 			b.emitPart()
 		}
 	}
+}
+
+// fit is the prefix of p that the buffer may take now: within what it may hold between two releases, in bytes and in
+// events. A source is read no further than this, so a fast writer cannot grow the buffer faster than it is released.
+func (b *lineBuf) fit(p []byte) []byte {
+	room, events := max(0, runOutputStreamPend-b.pendB), max(0, runOutputStreamEvents-len(b.items))
+	if events == 0 {
+		return nil
+	}
+	p = p[:min(len(p), room)]
+	for i, c := range p {
+		if c == '\n' {
+			if events--; events == 0 {
+				return p[:i+1]
+			}
+		}
+	}
+	return p
+}
+
+// room is how many bytes the buffer may still take; zero pauses the stream's reads.
+func (b *lineBuf) room() int {
+	if len(b.items) >= runOutputStreamEvents {
+		return 0
+	}
+	return max(0, runOutputStreamPend-b.pendB)
 }
 
 // lingered emits a partial line that has waited a full linger.
@@ -185,6 +219,12 @@ type outputStream struct {
 	termSince time.Time
 	endNow    bool // end incomplete at the next release, serving nothing more
 	complete  bool // the final capture was not incomplete or a capture gap
+
+	rowBody    []byte // the final row's bytes not yet fed, and the offset of rowBody[0]'s capture
+	rowAt      int64
+	pendTail   bool // an unreleased byte was read from this process's tail
+	pendChunks bool // an unreleased byte was read from chunks another replica wrote
+	recovered  bool // the run's chunks include a recovery's (sticky: a terminal run never serves them)
 }
 
 // parseOutputCursor reads a "<gen>:<offset>" cursor: two non-negative decimals of at most 19 digits.
@@ -379,10 +419,22 @@ func (st *outputStream) step(ctx context.Context) (done bool) {
 	if !ok {
 		return true
 	}
-	st.lb.lingered(now)
 	if !st.finalSeen && cur.State.IsTerminal() && st.termSince.IsZero() {
 		st.termSince = time.Now()
 	}
+	held := !st.capturePinned(ctx)
+	if !held {
+		hold, end := st.sourceAllowed(ctx, cur)
+		held = hold
+		st.endNow = st.endNow || end
+	}
+	if held {
+		if !st.settled(cur) {
+			return false // nothing is written on an authority or a source that could not be established now
+		}
+		st.endNow = true
+	}
+	st.lb.lingered(now)
 	end, complete := st.endDecision(cur)
 	if st.endNow {
 		st.lb.discard()
@@ -410,7 +462,10 @@ func (st *outputStream) release(end, complete bool, state types.RunState) error 
 		data, _ := json.Marshal(map[string]any{"from": it.from, "to": it.to, "reason": it.reason})
 		fmt.Fprintf(&sb, "event: gap\ndata: %s\n\n", data)
 	}
-	st.lb.items, st.lb.live = nil, false
+	st.lb.items, st.lb.live, st.lb.pendB = nil, st.lb.partLive, len(st.lb.part) // a partial line read from a source keeps needing coverage until it is out
+	if !st.lb.live {
+		st.pendTail, st.pendChunks = false, false
+	}
 	if end {
 		data, _ := json.Marshal(map[string]any{"state": state, "cursor": st.cursor, "complete": complete})
 		fmt.Fprintf(&sb, "id: %s\nevent: end\ndata: %s\n\n", st.cursor, data)
@@ -425,7 +480,7 @@ func (st *outputStream) endDecision(cur types.AgentRun) (end, complete bool) {
 	if st.endNow {
 		return true, false
 	}
-	if cur.State.IsTerminal() && !st.termSince.IsZero() && time.Since(st.termSince) >= runOutputStreamSettle {
+	if st.settled(cur) {
 		return true, false
 	}
 	if !cur.State.IsTerminal() || !st.capturedAll() {
@@ -437,10 +492,75 @@ func (st *outputStream) endDecision(cur types.AgentRun) (end, complete bool) {
 	return true, st.complete && !st.lb.gaps && st.lb.first == 0
 }
 
+// settled is whether a terminal run's capture stayed unfinished for the settle bound.
+func (st *outputStream) settled(cur types.AgentRun) bool {
+	return cur.State.IsTerminal() && !st.termSince.IsZero() && time.Since(st.termSince) >= runOutputStreamSettle
+}
+
+// capturePinned re-reads the run's current capture generation at the release and reports whether this tick may write.
+// A generation that cannot be read, or is zero, holds the tick: what is buffered is dropped and re-read from the last
+// released byte. A generation other than the buffer's restarts the buffer on it. Either way nothing is written.
+func (st *outputStream) capturePinned(ctx context.Context) bool {
+	a, ok := st.authority(ctx)
+	switch {
+	case !ok || a == 0:
+		st.holdBack()
+		return false
+	case a != st.lb.gen:
+		st.switchGen(a)
+		return false
+	}
+	return true
+}
+
+// holdBack drops what is buffered and points the stream back at the last released byte, so the next reads fetch it
+// again from the source: nothing is lost by holding a release.
+func (st *outputStream) holdBack() {
+	st.lb.rewind(st.hasCursor && st.curGen == st.lb.gen, st.curOff)
+	st.fed, st.rowBody = false, nil
+	st.pendTail, st.pendChunks = false, false
+}
+
+// sourceAllowed re-applies, at the release, the rules GET /output applies before it serves a source, to the bytes
+// buffered from it: a memory-only tail serves nothing past its TTL, and shared chunks serve nothing of a terminal run
+// past retention on the database's clock, nor a recovery's chunks. An expired source ends the stream incomplete; a
+// source that cannot be established now, a clock that cannot be read, or recovered chunks of a terminal run hold the
+// release, and nothing is emitted on a guess.
+func (st *outputStream) sourceAllowed(ctx context.Context, cur types.AgentRun) (hold, end bool) {
+	s := st.s
+	if !st.lb.live {
+		return false, false
+	}
+	if st.pendTail && s.runOutputStore() == nil {
+		e := s.tailForRead(st.id)
+		if e == nil {
+			return false, true
+		}
+		e.mw.mu.Lock()
+		expired := e.ring.expired
+		e.mw.mu.Unlock()
+		if expired {
+			return false, true
+		}
+	}
+	if st.pendChunks && cur.State.IsTerminal() {
+		if sharedChunksWithheld(cur, st.recovered) {
+			return true, false
+		}
+		switch expired, err := s.runOutputExpiredNow(ctx, cur); {
+		case err != nil:
+			return true, false
+		case expired:
+			return false, true
+		}
+	}
+	return false, false
+}
+
 // capturedAll is whether the capture is final and every byte up to its total is in the release. A partial line at
 // the end goes out with it.
 func (st *outputStream) capturedAll() bool {
-	if !st.known || !st.lb.started || st.lb.next < st.total {
+	if !st.known || !st.lb.started || st.lb.next != st.total || len(st.rowBody) > 0 {
 		return false
 	}
 	if len(st.lb.part) > 0 {
