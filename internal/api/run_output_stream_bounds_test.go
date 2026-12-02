@@ -27,17 +27,18 @@ func TestLineBuf_FitCountsEveryEventFeedQueues(t *testing.T) {
 	now := time.Now()
 	for n := range 3000 {
 		var b lineBuf
-		seed := make([]byte, rnd.IntN(40))
-		for i := range seed {
-			seed[i] = "ab\n"[rnd.IntN(3)]
+		if rnd.IntN(4) == 0 { // a partial line about to split
+			b.feed(0, slices.Repeat([]byte("x"), runOutputStreamMaxLine-1-rnd.IntN(4)), now, true, "trimmed")
+		} else {
+			seed := make([]byte, rnd.IntN(40))
+			for i := range seed {
+				seed[i] = "ab\n"[rnd.IntN(3)]
+			}
+			b.feed(0, seed, now, true, "trimmed")
 		}
-		b.feed(0, seed, now, true, "trimmed")
-		switch rnd.IntN(4) {
-		case 0:
+		if rnd.IntN(4) == 0 {
 			b.discard()
 			b.restarts = true
-		case 1:
-			b.part = append(b.part, make([]byte, runOutputStreamMaxLine-rnd.IntN(4)-1)...) // a long partial line, about to split
 		}
 		b.items = append(b.items, make([]streamItem, max(0, runOutputStreamEvents-b.held()-rnd.IntN(30)))...)
 		start := max(0, b.next+int64([]int{-5, 0, 0, 7}[rnd.IntN(4)]))
@@ -50,7 +51,9 @@ func TestLineBuf_FitCountsEveryEventFeedQueues(t *testing.T) {
 		}
 		got := b.fit(start, p)
 		before := cloneBuf(b)
-		b.feed(start, got, now, true, "trimmed")
+		if len(got) > 0 { // an empty fit feeds nothing
+			b.feed(start, got, now, true, "trimmed")
+		}
 		if b.held() > runOutputStreamEvents {
 			t.Fatalf("case %d: %d events held after feeding %d of %d bytes, bound %d", n, b.held(), len(got), len(p), runOutputStreamEvents)
 		}
@@ -60,5 +63,21 @@ func TestLineBuf_FitCountsEveryEventFeedQueues(t *testing.T) {
 				t.Fatalf("case %d: fit stopped at %d of %d bytes though one more fits (%d events held)", n, len(got), len(p), before.held())
 			}
 		}
+	}
+}
+
+// An empty capture's transitions are not a fit's: it starts the buffer at its total, and with a restart pending it
+// queues the one gap that says so.
+func TestLineBuf_EmptyFeedStartsAtItsTotal(t *testing.T) {
+	var b lineBuf
+	b.feed(7, nil, time.Now(), true, "trimmed")
+	if !b.started || b.next != 7 || b.first != 7 || len(b.items) != 0 {
+		t.Fatalf("a fresh buffer fed nothing at 7: started %v next %d first %d items %d", b.started, b.next, b.first, len(b.items))
+	}
+	var r lineBuf
+	r.restarts = true
+	r.feed(7, nil, time.Now(), true, "trimmed")
+	if !r.started || r.next != 7 || len(r.items) != 1 || r.items[0].reason != "restarted" || !r.gaps || r.restarts {
+		t.Fatalf("a pending restart fed nothing at 7: %+v", r)
 	}
 }

@@ -184,9 +184,10 @@ func (c *countingRows) ReadRunOutputSlice(ctx context.Context, id uuid.UUID, cap
 	return b, true, nil
 }
 
-// A multi-release final row is read once, a bounded slice at a time: the fence revalidates the row's metadata at
-// every release and never fetches the stored output again.
-func TestRunOutputStream_FinalRowIsReadOnceInBoundedSlices(t *testing.T) {
+// A multi-release final row is read a bounded slice at a time: the fence revalidates the row's metadata at every
+// release and never fetches the stored output whole again. (With lines this short each byte is fetched once; a
+// batch the event bound cuts short may fetch the unread end of its last slice again, which stays bounded.)
+func TestRunOutputStream_FinalRowIsReadInBoundedSlices(t *testing.T) {
 	var cr *countingRows
 	m := newMemStream(t, types.RunCompleted, persistOff, func(c *Config) {
 		cr = &countingRows{memRunOutputs: c.Store.(*memRunOutputs)}
@@ -201,7 +202,7 @@ func TestRunOutputStream_FinalRowIsReadOnceInBoundedSlices(t *testing.T) {
 	cr.mu.Lock()
 	defer cr.mu.Unlock()
 	if int64(cr.fetched) != total || cr.maxSlice > runOutputStreamRead || cr.metas < 4 || cr.fulls > 5 {
-		t.Fatalf("fetched %d bytes of a %d-byte row (largest slice %d), %d metadata reads, %d full reads: want the row once, in slices of at most %d, a metadata read per release and no more than the opening's full reads",
+		t.Fatalf("fetched %d bytes of a %d-byte row (largest slice %d), %d metadata reads, %d full reads: want the row in slices of at most %d, a metadata read per release and no more than the opening's full reads",
 			cr.fetched, total, cr.maxSlice, cr.metas, cr.fulls, runOutputStreamRead)
 	}
 }
@@ -240,5 +241,41 @@ func TestRunOutputStream_EmptyFinishedTailRestartsAnImpossibleCursor(t *testing.
 				t.Fatalf("frames = %+v, want a restarted gap and an incomplete end", frames)
 			}
 		})
+	}
+}
+
+// A final row for a capture the buffer was not yet on is adopted on that capture: the first authority read failed,
+// the fence's read names B, and the row of B is the source from its first release. Deleting it before the next
+// release ends the stream incomplete, with no line of it left and nothing read from anywhere else.
+func TestRunOutputStream_FinalRowAdoptedAcrossAGenerationSwitchIsStillFenced(t *testing.T) {
+	m, cf := newCaptureStream(t, types.RunRunning)
+	slowRelease(t, 100*time.Millisecond)
+	c := m.open(t, shortCtx(t, 30*time.Second), m.serve(t), "")
+	gen := cf.gen.Load() + 1
+	total := m.plantRow(12*runOutputStreamPend/100, func(r *store.RunOutput) { r.CaptureGen = &gen })
+	cf.answer.Store(gen)
+	cf.failN.Store(1) // the tick's first read of the generation fails, the fence's names B
+	frames := []outFrame{mustNext(t, c)}
+	m.mem.mu.Lock()
+	delete(m.mem.rows, m.id)
+	m.mem.mu.Unlock()
+	frames = append(frames, c.drain()...)
+	last := frames[len(frames)-1]
+	if last.event != "end" || last.end(t).Complete {
+		t.Fatalf("last frame %+v, want an incomplete end", last)
+	}
+	if n := delivered(t, frames); n == 0 || int64(n) >= total {
+		t.Fatalf("delivered %d of %d bytes, want some but not all", n, total)
+	}
+	next := int64(-1)
+	for _, f := range frames {
+		if f.event != "output" {
+			continue
+		}
+		d := f.line(t)
+		if !strings.HasSuffix(d.Text, "\n") || (next >= 0 && d.Offset != next) {
+			t.Fatalf("a line of another source, or a partial one, was released: %+v after %d", f, next)
+		}
+		next = d.Offset + int64(len(d.Text))
 	}
 }
