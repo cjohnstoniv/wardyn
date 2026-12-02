@@ -369,3 +369,44 @@ func TestDecisionDoor_RefusesInconsistentCallEnd(t *testing.T) {
 		}
 	}
 }
+
+// TestConsistentDecision: the record the proxy writes for a call end is consistent, with or without a call, host and
+// rule source; every sibling decision field, a decision other than call.end and a call on another decision are not.
+func TestConsistentDecision(t *testing.T) {
+	good := testCallEndLog(testCallEnd())
+	if !consistentDecision(good) {
+		t.Fatal("a well-formed call-end record was refused")
+	}
+	bare := egress.DecisionLog{Decision: egress.CallEnded}
+	if !consistentDecision(bare) {
+		t.Error("a call-end record with no call was refused")
+	}
+	for name, dl := range map[string]egress.DecisionLog{
+		"ordinary allow":    {Request: egress.Request{Host: "api.example.com"}, Decision: egress.Allow, RuleSource: "policy:allowlist"},
+		"ordinary deny":     {Request: egress.Request{Host: "api.example.com"}, Decision: egress.Deny},
+		"dns":               {DNS: &egress.DNSQuery{Name: "x.example.com"}},
+		"metered usage row": {Decision: egress.Allow, RuleSource: "llm:usage", Usage: &egress.ModelUsage{CallID: uuid.New()}},
+	} {
+		if !consistentDecision(dl) {
+			t.Errorf("%s was refused", name)
+		}
+	}
+	for name, edit := range map[string]func(dl *egress.DecisionLog){
+		"usage":          func(dl *egress.DecisionLog) { dl.Usage = &egress.ModelUsage{} },
+		"dns":            func(dl *egress.DecisionLog) { dl.DNS = &egress.DNSQuery{} },
+		"upstream fault": func(dl *egress.DecisionLog) { dl.UpstreamFault = "x" },
+		"scan":           func(dl *egress.DecisionLog) { dl.Scan = &egress.ScanSummary{} },
+		"path":           func(dl *egress.DecisionLog) { dl.Request.Path = "/x" },
+		"repeat":         func(dl *egress.DecisionLog) { dl.Repeat = 1 },
+	} {
+		dl := testCallEndLog(testCallEnd())
+		edit(&dl)
+		if consistentDecision(dl) {
+			t.Errorf("a call-end record with %s was accepted", name)
+		}
+	}
+	allow := egress.DecisionLog{Decision: egress.Allow, Call: testCallEnd()}
+	if consistentDecision(allow) {
+		t.Error("a call on an allow was accepted")
+	}
+}

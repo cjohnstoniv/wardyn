@@ -351,8 +351,8 @@ func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept 
 }
 
 // consistentDecision is false for a call-end record that carries anything a decision carries beyond what the proxy
-// writes into one (the request's run, host, port, method and time, the rule source, the span id and the call), and
-// for a call on any other decision. A call-end post then has one route, one durability and no side effect, whichever
+// writes into one (the decision "call.end", the request's run, host, port, method and time, the rule source, the span
+// id and the call), and for a call on any other decision. A call-end post then has one route, one durability and no side effect, whichever
 // door (single, identified single or batch) it comes through: the sibling fields that would route it elsewhere (usage,
 // DNS, scan, upstream fault) are refused, as is any field a later release adds to the record.
 func consistentDecision(dl egress.DecisionLog) bool {
@@ -361,7 +361,7 @@ func consistentDecision(dl egress.DecisionLog) bool {
 	}
 	rest := dl
 	rest.Request.RunID, rest.Request.Host, rest.Request.Port, rest.Request.Method, rest.Request.Time = uuid.Nil, "", 0, "", time.Time{}
-	rest.RuleSource, rest.SpanID, rest.Call = "", "", nil
+	rest.Decision, rest.RuleSource, rest.SpanID, rest.Call = "", "", "", nil
 	return reflect.DeepEqual(rest, egress.DecisionLog{})
 }
 
