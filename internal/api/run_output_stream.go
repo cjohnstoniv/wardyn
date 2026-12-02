@@ -500,11 +500,12 @@ func (st *outputStream) release(end, complete bool, state types.RunState) error 
 	}
 	if end {
 		// The end names the authoritative boundary the stream reached, whether or not an output event moved it: the
-		// last released offset of this capture, or the total of a capture that was empty and read to its end.
+		// last released offset of this capture, or 0 for a capture that was empty and read to its end. An end forced after
+		// the buffer was discarded keeps the last delivered or input cursor: it must not advertise, or skip, what it withheld.
 		switch {
 		case st.lb.relOK && st.lb.gen > 0:
 			st.cursor = fmt.Sprintf("%d:%d", st.lb.gen, st.lb.rel)
-		case st.lb.gen > 0 && st.lb.started && st.known && st.lb.next == st.total && len(st.lb.part) == 0:
+		case !st.endNow && st.lb.gen > 0 && st.lb.started && st.known && st.total == 0 && st.lb.next == 0 && len(st.lb.part) == 0:
 			st.cursor = fmt.Sprintf("%d:%d", st.lb.gen, st.lb.next)
 		}
 		data, _ := json.Marshal(map[string]any{"state": state, "cursor": st.cursor, "complete": complete})
