@@ -178,6 +178,7 @@ var namespaceCensusExempt = map[string]string{
 	"agent_runs.run_limits":                     "a run's own settings and recorded state, not a list that names people",
 	"agent_runs.service":                        "a run's own settings and recorded state, not a list that names people",
 	"agent_runs.service_status":                 "a run's own settings and recorded state, not a list that names people",
+	"agent_runs.usage_counters":                 "the per-instance CPU readings a run's usage is folded against, keyed by instance; numbers, never a person",
 	"agent_runs.vm_machine":                     "a run's own settings and recorded state, not a list that names people",
 	"machine_snapshots.vm_machine":              "a run's own settings and recorded state, not a list that names people",
 	"run_containers.containers":                 "a run's own settings and recorded state, not a list that names people",
