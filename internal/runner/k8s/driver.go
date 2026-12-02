@@ -283,10 +283,13 @@ type Driver struct {
 	// netPol is the live NetworkPolicy verdict per runs namespace, seeded by
 	// the boot canary and replaced whole by each re-check (canary_recheck.go).
 	netPol atomic.Pointer[netPolVerdict]
-	// netPolChanged is OnNetPolChange's hook, nil until one is set.
+	// netPolChanged is OnNetPolChange's hook, called when the NetworkPolicy verdict or the gated-start answer
+	// changes; nil until one is set.
 	netPolChanged atomic.Pointer[func()]
 	// stopRecheck stops the re-check loop and waits for it; nil until it starts.
 	stopRecheck func()
+	// stopGated stops the gated-start loop and waits for it; nil until it starts.
+	stopGated func()
 
 	warm warmState // warm pool reconcile state (warm_reconcile.go)
 
@@ -317,8 +320,8 @@ type Driver struct {
 	// gates maps a run ID to the *heldPod of its agent pod created held (gated_start.go): its cleanup identity,
 	// kept from the create until a teardown in this process completes or the held pod's start is reported.
 	gates sync.Map
-	// gatedStart: this cluster can hold an agent pod until its release (gatedStartSupported), read once at boot.
-	gatedStart bool
+	// gated is the last gatedStartRefusal (gatedStartReason), read again every gatedStartTTL by the gated-start loop.
+	gated gatedStartAnswer
 	// runLocks serialise each run's evidence read-modify-write (runner mode).
 	runLocks sync.Map
 	// redrawing holds each run replacing a fenced proxy draw (proxy_redraw.go), from its first retire until
@@ -365,6 +368,7 @@ func New(cfg Config) (*Driver, error) {
 		d.podWatch.start(ns)
 	}
 	d.startCanaryRecheck()
+	d.startGatedRecheck()
 	d.startWarmPools()
 	return d, nil
 }
@@ -474,7 +478,8 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 			return nil, err
 		}
 	}
-	d.gatedStart = d.gatedStartSupported(ctx)
+	// The first read: logs a refusal once, at Info.
+	d.refreshGatedStart(ctx)
 	return d, nil
 }
 
@@ -541,6 +546,7 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	}
 
 	netPol := d.netPol.Load()
+	reason := d.gatedStartReason()
 	return substrate.ClassSupport{
 		Classes:          classes,
 		Resolved:         resolved,
@@ -581,8 +587,9 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Runs SandboxSpec.Containers in the agent pod (extra_containers.go). True only while that path
 		// exists; TestCreateSandbox_ExtraContainersShape pins the two together.
 		ExtraContainers: true,
-		// Holds an extra-container run's agent pod until its release (gated_start.go), where boot found the cluster can.
-		GatedStart: d.gatedStart,
+		// Holds an extra-container run's agent pod until its release (gated_start.go), from the gated-start loop's last read.
+		GatedStart:        reason == "",
+		GatedStartRefusal: reason,
 		// A run's disk_mib becomes the agent container's
 		// resources.limits[ephemeral-storage]; the kubelet enforces it by
 		// EVICTING the pod (measured periodically; the write is never

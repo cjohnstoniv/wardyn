@@ -52,6 +52,17 @@ const startAfterReadbackSeedHint = "This deployment starts an agent only after t
 const startAfterReadbackExtrasHint = "This deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on), and this run's sandbox cannot hold its extra containers until then " +
 	"(it needs the agent pod held, a Kubernetes 1.30 or later cluster with pods: patch for wardynd, and a runner from this release or later). Start the run without extra containers, or ask an admin to turn the setting off"
 
+// startAfterReadbackExtrasRecheck follows startAfterReadbackExtrasHint only on Kubernetes, whose answer a grant can change.
+const startAfterReadbackExtrasRecheck = "; on Kubernetes, Wardyn checks again every 30 seconds, so no restart is needed after a grant"
+
+// startAfterReadbackExtrasHintFor is startAfterReadbackExtrasHint, with the Kubernetes clause on that driver only.
+func startAfterReadbackExtrasHintFor(driver string) string {
+	if driver == "k8s" {
+		return startAfterReadbackExtrasHint + startAfterReadbackExtrasRecheck
+	}
+	return startAfterReadbackExtrasHint
+}
+
 // startAfterReadbackRefused runs before any create while the hold is on. A run with extra containers its sandbox cannot hold is failed:
 // its sandbox cannot hold their commands until the readback. A container run's boot seed is moved to envHeldSeed, which a
 // current agent image holds until releaseHeldSeed (run_held_seed.go). spec.Env is the map dispatchRun's own spec
@@ -61,9 +72,11 @@ func (s *Server) startAfterReadbackRefused(ctx context.Context, run types.AgentR
 	if !s.cfg.StartAfterReadback {
 		return false
 	}
-	if len(spec.Containers) > 0 && !s.gatedStartReady(ctx, run, spec) {
-		s.refuseBeforeReadback(ctx, run, done, startAfterReadbackExtrasHint, "extra_containers_before_readback")
-		return true
+	if len(spec.Containers) > 0 {
+		if ready, driver := s.gatedStartReady(ctx, run, spec); !ready {
+			s.refuseBeforeReadback(ctx, run, done, startAfterReadbackExtrasHintFor(driver), "extra_containers_before_readback")
+			return true
+		}
 	}
 	if spec.Env[envInteractiveSeed] == "" {
 		return false
@@ -78,13 +91,17 @@ func (s *Server) startAfterReadbackRefused(ctx context.Context, run types.AgentR
 }
 
 // gatedStartReady reports whether run's sandbox will hold its agent pod until the readback: the spec asks
-// for the hold, and the run's placement can keep it (extras and a gated start alike).
-func (s *Server) gatedStartReady(ctx context.Context, run types.AgentRun, spec runner.SandboxSpec) bool {
+// for the hold, and the run's placement can keep it (extras and a gated start alike). driver is the placement's
+// driver from the same read, "" when it could not be read.
+func (s *Server) gatedStartReady(ctx context.Context, run types.AgentRun, spec runner.SandboxSpec) (ready bool, driver string) {
 	if !spec.GateAgent {
-		return false
+		return false, ""
 	}
 	caps, err := s.runCapabilities(ctx, run)
-	return err == nil && caps.ExtraContainers && caps.GatedStart
+	if err != nil {
+		return false, ""
+	}
+	return caps.ExtraContainers && caps.GatedStart, caps.Driver
 }
 
 // refuseBeforeReadback fails a run that would start something before its readback, with no sandbox created.

@@ -111,7 +111,7 @@ func proxyConfigStagedPath() string { return proxyConfigStagedMountDir + "/" + p
 // under, and the class enforced.
 func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (runtimeClassName, runtimeHandler string, enforced types.ConfinementClass, err error) {
 	enforced = spec.ConfinementClass
-	if spec.GateAgent && (d.cfg.AgentSandbox || !d.gatedStart) {
+	if spec.GateAgent && (d.cfg.AgentSandbox || d.gatedStartReason() != "") {
 		return "", "", "", fmt.Errorf("k8s: %w", runner.ErrGatedStartUnsupported)
 	}
 	if spec.MachineKind.Normalize() != "" {

@@ -216,7 +216,11 @@ func (s *Server) containersPlacementRefusal(ctx context.Context, req createRunRe
 			return placementRunRefusal(&placement.Refusal{Reason: placement.ReasonPlacementCapability, Field: "containers"},
 				fmt.Sprintf(extraContainersUnsupportedMsg, pc.Driver))
 		case s.cfg.StartAfterReadback && !pc.GatedStart:
-			ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, fmt.Sprintf(extraContainersBeforeReadbackMsg, pc.Driver))
+			msg := fmt.Sprintf(extraContainersBeforeReadbackMsg, pc.Driver)
+			if pc.Driver == "k8s" {
+				msg += " " + extraContainersRecheckMsg
+			}
+			ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, msg)
 			ref.body.Field = "containers"
 			return ref
 		}
@@ -248,7 +252,11 @@ func (s *Server) stepContainersRecording(f *runFold, _ *foldRecorder) bool {
 
 // extraContainersBeforeReadbackMsg is the request_field_unavailable sentence for a placement that cannot hold extras until the readback.
 const extraContainersBeforeReadbackMsg = "Extra containers are not available on this run's sandbox (%s) while this deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on): it cannot hold them until then. " +
-	"Holding them needs Kubernetes 1.30 or later, pods: patch for wardynd in the runs namespace, the standard pod backend rather than agent-sandbox, and a runner from this release or later."
+	"Holding them needs Kubernetes 1.30 or later, pods: patch in the runs namespace for wardynd's service account (or a remote runner's own), the standard pod backend rather than agent-sandbox, and a runner from this release or later."
+
+// extraContainersRecheckMsg follows extraContainersBeforeReadbackMsg only on the Kubernetes substrate, the one
+// whose answer a grant can change.
+const extraContainersRecheckMsg = "Wardyn checks again every 30 seconds, so no restart is needed after a grant; setup status (k8s_gated_start) names what is missing on this server."
 
 // stampRunContainers writes the extras on a run.create datum, and marks the row image_admission_exempt when an
 // operator's or the break-glass admin's run carries any, as markImageAdmissionExempt marks a member image: each

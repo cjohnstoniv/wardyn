@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
@@ -18,6 +19,7 @@ import (
 type gatedFake struct {
 	*fakeSubstrate
 	holds      bool
+	refusal    string // why it does not hold, as ClassSupport.GatedStartRefusal
 	releaseErr error
 	awaitErr   error
 
@@ -32,7 +34,7 @@ func newGatedFake(name string, holds bool) *gatedFake {
 
 func (g *gatedFake) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	cs, err := g.fakeSubstrate.Classes(ctx)
-	cs.GatedStart = g.holds
+	cs.GatedStart, cs.GatedStartRefusal = g.holds, g.refusal
 	return cs, err
 }
 
@@ -252,5 +254,44 @@ func TestOrchestrator_GateErrorsPassThroughUnchanged(t *testing.T) {
 		if _, got := o.AwaitGatedStart(context.Background(), rel, func(string) {}); got != err {
 			t.Errorf("%s: await answered %v, want the substrate's own error", name, got)
 		}
+	}
+}
+
+// A substrate's reason it cannot hold reaches the aggregate with its name; a holding substrate adds none.
+func TestCapabilities_GatedStartRefusalJoined(t *testing.T) {
+	a, b, c := newGatedFake("a", false), newGatedFake("b", true), newGatedFake("c", false)
+	a.refusal, c.refusal = "no pods: patch", "Kubernetes 1.29"
+	caps, err := New(a, b, c).Capabilities(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.GatedStart || caps.GatedStartRefusal != "a: no pods: patch; c: Kubernetes 1.29" {
+		t.Errorf("GatedStart = %v, reason %q; want false and %q", caps.GatedStart, caps.GatedStartRefusal, "a: no pods: patch; c: Kubernetes 1.29")
+	}
+	caps, err = New(newGatedFake("x", true)).Capabilities(context.Background())
+	if err != nil || caps.GatedStartRefusal != "" {
+		t.Errorf("a holding substrate: reason %q (err %v), want none", caps.GatedStartRefusal, err)
+	}
+}
+
+// A substrate's change shows in Capabilities only after the cache's TTL: the lag a grant or a revocation adds to the
+// create-time refusal is at most capsCacheTTL.
+func TestCapabilities_GatedStartLagBoundedByCache(t *testing.T) {
+	g := newGatedFake("k8s", true)
+	o := New(g)
+	clock := time.Unix(1_000_000, 0)
+	o.now = func() time.Time { return clock }
+	caps, err := o.Capabilities(context.Background())
+	if err != nil || !caps.GatedStart {
+		t.Fatalf("first read: GatedStart = %v (err %v), want true", caps.GatedStart, err)
+	}
+	g.holds, g.refusal = false, "this service account may not patch pods"
+	clock = clock.Add(capsCacheTTL - time.Millisecond)
+	if caps, _ = o.Capabilities(context.Background()); !caps.GatedStart || caps.GatedStartRefusal != "" {
+		t.Errorf("inside the TTL: GatedStart = %v, reason %q; want the old answer", caps.GatedStart, caps.GatedStartRefusal)
+	}
+	clock = clock.Add(time.Millisecond)
+	if caps, _ = o.Capabilities(context.Background()); caps.GatedStart || caps.GatedStartRefusal != "k8s: this service account may not patch pods" {
+		t.Errorf("after the TTL: GatedStart = %v, reason %q; want the new answer", caps.GatedStart, caps.GatedStartRefusal)
 	}
 }

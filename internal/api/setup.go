@@ -264,6 +264,8 @@ type SetupRunner struct {
 	untaintedPools []types.ConfinementClass
 	// anyNodeClasses are the in-process substrate's classes whose RuntimeClass sets no scheduling. Never on the wire.
 	anyNodeClasses []types.ConfinementClass
+	// gatedStartRefusal is why the in-process substrate cannot hold an agent pod; never on the wire.
+	gatedStartRefusal string
 }
 
 // SetupSandboxStart is how long a Kubernetes sandbox has to start, and how much longer one that no
@@ -323,6 +325,10 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 	}
 	// k8s_isolated_pool and k8s_class_any_node: where barrier pods and general pods can share nodes. Never Blocking.
 	checks = append(checks, s.classPoolRows(ctx, rnr.untaintedPools, rnr.anyNodeClasses)...)
+	// k8s_gated_start: extras refused at create while the readback hold is on. Never Blocking.
+	if chk, ok := gatedStartCheck(s.cfg.StartAfterReadback, rnr.gatedStartRefusal); ok {
+		checks = append(checks, chk)
+	}
 	// self_host_runner_grant and defaults_changed: what an upgrade changed on this deployment's own
 	// configuration. Never Blocking. Both need the site config; a failed read leaves them out.
 	if siteCfgOK {
@@ -747,6 +753,7 @@ func setupRunnerInfo(ctx context.Context, rn runner.Runner) (SetupRunner, string
 	}
 	out.untaintedPools = c.UntaintedPools
 	out.anyNodeClasses = c.AnyNodeClasses
+	out.gatedStartRefusal = c.GatedStartRefusal
 	return out, k8sNetpolVerdict(out.Driver, c)
 }
 

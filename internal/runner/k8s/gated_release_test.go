@@ -549,6 +549,54 @@ func TestReleaseGate_PatchOutcomes(t *testing.T) {
 	}
 }
 
+// A release the API server refuses with 403 refuses the next held start at once, and names the namespace in one Warn
+// line; the run itself still fails at its release. A 422 is no permission answer and invalidates nothing.
+func TestReleaseGate_ForbiddenInvalidatesGatedStart(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     func(ref string) error
+		refused bool
+	}{
+		{name: "forbidden", refused: true, err: func(ref string) error {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, ref, errors.New("no patch verb"))
+		}},
+		{name: "invalid", err: func(ref string) error {
+			return apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, ref, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := captureGateLog(t)
+			r := newGateRelRig(t)
+			if held, _, refuses := gateAnswer(t, r.d); !held || refuses {
+				t.Fatalf("before the release: held = %v, preflight refuses = %v", held, refuses)
+			}
+			buf.reset()
+			perr := tc.err(r.sb.Ref)
+			r.g.set(func(g *gateFake) { g.patchErr = perr })
+			if err := r.d.ReleaseGate(context.Background(), r.rel); !gateRelNotReleased(err) {
+				t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased", err)
+			}
+			held, reason, refuses := gateAnswer(t, r.d)
+			if held == tc.refused || refuses != tc.refused {
+				t.Fatalf("after the release: held = %v, preflight refuses = %v, want refused = %v", held, refuses, tc.refused)
+			}
+			warns := buf.lines("WARN", "can no longer be held for the policy readback")
+			if !tc.refused {
+				if warns != 0 {
+					t.Errorf("%d Warn lines for a 422, want none: %s", warns, buf.String())
+				}
+				return
+			}
+			if !strings.Contains(reason, "a missing pods: patch grant or an admission policy") || !strings.Contains(reason, testNamespace) {
+				t.Errorf("reason %q, want it to name the missing grant or admission policy and the namespace", reason)
+			}
+			if warns != 1 || !strings.Contains(buf.String(), testNamespace) {
+				t.Errorf("%d Warn lines, want 1 naming %q: %s", warns, testNamespace, buf.String())
+			}
+		})
+	}
+}
+
 // gateRelCall is one pod read or delete the driver sent, with the context it was given.
 type gateRelCall struct {
 	kind         string // "get", "delete" or "delete-collection"
@@ -1216,7 +1264,7 @@ func runnerHeldCreate(t *testing.T, node string) (*runnerHarness, runner.GateRel
 	h.d.cfg.ControlPlaneRelay = func(*url.URL) (string, error) { return "10.96.0.40", nil }
 	installProbedProxyReactor(h, px.Listener.Addr().String(), nil)
 	installGateFake(h.cs)
-	h.d.gatedStart = true
+	setGatedStart(h.d, "")
 	spec := testSandboxSpec()
 	spec.RunID, spec.GateAgent = h.runID, true
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

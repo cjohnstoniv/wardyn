@@ -52,6 +52,10 @@ type ClassSupport struct {
 	// GatedStart is CONJUNCTION-aggregated like ExtraContainers: can this substrate create an agent pod
 	// held and start it only on ReleaseGate (SandboxSpec.GateAgent). False fail-closed.
 	GatedStart bool
+	// GatedStartRefusal is why GatedStart is false on this substrate, "" when it is true or the substrate never holds.
+	// Never on the wire: a runner's caps carry ClassSupport whole (hostCaps), and the reason names namespaces and
+	// API errors, so it stays with the substrate that wrote it.
+	GatedStartRefusal string `json:"-"`
 	// EphemeralDiskEnforcement names what binds runner.Resources.DiskMiB —
 	// `filesystem`, `eviction`, or `none`/empty. Aggregated as the WEAKEST.
 	EphemeralDiskEnforcement types.StorageEnforcement

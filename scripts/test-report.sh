@@ -430,6 +430,11 @@ if [ -z "${WARDYN_TEST_REPORT_SKIP_FLOOR:-}" ]; then
   if [ "$SUITE" = "conformance-k8s" ] && [ "${WARDYN_TEST_K8S:-}" = "1" ]; then
     REQUIRE_ALL="$REQUIRE_ALL TestConformanceK8s/EphemeralDiskLimit/OverTheLimitTheRunIsEvicted/Tmp TestConformanceK8s/EphemeralDiskLimit/OverTheLimitTheRunIsEvicted/Workdir TestConformanceK8s/EphemeralDiskLimit/OverTheLimitTheRunIsEvicted/Cache TestConformanceK8s/EphemeralDiskLimit/AnOversizedLimitStillSchedules"
   fi
+  # The held-start grant case needs the standard pod backend and an account that can edit RBAC, so only that job
+  # runs it; named here, a skip or a rename there goes red. The agent-sandbox job skips it by design.
+  if [ "$SUITE" = "conformance-k8s" ] && [ "${WARDYN_TEST_K8S:-}" = "1" ] && [ "${WARDYN_TEST_K8S_AGENT_SANDBOX:-}" != "1" ]; then
+    REQUIRE_ALL="$REQUIRE_ALL TestGatedStartGrantWithoutRestart TestGatedStartGrantWithoutRestart/GrantHoldsWithoutARestart TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain"
+  fi
   if [ "$SUITE" = "envbuild" ] && [ "${WARDYN_TEST_DOCKER:-}" = "1" ]; then
     REQUIRE_ALL='TestBuild_SmokeDockerd TestBuildFromDevcontainerFiles_BakesAgentCLI TestFinalizeBase_IDEqualsTheDaemonsAuxID'
   fi

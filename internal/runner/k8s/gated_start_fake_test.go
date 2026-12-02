@@ -9,9 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	authzv1 "k8s.io/api/authorization/v1"
@@ -223,6 +226,163 @@ func gateAllowPodPatch(cs *fake.Clientset, denied map[string]bool, reviewErr err
 		out.Status.Allowed = !denied[ra.Namespace]
 		return true, out, nil
 	})
+}
+
+// setGatedStart stores an answer as a read would: reason "" means a held start is possible.
+func setGatedStart(d *Driver, reason string) {
+	d.gated.mu.Lock()
+	defer d.gated.mu.Unlock()
+	d.gated.reason, d.gated.read = reason, true
+	d.gated.gen++
+}
+
+// resetGatedStart makes the answer unread again, so the next refresh is a first read.
+func resetGatedStart(d *Driver) {
+	d.gated.mu.Lock()
+	defer d.gated.mu.Unlock()
+	d.gated.reason, d.gated.read = "", false
+	d.gated.gen++
+}
+
+// gateReviews answers the pods: patch access reviews from a script that can change between calls, and counts them.
+type gateReviews struct {
+	mu     sync.Mutex
+	denied map[string]bool
+	err    error
+	n      int
+}
+
+func newGateReviews(cs *fake.Clientset) *gateReviews {
+	g := &gateReviews{}
+	cs.PrependReactor("create", "selfsubjectaccessreviews", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		in := a.(clienttesting.CreateAction).GetObject().(*authzv1.SelfSubjectAccessReview)
+		ra := in.Spec.ResourceAttributes
+		if ra == nil || ra.Resource != "pods" || ra.Verb != "patch" {
+			return false, nil, nil
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.n++
+		if g.err != nil {
+			return true, nil, g.err
+		}
+		out := in.DeepCopy()
+		out.Status.Allowed = !g.denied[ra.Namespace]
+		return true, out, nil
+	})
+	return g
+}
+
+// set changes what the next reviews answer.
+func (g *gateReviews) set(denied map[string]bool, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.denied, g.err = denied, err
+}
+
+func (g *gateReviews) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.n
+}
+
+// gateVersionProbe counts the version reads and, once block is called, holds each one until release is closed.
+// It answers nothing itself: the read then falls through to gateServerVersion's answer.
+type gateVersionProbe struct {
+	n       atomic.Int64
+	blocked atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func probeServerVersion(cs *fake.Clientset) *gateVersionProbe {
+	p := &gateVersionProbe{entered: make(chan struct{}, 16), release: make(chan struct{})}
+	cs.PrependReactor("get", "version", func(clienttesting.Action) (bool, runtime.Object, error) {
+		p.n.Add(1)
+		if p.blocked.Load() {
+			select {
+			case p.entered <- struct{}{}:
+			default:
+			}
+			<-p.release
+		}
+		return false, nil, nil
+	})
+	return p
+}
+
+// block holds every later version read until unblock.
+func (p *gateVersionProbe) block() { p.blocked.Store(true) }
+
+func (p *gateVersionProbe) unblock() {
+	p.blocked.Store(false)
+	close(p.release)
+}
+
+// waitEntered waits for a read to be held.
+func (p *gateVersionProbe) waitEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no version read was held")
+	}
+}
+
+// gateLogBuf is a log sink the loop's goroutine can write while a test reads.
+type gateLogBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *gateLogBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *gateLogBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func (l *gateLogBuf) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b.Reset()
+}
+
+// lines counts the log lines at level that hold text.
+func (l *gateLogBuf) lines(level, text string) int {
+	n := 0
+	for _, line := range strings.Split(l.String(), "\n") {
+		if strings.Contains(line, "level="+level) && strings.Contains(line, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// captureGateLog sends the default logger to a buffer until the test ends.
+func captureGateLog(t *testing.T) *gateLogBuf {
+	t.Helper()
+	buf := &gateLogBuf{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+// gateAnswer reads d's advertised hold and its reason through Classes, and whether createPreflight refuses a held start.
+func gateAnswer(t *testing.T, d *Driver) (held bool, reason string, preflightRefuses bool) {
+	t.Helper()
+	support, err := d.Classes(context.Background())
+	if err != nil {
+		t.Fatalf("Classes: %v", err)
+	}
+	_, _, _, perr := d.createPreflight(context.Background(), runner.SandboxSpec{GateAgent: true})
+	return support.GatedStart, support.GatedStartRefusal, errors.Is(perr, runner.ErrGatedStartUnsupported)
 }
 
 // newGateDriver is newTestDriver on a cluster that can hold an agent pod (Kubernetes 1.31, pods: patch

@@ -305,15 +305,17 @@ l0_names=(TestL0_MetadataUnreachable TestL0_ProxyIsSoleEgressPath TestL0_NoDNSEx
   TestReplaceProxy_Live_AgentReachesTheNewProxyAtOnce TestL0_DNSResolverAfterAKeptRevive)
 vm_names=(TestLinuxVMSandbox TestLinuxVMSandbox/ForwardDialsGuestLoopbackOnly TestLinuxVMSandbox/HostRulesJudgedInTheGuest TestLinuxVMDrives)
 sandbox_names=(TestAgentSandboxGoneAfterTeardown TestAgentSandboxNetworkPolicyFirst)
+gated_names=(TestGatedStartGrantWithoutRestart TestGatedStartGrantWithoutRestart/GrantHoldsWithoutARestart
+  TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain)
 
 floor_each "conformance-docker" conformance-docker WARDYN_TEST_DOCKER=1 "${docker_names[@]}"
-floor_each "conformance-k8s" conformance-k8s WARDYN_TEST_K8S=1 "${k8s_names[@]}" "${eph_names[@]}"
+floor_each "conformance-k8s" conformance-k8s WARDYN_TEST_K8S=1 "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}"
 # The agent-sandbox pair is required only where the lane declares it.
 for t in "${sandbox_names[@]}"; do
   floor_case "AGENT_SANDBOX" conformance-k8s "${t}" "WARDYN_TEST_K8S=1 WARDYN_TEST_K8S_AGENT_SANDBOX=1" "${k8s_names[@]}" "${eph_names[@]}" "${sandbox_names[@]}"
 done
 ok "floor AGENT_SANDBOX: each of its ${#sandbox_names[@]} names must pass (skipped and absent both fail)"
-floor_events "${tmp}/floor.json" conformance-k8s - "${k8s_names[@]}" "${eph_names[@]}"
+floor_events "${tmp}/floor.json" conformance-k8s - "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}"
 log="$(floor_run conformance-k8s "${tmp}/floor.json" WARDYN_TEST_K8S=1)" || fail "AGENT_SANDBOX unset: the pair must not be required, got: ${log}"
 ok "floor AGENT_SANDBOX: the pair is not required while WARDYN_TEST_K8S_AGENT_SANDBOX is unset"
 floor_each "envbuild" envbuild WARDYN_TEST_DOCKER=1 "${build_names[@]}"
