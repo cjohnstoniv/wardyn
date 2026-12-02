@@ -87,6 +87,10 @@ type RunMoveCommit struct {
 	// SandboxSpec is the run's recorded sandbox spec sealed again with the destination's drives, written over the
 	// record in the commit's transaction; nil leaves the record as it is.
 	SandboxSpec []byte
+	// Audit is the move's run.move success row, already stamped and prepared (masking and the seal policy): inserted
+	// on the commit's transaction, so it commits with the move or not at all, and sent to the store's sink after the
+	// commit. nil writes none; the caller then records the row itself after the commit.
+	Audit *types.AuditEvent
 }
 
 // RunMoveDue is a row the move sweep has work on, and whether its holder's heartbeat is past RunMoveOrphanAfter.
@@ -394,8 +398,9 @@ const runMoveSourceUnsettledSQL = `SELECT (` + runnerActionUnsettledSQL + `)
 // writes the destination's columns from the move row onto the run row (stamping token_renewed_at and opening
 // the lineage with the destination's create-time jti), rewrites the run's recorded sandbox spec when c carries one,
 // records each grant's delivery at the destination, closes
-// the run's spool cursor and its pause settle record, and marks the move committed with the source revoke
-// pending. A refusal is one of the ErrRunMove* errors and changes nothing.
+// the run's spool cursor and its pause settle record, and marks the move committed with the source revoke and the
+// source cleanup pending, so the sweep owes both from the commit on. It inserts c.Audit, when set, on the same
+// transaction. A refusal is one of the ErrRunMove* errors and changes nothing.
 func (s PG) CommitRunMove(ctx context.Context, c RunMoveCommit) error {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -454,7 +459,19 @@ func (s PG) CommitRunMove(ctx context.Context, c RunMoveCommit) error {
 	if err := commitRunMoveRows(ctx, tx, c, mv, *pausedAt); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if c.Audit != nil {
+		if err := InsertAuditEventTx(ctx, tx, c.Audit); err != nil {
+			return fmt.Errorf("store: commit run move: audit: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("store: commit run move: %w", err)
+	}
+	// The row was written past every recorder chain, so the sinks get it here, with the hashes its insert filled.
+	if c.Audit != nil && s.SIEM != nil {
+		_ = s.SIEM.Emit(context.WithoutCancel(ctx), *c.Audit)
+	}
+	return nil
 }
 
 // commitRunMoveRows is CommitRunMove's writes, once its conditions hold under the row locks.
@@ -510,7 +527,7 @@ func commitRunMoveRows(ctx context.Context, tx pgx.Tx, c RunMoveCommit, mv types
 	if _, err := tx.Exec(ctx, `DELETE FROM run_pause_settles WHERE run_id = $1`, c.RunID); err != nil {
 		return fmt.Errorf("store: commit run move: pause settle: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE run_moves SET state = 'committed', source_revoke = 'pending', manifest_sha256 = NULLIF($2, ''),
+	if _, err := tx.Exec(ctx, `UPDATE run_moves SET state = 'committed', source_revoke = 'pending', cleanup = 'pending', manifest_sha256 = NULLIF($2, ''),
 			bytes = $3, skipped = $4, heartbeat_at = now(), committed_at = now(), updated_at = now() WHERE id = $1`,
 		mv.ID, c.ManifestSHA256, c.Bytes, c.Skipped); err != nil {
 		return fmt.Errorf("store: commit run move: move row: %w", err)

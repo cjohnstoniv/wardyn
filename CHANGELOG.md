@@ -15,6 +15,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - `wardyn-runnerd contain`: a latch whose first save failed still makes the runner's next session fresh once a later save succeeds, so the organisation learns of it from that session's STATE page. A request serve has applied keeps its receipt owed, with the runs it targeted, in `<id>.applied` until the receipt is written, so a serve restart in between still answers it. See [Break-glass](docs/runner-offline.md#break-glass-contain-a-run-on-its-runner-host).
 - The control-plane heartbeat no longer waits for its outage-window upkeep. The heal and prune run beside it, one pass at a time within 30 seconds, so a slow pass on a healthy replica is no longer recorded as a `cp_outage` window; a real gap between beats still is.
+- Moving a run, which no release switches on yet: the commit records the source's cleanup and writes the move's `run.move` success row on its own transaction, so a server lost right after it no longer leaves the move sweep unaware of the cleanup it owes, or the move unaudited. The row's `prior_deliveries` are the grants' deliveries before the move. The run history retention sweep keeps a moved run while the move sweep still owes it work. The control plane scans each carried file whole before it passes any of the file's bytes to the destination, holding a file in memory up to 4 MiB and in a temporary file beyond, so a refused file sends the destination nothing.
+- Person erasure blanks the creator on the tombstone of every run whose recordings it erased, a run the retention sweep deleted while the erasure ran included, and `tombstoned_runs` counts the tombstones it blanked.
 
 ## [0.11.0] — 2026-12-02
 

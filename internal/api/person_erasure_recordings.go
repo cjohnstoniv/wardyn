@@ -20,7 +20,9 @@ import (
 // open recording reader may outlive DeleteRun, even across backend reconfiguration.
 // A run the run history retention sweep deleted is found by its tombstone (its
 // recording stayed); once its recordings are gone, the tombstone's creator is
-// blanked.
+// blanked. The blank covers every run the pass processed, kept ones included: a
+// sweep that deletes a kept run during the pass leaves a tombstone naming the
+// person, and tombstoned_runs counts the tombstones actually blanked.
 func (s *Server) eraseRecordingsOf(ctx context.Context, person string) (any, error) {
 	pe, err := s.personErasureStore()
 	if err != nil {
@@ -71,10 +73,11 @@ func (s *Server) eraseRecordingsOf(ctx context.Context, person string) (any, err
 	}
 	out := map[string]any{"recordings": total, "runs_fenced": len(all)}
 	if retained != nil {
-		if _, err := retained.BlankRunTombstoneCreators(ctx, person, deleted); err != nil {
+		blanked, err := retained.BlankRunTombstoneCreators(ctx, person, all)
+		if err != nil {
 			return nil, err
 		}
-		out["tombstoned_runs"] = len(deleted)
+		out["tombstoned_runs"] = blanked
 	}
 	return out, nil
 }

@@ -463,3 +463,41 @@ func TestPersonRunIDsReadsDeletedRunsUntilBlankedPG(t *testing.T) {
 		t.Fatalf("another person's tombstone creator = %q, %v", by, err)
 	}
 }
+
+// A run whose move still owes sweep work keeps its run_moves row, which cascades with the run: an in-flight move, a
+// committed move whose hold is not released, a pending source cleanup or a pending second revoke each hold the run.
+// A move with nothing left owed does not.
+func TestDeleteExpiredRunsHoldsUnsettledMovesPG(t *testing.T) {
+	f := newActionFixture(t)
+	pool := f.pool
+	withMove := func(state, cleanup, revoke string, released bool) uuid.UUID {
+		t.Helper()
+		run := f.run(t)
+		endRun(t, pool, run.ID, types.RunStopped, 40)
+		retentionExec(t, pool, `INSERT INTO run_moves (id, run_id, state, pause_gen, cleanup, source_revoke, released_at)
+			VALUES ($1, $2, $3, 1, $4, $5, CASE WHEN $6 THEN now() END)`, uuid.New(), run.ID, state, cleanup, revoke, released)
+		return run.ID
+	}
+	held := []uuid.UUID{
+		withMove("importing", "none", "none", false),
+		withMove("committed", "none", "done", false),
+		withMove("committed", "pending", "done", true),
+		withMove("committed", "done", "pending", true),
+		withMove("failed", "pending", "none", false),
+	}
+	settled := withMove("committed", "done", "done", true)
+	refused := withMove("refused", "none", "none", false)
+	if n := deleteExpired(t, f.st, 500); n != 2 {
+		t.Fatalf("deleted %d runs, want the 2 whose moves owe nothing", n)
+	}
+	for _, id := range held {
+		if !runExists(t, pool, id) || tombstoneCount(t, pool, id) != 0 {
+			t.Errorf("run %s, whose move still owes sweep work, was deleted", id)
+		}
+	}
+	for _, id := range []uuid.UUID{settled, refused} {
+		if runExists(t, pool, id) || tombstoneCount(t, pool, id) != 1 {
+			t.Errorf("run %s, whose move owes nothing, was kept", id)
+		}
+	}
+}

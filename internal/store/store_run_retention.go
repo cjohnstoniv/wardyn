@@ -31,6 +31,8 @@ var retentionTerminalStates = []string{
 // run, supersedes or settles one of this run's); the last name the run as live state (0250 kept machines and
 // 0253's unconfirmed fresh start, 0241 workloads, 0286 teardown holds, and 0189's containment pending: pods
 // deleted with no proof that the processes stopped, and 0244's owed end that waits for this run to be running).
+// The last arm is 0426's run_moves row with move sweep work left (ListRunMovesDue's predicate): it cascades with
+// the run, and the sweep keys a source cleanup, a second revoke or a held move by that row alone.
 const runRetentionHeldSQL = `(
 	EXISTS (SELECT 1 FROM runner_output_watermarks x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM runner_retirements x WHERE x.run_id = r.id) OR
@@ -45,7 +47,9 @@ const runRetentionHeldSQL = `(
 	EXISTS (SELECT 1 FROM workloads x WHERE x.current_run_id = r.id) OR
 	EXISTS (SELECT 1 FROM run_teardown_holds x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM run_containment_pending x WHERE x.run_id = r.id) OR
-	EXISTS (SELECT 1 FROM workload_run_ends x WHERE x.after_run_id = r.id))`
+	EXISTS (SELECT 1 FROM workload_run_ends x WHERE x.after_run_id = r.id) OR
+	EXISTS (SELECT 1 FROM run_moves x WHERE x.run_id = r.id AND (x.state IN ('admitted','exporting','importing')
+		OR (x.state = 'committed' AND x.released_at IS NULL) OR x.cleanup = 'pending' OR x.source_revoke = 'pending')))`
 
 // ErrRunRetentionOwed answers a deleting batch that finds a count another sweep tick opened and has not recorded.
 // The batch is rolled back with its delete; the tick that owns the count, or the next tick's opening receipt,

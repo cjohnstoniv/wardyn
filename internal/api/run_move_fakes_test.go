@@ -317,8 +317,10 @@ type moveStore struct {
 	skew time.Duration
 	// beforeCommit runs at the top of CommitRunMove.
 	beforeCommit func()
-	unsettled    bool
-	stamps       int
+	// committedAudit is the success row a commit carried on its transaction (store.RunMoveCommit.Audit).
+	committedAudit []types.AuditEvent
+	unsettled      bool
+	stamps         int
 	// failWrites names writes that fail once: "pause_gen" errors, "pause_gen:none" changes no row, and
 	// "advance:<state>" errors the advance to that state.
 	failWrites map[string]bool
@@ -654,7 +656,11 @@ func (s *moveStore) CommitRunMove(_ context.Context, c store.RunMoveCommit) erro
 	}
 	now := s.now()
 	m.State, m.SourceRevoke, m.ManifestSHA256, m.Bytes, m.Skipped = types.MoveCommitted, types.MoveSourceRevokePending, c.ManifestSHA256, c.Bytes, c.Skipped
+	m.Cleanup = types.MoveCleanupPending
 	m.HeartbeatAt, m.CommittedAt = &now, &now
+	if c.Audit != nil {
+		s.committedAudit = append(s.committedAudit, *c.Audit)
+	}
 	return nil
 }
 

@@ -102,6 +102,9 @@ type moveExec struct {
 	drained  bool
 	manifest runner.CarriedManifest
 	lapsed   atomic.Bool
+	// successAudit is the success row commit could not write on its transaction (moveSuccessEvent), which afterCommit
+	// records first; nil once the row committed with the move.
+	successAudit *types.AuditEvent
 }
 
 // stamp renews the executor's hold before a mutating step. False means the hold has lapsed or is about to: the
@@ -661,11 +664,19 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 	if err != nil {
 		return failMove(reasonMoveCreateFailed, "The run's sandbox spec could not be recorded for the destination.")
 	}
+	ev, prepared := x.moveSuccessEvent(ctx)
+	var inTx *types.AuditEvent
+	if prepared {
+		inTx = &ev
+	}
 	err = x.ms.CommitRunMove(ctx, store.RunMoveCommit{MoveID: x.mv.ID, RunID: x.run.ID, PlacementFilled: x.dest.Filled,
 		PoolID: dest.PoolID, PoolRevision: dest.PoolRevision, PoolSelection: dest.PoolSelection, SiteID: dest.SiteID, Deliveries: x.plan.Deliveries,
-		ManifestSHA256: x.manifest.Digest, Bytes: x.manifest.Bytes, Skipped: len(x.manifest.Skipped), SandboxSpec: sealed})
+		ManifestSHA256: x.manifest.Digest, Bytes: x.manifest.Bytes, Skipped: len(x.manifest.Skipped), SandboxSpec: sealed, Audit: inTx})
 	switch {
 	case err == nil:
+		if !prepared {
+			x.successAudit = &ev
+		}
 		return nil
 	case errors.Is(err, store.ErrRunMoveRunEnded):
 		return failMove(reasonMoveRunEnded, "The run ended or was lost while it was moved.")
@@ -681,20 +692,14 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 	return moveLapsed
 }
 
-// afterCommit is the move's success row, the source's cleanup hint, and step 7: the second revoke of the source's
-// lineage, the destination's proxy and agent started by the sealed revive, and the stopped pause cleared. A step
-// that fails leaves the move committed and the run stopped at the destination, and releases the hold, so a person's
-// Resume takes over.
+// afterCommit is the move's success row when the commit could not write it, the source's notice, and step 7: the
+// second revoke of the source's lineage, the destination's proxy and agent started by the sealed revive, and the
+// stopped pause cleared. The source's cleanup was recorded by the commit. A step that fails leaves the move committed
+// and the run stopped at the destination, and releases the hold, so a person's Resume takes over.
 func (x *moveExec) afterCommit(ctx context.Context) {
 	s, wctx := x.s, context.WithoutCancel(ctx)
-	s.recordAudit(wctx, s.auditEvent(&x.run.ID, x.actorType, x.principal, "run.move", x.run.ID.String(), "success", mustJSON(map[string]any{
-		"move_id": x.mv.ID.String(), "from": string(x.mv.FromPlacement), "to": string(x.mv.ToPlacement),
-		"evidence_source": string(x.mv.ToEvidenceSource), "prior_evidence_source": string(x.mv.FromEvidenceSource),
-		"runner_trust_class": string(x.plan.Trust), "prior_runner_trust_class": string(x.mv.FromTrustClass),
-		"prior_deliveries": x.priorDeliveries(wctx), "manifest_sha256": x.manifest.Digest, "skipped": x.manifest.Skipped,
-	})))
-	if err := x.ms.SetRunMoveCleanup(wctx, x.mv.ID, types.MoveCleanupPending); err != nil {
-		slog.WarnContext(ctx, "wardynd: a moved run's source cleanup could not be recorded", slog.String("move_id", x.mv.ID.String()), slog.Any("err", err))
+	if x.successAudit != nil {
+		s.recordAudit(wctx, *x.successAudit)
 	}
 	if u, ok := s.cfg.Runner.(runner.MoveUnbounder); ok && x.run.RunnerID != nil {
 		if err := u.MoveUnbound(ctx, runner.MoveUnbound{RunID: x.run.ID, Ref: x.run.SandboxRef}); err != nil {
