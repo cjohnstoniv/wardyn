@@ -622,6 +622,13 @@ func TestPG_AssistantProvenanceNewTemplateSavedTwice(t *testing.T) {
 		}
 		return sess.TargetKey
 	}
+	// A person has one live compose session, so Try again ends the session that saved before it opens the next one.
+	end := func(t *testing.T, session uuid.UUID) {
+		t.Helper()
+		if _, err := f.pg.Pool.Exec(context.Background(), `UPDATE assistant_sessions SET state = 'ended', ended_at = now(), end_reason = 'person' WHERE id = $1`, session); err != nil {
+			t.Fatalf("end the session: %v", err)
+		}
+	}
 	t.Run("own-session-saves-twice", func(t *testing.T) {
 		p, c := person(t)
 		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
@@ -648,6 +655,7 @@ func TestPG_AssistantProvenanceNewTemplateSavedTwice(t *testing.T) {
 		p, c := person(t)
 		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
 		id, _ := create(t, c, sess.String())
+		end(t, sess)
 		next := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate, key: id})
 		draftWant(t, draftSaved{audit: update(t, c, next.String(), id)}, next, draftedByHeader)
 	})
@@ -655,6 +663,7 @@ func TestPG_AssistantProvenanceNewTemplateSavedTwice(t *testing.T) {
 		p, c := person(t)
 		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
 		id, _ := create(t, c, sess.String())
+		end(t, sess)
 		elsewhere := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate, key: uuid.NewString()})
 		draftWant(t, draftSaved{audit: update(t, c, elsewhere.String(), id)}, uuid.Nil, "")
 	})
