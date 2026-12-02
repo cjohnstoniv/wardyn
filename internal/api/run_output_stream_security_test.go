@@ -52,6 +52,7 @@ func newMemStream(t *testing.T, state types.RunState, shape ...func(*Config)) *m
 		c.Now = m.clock.Now
 	}}, shape...)...)
 	m.srv, m.id = srv, uuid.New()
+	srv.runEvents.hold = 0 // the matrix server cuts a connection at once, which ends a stream the test means to follow
 	ast.mu.Lock()
 	ast.runs[m.id] = types.AgentRun{ID: m.id, CreatedBy: streamMember, State: state, Agent: "codex-cli"}
 	ast.mu.Unlock()
