@@ -24,6 +24,7 @@ import { ComposerDraftPanel, draftEditable, draftLines } from "./composer-draft-
 import { afterEdits, flushEdits, onEditsEnded, releaseEdits } from "./editor/edit-queue";
 import { RepoConfirm, RepoPicker, repoSessionRequest, type RepoPick } from "./editor/repo-confirm";
 import { carryKept, releaseKept } from "./editor/run-editor";
+import { startedFor, templateSaveSettled, UNSAVED_TEMPLATE } from "./editor/stored-base";
 import { PhoneDraftBar, PhoneDraftSheet, useIsPhone } from "./composer-phone";
 import { ComposerPreview, kindLabel } from "./composer-preview";
 import { isTerminalAnswer, SessionLifecycle } from "./composer-session";
@@ -81,6 +82,10 @@ export function ComposerScreen() {
   const phone = useIsPhone();
   const target = React.useMemo(() => composerTarget(location.search), [location.search]);
   const purpose = composerPurpose(target);
+  // A new template a session's save made (stored-base keeps its id). The server moved that session onto it, so a
+  // session that takes over (Try again) is previewed and opened on that template, and its saves are tied to it.
+  const [savedAs, setSavedAs] = React.useState<string | null>(null);
+  const working = React.useMemo<AssistantTarget>(() => (savedAs && target.kind === "template" && !target.id ? { ...target, id: savedAs } : target), [savedAs, target]);
 
   const [phase, setPhase] = React.useState<Phase>({ name: "loading" });
   const [fold, setFold] = React.useState<ComposerState>(EMPTY_COMPOSER);
@@ -113,6 +118,8 @@ export function ComposerScreen() {
   // The last session this screen created since the URL loaded: the only one a Start may replace, so a Start of a page
   // the person has left never ends one started since. None: the Start expects none.
   const lastMade = React.useRef<string | null>(null);
+  // A Try again waiting for a template save under way: a second press does not start a second takeover.
+  const waitingForSave = React.useRef(false);
   // Bumped when the screen is left or the URL changes: an answer that arrives after that belongs to nobody.
   const gen = React.useRef(0);
   const supersede = () => {
@@ -151,10 +158,10 @@ export function ComposerScreen() {
 
   // `error` is said above the preview: a refused Send files returns here with the server's sentence.
   const loadPreview = React.useCallback(
-    async (changed: boolean, error: string | null = null) => {
+    async (changed: boolean, error: string | null = null, on: AssistantTarget = working) => {
       const mine = gen.current;
       try {
-        const preview = await assistant.postPreview(purpose, target);
+        const preview = await assistant.postPreview(purpose, on);
         if (gen.current !== mine) return;
         setLetters(preview.letters ?? {});
         setPhase({ name: "preview", preview, changed, busy: false, error, live: null });
@@ -164,12 +171,12 @@ export function ComposerScreen() {
         setPhase(why ? { name: "unavailable", why } : { name: "failed", message: getErrorMessage(e) });
       }
     },
-    [purpose, target],
+    [purpose, target, working],
   );
 
   // Step 1: is the assistant ready for this purpose? Not ready: the reason, and nothing else.
   const begin = React.useCallback(
-    async (carry: ComposerState) => {
+    async (carry: ComposerState, on: AssistantTarget = working) => {
       const mine = gen.current;
       letGo();
       setFold(carry);
@@ -192,9 +199,9 @@ export function ComposerScreen() {
         setPhase({ name: "unavailable", why: { state: "kind_never_sent", kindLabel: kindLabel(NEVER_SENT_UNIT) } });
         return;
       }
-      await loadPreview(false);
+      await loadPreview(false, null, on);
     },
-    [letGo, loadPreview, purpose, target.kind],
+    [letGo, loadPreview, purpose, target.kind, working],
   );
 
   React.useEffect(() => {
@@ -202,7 +209,8 @@ export function ComposerScreen() {
     takesOver.current = null;
     lastMade.current = null;
     setTyped({ by: null, text: "" });
-    void begin(EMPTY_COMPOSER);
+    setSavedAs(null);
+    void begin(EMPTY_COMPOSER, target);
     return () => {
       supersede();
       // Leaving the screen ends the session when the server may still run it (letGo).
@@ -282,7 +290,7 @@ export function ComposerScreen() {
     const mine = gen.current;
     setPhase({ ...was, busy: true, error: null, live: null });
     try {
-      const base = { purpose, target, preview_digest: preview.digest, expected_previous: takeOver ?? lastMade.current ?? "" };
+      const base = { purpose, target: working, preview_digest: preview.digest, expected_previous: takeOver ?? lastMade.current ?? "" };
       attach(await assistant.createSession(pick ? repoSessionRequest(base, pick) : base), mine, preview.digest, preview.letters ?? {});
     } catch (e) {
       if (gen.current !== mine) return;
@@ -384,11 +392,30 @@ export function ComposerScreen() {
   };
 
   // The new session's seqs start at 1 again, so what is carried over keeps its own generation.
-  const again = (keepChat: boolean) => {
-    if (phase.name === "session") takesOver.current = phase.session.id;
+  const again = async (keepChat: boolean) => {
+    // A template save already sent finishes first: what it made (or refused) is what the session that takes over
+    // starts from, and its answer is never kept under a session already retired.
+    const pending = phase.name === "session" ? templateSaveSettled(phase.session.id) : null;
+    if (pending) {
+      if (waitingForSave.current) return;
+      waitingForSave.current = true;
+      const mine = gen.current;
+      await pending;
+      waitingForSave.current = false;
+      if (gen.current !== mine) return;
+    }
+    let on = working;
+    if (phase.name === "session") {
+      takesOver.current = phase.session.id;
+      const id = target.kind === "template" && !target.id ? startedFor(phase.session.id, UNSAVED_TEMPLATE)?.id : undefined;
+      if (id) {
+        setSavedAs(id);
+        on = { ...target, id };
+      }
+    }
     if (!keepChat) setTyped({ by: null, text: "" });
     // A carried call keeps its own turn's token use: turns are matched by gen, so the new session's seqs cannot take it.
-    void begin({ ...EMPTY_COMPOSER, gen: fold.gen + 1, proposal: fold.proposal, items: keepChat ? fold.items : [], turns: keepChat ? fold.turns : [] });
+    void begin({ ...EMPTY_COMPOSER, gen: fold.gen + 1, proposal: fold.proposal, items: keepChat ? fold.items : [], turns: keepChat ? fold.turns : [] }, on);
   };
 
   // The lifecycle of the session on screen, and what it allows.
@@ -500,7 +527,7 @@ export function ComposerScreen() {
         </>
       );
     } else {
-      const draft = <ComposerDraftPanel proposal={fold.proposal} sessionId={session.id} shownElsewhere={chatError} />;
+      const draft = <ComposerDraftPanel proposal={fold.proposal} sessionId={session.id} target={working} shownElsewhere={chatError} />;
       const sideBySide = (
         <>
           {phone ? (
@@ -523,7 +550,7 @@ export function ComposerScreen() {
               onTextChange={(t) => setTyped({ by: session.id, text: t })}
               sessionId={session.id}
             >
-              {fold.providerError && ending === null && <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => again(true)} />}
+              {fold.providerError && ending === null && <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => void again(true)} />}
               {ending === "tools" && <Notice tone="warning">{T.TOOLS_UNAVAILABLE}</Notice>}
               {ending === "reason" && why?.endedBy && (
                 <AssistantAvailability state={why.endedBy.state} providerId={why.endedBy.providerId} providerName={why.endedBy.providerName} kindLabel={why.endedBy.kindLabel} />
@@ -532,7 +559,7 @@ export function ComposerScreen() {
               {ending === "ended" && <Notice tone="info">{T.ENDED}</Notice>}
               {(ending === "ended" || ending === "reason" || ending === "note") && (
                 <div>
-                  <Button type="button" variant="outline" onClick={() => again(false)}>
+                  <Button type="button" variant="outline" onClick={() => void again(false)}>
                     {T.START_AGAIN}
                   </Button>
                 </div>

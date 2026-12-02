@@ -120,6 +120,14 @@ describe("ComponentEditor sandbox policy", () => {
     expect(sent()).toEqual(withSpec({ allowed_domains: want }));
   });
 
+  it("under Its own policy, a stored host named twice is still a subset: removing it never grants the excluded host", async () => {
+    renderEditor(stdio(withSpec({ allowed_domains: ["docs.contoso.example", "docs.contoso.example"] })));
+    setHosts("api.contoso.example");
+    await userEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(sent()).toEqual(withSpec({ allowed_domains: [] }));
+  });
+
   it.each([
     ["a removal", "docs.contoso.example", ["docs.contoso.example"]],
     ["an addition", "docs.contoso.example\napi.contoso.example\nnew.contoso.example", ["docs.contoso.example", "api.contoso.example", "new.contoso.example"]],

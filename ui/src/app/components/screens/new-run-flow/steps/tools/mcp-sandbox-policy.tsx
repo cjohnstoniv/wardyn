@@ -101,7 +101,12 @@ export function policyOf(d: McpPolicyDraft, hosts: readonly string[]): Component
   return { mode: "same" };
 }
 
-const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
+/** The same members, whatever the order or repeats: a stored list can name a host or method twice. */
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => {
+  const x = new Set(a);
+  const y = new Set(b);
+  return x.size === y.size && [...x].every((m) => y.has(m));
+};
 
 /**
  * The stored policy with only what the person changed in this editor laid over it, or undefined when nothing

@@ -26,6 +26,7 @@ import { SubmittedNote } from "../../governance/submitted-note";
 import { saveTemplate, TemplateSaveError } from "../../new-run-flow/review/save-as-dialog.api";
 import { templatesApi } from "../../templates/templates-api";
 import { afterEdits, editsReleased } from "./edit-queue";
+import { savingTemplate, useTemplateSaving } from "./stored-base";
 
 export interface SaveBarProps {
   kind: "unit" | "template";
@@ -60,6 +61,8 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
   const [why, setWhy] = React.useState("");
   const [ticket, setTicket] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  // A template save of this session sent from a bar since hidden (the phone's draft sheet) holds this one too.
+  const sessionSaving = useTemplateSaving(kind === "template" ? sessionId : undefined);
   const [outcome, setOutcome] = React.useState<Outcome | null>(null);
   // A save's answer belongs to the draft it sent: a draft that changed meanwhile is a new save, and the old answer is dropped.
   // A save waiting for the edits is dropped too when the draft changes, when the checks stop offering it (a fresh check
@@ -115,13 +118,17 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
   };
 
   const save = async () => {
-    if (busy || !ready || waitingForRevision) return;
+    if (busy || sessionSaving || !ready || waitingForRevision) return;
     // A save with no session would go out without the mark that says the assistant drafted it.
     if (!sessionId) return setOutcome({ failed: T.NO_SESSION });
     const mine = generation.current;
     const answer = (o: Outcome) => {
       if (generation.current === mine) setOutcome(o);
     };
+    // A Try again waits for a template save under way, so the session that takes over starts from what it made; a
+    // second save of the session waits for the first's answer, and its revision, before it can be sent.
+    let settle = () => {};
+    if (kind === "template" && !savingTemplate(sessionId, new Promise<void>((resolve) => (settle = resolve)))) return;
     setBusy(true);
     setOutcome(null);
     try {
@@ -143,6 +150,7 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
     } catch (e) {
       answer({ failed: getErrorMessage(e), details: e instanceof TemplateSaveError ? e.diagnostics.map((d) => d.message) : undefined });
     } finally {
+      settle();
       setBusy(false);
     }
   };
@@ -193,7 +201,7 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
           )}
         </>
       )}
-      <Button type="button" disabled={!ready || busy || saved || waitingForRevision} onClick={() => void save()}>
+      <Button type="button" disabled={!ready || busy || sessionSaving || saved || waitingForRevision} onClick={() => void save()}>
         {kind === "unit" ? T.PROPOSE_CHANGE : policy ? NR_SAVE.CONFIRM_POLICY : NR_SAVE.CONFIRM_TEMPLATE}
       </Button>
     </section>

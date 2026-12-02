@@ -16,7 +16,7 @@ import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { templatesApi } from "../../templates/templates-api";
 import { RunEditor, type EditorProposal } from "./run-editor";
 import { SaveBar } from "./save-bar";
-import { keepStarted, startedFor, UNSAVED_TEMPLATE, type Started } from "./stored-base";
+import { keepStarted, UNSAVED_TEMPLATE, useStarted, type Started } from "./stored-base";
 
 export interface TemplateEditorProps {
   proposal: EditorProposal | null;
@@ -58,7 +58,11 @@ function inSync(body: Record<string, unknown>): Record<string, unknown> {
 }
 
 export function TemplateEditor({ proposal, sessionId, target = { kind: "template" }, debounceMs, shownElsewhere }: TemplateEditorProps) {
-  const [from, setFrom] = React.useState<Started | null>(() => (sessionId ? startedFor(sessionId, target.id ?? UNSAVED_TEMPLATE) ?? null : null));
+  // What the draft started from is the session's, read as it changes: an editor shown again (the phone's draft sheet)
+  // reads the answer of a save sent before it was hidden. Without a session it is this editor's own.
+  const kept = useStarted(sessionId, target.id ?? UNSAVED_TEMPLATE);
+  const [own, setOwn] = React.useState<Started | null>(null);
+  const from = kept ?? own;
   // A new template's draft, once saved, edits the template the save made.
   const id = target.id ?? from?.id;
   const editing = !!id;
@@ -70,7 +74,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
   const saved = (body: Record<string, unknown>, t: Template) => {
     const next: Started = { revision: t.revision, base: body, ...(!target.id && { id: t.id }) };
     if (sessionId) keepStarted(sessionId, target.id ?? UNSAVED_TEMPLATE, next);
-    setFrom(next);
+    else setOwn(next);
   };
   React.useEffect(() => {
     if (!target.id || from) return;
@@ -80,7 +84,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
         if (!live) return;
         if (!read) return setFailed(T.TEMPLATE_MISSING);
         if (sessionId) keepStarted(sessionId, target.id as string, read);
-        setFrom(read);
+        else setOwn(read);
       })
       .catch((e: unknown) => live && setFailed(getErrorMessage(e)));
     return () => {
