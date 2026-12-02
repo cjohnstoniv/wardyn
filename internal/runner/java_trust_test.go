@@ -221,7 +221,8 @@ type harness struct {
 const fakeKeytoolScript = `#!/bin/sh
 echo "$@" >> "$FAKE_LOG"
 env | grep -E '^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|CLASSPATH)=' >> "$FAKE_LOG.env"
-if [ -n "${FAKE_HANG:-}" ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 100000; fi
+case " $* " in *" ${FAKE_HANG:-none} "*) FAKE_HANG=1;; esac
+if [ "${FAKE_HANG:-}" = 1 ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 100000; fi
 if [ -n "${FAKE_HOLD_ONCE:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; sleep "$FAKE_HOLD_ONCE"; fi
 ks=""; prev=""
 for a in "$@"; do if [ "$prev" = -keystore ]; then ks="$a"; fi; prev="$a"; done
@@ -461,7 +462,11 @@ func TestAgentIdleScript_StuckKeytool(t *testing.T) {
 		t.Skip("takes 15 s")
 	}
 	h := newHarness(t)
-	h.env["FAKE_HANG"] = "1"
+	// The first keytool step takes 3 s and the merge never returns, so the stuck step starts 2 s after the command
+	// below: the command's 15 s bound ends while the build's bound on that step still runs. (Were both to start
+	// together, which one ends first would turn on the whole-second clock the command reads.)
+	h.env["FAKE_HOLD_ONCE"] = "3"
+	h.env["FAKE_HANG"] = "-importkeystore"
 	start := time.Now()
 	cmd := h.startIdle()
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !exists(filepath.Join(h.dir, "ca-bundle.pem")); time.Sleep(20 * time.Millisecond) {
@@ -475,7 +480,7 @@ func TestAgentIdleScript_StuckKeytool(t *testing.T) {
 	if out != "-Xmx1g" || strings.Count(errOut, "was not ready") != 1 || time.Since(start) > 17*time.Second {
 		t.Errorf("exec: out %q err %q took %v", out, errOut, took)
 	}
-	if !h.waitState("failed run1.c ", 3*time.Second) {
+	if !h.waitState("failed run1.c ", 6*time.Second) {
 		t.Fatalf("state %q", h.state())
 	}
 	pid, _ := os.ReadFile(h.log + ".pid")

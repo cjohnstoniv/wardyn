@@ -232,7 +232,8 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
 // It never lists or removes anything it did not name: no wildcard over $j, no recursive removal, no link followed.
 // WARDYN_JAVA_NOSTATE (set by the Docker driver when $j may be a mount or image volume that outlives a start) makes it
 // touch nothing at $j: no lock, no read, no write, no removal.
-// $j is created only when a CA is present and nothing, not even a dangling link, is at the path.
+// $j is created only when a CA is present, the start identity is well formed, and nothing, not even a dangling link,
+// is at the path.
 const ShPrepare = `jown=""; jok=""
 ` + ShIdent + `id="$wid"
 wardyn_rmstage() {
@@ -243,7 +244,7 @@ wardyn_rmstage() {
   fi
   return 0
 }
-if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdir "$j" 2>/dev/null && chmod 0755 "$j" 2>/dev/null; fi
+if [ -n "$id" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdir "$j" 2>/dev/null && chmod 0755 "$j" 2>/dev/null; fi
 if [ -L "$j" ]; then jok=""
 elif [ -d "$j" ] && { [ -O "$j" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; then jok=1
 fi

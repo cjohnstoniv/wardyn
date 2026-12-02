@@ -582,7 +582,9 @@ func TestShPrepare_KeepsUnrelatedData(t *testing.T) {
 					mustWrite(t, filepath.Join(j, ".build.abc123", n), n)
 				}
 				before := snapshot(t, root)
-				run(t, sh, "j="+j+"\n"+ShPrepare+ShBuild, prepEnv(withCA))
+				env := prepEnv(withCA)
+				env["WARDYN_KEYTOOL"] = "/nonexistent/keytool" // a JDK on the host's PATH must not decide the build
+				run(t, sh, "j="+j+"\n"+ShPrepare+ShBuild, env)
 				after := snapshot(t, root)
 				for _, p := range []string{"keep.txt", "data", "data/d.txt", "out"} {
 					if before[filepath.Join(j, p)] != after[filepath.Join(j, p)] {
@@ -608,7 +610,7 @@ func TestShPrepare_KeepsUnrelatedData(t *testing.T) {
 				state, err := os.ReadFile(filepath.Join(j, "state"))
 				if withCA {
 					if err != nil || !strings.HasPrefix(string(state), "none r1.c QUJD") {
-						// no keytool on PATH in this environment's builder, so the build ends none
+						// the named keytool does not exist, so the build ends none
 						t.Errorf("state = %q (%v)", state, err)
 					}
 				} else if err == nil {
