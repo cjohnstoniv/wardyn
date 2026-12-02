@@ -32,6 +32,7 @@ type decisionSink struct {
 	local        *runnerspool.Spool
 	spoolRunID   uuid.UUID   // the local spool's run, which the summary closeLocal writes names
 	remote       *remoteSink // k8s runners: runnerd's sink, the only spool writer
+	spoolCalls   bool        // Config.Trace.SpoolCalls: the run's runner may take call records (takesTrace)
 	reservations map[uuid.UUID]spoolReservation
 	heldBytes    int64 // the sum of the reservations' bytes
 	activityDir  string
@@ -103,12 +104,19 @@ func newRunDecisionSink(runID uuid.UUID, controlPlaneURL string, token *tokenSou
 	return s
 }
 
-// takesTrace reports whether the sink's reader takes call-end records and span ids: the control plane's own
-// endpoint only. A runner's spool and the local spool never do in this release: a spool record is strict-decoded,
-// so an older control plane would refuse it for good and lose its decision, and an older runner would refuse its
-// hash.
+// takesTrace reports whether the sink's reader takes call-end records and span ids. The control plane's own endpoint
+// always does. A runner's sink does only once the chain agreed end to end: the organisation set spool_calls for this
+// run, and the connected runner's accept says it keeps version-2 records and that its organisation stores them. A
+// spool record is strict-decoded, so an older organisation would refuse it for good, and an older runner would drop
+// its fields. The local spool never does: only a runner from before spool versions has its proxy write it.
 func (s *decisionSink) takesTrace() bool {
-	return s != nil && s.local == nil && s.remote == nil
+	switch {
+	case s == nil || s.local != nil:
+		return false
+	case s.remote != nil:
+		return s.spoolCalls && s.remote.trace.Load() && s.remote.readerV.Load() >= 2
+	}
+	return true
 }
 
 // emit queues a decision log without blocking. If the buffer is full the
@@ -116,6 +124,14 @@ func (s *decisionSink) takesTrace() bool {
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
 func (s *decisionSink) emit(log egress.DecisionLog) {
 	log.Request.Call.NoteRow(&log)
+	if !s.takesTrace() {
+		// The reader stopped taking them since the call began (a reconnect): the call record goes, and its
+		// reservation is freed by the request's release; any other row goes without its span id, as version 1.
+		if log.Decision == egress.CallEnded {
+			return
+		}
+		log.SpanID = ""
+	}
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
 	s.mirror(log)

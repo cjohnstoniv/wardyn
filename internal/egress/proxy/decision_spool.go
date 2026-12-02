@@ -101,6 +101,30 @@ const spoolAppendTimeout = 30 * time.Second
 // tells them to retry whatever the status.
 const spoolRetryAfter = "1"
 
+// spoolCallRecordBytes is the room a call record may take on a runner's spool: every string it can hold, at JSON's
+// worst-case escaping. A test marshals the largest valid record under it.
+const spoolCallRecordBytes = 12 << 10
+
+// callTicketKey holds a traced request's reservation for its call record (reservesCallRecord).
+type callTicketKey struct{}
+
+// reservesCallRecord says whether r's admission also reserves room for its call record: the run is traced, the
+// sink takes call records, and r can be sent upstream. The outer CONNECT of a tunnel cannot: it is never sent
+// through a transport, and each inner request of a terminated tunnel is admitted again (mitmHost set) and reserves
+// for itself. Nor can an origin-form request to the proxy's own API (localAPIPrefix), as ServeHTTP routes it.
+func (p *Proxy) reservesCallRecord(r *http.Request, mitmHost string) bool {
+	if p.trace == "" || !p.sink.takesTrace() {
+		return false
+	}
+	if mitmHost != "" {
+		return true
+	}
+	if r.Method == http.MethodConnect {
+		return false
+	}
+	return r.URL.Host != "" || !strings.HasPrefix(r.URL.Path, localAPIPrefix)
+}
+
 // spoolReservationBytes is the most a request's final decision record may take.
 // A request that may be scanned while content inspection is on (a body-bearing
 // one, or one with a query when forward egress is inspected: an API door scans
@@ -261,10 +285,18 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 	ctx, cancel := context.WithTimeout(r.Context(), spoolAdmitTimeout)
 	defer cancel()
 	id, err := p.sink.reserve(ctx, p.spoolReservationBytes(r))
-	usageID := uuid.Nil
+	usageID, callID := uuid.Nil, uuid.Nil
 	if err == nil {
 		if usageID, err = p.reserveUsageRow(ctx, r, mitmHost, mitmPort); err != nil {
 			p.sink.release(id)
+		}
+	}
+	// The call record's room is held before the send, whatever the policy then decides, so the record never meets
+	// a spent grant.
+	if err == nil && p.reservesCallRecord(r, mitmHost) {
+		if callID, err = p.sink.reserve(ctx, spoolCallRecordBytes); err != nil {
+			p.sink.release(id)
+			p.releaseUsageRow(usageID)
 		}
 	}
 	if err != nil {
@@ -287,7 +319,16 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 		return nil, nil
 	}
 	ctx = context.WithValue(context.WithValue(r.Context(), spoolTicketKey{}, id), usageTicketKey{}, usageID)
-	return r.WithContext(ctx), func() { p.sink.release(id); p.releaseUsageRow(usageID) }
+	if callID != uuid.Nil {
+		ctx = context.WithValue(ctx, callTicketKey{}, callID)
+	}
+	return r.WithContext(ctx), func() {
+		p.sink.release(id)
+		p.releaseUsageRow(usageID)
+		if callID != uuid.Nil { // a call record that went spent it already; one that did not is given back
+			p.sink.release(callID)
+		}
+	}
 }
 
 // ruleSourceAuditRecordTooLarge marks the deny written for a request whose target is too long to record.
@@ -480,7 +521,7 @@ func configuredDecisionSink(cfg *Config, token *tokenSource, client *http.Client
 			return nil, err
 		}
 		remote.activityIgnore = cfg.ActivityIgnoreHosts
-		return &decisionSink{remote: remote, out: out}, nil
+		return &decisionSink{remote: remote, out: out, spoolCalls: cfg.Trace != nil && cfg.Trace.SpoolCalls}, nil
 	}
 	if cfg.DecisionSpoolDir != "" {
 		if err := preparedSpool(cfg.DecisionSpoolDir); err != nil {

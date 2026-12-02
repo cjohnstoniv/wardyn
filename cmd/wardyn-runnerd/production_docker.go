@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -408,6 +409,9 @@ type runtimeExtras struct {
 	started func(context.Context, *offline.Manager) error
 	// closeAlso runs when the runtime closes (the decision sink).
 	closeAlso func() error
+	// orgSpool is the decision sink's view of the organisation's spool version, which the connect hook sets; nil (no
+	// sink) keeps one of its own for the replay alone.
+	orgSpool *orgSpoolVersion
 	// linuxVM, set when the operator turned Linux VM sandboxes on and the probe passed, is what the
 	// runner's caps offer; nil offers none and refuses create_vm.
 	linuxVM   *runnerwire.VMCaps
@@ -602,7 +606,7 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 			}
 			return manager.Replay(ctx, peer)
 		},
-		SpoolVersion: (&orgSpoolVersion{}).connectHook(manager.SetOrgSpoolVersion), // each connect, before the replay
+		SpoolVersion: cmp.Or(extra.orgSpool, &orgSpoolVersion{}).connectHook(manager.SetOrgSpoolVersion), // each connect, before the replay
 		Online: func(peer *runnerwire.Peer, resumed bool) {
 			caps.online.Store(peer)
 			manager.Online(peer)
@@ -926,6 +930,7 @@ func (d *dockerSink) extras(sub *docker.Driver, ev *evidenceForwarder) runtimeEx
 			return sub.ReregisterSinks(m.SinkRunIDs())
 		},
 		closeAlso: d.Close,
+		orgSpool:  &d.org,
 	}
 }
 

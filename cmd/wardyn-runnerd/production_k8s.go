@@ -172,6 +172,7 @@ func k8sRunnerHooks(ctx context.Context, identity runneridentity.Identity, state
 		options:        offline.Options{ProxySelfLapses: true, Tick: sink.Tick},
 		started:        started,
 		closeAlso:      func() error { return errors.Join(drv.Close(), sink.Close()) }, // drv.Close stops the canary re-check loop
+		orgSpool:       &sink.org,
 		linuxVM:        linuxVM,
 		report:         connectReport{log: opts.offline},
 		runsNamespaces: opts.runsNamespaces,

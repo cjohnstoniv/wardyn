@@ -19,6 +19,26 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   ready meanwhile. The organisation treats a record newer than it stores as a retryable error, never as a refusal, so
   nothing is dropped. A runner from an earlier release cannot read the newer records: drain a runner before you
   downgrade it. See [Runner offline enforcement](docs/runner-offline.md).
+- **Call spans on runs placed on runners.** A traced run on a runner gets the same call spans, call rows and
+  `span_id` as a run on the server, marked `evidence_source` `runner_asserted`, once the organisation, the runner
+  and its proxy image are all this release. The organisation asks for them only from a runner whose caps say it
+  keeps them, and the proxy starts them only while the runner's accept says it keeps them and its organisation
+  stores them. Admission reserves room for the call record of each request that can be sent upstream. A runner that
+  cannot take them runs the call unchanged, with no call span. See
+  [Call spans](docs/operations/monitoring.md#call-spans).
+
+### Before you upgrade
+
+- Upgrade wardynd before runners. A runner sends newer audit records only to an organisation that stores them, and
+  holds them otherwise. To downgrade wardynd: turn `features.run_tracing` off, wait until every run placed on a
+  runner while it was on has ended and its runner has reported its exit, then downgrade. If you downgrade sooner,
+  those runs' audit and exit wait on their runners, kept, until wardynd is upgraded again.
+- To downgrade a runner that served traced runs to an earlier release, drain it first. Turn `features.run_tracing`
+  off or stop placing runs there, then wait until every run it served has ended and shows its exit in the
+  organisation. A run's exit is sent only after its whole audit backlog, so the runner then holds no record an
+  earlier release cannot read. A runner downgraded sooner does not come ready until it is upgraded again. Nothing is
+  deleted, and the upgrade replays it. A run still live during the downgrade stops sending its newer records to the
+  older runner, and its requests are refused once its audit room is spent.
 
 ## [0.11.0-rc.11] — 2026-12-02
 
@@ -76,7 +96,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   `span_id`. The `otlp` sink exports each call as a span with the OpenTelemetry GenAI attributes on model and MCP
   tool calls. The sandbox gets `TRACEPARENT` and `OTEL_RESOURCE_ATTRIBUTES`; with `"sandbox_traces": true` on the
   sink it also gets OTLP exporter variables, and its own spans reach your collector through the run's proxy, checked
-  and marked as the sandbox's. Runs on local runners get no call spans. Off by default.
+  and marked as the sandbox's. Runs on runners get call spans when the runner and the organisation both support them;
+  the runner says so when it connects. With either one older, such a run gets its trace and run span but no call
+  spans. Off by default.
 - The `otlp` audit sink takes `service_name` (default `wardynd`) and `resource_attributes` (string to string, for example `deployment.environment.name`). Both set the resource on every log and span it sends, so a shared collector can route and sample each deployment apart. `service.name`, `service.instance.id` and `wardyn.*` keys are refused in `resource_attributes`. A replica that sets either records `audit.sink_resource.set` at start. See [ENV.md](docs/ENV.md#opentelemetry-logs-otlp).
 - A security admin can give a service identity one registry prefix for prewrapped images with `wardyn service-identity update <name> --prewrapped-prefix 'registry.example.com/team/*'` (`PATCH /service-identities/{name}`, `prewrapped_prefix`).
   - It names a repository namespace, never a whole registry.

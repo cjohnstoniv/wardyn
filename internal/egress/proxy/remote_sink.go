@@ -79,6 +79,13 @@ type SinkFrame struct {
 	Usage bool `json:"usage,omitempty"`
 	// accept: the runner replays DNS query rows (run.dns.query). As Usage.
 	DNS bool `json:"dns,omitempty"`
+	// accept: the newest record body version this runner persists without loss (runnerspool.RecordVersion). Absent
+	// (an older runner) reads as 1: such a runner decodes a body into its own types and would drop newer fields, so
+	// the proxy sends it no record above version 1. An older proxy ignores it.
+	RecordVersion int `json:"record_version,omitempty"`
+	// accept: the proxy may start call spans: the runner keeps them and its organisation stores them. An older runner
+	// never sets it, and an older proxy ignores it.
+	Trace bool `json:"trace,omitempty"`
 	// grant
 	Epoch   uuid.UUID `json:"epoch,omitempty"`
 	Base    int64     `json:"base,omitempty"`
@@ -89,9 +96,11 @@ type SinkFrame struct {
 // RecordBody is a record frame's body. Its hash is the SHA-256 of the body
 // bytes as sent, and a resend carries the identical bytes.
 type RecordBody struct {
-	Admitted bool               `json:"admitted,omitempty"`
-	Epoch    uuid.UUID          `json:"epoch"`
-	Activity bool               `json:"activity,omitempty"`
+	Admitted bool      `json:"admitted,omitempty"`
+	Epoch    uuid.UUID `json:"epoch"`
+	Activity bool      `json:"activity,omitempty"`
+	// V is the record's version (runnerspool.RecordVersionOf), omitted at 1 so a version-1 body keeps its bytes.
+	V        int                `json:"v,omitempty"`
 	Decision egress.DecisionLog `json:"decision"`
 }
 
@@ -177,6 +186,7 @@ func sinkPinConfig(pin string) *tls.Config {
 
 type sinkRec struct {
 	seq  int64
+	v    int // the body's version: write holds it from a reader that keeps a lower one
 	body json.RawMessage
 }
 
@@ -196,8 +206,10 @@ type remoteSink struct {
 	retry    time.Duration
 	drainFor time.Duration
 
-	usage        atomic.Bool // the connected runner replays usage rows (its accept said so)
-	dns          atomic.Bool // the connected runner replays DNS query rows (its accept said so)
+	usage        atomic.Bool  // the connected runner replays usage rows (its accept said so)
+	dns          atomic.Bool  // the connected runner replays DNS query rows (its accept said so)
+	trace        atomic.Bool  // the connected runner keeps call spans and its organisation stores them (its accept said so)
+	readerV      atomic.Int32 // the newest record version the connected runner keeps (its accept; 1 when it named none)
 	mu           sync.Mutex
 	cond         *sync.Cond
 	gen          uint64
@@ -348,8 +360,12 @@ func (s *remoteSink) emit(log egress.DecisionLog) {
 		s.dropLocked(id)
 		epoch = held.epoch
 	}
-	body, merr := json.Marshal(RecordBody{Admitted: admitted, Epoch: epoch, Decision: log,
-		Activity: admitted && egress.CountsAsActivityFor(log, s.activityIgnore)})
+	v := runnerspool.RecordVersionOf(log)
+	rb := RecordBody{Admitted: admitted, Epoch: epoch, Decision: log, Activity: admitted && egress.CountsAsActivityFor(log, s.activityIgnore)}
+	if v > 1 {
+		rb.V = v
+	}
+	body, merr := json.Marshal(rb)
 	switch {
 	case err != nil || merr != nil || s.closed || s.stopped:
 		// An admitted record here is already in the drained reply's consumed (the
@@ -366,7 +382,7 @@ func (s *remoteSink) emit(log egress.DecisionLog) {
 	default:
 		s.lastSeq++
 		s.sinceBase += int64(len(body))
-		s.buf = append(s.buf, sinkRec{seq: s.lastSeq, body: body})
+		s.buf = append(s.buf, sinkRec{seq: s.lastSeq, v: v, body: body})
 	}
 	s.cond.Broadcast()
 }
@@ -543,6 +559,8 @@ func (s *remoteSink) session() error {
 	s.drainedOwed = s.drained != nil // a new session is told again
 	s.usage.Store(acc.Usage)
 	s.dns.Store(acc.DNS)
+	s.trace.Store(acc.Trace)
+	s.readerV.Store(int32(min(max(acc.RecordVersion, 1), runnerspool.RecordVersion)))
 	s.ackLocked(acc.Seq)
 	s.mu.Unlock()
 	readErr := make(chan error, 1)
@@ -644,20 +662,27 @@ func (s *remoteSink) write(conn net.Conn, gen uint64) error {
 				s.mu.Unlock()
 				return nil
 			}
+			held := false
 			for _, r := range s.buf {
-				if r.seq > sent {
-					out = append(out, SinkFrame{T: FrameRecord, Gen: gen, Seq: r.seq, Body: r.body})
+				if r.seq <= sent {
+					continue
 				}
+				if r.v > int(s.readerV.Load()) {
+					held = true // this reader would drop its fields: it and every later seq wait for one that keeps them
+					break
+				}
+				out = append(out, SinkFrame{T: FrameRecord, Gen: gen, Seq: r.seq, Body: r.body})
 			}
 			if s.refused != refusedSent {
 				out = append(out, SinkFrame{T: FrameRefused, Gen: gen, Total: s.refused})
 			}
-			if s.drained != nil && s.drainedOwed {
+			// The drained and lapsed frames name a final seq this reader would never get while records are held.
+			if !held && s.drained != nil && s.drainedOwed {
 				d := *s.drained
 				d.Gen = gen
 				out = append(out, d)
 			}
-			if s.lapsed != nil && !lapsedSent {
+			if !held && s.lapsed != nil && !lapsedSent {
 				l := *s.lapsed
 				l.Gen = gen
 				out = append(out, l)
