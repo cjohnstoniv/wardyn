@@ -101,14 +101,14 @@ func TestStripGatewayRoutingHeadersPunctuationSpellings(t *testing.T) {
 	if h.Get("X-Portkey-Owned") != "rule" {
 		t.Error("the exact owned header was removed")
 	}
-	if h.Get("Content-Type") == "" || h["X_App_Header"] == nil {
+	if h.Get("Content-Type") == "" || rawEntry(h, "X_App_Header") == nil {
 		t.Error("a header outside the routing prefixes was removed")
 	}
 
 	other := http.Header{}
 	other["x_portkey_config"] = []string{"sandbox"}
 	p.stripGatewayRoutingHeaders(other, "other.example", "")
-	if _, ok := other["x_portkey_config"]; !ok {
+	if rawEntry(other, "x_portkey_config") == nil {
 		t.Error("a host that is no gateway had a header removed")
 	}
 }
@@ -154,7 +154,7 @@ func TestStripGatewayHeadersPunctuationSpellings(t *testing.T) {
 	// No route: nothing changes.
 	h := http.Header{"x_wardyn_identity": {"sandbox"}}
 	foldedProxy("gw.corp.test", nil, false).stripGatewayHeaders(h)
-	if _, ok := h["x_wardyn_identity"]; !ok {
+	if rawEntry(h, "x_wardyn_identity") == nil {
 		t.Error("a run with no route had a header removed")
 	}
 }
@@ -197,7 +197,7 @@ func TestApplyExtraHeadersReplacesPunctuationSpellings(t *testing.T) {
 	if len(team) != 1 || team[0] != "X-Team=platform" {
 		t.Errorf("X-Team spellings after applyExtraHeaders = %v, want only X-Team=platform", team)
 	}
-	if h["X.Teammate"] == nil {
+	if rawEntry(h, "X.Teammate") == nil {
 		t.Error("an unrelated header was removed")
 	}
 	if got := h["X-Owned"]; len(got) != 1 || got[0] != "brokered" {
@@ -451,3 +451,7 @@ func TestSaveRuleRefusesEverythingTheLoadRuleRefuses(t *testing.T) {
 		t.Fatalf("only %d names were checked", n)
 	}
 }
+
+// rawEntry reads a header map entry under exactly the spelling given. These tests keep non-canonical names on
+// purpose, so the key goes through a parameter rather than a constant index (staticcheck SA1008).
+func rawEntry(h http.Header, key string) []string { return h[key] }

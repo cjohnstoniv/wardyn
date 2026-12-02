@@ -313,7 +313,7 @@ func sealRecoveryAnswer(r *http.Request, runID uuid.UUID, presented string, id i
 }
 
 // answerRecoveryReplay hands a proxy back the answer it lost, the run's current token successor: no mint, no stamp
-// and no lease, and a run.token.recover.replay row beside the one run.token.recover row. The sealed token is first
+// and no lease, and a run.token.replay row beside the one run.token.recover row. The sealed token is first
 // verified by the identity provider as any presented token is (signature, its own expiry, audience, revocation), and
 // must name the run, the successor jti, the presented token's subject and workload, and sponsor, the sponsor a
 // recovery would mint for now. Its verified expiry must still be ahead on this server's clock: Verify allows a
@@ -340,7 +340,7 @@ func (s *Server) answerRecoveryReplay(w http.ResponseWriter, r *http.Request, cl
 		return
 	}
 	answer.ExpiresAt = got.Expiry.UTC().Format(time.RFC3339) // the verified expiry, never the sealed text's
-	ev := s.auditEvent(&claims.RunID, types.ActorAgent, claims.SPIFFEID, "run.token.recover.replay", successor, "success",
+	ev := s.auditEvent(&claims.RunID, types.ActorAgent, claims.SPIFFEID, "run.token.replay", successor, "success",
 		mustJSON(map[string]any{"prev_jti": claims.JTI, "expires_at": answer.ExpiresAt}))
 	ev.SourceIP = r.RemoteAddr
 	s.recordAudit(r.Context(), ev)

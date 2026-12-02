@@ -10,12 +10,12 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { SummaryHeader } from "./run-detail-summary-header";
 import { OperatorProvider } from "../wardyn/operator-context";
-import type { AgentRun } from "../../lib/types";
+import { makeRun } from "../../../test/factories";
 
 describe("SummaryHeader: a run an old runner could not place", () => {
   it("shows the stored hint on the failed run", () => {
     const hint = "the sandbox could not be created: this runner's wardyn-runnerd is too old for inference_paths; upgrade it.";
-    const run = {
+    const run = makeRun({
       id: "run-1",
       created_at: "now",
       updated_at: "now",
@@ -29,7 +29,7 @@ describe("SummaryHeader: a run an old runner could not place", () => {
       placement: "",
       failure_hint: hint,
       status_reason: "runner_proxy_setting_unsupported",
-    } as unknown as AgentRun;
+    });
     render(
       <MemoryRouter>
         <OperatorProvider operator={true}>

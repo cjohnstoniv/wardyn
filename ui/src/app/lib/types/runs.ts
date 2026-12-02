@@ -404,6 +404,8 @@ export interface AgentRun {
   model_provider_id?: string;
   // The model the person picked from the provider's list for this run's agent; absent when none was picked.
   model?: string;
+  // AgentRun.TraceID: a traced run's W3C trace id (features.run_tracing), 32 lowercase hex digits minted once at create; absent for an untraced run.
+  trace_id?: string;
   // AgentRun.Preset / PresetVersion (migration 0087, #1143): the launch
   // preset this run was expanded from, and which version. Absent for a run
   // sent as an explicit spec.

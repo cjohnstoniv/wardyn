@@ -106,10 +106,10 @@ func TestUIDeleteNamed_ExtensionSpellings(t *testing.T) {
 	for _, k := range []string{"Sec-WebSocket-Extensions", "Sec_WebSocket_Extensions", "Sec.WebSocket.Extensions", "sec~websocket~extensions"} {
 		h[k] = []string{"permessage-deflate"}
 	}
-	h["Sec-WebSocket-Protocol"] = []string{"binary"}
+	h["Sec-Websocket-Protocol"] = []string{"binary"}
 	uiDeleteNamed(h, "Sec-WebSocket-Extensions")
-	if len(h) != 1 || !slices.Equal(h["Sec-WebSocket-Protocol"], []string{"binary"}) {
-		t.Errorf("headers after the strip = %v, want only Sec-WebSocket-Protocol", h)
+	if len(h) != 1 || !slices.Equal(h["Sec-Websocket-Protocol"], []string{"binary"}) {
+		t.Errorf("headers after the strip = %v, want only Sec-Websocket-Protocol", h)
 	}
 }
 

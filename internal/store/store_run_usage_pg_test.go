@@ -316,7 +316,8 @@ func TestUsageObserve_ExactlyOnce(t *testing.T) {
 	}
 	aggs, _ := pg.RunUsageAggregates(ctx)
 	for _, a := range aggs {
-		if a.Metric == types.RunUsageMetricCPU && (a.Sum != 12.5 || len(a.Buckets) != len(types.RunUsageCPUBuckets) || a.Buckets[0] != 0 || a.Buckets[1] != 1) {
+		// Buckets count cumulatively against RunUsageCPUBuckets (1, 10, 60, ...): 12.5 s is over 1 s and 10 s, within 60 s and every bound above.
+		if a.Metric == types.RunUsageMetricCPU && (a.Sum != 12.5 || len(a.Buckets) != len(types.RunUsageCPUBuckets) || a.Buckets[0] != 0 || a.Buckets[1] != 0 || a.Buckets[2] != 1) {
 			t.Errorf("cpu row %+v: want sum 12.5 and the run in the 60 s bucket and above, not the 1 s or 10 s", a)
 		}
 	}

@@ -24,7 +24,7 @@ async function stubProviders(page: Page, opts: { refuse?: string } = {}) {
       if (opts.refuse) {
         await route.fulfill({
           status: 400,
-          json: { message: opts.refuse, reason: "model_provider_inference_path_invalid", field: "inference_paths" },
+          json: { error: opts.refuse, reason: "model_provider_inference_path_invalid", field: "inference_paths" },
         });
         return;
       }
