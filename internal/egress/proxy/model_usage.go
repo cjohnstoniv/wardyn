@@ -192,6 +192,7 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 		RequestModel: cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes),
 		Header:       resp.Header,
 	})
+	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(req.Model, pathModel), usageFieldBytes), req.Stream)
 	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
 	m.emit = func(u modelusage.Usage) { row(usageVendor(shape), u, "") }
 	m.decodeFrom(resp.Header)

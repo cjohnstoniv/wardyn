@@ -20,6 +20,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress/domainmatch"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -246,6 +247,15 @@ func newProxy(opts Options) *Proxy {
 	return p
 }
 
+// setTrace takes a traced run's trace id from Config.Trace; nil leaves the proxy untraced.
+func (p *Proxy) setTrace(t *TraceConfig) {
+	if t == nil {
+		return
+	}
+	p.trace = t.TraceID
+	p.runSpanID = tracectx.RunSpanID(p.trace, p.runID)
+}
+
 // ServeHTTP routes between CONNECT tunneling, brokered LOCAL routes, and plain-HTTP forwarding.
 //
 // The local brokered routes (/wardyn/...) are reachable ONLY via
@@ -281,6 +291,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	r, endCall := p.beginCall(r)
+	defer endCall()
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
@@ -326,6 +338,7 @@ func splitHostPort(hostport string, defaultPort int) (host string, port int) {
 func (p *Proxy) evaluate(ctx context.Context, host string, port int, method string, path string) (egress.Decision, string, *egress.DecisionLog) {
 	req := egress.Request{
 		AuditReservation: spoolTicket(ctx),
+		Call:             callOf(ctx),
 		RunID:            p.runID,
 		Host:             host,
 		Port:             port,

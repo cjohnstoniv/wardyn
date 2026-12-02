@@ -381,6 +381,8 @@ func (e *ViaOrgEngine) ServeBroker(w http.ResponseWriter, r *http.Request) {
 	if e.refuseClosed(w) {
 		return
 	}
+	r, endCall := e.srv.proxy.beginCall(r)
+	defer endCall()
 	// The control plane's listener sets no read timeout, so the request body
 	// gets the same bound a terminated tunnel's does.
 	switch {

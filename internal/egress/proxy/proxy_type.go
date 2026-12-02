@@ -315,6 +315,8 @@ type Proxy struct {
 	maxTunnels  int32
 	meterOff    bool // Config.DisableModelUsage: no model-token metering; the zero value meters
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
+	// trace is the run's trace id and runSpanID its run span (tracectx.RunSpanID), both "" for an untraced run.
+	trace, runSpanID string
 }
 
 // maxOpenTunnels is the most CONNECT tunnels a run's proxy holds at once, opaque and
