@@ -34,7 +34,10 @@ var redactClasses = map[string]fieldClass{
 		suffixes: []string{"_by", "_owner", "_sponsor", "_holder", "_subject"},
 		// A drive mount names the member's home: data.drive is the home, data.object the share path or managed
 		// object that ends in it (a username under a sub or email_local template or a home_override).
-		scoped: func(action, k string) bool { return action == "run.drive.mount" && (k == "drive" || k == "object") },
+		// A suspension's person.deprovision row lists the other principals its form named as also_named.
+		scoped: func(action, k string) bool {
+			return action == "run.drive.mount" && (k == "drive" || k == "object") || action == "person.deprovision" && k == "also_named"
+		},
 		column: func(ev types.AuditEvent, col string) bool {
 			switch col {
 			case colActor:

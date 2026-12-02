@@ -758,3 +758,60 @@ func TestRedact_ProducerBackedActions(t *testing.T) {
 		}
 	}
 }
+
+// TestRedact_DeprovisionAlsoNamed: a suspension's person.deprovision row lists the other principals its form
+// named (internal/api/scim_suspend.go auditSuspension). The row is built the way the producer builds it, with the
+// Entra form of scim_pg_test.go, and every export drops the list or hashes each element.
+func TestRedact_DeprovisionAlsoNamed(t *testing.T) {
+	const first, second = "entra:tenant-1:object-leaver", "other-person@corp.example"
+	alsoNamed := []string{first, second}
+	data, err := json.Marshal(map[string]any{
+		"kind": "suspend", "sessions_cut": 2, "tokens_revoked": 1, "keys_deleted": 0, "runs_killed": 1, "also_named": alsoNamed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := testEvent("person.deprovision", string(data))
+	ev.ActorType, ev.Actor, ev.Target = types.ActorService, "scim", "0b9d2f3e-0000-4000-8000-000000000001"
+	for name, b := range export(t, "null", ev).all() {
+		if !strings.HasPrefix(name, "otlp") && !bytes.Contains(b, []byte(first)) {
+			t.Fatalf("%s: the fixture carries no surviving principal to redact: %s", name, b)
+		}
+	}
+	for name, b := range export(t, `{"drop":["requester"]}`, ev).all() {
+		for _, p := range alsoNamed {
+			if bytes.Contains(b, []byte(p)) {
+				t.Errorf("%s drop: still names %s: %s", name, p, b)
+			}
+		}
+	}
+	for name, b := range export(t, `{"hash":["requester"]}`, ev).all() {
+		for _, p := range alsoNamed {
+			if bytes.Contains(b, []byte(p)) {
+				t.Errorf("%s hash: still names %s: %s", name, p, b)
+			}
+		}
+	}
+	got, changed := mustRedactor(t, nil, []string{"requester"}).apply(ev)
+	if !changed {
+		t.Fatal("the row was not redacted")
+	}
+	d := dataMap(t, got)
+	if fmt.Sprint(d["also_named"]) != fmt.Sprint([]any{hmacHex(first), hmacHex(second)}) {
+		t.Errorf("hash: also_named %v, want one HMAC per element", d["also_named"])
+	}
+	if d["sessions_cut"] != float64(2) || d["kind"] != "suspend" {
+		t.Errorf("counts and kind changed: %v", d)
+	}
+	if !slices.Contains(redactedFields(t, got), "data.also_named") {
+		t.Errorf("the marker does not name also_named: %s", got.Data)
+	}
+	got, _ = mustRedactor(t, []string{"requester"}, nil).apply(ev)
+	if _, ok := dataMap(t, got)["also_named"]; ok {
+		t.Errorf("drop: also_named is still on the row: %s", got.Data)
+	}
+	// Another action's also_named is not a principal list.
+	if got, _ = mustRedactor(t, nil, []string{"requester"}).apply(testEvent("run.create", `{"also_named":["x"]}`)); dataMap(t, got)["also_named"] == nil {
+		t.Errorf("run.create also_named dropped")
+	}
+}
