@@ -21,6 +21,7 @@ type SiteFeatureSwitches struct {
 	OrgRunnerDrives       *OrgRunnerDrivesFeature       `json:"org_runner_drives,omitempty"`
 	RunInputs             *RunInputsFeature             `json:"run_inputs,omitempty"`
 	GuestKernelSensor     *GuestKernelSensorFeature     `json:"guest_kernel_sensor,omitempty"`
+	RunTracing            *RunTracingFeature            `json:"run_tracing,omitempty"`
 }
 
 // OrgSitesFeature is features.org_sites: sites that group runner pools and drives.
@@ -91,5 +92,11 @@ type RunInputsFeature struct {
 
 // GuestKernelSensorFeature is features.guest_kernel_sensor: a kernel sensor inside each Linux VM sandbox on a Docker runner.
 type GuestKernelSensorFeature struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// RunTracingFeature is features.run_tracing: each new run gets its own W3C trace, which its proxy propagates and the
+// otlp sink exports.
+type RunTracingFeature struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }

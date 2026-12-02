@@ -47,6 +47,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
     run has no reading and counts as unmeasured.
   - `WARDYN_RUN_USAGE=off` takes no readings.
 - `GET /api/v1/runs/{id}/output/stream` streams a run's stdout as it is written: one `output` event per line, resumable on any replica with `Last-Event-ID` or `?cursor=`, and ending with an `end` event once the run's capture is final. Whoever may read `GET /runs/{id}/output` may follow it, and the stream stops the moment that stops being true. The SDK has `RunOutputStream`, the CLI has `wardyn run output --follow`, and [streaming output](docs/operations/streaming-output.md) describes the wire format.
+- **Run tracing.** With `features.run_tracing` on, each new run gets its own W3C trace, and its root span links to the
+  caller's when `correlation_id` is a `traceparent`. The run proxy sends a valid `traceparent` from the sandbox on
+  unchanged, and adds one naming its own span, a child of the run's, where there is none. Each sent request is
+  recorded as an `egress.call.end` row with its start, end, status and outcome, and rows written after the send carry
+  `span_id`. The `otlp` sink exports each call as a span with the OpenTelemetry GenAI attributes on model and MCP
+  tool calls. The sandbox gets `TRACEPARENT` and `OTEL_RESOURCE_ATTRIBUTES`; with `"sandbox_traces": true` on the
+  sink it also gets OTLP exporter variables, and its own spans reach your collector through the run's proxy, checked
+  and marked as the sandbox's. Runs on local runners get no call spans. Off by default.
 
 ### Changed
 
@@ -101,6 +109,17 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - A rule keyed on `kernel.sensor.bypass` reasons sees three new values, on VM runs that had no row before.
 - To use the in-guest sensor, upgrade the runner and its proxy image to this release, rebuild the Linux VM guest image, then set `features.guest_kernel_sensor.enabled` to true in site config. An older runner or proxy image starts the run without the sensor and records why. To stop it, set `features.guest_kernel_sensor.enabled` back to false.
+
+- `features.run_tracing` needs this release's proxy image (`WARDYN_PROXY_IMAGE`, `k8s.proxyImage`, digest-pinned
+  desktop examples). Upgrade it before you turn the switch on: an older proxy refuses a traced run's configuration,
+  and the run does not start or revive. Migration `0462` adds `agent_runs.trace_id`.
+- With the switch on, every new run is traced. A runner is refused traced runs at create, revive and move
+  (`too old for trace`) when it is older than this release, or when its proxy image is not
+  `ghcr.io/cjohnstoniv/wardyn-proxy` by tag at its own release or later. That includes a proxy image mirror, a
+  digest pin and a custom image. Upgrade such runners or change their image before you turn the switch on.
+- To go back: turn the switch off, then let every traced run end (or end it) before you start an older wardynd, and
+  do not revive a kept traced run on the older release. An older wardynd stores a live traced run's call records
+  without their times.
 
 ## [0.11.0] — 2026-12-02
 

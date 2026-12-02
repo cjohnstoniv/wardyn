@@ -802,6 +802,7 @@ export interface SiteFeatureSwitches {
   component_request_rules?: ComponentRequestRulesFeature;
   org_runner_drives?: OrgRunnerDrivesFeature;
   run_inputs?: RunInputsFeature;
+  run_tracing?: RunTracingFeature;
 }
 
 /** Go: types.OrgSitesFeature (features.org_sites). Sites that group runner pools and drives. */
@@ -874,6 +875,12 @@ export interface OrgRunnerDrivesFeature {
 
 /** Go: types.RunInputsFeature (features.run_inputs). Inputs to a run by reference. */
 export interface RunInputsFeature {
+  /** Absent reads off; only true turns it on. */
+  enabled?: boolean;
+}
+
+/** Go: types.RunTracingFeature (features.run_tracing). Each new run gets its own trace. */
+export interface RunTracingFeature {
   /** Absent reads off; only true turns it on. */
   enabled?: boolean;
 }

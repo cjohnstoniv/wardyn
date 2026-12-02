@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -47,9 +48,7 @@ func moveSandboxSpec(run types.AgentRun, rec runSandboxSpecRecord, d moveDest, p
 		Labels: map[string]string{"wardyn.run": run.ID.String(), "wardyn.agent": run.Agent},
 	}
 	if d.local() {
-		for _, key := range rec.OrgConfigKeys {
-			delete(spec.Env, key)
-		}
+		placement.StripOrgEnv(spec.Env, rec.OrgConfigKeys, run.ID, run.TraceID != "")
 	}
 	for _, f := range rec.ManagedFiles {
 		if plan.DropSettings && f.Path == rec.AgentPolicy.Path {

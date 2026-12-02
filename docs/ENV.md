@@ -2616,6 +2616,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Each audit row becomes one OTLP/HTTP JSON log record, POSTed in batches to `<endpoint>/v1/logs` (the path is added unless `endpoint` already ends in it). Stdlib only, no SDK.
 - Best-effort, like the webhook sink: a full queue or a batch that fails every retry is shed and counted in `wardyn_audit_sink_drops_total{sink="otlp"}`. It is not lossless; use the acknowledged webhook for that.
 - Spans are off unless `traces` is `true`; see [monitoring](operations/monitoring.md#opentelemetry-logs).
+- With `traces` on, `features.run_tracing` gives each run its own trace; see [monitoring](operations/monitoring.md#run-tracing).
 
 | Field | Default | Notes |
 |---|---|---|
