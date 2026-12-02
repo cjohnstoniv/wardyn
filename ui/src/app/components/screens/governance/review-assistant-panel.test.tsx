@@ -96,7 +96,6 @@ const DECIDING = /approve|reject|accept|discard|draft|propose|save/i;
 beforeEach(() => {
   seq = 0;
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Alpha", model: "model-name" });
   preview.mockReset().mockResolvedValue(PREVIEW);
   create.mockReset().mockResolvedValue(SESSION);

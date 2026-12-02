@@ -100,7 +100,6 @@ beforeEach(() => {
   resetEdits();
   seq = 0;
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
   vi.spyOn(workspaces, "listWorkspaces").mockResolvedValue([]);
   phone(false);
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Org provider", model: "model-name" });
@@ -520,7 +519,7 @@ describe("when the assistant stops", () => {
   });
 
   it("ends the chat the same way when the poll finds the session erased", async () => {
-    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("ReadableStream", undefined);
     vi.spyOn(assistant, "pollEvents").mockRejectedValue(new HttpError(404, "No such session.", "assistant_session_not_found"));
     create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000a9" });
     show();

@@ -5,9 +5,9 @@
 
 // The assistant client: PUT sends the GET's ETag as If-Match and the block as JSON; a 200 is applied, a 202
 // carrying a pending_change is held (never an applied save), and a stale save is an HttpError.
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { assistant, assistantSessionHeader } from "./assistant";
-import { HttpError, setExpectedPrincipal } from "./core";
+import { HttpError, setExpectedPrincipal, setToken } from "./core";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -116,5 +116,102 @@ describe("assistant client: the editor's calls", () => {
     expect(headers.get("X-Wardyn-Expected-Principal")).toBe(encodeURIComponent("alice@example.com"));
     setExpectedPrincipal("");
     expect(JSON.parse(init.body as string)).toEqual({ target_kind: "unit", target: "u1", draft: { name: "n" } });
+  });
+});
+
+describe("assistant.streamEvents on a console signed in with a bearer token and no cookie", () => {
+  const enc = new TextEncoder();
+  interface Live {
+    init: RequestInit;
+    send(chunk: string): void;
+    end(): void;
+  }
+  let lives: Live[];
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const live = (init: RequestInit): Response => {
+    let ctl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: (c) => void (ctl = c) });
+    init.signal?.addEventListener("abort", () => ctl.error(new DOMException("aborted", "AbortError")));
+    lives.push({ init, send: (chunk) => ctl.enqueue(enc.encode(chunk)), end: () => ctl.close() });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const block = (seq: number, kind: string) => `id: ${seq}\nevent: ${kind}\ndata: ${JSON.stringify({ seq, kind })}\n\n`;
+  const headerOf = (name: string) => new Headers((fetchMock.mock.calls[0][1] as RequestInit).headers).get(name);
+
+  beforeEach(() => {
+    lives = [];
+    setToken("tok-123");
+    fetchMock = vi.fn(async (_url: string, init: RequestInit) => live(init));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => {
+    setToken(null);
+    delete document.documentElement.dataset.wardynBase;
+  });
+
+  it("sends the token in a header and none in the URL, delivers each event by its type, and close aborts the request", async () => {
+    document.documentElement.dataset.wardynBase = "/wardyn";
+    const es = assistant.streamEvents("s 1", 4);
+    const got: string[] = [];
+    es.onopen = () => void got.push("open");
+    es.onerror = () => void got.push("error");
+    es.addEventListener("text", (m) => void got.push(`text:${(m as MessageEvent<string>).data}`));
+    es.addEventListener("turn_end", (m) => void got.push(`turn_end:${(m as MessageEvent<string>).data}`));
+    await vi.waitFor(() => expect(got).toEqual(["open"]));
+    expect(String(fetchMock.mock.calls[0][0])).toBe("/wardyn/api/v1/assistant/sessions/s%201/events?after=4");
+    expect(String(fetchMock.mock.calls[0][0])).not.toMatch(/tok|token/i);
+    expect(headerOf("Authorization")).toBe("Bearer tok-123");
+    expect(headerOf("Accept")).toBe("text/event-stream");
+    lives[0].send(`${block(5, "text")}: keepalive\n\n${block(6, "turn_end")}event: other\ndata: {}\n\n`);
+    await vi.waitFor(() => expect(got).toEqual(["open", `text:${JSON.stringify({ seq: 5, kind: "text" })}`, `turn_end:${JSON.stringify({ seq: 6, kind: "turn_end" })}`]));
+    expect(lives[0].init.signal?.aborted).toBe(false);
+    es.close();
+    expect(lives[0].init.signal?.aborted).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(got).toHaveLength(3);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a stream that ends says so once, and does not reopen by itself", async () => {
+    const es = assistant.streamEvents("s1", 0);
+    const errors: number[] = [];
+    es.onerror = () => void errors.push(1);
+    await vi.waitFor(() => expect(lives).toHaveLength(1));
+    lives[0].end();
+    await vi.waitFor(() => expect(errors).toEqual([1]));
+    await new Promise((r) => setTimeout(r, 30));
+    expect([errors, fetchMock.mock.calls.length]).toEqual([[1], 1]);
+  });
+
+  it.each([
+    ["a 401", () => new Response(JSON.stringify({ error: "no" }), { status: 401, headers: { "Content-Type": "application/json" } })],
+    ["a 403", () => new Response("no", { status: 403 })],
+    ["a 200 that is not a stream", () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })],
+  ])("%s is one error and no reopen", async (_name, refuse) => {
+    fetchMock.mockImplementation(async () => refuse());
+    const es = assistant.streamEvents("s1", 0);
+    const log: string[] = [];
+    es.onopen = () => void log.push("open");
+    es.onerror = () => void log.push("error");
+    await vi.waitFor(() => expect(log).toEqual(["error"]));
+    await new Promise((r) => setTimeout(r, 30));
+    expect([log, fetchMock.mock.calls.length]).toEqual([["error"], 1]);
+  });
+
+  it("a listener that throws does not stop the events after it", async () => {
+    const es = assistant.streamEvents("s1", 0);
+    const seen: string[] = [];
+    es.addEventListener("text", (m) => {
+      seen.push((m as MessageEvent<string>).data);
+      if (seen.length === 1) throw new Error("boom");
+    });
+    await vi.waitFor(() => expect(lives).toHaveLength(1));
+    // The runtime reports a listener's throw to the window; the test keeps it from failing the run.
+    const swallow = (e: ErrorEvent) => e.preventDefault();
+    window.addEventListener("error", swallow);
+    lives[0].send(block(1, "text") + block(2, "text"));
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    window.removeEventListener("error", swallow);
+    es.close();
   });
 });

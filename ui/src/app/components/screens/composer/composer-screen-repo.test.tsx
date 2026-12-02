@@ -125,7 +125,6 @@ beforeEach(() => {
   resetEdits();
   seq = 0;
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Org provider", model: "model-name" });
   preview.mockReset().mockResolvedValue(PREVIEW);
   create.mockReset().mockResolvedValue(FETCHING);

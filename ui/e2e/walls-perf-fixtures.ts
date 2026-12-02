@@ -9,7 +9,7 @@ import type { Page } from "@playwright/test";
 import { scaleFrame, scaleIds, scaleRunWalls, scaleTopology } from "../src/app/components/screens/walls/fixtures/scale";
 import { mockWalls } from "./walls-fixtures";
 
-/** One stream body: a long retry so the browser's EventSource waits, and one scale frame. */
+/** One stream body: a long retry so the stream waits to reopen, and one scale frame. */
 function streamBody(runId: string): string {
   return `retry: 600000\n\nid: n.1\nevent: frame\ndata: ${JSON.stringify(scaleFrame(0, [runId]))}\n\n`;
 }

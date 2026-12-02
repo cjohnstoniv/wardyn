@@ -97,7 +97,6 @@ beforeEach(() => {
   resetEdits();
   seq = 0;
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
   vi.spyOn(workspaces, "listWorkspaces").mockResolvedValue([]);
   phone(false);
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Org provider", model: "model-name" });
@@ -116,7 +115,7 @@ afterEach(() => {
 
 // The long-poll in place of a stream: each poll waits until the test answers it.
 function longPoll() {
-  vi.stubGlobal("EventSource", undefined);
+  vi.stubGlobal("ReadableStream", undefined);
   const waiting: ((page: AssistantEventsPage) => void)[] = [];
   const poll = vi
     .spyOn(assistant, "pollEvents")
@@ -319,7 +318,7 @@ describe("a session's end, wherever it is seen", () => {
   it("says the updates stopped when the poll gives up before the first event, and Reconnect reads on from there", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      vi.stubGlobal("EventSource", undefined);
+      vi.stubGlobal("ReadableStream", undefined);
       const poll = vi.spyOn(assistant, "pollEvents").mockReset().mockRejectedValue(new Error("The server could not be reached."));
       create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000001a6" });
       show();

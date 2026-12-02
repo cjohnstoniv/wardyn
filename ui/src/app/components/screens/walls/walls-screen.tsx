@@ -55,7 +55,7 @@ export function WallsScreen() {
 // The default stop: the org city's HUD over its canvas (or, where the browser has no WebGL 2, the quality is 2D or the
 // list view is on, its 2D tables), or RUN's list under the same HUD.
 function OrgStop() {
-  const { model, status } = useWallsOrg();
+  const { model, status, stale } = useWallsOrg();
   const navigate = useNavigate();
   // The one prefs value: the HUD, the stream and the canvas read this, never the hook again.
   const prefs = useWallsPrefs();
@@ -81,7 +81,7 @@ function OrgStop() {
   );
   if (status.kind !== "ready" || !model || !layout) return <States status={status} />;
   return (
-    <CitadelHud model={model} nav={nav} prefs={prefs} live={stream.live} baseCurrent={stream.baseCurrent}>
+    <CitadelHud model={model} nav={nav} prefs={prefs} live={stream.live} baseCurrent={stream.baseCurrent && !stale}>
       {nav.listView ? (
         <ListStop />
       ) : (

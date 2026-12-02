@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The composer's view of a session's events: one stream (an EventSource, resumed from the last seq after a drop) that
+// The composer's view of a session's events: one stream (server-sent events, resumed from the last seq after a drop) that
 // falls back to the long-poll when a stream cannot be held, and the pure fold of those events into what the screen
 // shows. Event text is carried as text and never interpreted.
 import { HttpError } from "../../../lib/api/core";
-import { assistant, type AssistantEvent } from "../../../lib/api/assistant";
+import { assistant, type AssistantEvent, type AssistantEventStream } from "../../../lib/api/assistant";
 import { buildFilesOf, type BuildFilesEvent } from "./editor/repo-confirm";
 
-// The kinds the server stores, which an EventSource names as the event type of each message.
+// The kinds the server stores, which the stream names as the event type of each message.
 const EVENT_KINDS = [
   "state",
   "text",
@@ -80,7 +80,7 @@ export interface ComposerStreamOptions {
 export function openComposerStream(opts: ComposerStreamOptions): () => void {
   let after = opts.after ?? 0;
   let closed = false;
-  let source: EventSource | null = null;
+  let source: AssistantEventStream | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const delay = opts.delayMs ?? ((n: number) => Math.min(1000 * n, 5000));
 
@@ -138,7 +138,7 @@ export function openComposerStream(opts: ComposerStreamOptions): () => void {
 
   function stream(failures: number) {
     if (closed) return;
-    if (typeof EventSource === "undefined") {
+    if (typeof ReadableStream === "undefined") {
       void poll();
       return;
     }

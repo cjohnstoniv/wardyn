@@ -139,7 +139,7 @@ function useRefetcher(kind: CallKind, refetch: () => Promise<unknown>, stopped: 
 // ---- state the screen reads
 
 export type WallsStatus = { kind: "loading" } | { kind: "ready" } | { kind: "notFound" } | { kind: "error"; reason: string };
-/** The run stream: "reconnecting" while the browser retries it, "unavailable" once it gave up. */
+/** The run stream: "reconnecting" while the stream waits to reopen, "unavailable" once it gave up. */
 export type WallsLive = "connecting" | "open" | "reconnecting" | "unavailable";
 
 /** One impact waiting to be drawn; `count` folds in the impacts of its tone that did not fit the queue. */
@@ -184,6 +184,8 @@ export interface WallsListStore {
   projection: "security" | "unit";
   status: WallsStatus;
   topology: WallsTopology | null;
+  /** True while the topology shown is from an earlier read and the latest read failed: the numbers are kept, not current. */
+  stale: boolean;
 }
 
 function useStop(): [stop: { notFound: boolean; reason: string } | null, stoppedRef: React.RefObject<boolean>, setStop: (notFound: boolean, reason: string) => void] {
@@ -235,7 +237,9 @@ function useTopology(edges: "summary" | "full", scope: string, on: boolean, stop
 }
 
 /** One read of the topology key, as the list and the organisation stop share it. `error` is the reason of the last
- *  read when it failed, whether or not an earlier read still shows. */
+ *  read when it failed, whether or not an earlier read still shows. `stale` is true when an earlier read still shows
+ *  and the last one failed for a reason other than a refusal, a stop or an expired snapshot (which is read again at
+ *  once); the query clears its error when a read succeeds, so it is false again from then on. */
 function useTopologyRead(): WallsListStore & { error: string | null } {
   const unitKey = useWallsProjection() === "unit";
   const { scope } = useWallsScope();
@@ -263,13 +267,14 @@ function useTopologyRead(): WallsListStore & { error: string | null } {
   else if (q.error && !(q.error instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(q.error) };
   else status = { kind: "loading" };
   const error = q.error && !(q.error instanceof WallsStopped) ? reasonOf(q.error) : null;
-  return { projection, status, topology, error };
+  const stale = topology !== null && error !== null && error !== SNAPSHOT_GONE;
+  return { projection, status, topology, stale, error };
 }
 
 /** /admin/walls: the security tier reads the summary topology, a unit admin the full one their runs open from. */
 export function useWallsList(): WallsListStore {
-  const { projection, status, topology } = useTopologyRead();
-  return { projection, status, topology };
+  const { projection, status, topology, stale } = useTopologyRead();
+  return { projection, status, topology, stale };
 }
 
 // ---- the organisation stop
@@ -280,11 +285,13 @@ export interface WallsOrgStore {
   status: WallsStatus;
   /** The reason of the last read when it failed; null when it did not. */
   error: string | null;
+  /** True while the model shown is from an earlier read and the latest read failed. */
+  stale: boolean;
 }
 
 /** The org stop: the same shared key as the list (`summary` for security, `full` for a unit admin), every page of it. */
 export function useWallsOrg(): WallsOrgStore {
-  const { projection, status, topology, error } = useTopologyRead();
+  const { projection, status, topology, error, stale } = useTopologyRead();
   const { adminKey } = useWallsScope();
   const adminIds = React.useMemo(() => (adminKey ? adminKey.split("\n") : []), [adminKey]);
   // A unit admin's stop, like the run stop, shows only runs whose unit chain reaches one of the viewer's units.
@@ -293,7 +300,7 @@ export function useWallsOrg(): WallsOrgStore {
     const items = projection === "unit" ? topology.runs.items.filter((i) => unitRunInScope(i, topology.units, adminIds)) : topology.runs.items;
     return buildOrgModel(topology, items, projection, "machine");
   }, [topology, projection, adminIds]);
-  return { model, status, error };
+  return { model, status, error, stale };
 }
 
 // ---- the streams
@@ -308,8 +315,8 @@ interface ReopeningStream {
   canReopen(): boolean;
 }
 
-// Opens a walls stream and keeps it open: the browser reconnects a CONNECTING one on its own; a CLOSED one is closed
-// here, refetched once and reopened after the next wait of WALLS_REOPEN_MS. Returns the function that ends it all.
+// Opens a walls stream and keeps it open: a dropped one reopens on its own from the last event id (error(false)); a
+// refused one (error(true)) is closed here, refetched once and reopened after the next wait of WALLS_REOPEN_MS. Returns the function that ends it all.
 function runReopeningStream(p: ReopeningStream): () => void {
   let alive = true;
   let close: (() => void) | null = null;
@@ -332,7 +339,7 @@ function runReopeningStream(p: ReopeningStream): () => void {
       },
       error: (closed) => {
         hadError = true;
-        // The browser is reconnecting on its own and resends Last-Event-ID.
+        // The stream is reopening on its own and resends Last-Event-ID.
         if (!closed) {
           p.setLive("reconnecting");
           return;

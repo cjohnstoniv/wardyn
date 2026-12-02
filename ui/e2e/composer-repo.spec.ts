@@ -6,8 +6,8 @@
 // The AI composer's repository draft (#4435): a new draft's entry offers the repository picker, the files the server
 // fetched wait on screen while the session fetches, and nothing is confirmed until Send files, which names the digest
 // of the preview the person started from. The seeded backend has no assistant provider and no repository to read, so
-// the assistant's reads and writes and the workspace list are answered here. The page reads the session's events by
-// long-poll (no EventSource), the fallback composer-stream.ts uses, so each answer is one JSON page.
+// the assistant's reads and writes and the workspace list are answered here. Each events answer is one JSON page, not
+// an event stream, so the page's stream attempts fail and it reads the events by long-poll, composer-stream.ts's fallback.
 import { test, expect, gotoConsole, navToRoute } from "./fixtures";
 import { ASSISTANT } from "../src/app/components/wardyn/copy/assistant";
 
@@ -20,9 +20,6 @@ const event = (seq: number, kind: string, payload: Record<string, unknown>) => (
 
 test("the composer offers a repository and its build files to confirm before anything is sent", async ({ page }) => {
   const sent: { create: unknown[]; confirm: unknown[] } = { create: [], confirm: [] };
-  await page.addInitScript(() => {
-    (window as unknown as { EventSource?: unknown }).EventSource = undefined;
-  });
   await page.route(/\/api\/v1\/me\/assistant\?/, (route) => route.fulfill({ json: { state: "ready", provider_name: "Org provider", model: "model-name" } }));
   await page.route(/\/api\/v1\/assistant\/preview$/, (route) =>
     route.fulfill({ json: { provider: "Org provider", model: "model-name", sections: [{ label: "Your unit", text: "ceiling: github.com", untrusted: false }], digest: "digest-1", letters: {}, never_sent: [], tools: ["read"] } }),

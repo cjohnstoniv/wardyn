@@ -108,7 +108,7 @@ function frame(runId: string, projection: "security" | "unit"): WallsFrame {
 
 /**
  * Answers every walls call for one run from fixed bodies, and for a unit admin also /me, with the unit their run
- * belongs to. The stream answers a long retry and one frame, so the browser's EventSource waits instead of spinning.
+ * belongs to. The stream answers a long retry and one frame, so the stream waits to reopen instead of spinning.
  */
 export async function mockWalls(page: Page, { projection, runId = WALLS_RUN_ID }: { projection: "security" | "unit"; runId?: string }): Promise<void> {
   await page.route(/\/api\/v1\/walls\/topology(\?|$)/, (route) => route.fulfill({ json: topology(projection) }));

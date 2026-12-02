@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The Walls view's store against a mocked fetch and a fake EventSource: which routes each projection calls, the
+// The Walls view's store against a mocked fetch and a fake live stream: which routes each projection calls, the
 // floors and Retry-After between calls, the stream's reconnect and reopen, the stop after a refused read, the
 // impact queue's cap and the viewer's starting picks.
 
@@ -11,7 +11,7 @@ import * as React from "react";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../../../lib/query-client";
-import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
+import { wallsView, type RunWalls, type WallsCounters, type WallsFrame, type WallsNotice, type WallsRunItem, type WallsStreamHandlers, type WallsTopology, type WallsUnitCounters } from "../../../lib/api/walls-view";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { WALLS_BASE_MS, WALLS_KEYS, beatRing, recordBeat, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
@@ -25,6 +25,7 @@ vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
   useUnitAdminOf: () => who.adminOf,
 }));
 
+// A stand-in for one live stream: the store opens it through wallsView, and the test drives its handlers.
 class FakeSource {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -32,37 +33,46 @@ class FakeSource {
   static all: FakeSource[] = [];
   readyState = FakeSource.CONNECTING;
   closed = false;
-  onopen: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  private handlers = new Map<string, ((m: { data: string }) => void)[]>();
-  constructor(public url: string) {
+  constructor(
+    public url: string,
+    private on: WallsStreamHandlers,
+  ) {
     FakeSource.all.push(this);
-  }
-  addEventListener(kind: string, fn: (m: { data: string }) => void) {
-    this.handlers.set(kind, [...(this.handlers.get(kind) ?? []), fn]);
   }
   close() {
     this.closed = true;
     this.readyState = FakeSource.CLOSED;
   }
-  emit(kind: string, data: unknown) {
+  emit(kind: "frame" | "notice" | "gap", data: unknown) {
     act(() => {
-      for (const fn of this.handlers.get(kind) ?? []) fn({ data: JSON.stringify(data) });
+      if (kind === "frame") this.on.frame(data as WallsFrame);
+      else if (kind === "notice") this.on.notice(data as WallsNotice);
+      else this.on.gap();
     });
   }
   open() {
     act(() => {
       this.readyState = FakeSource.OPEN;
-      this.onopen?.();
+      this.on.open();
     });
   }
   fail(state: number) {
     act(() => {
       this.readyState = state;
-      this.onerror?.();
+      this.on.error(state === FakeSource.CLOSED);
     });
   }
 }
+const stubStreams = () => {
+  vi.spyOn(wallsView, "openRunStream").mockImplementation((id, on) => {
+    const f = new FakeSource(`/api/v1/runs/${encodeURIComponent(id)}/walls/stream`, on);
+    return () => f.close();
+  });
+  vi.spyOn(wallsView, "openOrgStream").mockImplementation((on) => {
+    const f = new FakeSource("/api/v1/walls/stream", on);
+    return () => f.close();
+  });
+};
 
 const RUN = "r1";
 const ROUTE_B = /\/runs\/[^/]+\/walls$/;
@@ -155,7 +165,7 @@ beforeEach(() => {
   respond = defaultRespond;
   who.security = true;
   who.adminOf = [];
-  vi.stubGlobal("EventSource", FakeSource);
+  stubStreams();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
@@ -169,6 +179,7 @@ afterEach(() => {
   queryClient.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const asUnitAdmin = () => {

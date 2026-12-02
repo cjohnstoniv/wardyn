@@ -47,7 +47,6 @@ beforeEach(() => {
   resetEdits();
   seq = 0;
   FakeSource.all = [];
-  vi.stubGlobal("EventSource", FakeSource);
   vi.spyOn(workspaces, "listWorkspaces").mockResolvedValue([]);
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("max-width"), addEventListener() {}, removeEventListener() {} }));

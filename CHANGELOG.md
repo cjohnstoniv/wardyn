@@ -121,6 +121,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardyn governance changes show` names who can approve a pending change that one person decides.
 - The service identity token panel in Settings reads every page of tokens, so an older active token behind newer history can be seen and revoked.
 - A remote runner's create, move import, proxy revive, and proxy stop or end at a policy generation are now judged on the capabilities of the runner session they are sent on, including whether the policy generation is sent. A reconnect, or another replica taking over the runner's session, could replace that session between the check and the send. The call still went to the replacement: an older `wardyn-runnerd` decodes a spec without a proxy setting the run relies on, and a newer one was sent a revive without the generation its predecessor could not read. Such a call is now refused as the runner being offline (an offline stop or end is still queued), and its retry is judged on the new session's own capabilities. Capabilities not yet known for that session are refused as offline too, never as the runner being too old.
+- Walls: when a refresh of the topology fails after an earlier read, the page keeps the last numbers and marks them stale until a refresh succeeds, instead of showing them as the latest 15 minutes.
+- Console: the Walls run and organisation live views, and the composer's live stream, now work on a console signed in with a bearer token.
 
 ### Before you upgrade
 

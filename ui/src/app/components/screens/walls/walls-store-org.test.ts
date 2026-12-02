@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The Walls view's organisation stop against a mocked fetch and a fake EventSource: its merged pages, the floors
+// The Walls view's organisation stop against a mocked fetch and a fake live stream: its merged pages, the floors
 // and Retry-After it shares with the list, its stream, and the scope a unit admin's model is built under.
 
 import * as React from "react";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../../../lib/query-client";
-import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
+import { wallsView, type RunWalls, type WallsCounters, type WallsFrame, type WallsNotice, type WallsRunItem, type WallsStreamHandlers, type WallsTopology, type WallsUnitCounters } from "../../../lib/api/walls-view";
 import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsRun, wallsScope, type WallsRunStore } from "./walls-store";
 import { useWallsOrg, useWallsOrgStream } from "./walls-store";
 import { applyOrgFrame, buildOrgModel } from "./org-model";
@@ -23,6 +23,7 @@ vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
   useUnitAdminOf: () => who.adminOf,
 }));
 
+// A stand-in for one live stream: the store opens it through wallsView, and the test drives its handlers.
 class FakeSource {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -30,37 +31,46 @@ class FakeSource {
   static all: FakeSource[] = [];
   readyState = FakeSource.CONNECTING;
   closed = false;
-  onopen: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  private handlers = new Map<string, ((m: { data: string }) => void)[]>();
-  constructor(public url: string) {
+  constructor(
+    public url: string,
+    private on: WallsStreamHandlers,
+  ) {
     FakeSource.all.push(this);
-  }
-  addEventListener(kind: string, fn: (m: { data: string }) => void) {
-    this.handlers.set(kind, [...(this.handlers.get(kind) ?? []), fn]);
   }
   close() {
     this.closed = true;
     this.readyState = FakeSource.CLOSED;
   }
-  emit(kind: string, data: unknown) {
+  emit(kind: "frame" | "notice" | "gap", data: unknown) {
     act(() => {
-      for (const fn of this.handlers.get(kind) ?? []) fn({ data: JSON.stringify(data) });
+      if (kind === "frame") this.on.frame(data as WallsFrame);
+      else if (kind === "notice") this.on.notice(data as WallsNotice);
+      else this.on.gap();
     });
   }
   open() {
     act(() => {
       this.readyState = FakeSource.OPEN;
-      this.onopen?.();
+      this.on.open();
     });
   }
   fail(state: number) {
     act(() => {
       this.readyState = state;
-      this.onerror?.();
+      this.on.error(state === FakeSource.CLOSED);
     });
   }
 }
+const stubStreams = () => {
+  vi.spyOn(wallsView, "openRunStream").mockImplementation((id, on) => {
+    const f = new FakeSource(`/api/v1/runs/${encodeURIComponent(id)}/walls/stream`, on);
+    return () => f.close();
+  });
+  vi.spyOn(wallsView, "openOrgStream").mockImplementation((on) => {
+    const f = new FakeSource("/api/v1/walls/stream", on);
+    return () => f.close();
+  });
+};
 
 const RUN = "r1";
 const ROUTE_B = /\/runs\/[^/]+\/walls$/;
@@ -153,7 +163,7 @@ beforeEach(() => {
   respond = defaultRespond;
   who.security = true;
   who.adminOf = [];
-  vi.stubGlobal("EventSource", FakeSource);
+  stubStreams();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
@@ -167,6 +177,7 @@ afterEach(() => {
   queryClient.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const asUnitAdmin = () => {
@@ -392,5 +403,49 @@ describe("walls store: the organisation stop", () => {
     expect(count(isTopology)).toBe(1);
     await tick(2_000);
     expect([count(isTopology), result.current.status]).toEqual([2, { kind: "ready" }]);
+  });
+});
+
+describe("walls store: a failed refresh after a read", () => {
+  const failures: [string, () => Response | Promise<Response>][] = [
+    ["a 500", () => json({ error: "broke", reason: "internal" }, 500)],
+    ["a 429", () => limited("5")],
+    ["a network rejection", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ];
+  const both = () => renderHook(() => ({ list: useWallsList(), org: useWallsOrg() }));
+  const allowedOf = (t: WallsTopology | null | undefined) => t?.runs.items[0]?.counters;
+  it.each(failures)("walls store: %s keeps the last numbers and marks them stale; the next good read clears it", async (_name, fail) => {
+    const { result } = both();
+    await tick(0);
+    expect([result.current.list.stale, result.current.org.stale, result.current.list.status]).toEqual([false, false, { kind: "ready" }]);
+    const before = allowedOf(result.current.list.topology);
+    respond = fail;
+    await tick(WALLS_BASE_MS + 1_000);
+    expect(count(isTopology)).toBeGreaterThan(1);
+    expect([result.current.list.stale, result.current.org.stale, result.current.list.status, result.current.org.status]).toEqual([true, true, { kind: "ready" }, { kind: "ready" }]);
+    expect([allowedOf(result.current.list.topology), result.current.org.model === null]).toEqual([before, false]);
+    respond = defaultRespond;
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([result.current.list.stale, result.current.org.stale, result.current.org.error]).toEqual([false, false, null]);
+  });
+  it("walls store: a first read that fails is an error with nothing to keep, so it is not stale", async () => {
+    respond = () => json({ error: "broke", reason: "internal" }, 500);
+    const { result } = both();
+    await tick(0);
+    expect([result.current.list.status.kind, result.current.list.topology, result.current.list.stale]).toEqual(["error", null, false]);
+  });
+  it("walls store: a refused read still hides the rows and is not stale", async () => {
+    const { result } = both();
+    await tick(0);
+    respond = () => json({ error: "no", reason: "forbidden" }, 403);
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([result.current.list.status.kind, result.current.list.topology, result.current.org.model, result.current.list.stale, result.current.org.stale]).toEqual(["error", null, null, false, false]);
+  });
+  it("walls store: an expired snapshot is read again at once and is not marked stale", async () => {
+    const { result } = both();
+    await tick(0);
+    respond = (u) => (isPage(u) ? json({ error: "gone", reason: "walls_snapshot_gone" }, 409) : paged(2)(u));
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([result.current.list.stale, result.current.org.stale]).toEqual([false, false]);
   });
 });

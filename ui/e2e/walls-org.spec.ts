@@ -165,6 +165,31 @@ test.describe("walls: the organisation stop", () => {
     await expect(table(page).locator('tr[data-citadel-row="idle"]').filter({ hasText: `${C.F_IDLE_MACHINES}: ${ORG_RUNNERS.idle.name}` })).toHaveCount(1);
   });
 
+  test("a failed refresh after a read keeps the last numbers and marks them stale until a read succeeds", async ({ page }) => {
+    // The base read repeats on a 30 s interval; the fake clock jumps to it, and time still flows on its own.
+    await page.clock.install();
+    await mockWallsOrg(page, { projection: "security" });
+    let failing = false;
+    await page.route(/\/api\/v1\/walls\/topology(\?|$)/, (route) => (failing ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.fallback()));
+    await gotoConsole(page, "admin");
+    await navToRoute(page, "/admin/walls");
+    await pickQuality(page, V.QUALITY_2D);
+    const buildings = table(page).locator('tr[data-citadel-row="building"]');
+    await expect(buildings).toHaveCount(ORG_BUILDING_LABELS.length);
+    await expect(page.getByText(V.COUNTS_STALE)).toHaveCount(0);
+    const before = await buildings.allTextContents();
+
+    failing = true;
+    await page.clock.fastForward(31_000);
+    await expect(page.getByText(V.COUNTS_STALE)).toBeVisible();
+    expect(await buildings.allTextContents(), "the last numbers stay").toEqual(before);
+
+    failing = false;
+    await page.clock.fastForward(31_000);
+    await expect(page.getByText(V.COUNTS_STALE)).toHaveCount(0);
+    expect(await buildings.allTextContents()).toEqual(before);
+  });
+
   test("the key shows on a first visit, hides on Hide key, and stays hidden after a reload", async ({ page }) => {
     await openOrg(page);
     const key = page.getByTestId("walls-key");
