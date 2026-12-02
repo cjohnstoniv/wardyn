@@ -10,7 +10,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +24,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -186,5 +191,170 @@ func TestRunnerTracing_EndToEnd_PG(t *testing.T) {
 	}
 	if n, m := len(f.traceRows(t, egress.CallEndAction)), f.traceRows(t, "egress.allow"); n != 2 || len(m) != 4 || traceDataOf(t, m[3])["span_id"] != nil {
 		t.Fatalf("after the older runner's row: %d call rows, %d allows; want 2 and 4 with no span id on the last", n, len(m))
+	}
+}
+
+// oldAuthOK is the runner's end of a session whose AUTH_OK reads as an older organisation's: no spool_version.
+type oldAuthOK struct{ runnerwire.Conn }
+
+func (c oldAuthOK) ReadFrame(ctx context.Context) (runnerwire.Frame, error) {
+	fr, err := c.Conn.ReadFrame(ctx)
+	if err != nil || fr.Type != runnerwire.TypeAuthOK {
+		return fr, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(fr.Payload, &m); err != nil {
+		return fr, err
+	}
+	delete(m, "spool_version")
+	fr.Payload, err = json.Marshal(m)
+	return fr, err
+}
+
+// sentEvents is what the runner sent the organisation per run, in order: "spool <seq>" or "exit".
+type sentEvents struct {
+	mu  sync.Mutex
+	got map[uuid.UUID][]string
+}
+
+func (s *sentEvents) see(in bool, fr runnerwire.Frame) {
+	if in || fr.Type != runnerwire.TypeEvent {
+		return
+	}
+	var ev runnerwire.Event
+	if json.Unmarshal(fr.Payload, &ev) != nil || ev.RunID == nil {
+		return
+	}
+	entry := ""
+	switch ev.Kind {
+	case runnerwire.EventSpool:
+		var r struct{ Seq int64 }
+		if json.Unmarshal(ev.Data, &r) != nil {
+			return
+		}
+		entry = fmt.Sprint("spool ", r.Seq)
+	case runnerwire.EventAgentExit:
+		entry = "exit"
+	default:
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.got[*ev.RunID] = append(s.got[*ev.RunID], entry)
+}
+
+func (s *sentEvents) of(id uuid.UUID) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.got[id])
+}
+
+// appendSpool appends logs to run's spool in the runner's state directory, as the run's proxy and runnerd's sink do.
+func (f *runnerLeaseFixture) appendSpool(t *testing.T, run uuid.UUID, logs ...egress.DecisionLog) {
+	t.Helper()
+	sp, err := runnerspool.Open(filepath.Join(f.dir, "spools", run.String()), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	for _, d := range logs {
+		if err := sp.Append(f.ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// runTraceRows is run's stored rows of action, in commit order.
+func runTraceRows(t *testing.T, st store.PG, runID uuid.UUID, action string) []types.AuditEvent {
+	t.Helper()
+	all, err := st.ListAuditEventsAfterSeq(context.Background(), 0, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []types.AuditEvent
+	for _, e := range all {
+		if e.RunID != nil && *e.RunID == runID && e.Action == action {
+			out = append(out, e.AuditEvent)
+		}
+	}
+	return out
+}
+
+// The same scenario on the real runner side: runnerwire's client, the AUTH_OK spool version hook and the offline
+// manager's replay, connected to this server's hub. A traced run's call records replay; a reconnect to an AUTH_OK
+// without spool_version holds that run's version-2 rows, everything after them and its exit, while another run
+// replays and the runner comes ready; a reconnect to a current AUTH_OK sends the held rows, then the exit, once.
+func TestRunnerTracing_ReplayHoldOnTheRunnerSide_PG(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	sent := &sentEvents{got: map[uuid.UUID][]string{}}
+	f.observe = sent.see
+	traced, other := f.localRun(t, 0), f.localRun(t, 0)
+	for _, r := range []*types.AgentRun{&traced, &other} {
+		f.running(t, r, nil)
+		f.placed(t, r)
+	}
+	const span1, span2 = "00f067aa0ba902b7", "b7ad6b7169203331"
+	call := func(run uuid.UUID, span string) []egress.DecisionLog {
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		req := egress.Request{RunID: run, Host: "api.example.test", Port: 443, Method: "GET", Time: at}
+		answered := at
+		return []egress.DecisionLog{{Request: req, Decision: egress.Allow, RuleSource: "policy:allowed", SpanID: span},
+			{Request: req, Decision: egress.CallEnded, RuleSource: "policy:allowed", SpanID: span,
+				Call: &egress.CallEnd{SpanID: span, Context: egress.CallContextRun, StartedAt: at, SentAt: at, AnsweredAt: &answered,
+					EndedAt: at, Status: 200, Ending: egress.CallEndingComplete}}}
+	}
+	plain := func(run uuid.UUID) egress.DecisionLog {
+		return egress.DecisionLog{Request: egress.Request{RunID: run, Host: "api.example.test", Port: 443, Method: "GET",
+			Time: time.Now().UTC().Truncate(time.Microsecond)}, Decision: egress.Allow, RuleSource: "policy:allowed"}
+	}
+
+	// 1. All current: the call record and the allow replay on the connect.
+	f.appendSpool(t, traced.ID, call(traced.ID, span1)...)
+	f.appendSpool(t, other.ID, plain(other.ID))
+	f.wrap = nil
+	f.reconnect(t)
+	if got := sent.of(traced.ID); !slices.Equal(got, []string{"spool 1", "spool 2"}) {
+		t.Fatalf("traced run sent %q, want seq 1 and 2", got)
+	}
+	calls, allows := runTraceRows(t, f.st, traced.ID, egress.CallEndAction), runTraceRows(t, f.st, traced.ID, "egress.allow")
+	if len(calls) != 1 || len(allows) != 1 || traceDataOf(t, allows[0])["span_id"] != span1 ||
+		traceDataOf(t, calls[0])["evidence_source"] != string(types.RunEvidenceRunnerAsserted) {
+		t.Fatalf("stored %d call rows and %d allows, want 1 each with span %s", len(calls), len(allows), span1)
+	}
+
+	// 2. An AUTH_OK without spool_version: the traced run's version-2 rows, the ordinary row after them and its exit
+	// wait on the runner; the other run's new row replays, and the runner comes ready (reconnect checks it).
+	f.appendSpool(t, traced.ID, append(call(traced.ID, span2), plain(traced.ID))...)
+	f.appendSpool(t, other.ID, plain(other.ID))
+	f.sub.exited.Store("fake-"+traced.ID.String(), 0)
+	f.wrap = func(c runnerwire.Conn) runnerwire.Conn { return oldAuthOK{c} }
+	f.reconnect(t)
+	if got := sent.of(traced.ID); !slices.Equal(got, []string{"spool 1", "spool 2"}) {
+		t.Fatalf("held run sent %q, want nothing past seq 2 and no exit", got)
+	}
+	if got := sent.of(other.ID); !slices.Equal(got, []string{"spool 1", "spool 2"}) {
+		t.Fatalf("other run sent %q, want both its rows during the hold", got)
+	}
+	if n, m := len(runTraceRows(t, f.st, traced.ID, egress.CallEndAction)), len(runTraceRows(t, f.st, traced.ID, "egress.allow")); n != 1 || m != 1 {
+		t.Fatalf("the hold stored %d call rows and %d allows, want still 1 each", n, m)
+	}
+
+	// 3. A current AUTH_OK again: the held rows in order, then the exit, each once; a further connect sends nothing.
+	f.wrap = nil
+	f.reconnect(t)
+	f.reconnect(t)
+	want := []string{"spool 1", "spool 2", "spool 3", "spool 4", "spool 5", "exit"}
+	if got := sent.of(traced.ID); !slices.Equal(got, want) {
+		t.Fatalf("traced run sent %q, want %q", got, want)
+	}
+	if got := sent.of(other.ID); !slices.Equal(got, []string{"spool 1", "spool 2"}) {
+		t.Fatalf("other run sent %q after the upgrade, want each row once", got)
+	}
+	calls, allows = runTraceRows(t, f.st, traced.ID, egress.CallEndAction), runTraceRows(t, f.st, traced.ID, "egress.allow")
+	if len(calls) != 2 || len(allows) != 3 {
+		t.Fatalf("after the upgrade: %d call rows and %d allows, want 2 and 3", len(calls), len(allows))
+	}
+	if traceDataOf(t, allows[1])["span_id"] != span2 || traceDataOf(t, allows[2])["span_id"] != nil {
+		t.Fatalf("allows %v / %v, want span %s then none", traceDataOf(t, allows[1]), traceDataOf(t, allows[2]), span2)
 	}
 }

@@ -84,6 +84,8 @@ type runnerProcess struct {
 	// observe, when set before a connect, sees every frame of that session at the runner: in from the org,
 	// or out to it.
 	observe func(in bool, fr runnerwire.Frame)
+	// wrap, when set before a connect, wraps the runner's end of that session's link.
+	wrap func(runnerwire.Conn) runnerwire.Conn
 }
 
 // observedConn is the runner's end of a session, showing each frame to see.
@@ -147,6 +149,8 @@ type stallingSub struct {
 	// onReplace, when set, runs with the config of each proxy replacement before the substrate answers: the
 	// new proxy's first act, taken inside the revive that replaced it.
 	onReplace atomic.Pointer[func(cfg []byte)]
+	// exited holds, by sandbox ref, the exit code AgentStatus reports for an agent that has exited.
+	exited sync.Map
 }
 
 func (s *stallingSub) replaced(cfg []byte) {
@@ -167,6 +171,10 @@ func (s *stallingSub) Status(ctx context.Context, ref string) (runner.Status, er
 }
 
 func (s *stallingSub) AgentStatus(ctx context.Context, ref, execID string) (runner.Status, error) {
+	if code, ok := s.exited.Load(ref); ok {
+		c := code.(int)
+		return runner.Status{State: types.RunStopped, ExitCode: &c}, nil
+	}
 	return s.gone(s.Fake.AgentStatus(ctx, ref, execID))
 }
 
@@ -334,6 +342,7 @@ func runnerProcessFor(t *testing.T, ctx context.Context, st store.PG, srv *Serve
 		},
 		Clock: m.Clock, Pending: m.Pending, StatePages: m.StatePages,
 		BeforeReady: m.BeforeReady, Revoked: m.Revoked, Offline: m.Offline,
+		SpoolVersion: m.SetOrgSpoolVersion, // each connect, before the replay, as wardyn-runnerd wires it
 		Lease: func(ctx context.Context, l runnerwire.Lease) error {
 			f.leaseMu.Lock()
 			f.leaseFrames = append(f.leaseFrames, l)
@@ -397,7 +406,7 @@ func (f *runnerProcess) connectTo(t *testing.T, srv *Server) context.CancelFunc 
 	done := make(chan struct{})
 	var serves sync.WaitGroup // the hub's Serve goroutines this session's dials started
 	id := f.rn.ID
-	observe := f.observe
+	observe, wrap := f.observe, f.wrap
 	client, err := runnerwire.NewClient(runnerwire.ClientConfig{OrgURL: admissionOrgURL, RunnerID: id.String(), PrivateKey: f.key, Hooks: f.hooks,
 		Dial: func(context.Context) (runnerwire.Conn, error) {
 			org, run := runnerwire.Loopback()
@@ -406,10 +415,14 @@ func (f *runnerProcess) connectTo(t *testing.T, srv *Server) context.CancelFunc 
 				defer serves.Done()
 				_ = hub.Serve(ctx, org, id)
 			}()
+			var conn runnerwire.Conn = run
 			if observe != nil {
-				return observedConn{Conn: run, see: observe}, nil
+				conn = observedConn{Conn: run, see: observe}
 			}
-			return run, nil
+			if wrap != nil {
+				conn = wrap(conn)
+			}
+			return conn, nil
 		}})
 	if err != nil {
 		t.Fatal(err)
