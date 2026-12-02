@@ -61,7 +61,23 @@ func (s *Server) sweepRunnerOrphansOnce(ctx context.Context, runnerID uuid.UUID,
 	defer cancel()
 	sweepEnd, _ := sctx.Deadline()
 	var loadErr error
+	// An image check's attempt id labels its objects where a run's id would, and a service check's work row
+	// reserves it until its own reaper releases the row: the reserved attempts are read on the first question,
+	// after the runner listed its candidates, so a check registered by then is already in the ledger.
+	var reserved map[uuid.UUID]bool
+	var reservedRead bool
 	isOrphan := func(runID uuid.UUID) bool {
+		if !reservedRead {
+			live, err := s.cfg.Store.LiveImageCheckAttempts(ctx)
+			if err != nil {
+				loadErr = errors.Join(loadErr, err)
+				return false // an unreadable ledger keeps every candidate; the retry decides
+			}
+			reserved, reservedRead = live, true
+		}
+		if reserved[runID] {
+			return false
+		}
 		run, err := s.cfg.Store.GetRun(ctx, runID)
 		if errors.Is(err, store.ErrNotFound) {
 			return true

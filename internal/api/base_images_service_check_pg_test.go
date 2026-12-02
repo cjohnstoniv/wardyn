@@ -1989,3 +1989,36 @@ func TestPG_ServicePrewrapped_GeneralSweepSparesLedgerAttempts(t *testing.T) {
 		t.Fatalf("isOrphan after the release = %v, want every attempt an orphan again", sw.answers)
 	}
 }
+
+// A runner's reconnect sweep reads the same reservation: an attempt a work row names is no orphan (its base-image row
+// expired or gone), and once the row is released it is one again. A stranger with no row of any kind is an orphan
+// throughout.
+func TestPG_ServicePrewrapped_ReconnectSweepSparesLedgerAttempts(t *testing.T) {
+	e := newCWEnv(t, cwTimes{})
+	expired := e.registerStore(t, 1, cwNS).check.Attempt
+	gone := e.registerStore(t, 2, cwNS).check
+	if _, err := e.pool.Exec(context.Background(), `UPDATE base_images SET check_deadline = clock_timestamp() - interval '1 second' WHERE check_attempt = $1`, expired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(context.Background(), `DELETE FROM base_images WHERE id = $1`, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	stranger := uuid.New()
+	sw := &cwSweepRunner{ctxPrewrapRunner: e.rn, ids: []uuid.UUID{expired, gone.Attempt, stranger}}
+
+	e.srv.sweepRunnerOrphansOnce(context.Background(), uuid.New(), sw, 1)
+	if sw.answers[expired] || sw.answers[gone.Attempt] || !sw.answers[stranger] {
+		t.Fatalf("reconnect isOrphan = %v (expired %s, row gone %s, stranger %s), want the two ledger attempts spared and the stranger an orphan",
+			sw.answers, expired, gone.Attempt, stranger)
+	}
+
+	for _, a := range []uuid.UUID{expired, gone.Attempt} {
+		if err := e.fs.PG.ReleaseServiceImageCheckWork(context.Background(), a); err != nil {
+			t.Fatalf("release %s: %v", a, err)
+		}
+	}
+	e.srv.sweepRunnerOrphansOnce(context.Background(), uuid.New(), sw, 1)
+	if !sw.answers[expired] || !sw.answers[gone.Attempt] || !sw.answers[stranger] {
+		t.Fatalf("reconnect isOrphan after the release = %v, want every attempt an orphan again", sw.answers)
+	}
+}
