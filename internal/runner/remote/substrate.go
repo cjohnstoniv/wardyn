@@ -171,8 +171,10 @@ func (s *Substrate) RunnerID() string { return s.id }
 
 // Caps is the caps the attached session's runner process last advertised, if any: a fresh session clears them
 // (attachCaps). While another replica holds the runner's session, by the holder view, it is that replica's answer
-// (door method caps), kept for peerCapsFor per session; a failed read answers none, so capabilities are never
-// guessed. The holder's read ends after peerLookupTimeout, the bound holderCaps already puts on it.
+// (door method caps) for the session the view names, kept for peerCapsFor per session; a failed read, or a session
+// the view still names after it was replaced, answers none, so capabilities are never guessed. The holder's read ends
+// after peerLookupTimeout, the bound holderCaps already puts on it. A create or a revive does not read it: each is
+// judged on the caps of the session it is sent on (pinnedCaps).
 func (s *Substrate) Caps() (runnerwire.Caps, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), peerLookupTimeout)
 	defer cancel()
@@ -184,7 +186,7 @@ func (s *Substrate) Caps() (runnerwire.Caps, bool) {
 func (s *Substrate) CapsContext(ctx context.Context) (runnerwire.Caps, bool) {
 	if l, ok := s.t.(*Link); ok && !l.HeldHere() {
 		if route, held := l.holder(); held && route.ReplicaID != l.peerTransport().Self() {
-			return s.holderCaps(ctx, l, route)
+			return s.holderCaps(ctx, l.peerTransport(), l.runner, route)
 		}
 	}
 	s.mu.Lock()
@@ -292,13 +294,12 @@ func (s *Substrate) refCallAt(ctx context.Context, method, ref string, gen int, 
 	return s.call(ctx, method, runnerwire.RefArgs{Ref: ref, PolicyGeneration: gen}, result)
 }
 
-// checkVMCaps refuses a VM spec for a runner whose last caps do not offer that kind. A VM is asked of
+// checkVMCaps refuses a VM spec for a runner whose caps c do not offer that kind. A VM is asked of
 // no runner that has not said it starts VMs of that kind: an older one would refuse create_vm anyway,
 // but this refusal names the reason and makes no call.
-func (s *Substrate) checkVMCaps(spec runner.SandboxSpec) error {
-	c, ok := s.Caps()
+func checkVMCaps(c runnerwire.Caps, spec runner.SandboxSpec) error {
 	if spec.MachineKind.IsMacOSVM() {
-		if !ok || c.MacOSVM == nil {
+		if c.MacOSVM == nil {
 			return runnerwire.Refuse("%s", MacOSVMNotOffered("This runner"))
 		}
 		if len(spec.Mounts) > 0 && !c.MacOSVM.Folders {
@@ -308,12 +309,12 @@ func (s *Substrate) checkVMCaps(spec runner.SandboxSpec) error {
 	}
 	// A Windows VM has its own caps, and nothing to share into the guest (the runner refuses a mount).
 	if spec.MachineKind == types.MachineWindowsVM {
-		if !ok || c.WindowsVM == nil {
+		if c.WindowsVM == nil {
 			return runnerwire.Refuse("this runner does not offer Windows VM sandboxes: it is older than 0.11, or its operator has not turned them on")
 		}
 		return nil
 	}
-	if !ok || c.LinuxVM == nil {
+	if c.LinuxVM == nil {
 		return runnerwire.Refuse("this runner does not offer Linux VM sandboxes: it is older than 0.10, or its operator has not turned them on")
 	}
 	// Nor a VM that carries a folder of a runner that cannot share one into the guest.
@@ -334,20 +335,21 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 			return runner.Sandbox{}, err
 		}
 	}
-	if err := s.checkClass(ctx, spec.ConfinementClass); err != nil {
+	// Every check below reads the caps of the one session the create is sent on.
+	sess, c, err := s.pinCaps(ctx)
+	if err != nil {
 		return runner.Sandbox{}, err
 	}
-	if len(spec.Containers) > 0 {
-		if c, ok := s.Caps(); !ok || !c.Support.ExtraContainers {
-			return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
-		}
+	if err := s.offersClass(c.Support, spec.ConfinementClass); err != nil {
+		return runner.Sandbox{}, err
 	}
-	if spec.GateAgent {
-		if c, ok := s.Caps(); !ok || !c.Support.GatedStart {
-			return runner.Sandbox{}, runner.ErrGatedStartUnsupported
-		}
+	if len(spec.Containers) > 0 && !c.Support.ExtraContainers {
+		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
 	}
-	if err := s.checkProxySettings(spec.ProxyConfig); err != nil {
+	if spec.GateAgent && !c.Support.GatedStart {
+		return runner.Sandbox{}, runner.ErrGatedStartUnsupported
+	}
+	if err := CheckProxySettings(c, spec.ProxyConfig); err != nil {
 		return runner.Sandbox{}, err
 	}
 	args := runnerwire.CreateSandboxArgs{Spec: spec, ExecOutput: spec.ExecOutput != nil}
@@ -359,7 +361,7 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		method = runnerwire.MethodCreateGated
 	}
 	if spec.MachineKind.IsVM() {
-		if err := s.checkVMCaps(spec); err != nil {
+		if err := checkVMCaps(c, spec); err != nil {
 			return runner.Sandbox{}, err
 		}
 		if spec.GateAgent {
@@ -376,8 +378,11 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		}
 		s.mu.Unlock()
 	}
+	if judgedSendHook != nil {
+		judgedSendHook()
+	}
 	var res runnerwire.CreateSandboxResult
-	err := s.call(ctx, method, args, &res, runnerwire.WithEvents(func(ev runnerwire.Event) {
+	err = sess.Call(ctx, method, args, &res, runnerwire.WithEvents(func(ev runnerwire.Event) {
 		var w runnerwire.Waiting
 		if ev.Kind == runnerwire.EventWaiting && json.Unmarshal(ev.Data, &w) == nil {
 			spec.NotifyWaiting(w.Detail)
@@ -427,13 +432,16 @@ func (s *Substrate) checkClass(ctx context.Context, class types.ConfinementClass
 	if err != nil {
 		return err
 	}
+	return s.offersClass(cs, class)
+}
+
+// offersClass refuses a class cs does not advertise.
+func (s *Substrate) offersClass(cs substrate.ClassSupport, class types.ConfinementClass) error {
 	if class == "" {
 		class = types.CC1
 	}
-	for _, c := range cs.Classes {
-		if c == class {
-			return nil
-		}
+	if slices.Contains(cs.Classes, class) {
+		return nil
 	}
 	return fmt.Errorf("remote: %s does not advertise class %q", s.Name(), class)
 }
@@ -471,12 +479,6 @@ func CheckProxySettings(c runnerwire.Caps, pc runner.ProxyConfig) error {
 		}
 	}
 	return nil
-}
-
-// checkProxySettings is CheckProxySettings against this runner's current caps, before anything is sent.
-func (s *Substrate) checkProxySettings(pc runner.ProxyConfig) error {
-	c, _ := s.Caps()
-	return CheckProxySettings(c, pc)
 }
 
 // LocalModelPortError refuses a CreateSandbox whose laptop local model is on a port the person has not
@@ -751,11 +753,20 @@ func (s *Substrate) replaceProxyAt(ctx context.Context, ref string, cfgJSON []by
 	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
 		return "", fmt.Errorf("remote: read the revived proxy config: %w", err)
 	}
-	if err := s.checkProxySettings(runner.ProxySettingsOf(cfg)); err != nil {
+	// Judged on the caps of the session it is sent on, as a create is (pinnedCaps); none known names no setting.
+	sess, err := s.pin(ctx)
+	if err != nil {
 		return "", err
 	}
+	c, _ := s.pinnedCaps(ctx, sess)
+	if err := CheckProxySettings(c, runner.ProxySettingsOf(cfg)); err != nil {
+		return "", err
+	}
+	if judgedSendHook != nil {
+		judgedSendHook()
+	}
 	var res runnerwire.ReplaceProxyResult
-	err := s.call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
+	err = sess.Call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
 	return res.ConfigSHA256, err
 }
 

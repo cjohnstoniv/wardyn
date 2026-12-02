@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A remote runner's create or proxy revive is now judged on the capabilities of the runner session it is sent on. A reconnect, or another replica taking over the runner's session, could replace that session between the check and the send, and the spec still went to the replacement, which an older `wardyn-runnerd` decodes without a proxy setting the run relies on. Such a create or revive is now refused as the runner being offline, and its retry is judged on the new session's own capabilities.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

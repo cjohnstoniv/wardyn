@@ -349,8 +349,14 @@ func peerSend(ctx context.Context, p *runnerwire.Peer, method string, args, resu
 // call is one unpinned call through the holder: the holder row is read at this call, and the WebSocket lives for
 // this call only.
 func (pt *PeerTransport) call(ctx context.Context, runnerID uuid.UUID, method string, args, result any, opts ...runnerwire.CallOption) error {
+	return pt.callSession(ctx, runnerID, uuid.Nil, method, args, result, opts...)
+}
+
+// callSession is call refused errOffline unless the holder row read at this call names session (uuid.Nil names any).
+// The door then serves only that session, so the answer is never its replacement's.
+func (pt *PeerTransport) callSession(ctx context.Context, runnerID, session uuid.UUID, method string, args, result any, opts ...runnerwire.CallOption) error {
 	route, ok := pt.route(ctx, runnerID)
-	if !ok {
+	if !ok || (session != uuid.Nil && route.SessionID != session) {
 		return errOffline
 	}
 	p, err := pt.open(ctx, runnerID, route, method, uuid.Nil)
