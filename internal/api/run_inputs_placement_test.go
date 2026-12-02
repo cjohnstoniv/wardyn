@@ -43,6 +43,24 @@ func TestPlacementDemand_InputsKeepOnlyStagingTargets(t *testing.T) {
 	}
 }
 
+// A target whose runtime for the requested class is exec-less (krun) is not eligible for a run with inputs, whatever it
+// advertises, while a class of its that has an exec still is.
+func TestPlacementDemand_InputsSkipExecLessClass(t *testing.T) {
+	krun := target("krun", false, true, 1000, 1024, types.CC1, types.CC3)
+	krun.facts.StagesInputs = true
+	krun.facts.ExecLessClasses = []types.ConfinementClass{types.CC3}
+	d := demand(types.CC3, types.CC3, 0, 0)
+	d.inputs = true
+	if got, reason := eligibleTargets([]poolTarget{krun}, d); len(got) != 0 || reason != placement.ReasonPlacementCapability {
+		t.Errorf("CC3 on an exec-less runtime: eligible %v (%q), want none with placement_capability", ids(got), reason)
+	}
+	d = demand(types.CC1, types.CC1, 0, 0)
+	d.inputs = true
+	if got, _ := eligibleTargets([]poolTarget{krun}, d); len(got) != 1 {
+		t.Errorf("CC1 on the same target: eligible %v, want it", ids(got))
+	}
+}
+
 func TestRunnerExecution_StageInputsRidesOnlyTheExecGeneration(t *testing.T) {
 	e := runnerExecution{operation: "exec"}
 	if got := e.stageInputs(); got.operation != "stage_inputs" {

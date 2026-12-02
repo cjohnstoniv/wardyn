@@ -36,6 +36,7 @@ const (
 	runInputsOffMsg       = "Run inputs are off: an admin turns on features.run_inputs in the site config"
 	runInputsDelegatedMsg = "A portal's delegated token cannot give a run inputs"
 	runInputsUnsupported  = "Inputs reach a background run's task in a container sandbox"
+	runInputsExecLessMsg  = "Inputs need a sandbox runtime that can run a command beside the task, and this one cannot (krun)"
 	runInputsSubstrateMsg = "Inputs need a Docker or Kubernetes sandbox, and this server's sandboxes are neither: pass the data another way"
 	runInputsUnavailMsg   = "An input is not yours, is already used by a run, or has expired; upload it again"
 )
@@ -84,20 +85,19 @@ func (s *Server) substrateStagesInputs(ctx context.Context, executor string, cla
 	return err == nil && runner.SubstrateStagesInputs(name)
 }
 
-// refStagesInputs reports whether the sandbox ref, as created, is on the substrate the run was placed on and that
-// substrate stages inputs. Staging runs only on this answer, so a capability change between the pre-claim screen and
-// the create, which can route the run elsewhere, ends the run before anything is staged into a container the task
-// will not run in: a reroute refuses, even to another substrate that stages. A ref no substrate holds refuses too.
+// refStagesInputs reports whether the sandbox ref, as created, is on the substrate the run was placed on before it was
+// claimed (run.InputSubstrate, which runInputsPlaceable carried here) and that substrate stages inputs. The expected
+// name is never read again after the create, so a resolver that changed with the create cannot agree with itself: any
+// reroute refuses, even to another substrate that stages. A run with no carried name, and a ref no substrate holds,
+// refuse too.
 func (s *Server) refStagesInputs(ctx context.Context, run types.AgentRun, ref string) bool {
-	if s.cfg.Runner == nil {
-		return false
-	}
-	want, err := s.substrateName(ctx, run.RunnerPoolExecutor, run.ConfinementClass)
-	if err != nil || !runner.SubstrateStagesInputs(want) {
+	want := run.InputSubstrate
+	if s.cfg.Runner == nil || !runner.SubstrateStagesInputs(want) {
 		return false
 	}
 	got := s.cfg.Runner.Name()
 	if n, ok := s.cfg.Runner.(refSubstrateNamer); ok {
+		var err error
 		if got, err = n.SubstrateNameOfRef(ctx, ref); err != nil {
 			return false
 		}
@@ -221,6 +221,11 @@ func (s *Server) runInputsRefusal(ctx context.Context, req createRunRequest, run
 	}
 	if refusal := s.runInputsPlacementRefusal(ctx, run.ConfinementClass, place); refusal != nil {
 		return refusal
+	}
+	// A run placed on one local substrate or one runner is judged here on its runtime: an exec-less one (krun) has no
+	// exec to stage through, and a lookup that cannot say refuses. A pool's candidates were judged in placement.
+	if !place.pooled && s.inputsExecLess(ctx, run) {
+		return runError(http.StatusUnprocessableEntity, reasonRunInputUnsupported, runInputsExecLessMsg)
 	}
 	ris, ok := s.runInputStore()
 	if !ok {

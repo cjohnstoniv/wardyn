@@ -2298,6 +2298,19 @@ jobs:
           trap 'kill "$vm" 2>/dev/null || true' EXIT
           make test-conformance-docker
         # No continue-on-error: a real conformance failure must block the build.
+      # Run inputs through a registered Docker runner: a development build and a custom registry are each refused at
+      # create. make test-conformance-docker runs this test too; this step requires its PASS lines, since a skip exits 0.
+      # The positive case needs the candidate's published proxy image and runs in the candidate nightly.
+      - name: Run inputs are refused on a development build and a custom proxy registry (docker)
+        env:
+          WARDYN_TEST_DOCKER: "1"
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        run: |
+          set -euo pipefail
+          go test -tags docker -count=1 -v -run '^TestRunInputsDockerThroughRemote$' ./test/conformance/ | tee run-inputs.log
+          grep -q -- '^    --- PASS: TestRunInputsDockerThroughRemote/refused:_a_development_build ' run-inputs.log
+          grep -q -- '^    --- PASS: TestRunInputsDockerThroughRemote/refused:_a_custom_registry_with_the_candidate_tag ' run-inputs.log
+          grep -q -- '^    --- PASS: TestRunInputsDockerThroughRemote/refused_by_the_runner' run-inputs.log
       - name: Upload conformance-docker test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

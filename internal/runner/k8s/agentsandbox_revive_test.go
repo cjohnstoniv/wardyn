@@ -178,6 +178,30 @@ func TestReplaceProxyNoServiceIsUnsupported(t *testing.T) {
 	}
 }
 
+// A replacement of a run that serves inputs is refused before any write when the image this runner's sidecars start on
+// is not one known to serve them: no Secret, no endpoint change, no pod delete. A config without inputs is not refused.
+func TestReplaceProxy_RunInputsImageCheckedBeforeAnyWrite(t *testing.T) {
+	ok := true
+	d, cs, dyn := keepRig(t, Config{AgentSandboxKeep: true, RunnerID: "runner-1", RunInputsProxyOK: func(string) bool { return ok }})
+	sb, err := d.CreateSandbox(context.Background(), keptSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	k := &keepDriver{Driver: d}
+	ok = false // the runner followed its organisation to an image that cannot serve inputs
+	order := writesInOrder(cs, dyn)
+	withInputs := []byte(`{"control_plane_url":"http://wardynd:8080","run_inputs":true}`)
+	if err := k.ReplaceProxy(context.Background(), sb.Ref, withInputs); !errors.Is(err, errRunInputsProxyImage) {
+		t.Fatalf("ReplaceProxy = %v, want errRunInputsProxyImage", err)
+	}
+	if len(*order) != 0 {
+		t.Errorf("writes = %v, want none: the working proxy was touched", *order)
+	}
+	if err := k.ReplaceProxy(context.Background(), sb.Ref, replaceCfg); errors.Is(err, errRunInputsProxyImage) {
+		t.Errorf("a config without inputs was refused by the inputs image check: %v", err)
+	}
+}
+
 // A server run that is not kept has its own Service like every server run, and is still no run a replace may touch: it
 // answers revive_unsupported and nothing is written, so its proxy pod, and with it the agent, stays.
 func TestReplaceProxyRefusesANotKeptRunWithItsService(t *testing.T) {

@@ -761,7 +761,13 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	if agent.Container.Config != nil {
 		agentLabels = agent.Container.Config.Labels
 	}
-	if err := d.ensureImage(ctx, d.proxyImage(), "", func() {}); err != nil {
+	// A config that serves run inputs fixes its image here, before anything is removed, and starts on that exact
+	// string: an image the runner followed to since cannot cost the running proxy.
+	fixed, err := d.fixProxyImage(proxyConfigRunInputs(cfgJSON))
+	if err != nil {
+		return "", err
+	}
+	if err := d.ensureImage(ctx, cmpOr(fixed, d.proxyImage), "", func() {}); err != nil {
 		return "", err
 	}
 	// Not ErrProxyReplaceFailed either: nothing is removed yet, so the revive keeps the running proxy.
@@ -769,6 +775,7 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	if err != nil {
 		return "", fmt.Errorf("docker: replace proxy: %w", err)
 	}
+	prep.image = fixed
 	if err := d.removeProxyForReplace(ctx, id, gen); err != nil {
 		return "", err
 	}

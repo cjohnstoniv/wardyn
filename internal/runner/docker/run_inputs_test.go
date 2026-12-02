@@ -7,6 +7,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -134,6 +135,59 @@ func TestCreateSandbox_RunInputsRechecksImageAndUsesIt(t *testing.T) {
 		f.images["busybox:latest"] = true
 		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", RunInputsProxyOK: func(string) bool { return false }})
 		if _, err := d.CreateSandbox(context.Background(), testSpec()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A replacement of a run that serves inputs checks the effective image before it removes anything: an image the
+// runner followed to since is refused with the working proxy still there, and the replacement starts on the exact
+// string it checked. A config without inputs is never refused by it.
+func TestReplaceProxyHashedAt_RunInputsChecksImageBeforeRemoval(t *testing.T) {
+	cfgWith := func(t *testing.T, inputs bool) []byte {
+		t.Helper()
+		pc := testSpec().ProxyConfig
+		pc.RunToken, pc.RunInputs = "fresh", inputs
+		cfg, err := runner.BuildProxyConfig(testSpec().RunID, pc, runner.ProxyListenPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	setup := func(t *testing.T, ok func(string) bool) (*fakeDocker, *Driver, runner.Sandbox) {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", RunInputsProxyOK: ok})
+		sb, err := d.CreateSandbox(context.Background(), testSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, d, sb
+	}
+	t.Run("an incompatible followed image never removes the proxy", func(t *testing.T) {
+		f, d, sb := setup(t, func(img string) bool { return img == "wardyn-proxy:dev" })
+		d.SetProxyImage("mirror.example/wardyn-proxy:dev")
+		old := f.containers[proxyContainerName(testSpec().RunID)]
+		_, err := d.ReplaceProxyHashedAt(context.Background(), sb.Ref, cfgWith(t, true), 3)
+		if err == nil || !strings.Contains(err.Error(), "proxy image cannot serve run inputs") || errors.Is(err, runner.ErrProxyReplaceFailed) {
+			t.Fatalf("replace = %v, want the refusal, not a replace failure", err)
+		}
+		if now := f.containers[proxyContainerName(testSpec().RunID)]; now != old || now.removed {
+			t.Error("the refused replacement removed the working proxy")
+		}
+	})
+	t.Run("a compatible image starts on the checked string", func(t *testing.T) {
+		f, d, sb := setup(t, func(img string) bool { return img == "wardyn-proxy:dev" })
+		if _, err := d.ReplaceProxyHashedAt(context.Background(), sb.Ref, cfgWith(t, true), 3); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.containers[proxyContainerName(testSpec().RunID)].cfg.Image; got != "wardyn-proxy:dev" {
+			t.Errorf("the replacement ran %q", got)
+		}
+	})
+	t.Run("a config without inputs is not refused by it", func(t *testing.T) {
+		_, d, sb := setup(t, func(string) bool { return false })
+		if _, err := d.ReplaceProxyHashedAt(context.Background(), sb.Ref, cfgWith(t, false), 3); err != nil {
 			t.Fatal(err)
 		}
 	})

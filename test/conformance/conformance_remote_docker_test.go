@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,6 +134,20 @@ type remoteCapabilityView struct{ substrate.Substrate }
 func (remoteCapabilityView) Name() string { return "bound-runner-capabilities" }
 
 func remoteDockerRunner(t *testing.T, local substrate.Substrate, realWire bool) *boundRemoteRunner {
+	return remoteDockerRunnerInputs(t, local, realWire, nil)
+}
+
+// runInputsFixture makes the fixture runner offer run inputs as wardyn-runnerd does: stage_inputs and the run_inputs
+// proxy setting together, and only when advertise says the sidecar image is the canonical one. runID is the run the
+// runner's lease binds, which a staging call names.
+type runInputsFixture struct {
+	advertise bool
+	runID     uuid.UUID
+}
+
+// remoteDockerRunnerInputs is remoteDockerRunner with run inputs on, when in is set. Without it the runner does not
+// support them, as the conformance suite's own runs expect.
+func remoteDockerRunnerInputs(t *testing.T, local substrate.Substrate, realWire bool, in *runInputsFixture) *boundRemoteRunner {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -169,6 +184,7 @@ func remoteDockerRunner(t *testing.T, local substrate.Substrate, realWire bool) 
 			return runnerwire.ExecutionResult{}, runnerwire.Refuse("execution recovery requires lifecycle adapter")
 		},
 		Streams: streams.Call, Output: streams.Output, BindOutput: streams.BindOutput, ForgetOutput: streams.ForgetOutput,
+		CheckStageInputs: stageInputsCheck(in),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +235,14 @@ func remoteDockerRunner(t *testing.T, local substrate.Substrate, realWire bool) 
 				return err
 			}
 			// Every run proxy setting this build carries, as wardyn-runnerd's Docker caps name them.
-			data, err := runnerwire.Marshal(runnerwire.Caps{Support: cs, Version: "conformance", ProxySettings: runnerwire.ProxySettings})
+			caps := runnerwire.Caps{Support: cs, Version: "conformance", ProxySettings: runnerwire.ProxySettings}
+			if in != nil {
+				caps.StageInputs = dispatch.StagesInputs() && in.advertise
+				if !in.advertise {
+					caps.ProxySettings = slices.DeleteFunc(slices.Clone(caps.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingRunInputs })
+				}
+			}
+			data, err := runnerwire.Marshal(caps)
 			if err != nil {
 				return err
 			}
@@ -257,4 +280,13 @@ func remoteDockerRunner(t *testing.T, local substrate.Substrate, realWire bool) 
 		}
 	}
 	return &boundRemoteRunner{Orchestrator: orchestrator.New(sub), id: row.ID.String(), caps: orchestrator.New(remoteCapabilityView{sub})}
+}
+
+// stageInputsCheck is the fixture's lease binding: it admits a staging call and names the one run the lease holds. nil
+// (no run inputs) leaves the runner unable to stage, as before.
+func stageInputsCheck(in *runInputsFixture) func(context.Context, string, uuid.UUID) (uuid.UUID, error) {
+	if in == nil {
+		return nil
+	}
+	return func(context.Context, string, uuid.UUID) (uuid.UUID, error) { return in.runID, nil }
 }
