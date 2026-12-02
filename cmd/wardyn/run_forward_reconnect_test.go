@@ -408,6 +408,9 @@ func lastEnv(env []string, key string) string {
 
 func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	shrinkForwardTiming(t)
+	// This test checks each attempt's ticket and readiness token, not the timing: a minted ticket and a readiness
+	// notice that take longer than the shrunk startup bound on a busy race runner must not end the loop.
+	forwardStartup, forwardGiveUp = time.Second, 2*time.Second
 	conflictingSSHConfig(t, homeWithKey(t, false))
 	knowsFork(t, true)
 	hk := newTestHostKey(t)
