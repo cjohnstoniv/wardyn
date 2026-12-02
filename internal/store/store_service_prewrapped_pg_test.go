@@ -442,7 +442,8 @@ func TestPG_RegisterServicePrewrapped_ConcurrentSameImageWritesNothing(t *testin
 	e := newSPW(t)
 	image := e.image()
 	upsertID := uuid.New()
-	tx, err := e.pool.Begin(e.ctx)
+	// The inserting transaction holds a connection outside the pool, so the poll below is not a nested acquire.
+	tx, err := outsideConn(t, e.pool).Begin(e.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
