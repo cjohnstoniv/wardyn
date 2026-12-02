@@ -81,6 +81,70 @@ func TestPG_ModelUsageStoresOnlyTheTemplate(t *testing.T) {
 	}
 }
 
+// A counted or partial row that names unknown_shape contradicts the pair the proxy writes: it is stored as sent
+// with no template, on the direct post and on the runner's replay, never refused, and the ordinary uncounted
+// unknown_shape row beside it keeps its template. The read counts the unknown_shape row only.
+func TestPG_ModelUsageTemplateNeedsTheUncountedStateAndReason(t *testing.T) {
+	pool, st, rn, run, row := spoolPGFixture(t)
+	ctx := context.Background()
+	for _, state := range []string{"counted", "partial"} {
+		u := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: templateHost, Model: "m", State: state, Reason: "unknown_shape", Input: 1}
+		if _, err := st.InsertModelUsage(ctx, run.ID, u, "/wardyn/llm/anthropic/prod-key-abc/infer", time.Now(), ""); err != nil {
+			t.Fatalf("direct %s: %v", state, err)
+		}
+	}
+	replayed := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: templateHost, Model: "m", State: "counted", Reason: "unknown_shape", Input: 1}
+	row.Decision.RuleSource = "llm:usage"
+	row.Decision.Usage = &replayed
+	row.Decision.Request.Path = "/wardyn/llm/anthropic/prod-key-abc/infer"
+	row.Decision.Request.Time = time.Now().UTC().Truncate(time.Microsecond)
+	row = rehashSpoolRow(t, row)
+	if first, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest); err != nil || !first {
+		t.Fatalf("replay: %v %v", first, err)
+	}
+	control := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: templateHost, Model: "m", State: "uncounted", Reason: "unknown_shape"}
+	if _, err := st.InsertModelUsage(ctx, run.ID, control, "/wardyn/llm/anthropic/prod-key-abc/infer", time.Now(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedTemplates(t, pool, run.ID), map[string]int{"": 3, "/wardyn/llm/anthropic/{id}/infer": 1}; !maps.Equal(got, want) {
+		t.Fatalf("stored templates %v, want %v", got, want)
+	}
+	sum, err := st.RunModelUsage(ctx, run.ID)
+	if err != nil || len(sum.Groups) != 1 {
+		t.Fatalf("summary %+v %v", sum, err)
+	}
+	if got, want := sum.Groups[0].UncountedURLTemplates, map[string]int64{"/wardyn/llm/anthropic/{id}/infer": 1}; !maps.Equal(got, want) {
+		t.Fatalf("templates %v, want %v", got, want)
+	}
+}
+
+// Each model line of one run gets only its own reasons and templates, however many lines there are.
+func TestPG_RunModelUsageLinesStayIsolated(t *testing.T) {
+	pool, st, _, run, _ := spoolPGFixture(t)
+	ctx := context.Background()
+	for i := range 30 {
+		for j := 0; j <= i%3; j++ {
+			if _, err := pool.Exec(ctx, `INSERT INTO run_model_usage
+				(call_id, run_id, at, vendor, host, model, state, reason, url_template)
+				VALUES ($1,$2,now(),'anthropic',$3,$4,'uncounted','unknown_shape',$5)`,
+				uuid.New(), run.ID, templateHost, fmt.Sprintf("m-%02d", i), fmt.Sprintf("/t%02d/{id}", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sum, err := st.RunModelUsage(ctx, run.ID)
+	if err != nil || len(sum.Groups) != 30 {
+		t.Fatalf("summary %d groups, %v", len(sum.Groups), err)
+	}
+	for i, g := range sum.Groups {
+		n := int64(i%3 + 1)
+		wantT := map[string]int64{fmt.Sprintf("/t%02d/{id}", i): n}
+		if g.Model != fmt.Sprintf("m-%02d", i) || !maps.Equal(g.UncountedURLTemplates, wantT) || g.UncountedReasons["unknown_shape"] != n {
+			t.Fatalf("line %s: templates %v reasons %v, want %v and %d", g.Model, g.UncountedURLTemplates, g.UncountedReasons, wantT, n)
+		}
+	}
+}
+
 // A model line returns its 20 most called templates, ties by template ascending, and the rest as "other"; the
 // map sums to the line's unknown_shape count.
 func TestPG_RunModelUsageTemplatesBounded(t *testing.T) {

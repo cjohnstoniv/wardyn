@@ -110,11 +110,13 @@ func ValidModelUsage(u egress.ModelUsage) bool {
 	return u.CallID != uuid.Nil && u.Input >= 0 && u.Output >= 0 && u.CacheRead >= 0 && u.CacheWrite >= 0 && u.Reasoning >= 0
 }
 
-// usageURLTemplate is the url_template a row stores: the request path as a url.template for an unknown_shape row,
-// "" for every other. The control plane templates every row it stores, so a row from an older or a forged proxy
-// keeps no raw path.
+// usageURLTemplate is the url_template a row stores: the request path as a url.template for an uncounted
+// unknown_shape row, "" for every other. The control plane templates every row it stores, so a row from an older
+// or a forged proxy keeps no raw path. A counted or partial row that names unknown_shape contradicts the pair
+// the proxy writes; it is stored as sent, with no template, and never refused: a refusal would stop a runner's
+// spool replay on one row. The read counts only uncounted rows (unknownShapeTemplatesSQL), so it adds nothing.
 func usageURLTemplate(u egress.ModelUsage, requestPath string) string {
-	if u.Reason != string(modelusage.ReasonUnknownShape) {
+	if u.State != string(modelusage.StateUncounted) || u.Reason != string(modelusage.ReasonUnknownShape) {
 		return ""
 	}
 	return modelusage.URLTemplate(requestPath)
@@ -259,16 +261,20 @@ func foldGroupCounts(ctx context.Context, tx pgx.Tx, out *ModelUsageSummary, que
 		return err
 	}
 	defer rows.Close()
+	// The loaded groups are keyed once, so each returned row is one lookup, not a scan of every group.
+	type line struct{ vendor, host, model string }
+	at := make(map[line]int, len(out.Groups))
+	for i, g := range out.Groups {
+		at[line{g.Vendor, g.Host, g.Model}] = i
+	}
 	for rows.Next() {
 		var vendor, host, model, key string
 		var n int64
 		if err := rows.Scan(&vendor, &host, &model, &key, &n); err != nil {
 			return err
 		}
-		for i := range out.Groups {
-			if g := &out.Groups[i]; g.Vendor == vendor && g.Host == host && g.Model == model {
-				fold(g, key, n)
-			}
+		if i, ok := at[line{vendor, host, model}]; ok {
+			fold(&out.Groups[i], key, n)
 		}
 	}
 	return rows.Err()

@@ -226,3 +226,48 @@ func TestUsageTargetAtAdmission_GatewayPrefix(t *testing.T) {
 		t.Fatalf("target = %q %d %q %v", host, port, path, brokered)
 	}
 }
+
+// The exclusion reads the path as it is forwarded: a literal ? in a segment is a path byte, not the start of a
+// query, whether the call is judged at admission (from the request's decoded path) or at the answer, and the
+// stored template and the count agree with it. A real query beside it is never part of the path.
+func TestUsagePlan_LiteralDelimiterInASegmentIsPathNotQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, decoded string
+		want                  usageKind
+		template              string
+	}{
+		{"a files route behind an escaped ? is still a file route", llmAnthropicPrefix + "deployments/a%3Fb/files?x=1", "/deployments/a?b/files", usageNone, ""},
+		{"a segment that only starts with files is billable", llmAnthropicPrefix + "v1/files%3F/infer?x=1", "/v1/files?/infer", usageUnparsed, "/wardyn/llm/anthropic/v1/{id}/infer"},
+		{"a # in a segment is a path byte too", llmAnthropicPrefix + "v1/files%23/infer?x=1", "/v1/files#/infer", usageUnparsed, "/wardyn/llm/anthropic/v1/{id}/infer"},
+		{"the ordinary billable control", llmAnthropicPrefix + "deployments/dep/infer?x=1", "/deployments/dep/infer", usageUnparsed, "/wardyn/llm/anthropic/deployments/{id}/infer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, buf := unparsedMeterProxy()
+			r := withRouteShape(httptest.NewRequest(http.MethodPost, tc.target, nil), shapeAnthropic)
+			host, port, path, brokered := p.usageTargetAtAdmission(r, "", 0)
+			if path != tc.decoded {
+				t.Fatalf("admission path = %q, want %q", path, tc.decoded)
+			}
+			if _, _, atAdmission := p.usagePlan(r, host, port, path, brokered); atAdmission != tc.want {
+				t.Errorf("admission kind = %v, want %v", atAdmission, tc.want)
+			}
+			resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`))}
+			p.meterUsage(r, host, port, path, brokered, resp, "")
+			rows := usageRows(t, buf)
+			if tc.want == usageNone {
+				if len(rows) != 0 {
+					t.Fatalf("%d rows for a file route, want none: %s", len(rows), buf.String())
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Request.Path != tc.template {
+				t.Fatalf("rows = %d, template %q, want 1 row at %q: %s", len(rows), func() string {
+					if len(rows) > 0 {
+						return rows[0].Request.Path
+					}
+					return ""
+				}(), tc.template, buf.String())
+			}
+		})
+	}
+}

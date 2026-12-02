@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -111,7 +112,9 @@ func (p *Proxy) usagePlan(r *http.Request, host string, port int, upstreamPath s
 	if shape, pathModel, ok := modelusage.Classify(r.URL.EscapedPath()); ok {
 		return shape, pathModel, usageParsed
 	}
-	if brokered && !modelusage.NotBilledPerCall(upstreamPath) {
+	// The classifier reads the escaped form of the path as forwarded: upstreamPath is decoded, so a literal ? or #
+	// in a segment would otherwise read as the start of a query and cut the path short.
+	if brokered && !modelusage.NotBilledPerCall((&url.URL{Path: upstreamPath}).EscapedPath()) {
 		return "", "", usageUnparsed
 	}
 	return "", "", usageNone
