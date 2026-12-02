@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -155,7 +156,7 @@ func TestWriteFileRefusesALinkedAncestorAndWritesAnOrdinaryPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{Root: root}
-	if err := s.writeFile(File{Path: "/etc/codex/requirements.toml", Mode: 0o644, Content: []byte("x")}); !errors.Is(err, ErrUnsafeParent) {
+	if err := s.writeFile(File{Path: "/etc/managed/requirements.toml", Mode: 0o644, Content: []byte("x")}); !errors.Is(err, ErrUnsafeParent) {
 		t.Fatalf("writeFile through a linked /etc = %v, want ErrUnsafeParent", err)
 	}
 	if names := entries(t, victim); len(names) != 0 {
@@ -177,5 +178,17 @@ func TestWriteFileRefusesALinkedAncestorAndWritesAnOrdinaryPath(t *testing.T) {
 	}
 	if fi, _ := os.Stat(filepath.Dir(p)); fi.Mode() != os.ModeDir|0o755 {
 		t.Errorf("a made parent = %v, want 0755", fi.Mode())
+	}
+}
+
+func TestWriteFileChecksTheCeilingChainInTheFixtureRoot(t *testing.T) {
+	root := t.TempDir() // the test user's, so not root's: the host's own /etc is not what is read
+	s := &Server{Root: root}
+	err := s.writeFile(File{Path: "/etc/codex/requirements.toml", Mode: 0o644, Content: []byte("x")})
+	if err == nil || !strings.Contains(err.Error(), "managed file directory / must be a directory owned by root") {
+		t.Fatalf("writeFile in a ceiling dir under a user-owned Root = %v, want the root-ownership refusal of its /", err)
+	}
+	if names := entries(t, root); len(names) != 0 {
+		t.Errorf("Root holds %v, want nothing written", names)
 	}
 }

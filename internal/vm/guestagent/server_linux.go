@@ -429,7 +429,7 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	if err := ceilingParents(filepath.Dir(f.Path)); err != nil {
+	if err := ceilingParents(s.Root, filepath.Dir(f.Path)); err != nil {
 		return err
 	}
 	return writePinned(s.anchor(), f.Path, f.Mode.Perm(), func(fh *os.File) error {

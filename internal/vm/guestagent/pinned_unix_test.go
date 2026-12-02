@@ -9,6 +9,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -137,6 +139,48 @@ func TestResolveSystemLinks(t *testing.T) {
 	} {
 		if got := resolveSystemLinks(in); got != want {
 			t.Errorf("resolveSystemLinks(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// In a parent the agent user can write, the walk never changes the mode of a directory it opens: it cannot tell
+// the one it made from one put in the slot between the make and the open. A directory already there keeps its mode.
+func TestWritePinnedLeavesModesAloneInAParentOnlyRootChanges(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	for _, trusted := range []bool{true, false} {
+		root := t.TempDir()
+		odd := filepath.Join(root, "home", "odd")
+		if err := os.MkdirAll(odd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(odd, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(root, "home"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		uid := uint32(os.Getuid())
+		if !trusted {
+			uid++ // the test user is the agent: the parents are not root's
+		}
+		setVar(t, &trustedOwnerUID, uid)
+		for _, p := range []string{"/home/a/b/f", "/home/odd/c/f"} {
+			if err := writePinned(root, p, 0o644, putBytes("x")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Mkdirat's 0755 under umask 077 is 0700; 0755 is set only below a parent only root can change.
+		for d, want := range map[string]os.FileMode{"home/a": 0o700, "home/a/b": 0o700, "home/odd/c": 0o700} {
+			if trusted && strings.HasPrefix(d, "home/a") {
+				want = 0o755
+			}
+			if fi, err := os.Stat(filepath.Join(root, d)); err != nil || fi.Mode().Perm() != want {
+				t.Errorf("trusted=%v: made %s = %v, %v; want %v", trusted, d, fi, err, want)
+			}
+		}
+		if fi, _ := os.Stat(odd); fi.Mode().Perm() != 0o777 {
+			t.Errorf("trusted=%v: the existing directory = %v, want 0777 unchanged", trusted, fi.Mode())
 		}
 	}
 }
