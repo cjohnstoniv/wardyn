@@ -307,7 +307,9 @@ func TestRunCreate_InputRefusals(t *testing.T) {
 		return e.admin(http.MethodPost, "/api/v1/runs", `{"agent":"`+types.AssistantHarness+`",`+extra+`"inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true},"inputs":`+string(b)+`}`)
 	}
 	wantReason(t, post(`"task":"t","interactive":true,`, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
-	wantReason(t, post(`"task":"t","machine_kind":"linux_vm",`, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
+	// Placement judges the machine kind first: this deployment has no registered runner offering a Linux VM, so that
+	// refusal answers before the inputs one, and either way no run is created.
+	wantReason(t, post(`"task":"t","machine_kind":"linux_vm",`, id), http.StatusUnprocessableEntity, "placement_capability")
 	wantReason(t, post(``, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
 	var five []uuid.UUID
 	for i := 0; i < maxRunInputsPerRun+1; i++ {
