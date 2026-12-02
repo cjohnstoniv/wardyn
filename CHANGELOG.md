@@ -82,7 +82,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   names. Nothing is minted or stamped again, and the ask is
   audited as `run.token.recover.replay` beside the one `run.token.recover` row. Anyone holding only the expired token
   is still refused `token_lineage_retired`, and so is a proxy from before this release, which sends no key. Migration
-  `0463_agent_runs_token_recovery_seal` adds the column that holds the sealed answer. The proxy's renew and recover
+  `0462_agent_runs_token_recovery_seal` adds the column that holds the sealed answer. The proxy's renew and recover
   requests no longer follow an HTTP redirect, so the key never reaches another origin.
 - The broker's log lines for a GitHub token it could not hand back, by the hand-back worker or after a failed mint,
   no longer carry GitHub's error text or a body a proxy on the way answered with. They name the failure by a fixed
