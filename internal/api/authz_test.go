@@ -1042,6 +1042,7 @@ var routeMatrix = map[string]classifiedRoute{
 	"GET /api/v1/runs/{id}":                   {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/events":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/output":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
+	"GET /api/v1/runs/{id}/output/stream":     {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/grants":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/clones":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
 	"GET /api/v1/runs/{id}/policy":            {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
@@ -2184,9 +2185,10 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 		// since rc.5 added GET /runs/{id}/clones (tierSecurity); 67 since 0.11 added GET
 		// /runs/{id}/mcp-servers and POST .../{key}/restart (tierSuper) and .../{key}/stop; 68 since 0.11 added POST
 		// /runs/{id}/pause (tierSuper, as resume); 69 since rc.10 added POST
-		// /approvals/{id}/close-stale (tierSecurity, as deny).
-		if probed != 69 {
-			t.Errorf("probed %d classOwner routes, want 69 — a route that left classOwner takes its tier "+
+		// /approvals/{id}/close-stale (tierSecurity, as deny); 70 since rc.11 added
+		// GET /runs/{id}/output/stream (tierSecurity, as output).
+		if probed != 70 {
+			t.Errorf("probed %d classOwner routes, want 70 — a route that left classOwner takes its tier "+
 				"assertion with it", probed)
 		}
 	})

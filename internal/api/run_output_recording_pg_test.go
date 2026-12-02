@@ -523,7 +523,7 @@ func TestRecordingOutputPG_PendingRowOnAnErasedRecordingAnswersTheSameBeforeAndA
 func TestRecordingOutputPG_StdoutChunksOutliveAnErasedRecording(t *testing.T) {
 	l := newMaskLab(t)
 	run := l.stalePendingRecordingRun("erased-chunks-secret-value")
-	if _, err := store.NewPG(l.pool).AppendRunOutputChunk(t.Context(), run.ID, "gone-replica", []byte("genuine stdout\n"), 1<<20); err != nil {
+	if _, err := store.NewPG(l.pool).AppendRunOutputChunk(t.Context(), run.ID, "gone-replica", []byte("genuine stdout\n"), 0, 0, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 	b := l.erasedRecordingReplica()
@@ -699,7 +699,7 @@ func TestRecordingOutputPG_EmptyRecordingKeepsCommittedStdout(t *testing.T) {
 	withChunk := func(secret string) types.AgentRun {
 		t.Helper()
 		run := l.stalePendingRecordingRun(secret)
-		if wrote, err := pg.AppendRunOutputChunk(ctx, run.ID, "gone-replica", []byte("genuine stdout\n"), 1<<20); err != nil || !wrote {
+		if wrote, err := pg.AppendRunOutputChunk(ctx, run.ID, "gone-replica", []byte("genuine stdout\n"), 0, 0, 1<<20); err != nil || !wrote {
 			t.Fatalf("append: %v %v", wrote, err)
 		}
 		return run
@@ -766,7 +766,7 @@ func TestRecordingOutputPG_EmptyRecordingKeepsCommittedStdout(t *testing.T) {
 
 	// A recovery's unsealed chunks: the missing recording's gap is the row, and the read never serves them.
 	run = l.stalePendingRecordingRun("unsealed-secret-value")
-	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, run.ID, "adopting-replica", []byte("unsealed recovery\n"), 1<<20, true); err != nil || !wrote {
+	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, run.ID, "adopting-replica", []byte("unsealed recovery\n"), 0, 0, 1<<20, true); err != nil || !wrote {
 		t.Fatalf("recovered append: %v %v", wrote, err)
 	}
 	b = opening(recording.ErrNotFound)

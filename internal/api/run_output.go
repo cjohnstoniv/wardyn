@@ -63,6 +63,8 @@ type outputRing struct {
 	expired   bool // the TTL passed: buf is released and later writes are dropped
 	last      time.Time
 	now       func() time.Time
+	total     int64         // bytes ever written: the absolute offset just past buf's last byte, within this capture
+	wake      chan struct{} // closed and replaced on every write
 }
 
 // Write never fails: the runner drains the exec through it.
@@ -84,6 +86,11 @@ func (r *outputRing) Write(p []byte) (int, error) {
 	}
 	r.buf = append(r.buf, p...)
 	r.last = r.now()
+	r.total += int64(n)
+	if r.wake != nil {
+		close(r.wake)
+	}
+	r.wake = make(chan struct{})
 	return n, nil
 }
 
@@ -104,6 +111,9 @@ type execOutputTail struct {
 	// sink is the masking writer's destination: the ring, mirrored into run_output_chunks
 	// (run_output_chunks.go).
 	sink *tailSink
+	// gen is this capture's generation (takeCaptureGen): 0 when none was taken, so its chunks and final row
+	// carry no offsets. Set before the tail is shared.
+	gen int64
 
 	dmu       sync.Mutex    // guards drains, drainErr and drainWake
 	drains    int           // copies into this tail that have begun and not ended
@@ -219,7 +229,8 @@ func (s *Server) openExecOutputOn(ctx context.Context, run types.AgentRun, inter
 		return nil
 	}
 	e := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
-	e.sink = s.newTailSink(runID, &e.ring)
+	e.gen = s.takeCaptureGen(ctx, runID)
+	e.sink = s.newTailSink(runID, &e.ring, e.gen)
 	e.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: e.sink, guard: s.maskGuard(runID), capture: outputCapture{onLate: func() { s.lateRunOutput(runID, e) }}}
 	e.in = newMaskPipe(e.mw)
 	t := &s.execOutputs
@@ -374,28 +385,15 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.refuseDataOutReader(w, r, run, "output", dataOutKeepsOutputMsg, s.isSecurityOperator(r.Context())) {
-		return
-	}
-	limit, ok := s.runOutputTailLimit(w, r)
+	var limit int
+	row, found, ok := s.runOutputReadable(w, r, run, func() (ok bool) {
+		limit, ok = s.runOutputTailLimit(w, r)
+		return ok
+	})
 	if !ok {
 		return
 	}
-	row, found, err := s.readStoredRunOutput(r.Context(), id)
-	switch {
-	case errors.Is(err, store.ErrRunOutputErased):
-		s.fenceRunOutput(id)
-		writeErrorReason(w, http.StatusNotFound, reasonRunOutputErased, "this run's output was erased")
-		return
-	case err != nil:
-		writeServerError(w, r, "read run output", err)
-		return
-	}
-	if s.cfg.ExecOutputTailOff {
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputOff,
-			"this deployment keeps no run output (WARDYN_EXEC_OUTPUT_TAIL=off)")
-		return
-	}
+	var err error
 	// The recording gate covers stored bytes, recovery facts and source reads,
 	// including when the configured recording backend has since been disabled.
 	_, delegated := audit.DelegationFrom(r.Context())
@@ -542,7 +540,7 @@ func sourceWithheld(row store.RunOutput, reader, commandReader bool) bool {
 // is never hidden.
 func portalReadsAsNoRow(run types.AgentRun, row store.RunOutput) bool {
 	if row.CapturedAt != nil {
-		return row.CaptureGap && len(row.Output) == 0
+		return row.CaptureGap && rowOutputLen(row) == 0
 	}
 	return run.State.IsTerminal()
 }
@@ -754,6 +752,15 @@ func (s *Server) readStoredRunOutput(ctx context.Context, runID uuid.UUID) (stor
 		return store.RunOutput{}, false, nil
 	}
 	return st.GetRunOutput(ctx, runID)
+}
+
+// readStoredRunOutputMeta is readStoredRunOutput without the output's bytes when the store can leave them out; the
+// row's OutputLen is then its length.
+func (s *Server) readStoredRunOutputMeta(ctx context.Context, runID uuid.UUID) (store.RunOutput, bool, error) {
+	if rr, ok := s.cfg.Store.(store.RunOutputRowReader); ok {
+		return rr.GetRunOutputMeta(ctx, runID)
+	}
+	return s.readStoredRunOutput(ctx, runID)
 }
 
 // runOutputExpiredNow reports whether run ended longer ago than WARDYN_RUN_OUTPUT_RETENTION_DAYS, so a missing row

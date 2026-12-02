@@ -216,8 +216,9 @@ func (s *Server) routes() chi.Router {
 			r.Post("/runs/policy-preview", s.handlePolicyPreview)
 			r.Get("/runs", s.handleListRuns)
 			r.Get("/runs/{id}", s.handleGetRun)
-			r.Get("/runs/{id}/events", s.handleRunEvents) // same gate as GET /runs/{id}
-			r.Get("/runs/{id}/output", s.handleRunOutput) // same gate as GET /runs/{id}
+			r.Get("/runs/{id}/events", s.handleRunEvents)              // same gate as GET /runs/{id}
+			r.Get("/runs/{id}/output", s.handleRunOutput)              // same gate as GET /runs/{id}
+			r.Get("/runs/{id}/output/stream", s.handleRunOutputStream) // the same gate as /output, followed
 			// A waiting sign-in's device code: the owner only (getRunForEntry, run_sign_in.go).
 			r.Get("/runs/{id}/sign-in", s.handleRunSignIn)
 			s.mountRunLeaseRoutes(r)
