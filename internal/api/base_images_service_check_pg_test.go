@@ -1387,7 +1387,8 @@ func TestPG_ServicePrewrapped_DelayBetweenAdmissionAndInvocation(t *testing.T) {
 	if rec, ok := e.rn.checkRec(a2); ok {
 		t.Errorf("the checker was invoked past its deadline: %+v", rec)
 	}
-	if st := e.rn.state(a2, cwNS); st.policy || st.pods != 0 || len(st.events) != 0 {
+	// Nothing was created, and the only thing the cluster saw is the final reap of the empty attempt.
+	if st := e.rn.state(a2, cwNS); st.policy || st.pods != 0 || !slices.Equal(st.events, []string{"reap-pods:pods=0,late=0", "reap-policy"}) {
 		t.Errorf("the model holds %+v for an attempt whose check never ran", st)
 	}
 	if e.log.count(cwMsgLate, "attempt", a2.String()) != 1 {
