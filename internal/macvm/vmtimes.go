@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
@@ -84,9 +83,11 @@ type vmTimesWriter struct {
 	start     time.Time
 	startedAt int64
 
-	// endHeld is the held time at the end finish was given, once ended: no write after that carries more.
-	endHeld atomic.Int64
-	ended   atomic.Bool
+	// tmu guards the reading of the clock for a write and the capture of the end, so a write either reads before the
+	// end or is held to it: none carries more than the end once it is captured. It is never held across file I/O.
+	tmu     sync.Mutex
+	endHeld int64
+	ended   bool
 
 	mu   sync.Mutex
 	done bool
@@ -135,11 +136,30 @@ func startVMTimes(o RunOptions) *vmTimesWriter {
 	return w
 }
 
-// now is the writer's monotonic clock, for the end finish is given.
-func (w *vmTimesWriter) now() time.Time { return w.mono() }
+// end captures the VM's end on the monotonic clock and, in the same step as any write reads that clock, fixes it as the
+// most a later write can carry. Callers take it before anything slow, such as a state notification, so a heartbeat
+// never publishes a held time above the end that the final record then holds to.
+func (w *vmTimesWriter) end() time.Time {
+	w.tmu.Lock()
+	defer w.tmu.Unlock()
+	e := w.mono()
+	w.endHeld, w.ended = int64(e.Sub(w.start)), true
+	return e
+}
+
+// heldNow reads the held time, held to the captured end once there is one.
+func (w *vmTimesWriter) heldNow() int64 {
+	w.tmu.Lock()
+	defer w.tmu.Unlock()
+	held := int64(w.mono().Sub(w.start))
+	if w.ended {
+		held = min(held, w.endHeld)
+	}
+	return held
+}
 
 // write replaces the file with the held time as of now, or as of end for the final write. Nothing is written after the
-// final write, and once finish has an end no write carries more than it.
+// final write, and once end has captured the VM's end no write carries more than it.
 func (w *vmTimesWriter) write(final, stopped bool, end time.Time) {
 	wall := w.wall().UnixMicro()
 	w.mu.Lock()
@@ -148,12 +168,9 @@ func (w *vmTimesWriter) write(final, stopped bool, end time.Time) {
 		return
 	}
 	w.done = final
-	held := int64(w.mono().Sub(w.start))
+	held := w.heldNow()
 	if final {
 		held = int64(end.Sub(w.start))
-	}
-	if w.ended.Load() {
-		held = min(held, w.endHeld.Load())
 	}
 	t := VMTimes{HeldNS: max(held, 0), BootSession: w.boot, StartedAt: w.startedAt, WrittenAt: wall, Stopped: stopped}
 	if err := writeJSONAtomic(w.path, t, 0o600); err != nil {
@@ -161,12 +178,10 @@ func (w *vmTimesWriter) write(final, stopped bool, end time.Time) {
 	}
 }
 
-// finish ends the heartbeat and writes the final record at end, which the caller took when the VM's end was known and
-// before this joins the heartbeat writer, so slow file writes cannot lengthen the held time. stopped is true only for a
+// finish ends the heartbeat and writes the final record at end, which the caller took from end when the VM's end was
+// known and before this joins the heartbeat writer, so slow file writes cannot lengthen the held time. stopped is true only for a
 // stop the helper confirmed: a VM that would not stop is recorded as held to end and not stopped.
 func (w *vmTimesWriter) finish(end time.Time, stopped bool) {
-	w.endHeld.Store(int64(end.Sub(w.start)))
-	w.ended.Store(true)
 	close(w.stop)
 	<-w.gone
 	w.write(true, stopped, end)

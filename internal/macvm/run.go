@@ -408,12 +408,12 @@ func (r *runner) finish(m Machine, req stopRequest) {
 	r.stopOnce.Do(func() {
 		defer close(r.stopped)
 		// The held time ends where the VM's end is known: confirmed for a stop seen, and not for one that never came.
-		// It is taken here, before the heartbeat writer is joined.
+		// It is taken here, ahead of the state notification and the heartbeat writer's join, and it caps every later heartbeat.
 		var end time.Time
 		confirmed := false
 		mark := func(ok bool) {
 			if r.vt != nil {
-				end, confirmed = r.vt.now(), ok
+				end, confirmed = r.vt.end(), ok
 			}
 		}
 		if r.vt != nil {

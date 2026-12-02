@@ -6,6 +6,8 @@ package macvm_test
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +29,8 @@ type vmClock struct {
 	block   atomic.Bool
 	entered chan struct{}
 	release chan struct{}
+	// writes counts the wall clock's readings, one for each write of the file.
+	writes atomic.Int64
 }
 
 func newVMClock() *vmClock {
@@ -39,6 +43,7 @@ func (c *vmClock) options(every time.Duration) *macvm.VMTimesOptions {
 		// base.Add keeps base's monotonic reading, so Sub of two readings is the mono offset difference.
 		Mono: func() time.Time { return c.base.Add(time.Duration(c.mono.Load())) },
 		Wall: func() time.Time {
+			c.writes.Add(1)
 			if c.block.Load() {
 				select {
 				case c.entered <- struct{}{}:
@@ -255,6 +260,77 @@ func TestVMTimes_DelayedFinalWriteKeepsConfirmedEnd(t *testing.T) {
 	last, err := macvm.ReadVMTimes(r.dir)
 	if err != nil || !last.Stopped || last.HeldNS != int64(50*time.Second) {
 		t.Fatalf("final record %+v %v, want held 50 s, the confirmed end, and stopped", last, err)
+	}
+}
+
+// stallStopped is a log handler that holds the "stopped" state notification until release is closed, as a slow log
+// sink would, and says by entered that it holds one.
+type stallStopped struct {
+	slog.Handler
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h stallStopped) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h stallStopped) Handle(ctx context.Context, r slog.Record) error {
+	stopped := false
+	r.Attrs(func(a slog.Attr) bool {
+		stopped = stopped || (a.Key == "state" && a.Value.String() == string(macvm.StateStopped))
+		return true
+	})
+	if stopped && r.Message == "macvm: state" {
+		close(h.entered)
+		<-h.release
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+// A heartbeat racing the capture of the stop never publishes more than the captured end: the held time a reader sees
+// never falls from one file to the next, which the usage accumulator would take for a counter that restarted.
+func TestVMTimes_HeartbeatNeverAboveCapturedStop(t *testing.T) {
+	clk := newVMClock()
+	h := stallStopped{Handler: slog.NewJSONHandler(io.Discard, nil),
+		entered: make(chan struct{}), release: make(chan struct{})}
+	r := startRun(t, &macvmtest.Engine{}, func(_ *macvm.RunConfig, o *macvm.RunOptions) {
+		o.VMTimes = clk.options(time.Millisecond)
+		o.Log = slog.New(h)
+	})
+	r.attach(t)
+	waitState(t, r.cc, macvm.StateRunning)
+	clk.mono.Store(int64(50 * time.Second))
+	waitVMTimes(t, r.dir, func(v macvm.VMTimes) bool { return v.HeldNS == int64(50*time.Second) })
+	go func() { _ = r.cc.Stop(context.Background(), true, time.Second) }()
+	select {
+	case <-h.entered: // the stop is captured at 50 s and its state notification is stalled, the heartbeat still running
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stop never reached its state notification")
+	}
+	clk.mono.Store(int64(500 * time.Second))
+	seen := clk.writes.Load()
+	var prev int64
+	deadline := time.Now().Add(5 * time.Second)
+	for clk.writes.Load() < seen+5 && time.Now().Before(deadline) {
+		v, err := macvm.ReadVMTimes(r.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.HeldNS > int64(50*time.Second) || v.HeldNS < prev {
+			t.Fatalf("a heartbeat published held %d after %d, want no more than the captured stop at 50 s", v.HeldNS, prev)
+		}
+		prev = v.HeldNS
+		time.Sleep(time.Millisecond)
+	}
+	if clk.writes.Load() < seen+5 {
+		t.Fatal("the heartbeat stopped writing")
+	}
+	close(h.release)
+	if err := <-r.done; err != nil {
+		t.Fatalf("Run after a requested stop: %v", err)
+	}
+	last, err := macvm.ReadVMTimes(r.dir)
+	if err != nil || !last.Stopped || last.HeldNS != int64(50*time.Second) || last.HeldNS < prev {
+		t.Fatalf("final record %+v %v, want held 50 s, no lower than the last read %d, and stopped", last, err, prev)
 	}
 }
 
