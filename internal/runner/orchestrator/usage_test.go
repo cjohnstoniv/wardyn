@@ -50,7 +50,7 @@ func TestOrchestrator_SampleUsageRoutes(t *testing.T) {
 	plain := &fakeSubstrate{name: "vmm", refPrefix: "v-"}
 	o := New(local, a, b, plain)
 	o.mu.Lock()
-	o.byRef["d-1"], o.byRef["v-1"] = local.fakeSubstrate, plain
+	o.byRef["d-1"], o.byRef["v-1"] = local, plain
 	o.mu.Unlock()
 
 	got, err := o.SampleUsage(context.Background(), []string{"d-1", "runner:A/a1", "runner:B/b1", "v-1", "unrouted", "runner:C/c1"})
