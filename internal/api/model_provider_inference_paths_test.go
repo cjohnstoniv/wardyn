@@ -162,7 +162,7 @@ func TestMissingProxySetting_InferencePaths(t *testing.T) {
 	}
 }
 
-// A Claude subscription that routes through its own gateway declares routes like a key lane does: dispatch hands
+// A subscription provider that routes through its own gateway declares routes like a key lane does: dispatch hands
 // them to the run's proxy under the gateway's scheme, host and port, the generated config loads, and a runner
 // that does not carry the setting is refused for it. A subscription on the vendor host declares none.
 func TestDispatch_SubscriptionInferencePathsReachProxyConfig(t *testing.T) {

@@ -50,7 +50,7 @@ func (d *providerDispatch) addInferencePaths(l providerKeyLane) {
 	d.inferencePaths[providerModelKey(l)] = slices.Clone(l.provider.InferencePaths)
 }
 
-// addSubscriptionInferencePaths records a Claude subscription's declared routes under the address its
+// addSubscriptionInferencePaths records a subscription provider's declared routes under the address its
 // traffic is dialled at: its base_url's scheme, host and port (providerSubscriptionBase). Without a base_url
 // the lane dials the vendor and declares none.
 func (d *providerDispatch) addSubscriptionInferencePaths(p types.ModelProvider) {
