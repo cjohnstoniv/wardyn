@@ -47,6 +47,7 @@ This end follows a gap, so `complete` is false: the stream did not deliver bytes
 - `text` is JSON, so `\r` and invalid UTF-8 (sent as U+FFFD) cannot break the framing. Resume from `id`, never by counting `text`.
 - A line goes out when its `\n` has arrived, at the next release. Lines are released once a second.
 - A partial line goes out after one second with no `\n`. A line over 16 KiB is split.
+- Neither split cuts a UTF-8 character: the bytes of one still arriving wait for the rest. Bytes that never become a character by the end of the capture go out in the last line, as U+FFFD, as `GET /runs/{id}/output` sends them.
 - A `: keepalive` comment comes every 15 seconds.
 - The stream closes after 5 minutes, so the reconnect meets the authorization again.
 
@@ -70,6 +71,8 @@ A cursor of any other generation, lower or higher, restarts the stream on the cu
 
 `complete` is true only when the stream itself delivered, with no gap, every byte up to the total of the run's final stdout capture, and that capture was not incomplete and not a capture gap.
 
+A connection opened with a cursor vouches only for the bytes after that cursor: the server takes the bytes before it as delivered. A reader that reconnected may call the whole output complete only when the last `end` says so, no earlier connection sent a `gap`, and its first connection opened with no cursor and sent its first line at offset 0. A first connection's front that was already trimmed sends no `gap`; its first line simply starts later. The SDK applies this rule for you.
+
 When `complete` is false, read `GET /runs/{id}/output` for the final answer; it applies the same gate. A recording or pane row, a row withheld from you, a capture older than this release, a capture that never became final within 30 seconds of the run ending, and an expired tail all end this way. The stream does not tell them apart, because `GET /runs/{id}/output` withholds some of them from some readers.
 
 ## Who may follow, and when it stops
@@ -86,17 +89,19 @@ A role held in the request is read again at the next opening, at most 5 minutes 
 
 ## Following from a script
 
-Reconnect with the last `id` of a frame you received whole. This loop keeps it in a file, and prints each event's JSON; a frame cut before its blank line is dropped, and the reconnect sends it again:
+Reconnect with the last `id` of a frame you received whole. This loop keeps it in a file, and prints each event's JSON; a frame cut before its blank line is dropped, and the reconnect sends it again. A refusal (a `4xx` other than `408` or `429`) will not change on a retry, so the loop prints its body and status and stops; an interrupted stream, a timeout, a `429` and a `5xx` resume from the cursor:
 
 ```sh
 state=$(mktemp)
 until [ -e "$state.end" ]; do
-  curl -sN -H "Authorization: Bearer $WARDYN_TOKEN" -H "Last-Event-ID: $(cat "$state")" \
+  : > "$state.hdr"
+  curl -sN -D "$state.hdr" -H "Authorization: Bearer $WARDYN_TOKEN" -H "Last-Event-ID: $(cat "$state")" \
     "$WARDYN_URL/api/v1/runs/$RUN/output/stream" |
   {
     id= ev= data=
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
+        "{"*) printf '%s\n' "$line" >&2 ;; # a refusal's JSON body; no event line starts with {
         id:*) id=${line#id: } ;;
         event:*) ev=${line#event: } ;;
         data:*) data=${line#data: } ;;
@@ -111,6 +116,11 @@ until [ -e "$state.end" ]; do
       esac
     done
   }
+  code=$(awk '/^HTTP\//{c=$2} END{print c+0}' "$state.hdr")
+  case "$code" in
+    408|429) ;;
+    4??) echo "stopped: the server refused the stream (HTTP $code)" >&2; exit 1 ;;
+  esac
   sleep 1
 done
 ```
@@ -132,7 +142,7 @@ if err == nil && !end.Complete {
 }
 ```
 
-`RunOutputStream` reconnects with the last cursor `fn` accepted. A connection with no event and no keepalive for 45 seconds is cut, and three in a row that end that way return a `*StreamStalledError` with the last cursor.
+`RunOutputStream` reconnects with the last cursor `fn` accepted, and its end is complete only when no connection of the call delivered a gap or began past the front of its capture. A connection with no event and no keepalive for 45 seconds is cut, and three in a row that end that way return a `*StreamStalledError` with the last cursor.
 
 `wardyn run output --follow <run-id>` (`-f`) streams the same lines to standard output and its notes to standard error. On a terminal it escapes control characters unless you pass `--raw`. It takes neither `--tail` nor `--json`. It exits 0 after `end`, and non-zero for a refusal, or for a stall, printing the cursor.
 

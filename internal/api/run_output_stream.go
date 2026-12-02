@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -101,12 +103,47 @@ func (b *lineBuf) released(it streamItem) {
 	b.rel, b.relOK, b.relGaps = it.to, true, true
 }
 
+// emitPart queues the whole partial line as one event: at a line end, before a gap, and at the end of the capture,
+// where a trailing sequence that never became a whole UTF-8 character goes out as it is (JSON sends each such byte
+// as U+FFFD, as GET /output does for the same bytes).
 func (b *lineBuf) emitPart() {
 	b.live = b.live || b.partLive
 	b.partLive = false
 	b.items = append(b.items, streamItem{output: true, offset: b.partAt, end: b.partAt + int64(len(b.part)), text: string(b.part)})
 	clear(b.part)
 	b.part = nil
+}
+
+// splitPart queues the partial line at a boundary that is not a line end, its size or the linger, holding back a
+// trailing UTF-8 character that has not arrived whole so no character is cut across two events. The held bytes
+// stay the partial line, unreleased and counted in pendB, and start the next event; a partial line that is all
+// such bytes waits for the next byte or for the end of the capture.
+func (b *lineBuf) splitPart() {
+	k := utf8Held(b.part)
+	if k == len(b.part) {
+		return
+	}
+	held := slices.Clone(b.part[len(b.part)-k:])
+	b.part = b.part[:len(b.part)-k]
+	at, live := b.partAt+int64(len(b.part)), b.partLive
+	b.emitPart()
+	if k > 0 {
+		b.part, b.partAt, b.partLive = held, at, live
+	}
+}
+
+// utf8Held is how many trailing bytes of p begin a UTF-8 character that has not arrived whole: 0 to 3. Bytes that can
+// never become a character are not held.
+func utf8Held(p []byte) int {
+	for i := len(p) - 1; i >= 0 && i > len(p)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(p[i]) {
+			if utf8.FullRune(p[i:]) {
+				return 0
+			}
+			return len(p) - i
+		}
+	}
+	return 0
 }
 
 // feed adds p, whose first byte is offset start of capture b.gen. reason names the gap when start is not where
@@ -150,29 +187,32 @@ func (b *lineBuf) feed(start int64, p []byte, now time.Time, live bool, reason s
 		b.partLive = b.partLive || live
 		b.next += int64(n)
 		p = p[n:]
-		if b.part[len(b.part)-1] == '\n' || len(b.part) >= runOutputStreamMaxLine {
+		if b.part[len(b.part)-1] == '\n' {
 			b.emitPart()
+		} else if len(b.part) >= runOutputStreamMaxLine {
+			b.splitPart()
 		}
 	}
 }
 
 // fit is the prefix of p, whose first byte is offset start, that the buffer may take now: within what it may hold
 // between two releases, in bytes and in events. It follows feed exactly, so every event feed would queue is counted: a
-// restart, a gap and the partial line it flushes, each line end and each split of an over-long line, and the one slot
-// the partial line left over will take when it goes out. A source is read no further than this, so a fast writer cannot
-// grow the buffer faster than it is released.
+// restart, a gap and the partial line it flushes, each line end and each split of an over-long line (with the bytes of
+// a character the split holds back), and the one slot the partial line left over will take when it goes out. A source
+// is read no further than this, so a fast writer cannot grow the buffer faster than it is released.
 func (b *lineBuf) fit(start int64, p []byte) []byte {
 	limit := runOutputStreamEvents - len(b.items)
 	cost, part, from := 0, len(b.part), 0
+	prior := b.part[max(0, len(b.part)-(utf8.UTFMax-1)):] // the partial line's last bytes, which a split right away may hold
 	switch {
 	case b.restarts:
-		cost, part = 1, 0
+		cost, part, prior = 1, 0, nil
 	case b.started && start > b.next:
 		cost = 1
 		if part > 0 {
 			cost++
 		}
-		part = 0
+		part, prior = 0, nil
 	case b.started && start < b.next:
 		if skip := b.next - start; skip < int64(len(p)) {
 			from = int(skip)
@@ -185,8 +225,15 @@ func (b *lineBuf) fit(start int64, p []byte) []byte {
 	}
 	end := min(len(p), from+max(0, runOutputStreamPend-b.pendB))
 	for i := from; i < end; i++ {
-		if part++; p[i] == '\n' || part >= runOutputStreamMaxLine {
+		switch part++; {
+		case p[i] == '\n':
 			cost, part = cost+1, 0
+		case part >= runOutputStreamMaxLine:
+			last := p[max(from, i+2-utf8.UTFMax) : i+1]
+			if len(last) < utf8.UTFMax-1 {
+				last = append(slices.Clone(prior), last...)
+			}
+			cost, part = cost+1, utf8Held(last)
 		}
 		if cost+slot(part) > limit {
 			return p[:i]
@@ -214,7 +261,7 @@ func (b *lineBuf) room() int {
 // lingered emits a partial line that has waited a full linger.
 func (b *lineBuf) lingered(now time.Time) {
 	if len(b.part) > 0 && now.Sub(b.since) >= runOutputStreamLinger {
-		b.emitPart()
+		b.splitPart()
 	}
 }
 
@@ -280,16 +327,18 @@ func parseOutputCursor(v string) (gen, off int64, ok bool) {
 }
 
 // runOutputReadable is the read gate GET /runs/{id}/output and its stream share after the run's own gate: the data-out
-// rule, the stored row and its erasure, and the deployment's kept-output switch. afterRule, when set, runs between the
-// rule and the row read and returns false once it has answered. It answers and returns ok false on a refusal.
-func (s *Server) runOutputReadable(w http.ResponseWriter, r *http.Request, run types.AgentRun, afterRule func() bool) (row store.RunOutput, found, ok bool) {
+// rule, the stored row and its erasure, and the deployment's kept-output switch. read is the row read: the whole row
+// for GET /output, its metadata for the stream, which takes the bytes later in slices. afterRule, when set, runs between
+// the rule and the row read and returns false once it has answered. It answers and returns ok false on a refusal.
+func (s *Server) runOutputReadable(w http.ResponseWriter, r *http.Request, run types.AgentRun,
+	read func(context.Context, uuid.UUID) (store.RunOutput, bool, error), afterRule func() bool) (row store.RunOutput, found, ok bool) {
 	if s.refuseDataOutReader(w, r, run, "output", dataOutKeepsOutputMsg, s.isSecurityOperator(r.Context())) {
 		return row, false, false
 	}
 	if afterRule != nil && !afterRule() {
 		return row, false, false
 	}
-	row, found, err := s.readStoredRunOutput(r.Context(), run.ID)
+	row, found, err := read(r.Context(), run.ID)
 	switch {
 	case errors.Is(err, store.ErrRunOutputErased):
 		s.fenceRunOutput(run.ID)
@@ -321,7 +370,7 @@ func (s *Server) handleRunOutputStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, _, ok := s.runOutputReadable(w, r, run, nil); !ok {
+	if _, _, ok := s.runOutputReadable(w, r, run, s.readStoredRunOutputMeta, nil); !ok {
 		return
 	}
 	cursor, hasCursor, ok := s.streamOpeningRefusals(w, r, run)
@@ -650,7 +699,7 @@ func (st *outputStream) coverageHolds(ctx context.Context) bool {
 // stillAuthorized is the fence's authority check on cur: a fresh authorization, not only a revocation check.
 func (st *outputStream) stillAuthorized(cur types.AgentRun) bool {
 	s, r := st.s, st.r
-	if !s.ownsRunOrSponsorOrAdmin(r, cur) || s.portalRunReachable(r.Context(), cur) != nil {
+	if !s.ownsRunOrSponsorOrAdmin(r, cur) || s.portalRunReachable(r.Context(), cur) != nil || s.admittedTokenGone(r.Context()) {
 		return false
 	}
 	if st.cut != nil {

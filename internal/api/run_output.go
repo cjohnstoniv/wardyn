@@ -386,7 +386,7 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var limit int
-	row, found, ok := s.runOutputReadable(w, r, run, func() (ok bool) {
+	row, found, ok := s.runOutputReadable(w, r, run, s.readStoredRunOutput, func() (ok bool) {
 		limit, ok = s.runOutputTailLimit(w, r)
 		return ok
 	})

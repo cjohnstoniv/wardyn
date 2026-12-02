@@ -23,10 +23,11 @@ const streamIdle = 45 * time.Second
 // SDK gives up.
 const streamStallLimit = 3
 
-// streamIdleFor and streamReconnectDelay are variables so tests can shrink them.
+// streamIdleFor, streamReconnectDelay and streamErrBodyFor are variables so tests can shrink them.
 var (
 	streamIdleFor        = streamIdle
 	streamReconnectDelay = time.Second
+	streamErrBodyFor     = 10 * time.Second // how long a refusal's diagnostic body may take to arrive
 )
 
 // ErrStreamStalled: streamStallLimit connections in a row went quiet for streamIdle with no event and no keepalive.
@@ -136,8 +137,10 @@ func (c *Client) openEventStream(req *http.Request, what string) (*http.Response
 		return nil, fmt.Errorf("http: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+		raw := readErrBody(resp.Body)
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
 		return nil, NewAPIError(resp.StatusCode, raw)
 	}
 	// A 2xx that is not a stream (a captive portal, an SPA fallback) carries no events and never ends;
@@ -147,6 +150,16 @@ func (c *Client) openEventStream(req *http.Request, what string) (*http.Response
 		return nil, fmt.Errorf("%s: the server answered %q, not text/event-stream", what, ct)
 	}
 	return resp, nil
+}
+
+// readErrBody reads at most maxErrBody bytes of a refusal's diagnostic body within streamErrBodyFor, then closes it.
+// A peer that sends part of the body and stalls yields what arrived, so the caller still returns the known status.
+func readErrBody(body io.ReadCloser) []byte {
+	t := time.AfterFunc(streamErrBodyFor, func() { _ = body.Close() })
+	defer t.Stop()
+	defer body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(body, maxErrBody))
+	return raw
 }
 
 // followSSE runs one connection after another until the stream ends. Every connection that ends without

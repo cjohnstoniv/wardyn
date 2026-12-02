@@ -387,10 +387,30 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// eventsReaderGone reports whether a non-issuer stream's reader lost access since openedAt. An issuer portal's
-// stream (cut != nil) is checked beside it, by its cut's watch.
+// eventsReaderGone reports whether a stream's reader lost access since openedAt: the API token that admitted it, on
+// every stream, and for a non-issuer stream the session and delegation checks. An issuer portal's stream (cut != nil)
+// has those checked beside it, by its cut's watch.
 func (s *Server) eventsReaderGone(r *http.Request, cut *streamCut, principal string, openedAt time.Time) bool {
-	return cut == nil && (s.sessionRevokedSince(r, principal, openedAt) || s.delegationEndedSince(r))
+	return s.admittedTokenGone(r.Context()) ||
+		cut == nil && (s.sessionRevokedSince(r, principal, openedAt) || s.delegationEndedSince(r))
+}
+
+// admittedTokenGone reports whether the API token that admitted a stream, a person's or a service identity's, can no
+// longer authenticate: revoked, expired, or a CLI sign-in's token whose session ended, read fresh by its id. It is
+// asked apart from the principal's revocation cut, because revoking one token writes only that token's row. A store
+// that cannot say ends the stream too, and the reconnect re-authenticates. A stream no API token admitted has
+// nothing to check here. The lifecycle stream asks it at each keepalive, the output stream before each release.
+func (s *Server) admittedTokenGone(ctx context.Context) bool {
+	id := apiTokenIDFromContext(ctx)
+	if id == uuid.Nil {
+		return false
+	}
+	tr, ok := s.cfg.Store.(store.LiveAPITokenReader)
+	if !ok {
+		return true
+	}
+	_, err := tr.GetLiveAPIToken(ctx, id)
+	return err != nil
 }
 
 // sessionRevokedSince reports whether the caller's session was revoked after
