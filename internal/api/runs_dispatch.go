@@ -588,7 +588,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			Outage: proxyOutage(outage),
 			// A traced run's trace id, and whether its proxy serves the run's own span export; nil, so no key is
 			// written, for an untraced run: an older proxy refuses the key.
-			Trace: proxyTrace(run, s.runTraceExport(run, policy)),
+			Trace: proxyTrace(run, s.runTraceExport(run, policy), s.runSpoolCalls(run)),
 		},
 		DesktopSignins: signins,
 		// Hard resource caps. A nil policy block (or a zero field) becomes the

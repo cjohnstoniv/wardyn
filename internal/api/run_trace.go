@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -102,10 +103,27 @@ func resourceAttrsWithRun(existing string, runID uuid.UUID) string {
 	return strings.Join(append(out, "wardyn.run_id="+runID.String()), ",")
 }
 
-// proxyTrace is the run proxy's trace key: nil, so no key is written, for an untraced run.
-func proxyTrace(run types.AgentRun, export bool) *proxy.TraceConfig {
+// proxyTrace is the run proxy's trace key: nil, so no key is written, for an untraced run. spoolCalls lets a run
+// placed on a runner write call records to the runner's spool (runSpoolCalls).
+func proxyTrace(run types.AgentRun, export, spoolCalls bool) *proxy.TraceConfig {
 	if run.TraceID == "" {
 		return nil
 	}
-	return &proxy.TraceConfig{TraceID: run.TraceID, ExportSpans: export}
+	return &proxy.TraceConfig{TraceID: run.TraceID, ExportSpans: export, SpoolCalls: spoolCalls}
+}
+
+// runSpoolCalls reports whether a run's proxy may write call records to its runner's spool: the run is placed on a
+// runner whose last caps say it writes and replays version-2 spool records. A server placement, or a runner that is
+// not connected or is older, gets false, and its proxy writes none. The proxy still waits for the runner's accept.
+func (s *Server) runSpoolCalls(run types.AgentRun) bool {
+	if run.RunnerID == nil {
+		return false
+	}
+	caps, connected := s.runnerLastCaps(*run.RunnerID)
+	return spoolCallsByCaps(caps, connected)
+}
+
+// spoolCallsByCaps is runSpoolCalls for a runner's last caps.
+func spoolCallsByCaps(caps runnerwire.Caps, connected bool) bool {
+	return connected && caps.SpoolVersion >= 2
 }

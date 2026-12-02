@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/federation"
+	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -860,6 +861,8 @@ func (h *Hub) orgChoices(ctx context.Context, ok *runnerwire.AuthOK, current typ
 	if on := h.deviceCertAnswer(ctx); on != nil {
 		ok.DeviceCert = *on
 	}
+	// A build fact: this organisation stores every spool record version this build writes.
+	ok.SpoolVersion = runnerspool.RecordVersion
 }
 
 // deviceCertAnswer is DeviceCert's answer, nil when none is set or it could not be read: AUTH_OK then says no, and

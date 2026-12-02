@@ -141,7 +141,7 @@ processors:
   current.
 - To run traced runs there, turn the switch off, upgrade the runner, or change its image (`--proxy-image`, or remove
   the pin and the mirror).
-- Runs on local runners get the trace, the run span and these variables, but no call spans.
+- Runs on runners get the trace, the run span and these variables; see [Call spans](#call-spans) for when they get call spans.
 - wardynd decodes each export from the sandbox and sends its own copy on. It refuses the whole export when a span is not in the run's trace.
 - It also refuses an export that breaks a limit: 2048 spans, 128 attributes, events or links per item, 16 KiB per string, values nested 4 deep, no byte values. An export whose `service.name` or scope name starts with `wardyn`, or whose `service.name` is the receiving replica's `otlp` sink `service_name` in any case, is refused too.
 - The check is per relay. Each replica compares an export only with its own `service_name`.
@@ -177,7 +177,9 @@ processors:
 - Times are the run proxy's clock; a decision row's span uses wardynd's, so the two can differ by the hosts' skew.
 - Each call span says who saw it in `wardyn.evidence_source`: `wardyn` when the organisation's own proxy or engine did, `runner_asserted` when a runner reported it.
 - A row whose run's trace id could not be read at that moment keeps its log record, with no trace or span id, and gets no span; it is never placed in the caller's trace.
-- Runs on local runners get no call spans in this release.
+- Runs on runners get call spans when the runner, its proxy image and the organisation are all this release or newer. Their call spans and rows say `evidence_source` `runner_asserted`: the runner reported them, and nobody else can check them. A runner that cannot take them runs the call unchanged, with no call span.
+- On a runner that takes call spans, a request whose method is over 64 bytes or whose host is over 253 is refused with `414` `audit_record_too_large` before it is sent. Its call record could not keep them whole.
+- When the runner or the organisation is 0.11.0-rc.11, a traced run on a runner gets its trace, its run span and its decision rows. It gets no call spans and no `span_id`, and its requests keep the sandbox's own trace headers. A runner older than that refuses a traced run, as above.
 
 ### Resource, trace ids and samplers
 

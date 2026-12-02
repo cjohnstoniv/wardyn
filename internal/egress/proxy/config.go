@@ -481,6 +481,9 @@ type Config struct {
 type TraceConfig struct {
 	TraceID     string `json:"trace_id"`
 	ExportSpans bool   `json:"export_spans,omitempty"` // serve POST /wardyn/v1/otlp/v1/traces
+	// SpoolCalls: the run's runner may take call records on its spool. The proxy still emits them only while the
+	// runner's accept says so (takesTrace).
+	SpoolCalls bool `json:"spool_calls,omitempty"`
 }
 
 // OutageConfig is Config.Outage.

@@ -4,8 +4,10 @@
 package egress
 
 import (
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -47,6 +49,33 @@ type CallSpan struct {
 	method     string
 	ruleSource string
 	refused    bool
+}
+
+// CallMethodBytes and CallHostBytes are the most bytes of a request's method and host a call record keeps. A proxy
+// that reserves room for a request's call record refuses it before sending when either is longer, so the record never
+// cuts them; NoteRow cuts any other row's copy to them. With every other string the holder copies cut too, a call
+// record has a fixed size bound, which a runner's spool reserves before the request is sent.
+const (
+	CallMethodBytes = 64             // over three times the longest method in the IANA HTTP method registry
+	CallHostBytes   = maxCallEndHost // the longest DNS name
+	// callLabelBytes bounds the proxy's own words a call record copies: its rule source, and its usage's vendor and
+	// state. Each is a short fixed phrase.
+	callLabelBytes = 128
+)
+
+// cutCallField cuts s to at most n bytes on a rune boundary. A byte that is not valid UTF-8 becomes U+FFFD (the form
+// the record's JSON would carry), so one stray byte never shortens the field.
+func cutCallField(s string, n int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // NewCallSpan is a holder for a request taken at started. reservation is the room held on the run's spool for the
@@ -139,30 +168,31 @@ func (c *CallSpan) BodyEnded(complete bool) {
 	c.bodyEnded, c.bodyComplete = true, complete
 }
 
-// NoteModel records a metered call's request model (already cut to 256 bytes) and ORs the stream flag.
+// NoteModel records a metered call's request model (cut to 256 bytes) and ORs the stream flag.
 func (c *CallSpan) NoteModel(model string, stream bool) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.model = model
+	c.model = cutCallField(model, maxCallEndName)
 	c.noteStream = c.noteStream || stream
 }
 
-// NoteTool records the one tool an MCP tools/call named.
+// NoteTool records the one tool an MCP tools/call named, cut to 256 bytes.
 func (c *CallSpan) NoteTool(tool string) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.tool = tool
+	c.tool = cutCallField(tool, maxCallEndName)
 }
 
 // NoteRow stamps d and learns from it; nothing before Sent, nothing for a CallEnded record. A usage record gives the
 // span its counts and gets no SpanID. Any other row gets SpanID; the first such row also gives the span its host,
-// port, method and rule source, never its path; a Deny written after an answer marks the call refused.
+// port, method and rule source, never its path; a Deny written after an answer marks the call refused. Every string
+// it keeps is cut to its bound (CallHostBytes, CallMethodBytes), so the call record's size has a fixed bound.
 func (c *CallSpan) NoteRow(d *DecisionLog) {
 	if c == nil || d == nil {
 		return
@@ -174,13 +204,16 @@ func (c *CallSpan) NoteRow(d *DecisionLog) {
 	}
 	if d.Usage != nil {
 		u := *d.Usage
+		u.Vendor, u.Host, u.Model = cutCallField(u.Vendor, callLabelBytes), cutCallField(u.Host, CallHostBytes), cutCallField(u.Model, maxCallEndName)
+		u.State, u.Reason = cutCallField(u.State, callLabelBytes), cutCallField(u.Reason, maxCallEndReason)
 		c.usage = &u
 		return
 	}
 	d.SpanID = c.id
 	if !c.haveRow {
 		c.haveRow = true
-		c.host, c.port, c.method, c.ruleSource = d.Request.Host, d.Request.Port, d.Request.Method, d.RuleSource
+		c.host, c.port = cutCallField(d.Request.Host, CallHostBytes), d.Request.Port
+		c.method, c.ruleSource = cutCallField(d.Request.Method, CallMethodBytes), cutCallField(d.RuleSource, callLabelBytes)
 	}
 	if d.Decision == Deny && c.answered {
 		c.refused = true

@@ -73,6 +73,9 @@ type spoolSink struct {
 	closed bool
 	// endVM is set only when Linux VM sandboxes are on (EndVMsOnFullSpool).
 	endVM func(ctx context.Context, runID uuid.UUID) (isVM bool, err error)
+	// org is the record version the organisation stores, as its last AUTH_OK said (RunnerHooks.SpoolVersion): an
+	// accept grants a proxy call spans (Trace) only while it covers version 2.
+	org orgSpoolVersion
 
 	handlers sync.WaitGroup // the session goroutines Serve started
 }
@@ -103,6 +106,7 @@ type sinkSession struct {
 	epoch      uuid.UUID
 	wmu        sync.Mutex
 	drainCh    chan runnerspool.Drained
+	trace      bool // its accept granted call spans: ended when the organisation's version no longer gives that grant
 }
 
 func (ss *sinkSession) send(f proxy.SinkFrame) error {
@@ -182,9 +186,31 @@ func newSpoolSink(opts spoolSinkOptions) *spoolSink {
 			pin = hex.EncodeToString(sum[:])
 		}
 	}
-	return &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: &tls.Config{
+	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{proxy.SinkALPN}, Certificates: []tls.Certificate{opts.Cert},
 	}}
+	s.org.onChange = func(int, int) { s.renegotiateTrace() }
+	return s
+}
+
+// renegotiateTrace closes every live session whose grant of call spans differs from the one the organisation's
+// version now gives: a granted session once the version no longer covers call spans, and an ungranted one once it
+// does. Each proxy reconnects, its unacknowledged records resend unchanged, and its new accept carries the new grant,
+// so new calls resume after an organisation returns to version 2. A session accepted concurrently reads the version
+// under the same lock, after Set has stored it, so none keeps a grant it should not have.
+func (s *spoolSink) renegotiateTrace() {
+	s.mu.Lock()
+	eligible := s.org.Get() >= runnerspool.RecordVersion
+	var stale []net.Conn
+	for _, r := range s.runs {
+		if r.sess != nil && r.sess.trace != eligible {
+			stale = append(stale, r.sess.conn)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range stale {
+		c.Close()
+	}
 }
 
 // SPKIPin is decision_sink.spki_sha256 for every proxy config.
@@ -335,7 +361,8 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		slog.Warn("runnerd: decision sink session refused", slog.String("run_id", r.id.String()), slog.Any("err", err))
 		return
 	}
-	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, drainCh: make(chan runnerspool.Drained, 1), epoch: epoch}
+	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, drainCh: make(chan runnerspool.Drained, 1), epoch: epoch,
+		trace: s.org.Get() >= runnerspool.RecordVersion}
 	old := r.sess
 	r.sess = ss
 	s.mu.Unlock()
@@ -343,7 +370,10 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		old.conn.Close() // superseded: its gen is fenced in the manifest already
 	}
 	_ = c.SetDeadline(time.Time{})
-	if ss.send(proxy.SinkFrame{T: proxy.FrameAccept, Seq: acc.Seq, Usage: true, DNS: true}) != nil || ss.send(grantFrame(acc.Grant, ss.epoch)) != nil {
+	// RecordVersion is a build fact, whatever the organisation stores: this runner keeps a version-2 body, and its
+	// replay holds one an older organisation cannot store. Trace also needs the organisation to store it.
+	accept := proxy.SinkFrame{T: proxy.FrameAccept, Seq: acc.Seq, Usage: true, DNS: true, RecordVersion: runnerspool.RecordVersion, Trace: ss.trace}
+	if ss.send(accept) != nil || ss.send(grantFrame(acc.Grant, ss.epoch)) != nil {
 		s.ended(ss)
 		return
 	}
@@ -384,9 +414,21 @@ func (s *spoolSink) pump(ctx context.Context, ss *sinkSession) error {
 		}
 		switch f.T {
 		case proxy.FrameRecord:
+			// The version first, from the raw bytes: a body newer than this build keeps would lose its new fields
+			// in the decode below. The session ends with nothing persisted and nothing acknowledged.
+			v, err := runnerspool.RecordVersionOfBytes(f.Body)
+			if err != nil || v > runnerspool.RecordVersion {
+				return errors.New("a record body newer than this runner keeps")
+			}
 			var body proxy.RecordBody
 			if err := json.Unmarshal(f.Body, &body); err != nil {
 				return err
+			}
+			// A body that declares less than its decision needs (a span id or a call under v 1) is malformed: the
+			// spool would store it at the version its fields need, under bytes that say otherwise. It ends the
+			// session the same way, before any receipt or activity.
+			if v < runnerspool.RecordVersionOf(body.Decision) {
+				return errors.New("a record body that declares a lower version than its fields need")
 			}
 			sum := sha256.Sum256(f.Body)
 			disp, fresh, err := r.spool.Produce(ctx, runnerspool.Produced{Gen: ss.gen, Instance: ss.instance, Seq: f.Seq,

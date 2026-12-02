@@ -32,13 +32,18 @@ func callOf(ctx context.Context) *egress.CallSpan {
 }
 
 // beginCall gives r a call holder when the run is traced and its sink takes call records (takesTrace), and returns
-// the func that records the call once the handler is done. Otherwise r comes back unchanged with a no-op, and the
-// request's headers pass through as they always have.
+// the func that records the call once the handler is done. On a runner's sink the holder also needs the room its
+// admission reserved for the call record (callTicketKey): without it the record could meet a spent grant. Otherwise
+// r comes back unchanged with a no-op, and the request's headers pass through as they always have.
 func (p *Proxy) beginCall(r *http.Request) (*http.Request, func()) {
 	if p.trace == "" || !p.sink.takesTrace() || callOf(r.Context()) != nil {
 		return r, func() {}
 	}
-	c := egress.NewCallSpan(p.now(), uuid.Nil)
+	ticket, _ := r.Context().Value(callTicketKey{}).(uuid.UUID)
+	if (p.sink.local != nil || p.sink.remote != nil) && ticket == uuid.Nil {
+		return r, func() {}
+	}
+	c := egress.NewCallSpan(p.now(), ticket)
 	r = r.WithContext(context.WithValue(r.Context(), callSpanKey{}, c))
 	return r, func() { p.endCall(r) }
 }

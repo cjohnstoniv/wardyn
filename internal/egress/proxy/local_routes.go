@@ -29,6 +29,11 @@ import (
 // injection so the sandbox can't smuggle or replace brokered credentials.
 const (
 	localRoutePrefix = "/wardyn/"
+	// localAPIPrefix is the proxy's own API. Every route under it is answered by the proxy, or relayed to the
+	// control plane on localClient (forwardToControlPlaneWith), never sent upstream through the transports where a
+	// call is marked sent. So a request to it can end in no call record. A route that must send upstream does not
+	// belong under it.
+	localAPIPrefix = "/wardyn/v1/"
 
 	routeMint = "/wardyn/v1/credentials/mint"
 	// routeApprovalsCreate (POST, exact path) raises a tool_call hold from the

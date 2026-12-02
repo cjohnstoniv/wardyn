@@ -101,6 +101,43 @@ const spoolAppendTimeout = 30 * time.Second
 // tells them to retry whatever the status.
 const spoolRetryAfter = "1"
 
+// spoolCallRecordBytes is the room a call record may take on a runner's spool: every string the call's holder keeps,
+// each at its bound (egress.CallSpan cuts them), at JSON's worst-case escaping. A test marshals the largest record a
+// holder can make under it.
+const spoolCallRecordBytes = 12 << 10
+
+// callFieldsTooLong says whether r's method or host is longer than a call record keeps (egress.CallMethodBytes,
+// egress.CallHostBytes). The host is the one the request's rows name: the terminated tunnel's, else the absolute-form
+// target's. An origin-form route names a host of its own (an LLM vendor, a forge, an MCP server), which the holder
+// cuts to the bound if it is ever longer.
+func callFieldsTooLong(r *http.Request, mitmHost string) bool {
+	host := mitmHost
+	if host == "" {
+		host = r.URL.Hostname()
+	}
+	return len(r.Method) > egress.CallMethodBytes || len(host) > egress.CallHostBytes
+}
+
+// callTicketKey holds a traced request's reservation for its call record (reservesCallRecord).
+type callTicketKey struct{}
+
+// reservesCallRecord says whether r's admission also reserves room for its call record: the run is traced, the
+// sink takes call records, and r can be sent upstream. The outer CONNECT of a tunnel cannot: it is never sent
+// through a transport, and each inner request of a terminated tunnel is admitted again (mitmHost set) and reserves
+// for itself. Nor can an origin-form request to the proxy's own API (localAPIPrefix), as ServeHTTP routes it.
+func (p *Proxy) reservesCallRecord(r *http.Request, mitmHost string) bool {
+	if p.trace == "" || !p.sink.takesTrace() {
+		return false
+	}
+	if mitmHost != "" {
+		return true
+	}
+	if r.Method == http.MethodConnect {
+		return false
+	}
+	return r.URL.Host != "" || !strings.HasPrefix(r.URL.Path, localAPIPrefix)
+}
+
 // spoolReservationBytes is the most a request's final decision record may take.
 // A request that may be scanned while content inspection is on (a body-bearing
 // one, or one with a query when forward egress is inspected: an API door scans
@@ -258,13 +295,29 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 			"the request target is too long to record in the run's egress audit, so it was not sent")
 		return nil, nil
 	}
+	// A call record copies the request's method and host; its reservation is sized for them at their bounds.
+	call := p.reservesCallRecord(r, mitmHost)
+	if call && callFieldsTooLong(r, mitmHost) {
+		p.recordTooLarge(r, mitmHost)
+		p.refuseUnaudited(w, r, mitmHost, http.StatusRequestURITooLong, reasonAuditRecordTooLarge, "egress audit record too large",
+			"the request's method or host is too long to record in the run's call trace, so it was not sent")
+		return nil, nil
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), spoolAdmitTimeout)
 	defer cancel()
 	id, err := p.sink.reserve(ctx, p.spoolReservationBytes(r))
-	usageID := uuid.Nil
+	usageID, callID := uuid.Nil, uuid.Nil
 	if err == nil {
 		if usageID, err = p.reserveUsageRow(ctx, r, mitmHost, mitmPort); err != nil {
 			p.sink.release(id)
+		}
+	}
+	// The call record's room is held before the send, whatever the policy then decides, so the record never meets
+	// a spent grant.
+	if err == nil && call {
+		if callID, err = p.sink.reserve(ctx, spoolCallRecordBytes); err != nil {
+			p.sink.release(id)
+			p.releaseUsageRow(usageID)
 		}
 	}
 	if err != nil {
@@ -287,7 +340,16 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 		return nil, nil
 	}
 	ctx = context.WithValue(context.WithValue(r.Context(), spoolTicketKey{}, id), usageTicketKey{}, usageID)
-	return r.WithContext(ctx), func() { p.sink.release(id); p.releaseUsageRow(usageID) }
+	if callID != uuid.Nil {
+		ctx = context.WithValue(ctx, callTicketKey{}, callID)
+	}
+	return r.WithContext(ctx), func() {
+		p.sink.release(id)
+		p.releaseUsageRow(usageID)
+		if callID != uuid.Nil { // a call record that went spent it already; one that did not is given back
+			p.sink.release(callID)
+		}
+	}
 }
 
 // ruleSourceAuditRecordTooLarge marks the deny written for a request whose target is too long to record.
@@ -480,7 +542,7 @@ func configuredDecisionSink(cfg *Config, token *tokenSource, client *http.Client
 			return nil, err
 		}
 		remote.activityIgnore = cfg.ActivityIgnoreHosts
-		return &decisionSink{remote: remote, out: out}, nil
+		return &decisionSink{remote: remote, out: out, spoolCalls: cfg.Trace != nil && cfg.Trace.SpoolCalls}, nil
 	}
 	if cfg.DecisionSpoolDir != "" {
 		if err := preparedSpool(cfg.DecisionSpoolDir); err != nil {

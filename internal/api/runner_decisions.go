@@ -17,6 +17,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// errSpoolRecordAhead is a spool record of a version newer than this build stores. It is transient, never a refusal
+// (runnerEventRefusalCodes does not list it): the runner keeps the record and, once it has read this organisation's
+// AUTH_OK spool version, holds it until the organisation is upgraded.
+var errSpoolRecordAhead = errors.New("runner spool record is newer than this organisation stores")
+
 // DecisionIngestFromRunner is the checked Hub.Event spool adapter. runnerID
 // comes exclusively from H2's authenticated stored identity, never event data.
 // The store rechecks claimed ownership and revocation in the committing tx.
@@ -30,6 +35,18 @@ func (s *Server) DecisionIngestFromRunner(ctx context.Context, runnerID uuid.UUI
 	if event.Kind != runnerwire.EventSpool || event.RunID == nil || len(event.Data) > runnerspool.MaxRecordBytes {
 		return errSpoolShape
 	}
+	// The version comes first, read from the bytes with every other field ignored: a record newer than this build
+	// stores may hold fields the strict decode below would refuse for good. A version that cannot be read (not an
+	// object, an explicit null, not a non-negative integer) is malformed, and refused for good. A valid newer version
+	// is the runner's mistake, not the record's, so it is a transient error, and the link replays it after the runner
+	// has read this AUTH_OK's spool version and holds it instead.
+	v, err := runnerspool.RecordVersionOfBytes(event.Data)
+	if err != nil {
+		return errSpoolShape
+	}
+	if v > runnerspool.RecordVersion {
+		return errSpoolRecordAhead
+	}
 	var row runnerspool.Record
 	dec := json.NewDecoder(bytes.NewReader(event.Data))
 	dec.DisallowUnknownFields()
@@ -39,11 +56,12 @@ func (s *Server) DecisionIngestFromRunner(ctx context.Context, runnerID uuid.UUI
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return errSpoolShape
 	}
-	if row.Decision.Request.RunID != *event.RunID {
+	// A declared version below what the record holds (a call or a span id under version 1) is malformed: an
+	// organisation that stores only version 1 could have refused it for good.
+	if row.Decision.Request.RunID != *event.RunID || v < runnerspool.RecordVersionOf(row.Decision) {
 		return errSpoolShape
 	}
 	var first, usageStored bool
-	var err error
 	if counted, ok := s.cfg.Store.(interface {
 		IngestRunnerDecisionUsage(context.Context, uuid.UUID, runnerspool.Record, func(context.Context, types.AuditEvent) (types.AuditEvent, error)) (bool, bool, error)
 	}); ok {
@@ -60,6 +78,9 @@ func (s *Server) DecisionIngestFromRunner(ctx context.Context, runnerID uuid.UUI
 		if usageStored {
 			s.metrics.modelTokens(*row.Decision.Usage)
 		}
+		return nil
+	}
+	if row.Decision.Decision == egress.CallEnded { // a call record is no decision: no metric, no deny count
 		return nil
 	}
 	// The post-audit hooks handlePostDecision runs, once per first-time row, so a spooled

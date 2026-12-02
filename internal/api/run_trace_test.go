@@ -257,7 +257,7 @@ func TestTraceEnv_ComponentCollisionKeepsWardynValuesLocally(t *testing.T) {
 	}
 	policy := types.RunPolicySpec{}
 	orgKeys = withoutKeys(orgKeys, h.srv.applyRunTraceEnv(run, proxyURL, h.srv.runTraceExport(run, policy), env))
-	spec := runner.SandboxSpec{RunID: run.ID, Env: env, ProxyConfig: runner.ProxyConfig{Trace: proxyTrace(run, h.srv.runTraceExport(run, policy))}}
+	spec := runner.SandboxSpec{RunID: run.ID, Env: env, ProxyConfig: runner.ProxyConfig{Trace: proxyTrace(run, h.srv.runTraceExport(run, policy), false)}}
 
 	wantSpan := tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID))
 	wantEndpoint := proxyURL + "/wardyn/v1/otlp/v1/traces"
@@ -325,10 +325,10 @@ func localEnv(t *testing.T, spec runner.SandboxSpec, orgKeys []string) map[strin
 
 func TestProxyTrace(t *testing.T) {
 	untraced := types.AgentRun{ID: uuid.New()}
-	if got := proxyTrace(untraced, true); got != nil {
+	if got := proxyTrace(untraced, true, false); got != nil {
 		t.Errorf("proxyTrace(untraced) = %+v, want nil", got)
 	}
-	raw, err := runner.BuildProxyConfig(untraced.ID, runner.ProxyConfig{Trace: proxyTrace(untraced, true)}, runner.ProxyListenPort)
+	raw, err := runner.BuildProxyConfig(untraced.ID, runner.ProxyConfig{Trace: proxyTrace(untraced, true, false)}, runner.ProxyListenPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,12 +338,12 @@ func TestProxyTrace(t *testing.T) {
 
 	run := tracedRun()
 	for _, export := range []bool{false, true} {
-		got := proxyTrace(run, export)
+		got := proxyTrace(run, export, false)
 		if got == nil || got.TraceID != run.TraceID || got.ExportSpans != export {
 			t.Errorf("proxyTrace(traced, %v) = %+v", export, got)
 		}
 	}
-	raw, err = runner.BuildProxyConfig(run.ID, runner.ProxyConfig{Trace: proxyTrace(run, true)}, runner.ProxyListenPort)
+	raw, err = runner.BuildProxyConfig(run.ID, runner.ProxyConfig{Trace: proxyTrace(run, true, false)}, runner.ProxyListenPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestDispatch_TracedRunOnOldRunnerRefused(t *testing.T) {
 	sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
 
 	run := tracedRun()
-	_, err = sub.CreateSandbox(context.Background(), runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{Trace: proxyTrace(run, false)}})
+	_, err = sub.CreateSandbox(context.Background(), runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{Trace: proxyTrace(run, false, false)}})
 	hint, reason := sandboxCreateFailure(err)
 	if reason != reasonRunnerProxySetting || !strings.Contains(hint, "too old for trace") {
 		t.Fatalf("traced create = %v (reason %q, hint %q), want %s naming trace", err, reason, hint, reasonRunnerProxySetting)
@@ -388,7 +388,7 @@ func TestDispatch_TracedRunOnOldRunnerRefused(t *testing.T) {
 		t.Errorf("the refused create sent %d calls to the runner, want 0", n)
 	}
 
-	_, err = sub.CreateSandbox(context.Background(), runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{Trace: proxyTrace(types.AgentRun{ID: uuid.New()}, false)}})
+	_, err = sub.CreateSandbox(context.Background(), runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{Trace: proxyTrace(types.AgentRun{ID: uuid.New()}, false, false)}})
 	if _, reason := sandboxCreateFailure(err); reason == reasonRunnerProxySetting || tr.calls.Load() == 0 {
 		t.Errorf("an untraced create = %v after %d calls, want it to reach the runner", err, tr.calls.Load())
 	}
@@ -408,7 +408,7 @@ func TestRevive_TracedConfigKeepsKey_PG(t *testing.T) {
 	if _, err := e.pg.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.srv.keepRunProxyConfig(ctx, run.ID, runner.ProxyConfig{RunToken: "test-run-token-not-a-secret", Trace: proxyTrace(run, true)}); err != nil {
+	if err := e.srv.keepRunProxyConfig(ctx, run.ID, runner.ProxyConfig{RunToken: "test-run-token-not-a-secret", Trace: proxyTrace(run, true, false)}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := e.srv.loadRunProxyConfig(ctx, run.ID)

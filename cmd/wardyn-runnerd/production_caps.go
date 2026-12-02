@@ -17,6 +17,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/runneragent"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
+	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
@@ -126,6 +127,7 @@ func (c *capsReporter) send(ctx context.Context, peer *runnerwire.Peer, reprobe,
 	caps.BoundFolders = c.extra.boundFolders
 	caps.RunsNamespaces = c.extra.runsNamespaces
 	caps.Drives = c.extra.drives
+	caps.SpoolVersion = runnerspool.RecordVersion // this runner writes and replays every version this build knows
 	if !c.extra.report.fill(ctx, &caps, reprobe) && !always {
 		return nil
 	}
