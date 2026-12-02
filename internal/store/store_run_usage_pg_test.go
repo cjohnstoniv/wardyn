@@ -53,6 +53,17 @@ func usageRun(t *testing.T, pg store.PG, state types.RunState, kind types.Machin
 	return r
 }
 
+// owedUsageRun is a run that reached RUNNING by the STARTING to RUNNING move, the only one that owes it its one
+// usage observation (usage_unobserved); usageRun with RunRunning creates it already running, so it is never owed.
+func owedUsageRun(t *testing.T, pg store.PG) types.AgentRun {
+	t.Helper()
+	r := usageRun(t, pg, types.RunStarting, "")
+	if ok, err := pg.UpdateRunStateIf(context.Background(), r.ID, types.RunStarting, types.RunRunning); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	return r
+}
+
 type usageRow struct {
 	cpu                   *float64
 	peak                  *int64
@@ -583,7 +594,7 @@ func TestApplyRunUsage_FinalAndLateTick(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	pg := store.NewPG(pool)
 	now := time.Now()
-	r := usageRun(t, pg, types.RunRunning, "")
+	r := owedUsageRun(t, pg)
 	if _, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, measuredUsage(usagePart("c1", 4, now.Add(-time.Minute), 1<<20)), false); err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +641,7 @@ func TestApplyRunUsage_OmittedInstancesReachPartial(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	pg := store.NewPG(pool)
 	now := time.Now()
-	big, other := usageRun(t, pg, types.RunRunning, ""), usageRun(t, pg, types.RunRunning, "")
+	big, other := owedUsageRun(t, pg), owedUsageRun(t, pg)
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET sandbox_ref = 'runner:r1/other' WHERE id = $1`, other.ID); err != nil {
 		t.Fatal(err)
 	}
