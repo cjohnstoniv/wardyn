@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -60,42 +62,67 @@ var errForwardNotUp = errors.New("forward: ssh did not bring the forward up in t
 // forwardSupervised pins, ahead of the user's ssh config (ssh keeps the first value it reads, and argv is read first),
 // what a ready report must mean: this ssh keeps its -L listeners (ClearAllForwardings), a listener it cannot bind
 // ends it (ExitOnForwardFailure), and it holds the forwards itself rather than handing them to a control master.
-// ForkAfterAuthentication is not pinned: OpenSSH before 8.7 refuses the keyword and would not start, and an ssh that
-// forks has its parent exit right after the report, so it never runs for forwardSettle and never counts as up.
 var forwardSupervised = []string{"-o", "ClearAllForwardings=no", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
 
-// forwardReadyOpts returns the options that make ssh(1) report an attempt ready, forwardSupervised first: once it has
-// authenticated and bound every -L listener (ExitOnForwardFailure ends it first when one fails), it runs
-// `wardyn run forward-ready` as its LocalCommand. The line holds only this program's path, single-quoted for the user's shell, with every % doubled,
-// since ssh expands % tokens in it. The address and token travel in ssh's environment, never in the line. ok is false
-// on Windows (Win32-OpenSSH 7.7 ends ssh on any LocalCommand, and how cmd.exe reads the line is unchecked) and for a
-// path holding a quote, a backslash or a control character (proxyCommandWords' rule: fish reads a backslash inside
-// single quotes).
-func forwardReadyOpts(goos, exe string) (opts []string, ok bool) {
+// forwardForeground keeps a supervised ssh in the foreground, so a ForkAfterAuthentication in the user's config cannot
+// leave a detached forward the command no longer watches. It goes on argv only for a client that knows the keyword
+// (OpenSSH 8.7 and later): an older one refuses it and would not start, and cannot fork from its config either.
+// IgnoreUnknown is no way around that: ssh keeps the first IgnoreUnknown it reads, so one on argv would replace the
+// user's own and break a config that leans on it.
+var forwardForeground = []string{"-o", "ForkAfterAuthentication=no"}
+
+// forwardReadyOpts returns the options that make ssh(1) report an attempt ready, forwardSupervised first, then
+// forwardForeground when foreground is true: once it has authenticated and bound every -L listener
+// (ExitOnForwardFailure ends it first when one fails), it runs `wardyn run forward-ready` as its LocalCommand. The
+// line holds only this program's path, single-quoted for the user's shell, with every % doubled, since ssh expands %
+// tokens in it. The address and token travel in ssh's environment, never in the line. ok is false on Windows
+// (Win32-OpenSSH 7.7 ends ssh on any LocalCommand, and how cmd.exe reads the line is unchecked) and for a path holding
+// a quote, a backslash or a control character (proxyCommandWords' rule: fish reads a backslash inside single quotes).
+func forwardReadyOpts(goos, exe string, foreground bool) (opts []string, ok bool) {
 	if goos == "windows" || exe == "" || strings.ContainsAny(exe, `'"\`) || strings.IndexFunc(exe, unicode.IsControl) >= 0 {
 		return nil, false
 	}
 	line := strings.ReplaceAll(shellQuote(exe)+" run forward-ready", "%", "%%")
-	return append(slices.Clip(forwardSupervised), "-o", "PermitLocalCommand=yes", "-o", "LocalCommand="+line), true
+	opts = slices.Clip(forwardSupervised)
+	if foreground {
+		opts = append(opts, forwardForeground...)
+	}
+	return append(opts, "-o", "PermitLocalCommand=yes", "-o", "LocalCommand="+line), true
 }
 
-// thisForwardReadyOpts is forwardReadyOpts for this program on this OS.
-func thisForwardReadyOpts() ([]string, bool) {
+// forwardSSHKnowsFork reports whether ssh(1) on PATH knows ForkAfterAuthentication: an offline `ssh -G` that reads
+// no config file (-F none) and is given only that option exits 0. It asks the client itself rather than parsing
+// `ssh -V`, whose wording differs between vendors and does not show backports. A client too old for -G fails, and is
+// too old for the keyword too. A var so a test can answer it.
+var forwardSSHKnowsFork = func(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "ssh", "-G", "-F", "none", "-o", "ForkAfterAuthentication=no", "wardyn-probe.invalid")
+	c.Env = cliutil.ScrubChildEnv(os.Environ())
+	return c.Run() == nil
+}
+
+// thisForwardReadyOpts is forwardReadyOpts for this program on this OS, with forwardForeground when ssh knows it.
+func thisForwardReadyOpts(ctx context.Context) ([]string, bool) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, false
 	}
-	return forwardReadyOpts(runtime.GOOS, exe)
+	if _, ok := forwardReadyOpts(runtime.GOOS, exe, false); !ok {
+		return nil, false
+	}
+	return forwardReadyOpts(runtime.GOOS, exe, forwardSSHKnowsFork(ctx))
 }
 
 // forwardReadiness takes `run forward-ready` reports on one loopback listener for the whole command. arm starts an
-// attempt with a fresh random token. It returns that attempt's environment entry and a channel that closes when a
-// report carries the token. Any other report, including the token of an earlier attempt, is dropped.
+// attempt with a fresh random token. It returns that attempt's environment entry and a channel that receives the
+// instant a report carrying the token arrived. Any other report, including the token of an earlier attempt, is
+// dropped.
 type forwardReadiness struct {
 	ln  net.Listener
 	mu  sync.Mutex
 	tok string
-	ch  chan struct{}
+	ch  chan time.Time
 }
 
 func newForwardReadiness() (*forwardReadiness, error) {
@@ -122,19 +149,19 @@ func (r *forwardReadiness) serve() {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if r.ch != nil && subtle.ConstantTimeCompare(got, []byte(r.tok)) == 1 {
-				close(r.ch)
+				r.ch <- time.Now() // buffered for this one report
 				r.ch = nil
 			}
 		}()
 	}
 }
 
-func (r *forwardReadiness) arm() (env string, ready <-chan struct{}) {
+func (r *forwardReadiness) arm() (env string, ready <-chan time.Time) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // crypto/rand; it never returns an error (Go 1.24+)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.tok, r.ch = hex.EncodeToString(b), make(chan struct{})
+	r.tok, r.ch = hex.EncodeToString(b), make(chan time.Time, 1)
 	return forwardReadyEnv + "=" + r.ln.Addr().String() + "/" + r.tok, r.ch
 }
 
@@ -176,47 +203,83 @@ func forwardReadyCmd() *cobra.Command {
 	}
 }
 
-// forwardAttempt runs attempt on a child of ctx and reports whether the forward came up: ready closed (ssh reported
-// its forwards bound) and attempt was still running forwardSettle later. A report ends the start bound, so a healthy
-// forward is never bounded once up. With startBy > 0, an attempt with no report by then is cancelled and returns
-// errForwardNotUp, however long the attempt itself would block. With stopBy > 0, an attempt not yet up by then is
-// cancelled the same way, report or not: a report that comes late does not stretch the give-up deadline.
-func forwardAttempt(ctx context.Context, startBy, stopBy time.Duration, ready <-chan struct{}, attempt func(context.Context) error) (bool, error) {
+// forwardReport is what a report that arrived at readyAt makes of an attempt, judged on instants alone so the order
+// in which the attempt's timers are read cannot change it.
+type forwardReport int
+
+const (
+	forwardReportSettles    forwardReport = iota // in time: up once ssh has kept running until readyAt+settle
+	forwardReportLate                            // at or after the start deadline: a start timeout
+	forwardReportPastGiveUp                      // readyAt+settle at or after the give-up instant: never up
+)
+
+// judgeForwardReport judges a report that arrived at readyAt against the attempt's start deadline and give-up
+// instant, each zero when there is none.
+func judgeForwardReport(readyAt, startBy, stopAt time.Time, settle time.Duration) forwardReport {
+	switch {
+	case !startBy.IsZero() && !readyAt.Before(startBy):
+		return forwardReportLate
+	case !stopAt.IsZero() && !readyAt.Add(settle).Before(stopAt):
+		return forwardReportPastGiveUp
+	}
+	return forwardReportSettles
+}
+
+// forwardTimer is time.NewTimer as a channel and its Stop; a var only so a test can hold a timer back.
+var forwardTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+	t := time.NewTimer(d)
+	return t.C, t.Stop
+}
+
+// forwardAttempt runs attempt on a child of ctx and reports whether the forward came up: a report arrived (ssh
+// reported its forwards bound) and attempt was still running forwardSettle after it. A report ends the start bound,
+// so a healthy forward is never bounded once up. With a non-zero startBy, an attempt with no report before then is
+// cancelled and returns errForwardNotUp, however long the attempt itself would block. With a non-zero stopAt, an
+// attempt not yet up by then is cancelled the same way, report or not: a report whose settle would end at or after
+// stopAt can never count, so a late report does not stretch the give-up deadline. judgeForwardReport decides on
+// instants, so a report that waited behind an expired timer is judged by when it arrived.
+func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan time.Time, attempt func(context.Context) error) (bool, error) {
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- attempt(actx) }()
-	var startC, stopC, settleC <-chan time.Time
-	if startBy > 0 {
-		t := time.NewTimer(startBy)
-		defer t.Stop()
-		startC = t.C
+	notUp := func() (bool, error) {
+		cancel()
+		<-done
+		return false, errForwardNotUp
 	}
-	if stopBy > 0 {
-		t := time.NewTimer(stopBy)
-		defer t.Stop()
-		stopC = t.C
+	var startC, stopC, settleC <-chan time.Time
+	if !startBy.IsZero() {
+		c, stop := forwardTimer(time.Until(startBy))
+		defer stop()
+		startC = c
+	}
+	if !stopAt.IsZero() {
+		c, stop := forwardTimer(time.Until(stopAt))
+		defer stop()
+		stopC = c
 	}
 	up := false
 	for {
 		select {
 		case err := <-done:
 			return up, err
-		case <-ready:
+		case readyAt := <-ready:
 			ready, startC = nil, nil
-			t := time.NewTimer(forwardSettle)
-			defer t.Stop()
-			settleC = t.C
+			switch judgeForwardReport(readyAt, startBy, stopAt, forwardSettle) {
+			case forwardReportLate:
+				return notUp()
+			case forwardReportSettles:
+				c, stop := forwardTimer(time.Until(readyAt.Add(forwardSettle)))
+				defer stop()
+				settleC = c
+			} // forwardReportPastGiveUp: no settle; stopC ends it
 		case <-settleC:
 			up, settleC, stopC = true, nil, nil
 		case <-startC:
-			cancel()
-			<-done
-			return false, errForwardNotUp
+			return notUp()
 		case <-stopC:
-			cancel()
-			<-done
-			return false, errForwardNotUp
+			return notUp()
 		}
 	}
 }
@@ -254,16 +317,20 @@ func forwardLoop(ctx context.Context, c *sdk.Client, runID string, reconnect boo
 	var last error              // the last attempt's result, for the give-up message
 	backoff := forwardBackoffMin
 	for {
-		var startBy, stopBy time.Duration
+		var startBy, stopAt time.Time
 		if !upAt.IsZero() {
-			left := time.Until(upAt.Add(forwardGiveUp))
-			if left <= 0 {
+			stopAt = upAt.Add(forwardGiveUp)
+			now := time.Now()
+			if !now.Before(stopAt) {
 				return fmt.Errorf("forward: no forward has been up for %s; stopping (last attempt: %v)", forwardGiveUp, last)
 			}
-			startBy, stopBy = min(forwardStartup, left), left
+			startBy = now.Add(forwardStartup)
+			if startBy.After(stopAt) {
+				startBy = stopAt
+			}
 		}
 		env, ready := rd.arm()
-		up, err := forwardAttempt(ctx, startBy, stopBy, ready, func(actx context.Context) error { return attempt(actx, env) })
+		up, err := forwardAttempt(ctx, startBy, stopAt, ready, func(actx context.Context) error { return attempt(actx, env) })
 		last = err
 		if ctx.Err() != nil {
 			return nil

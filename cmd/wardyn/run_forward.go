@@ -69,8 +69,9 @@ when it drops are lost. On the ticket path each attempt takes a new ticket. A
 key that needs a passphrase asks again on each restart; load it into your agent
 instead. --reconnect=false runs ssh once, and so does Windows. ssh runs with
 ServerAliveInterval=15 and ServerAliveCountMax=4. A reconnecting ssh also runs
-with ClearAllForwardings=no, ExitOnForwardFailure=yes and no control master,
-whatever your ssh config says.
+with ClearAllForwardings=no, ExitOnForwardFailure=yes, no control master and,
+on an ssh that knows it, ForkAfterAuthentication=no, so it stays in the
+foreground whatever your ssh config says.
 `,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -95,18 +96,24 @@ whatever your ssh config says.
 			if err != nil {
 				return err
 			}
-			readyOpts, canReady := thisForwardReadyOpts()
-			if reconnect && !canReady {
-				if cmd.Flags().Changed("reconnect") {
-					fmt.Fprintln(cmd.ErrOrStderr(), "forward: reconnect is not available here (Windows, or this program's path holds a quote or a backslash); running ssh once")
-				}
-				reconnect = false
-			}
+			var ports string
 			if acc.ticket {
-				ports, err := ticketPorts(pairs)
-				if err != nil {
+				if ports, err = ticketPorts(pairs); err != nil {
 					return err
 				}
+			}
+			var readyOpts []string
+			if reconnect {
+				opts, canReady := thisForwardReadyOpts(cmd.Context())
+				if !canReady {
+					if cmd.Flags().Changed("reconnect") {
+						fmt.Fprintln(cmd.ErrOrStderr(), "forward: reconnect is not available here (Windows, or this program's path holds a quote or a backslash); running ssh once")
+					}
+					reconnect = false
+				}
+				readyOpts = opts
+			}
+			if acc.ticket {
 				front := append([]string{"-N", "-o", "ExitOnForwardFailure=yes"}, forwardKeepalive...)
 				for _, f := range forwards {
 					front = append(front, "-L", f)

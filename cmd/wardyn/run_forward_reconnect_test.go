@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -407,6 +408,7 @@ func lastEnv(env []string, key string) string {
 func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	shrinkForwardTiming(t)
 	conflictingSSHConfig(t, homeWithKey(t, false))
+	knowsFork(t, true)
 	hk := newTestHostKey(t)
 	f := newTicketFixture(t, ticketHealthz(hk, true, ""))
 	// The fixture has no run read; put one in front of it.
@@ -465,8 +467,9 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	wantLine := "LocalCommand=" + strings.ReplaceAll(shellQuote(exe)+" run forward-ready", "%", "%%")
 	for i, argv := range argvs {
 		joined := "\x00" + strings.Join(argv, "\x00") + "\x00"
-		if len(argv) <= len(forwardSupervised) || strings.Join(argv[1:1+len(forwardSupervised)], " ") != strings.Join(forwardSupervised, " ") {
-			t.Errorf("attempt %d argv %q, want %q first, ahead of the ssh config", i+1, argv, forwardSupervised)
+		pins := append(slices.Clip(forwardSupervised), forwardForeground...)
+		if len(argv) <= len(pins) || strings.Join(argv[1:1+len(pins)], " ") != strings.Join(pins, " ") {
+			t.Errorf("attempt %d argv %q, want %q first, ahead of the ssh config", i+1, argv, pins)
 		}
 		if !strings.Contains(joined, "\x00PermitLocalCommand=yes\x00") || !strings.Contains(joined, "\x00"+wantLine+"\x00") {
 			t.Errorf("attempt %d argv %q, want PermitLocalCommand=yes and %q", i+1, argv, wantLine)
@@ -483,27 +486,37 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 }
 
 func TestForwardReadyOpts(t *testing.T) {
-	opts, ok := forwardReadyOpts("linux", "/opt/war dyn%x/wardyn")
-	if !ok {
-		t.Fatal("ok = false for a plain path")
+	supervised := []string{"-o", "ClearAllForwardings=no", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
+	local := []string{"-o", "PermitLocalCommand=yes", "-o", "LocalCommand='/opt/war dyn%%x/wardyn' run forward-ready"}
+	// An ssh that knows ForkAfterAuthentication gets it pinned off, with the other pins; one that does not, never sees it.
+	for _, tc := range []struct {
+		foreground bool
+		want       []string
+	}{
+		{true, append(append(append([]string{}, supervised...), "-o", "ForkAfterAuthentication=no"), local...)},
+		{false, append(append([]string{}, supervised...), local...)},
+	} {
+		opts, ok := forwardReadyOpts("linux", "/opt/war dyn%x/wardyn", tc.foreground)
+		if !ok {
+			t.Fatal("ok = false for a plain path")
+		}
+		eq(t, opts, tc.want)
 	}
-	eq(t, opts, []string{"-o", "ClearAllForwardings=no", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-		"-o", "PermitLocalCommand=yes", "-o", "LocalCommand='/opt/war dyn%%x/wardyn' run forward-ready"})
 	for _, bad := range []string{"/opt/a'b/wardyn", `/opt/a"b/wardyn`, `/opt/a\b/wardyn`, "/opt/a\nb/wardyn", ""} {
-		if opts, ok := forwardReadyOpts("linux", bad); ok || opts != nil {
+		if opts, ok := forwardReadyOpts("linux", bad, true); ok || opts != nil {
 			t.Errorf("path %q: ok %v, opts %q; want no readiness", bad, ok, opts)
 		}
 	}
-	if _, ok := forwardReadyOpts("windows", `C:\w\wardyn.exe`); ok {
+	if _, ok := forwardReadyOpts("windows", `C:\w\wardyn.exe`, true); ok {
 		t.Error("windows: ok = true, want false")
 	}
-	if _, ok := forwardReadyOpts("darwin", "/usr/local/bin/wardyn"); !ok {
+	if _, ok := forwardReadyOpts("darwin", "/usr/local/bin/wardyn", true); !ok {
 		t.Error("darwin: ok = false, want true")
 	}
 }
 
 // stillOpen reports whether ch stays open for 100ms.
-func stillOpen(ch <-chan struct{}) bool {
+func stillOpen(ch <-chan time.Time) bool {
 	select {
 	case <-ch:
 		return false
@@ -734,27 +747,58 @@ func conflictingSSHConfig(t *testing.T, home string) {
 	writeFile(t, filepath.Join(home, ".ssh", "config"), "Host *\n  ClearAllForwardings yes\n  ExitOnForwardFailure no\n  ForkAfterAuthentication yes\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%C\n")
 }
 
+// knowsFork answers whether ssh knows ForkAfterAuthentication for one test.
+func knowsFork(t *testing.T, known bool) {
+	t.Helper()
+	prev := forwardSSHKnowsFork
+	forwardSSHKnowsFork = func(context.Context) bool { return known }
+	t.Cleanup(func() { forwardSSHKnowsFork = prev })
+}
+
+// forkProbeSSH puts an ssh(1) on PATH that answers the ForkAfterAuthentication probe (`ssh -G ...`) with probeExit and
+// records its arguments in the first returned file, and records any other run's arguments in the second and exits 0.
+func forkProbeSSH(t *testing.T, probeExit string) (probeLog, runLog string) {
+	t.Helper()
+	dir := t.TempDir()
+	probeLog, runLog = filepath.Join(dir, "probe-args"), filepath.Join(dir, "ssh-args")
+	fakeBinOnPath(t, "ssh", "#!/bin/sh\nif [ \"$1\" = -G ]; then\n  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+probeLog+
+		"\n  exit "+probeExit+"\nfi\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+runLog+"\nexit 0\n")
+	return probeLog, runLog
+}
+
 // On the key path the supervised options come first on argv, so they win over the user's ssh config (ssh keeps the
-// first value it reads, and argv is read before any file); with reconnect off the argv is the one-shot one.
+// first value it reads, and argv is read before any file). ForkAfterAuthentication=no joins them only when the
+// client says it knows the keyword. With reconnect off the argv is the one-shot one and no probe runs.
 func TestRunForward_SupervisedOptionsComeFirst(t *testing.T) {
 	conflictingSSHConfig(t, homeWithKey(t, true))
 	f := newGatewayFixture(t, gatewayOnHealthz, oneKey)
-	log := fakeSSH(t, "0")
-	if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000"); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		probeExit string
+		pins      []string
+	}{
+		{"0", append(slices.Clip(forwardSupervised), forwardForeground...)},
+		{"255", forwardSupervised},
+	} {
+		probeLog, runLog := forkProbeSSH(t, tc.probeExit)
+		if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000"); err != nil {
+			t.Fatal(err)
+		}
+		eq(t, readArgs(t, probeLog), []string{"-G", "-F", "none", "-o", "ForkAfterAuthentication=no", "wardyn-probe.invalid"})
+		argv := readArgs(t, runLog)
+		if len(argv) <= len(tc.pins)+4 || strings.Join(argv[:len(tc.pins)], " ") != strings.Join(tc.pins, " ") {
+			t.Fatalf("probe exit %s: argv %q, want %q first", tc.probeExit, argv, tc.pins)
+		}
+		if rest := argv[len(tc.pins):]; rest[0] != "-o" || rest[1] != "PermitLocalCommand=yes" || !strings.HasPrefix(rest[3], "LocalCommand=") || rest[4] != "-N" {
+			t.Errorf("probe exit %s: argv %q, want the LocalCommand options and then the forward's own", tc.probeExit, argv)
+		}
 	}
-	argv := readArgs(t, log)
-	if len(argv) <= len(forwardSupervised)+4 || strings.Join(argv[:len(forwardSupervised)], " ") != strings.Join(forwardSupervised, " ") {
-		t.Fatalf("argv %q, want %q first", argv, forwardSupervised)
-	}
-	if rest := argv[len(forwardSupervised):]; rest[0] != "-o" || rest[1] != "PermitLocalCommand=yes" || !strings.HasPrefix(rest[3], "LocalCommand=") || rest[4] != "-N" {
-		t.Errorf("argv %q, want the LocalCommand options and then the forward's own", argv)
-	}
-	log = fakeSSH(t, "0")
+	probeLog, runLog := forkProbeSSH(t, "0")
 	if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000", "--reconnect=false"); err != nil {
 		t.Fatal(err)
 	}
-	if joined := strings.Join(readArgs(t, log), " "); strings.Contains(joined, "ClearAllForwardings") || strings.Contains(joined, "ControlMaster") || strings.Contains(joined, "LocalCommand") {
+	neverRan(t, probeLog)
+	if joined := strings.Join(readArgs(t, runLog), " "); strings.Contains(joined, "ClearAllForwardings") || strings.Contains(joined, "ControlMaster") ||
+		strings.Contains(joined, "LocalCommand") || strings.Contains(joined, "ForkAfterAuthentication") {
 		t.Errorf("--reconnect=false argv %q, want the one-shot argv with no supervised options", joined)
 	}
 }
@@ -787,4 +831,81 @@ func TestForwardLoop_LateReportDoesNotStretchTheGiveUp(t *testing.T) {
 		t.Fatalf("attempts = %d, want the late attempt cancelled at the deadline", len(got))
 	}
 	wantGaveUp(t, err, got[0].end, returned)
+}
+
+// judgeForwardReport decides on instants: a report at or after the start deadline is late, and one whose settle ends
+// at or after the give-up instant can never count; before either, it settles. A zero deadline is none.
+func TestJudgeForwardReport(t *testing.T) {
+	base := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	const settle = 10 * time.Second
+	ms := time.Millisecond
+	for _, tc := range []struct {
+		name                     string
+		readyAt, startBy, stopAt time.Time
+		want                     forwardReport
+	}{
+		{"no deadlines", base, time.Time{}, time.Time{}, forwardReportSettles},
+		{"report before the start deadline", base.Add(-ms), base, time.Time{}, forwardReportSettles},
+		{"report at the start deadline", base, base, time.Time{}, forwardReportLate},
+		{"report after the start deadline", base.Add(ms), base, time.Time{}, forwardReportLate},
+		{"settle ends before the give-up", base.Add(-settle - ms), time.Time{}, base, forwardReportSettles},
+		{"settle ends at the give-up", base.Add(-settle), time.Time{}, base, forwardReportPastGiveUp},
+		{"settle ends after the give-up", base.Add(-settle + ms), time.Time{}, base, forwardReportPastGiveUp},
+		{"late wins over past the give-up", base, base, base, forwardReportLate},
+	} {
+		if got := judgeForwardReport(tc.readyAt, tc.startBy, tc.stopAt, settle); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// heldTimers makes the first n timers an attempt starts never fire and every later one fire at once, so a test can
+// leave a deadline unread while the next timer is ready.
+func heldTimers(t *testing.T, n int) {
+	t.Helper()
+	prev := forwardTimer
+	var made atomic.Int32
+	forwardTimer = func(time.Duration) (<-chan time.Time, func() bool) {
+		c := make(chan time.Time, 1)
+		if made.Add(1) > int32(n) {
+			c <- time.Now()
+		}
+		return c, func() bool { return true }
+	}
+	t.Cleanup(func() { forwardTimer = prev })
+}
+
+// An attempt judges its report on instants, whatever channel select reads first. The deadline timers are held back,
+// so on a revert to timer order alone the only readable channels would count the attempt up.
+func TestForwardAttemptJudgesReportsOnInstants(t *testing.T) {
+	shrinkForwardTiming(t)
+	block := func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+		return nil
+	}
+	t.Run("report at the start deadline", func(t *testing.T) {
+		heldTimers(t, 1) // the start timer never fires; a settle timer would fire at once
+		startBy := time.Now().Add(time.Second)
+		ready := make(chan time.Time, 1)
+		ready <- startBy
+		up, err := forwardAttempt(context.Background(), startBy, time.Time{}, ready, block)
+		if up || !errors.Is(err, errForwardNotUp) {
+			t.Errorf("up %v, err %v; want a start timeout", up, err)
+		}
+	})
+	t.Run("settle ending at the give-up", func(t *testing.T) {
+		heldTimers(t, 1) // the give-up timer never fires; a settle timer would fire at once
+		stopAt := time.Now().Add(time.Second)
+		ready := make(chan time.Time, 1)
+		ready <- stopAt.Add(-forwardSettle)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		up, err := forwardAttempt(ctx, time.Time{}, stopAt, ready, block)
+		if up {
+			t.Errorf("up %v, err %v; want an attempt whose settle reaches the give-up never counted up", up, err)
+		}
+	})
 }
