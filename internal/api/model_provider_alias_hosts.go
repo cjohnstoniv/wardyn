@@ -4,13 +4,18 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -33,6 +38,36 @@ func apiKeyScopeHasAliasHosts(scope json.RawMessage) bool {
 		AliasHosts []string `json:"alias_hosts"`
 	}
 	return json.Unmarshal(scope, &sc) == nil && len(sc.AliasHosts) > 0
+}
+
+// authoredAPIKeyRule decodes policy grant i's api_key scope for validateEligibleGrantMode, refusing alias_hosts
+// first. alias_hosts widens where a credential goes, and the ceiling pairing (composer.grantPairing) does not read
+// it: it stays dispatch-authored for a model provider's grant. Making it authorable needs it, and the port, in
+// grantPairing first. Asked before the strict decode, so the sentence is the same whatever else the scope sets.
+func authoredAPIKeyRule(i int, scope json.RawMessage) (egress.InjectionRule, error) {
+	if apiKeyScopeHasAliasHosts(scope) {
+		return egress.InjectionRule{}, fmt.Errorf("eligible_grants[%d]: api_key scope sets alias_hosts: Wardyn sets it for a model provider's grant, never authored", i)
+	}
+	rule, err := apiKeyRuleFromScope(scope)
+	if err != nil {
+		return egress.InjectionRule{}, fmt.Errorf("eligible_grants[%d]: api_key scope invalid: %w", i, err)
+	}
+	return rule, nil
+}
+
+// skipAuthoredAliasHosts reports whether createRunGrants' grant g is a policy api_key grant carrying alias_hosts,
+// auditing the skip. alias_hosts is dispatch-authored for a model provider's grant (authorProviderKeyInjection),
+// never a policy's: a stored or unvalidated row carrying it is never written, delivered or injected, whether or
+// not it needs approval. Read leniently, so a scope the strict decode refuses is caught too.
+func (s *Server) skipAuthoredAliasHosts(ctx context.Context, runID, grantID uuid.UUID, g types.GrantSpec) bool {
+	if g.Kind != types.GrantAPIKey || !apiKeyScopeHasAliasHosts(g.Scope) {
+		return false
+	}
+	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.create",
+		grantID.String(), "failure", mustJSON(map[string]any{
+			"error": auditStep(ctx, auditStepGrantScope, errAuthoredAliasHosts, slog.String("run_id", runID.String())),
+		})))
+	return true
 }
 
 // normalizeProviderAliasHosts puts each alias host in its normal form; none is nil, as absent.

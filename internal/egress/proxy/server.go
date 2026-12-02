@@ -230,6 +230,7 @@ func upstreamProxyFor(ctx context.Context, cfg *Config, maskKey uuid.UUID) (*ups
 	return up, nil
 }
 
+//nolint:funlen // one linear boot: compile the config and wire each of its fields into Options; splitting it would scatter the wiring
 func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.Writer, hooks serverHooks) (*Server, error) {
 	pol := CompilePolicy(cfg.Policy)
 	pol.live.set(cfg.LiveDenies)

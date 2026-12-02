@@ -133,6 +133,10 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	prefixed := base
 	prefixed.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 		PathPrefixes: []string{"/inference", "/deployments"}, Port: 443}}}
+	// Only a provider with alias_hosts lists them on its rule, beside its port and require_tls.
+	aliased := base
+	aliased.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+		RequireTLS: true, Port: 443, AliasHosts: []string{"gw-apps.corp.example"}}}}
 	// Only a run with a provider that lists models carries the key.
 	providerModels := base
 	providerModels.ProviderModels = map[string][]string{"https://gw.corp.example": {"corp-model-5"}}
@@ -167,6 +171,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
 		{"a credential rule with no path prefixes", ruleOnly, ""},
 		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
+		{"a credential rule with alias hosts", aliased, "injection.alias_hosts"},
 		{"a provider's model list", providerModels, "provider_models"},
 		{"a provider's inference paths", inferencePaths, "inference_paths"},
 	} {
@@ -222,6 +227,18 @@ func TestDispatchConfigLoadsOnPreviousProxy(t *testing.T) {
 			},
 			body: `{"agent":"codex-cli","repo":"acme/widgets","task":"do the thing"}`,
 			took: injectsHost("api.openai.com"),
+		},
+		{
+			// A custom endpoint without alias_hosts writes none of the keys an aliased one needs.
+			name: "custom_endpoint without alias hosts",
+			setup: func(t *testing.T, srv *Server) {
+				p := endpointProvider()
+				p.UID = "uid-skew-endpoint"
+				srv.cfg.Secrets = skewOwnerSecret(t, providerSecretName(p.UID, providerKeyPart), []byte("gw-key"))
+				seedSiteConfig(t, srv, types.SiteConfig{ModelProviders: providerBlock(p)})
+			},
+			body: claude,
+			took: injectsHost("gateway.corp.example"),
 		},
 		{
 			name: "anthropic_subscription",

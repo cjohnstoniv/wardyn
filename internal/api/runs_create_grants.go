@@ -130,14 +130,7 @@ func (s *Server) persistRunGrants(ctx context.Context, w http.ResponseWriter, r 
 	spec.EligibleGrants = ownGrants
 	for i, g := range spec.EligibleGrants {
 		grantID := uuid.New()
-		// alias_hosts is dispatch-authored for a model provider's grant (authorProviderKeyInjection), never a
-		// policy's: a stored or unvalidated row carrying it is never written, delivered or injected, whether or
-		// not it needs approval. Read leniently, so a scope the strict decode refuses is caught too.
-		if g.Kind == types.GrantAPIKey && apiKeyScopeHasAliasHosts(g.Scope) {
-			s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.create",
-				grantID.String(), "failure", mustJSON(map[string]any{
-					"error": auditStep(ctx, auditStepGrantScope, errAuthoredAliasHosts, slog.String("run_id", runID.String())),
-				})))
+		if s.skipAuthoredAliasHosts(ctx, runID, grantID, g) { // a policy grant never carries alias_hosts
 			continue
 		}
 		// A stored git token for an Azure DevOps host is read from the run

@@ -484,8 +484,7 @@ func (w withholding) credentialWithheld(g types.GrantSpec) bool {
 
 // grantHosts is the hosts a grant's credential is delivered to: the git broker's re-origination set
 // for a GitHub installation token, the scope's host for a PAT, an SSH key or a header injection,
-// with the hosts a re-signed AWS session signs and a model provider's alias hosts. A grant with no host of
-// its own (a cloud or a resident secret) has none.
+// with the hosts a re-signed AWS session signs and a model provider's alias hosts. A grant with no host of its own has none.
 func grantHosts(g types.GrantSpec) []string {
 	switch g.Kind {
 	case types.GrantGitHubToken:
@@ -639,8 +638,7 @@ func (s *Server) reassertCeilingDenies(ctx context.Context, run types.AgentRun,
 		adoLane := adoLaneWithheld(w, nil, injectionRules(*injections)...)
 		kept := (*injections)[:0:0] // :0:0 — never alias the caller's array
 		for _, in := range *injections {
-			// Any name withheld withholds the whole credential: a model provider's alias hosts share its rule.
-			if slices.ContainsFunc(in.Rule.Hosts(), w.withheld) || adoLane && isADOLaneRule(in.Rule) {
+			if slices.ContainsFunc(in.Rule.Hosts(), w.withheld) || adoLane && isADOLaneRule(in.Rule) { // any name withheld: all of it
 				droppedInjection = append(droppedInjection, in.Rule.Host)
 				continue
 			}
