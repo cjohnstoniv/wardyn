@@ -293,3 +293,32 @@ func TestExtraHeadersDuplicateByFoldIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// A stored extra named like an override header with other punctuation loaded before the override check
+// ignored all punctuation: it still loads, is skipped at startup with one warning, and no such header is
+// sent. A name the older check matched is still refused at load.
+func TestStoredOverrideNamedExtraHeaderLoadsAndIsSkipped(t *testing.T) {
+	const gw = portkeyGatewayHost
+	gwUp := map[string]string{anthropicHost: "https://" + gw + "/v1"}
+	stored := map[string]string{"X.HTTP.Method.Override": "DELETE", "X.Original.URL": "/admin", "X-Team": "platform"}
+	cfg, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{gw: stored}))
+	if err != nil {
+		t.Fatalf("LoadConfigBytes = %v, want a stored config accepted", err)
+	}
+	var p *Proxy
+	logged := captureSlogDuring(t, func() { p = foldedProxy(gw, cfg.LLMHeaders, false) })
+	if got := strings.Count(logged, "extra gateway header is skipped"); got != 2 {
+		t.Errorf("%d skip warnings at load, want one per skipped extra (2):\n%s", got, logged)
+	}
+	h := http.Header{}
+	p.applyExtraHeaders(h, gw, "")
+	if len(h) != 1 || h.Get("X-Team") != "platform" {
+		t.Errorf("headers = %v, want only X-Team=platform", h)
+	}
+	for _, name := range []string{"X-HTTP-Method-Override", "X_Original_URL", "x-original-url"} {
+		_, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{gw: {name: "x"}}))
+		if err == nil {
+			t.Errorf("a stored %s extra loaded, want it refused as before", name)
+		}
+	}
+}

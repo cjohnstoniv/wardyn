@@ -89,12 +89,24 @@ func reservedHeaderName(name string, own []string, folded bool) error {
 		return fmt.Errorf("%q is a Wardyn header", name)
 	case isListed(own):
 		return fmt.Errorf("%q is this provider's own credential header", name)
-	case armscope.MethodOverrideHeader(name):
+	case (folded || plainHeaderName(name)) && armscope.MethodOverrideHeader(name):
 		return fmt.Errorf("%q is reserved: it can make a host run another method than the request line's", name)
-	case armscope.RouteOverrideHeader(name):
+	case (folded || plainHeaderName(name)) && armscope.RouteOverrideHeader(name):
 		return fmt.Errorf("%q is reserved: it can make a host serve another path or host than the request line's", name)
 	}
 	return nil
+}
+
+// plainHeaderName reports whether name holds only ASCII letters, digits, '-' and '_': the only names the
+// override check matched before it ignored all punctuation. A stored config is held to that older reading.
+func plainHeaderName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // credentialNameRefusal says why name reads as a credential, or nil.
