@@ -760,9 +760,10 @@ func TestCreateSandbox_DriveShapesTheAgentPod(t *testing.T) {
 	}
 	// The drive is found BY NAME, not at index 0: since 0.7.5 a pod with a disk
 	// budget also carries the scratch emptyDirs (ephemeralScratchVolumes), and
-	// this case is about the drive, not about volume ordering.
-	if len(pod.Spec.Volumes) != 1+len(wantScratch) {
-		t.Fatalf("agent pod volumes = %v, want the drive plus the %d scratch volumes", pod.Spec.Volumes, len(wantScratch))
+	// this case is about the drive, not about volume ordering. Every agent pod
+	// also carries the Java trust state's emptyDir (javaStateVolume).
+	if len(pod.Spec.Volumes) != 2+len(wantScratch) || volumeFor(pod.Spec.Volumes, javaStateVolumeName) == nil {
+		t.Fatalf("agent pod volumes = %v, want the drive, the Java state volume and the %d scratch volumes", pod.Spec.Volumes, len(wantScratch))
 	}
 	dv := volumeFor(pod.Spec.Volumes, driveVolumeName)
 	if dv == nil {
