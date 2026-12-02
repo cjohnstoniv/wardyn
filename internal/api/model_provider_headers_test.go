@@ -71,7 +71,7 @@ func TestExtraHeaders_ValidationTable(t *testing.T) {
 		{"the same name with other punctuation", with(func(p *types.ModelProvider) {
 			p.ExtraHeaders = []types.ProviderHeader{provHdr("X-Team", "a"), provHdr("X_Team", "b")}
 		}), "listed twice"},
-		{"a reserved name with underscores", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "Content_Type" }), "Content_Type"},
+		{"a reserved name with underscores", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "Content_Type" }), `"Content_type" is set by the proxy`}, // the name as normalize canonicalises it
 		{"Authorization", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "Authorization" }), "Authorization"},
 		{"a credential-looking name", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "X-Portkey-Api-Key" }), "X-Portkey-Api-Key"},
 		{"a Wardyn header", with(func(p *types.ModelProvider) { p.ExtraHeaders[0].Name = "X-Wardyn-Run" }), "X-Wardyn-Run"},
