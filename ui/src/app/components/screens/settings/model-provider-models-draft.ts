@@ -6,7 +6,14 @@
 // The editor's list of models a run may pick on a provider: the draft rows, the checks that mirror the
 // server's rules, and the wire form. Pure, so the rules are testable without rendering the dialog.
 import { PROVIDER_MODELS } from "../../../lib/provider-models-copy";
-import { MODEL_LIST_LIMITS, type ModelProvider, type ModelProviderKind, type ProviderModel } from "../../../lib/types/site";
+import {
+  MODEL_LIST_LIMITS,
+  type ModelProvider,
+  type ModelProviderKind,
+  type ProviderDeployment,
+  type ProviderDeploymentRoute,
+  type ProviderModel,
+} from "../../../lib/types/site";
 import type { HarnessRow, ProviderDraft } from "./model-provider-draft";
 
 // One row as typed; the context window stays text until it is sent.
@@ -72,3 +79,43 @@ export function modelListProblems(d: ProviderDraft, harnesses: HarnessRow[]): st
   }
   return out;
 }
+
+// The deployments and deployment routes of a custom endpoint, one row each as typed. A deployment's model starts
+// as the first listed model; the server holds each to its rules and says what it refuses.
+export interface DeploymentRowDraft {
+  id: string;
+  model: string;
+}
+export interface DeploymentRouteDraft {
+  path: string;
+  shape: string;
+}
+
+export const deploymentRowsFrom = (deployments?: ProviderDeployment[]): DeploymentRowDraft[] => (deployments ?? []).map((d) => ({ ...d }));
+export const deploymentRoutesFrom = (routes?: ProviderDeploymentRoute[]): DeploymentRouteDraft[] => (routes ?? []).map((r) => ({ ...r }));
+
+// The ids on the models list as typed: what a deployment's Model can be.
+export const listedModelIds = (d: ProviderDraft): string[] => d.modelRows.map((r) => r.id.trim()).filter((id) => id !== "");
+
+// The section is shown for a custom endpoint that lists models, or still holds a row (so a refused save has its place).
+export const showsDeployments = (d: ProviderDraft): boolean =>
+  d.kind === "custom_endpoint" && (listedModelIds(d).length > 0 || d.deploymentRows.length > 0 || d.deploymentRoutes.length > 0);
+
+// The record with the draft's deployments and routes and nothing else changed. A blank row is dropped as typed;
+// without any the key is left out, never empty. Any other kind carries what it has stored.
+export function withDeployments(p: ModelProvider, d: ProviderDraft): ModelProvider {
+  if (d.kind !== "custom_endpoint") return p;
+  const { deployments: _deployments, deployment_routes: _routes, ...rest } = p;
+  const deployments = d.deploymentRows.map((r) => ({ id: r.id.trim(), model: r.model.trim() })).filter((r) => r.id !== "");
+  const routes = d.deploymentRoutes.map((r) => ({ path: r.path.trim(), shape: r.shape })).filter((r) => r.path !== "");
+  return { ...rest, ...(deployments.length > 0 && { deployments }), ...(routes.length > 0 && { deployment_routes: routes }) };
+}
+
+// Which row the server's sentence names, "deployments[2] ..." or "deployment_routes[0] ...", read after the provider
+// id it opens with; -1 when it names none. A sentence about a model off the list marks that row's Model.
+export function refusedRow(message: string | null, field: "deployments" | "deployment_routes"): number {
+  const rest = (message ?? "").replace(/^.*?model_providers: "[a-z0-9._-]*": /s, "");
+  const m = rest.match(new RegExp(`^${field}\\[(\\d+)\\]`));
+  return m ? Number(m[1]) : -1;
+}
+export const refusedSentence = (message: string | null): string => (message ?? "").replace(/^.*?model_providers: "[a-z0-9._-]*": /s, "");

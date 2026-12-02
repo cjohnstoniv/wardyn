@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -438,6 +439,10 @@ func TestRevive_NeedsARunnerThatCarriesItsProxySettings(t *testing.T) {
 		{"no_network", without, runner.ProxyConfig{NoNetwork: true}, "too old for no_network"},
 		{"push_hold_removals", without, runner.ProxyConfig{PushHoldRemovals: true}, "too old for push_hold_removals"},
 		{"inference_paths", without, runner.ProxyConfig{InferencePaths: map[string][]types.ProviderInferencePath{"https://gw.corp.example:443": {{Path: "/a/infer", Shape: "ollama"}}}}, "too old for inference_paths"},
+		{"provider_deployments", without, runner.ProxyConfig{ProviderDeployments: map[string]runner.ProviderDeployments{"https://gw.corp.example:443": {Map: map[string]string{"dep-1": "big-1"}}}}, "too old for provider_deployments"},
+		{"injection_alias_hosts", without, runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+			AliasHosts: []string{"gw-apps.corp.example"}, Port: 443, RequireTLS: true}}}}, "too old for injection_alias_hosts"},
+		{"alias_origins", without, runner.ProxyConfig{AliasOrigins: map[string]string{"gw-apps.corp.example": "gw.corp.example:443"}}, "too old for alias_origins"},
 	} {
 		rerr := proxySettingRunnerRefusal(tc.caps, true, tc.pc)
 		if rerr == nil || rerr.reason != reasonRunnerProxySetting || !strings.Contains(rerr.msg, tc.want) {

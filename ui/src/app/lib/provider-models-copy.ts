@@ -3,6 +3,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+// The words for a custom endpoint's deployments and deployment routes, under its list of models.
+export const PROVIDER_DEPLOYMENTS = {
+  DEPLOYMENTS_LABEL: "Deployments",
+  ROUTES_LABEL: "Deployment routes",
+  ID_HEADING: "Deployment id",
+  MODEL_HEADING: "Model",
+  PATH_HEADING: "Path",
+  FORMAT_HEADING: "Usage format",
+  ID_LABEL: (n: number) => `Deployment ${n} id`,
+  MODEL_LABEL: (n: number) => `Deployment ${n} model`,
+  PATH_LABEL: (n: number) => `Route ${n} path`,
+  FORMAT_LABEL: (n: number) => `Route ${n} usage format`,
+  REMOVE_DEPLOYMENT: (n: number) => `Remove deployment ${n}`,
+  REMOVE_ROUTE: (n: number) => `Remove route ${n}`,
+  ADD_DEPLOYMENT: "Add deployment",
+  ADD_ROUTE: "Add route",
+  DEPLOYMENTS_CAP: "At most 64 deployments.",
+  ROUTES_CAP: "At most 4 routes.",
+  ID_PLACEHOLDER: "Deployment id",
+  PATH_PLACEHOLDER: "/deployments/{id}/infer",
+  HINT: "When an app calls the gateway by deployment id, say which listed model each deployment serves, and list the gateway's own inference routes that name one, with {id} where the id goes. Other deployments and routes are refused.",
+} as const;
+
 // The words for a provider's list of models: the admin's editor, the model pick on the launch form and the
 // run's Model chip. A pure-data module, like model-providers-copy.ts.
 

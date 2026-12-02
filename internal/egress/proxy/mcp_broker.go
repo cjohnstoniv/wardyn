@@ -758,8 +758,10 @@ func (c *Config) validateMCP() error {
 		hosts[d.Host] = true
 	}
 	for _, in := range c.Injection {
-		if hosts[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.Host), "."))] {
-			return fmt.Errorf("config: injection rule host %q is an MCP server's: its credential is the MCP broker's alone", in.Host)
+		for _, h := range injectionHosts(in) {
+			if hosts[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))] {
+				return fmt.Errorf("config: injection rule host %q is an MCP server's: its credential is the MCP broker's alone", h)
+			}
 		}
 	}
 	for i, b := range c.MCPBindings {

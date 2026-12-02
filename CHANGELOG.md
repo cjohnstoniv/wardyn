@@ -21,6 +21,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Model calls Wardyn cannot parse are now recorded: a call on the brokered route or through an Azure Foundry gate to a path no parser reads is shown as not counted (`unknown_shape`) with its route template, so `uncounted_calls` can rise where it read 0, each such call stores one more usage row, and on a runner whose audit spool is full such a call can be refused. Reaches every deployment with model usage on (the default). No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every token count.
 - **Runs record their CPU time and peak memory** (rc.11). Read from outside the sandbox every 30 seconds and once at
   teardown. For no readings, set `WARDYN_RUN_USAGE=off`; the label on the start histogram stays.
+- **A model provider's `extra_headers` go only to its gateway's own endpoint** (rc.11). They are sent only on a call
+  to its gateway's configured host, port and scheme, or an alias host of it. A direct call to another port or scheme of
+  the gateway host no longer receives them; the `/wardyn/llm/` route is unchanged. Reaches: deployments with a model
+  provider that sets `extra_headers`. For the old behaviour: call the gateway on its configured `base_url` port and scheme.
 
 ### Added
 
@@ -34,6 +38,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Inputs to a run by reference. A caller uploads bytes once (`POST /api/v1/run-inputs`, at most 8 MiB), names the id in `POST /api/v1/runs` `inputs`, and the server stages each as a `0400` file in a memory volume in the sandbox, `$WARDYN_INPUTS_DIR/<id>`, before the task starts. The task's 32,000-character cap is unchanged. It is off by default: an admin turns it on with `features.run_inputs.enabled` in the site config. It works on Docker and Kubernetes sandboxes, on this server and on a registered runner that advertises `stage_inputs` (a pool places the run on such a member; any other or unknown substrate is refused with `run_inputs_substrate_unsupported` or `placement_capability`). The files sit in a memory volume mounted at `/run/wardyn-inputs`, and a run with inputs cannot be moved (`409` `run_move_inputs`). A runner offers inputs only on this release's own proxy image. The SDK has `UploadRunInput` and `CreateRunRequest.Inputs`, and the CLI `wardyn run --input`. See [run inputs](docs/operations/run-inputs.md).
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0460_run_inputs` grants `SELECT, INSERT, UPDATE, DELETE` on `run_inputs` to every role granted `UPDATE` on `agent_runs`, other than its owner; without it an upload and a run with inputs fail.
 - A model provider with a `base_url` can list `inference_paths`, its gateway's own model routes and the usage dialect each answers in (`anthropic_messages`, `openai_chat`, `openai_responses`, `ollama`), so the run's meter counts calls to them. A remote runner needs the `inference_paths` proxy setting.
+- A `custom_endpoint` provider that lists `models` can map its gateway's deployment ids to listed models (`deployments`) and declare the gateway's own deployment operations (`deployment_routes`), so an app that calls a deployment by id passes the model check. Nothing is exempt: an unmapped deployment or an undeclared operation is refused, and the run's `allowed_models` holds the deployment's model too. A remote runner needs the `provider_deployments` proxy setting.
 - **What a sandbox costs.** A run's API object carries `usage` (`cpu_seconds`, `peak_memory_bytes`, `source`,
   `sampled_at`, `final`, and `partial` when instances over the per-run cap were left out), read from outside the
   sandbox: Docker's cgroup counters, the Kubernetes metrics API, or a remote runner's own report.
@@ -76,6 +81,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - The two-minute wait is sized from the Kubernetes API server's default 60-second request timeout, but it is not a guarantee: even with default settings, a create the API server timed out can still land a check pod after its policy is gone, and that pod can run with no network policy for up to 600 seconds.
   - With no server running, a check pod already created can still run up to 600 seconds behind its policy.
   - `GET /me` shows the prefix.
+- A `custom_endpoint` provider can list other host names of its gateway (`alias_hosts`). Each gets the same person's or
+  service grant's credential as `base_url`'s host, only over TLS on `base_url`'s port and paths, and is inspected,
+  model-checked, metered and header-stripped the same way. A remote runner needs the `injection_alias_hosts` and `alias_origins` proxy settings.
 
 ### Changed
 
@@ -84,6 +92,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
 - Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
 - `wardyn run forward` reconnects on the gateway path, except on Windows. ssh reports when it has signed in and bound every local port, through a `wardyn run forward-ready` LocalCommand. Once that report has come and ssh has kept running 10 seconds, the forward is up. When it ends, the command starts ssh again after 1 second, backing off to 15, and each restart must report within 30 seconds. It stops with an error when the run ends, when the server refuses, or after 2 minutes with no forward up. Each attempt on the ticket path takes a new ticket. Whatever the ssh config says, a reconnecting ssh keeps its `-L` listeners, fails on one it cannot bind, uses no control master, and stays in the foreground (`ForkAfterAuthentication=no`, unless ssh refuses the setting). ssh now runs with `ServerAliveInterval=15` and `ServerAliveCountMax=4`. Ctrl-C exits 0, as the organisation path already did. `--reconnect=false` runs ssh once, as before.
+- A refusal on a configured model gateway now says `the configured model gateway` where it named the vendor the gateway fronts. In a run whose providers map deployments it names the provider (`model provider "<name>"`) and carries the name in a new `X-Wardyn-Provider` header. The address stays hidden; `X-Wardyn-Host` is unchanged.
+- A provider's `extra_headers` are sent only on a call to its gateway's own host (or an alias host), port and scheme.
+  Before, a direct call to another port of the gateway host received them too. The brokered route is unchanged. A policy
+  `api_key` grant that sets `alias_hosts` is refused: only a model provider's grant carries it.
 
 ### Fixed
 
@@ -133,6 +145,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Before you upgrade
 
+- A refusal message on a configured model gateway now reads `the configured model gateway` (or `model provider "<name>"` in a run whose providers map deployments) where it read `api.anthropic.com (via the configured gateway)` or `api.openai.com (via the configured gateway)`: update any script that matches the old text. Upgrade remote wardyn-runnerd before a provider maps deployments; an older runner is refused such a run. Before rolling the server back: an older server ignores `deployments` and `deployment_routes` and goes back to its literal model checks, so a deployment id that is also a listed model would be allowed as that model and not as the model it serves. Drain the runs of every provider that maps deployments, then remove those providers' `deployments` or disable the providers, and only then downgrade. A save from the older console drops both fields.
 - Double-prefixing depends on how an app combines a configured base path with `X-Forwarded-Prefix`. It reaches only an app that both trusts its proxy's prefix header and was started with `/r/<run-id>/<app>` as its base path. Such an app should keep one source. In path mode the base path the browser uses is `WARDYN_BASE_PATH` followed by `/r/<run-id>/<app>`, so a start-time base must use that published external path. No setting turns the header off.
 - Nothing to do when you add no `redact` block.
 - To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).
@@ -186,6 +199,16 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A held prefix change cannot be approved on an older `wardynd`: it answers `400`, because the held body has a field it does not know. Reject it, or let it expire.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `service_image_check_work` to every role that holds `UPDATE` on `base_images`, other than that table's owner. A role that is not one of those, nor a member of one, is granted it by hand.
 - A script that waits for `wardyn run forward` to exit when its connection drops now waits through reconnects. Pass `--reconnect=false` for the old behaviour.
+- Adding, changing or removing a provider's `alias_hosts` removes every person's stored credential for it, as a
+  `base_url` change does: people save their key or sign in again. A provider that lists alias names sends its
+  credential only over TLS on `base_url`'s port, to `base_url`'s host too. Upgrade remote wardyn-runnerd before a run
+  uses alias names. Add alias names only after every server replica is upgraded: a run's credential grant carries
+  them, and a server without this change cannot read that grant, so the run's credential and revive fail on it. Before
+  rolling back the server, remove every provider's `alias_hosts` and end the runs that used them, for the same reason.
+  Rolled back with `alias_hosts` still stored, an older server ignores the site-config field, so the names get no
+  credential, and a save from the older console drops it. A provider's `extra_headers` are now sent only on a call to
+  its gateway's own host, port and scheme: a tool that called another port of the gateway host directly and relied on
+  them must call the configured port.
 
 ## [0.11.0] — 2026-12-02
 

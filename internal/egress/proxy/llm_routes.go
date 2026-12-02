@@ -172,7 +172,7 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 		p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLM, nil)
 		extra := map[string]any{"wardyn": "no_llm_credential", "detail": llm404Detail(p.llmUnavailableDetail)}
 		if shape := p.shapeOf(r, host); shape != shapePlain {
-			dest := p.hostPortLabel(shape, host, port)
+			dest := p.destLabel(w, shape, host, port)
 			writeProviderError(w, shape, http.StatusNotFound, reasonCredentialUnavailable,
 				brokeredMessage(reasonCredentialUnavailable, dest, ruleSourceLLM, extra["detail"].(string), ""), extra)
 			return
@@ -316,7 +316,7 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 			stripSandboxRequestIDs(outReq.Header)
 		}
 		applyCredential(outReq.Header, ownedHeader, hdr)
-		p.applyExtraHeaders(outReq.Header, host, ownedHeader)
+		p.applyExtraHeaders(outReq.Header, host, port, upstreamURL.Scheme == "https", ownedHeader)
 		if gatewayRoute != nil && !p.attachGatewayIdentity(w, r, outReq.Header, gatewayRoute, host, port, ruleSource, callID) {
 			return nil, false
 		}

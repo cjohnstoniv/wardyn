@@ -260,6 +260,11 @@ func (c *Config) validateAzureARM() error {
 	}
 	rules := 0
 	for i, inj := range c.Injection {
+		for _, a := range injectionHosts(inj)[1:] { // an alias on the login host or the ARM host: refused
+			if h := patAPIHost(strings.TrimSpace(a)); h == AzureLoginHost || h == armscope.Host {
+				return fmt.Errorf("config: injection[%d]: alias host %q is %s; no provider credential may be bound to it on a run with azure_arm", i, a, h)
+			}
+		}
 		switch patAPIHost(strings.TrimSpace(inj.Host)) {
 		case AzureLoginHost:
 			return fmt.Errorf("config: injection[%d]: no credential may be bound to %s on a run with azure_arm", i, AzureLoginHost)

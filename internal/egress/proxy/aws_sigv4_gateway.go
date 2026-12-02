@@ -143,8 +143,10 @@ func (c *Config) validateAWSSigV4Gateways() error {
 				"a request signed as the person goes to a gateway only with the run's identity", where, gw.Host, gw.Port, gw.PathPrefix)
 		}
 		for j, inj := range c.Injection {
-			if hostKey(inj.Host) == gw.Host {
-				return fmt.Errorf("config: injection[%d]: host %q is an aws_sigv4 gateway; a host carries one credential", j, inj.Host)
+			for _, h := range injectionHosts(inj) {
+				if hostKey(h) == gw.Host {
+					return fmt.Errorf("config: injection[%d]: host %q is an aws_sigv4 gateway; a host carries one credential", j, h)
+				}
 			}
 		}
 		for j, m := range c.MITMHosts {

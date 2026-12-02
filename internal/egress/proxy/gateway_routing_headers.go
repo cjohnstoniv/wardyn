@@ -22,10 +22,10 @@ var gatewayRoutingPrefixes = []string{"x-portkey-"}
 // the one the credential rule owns (compared case-insensitively): the hosted gateway's key rides
 // there, and a placeholder rule's header is filled afterwards by applyCredential. Names are compared
 // ignoring punctuation and case, but the owned header is kept by its exact name only, so an underscore
-// spelling of it is deleted (it would not be overwritten). A host that is no configured gateway's is
-// left alone.
+// spelling of it is deleted (it would not be overwritten). It runs on any port of a gateway's host or one of
+// its alias hosts (providerOrigin); a host that is neither is left alone.
 func (p *Proxy) stripGatewayRoutingHeaders(h http.Header, host, ownedHeader string) {
-	if _, isGateway := p.gatewayVendorOf(host); !isGateway {
+	if !p.providerOrigin(host) {
 		return
 	}
 	for name := range h {

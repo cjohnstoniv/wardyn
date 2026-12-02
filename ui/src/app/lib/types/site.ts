@@ -419,6 +419,19 @@ export interface InferencePath {
   shape: string;
 }
 
+// One gateway deployment id and the listed model it serves (Go: types.ProviderDeployment).
+export interface ProviderDeployment {
+  id: string;
+  model: string;
+}
+
+// One of the gateway's own inference operations that names a deployment (Go: types.ProviderDeploymentRoute): an
+// absolute path with one {id} segment, always a POST, and the usage shape of its answer.
+export interface ProviderDeploymentRoute {
+  path: string;
+  shape: string;
+}
+
 export interface ModelProvider {
   // The admin's slug ("corp-gateway"), what a run names.
   id: string;
@@ -452,6 +465,10 @@ export interface ModelProvider {
   // calls through the run proxy (a gateway serving /deployments beside /inference). Absent is none; at most 8.
   // Changing them removes everyone's stored credential, as changing base_url does.
   path_prefixes?: string[];
+  // custom_endpoint only: more host names of base_url's own gateway that get the same credential, over TLS, on
+  // base_url's port and paths. Absent is none; at most 8. Changing them removes everyone's stored credential, as
+  // changing base_url does.
+  alias_hosts?: string[];
   // Any kind with a base_url (not Bedrock or Azure): more model routes on base_url's host whose answers the meter
   // reads, each with the usage shape it is in. The editor lists them for a custom endpoint and an Anthropic or
   // OpenAI key; other kinds keep what is stored. Absent is none; at most 16.
@@ -465,6 +482,12 @@ export interface ModelProvider {
   // anthropic_api_key, openai_api_key, custom_endpoint and local_model only: the models a run may pick on this
   // provider. Absent is no list (the harness default is the only model). Shown and stored; never sent to the agent.
   models?: ProviderModel[];
+  // custom_endpoint only, and only with models: the gateway's deployment ids, each with the listed model it serves.
+  // A call that names one is held to that model. Absent is none; at most 64.
+  deployments?: ProviderDeployment[];
+  // custom_endpoint only, and only with deployments: the gateway's own inference operations that name a deployment,
+  // each with the usage shape of its answer. Absent is none; at most 4.
+  deployment_routes?: ProviderDeploymentRoute[];
   // The agents this provider may serve, with the settings for each.
   harnesses?: ProviderHarness[];
 }

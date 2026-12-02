@@ -230,6 +230,15 @@ var defaultChanges = []defaultChange{
 		},
 	},
 	{
+		Release: "0.11.0-rc.11", Name: "provider_extra_headers_bound",
+		Changed: "A model provider's extra_headers are sent only on a call to its gateway's configured host, port and scheme (or an alias host of it); " +
+			"a direct call to another port or scheme of the gateway host no longer receives them. The /wardyn/llm/ route is unchanged.",
+		Old: "Call the gateway on its configured base_url port and scheme.",
+		Applies: func(e upgradeEstate) bool {
+			return hasProviderExtraHeaders(e.Site)
+		},
+	},
+	{
 		Release: "0.11.0-rc.11", Name: "ui_forwarded_prefix",
 		Changed: "Every request the UI-sandbox gateway relays to an app carries X-Forwarded-Prefix, the path the browser used up to the app's root " +
 			"(/r/<run-id>/<app>, behind WARDYN_BASE_PATH in path mode). An app that trusts its proxy's prefix header and was also started with that path as its base path now gets the prefix twice.",
@@ -277,6 +286,16 @@ func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool 
 		}
 	}
 	return false
+}
+
+// hasProviderExtraHeaders reports whether some enabled provider in sc sets extra_headers (only a custom_endpoint can).
+func hasProviderExtraHeaders(sc types.SiteConfig) bool {
+	if sc.ModelProviders == nil {
+		return false
+	}
+	return slices.ContainsFunc(sc.ModelProviders.Providers, func(p types.ModelProvider) bool {
+		return !p.Disabled && len(p.ExtraHeaders) > 0
+	})
 }
 
 // changedDefaults returns the entries newer than previous whose Applies holds on e.

@@ -79,6 +79,10 @@ var proxySettingOfField = map[string]string{
 	"ProviderModels": ProxySettingProviderModels,
 	// Dropped, the run's proxy does not meter the routes a provider declared, so their calls go uncounted.
 	"InferencePaths": ProxySettingInferencePaths,
+	// Dropped, the run's proxy reads a deployment id as a model name on a known route, and the run's allowed_models never sees the model the deployment serves.
+	"ProviderDeployments": ProxySettingProviderDeployments,
+	// Dropped, a provider's alias is an ordinary host once its grant is withheld, outside its gateway's model limits.
+	"AliasOrigins": ProxySettingAliasOrigins,
 	// Dropped, the run's proxy has no run-inputs route and the task starts without its inputs.
 	"RunInputs": ProxySettingRunInputs,
 	// Dropped, the run's calls get no trace context and no span id: the run's trace misses them unseen.
@@ -99,6 +103,8 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingHostRules: "Policy",
 	// Dropped, an older proxy adds the credential on every path of a host it terminates TLS for.
 	ProxySettingInjectionPathPrefixes: "Injection",
+	// Dropped, an older proxy refuses the rule's port without prefixes, or gives the alias hosts no credential.
+	ProxySettingInjectionAliasHosts: "Injection",
 }
 
 // proxyFieldExemptions maps each post-v0.9.8 field left ungated to why a runner
@@ -106,6 +112,7 @@ var proxyNestedSettings = map[string]string{
 var proxyFieldExemptions = map[string]string{
 	"ActivityIgnoreHosts": "advisory: an older runner keeps counting boot-host traffic as activity",
 	"ControlPlanePeerID":  "a run's SPIFFE ID; an older runner drops the field, so its proxy presents no SVID and, with the switch on, is refused internal_peer_required: fail closed",
+	"ProviderNames":       "a refusal's label and header; dropped, the run's proxy names a gateway by the vendor it fronts, as before",
 	"GuestSensorProxyKey": "set and cleared with GuestSensorToken, by the same two gates; never sent to the guest",
 	"GuestSensorToken": "a Linux VM run only, sent only where the runner's linux_vm caps name guest_sensor (remote.Substrate drops it otherwise) " +
 		"and the effective proxy image carries io.wardyn.proxy.guest-sensor (the Docker driver drops it otherwise): an older proxy gets today's " +
@@ -286,6 +293,8 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 	fixtures[ProxySettingHostRules] = rules
 	fixtures[ProxySettingInjectionPathPrefixes] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
 		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
+	fixtures[ProxySettingInjectionAliasHosts] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
+		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", AliasHosts: []string{"gw-apps.corp.example"}, Port: 443, RequireTLS: true}}}}
 	fixtures[ProxySettingLocalModelRelay] = runner.ProxyConfig{LocalModels: map[string]types.LocalModelSettings{
 		"http://host.docker.internal:11434": {Models: []string{"m"}, AllowOnLaptopRunners: true},
 	}}

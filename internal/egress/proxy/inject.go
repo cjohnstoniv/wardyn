@@ -242,6 +242,9 @@ func buildInjectorFor(ctx context.Context, maskKey uuid.UUID, lazyADO bool, base
 		if lazyADO && r.SecretName == types.ADOEntraAccessTokenSecret {
 			// An entry with no header is never served: its first resolve is the request's own, with the hold.
 			inj.byHost[host] = &injEntry{grantID: r.GrantID, requireTLS: r.RequireTLS, rule: r.InjectionRule}
+			if err := inj.fileAliasHosts(pol, host, r.AliasHosts); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		// No hold at boot: this runs under the proxy's 30s startupCtx, seconds after dispatch refreshed the
@@ -264,8 +267,28 @@ func buildInjectorFor(ctx context.Context, maskKey uuid.UUID, lazyADO bool, base
 		// SECURITY: register in the process-global Registry so every rendering is masked from
 		// decision-log output and sandbox-facing errors.
 		registerHeaderCredentialFor(inj.maskKey, resolved.Value)
+		if err := inj.fileAliasHosts(pol, host, r.AliasHosts); err != nil {
+			return nil, err
+		}
 	}
 	return inj, nil
+}
+
+// fileAliasHosts files host's entry under each of its rule's alias hosts too: the same pointer, so every name
+// shares one resolve, refresh and sign-in hold under one rule. An alias outside the exact allowlist, or one
+// that already carries a rule, fails startup closed, as a second rule for a host does.
+func (i *injector) fileAliasHosts(pol *Policy, host string, aliases []string) error {
+	for _, alias := range aliases {
+		a := hostKey(alias)
+		if !pol.AllowedExactHost(a) {
+			return fmt.Errorf("injection rule alias host %q is not in the exact allowlist", a)
+		}
+		if _, dup := i.byHost[a]; dup {
+			return fmt.Errorf("injection rule host %q has more than one rule; a host carries one credential", a)
+		}
+		i.byHost[a] = i.byHost[host]
+	}
+	return nil
 }
 
 // resolve returns host's current injection header: startup-minted for a static entry, re-resolved
@@ -691,7 +714,7 @@ func (p *Proxy) applyInjection(req *http.Request, host string, port int) {
 	}
 	p.stripGatewayRoutingHeaders(req.Header, host, owned)
 	p.inject.apply(req, host, port)
-	p.applyExtraHeaders(req.Header, host, owned)
+	p.applyExtraHeaders(req.Header, host, port, req.URL.Scheme == "https", owned)
 }
 
 // apply strips the sandbox's own credential headers and sets the injected one if an exactly-allowed
@@ -797,9 +820,13 @@ func (i *injector) allowsInjection(host string, port int, tls bool, method, path
 // The credential rides only when the proxy's own leg to the upstream is TLS (a provider's base_url is always
 // https), only to the rule's port (a rule with prefixes and no port never carries it), and only for a request
 // whose wire path types.CredentialPathAllowed passes, the check a provider write holds each harness's
-// brokered path to as well. Any other rule is unchanged: it carries no prefix or port.
+// brokered path to as well. A rule with alias hosts and no prefixes is bound to TLS on its port on every name,
+// base_url's host included. Any other rule is unchanged: it carries no prefix or port.
 func originAllows(r egress.InjectionRule, port int, tls bool, wirePath string) bool {
 	if len(r.PathPrefixes) == 0 {
+		if len(r.AliasHosts) > 0 { // a rule with alias hosts is bound to TLS on its port on every name
+			return tls && port == r.Port
+		}
 		return r.Port == 0 || port == r.Port
 	}
 	if !tls || r.Port == 0 || port != r.Port {

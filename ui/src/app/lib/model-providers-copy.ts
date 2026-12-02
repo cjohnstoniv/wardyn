@@ -69,6 +69,14 @@ export const PROVIDER_EDITOR = {
   PREFIXES_HINT:
     "Paths on the base URL's own host that get each person's same token, for an app calling a second API there directly through the run's proxy. The harness still uses the base URL.",
   PREFIXES_CAP: "At most 8 paths.",
+  ALIAS_LABEL: "Other host names",
+  ALIAS_PLACEHOLDER: "gw-apps.corp.example",
+  ALIAS_ADD: "Add host name",
+  ALIAS_REMOVE: "Remove host name",
+  ALIAS_HINT:
+    "Other names of this gateway, such as a second DNS name for the same service. Each gets the same credential as the base URL, over TLS, on its port and paths. Host names only: no wildcard, IP address, port or path.",
+  ALIAS_CAP: "At most 8 host names.",
+  ALIAS_PURGE_NOTICE: "Saving removes every person's stored credential for this provider, as a base URL change does.",
   INFERENCE_LABEL: "Inference paths",
   INFERENCE_PLACEHOLDER: "/inference/{deployment}/infer",
   INFERENCE_ADD: "Add inference path",

@@ -143,8 +143,14 @@ const (
 // PUT /model-providers and PUT /site-config: a provider's path_prefixes break a rule (model_provider_path_prefixes.go).
 const reasonModelProviderPathPrefixInvalid = "model_provider_path_prefix_invalid"
 
+// PUT /model-providers and PUT /site-config: a provider's alias_hosts break a rule (model_provider_alias_hosts.go).
+const reasonModelProviderAliasHostInvalid = "model_provider_alias_host_invalid"
+
 // PUT /model-providers and PUT /site-config: a provider's inference_paths break a rule (model_provider_inference_paths.go).
 const reasonModelProviderInferencePathInvalid = "model_provider_inference_path_invalid"
+
+// PUT /model-providers and PUT /site-config: a provider's deployments or deployment routes break a rule (model_provider_deployments.go).
+const reasonModelProviderDeploymentInvalid = "model_provider_deployment_invalid"
 
 // POST /internal/* (internal.go, internal_live_run.go): the sidecar/proxy
 // surface, not the member-facing API.

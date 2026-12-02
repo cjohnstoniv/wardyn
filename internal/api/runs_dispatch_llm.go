@@ -404,6 +404,13 @@ type dispatchLLMPlan struct {
 	// inferencePaths is ProxyConfig.InferencePaths: each key lane's address -> the model routes its provider
 	// declares; nil, so no key is written, unless a chosen provider declares some (model_provider_inference_paths.go).
 	inferencePaths map[string][]types.ProviderInferencePath
+	// providerDeployments is ProxyConfig.ProviderDeployments: each key lane's address -> its provider's deployment
+	// map and routes; nil, so no key is written, unless a chosen provider maps some (model_provider_deployments.go).
+	providerDeployments map[string]runner.ProviderDeployments
+	// providerNames is ProxyConfig.ProviderNames: each key lane's address -> its provider's name; nil when none.
+	providerNames map[string]string
+	// aliasOrigins is ProxyConfig.AliasOrigins: each provider alias host -> its gateway's host:port; nil when none.
+	aliasOrigins map[string]string
 	// localModels is ProxyConfig.LocalModels: each local_model upstream's model
 	// allowlist and request bounds, for the proxy's route gate.
 	localModels map[string]types.LocalModelSettings
@@ -576,6 +583,8 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 		mitmLLM:              subscription || mitmForInspect || limited,
 		llmUnavailableDetail: prov.detail, llmUpstreams: prov.upstreams, llmHeaders: prov.extraHeaders, localModels: prov.localModels, localAllowlists: prov.localAllowlists,
 		gatewayRoutes: prov.gatewayRoutes, modelLimit: p.modelLimit.runnerLimit(laneBedrockRoutes(llms)), providerModels: prov.providerModels, inferencePaths: prov.inferencePaths,
+		providerDeployments: prov.providerDeployments, providerNames: runner.ProviderNamesFor(prov.providerNames, prov.providerDeployments),
+		aliasOrigins: aliasOriginsFor(prov.aliasOrigins, prov.upstreams),
 	}, true
 }
 

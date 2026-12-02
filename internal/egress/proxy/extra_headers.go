@@ -242,15 +242,17 @@ func (i *injector) llmHeadersFor(host string) map[string]string {
 	return i.llmHeaders[hostKey(host)]
 }
 
-// applyExtraHeaders sets host's extra headers on h, last, once the gateway strip and the credential are
-// done: a sandbox header of the same name, ignoring punctuation and case, is removed and replaced. The
-// header the credential rule owns is never replaced in any such spelling, whatever a config says, and a host that is no configured gateway's gets nothing.
-func (p *Proxy) applyExtraHeaders(h http.Header, host, ownedHeader string) {
-	hs := p.inject.llmHeadersFor(host)
+// applyExtraHeaders sets host's extra headers on h, last, once the gateway strip and the credential are done,
+// only on the leg to the configured gateway itself: its host (or one of its alias hosts), its port and its
+// scheme (extraHeadersTarget). Another port or scheme of the same host gets nothing, and neither does a host
+// that is no configured gateway's. A sandbox header of the same name, ignoring punctuation and case, is removed
+// and replaced. The header the credential rule owns is never replaced in any such spelling, whatever a config says.
+func (p *Proxy) applyExtraHeaders(h http.Header, host string, port int, tls bool, ownedHeader string) {
+	hs := p.inject.llmHeadersFor(p.originHost(host))
 	if len(hs) == 0 {
 		return
 	}
-	if _, isGateway := p.gatewayVendorOf(host); !isGateway {
+	if !p.extraHeadersTarget(host, port, tls) {
 		return
 	}
 	for name, value := range hs {

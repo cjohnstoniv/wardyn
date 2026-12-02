@@ -133,6 +133,13 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	prefixed := base
 	prefixed.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 		PathPrefixes: []string{"/inference", "/deployments"}, Port: 443}}}
+	// Only a provider with alias_hosts lists them on its rule, beside its port and require_tls.
+	aliased := base
+	aliased.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+		RequireTLS: true, Port: 443, AliasHosts: []string{"gw-apps.corp.example"}}}}
+	// Only a provider with alias_hosts maps them to its gateway, the grant delivered or withheld.
+	aliasOrigins := base
+	aliasOrigins.AliasOrigins = map[string]string{"gw-apps.corp.example": "gw.corp.example:443"}
 	// Only a run with a provider that lists models carries the key.
 	providerModels := base
 	providerModels.ProviderModels = map[string][]string{"https://gw.corp.example": {"corp-model-5"}}
@@ -167,6 +174,8 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
 		{"a credential rule with no path prefixes", ruleOnly, ""},
 		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
+		{"a credential rule with alias hosts", aliased, "injection.alias_hosts"},
+		{"a withheld provider grant's alias origins", aliasOrigins, "alias_origins"},
 		{"a provider's model list", providerModels, "provider_models"},
 		{"a provider's inference paths", inferencePaths, "inference_paths"},
 	} {
@@ -222,6 +231,19 @@ func TestDispatchConfigLoadsOnPreviousProxy(t *testing.T) {
 			},
 			body: `{"agent":"codex-cli","repo":"acme/widgets","task":"do the thing"}`,
 			took: injectsHost("api.openai.com"),
+		},
+		{
+			// A custom endpoint with only settings the previous release already honours (no deployments, no alias_hosts): its refusals name the
+			// configured gateway, so the config carries no provider_names key (see runner.ProviderNamesFor).
+			name: "custom_endpoint with only pre-existing settings",
+			setup: func(t *testing.T, srv *Server) {
+				p := types.ModelProvider{ID: "corp", Name: "Corp gateway", UID: "uid-skew-custom", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gateway.corp.example/inference",
+					Harnesses: []types.ProviderHarness{{Harness: "claude-code", Path: "/anthropic"}}}
+				srv.cfg.Secrets = skewOwnerSecret(t, providerSecretName(p.UID, providerKeyPart), []byte("sk-custom-test"))
+				seedSiteConfig(t, srv, types.SiteConfig{ModelProviders: providerBlock(p)})
+			},
+			body: claude,
+			took: injectsHost("gateway.corp.example"),
 		},
 		{
 			name: "anthropic_subscription",
@@ -313,6 +335,9 @@ func TestDispatchConfigLoadsOnPreviousProxy(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(spec.RunID, spec.ProxyConfig, runner.ProxyListenPort)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), `"provider_names"`) {
+				t.Fatalf("the %s run's config carries provider_names without provider_deployments:\n%s", tc.name, raw)
 			}
 			if k := refusedByPreviousProxy(t, raw); k != "" {
 				t.Fatalf("the %s proxy refuses key %q, so every %s run fails at sidecar start on an operator who "+

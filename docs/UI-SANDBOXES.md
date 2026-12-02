@@ -143,6 +143,7 @@
 |---|---|
 | `X-Wardyn-Egress` | `denied` (permanently blocked) or `approval-pending` (not yet allowed; the reason says if a person decides) |
 | `X-Wardyn-Host` | the host the decision applies to |
+| `X-Wardyn-Provider` | on a refusal for a model provider's address in a run whose providers map deployments: `name="<percent-encoded name>"`, the provider's name in Settings → Model providers; absent otherwise |
 | `X-Wardyn-Egress-Reason` | which rule decided it |
 | `X-Wardyn-Policy` | on a refusal the run's policy decided: `profile; name="<percent-encoded name>"` for a run launched under a governance profile, or `deployment` for the deployment's default |
 | `X-Wardyn-Policy-Request` | where to ask for a change: the profile's (or the site's) request link, else `mailto:<email>`; absent when none is set |
@@ -200,8 +201,8 @@
 
 - On a brokered LLM route, or in a tunnel the proxy terminates (an LLM host,
   Bedrock, the AWS SSO portal), a refusal is the provider's own JSON error.
-- Its message: `wardyn: <reason>: <host:port> (<rule_source>) — <fix>`, then the
-  masked cause; `rule_source` matches the audit row. An audit refusal
+- Its message: `wardyn: <reason>: <destination> (<rule_source>) — <fix>`, then the
+  masked cause. The destination is `host:port`, `model provider "<name>"` where the run's providers map deployments, or `the configured model gateway`; an address is never shown; `rule_source` matches the audit row. An audit refusal
   (`audit_record_too_large`, `audit_spool_unavailable`) reads
   `wardyn: <reason>: <sentence>`.
 - `X-Wardyn-Reason` carries the reason; so does the OpenAI `error.code`.

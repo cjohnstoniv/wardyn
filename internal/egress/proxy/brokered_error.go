@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -87,6 +89,7 @@ func (p *Proxy) shapeOfHost(host string) errShape {
 	if isAWSLane(host) {
 		return shapeAWS
 	}
+	host = p.originHost(host) // an alias host answers in its provider's shape
 	if vendor, ok := p.gatewayVendorOf(host); ok {
 		return shapeOfVendor(vendor)
 	}
@@ -294,15 +297,39 @@ func awsErrorType(status int) string {
 	return "InternalServerException"
 }
 
-// hostPortLabel is the destination as the SDK's user reads it. A configured
-// gateway is named by the vendor it fronts (gatewayFront), never by its own
-// address; the masked cause after it has the gateway's host redacted too
-// (gatewayPatterns), and so does X-Wardyn-Host on a shaped deny.
+// unnamedGatewayLabel names a configured gateway that has no provider name: a run whose proxy was not given
+// provider_names (see runner.ProviderNamesFor) says this and not the vendor host, and never the gateway's address.
+const unnamedGatewayLabel = "the configured model gateway"
+
+// hostPortLabel is the destination as the SDK's user reads it. A model provider's
+// address is named by the provider (provider_names), never by its own address; a
+// configured gateway with no name is "the configured model gateway", never the vendor
+// the request did not reach; the masked cause after it has the gateway's host redacted
+// too (gatewayPatterns), and so does X-Wardyn-Host on a shaped deny.
 func (p *Proxy) hostPortLabel(shape errShape, host string, port int) string {
-	if front, ok := p.gatewayFront(shape, host); ok {
-		return front + " (via the configured gateway)"
+	if name, ok := p.providerNames[p.providerAddr(host, port)]; ok {
+		return p.redactTopology(fmt.Sprintf("model provider %q", name))
+	}
+	if _, ok := p.gatewayFront(shape, p.originHost(host)); ok {
+		return unnamedGatewayLabel
 	}
 	return p.redactTopology(net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
+// destLabel is hostPortLabel, and sets X-Wardyn-Provider on w for a named address (setProviderHeader).
+// Called before the answer's status is written.
+func (p *Proxy) destLabel(w http.ResponseWriter, shape errShape, host string, port int) string {
+	p.setProviderHeader(w, host, port)
+	return p.hostPortLabel(shape, host, port)
+}
+
+// setProviderHeader sets X-Wardyn-Provider to the provider's name at host:port, redacted as the label is and
+// percent-encoded in a quoted name parameter, the form X-Wardyn-Policy uses (policyref.Ref.HeaderValues), so
+// the value is ASCII whatever the name. No name, no header.
+func (p *Proxy) setProviderHeader(w http.ResponseWriter, host string, port int) {
+	if name, ok := p.providerNames[p.providerAddr(host, port)]; ok {
+		w.Header().Set(egressHeaderProvider, `name="`+strings.ReplaceAll(url.PathEscape(p.redactTopology(name)), `"`, "%22")+`"`)
+	}
 }
 
 // brokeredMessage is "wardyn: <reason>: <host:port> (<rule_source>) — <hint>",
@@ -379,7 +406,7 @@ func (p *Proxy) writeBrokeredFault(w http.ResponseWriter, shape errShape, host s
 	status := reasonStatus(shape, reason)
 	slog.Warn("proxy error returned to the sandbox", "reason", reason, "status", status, "err", cause)
 	writeProviderError(w, shape, status, reason,
-		brokeredMessage(reason, p.hostPortLabel(shape, host, f.port), f.ruleSource, faultHint(host, reason, f.ruleSource, err), cause), nil)
+		brokeredMessage(reason, p.destLabel(w, shape, host, f.port), f.ruleSource, faultHint(host, reason, f.ruleSource, err), cause), nil)
 }
 
 // vetFault is the fault for a failed egressTarget: a guard refusal is the

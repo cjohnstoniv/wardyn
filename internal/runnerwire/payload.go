@@ -301,6 +301,19 @@ const (
 	// ProxySettingInferencePaths is inference_paths, the model routes each of the run's providers declares.
 	// Dropped, the run's proxy would not meter the declared routes, so such a runner is refused a run that has one.
 	ProxySettingInferencePaths = "inference_paths"
+	// ProxySettingProviderDeployments is provider_deployments, each provider's deployment map and routes. Dropped,
+	// the run's proxy reads a deployment id as a model name on a known route, and the run's allowed_models never
+	// sees the model the deployment serves, so such a runner is refused a run that has one.
+	ProxySettingProviderDeployments = "provider_deployments"
+	// ProxySettingInjectionAliasHosts is injection[].alias_hosts, a field inside injection: a runner that predates
+	// it decodes the rule without it, and its proxy then refuses the rule's port without path prefixes, or, with
+	// prefixes, gives the provider's other host names no credential and no gateway header strip, so such a runner
+	// is refused a run whose rule lists alias hosts.
+	ProxySettingInjectionAliasHosts = "injection_alias_hosts"
+	// ProxySettingAliasOrigins is alias_origins, each provider alias host's gateway. Dropped, a provider's alias is
+	// an ordinary host once its grant is withheld, outside the model limits its gateway is held to, so such a
+	// runner is refused a run that has one.
+	ProxySettingAliasOrigins = "alias_origins"
 	// ProxySettingRunInputs is run_inputs: the run's proxy serves its inputs' brokered route. Dropped, an older
 	// runner's proxy has no such route and the run would start without its inputs, so such a runner is refused
 	// a run that has inputs.
@@ -339,6 +352,9 @@ var ProxySettings = []string{
 	ProxySettingProviderModels,
 	ProxySettingInjectionPathPrefixes,
 	ProxySettingInferencePaths,
+	ProxySettingProviderDeployments,
+	ProxySettingInjectionAliasHosts,
+	ProxySettingAliasOrigins,
 	ProxySettingRunInputs,
 	ProxySettingTrace,
 }
@@ -360,7 +376,11 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.EgressCandidate != nil,
 		len(pc.ProviderModels) != 0,
 		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 }),
-		len(pc.InferencePaths) != 0, pc.RunInputs,
+		len(pc.InferencePaths) != 0,
+		len(pc.ProviderDeployments) != 0,
+		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.AliasHosts) != 0 }),
+		len(pc.AliasOrigins) != 0,
+		pc.RunInputs,
 		pc.Trace != nil} {
 		if on {
 			out = append(out, ProxySettings[i])

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -308,5 +309,20 @@ func TestInjectionRuleAllowsInjection_QueryMustBeUnambiguous(t *testing.T) {
 	u := InjectionRule{Host: r.Host, Header: r.Header, Format: r.Format}
 	if !u.AllowsInjection(http.MethodPost, "/logout", "anything=goes") {
 		t.Error("an unpinned rule refused a request")
+	}
+}
+
+func TestInjectionRule_Hosts(t *testing.T) {
+	r := InjectionRule{Host: "gw.corp.example", AliasHosts: []string{"gw-apps.corp.example", "gw-batch.corp.example"}}
+	got := r.Hosts()
+	if want := []string{"gw.corp.example", "gw-apps.corp.example", "gw-batch.corp.example"}; !slices.Equal(got, want) {
+		t.Fatalf("Hosts() = %v, want %v", got, want)
+	}
+	got[1] = "changed"
+	if r.AliasHosts[0] != "gw-apps.corp.example" {
+		t.Fatal("Hosts() shares its backing array with AliasHosts")
+	}
+	if got := (InjectionRule{Host: "gw.corp.example"}).Hosts(); !slices.Equal(got, []string{"gw.corp.example"}) {
+		t.Fatalf("no aliases: Hosts() = %v", got)
 	}
 }

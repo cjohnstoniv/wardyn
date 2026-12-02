@@ -73,6 +73,11 @@ describe("local_model wire", () => {
     expect(goJSONTags(goType, "ModelProvider")).toContain("extra_headers");
   });
 
+  it("the provider carries alias_hosts in both mirrors", () => {
+    expect(tsKeys(read("ui/src/app/lib/types/site.ts"), "ModelProvider")).toContain("alias_hosts");
+    expect(goJSONTags(goType, "ModelProvider")).toContain("alias_hosts");
+  });
+
   it("the provider carries path_prefixes in both mirrors", () => {
     expect(tsKeys(read("ui/src/app/lib/types/site.ts"), "ModelProvider")).toContain("path_prefixes");
     expect(goJSONTags(goType, "ModelProvider")).toContain("path_prefixes");
@@ -83,6 +88,17 @@ describe("local_model wire", () => {
     expect(tsKeys(ts, "ModelProvider")).toContain("inference_paths");
     expect(goJSONTags(goType, "ModelProvider")).toContain("inference_paths");
     expect([...tsKeys(ts, "InferencePath")].sort()).toEqual([...goJSONTags(read("internal/types/model_provider_inference_paths.go"), "ProviderInferencePath")].sort());
+  });
+
+  it("the provider carries deployments and deployment_routes in both mirrors, each type with full parity", () => {
+    const ts = read("ui/src/app/lib/types/site.ts");
+    const go = read("internal/types/model_provider_deployments.go");
+    for (const key of ["deployments", "deployment_routes"]) {
+      expect(tsKeys(ts, "ModelProvider")).toContain(key);
+      expect(goJSONTags(goType, "ModelProvider")).toContain(key);
+    }
+    expect([...tsKeys(ts, "ProviderDeployment")].sort()).toEqual([...goJSONTags(go, "ProviderDeployment")].sort());
+    expect([...tsKeys(ts, "ProviderDeploymentRoute")].sort()).toEqual([...goJSONTags(go, "ProviderDeploymentRoute")].sort());
   });
 
   it("the setup status row carries uid, sign_in and identity_binding as the server writes them", () => {

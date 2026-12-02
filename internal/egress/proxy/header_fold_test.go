@@ -187,7 +187,7 @@ func TestApplyExtraHeadersReplacesPunctuationSpellings(t *testing.T) {
 	}
 	h["X.Teammate"] = []string{"kept"}
 	h["X-Owned"] = []string{"brokered"}
-	p.applyExtraHeaders(h, gw, "X_Owned")
+	p.applyExtraHeaders(h, gw, 443, true, "X_Owned")
 	var team []string
 	for k, v := range h {
 		if headerfold.Fold(k) == "xteam" {
@@ -253,7 +253,7 @@ func TestStoredReservedExtraHeaderLoadsAndIsSkipped(t *testing.T) {
 	for i := 0; i < 3; i++ { // requests never log it again
 		logged = captureSlogDuring(t, func() {
 			h := http.Header{"Content-Type": {"application/json"}, "X-Wardyn-Identity": {"real"}, "Authorization": {"Bearer real"}}
-			p.applyExtraHeaders(h, gw, "")
+			p.applyExtraHeaders(h, gw, 443, true, "")
 			if h.Get("Content-Type") != "application/json" || h.Get("X-Wardyn-Identity") != "real" || h.Get("Authorization") != "Bearer real" {
 				t.Errorf("a real header was replaced: %v", h)
 			}
@@ -287,7 +287,7 @@ func TestExtraHeadersDuplicateByFoldIsDeterministic(t *testing.T) {
 			p = foldedProxy(gw, map[string]map[string]string{gw: {"X_Team": "b", "X-Team": "a", "x.team": "c"}}, false)
 		})
 		h := http.Header{}
-		p.applyExtraHeaders(h, gw, "")
+		p.applyExtraHeaders(h, gw, 443, true, "")
 		if len(h) != 1 || h.Get("X-Team") != "a" {
 			t.Fatalf("run %d: headers = %v, want only X-Team=a", i, h)
 		}
@@ -314,7 +314,7 @@ func TestStoredOverrideNamedExtraHeaderLoadsAndIsSkipped(t *testing.T) {
 		t.Errorf("%d skip warnings at load, want one per skipped extra (2):\n%s", got, logged)
 	}
 	h := http.Header{}
-	p.applyExtraHeaders(h, gw, "")
+	p.applyExtraHeaders(h, gw, 443, true, "")
 	if len(h) != 1 || h.Get("X-Team") != "platform" {
 		t.Errorf("headers = %v, want only X-Team=platform", h)
 	}
@@ -392,7 +392,7 @@ func TestStoredCredentialLookingExtraHeaderIsSkipped(t *testing.T) {
 		t.Errorf("a warning carries a value:\n%s", logged)
 	}
 	h := http.Header{}
-	p.applyExtraHeaders(h, gw, "")
+	p.applyExtraHeaders(h, gw, 443, true, "")
 	for k := range h {
 		if f := headerfold.Fold(k); strings.Contains(f, "password") || strings.Contains(f, "token") {
 			t.Errorf("the credential-looking extra went out as %q", k)

@@ -95,6 +95,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{AWSCLISigV4Lane: true},
 			off: upgradeEstate{AWSSSOProxyInject: true, Site: sso},
 		},
+		"provider_extra_headers_bound": {
+			on:  upgradeEstate{Site: extraHeadersSite([]types.ProviderHeader{{Name: "X-Gateway-Team", Value: "team-a"}})},
+			off: upgradeEstate{Site: extraHeadersSite(nil)},
+		},
 		"ui_forwarded_prefix": {
 			on:  upgradeEstate{UIGatewayOn: true},
 			off: upgradeEstate{},
@@ -598,4 +602,11 @@ func TestDefaultsChangedRow_AWSLanesDispatchWouldReSign(t *testing.T) {
 			t.Errorf("%s: component reads for owners %q, want %d of the organisation's", c.name, f.owners, c.reads)
 		}
 	}
+}
+
+// extraHeadersSite is a site with one custom_endpoint provider at https://gw.corp.example carrying headers.
+func extraHeadersSite(headers []types.ProviderHeader) types.SiteConfig {
+	return types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{
+		ID: "gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example", ExtraHeaders: headers,
+	}}}}
 }

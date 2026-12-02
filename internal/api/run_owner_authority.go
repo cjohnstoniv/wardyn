@@ -16,6 +16,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -701,6 +702,9 @@ func encodeRevivedConfig(ctx context.Context, cfg *proxy.Config) ([]byte, *reviv
 	// does the same at dispatch).
 	sidecar := *cfg
 	sidecar.Policy.DataOut, sidecar.Policy.Recording = "", ""
+	// provider_names rides only with provider_deployments, as dispatch writes it (runner.ProviderNamesFor): a proxy
+	// from before the key refuses it. The copy is changed, never the stored struct the doors read.
+	sidecar.ProviderNames = runner.ProviderNamesFor(cfg.ProviderNames, runner.ProviderDeploymentsOf(cfg.ProviderDeployments))
 	b, err := json.Marshal(&sidecar)
 	if err != nil {
 		return nil, reviveRefused(http.StatusInternalServerError, reasonReviveEncodeConfigFailed, loggedMsg(ctx, "encode proxy config", err))

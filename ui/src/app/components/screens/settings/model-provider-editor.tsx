@@ -63,10 +63,12 @@ import { ModelChips } from "./model-chips";
 import { LaptopRunnersSwitch } from "./model-provider-laptop";
 import { GatewayInspection } from "./model-provider-gateway-inspection";
 import { ExtraHeaders } from "./model-provider-extra-headers";
+import { ProviderDeployments } from "./model-provider-deployments";
 import { ProviderModels } from "./model-provider-models";
 import { modelListProblems } from "./model-provider-models-draft";
 import { InferencePaths } from "./model-provider-inference-paths";
 import { PathPrefixes } from "./model-provider-path-prefixes";
+import { AliasHosts } from "./model-provider-alias-hosts";
 import { GatewayPresets } from "./model-provider-gateway-presets";
 import { AzureFields, SavedWarning } from "./model-provider-azure";
 import { HarnessBlock } from "./model-provider-harness";
@@ -777,6 +779,15 @@ function ProviderFields({
             onChange={(prefixes) => set({ prefixes })}
             invalid={refusedAt === "path_prefixes"}
           />
+          {draft.baseUrl.trim() !== "" && (
+            <AliasHosts
+              rows={draft.aliasHosts}
+              onChange={(aliasHosts) => set({ aliasHosts })}
+              refused={refusedAt === "alias_hosts" ? refused : null}
+              saved={editing?.alias_hosts}
+              editing={!!editing}
+            />
+          )}
           {hasInferencePaths(draft) && (
             <InferencePaths rows={draft.inferencePaths} onChange={(inferencePaths) => set({ inferencePaths })} invalid={refusedAt === "inference_paths"} />
           )}
@@ -820,6 +831,7 @@ function ProviderFields({
       />
 
       <ProviderModels draft={draft} harnesses={harnesses} onChange={(modelRows) => set({ modelRows })} />
+      <ProviderDeployments draft={draft} onChange={(patch) => set(patch)} refused={refused} refusedAt={refusedAt} />
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{PROVIDER_EDITOR.USE_WITH}</legend>

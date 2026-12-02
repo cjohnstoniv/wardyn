@@ -271,6 +271,10 @@ type Proxy struct {
 	providerModels map[string]*modelLimit
 	// inferencePaths is Config.InferencePaths compiled, keyed by localModelKey (inference_paths.go); nil when none.
 	inferencePaths inferenceRoutes
+	// providerDeployments is Config.ProviderDeployments compiled, keyed by localModelKey (provider_deployments.go); nil when none.
+	providerDeployments map[string]deploymentSet
+	// providerNames is Config.ProviderNames keyed by localModelKey (hostPortLabel); nil when none.
+	providerNames map[string]string
 	// gatewayRoutes is Options.GatewayIdentity, gatewayHolders each route's token (gateway_identity.go)
 	// and gatewayCert the run's client certificate (gateway_client_cert.go). Empty and nil == off.
 	gatewayRoutes  []GatewayIdentityRoute
@@ -304,6 +308,9 @@ type Proxy struct {
 	// channelHosts is host -> vendor for the hosts classified as model hosts without being gateways
 	// (llm_channel_hosts.go).
 	channelHosts map[string]string
+	// aliasOrigin maps each injection rule's alias host (hostKey) to its rule's host and port
+	// (compileAliasOrigins); nil when none. originHost reads it.
+	aliasOrigin map[string]aliasOrigin
 
 	now func() time.Time
 
@@ -339,6 +346,7 @@ type llmUpstream struct {
 	host   string
 	port   int
 	prefix string
+	tls    bool // the base URL is https (extraHeadersTarget)
 }
 
 // internalHostRule is one compiled SiteConfig.InternalHosts entry: a

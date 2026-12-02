@@ -68,9 +68,20 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingInferencePaths: func(pc *runner.ProxyConfig) {
 		pc.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example/inference": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
 	},
+	runnerwire.ProxySettingProviderDeployments: func(pc *runner.ProxyConfig) {
+		pc.ProviderDeployments = map[string]runner.ProviderDeployments{"https://gw.corp.example/inference": {
+			Map: map[string]string{"dep-1": "model-a"}, Routes: []runner.DeploymentRoute{{Path: "/inference/deployments/{id}/infer", Shape: "openai_chat"}}}}
+	},
 	runnerwire.ProxySettingInjectionPathPrefixes: func(pc *runner.ProxyConfig) {
 		pc.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 			PathPrefixes: []string{"/inference", "/deployments"}}}}
+	},
+	runnerwire.ProxySettingInjectionAliasHosts: func(pc *runner.ProxyConfig) {
+		pc.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+			AliasHosts: []string{"gw-apps.corp.example"}, Port: 443, RequireTLS: true}}}
+	},
+	runnerwire.ProxySettingAliasOrigins: func(pc *runner.ProxyConfig) {
+		pc.AliasOrigins = map[string]string{"gw-apps.corp.example": "gw.corp.example:443"}
 	},
 	runnerwire.ProxySettingTrace: func(pc *runner.ProxyConfig) {
 		pc.Trace = &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}

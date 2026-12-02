@@ -223,9 +223,9 @@ func TestLoadConfigBytes_InjectionPathPrefixes(t *testing.T) {
 	}{
 		{[]string{"/a/../b"}, 0, "path_prefixes[0]"},
 		{[]string{"/a;v=1"}, 0, "path_prefixes[0]"},
-		{nil, 443, "port 443: path_prefixes and a port"},
+		{nil, 443, "port 443: path_prefixes or alias_hosts, and a port"},
 		{[]string{"/a"}, 70000, "port 70000"},
-		{[]string{"/a"}, 0, "port 0: path_prefixes and a port"},
+		{[]string{"/a"}, 0, "port 0: path_prefixes or alias_hosts, and a port"},
 	} {
 		r := egress.InjectionRule{Host: prefixGateway, SecretName: "k", PathPrefixes: c.prefixes, Port: c.port}
 		if _, err := load(r); err == nil || !strings.Contains(err.Error(), c.want) {

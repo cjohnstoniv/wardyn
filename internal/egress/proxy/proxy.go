@@ -76,7 +76,7 @@ func newProxy(opts Options) *Proxy {
 		// Trailing dot trimmed like every lookup (vetTrustedHost, isLLMHost,
 		// channelForHost) — an untrimmed key here is unmatchable.
 		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-		llmUpstreams[vendor] = llmUpstream{host: host, port: port, prefix: strings.TrimSuffix(u.Path, "/")}
+		llmUpstreams[vendor] = llmUpstream{host: host, port: port, prefix: strings.TrimSuffix(u.Path, "/"), tls: u.Scheme == "https"}
 		gatewayVendor[hostKey(host)] = vendor
 	}
 	mitm := buildMITMTables(opts.MITMHosts, patGrants, opts.GitHubAPI, opts.AzureARM, opts.AWSSigV4, opts.KubeAPI)
@@ -109,7 +109,7 @@ func newProxy(opts Options) *Proxy {
 		controlPlaneURL:      controlPlaneEndpoint(opts.ControlPlaneURL, ""),
 		runToken:             opts.RunToken,
 		upstream:             opts.Upstream,
-		topologyRe:           append(topologyPatterns(controlPlaneEndpoint(opts.ControlPlaneURL, ""), opts.Upstream), gatewayPatterns(llmUpstreams)...),
+		topologyRe:           append(topologyPatterns(controlPlaneEndpoint(opts.ControlPlaneURL, ""), opts.Upstream), append(gatewayPatterns(llmUpstreams), aliasPatterns(opts.AliasOrigins)...)...),
 		noProxy:              compileNoProxy(opts.UpstreamNoProxy),
 		internalHosts:        internalHosts,
 		localSubnets:         opts.LocalSubnets,
@@ -128,6 +128,7 @@ func newProxy(opts Options) *Proxy {
 		attribution:          opts.Attribution,
 		gatewayVendor:        gatewayVendor,
 		channelHosts:         compileChannelHosts(opts.LLMChannelHosts),
+		aliasOrigin:          opts.AliasOrigins,
 		gatewayRoutes:        opts.GatewayIdentity,
 		dial:                 dial,
 		now:                  now,
@@ -568,7 +569,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		if log != nil {
 			p.sink.emit(*log)
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, host, decisionReason(log))
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
 		writeApprovalPending(w, log)
 		return
 	}

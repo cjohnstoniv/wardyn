@@ -289,12 +289,13 @@ func (p *Proxy) hostedCheck(r *http.Request, host, cleaned string) modelCheck {
 	return checkUnchecked
 }
 
-// bodyModel reads the model the JSON body names. It restores the body it read, so what is forwarded
-// is the bytes the caller sent, and returns the release of the body's retained-budget charge. ok is
-// false when the model could not be read; err is set only when the retained budget had no room.
-func (p *Proxy) bodyModel(r *http.Request) (model string, ok bool, release func(), err error) {
+// heldBody reads the request body, charged to the retained budget, and holds it charged (holdChargedBody) so
+// what is forwarded is the bytes the caller sent; a body a door already holds is judged as it is. release is the
+// body's charge. ok is false when the body cannot be read whole: an encoding other than identity, a read error or
+// a body over maxLLMScanBody. err is set only when the retained budget had no room.
+func (p *Proxy) heldBody(r *http.Request) (body []byte, release func(), ok bool, err error) {
 	if ce := r.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
-		return "", false, noopRelease, nil
+		return nil, noopRelease, false, nil
 	}
 	// A body a door already holds charged is judged as it is: a second charge would wait on this
 	// request's own bytes.
@@ -303,13 +304,24 @@ func (p *Proxy) bodyModel(r *http.Request) (model string, ok bool, release func(
 	if !held {
 		body, release, err = p.scan.readBody(r.Context(), r.Body, r.ContentLength, int64(maxLLMScanBody))
 		if errors.Is(err, errScanBusy) {
-			return "", false, noopRelease, err
+			return nil, noopRelease, false, err
 		}
 		if err != nil || len(body) > maxLLMScanBody {
 			release()
-			return "", false, noopRelease, nil
+			return nil, noopRelease, false, nil
 		}
 		holdChargedBody(r, body)
+	}
+	return body, release, true, nil
+}
+
+// bodyModel reads the model the JSON body names. It restores the body it read, so what is forwarded
+// is the bytes the caller sent, and returns the release of the body's retained-budget charge. ok is
+// false when the model could not be read; err is set only when the retained budget had no room.
+func (p *Proxy) bodyModel(r *http.Request) (model string, ok bool, release func(), err error) {
+	body, release, ok, err := p.heldBody(r)
+	if err != nil || !ok {
+		return "", false, noopRelease, err
 	}
 	fields, ferr := objectFields(body, 0)
 	if ferr == nil {
@@ -348,29 +360,32 @@ func (p *Proxy) refuseOpaqueModelTunnel(w http.ResponseWriter, r *http.Request, 
 		log.Cause = opaqueModelTunnelRefusal
 		p.sink.emit(log)
 	}
-	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, host, ruleSourceAllowedModels)
+	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, p.sandboxHost(host), ruleSourceAllowedModels)
+	p.setProviderHeader(w, host, port)
 	w.Header().Set(egressHeaderDetail, opaqueModelTunnelRefusal)
 	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
 	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": map[string]string{
-		"reason": reasonEgressDenied, "host": host, "rule_source": ruleSourceAllowedModels, "detail": opaqueModelTunnelRefusal}})
+		"reason": reasonEgressDenied, "host": p.sandboxHost(host), "rule_source": ruleSourceAllowedModels, "detail": opaqueModelTunnelRefusal}})
 	return true
 }
 
 // allowedModelRefused is the gate: true when it refused (and answered) the request. A request it
 // lets through keeps its body, charged to the retained budget until the caller's deferred
-// release. rest is the request path after the host, as proxyLLMRequest has it. With the list set,
+// release. rest is the request path after the host, as proxyLLMRequest has it. dep is the request's resolved
+// deployment (resolveDeployment), the zero value for none: the run's list holds the deployment's model too. With the list set,
 // a non-read request on a model host is refused unless its model is read and listed; with the list
 // unset (nil) it returns before touching the request.
-func (p *Proxy) allowedModelRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string) (func(), bool) {
-	if p.allowedModels == nil || !p.isLLMHost(host) {
+func (p *Proxy) allowedModelRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string, dep deployment) (func(), bool) {
+	if p.allowedModels == nil || (dep.id == "" && !p.isLLMHost(host)) { // a resolved deployment is held whatever classifies its host
 		return noopRelease, false
 	}
-	return p.modelLimitRefused(w, r, host, port, rest, p.allowedModels)
+	return p.modelLimitRefused(w, r, host, port, rest, p.allowedModels, dep)
 }
 
 // modelLimitRefused is the gate for limit l, which is set: allowedModelRefused's with the run's list, and
-// modelGatesRefused's with the list of the provider at host:port.
-func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string, l *modelLimit) (func(), bool) {
+// modelGatesRefused's with the list of the provider at host:port. dep is the request's resolved deployment, or
+// the zero value.
+func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string, l *modelLimit, dep deployment) (func(), bool) {
 	source, notListed, list := l.refusal()
 	refuse := func(status int, reason, cause string) bool {
 		return p.refuseModelLimit(w, r, host, port, status, source, reason, cause)
@@ -384,6 +399,16 @@ func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host s
 	cleaned, ok := cleanModelPath(raw, bedrock)
 	if !ok {
 		return noopRelease, refuse(http.StatusBadRequest, reasonUnsupportedPath, unsafePathRefusalFor+list)
+	}
+	if dep.id != "" { // the resolver has judged this path: the deployment's model, the body's, and rerouting keys
+		if !l.models[dep.model] {
+			return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, fmt.Sprintf(deploymentModelNotListed, dep.id, shownModel(dep.model), list))
+		}
+		if dep.bodyModel != "" && !l.models[dep.bodyModel] {
+			return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, fmt.Sprintf(notListed, shownModel(dep.bodyModel)))
+		}
+		// The resolver holds the body and its charge, so nothing is read again.
+		return noopRelease, p.rerouteGateRefused(w, r, host, port, noopRelease, source, list)
 	}
 	if routed { // a Bedrock gateway: its Bedrock API is under the base path, and nothing else on it is read
 		if cleaned, ok = underBase(cleaned, base); !ok {
@@ -461,6 +486,6 @@ func (p *Proxy) refuseModelLimit(w http.ResponseWriter, r *http.Request, host st
 	}
 	shape := p.shapeOf(r, host)
 	writeProviderError(w, shape, status, reason,
-		brokeredMessage(reason, p.hostPortLabel(shape, host, port), source, cause, ""), nil)
+		brokeredMessage(reason, p.destLabel(w, shape, host, port), source, cause, ""), nil)
 	return true
 }

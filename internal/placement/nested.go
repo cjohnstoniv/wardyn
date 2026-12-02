@@ -22,7 +22,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.Config](): strings.Fields("RunID ControlPlaneURL ControlPlaneCAPEM ControlPlanePeerID RunToken Policy Injection Listen DecisionBufferSize SelfLapse DecisionSink HardDeny MITMCACertPEM MITMCAKeyPEM MITMHosts GitGrants GitPushWithheld PATGrants " +
 		"BrokeredPATGrantIDs ResidentMints ADOGrant AzureGates GitHubAPI AzureARM AWSSigV4 KubeAPI MITMLLM UpstreamProxyURL UpstreamProxyNoProxy AllowedPeers " +
 		"TrustedCAPEM InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMUnavailableDetail LocalModels GatewayIdentity RunnerLocalModels Unattended ScrubResponses CanonicalPushRepos PushHoldRemovals Attribution DecisionSpoolDir " +
-		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage GuestSensorToken GuestSensorProxyKey " +
+		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths ProviderDeployments ProviderNames AliasOrigins HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage GuestSensorToken GuestSensorProxyKey " +
 		// SigninListen is ProxyConfig.DesktopSignins as stored (localStoredSpec), refused by its row.
 		// LiveDenies is the hosts a live egress edit denied: it only narrows egress and carries no credential.
 		// ControlPlaneAudience and MCPRelayInbound are an MCP sandbox's proxy's: its token's audience, and its relay
@@ -30,22 +30,26 @@ var nestedFields = map[reflect.Type][]string{
 		// same proxy's list of its MCP server's own secret values, to scrub from answers; a run's proxy is refused it.
 		// EgressCandidate is the unit's candidate allowlist: it labels allowed requests and carries no credential.
 		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace"),
-	reflect.TypeFor[proxy.OutageConfig]():          strings.Fields("AllowanceS Strict"),
-	reflect.TypeFor[proxy.TraceConfig]():           strings.Fields("TraceID ExportSpans"),
-	reflect.TypeFor[proxy.EgressCandidateConfig](): strings.Fields("Revision AllowedDomains"),
-	reflect.TypeFor[proxy.InjectionConfig]():       strings.Fields("InjectionRule GrantID"),
-	reflect.TypeFor[proxy.DecisionSinkConfig]():    strings.Fields("URL SPKISHA256 Key"),
-	reflect.TypeFor[proxy.HardDenyConfig]():        strings.Fields("Suffixes Hosts CIDRs"),
-	reflect.TypeFor[proxy.ViaOrgRoute]():           strings.Fields("GrantID Host"),
-	reflect.TypeFor[proxy.MCPApproveEachConfig]():  strings.Fields("Windows SendOnce"),
-	reflect.TypeFor[proxy.GatewayIdentityRoute]():  strings.Fields("Host Port PathPrefix ProviderID MCPKey Audience ProviderUID InspectionDeferred"),
-	reflect.TypeFor[proxy.ResidentMint]():          strings.Fields("GrantID Kind Username KnownHosts Token ExpiresAt Host"),
-	reflect.TypeFor[proxy.MCPServerConfig]():       strings.Fields("Key URL GrantID Ordinal Relay"),
-	reflect.TypeFor[proxy.MCPRelayTarget]():        strings.Fields("Addr Token"),
-	reflect.TypeFor[proxy.MCPRelayInboundConfig](): strings.Fields("Listen TokenSHA256 Upstream"),
-	reflect.TypeFor[proxy.MCPBinding]():            strings.Fields("Harness SHA256 Servers"),
-	reflect.TypeFor[types.LocalModelSettings]():    strings.Fields("Models MaxContext MaxOutput KeepAliveSeconds AllowOnLaptopRunners"),
-	reflect.TypeFor[types.ProviderInferencePath](): strings.Fields("Path Shape"),
+	reflect.TypeFor[proxy.OutageConfig]():              strings.Fields("AllowanceS Strict"),
+	reflect.TypeFor[proxy.TraceConfig]():               strings.Fields("TraceID ExportSpans"),
+	reflect.TypeFor[proxy.EgressCandidateConfig]():     strings.Fields("Revision AllowedDomains"),
+	reflect.TypeFor[proxy.InjectionConfig]():           strings.Fields("InjectionRule GrantID"),
+	reflect.TypeFor[proxy.DecisionSinkConfig]():        strings.Fields("URL SPKISHA256 Key"),
+	reflect.TypeFor[proxy.HardDenyConfig]():            strings.Fields("Suffixes Hosts CIDRs"),
+	reflect.TypeFor[proxy.ViaOrgRoute]():               strings.Fields("GrantID Host"),
+	reflect.TypeFor[proxy.MCPApproveEachConfig]():      strings.Fields("Windows SendOnce"),
+	reflect.TypeFor[proxy.GatewayIdentityRoute]():      strings.Fields("Host Port PathPrefix ProviderID MCPKey Audience ProviderUID InspectionDeferred"),
+	reflect.TypeFor[proxy.ResidentMint]():              strings.Fields("GrantID Kind Username KnownHosts Token ExpiresAt Host"),
+	reflect.TypeFor[proxy.MCPServerConfig]():           strings.Fields("Key URL GrantID Ordinal Relay"),
+	reflect.TypeFor[proxy.MCPRelayTarget]():            strings.Fields("Addr Token"),
+	reflect.TypeFor[proxy.MCPRelayInboundConfig]():     strings.Fields("Listen TokenSHA256 Upstream"),
+	reflect.TypeFor[proxy.MCPBinding]():                strings.Fields("Harness SHA256 Servers"),
+	reflect.TypeFor[types.LocalModelSettings]():        strings.Fields("Models MaxContext MaxOutput KeepAliveSeconds AllowOnLaptopRunners"),
+	reflect.TypeFor[types.ProviderInferencePath]():     strings.Fields("Path Shape"),
+	reflect.TypeFor[runner.ProviderDeployments]():      strings.Fields("Map Routes"),
+	reflect.TypeFor[runner.DeploymentRoute]():          strings.Fields("Path Shape"),
+	reflect.TypeFor[proxy.ProviderDeploymentsConfig](): strings.Fields("Map Routes"),
+	reflect.TypeFor[proxy.DeploymentRouteConfig]():     strings.Fields("Path Shape"),
 	reflect.TypeFor[LocalPlan](): strings.Fields("Spec Origins CredentialIntents OrgConfigKeys VerifiedLocalPaths UpstreamProxySecretRef TrustedOutput SelfDefinedComponents LocalSelfDefinedComponents Delivery Posture ConfinementFloor Trust OwnerKind RequireManagedDevice MachineKind MachineKindDenials MacOSHostGateLater " +
 		"SiteID SiteName"),
 	reflect.TypeFor[types.MachineKindDenial]():    strings.Fields("Trust MachineKind SiteID"),
@@ -56,7 +60,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[ClassPolicy]():                strings.Fields("Mode RequirePosture"),
 	reflect.TypeFor[PostureRequirement]():         strings.Fields("MDMManaged DiskEncrypted OSMin"),
 	reflect.TypeFor[types.RunnerPosture]():        strings.Fields("MDMManaged DiskEncrypted OS OSVersion Evidence"),
-	reflect.TypeFor[egress.InjectionRule]():       strings.Fields("Host Header SecretName Format RequireTLS PinPath PinQuery PinRoutes PathPrefixes Port Placeholder"),
+	reflect.TypeFor[egress.InjectionRule]():       strings.Fields("Host Header SecretName Format RequireTLS PinPath PinQuery PinRoutes PathPrefixes Port AliasHosts Placeholder"),
 	reflect.TypeFor[egress.PinRoute]():            strings.Fields("Method Path"),
 	reflect.TypeFor[policyref.Ref]():              strings.Fields("Source Name Owner Email RequestURL RequestText Overridden Layer Locked"),
 	reflect.TypeFor[proxy.ADOGrantConfig]():       strings.Fields("Organization Capabilities Hosts"),

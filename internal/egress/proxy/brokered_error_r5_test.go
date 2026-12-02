@@ -180,7 +180,7 @@ func TestSharedGatewayRefusalsKeepTheRoutesShape(t *testing.T) {
 		rec = httptest.NewRecorder()
 		noCred.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, rt.prefix+"v1/messages", strings.NewReader("{}")))
 		if v := decodeSDK(t, rt.shape, rec); rec.Code != http.StatusNotFound || rec.Header().Get("X-Wardyn-Reason") != reasonCredentialUnavailable ||
-			!strings.HasPrefix(v.message, "wardyn: "+reasonCredentialUnavailable+": "+rt.vendor+" (via the configured gateway) (brokered:llm) — ") ||
+			!strings.HasPrefix(v.message, "wardyn: "+reasonCredentialUnavailable+": the configured model gateway (brokered:llm) — ") ||
 			strings.Contains(rec.Body.String(), sharedGatewayHost) {
 			t.Errorf("%s no credential: status %d body %q", rt.prefix, rec.Code, rec.Body.String())
 		}

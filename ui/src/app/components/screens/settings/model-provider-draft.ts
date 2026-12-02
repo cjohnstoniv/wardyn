@@ -13,7 +13,16 @@ import { LOCAL_MODEL_EDITOR } from "../../../lib/local-model-copy";
 import { MODEL_PROVIDERS, PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
 import type { AzureSettings, InferencePath, ModelProvider, ModelProviderKind, ProviderHarness } from "../../../lib/types/site";
 import { agentCapabilityFor } from "../providers/agents-tab";
-import { modelRowsFrom, withModels, type ModelRowDraft } from "./model-provider-models-draft";
+import {
+  deploymentRoutesFrom,
+  deploymentRowsFrom,
+  modelRowsFrom,
+  withDeployments,
+  withModels,
+  type DeploymentRouteDraft,
+  type DeploymentRowDraft,
+  type ModelRowDraft,
+} from "./model-provider-models-draft";
 
 // The seven kinds the editor draws, in the kind step's order (mp-packet-B.html
 // "Case (a) first", M9's one added row, and the Azure Foundry row after it): Claude subscription, Amazon
@@ -125,8 +134,13 @@ export interface ProviderDraft {
   headers: HeaderDraft[];
   // anthropic_api_key, openai_api_key, custom_endpoint and local_model: the models a run may pick (models).
   modelRows: ModelRowDraft[];
+  // custom_endpoint only: deployments and deployment_routes, one row each as typed (model-provider-deployments.tsx).
+  deploymentRows: DeploymentRowDraft[];
+  deploymentRoutes: DeploymentRouteDraft[];
   // custom_endpoint only: path_prefixes, one row each as typed.
   prefixes: string[];
+  // custom_endpoint only: alias_hosts, one row each as typed.
+  aliasHosts: string[];
   // custom_endpoint, and anthropic_api_key / openai_api_key with a base_url: inference_paths, one row each as typed.
   inferencePaths: InferencePath[];
   harnesses: Record<string, HarnessDraft>;
@@ -235,7 +249,10 @@ export function newDraft(kind: EditorKind, harnesses: HarnessRow[]): ProviderDra
     azureRoute: AZURE_DEFAULT_ROUTE,
     headers: [],
     modelRows: [],
+    deploymentRows: [],
+    deploymentRoutes: [],
     prefixes: [],
+    aliasHosts: [],
     inferencePaths: [],
     harnesses: Object.fromEntries(
       // Azure Foundry starts on its default route, so only the harness that route serves is ticked.
@@ -285,7 +302,10 @@ export function draftFrom(p: ModelProvider, harnesses: HarnessRow[]): ProviderDr
     azureRoute: p.azure?.route ?? AZURE_DEFAULT_ROUTE,
     headers: (p.extra_headers ?? []).map((h) => ({ name: h.name, value: h.value })),
     modelRows: modelRowsFrom(p.models),
+    deploymentRows: deploymentRowsFrom(p.deployments),
+    deploymentRoutes: deploymentRoutesFrom(p.deployment_routes),
     prefixes: p.path_prefixes ?? [],
+    aliasHosts: p.alias_hosts ?? [],
     inferencePaths: (p.inference_paths ?? []).map((r) => ({ ...r })),
     harnesses: rows,
   };
@@ -325,6 +345,8 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
   // Sent as typed, trimmed: the server normalises and refuses ("/" included). Only a blank row is dropped.
   // None, or any other kind, is no key.
   const prefixes = endpoint ? draft.prefixes.map((p) => p.trim()).filter((p) => p !== "") : [];
+  // Likewise: sent trimmed for the server to normalise and refuse; only a blank row is dropped.
+  const aliasHosts = endpoint ? draft.aliasHosts.map((h) => h.trim()).filter((h) => h !== "") : [];
   // Sent as typed, trimmed; only a blank row is dropped. Kept only with a base_url, as the server needs one.
   // None is no key.
   // A kind whose editor hides the rows (a subscription or local model with a base_url) carries its stored ones
@@ -345,7 +367,7 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
       // The fast deployment is the Messages harness's only, on its own route; any other kind keeps what is stored.
       ...(azure && { fast_model: id === AZURE_FAST_HARNESS && draft.azureRoute === "anthropic" ? h.fastModel?.trim() || undefined : undefined }),
     }));
-  return withModels({
+  return withDeployments(withModels({
     ...base,
     id: base?.id ?? providerIdFrom(name || MODEL_PROVIDERS.KIND[draft.kind], taken),
     name,
@@ -401,9 +423,10 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
     azure: azure ? { ...base?.azure, endpoint: draft.azureEndpoint.trim() || undefined, route: draft.azureRoute } : undefined,
     extra_headers: headers.length > 0 ? headers : undefined,
     path_prefixes: prefixes.length > 0 ? prefixes : undefined,
+    alias_hosts: aliasHosts.length > 0 ? aliasHosts : undefined,
     inference_paths: inferencePaths.length > 0 ? inferencePaths : undefined,
     harnesses,
-  }, draft);
+  }, draft), draft);
 }
 
 const normURL = (u?: string) => (u ?? "").trim().replace(/\/$/, "");
@@ -486,9 +509,21 @@ const pathPrefixesAddress = (p: ModelProvider): string =>
     .sort()
     .join("\n");
 
+// The server's NormalizeProviderAliasHost: spaces trimmed, lower case, one trailing dot dropped.
+export const normAliasHost = (h: string) => h.trim().toLowerCase().replace(/\.$/, "");
+
+// The server's aliasHostsAddress: the alias hosts, after the server's normalising, sorted. None is "".
+export const aliasHostsAddress = (hosts: string[] | undefined): string =>
+  (hosts ?? [])
+    .map(normAliasHost)
+    .filter((h) => h !== "")
+    .sort()
+    .join("\n");
+
 export function addressChanged(a: ModelProvider, b: ModelProvider): boolean {
   if (
     a.kind !== b.kind ||
+    aliasHostsAddress(a.alias_hosts) !== aliasHostsAddress(b.alias_hosts) ||
     extraHeadersAddress(a) !== extraHeadersAddress(b) ||
     pathPrefixesAddress(a) !== pathPrefixesAddress(b) ||
     oidcAddress(a) !== oidcAddress(b) ||
@@ -530,7 +565,9 @@ export function refusedField(message: string | null): RefusedField | null {
   const rest = message.replace(/^.*?model_providers: "[a-z0-9._-]*": /s, "");
   if (rest.includes("model must be one of local.models")) return null; // a harness's, see refusedHarness
   if (rest.startsWith("inference_paths")) return null; // the inference path rows', marked by the server's own field
+  if (rest.startsWith("deployment")) return null; // the deployment rows', marked by the server's own field
   if (rest.startsWith("path_prefixes")) return null; // the path rows', marked by the server's own field, never base_url
+  if (rest.startsWith("alias_hosts")) return null; // the host name rows', marked by the server's own field, never base_url
   // The audience's refusals, matched at their fixed opening: the duplicate one quotes what the admin typed.
   if (/^(gateway_identity[.:] ?audience|moved to a new address, so gateway_identity\.audience)/.test(rest)) return "gateway_audience";
   if (rest.includes("azure.endpoint")) return "azure_endpoint";

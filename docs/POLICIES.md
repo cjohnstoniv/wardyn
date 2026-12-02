@@ -1223,6 +1223,7 @@ What `approve_each` does not cover or costs:
   - a ceiling saved before this release that requires approval on an `api_key` leaves that key out of runs, so edit the ceiling;
   - a recording proposal is clamped to your ceiling, so a ceiling grant that requires approval makes saving the recording refuse its `api_key` until the ceiling or the grant is fixed.
 - `shared` in the scope is set by Wardyn for an organisation component's secret and never authored: every policy door refuses it.
+- `alias_hosts` in the scope is set by Wardyn for a model provider's grant (Settings → Model providers) and never authored: every policy door refuses it.
 - Referencing a reserved platform secret (`wardyn-signing-key`, `wardyn-session-key`) is refused.
 
 ### `git_pat`

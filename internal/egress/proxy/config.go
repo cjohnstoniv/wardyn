@@ -311,6 +311,21 @@ type Config struct {
 	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default)
 	// => metering is byte-identical to before.
 	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
+	// AliasOrigins maps each alias host of a model provider (alias_hosts) to its base_url's host:port, so the
+	// alias is that provider's gateway (originHost) whether or not the provider's grant, whose rule lists the
+	// same names, reaches the run: a withheld grant leaves no alias outside the model limits its base host is
+	// held to. Control-plane-authored; omitempty because an older proxy refuses a key it does not know, and set
+	// only for a provider with alias hosts.
+	AliasOrigins map[string]string `json:"alias_origins,omitempty"`
+	// ProviderDeployments maps a model provider's address (a ProviderModels key) to its gateway's deployment ids,
+	// the listed model each serves, and the gateway's own deployment routes (provider_deployments.go). Control-
+	// plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default) => a
+	// request that names a deployment is judged as before.
+	ProviderDeployments map[string]ProviderDeploymentsConfig `json:"provider_deployments,omitempty"`
+	// ProviderNames maps a model provider's address (an LLMUpstreams value) to the provider's name as people see
+	// it: a refusal on that host and port names the provider, never the address (hostPortLabel), and carries it in
+	// X-Wardyn-Provider. No credential. Empty (the default) => a gateway is named by the vendor it fronts.
+	ProviderNames map[string]string `json:"provider_names,omitempty"`
 	// GatewayIdentity lists the routes that carry the run's signed identity
 	// (gateway_identity.go). Control-plane-authored, same trust boundary as
 	// LLMUpstreams; it holds no token and no key. Empty (the default) => off,
@@ -813,7 +828,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths())
+	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths(), c.validateProviderDeployments(), c.validateProviderNames())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside
@@ -888,8 +903,10 @@ func (c *Config) validateTerminatedGates() error {
 	// The door serves every request on its host ahead of injection (serveAPIDoor), so a rule there
 	// would never send its credential: a host carries one credential.
 	for _, inj := range c.Injection {
-		if c.GitHubAPI != nil && patAPIHost(strings.TrimSpace(inj.Host)) == ghscope.APIHost {
-			return fmt.Errorf("config: injection rule host %q is the GitHub CLI door's host; a host carries one credential", inj.Host)
+		for _, h := range injectionHosts(inj) {
+			if c.GitHubAPI != nil && patAPIHost(strings.TrimSpace(h)) == ghscope.APIHost {
+				return fmt.Errorf("config: injection rule host %q is the GitHub CLI door's host; a host carries one credential", h)
+			}
 		}
 	}
 	if err := c.validateAzureARM(); err != nil {
@@ -902,6 +919,9 @@ func (c *Config) validateTerminatedGates() error {
 		return err
 	}
 	if err := c.validateInjectionPathPrefixes(); err != nil {
+		return err
+	}
+	if err := c.validateInjectionAliasHosts(); err != nil {
 		return err
 	}
 	return c.validateAzureGates()

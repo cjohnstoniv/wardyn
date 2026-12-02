@@ -196,6 +196,7 @@ func normalizeModelProviders(p *types.ModelProviders) *types.ModelProviders {
 		normalizeProviderOIDC(mp.OIDC)
 		normalizeProviderHeaders(mp)
 		normalizeProviderPathPrefixes(mp)
+		normalizeProviderAliasHosts(mp)
 		normalizeProviderInferencePaths(mp)
 		if mp.Kind == types.ModelProviderCustomEndpoint {
 			if mp.Auth == nil {
@@ -218,6 +219,7 @@ func normalizeModelProviders(p *types.ModelProviders) *types.ModelProviders {
 			}
 		}
 		normalizeProviderModels(mp)
+		normalizeProviderDeployments(mp)
 		for j := range mp.Harnesses {
 			h := &mp.Harnesses[j]
 			h.Harness, h.Model, h.Path = strings.TrimSpace(h.Harness), strings.TrimSpace(h.Model), strings.TrimSpace(h.Path)
@@ -297,7 +299,9 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, headersCheck,
 			validateProviderModels,
 			validateProviderPathPrefixes,
+			validateProviderAliasHosts,
 			validateProviderInferencePaths,
+			validateProviderDeployments,
 		} {
 			if err := check(mp); err != nil {
 				return nil, err
@@ -311,6 +315,9 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 		}
 	}
 	if err := validateGatewayAudiences(p, nil); err != nil {
+		return nil, err
+	}
+	if err := validateProviderAliasHostOverlaps(p); err != nil {
 		return nil, err
 	}
 	return azureEndpointWarnings(p, env), nil

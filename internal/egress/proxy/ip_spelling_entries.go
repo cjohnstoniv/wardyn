@@ -150,6 +150,9 @@ func (c *Config) configHosts() []configHost {
 	}
 	for i, inj := range c.Injection {
 		add(fmt.Sprintf("injection[%d].host", i), inj.Host, inj.Host, false)
+		for j, a := range injectionHosts(inj)[1:] {
+			add(fmt.Sprintf("injection[%d].alias_hosts[%d]", i, j), a, a, false)
+		}
 	}
 	list("mitm_hosts", c.MITMHosts, false)
 	keys("git_push_withheld", slices.Collect(maps.Keys(c.GitPushWithheld)), false)
@@ -193,6 +196,12 @@ func (c *Config) configHosts() []configHost {
 	}
 	for _, raw := range slices.Sorted(maps.Keys(c.InferencePaths)) {
 		urlHost(fmt.Sprintf("inference_paths[%s]", localModelRef(raw)), raw, true)
+	}
+	for _, raw := range slices.Sorted(maps.Keys(c.ProviderDeployments)) {
+		urlHost(fmt.Sprintf("provider_deployments[%s]", localModelRef(raw)), raw, true)
+	}
+	for _, raw := range slices.Sorted(maps.Keys(c.ProviderNames)) {
+		urlHost(fmt.Sprintf("provider_names[%s]", localModelRef(raw)), raw, true)
 	}
 	for i, rt := range c.GatewayIdentity {
 		add(fmt.Sprintf("gateway_identity[%d].host", i), rt.Host, rt.Host, false)

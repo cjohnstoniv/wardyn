@@ -319,6 +319,11 @@ func (c *Config) validateAzureGates() error {
 		allowed[k.host] = append(allowed[k.host], pins...)
 	}
 	for i, inj := range c.Injection {
+		for _, a := range inj.AliasHosts { // an alias rule carries no pin, so an alias on a gate host is refused
+			if _, gated := allowed[azureHostKey(a)]; gated {
+				return fmt.Errorf("config: injection[%d]: a rule on the Azure gate host %q must set require_tls and pin_routes (and no pin_path)", i, a)
+			}
+		}
 		pins, gated := allowed[azureHostKey(inj.Host)]
 		if !gated {
 			continue

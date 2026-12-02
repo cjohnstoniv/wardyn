@@ -671,9 +671,9 @@ func validateEligibleGrantMode(i int, g types.GrantSpec, strict bool) error {
 	// is a header-splitting shape rather than a typo. The injection sink
 	// (handleInternalInjection) enforces this too, defense-in-depth.
 	if g.Kind == types.GrantAPIKey {
-		rule, derr := apiKeyRuleFromScope(g.Scope)
+		rule, derr := authoredAPIKeyRule(i, g.Scope)
 		if derr != nil {
-			return fmt.Errorf("eligible_grants[%d]: api_key scope invalid: %w", i, derr)
+			return derr
 		}
 		if sinkReservedSecret(rule.SecretName) {
 			return fmt.Errorf("eligible_grants[%d]: api_key references reserved secret name %q", i, rule.SecretName)
