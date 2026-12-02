@@ -321,6 +321,8 @@ type fakeDocker struct {
 	// ContainerInspect calls per name.
 	failRemove   map[string]int
 	inspectCalls map[string]int
+	// inspectStall makes ContainerInspect of a name wait for its context to end, that many times first.
+	inspectStall map[string]int
 
 	// probeExitCode is the exit code ContainerWait reports for a container
 	// whose name carries the drive-probe prefix ("wardyn-drive-probe-") —
@@ -1046,6 +1048,16 @@ func (f *fakeDocker) containerStart(id string) (client.ContainerStartResult, err
 }
 
 func (f *fakeDocker) ContainerInspect(ctx context.Context, id string, _ client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	f.mu.Lock()
+	stall := f.inspectStall[id] > 0
+	if stall {
+		f.inspectStall[id]--
+	}
+	f.mu.Unlock()
+	if stall { // an engine connection that never answers: only the caller's context ends the call
+		<-ctx.Done()
+		return client.ContainerInspectResult{}, ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.inspectCalls == nil {

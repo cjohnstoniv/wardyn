@@ -79,6 +79,9 @@ func (d *Driver) recovered(runID uuid.UUID) {
 var (
 	thawRetryFirst = time.Second
 	thawRetryMax   = time.Minute
+	// thawInspectWait bounds each engine inspection of a thaw's VM: the engine client has no deadline of its own,
+	// and a retry loop's context has none either.
+	thawInspectWait = 30 * time.Second
 )
 
 // SweepSnapshotTargets runs once at wardyn-runnerd's start, on the list read before snapshot work was accepted.
@@ -279,7 +282,7 @@ func (d *Driver) keepSettlingRun(ctx context.Context, stateDir string, runID uui
 // vmEnded reports whether runID's VM is seen stopped or gone: no container under its name, or one not running.
 // Any running container under the name may be that VM; an engine that cannot say answers an error.
 func (d *Driver) vmEnded(ctx context.Context, runID uuid.UUID) (bool, error) {
-	res, err := d.cli.ContainerInspect(ctx, agentContainerName(runID), client.ContainerInspectOptions{})
+	res, err := d.inspectVM(ctx, runID)
 	switch {
 	case isNotFound(err):
 		return true, nil
@@ -353,7 +356,7 @@ func (d *Driver) keepThawing(ctx context.Context, m vmsnapstate.Marker) bool {
 // once the guest reads thawed, or once that VM is gone, stopped (a freeze ends with its QEMU) or another
 // container. An engine or a guest that cannot say keeps the marker and answers an error.
 func (d *Driver) reconcileThaw(ctx context.Context, m vmsnapstate.Marker) error {
-	res, err := d.cli.ContainerInspect(ctx, agentContainerName(m.Thaw.RunID), client.ContainerInspectOptions{})
+	res, err := d.inspectVM(ctx, m.Thaw.RunID)
 	switch {
 	case isNotFound(err):
 		return vmsnapstate.RemoveThaw(m.Path)
@@ -412,4 +415,12 @@ func (d *Driver) stopThawing(key string) {
 	t.mu.Lock()
 	delete(t.thawing, key)
 	t.mu.Unlock()
+}
+
+// inspectVM inspects runID's QEMU container, bounded by thawInspectWait: an engine that stalls answers an error,
+// which a thaw retry tries again, instead of holding that retry for good.
+func (d *Driver) inspectVM(ctx context.Context, runID uuid.UUID) (client.ContainerInspectResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, thawInspectWait)
+	defer cancel()
+	return d.cli.ContainerInspect(ctx, agentContainerName(runID), client.ContainerInspectOptions{})
 }

@@ -30,9 +30,9 @@ func (r *snapRig) qgaPath(runID uuid.UUID) string {
 // fastThaws shortens the qemu-ga bound and keepThawing's waits for one test.
 func fastThaws(t *testing.T) {
 	t.Helper()
-	w, first, most := snapshotQGAWait, thawRetryFirst, thawRetryMax
-	snapshotQGAWait, thawRetryFirst, thawRetryMax = 300*time.Millisecond, 20*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { snapshotQGAWait, thawRetryFirst, thawRetryMax = w, first, most })
+	w, first, most, insp := snapshotQGAWait, thawRetryFirst, thawRetryMax, thawInspectWait
+	snapshotQGAWait, thawRetryFirst, thawRetryMax, thawInspectWait = 300*time.Millisecond, 20*time.Millisecond, 100*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { snapshotQGAWait, thawRetryFirst, thawRetryMax, thawInspectWait = w, first, most, insp })
 }
 
 func (r *snapRig) setQGAAnswer(f func(conn int, cmd string) (time.Duration, bool, bool)) {
@@ -807,5 +807,44 @@ func TestSnapshot_UnconfirmedThawHoldsTheRun(t *testing.T) {
 		if left, bad, err := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID); len(left)+len(bad) != 0 || err != nil {
 			t.Fatalf("%s: the run's next cut left markers %+v, bad %q, err %v", how, left, bad, err)
 		}
+	}
+}
+
+// TestSnapshot_ThawRetrySurvivesAStalledEngine: an engine inspection that never answers is cut off at its own
+// bound, and the thaw is tried again: the first try at start and the liveness check of a marker that cannot be
+// decoded each meet one stalled inspection, and both still settle.
+func TestSnapshot_ThawRetrySurvivesAStalledEngine(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	spec, sb := r.boot(t, nil)
+	r.setFrozen(r.qgaPath(spec.RunID), true)
+	mark, err := vmsnapstate.WriteThaw(r.vc.StateDir, vmsnapstate.Thaw{RunID: spec.RunID, SnapshotID: uuid.New(), ContainerID: sb.Ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stoppedSpec, stopped := r.boot(t, nil)
+	malformed := filepath.Join(filepath.Dir(mark), stoppedSpec.RunID.String()+"."+uuid.NewString()+".json")
+	if err := os.WriteFile(malformed, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.f.mu.Lock()
+	r.f.containers[stopped.Ref].state = &container.State{Status: "exited"}
+	r.f.inspectStall = map[string]int{sb.Ref: 1, stopped.Ref: 1}
+	r.f.mu.Unlock()
+	d2, left := r.restarted(t)
+	done := make(chan struct{})
+	go func() { d2.SweepSnapshotTargets(ctx, left); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep did not finish after a stalled inspection")
+	}
+	r.f.mu.Lock()
+	stalls := r.f.inspectStall[sb.Ref] + r.f.inspectStall[stopped.Ref]
+	r.f.mu.Unlock()
+	if stalls != 0 || r.isFrozen(r.qgaPath(spec.RunID)) || exists(mark) || exists(malformed) {
+		t.Fatalf("stalls left %d, frozen %v, marker left %v, malformed marker left %v", stalls, r.isFrozen(r.qgaPath(spec.RunID)), exists(mark), exists(malformed))
 	}
 }
