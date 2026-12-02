@@ -323,6 +323,10 @@ type CreateRunRequest struct {
 	// each confined as the agent is. Each image is pinned by digest and needs what `image` needs. Each
 	// container's cpu_millis and memory_mib come out of the run's own size. At most 4; Kubernetes only.
 	Containers []RunContainer `json:"containers,omitempty"`
+	// Inputs are run inputs uploaded with UploadRunInput; each binds to this run only, and the task reads it at
+	// $WARDYN_INPUTS_DIR/<id>. At most 4, 16 MiB in all; a container sandbox on this server only, and the admin's
+	// features.run_inputs switch must be on.
+	Inputs []uuid.UUID `json:"inputs,omitempty"`
 	// Preset launches the named launch preset (see Preset): the server
 	// expands it into the equivalent explicit request and runs the unchanged
 	// create path under the caller's own ceiling. Alongside it only Title, CorrelationID,

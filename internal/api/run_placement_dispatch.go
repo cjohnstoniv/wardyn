@@ -57,10 +57,10 @@ func (s *Server) boundFolderOffItsRunner(ctx context.Context, run types.AgentRun
 	return false
 }
 
-// dispatchStartable is dispatchAdmitted and then boundFolderOffItsRunner: every refusal made before
-// anything is claimed or written.
-func (s *Server) dispatchStartable(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, p dispatchParams) bool {
-	return s.dispatchAdmitted(ctx, run, ceiling) && !s.boundFolderOffItsRunner(ctx, run, p)
+// dispatchStartable is dispatchAdmitted, then boundFolderOffItsRunner, then runInputsUnplaceable: every refusal made
+// before anything is claimed or written.
+func (s *Server) dispatchStartable(ctx context.Context, run *types.AgentRun, ceiling dispatchCeiling, p dispatchParams) bool {
+	return s.dispatchAdmitted(ctx, *run, ceiling) && !s.boundFolderOffItsRunner(ctx, *run, p) && s.runInputsPlaceable(ctx, run)
 }
 
 // dispatchPlacementDenied fails, before anything is claimed or written, a run whose placement its

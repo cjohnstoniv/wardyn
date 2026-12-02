@@ -336,6 +336,17 @@ func (s *Server) eraseRunTasks(ctx context.Context, person string) (any, error) 
 		again, err = s.cancelQueuedRunsOf(ctx, person, "person_erased")
 		cancelled += again
 	}
+	// Every input the person uploaded, bound or not: a bound row of a run still queued or promoted is read by its
+	// start, which then finds fewer rows than input_count and fails closed. A copy already in a live sandbox's memory
+	// and the database backups are not reached (docs/operations/run-inputs.md).
+	var inputsDeleted int64
+	if ris, ok := s.runInputStore(); ok {
+		var delErr error
+		inputsDeleted, delErr = ris.DeleteRunInputsOf(ctx, person)
+		if err == nil {
+			err = delErr
+		}
+	}
 	// After the blank: the answers kept for their idempotency keys carry the same text.
 	var cleared int64
 	if ks, ok := s.cfg.Store.(runCreateAnswerEraser); ok {
@@ -354,7 +365,7 @@ func (s *Server) eraseRunTasks(ctx context.Context, person string) (any, error) 
 			err = listErr
 		}
 	}
-	out := map[string]any{"runs": n, "create_answers_cleared": cleared}
+	out := map[string]any{"runs": n, "create_answers_cleared": cleared, "run_inputs_deleted": inputsDeleted}
 	if cancelled > 0 {
 		out["queued_cancelled"] = cancelled
 	}

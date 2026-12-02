@@ -1281,6 +1281,15 @@ start.
 | `policy_overlay_invalid` / `policy_overlay_conflict` | `400`: an unusable `policy_overlay`, or one beside `policy_id` or `inline_policy` (see [Run documents](#run-documents)). |
 | `run_shape_conflict` | `422`: `shape` does not fit the run: it needs `experience`, and `application`, `environment` and `agent_task` each require the workload or tool shown under [Run documents](#run-documents). |
 | `correlation_id_invalid` | `422`: `correlation_id` is over 128 characters or holds anything but ASCII letters, digits and `. _ : / -`. |
+| `run_inputs_off` | `403` on an upload, `422` on a create or preflight naming `inputs`: `features.run_inputs` is off. |
+| `run_inputs_delegated` | `403`: a portal's delegated token cannot give a run inputs. |
+| `run_inputs_unavailable` | `501`: this store keeps no run inputs. |
+| `run_input_empty` / `run_input_name_invalid` | `400` on `POST /run-inputs`: no bytes, or a name that is not 1 to 128 letters, digits, dots, dashes and underscores. |
+| `run_input_quota` | `429`: you hold the most unbound inputs, in number (32) or bytes (64 MiB). |
+| `run_input_not_found` | `404`: no such unbound input of yours. |
+| `run_input_invalid` / `run_input_name_duplicate` | `422`: more than four inputs, a repeated id or over 16 MiB together; or two inputs with one name. |
+| `run_input_unavailable` | `422`: an input is not yours, is already used by a run, or has expired. An unknown id gets the same answer. |
+| `run_input_unsupported` / `run_inputs_substrate_unsupported` | `422`: inputs reach a background run's task in a container sandbox on this server only; a Kubernetes sandbox and a registered runner are not yet supported. |
 | `run_service_shape` | `422`: `service` rides a run that is not a background run of a command: it needs `experience` `background` and `workload` kind `command`. A VM `machine_kind` is `request_field_unavailable`. |
 | `run_containers_invalid` | `400`: a `containers` entry is malformed; `field` names it (`containers[i].name`, `.image`, `.command`, `.ports` or `.resources`). An image is one ref of at most 256 bytes pinned by digest, a name is not `agent` and does not start with `wardyn-` or `stage-`, ports are 1024 to 65535 and used once, and each container sets `cpu_millis` (1 to 1048576) and `memory_mib` (1 to 16777216). At most 4. A VM `machine_kind` is `request_field_unavailable`. |
 | `run_containers_over_budget` | `422`: an extra container does not fit what is left of the run's size, or the extras leave the agent less than 250 millicores or 256 MiB of it. |

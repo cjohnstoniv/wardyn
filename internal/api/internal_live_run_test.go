@@ -78,6 +78,8 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 		{"recording part upload", http.MethodPut, "/api/v1/internal/recordings/" + runID.String() + "/parts/2", "cast"},
 		{"scan-result upload", http.MethodPut, "/api/v1/internal/scan-results/" + runID.String(), `{}`},
 		{"sso-token upload", http.MethodPut, "/api/v1/internal/sso-token/" + runID.String(), `{}`},
+		{"run-input manifest", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String(), ""},
+		{"run-input bytes", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String() + "/" + grantID.String(), ""},
 		// EXEMPT from refuseTerminalRun (internalSelfGatedRoutes) and in the table
 		// anyway: renew runs its own, stricter check, and the only structural proof
 		// that the exemption is still safe is asserting the refusal is STILL 403

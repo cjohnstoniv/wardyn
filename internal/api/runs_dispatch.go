@@ -62,7 +62,7 @@ func runUnattended(p dispatchParams, policy types.RunPolicySpec) bool {
 //
 //nolint:funlen // Deliberate: one linear provision → CAS → compensate sequence whose phase ORDER is the security contract (see above). Each phase already lives in its own helper; splitting the sequence would hide the ordering behind a call graph and make it unauditable in one scope. Low branching — passes gocyclo/gocognit, just long.
 func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, p dispatchParams) {
-	if !s.dispatchStartable(ctx, run, ceiling, p) {
+	if !s.dispatchStartable(ctx, &run, ceiling, p) {
 		return
 	}
 	// The start's phases are timed from here (metrics_latency.go).
@@ -177,6 +177,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		brokeredPATIDs = patGrantIDsOf(grantRows)
 	}
 	droppedSSH, _ := applyDispatchModeEnv(sandboxEnv, run, p)
+	s.applyRunInputsEnv(sandboxEnv, run)
 	s.auditBrokeredGrantDrop(ctx, run.ID, "ssh_key", "run.ssh.drop", droppedSSH,
 		"this run is brokered for a repo on this forge, so the git-broker route is its only route to it BY NAME "+
 			"(confineGitBrokerEgress denies the forge and its SSH endpoint). Withholding the key is load-bearing, not "+

@@ -362,6 +362,10 @@ func decodeRunScheduleBody(w http.ResponseWriter, r *http.Request) (runScheduleB
 	if types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &in, true) == nil && json.Unmarshal(in.Request, &fields) == nil && fields != nil {
 		_, hasStart := fields["start_at"]
 		_, hasZone := fields["start_time_zone"]
+		if inputs := strings.TrimSpace(string(fields["inputs"])); inputs != "" && inputs != "null" && inputs != "[]" {
+			writeErrorReason(w, http.StatusUnprocessableEntity, reasonRunInputUnsupported, runInputsUnsupported)
+			return in, rule, false
+		}
 		if !hasStart && !hasZone {
 			rule, ok = parseScheduleRule(in.Every, in.Time, in.TimeZone)
 		}

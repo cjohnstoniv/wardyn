@@ -19,6 +19,7 @@ type SiteFeatureSwitches struct {
 	PreviewURLs           *PreviewURLsFeature           `json:"preview_urls,omitempty"`
 	ComponentRequestRules *ComponentRequestRulesFeature `json:"component_request_rules,omitempty"`
 	OrgRunnerDrives       *OrgRunnerDrivesFeature       `json:"org_runner_drives,omitempty"`
+	RunInputs             *RunInputsFeature             `json:"run_inputs,omitempty"`
 }
 
 // OrgSitesFeature is features.org_sites: sites that group runner pools and drives.
@@ -79,5 +80,10 @@ type ComponentRequestRulesFeature struct {
 
 // OrgRunnerDrivesFeature is features.org_runner_drives: drives kept on an organisation Kubernetes runner.
 type OrgRunnerDrivesFeature struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// RunInputsFeature is features.run_inputs: inputs to a run by reference, uploaded once and named in the run's create.
+type RunInputsFeature struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }

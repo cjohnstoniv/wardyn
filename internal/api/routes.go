@@ -203,6 +203,9 @@ func (s *Server) routes() chi.Router {
 			// then simply select it. Profile authoring lives at /governance below.
 			securityOps := r.With(s.requireSecurityOperator)
 			r.Post("/runs", s.handleCreateRunRoute)
+			// Bytes a run is given by reference (run_inputs.go); not on delegationAllowed, so a portal has no door.
+			r.Post("/run-inputs", s.handleUploadRunInput)
+			r.Delete("/run-inputs/{id}", s.handleDeleteRunInput)
 			// Dry-run of the create-run resolution + gating: same resolveRunPolicy
 			// chokepoint (real 4xx errors), the enforced confinement class, and the
 			// deterministic setup checklist — mints/persists/dispatches nothing. The
@@ -881,6 +884,9 @@ func (s *Server) mountInternalRoutes(r chi.Router) {
 	// wardyn-toolgate's give-up (#811) and a keyed MCP call's send record (approvals_mcp_call_send.go).
 	s.mountInternalApprovalSettleRoutes(r)
 	r.Post("/internal/credentials/mint", s.handleInternalMint)
+	// The run's own inputs, fetched by its proxy and staged by the server before the task starts (run_inputs_internal.go).
+	r.Get("/internal/run-inputs/{runID}", s.handleInternalRunInputs)
+	r.Get("/internal/run-inputs/{runID}/{inputID}", s.handleInternalRunInput)
 	// The run proxy's sign-in lane asks whether a credential is the run's
 	// open sign-in's (run_desktop_signin.go).
 	r.Post("/internal/desktop-signin/check", s.handleInternalDesktopSigninCheck)
