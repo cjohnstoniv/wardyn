@@ -592,14 +592,20 @@ func TestAgentIdleScript_ReusedDiskWithoutCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.startIdle()
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && exists(filepath.Join(h.j, "truststore.p12")); time.Sleep(25 * time.Millisecond) {
-	}
+	// The prepare removes the stale names one at a time, so wait for the whole listing, not for one name to go.
+	const want = ".lock.run1.0123456789abcdef0123456789abcdef"
 	var names []string
-	ents, _ := os.ReadDir(h.j)
-	for _, e := range ents {
-		names = append(names, e.Name())
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+		names = names[:0]
+		ents, _ := os.ReadDir(h.j)
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		if strings.Join(names, ",") == want || time.Now().After(end) {
+			break
+		}
 	}
-	if strings.Join(names, ",") != ".lock.run1.0123456789abcdef0123456789abcdef" {
+	if strings.Join(names, ",") != want {
 		t.Errorf("j holds %v, want only this start's lock", names)
 	}
 	if exists(h.dir) || strings.TrimSpace(h.ktLog()) != "" {
