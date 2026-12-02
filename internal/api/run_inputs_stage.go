@@ -77,7 +77,7 @@ func (s *Server) stageRunInputs(ctx context.Context, run types.AgentRun, ref str
 	if !ok {
 		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "count", -1, "the run's inputs could not be read")
 	}
-	if run.RunnerID != nil || !s.substrateStagesInputs(ctx, run.RunnerPoolExecutor, run.ConfinementClass) {
+	if run.RunnerID != nil || !s.substrateStagesInputs(ctx, run.RunnerPoolExecutor, run.ConfinementClass) || !s.refStagesInputs(ctx, ref) {
 		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "runner", -1, "run inputs need an exec-capable Docker sandbox on this server")
 	}
 	rows, err := ris.ListRunInputs(ctx, run.ID)

@@ -46,7 +46,7 @@ func switchOn(t *testing.T, pg store.PG) {
 func TestRunInputs_PersonalAndServicePositives(t *testing.T) {
 	e := newSvcEnv(t)
 	switchOn(t, e.st)
-	e.h.srv.cfg.Runner = exitingRunner{&fakeRunner{}}
+	e.h.srv.cfg.Runner = newStageRunner()
 	e.mustCreate(t, svcName, svcSponsor)
 	tok := e.mustMint(t, e.sponsor, svcName)
 	pol := e.plainPolicy(t, "inputs-pol")
@@ -325,5 +325,42 @@ func TestInternalRunInput_DeniedAuditTargetIsBounded(t *testing.T) {
 		if got := rows[len(rows)-1]; got.Target != tc.want || got.Outcome != "denied" {
 			t.Errorf("%s: row target %q outcome %q, want %q denied", tc.name, got.Target, got.Outcome, tc.want)
 		}
+	}
+}
+
+// A capability change between the pre-claim screen and the create can route the run to another substrate. Staging then
+// asks the sandbox's own substrate and ends the run: nothing is staged into a container the task will not run in, and
+// no task starts.
+func TestStageRunInputs_RefusesWhenTheSandboxIsOnAnotherSubstrate(t *testing.T) {
+	for name, set := range map[string]func(*stageRunner){
+		"rerouted to k8s":            func(r *stageRunner) { r.refSubstrate = "k8s" },
+		"rerouted to an unknown":     func(r *stageRunner) { r.refSubstrate = "something-else" },
+		"the ref cannot be resolved": func(r *stageRunner) { r.refSubstrate, r.refErr = "docker", errors.New("no such ref") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newInputsEnv(t, true)
+			run := e.seeded("tester", types.RunPending, "x")
+			run.InputCount = 0
+			if !e.srv.runInputsPlaceable(context.Background(), &run) {
+				t.Fatal("the pre-claim screen refused a Docker run")
+			}
+			set(e.sr) // the capability cache changed between the screen and the create
+			run.State = types.RunRunning
+			if e.stage(run) {
+				t.Fatal("staging went on for a sandbox on another substrate")
+			}
+			for _, c := range e.sr.calls() {
+				if c == "stream" || c == "exec" {
+					t.Errorf("calls = %v: the sandbox was exec'd", e.sr.calls())
+				}
+			}
+			if e.state(run.ID) != types.RunFailed || e.staged(run.ID) {
+				t.Errorf("state = %s, staged = %v, want FAILED and not staged", e.state(run.ID), e.staged(run.ID))
+			}
+			rows := e.audits("run.input.stage")
+			if len(rows) != 1 || !strings.Contains(string(rows[0].Data), `"step":"runner"`) {
+				t.Errorf("audit rows = %+v, want one failure with step runner", rows)
+			}
+		})
 	}
 }

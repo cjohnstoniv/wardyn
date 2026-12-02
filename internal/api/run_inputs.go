@@ -55,20 +55,44 @@ type substrateNamer interface {
 	SubstrateNameFor(ctx context.Context, executor string, class types.ConfinementClass) (string, error)
 }
 
-// substrateStagesInputs reports whether a run of class, bound to executor ("" for none), lands on a substrate that is
-// known and can stage inputs: a Docker sandbox on this server. Kubernetes takes one exec per sandbox, so it cannot yet.
-// With no executor named it asks where the class routes by default, so an implicit choice is judged as an explicit
-// one is, and a pool's pinned executor decides over the deployment's aggregate resolution. An answer that cannot be
-// had is a refusal, never a pass.
+// stagingSubstrate is the one substrate name that can stage inputs: the Docker driver, whose runtimes (runc, gVisor,
+// Kata) all repeat an exec. Any other name, known or not, refuses, so a substrate added later is refused until it is
+// listed here with its own proof.
+const stagingSubstrate = "docker"
+
+// refSubstrateNamer is the orchestrator's answer to which substrate holds a created sandbox.
+type refSubstrateNamer interface {
+	SubstrateNameOfRef(ctx context.Context, ref string) (string, error)
+}
+
+// substrateStagesInputs reports whether a run of class, bound to executor ("" for none), lands on the Docker
+// substrate. With no executor named it asks where the class routes by default, so an implicit choice is judged as an
+// explicit one is, and a pool's pinned executor decides over the deployment's aggregate resolution. An answer that
+// cannot be had, or a name that is not Docker, is a refusal. It is a pre-claim screen: refStagesInputs decides on the
+// sandbox actually created.
 func (s *Server) substrateStagesInputs(ctx context.Context, executor string, class types.ConfinementClass) bool {
 	if s.cfg.Runner == nil {
 		return false
 	}
 	if n, ok := s.cfg.Runner.(substrateNamer); ok {
 		name, err := n.SubstrateNameFor(ctx, executor, class)
-		return err == nil && name != "" && name != "k8s"
+		return err == nil && name == stagingSubstrate
 	}
-	return s.cfg.Runner.Name() != "k8s"
+	return s.cfg.Runner.Name() == stagingSubstrate
+}
+
+// refStagesInputs reports whether the sandbox ref, as created, is on the Docker substrate. Staging runs only on this
+// answer, so a capability change between the pre-claim screen and the create, which can route the run elsewhere,
+// ends the run before anything is staged into a container the task will not run in.
+func (s *Server) refStagesInputs(ctx context.Context, ref string) bool {
+	if s.cfg.Runner == nil {
+		return false
+	}
+	if n, ok := s.cfg.Runner.(refSubstrateNamer); ok {
+		name, err := n.SubstrateNameOfRef(ctx, ref)
+		return err == nil && name == stagingSubstrate
+	}
+	return s.cfg.Runner.Name() == stagingSubstrate
 }
 
 // runInputsPlacementRefusal is the gate's answer for where the run would go: a pool that could place it on a
@@ -80,7 +104,7 @@ func (s *Server) runInputsPlacementRefusal(ctx context.Context, class types.Conf
 			if t.runnerID != nil {
 				return runError(http.StatusUnprocessableEntity, reasonRunInputUnsupported, runInputsUnsupported)
 			}
-			if t.executor == "k8s" {
+			if t.executor != stagingSubstrate {
 				return runError(http.StatusUnprocessableEntity, reasonRunInputsSubstrate, runInputsSubstrateMsg)
 			}
 		}

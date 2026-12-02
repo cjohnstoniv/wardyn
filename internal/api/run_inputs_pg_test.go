@@ -46,6 +46,9 @@ type stageRunner struct {
 	waitErr   error
 	hang      bool
 	marker    string
+	// refSubstrate and refErr answer SubstrateNameOfRef; empty is docker.
+	refSubstrate string
+	refErr       error
 }
 
 func newStageRunner() *stageRunner { return &stageRunner{exitingRunner: exitingRunner{&fakeRunner{}}} }
@@ -94,6 +97,19 @@ func (r *stageRunner) ExecStream(ctx context.Context, _ string, spec runner.Exec
 }
 
 type stageSessionStdin struct{ io.Writer }
+
+// Name is the Docker driver's, the one substrate that stages inputs.
+func (*stageRunner) Name() string { return "docker" }
+
+// SubstrateNameOfRef is the substrate holding the sandbox: Docker unless a test says the run was rerouted.
+func (r *stageRunner) SubstrateNameOfRef(context.Context, string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.refSubstrate == "" {
+		return "docker", nil
+	}
+	return r.refSubstrate, r.refErr
+}
 
 func (stageSessionStdin) Close() error { return nil }
 
