@@ -74,6 +74,12 @@ func TestSinkRedaction_StoreToExport(t *testing.T) {
 	}
 	fan := sinks.NewFanout(children...)
 
+	// The acknowledged checkpoint starts at the head it finds (EnsureAuditDeliveryCursor sends only new events),
+	// so it is made before the rows exist; made after them, it would start past them and deliver nothing.
+	if err := st.EnsureAuditDeliveryCursor(ctx, sinks.AckedDestination); err != nil {
+		t.Fatal(err)
+	}
+
 	// Each row goes to the store first, and its stored chain hashes ride to the sinks, as the serving chain does.
 	run := uuid.New()
 	events := []types.AuditEvent{
