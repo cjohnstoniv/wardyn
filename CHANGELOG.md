@@ -15,23 +15,29 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Defaults changed by this upgrade
 
-- **Relayed UI requests carry `X-Forwarded-Prefix`** (rc.11). Every request the UI-sandbox gateway relays to an app
+- **Relayed UI requests carry `X-Forwarded-Prefix`**. Every request the UI-sandbox gateway relays to an app
   carries the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode).
   It reaches every deployment with the UI gateway on. An app that trusts its proxy's prefix header and was also
   started with that path as its base path now gets the prefix twice. No setting removes the header; an app that
   ignores it is unchanged, and an app that reads it should keep one source of its base path.
 - Model calls Wardyn cannot parse are now recorded: a call on the brokered route or through an Azure Foundry gate to a path no parser reads is shown as not counted (`unknown_shape`) with its route template, so `uncounted_calls` can rise where it read 0, each such call stores one more usage row, and on a runner whose audit spool is full such a call can be refused. Reaches every deployment with model usage on (the default). No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every token count.
-- **Runs record their CPU time and peak memory** (rc.11). Read from outside the sandbox every 30 seconds and once at
+- **Runs record their CPU time and peak memory**. Read from outside the sandbox every 30 seconds and once at
   teardown. For no readings, set `WARDYN_RUN_USAGE=off`; the label on the start histogram stays.
-- **A model provider's `extra_headers` go only to its gateway's own endpoint** (rc.11). They are sent only on a call
+- **A model provider's `extra_headers` go only to its gateway's own endpoint**. They are sent only on a call
   to its gateway's configured host, port and scheme, or an alias host of it. A direct call to another port or scheme of
   the gateway host no longer receives them; the `/wardyn/llm/` route is unchanged. Reaches: deployments with a model
   provider that sets `extra_headers`. For the old behaviour: call the gateway on its configured `base_url` port and scheme.
-- **Java sandboxes trust the run's CA** (rc.11). Where a sandbox's image has a `keytool`, `JAVA_TOOL_OPTIONS` gains
+- **Java sandboxes trust the run's CA**. Where a sandbox's image has a `keytool`, `JAVA_TOOL_OPTIONS` gains
   `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12` (the JDK's default trust plus the run's CAs), and a JVM
   prints `Picked up JAVA_TOOL_OPTIONS` on stderr. For none of it, set `WARDYN_SANDBOX_JAVA_TRUST=false`; for one image
   or command, name your own trust store on the `java` command line, or as `-Djavax.net.ssl.trustStore` in
   `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.
+- **The `otlp` sink marks its spans as sampled.** With `"traces": true`, the spans it builds from audit rows, and the log
+  records carrying their ids, carry W3C trace flag `01`. Where a Collector's `tail_sampling` has an unconditional
+  `trace_flags` policy, it now keeps every trace containing a Wardyn span, including a caller-correlated trace whose
+  incoming `traceparent` was not sampled; before, no Wardyn span carried the flag. For the old result, replace or scope
+  the unconditional `trace_flags` policy, and sample Wardyn's traces with a `string_attribute` policy on the sink's
+  `service_name` inside an `and` policy with a `probabilistic` one.
 
 ### Added
 
@@ -199,7 +205,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   do not revive a kept traced run on the older release. An older wardynd stores a live traced run's call records
   without their times.
 - Defaults changed: with `"traces": true` on the `otlp` sink, Wardyn's spans and the log records carrying their ids now carry the sampled flag. A collector whose `tail_sampling` has an unconditional `trace_flags` policy keeps every trace containing a Wardyn span, caller-correlated mixed-service traces included. A policy added beside it does not reduce that. To sample Wardyn down, replace or scope the `trace_flags` policy, then sample Wardyn with a `string_attribute` policy on the sink's `service_name` inside an `and` with a `probabilistic` one. Check what the change does to other services' traces. `service_name` and `resource_attributes` change nothing until set.
-- Before you set `service_name`, check that no traced run's app uses the same `service.name`: the relay now refuses such an export (`otlp_invalid`, `reserved_name`). Each replica checks only its own `service_name`, so set the same value on every replica of a deployment, and change it on all of them together.
+- Before you set `service_name`, check that no traced run's app uses the same `service.name`: the relay now refuses such an export (`422` `otlp_export_invalid`, naming the rule `reserved_name`). Each replica checks only its own `service_name`, so set the same value on every replica of a deployment, and change it on all of them together.
 - Rollback: an older wardynd refuses a sinks config that has `service_name` or `resource_attributes` (unknown key) and does not boot. Remove both from the `otlp` block before you start an older release. Spans then go back to carrying no flag.
 - Migration `0463_service_prewrapped_prefix` adds `service_identities.prewrapped_prefix` and `prewrapped_prefix_since`, and `base_images.registered_by`, all empty on existing rows, and the empty table `service_image_check_work`, granted to the app role on split-role installs.
   - No row is rewritten.
@@ -230,6 +236,18 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Kata (CC3) with the agent-sandbox backend has two limits. A Kata node must set `disable_guest_empty_dir = true`, or
   `disk_mib` is not enforced. An exec that writes to stdin and then closes it loses the output that follows the close
   (Kata 3.32's shim); Wardyn's own execs that send no input start with no stdin and keep all their output.
+- A runner's labels do not choose or restrict where a run is placed in this release, and pools have none, so a pool
+  cannot be chosen or required by a label.
+- With the Kubernetes agent-sandbox runtime (`k8s.agentSandbox.enabled`), the hold that starts a run's extra containers
+  only after the proxy has confirmed the run's policy does not apply yet: that backend cannot hold the agent pod, so a
+  deployment with `WARDYN_START_AFTER_READBACK=on` refuses a run with extra containers placed there with `422`
+  `request_field_unavailable` (field `containers`) instead of starting it held. The agent-sandbox path is planned for
+  0.11.1.
+- Re-signing AWS requests at the proxy on a person's own runner is on by default (`WARDYN_AWS_SIGV4_AT_PROXY`) and has
+  not been verified end to end on a person's runner ([CREDENTIALS.md](docs/CREDENTIALS.md)).
+- With more than one replica, each replica masks a list token staged on another at its next mask pass that reads the
+  token. A pass that cannot read the token retries at the next pass, which runs every minute. List tokens never enter
+  runs or runners. Masking on every replica at once is planned for 0.11.1.
 
 ## [0.11.0-rc.10] — 2026-12-01
 
