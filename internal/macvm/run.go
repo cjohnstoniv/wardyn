@@ -54,6 +54,8 @@ type RunOptions struct {
 	Window WindowScreen
 	// drive is DriveOpen's; nil on every run.
 	drive *driveBoot
+	// VMTimes replaces the held-time record's clocks and heartbeat (tests); nil is the real ones.
+	VMTimes *VMTimesOptions
 }
 
 // DefaultStopTimeout is the graceful stop allowance when none is given.
@@ -78,6 +80,7 @@ type runner struct {
 	mu      sync.Mutex
 	st      Status
 	machine Machine
+	vt      *vmTimesWriter
 	hostNet *os.File
 	netCh   chan *os.File
 
@@ -287,6 +290,7 @@ func (r *runner) run(ctx context.Context) error {
 		r.finish(nil, stopRequest{})
 		return fmt.Errorf("macvm: start VM: %w", err)
 	}
+	r.vt = startVMTimes(r.o)
 	readBack := ""
 	if id, err := m.MachineIdentifier(); err == nil {
 		readBack = IDHash(id)
@@ -403,6 +407,9 @@ func (r *runner) serveGuest(m Machine) (func(), error) {
 func (r *runner) finish(m Machine, req stopRequest) {
 	r.stopOnce.Do(func() {
 		defer close(r.stopped)
+		if r.vt != nil {
+			defer r.vt.finish()
+		}
 		if m == nil {
 			r.setState(StateStopped, "")
 			return

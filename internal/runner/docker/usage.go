@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"github.com/cjohnstoniv/wardyn/internal/macvm"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
@@ -33,8 +35,8 @@ var usageComponents = []string{componentAgent, componentProxy, componentMCP, com
 // SampleUsage is runner.UsageSampler: one part per running container of each asked run, from the daemon's own
 // cgroup counters (the cgroup v2 or v1 CPU total, and memory usage less the inactive file cache: the working set),
 // and nothing run inside a sandbox. A Linux VM run is its QEMU container, so its host cost is what is read. A run with
-// a container whose stats failed is Incomplete: it adds CPU but never raises the peak. A macOS VM ref has no
-// reading here.
+// a container whose stats failed is Incomplete: it adds CPU but never raises the peak. A macOS VM ref is read from
+// Wardyn's own records, never from the guest (macReserved).
 func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]runner.SandboxUsage, error) {
 	lister, ok := d.cli.(containerListerAPI)
 	if !ok || len(refs) == 0 {
@@ -53,8 +55,12 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 		byRun[runID] = append(byRun[runID], c)
 	}
 	runOf := map[string]uuid.UUID{}
+	reserved := map[string]runner.SandboxUsage{}
 	for _, ref := range refs {
-		if d.macVMLookup(ref) != nil {
+		if v := d.macVMLookup(ref); v != nil {
+			if u, ok := d.macReserved(v); ok {
+				reserved[ref] = u
+			}
 			continue
 		}
 		if id, err := runIDFromAgentName(ref); err == nil {
@@ -89,7 +95,8 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 		}
 	}
 	wg.Wait()
-	out := make(map[string]runner.SandboxUsage, len(runOf))
+	out := make(map[string]runner.SandboxUsage, len(runOf)+len(reserved))
+	maps.Copy(out, reserved)
 	for ref, id := range runOf {
 		if u := readings[id]; u != nil && len(u.Parts) > 0 {
 			slices.SortFunc(u.Parts, func(a, b runner.UsagePart) int { return strings.Compare(a.Instance, b.Instance) })
@@ -97,6 +104,33 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 		}
 	}
 	return out, nil
+}
+
+// macReserved is a macOS VM run's reserved figure: its ledger entry's vCPUs times the held time its live helper last
+// wrote to vmtimes.json, and the entry's memory. It is what the run held, not what it used, and is never read from the
+// guest. The held time is taken as written and never advanced for the time since: a helper that died, a reboot or a
+// disk-only debt leaves it where the helper last put it, so it can fall short by one heartbeat but never run long. ok
+// is false with no ledger entry (an entry from an earlier boot is not one), no vCPUs, or no readable vmtimes.json.
+func (d *Driver) macReserved(v *vmRun) (runner.SandboxUsage, bool) {
+	c := d.macVMConfig()
+	if c == nil {
+		return runner.SandboxUsage{}, false
+	}
+	cfg, err := readMacRun(v.dir, v.runID)
+	if err != nil {
+		return runner.SandboxUsage{}, false
+	}
+	e, ok := c.entry(cfg.LedgerEntry)
+	if !ok || e.GuestCPUs <= 0 {
+		return runner.SandboxUsage{}, false
+	}
+	t, err := macvm.ReadVMTimes(v.dir)
+	if err != nil || t.StartedAt == 0 {
+		return runner.SandboxUsage{}, false
+	}
+	cpu := float64(e.GuestCPUs) * time.Duration(t.HeldNS).Seconds()
+	return runner.SandboxUsage{Complete: true, Reserved: true, Parts: []runner.UsagePart{{
+		Instance: "reserved:" + e.ID, CPUSecondsTotal: &cpu, At: time.Now(), WorkingSetBytes: int64(e.GuestMemory)}}}, true
 }
 
 // usagePart reads one container's counters. ok is false when the read or its decode failed, or the daemon gave no
