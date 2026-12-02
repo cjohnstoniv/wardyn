@@ -510,6 +510,9 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	// before resolveEnvSecretGrants below, so a user env_secret named
 	// SSL_CERT_FILE can never clobber the bundle this just staged.
 	runner.InstallSandboxTrustedCA(s.cfg.TrustedCAPEM, sandboxEnv)
+	// The Java trust store (WARDYN_MITM_CA_P12) comes from the PEM above: this covers a run with the per-run CA and no
+	// corporate one, where InstallSandboxTrustedCA returned early. The switch rides the env so a runner honours it too.
+	s.stageJavaTrust(sandboxEnv)
 
 	var bedrockMITMHosts []string
 	var azure azurePlan
@@ -619,4 +622,13 @@ func (s *Server) authorLaneGrants(ctx context.Context, run types.AgentRun, llms 
 		mitmHosts = append(mitmHosts, hosts...)
 	}
 	return injections, mitmHosts, azure, sigv4, true
+}
+
+// stageJavaTrust derives the sandbox's Java trust store from its CA bundle, or, with the deployment's switch off, marks
+// the env so no store is made here or on a runner (runner.JavaTrustOffEnv).
+func (s *Server) stageJavaTrust(sandboxEnv map[string]string) {
+	if !s.cfg.SandboxJavaTrust {
+		sandboxEnv[runner.JavaTrustOffEnv] = "off"
+	}
+	runner.SetSandboxJavaTrust(sandboxEnv)
 }

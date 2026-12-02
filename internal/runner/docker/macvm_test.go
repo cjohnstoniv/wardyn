@@ -776,3 +776,19 @@ func TestMacGuestInitTranslatesLinuxPaths(t *testing.T) {
 		t.Fatalf("an unmapped managed file reached the guest: %v", err)
 	}
 }
+
+// TestMacGuestInit_DropsJavaTrustEnv: the guest encodes its own store from its CA file, so neither the server's store
+// nor its fingerprints ride in the guest's env.
+func TestMacGuestInit_DropsJavaTrustEnv(t *testing.T) {
+	spec := macSpec()
+	spec.Env[runner.JavaTrustEnv], spec.Env[runner.JavaTrustSumsEnv] = "p12", "fp"
+	in, err := macGuestInit(spec, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{runner.JavaTrustEnv, runner.JavaTrustSumsEnv} {
+		if _, ok := in.Env[k]; ok {
+			t.Errorf("%s reached the guest's env", k)
+		}
+	}
+}

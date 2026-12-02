@@ -313,6 +313,8 @@ type bootFlags struct {
 	// proxyResponseScrub has every run's proxy replace a value it injected when a
 	// relayed response echoes it back (on by default since 0.11.0).
 	proxyResponseScrub *bool
+	// sandboxJavaTrust gives a sandbox's JVMs a trust store holding the run's CA, through JAVA_TOOL_OPTIONS (on by default since 0.11.0).
+	sandboxJavaTrust *bool
 	// pushHoldCanonicalRepos keys a held git_pat push to github.com on one
 	// spelling of its repository (off by default in 0.10.0).
 	pushHoldCanonicalRepos *bool
@@ -686,6 +688,7 @@ func parseBootFlags() *bootFlags {
 		runnerSecretPlaceholders: flagBool("runner-secret-placeholders", "WARDYN_RUNNER_SECRET_PLACEHOLDERS", true, "a runner_resident env_secret or file_secret grant whose scope names a host gets a placeholder on the runner, which the organisation's egress replaces with the value on requests to that host (default true)"),
 		attachLocal:              flagEnv("attach-local", "WARDYN_ATTACH_LOCAL", "on", `"on" (the default): a person's CLI on their own runner's computer attaches to their run there, the terminal staying on that computer while the organisation keeps the admission, the writer lease, the recording and the audit; "off" (or any other value) keeps every attach on the relay`),
 		pushHoldCanonicalRepos:   flagBool("push-hold-canonical-repos", "WARDYN_PUSH_HOLD_CANONICAL_REPOS", false, "have each run's egress proxy name a held git_pat push to github.com by its repository lowercased and without .git, so one admin decision covers every spelling; off names the path as git spelled it"),
+		sandboxJavaTrust:         flagBool("sandbox-java-trust", "WARDYN_SANDBOX_JAVA_TRUST", true, "give JVMs in a sandbox a trust store holding this run's CA, through JAVA_TOOL_OPTIONS (default true)"),
 		proxyResponseScrub:       flagBool("proxy-response-scrub", "WARDYN_PROXY_RESPONSE_SCRUB", true, "have each run's egress proxy replace a credential it added when an upstream response echoes it back to the sandbox (default true)"),
 		pushHoldRemovals:         flagBool("push-hold-removals", "WARDYN_PUSH_HOLD_REMOVALS", true, "have each run's egress proxy hold a GitHub or Azure DevOps push that removes a require_review_paths file from a branch it updates, as it holds one that changes it (default true)"),
 		gitPATBrokerOffRefused:   flagBool("git-pat-broker-off-refused", "WARDYN_GIT_PAT_BROKER_OFF_REFUSED", true, "while WARDYN_GIT_PAT_BROKER is off, refuse a run that would hold a resident PAT on operators' runs too; a member's run is refused it either way (default true)"),

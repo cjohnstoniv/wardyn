@@ -668,3 +668,34 @@ func TestBringComputerFolderBack_ALaterEndKeepsItsRecord(t *testing.T) {
 		t.Errorf("%d passes back audited, want 1", n)
 	}
 }
+
+// pid1Runner answers the read of PID 1's command line with one fixed text.
+type pid1Runner struct {
+	runner.Runner
+	pid1 string
+}
+
+func (r pid1Runner) ExecStream(_ context.Context, _ string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	if sess, ok := agentExec(spec, r.pid1, func() (string, int) { return "", 0 }); ok {
+		return sess, nil
+	}
+	return nil, errors.New("unexpected exec")
+}
+
+// TestAgentStoppable_AcceptsPriorIdleScript: a sandbox whose PID 1 runs this release's idle script or the previous
+// release's is stoppable, so bring-back keeps working across an upgrade; a third text is not.
+func TestAgentStoppable_AcceptsPriorIdleScript(t *testing.T) {
+	for name, c := range map[string]struct {
+		pid1 string
+		want bool
+	}{
+		"current": {"sh\x00-c\x00" + runner.AgentIdleScript + "\x00", true},
+		"prior":   {"sh\x00-c\x00" + runner.PriorAgentIdleScript + "\x00", true},
+		"other":   {"sh\x00-c\x00" + runner.AgentIdleScript + "\nexit 0\x00", false},
+	} {
+		s := &Server{cfg: Config{Runner: pid1Runner{pid1: c.pid1}}}
+		if got := s.agentStoppable(context.Background(), types.AgentRun{SandboxRef: "sbx"}); got != c.want {
+			t.Errorf("%s: agentStoppable = %v, want %v", name, got, c.want)
+		}
+	}
+}

@@ -392,13 +392,15 @@ What the wrap does NOT add — your base must still provide:
 | curl | `CURL_CA_BUNDLE` | `ca-bundle.pem` | **replaces** |
 | AWS CLI v2 | `AWS_CA_BUNDLE` | `ca-bundle.pem` | **replaces** — own Python + own CA store, reads none of the four above |
 | git (libcurl-gnutls) | `GIT_SSL_CAINFO` | `ca-bundle.pem` | **replaces** — reads none of the variables above |
-| Java / JVM | none — `cacerts` keystore | nothing | **no variable reaches it** |
+| Java / JVM | `JAVA_TOOL_OPTIONS` | `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12`, a store the sandbox builds with the image's own `keytool` (the JDK's roots plus the CA) | **replaces** — the store holds both |
 
-> [!WARNING]
-> **Java is not covered, and Wardyn does not do it for you**.
-> The JVM trusts a `cacerts` keystore no environment variable reaches.
-> So a Java toolchain in a custom image needs its own build-time `keytool -importcert` against that image's JDK.
-> Deno (`DENO_CERT`) is likewise uncovered.
+> [!NOTE]
+> **Java gets a store, not a variable**: the JVM trusts a keystore no environment variable reaches, so the sandbox builds one with the image's own `keytool` and names it in `JAVA_TOOL_OPTIONS`.
+> An image with no `keytool`, or a JDK whose keytool cannot write it, gets none and a one-line notice.
+> `WARDYN_SANDBOX_JAVA_TRUST=false` on the server turns it off; [docs/ENV.md](../../docs/ENV.md) has the details.
+> Deno (`DENO_CERT`) is not covered.
+
+- A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` itself trusts only the bundle it sets, so point it at `/tmp/wardyn/ca-bundle.pem`.
 
 - When the operator sets `WARDYN_TRUSTED_CA_FILE` ([docs/OPERATIONS.md](../../docs/OPERATIONS.md#corporate-tls-inspection-root) § "Corporate TLS-inspection root"), its PEM rides the same `ca-bundle.pem`
   - appended even on a run with no per-run MITM CA of its own

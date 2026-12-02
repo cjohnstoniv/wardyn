@@ -112,7 +112,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if spec.Interactive {
 		idleCmd = []string{"agent-run", "--idle"}
 	}
-	spec.Env = d.withRunnerTrustedCA(spec.Env)
+	spec.Env = d.javaTrustEnv(ctx, spec, runtimeName)
 	env := envSlice(spec.Env)
 	// SandboxSpec.SecretEnv rides plain container env HERE — the honest posture on this substrate: a
 	// docker container's config is reachable only through the daemon socket, the same
@@ -872,6 +872,17 @@ func (d *Driver) sweepOrphans(ctx context.Context, minAge time.Duration, isOrpha
 	swept += nets
 	errs = append(errs, nerr)
 	return swept, heldN, errors.Join(errs...)
+}
+
+// javaTrustEnv is the spec's env with the Java trust store variables for this create: the runner's CA added and the
+// idle entrypoint named. An exec-less runtime runs the task itself as the container's main process and never the idle
+// script, so it names JavaIdleInline instead: the task's agent-run builds the store before the task starts.
+func (d *Driver) javaTrustEnv(ctx context.Context, spec runner.SandboxSpec, runtimeName string) map[string]string {
+	env := runner.WithJavaIdle(d.withRunnerTrustedCA(d.javaTrustFreshTmp(ctx, spec)), spec.Interactive, false)
+	if _, ok := env[runner.JavaIdleEnv]; ok && !runtimeSupportsExec(runtimeName) {
+		env[runner.JavaIdleEnv] = runner.JavaIdleInline
+	}
+	return env
 }
 
 // withRunnerTrustedCA adds this runner's own roots to a sandbox's CA trust after whatever the

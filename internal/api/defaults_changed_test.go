@@ -105,6 +105,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 		},
 		"model_usage_unknown_shape": {on: upgradeEstate{ModelUsageOn: true}, off: upgradeEstate{}},
 		"otlp_spans_sampled":        {on: upgradeEstate{OTLPSpans: true}, off: upgradeEstate{}},
+		"sandbox_java_trust": {
+			on:  upgradeEstate{},
+			off: upgradeEstate{JavaTrustOff: true},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
@@ -609,4 +613,16 @@ func extraHeadersSite(headers []types.ProviderHeader) types.SiteConfig {
 	return types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{
 		ID: "gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example", ExtraHeaders: headers,
 	}}}}
+}
+
+// TestUpgradeEstate_JavaTrustOff: the estate reads WARDYN_SANDBOX_JAVA_TRUST from the server's configuration.
+func TestUpgradeEstate_JavaTrustOff(t *testing.T) {
+	f := &upgradeFake{restricted: map[string]map[string]bool{}, runners: []types.Runner{{State: types.RunnerClaimed}}}
+	for _, on := range []bool{true, false} {
+		s := &Server{cfg: Config{Store: f, SandboxJavaTrust: on}}
+		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
+		if !ok || e.JavaTrustOff == on {
+			t.Errorf("SandboxJavaTrust=%v: JavaTrustOff=%v ok=%v", on, e.JavaTrustOff, ok)
+		}
+	}
 }

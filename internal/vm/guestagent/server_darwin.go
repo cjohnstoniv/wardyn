@@ -4,7 +4,9 @@
 package guestagent
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +25,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // Server is the macOS guest agent's HTTP handler: the Linux server's requests (server_linux.go) on
@@ -72,6 +77,12 @@ type Server struct {
 	// RecordMCPTables records Init's Codex MCP table names for a later scrub
 	// (MacScrub.RecordMCPTables); nil records none (tests only). It never fails the Init.
 	RecordMCPTables func(env ...map[string]string) error
+	// JavaRun runs one prepared command of the Java trust builder (javatrust); nil is cmd.Run. Tests record it.
+	JavaRun func(cmd *exec.Cmd) error
+	// JavaWorkDir makes the agent account's Java trust directory (macJavaWorkDir); nil is that function.
+	JavaWorkDir func(root string, uid, gid uint32) error
+	// JavaDirCheck checks it without creating it, for an Init that only cleans (macJavaCheck); nil is that function.
+	JavaDirCheck func(root string, uid uint32) (bool, error)
 	// BootScrub is this boot's scrub, which ran before the agent served; Init answers it once.
 	BootScrub *ScrubReport
 
@@ -258,7 +269,11 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.env = initEnv(in.Env, in.SecretEnv, ca)
+	envCA := ca
+	if opt, ok := s.buildJavaTrust(r.Context(), in); ok {
+		envCA = append(slices.Clone(ca), "JAVA_TOOL_OPTIONS="+opt)
+	}
+	s.env = initEnv(in.Env, in.SecretEnv, envCA)
 	if s.RecordMCPTables != nil {
 		if err := s.RecordMCPTables(in.Env, in.SecretEnv); err != nil {
 			slog.Warn("guest agent: the run's MCP tables are not recorded for the scrub", "err", err)
@@ -277,6 +292,90 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 	}
 	s.inited = true
 	writeJSON(w, res)
+}
+
+// buildJavaTrust runs the Java trust builder as the agent account on every Init: it removes what a previous start left
+// in its directory and, when the run carries a CA and the switch is on, builds this run's store from the JDK
+// java_home names. Root only makes or checks the agent's directory, through descriptors (macJavaWorkDir, macJavaCheck),
+// and nothing in the agent's home. A path the descriptor walk refuses, or cannot make, gets no access at all: no
+// builder runs. A clean-only Init checks the existing directory the same way, without creating anything, and skips the
+// builder when there is none. It reports the JAVA_TOOL_OPTIONS value to export when the store was published for this
+// Init, and never fails the Init.
+func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
+	boot, err := javaTrustBoot()
+	if err != nil {
+		javaWarn()
+		return "", false
+	}
+	var certs []*x509.Certificate
+	if in.Env[javaTrustOffEnv] != "off" {
+		for _, f := range in.Files {
+			if f.Path == MacCABundlePath {
+				certs = javaTrustCerts(string(f.Content))
+			}
+		}
+	}
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	if s.Cred != nil {
+		uid, gid = s.Cred.Uid, s.Cred.Gid
+	}
+	if len(certs) > 0 {
+		mk := s.JavaWorkDir
+		if mk == nil {
+			mk = macJavaWorkDir
+		}
+		if err := mk(MacJavaRoot, uid, gid); err != nil {
+			slog.Warn("guest agent: the Java trust directory could not be prepared; JVM clients trust only the JDK's roots")
+			return "", false
+		}
+	} else {
+		check := s.JavaDirCheck
+		if check == nil {
+			check = macJavaCheck
+		}
+		present, err := check(MacJavaRoot, uid)
+		if err != nil {
+			slog.Warn("guest agent: the Java trust directory is not safe to clean; it is left alone")
+			return "", false
+		}
+		if !present {
+			return "", false
+		}
+	}
+	keytool := ""
+	if len(certs) > 0 {
+		// Never /usr/bin/keytool: on macOS it is a stub that prompts to install Java. A machine with no JDK is
+		// normal: the probe's failure is not reported, and the builder then only cleans.
+		env0, err := javaTrustEnv(s.Home, boot, in.Env, nil, "")
+		if err != nil {
+			javaWarn()
+			return "", false
+		}
+		jctx, cancel := context.WithTimeout(ctx, javaHomeBound)
+		cmd := javaTrustCmd(jctx, s.Home, s.Cred, env0, "/usr/libexec/java_home")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if runJavaQuiet(s.JavaRun, cmd) == nil {
+			if h := strings.TrimSpace(out.String()); h != "" {
+				keytool = h + "/bin/keytool"
+			}
+		}
+		cancel()
+		if keytool == "" {
+			certs = nil
+		}
+	}
+	env, err := javaTrustEnv(s.Home, boot, in.Env, certs, keytool)
+	if err != nil {
+		javaWarn()
+		return "", false
+	}
+	bctx, cancel := context.WithTimeout(ctx, javaTrustBound)
+	defer cancel()
+	if !runJavaTrust(s.JavaRun, javaTrustCmd(bctx, s.Home, s.Cred, env, "/bin/sh", "-c", macJavaScript())) || len(certs) == 0 {
+		return "", false
+	}
+	return javatrust.Merge(in.Env, in.SecretEnv, MacJavaTrustPath)
 }
 
 // errStopping refuses an Init or an exec after the stop scrub.

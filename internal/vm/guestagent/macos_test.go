@@ -497,3 +497,40 @@ func TestInitPrintsWithItsSecretsRedacted(t *testing.T) {
 		t.Error("printing changed the Init")
 	}
 }
+
+func TestMacInitEnv_JavaToolOptionsMerged(t *testing.T) {
+	env := map[string]string{"JAVA_TOOL_OPTIONS": "-Xmx1g", "KEEP": "1"}
+	if got := initEnv(env, nil, nil); !slices.Contains(got, "JAVA_TOOL_OPTIONS=-Xmx1g") {
+		t.Errorf("Init's value was dropped with nothing to replace it: %v", got)
+	}
+	merged := []string{"JAVA_TOOL_OPTIONS=-Xmx1g -Djavax.net.ssl.trustStore=" + MacJavaTrustPath}
+	got := initEnv(env, nil, merged)
+	if !slices.Contains(got, merged[0]) || slices.Contains(got, "JAVA_TOOL_OPTIONS=-Xmx1g") || !slices.Contains(got, "KEEP=1") {
+		t.Errorf("the merged value did not replace Init's: %v", got)
+	}
+	// A secret's value is never replaced: Merge then offers nothing, so ca holds no JAVA_TOOL_OPTIONS.
+	secret := map[string]string{"JAVA_TOOL_OPTIONS": "opaque"}
+	if got := initEnv(nil, secret, CAEnv(MacCABundlePath, MacCAFullPath)); !slices.Contains(got, "JAVA_TOOL_OPTIONS=opaque") {
+		t.Errorf("a secret option was dropped: %v", got)
+	}
+}
+
+func TestMacJavaTrust_Script(t *testing.T) {
+	script := macJavaScript()
+	if !strings.HasPrefix(script, "j="+MacJavaDir+"/java\n") {
+		t.Errorf("the script starts %q", script[:min(len(script), 60)])
+	}
+	if strings.Contains(script, "chown") {
+		t.Error("the script changes an owner")
+	}
+	for _, line := range strings.Split(script, "\n") {
+		if strings.Contains(line, "chmod") && !strings.Contains(line, `"$s/`) && !strings.Contains(line, `chmod 0755 "$j"`) {
+			t.Errorf("a mode change outside the staging directory and the state directory it just made: %q", line)
+		}
+	}
+	for _, p := range []string{MacJavaDir, MacJavaTrustPath} {
+		if !strings.HasPrefix(p, MacJavaRoot+"/") || strings.HasPrefix(p, MacAgentHome) {
+			t.Errorf("%s is not under %s, outside the agent's home", p, MacJavaRoot)
+		}
+	}
+}

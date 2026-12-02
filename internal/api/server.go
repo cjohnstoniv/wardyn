@@ -622,6 +622,9 @@ type Config struct {
 	// ScrubProxyResponses (WARDYN_PROXY_RESPONSE_SCRUB) stamps proxy.Config.ScrubResponses on every new dispatch but one on a runner too
 	// old for it whose run holds no credential the organisation knows of (scrubResponsesFor); a revive applies the same rule and never clears it (raiseRevivedScrub).
 	ScrubProxyResponses bool
+	// SandboxJavaTrust (WARDYN_SANDBOX_JAVA_TRUST, on by default) lets a run's sandbox build and use a Java trust store
+	// (runner.SetSandboxJavaTrust).
+	SandboxJavaTrust bool
 	// CanonicalPushRepos (WARDYN_PUSH_HOLD_CANONICAL_REPOS; off by default in
 	// 0.10.0) stamps proxy.Config.CanonicalPushRepos on every new dispatch.
 	CanonicalPushRepos bool
