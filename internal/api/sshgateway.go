@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -92,7 +93,7 @@ var sshUnansweredNS = func() *atomic.Int64 {
 // from a message x/crypto/ssh has already decoded and authenticated, never from raw transport bytes, so bytes that
 // never complete a message prove nothing. Progress is a keepalive answer, a global request, channel data read from the
 // client, or a channel write that completed (a write needs window, which only the client's decoded window updates and
-// its channel-open confirmation grant).
+// its channel-open confirmation grant); a channel's stderr (extended data) counts as its data does.
 type sshLiveness struct {
 	base time.Time
 	last atomic.Int64 // time.Since(base) at the last mark
@@ -101,7 +102,19 @@ type sshLiveness struct {
 func newSSHLiveness() *sshLiveness { return &sshLiveness{base: time.Now()} }
 
 func (l *sshLiveness) now() time.Duration { return time.Since(l.base) }
-func (l *sshLiveness) mark()              { l.last.Store(int64(l.now())) }
+
+// mark records progress now. It only ever moves last forward, so a goroutine that read the clock earlier and stores
+// later cannot set it back.
+func (l *sshLiveness) mark() {
+	now := int64(l.now())
+	for {
+		last := l.last.Load()
+		if now <= last || l.last.CompareAndSwap(last, now) {
+			return
+		}
+	}
+}
+
 func (l *sshLiveness) quiet() time.Duration {
 	return l.now() - time.Duration(l.last.Load())
 }
@@ -138,6 +151,34 @@ func (c sshLiveChannel) Write(p []byte) (int, error) {
 	n, err := c.Channel.Write(p)
 	if n > 0 {
 		c.live.mark()
+	}
+	return n, err
+}
+
+// Stderr is the channel's extended-data stream, marking progress the same way, so a command that writes only to stderr
+// keeps its connection.
+func (c sshLiveChannel) Stderr() io.ReadWriter {
+	return sshLiveRW{rw: c.Channel.Stderr(), live: c.live}
+}
+
+// sshLiveRW marks progress on a read that returned data and on a write that completed.
+type sshLiveRW struct {
+	rw   io.ReadWriter
+	live *sshLiveness
+}
+
+func (s sshLiveRW) Read(p []byte) (int, error) {
+	n, err := s.rw.Read(p)
+	if n > 0 {
+		s.live.mark()
+	}
+	return n, err
+}
+
+func (s sshLiveRW) Write(p []byte) (int, error) {
+	n, err := s.rw.Write(p)
+	if n > 0 {
+		s.live.mark()
 	}
 	return n, err
 }

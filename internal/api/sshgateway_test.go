@@ -2455,6 +2455,16 @@ type fixedChannel struct {
 
 func (c fixedChannel) Read([]byte) (int, error)  { return c.n, c.err }
 func (c fixedChannel) Write([]byte) (int, error) { return c.n, c.err }
+func (c fixedChannel) Stderr() io.ReadWriter     { return fixedRW{n: c.n, err: c.err} }
+
+// fixedRW is a stderr stream whose Read and Write return n and err.
+type fixedRW struct {
+	n   int
+	err error
+}
+
+func (r fixedRW) Read([]byte) (int, error)  { return r.n, r.err }
+func (r fixedRW) Write([]byte) (int, error) { return r.n, r.err }
 
 // fixedNewChannel is an ssh.NewChannel whose Accept returns ch and err.
 type fixedNewChannel struct {
@@ -2528,5 +2538,109 @@ func TestSSHProbeConnRecheckRunsUnderTraffic(t *testing.T) {
 	}
 	if n := checks.Load(); n != 1 {
 		t.Errorf("rechecks before the close = %d, want 1: the first tick", n)
+	}
+}
+
+// A channel's stderr marks progress as its data does, and a mark never moves the last progress back.
+func TestSSHLiveChannelStderrMarksAndMarksOnlyMoveForward(t *testing.T) {
+	live := newSSHLiveness()
+	time.Sleep(time.Millisecond)
+	buf := make([]byte, 8)
+	if _, err := (sshLiveChannel{Channel: fixedChannel{err: io.EOF}, live: live}).Stderr().Read(buf); err != io.EOF {
+		t.Fatalf("stderr read err = %v, want EOF", err)
+	}
+	if _, err := (sshLiveChannel{Channel: fixedChannel{err: errors.New("channel closed")}, live: live}).Stderr().Write(buf); err == nil {
+		t.Fatal("a failed stderr write returned no error")
+	}
+	if got := live.last.Load(); got != 0 {
+		t.Fatalf("an empty stderr read or a failed stderr write marked progress (last = %d)", got)
+	}
+	stderr := sshLiveChannel{Channel: fixedChannel{n: 4}, live: live}.Stderr()
+	_, _ = stderr.Read(buf)
+	afterRead := live.last.Load()
+	if afterRead == 0 {
+		t.Fatal("a stderr read that returned data did not mark progress")
+	}
+	time.Sleep(time.Millisecond)
+	_, _ = stderr.Write(buf)
+	if live.last.Load() <= afterRead {
+		t.Fatal("a completed stderr write did not mark progress")
+	}
+
+	later := int64(time.Hour)
+	live.last.Store(later)
+	live.mark()
+	if got := live.last.Load(); got != later {
+		t.Fatalf("a mark moved the last progress back from %d to %d", later, got)
+	}
+}
+
+// A command that writes only to stderr, toward a slow client, keeps its connection while the keepalive answer waits
+// behind that data: the gateway's stderr writes complete as the client's window updates arrive.
+func TestSSHGateway_KeepsAStderrOnlyCommandWhoseAnswerLags(t *testing.T) {
+	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
+	prevN := sshUnansweredNS.Swap(1000)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
+
+	fr := &sshFakeRunner{execFn: func(runner.ExecSpec) (*runner.ExecSession, error) {
+		stdoutR, stdoutW := io.Pipe() // stdout stays open and silent
+		stderrR, stderrW := io.Pipe()
+		go func() {
+			zeros := make([]byte, 32<<10)
+			for {
+				if _, err := stderrW.Write(zeros); err != nil {
+					return
+				}
+			}
+		}()
+		return &runner.ExecSession{Stdout: stdoutR, Stderr: stderrR, Wait: func() (int, error) { return 0, nil },
+			Close: func() error { _ = stdoutW.Close(); _ = stderrR.Close(); return nil }}, nil
+	}}
+	st, run, principal := sshOwnedRunningRun(t)
+	priv, pub := mustSSHKeypair(t)
+	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
+	h := newSSHTestHarness(t, st, fr)
+
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := net.DialTimeout("tcp", h.addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	cc, chans, reqs, err := ssh.NewClientConn(slowReadConn{Conn: nc, rate: 2 << 20}, h.addr, &ssh.ClientConfig{User: run.ID.String(),
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(h.hostPub), Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	client := ssh.NewClient(cc, chans, reqs)
+	defer client.Close()
+	gone := make(chan struct{})
+	go func() { _ = client.Wait(); close(gone) }()
+
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	defer sess.Close()
+	stderr, err := sess.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start("write-to-stderr"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	buf := make([]byte, 32<<10)
+	for start := time.Now(); time.Since(start) < 2*time.Second; {
+		if _, err := stderr.Read(buf); err != nil {
+			t.Fatalf("stderr ended while its client was reading: %v", err)
+		}
+	}
+	select {
+	case <-gone:
+		t.Fatal("the gateway closed a connection whose only traffic was a command's stderr")
+	default:
 	}
 }
