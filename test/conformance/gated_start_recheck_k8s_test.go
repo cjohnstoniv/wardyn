@@ -23,13 +23,15 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/k8s"
 	"github.com/cjohnstoniv/wardyn/internal/runner/orchestrator"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // gatedRecheckWithin is how long a grant or a revocation of pods: patch may take to show: the loop's 30 seconds
 // and the orchestrator's cache.
 const gatedRecheckWithin = 40 * time.Second
 
-// gatedRecheckRules are the chart's server Role for the runs namespace, with pods: patch added only when withPatch.
+// gatedRecheckRules are the chart's server Role for the runs namespace in its default install (k8s.runService.enabled,
+// so each run's own Service and EndpointSlice rules are in it), with pods: patch added only when withPatch.
 func gatedRecheckRules(withPatch bool) []rbacv1.PolicyRule {
 	podVerbs := []string{"create", "get", "list", "watch", "delete", "deletecollection"}
 	if withPatch {
@@ -45,17 +47,25 @@ func gatedRecheckRules(withPatch bool) []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list"}},
 		{APIGroups: []string{"metrics.k8s.io"}, Resources: []string{"pods"}, Verbs: []string{"list"}},
 		{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"list"}},
+		{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: []string{"create", "get", "delete"}},
+		{APIGroups: []string{"discovery.k8s.io"}, Resources: []string{"endpointslices"}, Verbs: []string{"create", "get", "update", "deletecollection"}},
 	}
 }
 
 // TestGatedStartGrantWithoutRestart pins the user-visible fix against real RBAC, which the fake clientset cannot:
 // a driver built under a service account without pods: patch refuses a held start, and one Role edit later, with
 // no new driver, holds it; revoking the verb refuses again and keeps refusing across the loop's later reads.
-// It impersonates through a kubeconfig, since k8s.New builds its own client; a harness that runs in a pod reads
+// It runs only on the standard pod backend, where scripts/test-report.sh names it and its three cases by name, so a skip
+// there reddens the job: under the agent-sandbox backend the answer is always "the agent-sandbox backend is on" and the
+// restricted wardynd credential cannot edit RBAC. The driver is the default install's (run Service on, CC1 on the
+// cluster's default runtime, so the account needs no RuntimeClass read). It impersonates through a kubeconfig, since k8s.New builds its own client; a harness that runs in a pod reads
 // the in-cluster config first and cannot.
 func TestGatedStartGrantWithoutRestart(t *testing.T) {
 	if os.Getenv("WARDYN_TEST_K8S") != "1" {
 		t.Skip("WARDYN_TEST_K8S=1 not set; skipping k8s conformance")
+	}
+	if agentSandboxOn() {
+		t.Skip("WARDYN_TEST_K8S_AGENT_SANDBOX=1: the agent-sandbox backend never holds a start this way; the standard-pod job runs this case")
 	}
 	proxyImage := os.Getenv("WARDYN_PROXY_IMAGE")
 	agentImage := os.Getenv("WARDYN_TEST_K8S_AGENT_IMAGE")
@@ -118,7 +128,11 @@ func TestGatedStartGrantWithoutRestart(t *testing.T) {
 	}
 	t.Setenv("KUBECONFIG", path)
 
-	sub, err := k8s.New(k8sSuiteConfig(k8s.Config{Namespaces: []string{ns}, ProxyImage: proxyImage, Record: true}))
+	sub, err := k8s.New(k8sSuiteConfig(k8s.Config{
+		Namespaces: []string{ns}, ProxyImage: proxyImage, Record: true,
+		// Non-nil and empty: no leg pins a class to a RuntimeClass here, so the account reads no RuntimeClass.
+		ConfinementRuntimes: map[types.ConfinementClass]string{},
+	}))
 	if err != nil {
 		t.Fatalf("k8s.New under the service account: %v", err)
 	}
