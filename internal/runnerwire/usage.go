@@ -79,8 +79,8 @@ type SandboxUsageReply struct {
 // UsageToWire is the runner side: its driver's readings as a reply.
 //
 // The reply is bounded before it is encoded: each ref keeps at most usageMaxParts parts, the rest counted in Omitted
-// and the ref marked incomplete, and once the refs taken so far weigh usageReplyBudget the remaining refs, in ref
-// order, go with no parts and all of them omitted. So a reply cannot outgrow a control frame, whatever the driver read.
+// and the ref marked incomplete, and once the refs taken so far weigh usageReplyBudget the remaining measured refs, in
+// ref order, go with no parts and all of them omitted. A reserved ref keeps its one part whatever the budget. So a reply cannot outgrow a control frame, whatever the driver read.
 func UsageToWire(in map[string]runner.SandboxUsage) SandboxUsageReply {
 	out := SandboxUsageReply{Usage: make(map[string]UsageRefWire, len(in))}
 	refs := make([]string, 0, len(in))
@@ -96,7 +96,9 @@ func UsageToWire(in map[string]runner.SandboxUsage) SandboxUsageReply {
 		if len(keep) > usageMaxParts {
 			keep = keep[:usageMaxParts]
 		}
-		if weight += usageRefWeight(ref, keep); weight > usageReplyBudget {
+		// A reserved ref is one small counter part and the org refuses a reserved entry that is not exactly that, so
+		// it is never cut for the budget: its room is the margin the budget leaves under the frame.
+		if weight += usageRefWeight(ref, keep); weight > usageReplyBudget && !u.Reserved {
 			keep = nil
 		}
 		w.Omitted += len(u.Parts) - len(keep)

@@ -149,6 +149,11 @@ func TestSandboxUsage_OversizedRefIsCutBeforeEncoding(t *testing.T) {
 	if _, err := (SandboxUsageReply{Usage: map[string]UsageRefWire{"runner:r1/big": two}}).Check([]string{"runner:r1/big"}, usageNow); err == nil {
 		t.Error("a reply that repeats an instance was accepted")
 	}
+	// Malformed reserved data is still refused whole.
+	badVM := UsageToWire(map[string]runner.SandboxUsage{"runner:r1/vm": {Complete: true, Reserved: true, Parts: many[:2]}})
+	if _, err := badVM.Check([]string{"runner:r1/vm"}, usageNow); err == nil {
+		t.Error("a reserved reading with two parts was accepted")
+	}
 	for _, o := range []int{-1, usageMaxOmitted + 1} {
 		bad := SandboxUsageReply{Usage: map[string]UsageRefWire{"runner:r1/a": {Omitted: o}}}
 		if _, err := bad.Check([]string{"runner:r1/a"}, usageNow); err == nil {
@@ -172,6 +177,10 @@ func TestSandboxUsage_ReplyFitsAControlFrame(t *testing.T) {
 		in[ref] = runner.SandboxUsage{Complete: true, Parts: parts}
 		asked = append(asked, ref)
 	}
+	// A reserved macOS VM ref that sorts after the budget is spent: it must still be one valid reserved part.
+	const reserved = "runner:r1/zzz-vm"
+	in[reserved] = runner.SandboxUsage{Complete: true, Reserved: true, Parts: []runner.UsagePart{counterPart("vm")}}
+	asked = append(asked, reserved)
 	reply := UsageToWire(in)
 	b, err := json.Marshal(reply)
 	if err != nil {
@@ -184,6 +193,10 @@ func TestSandboxUsage_ReplyFitsAControlFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if vm := got[reserved]; !vm.Reserved || !vm.Complete || len(vm.Parts) != 1 {
+		t.Errorf("the reserved ref after the budget = %+v, want one complete reserved part", vm)
+	}
+	delete(got, reserved)
 	omitted, whole := 0, 0
 	for _, u := range got {
 		if u.Omitted > 0 {
