@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -69,7 +70,7 @@ func overwrite(t *testing.T, s *Spool, seq int64, b []byte) {
 func laterRecord(t *testing.T, spoolID, runID uuid.UUID, seq int64) []byte {
 	t.Helper()
 	rec := map[string]any{"spool_id": spoolID, "seq": seq, "hash": "", "v": 3, "future": map[string]any{"x": 1},
-		"decision": map[string]any{"request": map[string]any{"RunID": runID, "Host": "example.test", "Time": "2026-12-01T00:00:00Z"},
+		"decision": map[string]any{"request": map[string]any{"RunID": runID, "Host": "example.test", "Time": time.Now().UTC().Format(time.RFC3339)},
 			"decision": "allow", "rule_source": "policy:allowed", "future_field": "FUTUREMARKER"}}
 	return rehash(t, rec)
 }
