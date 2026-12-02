@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -398,5 +400,54 @@ func TestStoredCredentialLookingExtraHeaderIsSkipped(t *testing.T) {
 	}
 	if h.Get("X-Team") != "platform" {
 		t.Errorf("the ordinary extra did not go out: %v", h)
+	}
+}
+
+// "portkey" is exempt from the credential-word scan only as written: a name that spells port, then
+// punctuation, then key is a key. The exemption is applied before punctuation is dropped.
+func TestReservedExtraHeaderPortkeyExemptionIsAsWritten(t *testing.T) {
+	for _, name := range []string{"X-Support-Key", "Export-Key", "X-Import-Key", "X-Port-Key", "Support_Key", "x.port.key"} {
+		if ReservedExtraHeader(name) == nil {
+			t.Errorf("ReservedExtraHeader(%q) = nil, want a refusal", name)
+		}
+	}
+	for _, name := range []string{"x-portkey-config", "X_Portkey_Provider", "x.portkey.virtual", "X-Portkey-Custom-Metadata"} {
+		if err := ReservedExtraHeader(name); err != nil {
+			t.Errorf("ReservedExtraHeader(%q) = %v, want it accepted", name, err)
+		}
+	}
+	for _, name := range []string{"x-portkey-api-key", "X_Portkey_Api_Key"} {
+		if ReservedExtraHeader(name) == nil {
+			t.Errorf("ReservedExtraHeader(%q) = nil, want a refusal (api-key)", name)
+		}
+	}
+}
+
+// Every name the rule a stored config loads under refuses, the rule a save applies refuses too: a save never
+// accepts what loading would then fail on. Checked over names built from the credential words and portkey
+// joined by each punctuation byte or none, with a few prefixes.
+func TestSaveRuleRefusesEverythingTheLoadRuleRefuses(t *testing.T) {
+	words := append(slices.Clone(credentialNameWords), "portkey", "port", "support", "export", "import", "api", "team", "provider", "po", "rt", "ke", "y")
+	var n int
+	for _, prefix := range []string{"", "x-", "X_", "x.", "Content", "x-wardyn"} {
+		for _, a := range words {
+			for _, b := range append(words, "") {
+				for _, c := range []string{"", "key", "portkey", "token"} {
+					for _, sep := range []string{"-", "_", ".", ""} {
+						name := prefix + a + sep + b + sep + c
+						if name == "" || !egress.ValidHeaderName(name) {
+							continue
+						}
+						n++
+						if StoredExtraHeaderRefusal(name) != nil && ReservedExtraHeader(name) == nil {
+							t.Fatalf("the load rule refuses %q and the save rule accepts it", name)
+						}
+					}
+				}
+			}
+		}
+	}
+	if n < 1000 {
+		t.Fatalf("only %d names were checked", n)
 	}
 }

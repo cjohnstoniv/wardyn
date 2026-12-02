@@ -122,13 +122,13 @@ func plainHeaderName(name string) bool {
 
 // credentialNameRefusal says why name reads as a credential, or nil.
 func credentialNameRefusal(name string, folded bool) error {
-	scan := strings.ToLower(name)
-	if folded {
-		scan = headerfold.Fold(name)
-	}
 	// "portkey" is a product name, not a key: without it the name of the gateway this exists for
 	// (x-portkey-provider) would read as a credential. x-portkey-api-key still does, by "key" in "api-key".
-	scan = strings.ReplaceAll(scan, "portkey", "")
+	// It is removed from the name as written, before punctuation is dropped, so "x-port-key" is no portkey.
+	scan := strings.ReplaceAll(strings.ToLower(name), "portkey", "")
+	if folded {
+		scan = headerfold.Fold(scan)
+	}
 	for _, word := range credentialNameWords {
 		if strings.Contains(scan, word) {
 			return fmt.Errorf("%q reads as a credential (its name contains %q)", name, word)
