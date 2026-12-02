@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/identity"
 )
 
 // rcDrop is a recover answer the plane never sends: it cuts the connection, which the proxy sees as a transport error.
@@ -30,6 +32,8 @@ type rcPlane struct {
 	renewExp      atomic.Int64 // unix seconds
 	mu            sync.Mutex
 	recoverAt     []time.Time // when each recover ask arrived
+	recoverKeys   []string    // the recovery key header of each recover ask
+	renewKeys     []string    // the recovery key header of each renew ask
 }
 
 func rcNewPlane(t *testing.T, renewStatus, recoverStatus int) *rcPlane {
@@ -49,11 +53,15 @@ func rcNewPlane(t *testing.T, renewStatus, recoverStatus int) *rcPlane {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/internal/token/renew"):
 			p.renews.Add(1)
+			p.mu.Lock()
+			p.renewKeys = append(p.renewKeys, r.Header.Get(identity.RecoveryKeyHeader))
+			p.mu.Unlock()
 			answer(w, int(p.renewStatus.Load()), "renewed", time.Unix(p.renewExp.Load(), 0))
 		case strings.HasSuffix(r.URL.Path, "/internal/token/recover"):
 			p.recovers.Add(1)
 			p.mu.Lock()
 			p.recoverAt = append(p.recoverAt, time.Now())
+			p.recoverKeys = append(p.recoverKeys, r.Header.Get(identity.RecoveryKeyHeader))
 			p.mu.Unlock()
 			status := int(p.recoverStatus.Load())
 			if status == rcDrop {
@@ -452,5 +460,44 @@ func TestRenewer_401PastHeldExpiryRecoversBeforeGivingUp(t *testing.T) {
 	}
 	if !g.serving() {
 		t.Fatalf("the gate is %v after the recovery, want open", pgState(g))
+	}
+}
+
+// TestRenewer_RecoverAsksCarryOneRecoveryKey: every recover ask of one proxy carries the same recovery key, before and
+// after an answer is lost on the way back (the connection cut), so the door can hand the lost token back to it; a
+// renew ask carries none, and another proxy's key differs.
+func TestRenewer_RecoverAsksCarryOneRecoveryKey(t *testing.T) {
+	for _, kind := range []string{"gated", "self-lapse"} {
+		t.Run(kind, func(t *testing.T) {
+			p := rcNewPlane(t, http.StatusOK, rcDrop)
+			l := rcStart(t, kind, p)
+			if !gateEventually(10*time.Second, func() bool { return p.recovers.Load() >= 3 }) {
+				t.Fatalf("recover mode asked %d times, want it to keep asking after lost answers", p.recovers.Load())
+			}
+			p.renewStatus.Store(http.StatusServiceUnavailable)
+			p.recoverStatus.Store(http.StatusOK)
+			if !gateEventually(10*time.Second, func() bool { return l.ts.Get() == "recovered" }) {
+				t.Fatal("the ask after the lost answers did not install its token")
+			}
+			p.mu.Lock()
+			recoverKeys, renewKeys := append([]string(nil), p.recoverKeys...), append([]string(nil), p.renewKeys...)
+			p.mu.Unlock()
+			if _, ok := identity.ParseRecoveryKey(l.ts.recoveryKey); !ok {
+				t.Fatalf("the proxy's recovery key %q does not parse", l.ts.recoveryKey)
+			}
+			for i, k := range recoverKeys {
+				if k != l.ts.recoveryKey {
+					t.Fatalf("recover ask %d carried key %q, want the proxy's one key", i, k)
+				}
+			}
+			for i, k := range renewKeys {
+				if k != "" {
+					t.Fatalf("renew ask %d carried a recovery key; only the recover door takes it", i)
+				}
+			}
+			if other := newTokenSource("seed"); other.recoveryKey == l.ts.recoveryKey {
+				t.Fatal("two proxies drew the same recovery key")
+			}
+		})
 	}
 }

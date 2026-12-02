@@ -70,7 +70,8 @@ func (s *Server) mountTokenRecoverRoute(r chi.Router) {
 
 // handleInternalTokenRecover gives a run whose token expired while the control plane could not be reached a fresh
 // token (#4082). It checks what renew checks, plus a recorded outage window that covers the token's expiry. A 403 or
-// 501 is final, and the proxy stops asking; every other answer is retryable.
+// 501 is final, and the proxy stops asking; every other answer is retryable. A proxy that lost a recovery's answer
+// asks again with the same expired token and recovery key and takes the same token back (recoveryReplay).
 func (s *Server) handleInternalTokenRecover(w http.ResponseWriter, r *http.Request) {
 	verifier, ok := s.cfg.Identity.(identity.RecoveryVerifier)
 	if !ok {
@@ -212,7 +213,8 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 		refuse(reasonStrictAllowanceSpent)
 		return
 	}
-	if lineage.JTI != "" && claims.JTI != lineage.JTI {
+	replay := recoveryReplay(r, claims, lineage, now) // the answer a recovery already gave this proxy, which it lost
+	if lineage.JTI != "" && claims.JTI != lineage.JTI && replay == nil {
 		refuse(reasonTokenLineageRetired)
 		return
 	}
@@ -224,6 +226,10 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 	if !covered {
 		w.Header().Set("Retry-After", "60")
 		refuse(reasonOutageWindowPending)
+		return
+	}
+	if replay != nil {
+		s.answerRecoveryReplay(w, r, claims, lineage.JTI, *replay)
 		return
 	}
 
@@ -253,9 +259,14 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 		writeServerError(w, r, "recover run identity", err)
 		return
 	}
+	answer, seal, err := sealRecoveryAnswer(r, run.ID, claims.JTI, id)
+	if err != nil {
+		writeServerError(w, r, "seal recovered run token", err)
+		return
+	}
 	// The stamp hands the run to the new token and cuts the presented one from the lineage; the token is handed out
 	// only once it lands. It races a loss mark: both are single-row updates, and exactly one wins.
-	stamped, err := st.StampRunTokenRecovered(ctx, run.ID, id.JTI, claims.JTI)
+	stamped, err := st.StampRunTokenRecovered(ctx, run.ID, id.JTI, claims.JTI, seal)
 	if err != nil {
 		readFailed("the recovery stamp", err)
 		return
@@ -281,7 +292,59 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 	}))
 	ev.SourceIP = r.RemoteAddr
 	s.recordAudit(r.Context(), ev)
-	writeJSON(w, http.StatusOK, tokenRenewResponse{Token: id.Token, ExpiresAt: id.Expiry.UTC().Format(time.RFC3339)})
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// sealRecoveryAnswer is the answer that hands out id, and that answer sealed under the recovery key the ask carries
+// (identity.SealRecovery), for the stamp to store. The seal is nil, with no error, when the ask carries no valid key
+// (an older proxy), which then cannot take the answer back.
+func sealRecoveryAnswer(r *http.Request, runID uuid.UUID, presented string, id identity.RunIdentity) (tokenRenewResponse, []byte, error) {
+	answer := tokenRenewResponse{Token: id.Token, ExpiresAt: id.Expiry.UTC().Format(time.RFC3339)}
+	key, ok := identity.ParseRecoveryKey(r.Header.Get(identity.RecoveryKeyHeader))
+	if !ok {
+		return answer, nil, nil
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return answer, nil, err
+	}
+	seal, err := identity.SealRecovery(key, runID, presented, id.JTI, body)
+	return answer, seal, err
+}
+
+// answerRecoveryReplay hands a proxy back the answer it lost, the run's current token successor: no mint, no stamp
+// and no lease, and a run.token.recover.replay row beside the one run.token.recover row.
+func (s *Server) answerRecoveryReplay(w http.ResponseWriter, r *http.Request, claims *identity.Claims, successor string, answer tokenRenewResponse) {
+	ev := s.auditEvent(&claims.RunID, types.ActorAgent, claims.SPIFFEID, "run.token.recover.replay", successor, "success",
+		mustJSON(map[string]any{"prev_jti": claims.JTI, "expires_at": answer.ExpiresAt}))
+	ev.SourceIP = r.RemoteAddr
+	s.recordAudit(r.Context(), ev)
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// recoveryReplay is the answer the run's last recovery gave, when the presented token is the one it retired and the
+// ask carries the recovery key it was sealed under: the proxy that asked lost the answer and takes the same token
+// back. nil when there is none: no key or no seal, a key that does not open the seal (a party holding only the
+// expired token, or a restarted proxy), a run token that moved past the recovered one (the seal names it), or a
+// recovered token that has itself expired (its stamp plus identity.RunTokenTTL on the database's clock). Also nil when
+// the presented token is the run's current one, or the run records none: that is a recovery, not a replay.
+func recoveryReplay(r *http.Request, claims *identity.Claims, lineage store.TokenLineage, now time.Time) *tokenRenewResponse {
+	if lineage.JTI == "" || claims.JTI == lineage.JTI {
+		return nil
+	}
+	key, ok := identity.ParseRecoveryKey(r.Header.Get(identity.RecoveryKeyHeader))
+	if !ok || len(lineage.RecoverySeal) == 0 || !now.Before(lineage.RenewedAt.Add(identity.RunTokenTTL)) {
+		return nil
+	}
+	body, err := identity.OpenRecovery(key, lineage.RecoverySeal, claims.RunID, claims.JTI, lineage.JTI)
+	if err != nil {
+		return nil
+	}
+	var answer tokenRenewResponse
+	if json.Unmarshal(body, &answer) != nil || answer.Token == "" {
+		return nil
+	}
+	return &answer
 }
 
 // recoverRunStateRefusal is the first of checks 1, 2, 3 and 4 on the run row that fails for run, "" when none does.

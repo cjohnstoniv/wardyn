@@ -4,6 +4,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -33,6 +34,11 @@ func srRun(t *testing.T, pool *pgxpool.Pool, renewedAgo time.Duration, jti strin
 	srExec(t, pool, `UPDATE agent_runs SET token_renewed_at = now() - $2::interval, token_jti = NULLIF($3, ''), token_prev_jti = NULL WHERE id = $1`,
 		run.ID, renewedAgo.String(), jti)
 	return run
+}
+
+// srSameLineage is whether a and b are the same stored lineage, its stamp and seal included.
+func srSameLineage(a, b store.TokenLineage) bool {
+	return a.JTI == b.JTI && a.PrevJTI == b.PrevJTI && a.RenewedAt.Equal(b.RenewedAt) && bytes.Equal(a.RecoverySeal, b.RecoverySeal)
 }
 
 func srLineage(t *testing.T, pg store.PG, id uuid.UUID) store.TokenLineage {
@@ -167,13 +173,13 @@ func TestStampRunTokenRecovered_PG(t *testing.T) {
 				srExec(t, pool, c.setup, run.ID)
 			}
 			before := srLineage(t, pg, run.ID)
-			got, err := pg.StampRunTokenRecovered(ctx, run.ID, fresh, c.presented)
+			got, err := pg.StampRunTokenRecovered(ctx, run.ID, fresh, c.presented, nil)
 			if err != nil || got != c.want {
 				t.Fatalf("StampRunTokenRecovered(%q) = %v, %v; want %v", c.presented, got, err, c.want)
 			}
 			after := srLineage(t, pg, run.ID)
 			if !c.want {
-				if after != before {
+				if !srSameLineage(after, before) {
 					t.Fatalf("a refused stamp changed the lineage: %+v -> %+v", before, after)
 				}
 				return
@@ -185,10 +191,43 @@ func TestStampRunTokenRecovered_PG(t *testing.T) {
 				t.Fatalf("token_renewed_at %v did not move past %v", after.RenewedAt, before.RenewedAt)
 			}
 			// The presented token left the lineage: it can never be stamped again.
-			if again, err := pg.StampRunTokenRecovered(ctx, run.ID, "jti-third", c.presented); err != nil || again {
+			if again, err := pg.StampRunTokenRecovered(ctx, run.ID, "jti-third", c.presented, nil); err != nil || again {
 				t.Fatalf("a second stamp with %q = %v, %v; want false", c.presented, again, err)
 			}
 		})
+	}
+}
+
+// TestStampRunTokenRecovered_StoresTheSeal_PG: the stamp stores the recovery's sealed answer in the same statement as
+// the new jti, the lineage read returns it, a later refused stamp (the lost answer's retry, presenting the retired
+// token) leaves it, and the next recovery replaces it, with NULL when that recovery carried no seal.
+func TestStampRunTokenRecovered_StoresTheSeal_PG(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPool(t)
+	pg := store.NewPG(pool)
+	run := srRun(t, pool, 70*time.Minute, "jti-cur")
+	if l := srLineage(t, pg, run.ID); l.RecoverySeal != nil {
+		t.Fatalf("a run never recovered has seal %x, want none", l.RecoverySeal)
+	}
+	seal := []byte("sealed answer")
+	if ok, err := pg.StampRunTokenRecovered(ctx, run.ID, "jti-fresh", "jti-cur", seal); err != nil || !ok {
+		t.Fatalf("StampRunTokenRecovered = %v, %v; want true", ok, err)
+	}
+	stamped := srLineage(t, pg, run.ID)
+	if stamped.JTI != "jti-fresh" || stamped.PrevJTI != "" || !bytes.Equal(stamped.RecoverySeal, seal) {
+		t.Fatalf("lineage after the stamp = %+v, want jti-fresh alone with the seal", stamped)
+	}
+	if ok, err := pg.StampRunTokenRecovered(ctx, run.ID, "jti-other", "jti-cur", []byte("another")); err != nil || ok {
+		t.Fatalf("a retry presenting the retired token = %v, %v; want false", ok, err)
+	}
+	if l := srLineage(t, pg, run.ID); !srSameLineage(l, stamped) {
+		t.Fatalf("a refused stamp changed the lineage: %+v -> %+v", stamped, l)
+	}
+	if ok, err := pg.StampRunTokenRecovered(ctx, run.ID, "jti-next", "jti-fresh", nil); err != nil || !ok {
+		t.Fatalf("the next recovery = %v, %v; want true", ok, err)
+	}
+	if l := srLineage(t, pg, run.ID); l.JTI != "jti-next" || l.RecoverySeal != nil {
+		t.Fatalf("lineage after a recovery with no seal = %+v, want jti-next with none", l)
 	}
 }
 

@@ -19,10 +19,11 @@ const (
 	recoverJitter = 30 * time.Second
 )
 
-// recoverToken POSTs /api/v1/internal/token/recover with the held, expired run token, the request shape of
-// renewToken: a recovered run gets a fresh token and its expiry. Any non-200 is a *renewStatusError.
-func recoverToken(ctx context.Context, base, token string, client *http.Client) (string, time.Time, error) {
-	return tokenDoor(ctx, base, "/api/v1/internal/token/recover", token, client)
+// recoverToken POSTs /api/v1/internal/token/recover with the held, expired run token and the proxy's recovery key,
+// the request shape of renewToken: a recovered run gets a fresh token and its expiry, and an ask whose answer was lost
+// gets the same token again. Any non-200 is a *renewStatusError.
+func recoverToken(ctx context.Context, base, token, recoveryKey string, client *http.Client) (string, time.Time, error) {
+	return tokenDoor(ctx, base, "/api/v1/internal/token/recover", token, recoveryKey, client)
 }
 
 // uniformJitter is a uniform duration in [-d, d].

@@ -32,6 +32,9 @@ const (
 type TokenLineage struct {
 	JTI, PrevJTI string    // "" when none is recorded
 	RenewedAt    time.Time // token_renewed_at, the database's stamp
+	// RecoverySeal is token_recovery_seal: the last recovery's answer sealed under its proxy's recovery key
+	// (identity.SealRecovery), nil when none was sealed. It opens only while JTI is still that recovery's token.
+	RecoverySeal []byte
 }
 
 // RecoveryCheck is one run's recovery facts on the database's clock.
@@ -50,8 +53,10 @@ type RunTokenRecoverer interface {
 	RunRecoveryLineage(ctx context.Context, id uuid.UUID) (TokenLineage, error)
 	// StampRunTokenRecovered records a recovery: the run must be RUNNING and not lost, and presented must be its
 	// current token (or it has none recorded). The presented token leaves the lineage: token_prev_jti is cleared, so it
-	// can never be presented again. False, with no error, when any condition fails.
-	StampRunTokenRecovered(ctx context.Context, id uuid.UUID, jti, presented string) (bool, error)
+	// can never be presented again. seal (nil for none) is stored as token_recovery_seal in the same statement, so a
+	// proxy whose answer was lost can take the same token back (identity.OpenRecovery). False, with no error, when any
+	// condition fails.
+	StampRunTokenRecovered(ctx context.Context, id uuid.UUID, jti, presented string, seal []byte) (bool, error)
 	RunRecoveryCheck(ctx context.Context, id uuid.UUID, storeRecovering bool) (RecoveryCheck, error)
 	SetRunProxyPauses(ctx context.Context, id uuid.UUID, pauses bool) error
 }
@@ -113,8 +118,8 @@ func recoveryHeldExpr(storeRecovering string) string {
 
 func (s PG) RunRecoveryLineage(ctx context.Context, id uuid.UUID) (TokenLineage, error) {
 	var l TokenLineage
-	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(token_jti, ''), COALESCE(token_prev_jti, ''), token_renewed_at FROM agent_runs WHERE id = $1`, id).
-		Scan(&l.JTI, &l.PrevJTI, &l.RenewedAt)
+	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(token_jti, ''), COALESCE(token_prev_jti, ''), token_renewed_at, token_recovery_seal
+		FROM agent_runs WHERE id = $1`, id).Scan(&l.JTI, &l.PrevJTI, &l.RenewedAt, &l.RecoverySeal)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TokenLineage{}, ErrNotFound
 	}
@@ -126,12 +131,13 @@ func (s PG) RunRecoveryLineage(ctx context.Context, id uuid.UUID) (TokenLineage,
 
 // stampRunTokenRecoveredSQL is StampRunTokenRecovered's statement. Its cut term repeats what the equality already
 // implies (a verified jti is never a sentinel), so the rule reads the same as the renew stamp's.
-var stampRunTokenRecoveredSQL = `UPDATE agent_runs SET token_renewed_at = now(), token_jti = $2, token_prev_jti = NULL
+var stampRunTokenRecoveredSQL = `UPDATE agent_runs SET token_renewed_at = now(), token_jti = $2, token_prev_jti = NULL,
+	token_recovery_seal = $4
 	WHERE id = $1 AND state = 'RUNNING' AND lost_at IS NULL AND COALESCE(token_jti, '') NOT LIKE '` + TokenCutPrefix + `%'
 	AND (COALESCE(token_jti, '') = '' OR token_jti = $3)`
 
-func (s PG) StampRunTokenRecovered(ctx context.Context, id uuid.UUID, jti, presented string) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, stampRunTokenRecoveredSQL, id, jti, presented)
+func (s PG) StampRunTokenRecovered(ctx context.Context, id uuid.UUID, jti, presented string, seal []byte) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, stampRunTokenRecoveredSQL, id, jti, presented, seal)
 	if err != nil {
 		return false, fmt.Errorf("store: stamp run token recovered: %w", err)
 	}

@@ -11,6 +11,20 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A run's proxy whose run token recovery answer was lost on the way back no longer asks forever with a token the
+  recovery already retired. The proxy now sends a recovery key it keeps in memory only, and the server stores the
+  answer sealed under that key. The same proxy asking again with the same expired token and key gets the same token
+  back while it is still the run's current, unexpired token: nothing is minted or stamped again, and the ask is
+  audited as `run.token.recover.replay` beside the one `run.token.recover` row. Anyone holding only the expired token
+  is still refused `token_lineage_retired`, and so is a proxy from before this release, which sends no key. Migration
+  `0463_agent_runs_token_recovery_seal` adds the column that holds the sealed answer.
+- The broker's log lines for a GitHub token it could not hand back, by the hand-back worker or after a failed mint,
+  no longer carry GitHub's error text or a body a proxy on the way answered with. They name the failure by a fixed
+  class (`github_status`, `github_rate_limited`, `github_secondary_rate_limited`, `redirect_refused`, `timeout`,
+  `canceled`, `transport` or `other`) and GitHub's HTTP status.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

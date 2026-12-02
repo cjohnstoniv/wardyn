@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -58,6 +59,8 @@ type rdFixture struct {
 	idp     *embedded.Provider
 	rn      types.Runner
 	peers   atomic.Int64
+	// recoveryKey, when set, is the recovery key every ask carries, as a proxy that has one sends it.
+	recoveryKey string
 }
 
 func rdNewFixture(t *testing.T) *rdFixture {
@@ -249,6 +252,9 @@ func (f *rdFixture) askInto(t *testing.T, token string, via uuid.UUID, wrap func
 		r = r.WithContext(context.WithValue(audit.WithRelay(r.Context(), via), relayRunnerKey{}, via))
 	}
 	r.Header.Set("Authorization", "Bearer "+token)
+	if f.recoveryKey != "" {
+		r.Header.Set(identity.RecoveryKeyHeader, f.recoveryKey)
+	}
 	w := httptest.NewRecorder()
 	var rw http.ResponseWriter = w
 	if wrap != nil {
@@ -287,7 +293,7 @@ func (f *rdFixture) deniedRows(t *testing.T, runID uuid.UUID, reason string) int
 }
 
 func rdSameLineage(a, b store.TokenLineage) bool {
-	return a.JTI == b.JTI && a.PrevJTI == b.PrevJTI && a.RenewedAt.Equal(b.RenewedAt)
+	return a.JTI == b.JTI && a.PrevJTI == b.PrevJTI && a.RenewedAt.Equal(b.RenewedAt) && bytes.Equal(a.RecoverySeal, b.RecoverySeal)
 }
 
 // rdRefusal is what a refused recovery must look like.
@@ -402,8 +408,8 @@ func TestRecover_EmptyLineageAccepted_PG(t *testing.T) {
 	f.wantRecovered(t, run, before, f.ask(t, run.token, uuid.Nil), store.OutageKindServer)
 }
 
-// TestRecover_LostAnswerFailsClosed_PG: a recovery whose answer was lost left the new token with nobody; the retry gets no token, and neither does any
-// later one. Only a revive runs the run again.
+// TestRecover_LostAnswerFailsClosed_PG: a recovery asked without a recovery key (an older proxy) whose answer was lost left the new token with
+// nobody; the retry gets no token, and neither does any later one. Only a revive runs the run again.
 func TestRecover_LostAnswerFailsClosed_PG(t *testing.T) {
 	f := rdNewFixture(t)
 	run := f.newRun(t, rdRunOpts{pauses: true})
@@ -424,6 +430,51 @@ func TestRecover_LostAnswerFailsClosed_PG(t *testing.T) {
 		retry := f.ask(t, run.token, uuid.Nil)
 		f.wantRefused(t, run, stamped, retry, rdRefusal{code: http.StatusServiceUnavailable, reason: reasonTokenLineageRetired, successes: 1})
 	}
+}
+
+// TestRecover_LostAnswerTakenBackWithKey_PG: a recovery asked with the proxy's recovery key whose answer was lost is asked again with the same
+// expired token and key, and each retry gets the same token back: the stored lineage and its seal are the first stamp's, with one
+// run.token.recover row and one run.token.recover.replay row per retry. The same token without the key is refused, as before.
+func TestRecover_LostAnswerTakenBackWithKey_PG(t *testing.T) {
+	f := rdNewFixture(t)
+	f.recoveryKey = identity.NewRecoveryKey()
+	run := f.newRun(t, rdRunOpts{pauses: true})
+	f.window(t, store.OutageKindServer, nil, time.Hour, nil)
+
+	if code := f.askDropped(t, run.token, uuid.Nil); code != http.StatusOK {
+		t.Fatalf("recover whose answer was dropped = %d, want 200 (the stamp landed)", code)
+	}
+	stamped := f.lineage(t, run.run.ID)
+	if stamped.JTI == run.jti || len(stamped.RecoverySeal) == 0 {
+		t.Fatalf("lineage = %+v, want a new jti with the answer sealed", stamped)
+	}
+	var first string
+	for round := range 2 {
+		retry := f.ask(t, run.token, uuid.Nil)
+		if retry.code != http.StatusOK || retry.token == "" {
+			t.Fatalf("round %d: retried recover = %d %q, want 200 with the lost token", round, retry.code, retry.reason)
+		}
+		claims, err := f.idp.Verify(t.Context(), retry.token, internalAudience)
+		if err != nil || claims.JTI != stamped.JTI || claims.RunID != run.run.ID {
+			t.Fatalf("round %d: token handed back = %+v, %v; want the stamped token %s", round, claims, err, stamped.JTI)
+		}
+		if first == "" {
+			first = retry.token
+		} else if retry.token != first {
+			t.Fatalf("round %d handed back another token than round 0", round)
+		}
+		if after := f.lineage(t, run.run.ID); !rdSameLineage(stamped, after) {
+			t.Fatalf("round %d: a replay changed the lineage: %+v -> %+v", round, stamped, after)
+		}
+	}
+	if n := f.successRows(run.run.ID); n != 1 {
+		t.Fatalf("run.token.recover rows = %d, want 1", n)
+	}
+	if n := len(f.audit.eventsFor(run.run.ID, "run.token.recover.replay")); n != 2 {
+		t.Fatalf("run.token.recover.replay rows = %d, want 2", n)
+	}
+	f.recoveryKey = ""
+	f.wantRefused(t, run, stamped, f.ask(t, run.token, uuid.Nil), rdRefusal{code: http.StatusServiceUnavailable, reason: reasonTokenLineageRetired, successes: 1})
 }
 
 // TestRecover_RacesLoseRun_PG: a recovery's stamp and a loss mark are single-row updates on the same row, and exactly one of them wins; the
@@ -526,7 +577,7 @@ func TestRecover_CutLineageNeverRecovers_PG(t *testing.T) {
 
 	// The stamp refuses the presented token and the sentinel itself.
 	for _, presented := range []string{run.jti, sentinel} {
-		if ok, err := f.st.StampRunTokenRecovered(ctx, run.run.ID, "rd-fresh", presented); ok || err != nil {
+		if ok, err := f.st.StampRunTokenRecovered(ctx, run.run.ID, "rd-fresh", presented, nil); ok || err != nil {
 			t.Fatalf("StampRunTokenRecovered(presented %q) = %v, %v; want false", presented, ok, err)
 		}
 	}
