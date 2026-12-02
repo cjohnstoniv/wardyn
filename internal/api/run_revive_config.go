@@ -102,7 +102,8 @@ func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling,
 		re.droppedLane = append(re.droppedLane, adoCeilingLane)
 	}
 	cfg.Injection = slices.DeleteFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
-		if w.withheld(in.Host) || adoLane && isADOLaneRule(in.InjectionRule) {
+		// Any name withheld withholds the whole credential: a model provider's alias hosts share its rule.
+		if slices.ContainsFunc(in.Hosts(), w.withheld) || adoLane && isADOLaneRule(in.InjectionRule) {
 			re.droppedInjection = append(re.droppedInjection, in.Host)
 			return true
 		}
@@ -148,7 +149,8 @@ func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling,
 func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 	bound := proxy.CompilePolicy(cfg.Policy).AllowedExactHost
 	cfg.Injection = slices.DeleteFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
-		if bound(strings.TrimSpace(in.Host)) { // as buildInjectorFor reads it
+		// Every name bound, as buildInjectorFor reads them: one unbound alias host withholds the whole credential.
+		if !slices.ContainsFunc(in.Hosts(), func(h string) bool { return !bound(strings.TrimSpace(h)) }) {
 			return false
 		}
 		hosts = append(hosts, in.Host)
@@ -168,7 +170,7 @@ func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
 	cfg.MITMHosts = slices.DeleteFunc(cfg.MITMHosts, func(entry string) bool {
 		host := interceptionEntryHost(entry)
 		return !s.isModelProviderHost(host) && !slices.ContainsFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
-			return hostEqual(in.Host, host)
+			return slices.ContainsFunc(in.Hosts(), func(h string) bool { return hostEqual(h, host) }) // any name of the rule
 		})
 	})
 }

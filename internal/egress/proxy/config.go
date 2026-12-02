@@ -897,8 +897,10 @@ func (c *Config) validateTerminatedGates() error {
 	// The door serves every request on its host ahead of injection (serveAPIDoor), so a rule there
 	// would never send its credential: a host carries one credential.
 	for _, inj := range c.Injection {
-		if c.GitHubAPI != nil && patAPIHost(strings.TrimSpace(inj.Host)) == ghscope.APIHost {
-			return fmt.Errorf("config: injection rule host %q is the GitHub CLI door's host; a host carries one credential", inj.Host)
+		for _, h := range injectionHosts(inj) {
+			if c.GitHubAPI != nil && patAPIHost(strings.TrimSpace(h)) == ghscope.APIHost {
+				return fmt.Errorf("config: injection rule host %q is the GitHub CLI door's host; a host carries one credential", h)
+			}
 		}
 	}
 	if err := c.validateAzureARM(); err != nil {
@@ -911,6 +913,9 @@ func (c *Config) validateTerminatedGates() error {
 		return err
 	}
 	if err := c.validateInjectionPathPrefixes(); err != nil {
+		return err
+	}
+	if err := c.validateInjectionAliasHosts(); err != nil {
 		return err
 	}
 	return c.validateAzureGates()

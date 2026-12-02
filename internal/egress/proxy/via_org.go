@@ -355,7 +355,7 @@ func (e *ViaOrgEngine) ServeInjected(w http.ResponseWriter, r *http.Request, hos
 		if log != nil {
 			p.sink.emit(*log)
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, host, decisionReason(log))
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
 		writeApprovalPending(w, log)
 		return
 	}

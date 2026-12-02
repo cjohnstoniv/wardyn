@@ -377,6 +377,11 @@ func (c *Config) validateKubeAPI() error {
 	}
 	rules := 0
 	for i, inj := range c.Injection {
+		for _, a := range injectionHosts(inj)[1:] { // an alias on the door's host counts as a rule on it: refused
+			if patAPIHost(strings.TrimSpace(a)) == patAPIHost(g.Host) {
+				return fmt.Errorf("config: injection[%d]: alias host %q is the kubectl door's host; a host carries one credential", i, a)
+			}
+		}
 		if patAPIHost(strings.TrimSpace(inj.Host)) != patAPIHost(g.Host) {
 			continue
 		}

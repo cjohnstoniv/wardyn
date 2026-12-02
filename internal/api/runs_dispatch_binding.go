@@ -26,8 +26,10 @@ import (
 func withholdUnboundDispatchInjections(policy *types.RunPolicySpec, p dispatchParams, injections *[]runner.InjectionGrant) (unbound []runner.InjectionGrant) {
 	bound := proxy.CompilePolicy(sidecarPolicy(*policy, p)).AllowedExactHost
 	*injections = slices.DeleteFunc(slices.Clone(*injections), func(in runner.InjectionGrant) bool {
-		if bound(strings.TrimSpace(in.Rule.Host)) || brokeredMCPRule(p.Components.MCP, in.Rule.Host) || // as buildInjectorFor reads it
-			sandboxedMCPRule(p.Components.MCP, in.Rule) {
+		// Every name bound, as buildInjectorFor reads them: a model provider's alias hosts share its rule, so one
+		// unbound name withholds the whole credential. An MCP rule never carries alias hosts.
+		allBound := !slices.ContainsFunc(in.Rule.Hosts(), func(h string) bool { return !bound(strings.TrimSpace(h)) })
+		if allBound || brokeredMCPRule(p.Components.MCP, in.Rule.Host) || sandboxedMCPRule(p.Components.MCP, in.Rule) {
 			return false
 		}
 		unbound = append(unbound, in)

@@ -83,7 +83,9 @@ func (s *Server) authorSecretPlaceholder(ctx context.Context, run types.AgentRun
 		return "", inj, "", placeholderCauseMultiline
 	case !allowed(host):
 		return "", inj, "", placeholderCauseNotAllowed
-	case slices.ContainsFunc(taken, func(in runner.InjectionGrant) bool { return hostEqual(in.Rule.Host, host) }):
+	case slices.ContainsFunc(taken, func(in runner.InjectionGrant) bool { // any name of a rule, alias hosts included
+		return slices.ContainsFunc(in.Rule.Hosts(), func(h string) bool { return hostEqual(h, host) })
+	}):
 		return "", inj, "", placeholderCauseHostTaken
 	}
 	grantID := uuid.New()

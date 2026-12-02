@@ -101,6 +101,8 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingHostRules: "Policy",
 	// Dropped, an older proxy adds the credential on every path of a host it terminates TLS for.
 	ProxySettingInjectionPathPrefixes: "Injection",
+	// Dropped, an older proxy refuses the rule's port without prefixes, or gives the alias hosts no credential.
+	ProxySettingInjectionAliasHosts: "Injection",
 }
 
 // proxyFieldExemptions maps each post-v0.9.8 field left ungated to why a runner
@@ -289,6 +291,8 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 	fixtures[ProxySettingHostRules] = rules
 	fixtures[ProxySettingInjectionPathPrefixes] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
 		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
+	fixtures[ProxySettingInjectionAliasHosts] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
+		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", AliasHosts: []string{"gw-apps.corp.example"}, Port: 443, RequireTLS: true}}}}
 	fixtures[ProxySettingLocalModelRelay] = runner.ProxyConfig{LocalModels: map[string]types.LocalModelSettings{
 		"http://host.docker.internal:11434": {Models: []string{"m"}, AllowOnLaptopRunners: true},
 	}}

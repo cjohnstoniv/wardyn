@@ -796,8 +796,10 @@ func (c *Config) validateAWSSigV4() error {
 		}
 	}
 	for i, inj := range c.Injection {
-		if slices.Contains(g.Hosts, hostKey(inj.Host)) {
-			return fmt.Errorf("config: injection[%d]: host %q is re-signed by aws_sigv4; a host carries one credential", i, inj.Host)
+		for _, h := range injectionHosts(inj) {
+			if slices.Contains(g.Hosts, hostKey(h)) {
+				return fmt.Errorf("config: injection[%d]: host %q is re-signed by aws_sigv4; a host carries one credential", i, h)
+			}
 		}
 	}
 	for i, m := range c.MITMHosts {

@@ -89,7 +89,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		if log != nil {
 			p.sink.emit(*log)
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, host, decisionReason(log))
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
 		writeApprovalPending(w, log)
 		return
 	}
@@ -244,8 +244,8 @@ func (p *Proxy) plainRefusedAfterPolicy(w http.ResponseWriter, r *http.Request, 
 		if log != nil {
 			p.sink.emit(decisionLog(log.Request, egress.Deny, ruleSourceRequireTLS))
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalDenied, host, ruleSourceRequireTLS)
-		http.Error(w, fmt.Sprintf(injectRequireTLSBody, host), http.StatusForbidden)
+		setEgressRefusalHeadersWithReason(w, egressRefusalDenied, p.sandboxHost(host), ruleSourceRequireTLS)
+		http.Error(w, fmt.Sprintf(injectRequireTLSBody, p.sandboxHost(host)), http.StatusForbidden)
 		return r, true
 	}
 	return r, false

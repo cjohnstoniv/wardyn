@@ -85,7 +85,7 @@ func classifyOpenAILLM(method, rest string) int {
 // isLLMHost reports whether host is a recognised model-API upstream (for honest opaque-tunnel coverage on
 // CONNECT traffic). A method, not a free function, so a configured internal gateway's host counts too.
 func (p *Proxy) isLLMHost(host string) bool {
-	h := hostKey(host)
+	h := hostKey(p.originHost(host)) // an alias host is a model host of its provider's dialect
 	if h == anthropicHost || h == openaiHost {
 		return true
 	}

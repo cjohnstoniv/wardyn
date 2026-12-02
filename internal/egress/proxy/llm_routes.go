@@ -316,7 +316,7 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 			stripSandboxRequestIDs(outReq.Header)
 		}
 		applyCredential(outReq.Header, ownedHeader, hdr)
-		p.applyExtraHeaders(outReq.Header, host, ownedHeader)
+		p.applyExtraHeaders(outReq.Header, host, port, upstreamURL.Scheme == "https", ownedHeader)
 		if gatewayRoute != nil && !p.attachGatewayIdentity(w, r, outReq.Header, gatewayRoute, host, port, ruleSource, callID) {
 			return nil, false
 		}

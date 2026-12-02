@@ -197,9 +197,9 @@ func (p *Proxy) denyEgress(w http.ResponseWriter, host string, port int, log *eg
 		detail = pushDenyAllForgeRefusal(host)
 		w.Header().Set(egressHeaderDetail, detail)
 	}
-	headerHost := host
+	headerHost := p.sandboxHost(host) // an alias host never reaches the sandbox
 	if shape != shapePlain {
-		headerHost, _ = p.gatewayFront(shape, host) // a gateway's own address never reaches the sandbox
+		headerHost, _ = p.gatewayFront(shape, p.originHost(host)) // a gateway's own address never reaches the sandbox
 	}
 	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, headerHost, reason)
 	attribution := ""
@@ -215,7 +215,7 @@ func (p *Proxy) denyEgress(w http.ResponseWriter, host string, port int, log *eg
 		writeProviderError(w, shape, http.StatusForbidden, reasonEgressDenied, msg, nil)
 		return
 	}
-	body := map[string]string{"reason": reasonEgressDenied, "host": host, "rule_source": reason, "detail": detail}
+	body := map[string]string{"reason": reasonEgressDenied, "host": p.sandboxHost(host), "rule_source": reason, "detail": detail}
 	if attribution != "" {
 		body["attribution"] = attribution
 	}

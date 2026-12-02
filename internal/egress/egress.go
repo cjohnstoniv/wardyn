@@ -344,10 +344,15 @@ type InjectionRule struct {
 	// Every other request to Host is forwarded without it. Empty = every path.
 	// A model provider's grant sets it to its base_url path and its path_prefixes.
 	PathPrefixes []string `json:"path_prefixes,omitempty"`
-	// Port, set only beside PathPrefixes, is the one port the credential rides to: a provider's
+	// Port, set beside PathPrefixes or AliasHosts, is the one port the credential rides to: a provider's
 	// base_url port. A rule with PathPrefixes also rides only a TLS leg, and only a request whose wire
 	// path is in one normal form (proxy originAllows). 0 = every port the host is reached on.
 	Port int `json:"port,omitempty"`
+	// AliasHosts are more names of Host that carry this rule's credential under the same rule: the same header,
+	// TLS bound, port and path prefixes. A rule with them always has RequireTLS and Port, so the credential rides
+	// only TLS to that port on every name. The proxy files one entry under Host and each of them, so they share
+	// one resolve and refresh. A model provider's grant sets it to its alias_hosts; every other rule leaves it empty.
+	AliasHosts []string `json:"alias_hosts,omitempty"`
 	// Placeholder, when set, makes this a placeholder rule: the sandbox holds
 	// these bytes in place of the secret (an env or file secret's value) and
 	// the proxy swaps them for the secret wherever they appear in a request
@@ -360,6 +365,11 @@ type InjectionRule struct {
 type PinRoute struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
+}
+
+// Hosts is every name this rule's credential goes to: Host, then each of AliasHosts, in a new slice.
+func (r InjectionRule) Hosts() []string {
+	return append([]string{r.Host}, r.AliasHosts...)
 }
 
 // Pinned reports whether this rule narrows its credential to one request shape.

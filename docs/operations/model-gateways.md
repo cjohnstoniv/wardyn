@@ -15,6 +15,7 @@
 4. Add a `custom_endpoint` provider whose `base_url` is the gateway. Each person's key is stored as for any provider. Wardyn sends it in the `auth` header and format you set (`Authorization` and `Bearer %s` by default) and drops the sandbox's own value.
 5. Put any header the gateway routes on in the provider's `extra_headers` (below).
 6. For a second API family on the same host under the same token, list its paths in `path_prefixes` (below).
+7. For a second host name of the same gateway (a CNAME), list it in `alias_hosts` ([below](#other-host-names-of-the-gateway)).
 
 ## Codex CLI on a Responses-style endpoint
 
@@ -127,6 +128,29 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - A remote runner needs the `injection_path_prefixes` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.
 - The brokered `/wardyn/llm/*` route still goes to `base_url`. A prefix is for direct calls, so it has no brokered form.
 - A direct request is inspected like any request to a model host. With an `allowed_models` list or the provider's own `models` list, a route that names no checkable model is refused, unless it names a deployment the provider maps on a known model route or a declared deployment route.
+- A prefix applies on every alias host too ([other host names](#other-host-names-of-the-gateway)).
+
+## Other host names of the gateway
+
+`alias_hosts` gives an app's SDK that calls the gateway by a second name the same person's or service grant's credential as `base_url`'s host. Example: `base_url` `https://gw.corp.example/inference`, `alias_hosts` `["gw-apps.corp.example"]`.
+
+| Rule | Value |
+|---|---|
+| Where | A `custom_endpoint` provider only. None by default |
+| Each name | A host name only, lower-case letters, digits, `-` and `.` in two or more labels. No wildcard, IP address, port, scheme or path: it takes `base_url`'s `https` and port |
+| How many | At most 8 |
+| Refused | `base_url`'s own host, a duplicate, a model vendor's host (`anthropic.com`, `api.openai.com`, Bedrock's `bedrock*.amazonaws.com`, and `*.openai.azure.com`, `*.cognitiveservices.azure.com`, `*.services.ai.azure.com`), another provider's host or alias, and `gateway_identity` on the same provider |
+| Refusal | `400` with reason `model_provider_alias_host_invalid` and field `alias_hosts` |
+| On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run's credential stops at its next refresh |
+
+- Each name gets `base_url`'s credential, the same one, under the same rule: only over TLS, only on `base_url`'s port, and only on `base_url`'s path and `path_prefixes` when the provider lists any. With alias names, `base_url`'s host is held to TLS on its port too.
+- Each name is added to the run's allowlist, terminated with the run's CA on `base_url`'s port, and treated as `base_url`'s host: inspected, checked against `allowed_models`, the provider's `models` and `deployments`, and metered; sent the provider's `extra_headers` on `base_url`'s port and scheme only; and stripped of the sandbox's gateway routing headers on every port. A refusal names the provider and never shows the name.
+- `alias_hosts` is set only here. A policy `api_key` grant that sets it is refused, so no policy can extend a credential to another host this way.
+- A connection to a name on another port is an ordinary tunnel with no credential, as it is for `base_url`'s host.
+- The gateway must present a certificate valid for each name, trusted as `base_url`'s is. A name on a private address needs its own `internal_hosts` entry: an alias never gets the gateway's private-address allowance.
+- A ceiling or policy that denies a name withholds the provider's credential from the run.
+- The brokered `/wardyn/llm/*` route still goes to `base_url`. A name is for direct calls.
+- A remote runner needs the `injection_alias_hosts` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.
 
 ## Deployments a provider maps
 

@@ -111,7 +111,7 @@ func (p *Proxy) usagePlan(r *http.Request, host string, port int, upstreamPath s
 	}
 	// A route the provider declared on this host and port: its own shape, ahead of the built-in parsers and
 	// the not-billed exclusions (inference_paths.go).
-	if shape, ok := p.inferencePaths.match(host, port, upstreamPath); ok {
+	if shape, ok := p.inferencePaths.match(p.originHost(host), port, upstreamPath); ok {
 		return shape, "", usageParsed
 	}
 	if shape, pathModel, ok := modelusage.Classify(r.URL.EscapedPath()); ok {

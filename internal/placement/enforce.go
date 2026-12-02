@@ -89,7 +89,7 @@ var strippers = map[string]stripper{
 	"ProxyConfig.MITMHosts": func(_ LocalPlan, s *runner.SandboxSpec) {
 		s.ProxyConfig.MITMHosts = slices.DeleteFunc(slices.Clone(s.ProxyConfig.MITMHosts), func(host string) bool {
 			h := hostrules.HostOf(host)
-			return !slices.ContainsFunc(s.ProxyConfig.Injection, func(in runner.InjectionGrant) bool { return h == in.Rule.Host }) &&
+			return !slices.ContainsFunc(s.ProxyConfig.Injection, func(in runner.InjectionGrant) bool { return slices.Contains(in.Rule.Hosts(), h) }) && // any name of a rule
 				!slices.ContainsFunc(s.ProxyConfig.ViaOrgRoutes, func(r proxy.ViaOrgRoute) bool { return h == r.Host })
 		})
 	},

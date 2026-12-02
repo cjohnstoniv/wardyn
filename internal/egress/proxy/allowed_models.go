@@ -360,12 +360,12 @@ func (p *Proxy) refuseOpaqueModelTunnel(w http.ResponseWriter, r *http.Request, 
 		log.Cause = opaqueModelTunnelRefusal
 		p.sink.emit(log)
 	}
-	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, host, ruleSourceAllowedModels)
+	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, p.sandboxHost(host), ruleSourceAllowedModels)
 	p.setProviderHeader(w, host, port)
 	w.Header().Set(egressHeaderDetail, opaqueModelTunnelRefusal)
 	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
 	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": map[string]string{
-		"reason": reasonEgressDenied, "host": host, "rule_source": ruleSourceAllowedModels, "detail": opaqueModelTunnelRefusal}})
+		"reason": reasonEgressDenied, "host": p.sandboxHost(host), "rule_source": ruleSourceAllowedModels, "detail": opaqueModelTunnelRefusal}})
 	return true
 }
 

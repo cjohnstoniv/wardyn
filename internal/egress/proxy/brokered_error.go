@@ -89,6 +89,7 @@ func (p *Proxy) shapeOfHost(host string) errShape {
 	if isAWSLane(host) {
 		return shapeAWS
 	}
+	host = p.originHost(host) // an alias host answers in its provider's shape
 	if vendor, ok := p.gatewayVendorOf(host); ok {
 		return shapeOfVendor(vendor)
 	}
@@ -302,10 +303,10 @@ func awsErrorType(status int) string {
 // the masked cause after it has the gateway's host redacted too (gatewayPatterns),
 // and so does X-Wardyn-Host on a shaped deny.
 func (p *Proxy) hostPortLabel(shape errShape, host string, port int) string {
-	if name, ok := p.providerNames[localModelKey(host, port)]; ok {
+	if name, ok := p.providerNames[p.providerAddr(host, port)]; ok {
 		return p.redactTopology(fmt.Sprintf("model provider %q", name))
 	}
-	if front, ok := p.gatewayFront(shape, host); ok {
+	if front, ok := p.gatewayFront(shape, p.originHost(host)); ok {
 		return front + " (via the configured gateway)"
 	}
 	return p.redactTopology(net.JoinHostPort(host, strconv.Itoa(port)))
@@ -322,7 +323,7 @@ func (p *Proxy) destLabel(w http.ResponseWriter, shape errShape, host string, po
 // percent-encoded in a quoted name parameter, the form X-Wardyn-Policy uses (policyref.Ref.HeaderValues), so
 // the value is ASCII whatever the name. No name, no header.
 func (p *Proxy) setProviderHeader(w http.ResponseWriter, host string, port int) {
-	if name, ok := p.providerNames[localModelKey(host, port)]; ok {
+	if name, ok := p.providerNames[p.providerAddr(host, port)]; ok {
 		w.Header().Set(egressHeaderProvider, `name="`+strings.ReplaceAll(url.PathEscape(p.redactTopology(name)), `"`, "%22")+`"`)
 	}
 }

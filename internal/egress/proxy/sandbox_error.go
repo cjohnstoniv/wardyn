@@ -65,7 +65,7 @@ func (p *Proxy) redactErr(err error) string {
 	s := err.Error()
 	var mismatch x509.HostnameError
 	if errors.As(err, &mismatch) && mismatch.Certificate != nil {
-		if _, ok := p.gatewayVendorOf(mismatch.Host); ok {
+		if _, ok := p.gatewayVendorOf(p.originHost(mismatch.Host)); ok { // an alias host's certificate names are hidden too
 			s = strings.Replace(s, "valid for "+certNames(mismatch)+", not ", "valid for "+redactedEndpoint+", not ", 1)
 		}
 	}

@@ -170,7 +170,7 @@ func (s *Server) modelServingHosts(sc types.SiteConfig) func(string) bool {
 
 // modelProviderRowHosts is the half of modelServingHosts that comes from the
 // site config: every model provider row's own host and, for a Bedrock row, its
-// runtime and control hosts.
+// runtime and control hosts, and every row's alias hosts.
 func modelProviderRowHosts(sc types.SiteConfig) []string {
 	var hosts []string
 	for _, p := range modelProviderRows(sc) {
@@ -178,6 +178,7 @@ func modelProviderRowHosts(sc types.SiteConfig) []string {
 		if b := providerBedrockSettings(p); p.Kind.IsBedrock() && b.Region != "" {
 			hosts = append(hosts, providerBedrockRuntimeHost(p), bedrockControlHost(b.Region))
 		}
+		hosts = append(hosts, p.AliasHosts...) // an alias host serves the provider's models too
 	}
 	return hosts
 }

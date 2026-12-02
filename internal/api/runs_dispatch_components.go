@@ -244,7 +244,9 @@ func (c credentialedHost) overlaps(o credentialedHost) bool {
 func credentialHostCollision(injections []runner.InjectionGrant, patGrants map[string]proxy.PATGrant, githubAPI *proxy.GitHubAPIGrant) (grants []uuid.UUID, found bool) {
 	hosts := make([]credentialedHost, 0, len(injections)+len(patGrants)+1)
 	for _, in := range injections {
-		hosts = append(hosts, credentialedHost{grant: in.GrantID, host: in.Rule.Host})
+		for _, h := range in.Rule.Hosts() { // each of a model provider's alias hosts carries its credential too
+			hosts = append(hosts, credentialedHost{grant: in.GrantID, host: h})
+		}
 	}
 	for _, host := range slices.Sorted(maps.Keys(patGrants)) {
 		if g := patGrants[host]; g.API {

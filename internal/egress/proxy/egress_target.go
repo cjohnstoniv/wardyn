@@ -97,7 +97,7 @@ func (p *Proxy) liftHint(host string, guard IPGuardResult) string {
 	addr = addr.Unmap()
 	for _, block := range ipguard.Liftable {
 		if block.Contains(addr) {
-			return internalHostsLiftHint(name, block)
+			return internalHostsLiftHint(p.sandboxHost(name), block) // an alias host is never shown, here too
 		}
 	}
 	return ""

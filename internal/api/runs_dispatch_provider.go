@@ -322,7 +322,7 @@ func (l providerLane) hosts(s *Server) []string {
 	case p.Kind == types.ModelProviderAzureFoundry:
 		return []string{l.azure.host}
 	}
-	return []string{l.key.host}
+	return append([]string{l.key.host}, l.key.provider.AliasHosts...) // a custom_endpoint's alias hosts share its credential
 }
 
 // resolveProviderLane is the LLM phase of every dispatch, for every kind. In
@@ -426,7 +426,8 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 				return nil, nil, injections, providerDispatch{}, false
 			}
 			injections = append(injections, grant)
-			unionAllowedDomains(policy, []string{lane.key.host})
+			// An alias host is allowlisted exactly as base_url's host is: the grant's rule carries it.
+			unionAllowedDomains(policy, append([]string{lane.key.host}, lane.key.provider.AliasHosts...))
 		}
 		prov.addLocalModel(lane.key)
 		prov.addProviderModels(lane.key)
@@ -441,6 +442,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		}
 		prov.addExtraHeaders(lane.key)
 		prov.addPathPrefixMITM(lane.key)
+		prov.addAliasHosts(lane.key)
 	}
 	llmBase.apply(sandboxEnv)
 	return llms, lanePairs, injections, prov, true

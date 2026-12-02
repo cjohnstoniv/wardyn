@@ -91,6 +91,7 @@ inference_paths
 inference_paths.*.path
 inference_paths.*.shape
 injection
+injection.alias_hosts
 injection.format
 injection.grant_id
 injection.header

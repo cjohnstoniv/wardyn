@@ -21,6 +21,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Model calls Wardyn cannot parse are now recorded: a call on the brokered route or through an Azure Foundry gate to a path no parser reads is shown as not counted (`unknown_shape`) with its route template, so `uncounted_calls` can rise where it read 0, each such call stores one more usage row, and on a runner whose audit spool is full such a call can be refused. Reaches every deployment with model usage on (the default). No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every token count.
 - **Runs record their CPU time and peak memory** (rc.11). Read from outside the sandbox every 30 seconds and once at
   teardown. For no readings, set `WARDYN_RUN_USAGE=off`; the label on the start histogram stays.
+- **A model provider's `extra_headers` go only to its gateway's own endpoint** (rc.11). They are sent only on a call
+  to its gateway's configured host, port and scheme, or an alias host of it. A direct call to another port or scheme of
+  the gateway host no longer receives them; the `/wardyn/llm/` route is unchanged. Reaches: deployments with a model
+  provider that sets `extra_headers`. For the old behaviour: call the gateway on its configured `base_url` port and scheme.
 
 ### Added
 
@@ -56,6 +60,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   tool calls. The sandbox gets `TRACEPARENT` and `OTEL_RESOURCE_ATTRIBUTES`; with `"sandbox_traces": true` on the
   sink it also gets OTLP exporter variables, and its own spans reach your collector through the run's proxy, checked
   and marked as the sandbox's. Runs on local runners get no call spans. Off by default.
+- A `custom_endpoint` provider can list other host names of its gateway (`alias_hosts`). Each gets the same person's or
+  service grant's credential as `base_url`'s host, only over TLS on `base_url`'s port and paths, and is inspected,
+  model-checked, metered and header-stripped the same way. A remote runner needs the `injection_alias_hosts` proxy setting.
 
 ### Changed
 
@@ -63,6 +70,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardyn_run_start_phase_seconds` gains a `confinement_class` label (`CC1`, `CC2`, `CC3` or `unknown`).
 - Every Linux, macOS and Windows VM run now records one `kernel.sensor.bypass` row at dispatch, with reason `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind` and a new `guest_sensor` field (`requested` or `off`). Before, a VM run got the row only for the class it asked for, with a reason naming Kata or gVisor. `kernel_sensor_blind` on `workspace.record` is now true for every VM run.
 - Kernel audit rows carry `pid`, `exec_id` and `parent_exec_id` when the sensor's export reports them.
+- A provider's `extra_headers` are sent only on a call to its gateway's own host (or an alias host), port and scheme.
+  Before, a direct call to another port of the gateway host received them too. The brokered route is unchanged. A policy
+  `api_key` grant that sets `alias_hosts` is refused: only a model provider's grant carries it.
 
 ### Fixed
 
@@ -133,6 +143,16 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - To go back: turn the switch off, then let every traced run end (or end it) before you start an older wardynd, and
   do not revive a kept traced run on the older release. An older wardynd stores a live traced run's call records
   without their times.
+- Adding, changing or removing a provider's `alias_hosts` removes every person's stored credential for it, as a
+  `base_url` change does: people save their key or sign in again. A provider that lists alias names sends its
+  credential only over TLS on `base_url`'s port, to `base_url`'s host too. Upgrade remote wardyn-runnerd before a run
+  uses alias names. Add alias names only after every server replica is upgraded: a run's credential grant carries
+  them, and a server without this change cannot read that grant, so the run's credential and revive fail on it. Before
+  rolling back the server, remove every provider's `alias_hosts` and end the runs that used them, for the same reason.
+  Rolled back with `alias_hosts` still stored, an older server ignores the site-config field, so the names get no
+  credential, and a save from the older console drops it. A provider's `extra_headers` are now sent only on a call to
+  its gateway's own host, port and scheme: a tool that called another port of the gateway host directly and relied on
+  them must call the configured port.
 
 ## [0.11.0] — 2026-12-02
 

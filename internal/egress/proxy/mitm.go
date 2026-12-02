@@ -250,7 +250,7 @@ func (p *Proxy) isCorpMITMHost(host string) bool {
 // marked uninspected (refused under fail-closed blocking), never read as one vendor's by chance.
 // The run's own endpoint on that host does name one, so its vendor wins over the shared gateway.
 func (p *Proxy) channelForHost(host string) contentscan.Channel {
-	h := hostKey(host)
+	h := hostKey(p.originHost(host)) // an alias host classifies as its provider's base_url host
 	if vendor, ok := p.gatewayVendorOf(h); ok {
 		if vendor == "" {
 			if vendor, ok = p.channelHosts[h]; !ok {

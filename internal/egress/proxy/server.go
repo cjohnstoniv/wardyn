@@ -361,6 +361,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		InternalHosts:        cfg.InternalHosts,
 		LLMUpstreams:         cfg.LLMUpstreams,
 		LLMChannelHosts:      cfg.LLMChannelHosts,
+		AliasOrigins:         compileAliasOrigins(cfg.Injection),
 		LLMUnavailableDetail: cfg.LLMUnavailableDetail,
 		LocalModels:          cfg.LocalModels,
 		GatewayIdentity:      cfg.GatewayIdentity,

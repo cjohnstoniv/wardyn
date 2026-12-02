@@ -78,12 +78,12 @@ func (c *Config) validateProviderModels() error {
 
 // providerModelLimit is the list of the provider at host:port, or nil when the run has none there.
 func (p *Proxy) providerModelLimit(host string, port int) *modelLimit {
-	return p.providerModels[localModelKey(host, port)]
+	return p.providerModels[p.providerAddr(host, port)]
 }
 
 // providerHostListed is whether the provider at host lists its models on any port.
 func (p *Proxy) providerHostListed(host string) bool {
-	prefix := hostKey(host) + "\x00"
+	prefix := hostKey(p.originHost(host)) + "\x00"
 	for key := range p.providerModels {
 		if strings.HasPrefix(key, prefix) {
 			return true
@@ -134,11 +134,11 @@ func (p *Proxy) refuseOpaqueProviderTunnel(w http.ResponseWriter, r *http.Reques
 		log.Cause = opaqueModelTunnelRefusal
 		p.sink.emit(log)
 	}
-	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, host, ruleSourceProviderModels)
+	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, p.sandboxHost(host), ruleSourceProviderModels)
 	p.setProviderHeader(w, host, port)
 	w.Header().Set(egressHeaderDetail, opaqueModelTunnelRefusal)
 	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
 	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": map[string]string{
-		"reason": reasonEgressDenied, "host": host, "rule_source": ruleSourceProviderModels, "detail": opaqueModelTunnelRefusal}})
+		"reason": reasonEgressDenied, "host": p.sandboxHost(host), "rule_source": ruleSourceProviderModels, "detail": opaqueModelTunnelRefusal}})
 	return true
 }

@@ -100,6 +100,9 @@ type Options struct {
 	LLMUpstreams map[string]string
 	// LLMChannelHosts is Config.LLMChannelHosts, forwarded verbatim.
 	LLMChannelHosts map[string]string
+	// AliasOrigins is compileAliasOrigins(Config.Injection): each alias host's rule host and port. See
+	// Proxy.aliasOrigin.
+	AliasOrigins map[string]aliasOrigin
 	// LLMUnavailableDetail is the control-plane's reason the brokered-LLM 404
 	// gives when no credential is behind the route (Config.LLMUnavailableDetail,
 	// forwarded verbatim). Empty == the generic route sentence. See llm404Detail.

@@ -308,6 +308,9 @@ type Proxy struct {
 	// channelHosts is host -> vendor for the hosts classified as model hosts without being gateways
 	// (llm_channel_hosts.go).
 	channelHosts map[string]string
+	// aliasOrigin maps each injection rule's alias host (hostKey) to its rule's host and port
+	// (compileAliasOrigins); nil when none. originHost reads it.
+	aliasOrigin map[string]aliasOrigin
 
 	now func() time.Time
 
@@ -343,6 +346,7 @@ type llmUpstream struct {
 	host   string
 	port   int
 	prefix string
+	tls    bool // the base URL is https (extraHeadersTarget)
 }
 
 // internalHostRule is one compiled SiteConfig.InternalHosts entry: a

@@ -327,6 +327,9 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	if len(modelsChanged) > 0 { // the providers whose list this write changed; absent when none did
 		data["models_changed"] = modelsChanged
 	}
+	if counts := aliasHostsAuditCounts(after); counts != nil { // how many alias hosts each lists, never a name; absent when none has any
+		data["alias_hosts"] = counts
+	}
 	deploymentsAuditData(data, before, after)
 	return data
 }
@@ -336,7 +339,7 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 func providerAddressChanged(a, b types.ModelProvider) bool {
 	if a.BaseURL != b.BaseURL || bedrockAddress(a) != bedrockAddress(b) || authHeader(a.Auth) != authHeader(b.Auth) ||
 		azureAddress(a) != azureAddress(b) || oidcAddress(a) != oidcAddress(b) || extraHeadersAddress(a) != extraHeadersAddress(b) ||
-		pathPrefixesAddress(a) != pathPrefixesAddress(b) {
+		pathPrefixesAddress(a) != pathPrefixesAddress(b) || aliasHostsAddress(a) != aliasHostsAddress(b) {
 		return true
 	}
 	for _, ha := range a.Harnesses {
@@ -372,6 +375,9 @@ func providerAddressDigest(p types.ModelProvider) string {
 	}
 	if len(p.PathPrefixes) > 0 { // likewise: only a row with path prefixes appends
 		parts = append(parts, pathPrefixesAddress(p))
+	}
+	if len(p.AliasHosts) > 0 { // likewise: only a row with alias hosts appends
+		parts = append(parts, aliasHostsAddress(p))
 	}
 	sum := sha256.Sum256(mustJSON(parts))
 	return hex.EncodeToString(sum[:])

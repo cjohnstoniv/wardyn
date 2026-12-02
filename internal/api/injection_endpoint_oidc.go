@@ -25,6 +25,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -87,6 +88,13 @@ func providerKeyGrantScope(run types.AgentRun, lane providerKeyLane) map[string]
 	if prefixes := types.CredentialPathPrefixes(lane.provider); prefixes != nil { // absent with none, so every other scope is unchanged
 		scope["path_prefixes"] = prefixes
 		scope["port"] = providerOriginPort(lane.provider)
+	}
+	// Alias hosts get the same credential under the same rule, bound to TLS on base_url's port on every name,
+	// with or without prefixes (proxy originAllows).
+	if lane.provider.Kind == types.ModelProviderCustomEndpoint && len(lane.provider.AliasHosts) > 0 { // absent with none, so every other scope is unchanged
+		scope["alias_hosts"] = slices.Clone(lane.provider.AliasHosts)
+		scope["port"] = providerOriginPort(lane.provider)
+		scope["require_tls"] = true
 	}
 	// The key arm binds every custom_endpoint grant to where it was written to send the credential
 	// (providerKeyScopeHolds); "" for any other kind.

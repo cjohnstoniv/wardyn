@@ -194,7 +194,7 @@ func matchDeploymentRoute(set deploymentSet, cleaned string) (routes []compiledR
 // matches, with a mapped id, or false. It reads only the path and the config, never the body, so it is a pure
 // function of the meter's admission inputs.
 func (p *Proxy) deploymentRouteUsage(r *http.Request, host string, port int, upstreamPath string) (modelusage.Shape, string, bool) {
-	set, ok := p.providerDeployments[localModelKey(host, port)]
+	set, ok := p.providerDeployments[p.providerAddr(host, port)]
 	if !ok || len(set.routes) == 0 || r.URL == nil || r.URL.RawPath != "" {
 		return "", "", false
 	}
@@ -248,7 +248,7 @@ func bodyModelField(body []byte) (model string, present bool, err error) {
 // a map: refused is true when it answered. The release is the charge of the body it held. A request that names
 // no deployment the map governs resolves to the zero deployment, and the gates judge it as before.
 func (p *Proxy) resolveDeployment(w http.ResponseWriter, r *http.Request, host string, port int, rest string) (dep deployment, release func(), refused bool) {
-	set, ok := p.providerDeployments[localModelKey(host, port)]
+	set, ok := p.providerDeployments[p.providerAddr(host, port)]
 	if !ok || bodiless(r.Method) || p.bedrockShaped(host) {
 		return deployment{}, noopRelease, false
 	}

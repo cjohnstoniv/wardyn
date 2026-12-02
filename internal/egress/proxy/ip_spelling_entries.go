@@ -150,6 +150,9 @@ func (c *Config) configHosts() []configHost {
 	}
 	for i, inj := range c.Injection {
 		add(fmt.Sprintf("injection[%d].host", i), inj.Host, inj.Host, false)
+		for j, a := range injectionHosts(inj)[1:] {
+			add(fmt.Sprintf("injection[%d].alias_hosts[%d]", i, j), a, a, false)
+		}
 	}
 	list("mitm_hosts", c.MITMHosts, false)
 	keys("git_push_withheld", slices.Collect(maps.Keys(c.GitPushWithheld)), false)

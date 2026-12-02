@@ -379,7 +379,7 @@ func (p *Proxy) answerHostHold(w http.ResponseWriter, r *http.Request, host stri
 func (p *Proxy) writeHostHold(w http.ResponseWriter, shape errShape, host string, port int, a hostHoldAnswer, log *egress.DecisionLog) {
 	w.Header().Set(egressHeaderDetail, a.detail)
 	if a.decision == egress.Pending {
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, host, a.source)
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), a.source)
 		writeApprovalPending(w, log)
 		return
 	}

@@ -90,15 +90,15 @@ func providerOriginPort(p types.ModelProvider) int {
 // rule and the extra headers dispatch gave the run for the whole run, while a person's key can be saved again
 // after an edit purged it, so a resolve must not hand a new key to an old scope. Every custom_endpoint grant
 // carries the row's providerKeyScopeDigest from dispatch (providerKeyGrantScope), and holds only while the live
-// row's is the same: a prefix removed or added, base_url's scheme, host, port or path moved, or an extra header
+// row's is the same: a prefix or alias host removed or added, base_url's scheme, host, port or path moved, or an extra header
 // added (the first included), edited or removed (the last included) refuses it, since a gateway may route on
 // one. Nothing else moves it, so a harness added or a model changed leaves a running run's credential as it
 // is; which edits purge the stored keys is providerAddressChanged's, unchanged. A grant without one is another
 // kind's, or a custom_endpoint grant dispatched before this check: it holds only while the live row lists no
-// prefix, the rule such grants always had, so an upgrade stops no running run.
+// prefix or alias host, the rule such grants always had, so an upgrade stops no running run.
 func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) bool {
 	if rec.ScopeDigest == "" {
-		return len(p.PathPrefixes) == 0
+		return len(p.PathPrefixes) == 0 && len(p.AliasHosts) == 0
 	}
 	return rec.ScopeDigest == providerKeyScopeDigest(p)
 }
@@ -107,12 +107,17 @@ func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) boo
 // scheme, host, port and path), the prefixes, sorted, and the extra headers in providerAddressChanged's form
 // (extraHeadersAddress), which the run's proxy sends beside it and a gateway may route on. Empty lists digest
 // as empty strings, so a row with neither still has a digest and its first header or prefix moves it. ""
-// (no digest) for every other kind, which lists neither.
+// (no digest) for every other kind, which lists neither. The alias hosts, sorted, are appended only on a row
+// that lists any.
 func providerKeyScopeDigest(p types.ModelProvider) string {
 	if p.Kind != types.ModelProviderCustomEndpoint {
 		return ""
 	}
-	sum := sha256.Sum256(mustJSON([]string{p.BaseURL, pathPrefixesAddress(p), extraHeadersAddress(p)}))
+	parts := []string{p.BaseURL, pathPrefixesAddress(p), extraHeadersAddress(p)}
+	if len(p.AliasHosts) > 0 { // appended only with alias hosts, so no alias-free row's digest moves
+		parts = append(parts, aliasHostsAddress(p))
+	}
+	sum := sha256.Sum256(mustJSON(parts))
 	return hex.EncodeToString(sum[:])
 }
 
