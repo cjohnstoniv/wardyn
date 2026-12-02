@@ -4,7 +4,10 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -222,5 +225,61 @@ func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
 	rows, err := h.spool().After(t.Context(), 0, 10)
 	if err != nil || len(rows) != 1 || rows[0].V != 2 || rows[0].Decision.SpanID != "00f067aa0ba902b7" {
 		t.Fatalf("spool rows = %+v (%v), want the version-2 record with its span id", rows, err)
+	}
+}
+
+// One proxy, connected while its runner is offline and kept connected, follows its organisation from no version to 2,
+// down to 1 and back to 2. Each change of grant closes its session, and each reconnect's accept carries the new
+// grant; once the grant returns, a new call's version-2 record is stored and acknowledged. A connect that names the
+// same version again leaves the session open.
+func TestSpoolSink_RenegotiatesTraceBothWays(t *testing.T) {
+	h := newSinkHarness(t)
+	session := func(want bool) (*tls.Conn, uint64) {
+		t.Helper()
+		c := h.dial(h.key, inst)
+		acc := mustRead(t, c, proxy.FrameAccept)
+		mustRead(t, c, proxy.FrameGrant)
+		if acc.Trace != want || acc.RecordVersion != 2 {
+			t.Fatalf("accept = %+v, want trace %v and record_version 2", acc, want)
+		}
+		return c, acc.Gen
+	}
+	closed := func(c *tls.Conn, ended int) {
+		t.Helper()
+		if f, err := read(t, c); err == nil {
+			t.Fatalf("the session stayed open: %+v", f)
+		}
+		h.waitEnded(ended)
+	}
+	c, _ := session(false) // offline: no AUTH_OK yet
+	h.sink.org.Set(2)
+	closed(c, 1)
+	c, _ = session(true)
+	h.sink.org.Set(1)
+	closed(c, 2)
+	c, _ = session(false)
+	h.sink.org.Set(1) // a reconnect naming the same version
+	_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if f, err := proxy.ReadSinkFrame(c); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("an unchanged version touched the session: %+v (%v)", f, err)
+	}
+	h.sink.org.Set(2)
+	closed(c, 3)
+	c, gen := session(true)
+	body, err := json.Marshal(proxy.RecordBody{V: 2, Decision: egress.DecisionLog{
+		Request:  egress.Request{RunID: h.id, Host: "example.test", Time: time.Unix(1, 0).UTC()},
+		Decision: egress.Allow, RuleSource: "policy:allowed", SpanID: "00f067aa0ba902b7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: gen, Seq: 1, Body: body}); err != nil {
+		t.Fatal(err)
+	}
+	if ack := mustRead(t, c, proxy.FrameAck); ack.Seq != 1 {
+		t.Fatalf("ack = %+v", ack)
+	}
+	rows, err := h.spool().After(t.Context(), 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].V != 2 || rows[0].Decision.SpanID != "00f067aa0ba902b7" {
+		t.Fatalf("spool rows = %+v (%v), want the new call's version-2 record", rows, err)
 	}
 }

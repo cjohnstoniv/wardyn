@@ -25,7 +25,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   keeps them, and the proxy starts them only while the runner's accept says it keeps them and its organisation
   stores them. Admission reserves room for the call record of each request that can be sent upstream, and refuses
   such a request with `414` `audit_record_too_large` before it is sent when its method is longer than 64 bytes or its
-  host longer than 253. A runner that cannot take them runs the call unchanged, with no call span. See
+  host longer than 253. A runner that cannot take them runs the call unchanged, with no call span. When the
+  organisation's support changes, the runner reconnects its live runs' proxies, so their new calls follow it either way. See
   [Call spans](docs/operations/monitoring.md#call-spans).
 
 ### Before you upgrade

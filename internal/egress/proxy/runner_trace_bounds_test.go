@@ -4,6 +4,7 @@
 package proxy
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -93,4 +94,35 @@ func TestRunnerTrace_LongestMethodFitsTightGrant(t *testing.T) {
 	if sent > grant {
 		t.Fatalf("records took %d bytes, over the grant's %d", sent, grant)
 	}
+}
+
+// One proxy follows its runner's grant from trace, to no trace (an organisation that went back to version 1), and
+// back: calls made while the grant is off get no call record and no span id, and calls made once it returns get both
+// again.
+func TestRunnerTrace_ResumesWhenTraceReturns(t *testing.T) {
+	p, rs, f, _ := runnerTraced(t, true, nil)
+	seen := 0
+	phase := func(c net.Conn, wantTrace bool) {
+		t.Helper()
+		plainGet(t, p, nil)
+		bodies := queued(t, rs)
+		fresh := bodies[seen:]
+		seen = len(bodies)
+		calls := 0
+		for _, b := range fresh {
+			if b.Decision.Decision == egress.CallEnded {
+				calls++
+			}
+			if (b.Decision.SpanID != "") != wantTrace {
+				t.Fatalf("trace %v: record %+v has span id %q", wantTrace, b.Decision, b.Decision.SpanID)
+			}
+		}
+		if want := map[bool]int{true: 1, false: 0}[wantTrace]; calls != want {
+			t.Fatalf("trace %v: %d call records, want %d", wantTrace, calls, want)
+		}
+		c.Close()
+	}
+	phase(acceptAs(t, rs, f.next(), SinkFrame{Gen: 1, RecordVersion: 2, Trace: true}, 20), true)
+	phase(acceptAs(t, rs, f.next(), SinkFrame{Gen: 2, RecordVersion: 2}, 21), false)
+	phase(acceptAs(t, rs, f.next(), SinkFrame{Gen: 3, RecordVersion: 2, Trace: true}, 22), true)
 }

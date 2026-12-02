@@ -106,7 +106,7 @@ type sinkSession struct {
 	epoch      uuid.UUID
 	wmu        sync.Mutex
 	drainCh    chan runnerspool.Drained
-	trace      bool // its accept granted call spans: ended when the organisation's version drops below them
+	trace      bool // its accept granted call spans: ended when the organisation's version no longer gives that grant
 }
 
 func (ss *sinkSession) send(f proxy.SinkFrame) error {
@@ -189,23 +189,26 @@ func newSpoolSink(opts spoolSinkOptions) *spoolSink {
 	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{proxy.SinkALPN}, Certificates: []tls.Certificate{opts.Cert},
 	}}
-	s.org.onChange = func(int, int) { s.endTraceSessions() }
+	s.org.onChange = func(int, int) { s.renegotiateTrace() }
 	return s
 }
 
-// endTraceSessions closes every live session whose accept granted call spans, once the organisation's version no
-// longer covers them. Each proxy reconnects and its new accept has no Trace. A session accepted concurrently reads
-// the version under the same lock, after Set has stored it, so none keeps a grant it should not have.
-func (s *spoolSink) endTraceSessions() {
+// renegotiateTrace closes every live session whose grant of call spans differs from the one the organisation's
+// version now gives: a granted session once the version no longer covers call spans, and an ungranted one once it
+// does. Each proxy reconnects, its unacknowledged records resend unchanged, and its new accept carries the new grant,
+// so new calls resume after an organisation returns to version 2. A session accepted concurrently reads the version
+// under the same lock, after Set has stored it, so none keeps a grant it should not have.
+func (s *spoolSink) renegotiateTrace() {
 	s.mu.Lock()
-	var granted []net.Conn
+	eligible := s.org.Get() >= runnerspool.RecordVersion
+	var stale []net.Conn
 	for _, r := range s.runs {
-		if r.sess != nil && r.sess.trace {
-			granted = append(granted, r.sess.conn)
+		if r.sess != nil && r.sess.trace != eligible {
+			stale = append(stale, r.sess.conn)
 		}
 	}
 	s.mu.Unlock()
-	for _, c := range granted {
+	for _, c := range stale {
 		c.Close()
 	}
 }
