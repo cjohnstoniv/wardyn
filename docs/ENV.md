@@ -926,7 +926,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Off by default (`-tags k8s`). The agent pod is made by a [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller from a `Sandbox`; the proxy pod, Secret and NetworkPolicies stay Wardyn's.
 - Boot refuses under `wardyn-runnerd`, beside `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` or `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, and when wardynd lacks a needed verb.
 - Boot also refuses when the cluster does not serve `agents.x-k8s.io/v1beta1` `sandboxes`. With a platform template set, it refuses too when the cluster does not serve `extensions.agents.x-k8s.io/v1beta1` `sandboxtemplates`. It warns when a group it reads also serves, or prefers, another version ([details](operations/kubernetes-agent-sandbox.md#when-the-api-changes)).
-- Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI ([supported versions](operations/kubernetes-agent-sandbox.md#supported-versions)). Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
+- Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI, and at CC3 under Kata by the hand-run sandbox qualification ([supported versions](operations/kubernetes-agent-sandbox.md#supported-versions)). Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
 
 ### `WARDYN_K8S_AGENT_SANDBOX_KEEP`
 

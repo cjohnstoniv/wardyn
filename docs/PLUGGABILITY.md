@@ -159,7 +159,7 @@
   - It has no per-domain egress decisions, and no credential, approval or audit controls.
 - Wardyn's `k8s` substrate creates its own pods by default. A switch (`k8s.agentSandbox.enabled`, off by default) makes the agent pod through a bare `Sandbox` instead.
   - Wardyn keeps its own NetworkPolicies, proxy pod and managed files, and holds the pod behind a scheduling gate until it has read it back.
-  - Server mode only, no pause in place, and none of the upstream claims or warm pools. Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI.
+  - Server mode only, no pause in place, and none of the upstream claims or warm pools. Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI, and at CC3 under Kata by the hand-run sandbox qualification.
   - Experimental: with `k8s.agentSandbox.keep.enabled`, an ended interactive `claude-code` or `codex-cli` run whose work folder is a kept drive is kept and can be revived ([keep and revive](operations/kubernetes-agent-sandbox.md#keep-and-revive)).
   - Experimental: `k8s.agentSandbox.template` names a platform-owned `SandboxTemplate`. Wardyn takes only its annotations under one prefix and refuses any other field, placement included, until the boot canary covers template placement. The extensions controller stays uninstalled.
   - It trusts the controller with every run's pod. See [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md).

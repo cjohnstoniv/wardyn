@@ -72,13 +72,14 @@ Each entry names the candidate that first shipped it; its notes have the detail.
 ### Changed
 
 - The agent-sandbox backend (`k8s.agentSandbox.enabled`, `WARDYN_K8S_AGENT_SANDBOX`) is no longer experimental. It is
-  supported with agent-sandbox `v1.0.9` only; tested at CC1 and CC2 in CI. CC3 stays experimental, as everywhere in
-  Wardyn; keep and the platform template stay experimental too.
+  supported with agent-sandbox `v1.0.9` only; tested at CC1 and CC2 in CI, and qualified at CC3 under Kata 3.32
+  (`kata-qemu`) by the hand-run sandbox qualification. Keep and the platform template stay experimental.
 
 ### Known issues
 
-- Kata (CC3) with the agent-sandbox backend is not qualified in 0.11.0, and stays experimental. The planned Kata run
-  moves to 0.11.1.
+- Kata (CC3) with the agent-sandbox backend has two limits. A Kata node must set `disable_guest_empty_dir = true`, or
+  `disk_mib` is not enforced. An exec that writes to stdin and then closes it loses the output that follows the close
+  (Kata 3.32's shim); an exec that sends no input keeps all its output.
 
 ## [0.11.0-rc.10] — 2026-12-01
 
