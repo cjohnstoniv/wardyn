@@ -247,6 +247,8 @@ describe("saving again in the same session", () => {
     expect(call(0)).toMatchObject({ method: "POST" });
     accept("document");
     await settle(400);
+    // The checks judge the template the first save made, as the server now ties the session to it.
+    expect(checks).toHaveBeenLastCalledWith(expect.objectContaining({ target_kind: "template", target: "t9" }), expect.anything());
     fireEvent.click(save());
     await settle();
     expect(call(1).url).toMatch(/\/templates\/t9$/);

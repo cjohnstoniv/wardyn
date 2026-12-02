@@ -62,6 +62,8 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
   // A new template's draft, once saved, edits the template the save made.
   const id = target.id ?? from?.id;
   const editing = !!id;
+  // The checks and the save judge the template the session's first save made, as the server now ties the session to it.
+  const bound = id ? { ...target, id } : target;
   const [failed, setFailed] = React.useState<string | null>(null);
   // A save moves the stored revision: the next save names the new one, over the body just saved, and a new template's
   // next save updates the one it made instead of making another. A save by someone else since still conflicts.
@@ -96,7 +98,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
     <RunEditor
       proposal={proposal}
       sessionId={sessionId}
-      target={target}
+      target={bound}
       debounceMs={debounceMs}
       shownElsewhere={shownElsewhere}
       base={editing ? from?.base : NEW_TEMPLATE}
@@ -119,7 +121,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
                 {T.TEMPLATE_KIND}
               </p>
             )}
-            <SaveBar kind="template" target={id ? { ...target, id } : target} sessionId={sessionId} draft={draft} ready={current && !moved && !rekinded} revision={from?.revision ?? null} onTemplateSaved={saved} />
+            <SaveBar kind="template" target={bound} sessionId={sessionId} draft={draft} ready={current && !moved && !rekinded} revision={from?.revision ?? null} onTemplateSaved={saved} />
           </>
         );
       }}

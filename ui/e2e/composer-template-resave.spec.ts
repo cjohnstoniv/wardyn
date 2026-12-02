@@ -5,9 +5,9 @@
 
 // The AI composer's template draft saved twice in one session: the second save names the revision the first one made,
 // so it does not conflict with the session's own save, and a new template's second save updates the template the first
-// one made instead of making another. The seeded backend has no assistant provider, so the assistant's reads and writes
-// and the template routes are answered here. The page reads the session's events by long-poll (no EventSource), the
-// fallback composer-stream.ts uses, so each answer is one JSON page.
+// one made instead of making another, with its checks on that template. The seeded backend has no assistant provider,
+// so the assistant's reads and writes and the template routes are answered here. The page reads the session's events
+// by long-poll (no EventSource), the fallback composer-stream.ts uses, so each answer is one JSON page.
 import type { Page, Request } from "@playwright/test";
 import { test, expect, gotoConsole, navToRoute } from "./fixtures";
 import { ASSISTANT } from "../src/app/components/wardyn/copy/assistant";
@@ -24,10 +24,12 @@ const PROPOSAL = { parts: [{ section: "name", value: "Frontend 2" }, { section: 
 const VALID = { valid: true, errors: [], review: { verdict: "not_checked" }, risk: null, approvals_needed: 0, dropped: [] };
 
 type Save = { method: string; url: string; body: Record<string, unknown> };
+type Stubbed = { saves: Save[]; checked: (string | undefined)[] };
 
 /** The assistant and the template routes; each template save is kept and answered with the next revision. */
-async function stub(page: Page, stored: number | null): Promise<Save[]> {
+async function stub(page: Page, stored: number | null): Promise<Stubbed> {
   const saves: Save[] = [];
+  const checked: (string | undefined)[] = [];
   let revision = stored ?? 0;
   await page.addInitScript(() => {
     (window as unknown as { EventSource?: unknown }).EventSource = undefined;
@@ -38,7 +40,10 @@ async function stub(page: Page, stored: number | null): Promise<Save[]> {
   );
   await page.route(/\/api\/v1\/assistant\/sessions$/, (route) => route.fulfill({ status: 201, json: { ...view, state: "starting" } }));
   await page.route(new RegExp(`/api/v1/assistant/sessions/${SESSION_ID}/edits$`), (route) => route.fulfill({ status: 202, json: { seq: 3 } }));
-  await page.route(/\/api\/v1\/assistant\/checks$/, (route) => route.fulfill({ json: VALID }));
+  await page.route(/\/api\/v1\/assistant\/checks$/, (route) => {
+    checked.push((route.request().postDataJSON() as { target?: string }).target);
+    return route.fulfill({ json: VALID });
+  });
   await page.route(new RegExp(`/api/v1/assistant/sessions/${SESSION_ID}/events\\?`), async (route) => {
     if (new URL(route.request().url()).searchParams.get("after") === "0") {
       return route.fulfill({ json: { events: [event(1, "state", { state: "ready" }), event(2, "proposal", PROPOSAL)], state: "ready", letters: {} } });
@@ -62,7 +67,7 @@ async function stub(page: Page, stored: number | null): Promise<Save[]> {
     }
     return route.fallback();
   });
-  return saves;
+  return { saves, checked };
 }
 
 /** Start the session, accept the name, save; then accept the document and save again. */
@@ -81,7 +86,7 @@ async function saveTwice(page: Page) {
 }
 
 test("a stored template saved twice in one session names the revision its first save made", async ({ page }) => {
-  const saves = await stub(page, 7);
+  const { saves } = await stub(page, 7);
   await gotoConsole(page);
   await navToRoute(page, `/compose?kind=template&id=${TEMPLATE_ID}`);
   await saveTwice(page);
@@ -92,7 +97,7 @@ test("a stored template saved twice in one session names the revision its first 
 });
 
 test("a new template saved twice in one session updates the template its first save made", async ({ page }) => {
-  const saves = await stub(page, null);
+  const { saves, checked } = await stub(page, null);
   await gotoConsole(page);
   await navToRoute(page, "/compose?kind=template");
   await saveTwice(page);
@@ -100,4 +105,7 @@ test("a new template saved twice in one session updates the template its first s
     ["POST", "/api/v1/templates", undefined],
     ["PUT", `/api/v1/templates/${MADE_ID}`, 1],
   ]);
+  // The checks of the second edit judge the template the first save made.
+  expect(checked[0]).toBeUndefined();
+  expect(checked.at(-1)).toBe(MADE_ID);
 });
