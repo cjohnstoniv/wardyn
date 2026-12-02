@@ -33,7 +33,7 @@ func (e runtimeExtras) effectiveProxyMatchesBuild() bool {
 }
 
 // proxyImageSetter wraps the driver's set of the sidecar image so that a change also sends the caps again: watch
-// takes the hook that marks them unsent (runtimeExtras.proxyImageWatch), apply is the set followOrgProxyImage calls.
+// takes the hook that marks them unsent (runtimeExtras.netPolWatch), apply is the set followOrgProxyImage calls.
 // A change made before the hook is known is sent with the first caps.
 func proxyImageSetter(set func(string)) (watch func(func()), apply func(string)) {
 	var changed func()

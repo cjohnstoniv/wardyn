@@ -114,7 +114,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	extras := sink.extras(sub, ev)
 	extras.runInputsImage = sub.ProxyImage
 	watchImage, setImage := proxyImageSetter(sub.SetProxyImage)
-	extras.proxyImageWatch = watchImage
+	extras.netPolWatch = watchImage
 	watch := newRelayWatch(relayReprobe(relay), opts.offline.secretsOrNil())
 	watch.onChange = opts.offline.relayChanged
 	extras.report = connectReport{log: opts.offline, relay: watch}
@@ -438,13 +438,13 @@ type runtimeExtras struct {
 	drives bool
 	// workloadStatus is the k8s runner's workload_status adapter (workloads_k8s.go); nil refuses the call.
 	workloadStatus func(context.Context, runnerwire.WorkloadStatusArgs) error
-	// netPolWatch, set by the k8s runner (the driver's OnNetPolChange), takes the hook a canary re-check
-	// calls when the NetworkPolicy verdict changes; the caps go again after it. nil on Docker.
+	// netPolWatch takes the hook that marks the caps unsent; the caps go again after it. The k8s runner sets it to the
+	// driver's OnNetPolChange, which a canary re-check calls when the NetworkPolicy verdict changes; the Docker runner
+	// sets it to the hook its sidecar image changes call (proxyImageSetter).
 	netPolWatch func(func())
 	// runInputsImage is the proxy image this runner's next sidecar starts on (runtime_extras.go); nil, or "", takes no run
-	// with inputs. proxyImageWatch, as netPolWatch, takes the hook the runner calls when that image changes.
-	runInputsImage  func() string
-	proxyImageWatch func(func())
+	// with inputs.
+	runInputsImage func() string
 }
 
 func localRunnerRuntime(ctx context.Context, identity runneridentity.Identity, stateDir string, sub substrate.Substrate, ref func(uuid.UUID) string, relay *localRelay, capacity func(context.Context) placement.Capacity, extra runtimeExtras) (runnerRuntime, error) {
@@ -571,9 +571,6 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 	if extra.netPolWatch != nil {
 		extra.netPolWatch(caps.netPolChanged)
 	}
-	if extra.proxyImageWatch != nil {
-		extra.proxyImageWatch(caps.netPolChanged)
-	}
 	if extra.macOSVM != nil {
 		reportWindowsOn(ctx, caps.online.Load)
 	}
@@ -648,7 +645,7 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 		if w := extra.report.relay; w != nil {
 			go w.run(ctx, func() { caps.resendRelay(ctx) })
 		}
-		if extra.netPolWatch != nil || extra.proxyImageWatch != nil {
+		if extra.netPolWatch != nil {
 			go caps.resendNetPol(ctx)
 		}
 		go func() {

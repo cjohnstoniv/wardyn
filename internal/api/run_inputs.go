@@ -56,20 +56,53 @@ type substrateNamer interface {
 	SubstrateNameFor(ctx context.Context, executor string, class types.ConfinementClass) (string, error)
 }
 
-// substrateStagesInputs reports whether a run of class, bound to executor ("" for none), lands on a local substrate that
-// is known and stages inputs: Docker or Kubernetes (runner.SubstrateStagesInputs), an allowlist, so any other name,
-// and a substrate that does not name itself, is refused. With no executor named it asks where the class routes by
-// default, so an implicit choice is judged as an explicit one is, and a pool's pinned executor decides over the
-// deployment's aggregate resolution. An answer that cannot be had is a refusal, never a pass.
+// refSubstrateNamer is the orchestrator's answer to which substrate holds a created sandbox.
+type refSubstrateNamer interface {
+	SubstrateNameOfRef(ctx context.Context, ref string) (string, error)
+}
+
+// substrateName is the local substrate a run of class, bound to executor ("" for none), lands on. With no executor
+// named it asks where the class routes by default, so an implicit choice is judged as an explicit one is, and a pool's
+// pinned executor decides over the deployment's aggregate resolution. A runner that does not name routes is judged by
+// its own name.
+func (s *Server) substrateName(ctx context.Context, executor string, class types.ConfinementClass) (string, error) {
+	if n, ok := s.cfg.Runner.(substrateNamer); ok {
+		return n.SubstrateNameFor(ctx, executor, class)
+	}
+	return s.cfg.Runner.Name(), nil
+}
+
+// substrateStagesInputs reports whether a run of class, bound to executor, lands on a local substrate that is known and
+// stages inputs: Docker or Kubernetes (runner.SubstrateStagesInputs), an allowlist, so any other name, and a substrate
+// that does not name itself, is refused. An answer that cannot be had is a refusal, never a pass. It is a pre-claim
+// screen: refStagesInputs decides on the sandbox actually created.
 func (s *Server) substrateStagesInputs(ctx context.Context, executor string, class types.ConfinementClass) bool {
 	if s.cfg.Runner == nil {
 		return false
 	}
-	if n, ok := s.cfg.Runner.(substrateNamer); ok {
-		name, err := n.SubstrateNameFor(ctx, executor, class)
-		return err == nil && runner.SubstrateStagesInputs(name)
+	name, err := s.substrateName(ctx, executor, class)
+	return err == nil && runner.SubstrateStagesInputs(name)
+}
+
+// refStagesInputs reports whether the sandbox ref, as created, is on the substrate the run was placed on and that
+// substrate stages inputs. Staging runs only on this answer, so a capability change between the pre-claim screen and
+// the create, which can route the run elsewhere, ends the run before anything is staged into a container the task
+// will not run in: a reroute refuses, even to another substrate that stages. A ref no substrate holds refuses too.
+func (s *Server) refStagesInputs(ctx context.Context, run types.AgentRun, ref string) bool {
+	if s.cfg.Runner == nil {
+		return false
 	}
-	return runner.SubstrateStagesInputs(s.cfg.Runner.Name())
+	want, err := s.substrateName(ctx, run.RunnerPoolExecutor, run.ConfinementClass)
+	if err != nil || !runner.SubstrateStagesInputs(want) {
+		return false
+	}
+	got := s.cfg.Runner.Name()
+	if n, ok := s.cfg.Runner.(refSubstrateNamer); ok {
+		if got, err = n.SubstrateNameOfRef(ctx, ref); err != nil {
+			return false
+		}
+	}
+	return got == want
 }
 
 // runInputsPlacementRefusal is the gate's answer for where an unpooled run would go: a local substrate that stages

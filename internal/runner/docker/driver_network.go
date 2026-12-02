@@ -84,22 +84,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// it — without this pull, the one-line install and desktop tier reach a healthy console and then
 	// fail the FIRST RUN with an unresolvable ref. No-ops where the image is already resident; k8s is
 	// untouched, since kubelet pulls the sidecar there.
-	// A run with inputs reads the proxy image once: that string is checked here and the sidecar starts on it, so an
-	// image changed since placement cannot start a proxy no one checked. Any other run reads it where it always did.
-	proxyImg := ""
-	if spec.ProxyConfig.RunInputs {
-		proxyImg = d.proxyImage()
-		if err := d.checkRunInputsImage(proxyImg); err != nil {
-			return runner.Sandbox{}, err
-		}
-	}
-	pullImg := func() string {
-		if proxyImg != "" {
-			return proxyImg
-		}
-		return d.proxyImage()
-	}
-	if err := d.ensureImage(ctx, pullImg(), "", func() { spec.NotifyWaiting("image: Pulling: " + pullImg()) }); err != nil {
+	proxyImg, err := d.ensureProxyImage(ctx, spec)
+	if err != nil {
 		return runner.Sandbox{}, err
 	}
 

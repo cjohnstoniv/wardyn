@@ -6,6 +6,7 @@
 package docker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -63,4 +64,27 @@ func proxyConfigRunInputs(cfgJSON []byte) bool {
 		RunInputs bool `json:"run_inputs"`
 	}
 	return json.Unmarshal(cfgJSON, &c) == nil && c.RunInputs
+}
+
+// ensureProxyImage pulls the sidecar image if absent and returns the one a run with inputs is fixed to, or "" for any
+// other run, which reads it where it always did. A run with inputs reads the image once, checks that string and starts
+// the sidecar on it, so an image changed since placement cannot start a proxy no one checked.
+func (d *Driver) ensureProxyImage(ctx context.Context, spec runner.SandboxSpec) (string, error) {
+	fixed := ""
+	if spec.ProxyConfig.RunInputs {
+		fixed = d.proxyImage()
+		if err := d.checkRunInputsImage(fixed); err != nil {
+			return "", err
+		}
+	}
+	image := cmpOr(fixed, d.proxyImage)
+	return fixed, d.ensureImage(ctx, image, "", func() { spec.NotifyWaiting("image: Pulling: " + image) })
+}
+
+// cmpOr is fixed when set, else what fallback reads.
+func cmpOr(fixed string, fallback func() string) string {
+	if fixed != "" {
+		return fixed
+	}
+	return fallback()
 }

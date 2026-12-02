@@ -25,6 +25,11 @@ type k8sNamed struct{ *fakeRunner }
 
 func (k8sNamed) Name() string { return "k8s" }
 
+// dockerNamed is a runner that calls itself the Docker one.
+type dockerNamed struct{ *fakeRunner }
+
+func (dockerNamed) Name() string { return "docker" }
+
 // routedTo is an orchestrator-like runner that routes every class to substrate.
 type routedTo struct {
 	*fakeRunner
@@ -53,7 +58,10 @@ func TestRunInputsPlacementRefusal(t *testing.T) {
 		"an implicit route to docker":     {routedTo{&fakeRunner{}, "docker"}, runPlacement{}, ""},
 		"an implicit route to localtmux":  {routedTo{&fakeRunner{}, "localtmux"}, runPlacement{}, reasonRunInputsSubstrate},
 		"a substrate that names nothing":  {routedTo{&fakeRunner{}, "x"}, runPlacement{}, reasonRunInputsSubstrate},
-		"the fake docker runner":          {&fakeRunner{}, runPlacement{}, ""},
+		"a runner named docker":           {dockerNamed{&fakeRunner{}}, runPlacement{}, ""},
+		"a runner with an unknown name":   {&fakeRunner{}, runPlacement{}, reasonRunInputsSubstrate},
+		"an implicit route to an unknown": {routedTo{&fakeRunner{}, "mystery"}, runPlacement{}, reasonRunInputsSubstrate},
+		"a pool with an unknown executor": {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", executor: "mystery"}), ""},
 		"a pool with a k8s target":        {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", executor: "k8s"}), ""},
 		"a pool with a registered runner": {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}, poolTarget{id: "b", runnerID: &reg}), ""},
 		"a pool of docker only":           {&fakeRunner{}, pool(poolTarget{id: "a", executor: "docker"}), ""},
@@ -110,6 +118,9 @@ func TestSubstrateStagesInputs_UnknownRefusesAndPinnedExecutorDecides(t *testing
 		"aggregate docker, pinned k8s":              {byExecutor{&fakeRunner{}, "docker", map[string]string{"k": "k8s"}, nil}, "k", true},
 		"aggregate docker, pinned to an unlisted":   {byExecutor{&fakeRunner{}, "docker", map[string]string{"u": "localtmux"}, nil}, "u", false},
 		"aggregate docker, nothing pinned":          {byExecutor{&fakeRunner{}, "docker", nil, nil}, "", true},
+		"a name that is not an allowed substrate":   {byExecutor{&fakeRunner{}, "mystery", nil, nil}, "", false},
+		"a plain runner of unknown name":            {&fakeRunner{}, "", false},
+		"a plain runner named docker":               {dockerNamed{&fakeRunner{}}, "", true},
 		"no runner at all":                          {nil, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {

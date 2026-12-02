@@ -27,3 +27,13 @@ func (o *Orchestrator) SubstrateNameFor(ctx context.Context, executor string, cl
 	}
 	return sub.Name(), nil
 }
+
+// SubstrateNameOfRef names the substrate that holds the sandbox ref: the one it was created on, not the one a class
+// routes to now. An unresolvable ref is an error, never a guess.
+func (o *Orchestrator) SubstrateNameOfRef(ctx context.Context, ref string) (string, error) {
+	sub, err := o.subForRef(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	return sub.Name(), nil
+}

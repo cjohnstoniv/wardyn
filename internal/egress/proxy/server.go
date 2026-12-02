@@ -298,7 +298,6 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		_ = sink.close(context.Background())
 		return nil, err
 	}
-
 	// TLS-MITM CA: build whenever the per-run PEMs are provided. MITM serves
 	// TWO purposes — content inspection (scanner) AND subscription credential
 	// injection (which must terminate TLS to swap the Authorization header

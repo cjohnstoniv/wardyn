@@ -47,7 +47,7 @@ func (s *Server) runInputsPlaceable(ctx context.Context, run *types.AgentRun) bo
 	n, err := ris.RunInputCount(ctx, run.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: the run's input count could not be read", slog.String("run_id", run.ID.String()), slog.Any("err", err))
-		s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "count", -1, "the run's inputs could not be read")
+		s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "count", -1, "", "the run's inputs could not be read")
 		return false
 	}
 	run.InputCount = n
@@ -56,7 +56,7 @@ func (s *Server) runInputsPlaceable(ctx context.Context, run *types.AgentRun) bo
 	}
 	rows, err := ris.ListRunInputs(ctx, run.ID)
 	if err != nil || len(rows) < n {
-		s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "rows", -1, "the run's inputs are no longer kept (deleted, erased or expired); start a new run")
+		s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "rows", -1, "", "the run's inputs are no longer kept (deleted, erased or expired); start a new run")
 		return false
 	}
 	run.InputBytes = 0
@@ -70,23 +70,19 @@ func (s *Server) runInputsPlaceable(ctx context.Context, run *types.AgentRun) bo
 	} else if s.substrateStagesInputs(ctx, run.RunnerPoolExecutor, run.ConfinementClass) {
 		return true
 	}
-	s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "runner", -1, runInputsNoStagerSentence)
+	s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "runner", -1, "", runInputsNoStagerSentence)
 	return false
 }
 
 // runInputsNoStagerSentence is what a run says when its target cannot stage inputs, though placement admitted it: the
 // target changed between the two.
-const runInputsNoStagerSentence = "this run's sandbox cannot take run inputs: they need a Docker or Kubernetes sandbox, or a runner that supports them"
+const runInputsNoStagerSentence = "This run's sandbox cannot take run inputs: they need a Docker or Kubernetes sandbox, or a runner that supports them"
 
 // failRunInputStage is the one way staging ends a run: an audit row naming the step, the sandbox stopped, the run FAILED.
-// A run on a runner names it in the row, so a compromised runner maps to the runs it staged inputs for.
-func (s *Server) failRunInputStage(ctx context.Context, run types.AgentRun, ref string, from types.RunState, step string, code int, sentence string) bool {
-	return s.failRunInputStageClass(ctx, run, ref, from, step, code, "", sentence)
-}
-
-// failRunInputStageClass is failRunInputStage with the class of a staging that reached no exit code (a
-// runner.StageError's, or one of runInputStageErrorClass), the only cause text a row carries.
-func (s *Server) failRunInputStageClass(ctx context.Context, run types.AgentRun, ref string, from types.RunState, step string, code int, class, sentence string) bool {
+// A run on a runner names it in the row, so a compromised runner maps to the runs it staged inputs for. class is the
+// class of a staging that reached no exit code (a runner.StageError's, or one of runInputStageErrorClass), the only
+// cause text a row carries; "" for any other step.
+func (s *Server) failRunInputStage(ctx context.Context, run types.AgentRun, ref string, from types.RunState, step string, code int, class, sentence string) bool {
 	data := map[string]any{"exit_code": code, "step": step}
 	if class != "" {
 		data["class"] = class
@@ -115,14 +111,14 @@ func (s *Server) stageRunInputs(ctx context.Context, run types.AgentRun, ref str
 	}
 	ris, ok := s.runInputStore()
 	if !ok {
-		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "count", -1, "the run's inputs could not be read")
+		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "count", -1, "", "the run's inputs could not be read")
 	}
-	if !s.stagesOnItsSubstrate(ctx, run) {
-		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "runner", -1, runInputsNoStagerSentence)
+	if !s.stagesOnItsSubstrate(ctx, run, ref) {
+		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "runner", -1, "", runInputsNoStagerSentence)
 	}
 	rows, err := ris.ListRunInputs(ctx, run.ID)
 	if err != nil || len(rows) < n {
-		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "rows", -1, "the run's inputs are no longer kept (deleted, erased or expired); start a new run")
+		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "rows", -1, "", "the run's inputs are no longer kept (deleted, erased or expired); start a new run")
 	}
 	var total int64
 	for _, in := range rows {
@@ -142,14 +138,14 @@ func (s *Server) stageRunInputs(ctx context.Context, run types.AgentRun, ref str
 			var sentence string
 			class, sentence = runInputStageErrorClass(xerr)
 			slog.ErrorContext(ctx, "wardynd: staging a run's inputs failed", slog.String("run_id", run.ID.String()), slog.String("class", class))
-			return s.failRunInputStageClass(ctx, run, ref, types.RunRunning, "exec", code, class, sentence)
+			return s.failRunInputStage(ctx, run, ref, types.RunRunning, "exec", code, class, sentence)
 		}
 		step, sentence := runInputStageFailure(code)
-		return s.failRunInputStage(ctx, run, ref, types.RunRunning, step, code, sentence)
+		return s.failRunInputStage(ctx, run, ref, types.RunRunning, step, code, "", sentence)
 	}
 	if err := ris.MarkRunInputsStaged(ctx, run.ID); err != nil {
 		if err = ris.MarkRunInputsStaged(ctx, run.ID); err != nil {
-			return s.failRunInputStage(ctx, run, ref, types.RunRunning, "mark", 0, "the run's inputs were staged but could not be recorded")
+			return s.failRunInputStage(ctx, run, ref, types.RunRunning, "mark", 0, "", "the run's inputs were staged but could not be recorded")
 		}
 	}
 	data := map[string]any{"count": n, "bytes": total}
@@ -161,14 +157,15 @@ func (s *Server) stageRunInputs(ctx context.Context, run types.AgentRun, ref str
 }
 
 // stagesOnItsSubstrate reports whether the run's own placement can still stage its inputs: the runner it is bound to
-// advertises it now, or its local substrate is one that does. It is asked again at staging, since a runner that
-// reconnected with older caps, or a substrate that changed, is refused here and never reached.
-func (s *Server) stagesOnItsSubstrate(ctx context.Context, run types.AgentRun) bool {
+// advertises it now, or the substrate that holds the sandbox it was given is the one it was placed on and stages. It is
+// asked again at staging, since a runner that reconnected with older caps, or a reroute to another substrate, is refused
+// here and never reached.
+func (s *Server) stagesOnItsSubstrate(ctx context.Context, run types.AgentRun, ref string) bool {
 	if run.RunnerID != nil {
 		facts, known := s.runnerFacts(*run.RunnerID)
 		return known && facts.StagesInputs && !s.inputsExecLess(ctx, run)
 	}
-	return s.substrateStagesInputs(ctx, run.RunnerPoolExecutor, run.ConfinementClass) && !s.inputsExecLess(ctx, run)
+	return s.refStagesInputs(ctx, run, ref) && !s.inputsExecLess(ctx, run)
 }
 
 // inputsExecLess reports whether the run's runtime is exec-less (krun): its container is the agent, so nothing can
@@ -192,7 +189,7 @@ func (s *Server) stageInputsCall(ctx context.Context, ref string, runID uuid.UUI
 // class or a runner's own fixed refusal sentence is kept: a runtime's error text can carry what the image wrote, so
 // neither it nor any exec output reaches the log, the audit row or the run's hint.
 func runInputStageErrorClass(err error) (class, sentence string) {
-	const generic = "run inputs could not be staged"
+	const generic = "Run inputs could not be staged"
 	var se *runner.StageError
 	var we *runnerwire.Error
 	switch {
@@ -232,5 +229,5 @@ func runInputStageFailure(code int) (step, sentence string) {
 	case 15:
 		return "verify", "a run input did not match its size or sha256"
 	}
-	return "exec", "run inputs could not be staged"
+	return "exec", "Run inputs could not be staged"
 }
