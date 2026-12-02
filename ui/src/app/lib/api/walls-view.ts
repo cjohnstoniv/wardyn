@@ -395,6 +395,14 @@ function openStream(path: string, on: WallsStreamHandlers): () => void {
       }
       handle(v);
     };
+    // A handler that throws is reported and the stream carries on, as an EventSource listener's throw did.
+    const safe = (call: () => void) => {
+      try {
+        call();
+      } catch (err) {
+        console.error("walls stream handler", err);
+      }
+    };
     while (!ctrl.signal.aborted) {
       try {
         const headers: Record<string, string> = { Accept: "text/event-stream" };
@@ -402,31 +410,35 @@ function openStream(path: string, on: WallsStreamHandlers): () => void {
         const res = await wfetch(path, { method: "GET", headers, signal: ctrl.signal }, WALLS_STREAM_MS);
         if (!res.ok || !res.body || !(res.headers.get("Content-Type") ?? "").startsWith("text/event-stream")) {
           await res.body?.cancel();
-          if (!ctrl.signal.aborted) on.error(true);
+          if (!ctrl.signal.aborted) safe(() => on.error(true));
           return;
         }
-        on.open();
+        safe(() => on.open());
         await readEventStream(res.body, (e) => {
           if (ctrl.signal.aborted) return true;
           if (e.id) lastId = e.id;
           if (e.retry !== null) retryMs = e.retry;
-          if (e.type === "frame") parsed<WallsFrame>(e.data, (f) => on.frame(f));
-          else if (e.type === "notice") parsed<WallsNotice>(e.data, (n) => on.notice(n));
-          else if (e.type === "gap") on.gap();
+          if (e.type === "frame") parsed<WallsFrame>(e.data, (f) => safe(() => on.frame(f)));
+          else if (e.type === "notice") parsed<WallsNotice>(e.data, (n) => safe(() => on.notice(n)));
+          else if (e.type === "gap") safe(() => on.gap());
           return false;
         });
       } catch (e) {
         if (ctrl.signal.aborted) return;
-        if (e instanceof HttpError && e.status === 401) return void on.error(true);
+        if (e instanceof HttpError && e.status === 401) return void safe(() => on.error(true));
       }
       if (ctrl.signal.aborted) return;
-      on.error(false);
+      safe(() => on.error(false));
       await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, retryMs);
-        ctrl.signal.addEventListener("abort", () => {
+        const stop = () => {
           clearTimeout(t);
           resolve();
-        });
+        };
+        const t = setTimeout(() => {
+          ctrl.signal.removeEventListener("abort", stop);
+          resolve();
+        }, retryMs);
+        ctrl.signal.addEventListener("abort", stop, { once: true });
       });
     }
   })();

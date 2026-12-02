@@ -139,7 +139,7 @@ function useRefetcher(kind: CallKind, refetch: () => Promise<unknown>, stopped: 
 // ---- state the screen reads
 
 export type WallsStatus = { kind: "loading" } | { kind: "ready" } | { kind: "notFound" } | { kind: "error"; reason: string };
-/** The run stream: "reconnecting" while the browser retries it, "unavailable" once it gave up. */
+/** The run stream: "reconnecting" while the stream waits to reopen, "unavailable" once it gave up. */
 export type WallsLive = "connecting" | "open" | "reconnecting" | "unavailable";
 
 /** One impact waiting to be drawn; `count` folds in the impacts of its tone that did not fit the queue. */
@@ -315,8 +315,8 @@ interface ReopeningStream {
   canReopen(): boolean;
 }
 
-// Opens a walls stream and keeps it open: the browser reconnects a CONNECTING one on its own; a CLOSED one is closed
-// here, refetched once and reopened after the next wait of WALLS_REOPEN_MS. Returns the function that ends it all.
+// Opens a walls stream and keeps it open: a dropped one reopens on its own from the last event id (error(false)); a
+// refused one (error(true)) is closed here, refetched once and reopened after the next wait of WALLS_REOPEN_MS. Returns the function that ends it all.
 function runReopeningStream(p: ReopeningStream): () => void {
   let alive = true;
   let close: (() => void) | null = null;
@@ -339,7 +339,7 @@ function runReopeningStream(p: ReopeningStream): () => void {
       },
       error: (closed) => {
         hadError = true;
-        // The browser is reconnecting on its own and resends Last-Event-ID.
+        // The stream is reopening on its own and resends Last-Event-ID.
         if (!closed) {
           p.setLive("reconnecting");
           return;

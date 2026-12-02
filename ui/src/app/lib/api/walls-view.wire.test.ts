@@ -230,6 +230,7 @@ describe("walls view calls", () => {
 
     it.each([
       ["a 403", () => new Response(JSON.stringify({ error: "no" }), { status: 403, headers: { "Content-Type": "application/json" } })],
+      ["a 401", () => new Response(JSON.stringify({ error: "no" }), { status: 401, headers: { "Content-Type": "application/json" } })],
       ["a 429", () => new Response("slow", { status: 429, headers: { "Retry-After": "5" } })],
       ["a 200 that is not a stream", () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })],
     ])("%s is a closed stream, and it is not reopened by itself", async (_name, refuse) => {
@@ -239,6 +240,32 @@ describe("walls view calls", () => {
       await vi.waitFor(() => expect(got).toEqual(["error:true"]));
       await new Promise((r) => setTimeout(r, 30));
       expect([got, fetchMock.mock.calls.length]).toEqual([["error:true"], 1]);
+    });
+
+    it("a handler that throws is reported and the stream carries on: later frames arrive, with no reopen", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const seen: number[] = [];
+      let first = true;
+      const close = wallsView.openRunStream("r1", {
+        frame: (f) => {
+          if (first) {
+            first = false;
+            throw new Error("boom");
+          }
+          seen.push(f.window_ms);
+        },
+        notice() {},
+        gap() {},
+        open() {},
+        error: () => seen.push(-1),
+      });
+      await vi.waitFor(() => expect(lives).toHaveLength(1));
+      lives[0].send(frameBlock("1") + frameBlock("2"));
+      await vi.waitFor(() => expect(seen).toEqual([1000]));
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      close();
+      log.mockRestore();
     });
 
     it("a network failure is a reconnect, not a closed stream", async () => {

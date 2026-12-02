@@ -53,6 +53,13 @@ describe("followRunEvents", () => {
     expect(headerOf(1, "Last-Event-ID")).toBe("2");
   });
 
+  it("reads CRLF and lone CR line endings, even when a CRLF is split across chunks", async () => {
+    fetchMock.mockResolvedValueOnce(stream(["id: 1\r\nevent: pulling\r\ndata: {}\r\n\r\n", "id: 2\revent: ready\rdata: {}\r", "\r", "id: 3\r\nevent: ended\r\n\r", "\n"]));
+    followRunEvents("r1", onEvent, 0);
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(3));
+    expect(onEvent.mock.calls.map((c) => c[0])).toEqual(["pulling", "ready", "ended"]);
+  });
+
   it("stops after the run's stream says it ended", async () => {
     fetchMock.mockResolvedValue(stream(["id: 1\nevent: ended\ndata: {}\n\n"], true));
     followRunEvents("r1", onEvent, 0);
