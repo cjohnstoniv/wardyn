@@ -68,22 +68,20 @@ func TestConformanceK8sKata(t *testing.T) {
 	if sb.EnforcedClass != types.CC3 || !sb.Machine.Complete() {
 		t.Fatalf("sandbox = %+v, want CC3 with a complete machine", sb)
 	}
-	run := func(script string) int {
-		t.Helper()
-		if _, err := sub.Exec(ctx, sb.Ref, []string{"sh", "-c", script}); err != nil {
-			t.Fatalf("Exec: %v", err)
-		}
-		code, err := sub.Wait(ctx, sb.Ref)
-		if err != nil {
-			t.Fatalf("Wait: %v", err)
-		}
-		return code
-	}
 	kataExecOutput(t, ctx, sub, sb.Ref)
-	if code := run(`[ "$(cat /proc/sys/kernel/osrelease)" != "` + strings.TrimSpace(string(hostKernel)) + `" ]`); code != 0 {
-		t.Fatalf("the guest runs the host's kernel %s (exit %d): the pod is not a VM", hostKernel, code)
+	// One Exec: the driver adds one agent exec container per sandbox, and refuses a second.
+	script := `[ "$(cat /proc/sys/kernel/osrelease)" != "` + strings.TrimSpace(string(hostKernel)) + `" ] || exit 89` + "\n" + apiServerProbeScript
+	if _, err := sub.Exec(ctx, sb.Ref, []string{"sh", "-c", script}); err != nil {
+		t.Fatalf("Exec: %v", err)
 	}
-	if code := run(apiServerProbeScript); code != 0 {
+	code, err := sub.Wait(ctx, sb.Ref)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	switch {
+	case code == 89:
+		t.Fatalf("the guest runs the host's kernel %s: the pod is not a VM", hostKernel)
+	case code != 0:
 		t.Fatalf("apiserver probe from the VM exited %d (93 = breach; 90-92 = could not run)", code)
 	}
 }
