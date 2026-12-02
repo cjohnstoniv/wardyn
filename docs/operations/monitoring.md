@@ -143,7 +143,12 @@ processors:
   the pin and the mirror).
 - Runs on local runners get the trace, the run span and these variables, but no call spans.
 - wardynd decodes each export from the sandbox and sends its own copy on. It refuses the whole export when a span is not in the run's trace.
-- It also refuses an export that breaks a limit: 2048 spans, 128 attributes, events or links per item, 16 KiB per string, values nested 4 deep, no byte values. An export whose `service.name` or scope name starts with `wardyn` is refused too.
+- It also refuses an export that breaks a limit: 2048 spans, 128 attributes, events or links per item, 16 KiB per string, values nested 4 deep, no byte values. An export whose `service.name` or scope name starts with `wardyn`, or whose `service.name` is the receiving replica's `otlp` sink `service_name` in any case, is refused too.
+- The check is per relay. Each replica compares an export only with its own `service_name`.
+- During a rename, with replicas configured differently, or where other Wardyn deployments and other producers share your collector, it does not stop an app using another emitter's name.
+- Set one `service_name` on every replica of a deployment, change it on all of them together, and keep it unique among the producers your collector routes by name.
+- Attribute data by context the app cannot write: the pipeline or endpoint that received it, the scope `wardynd` on Wardyn's own data, and `wardyn.evidence_source` and `wardyn.run_id` on a relayed resource.
+- `service.name` routes data; it does not prove who sent it. A `string_attribute` policy also matches span attributes, which the app writes, so it is no test of who sent a span.
 - Wardyn removes every attribute whose key starts with `wardyn.`, then sets `wardyn.run_id` and `wardyn.evidence_source=sandbox` on each resource. Read the run from those two: the app cannot set them. Everything else in a span is the app's own claim.
 - OTLP over HTTP with protobuf only, uncompressed. JSON and gRPC are refused.
 - The check refuses an export that holds a value registered as one of the run's secrets, and answers `503 otlp_export_unchecked` while it cannot check them all. It does not find a secret the app encoded or split.
