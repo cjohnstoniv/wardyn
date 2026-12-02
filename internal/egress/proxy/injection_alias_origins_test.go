@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 )
 
@@ -106,6 +108,14 @@ func TestConfig_AliasOriginsValidation(t *testing.T) {
 // A retained alias_origins entry, with no rule left to declare it, may not take a name another credential, door
 // or gate owns; a declaring rule's own alias is allowed. The cap counts parsed endpoints, not their spelling.
 func TestConfig_AliasOriginsOwnersAndCap(t *testing.T) {
+	// withOwners adds an Azure DevOps grant, two via_org routes, a git_pat host and a repository the git broker
+	// serves (git_grants is keyed by repository, so its owned host is github.com).
+	withOwners := func(c *Config) {
+		c.ADOGrant = &ADOGrantConfig{Hosts: []string{"ADO.corp.example"}}
+		c.ViaOrgRoutes = []ViaOrgRoute{{GrantID: uuid.New(), Host: "other-route.corp.example"}, {GrantID: uuid.New(), Host: "route.corp.example."}}
+		c.PATGrants = map[string]PATGrant{"gitlab.corp.example": {}}
+		c.GitGrants = map[string]uuid.UUID{"acme/widgets": uuid.New()}
+	}
 	retained := func(alias string, mut func(*Config)) error {
 		c := gatewayConfig(nil)
 		c.Injection, c.AliasOrigins = nil, map[string]string{alias: ahGW + ":443"}
@@ -119,10 +129,14 @@ func TestConfig_AliasOriginsOwnersAndCap(t *testing.T) {
 		mut   func(*Config)
 		want  string
 	}{
-		"kubectl door": {"k8s.corp.example", func(c *Config) { c.KubeAPI = &KubeAPIGrant{Host: "k8s.corp.example"} }, "the kubectl door's host"},
-		"GitHub door":  {"api.github.com", func(c *Config) { c.GitHubAPI = &GitHubAPIGrant{} }, "the GitHub CLI door's host"},
-		"Azure login":  {AzureLoginHost, func(c *Config) { c.AzureARM = &AzureARMGrant{} }, "the Azure CLI sign-in host"},
-		"Azure gate":   {"foundry.corp.example", func(c *Config) { c.AzureGates = []AzureGateConfig{{Host: "Foundry.corp.example."}} }, "azure_gates[0]'s host"},
+		"kubectl door":      {"k8s.corp.example", func(c *Config) { c.KubeAPI = &KubeAPIGrant{Host: "k8s.corp.example"} }, "the kubectl door's host"},
+		"GitHub door":       {"api.github.com", func(c *Config) { c.GitHubAPI = &GitHubAPIGrant{} }, "the GitHub CLI door's host"},
+		"Azure login":       {AzureLoginHost, func(c *Config) { c.AzureARM = &AzureARMGrant{} }, "the Azure CLI sign-in host"},
+		"Azure gate":        {"foundry.corp.example", func(c *Config) { c.AzureGates = []AzureGateConfig{{Host: "Foundry.corp.example."}} }, "azure_gates[0]'s host"},
+		"Azure DevOps host": {"ado.corp.example", withOwners, "an Azure DevOps grant's host"},
+		"via_org route":     {"route.corp.example", withOwners, "via_org_routes[1]'s host"},
+		"git broker":        {"github.com", withOwners, "the git broker's host"},
+		"pat_grants host":   {"gitlab.corp.example", withOwners, "a pat_grants host"},
 		"another injection's primary": {"other.corp.example", func(c *Config) {
 			c.Injection = []InjectionConfig{{InjectionRule: egress.InjectionRule{Host: "other.corp.example", Header: "Authorization", SecretName: "k"}}}
 		}, "injection[0]'s host"},
@@ -131,8 +145,10 @@ func TestConfig_AliasOriginsOwnersAndCap(t *testing.T) {
 			t.Errorf("%s: err = %v, want it refused as %s", name, err, tc.want)
 		}
 	}
-	if err := retained("free.corp.example", nil); err != nil {
-		t.Errorf("a retained alias no one else owns was refused: %v", err)
+	for _, mut := range []func(*Config){nil, withOwners} {
+		if err := retained("free.corp.example", mut); err != nil {
+			t.Errorf("a retained alias no one else owns was refused: %v", err)
+		}
 	}
 	declared := gatewayConfig(nil)
 	declared.AliasOrigins = map[string]string{ahAlias: ahGW + ":443"}

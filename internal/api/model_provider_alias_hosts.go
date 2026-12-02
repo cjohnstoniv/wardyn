@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -189,9 +190,14 @@ func aliasOriginsFor(origins, upstreams map[string]string) map[string]string {
 	var out map[string]string
 	for a, o := range origins {
 		host, port, _ := net.SplitHostPort(o)
-		if !slices.ContainsFunc(slices.Collect(maps.Values(upstreams)), func(raw string) bool { // the proxy's own test (httpsUpstreamAt)
+		want, werr := strconv.Atoi(port)
+		if werr != nil || !slices.ContainsFunc(slices.Collect(maps.Values(upstreams)), func(raw string) bool { // the proxy's own test (httpsUpstreamAt)
 			u, err := url.Parse(raw)
-			return err == nil && u.Scheme == "https" && hostEqual(u.Hostname(), host) && cmp.Or(u.Port(), "443") == port
+			if err != nil || u.Scheme != "https" || !hostEqual(u.Hostname(), host) {
+				return false
+			}
+			n, perr := strconv.Atoi(cmp.Or(u.Port(), "443")) // parsed, so ":0443" is 443 as the proxy reads it
+			return perr == nil && n == want
 		}) {
 			continue
 		}

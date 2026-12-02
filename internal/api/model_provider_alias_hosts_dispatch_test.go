@@ -183,7 +183,7 @@ func TestDispatch_AliasOriginsFollowTheUpstreams(t *testing.T) {
 			t.Errorf("%s: alias_origins = %v, want none: the proxy refuses an origin with no https upstream on its port", name, got)
 		}
 	}
-	for _, up := range []string{"https://" + adGW + ":443/v1", "https://" + strings.ToUpper(adGW) + "/v1"} {
+	for _, up := range []string{"https://" + adGW + ":443/v1", "https://" + strings.ToUpper(adGW) + "/v1", "https://" + adGW + ":0443/v1"} {
 		if got := aliasOriginsFor(d.aliasOrigins, map[string]string{"api.openai.com": "http://" + adGW + ":8080/v1", "openai": up}); got[adAlias] != adGW+":443" {
 			t.Errorf("upstream %s: alias_origins = %v, want the default-443 https upstream matched", up, got)
 		}

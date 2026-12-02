@@ -106,7 +106,7 @@ func (c *Config) validateAliasOrigins() error {
 // validateAliasOriginOwners refuses an alias_origins name that another credential, door or gate owns. An entry
 // kept after its grant was withheld has no rule left for the per-rule checks (the doors', the gates' and the
 // injector's one entry per name) to walk, yet its name still joins provider classification, routing-header
-// stripping and the endpoint's extra headers. A rule that declares the alias is held by those checks itself.
+// stripping and the endpoint's extra headers. Every entry is checked; a declared alias meets the same owners.
 func (c *Config) validateAliasOriginOwners() error {
 	owners := c.aliasNameOwners()
 	for _, a := range slices.Sorted(maps.Keys(c.AliasOrigins)) {
@@ -119,7 +119,9 @@ func (c *Config) validateAliasOriginOwners() error {
 
 // aliasNameOwners maps each host another credential, door or gate in the config owns to who owns it: each
 // injection rule's own host, the GitHub CLI, Azure CLI and kubectl doors' hosts, the hosts and gateways
-// aws_sigv4 re-signs for, each MCP server's host, each Azure gate host and each git grant's host.
+// aws_sigv4 re-signs for, each MCP server's host, each Azure gate host, each pat_grants host (keyed by host), the
+// Azure DevOps grant's hosts, each via_org route's host, and github.com for a run with git_grants (keyed by repo).
+// A resident mint's host is left out: it is an SSH signing destination, not an HTTPS one.
 func (c *Config) aliasNameOwners() map[string]string {
 	out := map[string]string{}
 	add := func(h, who string) {
@@ -159,8 +161,16 @@ func (c *Config) aliasNameOwners() map[string]string {
 	for _, h := range slices.Sorted(maps.Keys(c.PATGrants)) {
 		add(h, "a pat_grants host")
 	}
-	for _, h := range slices.Sorted(maps.Keys(c.GitGrants)) {
-		add(h, "a git_grants host")
+	if c.ADOGrant != nil {
+		for _, h := range c.ADOGrant.Hosts {
+			add(h, "an Azure DevOps grant's host")
+		}
+	}
+	for i, r := range c.ViaOrgRoutes {
+		add(r.Host, fmt.Sprintf("via_org_routes[%d]'s host", i))
+	}
+	if len(c.GitGrants) > 0 { // keyed by repository: the broker's one destination is github.com
+		add(githubHost, "the git broker's host")
 	}
 	return out
 }
