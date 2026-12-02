@@ -817,15 +817,16 @@ func TestCreateSandbox_DriveShapesTheAgentPod(t *testing.T) {
 	if volumeFor(pod2.Spec.Volumes, driveVolumeName) != nil || mountFor(pod2.Spec.Containers[0].VolumeMounts, driveVolumeName) != nil {
 		t.Errorf("drive-less pod carries a %q volume/mount: volumes=%v mounts=%v", driveVolumeName, pod2.Spec.Volumes, pod2.Spec.Containers[0].VolumeMounts)
 	}
-	if len(pod2.Spec.Volumes) != len(wantScratch) {
-		t.Errorf("drive-less pod volumes = %v, want exactly the %d scratch volumes (its spec carries a disk budget)", pod2.Spec.Volumes, len(wantScratch))
+	if len(pod2.Spec.Volumes) != 1+len(wantScratch) || volumeFor(pod2.Spec.Volumes, javaStateVolumeName) == nil {
+		t.Errorf("drive-less pod volumes = %v, want the Java state volume and exactly the %d scratch volumes (its spec carries a disk budget)", pod2.Spec.Volumes, len(wantScratch))
 	}
 	if pod2.Spec.SecurityContext != nil {
 		t.Errorf("drive-less pod securityContext = %+v, want nil (hardening on this substrate is container-level)", pod2.Spec.SecurityContext)
 	}
 
-	// And with NEITHER a drive NOR a disk budget, the pod is byte-identical to
-	// what this substrate produced before either existed: no volumes at all.
+	// And with NEITHER a drive NOR a disk budget, the pod carries only the Java
+	// trust state's emptyDir and its mount, which every agent pod has
+	// (javaStateVolume): nothing for the drive or the scratch space.
 	spec3 := testSandboxSpec()
 	spec3.Resources.DiskMiB = 0
 	sb3, err := d.CreateSandbox(context.Background(), spec3)
@@ -836,8 +837,8 @@ func TestCreateSandbox_DriveShapesTheAgentPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get agent pod (no drive, no disk budget): %v", err)
 	}
-	if len(pod3.Spec.Volumes) != 0 || len(pod3.Spec.Containers[0].VolumeMounts) != 0 {
-		t.Errorf("a pod with no drive and no disk budget carries volumes %v / mounts %v, want none", pod3.Spec.Volumes, pod3.Spec.Containers[0].VolumeMounts)
+	if v, m := pod3.Spec.Volumes, pod3.Spec.Containers[0].VolumeMounts; len(v) != 1 || v[0].Name != javaStateVolumeName || len(m) != 1 || m[0].Name != javaStateVolumeName {
+		t.Errorf("a pod with no drive and no disk budget carries volumes %v / mounts %v, want only the Java state volume and its mount", v, m)
 	}
 }
 

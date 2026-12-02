@@ -599,8 +599,8 @@ func TestExec_EphemeralContainerMountsTheDrive(t *testing.T) {
 	if got := mountFor(pod2.Spec.EphemeralContainers[0].VolumeMounts, driveVolumeName); got != nil {
 		t.Errorf("drive-less exec container mounts %q = %+v, want no drive at all", driveVolumeName, got)
 	}
-	if got := pod2.Spec.EphemeralContainers[0].VolumeMounts; len(got) != len(wantScratch) {
-		t.Errorf("drive-less exec container mounts = %v, want exactly the %d scratch mounts its disk budget adds", got, len(wantScratch))
+	if got := pod2.Spec.EphemeralContainers[0].VolumeMounts; len(got) != 1+len(wantScratch) || mountFor(got, javaStateVolumeName) == nil {
+		t.Errorf("drive-less exec container mounts = %v, want the Java state mount and exactly the %d scratch mounts its disk budget adds", got, len(wantScratch))
 	}
 }
 
