@@ -911,6 +911,7 @@ func TestClassesNoMCPSandboxKindsInRunnerMode(t *testing.T) {
 // server's id and not from the operator's labels; an id with no class leaves the label off.
 func TestMCPSandboxContainersCarryTheRunsClass(t *testing.T) {
 	f, d := newMCPRig(t)
+	f.info = infoWithRuntimes("runsc", "krun") // CC2 runs under gVisor, which the engine must have
 	spec := mcpTestSpec(0, types.CC2)
 	spec.Labels = map[string]string{labelConfinementClass: "CC1", "team": "x"}
 	if _, err := d.CreateMCPSandbox(context.Background(), spec); err != nil {

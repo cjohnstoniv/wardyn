@@ -182,7 +182,7 @@ func TestReplaceProxyNoServiceIsUnsupported(t *testing.T) {
 // is not one known to serve them: no Secret, no endpoint change, no pod delete. A config without inputs is not refused.
 func TestReplaceProxy_RunInputsImageCheckedBeforeAnyWrite(t *testing.T) {
 	ok := true
-	d, cs, dyn := keepRig(t, Config{AgentSandboxKeep: true, RunnerID: "runner-1", RunInputsProxyOK: func(string) bool { return ok }})
+	d, cs, dyn := keepRig(t, Config{AgentSandboxKeep: true, RunInputsProxyOK: func(string) bool { return ok }})
 	sb, err := d.CreateSandbox(context.Background(), keptSpec())
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)

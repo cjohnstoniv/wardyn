@@ -479,12 +479,14 @@ func TestSandboxConfirmed_VetsTheRunnersSensorReply(t *testing.T) {
 	} {
 		g := newGateRig(t, store.ProxyStartExpected, false)
 		g.sb.GuestSensor, g.sb.GuestSensorReason = tc.state, tc.reason
-		spec := runner.SandboxSpec{}
+		spec := runner.SandboxSpec{GateAgent: true} // the rig's sandbox is a held one
 		spec.ProxyConfig.GuestSensorToken = tc.token
 		done := make(chan bool, 1)
 		go func() {
-			done <- g.srv.sandboxConfirmed(context.Background(), g.createCtx, g.d.run, spec, &g.sb, g.start, dispatchParams{})
+			done <- g.srv.sandboxConfirmed(context.Background(), g.createCtx, g.d.run, spec, &g.sb, g.start, gateDrives)
 		}()
+		g.d.answered(t)
+		postLoaded(t, g.srv, g.d.run.ID, g.d.jti, fakeProxyConfigSHA256)
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):

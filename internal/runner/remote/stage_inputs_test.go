@@ -71,7 +71,8 @@ func TestStageInputs_SendsCountAndNoRunID(t *testing.T) {
 }
 
 // A create that asks for the inputs volume is refused on a runner that would drop the field, and goes to one that
-// advertises it; a create without inputs is never refused by this check.
+// advertises it; a create without inputs is never refused by this check. A runner that has reported no caps yet is
+// refused as offline before anything is sent, as every create is (its caps are never guessed).
 func TestCreateSandbox_InputBytesRefusedWithoutCaps(t *testing.T) {
 	withInputs := func(s *runner.SandboxSpec) { s.InputBytes = 1 << 20 }
 	for name, tc := range map[string]struct {
@@ -96,8 +97,12 @@ func TestCreateSandbox_InputBytesRefusedWithoutCaps(t *testing.T) {
 				}
 			}))
 			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), remote.StageInputsUnsupportedMsg) || len(calls.all()) != 0 {
-					t.Fatalf("create = %v after %d calls, want the upgrade sentence and none", err, len(calls.all()))
+				want := err != nil && strings.Contains(err.Error(), remote.StageInputsUnsupportedMsg)
+				if tc.caps == nil {
+					want = errors.Is(err, runner.ErrRunnerOffline)
+				}
+				if !want || len(calls.all()) != 0 {
+					t.Fatalf("create = %v after %d calls, want the upgrade sentence (the runner offline with no caps) and none", err, len(calls.all()))
 				}
 				return
 			}

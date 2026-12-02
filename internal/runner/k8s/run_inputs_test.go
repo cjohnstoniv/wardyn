@@ -11,11 +11,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
+
+// runnerModeConfig is cfg as a runner-mode driver boots: with the runner's id, arch, evidence store and hard deny.
+func runnerModeConfig(cfg Config) Config {
+	cfg.RunnerID, cfg.Arch = testRunnerID, "amd64"
+	cfg.Evidence = &memEvidence{m: map[uuid.UUID][]byte{}}
+	cfg.HardDeny = &HardDeny{Suffixes: []string{"svc", "cluster.local"}}
+	return cfg
+}
 
 func inputsSpec() runner.SandboxSpec {
 	spec := testSandboxSpec()
@@ -27,7 +36,7 @@ func inputsSpec() runner.SandboxSpec {
 // A run with inputs gets a Memory emptyDir sized to them plus the manifest's share, mounted in the main container;
 // any other run gets none.
 func TestPodSpec_InputsMemoryVolume(t *testing.T) {
-	d, cs := newTestDriver(t, Config{RunnerID: "r1", RunInputsProxyOK: func(string) bool { return true }})
+	d, cs := newTestDriver(t, Config{RunInputsProxyOK: func(string) bool { return true }})
 	installProxyIPReactor(t, cs, "10.244.0.21")
 	installAgentRunningReactor(t, cs)
 	sb, err := d.CreateSandbox(context.Background(), inputsSpec())
@@ -74,7 +83,7 @@ func TestExecStreamContainer_InputsDirMountedInMain(t *testing.T) {
 // exists, and starts the sidecar on that image. A run without inputs is never refused by it.
 func TestCreateSandbox_RunInputsRechecksImageAndUsesIt(t *testing.T) {
 	t.Run("the predicate false refuses before any pod", func(t *testing.T) {
-		d, cs := newTestDriver(t, Config{RunnerID: "r1", RunInputsProxyOK: func(string) bool { return false }})
+		d, cs := newTestDriver(t, Config{RunInputsProxyOK: func(string) bool { return false }})
 		cs.ClearActions()
 		_, err := d.CreateSandbox(context.Background(), inputsSpec())
 		if err == nil || !strings.Contains(err.Error(), "proxy image cannot serve run inputs") {
@@ -87,14 +96,14 @@ func TestCreateSandbox_RunInputsRechecksImageAndUsesIt(t *testing.T) {
 		}
 	})
 	t.Run("a runner with no predicate refuses", func(t *testing.T) {
-		d, _ := newTestDriver(t, Config{RunnerID: "r1"})
+		d, _ := newTestDriver(t, runnerModeConfig(Config{}))
 		if _, err := d.CreateSandbox(context.Background(), inputsSpec()); err == nil {
 			t.Fatal("a runner with no predicate took a run with inputs")
 		}
 	})
 	t.Run("the predicate true starts the sidecar on the checked image", func(t *testing.T) {
 		var checked []string
-		d, cs := newTestDriver(t, Config{RunnerID: "r1", ProxyImage: "ghcr.io/example/wardyn-proxy:1.2.3",
+		d, cs := newTestDriver(t, Config{ProxyImage: "ghcr.io/example/wardyn-proxy:1.2.3",
 			RunInputsProxyOK: func(img string) bool { checked = append(checked, img); return true }})
 		installProxyIPReactor(t, cs, "10.244.0.22")
 		installAgentRunningReactor(t, cs)
@@ -119,7 +128,7 @@ func TestCreateSandbox_RunInputsRechecksImageAndUsesIt(t *testing.T) {
 		}
 	})
 	t.Run("a run without inputs is never refused by it", func(t *testing.T) {
-		d, cs := newTestDriver(t, Config{RunnerID: "r1", RunInputsProxyOK: func(string) bool { return false }})
+		d, cs := newTestDriver(t, Config{RunInputsProxyOK: func(string) bool { return false }})
 		installProxyIPReactor(t, cs, "10.244.0.23")
 		installAgentRunningReactor(t, cs)
 		if _, err := d.CreateSandbox(context.Background(), testSandboxSpec()); err != nil {
