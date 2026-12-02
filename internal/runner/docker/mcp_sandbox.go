@@ -445,7 +445,7 @@ func (d *Driver) createMCPContainer(ctx context.Context, spec runner.MCPSandboxS
 		return "", err
 	}
 	proxyURL := "http://wardyn-mcp-proxy:" + strconv.Itoa(runner.ProxyListenPort)
-	env := slices.Concat(envSlice(spec.Env), envSlice(spec.SecretEnv), envSlice(d.withRunnerTrustedCA(spec.PlatformEnv)), []string{
+	env := slices.Concat(envSlice(spec.Env), envSlice(spec.SecretEnv), envSlice(withoutJavaTrust(d.withRunnerTrustedCA(spec.PlatformEnv))), []string{
 		"HTTP_PROXY=" + proxyURL, "HTTPS_PROXY=" + proxyURL, "http_proxy=" + proxyURL, "https_proxy=" + proxyURL,
 		"NO_PROXY=wardyn-mcp-proxy,localhost,127.0.0.1,::1", "no_proxy=wardyn-mcp-proxy,localhost,127.0.0.1,::1",
 	})
@@ -787,4 +787,13 @@ func (d *Driver) refuseMCPRef(ctx context.Context, ref string) error {
 		return errMCPNoShell
 	}
 	return nil
+}
+
+// withoutJavaTrust returns env without the Java trust store variables: an MCP sandbox runs no Wardyn shell that would
+// export them, and its platform env is a closed list.
+func withoutJavaTrust(env map[string]string) map[string]string {
+	out := maps.Clone(env)
+	delete(out, runner.JavaTrustEnv)
+	delete(out, runner.JavaTrustSumsEnv)
+	return out
 }

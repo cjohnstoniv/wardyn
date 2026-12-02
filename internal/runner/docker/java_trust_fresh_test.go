@@ -259,3 +259,68 @@ func TestMoveImport_HonoursJavaTrustOffMarker(t *testing.T) {
 		}
 	}
 }
+
+// TestCreateSandbox_ExecLessAdvertisesNoJavaBuilder: an exec-less runtime (krun) runs the task as the container's
+// main process and never the idle script, so no builder is advertised there (the exporters would wait 15 s for a
+// store nothing builds); an exec runtime on the same spec still advertises one.
+func TestCreateSandbox_ExecLessAdvertisesNoJavaBuilder(t *testing.T) {
+	for _, runtime := range []string{"krun", "exec"} {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		spec := testSpec()
+		if runtime == "krun" {
+			f.info = infoWithRuntimes("krun") // CC3 via krun: exec-less, the agent is deferred
+			spec.ConfinementClass = types.CC3
+		}
+		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev"})
+		spec.Env = map[string]string{runner.JavaTrustEnv: "p12", "FOO": "bar"}
+		sb, err := d.CreateSandbox(context.Background(), spec)
+		if err != nil {
+			t.Fatalf("%s: %v", runtime, err)
+		}
+		var env []string
+		if runtime == "krun" {
+			d.mu.Lock()
+			p := d.pending[sb.Ref]
+			d.mu.Unlock()
+			if p == nil {
+				t.Fatalf("krun: no deferred agent for %s", sb.Ref)
+			}
+			env = p.cfg.Env
+		} else {
+			env = f.containers[sb.Ref].cfg.Env
+		}
+		if v, ok := envValue(env, runner.JavaTrustEnv); !ok || v != "p12" {
+			t.Errorf("%s: the store variable is %q, %v; want it kept", runtime, v, ok)
+		}
+		if v, has := envValue(env, runner.JavaIdleEnv); has != (runtime != "krun") || has && v != "script" {
+			t.Errorf("%s: idle marker %q, present %v", runtime, v, has)
+		}
+	}
+}
+
+// TestCreateMCPSandbox_CarriesNoJavaTrustVars: an MCP sandbox's platform env is a closed list, so the Java store
+// variables the runner's own CA would add stay out of it, while the CA trust variables it always had remain.
+func TestCreateMCPSandbox_CarriesNoJavaTrustVars(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	f.images["wardyn-proxy:dev"] = true
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", TrustedCAPEM: javaTestPEM(t, "runner")})
+	spec := mcpTestSpec(0, types.CC1)
+	spec.PlatformEnv = map[string]string{"WARDYN_MCP_LAUNCH_JSON": `{"command":"files-server"}`, "WARDYN_MITM_CA_PEM": javaTestPEM(t, "run")}
+	if _, err := d.CreateMCPSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	env := f.containers[mcpContainerName(spec.ID.RunID, 0)].cfg.Env
+	if _, ok := envValue(env, "WARDYN_MITM_CA_PEM"); !ok {
+		t.Errorf("the CA trust variables are gone: %v", env)
+	}
+	for _, k := range []string{runner.JavaTrustEnv, runner.JavaTrustSumsEnv, runner.JavaIdleEnv, runner.JavaVolumeEnv, runner.JavaNoStateEnv} {
+		if v, has := envValue(env, k); has {
+			t.Errorf("%s=%q reached an MCP sandbox", k, v)
+		}
+	}
+	if len(spec.PlatformEnv) != 2 {
+		t.Errorf("the caller's PlatformEnv was changed: %v", spec.PlatformEnv)
+	}
+}

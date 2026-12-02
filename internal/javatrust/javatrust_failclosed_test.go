@@ -250,3 +250,22 @@ func TestShExport_StateSwappedToFifoAfterCheck(t *testing.T) {
 		})
 	}
 }
+
+// A state directory that exists and is ours but holds no state yet (the pending write failed, or a pod's volume is
+// still empty) is an ordinary "not ready", never an error: under set -e the exporter must not end its shell. The
+// texts in agent-run-lib.sh and attach-bashrc.sh are this one, so it is what agent-run --idle runs.
+func TestShExport_EmptyStateDirDoesNotEndTheShell(t *testing.T) {
+	for _, sh := range shells {
+		t.Run(sh, func(t *testing.T) {
+			j := filepath.Join(t.TempDir(), "j")
+			if err := os.MkdirAll(j, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD"}
+			out, errOut, code := run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s reached`, env)
+			if code != 0 || out != "reached" || errOut != "" {
+				t.Errorf("code %d out %q err %q, want the shell to carry on silently", code, out, errOut)
+			}
+		})
+	}
+}
