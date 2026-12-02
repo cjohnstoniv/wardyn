@@ -145,3 +145,77 @@ func TestMacJavaWorkDir(t *testing.T) {
 		})
 	})
 }
+
+// macJavaCheck reads and creates nothing: a missing path is "nothing to clean", and everything macJavaWorkDir refuses
+// (a linked or unsafe ancestor, agent as a link, another owner's agent directory) is refused here too.
+func TestMacJavaCheck(t *testing.T) {
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	t.Run("missing", func(t *testing.T) {
+		base := t.TempDir()
+		root := filepath.Join(base, "Library", "java-trust")
+		if ok, err := macJavaCheck(root, uid); ok || err != nil {
+			t.Errorf("missing: %v %v, want false, nil", ok, err)
+		}
+		if pathExists(filepath.Join(base, "Library")) {
+			t.Error("the check created a directory")
+		}
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := macJavaCheck(root, uid); ok || err != nil {
+			t.Errorf("no agent directory: %v %v, want false, nil", ok, err)
+		}
+		if pathExists(filepath.Join(root, "agent")) {
+			t.Error("the check created agent")
+		}
+	})
+	t.Run("present", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "java-trust")
+		if err := macJavaWorkDir(root, uid, gid); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := macJavaCheck(root, uid); !ok || err != nil {
+			t.Errorf("present: %v %v", ok, err)
+		}
+		if ok, err := macJavaCheck(root, uid+1); ok || !errors.Is(err, ErrUnsafeParent) {
+			t.Errorf("another owner's agent directory: %v %v, want ErrUnsafeParent", ok, err)
+		}
+	})
+	t.Run("aliased ancestor", func(t *testing.T) {
+		base := t.TempDir()
+		outside := filepath.Join(base, "outside")
+		if err := os.MkdirAll(filepath.Join(outside, "java-trust", "agent"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(base, "alias")); err != nil {
+			t.Fatal(err)
+		}
+		before := javaTreeState(t, outside)
+		if ok, err := macJavaCheck(filepath.Join(base, "alias", "java-trust"), uid); ok || !errors.Is(err, ErrUnsafeParent) {
+			t.Errorf("%v %v, want ErrUnsafeParent", ok, err)
+		}
+		for p, b := range before {
+			if a := javaTreeState(t, outside)[p]; a != b {
+				t.Errorf("%s changed", p)
+			}
+		}
+	})
+	t.Run("agent as a link", func(t *testing.T) {
+		base := t.TempDir()
+		root := filepath.Join(base, "java-trust")
+		if err := os.MkdirAll(filepath.Join(base, "outside"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(base, "outside"), filepath.Join(root, "agent")); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := macJavaCheck(root, uid); ok || err == nil {
+			t.Errorf("a link at agent: %v %v, want an error", ok, err)
+		}
+	})
+}
+
+func pathExists(p string) bool { _, err := os.Lstat(p); return err == nil }

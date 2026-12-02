@@ -1,0 +1,167 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build !windows
+
+package javatrust
+
+import (
+	"encoding/base64"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// grepShim puts a grep ahead of the real one on PATH that fails with status 2 (a verification error, as against 1,
+// "no match") when its arguments contain marker, and is the real grep otherwise.
+func grepShim(t *testing.T, env map[string]string, marker string) {
+	t.Helper()
+	real, err := exec.LookPath("grep")
+	if err != nil {
+		t.Skip("no grep")
+	}
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "grep"), "#!/bin/sh\ncase \" $* \" in *\""+marker+"\"*) exit 2;; esac\nexec "+real+" \"$@\"\n")
+	if err := os.Chmod(filepath.Join(dir, "grep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env["PATH"] = dir + ":" + os.Getenv("PATH")
+}
+
+// A verifier that errors (grep status 2) is not the same as one that finds nothing: the store is declined, in both
+// the fingerprint comparison and the key-entry scan, and nothing is published.
+func TestShBuild_VerifierErrorDeclines(t *testing.T) {
+	bundle := base64.StdEncoding.EncodeToString([]byte("p12"))
+	for _, sh := range shells {
+		for name, marker := range map[string]string{"fingerprint-comparison": "-Fxv", "key-entry-scan": "PrivateKeyEntry"} {
+			t.Run(sh+"/"+name, func(t *testing.T) {
+				b := newBuild(t)
+				grepShim(t, b.env, marker)
+				state, errOut := b.run(t, sh)
+				if state != "failed r1.c "+bundle || exists(filepath.Join(b.j, StoreName)) || strings.Count(errOut, "could not build the Java trust store") != 1 {
+					t.Errorf("state %q, store %v, stderr %q", state, exists(filepath.Join(b.j, StoreName)), errOut)
+				}
+			})
+		}
+		t.Run(sh+"/control-publishes", func(t *testing.T) {
+			b := newBuild(t)
+			grepShim(t, b.env, "no-such-argument-xyz")
+			if state, _ := b.run(t, sh); state != "ok r1.c "+bundle {
+				t.Errorf("state %q, want ok with a working grep", state)
+			}
+		})
+	}
+}
+
+// exportEnvAt runs ShExport against j with the run's usual env.
+func exportAt(t *testing.T, sh, j string, advertised bool) (out, errOut string, took time.Duration) {
+	t.Helper()
+	env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD"}
+	if advertised {
+		env["WARDYN_JAVA_IDLE"] = "script"
+	}
+	start := time.Now()
+	out, errOut, _ = run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)
+	return out, errOut, time.Since(start)
+}
+
+// A state file that is not a regular file (a FIFO would block a bare cat for ever) is never read, so the wait stays
+// bounded and nothing is exported; and a published state needs a readable regular store beside it.
+func TestShExport_NonRegularStateAndStore(t *testing.T) {
+	for _, sh := range shells {
+		t.Run(sh+"/fifo-state-not-advertised", func(t *testing.T) {
+			j := filepath.Join(t.TempDir(), "j")
+			if err := os.MkdirAll(j, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(j, "state"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(j, StoreName), "x")
+			if out, errOut, took := exportAt(t, sh, j, false); out != "" || errOut != "" || took > 3*time.Second {
+				t.Errorf("out %q err %q after %v", out, errOut, took)
+			}
+		})
+		t.Run(sh+"/fifo-state-advertised-stays-bounded", func(t *testing.T) {
+			if testing.Short() {
+				t.Skip("takes 15 s")
+			}
+			j := filepath.Join(t.TempDir(), "j")
+			if err := os.MkdirAll(j, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(j, "state"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, errOut, took := exportAt(t, sh, j, true)
+			if out != "" || strings.Count(errOut, "was not ready") != 1 || took < 14*time.Second || took > 18*time.Second {
+				t.Errorf("out %q err %q after %v, want one notice at the 15 s bound", out, errOut, took)
+			}
+		})
+		for name, mk := range map[string]func(t *testing.T, p string){
+			"store-absent": func(t *testing.T, p string) {},
+			"store-fifo": func(t *testing.T, p string) {
+				if err := syscall.Mkfifo(p, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"store-directory": func(t *testing.T, p string) {
+				if err := os.Mkdir(p, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"store-unreadable": func(t *testing.T, p string) {
+				if os.Getuid() == 0 {
+					t.Skip("root reads everything")
+				}
+				mustWrite(t, p, "x")
+				if err := os.Chmod(p, 0); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(sh+"/ok-state-with-"+name, func(t *testing.T) {
+				j := filepath.Join(t.TempDir(), "j")
+				mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+				mk(t, filepath.Join(j, StoreName))
+				if out, _, took := exportAt(t, sh, j, false); out != "" || took > 3*time.Second {
+					t.Errorf("exported %q after %v from an unusable store", out, took)
+				}
+			})
+		}
+	}
+}
+
+// With WARDYN_JAVA_NOSTATE the Docker driver says the state directory may outlive a start (a mount, a drive, an image
+// volume): the shells take no lock, read nothing, write nothing and remove nothing there, with or without a CA.
+func TestShPrepare_NoStateTouchesNothing(t *testing.T) {
+	for _, sh := range shells {
+		for _, withCA := range []bool{true, false} {
+			name := sh + "/no-ca"
+			if withCA {
+				name = sh + "/ca"
+			}
+			t.Run(name, func(t *testing.T) {
+				j := filepath.Join(t.TempDir(), "j")
+				mustWrite(t, filepath.Join(j, "state"), "ok other.c QUJD\n")
+				mustWrite(t, filepath.Join(j, StoreName), "another run's store")
+				if err := os.MkdirAll(filepath.Join(j, ".lock.other.c"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, filepath.Join(j, ".build.x", "t.p12"), "x")
+				before := snapshot(t, j)
+				env := prepEnv(withCA)
+				env["WARDYN_JAVA_NOSTATE"] = "1"
+				env["WARDYN_KEYTOOL"] = "/nonexistent/keytool"
+				_, _, _ = run(t, sh, "j="+j+"\n"+ShPrepare+ShBuild, env)
+				if d := diffSnap(before, snapshot(t, j)); len(d) != 0 {
+					t.Errorf("the directory changed: %v", d)
+				}
+			})
+		}
+	}
+}

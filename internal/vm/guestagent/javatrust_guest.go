@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"os/exec"
 	"syscall"
@@ -25,7 +26,15 @@ const (
 	// deployment turned the Java trust store off (runner.JavaTrustOffEnv; this package does not import runner).
 	javaTrustOffEnv = "WARDYN_SANDBOX_JAVA_TRUST"
 	// javaTrustBound is how long one Init's Java builder may take: three keytool steps of up to 15 s each, plus slack.
-	javaTrustBound = 40 * time.Second
+	// On macOS the java_home probe has its own javaHomeBound, so a whole Init's Java work is at most their sum.
+	javaTrustBound = 50 * time.Second
+	javaHomeBound  = 10 * time.Second
+
+	// The builder script's exit status: 0 published a store for this Init; javaExitDeclined is the normal outcome of
+	// a clean-only or declined start (no CA, switch off, no keytool, directory refused); anything else is a failure.
+	javaExitDeclined = 3
+	javaExitFailed   = 4
+	javaScriptTail   = "\ncase \"${st:-none}\" in ok) exit 0;; none) exit 3;; *) exit 4;; esac\n"
 )
 
 // javaTrustBoot is one Init's identity for the Java builder: 16 random bytes in hex (32 lower-case characters), so the
@@ -87,25 +96,40 @@ func javaTrustEnv(home, boot string, in map[string]string, certs []*x509.Certifi
 }
 
 // javaTrustCmd is one Java builder command (name and args): as the exec user (cred), in home, in its own session, with
-// the exact env it is given and a bound on its run.
+// the exact env it is given and a bound on its run. Cancelling it (the deadline, or the Init's request going away)
+// kills the whole process group, so no keytool and no watchdog of the script outlives it, and Run joins it.
 func javaTrustCmd(ctx context.Context, home string, cred *syscall.Credential, env []string, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: cred}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = env
 	return cmd
 }
 
-// runJavaTrust runs cmd through the seam, or itself when there is none. A failure is one fixed warning: no value, no
-// certificate and no env reaches the log.
+// javaWarn is the one fixed warning for a builder that failed. No option value, secret or certificate reaches a log.
+func javaWarn() {
+	slog.Warn("guest agent: the Java trust store was not built; JVM clients trust only the JDK's roots")
+}
+
+// runJavaTrust runs cmd through the seam, or itself when there is none, and says whether it published a store.
+// The normal outcomes that publish none (javaExitDeclined) are silent; any other failure warns once.
 func runJavaTrust(run func(*exec.Cmd) error, cmd *exec.Cmd) bool {
-	if run == nil {
-		run = (*exec.Cmd).Run
-	}
-	if err := run(cmd); err != nil {
-		slog.Warn("guest agent: the Java trust store was not built; JVM clients trust only the JDK's roots")
+	if err := runJavaQuiet(run, cmd); err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != javaExitDeclined {
+			javaWarn()
+		}
 		return false
 	}
 	return true
+}
+
+// runJavaQuiet runs cmd through the seam, or itself when there is none, and returns its error unreported.
+func runJavaQuiet(run func(*exec.Cmd) error, cmd *exec.Cmd) error {
+	if run == nil {
+		run = (*exec.Cmd).Run
+	}
+	return run(cmd)
 }

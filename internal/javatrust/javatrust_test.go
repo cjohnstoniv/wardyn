@@ -884,6 +884,7 @@ func TestShExport(t *testing.T) {
 			root := t.TempDir()
 			j := filepath.Join(root, "j")
 			mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+			mustWrite(t, filepath.Join(j, StoreName), "x")
 			env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD", "WARDYN_JAVA_IDLE": "script"}
 			text := strings.ReplaceAll(ShExport, LinuxDir, j)
 			out, _, _ := run(t, sh, text+text+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)

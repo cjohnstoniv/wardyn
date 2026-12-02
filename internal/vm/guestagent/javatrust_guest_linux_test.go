@@ -4,15 +4,20 @@
 package guestagent
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // javaSeam records each builder command and answers with err.
@@ -217,5 +222,115 @@ func TestLinuxInit_JavaTrustKeepsUnrelatedData(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(j2, f)); (err == nil) != want {
 			t.Errorf("%s present = %v, want %v", f, err == nil, want)
 		}
+	}
+}
+
+// javaLogs captures the warnings the agent logs while f runs.
+func javaLogs(t *testing.T, f func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	f()
+	return buf.String()
+}
+
+// javaExitError is the error a builder that exited with code gives.
+func javaExitError(t *testing.T, code int) error {
+	t.Helper()
+	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
+	if err == nil {
+		t.Fatalf("exit %d gave no error", code)
+	}
+	return err
+}
+
+// A failure warns once; the normal outcomes that publish none (no CA, switch off, no keytool, directory refused) are
+// silent; a no-CA Init through the real script is silent too.
+func TestLinuxInit_JavaTrustWarnsOnlyOnFailure(t *testing.T) {
+	const warning = "the Java trust store was not built"
+	in := Init{Env: map[string]string{runCAEnv: javaTestCA(t, "run")}}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"failure", errors.New("exit status 1"), 1},
+		{"execution failure exit 4", javaExitError(t, javaExitFailed), 1},
+		{"declined exit 3", javaExitError(t, javaExitDeclined), 0},
+		{"published", nil, 0},
+	} {
+		r := javaRig(t, &javaSeam{err: tc.err})
+		if got := strings.Count(javaLogs(t, func() { r.srv.buildJavaTrust(ctxT(t), in) }), warning); got != tc.want {
+			t.Errorf("%s: %d warnings, want %d", tc.name, got, tc.want)
+		}
+	}
+	// The real script: no CA, a CA with no keytool anywhere, the switch off. None warns.
+	for name, in := range map[string]Init{
+		"no CA":      {Env: map[string]string{"A": "1"}},
+		"switch off": {Env: map[string]string{runCAEnv: javaTestCA(t, "run"), javaTrustOffEnv: "off"}},
+		"no keytool": {Env: map[string]string{runCAEnv: javaTestCA(t, "run")}},
+	} {
+		r := javaRig(t, nil)
+		t.Setenv("PATH", "/nonexistent")
+		if got := javaLogs(t, func() { r.srv.buildJavaTrust(ctxT(t), in) }); strings.Contains(got, warning) {
+			t.Errorf("%s: warned: %s", name, got)
+		}
+	}
+}
+
+// Cancelling a builder (its deadline, or the Init's own context) kills the whole process group, so neither a keytool
+// nor the script's watchdog outlives it, and Run returns only after it is gone.
+func TestJavaTrustCmd_CancelKillsTheGroup(t *testing.T) {
+	for name, cancelIt := range map[string]func(context.CancelFunc){
+		"parent cancelled": func(c context.CancelFunc) { time.AfterFunc(300*time.Millisecond, c) },
+		"deadline":         func(context.CancelFunc) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pids := filepath.Join(t.TempDir(), "pids")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if name == "deadline" {
+				var c2 context.CancelFunc
+				ctx, c2 = context.WithTimeout(ctx, 300*time.Millisecond)
+				defer c2()
+			}
+			cancelIt(cancel)
+			script := `sleep 300 & echo $! >> "$1"; ( sleep 301 ) & echo $! >> "$1"; wait`
+			cmd := javaTrustCmd(ctx, t.TempDir(), nil, []string{"PATH=/usr/bin:/bin"}, "/bin/sh", "-c", script, "sh", pids)
+			start := time.Now()
+			if err := cmd.Run(); err == nil {
+				t.Fatal("a cancelled builder reported success")
+			}
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("Run returned after %v", took)
+			}
+			b, _ := os.ReadFile(pids)
+			fields := strings.Fields(string(b))
+			if len(fields) != 2 {
+				t.Fatalf("pids = %q", b)
+			}
+			for _, f := range fields {
+				pid, _ := strconv.Atoi(f)
+				var alive bool
+				for range 20 { // a killed child is reparented and reaped by init; allow a moment
+					alive = syscall.Kill(pid, 0) == nil
+					if !alive {
+						break
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+				if alive {
+					t.Errorf("process %d outlived its builder", pid)
+				}
+			}
+		})
+	}
+}
+
+func TestJavaTrustBound_CoversThreeKeytoolCalls(t *testing.T) {
+	if javaTrustBound < 3*15*time.Second {
+		t.Errorf("the builder's bound %v is under three 15-second keytool calls", javaTrustBound)
 	}
 }

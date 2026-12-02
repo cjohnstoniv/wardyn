@@ -1049,3 +1049,29 @@ func TestJavaTrust_SwitchOffLeavesEnvUntouched(t *testing.T) {
 		t.Errorf("exec: out %q err %q", out, errOut)
 	}
 }
+
+// A state file that is a FIFO would block a bare read for ever: the task reader (ExecCAWait's export) neither reads it
+// nor exports, with or without the idle advertisement bounding its wait, and a published state with no regular store
+// beside it exports nothing. The attach shell's reader is the same text (TestJavaTrustShellLockstep).
+func TestExecJavaTrust_NonRegularStateAndStore(t *testing.T) {
+	h := newHarness(t)
+	h.env["WARDYN_MITM_CA_P12"] = "B"
+	write(t, filepath.Join(h.dir, "mitm-ca.pem"), "x", 0o644)
+	write(t, filepath.Join(h.dir, "ca-bundle.pem"), "x", 0o644)
+	if err := os.MkdirAll(h.j, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(h.j, "state"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, took := h.execAfterCAWait(nil, `printf %s "$JAVA_TOOL_OPTIONS"`); out != "-Xmx1g" || took > 3*time.Second {
+		t.Errorf("a FIFO state: out %q after %v", out, took)
+	}
+	if err := os.Remove(filepath.Join(h.j, "state")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(h.j, "state"), "ok run1.c B\n", 0o644)
+	if out, _, took := h.execAfterCAWait(nil, `printf %s "$JAVA_TOOL_OPTIONS"`); out != "-Xmx1g" || took > 3*time.Second {
+		t.Errorf("an ok state with no store: out %q after %v", out, took)
+	}
+}

@@ -656,6 +656,7 @@ func javaDarwinServer(t *testing.T, answer func(cmd *exec.Cmd) error) (*Server, 
 		dirs = append(dirs, uid)
 		return nil
 	}
+	s.JavaDirCheck = func(string, uint32) (bool, error) { return true, nil }
 	s.JavaRun = func(cmd *exec.Cmd) error {
 		cmds = append(cmds, cmd)
 		if cmd.Path == "/usr/libexec/java_home" && cmd.Stdout != nil {
@@ -740,5 +741,38 @@ func TestMacJavaTrust_JavaHomeAsAgent(t *testing.T) {
 	last := (*cmds2)[len(*cmds2)-1]
 	if _, ok := javaEnvOf(last.Env, "WARDYN_MITM_CA_P12"); ok {
 		t.Error("the builder got a store with no JDK")
+	}
+}
+
+// A path the descriptor walk refuses, or cannot make, gets no access at all: the builder does not run. A clean-only
+// Init checks the existing directory without creating it, and runs the cleaner only where there is one.
+func TestMacJavaTrust_RefusedPathRunsNoBuilder(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		in       func(*testing.T) Init
+		workDir  error
+		check    func(root string, uid uint32) (bool, error)
+		wantCmds int
+		wantDirs int
+	}{
+		{"work directory refused", javaInitWithCA, errors.New("unsafe"), nil, 0, 1},
+		{"clean-only ancestor refused", func(*testing.T) Init { return Init{Env: map[string]string{"A": "1"}} }, nil,
+			func(string, uint32) (bool, error) { return false, ErrUnsafeParent }, 0, 0},
+		{"clean-only nothing there", func(*testing.T) Init { return Init{Env: map[string]string{"A": "1"}} }, nil,
+			func(string, uint32) (bool, error) { return false, nil }, 0, 0},
+		{"clean-only directory present", func(*testing.T) Init { return Init{Env: map[string]string{"A": "1"}} }, nil,
+			func(string, uint32) (bool, error) { return true, nil }, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, cmds, dirs := javaDarwinServer(t, nil)
+			s.JavaWorkDir = func(root string, uid, gid uint32) error { *dirs = append(*dirs, uid); return tc.workDir }
+			s.JavaDirCheck = tc.check
+			if w := postInit(h, tc.in(t)); w.Code != 200 {
+				t.Fatalf("init = %d %s", w.Code, w.Body)
+			}
+			if len(*cmds) != tc.wantCmds || len(*dirs) != tc.wantDirs {
+				t.Errorf("%d commands, %d work directory calls; want %d and %d", len(*cmds), len(*dirs), tc.wantCmds, tc.wantDirs)
+			}
+		})
 	}
 }

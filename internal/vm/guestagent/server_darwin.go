@@ -81,6 +81,8 @@ type Server struct {
 	JavaRun func(cmd *exec.Cmd) error
 	// JavaWorkDir makes the agent account's Java trust directory (macJavaWorkDir); nil is that function.
 	JavaWorkDir func(root string, uid, gid uint32) error
+	// JavaDirCheck checks it without creating it, for an Init that only cleans (macJavaCheck); nil is that function.
+	JavaDirCheck func(root string, uid uint32) (bool, error)
 	// BootScrub is this boot's scrub, which ran before the agent served; Init answers it once.
 	BootScrub *ScrubReport
 
@@ -294,16 +296,15 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 
 // buildJavaTrust runs the Java trust builder as the agent account on every Init: it removes what a previous start left
 // in its directory and, when the run carries a CA and the switch is on, builds this run's store from the JDK
-// java_home names. Root only makes the agent's directory, through descriptors (macJavaWorkDir), and nothing in the
-// agent's home. It reports the JAVA_TOOL_OPTIONS value to export when the store was published for this Init, and
-// never fails the Init.
+// java_home names. Root only makes or checks the agent's directory, through descriptors (macJavaWorkDir, macJavaCheck),
+// and nothing in the agent's home. A path the descriptor walk refuses, or cannot make, gets no access at all: no
+// builder runs. A clean-only Init checks the existing directory the same way, without creating anything, and skips the
+// builder when there is none. It reports the JAVA_TOOL_OPTIONS value to export when the store was published for this
+// Init, and never fails the Init.
 func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
-	warn := func() {
-		slog.Warn("guest agent: the Java trust store was not built; JVM clients trust only the JDK's roots")
-	}
 	boot, err := javaTrustBoot()
 	if err != nil {
-		warn()
+		javaWarn()
 		return "", false
 	}
 	var certs []*x509.Certificate
@@ -314,45 +315,59 @@ func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
 			}
 		}
 	}
-	keytool := ""
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	if s.Cred != nil {
+		uid, gid = s.Cred.Uid, s.Cred.Gid
+	}
 	if len(certs) > 0 {
-		uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
-		if s.Cred != nil {
-			uid, gid = s.Cred.Uid, s.Cred.Gid
-		}
 		mk := s.JavaWorkDir
 		if mk == nil {
 			mk = macJavaWorkDir
 		}
 		if err := mk(MacJavaRoot, uid, gid); err != nil {
 			slog.Warn("guest agent: the Java trust directory could not be prepared; JVM clients trust only the JDK's roots")
-			certs = nil
-		}
-	}
-	if len(certs) > 0 {
-		// Never /usr/bin/keytool: on macOS it is a stub that prompts to install Java.
-		env0, err := javaTrustEnv(s.Home, boot, in.Env, nil, "")
-		if err != nil {
-			warn()
 			return "", false
 		}
-		jctx, cancel := context.WithTimeout(ctx, javaTrustBound)
-		defer cancel()
+	} else {
+		check := s.JavaDirCheck
+		if check == nil {
+			check = macJavaCheck
+		}
+		present, err := check(MacJavaRoot, uid)
+		if err != nil {
+			slog.Warn("guest agent: the Java trust directory is not safe to clean; it is left alone")
+			return "", false
+		}
+		if !present {
+			return "", false
+		}
+	}
+	keytool := ""
+	if len(certs) > 0 {
+		// Never /usr/bin/keytool: on macOS it is a stub that prompts to install Java. A machine with no JDK is
+		// normal: the probe's failure is not reported, and the builder then only cleans.
+		env0, err := javaTrustEnv(s.Home, boot, in.Env, nil, "")
+		if err != nil {
+			javaWarn()
+			return "", false
+		}
+		jctx, cancel := context.WithTimeout(ctx, javaHomeBound)
 		cmd := javaTrustCmd(jctx, s.Home, s.Cred, env0, "/usr/libexec/java_home")
 		var out bytes.Buffer
 		cmd.Stdout = &out
-		if runJavaTrust(s.JavaRun, cmd) {
+		if runJavaQuiet(s.JavaRun, cmd) == nil {
 			if h := strings.TrimSpace(out.String()); h != "" {
 				keytool = h + "/bin/keytool"
 			}
 		}
+		cancel()
 		if keytool == "" {
 			certs = nil
 		}
 	}
 	env, err := javaTrustEnv(s.Home, boot, in.Env, certs, keytool)
 	if err != nil {
-		warn()
+		javaWarn()
 		return "", false
 	}
 	bctx, cancel := context.WithTimeout(ctx, javaTrustBound)

@@ -230,6 +230,8 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
 // WARDYN_JAVA_VOLUME=1), takes this start's lock (jown=1 for the one process whose mkdir wins), and only then removes
 // Wardyn's own names from $j: state, .state, truststore.p12, other .lock.*, and .build.* staging by wardyn_rmstage.
 // It never lists or removes anything it did not name: no wildcard over $j, no recursive removal, no link followed.
+// WARDYN_JAVA_NOSTATE (set by the Docker driver when $j may be a mount or image volume that outlives a start) makes it
+// touch nothing at $j: no lock, no read, no write, no removal.
 // $j is created only when a CA is present and nothing, not even a dangling link, is at the path.
 const ShPrepare = `jown=""; jok=""
 ` + ShIdent + `id="$wid"
@@ -245,6 +247,7 @@ if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdi
 if [ -L "$j" ]; then jok=""
 elif [ -d "$j" ] && { [ -O "$j" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; then jok=1
 fi
+if [ -n "${WARDYN_JAVA_NOSTATE:-}" ]; then jok=""; fi
 if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
   echo "wardyn: the Java trust directory is a link or not this user's, so this sandbox has no Java trust store; JVM clients trust only the JDK's own roots" >&2
 fi
@@ -289,9 +292,10 @@ wardyn_fpset() {
 wardyn_fps() {
   [ -s "$1" ] || return 1
   for f in $WARDYN_MITM_CA_SHA256; do grep -Fx "$f" "$2" >/dev/null 2>&1 || return 1; done
-  grep -Fxv -f "$2" "$1" >/dev/null 2>&1 && return 1
+  grep -Fxv -f "$2" "$1" >/dev/null 2>&1; [ "$?" = 1 ] || return 1
   return 0
 }
+wardyn_noentry() { grep -E 'PrivateKeyEntry|SecretKeyEntry' "$1" >/dev/null 2>&1; [ "$?" = 1 ]; }
 if [ -n "${jown:-}" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -d "$j" ]; then
   k="${WARDYN_KEYTOOL:-}"
   if [ -z "$k" ]; then
@@ -311,7 +315,7 @@ if [ -n "${jown:-}" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -d "$j" ]; then
       && wardyn_kt "$s/merge.out" -importkeystore -noprompt -srckeystore "$src" -srcstorepass changeit -destkeystore "$s/t.p12" -deststoretype PKCS12 -deststorepass changeit \
            -J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -J-Dkeystore.pkcs12.macAlgorithm=NONE \
       && wardyn_kt "$s/list.out" -list -v -keystore "$s/t.p12" -storetype PKCS12 -storepass wardyn-unused -J-Duser.language=en -J-Duser.country=US \
-      && ! grep -E 'PrivateKeyEntry|SecretKeyEntry' "$s/list.out" >/dev/null 2>&1 \
+      && wardyn_noentry "$s/list.out" \
       && wardyn_fpset "$s/list.out" > "$s/dst.fps" \
       && wardyn_fps "$s/src.fps" "$s/dst.fps" \
       && chmod 0644 "$s/t.p12" && mv -f "$s/t.p12" "$j/truststore.p12"; then st=ok; fi
@@ -335,6 +339,7 @@ const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
   *-Djavax.net.ssl.trustStore*) ;;
   *)
     wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+    wardyn_jrd() { if [ -f "$1" ] && [ ! -L "$1" ]; then cat "$1" 2>/dev/null || true; fi; return 0; }
 ` + ShIdent + `    wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
     case "${WARDYN_JAVA_IDLE:-}" in
     script) wardyn_jb=1;;
@@ -346,18 +351,23 @@ const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
     if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
     while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ]; do
       if { [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; } && ! wardyn_jok /tmp/wardyn-java; then break; fi
-      case "` + bq + `cat /tmp/wardyn-java/state 2>/dev/null` + bq + `" in
+      case "` + bq + `wardyn_jrd /tmp/wardyn-java/state` + bq + `" in
       "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;
       esac
       if sleep 0.2 2>/dev/null; then wardyn_jw=` + bq + `expr "$wardyn_jw" + 1` + bq + `; else sleep 1; wardyn_jw=` + bq + `expr "$wardyn_jw" + 5` + bq + `; fi
     done
     wardyn_js=""
     if wardyn_jok /tmp/wardyn-java && [ ! -L /tmp/wardyn-java/state ] && [ ! -L /tmp/wardyn-java/truststore.p12 ]; then
-      wardyn_js="` + bq + `cat /tmp/wardyn-java/state 2>/dev/null` + bq + `"
+      wardyn_js="` + bq + `wardyn_jrd /tmp/wardyn-java/state` + bq + `"
     elif [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; then wardyn_jb=""
     fi
     case "$wardyn_js" in
-    "ok $wardyn_jid $WARDYN_MITM_CA_P12") JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS;;
+    "ok $wardyn_jid $WARDYN_MITM_CA_P12")
+      if [ -f /tmp/wardyn-java/truststore.p12 ] && [ ! -L /tmp/wardyn-java/truststore.p12 ] && [ -r /tmp/wardyn-java/truststore.p12 ]; then
+        JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS
+      elif [ -n "$wardyn_jb" ]; then
+        echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
+      fi;;
     "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) ;;
     *) if [ -n "$wardyn_jb" ]; then echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2; fi;;
     esac;;

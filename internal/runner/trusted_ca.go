@@ -174,6 +174,11 @@ const JavaTrustSumsEnv = "WARDYN_MITM_CA_SHA256"
 // honour the server's setting without a protocol change.
 const JavaTrustOffEnv = "WARDYN_SANDBOX_JAVA_TRUST"
 
+// JavaNoStateEnv is set to "1" by the Docker driver when the Java state directory may sit on a mount or image volume
+// that outlives a container start. Every Wardyn shell then leaves that directory alone: no lock, read, write or
+// removal, whatever the image has there.
+const JavaNoStateEnv = "WARDYN_JAVA_NOSTATE"
+
 // JavaBootEnv is the start identity a VM guest hands its Java builder (a fresh nonce per Init). Only a guest sets it;
 // SetSandboxJavaTrust drops it from every container's env.
 const JavaBootEnv = "WARDYN_JAVA_BOOT"

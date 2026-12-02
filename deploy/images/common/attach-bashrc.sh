@@ -64,6 +64,7 @@ if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
   *-Djavax.net.ssl.trustStore*) ;;
   *)
     wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+    wardyn_jrd() { if [ -f "$1" ] && [ ! -L "$1" ]; then cat "$1" 2>/dev/null || true; fi; return 0; }
 wid="${WARDYN_JAVA_BOOT:-c}"
 case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
 if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
@@ -78,24 +79,29 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
     if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
     while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ]; do
       if { [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; } && ! wardyn_jok /tmp/wardyn-java; then break; fi
-      case "`cat /tmp/wardyn-java/state 2>/dev/null`" in
+      case "`wardyn_jrd /tmp/wardyn-java/state`" in
       "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;
       esac
       if sleep 0.2 2>/dev/null; then wardyn_jw=`expr "$wardyn_jw" + 1`; else sleep 1; wardyn_jw=`expr "$wardyn_jw" + 5`; fi
     done
     wardyn_js=""
     if wardyn_jok /tmp/wardyn-java && [ ! -L /tmp/wardyn-java/state ] && [ ! -L /tmp/wardyn-java/truststore.p12 ]; then
-      wardyn_js="`cat /tmp/wardyn-java/state 2>/dev/null`"
+      wardyn_js="`wardyn_jrd /tmp/wardyn-java/state`"
     elif [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; then wardyn_jb=""
     fi
     case "$wardyn_js" in
-    "ok $wardyn_jid $WARDYN_MITM_CA_P12") JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS;;
+    "ok $wardyn_jid $WARDYN_MITM_CA_P12")
+      if [ -f /tmp/wardyn-java/truststore.p12 ] && [ ! -L /tmp/wardyn-java/truststore.p12 ] && [ -r /tmp/wardyn-java/truststore.p12 ]; then
+        JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS
+      elif [ -n "$wardyn_jb" ]; then
+        echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
+      fi;;
     "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) ;;
     *) if [ -n "$wardyn_jb" ]; then echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2; fi;;
     esac;;
   esac
 fi
-unset -f wardyn_jok 2>/dev/null
+unset -f wardyn_jok wardyn_jrd 2>/dev/null
 unset wid wardyn_jid wardyn_jw wardyn_jb wardyn_ar wardyn_js
 
 # Per-image attach hint, when the image ships one. An image whose box is not a

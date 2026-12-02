@@ -270,7 +270,7 @@ func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
 	}
 	boot, err := javaTrustBoot()
 	if err != nil {
-		slog.Warn("guest agent: the Java trust store was not built; JVM clients trust only the JDK's roots")
+		javaWarn()
 		return "", false
 	}
 	var certs []*x509.Certificate
@@ -279,12 +279,12 @@ func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
 	}
 	env, err := javaTrustEnv(s.Home, boot, in.Env, certs, "")
 	if err != nil {
-		slog.Warn("guest agent: the Java trust store was not built; JVM clients trust only the JDK's roots")
+		javaWarn()
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(ctx, javaTrustBound)
 	defer cancel()
-	script := "j=" + s.CADir + "-java\n" + javatrust.ShPrepare + javatrust.ShBuild + "\n[ \"${st:-none}\" = ok ]\n"
+	script := "j=" + s.CADir + "-java\n" + javatrust.ShPrepare + javatrust.ShBuild + javaScriptTail
 	if !runJavaTrust(s.JavaRun, javaTrustCmd(ctx, s.Home, s.Cred, env, "/bin/sh", "-c", script)) || len(certs) == 0 {
 		return "", false
 	}

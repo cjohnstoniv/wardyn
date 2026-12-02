@@ -63,10 +63,10 @@ func TestJavaTrustFreshTmp(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(old) })
 			f := newFakeDocker()
 			f.images["busybox:latest"] = true
-			spec := javaSpec(map[string]string{runner.JavaTrustEnv: "p12", runner.JavaTrustSumsEnv: "fp", "FOO": "bar"})
+			spec := javaSpec(map[string]string{"WARDYN_MITM_CA_PEM": "pem", runner.JavaTrustEnv: "p12", runner.JavaTrustSumsEnv: "fp", "FOO": "bar"})
 			setup(f, &spec)
 			env := newTestDriver(f).javaTrustFreshTmp(ctx, spec)
-			if env[runner.JavaTrustOffEnv] != "off" || env[runner.JavaTrustEnv] != "" || env["FOO"] != "bar" {
+			if env[runner.JavaTrustOffEnv] != "off" || env[runner.JavaNoStateEnv] != "1" || env[runner.JavaTrustEnv] != "" || env["FOO"] != "bar" {
 				t.Errorf("env = %v, want the off marker, no store and the rest kept", env)
 			}
 			if _, set := spec.Env[runner.JavaTrustOffEnv]; set || spec.Env[runner.JavaTrustEnv] == "" {
@@ -82,12 +82,34 @@ func TestJavaTrustFreshTmp(t *testing.T) {
 			f := newFakeDocker()
 			f.images["busybox:latest"] = true
 			f.imageVolumes = map[string][]string{"busybox:latest": vols}
-			env := newTestDriver(f).javaTrustFreshTmp(ctx, javaSpec(map[string]string{runner.JavaTrustEnv: "p12"}))
+			env := newTestDriver(f).javaTrustFreshTmp(ctx, javaSpec(map[string]string{"WARDYN_MITM_CA_PEM": "pem", runner.JavaTrustEnv: "p12"}))
 			if _, set := env[runner.JavaTrustOffEnv]; set || env[runner.JavaTrustEnv] != "p12" {
 				t.Errorf("env = %v, want it as it was", env)
 			}
 		})
 	}
+	t.Run("no CA at all makes no inspect and no marker", func(t *testing.T) {
+		f := newFakeDocker() // the image is absent: an inspect would fail
+		env := newTestDriver(f).javaTrustFreshTmp(ctx, javaSpec(map[string]string{"FOO": "bar"}))
+		if len(env) != 1 || env["FOO"] != "bar" {
+			t.Errorf("env = %v, want it as it was", env)
+		}
+	})
+	t.Run("a mount there is left alone even with no CA", func(t *testing.T) {
+		f := newFakeDocker()
+		spec := javaSpec(map[string]string{"FOO": "bar"})
+		spec.Mounts = []runner.Mount{{Source: "/h", Target: "/tmp/wardyn-java"}}
+		if env := newTestDriver(f).javaTrustFreshTmp(ctx, spec); env[runner.JavaNoStateEnv] != "1" {
+			t.Errorf("env = %v, want the no-state marker", env)
+		}
+	})
+	t.Run("a runner bundle alone counts as a CA", func(t *testing.T) {
+		f := newFakeDocker() // the image is absent: the inspect fails, which is a hit
+		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", TrustedCAPEM: "runner-ca-pem"})
+		if env := d.javaTrustFreshTmp(ctx, javaSpec(map[string]string{"FOO": "bar"})); env[runner.JavaTrustOffEnv] != "off" {
+			t.Errorf("env = %v, want the off marker", env)
+		}
+	})
 	t.Run("already off makes no inspect", func(t *testing.T) {
 		f := newFakeDocker() // the image is absent: an inspect would fail
 		env := newTestDriver(f).javaTrustFreshTmp(ctx, javaSpec(map[string]string{runner.JavaTrustOffEnv: "off"}))
