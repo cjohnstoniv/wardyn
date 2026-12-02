@@ -165,3 +165,88 @@ func TestShPrepare_NoStateTouchesNothing(t *testing.T) {
 		}
 	}
 }
+
+// swapShim puts a wrapper named name ahead of the real tool on dir: the first time it runs it replaces the state
+// file with a FIFO (what a check-then-swap does between the type check and the read), then runs the real tool.
+func swapShim(t *testing.T, dir, name, state string) {
+	t.Helper()
+	real, err := exec.LookPath(name)
+	if err != nil {
+		t.Skip("no " + name)
+	}
+	mustWrite(t, filepath.Join(dir, name), "#!/bin/sh\nif [ -f '"+state+"' ] && [ ! -L '"+state+"' ]; then rm -f '"+state+"'; mkfifo '"+state+"'; fi\nexec "+real+" \"$@\"\n")
+	if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pathWithout is a directory of links to every tool on PATH except skip, so a shell run with only that directory
+// on PATH behaves as a system that lacks the tool.
+func pathWithout(t *testing.T, skip string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		ents, _ := os.ReadDir(d)
+		for _, e := range ents {
+			if e.Name() == skip {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(dir, e.Name())); err == nil {
+				continue
+			}
+			_ = os.Symlink(filepath.Join(d, e.Name()), filepath.Join(dir, e.Name()))
+		}
+	}
+	return dir
+}
+
+// The type check is not time-bounded on its own: a state file swapped for a FIFO after the check would block a bare
+// cat for ever. The read is therefore bounded too: timeout 2 cat where timeout exists, else a non-blocking dd.
+func TestShExport_StateSwappedToFifoAfterCheck(t *testing.T) {
+	setup := func(t *testing.T) (j string) {
+		j = filepath.Join(t.TempDir(), "j")
+		mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+		mustWrite(t, filepath.Join(j, StoreName), "store")
+		return j
+	}
+	runAt := func(t *testing.T, sh, j, path string) (string, string, time.Duration) {
+		env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD", "PATH": path}
+		start := time.Now()
+		out, errOut, _ := run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)
+		return out, errOut, time.Since(start)
+	}
+	for _, sh := range shells {
+		t.Run(sh+"/timeout-bounds-the-read", func(t *testing.T) {
+			j := setup(t)
+			dir := t.TempDir()
+			swapShim(t, dir, "timeout", filepath.Join(j, "state"))
+			out, errOut, took := runAt(t, sh, j, dir+":"+os.Getenv("PATH"))
+			if fi, err := os.Lstat(filepath.Join(j, "state")); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+				t.Fatalf("the shim did not swap the state for a FIFO: %v", err)
+			}
+			if out != "" || errOut != "" || took < 1800*time.Millisecond || took > 5*time.Second {
+				t.Errorf("out %q err %q after %v, want nothing exported once timeout 2 gave up", out, errOut, took)
+			}
+		})
+		t.Run(sh+"/nonblocking-dd-without-timeout", func(t *testing.T) {
+			farm := pathWithout(t, "timeout")
+			if _, err := os.Lstat(filepath.Join(farm, "dd")); err != nil {
+				t.Skip("no dd")
+			}
+			j := setup(t)
+			// Control: a regular state is still read through the dd path.
+			if out, errOut, _ := runAt(t, sh, j, farm); out != Option(filepath.Join(j, StoreName)) || errOut != "" {
+				t.Skipf("this dd has no iflag=nonblock (out %q err %q)", out, errOut)
+			}
+			_ = os.Remove(filepath.Join(farm, "dd"))
+			swapShim(t, farm, "dd", filepath.Join(j, "state"))
+			out, errOut, took := runAt(t, sh, j, farm)
+			if fi, err := os.Lstat(filepath.Join(j, "state")); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+				t.Fatalf("the shim did not swap the state for a FIFO: %v", err)
+			}
+			if out != "" || errOut != "" || took > 1500*time.Millisecond {
+				t.Errorf("out %q err %q after %v, want an immediate empty read", out, errOut, took)
+			}
+		})
+	}
+}

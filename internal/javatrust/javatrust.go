@@ -339,7 +339,15 @@ const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
   *-Djavax.net.ssl.trustStore*) ;;
   *)
     wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
-    wardyn_jrd() { if [ -f "$1" ] && [ ! -L "$1" ]; then cat "$1" 2>/dev/null || true; fi; return 0; }
+    wardyn_jrd() {
+      if [ -f "$1" ] && [ ! -L "$1" ]; then
+        if command -v timeout >/dev/null 2>&1; then timeout 2 cat "$1" 2>/dev/null || true
+        elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then dd if="$1" iflag=nonblock bs=65536 2>/dev/null || true
+        else cat "$1" 2>/dev/null || true
+        fi
+      fi
+      return 0
+    }
 ` + ShIdent + `    wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
     case "${WARDYN_JAVA_IDLE:-}" in
     script) wardyn_jb=1;;
