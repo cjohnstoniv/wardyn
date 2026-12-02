@@ -28,7 +28,9 @@ export function carryStarted(from: string, to: string): void {
   for (const [key, value] of [...started]) {
     if (!key.startsWith(prefix)) continue;
     started.delete(key);
-    started.set(keyOf(to, key.slice(prefix.length)), value);
+    // A new template's draft that a save gave an id goes on under that id: the session that takes over is opened on it.
+    const id = key.slice(prefix.length);
+    started.set(keyOf(to, id === UNSAVED_TEMPLATE && value.id ? value.id : id), value);
   }
 }
 

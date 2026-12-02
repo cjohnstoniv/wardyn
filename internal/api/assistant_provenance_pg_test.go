@@ -586,8 +586,9 @@ func TestPG_AssistantProvenanceEquality(t *testing.T) {
 }
 
 // A new template saved twice from one compose session: the create moves the session its header named onto the
-// template it made, so the update that follows is marked with that session by its header. Another of the person's
-// sessions on a new template claims no update, and a session the server found without the header is not moved.
+// template it made, so the update that follows is marked with that session by its header, as it is with the session
+// that takes over on that template (Try again). Another of the person's sessions, on a new template or another
+// template, claims no update, and a session the server found without the header is not moved.
 func TestPG_AssistantProvenanceNewTemplateSavedTwice(t *testing.T) {
 	f := &draftFixture{presetFixture: newPresetFixture(t)}
 	person := func(t *testing.T) (string, *http.Cookie) {
@@ -640,6 +641,22 @@ func TestPG_AssistantProvenanceNewTemplateSavedTwice(t *testing.T) {
 		if got := keyOf(t, p, other); got != "" {
 			t.Errorf("the other session's target key = %q, want none", got)
 		}
+	})
+	// Try again after the first save opens the session that takes over on the template that save made: the update
+	// names that session's own id. A session on another template names nothing (a new one: the subtest above).
+	t.Run("the-session-that-takes-over-on-the-made-template", func(t *testing.T) {
+		p, c := person(t)
+		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
+		id, _ := create(t, c, sess.String())
+		next := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate, key: id})
+		draftWant(t, draftSaved{audit: update(t, c, next.String(), id)}, next, draftedByHeader)
+	})
+	t.Run("a-session-on-another-template-names-nothing", func(t *testing.T) {
+		p, c := person(t)
+		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
+		id, _ := create(t, c, sess.String())
+		elsewhere := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate, key: uuid.NewString()})
+		draftWant(t, draftSaved{audit: update(t, c, elsewhere.String(), id)}, uuid.Nil, "")
 	})
 	t.Run("a-session-found-without-the-header-is-not-moved", func(t *testing.T) {
 		p, c := person(t)

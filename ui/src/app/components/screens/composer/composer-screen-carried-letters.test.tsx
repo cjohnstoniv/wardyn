@@ -18,6 +18,8 @@ import { ComposerScreen } from "./composer-screen";
 import { checksKept, noteChange, setChecked } from "./editor/checked-edits";
 import { editsKept, editsReleased, hasLine, postEdit, resetEdits } from "./editor/edit-queue";
 import { sectionLabel } from "./editor/part-card";
+import { keepStarted, startedFor, UNSAVED_TEMPLATE } from "./editor/stored-base";
+import { templatesApi } from "../templates/templates-api";
 
 class FakeSource {
   static all: FakeSource[] = [];
@@ -143,18 +145,18 @@ describe("a chat carried into a new session", () => {
   });
 
   it("keeps nothing for the sessions a chain of Try agains took over, while a post still out for one stays refused", async () => {
-    for (const id of ["s-t1", "s-t2", "s-t3", "s-t4"]) create.mockResolvedValueOnce(session(id));
+    for (const id of ["s-nt1", "s-nt2", "s-t3", "s-t4"]) create.mockResolvedValueOnce(session(id));
     let refuse: (e: unknown) => void = () => undefined;
     show();
     await userEvent.click(await screen.findByRole("button", { name: T.START }));
     await screen.findByTestId("composer-starting");
     await push(ev("state", { state: "ready" }));
-    act(() => noteChange("s-t1", "name"));
+    act(() => noteChange("s-nt1", "name"));
     await retry();
     await push(ev("state", { state: "ready" }));
-    act(() => noteChange("s-t2", "name"));
+    act(() => noteChange("s-nt2", "name"));
     edits.mockImplementationOnce(() => new Promise((_, no) => (refuse = no)));
-    postEdit("s-t2", { name: "x" }, new Map([["name", '"x"']]));
+    postEdit("s-nt2", { name: "x" }, new Map([["name", '"x"']]));
     await retry();
     await push(ev("state", { state: "ready" }));
     act(() => noteChange("s-t3", "name"));
@@ -163,11 +165,11 @@ describe("a chat carried into a new session", () => {
     const box = await screen.findByRole("textbox", { name: T.CHAT_PLACEHOLDER });
 
     // Before leaving the screen: only the post still out for s-t2 keeps a mark, and it still reads as over.
-    for (const id of ["s-t1", "s-t2", "s-t3"]) expect(checksKept(id)).toBe(false);
-    expect(editsReleased("s-t1")).toBe(false);
+    for (const id of ["s-nt1", "s-nt2", "s-t3"]) expect(checksKept(id)).toBe(false);
+    expect(editsReleased("s-nt1")).toBe(false);
     expect(editsReleased("s-t3")).toBe(false);
-    expect(editsReleased("s-t2")).toBe(true);
-    for (const id of ["s-t1", "s-t2", "s-t3"]) expect(hasLine(id)).toBe(false);
+    expect(editsReleased("s-nt2")).toBe(true);
+    for (const id of ["s-nt1", "s-nt2", "s-t3"]) expect(hasLine(id)).toBe(false);
     // Beside s-t2's mark, only the session on screen may keep a line (its editor watches it).
     const current = hasLine("s-t4") ? 1 : 0;
     expect(editsKept()).toBe(1 + current);
@@ -176,11 +178,32 @@ describe("a chat carried into a new session", () => {
       refuse(new HttpError(409, "gone", "assistant_session_not_found"));
       await new Promise((done) => setTimeout(done, 0));
     });
-    expect(editsReleased("s-t2")).toBe(false);
+    expect(editsReleased("s-nt2")).toBe(false);
     expect(editsKept()).toBe(current);
     expect(edits).toHaveBeenCalledTimes(1);
     expect(box).toBeEnabled();
     expect(end).not.toHaveBeenCalledWith("s-t4");
     expect(screen.queryByText(T.ENDED)).toBeNull();
+  });
+});
+
+describe("a new template's draft carried into a new session", () => {
+  it.each([
+    ["once saved, opens the next session on the template its save made", "t9", { kind: "template", id: "t9" }],
+    ["before any save, opens the next session on a new template", null, { kind: "template" }],
+  ] as const)("%s", async (_name, saved, want) => {
+    vi.spyOn(templatesApi, "list").mockResolvedValue({ templates: [], publish: {} } as never);
+    create.mockResolvedValueOnce(session("s-nt1")).mockResolvedValueOnce(session("s-nt2"));
+    show("/compose?kind=template");
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }));
+    // What the draft's save keeps once the server answered: the id it made and its revision.
+    if (saved) keepStarted("s-nt1", UNSAVED_TEMPLATE, { revision: 1, base: { scope: "person" }, id: saved });
+    await retry();
+    expect(preview).toHaveBeenLastCalledWith("compose", want);
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ target: want, expected_previous: "s-nt1" }));
+    // The next session starts from the revision the save made, under the template's id.
+    if (saved) expect(startedFor("s-nt2", saved)?.revision).toBe(1);
   });
 });
