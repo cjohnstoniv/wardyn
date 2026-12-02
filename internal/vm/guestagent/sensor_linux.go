@@ -256,7 +256,8 @@ func (sp *sensorProcs) probe(run, probe string, seenBy time.Time, deliver time.D
 // so the control audit gets no duplicate. The wait has two budgets in one loop. Until the export holds the probe it
 // ends at seenBy, and a probe still running then is cancelled (exec.CommandContext kills and reaps it). The loop that
 // finds the probe in the export moves the end to the later of seenBy and now+deliver, so a probe seen late still
-// gets its delivery window. ctx and the sensor's exit (exited) end the wait at once. Once the export has held the
+// gets its delivery window, but never past seenBy+deliver: a stall that delays the look cannot start a fresh wait
+// beyond that bound. ctx and the sensor's exit (exited) end the wait at once. Once the export has held the
 // probe, the answer is never probe_not_seen, even if the export has since rotated. It returns as probe does.
 func probeUntil(ctx context.Context, run, probe string, seenBy time.Time, deliver time.Duration, exited <-chan struct{}, runProbe func(context.Context)) string {
 	ctx, cancel := context.WithCancel(ctx)
@@ -270,7 +271,7 @@ func probeUntil(ctx context.Context, run, probe string, seenBy time.Time, delive
 	}()
 	probeCtx, probeCancel := context.WithDeadline(ctx, seenBy)
 	defer probeCancel()
-	deadline := seenBy
+	deadline, latest := seenBy, seenBy.Add(deliver)
 	var lastExec time.Time
 	seen := false
 	for ctx.Err() == nil {
@@ -279,8 +280,12 @@ func probeUntil(ctx context.Context, run, probe string, seenBy time.Time, delive
 		}
 		if !seen && exportHolds(run, probe) {
 			seen = true
-			if end := time.Now().Add(deliver); end.After(deadline) {
-				deadline = end
+			// Never past latest, so a stall that delays this look cannot start a fresh window beyond it.
+			if deadline = time.Now().Add(deliver); deadline.Before(seenBy) {
+				deadline = seenBy
+			}
+			if deadline.After(latest) {
+				deadline = latest
 			}
 		}
 		left := time.Until(deadline)

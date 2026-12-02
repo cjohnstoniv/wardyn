@@ -143,6 +143,22 @@ func TestProbeUntil_SeenNeverDeliveredEndsAtTheDeliveryWindow(t *testing.T) {
 	}
 }
 
+// A stall past seenBy+deliver, with the probe in the export and no delivered marker, answers not_delivered at once:
+// it starts no fresh wait and execs nothing.
+func TestProbeUntil_SeenAfterTheLatestBoundAnswersAtOnce(t *testing.T) {
+	run := t.TempDir()
+	const probe = "wardyn-sensor-probe-abc"
+	if err := os.WriteFile(filepath.Join(run, "export.log"), []byte(probe), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var execs atomic.Int32
+	began := time.Now()
+	got := probeUntil(context.Background(), run, probe, began.Add(-3*time.Second), 2*time.Second, make(chan struct{}), func(context.Context) { execs.Add(1) })
+	if took := time.Since(began); got != sensorNotDelivered || took > time.Second || execs.Load() != 0 {
+		t.Fatalf("reason %q after %s with %d exec(s), want not_delivered at once and no exec", got, took, execs.Load())
+	}
+}
+
 // A probe never seen is probe_not_seen at the seen budget, whatever the delivery window.
 func TestProbeUntil_NeverSeenEndsAtTheSeenBudget(t *testing.T) {
 	began := time.Now()
