@@ -57,4 +57,4 @@ The start answer held a state or reason outside the fixed list, so Wardyn record
 
 ## Cost
 
-The guest memory and boot time are measured by the `TestLinuxVMGuestSensor/CostLogged` conformance case, which logs `MemAvailable` before the guest is set up and 30 s after. No figure has been taken yet: this page gets it from that log.
+The memory and boot cost is measured by the `TestLinuxVMGuestSensor/CostLogged` conformance case in the hosted VM job. It boots the guest twice from the same image, once with the sensor and once without, and logs how long each start took and each guest's `MemAvailable` 30 s after its start. The figures come from that job's log. None is listed here until a hosted run has produced them.
