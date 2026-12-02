@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -828,4 +829,105 @@ func TestCheckSandboxSpans_ErrorsCarryNoContent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sbxSeen is a masker that keeps the last buffer it was given and masks nothing.
+func sbxSeen(seen *[]byte, calls *int) sinks.RunValueMasker {
+	return func(_ uuid.UUID, b []byte) ([]byte, bool) {
+		*seen, *calls = slices.Clone(b), *calls+1
+		return b, true
+	}
+}
+
+func sbxAnyOf(v *commonpb.AnyValue_StringValue) *commonpb.AnyValue {
+	return &commonpb.AnyValue{Value: v}
+}
+
+// TestCheckSandboxSpans_ExplicitDefaultsAreScanned: an AnyValue that selects an empty string, integer 0, double 0 or
+// double -0 keeps that selection in the re-encoding, so its text and delimiter are in the scanned buffer; an
+// AnyValue that selects nothing adds only its key.
+func TestCheckSandboxSpans_ExplicitDefaultsAreScanned(t *testing.T) {
+	sel := func(v *commonpb.AnyValue) []byte {
+		sp := sbxSpan()
+		sp.Name = ""
+		sp.Attributes = []*commonpb.KeyValue{{Key: "k", Value: v}}
+		var seen []byte
+		var calls int
+		if _, err := sbxCheck(t, sbxExport(sp), sbxSeen(&seen, &calls)); err != nil || calls != 1 {
+			t.Fatalf("err = %v, masker calls = %d", err, calls)
+		}
+		i := bytes.Index(seen, []byte("k\x00"))
+		if i < 0 {
+			t.Fatalf("the key is not in the buffer %q", seen)
+		}
+		return seen[i:]
+	}
+	for name, tc := range map[string]struct {
+		v    *commonpb.AnyValue
+		want string
+	}{
+		"absent":       {&commonpb.AnyValue{}, "k\x00"},
+		"empty string": {sbxAnyOf(&commonpb.AnyValue_StringValue{}), "k\x00\x00"},
+		"int zero":     {&commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{}}, "k\x000\x00"},
+		"double zero":  {&commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{}}, "k\x000\x00"},
+		"double -0":    {&commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: math.Copysign(0, -1)}}, "k\x00-0\x00"},
+		"int nonzero":  {&commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: -5}}, "k\x00-5\x00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := sel(tc.v); !bytes.HasPrefix(got, []byte(tc.want)) || (name == "absent" && len(got) != len(tc.want)) {
+				t.Fatalf("buffer from the key = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckSandboxSpans_ScanBufferBounded: the expanded secret-check buffer is refused as scan_too_large, before the
+// masker is called, once it passes its bound; a buffer exactly at the bound passes.
+func TestCheckSandboxSpans_ScanBufferBounded(t *testing.T) {
+	export := func() *tracepb.TracesData {
+		sp := sbxSpan()
+		sp.Attributes = []*commonpb.KeyValue{sbxStr("k", strings.Repeat("v", 100))}
+		return sbxExport(sp)
+	}
+	var seen []byte
+	var calls int
+	if _, err := sbxCheck(t, export(), sbxSeen(&seen, &calls)); err != nil {
+		t.Fatal(err)
+	}
+	size := len(seen)
+	for name, tc := range map[string]struct {
+		limit int
+		ok    bool
+	}{"at the bound": {size, true}, "one past": {size - 1, false}} {
+		t.Run(name, func(t *testing.T) {
+			defer sinks.SetSecretBufLimit(tc.limit)()
+			calls = 0
+			out, err := sbxCheck(t, export(), sbxSeen(&seen, &calls))
+			if tc.ok {
+				if err != nil || calls != 1 {
+					t.Fatalf("err = %v, masker calls = %d, want a pass", err, calls)
+				}
+				return
+			}
+			sbxWantLabel(t, out, err, "scan_too_large")
+			if calls != 0 {
+				t.Fatalf("the masker was called %d times on a refused buffer", calls)
+			}
+		})
+	}
+	t.Run("doubles expand past the wire", func(t *testing.T) {
+		defer sinks.SetSecretBufLimit(4096)()
+		var vals []*commonpb.AnyValue
+		for range 100 { // 9 bytes each on the wire, about 300 characters each as text
+			vals = append(vals, &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: 1e300}})
+		}
+		sp := sbxSpan()
+		sp.Attributes = []*commonpb.KeyValue{{Key: "k", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: vals}}}}}
+		calls = 0
+		out, err := sbxCheck(t, sbxExport(sp), sbxSeen(&seen, &calls))
+		sbxWantLabel(t, out, err, "scan_too_large")
+		if calls != 0 {
+			t.Fatalf("the masker was called %d times", calls)
+		}
+	})
 }

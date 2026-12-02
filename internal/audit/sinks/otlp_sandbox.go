@@ -54,6 +54,7 @@ const (
 	labelBadParentID      = "bad_parent_id"
 	labelBadLink          = "bad_link"
 	labelReservedName     = "reserved_name"
+	labelScanTooLarge     = "scan_too_large"
 )
 
 // Limits on one sandbox export.
@@ -326,30 +327,65 @@ func validID(id []byte, n int) bool {
 	return len(id) == n && slices.ContainsFunc(id, func(b byte) bool { return b != 0 })
 }
 
-// secretBuf is the one buffer the run's masker sees. Zero numbers and empty strings are left out: the
-// re-encoding does not carry them either.
-type secretBuf struct{ b []byte }
+// maxSecretBuf bounds the one buffer the run's masker sees. A formatted double or a long run of decimal numbers is
+// larger than the wire bytes that carried it, so the request's size does not bound the buffer: the buffer is refused
+// as scan_too_large before it grows past this, and before it is cloned. 8 MiB is twice the proxy's 4 MiB export cap.
+// A var so a test can lower it.
+var maxSecretBuf = 8 << 20
+
+// maxFloatText is more than the longest text strconv gives a float64 in 'f' form (a little over 330 bytes).
+const maxFloatText = 400
+
+// secretBuf is the one buffer the run's masker sees. Zero numbers and empty strings that no oneof selected are
+// left out: the re-encoding does not carry them either. An AnyValue's selected string, integer or double is always
+// in it, at its default value too, since the re-encoding keeps the selection.
+type secretBuf struct {
+	b    []byte
+	over bool // a value would have taken the buffer past maxSecretBuf; nothing more is added
+}
+
+// room reports whether n more bytes fit, and records that they did not.
+func (s *secretBuf) room(n int) bool {
+	if s.over || len(s.b)+n > maxSecretBuf {
+		s.over = true
+		return false
+	}
+	return true
+}
 
 func (s *secretBuf) str(v string) {
 	if v != "" {
+		s.selStr(v)
+	}
+}
+
+// selStr adds v and its delimiter, even when v is empty.
+func (s *secretBuf) selStr(v string) {
+	if s.room(len(v) + 1) {
 		s.b = append(append(s.b, v...), 0)
 	}
 }
 
 func (s *secretBuf) num(v uint64) {
-	if v != 0 {
+	if v != 0 && s.room(21) {
 		s.b = append(strconv.AppendUint(s.b, v, 10), 0)
 	}
 }
 
-func (s *secretBuf) signed(v int64) {
-	if v != 0 {
+func (s *secretBuf) selSigned(v int64) {
+	if s.room(21) {
 		s.b = append(strconv.AppendInt(s.b, v, 10), 0)
 	}
 }
 
+func (s *secretBuf) selFloat(v float64) {
+	if s.room(maxFloatText) {
+		s.b = append(strconv.AppendFloat(s.b, v, 'f', -1, 64), 0)
+	}
+}
+
 func (s *secretBuf) id(v []byte) {
-	if len(v) != 0 {
+	if len(v) != 0 && s.room(2*len(v)+1) {
 		s.b = append(hex.AppendEncode(s.b, v), 0)
 	}
 }
@@ -371,6 +407,9 @@ func checkSecrets(td *tracepb.TracesData, run SandboxSpanRun, mask RunValueMaske
 				sb.span(sp)
 			}
 		}
+	}
+	if sb.over {
+		return invalidExport(labelScanTooLarge)
 	}
 	masked, whole := mask(run.RunID, slices.Clone(sb.b))
 	if !whole {
@@ -423,13 +462,11 @@ func (s *secretBuf) attrs(kvs []*commonpb.KeyValue) {
 func (s *secretBuf) value(v *commonpb.AnyValue) {
 	switch x := v.GetValue().(type) {
 	case *commonpb.AnyValue_StringValue:
-		s.str(x.StringValue)
+		s.selStr(x.StringValue)
 	case *commonpb.AnyValue_IntValue:
-		s.signed(x.IntValue)
+		s.selSigned(x.IntValue)
 	case *commonpb.AnyValue_DoubleValue:
-		if x.DoubleValue != 0 {
-			s.b = append(strconv.AppendFloat(s.b, x.DoubleValue, 'f', -1, 64), 0)
-		}
+		s.selFloat(x.DoubleValue)
 	case *commonpb.AnyValue_ArrayValue:
 		for _, e := range x.ArrayValue.GetValues() {
 			s.value(e)
