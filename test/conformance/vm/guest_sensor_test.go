@@ -251,10 +251,10 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create: %v (fake control plane: %v)", err, cpErr())
 		}
+		t.Cleanup(func() { _ = d.KillSandbox(context.Background(), sb.Ref) })
 		if err := cpErr(); err != nil {
 			t.Fatalf("the fake control plane did not start: %v", err)
 		}
-		t.Cleanup(func() { _ = d.KillSandbox(context.Background(), sb.Ref) })
 		return d, sb, spec.RunID, calls, booted
 	}
 	d, sb, runID, calls, booted := start(t, proxyImage, true)
