@@ -39,7 +39,7 @@ var pRows = []string{
 	"TestP08_Throughput", "TestP09_Desktop", "TestP09b_LocalWindow", "TestP10_CleanupBoundary", "TestP11_CAAndTools",
 	"TestP12_CapSlotsAndLogins", "TestP13_RunnerRestart", "TestP14_PkgUpgrade", "TestP15_HostSleep",
 	"TestP16_WedgedGuest", "TestP17_DiskBound", "TestP18_ThermalAndPower", "TestP19_TeardownHygiene",
-	"TestP20_ManagedGate", "TestP21_GuestClock", "TestP22_DistinctIdentities",
+	"TestP20_ManagedGate", "TestP21_GuestClock", "TestP22_DistinctIdentities", "TestP23_ProcessBinding",
 }
 
 // blockItems are the tests whose failure is BLOCK: macOS VMs do not ship until it passes. A listed
@@ -331,12 +331,12 @@ func declaredRows(t *testing.T) []string {
 	return got
 }
 
-// TestSummaryRowsMatchTests pins pRows to the package's TestP functions: 20 rows, no more, no less.
+// TestSummaryRowsMatchTests pins pRows to the package's TestP functions: 21 rows, no more, no less.
 func TestSummaryRowsMatchTests(t *testing.T) {
 	got := declaredRows(t)
 	want := slices.Sorted(slices.Values(pRows))
-	if !slices.Equal(got, want) || len(pRows) != 20 {
-		t.Fatalf("TestP functions %v\npRows %v (want the same 20)", got, want)
+	if !slices.Equal(got, want) || len(pRows) != 21 {
+		t.Fatalf("TestP functions %v\npRows %v (want the same 21)", got, want)
 	}
 	for k := range blockItems {
 		row, _, _ := strings.Cut(k, "/")
@@ -574,12 +574,12 @@ echo "--- PASS: $name (0.00s)"; echo PASS
 		t.Errorf("TestP13's .exit is %q, want its own status 3", b)
 	}
 	rows := readTSV(t, filepath.Join(c, "summary.tsv"))
-	if len(rows) != 20 || rows["TestP04_WarmStartAndIdentity"][0] != "PASS" || rows["TestP08_Throughput"][0] != "FAIL" ||
+	if len(rows) != 21 || rows["TestP04_WarmStartAndIdentity"][0] != "PASS" || rows["TestP08_Throughput"][0] != "FAIL" ||
 		rows["TestP13_RunnerRestart"][0] != "FAIL" || !strings.Contains(rows["TestP13_RunnerRestart"][1], "exit 3") ||
 		rows["TestP19_TeardownHygiene"][0] != "PASS" || rows["TestP05_AgentSession"][0] != "NOT_RUN" {
 		t.Errorf("summary rows %v", rows)
 	}
-	if !strings.Contains(out, "PASS 2 FAIL 2 BLOCK 0 NOT_RUN 16 of 20 P-rows") {
+	if !strings.Contains(out, "PASS 2 FAIL 2 BLOCK 0 NOT_RUN 17 of 21 P-rows") {
 		t.Errorf("run.sh output lacks the counts:\n%s", out)
 	}
 }

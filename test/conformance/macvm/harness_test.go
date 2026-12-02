@@ -3,7 +3,7 @@
 
 //go:build macvm_live
 
-// Package macvmlive is the macOS VM live conformance suite: the proofs P4-P22 of the rented-Mac
+// Package macvmlive is the macOS VM live conformance suite: the proofs P4-P23 of the rented-Mac
 // window, run on a Mac with the org stack up on loopback, the runner package installed and a ready
 // base. It builds nothing and installs nothing. Every P-test skips unless it runs on darwin/arm64
 // with WARDYN_MACVM_LIVE=1, so hosted CI compiles it and runs it to a clean skip; the summary
