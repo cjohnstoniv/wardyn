@@ -109,20 +109,25 @@ func recoveryFixture(t *testing.T, rr *recoveringRunner) (*outputFixture, *raceB
 }
 
 // gapReason is the audited reason of a run's capture-gap row.
+// gapReason waits for the capture-gap audit row: the finalize writes it after the output row, and an adopted
+// run's finalize runs on the reconcile watch's own goroutine, which WaitBackground does not track.
 func (f *outputFixture) gapReason(t *testing.T) string {
 	t.Helper()
-	for _, ev := range f.audit.eventsFor(f.run.ID, "run.output.finalize") {
-		var d map[string]any
-		if err := json.Unmarshal(ev.Data, &d); err != nil {
-			t.Fatal(err)
+	var reason string
+	waitFor(t, "a capture-gap audit row", func() bool {
+		for _, ev := range f.audit.eventsFor(f.run.ID, "run.output.finalize") {
+			var d map[string]any
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if d["capture_gap"] == true {
+				reason, _ = d["reason"].(string)
+				return true
+			}
 		}
-		if d["capture_gap"] == true {
-			reason, _ := d["reason"].(string)
-			return reason
-		}
-	}
-	t.Fatal("no capture-gap audit row")
-	return ""
+		return false
+	})
+	return reason
 }
 
 // A -> crash -> B: B adopts a run that is still running, with output from before
