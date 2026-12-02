@@ -811,7 +811,9 @@ func TestRedact_DeprovisionAlsoNamed(t *testing.T) {
 		t.Errorf("drop: also_named is still on the row: %s", got.Data)
 	}
 	// Another action's also_named is not a principal list.
-	if got, _ = mustRedactor(t, nil, []string{"requester"}).apply(testEvent("run.create", `{"also_named":["x"]}`)); dataMap(t, got)["also_named"] == nil {
-		t.Errorf("run.create also_named dropped")
+	for _, r := range []*redactor{mustRedactor(t, nil, []string{"requester"}), mustRedactor(t, []string{"requester"}, nil)} {
+		if got, _ = r.apply(testEvent("run.create", `{"also_named":["x"]}`)); fmt.Sprint(dataMap(t, got)["also_named"]) != "[x]" {
+			t.Errorf("run.create also_named changed: %s", got.Data)
+		}
 	}
 }
