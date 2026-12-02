@@ -490,6 +490,42 @@ func TestGatewayRecipes_Live(t *testing.T) {
 				t.Errorf("%s = %q, want the provider's name", egressHeaderProvider, got)
 			}
 		})
+		// A second name of the gateway, on the provider's own port, is another door to the same stub: a direct
+		// terminated call to it carries the credential and loses the sandbox's x-portkey-* headers, and the
+		// same name on another port is forwarded with no credential. The stub's /_seen is what it received.
+		t.Run("alias-host", func(t *testing.T) {
+			front := recipeStartFront(t, "127.0.0.1:"+stub.port)
+			p, _ := aliasProxyWith(t, aliasRule(), nil, nil, func(o *Options) { o.Dial = redirectDial(front.addr()) })
+			lastSeen := func(t *testing.T, before int) map[string][]string {
+				t.Helper()
+				seen := stub.seen(t).Requests
+				if len(seen) != before+1 {
+					t.Fatalf("the stub saw %d requests after %d, want the alias call as the new one", len(seen), before)
+				}
+				return seen[before].Headers
+			}
+			for _, c := range []struct {
+				port int
+				want string
+			}{{443, "Bearer person-token"}, {8443, ""}} {
+				before := len(stub.seen(t).Requests)
+				sendTerminated(p, ahAlias, c.port, "/v1/messages", recipeMessagesBody, recipeSandboxHeaders())
+				h := lastSeen(t, before)
+				if got := h["authorization"]; c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || got[0] != c.want) {
+					t.Errorf("%s:%d: the stub received authorization %q, want %q", ahAlias, c.port, got, c.want)
+				}
+				for k, vs := range h {
+					if strings.HasPrefix(k, "x-portkey-") {
+						t.Errorf("%s:%d: the stub received the sandbox's %s: %q", ahAlias, c.port, k, vs)
+					}
+					for _, v := range vs {
+						if strings.Contains(v, recipeSandboxMark) || strings.Contains(v, "evil.test") {
+							t.Errorf("%s:%d: the stub received a sandbox value in %s", ahAlias, c.port, k)
+						}
+					}
+				}
+			}
+		})
 	})
 
 	t.Run("portkey", func(t *testing.T) {
