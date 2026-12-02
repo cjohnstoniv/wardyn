@@ -324,7 +324,7 @@ func TestStoredOverrideNamedExtraHeaderLoadsAndIsSkipped(t *testing.T) {
 	}
 }
 
-// A Azure DevOps request carrying a punctuated spelling of the method override is refused by the gate's
+// An Azure DevOps request carrying a punctuated spelling of the method override is refused by the gate's
 // check, and one carrying the exact name (in any case) is judged as it always was.
 func TestADOCheckRefusesPunctuatedMethodOverride(t *testing.T) {
 	runRule := func(refs []string) string {
