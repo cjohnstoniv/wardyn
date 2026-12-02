@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -64,18 +65,27 @@ func (s *Server) runTraceExport(run types.AgentRun, policy types.RunPolicySpec) 
 
 // applyRunTraceEnv gives a traced run's sandbox its trace context: TRACEPARENT names the run span
 // and OTEL_RESOURCE_ATTRIBUTES names the run; with export, the OTLP trace exporter points at the run's proxy.
-func (s *Server) applyRunTraceEnv(run types.AgentRun, proxyURL string, export bool, env map[string]string) {
+// It returns the names whose value is now wholly Wardyn's, OTEL_RESOURCE_ATTRIBUTES not among them: a component
+// may have set one before, and no longer owns it, so a local strip of the component's config must not take it out.
+func (s *Server) applyRunTraceEnv(run types.AgentRun, proxyURL string, export bool, env map[string]string) (wholly []string) {
 	if run.TraceID == "" {
-		return
+		return nil
 	}
 	env["TRACEPARENT"] = tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID))
 	env["OTEL_RESOURCE_ATTRIBUTES"] = resourceAttrsWithRun(env["OTEL_RESOURCE_ATTRIBUTES"], run.ID)
+	wholly = []string{"TRACEPARENT"}
 	if !export || proxyURL == "" {
-		return
+		return wholly
 	}
 	env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = strings.TrimSuffix(proxyURL, "/") + runTraceOTLPRoute
 	env["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] = "http/protobuf"
 	env["OTEL_EXPORTER_OTLP_TRACES_COMPRESSION"] = "none"
+	return append(wholly, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION")
+}
+
+// withoutKeys is keys without the names in drop.
+func withoutKeys(keys, drop []string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return slices.Contains(drop, k) })
 }
 
 // resourceAttrsWithRun is existing with every wardyn.-prefixed member and every empty member dropped, then

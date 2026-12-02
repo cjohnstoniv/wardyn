@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -234,6 +235,66 @@ func TestDispatchEnv_TraceNamesWin(t *testing.T) {
 	}
 }
 
+// A component that sets a trace name leaves the delivered spec with Wardyn's values: the ordinary spec holds them, and
+// the laptop copy, which drops what an organisation component set, keeps them too. OTEL_RESOURCE_ATTRIBUTES keeps only
+// the run's own member locally; the component's members stay in the ordinary spec.
+func TestTraceEnv_ComponentCollisionKeepsWardynValuesLocally(t *testing.T) {
+	h, _ := newSecretsHarness(t)
+	h.srv.cfg.SandboxTraces = true
+	run := tracedRun()
+	const proxyURL = "http://wardyn-proxy:3128"
+	env := buildBaseSandboxEnv(run, proxyURL, nil)
+	orgKeys := h.srv.applyComponentConfigEnv(context.Background(), run, []componentConfig{{source: "org", env: map[string]string{
+		"TRACEPARENT":                        "00-" + strings.Repeat("a", 32) + "-" + strings.Repeat("b", 16) + "-01",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://org-collector:4318/v1/traces",
+		"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+		"OTEL_RESOURCE_ATTRIBUTES":           "team=org",
+		"ORG_ONLY":                           "org-value",
+	}}}, env)
+	if len(orgKeys) != 5 {
+		t.Fatalf("component keys = %v, want all five taken", orgKeys)
+	}
+	policy := types.RunPolicySpec{}
+	orgKeys = withoutKeys(orgKeys, h.srv.applyRunTraceEnv(run, proxyURL, h.srv.runTraceExport(run, policy), env))
+	spec := runner.SandboxSpec{RunID: run.ID, Env: env}
+
+	wantSpan := tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID))
+	wantEndpoint := proxyURL + "/wardyn/v1/otlp/v1/traces"
+	own := "wardyn.run_id=" + run.ID.String()
+	for name, got := range map[string]map[string]string{"ordinary": spec.Env, "local": localEnv(t, spec, orgKeys)} {
+		for k, want := range map[string]string{
+			"TRACEPARENT":                           wantSpan,
+			"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT":    wantEndpoint,
+			"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL":    "http/protobuf",
+			"OTEL_EXPORTER_OTLP_TRACES_COMPRESSION": "none",
+		} {
+			if got[k] != want {
+				t.Errorf("%s spec: %s = %q, want %q", name, k, got[k], want)
+			}
+		}
+	}
+	if got := spec.Env["OTEL_RESOURCE_ATTRIBUTES"]; got != "team=org,"+own || spec.Env["ORG_ONLY"] != "org-value" {
+		t.Errorf("ordinary spec: OTEL_RESOURCE_ATTRIBUTES = %q, ORG_ONLY = %q, want the component's members kept", got, spec.Env["ORG_ONLY"])
+	}
+	local := localEnv(t, spec, orgKeys)
+	if local["OTEL_RESOURCE_ATTRIBUTES"] != own {
+		t.Errorf("local spec: OTEL_RESOURCE_ATTRIBUTES = %q, want only %q", local["OTEL_RESOURCE_ATTRIBUTES"], own)
+	}
+	if _, in := local["ORG_ONLY"]; in {
+		t.Error("local spec still carries the component's ORG_ONLY")
+	}
+}
+
+// localEnv is the Env of the laptop copy of spec, after the organisation component keys are dropped.
+func localEnv(t *testing.T, spec runner.SandboxSpec, orgKeys []string) map[string]string {
+	t.Helper()
+	out, r := placement.LocalEligibility(placement.LocalPlan{Spec: spec, OrgConfigKeys: orgKeys})
+	if r != nil {
+		t.Fatalf("local eligibility refused: %v", r)
+	}
+	return out.Env
+}
+
 func TestProxyTrace(t *testing.T) {
 	untraced := types.AgentRun{ID: uuid.New()}
 	if got := proxyTrace(untraced, true); got != nil {
@@ -307,7 +368,10 @@ func TestDispatch_TracedRunOnOldRunnerRefused(t *testing.T) {
 
 // A traced run's stored, rendered proxy config keeps its trace key through the load a revive makes.
 func TestRevive_TracedConfigKeepsKey_PG(t *testing.T) {
-	e := newGovEnvOn(t, throwawayPGPool(t), func(c *Config) { c.RunConfigKey = make([]byte, kek.DEKSize) })
+	e := newGovEnvOn(t, throwawayPGPool(t), func(c *Config) {
+		c.RunConfigKey = make([]byte, kek.DEKSize)
+		c.ControlPlaneURL = "http://127.0.0.1:8080" // the revive load replaces the stored address with this one, and plain http must be loopback
+	})
 	ctx := context.Background()
 	run := tracedRun()
 	run.CreatedBy, run.Agent, run.ConfinementClass, run.State = "alice", types.AssistantHarness, types.CC2, types.RunRunning
@@ -316,7 +380,7 @@ func TestRevive_TracedConfigKeepsKey_PG(t *testing.T) {
 	if _, err := e.pg.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.srv.keepRunProxyConfig(ctx, run.ID, runner.ProxyConfig{Trace: proxyTrace(run, true)}); err != nil {
+	if err := e.srv.keepRunProxyConfig(ctx, run.ID, runner.ProxyConfig{RunToken: "test-run-token-not-a-secret", Trace: proxyTrace(run, true)}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := e.srv.loadRunProxyConfig(ctx, run.ID)
@@ -332,27 +396,25 @@ func TestRevive_TracedConfigKeepsKey_PG(t *testing.T) {
 	}
 }
 
-// traceRows are the run's audit rows in write order.
-func traceRows(e *govEnv, runID uuid.UUID) (create, start int, startData string) {
-	create, start = -1, -1
+// traceRows are the run's audit rows: where its success run.create is, and how many run.trace.start rows it has,
+// with the first one's position and data.
+func traceRows(e *govEnv, runID uuid.UUID) (create, starts, first int, startData string) {
+	create, first = -1, -1
 	for i, ev := range e.h.audit.snapshot() {
 		if ev.RunID == nil || *ev.RunID != runID {
 			continue
 		}
-		switch ev.Action {
-		case "run.create":
-			if ev.Outcome == "success" {
-				create = i
+		switch {
+		case ev.Action == "run.create" && ev.Outcome == "success":
+			create = i
+		case ev.Action == "run.trace.start":
+			if starts == 0 {
+				first, startData = i, string(ev.Data)
 			}
-		case "run.trace.start":
-			if start >= 0 {
-				start = -2
-			} else {
-				start, startData = i, string(ev.Data)
-			}
+			starts++
 		}
 	}
-	return create, start, startData
+	return create, starts, first, startData
 }
 
 func traceEnv(t *testing.T, on bool) *govEnv {
@@ -383,9 +445,9 @@ func TestCreateRun_StoresTraceIDAndStartRow_PG(t *testing.T) {
 		if err != nil || !tracectx.ValidTraceID(run.TraceID) {
 			t.Fatalf("%s: stored trace_id = %q (%v), want a valid id", name, run.TraceID, err)
 		}
-		create, start, data := traceRows(e, id)
-		if create < 0 || start <= create || data != "{}" {
-			t.Errorf("%s: run.create at %d, run.trace.start at %d with data %q, want exactly one after the create with {}", name, create, start, data)
+		create, starts, first, data := traceRows(e, id)
+		if create < 0 || starts != 1 || first <= create || data != "{}" {
+			t.Errorf("%s: run.create at %d, %d run.trace.start rows (first at %d, data %q), want exactly one after the create with {}", name, create, starts, first, data)
 		}
 	}
 }
@@ -424,7 +486,7 @@ func TestCreateRun_NoStartRowWhenUntraced_PG(t *testing.T) {
 	if err != nil || run.TraceID != "" {
 		t.Errorf("stored trace_id = %q (%v), want empty", run.TraceID, err)
 	}
-	if create, start, _ := traceRows(e, id); create < 0 || start != -1 {
-		t.Errorf("run.create at %d, run.trace.start at %d, want a create and no start row", create, start)
+	if create, starts, _, _ := traceRows(e, id); create < 0 || starts != 0 {
+		t.Errorf("run.create at %d, %d run.trace.start rows, want a create and none", create, starts)
 	}
 }
