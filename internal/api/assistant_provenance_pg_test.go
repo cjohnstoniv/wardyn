@@ -633,8 +633,9 @@ func TestPG_AssistantProvenanceNewTemplateSavedTwice(t *testing.T) {
 	})
 	t.Run("another-new-template-session-claims-no-update", func(t *testing.T) {
 		p, c := person(t)
+		// A person has one live compose session, so the other one, on a new template too, is an ended one.
+		other := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate, endedAt: time.Now().Add(-3 * time.Hour)})
 		sess := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
-		other := f.seedSession(t, p, draftSession{kind: types.AssistantTargetTemplate})
 		id, _ := create(t, c, sess.String())
 		draftWant(t, draftSaved{audit: update(t, c, other.String(), id)}, uuid.Nil, "")
 		if got := keyOf(t, p, other); got != "" {
