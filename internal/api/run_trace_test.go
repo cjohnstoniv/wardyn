@@ -460,12 +460,24 @@ const traceRunBody = `{"agent":"` + types.AssistantHarness + `","task":"t","inli
 // run.create; a queued create does the same.
 func TestCreateRun_StoresTraceIDAndStartRow_PG(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1") // the queued create names a start time
-	e := traceEnv(t, true)
-	for name, body := range map[string]string{
-		"immediate": traceRunBody + `}`,
-		"queued":    traceRunBody + `,"start_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","start_time_zone":"UTC"}`,
+	// A queued run waits in its runner pool's queue, and a create that names a start time with no pool is refused
+	// (scheduled_runs_unavailable), so the queued case runs on a placement env with a pool.
+	queue := newQueueEnv(t)
+	queue.srv.cfg.TraceSpans = true
+	if _, err := queue.pg.PutSiteConfig(context.Background(), types.SiteConfig{
+		Runners: &types.RunnerSettings{Enabled: true}, FeatureSwitches: traceSite(true).FeatureSwitches}); err != nil {
+		t.Fatal(err)
+	}
+	pool := queue.cappedPool("Night", 5)
+	for _, c := range []struct {
+		name, body string
+		e          *govEnv
+	}{
+		{"immediate", traceRunBody + `}`, traceEnv(t, true)},
+		{"queued", endBody("background", `"runner_pool_id":"`+pool.ID.String()+`"`+scheduleAt(time.Hour)), queue.govEnv},
 	} {
-		w := e.admin(http.MethodPost, "/api/v1/runs", body)
+		name, e := c.name, c.e
+		w := e.admin(http.MethodPost, "/api/v1/runs", c.body)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("%s: create = %d %s", name, w.Code, w.Body)
 		}
