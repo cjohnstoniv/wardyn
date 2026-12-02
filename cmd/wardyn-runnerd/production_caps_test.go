@@ -82,9 +82,10 @@ func TestRunnerRuntimeAdvertisesRunInputsOnlyOnTheCanonicalProxyImage(t *testing
 		if has(caps) != tc.want {
 			t.Errorf("%s: run_inputs advertised = %v, want %v", name, has(caps), tc.want)
 		}
-		// The stage_inputs call needs the dispatcher's own support too, which a bare fake has not: never true here.
-		if caps.StageInputs {
-			t.Errorf("%s: stage_inputs advertised by a substrate that cannot stage", name)
+		// The stage_inputs call rides the same image: the composed dispatcher serves it on any substrate, so it is named
+		// exactly when run_inputs is.
+		if caps.StageInputs != tc.want {
+			t.Errorf("%s: stage_inputs advertised = %v, want %v", name, caps.StageInputs, tc.want)
 		}
 	}
 }

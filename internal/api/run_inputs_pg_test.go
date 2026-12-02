@@ -307,7 +307,9 @@ func TestRunCreate_InputRefusals(t *testing.T) {
 		return e.admin(http.MethodPost, "/api/v1/runs", `{"agent":"`+types.AssistantHarness+`",`+extra+`"inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true},"inputs":`+string(b)+`}`)
 	}
 	wantReason(t, post(`"task":"t","interactive":true,`, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
-	wantReason(t, post(`"task":"t","machine_kind":"linux_vm",`, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
+	// Placement judges the machine kind first: this deployment has no registered runner offering a Linux VM, so that
+	// refusal answers before the inputs one, and either way no run is created.
+	wantReason(t, post(`"task":"t","machine_kind":"linux_vm",`, id), http.StatusUnprocessableEntity, "placement_capability")
 	wantReason(t, post(``, id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
 	var five []uuid.UUID
 	for i := 0; i < maxRunInputsPerRun+1; i++ {
@@ -538,12 +540,17 @@ func TestStageRunInputs_RehydratedRunKeepsCount_pg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded.State = types.RunRunning
-	if !e.srv.runInputsPlaceable(context.Background(), &reloaded) || reloaded.InputCount != 1 {
-		t.Fatalf("the reloaded run's count = %d, want the durable 1", reloaded.InputCount)
+	// Dispatch sees the run after the queue promoted it, so the row is PENDING when the refusal ends it.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'PENDING' WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
 	}
-	if e.stage(reloaded) {
-		t.Fatal("a reloaded run whose rows are gone started")
+	reloaded.State = types.RunPending
+	// Dispatch reads the durable count, finds fewer rows than it, and fails the run before it is claimed.
+	if e.srv.runInputsPlaceable(context.Background(), &reloaded) {
+		t.Fatal("a reloaded run whose rows are gone was placed")
+	}
+	if reloaded.InputCount != 1 || e.state(run.ID) != types.RunFailed {
+		t.Errorf("count = %d, state = %s; want the durable 1 and FAILED", reloaded.InputCount, e.state(run.ID))
 	}
 	if n := e.count(`SELECT input_count FROM agent_runs WHERE id = $1`, run.ID); n != 1 {
 		t.Errorf("input_count = %d after the rows went, want it kept at 1", n)
@@ -710,10 +717,11 @@ func TestRunInputs_UnstagingSubstrateRefusedAtCreatePreflightAndDispatch(t *test
 	e := newInputsEnv(t, true)
 	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "localtmux"}
 	id := e.uploaded(nil, "a.bin", []byte("x"))
-	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, reasonRunInputsSubstrate)
+	// The organisation's default pool places the run, and its only candidate is the substrate that cannot stage.
+	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, "placement_capability")
 	b, _ := json.Marshal([]uuid.UUID{id})
 	wantReason(t, e.admin(http.MethodPost, "/api/v1/runs/preflight", inputsRunBody+`,"inputs":`+string(b)+`}`),
-		http.StatusUnprocessableEntity, reasonRunInputsSubstrate)
+		http.StatusUnprocessableEntity, "placement_capability")
 	if n := e.count(`SELECT count(*) FROM agent_runs`); n != 0 {
 		t.Errorf("a refused create left %d run rows", n)
 	}

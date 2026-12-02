@@ -51,13 +51,12 @@ func TestStageRunInputs_RerouteRefusedWhenResolverAndRefBothChange(t *testing.T)
 			e := newInputsEnv(t, true)
 			fr := &flippingRunner{stageRunner: e.sr, name: "docker"}
 			e.srv.cfg.Runner = fr
-			run := e.seeded("tester", types.RunPending, "x")
+			run := e.seeded("tester", types.RunRunning, "x") // staging ends a run that is RUNNING
 			run.InputCount, run.InputSubstrate = 0, ""
 			if !e.srv.runInputsPlaceable(context.Background(), &run) || run.InputSubstrate != "docker" {
 				t.Fatalf("the screen refused a Docker run, or carried %q", run.InputSubstrate)
 			}
 			fr.set(to) // the resolver and the created sandbox both moved
-			run.State = types.RunRunning
 			if e.stage(run) {
 				t.Fatal("staging went on after a reroute")
 			}
@@ -80,7 +79,9 @@ func TestRunInputs_ExecLessRuntimeRefusedAtCreateAndStaging(t *testing.T) {
 	fake := e.sr.exitingRunner.fakeRunner
 	fake.capsResolved = map[types.ConfinementClass]string{types.CC1: "oci/krun", types.CC2: "oci/krun", types.CC3: "oci/krun"}
 	id := e.uploaded(nil, "a.bin", []byte("x"))
-	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, reasonRunInputUnsupported)
+	// Every launch goes through the organisation's default pool, whose only candidate here resolves to krun, so the
+	// refusal is placement's.
+	wantReason(t, e.createWith(id), http.StatusUnprocessableEntity, "placement_capability")
 	if n := e.count(`SELECT count(*) FROM agent_runs`); n != 0 {
 		t.Errorf("a refused create left %d run rows", n)
 	}
@@ -156,11 +157,11 @@ func TestPlacement_MixedCapPoolPicksTheCapableMember(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool := e.createPool("Mixed", types.RunnerPoolOrganization)
-	e.addExecutors(pool.ID, "alpha", "beta", "gamma")
 	all := []types.ConfinementClass{types.CC1, types.CC2, types.CC3}
 	e.runner.execFacts["alpha"] = runner.TargetFacts{Classes: all, StagesInputs: true}
 	e.runner.execFacts["beta"] = runner.TargetFacts{Classes: all}
 	e.runner.execFacts["gamma"] = runner.TargetFacts{Classes: all, StagesInputs: true, ExecLessClasses: []types.ConfinementClass{types.CC3}}
+	e.addExecutors(pool.ID, "alpha", "beta", "gamma") // a member must be an executor the deployment runs, so after its facts
 	body := func(cc string) string {
 		return runBody(`"confinement_class":"` + cc + `","runner_pool_id":"` + pool.ID.String() + `","inputs":["` + uuid.NewString() + `"]`)
 	}

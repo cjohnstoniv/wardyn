@@ -140,7 +140,7 @@ func TestStageRunInputs_BYOIAfterSelftest(t *testing.T) {
 	if a := e.sr.argvs[2]; len(a) > 3 && a[3] == "wardyn-stage-inputs" {
 		t.Errorf("third exec = %q, want the task", a)
 	}
-	if got := strings.Join(e.sr.log[:4], " "); got != "exec wait exec wait" {
+	if got := strings.Join(e.sr.log[:4], " "); got != "exec wait stream wait" { // the staging is its own unrecorded stream, never the generic exec
 		t.Errorf("calls = %q, want the selftest and its wait before the staging and its wait", got)
 	}
 }
@@ -264,6 +264,10 @@ func TestRunInputs_ReloadedQueuedRunReadsDurableCount(t *testing.T) {
 		t.Fatalf("a reloaded run carries count %d before dispatch reads it", reloaded.InputCount)
 	}
 	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "localtmux"}
+	// Dispatch sees the run after the queue promoted it, so the row is PENDING when the refusal ends it.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'PENDING' WHERE id = $1`, queued.ID); err != nil {
+		t.Fatal(err)
+	}
 	reloaded.State = types.RunPending
 	if e.srv.runInputsPlaceable(context.Background(), &reloaded) {
 		t.Fatal("a reloaded run with inputs was placed on a substrate that cannot stage")
@@ -339,13 +343,12 @@ func TestStageRunInputs_RefusesWhenTheSandboxIsOnAnotherSubstrate(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newInputsEnv(t, true)
-			run := e.seeded("tester", types.RunPending, "x")
+			run := e.seeded("tester", types.RunRunning, "x") // staging ends a run that is RUNNING
 			run.InputCount = 0
 			if !e.srv.runInputsPlaceable(context.Background(), &run) {
 				t.Fatal("the pre-claim screen refused a Docker run")
 			}
 			set(e.sr) // the capability cache changed between the screen and the create
-			run.State = types.RunRunning
 			if e.stage(run) {
 				t.Fatal("staging went on for a sandbox on another substrate")
 			}

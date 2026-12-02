@@ -458,6 +458,7 @@ const traceRunBody = `{"agent":"` + types.AssistantHarness + `","task":"t","inli
 // POST /runs with the switch on stores a trace id and writes one run.trace.start row, with no data, right after
 // run.create; a queued create does the same.
 func TestCreateRun_StoresTraceIDAndStartRow_PG(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1") // the queued create names a start time
 	e := traceEnv(t, true)
 	for name, body := range map[string]string{
 		"immediate": traceRunBody + `}`,
