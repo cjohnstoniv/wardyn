@@ -14,7 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - Walls: when a refresh of the topology fails after an earlier read, the page keeps the last numbers and marks them stale until a refresh succeeds, instead of showing them as the latest 15 minutes.
-- Walls: the run and organisation live views, and the composer's live stream, now work on a console signed in with a bearer token.
+- Console: the Walls run and organisation live views, and the composer's live stream, now work on a console signed in with a bearer token.
 
 ## [0.11.0] — 2026-12-02
 
