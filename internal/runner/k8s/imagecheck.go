@@ -62,6 +62,12 @@ func (d *Driver) PrewrappedCheckUnavailable() string {
 
 // CheckPrewrappedImage implements runner.PrewrappedImageChecker.
 func (d *Driver) CheckPrewrappedImage(ctx context.Context, attempt uuid.UUID, ref string) []runner.ImageArchVerdict {
+	return d.checkPrewrappedImage(ctx, attempt, ref, false)
+}
+
+// checkPrewrappedImage is the check itself. keepPolicy leaves the attempt's NetworkPolicy in place after the pods'
+// verdicts, for a caller that reaps it later (CheckPrewrappedImageKeepingPolicy).
+func (d *Driver) checkPrewrappedImage(ctx context.Context, attempt uuid.UUID, ref string, keepPolicy bool) []runner.ImageArchVerdict {
 	out := make([]runner.ImageArchVerdict, len(runner.PrewrappedCandidateArches))
 	ns := d.defaultNamespace()
 	labels := wardynLabels(attempt, componentImageCheck, nil)
@@ -89,10 +95,12 @@ func (d *Driver) CheckPrewrappedImage(ctx context.Context, attempt uuid.UUID, re
 		}()
 	}
 	wg.Wait()
-	zero := int64(0)
-	if err := d.teardownByRunID(context.WithoutCancel(ctx), attempt, &zero); err != nil {
-		slog.WarnContext(ctx, "wardynd: k8s substrate: image check teardown failed; the orphan sweep reclaims it",
-			slog.String("attempt", attempt.String()), slog.Any("err", err))
+	if !keepPolicy {
+		zero := int64(0)
+		if err := d.teardownByRunID(context.WithoutCancel(ctx), attempt, &zero); err != nil {
+			slog.WarnContext(ctx, "wardynd: k8s substrate: image check teardown failed; the orphan sweep reclaims it",
+				slog.String("attempt", attempt.String()), slog.Any("err", err))
+		}
 	}
 	return out
 }
