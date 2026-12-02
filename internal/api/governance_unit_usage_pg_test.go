@@ -27,7 +27,7 @@ import (
 func (e *unitAuditEnv) seedUsage(run uuid.UUID, host, model string, in, out int64) {
 	e.t.Helper()
 	u := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: host, Model: model, Input: in, Output: out, State: "counted"}
-	if _, err := e.pg.InsertModelUsage(context.Background(), run, u, time.Now(), ""); err != nil {
+	if _, err := e.pg.InsertModelUsage(context.Background(), run, u, "", time.Now(), ""); err != nil {
 		e.t.Fatalf("seed usage: %v", err)
 	}
 }

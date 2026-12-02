@@ -85,6 +85,9 @@ harness_tool_rules.harness
 harness_tool_rules.rules
 harness_tool_rules.rules.effect
 harness_tool_rules.rules.tool
+inference_paths
+inference_paths.*.path
+inference_paths.*.shape
 injection
 injection.format
 injection.grant_id

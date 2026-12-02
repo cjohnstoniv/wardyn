@@ -377,7 +377,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	})
 	p.residentMints = residentMintsByGrant(cfg.ResidentMints)
 	p.allowedModels = compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
-	p.providerModels = compileProviderModels(cfg.ProviderModels)
+	p.providerModels, p.inferencePaths = compileProviderModels(cfg.ProviderModels), compileInferencePaths(cfg.InferencePaths)
 	p.deferredScan = deferred
 	p.vm, p.portRule = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule)
 	p.setCandidate(cfg.EgressCandidate)

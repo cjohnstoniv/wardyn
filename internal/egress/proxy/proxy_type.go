@@ -265,6 +265,8 @@ type Proxy struct {
 	allowedModels *modelLimit
 	// providerModels is Config.ProviderModels compiled, keyed by localModelKey (provider_models.go); nil when none.
 	providerModels map[string]*modelLimit
+	// inferencePaths is Config.InferencePaths compiled, keyed by localModelKey (inference_paths.go); nil when none.
+	inferencePaths inferenceRoutes
 	// gatewayRoutes is Options.GatewayIdentity, gatewayHolders each route's token (gateway_identity.go)
 	// and gatewayCert the run's client certificate (gateway_client_cert.go). Empty and nil == off.
 	gatewayRoutes  []GatewayIdentityRoute

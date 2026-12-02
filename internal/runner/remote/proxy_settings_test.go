@@ -64,6 +64,9 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingProviderModels: func(pc *runner.ProxyConfig) {
 		pc.ProviderModels = map[string][]string{"https://gw.corp.example/inference": {"model-a"}}
 	},
+	runnerwire.ProxySettingInferencePaths: func(pc *runner.ProxyConfig) {
+		pc.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example/inference": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
+	},
 	runnerwire.ProxySettingInjectionPathPrefixes: func(pc *runner.ProxyConfig) {
 		pc.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 			PathPrefixes: []string{"/inference", "/deployments"}}}}

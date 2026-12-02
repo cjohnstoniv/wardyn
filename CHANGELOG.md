@@ -18,6 +18,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   It reaches every deployment with the UI gateway on. An app that trusts its proxy's prefix header and was also
   started with that path as its base path now gets the prefix twice. No setting removes the header; an app that
   ignores it is unchanged, and an app that reads it should keep one source of its base path.
+- Model calls Wardyn cannot parse are now recorded: a call on the brokered route or through an Azure Foundry gate to a path no parser reads is shown as not counted (`unknown_shape`) with its route template, so `uncounted_calls` can rise where it read 0, each such call stores one more usage row, and on a runner whose audit spool is full such a call can be refused. Reaches every deployment with model usage on (the default). No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every token count.
 
 ### Added
 
@@ -29,11 +30,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - `wardyn_audit_sink_redaction_config` shows each replica's rules, and `audit.sink_redaction.set` records them at each replica start.
 - Inputs to a run by reference. A caller uploads bytes once (`POST /api/v1/run-inputs`, at most 8 MiB), names the id in `POST /api/v1/runs` `inputs`, and the server stages each as a `0400` file in a memory-backed folder in the sandbox, `$WARDYN_INPUTS_DIR/<id>`, before the task starts. The task's 32,000-character cap is unchanged. It is off by default: an admin turns it on with `features.run_inputs.enabled` in the site config. It works on Docker sandboxes on this server; a Kubernetes sandbox is refused with `run_inputs_substrate_unsupported` and a registered runner with `run_input_unsupported`, until a later release stages them. The SDK has `UploadRunInput` and `CreateRunRequest.Inputs`, and the CLI `wardyn run --input`. See [run inputs](docs/operations/run-inputs.md).
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0460_run_inputs` grants `SELECT, INSERT, UPDATE, DELETE` on `run_inputs` to every role granted `UPDATE` on `agent_runs`, other than its owner; without it an upload and a run with inputs fail.
+- A model provider with a `base_url` can list `inference_paths`, its gateway's own model routes and the usage dialect each answers in (`anthropic_messages`, `openai_chat`, `openai_responses`, `ollama`), so the run's meter counts calls to them. A remote runner needs the `inference_paths` proxy setting.
 
 ### Fixed
 
 - Azure DevOps: the identity picker's search (`POST /<org>/_apis/IdentityPicker/Identities`), which clients send to find a person by name, is classified as an `identity_read` read instead of being refused as an unrecognized write. A run needs `identity_read` for it; every other identity-picker request is handled as before.
 - UI apps: the relay now compares inbound header names ignoring punctuation and case, so `X_Forwarded_For`, `X.Wardyn.Caller` and the like are removed the same as their hyphen spelling.
+- A model call on the brokered route to a path Wardyn does not parse, such as a gateway's own inference route, is now recorded as an uncounted call (reason `unknown_shape`) with its route template instead of not at all.
 
 ### Before you upgrade
 
@@ -54,6 +57,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   3. Stop every replica: the upgrade strategy is `Recreate`. Run the query once more while none runs, which catches a create that was in flight when the switch went off.
   4. Only when it returns no row, start the older release. When it lists a row, start this release again, kill that run, and go back to step 3.
   A run that is staged or has ended is safe on the older release, because no release starts a task twice.
+- Runs whose apps call model routes Wardyn does not parse now show those calls as not counted (`unknown_shape`), so `uncounted_calls` can rise after the upgrade where it read 0. Migration 0458 adds a column; rolling back leaves it in place and an older server ignores it.
+- A run whose provider declares `inference_paths` needs a runner that carries the `inference_paths` proxy setting; an older runner is refused that run with `runner_proxy_setting_unsupported`. A runner of this release carries it.
 
 ## [0.11.0] — 2026-12-02
 

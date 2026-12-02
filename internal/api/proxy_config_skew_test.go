@@ -136,6 +136,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	// Only a run with a provider that lists models carries the key.
 	providerModels := base
 	providerModels.ProviderModels = map[string][]string{"https://gw.corp.example": {"corp-model-5"}}
+	// Only a run with a provider that declares inference paths carries the key.
+	inferencePaths := base
+	inferencePaths.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
 
 	for _, tc := range []struct {
 		name string
@@ -165,6 +168,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a credential rule with no path prefixes", ruleOnly, ""},
 		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
 		{"a provider's model list", providerModels, "provider_models"},
+		{"a provider's inference paths", inferencePaths, "inference_paths"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)

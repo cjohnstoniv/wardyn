@@ -78,6 +78,13 @@ describe("local_model wire", () => {
     expect(goJSONTags(goType, "ModelProvider")).toContain("path_prefixes");
   });
 
+  it("the provider carries inference_paths in both mirrors, and InferencePath has full parity", () => {
+    const ts = read("ui/src/app/lib/types/site.ts");
+    expect(tsKeys(ts, "ModelProvider")).toContain("inference_paths");
+    expect(goJSONTags(goType, "ModelProvider")).toContain("inference_paths");
+    expect([...tsKeys(ts, "InferencePath")].sort()).toEqual([...goJSONTags(read("internal/types/model_provider_inference_paths.go"), "ProviderInferencePath")].sort());
+  });
+
   it("the setup status row carries uid, sign_in and identity_binding as the server writes them", () => {
     const ts = read("ui/src/app/lib/types/setup.ts");
     const goSetup = read("internal/api/model_providers_api.go");

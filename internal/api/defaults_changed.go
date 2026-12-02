@@ -61,6 +61,8 @@ type upgradeEstate struct {
 	BedrockSigV4Lane, AWSCLISigV4Lane bool
 	// UIGatewayOn: the UI-sandbox gateway is configured (uiGatewayEnabled), so relayed UI requests carry X-Forwarded-Prefix.
 	UIGatewayOn bool
+	// ModelUsageOn: the server stores model usage (WARDYN_MODEL_USAGE is not off).
+	ModelUsageOn bool
 }
 
 // defaultChange is one registry entry.
@@ -232,6 +234,15 @@ var defaultChanges = []defaultChange{
 			return e.UIGatewayOn
 		},
 	},
+	{
+		Release: "0.11.0-rc.11", Name: "model_usage_unknown_shape",
+		Changed: "A model call on the brokered route or through an Azure Foundry gate to a path Wardyn does not parse is now recorded " +
+			"as an uncounted call (unknown_shape) with its route template, so a run's uncounted calls can rise where they read 0, each such call " +
+			"stores one more usage row, and on a runner whose audit spool is full such a call can be refused for lack of room for that row.",
+		Old: "No setting restores only the old coverage. WARDYN_MODEL_USAGE=off stops recording these calls, and also stops every model " +
+			"token count, on the run page, the API and wardyn_model_tokens_total.",
+		Applies: func(e upgradeEstate) bool { return e.ModelUsageOn },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -378,7 +389,8 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
 		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
-		UIGatewayOn: s.uiGatewayEnabled(),
+		UIGatewayOn:  s.uiGatewayEnabled(),
+		ModelUsageOn: !s.cfg.ModelUsageOff,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.

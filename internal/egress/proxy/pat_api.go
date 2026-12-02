@@ -367,7 +367,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 	allow.ApprovalID = d.approvalID
 	p.emitDialledAllow(allow, host)
 	if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {
-		p.meterUsage(r, host, port, resp, callID) // a re-signed Bedrock call, direct or at a gateway
+		p.meterUsage(r, host, port, out.URL.Path, false, resp, callID) // a re-signed Bedrock call, direct or at a gateway
 	}
 	if d.gateway != nil {
 		p.relayGatewayRoute(w, r, host, port, resp, d.denied, sentToken, callID)

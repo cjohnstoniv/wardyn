@@ -617,7 +617,7 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 		return
 	}
 	var release func()
-	r, release = p.admitSpoolHTTP(w, r, host)
+	r, release = p.admitSpoolHTTP(w, r, host, port)
 	if r == nil {
 		return
 	}

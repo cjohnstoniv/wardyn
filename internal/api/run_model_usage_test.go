@@ -6,6 +6,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"strings"
@@ -284,5 +285,42 @@ func TestProviderServesHost(t *testing.T) {
 		if got := providerServesHost(tc.p, tc.host); got != tc.want {
 			t.Errorf("%s %q: %v, want %v", tc.p.Kind, tc.host, got, tc.want)
 		}
+	}
+}
+
+// The view carries the store's bounded url template map as it is, and omits it when there is none, so the
+// unit view and every line without unknown_shape calls stay as they were.
+func TestRunModelUsage_UnknownShapeTemplates(t *testing.T) {
+	tpl := map[string]int64{"/wardyn/llm/anthropic/deployments/{id}/infer": 3, "other": 1}
+	v := buildModelUsageView(store.ModelUsageSummary{Groups: []store.ModelUsageGroup{
+		{Vendor: "anthropic", Host: "gw.corp.example", Model: "m", Calls: 4, UncountedCalls: 4,
+			UncountedReasons: map[string]int64{"unknown_shape": 4}, UncountedURLTemplates: tpl},
+		{Vendor: "openai", Host: "api.openai.com", Model: "gpt-x", Calls: 1},
+	}}, 0, nil)
+	if got := v.ByModel[0].UncountedURLTemplates; !maps.Equal(got, tpl) {
+		t.Errorf("templates = %v, want %v", got, tpl)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), "uncounted_url_templates"); n != 1 {
+		t.Errorf("uncounted_url_templates appears %d times in %s, want once (the empty map is omitted)", n, b)
+	}
+}
+
+// A usage post carries its request path to the store (which keeps it only as a url template on an unknown_shape
+// row; the store tests pin that).
+func TestIngestModelUsage_PassesTheRequestPath(t *testing.T) {
+	srv, us, h := newUsageHarness(t)
+	runID := seedUsageRunIn(us, "owner-sub", "", types.RunRunning)
+	tok := h.mintRunToken(t, runID)
+	u := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: "gw.corp.example", State: "uncounted", Reason: "unknown_shape"}
+	body := strings.Replace(usageDecisionBody(u, runID), `"path":"/v1/messages"`, `"path":"/t/sk-ant-api03-abc/infer?k=v"`, 1)
+	if w := do(t, srv, http.MethodPost, decisionsPath, tok, body); w.Code != http.StatusAccepted {
+		t.Fatalf("usage row: %d %s", w.Code, w.Body.String())
+	}
+	if got := us.paths[u.CallID]; got != "/t/sk-ant-api03-abc/infer?k=v" {
+		t.Fatalf("the store was given path %q, want the post's request path", got)
 	}
 }

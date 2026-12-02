@@ -191,6 +191,9 @@ func (c *Config) configHosts() []configHost {
 	for _, raw := range slices.Sorted(maps.Keys(c.ProviderModels)) {
 		urlHost(fmt.Sprintf("provider_models[%s]", localModelRef(raw)), raw, true)
 	}
+	for _, raw := range slices.Sorted(maps.Keys(c.InferencePaths)) {
+		urlHost(fmt.Sprintf("inference_paths[%s]", localModelRef(raw)), raw, true)
+	}
 	for i, rt := range c.GatewayIdentity {
 		add(fmt.Sprintf("gateway_identity[%d].host", i), rt.Host, rt.Host, false)
 	}
