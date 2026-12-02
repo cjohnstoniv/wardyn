@@ -361,6 +361,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 	orgConfigKeys := s.applyComponentConfigEnv(ctx, run, p.Components.Config, sandboxEnv)
+	// After the component config, which it overrides, and before the env-secret grants, which then refuse to override it.
+	s.applyRunTraceEnv(run, proxyURL, s.runTraceExport(run, policy), sandboxEnv)
 	secretEnvKeys, resident, placedEnv := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
 	addPlacedSecrets(&policy, placedEnv...) // before the sidecar policy and the audited snapshot copy it
 	// After every writer above, so a value an operator set for it stands.
@@ -572,6 +574,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			DesktopSignins: signins,
 			// The run's outage terms; nil, so no key is written, for the default ones: an older proxy refuses the key.
 			Outage: proxyOutage(outage),
+			// A traced run's trace id, and whether its proxy serves the run's own span export; nil, so no key is
+			// written, for an untraced run: an older proxy refuses the key.
+			Trace: proxyTrace(run, s.runTraceExport(run, policy)),
 		},
 		DesktopSignins: signins,
 		// Hard resource caps. A nil policy block (or a zero field) becomes the

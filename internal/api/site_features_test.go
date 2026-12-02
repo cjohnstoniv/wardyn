@@ -62,7 +62,7 @@ func allSiteFeatureKeys() []siteFeatureKey {
 // newSetupFeatureFlags are the setup status keys the features block adds.
 var newSetupFeatureFlags = []string{
 	"org_sites", "windows_vms", "run_move", "machine_snapshots", "local_window", "preview_urls",
-	"component_request_rules", "org_runner_drives", "preview_max_visibility",
+	"component_request_rules", "org_runner_drives", "run_tracing", "preview_max_visibility",
 }
 
 // siteFeaturesDoc decodes a site config document the way a PUT body or a stored row would.
@@ -250,7 +250,7 @@ const directStoreFeatures = `{"features":{"org_sites":{"enabled":true},"windows_
 	`"run_move":{"enabled":true,"to_personal_runners":true,"max_carried_gib":9},` +
 	`"machine_snapshots":{"enabled":true,"warm_pool":[{"image":"img","count":2}],"sleep_after_disconnect_sec":60,"max_per_person":3,"idle_days":7},` +
 	`"local_window":{"enabled":true},"preview_urls":{"enabled":true,"max_visibility":"org"},` +
-	`"component_request_rules":{"enabled":true},"org_runner_drives":{"enabled":true}}}`
+	`"component_request_rules":{"enabled":true},"org_runner_drives":{"enabled":true},"run_tracing":{"enabled":true}}}`
 
 // The direct-store bypass: a switch stored where this release cannot act on it never reads on.
 func TestSiteFeaturesDirectStoreNeverReads(t *testing.T) {

@@ -90,6 +90,36 @@
   - Spans use the logs' batching, retries and drop counter, counted per span. A row's ids are fixed by the row, so a retry sends the same ones.
 - The sink exports no metrics. The separate `otlp_metrics` block does; see [OpenTelemetry metrics](#opentelemetry-metrics).
 
+#### Run tracing
+
+- Turn on `features.run_tracing` in the site config (`PUT /site-config`) to give each new run its own W3C trace. It
+  needs the `otlp` sink with `"traces": true`; the switch is refused (`run_tracing_needs_traces`) otherwise. Run this
+  release's proxy image first: an older one refuses a traced run's configuration, and the run does not start.
+- Wardyn makes each traced run's trace id; `GET /runs/{id}` returns it as `trace_id`. When the run's `correlation_id`
+  is a W3C `traceparent`, the run's root span links to that span; the run does not join that trace.
+- The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
+- Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
+  `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
+  propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start
+  your root span under it.
+- With `"sandbox_traces": true` on the `otlp` sink, and while the run's `data_out` is `allowed`, the sandbox also gets
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the run's proxy), `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` and
+  `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none`. Its spans then reach your collector through Wardyn, with no
+  credential in the sandbox.
+- Wardyn sets these names after a component's config and before secret grants: a component's value is replaced, a
+  grant naming one is skipped, and Wardyn keeps a component's own `OTEL_RESOURCE_ATTRIBUTES` members except
+  `wardyn.`-prefixed ones.
+- A runner runs a traced run only when it is this release's wardyn-runnerd or later, and its proxy image is
+  `ghcr.io/cjohnstoniv/wardyn-proxy` at the runner's own release or a later one. The image must be named by tag,
+  not digest. It may be the image the organisation names or a pinned one.
+- A proxy image mirror, a digest pin, a custom image and an older release take no traced runs. The run is then
+  refused when it is created, revived or moved there, with `too old for trace`, even when the runner itself is
+  current.
+- To run traced runs there, turn the switch off, upgrade the runner, or change its image (`--proxy-image`, or remove
+  the pin and the mirror).
+- Runs on local runners get the trace, the run span and these variables, but no call spans.
+- Traces only. Logs and metrics exporters are not pointed anywhere.
+
 ## OpenTelemetry metrics
 
 - An `otlp_metrics` block in `WARDYN_AUDIT_SINKS` makes each wardynd replica POST its `/metrics` body to `<endpoint>/v1/metrics` as OTLP/HTTP JSON every `interval` (default `60s`, at least `1s`). Off by default. Setup is in [ENV.md](../ENV.md#opentelemetry-metrics-otlp_metrics).

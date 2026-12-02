@@ -1,0 +1,101 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// Run tracing: a traced run gets one W3C trace id at create, its proxy and the otlp sink put every span under it,
+// and its sandbox is told the run span so an app's own spans nest under the run.
+
+// runTraceOTLPRoute is the run proxy's route for the sandbox's own trace export.
+const runTraceOTLPRoute = "/wardyn/v1/otlp/v1/traces"
+
+// runTraceID is the trace id a new run gets: "" unless features.run_tracing is on and the otlp sink exports spans,
+// else a fresh random one. Never the caller's: a request's own trace becomes a link on the run span at the sink,
+// after the sinks' masking. A site config that cannot be read leaves the run untraced.
+func (s *Server) runTraceID(ctx context.Context) string {
+	if !s.cfg.TraceSpans || s.cfg.Store == nil {
+		return ""
+	}
+	sc, err := s.cfg.Store.GetSiteConfig(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "run create: the site config could not be read, so the run is not traced", slog.Any("err", err))
+		return ""
+	}
+	if !siteFeatureOn(sc, featureRunTracing) {
+		return ""
+	}
+	return tracectx.NewTraceID()
+}
+
+// runTraceStart records a traced run's trace: the one row the otlp sink makes the run span from. Nothing for an
+// untraced run. It carries no data; the sinks stamp the trace id on the way out (data.trace_id).
+func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) {
+	if run.TraceID == "" {
+		return
+	}
+	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.trace.start", run.ID.String(), "success", json.RawMessage("{}")))
+}
+
+// auditRunCreated writes the rows that follow a run's run.create row: its trace start, then its components.
+func (s *Server) auditRunCreated(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, comps runComponents) {
+	s.runTraceStart(ctx, run, actorType, actor)
+	s.auditRunComponents(ctx, run.ID, actorType, actor, comps)
+}
+
+// runTraceExport reports whether a traced run's own spans can reach the collector: the otlp sink relays them
+// (sandbox_traces) and the run's data_out rule lets content leave. The env's exporter variables and the proxy's
+// export_spans both follow it, so an app is never pointed at a relay that would refuse it.
+func (s *Server) runTraceExport(run types.AgentRun, policy types.RunPolicySpec) bool {
+	return run.TraceID != "" && s.cfg.SandboxTraces && policy.DataOut.DataOut() == types.TransferAllowed
+}
+
+// applyRunTraceEnv gives a traced run's sandbox its trace context: TRACEPARENT names the run span
+// and OTEL_RESOURCE_ATTRIBUTES names the run; with export, the OTLP trace exporter points at the run's proxy.
+func (s *Server) applyRunTraceEnv(run types.AgentRun, proxyURL string, export bool, env map[string]string) {
+	if run.TraceID == "" {
+		return
+	}
+	env["TRACEPARENT"] = tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID))
+	env["OTEL_RESOURCE_ATTRIBUTES"] = resourceAttrsWithRun(env["OTEL_RESOURCE_ATTRIBUTES"], run.ID)
+	if !export || proxyURL == "" {
+		return
+	}
+	env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = strings.TrimSuffix(proxyURL, "/") + runTraceOTLPRoute
+	env["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] = "http/protobuf"
+	env["OTEL_EXPORTER_OTLP_TRACES_COMPRESSION"] = "none"
+}
+
+// resourceAttrsWithRun is existing with every wardyn.-prefixed member and every empty member dropped, then
+// wardyn.run_id=<runID> appended: a component's own attributes stay, and none can forge the run's.
+func resourceAttrsWithRun(existing string, runID uuid.UUID) string {
+	var out []string
+	for _, m := range strings.Split(existing, ",") {
+		key, _, _ := strings.Cut(m, "=")
+		if strings.TrimSpace(m) == "" || strings.HasPrefix(strings.TrimSpace(key), "wardyn.") {
+			continue
+		}
+		out = append(out, m)
+	}
+	return strings.Join(append(out, "wardyn.run_id="+runID.String()), ",")
+}
+
+// proxyTrace is the run proxy's trace key: nil, so no key is written, for an untraced run.
+func proxyTrace(run types.AgentRun, export bool) *proxy.TraceConfig {
+	if run.TraceID == "" {
+		return nil
+	}
+	return &proxy.TraceConfig{TraceID: run.TraceID, ExportSpans: export}
+}
