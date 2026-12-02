@@ -18,6 +18,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -147,5 +148,48 @@ func TestRunnerSpool_CallEndForeignRun_PG(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE run_id=$1 AND action=$2`, run.ID, egress.CallEndAction).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("%d call rows, %v; want none", n, err)
+	}
+}
+
+// TestRunnerSpool_RunSpanIDRefused_PG: on a traced run, a spooled allow whose span id is the run span's own id stores
+// no span_id, and a call record naming it is call_invalid: an export would otherwise carry two spans with the run
+// span's id.
+func TestRunnerSpool_RunSpanIDRefused_PG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := context.Background()
+	rn, err := st.CreateRunner(ctx, newRunner("spool-owner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rn, err = st.ClaimRunner(ctx, rn.ID, rn.Owner, rn.KeyFingerprint, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	run := newRun(types.RunRunning)
+	run.CreatedBy, run.Placement, run.RunnerID, run.EvidenceSource = rn.Owner, types.PlacementLocal, &rn.ID, types.RunEvidenceRunnerAsserted
+	run.TraceID = tracectx.NewTraceID()
+	if run, err = st.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	runSpan := tracectx.RunSpanID(run.TraceID, run.ID)
+	if runSpan == "" || runSpan == spoolSpanID {
+		t.Fatalf("run span id %q", runSpan)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	allow := egress.DecisionLog{Request: egress.Request{RunID: run.ID, Host: "allowed.test", Time: now}, Decision: egress.Allow,
+		RuleSource: "policy:allowed", SpanID: runSpan}
+	call := spooledCall(run.ID, now)
+	call.SpanID, call.Call.SpanID = runSpan, runSpan
+	for _, r := range spoolRows(t, run.ID, allow, call) {
+		if first, err := st.IngestRunnerDecision(ctx, rn.ID, r, prepareSpoolTest); err != nil || !first {
+			t.Fatalf("seq %d = %v %v, want taken", r.Seq, first, err)
+		}
+	}
+	if _, _, data := auditRow(t, pool, run.ID, "egress.allow"); data["span_id"] != nil {
+		t.Fatalf("allow row span_id %v, want none for the run span's id", data["span_id"])
+	}
+	_, outcome, data := auditRow(t, pool, run.ID, egress.CallEndAction)
+	if data["call_invalid"] != true || data["span_id"] != nil || outcome != "failure" {
+		t.Fatalf("call row outcome %q call_invalid %v span_id %v, want an invalid call", outcome, data["call_invalid"], data["span_id"])
 	}
 }

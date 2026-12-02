@@ -64,7 +64,7 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	if duplicate {
 		return false, false, tx.Commit(ctx)
 	}
-	events, usageStored, err := runnerRowEvents(ctx, tx, runnerID, run.ID, row, s.ModelUsageOff)
+	events, usageStored, err := runnerRowEvents(ctx, tx, runnerID, run.ID, tracectx.RunSpanID(run.TraceID, run.ID), row, s.ModelUsageOff)
 	if err != nil {
 		return false, false, err
 	}
@@ -254,8 +254,10 @@ func (c *spoolReceipt) accept(r runnerspool.Record) (bool, error) {
 }
 
 // runnerDecisionEvents is the audit events a replayed record that is not a usage row becomes. drop is the server's
-// model-usage opt-out (WARDYN_MODEL_USAGE=off): a call record then keeps no usage and no request model.
-func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, r runnerspool.Record, drop bool) ([]types.AuditEvent, error) {
+// model-usage opt-out (WARDYN_MODEL_USAGE=off): a call record then keeps no usage and no request model. runSpan is
+// the run span's own id, "" for an untraced run: a call span is never the run span, so a row naming it gets no
+// span_id, and a call record naming it is call_invalid, as the sandbox's own spans are refused for it.
+func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, runSpan string, r runnerspool.Record, drop bool) ([]types.AuditEvent, error) {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 		return nil, err
@@ -275,7 +277,7 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 			Target: d.DNS.Name, Action: egress.DNSQueryAction, Outcome: d.DNS.AuditOutcome(), Data: b}}, nil
 	}
 	if d.Decision == egress.CallEnded {
-		return runnerCallEndEvents(runnerID, runID, r, at, drop)
+		return runnerCallEndEvents(runnerID, runID, runSpan, r, at, drop)
 	}
 	data := map[string]any{"host": d.Request.Host, "port": d.Request.Port, "method": d.Request.Method, "path": d.Request.Path, "rule_source": d.RuleSource, "approval_id": d.ApprovalID, "observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted, "spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
 	if r.Count > 0 {
@@ -302,7 +304,7 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 	if d.GatewayCallID != "" {
 		data["gateway_call_id"] = d.GatewayCallID
 	}
-	if tracectx.ValidSpanID(d.SpanID) {
+	if tracectx.ValidSpanID(d.SpanID) && d.SpanID != runSpan {
 		data["span_id"], data["evidence_source"] = d.SpanID, types.RunEvidenceRunnerAsserted
 	}
 	if d.GatewayRequestID != "" {
@@ -353,8 +355,9 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 
 // runnerCallEndEvents is the one egress.call.end row a replayed call record becomes: how a call the run's proxy sent
 // went, as the runner reported it (evidence runner_asserted, actor runner:<id>), never a decision. Its fields are
-// the ones the direct path writes, with the spool's own.
-func runnerCallEndEvents(runnerID, runID uuid.UUID, r runnerspool.Record, at time.Time, drop bool) ([]types.AuditEvent, error) {
+// the ones the direct path writes, with the spool's own. A call record whose span id is the run span's (runSpan) is
+// call_invalid: the export would carry two spans with the run span's id.
+func runnerCallEndEvents(runnerID, runID uuid.UUID, runSpan string, r runnerspool.Record, at time.Time, drop bool) ([]types.AuditEvent, error) {
 	d := r.Decision
 	data := map[string]any{"observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted,
 		"spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
@@ -371,6 +374,9 @@ func runnerCallEndEvents(runnerID, runID uuid.UUID, r runnerspool.Record, at tim
 		data["rule_source"] = d.RuleSource
 	}
 	call := d.Call
+	if call != nil && runSpan != "" && call.SpanID == runSpan {
+		call = nil
+	}
 	if drop && call != nil {
 		c := *call
 		c.Usage, c.RequestModel = nil, ""

@@ -138,11 +138,12 @@ func insertModelUsageTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, u egres
 // runnerRowEvents is the audit events a replayed spool row becomes, and whether the row stored a new model
 // usage row. A row carrying a model call's token counts is not an egress decision: it is stored in the same
 // tx (evidence runner_asserted, like its siblings) and writes no audit row. With drop (PG.ModelUsageOff) the
-// row is acknowledged and stored nowhere. A call id already stored stores nothing and reports false.
-func runnerRowEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, r runnerspool.Record, drop bool) ([]types.AuditEvent, bool, error) {
+// row is acknowledged and stored nowhere. A call id already stored stores nothing and reports false. runSpan is the
+// run span's own id (runnerDecisionEvents).
+func runnerRowEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, runSpan string, r runnerspool.Record, drop bool) ([]types.AuditEvent, bool, error) {
 	u := r.Decision.Usage
 	if u == nil {
-		events, err := runnerDecisionEvents(ctx, tx, runnerID, runID, r, drop)
+		events, err := runnerDecisionEvents(ctx, tx, runnerID, runID, runSpan, r, drop)
 		return events, false, err
 	}
 	if drop {
