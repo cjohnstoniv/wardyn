@@ -70,7 +70,13 @@ type appendsBeforeGap struct {
 
 func (a *appendsBeforeGap) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if a.landed.CompareAndSwap(false, true) {
-		if _, err := a.AppendRunOutputChunk(ctx, runID, "launching-replica", []byte("launcher bytes\n"), 0, 0, 1<<20); err != nil {
+		// A writer of no generation is refused once the run has one (a recovery from the recording takes one first), so
+		// the launcher's chunk is a write of the run's current capture.
+		gen, err := a.RunOutputCaptureGen(ctx, runID)
+		if err != nil {
+			return store.GapRowNone, err
+		}
+		if _, err := a.AppendRunOutputChunk(ctx, runID, "launching-replica", []byte("launcher bytes\n"), gen, 0, 1<<20); err != nil {
 			return store.GapRowNone, err
 		}
 	}
@@ -244,6 +250,7 @@ func TestRunOutputPG_OrphanChunksAreAgedOrRecovered(t *testing.T) {
 	a := l.replica()
 	a.srv.cfg.RunOutputRetention = 30 * 24 * time.Hour
 	expired, young, live, erased := l.run(), l.run(), l.run(), l.run()
+	a.dispatch(t, young, "young-secret-value") // a run that was dispatched has its manifest, which a read of its chunks needs
 	l.orphanChunks(expired.ID, "expired output\n")
 	l.orphanChunks(young.ID, "young output\n")
 	l.orphanChunks(live.ID, "live output\n")
