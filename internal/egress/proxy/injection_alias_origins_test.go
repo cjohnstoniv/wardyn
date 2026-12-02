@@ -199,3 +199,33 @@ func TestAliasHost_RedactedOnTunnelLimit(t *testing.T) {
 		}
 	}
 }
+
+// A rule's alias hosts and a gateway_identity route on the rule's host and port exclude each other: an alias
+// call matches no route, so it would carry the credential with no run identity token.
+func TestConfig_AliasHostsRefusedBesideGatewayIdentity(t *testing.T) {
+	route := GatewayIdentityRoute{Host: ahGW, Port: 443, ProviderID: "p1", Audience: "aud"}
+	declared := gatewayConfig(nil)
+	declared.GatewayIdentity = []GatewayIdentityRoute{route}
+	if err := declared.validateInjectionAliasHosts(); err == nil || !strings.Contains(err.Error(), `injection rule for "`+ahGW+`": alias_hosts cannot be combined with a gateway_identity route`) {
+		t.Errorf("declared alias beside a gateway route: err = %v, want it refused", err)
+	}
+	retained := gatewayConfig(nil)
+	retained.Injection, retained.AliasOrigins = nil, map[string]string{ahAlias: ahGW + ":443"}
+	retained.GatewayIdentity = []GatewayIdentityRoute{{Host: strings.ToUpper(ahGW) + ".", Port: 443, ProviderID: "p1", Audience: "aud"}}
+	if err := retained.validateInjectionAliasHosts(); err == nil || !strings.Contains(err.Error(), `alias_origins: "`+ahAlias+`" maps to "`+ahGW+`:443", which has a gateway_identity route`) {
+		t.Errorf("retained alias beside a gateway route: err = %v, want it refused", err)
+	}
+	if err := gatewayConfig(nil).validateInjectionAliasHosts(); err != nil {
+		t.Errorf("an alias with no gateway route was refused: %v", err)
+	}
+	elsewhere := gatewayConfig(nil)
+	elsewhere.GatewayIdentity = []GatewayIdentityRoute{{Host: ahGW, Port: 8443, ProviderID: "p1", Audience: "aud"}, {Host: "other.corp.example", Port: 443, ProviderID: "p2", Audience: "aud"}}
+	if err := elsewhere.validateInjectionAliasHosts(); err != nil {
+		t.Errorf("a gateway route on another port or host refused the alias: %v", err)
+	}
+	noAlias := gatewayConfig(func(r *egress.InjectionRule) { r.AliasHosts = nil })
+	noAlias.GatewayIdentity = []GatewayIdentityRoute{route}
+	if err := noAlias.validateInjectionAliasHosts(); err != nil {
+		t.Errorf("a gateway route with no alias was refused: %v", err)
+	}
+}

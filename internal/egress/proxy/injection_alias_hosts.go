@@ -42,6 +42,9 @@ func (c *Config) validateInjectionAliasHosts() error {
 		if len(inj.AliasHosts) == 0 {
 			continue
 		}
+		if c.hasGatewayRouteAt(inj.Host, inj.Port) {
+			return fmt.Errorf("config: injection rule for %q: alias_hosts cannot be combined with a gateway_identity route on the rule's host and port: the run identity token goes only to that host", inj.Host)
+		}
 		if len(inj.AliasHosts) > types.MaxProviderAliasHosts {
 			return fmt.Errorf("config: injection rule for %q: alias_hosts: %d host names, at most %d", inj.Host, len(inj.AliasHosts), types.MaxProviderAliasHosts)
 		}
@@ -75,6 +78,15 @@ func (c *Config) validateInjectionAliasHosts() error {
 	return nil
 }
 
+// hasGatewayRouteAt reports whether a gateway_identity route is on host and port. The proxy matches a route on
+// the request's raw host (gatewayRouteFor), so an alias of that host would carry its credential with no
+// identity token and no off-route refusal.
+func (c *Config) hasGatewayRouteAt(host string, port int) bool {
+	return slices.ContainsFunc(c.GatewayIdentity, func(rt GatewayIdentityRoute) bool {
+		return hostKey(rt.Host) == hostKey(host) && rt.Port == port
+	})
+}
+
 // validateAliasOrigins holds each alias_origins entry to an alias rule's names: a plain host name, keyed in its
 // normal form, that is no gateway's own host, mapped to host:port of an llm_upstreams host on a port from 1 to
 // 65535.
@@ -93,6 +105,8 @@ func (c *Config) validateAliasOrigins() error {
 			return fmt.Errorf("config: alias_origins: %q maps to %q, not host:port with a port from 1 to 65535", a, o)
 		case !c.httpsUpstreamAt(host, n):
 			return fmt.Errorf("config: alias_origins: %q maps to %q, which is no https llm_upstreams entry's host and port", a, o)
+		case c.hasGatewayRouteAt(host, n):
+			return fmt.Errorf("config: alias_origins: %q maps to %q, which has a gateway_identity route: the run identity token goes only to that host", a, o)
 		}
 		// Counted by the parsed endpoint, so no spelling of the same port (":0443") opens a second count.
 		endpoint := net.JoinHostPort(host, strconv.Itoa(n))
