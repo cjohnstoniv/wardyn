@@ -22,6 +22,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Added
 
 - UI apps: every relayed request carries `X-Forwarded-Prefix`, the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode). The gateway sets it in path mode and in host mode and removes any value the browser or a front proxy sent. An app that writes root-absolute URLs can build them under it; host mode alone does not make such an app work ([UI-SANDBOXES.md](docs/UI-SANDBOXES.md#apps-that-write-root-absolute-urls)).
+- [What a kernel sensor can see](docs/CONFINEMENT.md#what-a-kernel-sensor-can-see): for each barrier and VM kind, what a host eBPF agent sees, whether the sandbox has a sensor of its own, and which `kernel.sensor.bypass` row the run records.
 
 ### Fixed
 

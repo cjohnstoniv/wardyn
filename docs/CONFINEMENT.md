@@ -44,6 +44,41 @@ The shipped example policies use `CC1` because it needs nothing beyond Docker, n
 
 Every run can run code: Wardyn's tool gate checks a harness's own tools only in a background Claude Code run, and an interactive run or a `task_mode: exec` run is a shell. So a floor for runs that execute code is the profile's or the policy's `min_confinement_class`.
 
+## What a kernel sensor can see
+
+A stronger barrier hides more of the agent from the host kernel. Any host eBPF agent, tracing agents included, is limited the same way as Wardyn's own sensor.
+
+| Run | What a host kernel sensor can see | A sensor inside the sandbox | `kernel.sensor.bypass` row |
+|---|---|---|---|
+| Fence (`CC1`) | The agent's processes, connections and file writes: they run on the host kernel | Not needed | None |
+| Wall (`CC2`) | gVisor's own processes, not the agent's: gVisor answers the agent's system calls itself | None | `cc2-gvisor-host-ebpf-blind` when the control plane runs the Kubernetes sensor, wherever the run runs; otherwise none |
+| Vault (`CC3`), Kata or krun | The microVM's monitor process, not the guest kernel or its processes | None | `cc3-kata-host-ebpf-blind`, on every install |
+| Linux VM (`linux_vm`) | QEMU on a Docker runner, or the Kata pod on Kubernetes; never the guest | None | The row the run's class gets, as above, so it names Kata or gVisor; none at `CC1` |
+| Windows VM (`windows_vm`) | QEMU, not the guest | None | As for a Linux VM |
+| macOS VM (`macos_vm`) | The virtual machine process, not the guest. Wardyn has no host sensor for a Mac | None | As for a Linux VM |
+
+> [!NOTE]
+> The bypass row follows the run's class and the control plane's settings, not where the run runs. A run on a registered runner can get the row although no Wardyn sensor watches that runner. A `CC1` run there gets none, although none does.
+
+| Where the run runs | Wardyn's host sensor |
+|---|---|
+| The server's own Docker host | With the Compose `groundtruth` profile on |
+| A Kubernetes install | With the chart's sensor on and your own Tetragon ([Ground truth on Kubernetes](operations/kubernetes-ground-truth.md)) |
+| A registered runner, a laptop or an organization runner | None. The sensor's upload is not carried for runners, so no VM run has one |
+
+- Where Wardyn's sensor runs, it records three kinds of event: process starts, outbound TCP connects and writes to sensitive paths. It is not a full record of the host.
+- It keeps only the events it can tie to a run's container or pod. It drops the rest and counts them, unless you opt in to keeping them without a run (`WARDYN_GROUNDTRUTH_FORWARD_UNMAPPED_HOST_EVENTS`).
+
+Whatever the barrier, the run still records these:
+
+- Every egress decision at the run's proxy.
+- The DNS queries the sandbox asks (`run.dns.query`), within the limits in [DNS queries](operations/kubernetes-ground-truth.md#dns-queries).
+- Each brokered credential mint and each human approval.
+- On a Linux VM on a Docker runner, what the network relay refuses, and the names it answers (`via` `vm_relay`). A Linux VM on Kubernetes keeps the pod's own network and proxy, so it records what any container run does.
+
+> [!NOTE]
+> On a Linux host the run's proxy is a container on the default runtime at every barrier, so a host eBPF agent sees the proxy's outbound connections. It does not see which process in the sandbox asked for them.
+
 ## A tool-only agent with the thinnest sandbox
 
 Wardyn has no gateway-only mode in 0.10.x: no endpoint that serves an agent's MCP calls with no sandbox. Policy, approvals and audit belong to a run, and a run is a sandbox.
