@@ -57,7 +57,7 @@ type ruReplayAnswer struct {
 
 // TestRecover_LostAnswerIsTakenBackBySameProxy: a recovery whose 200 never reaches the proxy is asked again with the
 // same expired token and recovery key, after the server already rotated. The ask gets the same token and expiry back,
-// with no second mint or stamp, one run.token.recover row and one run.token.recover.replay row, and the token handed
+// with no second mint or stamp, one run.token.recover row and one run.token.replay row, and the token handed
 // back is the run's current one. A party holding only the expired token (no key, or another key) is still refused
 // token_lineage_retired, with no token and no replay row.
 func TestRecover_LostAnswerIsTakenBackBySameProxy(t *testing.T) {
@@ -103,9 +103,9 @@ func TestRecover_LostAnswerIsTakenBackBySameProxy(t *testing.T) {
 	if rows := e.audit.eventsFor(runID, "run.token.recover"); len(rows) != 1 || rows[0].Target != successor {
 		t.Errorf("run.token.recover rows = %+v, want one, for %s", rows, successor)
 	}
-	replays := e.audit.eventsFor(runID, "run.token.recover.replay")
+	replays := e.audit.eventsFor(runID, "run.token.replay")
 	if len(replays) != 1 || replays[0].Outcome != "success" || replays[0].Target != successor || replays[0].ActorType != types.ActorAgent {
-		t.Fatalf("run.token.recover.replay rows = %+v, want one success for %s", replays, successor)
+		t.Fatalf("run.token.replay rows = %+v, want one success for %s", replays, successor)
 	}
 	var d struct {
 		PrevJTI   string `json:"prev_jti"`
@@ -121,7 +121,7 @@ func TestRecover_LostAnswerIsTakenBackBySameProxy(t *testing.T) {
 			t.Errorf("%s: recover = %d %s, want 503 %s with no token", name, w.Code, w.Body.String(), reasonTokenLineageRetired)
 		}
 	}
-	if n := len(e.audit.eventsFor(runID, "run.token.recover.replay")); n != 1 {
+	if n := len(e.audit.eventsFor(runID, "run.token.replay")); n != 1 {
 		t.Errorf("replay rows = %d after refused asks, want 1", n)
 	}
 }
@@ -173,7 +173,7 @@ func TestRecover_ReplayEndsWithTheRecoveredToken(t *testing.T) {
 			if ans := ruRead(t, w); w.Code != c.status || ans.Reason != c.reason || ans.Token != "" {
 				t.Fatalf("retried recover = %d %s, want %d %s with no token", w.Code, w.Body.String(), c.status, c.reason)
 			}
-			if n := len(e.audit.eventsFor(runID, "run.token.recover.replay")); n != 0 {
+			if n := len(e.audit.eventsFor(runID, "run.token.replay")); n != 0 {
 				t.Errorf("replay rows = %d, want 0", n)
 			}
 			st.with(func(s *ruStore) {
@@ -266,7 +266,7 @@ func TestRecover_ServiceReplayReadsStandingFirst(t *testing.T) {
 			if w.Code != c.status {
 				t.Fatalf("retried recover = %d %s, want %d %q", w.Code, w.Body.String(), c.status, c.reason)
 			}
-			replays := len(e.audit.eventsFor(runID, "run.token.recover.replay"))
+			replays := len(e.audit.eventsFor(runID, "run.token.replay"))
 			if c.status == http.StatusOK {
 				if w.Body.String() != lost.Body.String() || replays != 1 {
 					t.Fatalf("replay = %s with %d replay rows, want the lost answer and one row", w.Body.String(), replays)
@@ -360,7 +360,7 @@ func TestRecover_ReplayVerifiesTheSealedToken(t *testing.T) {
 			if ans := ruRead(t, w); w.Code != http.StatusServiceUnavailable || ans.Reason != c.reason || ans.Token != "" {
 				t.Fatalf("retried recover = %d %s, want 503 %s with no token", w.Code, w.Body.String(), c.reason)
 			}
-			if n := len(e.audit.eventsFor(runID, "run.token.recover.replay")); n != 0 {
+			if n := len(e.audit.eventsFor(runID, "run.token.replay")); n != 0 {
 				t.Errorf("replay rows = %d, want 0", n)
 			}
 		})

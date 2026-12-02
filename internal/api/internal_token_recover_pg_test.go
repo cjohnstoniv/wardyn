@@ -434,7 +434,7 @@ func TestRecover_LostAnswerFailsClosed_PG(t *testing.T) {
 
 // TestRecover_LostAnswerTakenBackWithKey_PG: a recovery asked with the proxy's recovery key whose answer was lost is asked again with the same
 // expired token and key, and each retry gets the same token back: the stored lineage and its seal are the first stamp's, with one
-// run.token.recover row and one run.token.recover.replay row per retry. The same token without the key is refused, as before.
+// run.token.recover row and one run.token.replay row per retry. The same token without the key is refused, as before.
 func TestRecover_LostAnswerTakenBackWithKey_PG(t *testing.T) {
 	f := rdNewFixture(t)
 	f.recoveryKey = identity.NewRecoveryKey()
@@ -470,8 +470,8 @@ func TestRecover_LostAnswerTakenBackWithKey_PG(t *testing.T) {
 	if n := f.successRows(run.run.ID); n != 1 {
 		t.Fatalf("run.token.recover rows = %d, want 1", n)
 	}
-	if n := len(f.audit.eventsFor(run.run.ID, "run.token.recover.replay")); n != 2 {
-		t.Fatalf("run.token.recover.replay rows = %d, want 2", n)
+	if n := len(f.audit.eventsFor(run.run.ID, "run.token.replay")); n != 2 {
+		t.Fatalf("run.token.replay rows = %d, want 2", n)
 	}
 	f.recoveryKey = ""
 	f.wantRefused(t, run, stamped, f.ask(t, run.token, uuid.Nil), rdRefusal{code: http.StatusServiceUnavailable, reason: reasonTokenLineageRetired, successes: 1})

@@ -80,7 +80,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   back while it is still the run's current token, the identity provider still accepts it (its own expiry and
   revocation), and, for a service identity's run, the service is not retired and still has the sponsor that token
   names. Nothing is minted or stamped again, and the ask is
-  audited as `run.token.recover.replay` beside the one `run.token.recover` row. Anyone holding only the expired token
+  audited as `run.token.replay` beside the one `run.token.recover` row. Anyone holding only the expired token
   is still refused `token_lineage_retired`, and so is a proxy from before this release, which sends no key. Migration
   `0462_agent_runs_token_recovery_seal` adds the column that holds the sealed answer. The proxy's renew and recover
   requests no longer follow an HTTP redirect, so the key never reaches another origin.
