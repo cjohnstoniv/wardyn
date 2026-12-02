@@ -339,7 +339,7 @@ func (d *Driver) buildMCPProxyPod(ns string, spec runner.MCPSandboxSpec, control
 	pod, err := d.buildProxyPod(proxyPodInputs{
 		RunID: id.RunID, Name: mcpProxyPodName(id), Component: componentMCPProxy, Namespace: ns, SecretName: mcpSecretName(id),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: controlPlaneURL,
-		Azure: false, Labels: spec.Labels, CPPin: cpPin,
+		Azure: false, Labels: withClassLabel(spec.Labels, id.Class), CPPin: cpPin,
 	})
 	if err != nil {
 		return nil, err
@@ -426,7 +426,7 @@ func (d *Driver) buildMCPPod(ctx context.Context, ns string, spec runner.MCPSand
 	if err != nil {
 		return nil, err
 	}
-	placement.apply(pod, id.RunID, componentMCP, spec.Labels)
+	placement.apply(pod, id.RunID, componentMCP, withClassLabel(spec.Labels, id.Class))
 	pod.Labels[labelMCPOrdinal] = strconv.Itoa(id.Ordinal) // after the placement, so no operator pod label replaces it
 	return pod, nil
 }

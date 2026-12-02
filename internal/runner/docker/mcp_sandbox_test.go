@@ -906,3 +906,24 @@ func TestClassesNoMCPSandboxKindsInRunnerMode(t *testing.T) {
 		t.Errorf("runner-mode Classes = %v, %v; want none", cs.MCPSandboxKinds, err)
 	}
 }
+
+// TestMCPSandboxContainersCarryTheRunsClass: both of a server's containers carry the run's confinement class, from the
+// server's id and not from the operator's labels; an id with no class leaves the label off.
+func TestMCPSandboxContainersCarryTheRunsClass(t *testing.T) {
+	f, d := newMCPRig(t)
+	spec := mcpTestSpec(0, types.CC2)
+	spec.Labels = map[string]string{labelConfinementClass: "CC1", "team": "x"}
+	if _, err := d.CreateMCPSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	id := spec.ID.RunID
+	for _, n := range []string{mcpProxyName(id, 0), mcpContainerName(id, 0)} {
+		c := f.containers[n]
+		if c == nil || c.cfg.Labels[labelConfinementClass] != "CC2" || c.cfg.Labels["team"] != "x" {
+			t.Errorf("%s labels = %v, want CC2 from the id and the operator's other label kept", n, c.cfg.Labels)
+		}
+	}
+	if got := d.mcpLabels(mcpTestSpec(1, ""), componentMCP); got[labelConfinementClass] != "" {
+		t.Errorf("an id with no class: labels = %v, want no class label", got)
+	}
+}

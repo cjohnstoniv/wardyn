@@ -135,6 +135,20 @@ func (d *Driver) specLabels(spec runner.SandboxSpec, component string) map[strin
 	return d.labels(spec.RunID, component, extra)
 }
 
+// mcpLabels is labels for one of an MCP server's containers: the class label comes from the server's own id, which
+// carries the run's class, and is left off for an id with none.
+func (d *Driver) mcpLabels(spec runner.MCPSandboxSpec, component string) map[string]string {
+	extra := maps.Clone(spec.Labels)
+	if extra == nil {
+		extra = map[string]string{}
+	}
+	delete(extra, labelConfinementClass)
+	if spec.ID.Class.Rank() > 0 {
+		extra[labelConfinementClass] = string(spec.ID.Class)
+	}
+	return d.labels(spec.ID.RunID, component, extra)
+}
+
 // otherDeployment says an object's labels name a deployment other than this one: the orphan sweeps
 // leave it to that deployment. An object with no deployment label (created before 0.9.4) is judged
 // as before.

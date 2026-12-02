@@ -543,6 +543,9 @@ func TestMCPPodSpec(t *testing.T) {
 	if pod.Namespace != ns || pod.Labels[labelMCPOrdinal] != "0" || pod.Labels[labelComponent] != componentMCP {
 		t.Errorf("pod %s/%s labels %v: want namespace %s, ordinal 0 over the operator's 9", pod.Namespace, pod.Name, pod.Labels, ns)
 	}
+	if pod.Labels[labelConfinementClass] != "CC2" {
+		t.Errorf("server pod class label = %q, want CC2 from the server's id", pod.Labels[labelConfinementClass])
+	}
 	s := pod.Spec
 	if s.EnableServiceLinks == nil || *s.EnableServiceLinks {
 		t.Errorf("EnableServiceLinks %v, want an explicit false", s.EnableServiceLinks)
@@ -654,6 +657,9 @@ func TestMCPProxyPodSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	pod := pendingOf(t, d, spec.ID).proxyPod
+	if pod.Labels[labelConfinementClass] != "CC1" {
+		t.Errorf("proxy pod class label = %q, want CC1 from the server's id", pod.Labels[labelConfinementClass])
+	}
 	if pod.Name != mcpProxyPodName(spec.ID) || pod.Labels[labelComponent] != componentMCPProxy || pod.Labels[labelMCPOrdinal] != "2" {
 		t.Errorf("proxy pod %s labels %v", pod.Name, pod.Labels)
 	}
