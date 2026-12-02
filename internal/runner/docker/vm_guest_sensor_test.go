@@ -168,7 +168,7 @@ func TestGateGuestSensor_LaunchesTheInspectedImageAfterARetag(t *testing.T) {
 	const ref = "wardyn-proxy:dev"
 	r.f.mu.Lock()
 	r.f.imageIDs = map[string]string{ref: idA}
-	r.f.images[idA], r.f.images[idB] = true, true
+	r.f.images[ref], r.f.images[idA], r.f.images[idB] = true, true, true // the gate runs after a create has ensured ref
 	r.f.mu.Unlock()
 	spec := guestSensorSpec()
 	ctx, reason := r.d.gateGuestSensor(context.Background(), &spec)
