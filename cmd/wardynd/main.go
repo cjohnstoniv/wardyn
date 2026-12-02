@@ -477,6 +477,8 @@ func run() error {
 		TrustedCAPEM:         trustedCAPEM,
 		EgressPortRule:       egressPortRule(*f.egressPortRule),
 		ModelUsageOff:        modelUsageOff,
+		TraceSpans:           fan.ExportsSpans(),
+		SandboxTraces:        fan.RelaysSandboxSpans(),
 		DesktopSignins:       *f.desktopSignins == "on",
 		BrowserPolicy:        f.browserPolicy,
 		StartAfterReadback:   *f.startAfterReadback == "on",

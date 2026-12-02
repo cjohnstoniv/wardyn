@@ -213,6 +213,8 @@ type Config struct {
 	// (80/443 plus host:port entries); off leaves a bare allowlist host open on every port. Desktop VM runs always have it on.
 	EgressPortRule     string
 	ModelUsageOff      bool // WARDYN_MODEL_USAGE=off: store no model usage record, whatever a proxy sends; on by default
+	TraceSpans         bool // the otlp sink exports spans (traces: true); features.run_tracing needs it
+	SandboxTraces      bool // the otlp sink relays a traced run's own spans (sandbox_traces: true)
 	StartAfterReadback bool // WARDYN_START_AFTER_READBACK=on: a run goes RUNNING only once its proxy confirms its policy (run_start_after_readback.go)
 	// DesktopSignins is WARDYN_DESKTOP_SIGNINS=on: a run whose policy declares the desktop gets the
 	// person's sign-in store and the proxy's sign-in lane, and its owner may sign in to websites there

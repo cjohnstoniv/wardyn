@@ -34,6 +34,9 @@ const (
 	// was raised (first-use approval flow). Its wire value is the verb the
 	// audit action carries (egress.hold), not the approval's state.
 	Pending Decision = "hold"
+	// CallEnded marks a call-end record: how a call the proxy sent went, never a decision. An older control plane
+	// that does not know Call writes it as an egress.call.end row ("egress." + decision) and never as activity.
+	CallEnded Decision = "call.end"
 )
 
 // Request is one normalized outbound attempt observed at the proxy.
@@ -51,6 +54,10 @@ type Request struct {
 	// It stays inside the proxy process and is never on the wire: a control plane that decodes runner records
 	// strictly would refuse a new key from a runner upgraded first.
 	Relayed bool `json:"-"`
+	// Call is the call span of the sandbox request this row is about, proxy-local and never sent: rows written
+	// after the request was first sent upstream carry its id (DecisionLog.SpanID). Nil when the run is not traced,
+	// its sink takes no call records, or the row is not about one sandbox request.
+	Call *CallSpan `json:"-"`
 }
 
 // DecisionLog is the structured record streamed to the control plane for
@@ -136,6 +143,11 @@ type DecisionLog struct {
 	// it. Set on the rows of an attempt that was answered, and only when the id is at most
 	// 128 printable ASCII characters. Empty on every other row, including every opaque tunnel.
 	GatewayRequestID string `json:"gateway_request_id,omitempty"`
+	// SpanID is the call span the request was sent under, 16 lowercase hex. Set on rows written
+	// after the first send of a traced run's request.
+	SpanID string `json:"span_id,omitempty"`
+	// Call, with Decision CallEnded, makes this record a call span (audit action egress.call.end), not a decision.
+	Call *CallEnd `json:"call,omitempty"`
 	// Usage, when non-nil, makes this row a model call's token counts (rule source
 	// llm:usage), sent once the answer has been relayed. It is not an egress
 	// decision: the call's own allow row was sent before the answer.
@@ -222,6 +234,37 @@ type ModelUsage struct {
 	State      string    `json:"state"`            // counted | partial | uncounted
 	Reason     string    `json:"reason,omitempty"` // why a call is partial or uncounted
 }
+
+// CallEnd is one call span: a request the run proxy sent upstream on the sandbox's behalf, recorded once the proxy's
+// handler for it returned. The record's Request names only the host, port and method of the request's first
+// authorized decision row, and never a path. Every time is the proxy's clock.
+type CallEnd struct {
+	SpanID       string      `json:"span_id"`                 // the proxy's random id; DecisionLog.SpanID on the request's rows
+	Context      string      `json:"context"`                 // a CallContext*
+	StartedAt    time.Time   `json:"started_at"`              // the proxy took the sandbox's request
+	SentAt       time.Time   `json:"sent_at"`                 // the first send upstream began
+	AnsweredAt   *time.Time  `json:"answered_at,omitempty"`   // the relayed answer's headers arrived (the last answer)
+	EndedAt      time.Time   `json:"ended_at"`                // the handler returned
+	Status       int         `json:"status,omitempty"`        // the relayed answer's status; 0 when none came
+	Ending       string      `json:"ending"`                  // a CallEnding*
+	Stream       bool        `json:"stream,omitempty"`        // the answer was an event stream
+	RequestModel string      `json:"request_model,omitempty"` // a metered call's model as the request named it, cut to 256 bytes
+	Tool         string      `json:"tool,omitempty"`          // the one tool an MCP tools/call named
+	Usage        *ModelUsage `json:"usage,omitempty"`         // a metered call's counts, as its llm:usage row carries them
+}
+
+const (
+	CallContextRun       = "run"       // no traceparent: the proxy sent its own, a child of the run span
+	CallContextMalformed = "malformed" // an unparseable traceparent, or several: replaced by the proxy's
+	CallContextSigned    = "signed"    // an unparseable traceparent the sandbox's own signature covers: sent unchanged
+	CallContextSandbox   = "sandbox"   // a valid traceparent in the run's trace: sent unchanged
+	CallContextForeign   = "foreign"   // a valid traceparent in another trace: sent unchanged
+
+	CallEndingComplete = "complete" // the answer was read to its end and relayed, or an upgraded connection closed
+	CallEndingCut      = "cut"      // the answer's body was closed before its end
+	CallEndingError    = "error"    // no answer: the send failed
+	CallEndingRefused  = "refused"  // an answer came and the proxy withheld it (a deny row followed the send)
+)
 
 // ScanSummary is the CONTENT-FREE summary of one LLM content-inspection pass.
 // It NEVER carries raw matched bytes; ScanFinding.Sample is always a masking

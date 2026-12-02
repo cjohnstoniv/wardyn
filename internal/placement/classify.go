@@ -214,6 +214,7 @@ var Table = []Entry{
 	{Struct: StructProxyConfig, Field: "ScrubResponses", Class: ClassExempt, Rule: RuleExempt},
 	{Struct: StructProxyConfig, Field: "NoNetwork", Class: ClassExempt, Rule: RuleExempt, Variant: "a no-network run's flag: it only refuses; no credential"},
 	{Struct: StructProxyConfig, Field: "Outage", Class: ClassExempt, Rule: RuleExempt, Variant: "the run's outage terms: they only bound how long its network serves; no credential"},
+	{Struct: StructProxyConfig, Field: "Trace", Class: ClassExempt, Rule: RuleExempt, Variant: "a traced run's trace id and whether it may export spans: the id is random and names no credential. A runner that does not name the trace proxy setting is refused the create"},
 	{Struct: StructProxyConfig, Field: "CanonicalPushRepos", Class: ClassExempt, Rule: RuleExempt, Variant: "the operator's held-push key spelling; it names an approval, no credential"},
 	{Struct: StructProxyConfig, Field: "RunInputs", Class: ClassExempt, Rule: RuleExempt, Variant: "a flag: the run's proxy serves its inputs' brokered route; the run token stays in the proxy and the bytes ride the run's relay. A runner that does not name the run_inputs proxy setting is refused the create"},
 	{Struct: StructProxyConfig, Field: "PushHoldRemovals", Class: ClassExempt, Rule: RuleExempt, Variant: "the operator's switch that holds a push removing a review path; it names an approval, no credential"},

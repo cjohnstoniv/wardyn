@@ -13,11 +13,15 @@ import (
 
 // proxySettings are the run proxy settings the caps name: every one this build carries, and the
 // local model relay where the substrate serves it. run_inputs is named only while the proxy image the next sidecar
-// starts on is this build's own (effectiveProxyMatchesBuild).
+// starts on is this build's own (effectiveProxyMatchesBuild), and trace only while that image loads the trace key
+// (effectiveProxyTakesTrace).
 func (e runtimeExtras) proxySettings() []string {
 	list := slices.Clone(runnerwire.ProxySettings)
 	if !e.effectiveProxyMatchesBuild() {
 		list = slices.DeleteFunc(list, func(s string) bool { return s == runnerwire.ProxySettingRunInputs })
+	}
+	if !e.effectiveProxyTakesTrace() {
+		list = slices.DeleteFunc(list, func(s string) bool { return s == runnerwire.ProxySettingTrace })
 	}
 	if e.localModelRelay {
 		list = append(list, runnerwire.ProxySettingLocalModelRelay)
@@ -29,7 +33,22 @@ func (e runtimeExtras) proxySettings() []string {
 // image (runInputsProxyImage). It reads the image now, so a runner that followed its organisation to another
 // release stops matching, and one that followed back matches again.
 func (e runtimeExtras) effectiveProxyMatchesBuild() bool {
-	return e.runInputsImage != nil && runInputsProxyImage(e.runInputsImage())
+	return runInputsProxyImage(e.effectiveProxyImage())
+}
+
+// effectiveProxyTakesTrace says whether the run proxy this runner starts next loads the trace key: the image the
+// driver starts the next sidecar with (the pin, or the organisation's last applied answer) passes traceProxyImage.
+func (e runtimeExtras) effectiveProxyTakesTrace() bool {
+	return traceProxyImage(e.effectiveProxyImage())
+}
+
+// effectiveProxyImage is the image the driver starts the next sidecar with, read now; "" when the extras carry no
+// image read, as a zero runtimeExtras in a test does.
+func (e runtimeExtras) effectiveProxyImage() string {
+	if e.runInputsImage == nil {
+		return ""
+	}
+	return e.runInputsImage()
 }
 
 // proxyImageSetter wraps the driver's set of the sidecar image so that a change also sends the caps again: watch

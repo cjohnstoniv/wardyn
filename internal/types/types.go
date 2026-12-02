@@ -401,6 +401,9 @@ type AgentRun struct {
 	// Model is the model the run picked from its provider's list (ModelProvider.Models) for its own agent, frozen
 	// at create (migration 0456); empty when it picked none and the harness's model applies.
 	Model string `json:"model,omitempty"`
+	// TraceID is a traced run's W3C trace id, 32 lowercase hex digits that wardynd minted once at create
+	// (features.run_tracing); "" for an untraced run.
+	TraceID string `json:"trace_id,omitempty"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.

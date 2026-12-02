@@ -259,6 +259,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		RunInputs:            pc.RunInputs,
 		Attribution:          pc.Attribution,
 		Outage:               pc.Outage,
+		Trace:                pc.Trace,
 		PushRuleSets:         pc.PushRuleSets,
 		PushRuleBase:         pc.PushRuleBase,
 		ForgeHosts:           pc.ForgeHosts,
@@ -310,5 +311,6 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		PushHoldRemovals:   c.PushHoldRemovals,
 		RunInputs:          c.RunInputs,
 		Outage:             c.Outage,
+		Trace:              c.Trace,
 	}
 }

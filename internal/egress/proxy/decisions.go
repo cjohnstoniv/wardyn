@@ -103,6 +103,14 @@ func newRunDecisionSink(runID uuid.UUID, controlPlaneURL string, token *tokenSou
 	return s
 }
 
+// takesTrace reports whether the sink's reader takes call-end records and span ids: the control plane's own
+// endpoint only. A runner's spool and the local spool never do in this release: a spool record is strict-decoded,
+// so an older control plane would refuse it for good and lose its decision, and an older runner would refuse its
+// hash.
+func (s *decisionSink) takesTrace() bool {
+	return s != nil && s.local == nil && s.remote == nil
+}
+
 // emit queues a decision log without blocking. If the buffer is full the
 // record is dropped and the drop counter is incremented. The record is
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
