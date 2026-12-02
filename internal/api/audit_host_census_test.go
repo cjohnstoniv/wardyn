@@ -103,7 +103,7 @@ var auditHostReviewed = map[string]auditHostKeep{
 	"llm.scan.*":                                 {[]string{"host"}, keepEgress},
 	"model_provider.service_grant.secret_delete": {[]string{"base_host"}, keepGrant},
 	"model_provider.service_grant.secret_write":  {[]string{"base_host"}, keepGrant},
-	"model_provider.write":                       {[]string{"base_url_changed"}, "a boolean"},
+	"model_provider.write":                       {[]string{"alias_hosts", "base_url_changed"}, "alias_hosts maps a provider id to how many alias hosts it lists, never a name (modelProviderAuditData); base_url_changed names provider ids, never an address"},
 	"policy.inline.apply":                        {[]string{"workspace_mounts"}, "a count of mounts, never a path"},
 	"preview.deny":                               {[]string{"request"}, "the refused request's kind, create or ticket (denyPreview's callers pass only these)"},
 	"remote_runner.people_policy.delete":         {[]string{"after", "before"}, keepValues},
