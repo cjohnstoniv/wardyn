@@ -9,18 +9,22 @@ package conformance
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
@@ -28,21 +32,26 @@ import (
 const RunInputSize = 1 << 20
 
 // RunInputsControlPlane serves one run's one input to its proxy on the control plane's internal routes, for the
-// run token it was made with, and counts what was fetched.
+// run token it was made with, and counts what was fetched. It serves TLS with a leaf from a test internal CA
+// (internal/hoptls), the shape wardynd's internal listener has: a proxy takes plain http:// only to a loopback host
+// (hoptls.CheckURL), so a container or a pod could not be given any other control-plane URL. The run's proxy is given
+// CAPEM as its ProxyConfig.ControlPlaneCAPEM.
 type RunInputsControlPlane struct {
 	RunID   uuid.UUID
 	InputID uuid.UUID
 	Token   string
 	Data    []byte
 	SHA256  string
+	CAPEM   string // the CA the leaf is signed by, for the proxy to pin
+	host    string
 
 	manifests, fetches atomic.Int64
 	port               int
 }
 
-// NewRunInputsControlPlane starts the fixture on every interface of this host, so a container's proxy reaches it by the
-// host's address; the test names that address to URL. It stops with the test.
-func NewRunInputsControlPlane(t testing.TB, runID uuid.UUID) *RunInputsControlPlane {
+// NewRunInputsControlPlane starts the fixture on every interface of this host, so a container's proxy reaches it by host,
+// the name or address the proxy will dial; the certificate is issued for exactly that host. It stops with the test.
+func NewRunInputsControlPlane(t testing.TB, runID uuid.UUID, host string) *RunInputsControlPlane {
 	t.Helper()
 	data := make([]byte, RunInputSize)
 	for i := 0; i < len(data); i += sha256.Size {
@@ -52,12 +61,27 @@ func NewRunInputsControlPlane(t testing.TB, runID uuid.UUID) *RunInputsControlPl
 		copy(data[i:], block[:])
 	}
 	sum := sha256.Sum256(data)
-	c := &RunInputsControlPlane{RunID: runID, InputID: uuid.New(), Token: uuid.NewString(), Data: data, SHA256: hex.EncodeToString(sum[:])}
-	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	c := &RunInputsControlPlane{RunID: runID, InputID: uuid.New(), Token: uuid.NewString(), Data: data, SHA256: hex.EncodeToString(sum[:]), host: host}
+	now := time.Now()
+	blob, err := hoptls.NewCA(now)
+	if err != nil {
+		t.Fatalf("run inputs control plane: ca: %v", err)
+	}
+	ca, err := hoptls.ParseCA(blob)
+	if err != nil {
+		t.Fatalf("run inputs control plane: ca: %v", err)
+	}
+	leaf, err := ca.ServingCert(host, now)
+	if err != nil {
+		t.Fatalf("run inputs control plane: certificate for %q: %v", host, err)
+	}
+	c.CAPEM = string(ca.CertPEM)
+	tcp, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
 		t.Fatalf("run inputs control plane: %v", err)
 	}
-	c.port = ln.Addr().(*net.TCPAddr).Port
+	ln := tls.NewListener(tcp, &tls.Config{Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS13})
+	c.port = tcp.Addr().(*net.TCPAddr).Port
 	prefix := "/api/v1/internal/run-inputs/" + runID.String()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+prefix, func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +101,16 @@ func NewRunInputsControlPlane(t testing.TB, runID uuid.UUID) *RunInputsControlPl
 		w.Header().Set("Content-Length", strconv.Itoa(len(c.Data)))
 		_, _ = w.Write(c.Data)
 	})
+	// What else a proxy sends its control plane (decisions, token renewal) is answered as the hop fixtures do: a renewal
+	// hands back the token it was asked with, anything else is accepted.
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/internal/token/renew" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "),
+				"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
@@ -91,9 +125,9 @@ func (c *RunInputsControlPlane) authorised(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// URL is the control plane's address as host reaches it from a container.
-func (c *RunInputsControlPlane) URL(host string) string {
-	return "http://" + net.JoinHostPort(host, strconv.Itoa(c.port))
+// URL is the control plane's address as the proxy reaches it: https, on the host the certificate was issued for.
+func (c *RunInputsControlPlane) URL() string {
+	return "https://" + net.JoinHostPort(c.host, strconv.Itoa(c.port))
 }
 
 // Served is how many manifests and input bodies the proxy fetched.
