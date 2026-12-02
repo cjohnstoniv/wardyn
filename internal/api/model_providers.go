@@ -289,8 +289,8 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 			return nil, err
 		}
 		headersCheck := validateProviderHeaders
-		if env.StoredHeaders[mp.ID] {
-			headersCheck = validateStoredProviderHeaders
+		if env.SkipHeaders {
+			headersCheck = func(types.ModelProvider) error { return nil }
 		}
 		for _, check := range []func(types.ModelProvider) error{
 			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, headersCheck,

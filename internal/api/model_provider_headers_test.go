@@ -243,32 +243,29 @@ func TestExtraHeaders_TwoProvidersOnOneHostConflict(t *testing.T) {
 
 // A provider stored with an extra header that the current rule refuses (a spelling the older rule did not
 // see) never blocks a save that leaves its headers alone; a save that edits them is held to the current rule.
+// A write door decides this under its write lock with validateModelProviderHeaders.
 func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnUnrelatedSave(t *testing.T) {
 	stored := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/plain"))))
 
 	// (a) the save changes something else: the provider's headers are as stored.
 	same := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/plain"))))
 	same.Providers[0].Name = "Renamed"
-	env := providerWriteEnv{StoredHeaders: unchangedProviderHeaders(same, stored)}
-	if _, err := validateModelProviders(same, env); err != nil {
+	if err := validateModelProviderHeaders(same, stored); err != nil {
 		t.Fatalf("an unrelated save was refused for a stored header: %v", err)
 	}
 
 	// (b) the save edits that provider's headers: the current rule applies.
 	edited := normalizeModelProviders(providerBlock(headerRow(provHdr("Content_Type", "text/html"))))
-	env = providerWriteEnv{StoredHeaders: unchangedProviderHeaders(edited, stored)}
-	if _, err := validateModelProviders(edited, env); err == nil || !strings.Contains(err.Error(), "Content_type") {
+	if err := validateModelProviderHeaders(edited, stored); err == nil || !strings.Contains(err.Error(), "Content_type") {
 		t.Fatalf("an edited Content_Type header = %v, want a refusal naming it", err)
 	}
 	// And with no stored block (a new provider) the current rule applies too.
-	if _, err := validateModelProviders(same, providerWriteEnv{StoredHeaders: unchangedProviderHeaders(same, nil)}); err == nil {
+	if err := validateModelProviderHeaders(same, nil); err == nil {
 		t.Fatal("a new provider with a Content_Type header was accepted")
 	}
 }
 
-// The same holds for the model-providers door: it hands validateModelProviders the stored providers' headers
-// the same way (unchangedProviderHeaders), so an edit to one provider is not refused for another's stored
-// extra header, while editing that provider's own headers is.
+// The same holds when another provider is edited: it is decided per provider id.
 func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnotherProviderEdit(t *testing.T) {
 	legacy := headerRow(provHdr("Content_Type", "text/plain"))
 	legacy.ID = "legacy"
@@ -280,11 +277,10 @@ func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnotherProviderEdit(t *tes
 	editedOther := other
 	editedOther.ExtraHeaders = []types.ProviderHeader{provHdr("X-Team", "b")}
 	next := normalizeModelProviders(providerBlock(legacy, editedOther))
-	env := providerWriteEnv{StoredHeaders: unchangedProviderHeaders(next, stored)}
-	if !env.StoredHeaders["legacy"] || env.StoredHeaders["other"] {
-		t.Fatalf("StoredHeaders = %v, want only the legacy provider", env.StoredHeaders)
+	if unchanged := unchangedProviderHeaders(next, stored); !unchanged["legacy"] || unchanged["other"] {
+		t.Fatalf("unchanged = %v, want only the legacy provider", unchanged)
 	}
-	if _, err := validateModelProviders(next, env); err != nil {
+	if err := validateModelProviderHeaders(next, stored); err != nil {
 		t.Fatalf("editing another provider was refused for a stored header: %v", err)
 	}
 
@@ -292,8 +288,7 @@ func TestExtraHeaders_StoredLegacySpellingDoesNotBlockAnotherProviderEdit(t *tes
 	editedLegacy := legacy
 	editedLegacy.ExtraHeaders = []types.ProviderHeader{provHdr("Content_Type", "text/html")}
 	next = normalizeModelProviders(providerBlock(editedLegacy, other))
-	env = providerWriteEnv{StoredHeaders: unchangedProviderHeaders(next, stored)}
-	if _, err := validateModelProviders(next, env); err == nil || !strings.Contains(err.Error(), "Content_type") {
+	if err := validateModelProviderHeaders(next, stored); err == nil || !strings.Contains(err.Error(), "Content_type") {
 		t.Fatalf("an edited Content_Type header = %v, want a refusal naming it", err)
 	}
 }

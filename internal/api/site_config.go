@@ -564,7 +564,7 @@ func carryForwardUnnamedSiteConfigFields(cfg *types.SiteConfig, existing types.S
 // validateSiteConfigBody runs PUT /site-config's shape checks on the normalized body, in order;
 // any error is the request's 400. It returns the model-provider block's advisories, which are
 // reported, never refused.
-func (s *Server) validateSiteConfigBody(cfg types.SiteConfig, stored *types.ModelProviders) ([]string, error) {
+func (s *Server) validateSiteConfigBody(cfg types.SiteConfig) ([]string, error) {
 	if err := validateAgentProviders(cfg.AgentProviders, s.cfg.AgentImages); err != nil {
 		return nil, err
 	}
@@ -578,7 +578,7 @@ func (s *Server) validateSiteConfigBody(cfg types.SiteConfig, stored *types.Mode
 		return nil, err
 	}
 	env := s.providerWriteEnv(cfg.InternalHosts)
-	env.StoredHeaders = unchangedProviderHeaders(cfg.ModelProviders, stored)
+	env.SkipHeaders = true // the extra-header rule runs under the write lock (handlePutSiteConfig)
 	return validateModelProviders(cfg.ModelProviders, env)
 }
 
@@ -636,13 +636,7 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	// ScmHosts / EgressRedirects[].{From,To} / UpstreamProxyURL on the
 	// same terms — see normalizeSiteConfigTopology's doc.
 	normalizeSiteConfigTopology(&cfg)
-	// A provider whose extra headers this save leaves as stored is held to the rule they passed when saved. A
-	// failed read leaves every provider on the current rule; the locked read below reports the failure.
-	var storedProviders *types.ModelProviders
-	if prior, rerr := s.cfg.Store.GetSiteConfig(r.Context()); rerr == nil {
-		storedProviders = prior.ModelProviders
-	}
-	providerWarnings, err := s.validateSiteConfigBody(cfg, storedProviders)
+	providerWarnings, err := s.validateSiteConfigBody(cfg)
 	if err != nil {
 		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error(), refusalField(err))
 		return
@@ -668,6 +662,13 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	existing, err := s.cfg.Store.GetSiteConfig(r.Context())
 	if err != nil {
 		writeServerError(w, r, "get existing site config", err)
+		return
+	}
+	// A provider whose extra headers this save leaves as stored keeps the rule they passed when saved; decided
+	// here, on the read this save persists against, since another save may have changed them since the body
+	// was checked.
+	if err := validateModelProviderHeaders(cfg.ModelProviders, existing.ModelProviders); err != nil {
+		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error(), refusalField(err))
 		return
 	}
 	// Checked under the site-config lock, against the SAME read this handler's own

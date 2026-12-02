@@ -91,9 +91,9 @@ type providerWriteEnv struct {
 	EntraLoginConfigured bool
 	InternalHosts        []types.InternalHost
 	Resolve              func(host string) ([]net.IP, error)
-	// StoredHeaders is the ids of the providers whose extra headers this save leaves as stored; they are held
-	// to the rule they passed when saved (validateStoredProviderHeaders).
-	StoredHeaders map[string]bool
+	// SkipHeaders leaves the extra-header rule to validateModelProviderHeaders, which a write door runs under
+	// its write lock against the stored document.
+	SkipHeaders bool
 }
 
 // providerWriteEnv is the env a write door passes: the InternalHosts of the document it is about to

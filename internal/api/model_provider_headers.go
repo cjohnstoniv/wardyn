@@ -73,6 +73,27 @@ func unchangedProviderHeaders(next, stored *types.ModelProviders) map[string]boo
 	return out
 }
 
+// validateModelProviderHeaders is the extra-header rule for a save of next, decided against the document the
+// store holds: a provider whose headers equal the stored provider's keeps the rule they passed when saved, any
+// other is held to the current rule. A write door runs it under its write lock, on the read it persists
+// against, so a concurrent save cannot leave it comparing with a document that has since changed.
+func validateModelProviderHeaders(next, stored *types.ModelProviders) error {
+	if next == nil {
+		return nil
+	}
+	unchanged := unchangedProviderHeaders(next, stored)
+	for _, mp := range next.Providers {
+		check := validateProviderHeaders
+		if unchanged[mp.ID] {
+			check = validateStoredProviderHeaders
+		}
+		if err := check(mp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func checkProviderHeaders(mp types.ModelProvider, stored bool) error {
 	if len(mp.ExtraHeaders) == 0 {
 		return nil
