@@ -105,6 +105,68 @@ describe("ComponentEditor sandbox policy", () => {
     expect(sent()).toEqual({ ...NARROWER, overlay: { ...NARROWER.overlay, allowed_domains: ["docs.contoso.example", "api.contoso.example"] } });
   });
 
+  const withSpec = (patch: object): ComponentMCPSandboxPolicy => ({ ...OWN, spec: { ...OWN.spec!, ...patch } });
+  const withOverlay = (patch: object): ComponentMCPSandboxPolicy => ({ ...NARROWER, overlay: { ...NARROWER.overlay, ...patch } });
+  const setHosts = (text: string) => setField(screen.getByLabelText(T.HOSTS), text);
+
+  it.each([
+    ["removing the excluded host keeps the subset", "docs.contoso.example", ["docs.contoso.example"]],
+    ["removing the kept host never grants the excluded one", "api.contoso.example", []],
+  ])("under Its own policy with a strict subset of the hosts, %s", async (_name, hosts, want) => {
+    renderEditor(stdio(OWN));
+    setHosts(hosts);
+    await userEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(sent()).toEqual(withSpec({ allowed_domains: want }));
+  });
+
+  it.each([
+    ["a removal", "docs.contoso.example", ["docs.contoso.example"]],
+    ["an addition", "docs.contoso.example\napi.contoso.example\nnew.contoso.example", ["docs.contoso.example", "api.contoso.example", "new.contoso.example"]],
+  ])("under Its own policy that reached every declared host, %s follows the declaration", async (_name, hosts, want) => {
+    const tracked = withSpec({ allowed_domains: ["docs.contoso.example", "api.contoso.example"] });
+    renderEditor(stdio(tracked));
+    setHosts(hosts);
+    await userEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(sent()).toEqual(withSpec({ allowed_domains: want }));
+  });
+
+  it.each([
+    ["own", withSpec({ allowed_methods: ["GET", "POST", "PUT", "HEAD"] }), (p: ComponentMCPSandboxPolicy) => p.spec?.allowed_methods],
+    ["narrower", withOverlay({ allowed_methods: ["GET", "POST", "PUT", "HEAD"] }), (p: ComponentMCPSandboxPolicy) => p.overlay?.allowed_methods],
+  ] as const)("under %s, a method not shown stays in the list, with DELETE still left out", async (_mode, policy, methodsOf) => {
+    renderEditor(stdio(policy));
+    await userEvent.click(screen.getByRole("checkbox", { name: "PATCH" }));
+    await userEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(methodsOf(sent()!)).toEqual(["GET", "POST", "PUT", "HEAD", "PATCH"]);
+  });
+
+  it("under Narrower, a stored empty method list opens as needing a method, unlike an omitted one", async () => {
+    renderEditor(stdio(withOverlay({ allowed_methods: [] })));
+    expect(screen.getByRole("alert")).toHaveTextContent(NR_TOOLS.MCP_METHODS_NONE);
+    expect(save()).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: "GET" }));
+    await userEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(sent()).toEqual(withOverlay({ allowed_methods: ["GET"] }));
+    cleanup();
+    renderEditor(stdio(NARROWER));
+    expect(screen.queryByText(NR_TOOLS.MCP_METHODS_NONE)).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "DELETE" })).toBeChecked();
+  });
+
+  it("under Its own policy, a stored empty method list is every method", async () => {
+    const empty = withSpec({ allowed_methods: [] });
+    renderEditor(stdio(empty));
+    expect(screen.queryByText(NR_TOOLS.MCP_METHODS_NONE)).toBeNull();
+    setField(screen.getByLabelText(T.DESCRIPTION), "Searches the internal docs");
+    await userEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(sent()).toEqual(empty);
+  });
+
   it("switching the mode sends the new mode's policy", async () => {
     renderEditor(stdio(OWN));
     await userEvent.click(screen.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_SAME }));

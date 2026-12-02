@@ -40,12 +40,13 @@ export function policyDraftOf(stored: ComponentMCPSandboxPolicy | undefined, hos
   if (!stored || stored.mode === "same") return { ...DEFAULT_POLICY };
   if (stored.mode === "narrower") {
     const o = stored.overlay;
-    return { ...DEFAULT_POLICY, mode: "narrower", picked: (o?.allowed_domains ?? hosts).filter((h) => hosts.includes(h)), anyHost: o?.allow_all_egress === true, methods: o?.allowed_methods?.length ? [...o.allowed_methods] : [...METHODS] };
+    return { ...DEFAULT_POLICY, mode: "narrower", picked: (o?.allowed_domains ?? hosts).filter((h) => hosts.includes(h)), anyHost: o?.allow_all_egress === true, methods: o?.allowed_methods ? [...o.allowed_methods] : [...METHODS] };
   }
   const spec = stored.spec;
   return {
     ...DEFAULT_POLICY,
     mode: "own",
+    // Empty is every method in a spec of its own; an overlay's empty list (above) is refused, so it opens with none ticked.
     methods: spec?.allowed_methods?.length ? [...spec.allowed_methods] : [...METHODS],
     cpu: spec?.resources?.cpu_millis ? cpuWords(spec.resources.cpu_millis) : DEFAULT_CPU,
     memoryMiB: spec?.resources?.memory_mib ? String(spec.resources.memory_mib) : String(DEFAULT_MEMORY_MIB),
@@ -67,8 +68,14 @@ export const widens = (d: McpPolicyDraft): boolean => d.mode === "narrower" && d
 /** True when Narrower or Its own policy has no method ticked: absent would read every method (or the run's), so none saves. */
 export const noMethods = (d: McpPolicyDraft): boolean => d.mode !== "same" && d.methods.length === 0;
 
-/** The allowed_methods a choice stands for: every method is the field left out. */
-const methodsOf = (methods: readonly string[]) => (methods.length > 0 && methods.length < METHODS.length ? { allowed_methods: [...methods] } : {});
+const VISIBLE: readonly string[] = METHODS;
+
+/**
+ * The allowed_methods a choice stands for: the five shown, and nothing else, is the field left out. A stored list can
+ * name a method not shown here (HEAD, say), which the person's ticks keep, so the list is sent as it stands.
+ */
+const methodsOf = (methods: readonly string[]) =>
+  methods.length === 0 || (VISIBLE.every((m) => methods.includes(m)) && methods.every((m) => VISIBLE.includes(m))) ? {} : { allowed_methods: [...methods] };
 
 /** The mcp.sandbox.policy the choice stands for; `hosts` are the server's declared hosts. */
 export function policyOf(d: McpPolicyDraft, hosts: readonly string[]): ComponentMCPSandboxPolicy {
@@ -109,7 +116,7 @@ export function policyEdit(stored: ComponentMCPSandboxPolicy | undefined, opened
   const anyHost = d.anyHost !== o.anyHost;
   const cpu = d.cpu !== o.cpu;
   const memory = d.memoryMiB !== o.memoryMiB;
-  // Its own policy reaches the server's declared hosts, so editing those edits its reach.
+  // Its own policy reaches the server's declared hosts, so editing those can edit its reach.
   const reach = d.mode === "own" && !sameSet(hosts, opened.hosts);
   if (d.mode === o.mode && !methods && !picked && !anyHost && !cpu && !memory && !reach) return undefined;
   if (!stored || stored.mode !== d.mode || d.mode === "same") return policyOf(d, hosts);
@@ -125,7 +132,13 @@ export function policyEdit(stored: ComponentMCPSandboxPolicy | undefined, opened
   }
   if (!stored.spec) return policyOf(d, hosts);
   const spec = { ...stored.spec };
-  if (reach) spec.allowed_domains = [...hosts];
+  if (reach) {
+    // A reach that followed the declared hosts follows them still; one set apart from them only loses the hosts the
+    // person removed, so a removal never grants a declared host it left out.
+    const was = stored.spec.allowed_domains;
+    if (sameSet(was ?? [], opened.hosts)) spec.allowed_domains = [...hosts];
+    else if (was) spec.allowed_domains = was.filter((h) => hosts.includes(h) || !opened.hosts.includes(h));
+  }
   if (methods) {
     delete spec.allowed_methods;
     Object.assign(spec, methodsOf(d.methods));
