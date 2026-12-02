@@ -228,12 +228,8 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 		refuse(reasonOutageWindowPending)
 		return
 	}
-	if replay != nil {
-		s.answerRecoveryReplay(w, r, claims, lineage.JTI, *replay)
-		return
-	}
-
-	// Every check passed: what renew does, in its order.
+	// Every check passed: what renew does, in its order. The service standing is read before a replay is released,
+	// so a retired service or a failed read answers a replay as it answers a recovery.
 	sponsor := claims.Sponsor
 	if isServicePrincipal(claims.Sub) {
 		var serr error
@@ -247,6 +243,10 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 			writeServerError(w, r, "recover run identity", serr)
 			return
 		}
+	}
+	if replay != nil {
+		s.answerRecoveryReplay(w, r, claims, lineage.JTI, sponsor, *replay)
+		return
 	}
 	releaseLease, busy := s.renewalLeaseSlot(ctx, run)
 	if busy {
@@ -313,8 +313,30 @@ func sealRecoveryAnswer(r *http.Request, runID uuid.UUID, presented string, id i
 }
 
 // answerRecoveryReplay hands a proxy back the answer it lost, the run's current token successor: no mint, no stamp
-// and no lease, and a run.token.recover.replay row beside the one run.token.recover row.
-func (s *Server) answerRecoveryReplay(w http.ResponseWriter, r *http.Request, claims *identity.Claims, successor string, answer tokenRenewResponse) {
+// and no lease, and a run.token.recover.replay row beside the one run.token.recover row. The sealed token is first
+// verified by the identity provider as any presented token is (signature, its own expiry, audience, revocation), and
+// must name the run, the successor jti, the presented token's subject and workload, and sponsor, the sponsor a
+// recovery would mint for now. A token that fails any of these, or has expired or been revoked, is not handed back:
+// token_lineage_retired, as before. A verification that could not be completed (a revocation store that cannot be
+// read) answers recovery_read_failed, retryable.
+func (s *Server) answerRecoveryReplay(w http.ResponseWriter, r *http.Request, claims *identity.Claims, successor, sponsor string, answer tokenRenewResponse) {
+	got, err := s.cfg.Identity.Verify(r.Context(), answer.Token, internalAudience)
+	var expired *identity.ExpiredTokenError
+	var revoked *identity.RevokedTokenError
+	switch {
+	case errors.As(err, &expired), errors.As(err, &revoked):
+		s.refuseRecover(w, r, claims, reasonTokenLineageRetired)
+		return
+	case err != nil:
+		slog.WarnContext(r.Context(), "wardynd: verifying a recovered run token before handing it back failed",
+			slog.String("run_id", claims.RunID.String()), slog.Any("err", err))
+		s.refuseRecover(w, r, claims, reasonRecoveryReadFailed)
+		return
+	case got.RunID != claims.RunID, got.JTI != successor, got.Sub != claims.Sub, got.SPIFFEID != claims.SPIFFEID,
+		got.Sponsor != sponsor:
+		s.refuseRecover(w, r, claims, reasonTokenLineageRetired)
+		return
+	}
 	ev := s.auditEvent(&claims.RunID, types.ActorAgent, claims.SPIFFEID, "run.token.recover.replay", successor, "success",
 		mustJSON(map[string]any{"prev_jti": claims.JTI, "expires_at": answer.ExpiresAt}))
 	ev.SourceIP = r.RemoteAddr

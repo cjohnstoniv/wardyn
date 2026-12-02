@@ -5,15 +5,20 @@ package api
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/identity/identitytest"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -176,6 +181,188 @@ func TestRecover_ReplayEndsWithTheRecoveredToken(t *testing.T) {
 					t.Errorf("stamp calls = %d, want 1", len(s.stamps))
 				}
 			})
+		})
+	}
+}
+
+// ruServiceStore is ruStore with a service identity row the recover door reads for a service's run.
+type ruServiceStore struct {
+	*ruStore
+	store.ServiceIdentityStore // nil: only GetServiceIdentity is answered
+
+	svcMu  sync.Mutex
+	svc    types.ServiceIdentity
+	svcErr error
+}
+
+func (s *ruServiceStore) GetServiceIdentity(context.Context, string) (types.ServiceIdentity, error) {
+	s.svcMu.Lock()
+	defer s.svcMu.Unlock()
+	return s.svc, s.svcErr
+}
+
+func (s *ruServiceStore) setService(f func(*ruServiceStore)) {
+	s.svcMu.Lock()
+	defer s.svcMu.Unlock()
+	f(s)
+}
+
+// ruTokenAs is ruToken for subject sub with sponsor, expiring (or expired, for a negative d) d from now.
+func ruTokenAs(t *testing.T, key *ecdsa.PrivateKey, runID uuid.UUID, jti, sub, sponsor string, d time.Duration) string {
+	t.Helper()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{}).WithType("JWT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(d)
+	c := ruTokenClaims{Claims: jwt.Claims{
+		Issuer: "spiffe://wardyn.local", Subject: sub, Audience: jwt.Audience{internalAudience}, ID: jti,
+		IssuedAt: jwt.NewNumericDate(exp.Add(-time.Hour)), NotBefore: jwt.NewNumericDate(exp.Add(-time.Hour)), Expiry: jwt.NewNumericDate(exp),
+	}, Sponsor: sponsor}
+	c.Act.Sub = "spiffe://wardyn.local/agent-run/" + runID.String()
+	tok, err := jwt.Signed(signer).Claims(c).Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// TestRecover_ServiceReplayReadsStandingFirst: a service run's lost answer is handed back only while the service is
+// not retired, its row can be read, and its sponsor is still the one the sealed token carries. A retired service is
+// refused 403 service_identity_inactive, a failed read is retryable, and a sponsor transfer refuses the old token
+// token_lineage_retired; none of them writes a replay row or stamps again.
+func TestRecover_ServiceReplayReadsStandingFirst(t *testing.T) {
+	const svcSub = types.ServicePrincipalPrefix + "nightly-bot"
+	cases := []struct {
+		name   string
+		change func(*ruServiceStore)
+		status int
+		reason string // "" for the 200 replay
+	}{
+		{name: "unchanged", status: http.StatusOK},
+		{name: "retired", change: func(s *ruServiceStore) { now := time.Now(); s.svc.RetiredAt = &now },
+			status: http.StatusForbidden, reason: reasonServiceIdentityInactive},
+		{name: "sponsor transferred", change: func(s *ruServiceStore) { s.svc.Sponsor = "bob@example.com" },
+			status: http.StatusServiceUnavailable, reason: reasonTokenLineageRetired},
+		{name: "lookup failed", change: func(s *ruServiceStore) { s.svcErr = errRuRead }, status: http.StatusInternalServerError},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			runID, jti := uuid.New(), uuid.NewString()
+			base := ruPassingStore(runID, jti)
+			base.dbNow = time.Now()
+			ruStampLands(base)
+			st := &ruServiceStore{ruStore: base, svc: types.ServiceIdentity{Name: "nightly-bot", Sponsor: ruSub}}
+			e := newRuEnv(t, st, nil, nil)
+			expired, key := ruTokenAs(t, e.key, runID, jti, svcSub, ruSub, -2*time.Hour), identity.NewRecoveryKey()
+			lost := e.recoverKeyed(expired, key)
+			if lost.Code != http.StatusOK {
+				t.Fatalf("first recover = %d %s, want 200", lost.Code, lost.Body.String())
+			}
+			if c.change != nil {
+				st.setService(c.change)
+			}
+			w := e.recoverKeyed(expired, key)
+			if w.Code != c.status {
+				t.Fatalf("retried recover = %d %s, want %d %q", w.Code, w.Body.String(), c.status, c.reason)
+			}
+			replays := len(e.audit.eventsFor(runID, "run.token.recover.replay"))
+			if c.status == http.StatusOK {
+				if w.Body.String() != lost.Body.String() || replays != 1 {
+					t.Fatalf("replay = %s with %d replay rows, want the lost answer and one row", w.Body.String(), replays)
+				}
+				return
+			}
+			if c.reason != "" {
+				if ans := ruRead(t, w); ans.Reason != c.reason || ans.Token != "" {
+					t.Fatalf("answer = %+v, want %s with no token", ans, c.reason)
+				}
+			}
+			if replays != 0 {
+				t.Errorf("replay rows = %d, want 0", replays)
+			}
+			base.with(func(s *ruStore) {
+				if len(s.stamps) != 1 {
+					t.Errorf("stamp calls = %d, want 1", len(s.stamps))
+				}
+			})
+		})
+	}
+}
+
+// ruFailJTIRevocations is an in-memory revocation store whose read fails for one jti only.
+type ruFailJTIRevocations struct {
+	*identitytest.MemRevocationStore
+	mu   sync.Mutex
+	fail string
+}
+
+func (r *ruFailJTIRevocations) IsRevoked(ctx context.Context, jti string, runID uuid.UUID) (bool, error) {
+	r.mu.Lock()
+	fail := r.fail
+	r.mu.Unlock()
+	if fail != "" && jti == fail {
+		return false, errRuRead
+	}
+	return r.MemRevocationStore.IsRevoked(ctx, jti, runID)
+}
+
+// TestRecover_ReplayVerifiesTheSealedToken: the sealed token is verified by the provider before it is handed back. A
+// sealed token past its own expiry (while the database's deadline is still ahead) and a token revoked on its own are
+// refused token_lineage_retired; a revocation read that fails for it answers recovery_read_failed, retryable. None
+// writes a replay row.
+func TestRecover_ReplayVerifiesTheSealedToken(t *testing.T) {
+	cases := []struct {
+		name   string
+		after  func(t *testing.T, e *ruEnv, st *ruStore, revs *ruFailJTIRevocations, runID uuid.UUID, presented, successor string, key []byte)
+		reason string
+	}{
+		{name: "its own expiry passed", reason: reasonTokenLineageRetired,
+			after: func(t *testing.T, e *ruEnv, st *ruStore, _ *ruFailJTIRevocations, runID uuid.UUID, presented, successor string, key []byte) {
+				tok := ruTokenAs(t, e.key, runID, successor, ruSub, ruSub, -time.Minute)
+				body, _ := json.Marshal(tokenRenewResponse{Token: tok, ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)})
+				seal, err := identity.SealRecovery(key, runID, presented, successor, body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				st.with(func(s *ruStore) { s.lineage.RecoverySeal, s.lineage.RenewedAt = seal, s.dbNow })
+			}},
+		{name: "revoked on its own", reason: reasonTokenLineageRetired,
+			after: func(t *testing.T, _ *ruEnv, _ *ruStore, revs *ruFailJTIRevocations, runID uuid.UUID, _, successor string, _ []byte) {
+				if err := revs.RevokeJTI(context.Background(), successor, runID); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "its revocation read failed", reason: reasonRecoveryReadFailed,
+			after: func(_ *testing.T, _ *ruEnv, _ *ruStore, revs *ruFailJTIRevocations, _ uuid.UUID, _, successor string, _ []byte) {
+				revs.mu.Lock()
+				revs.fail = successor
+				revs.mu.Unlock()
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			runID, jti := uuid.New(), uuid.NewString()
+			st := ruPassingStore(runID, jti)
+			st.dbNow = time.Now()
+			ruStampLands(st)
+			revs := &ruFailJTIRevocations{MemRevocationStore: identitytest.NewMemRevocationStore()}
+			e := newRuEnv(t, st, revs, nil)
+			expired, keyText := e.expired(runID, jti, 2*time.Hour), identity.NewRecoveryKey()
+			key, _ := identity.ParseRecoveryKey(keyText)
+			if w := e.recoverKeyed(expired, keyText); w.Code != http.StatusOK {
+				t.Fatalf("first recover = %d %s, want 200", w.Code, w.Body.String())
+			}
+			var successor string
+			st.with(func(s *ruStore) { successor = s.stamps[0].jti })
+			c.after(t, e, st, revs, runID, jti, successor, key)
+			w := e.recoverKeyed(expired, keyText)
+			if ans := ruRead(t, w); w.Code != http.StatusServiceUnavailable || ans.Reason != c.reason || ans.Token != "" {
+				t.Fatalf("retried recover = %d %s, want 503 %s with no token", w.Code, w.Body.String(), c.reason)
+			}
+			if n := len(e.audit.eventsFor(runID, "run.token.recover.replay")); n != 0 {
+				t.Errorf("replay rows = %d, want 0", n)
+			}
 		})
 	}
 }

@@ -501,3 +501,54 @@ func TestRenewer_RecoverAsksCarryOneRecoveryKey(t *testing.T) {
 		})
 	}
 }
+
+// rcRedirectTransport answers every request with a 307 to another origin and records each request it is sent.
+type rcRedirectTransport struct {
+	mu   sync.Mutex
+	sent []*http.Request
+}
+
+func (rt *rcRedirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.sent = append(rt.sent, r)
+	rt.mu.Unlock()
+	h := http.Header{}
+	h.Set("Location", "https://elsewhere.invalid/api/v1/internal/token/recover")
+	return &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: h, Body: http.NoBody, Request: r}, nil
+}
+
+// TestTokenDoor_NeverFollowsRedirect: a 3xx from the renew or the recover door is answered as a non-200 after
+// exactly one request, so the recovery key and the token never reach the redirect's target; the caller's client
+// keeps its own redirect rule.
+func TestTokenDoor_NeverFollowsRedirect(t *testing.T) {
+	for _, door := range []string{"recover", "renew"} {
+		t.Run(door, func(t *testing.T) {
+			rt := &rcRedirectTransport{}
+			client := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+			key := identity.NewRecoveryKey()
+			var err error
+			if door == "recover" {
+				_, _, err = recoverToken(context.Background(), "https://cp.invalid", "tok", key, client)
+			} else {
+				_, _, err = renewToken(context.Background(), "https://cp.invalid", "tok", client)
+			}
+			if !isRecoverStatus(err, http.StatusTemporaryRedirect) {
+				t.Fatalf("%s door answer = %v, want the 307 as a status error", door, err)
+			}
+			rt.mu.Lock()
+			defer rt.mu.Unlock()
+			if len(rt.sent) != 1 {
+				t.Fatalf("%d requests sent, want exactly one", len(rt.sent))
+			}
+			if h := rt.sent[0].URL.Host; h != "cp.invalid" {
+				t.Fatalf("the one request went to %q, want the control plane", h)
+			}
+			if got := rt.sent[0].Header.Get(identity.RecoveryKeyHeader); (door == "recover") != (got == key) || (door == "renew" && got != "") {
+				t.Fatalf("the %s request carried key %q", door, got)
+			}
+			if client.CheckRedirect != nil {
+				t.Fatal("the door changed the caller's client")
+			}
+		})
+	}
+}

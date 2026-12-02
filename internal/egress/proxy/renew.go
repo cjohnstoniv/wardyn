@@ -396,7 +396,9 @@ func renewToken(ctx context.Context, base, token string, client *http.Client) (s
 }
 
 // tokenDoor POSTs path (the renew or the recover door) with token, and recoveryKey in identity.RecoveryKeyHeader
-// when it is set, and returns the fresh token plus its expiry; any non-200 is a *renewStatusError.
+// when it is set, and returns the fresh token plus its expiry; any non-200 is a *renewStatusError. It never follows a
+// redirect: net/http copies custom headers to the redirect's target, so the recovery key could reach another origin,
+// and a 3xx is answered as any other non-200. client's transport and timeout are kept.
 func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, client *http.Client) (string, time.Time, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlPlaneEndpoint(base, path), nil)
 	if err != nil {
@@ -406,7 +408,9 @@ func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, clien
 	if recoveryKey != "" {
 		req.Header.Set(identity.RecoveryKeyHeader, recoveryKey)
 	}
-	resp, err := client.Do(req)
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("renew request: %w", err)
 	}
