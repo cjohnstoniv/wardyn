@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.11] — 2026-12-02
+
 ### Defaults changed by this upgrade
 
 - **Relayed UI requests carry `X-Forwarded-Prefix`** (rc.11). Every request the UI-sandbox gateway relays to an app
