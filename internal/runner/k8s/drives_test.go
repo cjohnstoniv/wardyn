@@ -558,10 +558,12 @@ func TestExec_EphemeralContainerMountsTheDrive(t *testing.T) {
 		// BY NAME, and the count is the drive PLUS the scratch mounts a disk
 		// budget adds (ephemeralScratchVolumes): exec.go copies the main
 		// container's WHOLE mount list, so every one of them arrives here. The
-		// drive's own three read-only flags are still what this case walks.
+		// drive's own three read-only flags are still what this case walks. The
+		// Java trust state's mount arrives too, so a task shares the idle
+		// builder's store (javaStateVolume).
 		mounts := pod.Spec.EphemeralContainers[0].VolumeMounts
-		if len(mounts) != 1+len(wantScratch) {
-			t.Fatalf("ro=%v: exec container mounts = %v, want the drive plus the %d scratch mounts", readOnly, mounts, len(wantScratch))
+		if len(mounts) != 2+len(wantScratch) || mountFor(mounts, javaStateVolumeName) == nil {
+			t.Fatalf("ro=%v: exec container mounts = %v, want the drive, the Java state mount and the %d scratch mounts", readOnly, mounts, len(wantScratch))
 		}
 		execMount := mountFor(mounts, driveVolumeName)
 		if execMount == nil || cmp.Diff(*execMount, wantMain) != "" {

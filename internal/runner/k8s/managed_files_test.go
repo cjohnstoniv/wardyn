@@ -159,7 +159,8 @@ func TestCreateSandbox_DeliversManagedFiles(t *testing.T) {
 }
 
 // A budget-less, managed-file-less run must produce the pod this substrate has
-// always produced: the field is additive.
+// always produced: the field is additive. The one volume is the Java trust
+// state's emptyDir (javaStateVolume), which every agent pod carries.
 func TestCreateSandbox_NoManagedFilesNoVolume(t *testing.T) {
 	d, cs := newTestDriver(t, Config{})
 	installProxyIPReactor(t, cs, "10.244.0.12")
@@ -175,8 +176,8 @@ func TestCreateSandbox_NoManagedFilesNoVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get agent pod: %v", err)
 	}
-	if len(pod.Spec.Volumes) != 0 {
-		t.Errorf("a run with no managed files and no disk budget got %d volumes: %+v", len(pod.Spec.Volumes), pod.Spec.Volumes)
+	if len(pod.Spec.Volumes) != 1 || pod.Spec.Volumes[0].Name != javaStateVolumeName {
+		t.Errorf("a run with no managed files and no disk budget got %d volumes, want only %s: %+v", len(pod.Spec.Volumes), javaStateVolumeName, pod.Spec.Volumes)
 	}
 	sec, err := cs.CoreV1().Secrets(testNamespace).Get(context.Background(), secretName(spec.RunID), metav1.GetOptions{})
 	if err != nil {
