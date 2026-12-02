@@ -247,6 +247,12 @@ type recipeFront struct {
 
 func recipeStartFront(t *testing.T, gatewayAddr string) *recipeFront {
 	t.Helper()
+	return recipeStartFrontWith(t, gatewayAddr, nil)
+}
+
+// recipeStartFrontWith is recipeStartFront presenting cert, so a client can tell this front from any other.
+func recipeStartFrontWith(t *testing.T, gatewayAddr string, cert *tls.Certificate) *recipeFront {
+	t.Helper()
 	f := &recipeFront{}
 	rp := &httputil.ReverseProxy{
 		FlushInterval: -1,
@@ -257,7 +263,13 @@ func recipeStartFront(t *testing.T, gatewayAddr string) *recipeFront {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", gatewayAddr, gatewayAddr
 		},
 	}
-	f.srv = httptest.NewTLSServer(rp)
+	if cert == nil {
+		f.srv = httptest.NewTLSServer(rp)
+	} else {
+		f.srv = httptest.NewUnstartedServer(rp)
+		f.srv.TLS = &tls.Config{Certificates: []tls.Certificate{*cert}}
+		f.srv.StartTLS()
+	}
 	t.Cleanup(f.srv.Close)
 	return f
 }
@@ -590,9 +602,10 @@ func TestGatewayRecipes_Live(t *testing.T) {
 		t.Run("alias-host", func(t *testing.T) {
 			const aliasIP, gatewayIP = "93.184.216.11", "93.184.216.10"
 			other := recipeStartStub(t)
+			otherCert := selfSignedCert(t) // the other port's front's own certificate, unlike any other peer's
 			byDest := map[string]string{
 				net.JoinHostPort(aliasIP, "443"):  recipeStartFront(t, "127.0.0.1:"+stub.port).addr(),
-				net.JoinHostPort(aliasIP, "8443"): recipeStartFront(t, "127.0.0.1:"+other.port).addr(),
+				net.JoinHostPort(aliasIP, "8443"): recipeStartFrontWith(t, "127.0.0.1:"+other.port, &otherCert).addr(),
 			}
 			var dialMu sync.Mutex
 			var dialed []string
@@ -623,9 +636,19 @@ func TestGatewayRecipes_Live(t *testing.T) {
 			if !pool.AppendCertsFromPEM(certPEM) {
 				t.Fatal("the proxy's CA did not load")
 			}
-			// The terminated port is called over the proxy's CA; the opaque one over the stub front's own certificate.
+			// The terminated port must chain to the proxy's CA. The opaque one must present exactly the other front's
+			// own certificate: a proxy that terminated it and passed the request on would present its own leaf.
 			terminated := &tls.Config{ServerName: ahAlias, RootCAs: pool}
-			opaque := &tls.Config{ServerName: ahAlias, InsecureSkipVerify: true}
+			opaque := &tls.Config{ServerName: ahAlias, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
+				if len(cs.PeerCertificates) == 0 || !bytes.Equal(cs.PeerCertificates[0].Raw, otherCert.Certificate[0]) {
+					subject := "no certificate"
+					if len(cs.PeerCertificates) > 0 {
+						subject = cs.PeerCertificates[0].Subject.String() + " from " + cs.PeerCertificates[0].Issuer.String()
+					}
+					return fmt.Errorf("the peer presented %s, not the other port's front's own certificate: the tunnel is not opaque", subject)
+				}
+				return nil
+			}}
 
 			beforeMain, beforeOther := len(stub.seen(t).Requests), len(other.seen(t).Requests)
 			status := recipeConnectCall(t, srv.URL, ahAlias, "443", terminated)
