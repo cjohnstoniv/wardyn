@@ -425,7 +425,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	otlpRelay := newOTLPTraceRelay(fan, runValueMasker(maskReg, maskScopes.covers))
 	srv := api.New(api.Config{
+		OTLPTraceRelay:        otlpRelay,
 		EgressReasonPatterns:  reasonPatterns,
 		PortalIssuers:         portalIssuers,
 		PortalRefreshFailures: portalFailures,

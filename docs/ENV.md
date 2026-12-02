@@ -2615,6 +2615,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `headers` | (unset) | extra request headers, for example a tenant id; sent as written, so a secret in one travels in cleartext over `http://`. `Authorization`, `Content-Type`, `Content-Length` and `Host` are refused |
 | `batch_size` | `100` | records per POST |
 | `traces` | `false` | also POST one span per run-scoped row to `<endpoint>/v1/traces`, and add the span's `traceId` and `spanId` to the row's log record |
+| `sandbox_traces` | `false` | needs `traces`. A traced run may post its own spans to its proxy (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) while its `data_out` is `allowed`. wardynd checks each export and posts its own re-encoding to `<endpoint>/v1/traces` with this sink's `bearer_token` and `headers`. See [monitoring](operations/monitoring.md#run-tracing) |
 | `flush_interval`, `buffer_size`, `max_retries`, `retry_base_delay`, `timeout` | as `webhook` | same meaning and limits, including the `15s` timeout cap |
 
 | Record part | Value |

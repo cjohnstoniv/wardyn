@@ -876,6 +876,7 @@ func (s *Server) adminRoutes(operatorOnly chi.Router, securityOps chi.Router) {
 func (s *Server) mountInternalRoutes(r chi.Router) {
 	r.Use(s.mcpSandboxAuth, s.internalAuth)
 	r.Post("/internal/decisions", s.handlePostDecision)
+	r.Post("/internal/otlp/v1/traces", s.handleInternalOTLPTraces)
 	// The proxy's "bytes moved" presence signal (#572), run from the token.
 	r.Post("/internal/activity", s.handleInternalActivity)
 	r.Post("/internal/proxy/loaded", s.handleInternalProxyLoaded)

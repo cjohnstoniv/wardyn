@@ -114,6 +114,7 @@ type Config struct {
 	// webhook sink is configured with delivery "acknowledged"). Nil omits the series.
 	AuditDelivery func(ctx context.Context) ([]store.AuditDeliveryStatus, error)
 	OTLPPushConfig
+	OTLPTraceRelay OTLPTraceRelay // a traced run's own spans to the collector; nil unless sandbox_traces
 	// Runner launches sandboxes. Nil => headless API-only mode.
 	Runner runner.Runner
 	// RunnerOrgURL is the public organisation URL bound into runner identities.

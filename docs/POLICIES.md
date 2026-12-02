@@ -1493,6 +1493,7 @@ What `approve_each` does not cover or costs:
 | Recording replay | super admins only | super admins only |
 | Web apps other than the desktop | off | off |
 | A computer folder that syncs back | off | off |
+| A run's own OpenTelemetry spans (`sandbox_traces`) | off | off |
 | Git push | keeps its own `push_rules` | every push refused |
 | Drives, member drives and kept machines | as their own switches say | denied, when walls, a restriction or the boundary set `blocked` |
 

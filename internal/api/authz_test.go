@@ -1215,6 +1215,7 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/internal/desktop-signin/check":           {class: classInternal},
 	"POST /api/v1/internal/gateway-identity":               {class: classInternal},
 	"POST /api/v1/internal/decisions":                      {class: classInternal},
+	"POST /api/v1/internal/otlp/v1/traces":                 {class: classInternal},
 	"POST /api/v1/internal/activity":                       {class: classInternal},
 	"POST /api/v1/internal/proxy/loaded":                   {class: classInternal},
 	"POST /api/v1/internal/groundtruth":                    {class: classInternal},

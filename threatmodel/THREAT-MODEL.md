@@ -1626,7 +1626,7 @@ These risks are **not closed by v1 Wardyn**.
 
 | Area | Residuals |
 |---|---|
-| Model channel and egress | 1, 2, 3, 42, 43, 46, 54, 66, 93, 99, 102 |
+| Model channel and egress | 1, 2, 3, 42, 43, 46, 54, 66, 93, 99, 102, 104 |
 | Isolation and confinement | 4, 5, 6, 10, 12, 47, 53, 74 |
 | Identity, tokens and approvals | 7, 8, 11, 17, 38, 39, 44, 60, 61, 78, 100, 101, 103 |
 | Admin reach and authorization | 9, 14, 15, 16, 20, 23, 24, 27, 30, 31, 55, 92 |
@@ -3412,6 +3412,14 @@ These risks are **not closed by v1 Wardyn**.
     - The server's own match reads a session only while it is live or for two hours after it ended, and only if it holds an edit by the person after a proposal. A draft copied out of the chat by hand leaves no such edit.
     - A save made without the console is marked only if its client sends the header for the person's own session on that target, or the server finds a matching session.
     - A reader must not take an unmarked save to mean no assistant was involved.
+
+    </details>
+
+104. **A run's own spans reach the site's collector through its proxy.**
+    <details><summary>Details</summary>
+
+    - A traced run on a site with `sandbox_traces`, whose `data_out` is `allowed`, may send its own spans to the site's collector through its proxy. Their names, attributes and times are the sandbox's words and may be false; Wardyn sets the run and the evidence source and removes `wardyn.` attributes.
+    - The check finds only the run's registered secret values as decoded; an encoded or split secret passes, as `data_out: allowed` already lets content leave.
 
     </details>
 

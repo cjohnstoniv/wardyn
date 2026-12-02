@@ -41,6 +41,7 @@ import (
 // until every /internal/ route is classified here.
 var relayedInternalRoutes = map[string]bool{
 	"POST /api/v1/internal/decisions":                      true,
+	"POST /api/v1/internal/otlp/v1/traces":                 true, // a traced run's own spans, from its own proxy through its runner's relay
 	"POST /api/v1/internal/activity":                       true,
 	"POST /api/v1/internal/approvals":                      true,
 	"GET /api/v1/internal/approvals/{id}":                  true,

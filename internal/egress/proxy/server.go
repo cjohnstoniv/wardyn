@@ -373,7 +373,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		LocalSubnets:         localSubnets,
 		ControlPlaneIPs:      cpIPs,
 		ExclusionUnknown:     exclusionUnknown,
-		ViaOrgRoutes:         cfg.ViaOrgRoutes,
+		ViaOrgRoutes:         cfg.ViaOrgRoutes, ExportSpans: cfg.Trace != nil && cfg.Trace.ExportSpans,
 	})
 	p.residentMints = residentMintsByGrant(cfg.ResidentMints)
 	p.allowedModels = compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
