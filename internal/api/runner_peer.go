@@ -193,12 +193,13 @@ type peerLeaseArgs struct {
 }
 
 // peerHolderAnswer answers a door method the holder serves from its own memory, for runnerID: caps from its own
-// Substrate, sending no frame to the runner, and lease by its own leaseSendable and send, on its own clock. The
-// lease send is this replica's only: it is never passed on to another replica.
+// Substrate, those of the session the method was authorised for (HeldCaps), sending no frame to the runner, and
+// lease by its own leaseSendable and send, on its own clock. The lease send is this replica's only: it is never
+// passed on to another replica.
 func (s *Server) peerHolderAnswer(runnerID uuid.UUID, method string) func(ctx context.Context, raw json.RawMessage) (any, error) {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		if method == remote.PeerMethodCaps {
-			c, ok := s.runnerEndpoint(runnerID).sub.Caps()
+			c, ok := s.runnerEndpoint(runnerID).sub.HeldCaps(ctx)
 			return remote.PeerCaps{Caps: c, OK: ok}, nil
 		}
 		var a peerLeaseArgs
