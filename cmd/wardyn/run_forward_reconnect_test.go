@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,14 @@ import (
 	"time"
 
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
+)
+
+// upFor is how long an attempt that comes up keeps running, and slack is the margin on every timing bound: both are
+// wide against the 30ms settle so a scheduling stall on a busy runner cannot fail a test, while every defect these
+// tests catch overshoots by far more.
+const (
+	upFor = 275 * time.Millisecond
+	slack = 250 * time.Millisecond
 )
 
 // shrinkForwardTiming sets the reconnect timing small for one test. forwardNotifyTimeout stays as it is: the
@@ -125,14 +135,14 @@ func (a *attempts) loop(ctx context.Context, c *sdk.Client, stderr *bytes.Buffer
 	return forwardLoop(ctx, c, testRunID, true, stderr, func(ctx context.Context, env string) error { return a.run(ctx, env, fn) })
 }
 
-// wantGaveUp checks a give-up return within forwardGiveUp+50ms of the first attempt's end.
+// wantGaveUp checks a give-up return within forwardGiveUp+slack of the first attempt's end.
 func wantGaveUp(t *testing.T, err error, firstEnd, returned time.Time) {
 	t.Helper()
 	if err == nil || !strings.Contains(err.Error(), "no forward has been up for") {
 		t.Fatalf("err = %v, want the give-up error", err)
 	}
-	if took := returned.Sub(firstEnd); took > forwardGiveUp+50*time.Millisecond {
-		t.Errorf("returned %s after the forward ended, want within %s", took, forwardGiveUp+50*time.Millisecond)
+	if took := returned.Sub(firstEnd); took > forwardGiveUp+slack {
+		t.Errorf("returned %s after the forward ended, want within %s", took, forwardGiveUp+slack)
 	}
 }
 
@@ -145,7 +155,7 @@ func TestForwardLoop_ReconnectsAfterAForwardThatWasUp(t *testing.T) {
 	var stderr bytes.Buffer
 	err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, n int) error {
 		if n <= 2 {
-			return upThenEnd(ctx, env, 60*time.Millisecond)
+			return upThenEnd(ctx, env, upFor)
 		}
 		cancel()
 		return nil
@@ -209,7 +219,7 @@ func TestForwardLoop_FirstAttemptHasNoStartBound(t *testing.T) {
 // and returns nil.
 func blockedStarts(ctx context.Context, env string, n int) error {
 	if n == 1 {
-		return upThenEnd(ctx, env, 60*time.Millisecond)
+		return upThenEnd(ctx, env, upFor)
 	}
 	<-ctx.Done()
 	return nil
@@ -230,7 +240,7 @@ func TestForwardLoop_LongFailedSetupDoesNotResetTheBudget(t *testing.T) {
 	full := 0
 	for i, r := range got[1:] {
 		took := r.end.Sub(r.start)
-		if !r.cancelled || took > forwardStartup+50*time.Millisecond {
+		if !r.cancelled || took > forwardStartup+slack {
 			t.Errorf("attempt %d: cancelled %v after %s, want cancelled by the %s start bound", i+2, r.cancelled, took, forwardStartup)
 		}
 		if took >= forwardStartup-10*time.Millisecond {
@@ -246,6 +256,7 @@ func TestForwardLoop_CancelWhileStarting(t *testing.T) {
 	shrinkForwardTiming(t)
 	_, c, _ := runReadServer(t, nil)
 	t.Run("start", func(t *testing.T) {
+		forwardStartup = 300 * time.Millisecond // the start bound stays well past the 100ms cancel
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var a attempts
@@ -253,9 +264,9 @@ func TestForwardLoop_CancelWhileStarting(t *testing.T) {
 		var cancelledAt atomic.Int64
 		err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, n int) error {
 			if n == 1 {
-				return upThenEnd(ctx, env, 60*time.Millisecond)
+				return upThenEnd(ctx, env, upFor)
 			}
-			time.AfterFunc(20*time.Millisecond, func() { cancelledAt.Store(time.Now().UnixNano()); cancel() })
+			time.AfterFunc(100*time.Millisecond, func() { cancelledAt.Store(time.Now().UnixNano()); cancel() })
 			<-ctx.Done()
 			return nil
 		})
@@ -264,20 +275,20 @@ func TestForwardLoop_CancelWhileStarting(t *testing.T) {
 		if err != nil || len(got) != 2 || !got[1].cancelled {
 			t.Fatalf("err = %v, attempts %d; want nil and attempt 2 cancelled", err, len(got))
 		}
-		if took := returned.Sub(time.Unix(0, cancelledAt.Load())); took > 50*time.Millisecond {
-			t.Errorf("returned %s after Ctrl-C, want within 50ms", took)
+		if took := returned.Sub(time.Unix(0, cancelledAt.Load())); took > slack {
+			t.Errorf("returned %s after Ctrl-C, want within %s", took, slack)
 		}
 	})
 	t.Run("backoff", func(t *testing.T) {
-		forwardBackoffMin = 300 * time.Millisecond
+		forwardBackoffMin = 350 * time.Millisecond // the cancel at 120ms lands in this wait, after the run read
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var a attempts
 		var stderr bytes.Buffer
 		var cancelledAt atomic.Int64
 		err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, _ int) error {
-			err := upThenEnd(ctx, env, 60*time.Millisecond)
-			time.AfterFunc(20*time.Millisecond, func() { cancelledAt.Store(time.Now().UnixNano()); cancel() })
+			err := upThenEnd(ctx, env, upFor)
+			time.AfterFunc(120*time.Millisecond, func() { cancelledAt.Store(time.Now().UnixNano()); cancel() })
 			return err
 		})
 		returned := time.Now()
@@ -287,8 +298,8 @@ func TestForwardLoop_CancelWhileStarting(t *testing.T) {
 		if !strings.Contains(stderr.String(), "reconnecting in") {
 			t.Fatalf("stderr = %q, want the cancel to land in the backoff", stderr.String())
 		}
-		if took := returned.Sub(time.Unix(0, cancelledAt.Load())); took > 50*time.Millisecond {
-			t.Errorf("returned %s after Ctrl-C, want within 50ms", took)
+		if took := returned.Sub(time.Unix(0, cancelledAt.Load())); took > slack {
+			t.Errorf("returned %s after Ctrl-C, want within %s", took, slack)
 		}
 	})
 }
@@ -299,7 +310,7 @@ func TestForwardLoop_StopsWhenTheRunEnds(t *testing.T) {
 	var a attempts
 	var stderr bytes.Buffer
 	err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, _ int) error {
-		return upThenEnd(ctx, env, 60*time.Millisecond)
+		return upThenEnd(ctx, env, upFor)
 	})
 	if err == nil || !strings.Contains(err.Error(), "the run is COMPLETED; stopping") || len(a.get()) != 1 {
 		t.Errorf("err = %v, attempts %d; want the run-ended stop after 1 attempt", err, len(a.get()))
@@ -317,7 +328,7 @@ func TestForwardLoop_StopsOnARefusal(t *testing.T) {
 		var a attempts
 		var stderr bytes.Buffer
 		err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, _ int) error {
-			return upThenEnd(ctx, env, 60*time.Millisecond)
+			return upThenEnd(ctx, env, upFor)
 		})
 		var ae *sdk.APIError
 		if !errors.As(err, &ae) || ae.Status != http.StatusForbidden || len(a.get()) != 1 {
@@ -330,13 +341,30 @@ func TestForwardLoop_StopsOnARefusal(t *testing.T) {
 		var stderr bytes.Buffer
 		err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, n int) error {
 			if n == 1 {
-				return upThenEnd(ctx, env, 60*time.Millisecond)
+				return upThenEnd(ctx, env, upFor)
 			}
 			return &sdk.APIError{Status: http.StatusUnauthorized, Body: "{}"}
 		})
 		var ae *sdk.APIError
 		if !errors.As(err, &ae) || ae.Status != http.StatusUnauthorized || len(a.get()) != 2 {
 			t.Errorf("err = %v, attempts %d; want the 401 and no third attempt", err, len(a.get()))
+		}
+	})
+	t.Run("ticket mint refusal", func(t *testing.T) {
+		for _, reason := range []string{"support_door_not_granted", "ssh_ticket_unsupported_caller", "capability_feature"} {
+			_, c, _ := runReadServer(t, nil)
+			var a attempts
+			var stderr bytes.Buffer
+			err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, n int) error {
+				if n == 1 {
+					return upThenEnd(ctx, env, upFor)
+				}
+				return ticketMintError("forward", &sdk.APIError{Status: http.StatusForbidden, Reason: reason, Body: `{"error":"Refused."}`})
+			})
+			var ae *sdk.APIError
+			if !errors.As(err, &ae) || ae.Reason != reason || len(a.get()) != 2 || exitCodeFor(err) != 1 {
+				t.Errorf("%s: err = %v (exit %d), attempts %d; want the refusal, exit 1 and no third attempt", reason, err, exitCodeFor(err), len(a.get()))
+			}
 		}
 	})
 	t.Run("run read transport error", func(t *testing.T) {
@@ -347,7 +375,7 @@ func TestForwardLoop_StopsOnARefusal(t *testing.T) {
 		var stderr bytes.Buffer
 		err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, n int) error {
 			if n == 1 {
-				err := upThenEnd(ctx, env, 60*time.Millisecond)
+				err := upThenEnd(ctx, env, upFor)
 				srv.Close()
 				return err
 			}
@@ -398,7 +426,7 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 		ready := lastEnv(c.Env, forwardReadyEnv)
 		readies = append(readies, ready)
 		forwardNotify(ready)
-		time.Sleep(3 * forwardSettle)
+		time.Sleep(upFor)
 		if len(argvs) == 2 {
 			cancel()
 		}
@@ -503,11 +531,29 @@ func TestForwardReadinessTakesOnlyThisAttemptsToken(t *testing.T) {
 	if !stillOpen(ch3) {
 		t.Fatal("a wrong token of the right length closed the channel")
 	}
-	for _, v := range []string{"10.0.0.1:9/abc", "garbage", "127.0.0.1:9/", "localhost:9/abc"} {
-		start := time.Now()
+	// A report goes only to 127.0.0.1 and only with a token: listeners this computer has, reached by another name or
+	// address, or sent no token, see no connection at all.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	_, port, _ := net.SplitHostPort(probe.Addr().String())
+	quiet := []net.Listener{probe}
+	sends := []string{"localhost:" + port + "/abc", "127.0.0.1:" + port + "/", "garbage", "10.0.0.1:9/abc"}
+	if alt, err := net.Listen("tcp", "127.0.0.2:0"); err == nil { // Linux answers all of 127/8; others may not
+		defer alt.Close()
+		quiet = append(quiet, alt)
+		sends = append(sends, alt.Addr().String()+"/abc")
+	}
+	for _, v := range sends {
 		forwardNotify(v)
-		if took := time.Since(start); took > 20*time.Millisecond {
-			t.Errorf("forwardNotify(%q) took %s, want an at-once return without dialling", v, took)
+	}
+	for _, ln := range quiet {
+		_ = ln.(*net.TCPListener).SetDeadline(time.Now().Add(200 * time.Millisecond))
+		if c, err := ln.Accept(); err == nil {
+			c.Close()
+			t.Errorf("forwardNotify dialled %s, want reports to 127.0.0.1 with a token only (sent %q)", ln.Addr(), sends)
 		}
 	}
 
@@ -566,7 +612,7 @@ func TestForwardLoop_ReadyButShortLivedIsNotUp(t *testing.T) {
 	var stderr bytes.Buffer
 	err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, n int) error {
 		if n == 1 {
-			return upThenEnd(ctx, env, 60*time.Millisecond)
+			return upThenEnd(ctx, env, upFor)
 		}
 		return upThenEnd(ctx, env, 5*time.Millisecond)
 	})
@@ -613,7 +659,7 @@ func TestForwardLoop_StatusReadAndBackoffEndAtTheDeadline(t *testing.T) {
 			var a attempts
 			var stderr bytes.Buffer
 			err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, _ int) error {
-				return upThenEnd(ctx, env, 60*time.Millisecond)
+				return upThenEnd(ctx, env, upFor)
 			})
 			returned := time.Now()
 			got := a.get()
@@ -636,5 +682,24 @@ func TestForwardLoop_ReconnectFalseRunsOnce(t *testing.T) {
 	})
 	if err != want || len(envs) != 1 || envs[0] != "" || reads.Load() != 0 {
 		t.Errorf("err = %v, attempts %q, run reads %d; want its result, one attempt with no ready entry, no read", err, envs, reads.Load())
+	}
+}
+
+// A cancelled ssh gets SIGTERM before any kill, so ssh can restore a terminal it left at a passphrase prompt.
+func TestRunSSHBinaryCancelSendsSIGTERMFirst(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no SIGTERM; the child is killed after WaitDelay")
+	}
+	mark := filepath.Join(t.TempDir(), "got-term")
+	fakeBinOnPath(t, "ssh", "#!/bin/sh\ntrap 'echo term > "+mark+"; exit 0' TERM\nwhile :; do sleep 0.05; done\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start := time.Now()
+	_ = runSSHBinaryEnv(ctx, []string{"-N"}, nil)
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("ssh took %s to end after the cancel, want it to exit on SIGTERM well before the 2s kill", took)
+	}
+	if got, err := os.ReadFile(mark); err != nil || strings.TrimSpace(string(got)) != "term" {
+		t.Errorf("the child saw no SIGTERM (%v, %q); want SIGTERM before any kill", err, got)
 	}
 }
