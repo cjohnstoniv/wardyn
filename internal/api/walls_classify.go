@@ -51,7 +51,7 @@ func (v wallsVerdict) controlPlaneHost() bool {
 // whatever the action.
 var wallsClassifyControl = wallsClassifySet(
 	"brokered:approvals", "brokered:mint", "brokered:recording", "brokered:scan-result",
-	"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:run-input",
+	"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:otlp", "brokered:run-input",
 	"brokered:guest-sensor",
 )
 

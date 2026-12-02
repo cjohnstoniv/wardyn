@@ -79,6 +79,7 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 		{"scan-result upload", http.MethodPut, "/api/v1/internal/scan-results/" + runID.String(), `{}`},
 		{"sso-token upload", http.MethodPut, "/api/v1/internal/sso-token/" + runID.String(), `{}`},
 		{"run-input manifest", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String(), ""},
+		{"otlp traces", http.MethodPost, "/api/v1/internal/otlp/v1/traces", ""},
 		{"run-input bytes", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String() + "/" + grantID.String(), ""},
 		{"guest-sensor events", http.MethodPost, "/api/v1/internal/guest-sensor", `{"events":[]}`},
 		{"guest-sensor silence", http.MethodPost, "/api/v1/internal/guest-sensor/silence", `{}`},

@@ -1380,6 +1380,17 @@ start.
 | `desktop_rules_unreadable` | `503`: the run's desktop rules could not be read, so the desktop's socket and its Files panel (`/runs/{id}/desktop/files`) refuse rather than fall back to the defaults. Try again. |
 | `computer_folder_none` / `computer_folder_copy_in_only` / `computer_folder_not_synced` / `computer_folder_not_running` / `computer_folder_paused` / `computer_folder_agent_unstoppable` | `409` on `POST /runs/{id}/computer-folder/bring-back` (the run's own person only; anyone else gets `404`): no folder from your computer, Copy in only, first sync never landed, the run is not `RUNNING`, it is paused, or its sandbox cannot stop the agent first. |
 | `data_out_blocked` / `data_out_unreadable` / `data_out_review_unavailable` | The run's `data_out` rule keeps content in: `403` on run output (not a security admin), on a recording replay by anyone but a super admin (`This run's data_out rule keeps its content in: only a super admin can replay its recording.`), on a web app other than the desktop, and on `POST /runs/{id}/computer-folder/bring-back`; `409` on `POST /runs/{id}/exec`, where an unreadable rule counts as `blocked`; `503` the rule could not be read; `409` the Files panel of a run whose machine cannot move files through Wardyn, under `review`. |
+| `otlp_relay_off` | `404`: the `otlp` sink does not relay run spans (no `sandbox_traces`), so `POST /internal/otlp/v1/traces` is not served. |
+| `otlp_run_untraced` | `409`: the token's run has no trace, so it has no spans to relay. |
+| `otlp_export_type` | `415`: the export is not `application/x-protobuf`. The run's proxy refuses it first with the same word. |
+| `otlp_export_encoded` | `415`: the export has a `Content-Encoding` other than `identity`; send it uncompressed. |
+| `otlp_export_too_large` | `413`: the export is over 4 MiB. |
+| `otlp_export_invalid` | `422`: the export is not an OTLP trace export within the relay's limits; the message names one fixed rule. |
+| `otlp_export_other_trace` | `422`: a span is not in the run's trace. |
+| `otlp_export_holds_secret` | `422`: a value registered as one of the run's secrets is in the export, so none of it was sent. |
+| `otlp_export_unchecked` | `503`: the run's secrets could not all be checked now; send again later (`Retry-After: 5`). |
+| `otlp_collector_unavailable` | `503`: the collector did not take the export; send again later (`Retry-After: 5`). |
+| `otlp_collector_refused` | `422`: the collector refused the export. |
 | `local_folder_walled` | A `local_folders` wall refuses this: `422` at create, preflight and preview for a folder from your computer on another machine or a computer folder that syncs back, and `403` on `POST /runs/{id}/computer-folder/bring-back` under `deny_pull`. The sentence names the layer that set the wall. |
 | `local_folder_walls_unreadable` | `503` on `POST /runs/{id}/computer-folder/bring-back`: the run's walls for folders from a person's computer could not be read. Try again. Its `wardyn sync` channel is refused too, with a sentence on stderr and exit status 1. |
 | `computer_folder_data_out` | `422` on `POST /runs` with `local_folder.direction` `both`: the run's `data_out` rule keeps content in, so a computer folder can only go in. |

@@ -115,6 +115,8 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 		p.handleBrokerScanResult(w, r)
 	case r.Method == http.MethodPut && strings.HasPrefix(path, routeSSOToken):
 		p.handleBrokerSSOToken(w, r)
+	case p.servesOTLP(r):
+		p.handleBrokerOTLP(w, r)
 	case strings.HasPrefix(path, routeAssistant):
 		p.handleBrokerAssistant(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, routeRunInputs):
