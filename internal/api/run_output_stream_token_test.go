@@ -44,7 +44,8 @@ func (s *liveTokenStore) ServiceStillSponsored(context.Context, string, string, 
 // A stream an API token admitted ends at its next re-check once that token can no longer authenticate (revoked,
 // expired, or its CLI session ended all read as not live) or the store cannot say, for a person's token and a
 // service identity's alike, while the principal's revocation cut, the sponsorship and the run all still hold. The
-// output stream's release fence and the lifecycle stream's keepalive ask the same check, beside an issuer cut too.
+// output stream's release fence, the lifecycle stream's keepalive and the walls stream's tick ask the same check,
+// beside an issuer cut too.
 func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 	const person, service = "sub-member", "ops-bot"
 	for _, tc := range []struct {
@@ -70,21 +71,22 @@ func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 			run := types.AgentRun{ID: uuid.New(), CreatedBy: tc.creator, State: types.RunRunning}
 			st := &outputStream{s: srv, r: r, principal: tc.creator, openedAt: opened}
 			cut := &streamCut{}
-			ends := func() [4]bool {
+			ends := func() [5]bool {
 				issuer := *st
 				issuer.cut = cut
-				return [4]bool{!st.stillAuthorized(run), !issuer.stillAuthorized(run),
-					srv.eventsReaderGone(r, nil, tc.creator, opened), srv.eventsReaderGone(r, cut, tc.creator, opened)}
+				return [5]bool{!st.stillAuthorized(run), !issuer.stillAuthorized(run),
+					srv.eventsReaderGone(r, nil, tc.creator, opened), srv.eventsReaderGone(r, cut, tc.creator, opened),
+					srv.wallsReaderGone(r, tc.creator, opened)}
 			}
-			if got := ends(); got != [4]bool{} {
+			if got := ends(); got != [5]bool{} {
 				t.Fatalf("live token: ends = %v, want every stream to go on", got)
 			}
 			fs.live[id] = false
-			if got := ends(); got != [4]bool{true, true, true, true} {
+			if got := ends(); got != [5]bool{true, true, true, true, true} {
 				t.Fatalf("token no longer live: ends = %v, want every stream to end", got)
 			}
 			fs.live[id], fs.fail = true, true
-			if got := ends(); got != [4]bool{true, true, true, true} {
+			if got := ends(); got != [5]bool{true, true, true, true, true} {
 				t.Fatalf("token read failed: ends = %v, want every stream to end", got)
 			}
 		})
@@ -96,5 +98,12 @@ func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 	}
 	if srv.admittedTokenGone(context.Background()) {
 		t.Fatal("a stream no API token admitted was ended by the token check")
+	}
+	walls := func(ctx context.Context) bool {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/walls/stream", nil)
+		return srv.wallsReaderGone(r.WithContext(ctx), "", time.Now().UTC())
+	}
+	if !walls(withAPITokenID(context.Background(), uuid.New())) || walls(context.Background()) {
+		t.Fatal("the walls stream does not ask the token check as the run streams do")
 	}
 }

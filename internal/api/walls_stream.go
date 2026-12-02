@@ -315,7 +315,7 @@ func (s *Server) wallsServe(w http.ResponseWriter, r *http.Request, view wallsVi
 		select {
 		case <-wake:
 		case <-tick.C:
-			if s.sessionRevokedSince(r, principal, openedAt) || s.delegationEndedSince(r) {
+			if s.wallsReaderGone(r, principal, openedAt) {
 				return
 			}
 			if refresh != nil {
@@ -336,6 +336,12 @@ func (s *Server) wallsServe(w http.ResponseWriter, r *http.Request, view wallsVi
 }
 
 // wallsEvents is the bytes one beat writes to one stream: its frame, then each notice. Only the frame has an id.
+// wallsReaderGone reports whether a walls stream's reader lost access since openedAt: the API token that admitted it
+// (admittedTokenGone, as the run streams ask), its session and its delegation.
+func (s *Server) wallsReaderGone(r *http.Request, principal string, openedAt time.Time) bool {
+	return s.admittedTokenGone(r.Context()) || s.sessionRevokedSince(r, principal, openedAt) || s.delegationEndedSince(r)
+}
+
 func wallsEvents(nonce string, b wallsBeat, v wallsView) []byte {
 	var out bytes.Buffer
 	if frame, err := json.Marshal(wallsProject(b, v)); err == nil {
