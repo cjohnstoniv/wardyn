@@ -19,15 +19,14 @@ import (
 // caller's bound never reaches it. Each one in this tree is listed here with why it may be unbounded, so a new one
 // is a test failure until it gets a bound or a reason.
 const (
-	ctxCreate        = "create path: a rollback or step of a sandbox create, which runs under no run lock"
-	ctxOwnLoop       = "own loop: a follower or recheck that lives as long as what it follows and is stopped by it"
-	ctxOwnHandle     = "own handle: the root of a VM's lifetime, cancelled by its own stop"
-	ctxProbe         = "probe: a host capability check at start, under no run lock"
-	ctxBoot          = "boot: daemon start, under no run lock"
-	ctxSettingsCheck = "settings check: an image check an admin starts from settings, under no run lock"
-	ctxCallerBound   = "caller bound: the caller ends the wait by closing the session (the api's waitExecWithin)"
-	ctxLogOnly       = "log only: the context reaches a log call alone; the work it names is a local file remove that takes no context"
-	ctxThawRetry     = "thaw retry: retries a guest's unconfirmed thaw until it reads thawed or its VM is gone; each try is bounded"
+	ctxCreate      = "create path: a rollback or step of a sandbox create, which runs under no run lock"
+	ctxOwnLoop     = "own loop: a follower or recheck that lives as long as what it follows and is stopped by it"
+	ctxOwnHandle   = "own handle: the root of a VM's lifetime, cancelled by its own stop"
+	ctxProbe       = "probe: a host capability check at start, under no run lock"
+	ctxBoot        = "boot: daemon start, under no run lock"
+	ctxCallerBound = "caller bound: the caller ends the wait by closing the session (the api's waitExecWithin)"
+	ctxLogOnly     = "log only: the context reaches a log call alone; the work it names is a local file remove that takes no context"
+	ctxThawRetry   = "thaw retry: retries a guest's unconfirmed thaw until it reads thawed or its VM is gone; each try is bounded"
 )
 
 type runnerContextSite struct{ file, fn, kind string }
@@ -61,7 +60,6 @@ var runnerContextCensus = map[runnerContextSite]runnerContextRow{
 	{"k8s/driver.go", "New", "Background"}:                                    {1, ctxBoot},
 	{"k8s/exec.go", "Driver.followExecOutput", "Background"}:                  {1, ctxOwnLoop},
 	{"k8s/gated_start.go", "Driver.startGatedRecheck", "Background"}:          {1, ctxOwnLoop},
-	{"k8s/imagecheck.go", "Driver.checkPrewrappedImage", "WithoutCancel"}:     {1, ctxSettingsCheck},
 	{"k8s/podwatch.go", "newPodWatch", "Background"}:                          {1, ctxOwnLoop},
 	{"k8s/sandbox.go", "Driver.CreateSandbox", "Background"}:                  {1, ctxCreate},
 	{"k8s/warm_loop.go", "Driver.startWarmPools", "Background"}:               {1, ctxOwnLoop},

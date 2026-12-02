@@ -43,6 +43,9 @@ var (
 	// imageCheckPodDeleteBound caps the early per-architecture pod delete after a verdict: it is best effort
 	// (the attempt's teardown or the reaper retries), so it never holds the check call open.
 	imageCheckPodDeleteBound = 10 * time.Second
+	// imageCheckTeardownSlack is what the attempt's final teardown gets beyond its own pod wait (teardownWaitFor),
+	// for the Kubernetes calls around that wait: the pods' bulk delete, the NetworkPolicy and the namespace reads.
+	imageCheckTeardownSlack = 30 * time.Second
 )
 
 const imageCheckContainerName = "check"
@@ -99,8 +102,13 @@ func (d *Driver) checkPrewrappedImage(ctx context.Context, attempt uuid.UUID, re
 	}
 	wg.Wait()
 	if !keepPolicy {
+		// Detached, so a cancelled check still cleans up, and bounded as a whole, so a hung API server cannot
+		// hold the check past its own pod wait: past it the orphan sweep reclaims what is left.
 		zero := int64(0)
-		if err := d.teardownByRunID(context.WithoutCancel(ctx), attempt, &zero); err != nil {
+		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownWaitFor(&zero)+imageCheckTeardownSlack)
+		err := d.teardownByRunID(tctx, attempt, &zero)
+		cancel()
+		if err != nil {
 			slog.WarnContext(ctx, "wardynd: k8s substrate: image check teardown failed; the orphan sweep reclaims it",
 				slog.String("attempt", attempt.String()), slog.Any("err", err))
 		}
