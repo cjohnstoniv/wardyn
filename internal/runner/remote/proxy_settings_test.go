@@ -80,6 +80,9 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 		pc.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 			AliasHosts: []string{"gw-apps.corp.example"}, Port: 443, RequireTLS: true}}}
 	},
+	runnerwire.ProxySettingAliasOrigins: func(pc *runner.ProxyConfig) {
+		pc.AliasOrigins = map[string]string{"gw-apps.corp.example": "gw.corp.example:443"}
+	},
 	runnerwire.ProxySettingTrace: func(pc *runner.ProxyConfig) {
 		pc.Trace = &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}
 	},

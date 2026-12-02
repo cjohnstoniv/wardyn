@@ -4,10 +4,14 @@
 package proxy
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"net"
+	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -27,10 +31,17 @@ func injectionHosts(inj InjectionConfig) []string { return inj.Hosts() }
 // validateInjectionAliasHosts holds each injection rule's alias_hosts to the rules a model provider's grant
 // meets at dispatch: plain host names, distinct from the rule's host and each other, on a TLS-bound rule with
 // a port, whose host is a configured gateway's, and never on a pinned, placeholder, Azure DevOps or CLI rule.
+// AliasOrigins is held to the same names (validateAliasOrigins), and no alias is a gateway's own host.
 func (c *Config) validateInjectionAliasHosts() error {
+	if err := c.validateAliasOrigins(); err != nil {
+		return err
+	}
 	for _, inj := range c.Injection {
 		if len(inj.AliasHosts) == 0 {
 			continue
+		}
+		if len(inj.AliasHosts) > types.MaxProviderAliasHosts {
+			return fmt.Errorf("config: injection rule for %q: alias_hosts: %d host names, at most %d", inj.Host, len(inj.AliasHosts), types.MaxProviderAliasHosts)
 		}
 		seen := []string{hostKey(inj.Host)}
 		for i, a := range inj.AliasHosts {
@@ -40,13 +51,19 @@ func (c *Config) validateInjectionAliasHosts() error {
 			if slices.Contains(seen, hostKey(a)) {
 				return fmt.Errorf("config: injection rule for %q: alias_hosts[%d] %q is its own host or listed twice", inj.Host, i, a)
 			}
+			if c.isLLMGatewayHost(a) || types.VendorModelHost(hostKey(a)) {
+				return fmt.Errorf("config: injection rule for %q: alias_hosts[%d] %q is an llm_upstreams or model vendor's host; a gateway's own host is no other gateway's alias", inj.Host, i, a)
+			}
+			if o, ok := c.AliasOrigins[hostKey(a)]; ok && o != net.JoinHostPort(hostKey(inj.Host), strconv.Itoa(inj.Port)) {
+				return fmt.Errorf("config: injection rule for %q: alias_hosts[%d] %q has alias_origins %q, not this rule's host and port", inj.Host, i, a, o)
+			}
 			seen = append(seen, hostKey(a))
 		}
 		switch {
 		case !inj.RequireTLS || inj.Port < 1 || inj.Port > 65535:
 			return fmt.Errorf("config: injection rule for %q: alias_hosts needs require_tls and a port from 1 to 65535", inj.Host)
-		case !c.isLLMGatewayHost(inj.Host):
-			return fmt.Errorf("config: injection rule for %q: alias_hosts needs a host that is an llm_upstreams entry's", inj.Host)
+		case !c.httpsUpstreamAt(inj.Host, inj.Port):
+			return fmt.Errorf("config: injection rule for %q: alias_hosts needs an https llm_upstreams entry on the rule's host and port %d", inj.Host, inj.Port)
 		case inj.Placeholder != "" || inj.PinPath != "" || len(inj.PinQuery) > 0 || len(inj.PinRoutes) > 0:
 			return fmt.Errorf("config: injection rule for %q: alias_hosts cannot be combined with placeholder, pin_path, pin_query or pin_routes", inj.Host)
 		case inj.SecretName == types.ADOEntraAccessTokenSecret || strings.HasPrefix(inj.SecretName, types.CLISecretPrefix):
@@ -56,9 +73,61 @@ func (c *Config) validateInjectionAliasHosts() error {
 	return nil
 }
 
-// compileAliasOrigins maps each alias host (hostKey) to its rule's host and port. Nil when no rule has any.
-func compileAliasOrigins(rules []InjectionConfig) map[string]aliasOrigin {
+// validateAliasOrigins holds each alias_origins entry to an alias rule's names: a plain host name, keyed in its
+// normal form, that is no gateway's own host, mapped to host:port of an llm_upstreams host on a port from 1 to
+// 65535.
+func (c *Config) validateAliasOrigins() error {
+	perOrigin := map[string]int{}
+	for _, a := range slices.Sorted(maps.Keys(c.AliasOrigins)) {
+		o := c.AliasOrigins[a]
+		host, port, err := net.SplitHostPort(o)
+		n, perr := strconv.Atoi(port)
+		switch {
+		case !types.ValidAliasHost(a) || a != hostKey(a):
+			return fmt.Errorf("config: alias_origins: %q is not a host name in its normal form", a)
+		case c.isLLMGatewayHost(a) || types.VendorModelHost(a):
+			return fmt.Errorf("config: alias_origins: %q is an llm_upstreams or model vendor's host; a gateway's own host is no other gateway's alias", a)
+		case err != nil || perr != nil || n < 1 || n > 65535 || host != hostKey(host):
+			return fmt.Errorf("config: alias_origins: %q maps to %q, not host:port with a port from 1 to 65535", a, o)
+		case !c.httpsUpstreamAt(host, n):
+			return fmt.Errorf("config: alias_origins: %q maps to %q, which is no https llm_upstreams entry's host and port", a, o)
+		}
+		if perOrigin[o]++; perOrigin[o] > types.MaxProviderAliasHosts {
+			return fmt.Errorf("config: alias_origins: more than %d host names map to %q", types.MaxProviderAliasHosts, o)
+		}
+	}
+	return nil
+}
+
+// httpsUpstreamAt reports whether some llm_upstreams entry is https on host at port (443 when the URL names
+// none): the one endpoint an alias rule's credential may be bound to, since the rule rides TLS on that port.
+func (c *Config) httpsUpstreamAt(host string, port int) bool {
+	want := hostKey(host)
+	for _, raw := range c.LLMUpstreams {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || !sameHostIP(hostKey(u.Hostname()), want) {
+			continue
+		}
+		if p, perr := strconv.Atoi(cmp.Or(u.Port(), "443")); perr == nil && p == port {
+			return true
+		}
+	}
+	return false
+}
+
+// compileAliasOrigins maps each alias host (hostKey) to its origin's host and port: each injection rule's alias
+// hosts to the rule's host and port, then each alias_origins entry (validated to agree with a rule that lists
+// the same name). Nil when there are none.
+func compileAliasOrigins(rules []InjectionConfig, origins map[string]string) map[string]aliasOrigin {
 	var out map[string]aliasOrigin
+	for a, o := range origins {
+		host, port, _ := net.SplitHostPort(o)
+		n, _ := strconv.Atoi(port)
+		if out == nil {
+			out = make(map[string]aliasOrigin)
+		}
+		out[hostKey(a)] = aliasOrigin{host: hostKey(host), port: n}
+	}
 	for _, r := range rules {
 		for _, a := range r.AliasHosts {
 			if out == nil {
@@ -75,7 +144,8 @@ func compileAliasOrigins(rules []InjectionConfig) map[string]aliasOrigin {
 func aliasPatterns(origins map[string]aliasOrigin) []*regexp.Regexp {
 	out := make([]*regexp.Regexp, 0, len(origins))
 	for _, a := range slices.Sorted(maps.Keys(origins)) {
-		out = append(out, regexp.MustCompile(`\b`+regexp.QuoteMeta(a)+`\b(:\d{1,5})?`))
+		// Any case, and an absolute name's trailing dot: DNS and TLS errors spell the name as they met it.
+		out = append(out, regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(a)+`\b\.?(:\d{1,5})?`))
 	}
 	return out
 }

@@ -310,6 +310,10 @@ const (
 	// prefixes, gives the provider's other host names no credential and no gateway header strip, so such a runner
 	// is refused a run whose rule lists alias hosts.
 	ProxySettingInjectionAliasHosts = "injection_alias_hosts"
+	// ProxySettingAliasOrigins is alias_origins, each provider alias host's gateway. Dropped, a provider's alias is
+	// an ordinary host once its grant is withheld, outside the model limits its gateway is held to, so such a
+	// runner is refused a run that has one.
+	ProxySettingAliasOrigins = "alias_origins"
 	// ProxySettingRunInputs is run_inputs: the run's proxy serves its inputs' brokered route. Dropped, an older
 	// runner's proxy has no such route and the run would start without its inputs, so such a runner is refused
 	// a run that has inputs.
@@ -350,6 +354,7 @@ var ProxySettings = []string{
 	ProxySettingInferencePaths,
 	ProxySettingProviderDeployments,
 	ProxySettingInjectionAliasHosts,
+	ProxySettingAliasOrigins,
 	ProxySettingRunInputs,
 	ProxySettingTrace,
 }
@@ -374,6 +379,7 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		len(pc.InferencePaths) != 0,
 		len(pc.ProviderDeployments) != 0,
 		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.AliasHosts) != 0 }),
+		len(pc.AliasOrigins) != 0,
 		pc.RunInputs,
 		pc.Trace != nil} {
 		if on {

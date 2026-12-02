@@ -137,6 +137,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	aliased := base
 	aliased.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 		RequireTLS: true, Port: 443, AliasHosts: []string{"gw-apps.corp.example"}}}}
+	// Only a provider with alias_hosts maps them to its gateway, the grant delivered or withheld.
+	aliasOrigins := base
+	aliasOrigins.AliasOrigins = map[string]string{"gw-apps.corp.example": "gw.corp.example:443"}
 	// Only a run with a provider that lists models carries the key.
 	providerModels := base
 	providerModels.ProviderModels = map[string][]string{"https://gw.corp.example": {"corp-model-5"}}
@@ -172,6 +175,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a credential rule with no path prefixes", ruleOnly, ""},
 		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
 		{"a credential rule with alias hosts", aliased, "injection.alias_hosts"},
+		{"a withheld provider grant's alias origins", aliasOrigins, "alias_origins"},
 		{"a provider's model list", providerModels, "provider_models"},
 		{"a provider's inference paths", inferencePaths, "inference_paths"},
 	} {

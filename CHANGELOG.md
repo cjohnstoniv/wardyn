@@ -62,7 +62,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   and marked as the sandbox's. Runs on local runners get no call spans. Off by default.
 - A `custom_endpoint` provider can list other host names of its gateway (`alias_hosts`). Each gets the same person's or
   service grant's credential as `base_url`'s host, only over TLS on `base_url`'s port and paths, and is inspected,
-  model-checked, metered and header-stripped the same way. A remote runner needs the `injection_alias_hosts` proxy setting.
+  model-checked, metered and header-stripped the same way. A remote runner needs the `injection_alias_hosts` and `alias_origins` proxy settings.
 
 ### Changed
 

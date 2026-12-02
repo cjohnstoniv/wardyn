@@ -7,6 +7,7 @@ ado_grants
 ado_grants.capabilities
 ado_grants.hosts
 ado_grants.organization
+alias_origins
 allowed_models
 allowed_peers
 attribution

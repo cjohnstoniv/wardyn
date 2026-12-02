@@ -328,7 +328,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// denies or does not allow is withheld as one the profile denies is (#3238).
 	layers := s.sealRunPolicy(ctx, run, &policy, p.Provenance)
 	signsBedrock := llm.signsBedrock()
+	withheldFrom := slices.Clone(injections) // the rules before the ceiling, for the gateway entries it leaves unpaired
 	grantRows, unboundInjections := s.reassertCeilingDenies(ctx, run, &policy, &injections, ceiling, layers, grantRows, &p, sandboxEnv, &llm, &plan.bedrockMITMHosts, &p.Components.MITMHosts)
+	plan.bedrockMITMHosts = pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts)
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
 	plan.withdrawSigV4(signsBedrock, llm)
 	azureARM := plan.azureCLI.closeWithheld(&policy, injections) // the door, decided once; one the ceiling withheld takes its hosts with it
@@ -541,6 +543,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// Each key lane's deployment map and routes, and its provider's name; nil, so no key is written, otherwise.
 			ProviderDeployments: plan.providerDeployments,
 			ProviderNames:       plan.providerNames,
+			AliasOrigins:        plan.aliasOrigins, // each provider alias's gateway; nil without aliases
 			// The governed allowed-models list every hosted model request is held to; nil, so no key is
 			// written, when no limit binds the run. Never an empty list.
 			ModelLimit: plan.modelLimit,

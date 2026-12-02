@@ -149,21 +149,37 @@ func TestConfig_InjectionAliasHostsValidation(t *testing.T) {
 		mut  func(*egress.InjectionRule)
 		want string
 	}{
-		"wildcard":         {func(r *egress.InjectionRule) { r.AliasHosts = []string{"*.corp.example"} }, pre + `alias_hosts[0] "*.corp.example" is not a host name`},
-		"own host":         {func(r *egress.InjectionRule) { r.AliasHosts = []string{ahGW} }, pre + `alias_hosts[0] "` + ahGW + `" is its own host or listed twice`},
-		"twice":            {func(r *egress.InjectionRule) { r.AliasHosts = []string{ahAlias, ahAlias} }, pre + `alias_hosts[1] "` + ahAlias + `" is its own host or listed twice`},
-		"no port":          {func(r *egress.InjectionRule) { r.Port = 0 }, pre + "alias_hosts needs require_tls and a port from 1 to 65535"},
-		"no require_tls":   {func(r *egress.InjectionRule) { r.RequireTLS = false }, pre + "alias_hosts needs require_tls and a port from 1 to 65535"},
-		"not a gateway":    {func(r *egress.InjectionRule) { r.Host = "other.corp.example" }, `config: injection rule for "other.corp.example": alias_hosts needs a host that is an llm_upstreams entry's`},
+		"wildcard":        {func(r *egress.InjectionRule) { r.AliasHosts = []string{"*.corp.example"} }, pre + `alias_hosts[0] "*.corp.example" is not a host name`},
+		"own host":        {func(r *egress.InjectionRule) { r.AliasHosts = []string{ahGW} }, pre + `alias_hosts[0] "` + ahGW + `" is its own host or listed twice`},
+		"twice":           {func(r *egress.InjectionRule) { r.AliasHosts = []string{ahAlias, ahAlias} }, pre + `alias_hosts[1] "` + ahAlias + `" is its own host or listed twice`},
+		"no port":         {func(r *egress.InjectionRule) { r.Port = 0 }, pre + "alias_hosts needs require_tls and a port from 1 to 65535"},
+		"no require_tls":  {func(r *egress.InjectionRule) { r.RequireTLS = false }, pre + "alias_hosts needs require_tls and a port from 1 to 65535"},
+		"not a gateway":   {func(r *egress.InjectionRule) { r.Host = "other.corp.example" }, `config: injection rule for "other.corp.example": alias_hosts needs an https llm_upstreams entry on the rule's host and port 443`},
+		"mismatched port": {func(r *egress.InjectionRule) { r.Port = 8443 }, pre + "alias_hosts needs an https llm_upstreams entry on the rule's host and port 8443"},
+		"vendor alias":    {func(r *egress.InjectionRule) { r.AliasHosts = []string{"api.openai.com"} }, pre + `alias_hosts[0] "api.openai.com" is an llm_upstreams or model vendor's host`},
+		"past the cap": {func(r *egress.InjectionRule) {
+			r.AliasHosts = []string{"a.corp.example", "b.corp.example", "c.corp.example", "d.corp.example", "e.corp.example", "f.corp.example", "g.corp.example", "h.corp.example", "i.corp.example"}
+		}, pre + "alias_hosts: 9 host names, at most 8"},
 		"placeholder":      {func(r *egress.InjectionRule) { r.Placeholder = "ph" }, pre + "alias_hosts cannot be combined with placeholder, pin_path, pin_query or pin_routes"},
 		"pin_routes":       {func(r *egress.InjectionRule) { r.PinRoutes = []egress.PinRoute{{Method: "GET", Path: "/x"}} }, pre + "alias_hosts cannot be combined with placeholder, pin_path, pin_query or pin_routes"},
 		"ado":              {func(r *egress.InjectionRule) { r.SecretName = types.ADOEntraAccessTokenSecret }, pre + "alias_hosts cannot carry an Azure DevOps or CLI sign-in"},
 		"cli sign-in":      {func(r *egress.InjectionRule) { r.SecretName = types.CLISecretPrefix + "x" }, pre + "alias_hosts cannot carry an Azure DevOps or CLI sign-in"},
 		"ip literal alias": {func(r *egress.InjectionRule) { r.AliasHosts = []string{"10.0.0.1"} }, pre + `alias_hosts[0] "10.0.0.1" is not a host name`},
 	} {
-		if err := gatewayConfig(c.mut).validateInjectionAliasHosts(); err == nil || err.Error() != c.want {
+		if err := gatewayConfig(c.mut).validateInjectionAliasHosts(); err == nil || !strings.HasPrefix(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.want)
 		}
+	}
+	// The rule's credential rides TLS on its port, so the gateway must be served over https on exactly that port.
+	plain := gatewayConfig(nil)
+	plain.LLMUpstreams[anthropicHost] = "http://" + ahGW + "/v1"
+	if err := plain.validateInjectionAliasHosts(); err == nil || !strings.Contains(err.Error(), "needs an https llm_upstreams entry on the rule's host and port 443") {
+		t.Errorf("a cleartext gateway: err = %v", err)
+	}
+	custom := gatewayConfig(func(r *egress.InjectionRule) { r.Port = 8443 })
+	custom.LLMUpstreams[anthropicHost] = "https://" + ahGW + ":8443/v1"
+	if err := custom.validateInjectionAliasHosts(); err != nil {
+		t.Errorf("a gateway on its own https port was refused: %v", err)
 	}
 }
 

@@ -149,9 +149,9 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - `alias_hosts` is set only here. A policy `api_key` grant that sets it is refused, so no policy can extend a credential to another host this way.
 - A connection to a name on another port is an ordinary tunnel with no credential, as it is for `base_url`'s host.
 - The gateway must present a certificate valid for each name, trusted as `base_url`'s is. A name on a private address needs its own `internal_hosts` entry: an alias never gets the gateway's private-address allowance.
-- A ceiling or policy that denies a name withholds the provider's credential from the run.
+- A ceiling or policy that denies a name withholds the provider's credential from the run. Each name stays a model host under the same model limits.
 - The brokered `/wardyn/llm/*` route still goes to `base_url`. A name is for direct calls.
-- A remote runner needs the `injection_alias_hosts` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.
+- A remote runner needs the `injection_alias_hosts` and `alias_origins` proxy settings; an older one is refused the run with `runner_proxy_setting_unsupported`.
 
 ## Deployments a provider maps
 

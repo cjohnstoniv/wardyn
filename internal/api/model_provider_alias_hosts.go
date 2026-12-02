@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -17,6 +19,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -165,9 +168,59 @@ func (d *providerDispatch) addAliasHosts(l providerKeyLane) {
 	if port == 0 {
 		return
 	}
+	if d.aliasOrigins == nil {
+		d.aliasOrigins = map[string]string{}
+	}
 	for _, a := range l.provider.AliasHosts {
 		if hp := net.JoinHostPort(a, fmt.Sprint(port)); !slices.Contains(d.prefixMITMHosts, hp) {
 			d.prefixMITMHosts = append(d.prefixMITMHosts, hp)
 		}
+		// The alias's gateway for the proxy's classification, which outlives a withheld grant.
+		d.aliasOrigins[a] = net.JoinHostPort(strings.TrimSuffix(strings.ToLower(l.host), "."), fmt.Sprint(port))
 	}
+}
+
+// aliasOriginsFor is ProxyConfig.AliasOrigins: each alias whose gateway host is one of the run's llm_upstreams
+// hosts, as the proxy requires; nil, so no key is written, when none. An alias whose gateway is not an upstream
+// of the run is classified as its gateway is: not a model host.
+func aliasOriginsFor(origins, upstreams map[string]string) map[string]string {
+	var out map[string]string
+	for a, o := range origins {
+		host, _, _ := net.SplitHostPort(o)
+		if !slices.ContainsFunc(slices.Collect(maps.Values(upstreams)), func(raw string) bool {
+			u, err := url.Parse(raw)
+			return err == nil && hostEqual(u.Hostname(), host)
+		}) {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[a] = o
+	}
+	return out
+}
+
+// pruneWithheldGatewayInterception drops the interception entries of each gateway rule (one with path prefixes or
+// alias hosts, whose entries addPathPrefixMITM and addAliasHosts wrote) that the ceiling or the binding check
+// withheld, for every name no kept rule still carries: left behind, an entry would have the proxy terminate TLS
+// for a host with no credential to set. Every other entry stays.
+func pruneWithheldGatewayInterception(before, after []runner.InjectionGrant, entries []string) []string {
+	var gone []string
+	for _, in := range before {
+		if (len(in.Rule.AliasHosts) > 0 || len(in.Rule.PathPrefixes) > 0) &&
+			!slices.ContainsFunc(after, func(k runner.InjectionGrant) bool { return k.GrantID == in.GrantID }) {
+			gone = append(gone, in.Rule.Hosts()...)
+		}
+	}
+	if len(gone) == 0 {
+		return entries
+	}
+	named := func(rules []string, h string) bool {
+		return slices.ContainsFunc(rules, func(n string) bool { return hostEqual(n, h) })
+	}
+	return slices.DeleteFunc(entries, func(e string) bool {
+		h := interceptionEntryHost(e)
+		return named(gone, h) && !slices.ContainsFunc(after, func(k runner.InjectionGrant) bool { return named(k.Rule.Hosts(), h) })
+	})
 }

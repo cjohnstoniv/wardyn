@@ -311,6 +311,12 @@ type Config struct {
 	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default)
 	// => metering is byte-identical to before.
 	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
+	// AliasOrigins maps each alias host of a model provider (alias_hosts) to its base_url's host:port, so the
+	// alias is that provider's gateway (originHost) whether or not the provider's grant, whose rule lists the
+	// same names, reaches the run: a withheld grant leaves no alias outside the model limits its base host is
+	// held to. Control-plane-authored; omitempty because an older proxy refuses a key it does not know, and set
+	// only for a provider with alias hosts.
+	AliasOrigins map[string]string `json:"alias_origins,omitempty"`
 	// ProviderDeployments maps a model provider's address (a ProviderModels key) to its gateway's deployment ids,
 	// the listed model each serves, and the gateway's own deployment routes (provider_deployments.go). Control-
 	// plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default) => a

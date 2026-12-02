@@ -462,7 +462,7 @@ func (p *Proxy) takeTunnelSlot(w http.ResponseWriter, req *egress.Request, host 
 			p.sink.emit(decisionLog(*req, egress.Deny, ruleSourceTunnelLimit))
 		}
 		w.Header().Set(egressHeaderReason, ruleSourceTunnelLimit)
-		w.Header().Set(egressHeaderHost, host)
+		w.Header().Set(egressHeaderHost, p.sandboxHost(host))
 		w.Header().Set("Retry-After", "1")
 		w.Header().Set("X-Should-Retry", "true")
 		http.Error(w, "wardyn: the run holds the most open tunnels it may; retry once one closes", http.StatusServiceUnavailable)

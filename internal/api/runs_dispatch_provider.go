@@ -271,6 +271,8 @@ type providerDispatch struct {
 	// prefixMITMHosts is the "host:port" of each gateway whose provider lists path_prefixes, for
 	// ProxyConfig.MITMHosts (addPathPrefixMITM).
 	prefixMITMHosts []string
+	// aliasOrigins is ProxyConfig.AliasOrigins: {alias host → its gateway's host:port} (addAliasHosts).
+	aliasOrigins map[string]string
 }
 
 // addLocalModel records a local_model lane's upstream, allowlist and bounds for

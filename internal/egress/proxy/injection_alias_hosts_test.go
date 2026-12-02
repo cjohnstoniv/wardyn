@@ -70,7 +70,7 @@ func aliasProxyWith(t *testing.T, rule egress.InjectionRule, upstreams map[strin
 		Injector:        inj,
 		TLSClientConfig: testInsecureTLSConfig,
 		LLMUpstreams:    upstreams,
-		AliasOrigins:    compileAliasOrigins([]InjectionConfig{{InjectionRule: rule}}),
+		AliasOrigins:    compileAliasOrigins([]InjectionConfig{{InjectionRule: rule}}, nil),
 		Dial: func(context.Context, string, string) (net.Conn, error) {
 			return nil, errors.New("no network in this test")
 		},

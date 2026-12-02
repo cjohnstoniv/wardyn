@@ -81,6 +81,8 @@ var proxySettingOfField = map[string]string{
 	"InferencePaths": ProxySettingInferencePaths,
 	// Dropped, the run's proxy reads a deployment id as a model name on a known route, and the run's allowed_models never sees the model the deployment serves.
 	"ProviderDeployments": ProxySettingProviderDeployments,
+	// Dropped, a provider's alias is an ordinary host once its grant is withheld, outside its gateway's model limits.
+	"AliasOrigins": ProxySettingAliasOrigins,
 	// Dropped, the run's proxy has no run-inputs route and the task starts without its inputs.
 	"RunInputs": ProxySettingRunInputs,
 	// Dropped, the run's calls get no trace context and no span id: the run's trace misses them unseen.

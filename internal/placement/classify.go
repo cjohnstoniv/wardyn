@@ -234,6 +234,7 @@ var Table = []Entry{
 	{Struct: StructProxyConfig, Field: "ModelLimit", Class: ClassExempt, Rule: RuleExempt, Variant: "the run's governed model list and its Bedrock gateway routes; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "InferencePaths", Class: ClassExempt, Rule: RuleExempt, Variant: "the model routes each of the run's providers declares, by its address; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "ProviderDeployments", Class: ClassExempt, Rule: RuleExempt, Variant: "each of the run's providers' deployment ids, the listed model each serves and its deployment routes, by its address; policy content, no credential"},
+	{Struct: StructProxyConfig, Field: "AliasOrigins", Class: ClassExempt, Rule: RuleExempt, Variant: "each provider alias host's gateway host and port, so the alias meets its gateway's model limits; no credential"},
 	{Struct: StructProxyConfig, Field: "ProviderNames", Class: ClassExempt, Rule: RuleExempt, Variant: "each of the run's providers' names, by its address, for a refusal's label and header; no credential"},
 	{Struct: StructProxyConfig, Field: "ProviderModels", Class: ClassExempt, Rule: RuleExempt, Variant: "the models each of the run's providers lists, by its address; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "ViaOrgRoutes", Class: ClassExempt, Rule: RuleExempt, Variant: "grant id and destination host of each via_org grant; no credential, and the organisation re-checks both"},

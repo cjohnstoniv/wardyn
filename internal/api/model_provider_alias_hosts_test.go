@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
-	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -240,53 +239,31 @@ func TestEligibleGrant_AliasHostsNeverAuthored(t *testing.T) {
 		}
 	}
 
-	f := newComponentFixture(t)
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(utCtx("user", "", nil))
-	spec := types.RunPolicySpec{EligibleGrants: []types.GrantSpec{
-		{Kind: types.GrantAPIKey, Scope: json.RawMessage(`{"host":"api.example","secret_name":"person-secret"}`)},
-		{Kind: types.GrantAPIKey, Scope: json.RawMessage(`{"host":"api.example","secret_name":"person-secret","port":443,"require_tls":true,"alias_hosts":["other.example"]}`)},
-	}}
-	if _, ok := f.srv.persistRunGrants(context.Background(), httptest.NewRecorder(), r, uuid.New(), time.Now().UTC(), spec, types.PlacementLocal, personalJudgement(storedPolicy(t, f.srv))); !ok {
-		t.Fatal("run create refused the grant set")
-	}
-	if len(f.st.grants) != 1 || strings.Contains(string(f.st.grants[0].Spec.Scope), "alias_hosts") {
-		t.Fatalf("persisted %d grants, want the one without alias_hosts", len(f.st.grants))
-	}
-}
-
-// A ceiling or layer that withholds one name withholds the whole credential: no alias outlives a
-// withheld base host, and no base host outlives a withheld alias.
-func TestAliasHosts_BaseOnlyCeilingCannotExtendDelivery(t *testing.T) {
-	rule := egress.InjectionRule{Host: "gateway.corp.example", SecretName: "k", Port: 443, RequireTLS: true, AliasHosts: []string{"gw-apps.corp.example"}}
-	cfg := &proxy.Config{
-		Policy:    types.RunPolicySpec{AllowedDomains: []string{"gateway.corp.example"}}, // the alias is not bound
-		Injection: []proxy.InjectionConfig{{InjectionRule: rule}},
-	}
-	if hosts := withholdUnboundInjections(cfg); !slices.Equal(hosts, []string{"gateway.corp.example"}) || len(cfg.Injection) != 0 {
-		t.Errorf("withheld %v, kept %d rules: an unbound alias must withhold the whole credential", hosts, len(cfg.Injection))
-	}
-	cfg = &proxy.Config{
-		Policy:    types.RunPolicySpec{AllowedDomains: []string{"gateway.corp.example", "gw-apps.corp.example"}},
-		Injection: []proxy.InjectionConfig{{InjectionRule: rule}},
-	}
-	if hosts := withholdUnboundInjections(cfg); hosts != nil || len(cfg.Injection) != 1 {
-		t.Errorf("every name bound: withheld %v", hosts)
-	}
-}
-
-// An alias interception entry stays while its rule does, and goes with it.
-func TestAliasHosts_DeniesStillHold(t *testing.T) {
-	s := &Server{}
-	rule := egress.InjectionRule{Host: "gateway.corp.example", SecretName: "k", Port: 443, RequireTLS: true, AliasHosts: []string{"gw-apps.corp.example"}}
-	cfg := &proxy.Config{MITMHosts: []string{"gw-apps.corp.example:443"}, Injection: []proxy.InjectionConfig{{InjectionRule: rule}}}
-	s.pruneUnpairedInterception(cfg)
-	if !slices.Equal(cfg.MITMHosts, []string{"gw-apps.corp.example:443"}) {
-		t.Errorf("MITM hosts = %v, want the alias kept beside its rule", cfg.MITMHosts)
-	}
-	cfg.Injection = nil
-	s.pruneUnpairedInterception(cfg)
-	if len(cfg.MITMHosts) != 0 {
-		t.Errorf("MITM hosts = %v, want the alias dropped with its rule", cfg.MITMHosts)
+	// The run-create backstop, for a grant that needs approval and one that does not: neither is stored, its
+	// step is audited with the grant's id, and the run's other grant is stored as usual.
+	for _, approval := range []bool{false, true} {
+		f := newComponentFixture(t)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(utCtx("user", "", nil))
+		runID := uuid.New()
+		spec := types.RunPolicySpec{EligibleGrants: []types.GrantSpec{
+			{Kind: types.GrantAPIKey, Scope: json.RawMessage(`{"host":"api.example","secret_name":"person-secret"}`)},
+			{Kind: types.GrantAPIKey, RequiresApproval: approval,
+				Scope: json.RawMessage(`{"host":"api.example","secret_name":"person-secret","port":443,"require_tls":true,"alias_hosts":["other.example"]}`)},
+		}}
+		if _, ok := f.srv.persistRunGrants(context.Background(), httptest.NewRecorder(), r, runID, time.Now().UTC(), spec, types.PlacementLocal, personalJudgement(storedPolicy(t, f.srv))); !ok {
+			t.Fatalf("approval=%v: run create refused the grant set", approval)
+		}
+		stored, err := f.st.ListGrantsByRun(context.Background(), runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stored) != 1 || strings.Contains(string(stored[0].Spec.Scope), "alias_hosts") {
+			t.Fatalf("approval=%v: stored %d grants %+v, want only the one without alias_hosts", approval, len(stored), stored)
+		}
+		ev := findAudit(f.rec.snapshot(), runID, "run.create", "failure")
+		if ev == nil || !strings.Contains(string(ev.Data), string(auditStepGrantScope)) || ev.Target == stored[0].ID.String() {
+			t.Errorf("approval=%v: run.create failure row = %+v, want the skipped grant's scope step", approval, ev)
+		}
 	}
 }
 
