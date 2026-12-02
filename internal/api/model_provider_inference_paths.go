@@ -50,6 +50,15 @@ func (d *providerDispatch) addInferencePaths(l providerKeyLane) {
 	d.inferencePaths[providerModelKey(l)] = slices.Clone(l.provider.InferencePaths)
 }
 
+// addSubscriptionLaneInferencePaths records the declared routes of lane's provider when it is a subscription. Its
+// gateway is dialled like a key lane's, so its routes are metered too; nothing else of the key arm applies: no
+// credential grant, model list or header. Any other lane adds nothing.
+func (d *providerDispatch) addSubscriptionLaneInferencePaths(lane providerLane) {
+	if lane.chosen != nil && lane.chosen.provider.Kind == types.ModelProviderAnthropicSubscription {
+		d.addSubscriptionInferencePaths(lane.chosen.provider)
+	}
+}
+
 // addSubscriptionInferencePaths records a subscription provider's declared routes under the address its
 // traffic is dialled at: its base_url's scheme, host and port (providerSubscriptionBase). Without a base_url
 // the lane dials the vendor and declares none.
