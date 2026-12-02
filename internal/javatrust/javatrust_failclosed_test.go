@@ -436,6 +436,8 @@ func TestShExport_NoUsableClockDeclinesPromptly(t *testing.T) {
 	for name, script := range map[string]string{
 		"date-fails":       "exit 1\n",
 		"date-not-numeric": "echo soon\n",
+		"date-dotted":      "echo 1.2.3\n",
+		"date-negative":    "echo -5\n",
 		"clock-goes-back":  "c=\"$0.n\"; if [ -f \"$c\" ]; then echo 900; else : > \"$c\"; echo 1000; fi\n",
 	} {
 		for _, sh := range shells {

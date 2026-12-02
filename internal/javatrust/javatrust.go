@@ -344,11 +344,12 @@ const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOS
     wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
     wardyn_jrem() {
       wardyn_jn=` + bq + `date +%s 2>/dev/null` + bq + ` || wardyn_jn=""
-      case "${wardyn_jt0:-}.$wardyn_jn" in *[!0-9.]*|.*|*.) echo 0; return 0;; esac
-      wardyn_jn=` + bq + `expr "$wardyn_jn" - "$wardyn_jt0"` + bq + ` || true
-      case "$wardyn_jn" in -*) echo 0; return 0;; esac
-      wardyn_jn=` + bq + `expr 15 - "$wardyn_jn"` + bq + ` || true
-      case "$wardyn_jn" in -*|0) echo 0;; 1) echo 1;; *) echo 2;; esac
+      case "$wardyn_jn" in ""|*[!0-9]*) echo 0; return 0;; esac
+      case "${wardyn_jt0:-}" in ""|*[!0-9]*) echo 0; return 0;; esac
+      wardyn_jn=` + bq + `expr "$wardyn_jn" - "$wardyn_jt0" 2>/dev/null` + bq + ` || true
+      case "$wardyn_jn" in ""|*[!0-9]*) echo 0; return 0;; esac
+      wardyn_jn=` + bq + `expr 15 - "$wardyn_jn" 2>/dev/null` + bq + ` || true
+      case "$wardyn_jn" in ""|0|*[!0-9]*) echo 0;; 1) echo 1;; *) echo 2;; esac
       return 0
     }
     wardyn_jrd() {
