@@ -45,6 +45,7 @@ type snapQMP struct {
 	runFor    int
 	jobErr    string
 	stuck     bool
+	failCmd   string // a command answered with an error, its effect not applied
 	silent    bool
 	conns     []net.Conn
 	beforeAns func(cmd string, args map[string]any) // outside the lock
@@ -106,6 +107,11 @@ func (q *snapQMP) session(conn net.Conn) {
 			hook(req.Execute, req.Arguments)
 		}
 		q.mu.Lock()
+		if req.Execute == q.failCmd {
+			q.mu.Unlock()
+			_, _ = conn.Write([]byte(`{"error": {"class": "GenericError", "desc": "fake: refused"}}` + "\n"))
+			continue
+		}
 		ret := `{}`
 		id, _ := req.Arguments["id"].(string)
 		switch req.Execute {

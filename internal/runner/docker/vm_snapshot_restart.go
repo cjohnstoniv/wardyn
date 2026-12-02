@@ -56,7 +56,15 @@ func (t *snapTable) recoverRunsLocked(left SnapshotLeftovers) {
 	}
 }
 
-// recovered releases one of runID's pending thaws held by recoverRunsLocked, once the sweep is done with it.
+// holdRecovery holds runID for one more pending thaw being recovered (recovering).
+func (d *Driver) holdRecovery(runID uuid.UUID) {
+	t := d.snaps()
+	t.mu.Lock()
+	t.recovering[runID]++
+	t.mu.Unlock()
+}
+
+// recovered releases one of runID's pending thaws held by recoverRunsLocked or holdRecovery, once it is settled.
 func (d *Driver) recovered(runID uuid.UUID) {
 	t := d.snaps()
 	t.mu.Lock()
@@ -134,17 +142,23 @@ func (d *Driver) completeInventory(ctx context.Context, left SnapshotLeftovers) 
 // thaw: it goes once the run its file name gives has its VM seen stopped or gone (vmEnded), and one that names
 // no run is left alone. A marker gone ends it.
 func (d *Driver) keepReadingThaw(ctx context.Context, path string) {
+	settled := false
 	if runID, ok := vmsnapstate.RunOf(path); ok {
-		defer d.recovered(runID)
+		defer func() {
+			if settled {
+				d.recovered(runID)
+			}
+		}()
 	}
 	wait := thawRetryFirst
 	for {
 		m, err := vmsnapstate.ReadThaw(path)
 		switch {
 		case err == nil:
-			d.keepThawing(ctx, m)
+			settled = d.keepThawing(ctx, m)
 			return
 		case errors.Is(err, os.ErrNotExist):
+			settled = true
 			return
 		case errors.Is(err, vmsnapstate.ErrInvalid):
 			runID, ok := vmsnapstate.RunOf(path)
@@ -154,6 +168,7 @@ func (d *Driver) keepReadingThaw(ctx context.Context, path string) {
 			}
 			if ended, verr := d.vmEnded(ctx, runID); verr == nil && ended {
 				if rerr := vmsnapstate.RemoveThaw(path); rerr == nil {
+					settled = true
 					return
 				}
 			}
@@ -178,8 +193,9 @@ func (d *Driver) sweepRun(ctx context.Context, runID uuid.UUID, run vmsnapstate.
 			slog.Warn("docker: a guest an earlier runner process froze for a snapshot may still be frozen; trying again",
 				slog.String("run_id", runID.String()), slog.String("file", m.Path), slog.String("err", err.Error()))
 			wg.Go(func() {
-				d.keepThawing(ctx, m)
-				d.recovered(runID)
+				if d.keepThawing(ctx, m) {
+					d.recovered(runID)
+				}
 			})
 			continue
 		}
@@ -303,27 +319,28 @@ func (d *Driver) releaseRun(runID uuid.UUID) {
 }
 
 // keepThawing tries the pending thaw m again until it is settled (reconcileThaw) or ctx ends, the wait between
-// tries doubling from thawRetryFirst up to thawRetryMax. Each try holds no run, so it never waits on a cut and
-// never delays another VM. One loop runs per marker in this process; a marker already gone ends it.
-func (d *Driver) keepThawing(ctx context.Context, m vmsnapstate.Marker) {
+// tries doubling from thawRetryFirst up to thawRetryMax, and reports whether it was settled. Each try holds no
+// run, so it never waits on a cut and never delays another VM. One loop runs per marker in this process; a
+// marker already gone is settled.
+func (d *Driver) keepThawing(ctx context.Context, m vmsnapstate.Marker) bool {
 	if !d.startThawing(m.Path) {
-		return
+		return false
 	}
 	defer d.stopThawing(m.Path)
 	wait := thawRetryFirst
 	for {
 		if _, err := os.Stat(m.Path); errors.Is(err, os.ErrNotExist) {
-			return
+			return true
 		}
 		err := d.reconcileThaw(ctx, m)
 		if err == nil {
-			return
+			return true
 		}
 		slog.Warn("docker: a guest frozen for a snapshot is not yet seen thawed", slog.String("run_id", m.Thaw.RunID.String()),
 			slog.String("retry_in", wait.String()), slog.String("err", err.Error()))
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, thawRetryMax)

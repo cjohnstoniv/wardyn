@@ -742,3 +742,70 @@ func TestSnapshot_StartHoldsARunUntilItsThawSettles(t *testing.T) {
 		t.Fatalf("the run's cut left markers %+v, bad %q, err %v", marks, bad, err)
 	}
 }
+
+// TestSnapshot_UnconfirmedThawHoldsTheRun: a cut whose thaw is not confirmed holds its run until the background
+// thaw settles, so the next cut of that run in the same process, whether it retries the same id or takes a new
+// one, is refused as busy and never meets that thaw: after a cut that was aborted, and after one whose backup
+// failed. Other VMs cut meanwhile; once the guest reads thawed, the run cuts again.
+func TestSnapshot_UnconfirmedThawHoldsTheRun(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	r.qmp.set(func(q *snapQMP) { q.runFor = 0 })
+	_, other := r.boot(t, nil)
+	for _, how := range []string{"aborted", "backup failed"} {
+		spec, sb := r.boot(t, nil)
+		qga := r.qgaPath(spec.RunID)
+		blocked := true
+		r.setQGAAnswer(func(conn int, cmd string) (time.Duration, bool, bool) { // under r.mu
+			return 0, false, blocked && cmd == "guest-fsfreeze-thaw" && r.connPath[conn] == qga
+		})
+		id := uuid.New()
+		if how == "aborted" {
+			if _, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: id}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.d.AbortSnapshot(ctx, sb.Ref, id); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			r.qmp.set(func(q *snapQMP) { q.failCmd = "blockdev-backup" })
+			if _, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: id}); err == nil {
+				t.Fatal("a cut whose backup failed answered success")
+			}
+			r.qmp.set(func(q *snapQMP) { q.failCmd = "" })
+		}
+		marks, _, _ := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID)
+		if !r.isFrozen(qga) || len(marks) != 1 {
+			t.Fatalf("%s: frozen %v, markers %+v", how, r.isFrozen(qga), marks)
+		}
+		for _, next := range []uuid.UUID{id, uuid.New()} {
+			if _, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: next}); !errors.Is(err, runner.ErrSnapshotBusy) {
+				t.Fatalf("%s: the next cut %s of the run = %v, want ErrSnapshotBusy", how, next, err)
+			}
+		}
+		if _, err := os.Stat(marks[0].Path); err != nil {
+			t.Fatalf("%s: the unconfirmed cut's marker went: %v", how, err)
+		}
+		otherID := uuid.New()
+		if _, err := r.d.SnapshotSandbox(ctx, other.Ref, runner.SnapshotRequest{ID: otherID}); err != nil {
+			t.Fatalf("%s: another VM's cut meanwhile: %v", how, err)
+		}
+		if err := r.d.AbortSnapshot(ctx, other.Ref, otherID); err != nil {
+			t.Fatal(err)
+		}
+		r.mu.Lock()
+		blocked = false
+		r.mu.Unlock()
+		waitFor(t, func() bool { return !r.isFrozen(qga) && !exists(marks[0].Path) })
+		r.setQGAAnswer(nil)
+		waitFor(t, func() bool {
+			_, err := r.d.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: uuid.New()})
+			return err == nil
+		})
+		if left, bad, err := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID); len(left)+len(bad) != 0 || err != nil {
+			t.Fatalf("%s: the run's next cut left markers %+v, bad %q, err %v", how, left, bad, err)
+		}
+	}
+}
