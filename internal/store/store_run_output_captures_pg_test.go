@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -115,7 +116,9 @@ func TestReadRunOutputChunksFrom_pg(t *testing.T) {
 		t.Fatalf("an unknown generation was found: %+v", got)
 	}
 	// A row with no generation after the capture's first chunk makes the read unaligned.
-	if _, err := pg.AppendRunOutputChunk(ctx, run, "r", []byte("old"), 0, 0, 1<<20); err != nil {
+	// (A writer with no generation is refused once one exists, so the row an older release wrote is planted.)
+	if _, err := pool.Exec(ctx, `INSERT INTO run_output_chunks (run_id, seq, replica, bytes_masked)
+		SELECT $1, max(seq) + 1, 'r', 'old' FROM run_output_chunks WHERE run_id = $1`, run); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = pg.ReadRunOutputChunksFrom(ctx, run, 2, 0, 1<<20); !got.Unaligned {
@@ -356,5 +359,111 @@ func TestReadRunOutputChunksFrom_RecoveredAndNearTheEnd_pg(t *testing.T) {
 	}
 	if got, err := pg.ReadRunOutputChunksFrom(ctx, other, 1, 0, 1<<20); err != nil || !got.Recovered || !got.Found {
 		t.Fatalf("a recovery's chunk read as %+v (%v), want Recovered", got, err)
+	}
+}
+
+// A writer with no generation (its allocation failed) may change the run's chunks only while no generation exists:
+// once one does, its first recovery append deletes nothing, its ordinary append trims nothing, and both are told to
+// stop. With no generation at all it still writes, as it did before.
+func TestAppendRunOutputChunk_GenerationZeroWriterCannotChangeEstablishedHistory_pg(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	takeCaptures(t, pg, run, 1)
+	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "a", []byte("protected"), 1, 0, 1<<20); err != nil || !wrote {
+		t.Fatalf("the capture's append = %v %v", wrote, err)
+	}
+	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, run, "late", []byte("late recovery"), 0, 0, 1<<20, true); err != nil || wrote {
+		t.Fatalf("a delayed generation-zero recovery = %v %v, want it refused", wrote, err)
+	}
+	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "late", []byte("late ordinary append, long enough to trim"), 0, 0, 4); err != nil || wrote {
+		t.Fatalf("a generation-zero append = %v %v, want it refused", wrote, err)
+	}
+	got, err := pg.ReadRunOutputChunksFrom(ctx, run, 1, 0, 1<<20)
+	if err != nil || len(got.Segments) != 1 || string(got.Segments[0].Bytes) != "protected" || got.Recovered {
+		t.Fatalf("chunks = %+v (%v), want only the capture's bytes", got, err)
+	}
+	other := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, other, "r", []byte("no generation exists"), 0, 0, 1<<20, true); err != nil || !wrote {
+		t.Fatalf("a generation-zero recovery on a run with none = %v %v, want it written", wrote, err)
+	}
+}
+
+// A first allocation racing a generation-zero recovery: whichever the database orders first, an append of the new
+// capture that reported writing is still there afterwards, and the recovery wrote only if it came first.
+func TestAppendRecoveredRunOutputChunk_GenerationZeroRacesFirstAllocation_pg(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	for i := range 25 {
+		run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+		var wrote, recovered bool
+		var gen int64
+		var errs [2]error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if gen, errs[0] = pg.NextRunOutputCapture(ctx, run); errs[0] == nil {
+				wrote, errs[0] = pg.AppendRunOutputChunk(ctx, run, "a", []byte("protected"), gen, 0, 1<<20)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			recovered, errs[1] = pg.AppendRecoveredRunOutputChunk(ctx, run, "z", []byte("zero"), 0, 0, 1<<20, true)
+		}()
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil {
+			t.Fatalf("round %d: %v, %v", i, errs[0], errs[1])
+		}
+		var kept, zero int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE capture_gen = $2), count(*) FILTER (WHERE capture_gen IS NULL)
+			FROM run_output_chunks WHERE run_id = $1`, run, gen).Scan(&kept, &zero); err != nil {
+			t.Fatal(err)
+		}
+		if wrote && kept != 1 {
+			t.Fatalf("round %d: the capture's append reported writing and %d of its chunks remain", i, kept)
+		}
+		if recovered && wrote {
+			t.Fatalf("round %d: both the recovery and the capture's append wrote", i)
+		}
+		if recovered != (zero == 1) {
+			t.Fatalf("round %d: the recovery reported %v and %d of its chunks remain", i, recovered, zero)
+		}
+	}
+}
+
+// The row's metadata and a slice of its bytes can be read without the whole output: the metadata read returns the
+// length and no bytes, a slice returns exactly what was asked for from the row it names, and a slice of a row a later
+// write replaced finds nothing.
+func TestGetRunOutputMeta_AndReadRunOutputSlice_pg(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunCompleted)).ID
+	gen, total := int64(1), int64(26)
+	takeCaptures(t, pg, run, 1)
+	if _, err := pg.SaveFinalRunOutput(ctx, store.RunOutput{RunID: run, Output: []byte("abcdefghijklmnopqrstuvwxyz"), Source: "stdout", CaptureGen: &gen, TotalBytes: &total}); err != nil {
+		t.Fatal(err)
+	}
+	meta, found, err := pg.GetRunOutputMeta(ctx, run)
+	if err != nil || !found || meta.Output != nil || meta.OutputLen != 26 || meta.CapturedAt == nil || meta.CaptureGen == nil || *meta.TotalBytes != 26 {
+		t.Fatalf("meta = %+v found %v (%v), want the length and offsets without the bytes", meta, found, err)
+	}
+	full, _, err := pg.GetRunOutput(ctx, run)
+	if err != nil || string(full.Output) != "abcdefghijklmnopqrstuvwxyz" || full.OutputLen != 26 {
+		t.Fatalf("full = %+v (%v)", full, err)
+	}
+	for _, tc := range []struct {
+		from, limit int
+		want        string
+	}{{0, 5, "abcde"}, {10, 4, "klmn"}, {22, 100, "wxyz"}, {26, 5, ""}} {
+		if b, ok, err := pg.ReadRunOutputSlice(ctx, run, *meta.CapturedAt, tc.from, tc.limit); err != nil || !ok || string(b) != tc.want {
+			t.Fatalf("slice [%d,+%d) = %q found %v (%v), want %q", tc.from, tc.limit, b, ok, err, tc.want)
+		}
+	}
+	if _, ok, err := pg.ReadRunOutputSlice(ctx, run, meta.CapturedAt.Add(time.Second), 0, 5); err != nil || ok {
+		t.Fatalf("a slice of a revision that is not the row's = found %v (%v), want none", ok, err)
 	}
 }
