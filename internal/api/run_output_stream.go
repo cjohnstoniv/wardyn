@@ -428,7 +428,7 @@ func (st *outputStream) step(ctx context.Context) (done bool) {
 		held = hold
 		st.endNow = st.endNow || end
 	}
-	if held {
+	if held && !st.endNow {
 		if !st.settled(cur) {
 			return false // nothing is written on an authority or a source that could not be established now
 		}
