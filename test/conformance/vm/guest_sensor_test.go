@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
 	dockerclient "github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -116,8 +118,13 @@ func startFakeControlPlane(t *testing.T, cli *dockerclient.Client, runID uuid.UU
 	})
 	go func() {
 		ctx := context.Background()
+		var last error
+		// Join the proxy only once it is Running: a proxy that was created but is about to be removed and created
+		// again (the driver does that when it cannot give the proxy its MAC address) has no namespace to join, so a
+		// join that fails is removed and tried again against whatever proxy is there next.
 		for deadline := time.Now().Add(5 * time.Minute); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			if _, err := cli.ContainerInspect(ctx, proxy, dockerclient.ContainerInspectOptions{}); err != nil {
+			insp, err := cli.ContainerInspect(ctx, proxy, dockerclient.ContainerInspectOptions{})
+			if err != nil || insp.Container.State == nil || !insp.Container.State.Running {
 				continue
 			}
 			c, err := cli.ContainerCreate(ctx, dockerclient.ContainerCreateOptions{Name: name,
@@ -128,11 +135,12 @@ func startFakeControlPlane(t *testing.T, cli *dockerclient.Client, runID uuid.UU
 				t.Errorf("create the fake control plane: %v", err)
 				return
 			}
-			if _, err := cli.ContainerStart(ctx, c.ID, dockerclient.ContainerStartOptions{}); err != nil {
-				t.Errorf("start the fake control plane: %v", err)
+			if _, last = cli.ContainerStart(ctx, c.ID, dockerclient.ContainerStartOptions{}); last == nil {
+				return
 			}
-			return
+			_, _ = cli.ContainerRemove(ctx, c.ID, dockerclient.ContainerRemoveOptions{Force: true})
 		}
+		t.Errorf("start the fake control plane: %v", last)
 	}()
 	return func() []recordedCall {
 		b, _ := os.ReadFile(filepath.Join(rec, "log"))
@@ -176,10 +184,19 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 
+	// The proxy joins an existing network, which the driver never creates: one of this test's own, as the other
+	// tests here do, in the subnet they use (they run one after another).
+	upNet := "wardyn-vmconf-up-" + uuid.NewString()[:8]
+	if _, err := cli.NetworkCreate(ctx, upNet, dockerclient.NetworkCreateOptions{Driver: "bridge", Internal: true,
+		IPAM: &network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix(upSubnet)}}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = cli.NetworkRemove(context.Background(), upNet, dockerclient.NetworkRemoveOptions{}) })
+
 	// start boots a VM and answers how long CreateSandbox took. sensor false sends no guest-sensor keys: the baseline.
 	start := func(t *testing.T, image string, sensor bool) (*docker.Driver, runner.Sandbox, uuid.UUID, func() []recordedCall, time.Duration) {
 		t.Helper()
-		d, err := docker.New(docker.Config{ProxyImage: image})
+		d, err := docker.New(docker.Config{ProxyImage: image, InternalNetwork: upNet})
 		if err != nil {
 			t.Fatal(err)
 		}
