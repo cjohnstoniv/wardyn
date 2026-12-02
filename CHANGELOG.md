@@ -74,8 +74,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   tool calls. The sandbox gets `TRACEPARENT` and `OTEL_RESOURCE_ATTRIBUTES`; with `"sandbox_traces": true` on the
   sink it also gets OTLP exporter variables, and its own spans reach your collector through the run's proxy, checked
   and marked as the sandbox's. Runs on runners get call spans when the runner and the organisation both support them;
-  the runner says so when it connects. With either one older, such a run gets its trace and run span but no call
-  spans. Off by default.
+  the runner says so when it connects. Off by default.
 - The `otlp` audit sink takes `service_name` (default `wardynd`) and `resource_attributes` (string to string, for example `deployment.environment.name`). Both set the resource on every log and span it sends, so a shared collector can route and sample each deployment apart. `service.name`, `service.instance.id` and `wardyn.*` keys are refused in `resource_attributes`. A replica that sets either records `audit.sink_resource.set` at start. See [ENV.md](docs/ENV.md#opentelemetry-logs-otlp).
 - A security admin can give a service identity one registry prefix for prewrapped images with `wardyn service-identity update <name> --prewrapped-prefix 'registry.example.com/team/*'` (`PATCH /service-identities/{name}`, `prewrapped_prefix`).
   - It names a repository namespace, never a whole registry.
