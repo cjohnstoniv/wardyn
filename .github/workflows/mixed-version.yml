@@ -55,6 +55,19 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The -race compile of internal/api's tests is near all of a hosted runner's memory. Beside the kind node,
+      # Postgres and two replicas it went to swap and ran past 40 minutes, so it runs here, before any of them exist;
+      # the released service-grant step below runs this binary.
+      - name: Build the internal/api test binary before the cluster exists
+        timeout-minutes: 35
+        run: |
+          mkdir -p "$RUNNER_TEMP/v0101"
+          GOMAXPROCS=2 GOMEMLIMIT=10GiB GOFLAGS="-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w" \
+            go test -race -c -p 2 -o "$RUNNER_TEMP/v0101/api.test" ./internal/api/
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
         uses: ./.github/actions/base-image-mirror
         with:
@@ -238,10 +251,9 @@ jobs:
       # Last of the cluster checks: it upgrades the old replica in place with a sign-in issuer.
       - name: The old server's sign-in callback refuses an issuer-portal person, and signs in an ordinary one
         run: bash .github/mixed-version/portal-artifacts.sh old-callback
-      # The step below compiles internal/api's tests with -race beside the kind node, Postgres and two
-      # replicas: that compile is near all of a hosted runner's memory (ci.yml's go job), and with no swap the
-      # runner was shut down mid-step twice, its log never uploaded.
-      - name: Add swap for the internal/api test compile
+      # Headroom for the -race test binary run beside the kind node, Postgres and two replicas. The compile once
+      # ran here too, and with no swap the runner was shut down mid-step twice, its log never uploaded.
+      - name: Add swap for the internal/api test run
         run: |
           swapon --show
           sudo fallocate -l 8G /swapfile-wardyn
@@ -249,14 +261,9 @@ jobs:
           sudo mkswap /swapfile-wardyn
           sudo swapon /swapfile-wardyn
           free -m
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
       - name: The service-grant tests against the released v0.10.1 wardynd and CLI
-        # Its own bound inside the job's, so a stall fails here and the logs step still runs. The -race compile of
-        # internal/api on two workers took 23-24 min on 2026-12-02 and once ran past 30, so the bound is 40.
-        timeout-minutes: 40
+        # Its own bound inside the job's, so a stall fails here and the logs step still runs.
+        timeout-minutes: 30
         run: bash .github/mixed-version/released-service-grant-tests.sh
       - name: Logs on failure
         # cancelled() too: the job's own time limit cancels the job rather than failing it.
