@@ -24,7 +24,7 @@ import { ComposerDraftPanel, draftEditable, draftLines } from "./composer-draft-
 import { afterEdits, flushEdits, onEditsEnded, releaseEdits } from "./editor/edit-queue";
 import { RepoConfirm, RepoPicker, repoSessionRequest, type RepoPick } from "./editor/repo-confirm";
 import { carryKept, releaseKept } from "./editor/run-editor";
-import { startedFor, UNSAVED_TEMPLATE } from "./editor/stored-base";
+import { startedFor, templateSaveSettled, UNSAVED_TEMPLATE } from "./editor/stored-base";
 import { PhoneDraftBar, PhoneDraftSheet, useIsPhone } from "./composer-phone";
 import { ComposerPreview, kindLabel } from "./composer-preview";
 import { isTerminalAnswer, SessionLifecycle } from "./composer-session";
@@ -118,6 +118,8 @@ export function ComposerScreen() {
   // The last session this screen created since the URL loaded: the only one a Start may replace, so a Start of a page
   // the person has left never ends one started since. None: the Start expects none.
   const lastMade = React.useRef<string | null>(null);
+  // A Try again waiting for a template save under way: a second press does not start a second takeover.
+  const waitingForSave = React.useRef(false);
   // Bumped when the screen is left or the URL changes: an answer that arrives after that belongs to nobody.
   const gen = React.useRef(0);
   const supersede = () => {
@@ -390,7 +392,18 @@ export function ComposerScreen() {
   };
 
   // The new session's seqs start at 1 again, so what is carried over keeps its own generation.
-  const again = (keepChat: boolean) => {
+  const again = async (keepChat: boolean) => {
+    // A template save already sent finishes first: what it made (or refused) is what the session that takes over
+    // starts from, and its answer is never kept under a session already retired.
+    const pending = phase.name === "session" ? templateSaveSettled(phase.session.id) : null;
+    if (pending) {
+      if (waitingForSave.current) return;
+      waitingForSave.current = true;
+      const mine = gen.current;
+      await pending;
+      waitingForSave.current = false;
+      if (gen.current !== mine) return;
+    }
     let on = working;
     if (phase.name === "session") {
       takesOver.current = phase.session.id;
@@ -537,7 +550,7 @@ export function ComposerScreen() {
               onTextChange={(t) => setTyped({ by: session.id, text: t })}
               sessionId={session.id}
             >
-              {fold.providerError && ending === null && <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => again(true)} />}
+              {fold.providerError && ending === null && <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => void again(true)} />}
               {ending === "tools" && <Notice tone="warning">{T.TOOLS_UNAVAILABLE}</Notice>}
               {ending === "reason" && why?.endedBy && (
                 <AssistantAvailability state={why.endedBy.state} providerId={why.endedBy.providerId} providerName={why.endedBy.providerName} kindLabel={why.endedBy.kindLabel} />
@@ -546,7 +559,7 @@ export function ComposerScreen() {
               {ending === "ended" && <Notice tone="info">{T.ENDED}</Notice>}
               {(ending === "ended" || ending === "reason" || ending === "note") && (
                 <div>
-                  <Button type="button" variant="outline" onClick={() => again(false)}>
+                  <Button type="button" variant="outline" onClick={() => void again(false)}>
                     {T.START_AGAIN}
                   </Button>
                 </div>

@@ -6,7 +6,7 @@
 // A chat that Try again carries into a new session keeps its own letters, since the same letter can name another person
 // in the new session, and its own check status; the session taken over keeps nothing once what it held has moved.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantEvent, type AssistantPreview, type AssistantSessionView } from "../../../lib/api/assistant";
@@ -18,6 +18,7 @@ import { ComposerScreen } from "./composer-screen";
 import { checksKept, noteChange, setChecked } from "./editor/checked-edits";
 import { editsKept, editsReleased, hasLine, postEdit, resetEdits } from "./editor/edit-queue";
 import { sectionLabel } from "./editor/part-card";
+import { NR_SAVE } from "../../wardyn/copy/new-run/save";
 import { keepStarted, startedFor, UNSAVED_TEMPLATE } from "./editor/stored-base";
 import { templatesApi } from "../templates/templates-api";
 
@@ -205,5 +206,52 @@ describe("a new template's draft carried into a new session", () => {
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ target: want, expected_previous: "s-nt1" }));
     // The next session starts from the revision the save made, under the template's id.
     if (saved) expect(startedFor("s-nt2", saved)?.revision).toBe(1);
+  });
+
+  it("waits for a save still under way, then opens the next session on what it made, whose next save updates it", async () => {
+    vi.spyOn(templatesApi, "list").mockResolvedValue({ templates: [], publish: {} } as never);
+    vi.spyOn(assistant, "postChecks").mockResolvedValue({ valid: true, errors: [], review: { verdict: "not_checked" }, risk: null, approvals_needed: 0, dropped: [] });
+    let answer: (r: Response) => void = () => undefined;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({ id: "t9", revision: 2 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    create.mockResolvedValueOnce(session("s-d1")).mockResolvedValueOnce(session("s-d2"));
+    show("/compose?kind=template");
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }), ev("proposal", { parts: [{ section: "name", value: "Frontend 2" }, { section: "description", value: "For the web team" }], dropped: [] }));
+    const accept = async (section: string) =>
+      userEvent.click(within(document.querySelector(`[data-section=${section}]`) as HTMLElement).getByRole("button", { name: T.PART_ACCEPT }));
+    const saveButton = () => screen.getByRole("button", { name: NR_SAVE.CONFIRM_TEMPLATE });
+    await accept("name");
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    // Try again while the new template's POST has no answer yet: nothing is previewed until the save settles.
+    const previews = preview.mock.calls.length;
+    await push(ev("notice", { notice: "provider_error" }));
+    await userEvent.click(await screen.findByRole("button", { name: T.TRY_AGAIN }));
+    expect(preview).toHaveBeenCalledTimes(previews);
+    answer(new Response(JSON.stringify({ id: "t9", revision: 1 }), { status: 201 }));
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await waitFor(() => expect(FakeSource.all).toHaveLength(2));
+    expect(preview).toHaveBeenLastCalledWith("compose", { kind: "template", id: "t9" });
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ target: { kind: "template", id: "t9" }, expected_previous: "s-d1" }));
+    expect(startedFor("s-d2", "t9")?.revision).toBe(1);
+
+    // The next session's save updates the template the first save made, from the revision it made.
+    seq = 0;
+    await push(ev("state", { state: "ready" }));
+    await accept("description");
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toMatch(/\/templates\/t9$/);
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body as string)).toMatchObject({ expected_revision: 1 });
   });
 });

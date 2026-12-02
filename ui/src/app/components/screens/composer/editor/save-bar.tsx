@@ -26,6 +26,7 @@ import { SubmittedNote } from "../../governance/submitted-note";
 import { saveTemplate, TemplateSaveError } from "../../new-run-flow/review/save-as-dialog.api";
 import { templatesApi } from "../../templates/templates-api";
 import { afterEdits, editsReleased } from "./edit-queue";
+import { savingTemplate } from "./stored-base";
 
 export interface SaveBarProps {
   kind: "unit" | "template";
@@ -124,6 +125,9 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
     };
     setBusy(true);
     setOutcome(null);
+    // A Try again waits for a template save under way, so the session that takes over starts from what it made.
+    let settle = () => {};
+    if (kind === "template") savingTemplate(sessionId, new Promise<void>((resolve) => (settle = resolve)));
     try {
       // The server holds the draft the assistant reads; a save goes out only once every edit is posted and none failed.
       // The save runs in the turn the queue is found idle, so no edit slips in between; a post that failed is sent again once.
@@ -143,6 +147,7 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
     } catch (e) {
       answer({ failed: getErrorMessage(e), details: e instanceof TemplateSaveError ? e.diagnostics.map((d) => d.message) : undefined });
     } finally {
+      settle();
       setBusy(false);
     }
   };

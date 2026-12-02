@@ -22,6 +22,19 @@ const keyOf = (session: string, id: string) => `${session}:${id}`;
 export const startedFor = (session: string, id: string): Started | undefined => started.get(keyOf(session, id));
 export const keepStarted = (session: string, id: string, value: Started): void => void started.set(keyOf(session, id), value);
 
+const saving = new Map<string, Promise<void>>();
+
+/** A template save of the session's draft is under way until `work` settles, its answer kept (keepStarted) by then. */
+export function savingTemplate(session: string, work: Promise<void>): void {
+  const done: Promise<void> = work.finally(() => {
+    if (saving.get(session) === done) saving.delete(session);
+  });
+  saving.set(session, done);
+}
+
+/** The template save under way in the session, settled or not, or null when none is: a session that takes over waits for it. */
+export const templateSaveSettled = (session: string): Promise<void> | null => saving.get(session) ?? null;
+
 /** A session takes over from another: it starts from what the first one read, not from what is stored now. */
 export function carryStarted(from: string, to: string): void {
   const prefix = `${from}:`;
