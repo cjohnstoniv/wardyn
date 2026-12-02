@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
@@ -27,21 +28,39 @@ func RecordVersionOf(d egress.DecisionLog) int {
 
 // RecordVersionOfBytes reads only the version of b, a record or a record body as raw JSON, with every other field
 // allowed and ignored. b must be a JSON object. A missing v is version 1, and so is v 0. An explicit null, any value
-// that is not a non-negative integer, and a top-level key that is v in another letter case are errors. The caller
-// bounds b (MaxRecordBytes). It is read before anything that depends on the version: a typed decode drops fields
-// this build does not know, and a digest re-marshals the typed record.
+// that is not a non-negative integer, a top-level key that is v in another letter case, and a second top-level v are
+// errors. The caller bounds b (MaxRecordBytes). It is read before anything that depends on the version: a typed
+// decode drops fields this build does not know, and a digest re-marshals the typed record.
 func RecordVersionOfBytes(b []byte) (int, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(b, &top); err != nil || top == nil { // a top-level null leaves top nil
+	// The keys are walked one by one, never through a map: a map keeps only the last of two v keys, so a record
+	// naming two versions would be judged by one of them.
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return 0, errRecordVersion
 	}
-	for k := range top {
-		if k != "v" && strings.EqualFold(k, "v") { // the strict decode would take it as v
+	var raw json.RawMessage
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		var val json.RawMessage
+		if err != nil || !ok || dec.Decode(&val) != nil {
 			return 0, errRecordVersion
 		}
+		if !strings.EqualFold(k, "v") {
+			continue
+		}
+		if k != "v" || raw != nil { // the strict decode would take either as v
+			return 0, errRecordVersion
+		}
+		raw = val
 	}
-	raw, ok := top["v"]
-	if !ok {
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return 0, errRecordVersion
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return 0, errRecordVersion
+	}
+	if raw == nil {
 		return 1, nil
 	}
 	// A JSON null into an int has no effect and no error, so it is refused on the raw bytes first.

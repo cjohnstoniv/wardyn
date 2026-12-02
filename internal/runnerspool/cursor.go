@@ -54,24 +54,13 @@ func (s *Spool) afterVersion(ctx context.Context, seq int64, limit, maxV int) (r
 			rows = append(rows, Record{SpoolID: m.SpoolID, Seq: m.Ack.Seq, Hash: m.Ack.Hash})
 		}
 		for n := max(seq+1, m.Ack.Seq+1); n <= m.Last && len(rows) < limit; n++ {
-			b, e := s.readFile(recordName(n), MaxRecordBytes)
-			if e != nil {
-				return e
-			}
-			v, e := RecordVersionOfBytes(b)
-			if e != nil {
-				return errors.New("spool row identity or hash mismatch")
-			}
-			if v > maxV {
+			row, e := s.readRow(m, n, maxV)
+			if errors.Is(e, errRowAhead) {
 				heldAt = n
 				return nil
 			}
-			var row Record
-			if e := decodeJSON(b, &row); e != nil {
+			if e != nil {
 				return e
-			}
-			if row.Seq != n || row.SpoolID != m.SpoolID || row.Decision.Request.RunID != s.runID || !row.ValidHash() {
-				return errors.New("spool row identity or hash mismatch")
 			}
 			rows = append(rows, row)
 		}
@@ -81,6 +70,39 @@ func (s *Spool) afterVersion(ctx context.Context, seq int64, limit, maxV int) (r
 		return nil, 0, err
 	}
 	return rows, heldAt, nil
+}
+
+// errRowAhead is a record above the version its reader may handle; errRowMismatch is one that is malformed.
+var (
+	errRowAhead    = errors.New("spool row is newer than its reader handles")
+	errRowMismatch = errors.New("spool row identity or hash mismatch")
+)
+
+// readRow reads record n of the spool m describes. Its version is read from the raw bytes first: above maxV is
+// errRowAhead, with no decode and no hash. Otherwise it is decoded and checked: identity, run, hash, and a declared
+// version that covers what it holds (RecordVersionOf), so a record carrying a call or a span id under version 1 is
+// malformed, never sent to an organisation that stores only version 1.
+func (s *Spool) readRow(m manifest, n int64, maxV int) (Record, error) {
+	b, err := s.readFile(recordName(n), MaxRecordBytes)
+	if err != nil {
+		return Record{}, err
+	}
+	v, err := RecordVersionOfBytes(b)
+	if err != nil {
+		return Record{}, errRowMismatch
+	}
+	if v > maxV {
+		return Record{}, errRowAhead
+	}
+	var row Record
+	if err := decodeJSON(b, &row); err != nil {
+		return Record{}, err
+	}
+	if row.Seq != n || row.SpoolID != m.SpoolID || row.Decision.Request.RunID != s.runID || !row.ValidHash() ||
+		v < RecordVersionOf(row.Decision) {
+		return Record{}, errRowMismatch
+	}
+	return row, nil
 }
 
 // Set commits an acknowledged cursor before reclaiming any payload. A crash
@@ -97,27 +119,21 @@ func (s *Spool) Set(ctx context.Context, pos ackcursor.Pos) error {
 		if pos.Seq <= m.Ack.Seq || pos.Seq > m.Last {
 			return errors.New("spool cursor cannot reset or advance past its rows")
 		}
-		b, err := s.readFile(recordName(pos.Seq), MaxRecordBytes)
-		if err != nil {
-			return err
-		}
-		// A record whose version is unreadable, or newer than this build reads, is never sent, so no acknowledgement
-		// can name it: a confused one fails closed instead of reclaiming the record.
-		v, err := RecordVersionOfBytes(b)
-		if err != nil {
-			return errors.New("acknowledgement does not match spool row")
-		}
-		if v > RecordVersion {
-			return errors.New("acknowledgement names a record this build cannot read")
-		}
-		var row Record
-		if err := decodeJSON(b, &row); err != nil {
-			return err
-		}
-		if row.Position() != pos || !row.ValidHash() {
-			return errors.New("acknowledgement does not match spool row")
-		}
+		// Every record the acknowledgement covers is checked before anything is written or reclaimed, not only the
+		// one it names: none of them may be one this build cannot read, which is never sent and so never
+		// acknowledged. A confused acknowledgement fails closed instead of reclaiming such a record.
 		for n := m.Ack.Seq + 1; n <= pos.Seq; n++ {
+			row, err := s.readRow(m, n, RecordVersion)
+			switch {
+			case errors.Is(err, errRowAhead):
+				return errors.New("acknowledgement names a record this build cannot read")
+			case errors.Is(err, errRowMismatch):
+				return errors.New("acknowledgement does not match spool row")
+			case err != nil:
+				return err
+			case n == pos.Seq && row.Position() != pos:
+				return errors.New("acknowledgement does not match spool row")
+			}
 			st, err := s.root.Stat(recordName(n))
 			if err != nil {
 				return err
@@ -248,7 +264,7 @@ func (s *Spool) ReplayVersion(ctx context.Context, maxV int, send func(context.C
 	if send == nil {
 		return errors.New("spool replay needs a durable acknowledgement")
 	}
-	src := &versionSource{s: s, maxV: maxV}
+	src := &versionSource{s: s, maxV: min(maxV, RecordVersion)} // never above what this build reads, whoever asks
 	c := ackcursor.Cursor[Record]{Source: src, Sink: delivery{send: send}, Store: s, Key: Record.Position, Batch: ReplayBatch}
 	if err := c.Load(ctx); err != nil {
 		return err

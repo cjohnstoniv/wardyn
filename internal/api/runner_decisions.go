@@ -56,7 +56,9 @@ func (s *Server) DecisionIngestFromRunner(ctx context.Context, runnerID uuid.UUI
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return errSpoolShape
 	}
-	if row.Decision.Request.RunID != *event.RunID {
+	// A declared version below what the record holds (a call or a span id under version 1) is malformed: an
+	// organisation that stores only version 1 could have refused it for good.
+	if row.Decision.Request.RunID != *event.RunID || v < runnerspool.RecordVersionOf(row.Decision) {
 		return errSpoolShape
 	}
 	var first, usageStored bool

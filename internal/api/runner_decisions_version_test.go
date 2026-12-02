@@ -133,3 +133,43 @@ func TestRunnerDecisions_V1Unchanged(t *testing.T) {
 		t.Fatalf("stored\n%s\nwant\n%s", got, data)
 	}
 }
+
+// A record whose declared version (absent, 0 or 1) is below what it holds (a span id, or a call record) is the
+// permanent errSpoolShape and stores nothing; the same content declared at version 2 ingests, and so does a genuine
+// version-1 record declared each way.
+func TestRunnerDecisions_UnderDeclaredVersionIsShape(t *testing.T) {
+	runID := uuid.New()
+	spanID := func(m map[string]any) { m["decision"].(map[string]any)["span_id"] = "00f067aa0ba902b7" }
+	callEnd := func(m map[string]any) {
+		d := m["decision"].(map[string]any)
+		d["decision"], d["span_id"] = string(egress.CallEnded), "00f067aa0ba902b7"
+		d["call"] = map[string]any{"span_id": "00f067aa0ba902b7", "context": "run", "started_at": time.Now().UTC(),
+			"sent_at": time.Now().UTC(), "ended_at": time.Now().UTC(), "ending": "error"}
+	}
+	declare := map[string]func(map[string]any){
+		"v absent": func(m map[string]any) { delete(m, "v") },
+		"v 0":      func(m map[string]any) { m["v"] = 0 },
+		"v 1":      func(m map[string]any) { m["v"] = 1 },
+	}
+	for name, set := range declare {
+		for kind, content := range map[string]func(map[string]any){"span id": spanID, "call record": callEnd} {
+			m := baseRecord(t, runID)
+			content(m)
+			set(m)
+			fake, err := ingestVersioned(t, runID, mustJSON(m))
+			var refusal *runnerwire.EventRefusal
+			if !errors.Is(err, errSpoolShape) || !errors.As(err, &refusal) || len(fake.ingested) != 0 {
+				t.Fatalf("%s with a %s = %v (%d stored), want the permanent errSpoolShape", name, kind, err, len(fake.ingested))
+			}
+			m["v"] = 2
+			if fake, err := ingestVersioned(t, runID, mustJSON(m)); err != nil || len(fake.ingested) != 1 {
+				t.Fatalf("v 2 with a %s = %v (%d stored), want it ingested", kind, err, len(fake.ingested))
+			}
+		}
+		m := baseRecord(t, runID)
+		set(m)
+		if fake, err := ingestVersioned(t, runID, mustJSON(m)); err != nil || len(fake.ingested) != 1 {
+			t.Fatalf("a genuine version-1 record, %s = %v (%d stored), want it ingested", name, err, len(fake.ingested))
+		}
+	}
+}

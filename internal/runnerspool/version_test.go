@@ -360,6 +360,11 @@ func TestRecordVersionOfBytes(t *testing.T) {
 		`{"seq":1}`: 1, `{"v":0}`: 1, `{"v":2}`: 2, `{"v":3,"future":{"x":1}}`: 3,
 		`null`: -1, `{"v":null}`: -1, `{"v": null }`: -1, `{"v":"2"}`: -1, `{"v":1.5}`: -1, `{"v":1e3}`: -1,
 		`{"v":-1}`: -1, `{"v":99999999999999999999}`: -1, `{"V":3}`: -1, `[1]`: -1, `"x"`: -1, `7`: -1, ``: -1, `{`: -1,
+		// Two top-level versions, in either order, are ambiguous; so is one spelled with an escape.
+		`{"v":null,"v":2}`: -1, `{"v":2,"v":null}`: -1, `{"v":3,"v":2}`: -1, `{"v":2,"v":3}`: -1, `{"v":2,"v":2}`: -1,
+		`{"\u0076":3,"v":2}`: -1, `{"v":2} {}`: -1,
+		// A v inside another field is not the record's version.
+		`{"decision":{"v":5},"v":2}`: 2, `{"decision":{"v":null,"V":9},"x":[{"v":1}]}`: 1,
 	} {
 		v, err := RecordVersionOfBytes([]byte(in))
 		if want < 0 {
@@ -405,5 +410,104 @@ func TestSpool_OversizedRecordRefusedBeforeDecode(t *testing.T) {
 	}
 	if _, err := replaySeqs(s, RecordVersion); err == nil || errors.Is(err, ErrRecordAhead) {
 		t.Fatalf("replay = %v, want the oversized refusal, not a hold", err)
+	}
+}
+
+// declared is record b re-declared at version v with a hash this build's digest accepts: "absent" drops v, "0"
+// writes an explicit "v":0 (which the typed digest omits, as it omits an absent v), "1" writes "v":1.
+func declared(t *testing.T, b []byte, v string) []byte {
+	t.Helper()
+	var r Record
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	r.V = map[string]int{"absent": 0, "0": 0, "1": 1}[v]
+	r.Hash = r.digest()
+	out, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v == "0" {
+		out = append([]byte(`{"v":0,`), out[1:]...)
+	}
+	if !r.ValidHash() {
+		t.Fatal("the re-declared record's hash is not valid")
+	}
+	return out
+}
+
+// A record whose declared version (absent, 0 or 1) is below what it holds (a call record or a span id) is malformed,
+// though its hash is valid: never delivered, at the organisation's version 1 or this build's, and kept on disk. A
+// genuine version-1 record declared the same ways is delivered.
+func TestSpool_UnderDeclaredVersionFails(t *testing.T) {
+	for _, v := range []string{"absent", "0", "1"} {
+		for kind, d := range map[string]func(uuid.UUID) egress.DecisionLog{"call record": callDecision, "span id": spanDecision} {
+			t.Run("v "+v+" "+kind, func(t *testing.T) {
+				s, dir, id := testSpool(t)
+				appendAll(t, s, d(id))
+				b := declared(t, files(t, dir)[recordName(1)], v)
+				overwrite(t, s, 1, b)
+				for _, maxV := range []int{1, RecordVersion} {
+					seqs, err := replaySeqs(s, maxV)
+					if err == nil || errors.Is(err, ErrRecordAhead) || !strings.Contains(err.Error(), "spool row identity or hash mismatch") || len(seqs) != 0 {
+						t.Fatalf("replay at %d = %v %v, want the mismatch and nothing delivered", maxV, seqs, err)
+					}
+				}
+				if got := files(t, dir)[recordName(1)]; !bytes.Equal(got, b) {
+					t.Fatal("the record changed or went")
+				}
+			})
+		}
+		t.Run("v "+v+" genuine version 1", func(t *testing.T) {
+			s, dir, id := testSpool(t)
+			appendAll(t, s, decision(id))
+			overwrite(t, s, 1, declared(t, files(t, dir)[recordName(1)], v))
+			// After, not a whole replay: the rewritten file's size no longer matches the manifest's byte count,
+			// which only Set's reclaim checks.
+			if rows, held, err := s.afterVersion(context.Background(), 0, 10, 1); err != nil || held != 0 || len(rows) != 1 {
+				t.Fatalf("read at version 1 = %d rows, held at %d, %v; want seq 1", len(rows), held, err)
+			}
+		})
+	}
+}
+
+// ReplayVersion never reads above this build's own version, whatever its caller asks: a version-3 record is held.
+func TestSpool_ReplayVersionBoundedByBuild(t *testing.T) {
+	s, dir, id := testSpool(t)
+	appendAll(t, s, decision(id), decision(id))
+	b := laterRecord(t, manifestOf(t, s).SpoolID, id, 2)
+	overwrite(t, s, 2, b)
+	seqs, err := replaySeqs(s, 3)
+	if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, []int64{1}) {
+		t.Fatalf("replay at 3 = %v %v, want seq 1 then the hold", seqs, err)
+	}
+	if got := files(t, dir)[recordName(2)]; !bytes.Equal(got, b) {
+		t.Fatal("the held record changed or went")
+	}
+}
+
+// Set checks every record its acknowledgement covers, not only the one it names: an unreadable or newer record in
+// the middle refuses it, and the ack and every file stay as they were.
+func TestSpool_SetChecksTheWholeInterval(t *testing.T) {
+	for name, middle := range map[string]func(t *testing.T, spoolID, runID uuid.UUID) []byte{
+		"unreadable": func(*testing.T, uuid.UUID, uuid.UUID) []byte { return []byte(`{"v":null}`) },
+		"future":     func(t *testing.T, spoolID, runID uuid.UUID) []byte { return laterRecord(t, spoolID, runID, 2) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, dir, id := testSpool(t)
+			appendAll(t, s, decision(id), decision(id), decision(id))
+			rows, err := s.After(context.Background(), 0, 10)
+			if err != nil || len(rows) != 3 {
+				t.Fatalf("After = %d rows %v", len(rows), err)
+			}
+			overwrite(t, s, 2, middle(t, manifestOf(t, s).SpoolID, id))
+			before, ack := files(t, dir), manifestOf(t, s).Ack
+			if err := s.Set(context.Background(), rows[2].Position()); err == nil {
+				t.Fatal("Set over the middle record succeeded")
+			}
+			if after := files(t, dir); !maps.EqualFunc(before, after, bytes.Equal) || manifestOf(t, s).Ack != ack {
+				t.Fatal("a refused Set changed the spool")
+			}
+		})
 	}
 }
