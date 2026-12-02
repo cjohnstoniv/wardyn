@@ -105,7 +105,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- The macOS guest agent no longer follows a symlinked directory when it writes the run's CA bundle or a managed file. It opens each parent directory without following links and refuses the write, creating and removing nothing, when one is a link or not a directory.
+- The macOS and Linux guest agents no longer follow a symlinked directory when they write the run's CA files or a managed file. They open each parent directory without following links and refuse the write, creating and removing nothing, when one is a link or not a directory; the Linux agent also verifies that the CA directory is root's before it makes it world-writable and sticky.
 - A Linux VM's guest sensor no longer reports `not_delivered` when its kernel probe is seen late in the start window. The probe still has 20 s from the sensor's start to appear in Tetragon's export; once it has, delivery gets its own 12 s window (the ingest's 2 s flush plus one post within its 10 s timeout) from that moment. A probe that is never seen is still `probe_not_seen` at 20 s.
 - Azure DevOps: the identity picker's search (`POST /<org>/_apis/IdentityPicker/Identities`), which clients send to find a person by name, is classified as an `identity_read` read instead of being refused as an unrecognized write. A run needs `identity_read` for it; every other identity-picker request is handled as before.
 - UI apps: the relay now compares inbound header names ignoring punctuation and case, so `X_Forwarded_For`, `X.Wardyn.Caller` and the like are removed the same as their hyphen spelling.
