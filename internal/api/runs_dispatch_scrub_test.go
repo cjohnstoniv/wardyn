@@ -257,7 +257,7 @@ var (
 		"MITMCAKeyPEM", "MITMHosts", "MITMLLM", "GitPushWithheld", "TrustedCAPEM", "InternalHosts", "UpstreamProxyNoProxy",
 		"LLMUpstreams", "LLMChannelHosts", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",
 		"PushHoldRemovals", "Attribution", "PushRuleSets", "PushRuleBase", "HarnessToolRules", "MCPBindings", "VM", "PortRule",
-		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "ProviderModels", "MCPApproveEach", "ActivityIgnoreHosts", "NoNetwork", "Outage", "RunInputs",
+		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "ProviderModels", "AliasOrigins", "MCPApproveEach", "ActivityIgnoreHosts", "NoNetwork", "Outage", "RunInputs",
 		"Trace"}
 )
 

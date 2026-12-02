@@ -265,8 +265,7 @@ type ProxyConfig struct {
 	ViaOrgRoutes         []proxy.ViaOrgRoute       // a runner's via_org destinations; set only by placement's local copy
 	MCPServers           []proxy.MCPServerConfig   // the run's MCP servers on the broker route; proxy.Config.MCPServers
 	MCPBindings          []proxy.MCPBinding        // SHA-256 of each harness's MCP token; proxy.Config.MCPBindings (never the token)
-	// LLMHeaders is proxy.Config.LLMHeaders: gateway host -> the non-secret headers set on its requests.
-	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
+	// LLMHeaders is proxy.Config.LLMHeaders: gateway host -> the non-secret headers set on its requests; omitted when empty.
 	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
 	// ProviderModels is proxy.Config.ProviderModels: a key lane's address -> the models its provider lists.
 	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
@@ -276,9 +275,7 @@ type ProxyConfig struct {
 	InferencePaths      map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
 	ProviderDeployments map[string]ProviderDeployments           `json:"provider_deployments,omitempty"` // proxy.Config.ProviderDeployments: a key lane's address -> its deployments and routes; omitted when empty
 	ProviderNames       map[string]string                        `json:"provider_names,omitempty"`       // proxy.Config.ProviderNames: a key lane's address -> its provider's name; omitted when empty
-	// AliasOrigins is proxy.Config.AliasOrigins: each provider alias host -> its base_url's host:port, set only for a
-	// provider with alias hosts, so a payload without any is byte for byte what an older runner was sent.
-	AliasOrigins map[string]string `json:"alias_origins,omitempty"`
+	AliasOrigins        map[string]string                        `json:"alias_origins,omitempty"`        // proxy.Config.AliasOrigins: each provider alias host -> its gateway's host:port; omitted without alias hosts
 	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds it for a desktop VM, whose proxy's only client is the wardyn-vmnet relay.
 	VM bool
 	// GuestSensorToken authenticates the in-guest kernel sensor to this run's proxy (guest_sensor.go); a Linux VM run only. omitempty, so a config without it is byte-for-byte today's.
