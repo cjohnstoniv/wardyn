@@ -29,10 +29,10 @@ var updateUnsetGolden = flag.Bool("update-unset-golden", false, "rewrite testdat
 
 // unsetPoolGolden is a sandbox create's network calls with WARDYN_DOCKER_RUN_SUBNET_POOL unset, as
 // they were before the pool existed: a daemon-picked probe network, then the run network asking for
-// the subnet the probe got.
+// the subnet the probe got. Each carries the run's class label, which every object of a create has since.
 var unsetPoolGolden = []string{
-	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=none internal=true driver=bridge labels=map[wardyn.component:network wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
-	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=10.88.0.0/16 internal=true driver=bridge labels=map[wardyn.component:network wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
+	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=none internal=true driver=bridge labels=map[wardyn.component:network wardyn.confinement-class:CC1 wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
+	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=10.88.0.0/16 internal=true driver=bridge labels=map[wardyn.component:network wardyn.confinement-class:CC1 wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
 }
 
 // TestRunSubnetPool_UnsetIsUnchanged: with the pool unset a sandbox's network calls match the golden,
