@@ -286,6 +286,18 @@ func signedForms(name string) map[string]func(*http.Request) {
 		"sigv4 authorization": func(r *http.Request) {
 			r.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/s3/aws4_request, SignedHeaders=host;"+name+";x-amz-date, Signature=abcd")
 		},
+		"sigv4 authorization, mixed-case scheme and keys": func(r *http.Request) {
+			r.Header.Set("Authorization", "aws4-HMAC-sha256 credential=AKID/20260101/us-east-1/s3/aws4_request, signedheaders=host;"+strings.ToUpper(name)+";x-amz-date, signature=abcd")
+		},
+		"cavage authorization, mixed-case scheme": func(r *http.Request) {
+			r.Header.Set("Authorization", `sIgNaTuRe keyId="k",headers="(request-target) host `+name+`",signature="x"`)
+		},
+		"cavage signature header": func(r *http.Request) {
+			r.Header.Set("Signature", `keyId="k",headers="host `+strings.ToUpper(name)+`",signature="x"`)
+		},
+		"signature-input, parenthesis and escapes inside quoted parameters": func(r *http.Request) {
+			r.Header.Set("Signature-Input", `sig0=("@path";note=")\" ("), sig1=("@method";note="a\"b)" "`+name+`";sf);created=1`)
+		},
 		"x-amz-signed-headers query": func(r *http.Request) {
 			r.URL.RawQuery = "X-Amz-SignedHeaders=host%3B" + name + "&X-Amz-Signature=abcd"
 		},
@@ -402,6 +414,14 @@ func TestCallTrace_SignatureCoversForms(t *testing.T) {
 		{"query other", r(nil, "X-Amz-SignedHeaders=host&other=traceparent"), false},
 		{"9421 component", r(map[string]string{"Signature-Input": `sig1=("@method" "Traceparent";sf);created=1, sig2=("@path")`}, ""), true},
 		{"9421 second member", r(map[string]string{"Signature-Input": `sig1=("@method");created=1, sig2=("@path" "traceparent")`}, ""), true},
+		{"9421 quoted parameter value is not a component", r(map[string]string{"Signature-Input": `sig1=("@method";note="traceparent")`}, ""), false},
+		{"9421 parenthesis inside a quoted parameter", r(map[string]string{"Signature-Input": `sig1=("@method";note=")" "traceparent")`}, ""), true},
+		{"9421 escaped quote in a parameter", r(map[string]string{"Signature-Input": `sig1=("@method";note="a\"" "traceparent")`}, ""), true},
+		{"9421 unreadable is kept", r(map[string]string{"Signature-Input": `sig1=("@method" "x`}, ""), true},
+		{"9421 not an inner list is kept", r(map[string]string{"Signature-Input": `sig1=1`}, ""), true},
+		{"9421 empty list", r(map[string]string{"Signature-Input": `sig1=()`}, ""), false},
+		{"sigv4 mixed-case scheme", r(map[string]string{"Authorization": "Aws4-Hmac-Sha256 Credential=a/b, signedheaders=host;traceparent, Signature=c"}, ""), true},
+		{"cavage mixed-case scheme", r(map[string]string{"Authorization": `SIGNATURE keyId="k",headers="host traceparent",signature="x"`}, ""), true},
 		{"9421 keyid only", r(map[string]string{"Signature-Input": `sig1=("@method");keyid="traceparent"`}, ""), false},
 		{"cavage signature header", r(map[string]string{"Signature": `keyId="k",headers="(request-target) host traceparent",signature="x"`}, ""), true},
 		{"cavage authorization", r(map[string]string{"Authorization": `Signature keyId="k",headers="host date",signature="x"`}, ""), false},

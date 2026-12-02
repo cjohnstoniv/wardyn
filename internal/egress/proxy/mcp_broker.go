@@ -396,7 +396,7 @@ func (x *mcpExchange) refuseBlockedCalls(w http.ResponseWriter, body []byte) boo
 		return true
 	}
 	if !batch && len(msgs) == 1 && msgs[0].tool != "" {
-		callOf(x.r.Context()).NoteTool(msgs[0].tool)
+		callOf(x.r.Context()).NoteTool(cutUsageField(msgs[0].tool, usageFieldBytes)) // the record's own limit; routing keeps the name
 	}
 	if !slices.ContainsFunc(msgs, func(m mcpMessage) bool {
 		return m.tool != "" && x.p.mcpCallEffect(x.harness, x.server.key, m.tool) == types.ToolDeny

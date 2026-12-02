@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/net/http2"
@@ -341,6 +342,32 @@ func TestCallTrace_MCPToolNamed(t *testing.T) {
 	}
 }
 
+// The call record's tool is cut at the producer to the sink's 256-byte field limit (the record is refused whole above
+// it), on a rune boundary; the call goes upstream under its real name.
+func TestCallTrace_OversizedToolNameKeepsTheRecordValid(t *testing.T) {
+	const limit = 256
+	long := strings.Repeat("é", 300)
+	for _, key := range []string{"docs", "github"} {
+		t.Run(key, func(t *testing.T) {
+			f := newMCPFixture(t, types.RunPolicySpec{}, nil, nil)
+			traceRun(f.p)
+			if rec := f.post(t, mcpToken("claude-code"), key, mcpCall(1, long)); rec.Code != http.StatusOK {
+				t.Fatalf("status %d", rec.Code)
+			}
+			got := oneCall(t, f.buf).Tool
+			if len(got) == 0 || len(got) > limit || !utf8.ValidString(got) || !strings.HasPrefix(long, got) {
+				t.Fatalf("tool %q (%d bytes), want a valid prefix of at most %d bytes", got, len(got), limit)
+			}
+			up := map[string]*mcpUpstream{"docs": f.relay, "github": f.up}[key]
+			up.mu.Lock()
+			defer up.mu.Unlock()
+			if !strings.Contains(string(up.body), long) {
+				t.Fatalf("the upstream did not get the real tool name: %.80s", up.body)
+			}
+		})
+	}
+}
+
 func TestCallTrace_MCPRelayStamped(t *testing.T) {
 	f := newMCPFixture(t, types.RunPolicySpec{}, nil, nil)
 	traceRun(f.p)
@@ -434,6 +461,8 @@ func TestCallTrace_ProxyOwnSendNotStamped(t *testing.T) {
 	traceRun(p)
 	// The request is made under a sandbox request's holder, as a hand-back send is made under its request's context.
 	req, end := p.beginCall(mustProxyReq(t, http.MethodGet, "http://allowed.test/path"))
+	// The caller's span is prepared and not yet sent when the proxy sends for itself.
+	callOf(req.Context()).Prepare("aaaaaaaaaaaaaaaa", egress.CallContextRun)
 	ctx := context.WithValue(withProxyOwnSend(req.Context()), vettedIPKey{}, "93.184.216.34:80")
 	out, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://allowed.test/token", nil)
 	if err != nil {
@@ -448,6 +477,9 @@ func TestCallTrace_ProxyOwnSendNotStamped(t *testing.T) {
 	end()
 	mu.Lock()
 	defer mu.Unlock()
+	if _, ok := callOf(req.Context()).End(p.runID, false, time.Now()); ok {
+		t.Fatal("a proxy-owned send marked the caller's prepared holder as sent")
+	}
 	if len(seen) != 1 || seen[0].Get("Traceparent") != "" || strings.Contains(buf.String(), `"call.end"`) {
 		t.Fatalf("own send carried traceparent %v, records %s; want none", seen, buf.String())
 	}

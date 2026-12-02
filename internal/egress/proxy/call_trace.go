@@ -21,8 +21,13 @@ import (
 // callSpanKey is the context key of a sandbox request's call holder.
 type callSpanKey struct{}
 
-// callOf is the call holder on ctx, nil when the request has none. Every egress.CallSpan method is nil-safe.
+// callOf is the call holder on ctx, nil when the request has none or is one the proxy sends for itself
+// (withProxyOwnSend): such a send is never stamped, marked sent or answered, and its rows name no span. Every
+// egress.CallSpan method is nil-safe.
 func callOf(ctx context.Context) *egress.CallSpan {
+	if ctx.Value(proxyOwnSend{}) != nil {
+		return nil
+	}
 	c, _ := ctx.Value(callSpanKey{}).(*egress.CallSpan)
 	return c
 }
@@ -50,10 +55,10 @@ func (p *Proxy) endCall(r *http.Request) {
 // sandbox traceparent goes on unchanged, and otherwise the request gets one naming this call span, unless the
 // sandbox's own signature covers the header. It never marks the span sent: the transport boundary does, right
 // before each send. proxySigns is true only where the proxy computes the request's signature itself after this
-// call. Nothing changes for a request with no holder or one the proxy sends for itself (withProxyOwnSend).
+// call. Nothing changes for a request with no holder (callOf is nil for one the proxy sends for itself).
 func (p *Proxy) stampTrace(out *http.Request, proxySigns bool) {
 	c := callOf(out.Context())
-	if c == nil || out.Context().Value(proxyOwnSend{}) != nil {
+	if c == nil {
 		return
 	}
 	if c.ID() == "" {
@@ -88,23 +93,24 @@ func (p *Proxy) stampTrace(out *http.Request, proxySigns bool) {
 	}
 }
 
-var (
-	sigV4SignedHeaders = regexp.MustCompile(`(?i)\bSignedHeaders=([^,\s]*)`)
-	cavageHeaders      = regexp.MustCompile(`(?i)\bheaders="([^"]*)"`)
-)
+var cavageHeaders = regexp.MustCompile(`(?i)\bheaders="([^"]*)"`)
 
 // signatureCovers reports whether a signature on out names the header name: an AWS SigV4 Authorization's
 // SignedHeaders, the X-Amz-SignedHeaders query parameter, an RFC 9421 Signature-Input component, or the headers
-// parameter of a Signature header or a Signature Authorization. It keeps nothing.
+// parameter of a Signature header or a Signature Authorization. A Signature-Input value it cannot read to the end
+// counts as covering, so a signed field is left as the sandbox sent it. It keeps nothing.
 func signatureCovers(out *http.Request, name string) bool {
 	for _, auth := range out.Header.Values("Authorization") {
+		scheme, params, _ := strings.Cut(strings.TrimSpace(auth), " ")
 		switch {
-		case strings.HasPrefix(auth, "AWS4-HMAC-SHA256"):
-			if m := sigV4SignedHeaders.FindStringSubmatch(auth); m != nil && listNames(m[1], ";", name) {
-				return true
+		case strings.EqualFold(scheme, "AWS4-HMAC-SHA256"):
+			for _, param := range strings.Split(params, ",") {
+				if k, v, ok := strings.Cut(strings.TrimSpace(param), "="); ok && strings.EqualFold(k, "SignedHeaders") && listNames(v, ";", name) {
+					return true
+				}
 			}
-		case strings.HasPrefix(auth, "Signature "):
-			if m := cavageHeaders.FindStringSubmatch(auth); m != nil && listNames(m[1], " ", name) {
+		case strings.EqualFold(scheme, "Signature"):
+			if m := cavageHeaders.FindStringSubmatch(params); m != nil && listNames(m[1], " ", name) {
 				return true
 			}
 		}
@@ -117,7 +123,7 @@ func signatureCovers(out *http.Request, name string) bool {
 		}
 	}
 	for _, v := range out.Header.Values("Signature-Input") {
-		if inputCovers(v, name) {
+		if covers, readable := inputCovers(v, name); covers || !readable {
 			return true
 		}
 	}
@@ -148,44 +154,158 @@ func listNames(list, sep, name string) bool {
 	return false
 }
 
-// inputCovers reads a Signature-Input value's parenthesised component lists for the quoted identifier name.
-func inputCovers(v, name string) bool {
+// inputCovers reads a Signature-Input value as an RFC 8941 dictionary of inner lists and reports whether any list
+// has name as a component identifier (an item's own string, never a parameter's value). readable is false when the
+// value is not a dictionary of inner lists read to its end.
+func inputCovers(v, name string) (covers, readable bool) {
+	sf := sfReader{s: v}
 	for {
-		open := strings.IndexByte(v, '(')
-		if open < 0 {
-			return false
+		sf.space()
+		if sf.done() {
+			return covers, true
 		}
-		end := strings.IndexByte(v[open:], ')')
-		if end < 0 {
-			end = len(v) - open
+		if !sf.key() || !sf.eat('=') || !sf.eat('(') {
+			return covers, false
 		}
-		inner := v[open+1 : open+end]
 		for {
-			a := strings.IndexByte(inner, '"')
-			if a < 0 {
+			sf.space()
+			if sf.eat(')') {
 				break
 			}
-			b := strings.IndexByte(inner[a+1:], '"')
-			if b < 0 {
-				break
+			id, ok := sf.item()
+			if !ok {
+				return covers, false
 			}
-			if strings.EqualFold(inner[a+1:a+1+b], name) {
-				return true
+			if strings.EqualFold(id, name) {
+				covers = true
 			}
-			inner = inner[a+1+b+1:]
 		}
-		if open+end >= len(v) {
+		if !sf.params() {
+			return covers, false
+		}
+		sf.space()
+		if sf.done() {
+			return covers, true
+		}
+		if !sf.eat(',') {
+			return covers, false
+		}
+	}
+}
+
+// sfReader walks an RFC 8941 field value.
+type sfReader struct {
+	s string
+	i int
+}
+
+func (r *sfReader) done() bool { return r.i >= len(r.s) }
+
+func (r *sfReader) space() {
+	for !r.done() && (r.s[r.i] == ' ' || r.s[r.i] == '\t') {
+		r.i++
+	}
+}
+
+func (r *sfReader) eat(c byte) bool {
+	if r.done() || r.s[r.i] != c {
+		return false
+	}
+	r.i++
+	return true
+}
+
+// key reads a dictionary or parameter key.
+func (r *sfReader) key() bool {
+	start := r.i
+	for !r.done() {
+		c := r.s[r.i]
+		if c == '=' || c == ';' || c == ',' || c == ' ' || c == ')' || c == '(' || c == '"' {
+			break
+		}
+		r.i++
+	}
+	return r.i > start
+}
+
+// item reads one inner-list item and its parameters; id is the item's string value, "" for any other kind.
+func (r *sfReader) item() (id string, ok bool) {
+	if !r.done() && r.s[r.i] == '"' {
+		if id, ok = r.str(); !ok {
+			return "", false
+		}
+	} else if !r.bare() {
+		return "", false
+	}
+	return id, r.params()
+}
+
+// str reads a quoted string, honouring backslash escapes.
+func (r *sfReader) str() (string, bool) {
+	r.i++ // the opening quote
+	var b strings.Builder
+	for !r.done() {
+		switch c := r.s[r.i]; c {
+		case '"':
+			r.i++
+			return b.String(), true
+		case '\\':
+			r.i++
+			if r.done() || (r.s[r.i] != '"' && r.s[r.i] != '\\') {
+				return "", false
+			}
+			b.WriteByte(r.s[r.i])
+		default:
+			b.WriteByte(c)
+		}
+		r.i++
+	}
+	return "", false
+}
+
+// bare reads a token, number, boolean or byte sequence.
+func (r *sfReader) bare() bool {
+	start := r.i
+	if !r.done() && r.s[r.i] == ':' {
+		r.i++
+		for !r.done() && r.s[r.i] != ':' {
+			r.i++
+		}
+		return r.eat(':')
+	}
+	for !r.done() {
+		if c := r.s[r.i]; c == ' ' || c == ';' || c == ',' || c == ')' || c == '(' || c == '"' || c == '=' {
+			break
+		}
+		r.i++
+	}
+	return r.i > start
+}
+
+// params reads zero or more ";key" or ";key=value" parameters.
+func (r *sfReader) params() bool {
+	for r.eat(';') {
+		if !r.key() {
 			return false
 		}
-		v = v[open+end+1:]
+		if r.eat('=') {
+			if !r.done() && r.s[r.i] == '"' {
+				if _, ok := r.str(); !ok {
+					return false
+				}
+			} else if !r.bare() {
+				return false
+			}
+		}
 	}
+	return true
 }
 
 // traceAnswer records the answer to a begun span's send and returns resp with its body wrapped so the holder learns
 // how it ended. A 101 answer's body is never wrapped: an upgrade reads it as a ReadWriteCloser.
 func (p *Proxy) traceAnswer(out *http.Request, resp *http.Response, err error) *http.Response {
 	c := callOf(out.Context())
-	if c == nil || c.ID() == "" || out.Context().Value(proxyOwnSend{}) != nil {
+	if c == nil || c.ID() == "" {
 		return resp
 	}
 	if err != nil {
