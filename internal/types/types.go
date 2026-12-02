@@ -184,6 +184,7 @@ type AgentRun struct {
 	Description      string           `json:"description,omitempty"`
 	PolicyID         *uuid.UUID       `json:"policy_id,omitempty"`
 	ConfinementClass ConfinementClass `json:"confinement_class"`
+	Usage            *RunUsage        `json:"usage,omitempty"` // what the sandbox has used; absent until a reading is taken
 	State            RunState         `json:"state"`
 	SPIFFEID         string           `json:"spiffe_id"`     // spiffe://<trust-domain>/agent-run/<id>, or /workload/<owner>/<name>/run/<id> for a workload's run (identity.RunPath); empty while QUEUED, written when the run starts
 	RunnerTarget     string           `json:"runner_target"` // "docker"

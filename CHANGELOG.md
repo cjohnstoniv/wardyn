@@ -11,8 +11,37 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **What a sandbox costs.** A run's API object carries `usage` (`cpu_seconds`, `peak_memory_bytes`, `source`,
+  `sampled_at`, `final`, and `partial` when instances over the per-run cap were left out), read from outside the
+  sandbox: Docker's cgroup counters, the Kubernetes metrics API, or a remote runner's own report.
+  - `/metrics` adds `wardyn_run_cpu_usage_seconds` and `wardyn_run_memory_working_set_peak_bytes` by
+    `confinement_class` and `source`, `wardyn_run_usage_unmeasured_total` and `wardyn_run_usage_partial_total` by
+    `confinement_class`, and `wardyn_run_usage_tick_seconds`. They are cumulative since the upgrade and read from the
+    database, so aggregate across replicas with `max()`.
+  - Run containers and pods carry `wardyn.confinement-class` beside `wardyn.run-id`, so your own cAdvisor and
+    kube-state-metrics series join to a class.
+  - A macOS VM run's `source: "reserved"` is what the VM held, not measured use. Until its runner reports one, such a
+    run has no reading and counts as unmeasured.
+  - `WARDYN_RUN_USAGE=off` takes no readings.
+
+### Changed
+
+- `wardyn_run_start_phase_seconds` gains a `confinement_class` label (`CC1`, `CC2`, `CC3` or `unknown`).
+
+### Defaults changed by this upgrade
+
+- **Runs record their CPU time and peak memory** (rc.11). Read from outside the sandbox every 30 seconds and once at
+  teardown. For no readings, set `WARDYN_RUN_USAGE=off`; the label on the start histogram stays.
+
 ### Before you upgrade
 
+- Migration `0457_agent_runs_usage` adds nine columns to `agent_runs`, validates one check, creates one partial index,
+  and creates the small `run_usage_aggregates` table. No row is rewritten. On a large `agent_runs`, build
+  `agent_runs_usage_unobserved_idx` `CONCURRENTLY` first.
+- Un-aggregated `wardyn_run_start_phase_seconds` queries now return one series per class.
+- Upgrade remote runners to read their runs' usage; an older runner's runs have none.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0457_agent_runs_usage` grants `SELECT, INSERT, UPDATE` on `run_usage_aggregates` to every role that was granted UPDATE on the agent_runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the ALTER DEFAULT PRIVILEGES step in Operations, grant it the same as soon as the migration has run. Until then no run's usage is counted in `/metrics`.
 
 ## [0.11.0] — 2026-12-02

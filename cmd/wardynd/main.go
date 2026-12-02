@@ -480,6 +480,7 @@ func run() error {
 		DesktopSignins:       *f.desktopSignins == "on",
 		BrowserPolicy:        f.browserPolicy,
 		StartAfterReadback:   *f.startAfterReadback == "on",
+		RunUsageOff:          *f.runUsage == "off",
 		DemoVideoBaseURL:     knobs.demoVideoBaseURL,
 		HealthzProbeTTL:      2 * time.Second,
 		CLIArtifactBase:      knobs.cliArtifactBase,

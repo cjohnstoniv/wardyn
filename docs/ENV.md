@@ -375,6 +375,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_BROWSER_LOCKDOWN` | enum | `off` | `on` delivers one Chromium managed policy into every container and Linux VM run, which the agent cannot change (flag `-browser-lockdown`). [Details](#wardyn_browser_lockdown) |
 | `WARDYN_BROWSER_POLICY_FILE` | path | empty | The organisation's own Chromium policies, added to the lockdown's (flag `-browser-policy-file`). [Details](#wardyn_browser_policy_file) |
 | `WARDYN_START_AFTER_READBACK` | enum | `off` | `on` starts a run's agent only after its proxy first confirms its policy; the run stays `STARTING` until then and fails if it does not confirm (flag `-start-after-readback`). [Details](#wardyn_start_after_readback) |
+| `WARDYN_RUN_USAGE` | enum | `on` | `on` reads each run's CPU time and peak memory from outside its sandbox every 30 seconds and at teardown; `off` takes no readings (flag `-run-usage`). [Details](#wardyn_run_usage) |
 | `WARDYN_APPROVAL_RULES` | enum | `off` | approval rules, `off`, `dry_run` or `on`: a security admin's rule may approve a held `tool_call` or first-use `egress_domain` approval on a service identity's run. [Details](#wardyn_approval_rules) |
 | `WARDYN_AWS_SSO_ENDPOINT_OVERRIDE` | string (URL) | (unset) | **TEST ONLY.** Re-points **both** AWS IAM Identity Center services at this base URL (flag `-aws-sso-endpoint-override`; `ValidateAWSSSOEndpointOverride`, [`internal/api/awssso_endpoint.go`](../internal/api/awssso_endpoint.go)); **REFUSED unless `WARDYN_ALLOW_TEST_ENDPOINTS=true`**. [Details](#wardyn_aws_sso_endpoint_override) |
 | `WARDYN_AWS_SSO_PROXY_INJECT` | enum | `on` | a captured AWS SSO session is injected **proxy-side** (flag `-aws-sso-proxy-inject`). `off` was removed in 0.10.0 and refuses boot. On a private-endpoint estate whose corporate proxy is also TLS-intercepting, the MITM re-origination fails closed unless `WARDYN_TRUSTED_CA_FILE` is ALSO staged. [Details](#wardyn_aws_sso_proxy_inject) |
@@ -2002,6 +2003,14 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A queued run is checked again at dispatch, under the setting and capabilities then current. Only one that cannot be held fails there, before any sandbox is created.
 - On the ordinary path, which a held run does not take, the sandbox's own startup still runs before the readback: the CA install, and an interactive run's workspace preparation.
 - Takes effect for runs dispatched after the change. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
+
+### `WARDYN_RUN_USAGE`
+
+- Run usage (flag `-run-usage`; [`internal/api/run_usage.go`](../internal/api/run_usage.go)). `on` (the default) records each run's CPU time and peak memory, and `off` takes no readings.
+- Readings come from outside the sandbox: Docker's stats, the Kubernetes metrics API (one list per namespace every 30 seconds, already allowed by the chart's Role), or the runner's own report. They are taken every 30 seconds and once at teardown.
+- They appear as `usage` on the run ([sdk.md](sdk.md#run-usage)) and in the usage histograms ([monitoring](operations/monitoring.md#what-a-sandbox-costs)).
+- With `off`, the sweep that counts ended runs still runs, so a run that reached `RUNNING` counts in `wardyn_run_usage_unmeasured_total`.
+- Takes effect at the next restart. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` form.
 
 ### `WARDYN_APPROVAL_RULES`
 

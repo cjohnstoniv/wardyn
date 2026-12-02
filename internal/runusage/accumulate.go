@@ -23,6 +23,9 @@ const (
 	MaxInstances = 64
 	// MaxInstanceKey is the longest instance key, in bytes.
 	MaxInstanceKey = 128
+	// SampleInterval is how often the sampler ticks; a rate part's span is capped at twice the larger of this and
+	// its window.
+	SampleInterval = 30 * time.Second
 	// futureSkew is how far past now a part's time may be before it is refused.
 	futureSkew = 5 * time.Minute
 )

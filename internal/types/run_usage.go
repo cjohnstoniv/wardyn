@@ -3,7 +3,11 @@
 
 package types
 
-import "time"
+import (
+	"encoding/json"
+	"math"
+	"time"
+)
 
 // Where a run's usage reading came from. A source is derived by the organisation's side, never reported by a
 // runner: a reserved figure is never shown as measured, and a remote runner's figures read "runner".
@@ -29,6 +33,15 @@ type RunUsage struct {
 	Partial         bool      `json:"partial,omitempty"` // instances beyond the per-run cap were not counted
 }
 
+// MarshalJSON rounds cpu_seconds to a millisecond. The run keeps it unrounded so that many small readings add up
+// exactly; only what is served is rounded.
+func (u RunUsage) MarshalJSON() ([]byte, error) {
+	type plain RunUsage
+	p := plain(u)
+	p.CPUSeconds = math.Round(p.CPUSeconds*1000) / 1000
+	return json.Marshal(p)
+}
+
 // RunUsageCounter is what was last folded in for one instance: its cumulative CPU counter (nil for a rate
 // reading) and the time of that reading.
 type RunUsageCounter struct {
@@ -46,4 +59,27 @@ type RunUsageState struct {
 	Final      bool
 	Overflow   int64
 	Counters   map[string]RunUsageCounter
+}
+
+// The usage histograms' bucket upper bounds, which run_usage_aggregates counts against, in order.
+var (
+	RunUsageCPUBuckets    = []float64{1, 10, 60, 300, 1800, 7200, 28800, 86400}
+	RunUsageMemoryBuckets = []float64{1 << 26, 1 << 27, 1 << 28, 1 << 29, 1 << 30, 1 << 31, 1 << 32, 1 << 33, 1 << 34, 1 << 35}
+)
+
+// The metric column of run_usage_aggregates.
+const (
+	RunUsageMetricCPU        = "cpu"
+	RunUsageMetricMemory     = "memory"
+	RunUsageMetricUnmeasured = "unmeasured"
+	RunUsageMetricPartial    = "partial"
+)
+
+// RunUsageAggregate is one row of run_usage_aggregates: a metric's cumulative observations for one class and
+// source (Source is "" for the two counters, whose Sum and Buckets are unused).
+type RunUsageAggregate struct {
+	Metric, Class, Source string
+	Count                 int64
+	Sum                   float64
+	Buckets               []int64
 }

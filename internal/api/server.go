@@ -213,6 +213,7 @@ type Config struct {
 	// (80/443 plus host:port entries); off leaves a bare allowlist host open on every port. Desktop VM runs always have it on.
 	EgressPortRule     string
 	ModelUsageOff      bool // WARDYN_MODEL_USAGE=off: store no model usage record, whatever a proxy sends; on by default
+	RunUsageOff        bool // WARDYN_RUN_USAGE=off: take no usage readings; the observe sweep still runs (run_usage.go); on by default
 	StartAfterReadback bool // WARDYN_START_AFTER_READBACK=on: a run goes RUNNING only once its proxy confirms its policy (run_start_after_readback.go)
 	// DesktopSignins is WARDYN_DESKTOP_SIGNINS=on: a run whose policy declares the desktop gets the
 	// person's sign-in store and the proxy's sign-in lane, and its owner may sign in to websites there

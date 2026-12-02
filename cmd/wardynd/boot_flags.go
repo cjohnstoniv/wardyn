@@ -120,6 +120,7 @@ type bootFlags struct {
 	browserPolicyFile  *string // WARDYN_BROWSER_POLICY_FILE (boot_browser_lockdown.go).
 	browserPolicy      []byte  // the rendered policy, set by exitOnBadBrowserLockdown; nil when off
 	startAfterReadback *string // WARDYN_START_AFTER_READBACK (boot_start_after_readback.go).
+	runUsage           *string // WARDYN_RUN_USAGE (boot_run_usage.go).
 	// runnerTargetOverride is WARDYN_RUNNER_TARGET, and it is a TEST-HARNESS
 	// knob: the substrate name STORED objects validate against while -runner is
 	// "none". A runner-less daemon resolves the target "none", which no drive
@@ -555,6 +556,7 @@ func parseBootFlags() *bootFlags {
 		userDriveHostRoots:     flagEnv("user-drive-host-roots", "WARDYN_USER_DRIVE_HOST_ROOTS", "", "comma-separated absolute host directories a host_path user drive may be registered inside, typically the mount point of a share the operator mounted host-side. Empty (default) means no host_path drive may be registered; never $HOME or /"),
 		governAdminRuns:        flagBool("govern-admin-runs", "WARDYN_GOVERN_ADMIN_RUNS", false, "govern every run an SSO admin or an admin-role personal token launches, like a member's; the admin token and local mode stay ungoverned and are marked governance_exempt on run.create. With OIDC unset it binds nobody (default false)"),
 		egressPortRule:         flagEnv("egress-port-rule", "WARDYN_EGRESS_PORT_RULE", "off", "container runs' egress port rule: off (default; a bare allowlist host is open on every port), dry_run (nothing refused; each allow the rule would refuse is marked port_rule=dry_run in the audit log) or on (ports 80 and 443 plus host:port allowlist entries). The proxy turns it on for runs dispatched as a desktop VM. Any other value is refused at boot"),
+		runUsage:               flagEnv("run-usage", "WARDYN_RUN_USAGE", "on", "on (default): read each run's CPU time and peak memory from outside its sandbox every 30 seconds and at teardown. off: take no readings (the metrics still count runs as unmeasured). Any other value is refused at boot"),
 		startAfterReadback:     flagEnv("start-after-readback", "WARDYN_START_AFTER_READBACK", "off", "on: a run stays STARTING, with no agent exec or attach, until its proxy confirms the policy it loaded, and fails if it does not; an interactive run with a task is refused. off (default): as before. Any other value is refused at boot"),
 		desktopSignins:         flagEnv("desktop-signins", "WARDYN_DESKTOP_SIGNINS", "off", "desktop sign-ins: on lets a run's creator sign in to websites in a browser of their own inside the run's desktop (a run whose policy declares the novnc app, on the in-process Docker runner), with the agent stopped, and share one site's login with the agent; off (default) mounts no sign-in store and opens no sign-in lane. Any other value is refused at boot"),
 		browserLockdown:        flagEnv("browser-lockdown", "WARDYN_BROWSER_LOCKDOWN", "off", "sandbox browser lockdown: on delivers one Chromium managed policy into every container and Linux VM run, which the agent cannot change: no extension but those -browser-policy-file allows (developer tools stay available); a run whose runner cannot deliver it, a macOS VM run, and a run whose image ships /etc/chromium/policies are refused. off (default) delivers nothing. Any other value is refused at boot"),
@@ -843,6 +845,7 @@ func finalizeBootFlags(f *bootFlags) {
 	exitOnBadDesktopSignins(f)
 	exitOnBadBrowserLockdown(f)
 	exitOnBadStartAfterReadback(f)
+	exitOnBadRunUsage(f)
 	exitOnBadServiceTokenMaxTTL(f)
 }
 

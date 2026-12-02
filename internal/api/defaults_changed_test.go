@@ -87,6 +87,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{GitPATBrokerOff: true, RefuseGitPATBrokerOff: true},
 			off: upgradeEstate{GitPATBrokerOff: true},
 		},
+		"run_usage": {
+			on:  upgradeEstate{RunUsageOn: true},
+			off: upgradeEstate{},
+		},
 		"aws_sigv4_at_proxy": {
 			on:  upgradeEstate{AWSCLISigV4Lane: true},
 			off: upgradeEstate{AWSSSOProxyInject: true, Site: sso},
