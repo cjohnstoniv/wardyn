@@ -34,7 +34,7 @@ func newOTLPTraceRelay(fan *sinks.Fanout, mask sinks.RunValueMasker) api.OTLPTra
 // RelayTraces is api.OTLPTraceRelay. body is the sandbox's: only the checked re-encoding is posted, and only the
 // collector's status, a validated rejected count and whether it warned are read back (sinks.OTLPSink.RelayTraces).
 func (t otlpTraceRelay) RelayTraces(ctx context.Context, runID uuid.UUID, traceID string, body []byte) ([]byte, string, error) {
-	out, err := sinks.CheckSandboxSpans(body, sinks.SandboxSpanRun{RunID: runID, TraceID: traceID}, t.mask)
+	out, err := sinks.CheckSandboxSpans(body, sinks.SandboxSpanRun{RunID: runID, TraceID: traceID, ReservedServiceName: t.sink.ServiceName()}, t.mask)
 	switch {
 	case errors.Is(err, sinks.ErrSandboxSpansOtherTrace):
 		return nil, "", api.ErrOTLPOtherTrace

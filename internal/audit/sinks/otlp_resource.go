@@ -262,3 +262,6 @@ func OTLPResource(cfgJSON []byte) (serviceName string, attrs map[string]string, 
 	}
 	return cmp.Or(cfg.OTLP.ServiceName, defaultServiceName), maps.Clone(cfg.OTLP.ResourceAttributes), true, nil
 }
+
+// ServiceName is the service.name this sink's own resource carries.
+func (o *OTLPSink) ServiceName() string { return cmp.Or(o.cfg.ServiceName, defaultServiceName) }

@@ -209,6 +209,56 @@ func TestCheckSandboxSpans_ReservedNames(t *testing.T) {
 	sbxPasses(t, ok)
 }
 
+func TestCheckSandboxSpans_ReservedConfiguredServiceName(t *testing.T) {
+	run := sbxRun
+	run.ReservedServiceName = "agents-prod"
+	check := func(name string) error {
+		td := sbxExport(sbxSpan())
+		td.ResourceSpans[0].Resource.Attributes = []*commonpb.KeyValue{sbxStr("service.name", name)}
+		body, err := proto.Marshal(td)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = sinks.CheckSandboxSpans(body, run, sbxMask())
+		return err
+	}
+	for _, name := range []string{"agents-prod", "AGENTS-PROD"} {
+		if err := check(name); !errors.Is(err, sinks.ErrSandboxSpansInvalid) || !strings.HasSuffix(err.Error(), ": reserved_name") {
+			t.Errorf("service.name %q: err = %v, want reserved_name", name, err)
+		}
+	}
+	// Per relay: only the receiving replica's own name is reserved, and a longer name is another name.
+	for _, name := range []string{"agents-prod-app", "agents-old"} {
+		if err := check(name); err != nil {
+			t.Errorf("service.name %q: err = %v, want accepted", name, err)
+		}
+	}
+	// Without a configured name the export is checked as before.
+	td := sbxExport(sbxSpan())
+	td.ResourceSpans[0].Resource.Attributes = []*commonpb.KeyValue{sbxStr("service.name", "agents-prod")}
+	sbxPasses(t, td)
+}
+
+func TestCheckSandboxSpans_KeepsTheAppResource(t *testing.T) {
+	run := sbxRun
+	run.ReservedServiceName = "agents-prod"
+	td := sbxExport(sbxSpan())
+	td.ResourceSpans[0].Resource.Attributes = []*commonpb.KeyValue{sbxStr("service.name", "app"), sbxStr("k8s.pod.name", "mine")}
+	body, err := proto.Marshal(td)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := sinks.CheckSandboxSpans(body, run, sbxMask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sbxKeys(sbxDecode(t, out.Body).ResourceSpans[0].Resource.Attributes)
+	want := []string{"service.name", "k8s.pod.name", "wardyn.run_id", "wardyn.evidence_source"}
+	if !slices.Equal(got, want) {
+		t.Errorf("relayed resource keys = %v, want %v", got, want)
+	}
+}
+
 func TestCheckSandboxSpans_OtherTraceRefused(t *testing.T) {
 	bad := sbxSpan()
 	bad.TraceId = bytes.Repeat([]byte{7}, 16)

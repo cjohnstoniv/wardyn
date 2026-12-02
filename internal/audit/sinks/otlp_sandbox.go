@@ -25,6 +25,9 @@ import (
 type SandboxSpanRun struct {
 	RunID   uuid.UUID
 	TraceID string // the run's minted trace id
+	// ReservedServiceName is the otlp sink's service_name (OTLPSink.ServiceName). An export whose resource
+	// service.name equals it, in any case, is refused reserved_name, as one starting with "wardyn" is. "" adds nothing.
+	ReservedServiceName string
 }
 
 var (
@@ -120,7 +123,7 @@ func CheckSandboxSpans(body []byte, run SandboxSpanRun, mask RunValueMasker) (Ch
 	if err := checkSecrets(td, run, mask); err != nil {
 		return CheckedSpans{}, err
 	}
-	if reservedNames(td) {
+	if reservedNames(td, run.ReservedServiceName) {
 		return CheckedSpans{}, invalidExport(labelReservedName)
 	}
 	stampAndStrip(td, run.RunID)
@@ -476,12 +479,17 @@ func (s *secretBuf) value(v *commonpb.AnyValue) {
 	}
 }
 
-// reservedNames is step 8: a resource service.name or a scope name that starts with "wardyn" is Wardyn's.
-func reservedNames(td *tracepb.TracesData) bool {
+// reservedNames is step 8: a resource service.name or a scope name that starts with "wardyn" is Wardyn's, and so is a
+// resource service.name equal, in any case, to the receiving sink's own service_name (name, when not empty).
+func reservedNames(td *tracepb.TracesData, name string) bool {
 	reserved := func(v string) bool { return strings.HasPrefix(strings.ToLower(v), reservedNamePrefix) }
 	for _, rs := range td.GetResourceSpans() {
 		for _, kv := range rs.GetResource().GetAttributes() {
-			if kv.GetKey() == attrServiceName && reserved(kv.GetValue().GetStringValue()) {
+			if kv.GetKey() != attrServiceName {
+				continue
+			}
+			v := kv.GetValue().GetStringValue()
+			if reserved(v) || (name != "" && strings.EqualFold(v, name)) {
 				return true
 			}
 		}

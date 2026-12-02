@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -152,6 +153,24 @@ func TestOTLPTraceRelay_RealRegistry(t *testing.T) {
 	unchecked, _ := relayFor(t, newFakeCollector(t, nil), registryWith(runID), false)
 	if _, _, err := unchecked.RelayTraces(context.Background(), runID, relayTestTrace, clean); !errors.Is(err, api.ErrOTLPUnchecked) {
 		t.Fatalf("err = %v, want ErrOTLPUnchecked", err)
+	}
+}
+
+func TestOTLPTraceRelay_RefusesTheSinkServiceName(t *testing.T) {
+	runID := uuid.New()
+	c := newFakeCollector(t, nil)
+	sink, err := sinks.NewOTLPSink(sinks.OTLPConfig{Endpoint: c.srv.URL, Traces: true, SandboxTraces: true, Timeout: "2s", ServiceName: "agents-prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := newOTLPTraceRelay(sinks.NewFanout(sink), runValueMasker(registryWith(runID), func(uuid.UUID) bool { return true }))
+	export := relayExport(t, []*commonpb.KeyValue{strKV("service.name", "Agents-Prod")}, relaySpan())
+	_, _, err = relay.RelayTraces(context.Background(), runID, relayTestTrace, export)
+	if !errors.Is(err, api.ErrOTLPInvalid) || !strings.HasSuffix(err.Error(), ": reserved_name") {
+		t.Fatalf("err = %v, want ErrOTLPInvalid with reserved_name", err)
+	}
+	if got := c.received(); len(got) != 0 {
+		t.Fatalf("the collector got %d exports, want none", len(got))
 	}
 }
 
