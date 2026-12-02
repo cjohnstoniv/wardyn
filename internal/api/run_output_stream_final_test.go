@@ -29,6 +29,11 @@ func slowRelease(t *testing.T, d time.Duration) {
 // plantRow stores a final stdout row of the given number of 100-byte lines for the tail's capture, as a finished
 // capture would, and returns its total.
 func (m *memStream) plantRow(lines int, mutate func(*store.RunOutput)) int64 {
+	return m.storeRow(m.finalRow(lines, mutate))
+}
+
+// finalRow is the row plantRow stores, built and not yet stored.
+func (m *memStream) finalRow(lines int, mutate func(*store.RunOutput)) store.RunOutput {
 	var sb strings.Builder
 	for i := range lines {
 		fmt.Fprintf(&sb, "%099d\n", i)
@@ -38,10 +43,15 @@ func (m *memStream) plantRow(lines int, mutate func(*store.RunOutput)) int64 {
 	if mutate != nil {
 		mutate(&row)
 	}
+	return row
+}
+
+// storeRow stores row as the run's final row and returns its total.
+func (m *memStream) storeRow(row store.RunOutput) int64 {
 	m.mem.mu.Lock()
 	m.mem.rows[m.id] = row
 	m.mem.mu.Unlock()
-	return total
+	return *row.TotalBytes
 }
 
 // editRow changes the stored row in place, keeping its revision.
@@ -134,9 +144,10 @@ func TestRunOutputStream_FinalRowReplacedMidDrainEndsIncomplete(t *testing.T) {
 func TestRunOutputStream_SettleBoundDoesNotCutAFinalRowThatArrivedInTime(t *testing.T) {
 	m := newMemStream(t, types.RunCompleted, persistOff)
 	slowRelease(t, 100*time.Millisecond)
+	row := m.finalRow(8*runOutputStreamPend/100, nil) // built first: under -race the build alone can outlast the margin
 	c := m.open(t, shortCtx(t, 30*time.Second), m.serve(t), "")
 	time.Sleep(runOutputStreamSettle / 2) // the capture is still awaited
-	total := m.plantRow(8*runOutputStreamPend/100, nil)
+	total := m.storeRow(row)
 	frames := c.drain()
 	last := frames[len(frames)-1]
 	if last.event != "end" || !last.end(t).Complete || int64(delivered(t, frames)) != total {

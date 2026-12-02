@@ -254,6 +254,7 @@ func TestRunOutputStream_WithheldRowIndistinguishable(t *testing.T) {
 	const person = "sub-person"
 	streamTimers(t)
 	srv, ast, mem, tok, _ := newDelegatedOutputServer(t, person)
+	srv.runEvents.hold = 0 // the matrix server cuts a connection at once, before the end this test reads
 	ts := httptest.NewServer(panicFails(t, srv.Handler()))
 	t.Cleanup(ts.Close)
 	now := time.Now()
@@ -309,6 +310,7 @@ func pinnedStream(t *testing.T) (*portalPinFixture, uuid.UUID, func(...string), 
 	streamTimers(t)
 	f := newPinFixture(t)
 	id := f.seed(f.person, &f.child.ID)
+	f.srv.runEvents.hold = 0 // the matrix server cuts a connection at once, which ends a stream the test means to follow
 	w := f.srv.openExecOutput(types.AgentRun{ID: id}, false)
 	ts := httptest.NewServer(panicFails(t, f.srv.Handler()))
 	t.Cleanup(ts.Close)
@@ -554,7 +556,7 @@ func TestRunOutputStream_BoundsWhatItHolds(t *testing.T) {
 	if b.room() != 0 {
 		t.Fatalf("room = %d with a full buffer, want 0", b.room())
 	}
-	if got := b.fit(0, short); len(got) != 0 {
+	if got := b.fit(b.next, short); len(got) != 0 { // the bytes after those fed: a replay of them is not more
 		t.Fatalf("a full buffer took %d more bytes", len(got))
 	}
 
