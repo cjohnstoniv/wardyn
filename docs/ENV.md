@@ -2467,6 +2467,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A launcher of your own that replaces `agent-run` without sourcing `agent-run-lib.sh` gets the file but not the variable; add the lines `ExecJavaTrust` in [`internal/runner/sandbox.go`](../internal/runner/sandbox.go) holds.
 - On a laptop runner whose own bundle rides only the mounted file (over 64 KiB with the organisation's), the Java store lacks that bundle.
 - A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` (a vendored `certifi`, a client that sets its own bundle) trusts only what that bundle holds, and the run's CA is not in it.
+- Some SDKs reset these variables when they are imported, which drops the run's CA for the whole process. The symptom is `builtin:tunnel-failed` on a host the proxy injects a credential for.
 - For such a library, point it at `/tmp/wardyn/ca-bundle.pem` (the system roots plus the CA), or add `/tmp/wardyn/mitm-ca.pem` to the bundle it uses.
 - Deno's `DENO_CERT` is not set for you.
 - Per-toolchain table: [deploy/images/README.md](../deploy/images/README.md).
