@@ -82,7 +82,7 @@
 ## Kata (CC3)
 
 - A Kata node must set `disable_guest_empty_dir = true` in the `[runtime]` section of its Kata configuration. By default, Kata 3.32 makes each disk-backed emptyDir inside the VM's own storage, outside the kubelet's volume directory. The kubelet then never measures it, so `disk_mib` (an emptyDir size limit the kubelet enforces by eviction) is not enforced.
-- An exec that writes to stdin and then closes it loses the output that follows the close. Kata 3.32's shim keeps one closed flag for an exec's stdin, stdout and stderr, so every read after a stdin close fails. An exec that sends no input keeps all its output: Wardyn attaches no stdin to it. Under Kata, a process in such an exec that reads stdin waits until the exec is cut, where elsewhere it reads end of file.
+- An exec that writes to stdin and then closes it loses the output that follows the close. Kata 3.32's shim keeps one closed flag for an exec's stdin, stdout and stderr, so every read after a stdin close fails. Wardyn's own execs that send no input (the run's file list, resource and service checks, sign-in reads and the like) start with no stdin at all, so they keep all their output. Under Kata, a process in such an exec that reads stdin waits until the exec is cut, where elsewhere it reads end of file.
 
 ## Still experimental
 

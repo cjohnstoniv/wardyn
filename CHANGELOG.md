@@ -79,7 +79,7 @@ Each entry names the candidate that first shipped it; its notes have the detail.
 
 - Kata (CC3) with the agent-sandbox backend has two limits. A Kata node must set `disable_guest_empty_dir = true`, or
   `disk_mib` is not enforced. An exec that writes to stdin and then closes it loses the output that follows the close
-  (Kata 3.32's shim); an exec that sends no input keeps all its output.
+  (Kata 3.32's shim); Wardyn's own execs that send no input start with no stdin and keep all their output.
 
 ## [0.11.0-rc.10] — 2026-12-01
 

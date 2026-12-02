@@ -86,44 +86,71 @@ func TestConformanceK8sKata(t *testing.T) {
 	}
 }
 
-// kataExecOutput holds the driver's exec stream to its output under Kata: a caller that closes stdin before writing
-// gets every line, spread over several reads. It also logs, without a verdict, what Kata does with a stdin a caller
-// writes to and then closes (output after the close is lost under Kata 3.32), with an exec that only reads, and with a
-// process that reads a stdin it was not given, so a round that fails here says which shape broke.
+// kataExecOutput holds the driver's exec stream to its output under Kata. An exec that sends no input (NoStdin) gets
+// every line, on stdout and on stderr, spread over several reads and starting late, while a waiter that started first
+// waits on its own. It also logs, without a verdict, the shapes Kata 3.32 still cuts (a stdin close, with or without
+// input before it), an exec that never touches stdin, and a no-input process that reads stdin, so a round that fails
+// here says which shape broke.
 func kataExecOutput(t *testing.T, ctx context.Context, r interface {
 	ExecStream(context.Context, string, runner.ExecSpec) (*runner.ExecSession, error)
 }, ref string) {
 	t.Helper()
-	const lines = `for i in 1 2 3 4 5; do echo line$i; sleep 0.2; done`
-	exec := func(script, input string, closeStdin bool) (string, int, error) {
+	const lines = `sleep 1; for i in 1 2 3 4 5; do echo line$i; echo err$i >&2; sleep 0.2; done`
+	type result struct {
+		out, errOut string
+		code        int
+		err         error
+	}
+	exec := func(spec runner.ExecSpec, input string, closeStdin bool) result {
 		ectx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		sess, err := r.ExecStream(ectx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+		sess, err := r.ExecStream(ectx, ref, spec)
 		if err != nil {
-			return "", 0, err
+			return result{err: err}
 		}
 		defer func() { _ = sess.Close() }()
-		go func() { _, _ = io.Copy(io.Discard, sess.Stderr) }()
+		type waited struct {
+			code int
+			err  error
+		}
+		wait := make(chan waited, 1)
+		go func() { code, err := sess.Wait(); wait <- waited{code, err} }()
+		errOut := make(chan string, 1)
+		go func() { b, _ := io.ReadAll(sess.Stderr); errOut <- string(b) }()
 		if input != "" {
 			if _, err := io.WriteString(sess.Stdin, input); err != nil {
-				return "", 0, err
+				return result{err: err}
 			}
 		}
 		if closeStdin {
 			_ = sess.Stdin.Close()
 		}
 		out, rerr := io.ReadAll(sess.Stdout)
-		code, werr := sess.Wait()
-		return string(out), code, errors.Join(rerr, werr, ectx.Err())
+		res := result{out: string(out), errOut: <-errOut}
+		w := <-wait
+		res.code, res.err = w.code, errors.Join(rerr, w.err, ectx.Err())
+		return res
 	}
-	out, code, err := exec(lines, "", true)
-	if got := strings.Count(out, "line"); got != 5 || code != 0 || err != nil {
-		t.Errorf("exec stream with stdin closed first: %d of 5 lines (exit %d, %v): %q", got, code, err, out)
+	sh := func(script string, noStdin bool) runner.ExecSpec {
+		return runner.ExecSpec{Argv: []string{"sh", "-c", script}, NoStdin: noStdin}
 	}
-	out, code, err = exec("cat; "+lines, "in\n", true)
-	t.Logf("kata exec note: stdin written then closed: %d of 5 lines (exit %d, %v): %q", strings.Count(out, "line"), code, err, out)
-	out, code, err = exec(lines, "", false)
-	t.Logf("kata exec note: stdin never touched: %d of 5 lines (exit %d, %v)", strings.Count(out, "line"), code, err)
-	out, code, err = exec("cat; echo after-cat=$?", "", true)
-	t.Logf("kata exec note: a process reading the stdin it was not given: %q (exit %d, %v)", out, code, err)
+	res := exec(sh(lines, true), "", true)
+	if o, e := strings.Count(res.out, "line"), strings.Count(res.errOut, "err"); o != 5 || e != 5 || res.code != 0 || res.err != nil {
+		t.Errorf("no-input exec stream: %d of 5 stdout lines and %d of 5 stderr lines (exit %d, %v): %q %q", o, e, res.code, res.err, res.out, res.errOut)
+	}
+	for _, c := range []struct {
+		name    string
+		spec    runner.ExecSpec
+		input   string
+		closeIn bool
+	}{
+		{"stdin closed before any write", sh(lines, false), "", true},
+		{"stdin written then closed", sh("cat; "+lines, false), "in\n", true},
+		{"stdin never touched", sh(lines, false), "", false},
+		{"a no-input process reading stdin", sh("cat; echo after-cat=$?", true), "", true},
+	} {
+		res := exec(c.spec, c.input, c.closeIn)
+		t.Logf("kata exec note: %s: %d of 5 stdout lines, %d of 5 stderr lines (exit %d, %v): %q", c.name,
+			strings.Count(res.out, "line"), strings.Count(res.errOut, "err"), res.code, res.err, res.out)
+	}
 }

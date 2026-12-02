@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -162,7 +161,7 @@ func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptio
 	if err != nil {
 		return nil, err
 	}
-	stream := newK8sStream(ctx, exec, true)
+	stream := newK8sStream(ctx, exec, true, true)
 	if opts.Cols > 0 && opts.Rows > 0 {
 		_ = stream.resize(opts.Cols, opts.Rows) // seed the initial PTY size
 	}
@@ -233,30 +232,17 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 		cmd = []string{"/bin/sh", "-c", envWrapScript(spec.Env, spec.Argv)}
 	}
 
-	var stream *k8sStream
-	var stdin io.WriteCloser
-	if spec.TTY {
-		exec, err := d.newExecutor(ns, ref, container, cmd, true, true)
-		if err != nil {
-			return nil, err
-		}
-		stream = newK8sStream(ctx, exec, true)
-		stdin = stream.stdinW
-		if spec.Cols > 0 && spec.Rows > 0 {
-			_ = stream.resize(spec.Cols, spec.Rows)
-		}
-	} else {
-		// Built before the one with a stdin, so a test seam that records the last build sees the stdin one.
-		bare, err := d.newExecutor(ns, ref, container, cmd, false, false)
-		if err != nil {
-			return nil, err
-		}
-		withStdin, err := d.newExecutor(ns, ref, container, cmd, true, false)
-		if err != nil {
-			return nil, err
-		}
-		stream = newLazyStdinStream(ctx, withStdin, bare, execStdinDecisionWait)
-		stdin = lazyStdin{stream}
+	// A caller that sends no input gets an exec with no stdin, so no stdin close ever reaches the node: Kata 3.32's shim
+	// keeps one closed flag for an exec's stdin, stdout and stderr (virtcontainers/iostream.go), and after a stdin close
+	// every later stdout and stderr read fails, so the output still to come is lost.
+	stdin := spec.TTY || !spec.NoStdin
+	exec, err := d.newExecutor(ns, ref, container, cmd, stdin, spec.TTY)
+	if err != nil {
+		return nil, err
+	}
+	stream := newK8sStream(ctx, exec, spec.TTY, stdin)
+	if spec.TTY && spec.Cols > 0 && spec.Rows > 0 {
+		_ = stream.resize(spec.Cols, spec.Rows)
 	}
 
 	// Present, never nil, so callers can read it uniformly without a TTY
@@ -266,7 +252,7 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 		stderr = stream.stderrR
 	}
 	return &runner.ExecSession{
-		Stdin:  stdin,
+		Stdin:  stream.stdinW,
 		Stdout: stream.stdoutR,
 		Stderr: stderr,
 		Resize: stream.resize,
@@ -367,15 +353,10 @@ func sandboxGoneErr(err error) error {
 // — an io.Pipe per direction, fed by one background goroutine, mirroring how
 // docker's ExecStream bridges its hijacked connection via stdcopy.
 type k8sStream struct {
-	stdinR  *io.PipeReader
 	stdinW  *io.PipeWriter
 	stdoutR *io.PipeReader
-	stdoutW *io.PipeWriter
 	stderrR *io.PipeReader // nil when tty (PTY semantics merge stderr onto stdout)
-	stderrW *io.PipeWriter
-	tty     bool
 	sizeQ   *termSizeQueue
-	ctx     context.Context
 	cancel  context.CancelFunc
 	done    chan struct{}
 	// ready closes when the exec has written its first output byte or ended,
@@ -383,110 +364,72 @@ type k8sStream struct {
 	ready     chan struct{}
 	readyOnce sync.Once
 
-	// startOnce starts the exec, or ends a stream closed before it started. withStdin and bare are the
-	// executors a lazy stream picks between (bare is nil on a stream that starts at once), and decide is
-	// the timer that starts a lazy stream with its stdin once execStdinDecisionWait has passed.
-	startOnce       sync.Once
-	withStdin, bare remotecommand.Executor
-	decide          *time.Timer
-
 	// Set once, before done closes; safe to read after <-done (happens-before
 	// via the channel).
 	exitCode int
 	exitErr  error
 }
 
-// execStdinDecisionWait is how long a lazy stream waits for its caller to write to stdin or close it
-// before it starts the exec with a stdin anyway, so a caller that only reads still gets its output.
-const execStdinDecisionWait = time.Second
-
 // newK8sStream starts the background goroutine and returns immediately; the
-// exec begins connecting asynchronously.
-func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty bool) *k8sStream {
-	s := makeK8sStream(ctx, tty)
-	s.withStdin = exec
-	s.start(true)
-	return s
-}
-
-// newLazyStdinStream is a non-TTY exec stream that starts only once its caller has shown whether it
-// sends input: the first stdin write starts withStdin, a stdin close before any write starts bare (the
-// exec gets no stdin at all), and Wait, or wait elapsing first, starts withStdin. A process given no
-// stdin reads end of file at once, as it would from a closed empty one, but no close is ever sent for
-// it: Kata 3.32's shim (virtcontainers/iostream.go) keeps one closed flag for an exec's stdin, stdout
-// and stderr, so once a stdin close reaches it, every later stdout and stderr read fails and the output
-// still to come is lost. An exec a caller writes to then closes still loses what follows the close
-// under Kata, past the reads already waiting.
-func newLazyStdinStream(ctx context.Context, withStdin, bare remotecommand.Executor, wait time.Duration) *k8sStream {
-	s := makeK8sStream(ctx, false)
-	s.withStdin, s.bare = withStdin, bare
-	s.decide = time.AfterFunc(wait, func() { s.start(true) })
-	return s
-}
-
-func makeK8sStream(ctx context.Context, tty bool) *k8sStream {
-	s := &k8sStream{tty: tty, sizeQ: newTermSizeQueue(), done: make(chan struct{}), ready: make(chan struct{})}
-	s.stdinR, s.stdinW = io.Pipe()
-	s.stdoutR, s.stdoutW = io.Pipe()
+// exec begins connecting asynchronously. With stdin false the exec gets no
+// stdin, and the stream's stdin pipe is closed at its read end: a Write fails
+// with io.ErrClosedPipe, and Close does nothing.
+func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty, stdin bool) *k8sStream {
+	stdinR, stdinW := io.Pipe()
+	var execStdin io.Reader = stdinR
+	if !stdin {
+		_ = stdinR.Close()
+		execStdin = nil
+	}
+	stdoutR, stdoutW := io.Pipe()
+	var stderrR *io.PipeReader
+	var stderrW *io.PipeWriter
 	if !tty {
-		s.stderrR, s.stderrW = io.Pipe()
+		stderrR, stderrW = io.Pipe()
 	}
-	s.ctx, s.cancel = context.WithCancel(ctx)
+	streamCtx, cancel := context.WithCancel(ctx)
+	s := &k8sStream{
+		stdinW:  stdinW,
+		stdoutR: stdoutR,
+		stderrR: stderrR,
+		sizeQ:   newTermSizeQueue(),
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		ready:   make(chan struct{}),
+	}
+
+	go func() {
+		opts := remotecommand.StreamOptions{
+			Stdin:             execStdin,
+			Stdout:            readySignal{stdoutW, s.markReady},
+			Tty:               tty,
+			TerminalSizeQueue: s.sizeQ,
+		}
+		if !tty {
+			opts.Stderr = stderrW
+		}
+		err := exec.StreamWithContext(streamCtx, opts)
+
+		var code int
+		var streamErr error
+		if err != nil {
+			var codeErr k8sexec.CodeExitError
+			if errors.As(err, &codeErr) {
+				code = codeErr.Code
+			} else {
+				streamErr = sandboxGoneErr(err)
+			}
+		}
+		s.exitCode, s.exitErr = code, streamErr
+
+		_ = stdoutW.CloseWithError(streamErr) // nil => readers see io.EOF
+		if stderrW != nil {
+			_ = stderrW.CloseWithError(streamErr)
+		}
+		close(s.done)
+		s.markReady()
+	}()
 	return s
-}
-
-// start runs the exec once, with a stdin or (bare is set) without one; a second call does nothing.
-func (s *k8sStream) start(stdin bool) {
-	s.startOnce.Do(func() {
-		if s.decide != nil {
-			s.decide.Stop()
-		}
-		exec := s.withStdin
-		if !stdin && s.bare != nil {
-			exec = s.bare
-		} else {
-			stdin = true
-		}
-		go s.run(exec, stdin)
-	})
-}
-
-func (s *k8sStream) run(exec remotecommand.Executor, stdin bool) {
-	opts := remotecommand.StreamOptions{
-		Stdout:            readySignal{s.stdoutW, s.markReady},
-		Tty:               s.tty,
-		TerminalSizeQueue: s.sizeQ,
-	}
-	if stdin {
-		opts.Stdin = s.stdinR
-	}
-	if !s.tty {
-		opts.Stderr = s.stderrW
-	}
-	err := exec.StreamWithContext(s.ctx, opts)
-
-	var code int
-	var streamErr error
-	if err != nil {
-		var codeErr k8sexec.CodeExitError
-		if errors.As(err, &codeErr) {
-			code = codeErr.Code
-		} else {
-			streamErr = sandboxGoneErr(err)
-		}
-	}
-	s.end(code, streamErr)
-}
-
-// end records the exec's exit and closes the output pipes (a nil err reads as io.EOF), then done.
-func (s *k8sStream) end(code int, err error) {
-	s.exitCode, s.exitErr = code, err
-	_ = s.stdoutW.CloseWithError(err)
-	if s.stderrW != nil {
-		_ = s.stderrW.CloseWithError(err)
-	}
-	close(s.done)
-	s.markReady()
 }
 
 func (s *k8sStream) markReady() { s.readyOnce.Do(func() { close(s.ready) }) }
@@ -504,27 +447,10 @@ func (r readySignal) Write(p []byte) (int, error) {
 	return r.w.Write(p)
 }
 
-// lazyStdin is a lazy stream's ExecSession.Stdin: a write starts the exec with a stdin, and a close
-// before any write starts it with none, then both act on the stream's stdin pipe. A write after a
-// close fails on the closed pipe either way.
-type lazyStdin struct{ s *k8sStream }
-
-func (l lazyStdin) Write(p []byte) (int, error) {
-	l.s.start(true)
-	return l.s.stdinW.Write(p)
-}
-
-func (l lazyStdin) Close() error {
-	l.s.start(false)
-	return l.s.stdinW.Close()
-}
-
 // wait blocks until the exec ends and returns its exit code (0 with a
 // non-nil err on a genuine stream failure, e.g. a dropped connection —
-// mirrors docker's pollExecExit contract). A lazy stream not started yet
-// starts with its stdin, as a caller that waits without closing stdin expects.
+// mirrors docker's pollExecExit contract).
 func (s *k8sStream) wait() (int, error) {
-	s.start(true)
 	<-s.done
 	return s.exitCode, s.exitErr
 }
@@ -541,16 +467,8 @@ func (s *k8sStream) resize(cols, rows uint16) error {
 
 // close cancels the streaming context (which unwinds StreamWithContext) and
 // half-closes stdin. It tears down ONLY this exec stream, never the sandbox.
-// A lazy stream closed before it started never starts: it ends as a cut
-// stream, with no exec made.
 func (s *k8sStream) close() error {
 	s.cancel()
-	s.startOnce.Do(func() {
-		if s.decide != nil {
-			s.decide.Stop()
-		}
-		s.end(0, context.Canceled)
-	})
 	_ = s.stdinW.Close()
 	s.sizeQ.stop()
 	return nil

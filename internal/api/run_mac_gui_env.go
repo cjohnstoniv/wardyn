@@ -96,7 +96,7 @@ func (s *Server) macGUIEnvExec(ctx context.Context, run types.AgentRun) (guestag
 	}
 	cctx, cancel := context.WithTimeout(ctx, macGUIEnvReadWait)
 	defer cancel()
-	sess, err := s.cfg.Runner.ExecStream(cctx, run.SandboxRef, runner.ExecSpec{Argv: macGUIEnvArgv})
+	sess, err := s.cfg.Runner.ExecStream(cctx, run.SandboxRef, runner.ExecSpec{Argv: macGUIEnvArgv, NoStdin: true})
 	if err != nil || sess == nil {
 		return guestagent.SessionEnvStatus{}, false
 	}

@@ -117,7 +117,7 @@ func moveKindSource(t *testing.T, k *keepDriver, image string) (runner.SandboxSp
 
 func moveKindExec(ctx context.Context, t *testing.T, k *keepDriver, ref, script string) {
 	t.Helper()
-	sess, err := k.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+	sess, err := k.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}, NoStdin: true})
 	if err != nil {
 		t.Fatalf("ExecStream: %v", err)
 	}

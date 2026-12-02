@@ -102,7 +102,7 @@ const (
 // readServiceState runs the read once on the capturePane pattern (exec, drain, close), bounded by ctx
 // and serviceStateMaxBytes. The file is returned only with serviceProbeRead.
 func (s *Server) readServiceState(ctx context.Context, ref string) (serviceStateFile, serviceProbe) {
-	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: serviceStateArgv})
+	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: serviceStateArgv, NoStdin: true})
 	if sess != nil && sess.Close != nil {
 		defer func() { _ = sess.Close() }() // tears down only this exec, never the sandbox
 	}

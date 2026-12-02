@@ -184,3 +184,36 @@ func waitExecsDrained(t *testing.T, server *Server, what string) {
 		}
 	}
 }
+
+// specSubstrate records the spec of each exec it is asked for.
+type specSubstrate struct {
+	contextSubstrate
+	got chan runner.ExecSpec
+}
+
+func (f specSubstrate) ExecStream(ctx context.Context, ref string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	f.got <- spec
+	return f.contextSubstrate.ExecStream(ctx, ref, spec)
+}
+
+// An output-only exec's NoStdin crosses the bridge to the runner's substrate, so a Kubernetes runner starts it with no
+// stdin there as well.
+func TestExecStreamCarriesNoStdinToTheSubstrate(t *testing.T) {
+	got := make(chan runner.ExecSpec, 1)
+	_, sub, _, _, ref := streamRigWith(t, func(f *runnertest.Fake) substrate.Substrate { return specSubstrate{contextSubstrate{f}, got} })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e, err := sub.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"cat"}, NoStdin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	select {
+	case spec := <-got:
+		if !spec.NoStdin {
+			t.Fatalf("the substrate got %+v, without NoStdin", spec)
+		}
+	case <-ctx.Done():
+		t.Fatal("the exec never reached the substrate")
+	}
+}

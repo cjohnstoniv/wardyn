@@ -409,6 +409,10 @@ type ExecSpec struct {
 	// (ErrAgentDirNotMounted), and runs it in the pod's main container once that container has ended
 	// (ErrAgentDirUnshared when the folder is on no volume the two share); other substrates ignore it.
 	AgentDir string `json:",omitempty"`
+	// NoStdin says the caller sends no input. Kubernetes then starts the exec with no stdin at all, so no stdin close
+	// reaches the node: under Kata a stdin close ends the exec's output after the reads already waiting. ExecSession.Stdin
+	// stays non-nil; its Close is harmless and a Write may fail. Ignored with TTY, and by other substrates.
+	NoStdin bool `json:",omitempty"`
 }
 
 // ExecSession is a live, bidirectional stream into ONE exec started by Runner.ExecStream. A PLAIN STRUCT of
