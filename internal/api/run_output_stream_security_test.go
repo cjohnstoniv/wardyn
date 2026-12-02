@@ -542,18 +542,18 @@ func TestRunOutputStream_CompletionNeedsTheExactTotal(t *testing.T) {
 func TestRunOutputStream_BoundsWhatItHolds(t *testing.T) {
 	var b lineBuf
 	short := []byte(strings.Repeat("\n", 3*runOutputStreamEvents))
-	if got := b.fit(short); len(got) != runOutputStreamEvents {
+	if got := b.fit(0, short); len(got) != runOutputStreamEvents {
 		t.Fatalf("fit took %d short lines, want %d", len(got), runOutputStreamEvents)
 	}
 	big := []byte(strings.Repeat("x", 2*runOutputStreamPend))
-	if got := b.fit(big); len(got) != runOutputStreamPend {
+	if got := b.fit(0, big); len(got) != runOutputStreamPend {
 		t.Fatalf("fit took %d bytes, want %d", len(got), runOutputStreamPend)
 	}
-	b.feed(0, b.fit(short), time.Now(), true, "trimmed")
+	b.feed(0, b.fit(0, short), time.Now(), true, "trimmed")
 	if b.room() != 0 {
 		t.Fatalf("room = %d with a full buffer, want 0", b.room())
 	}
-	if got := b.fit(short); len(got) != 0 {
+	if got := b.fit(0, short); len(got) != 0 {
 		t.Fatalf("a full buffer took %d more bytes", len(got))
 	}
 
