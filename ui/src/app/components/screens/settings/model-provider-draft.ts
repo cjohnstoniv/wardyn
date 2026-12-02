@@ -11,7 +11,7 @@
 import { IMPOSSIBLE } from "../../../lib/integrations";
 import { LOCAL_MODEL_EDITOR } from "../../../lib/local-model-copy";
 import { MODEL_PROVIDERS, PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
-import type { AzureSettings, ModelProvider, ModelProviderKind, ProviderHarness } from "../../../lib/types/site";
+import type { AzureSettings, InferencePath, ModelProvider, ModelProviderKind, ProviderHarness } from "../../../lib/types/site";
 import { agentCapabilityFor } from "../providers/agents-tab";
 import { modelRowsFrom, withModels, type ModelRowDraft } from "./model-provider-models-draft";
 
@@ -127,12 +127,17 @@ export interface ProviderDraft {
   modelRows: ModelRowDraft[];
   // custom_endpoint only: path_prefixes, one row each as typed.
   prefixes: string[];
+  // custom_endpoint, and anthropic_api_key / openai_api_key with a base_url: inference_paths, one row each as typed.
+  inferencePaths: InferencePath[];
   harnesses: Record<string, HarnessDraft>;
 }
 
 // The address a provider's gateway is reached at: a Bedrock row's bedrock.base_url, any other row's base_url.
 export const providerGatewayAddress = (p: ModelProvider) => (isBedrock(p.kind) ? (p.bedrock?.base_url ?? "") : (p.base_url ?? ""));
 // The same address as the draft has it now.
+// The kinds whose editor offers inference paths, once a base_url is set.
+export const hasInferencePaths = (d: ProviderDraft) =>
+  (isEndpoint(d.kind) || d.kind === "anthropic_api_key" || d.kind === "openai_api_key") && d.baseUrl.trim() !== "";
 export const draftGatewayAddress = (d: ProviderDraft) => (isBedrock(d.kind) ? d.bedrockBaseUrl : d.baseUrl);
 // The kinds that may send run identity to a gateway. A Bedrock sign-in row may only where the install signs
 // AWS requests at its proxy (the editor asks the server's answer): SigV4 signs the Host.
@@ -229,6 +234,7 @@ export function newDraft(kind: EditorKind, harnesses: HarnessRow[]): ProviderDra
     headers: [],
     modelRows: [],
     prefixes: [],
+    inferencePaths: [],
     harnesses: Object.fromEntries(
       // Azure Foundry starts on its default route, so only the harness that route serves is ticked.
       harnesses.map((h) => [h.id, { ticked: isAzure(kind) ? AZURE_HARNESS_ROUTE[h.id] === AZURE_DEFAULT_ROUTE : !incompatibleReason(kind, h.id), model: "", path: "" }]),
@@ -278,6 +284,7 @@ export function draftFrom(p: ModelProvider, harnesses: HarnessRow[]): ProviderDr
     headers: (p.extra_headers ?? []).map((h) => ({ name: h.name, value: h.value })),
     modelRows: modelRowsFrom(p.models),
     prefixes: p.path_prefixes ?? [],
+    inferencePaths: (p.inference_paths ?? []).map((r) => ({ ...r })),
     harnesses: rows,
   };
 }
@@ -316,6 +323,11 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
   // Sent as typed, trimmed: the server normalises and refuses ("/" included). Only a blank row is dropped.
   // None, or any other kind, is no key.
   const prefixes = endpoint ? draft.prefixes.map((p) => p.trim()).filter((p) => p !== "") : [];
+  // Sent as typed, trimmed; only a blank row is dropped. Kept only where the editor shows the rows: a base_url on
+  // a custom endpoint or an Anthropic / OpenAI key, as the server needs one. None is no key.
+  const inferencePaths = hasInferencePaths(draft)
+    ? draft.inferencePaths.map((r) => ({ ...r, path: r.path.trim() })).filter((r) => r.path !== "")
+    : [];
   const harnesses: ProviderHarness[] = Object.entries(draft.harnesses)
     .filter(([, h]) => h.ticked)
     .map(([id, h]) => ({
@@ -385,6 +397,7 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
     azure: azure ? { ...base?.azure, endpoint: draft.azureEndpoint.trim() || undefined, route: draft.azureRoute } : undefined,
     extra_headers: headers.length > 0 ? headers : undefined,
     path_prefixes: prefixes.length > 0 ? prefixes : undefined,
+    inference_paths: inferencePaths.length > 0 ? inferencePaths : undefined,
     harnesses,
   }, draft);
 }
@@ -512,6 +525,7 @@ export function refusedField(message: string | null): RefusedField | null {
   // so only what follows it is read. A refusal without that opening is read whole.
   const rest = message.replace(/^.*?model_providers: "[a-z0-9._-]*": /s, "");
   if (rest.includes("model must be one of local.models")) return null; // a harness's, see refusedHarness
+  if (rest.startsWith("inference_paths")) return null; // the inference path rows', marked by the server's own field
   if (rest.startsWith("path_prefixes")) return null; // the path rows', marked by the server's own field, never base_url
   // The audience's refusals, matched at their fixed opening: the duplicate one quotes what the admin typed.
   if (/^(gateway_identity[.:] ?audience|moved to a new address, so gateway_identity\.audience)/.test(rest)) return "gateway_audience";

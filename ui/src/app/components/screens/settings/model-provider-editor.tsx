@@ -65,6 +65,7 @@ import { GatewayInspection } from "./model-provider-gateway-inspection";
 import { ExtraHeaders } from "./model-provider-extra-headers";
 import { ProviderModels } from "./model-provider-models";
 import { modelListProblems } from "./model-provider-models-draft";
+import { InferencePaths } from "./model-provider-inference-paths";
 import { PathPrefixes } from "./model-provider-path-prefixes";
 import { GatewayPresets } from "./model-provider-gateway-presets";
 import { AzureFields, SavedWarning } from "./model-provider-azure";
@@ -77,6 +78,7 @@ import {
   directHost,
   draftFrom,
   draftGatewayAddress,
+  hasInferencePaths,
   editorProvidesLine,
   gatewayKind,
   isAzure,
@@ -775,6 +777,9 @@ function ProviderFields({
             onChange={(prefixes) => set({ prefixes })}
             invalid={refusedAt === "path_prefixes"}
           />
+          {hasInferencePaths(draft) && (
+            <InferencePaths rows={draft.inferencePaths} onChange={(inferencePaths) => set({ inferencePaths })} invalid={refusedAt === "inference_paths"} />
+          )}
         </>
       ) : (
         routeThrough && (
@@ -799,6 +804,9 @@ function ProviderFields({
             />
           </Field>
         )
+      )}
+      {!endpoint && hasInferencePaths(draft) && (
+        <InferencePaths rows={draft.inferencePaths} onChange={(inferencePaths) => set({ inferencePaths })} invalid={refusedAt === "inference_paths"} />
       )}
 
       <GatewayIdentity

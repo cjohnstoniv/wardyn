@@ -54,7 +54,7 @@ describe("model usage wire parity", () => {
   it("ModelUsageModel is its own Go tags, and the TS interface extends the token counts", () => {
     const own = goJSONTags(viewGo, "ModelUsageModel");
     // The Go struct embeds ModelUsageTokens, which carries no tag of its own on that line.
-    expect(own).toEqual(["provider", "vendor", "host", "model", "uncounted_reasons"]);
+    expect(own).toEqual(["provider", "vendor", "host", "model", "uncounted_reasons", "uncounted_url_templates"]);
     expect(new Set(tsInterfaceKeys(usageTs, "ModelUsageModel"))).toEqual(new Set(own));
     expect(usageTs).toMatch(/interface ModelUsageModel extends ModelUsageTokens/);
   });
@@ -67,7 +67,7 @@ describe("model usage wire parity", () => {
 
   it("the card words every uncounted reason the parser can give", () => {
     const goReasons = [...parserGo.matchAll(/Reason\w+\s+Reason\s*=\s*"([a-z_]+)"/g)].map((m) => m[1]);
-    expect(goReasons.length).toBe(7);
+    expect(goReasons.length).toBe(8);
     // stream_cut is a partial reason, worded by the cut-off line and never an uncounted reason.
     expect(new Set(MODEL_USAGE_REASON_CODES)).toEqual(new Set(goReasons.filter((r) => r !== "stream_cut")));
   });

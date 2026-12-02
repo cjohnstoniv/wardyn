@@ -72,3 +72,14 @@ test("a server with no model-usage route keeps the tile and says so", async ({ p
   await t.scrollIntoViewIfNeeded();
   await expect(t.getByText(MODEL_USAGE.unsupported)).toBeVisible();
 });
+
+test("an uncounted call on a route Wardyn doesn't read names its route", async ({ page }) => {
+  const route = "/wardyn/llm/anthropic/deployments/{id}/infer";
+  const lost = { ...USAGE.by_model[0], uncounted_reasons: { unknown_shape: 3 }, uncounted_url_templates: { [route]: 3 } };
+  await page.route("**/api/v1/runs/*/model-usage", (r) => r.fulfill({ json: { ...USAGE, by_model: [lost, USAGE.by_model[1]] } }));
+  await openRun(page);
+  const t = tile(page);
+  await t.scrollIntoViewIfNeeded();
+  await expect(t.getByText(/all went to a model route Wardyn doesn't read/)).toBeVisible();
+  await expect(t.getByText(`${MODEL_USAGE.routesHead} ${MODEL_USAGE.routeEntry(route, 3)}`)).toBeVisible();
+});

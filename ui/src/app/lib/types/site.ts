@@ -413,6 +413,12 @@ export interface ProviderServiceGrant {
 }
 
 // One provider. No credential lives here — each person supplies their own.
+// One declared model route (Go: types.ProviderInferencePath). A {name} segment matches any one segment.
+export interface InferencePath {
+  path: string;
+  shape: string;
+}
+
 export interface ModelProvider {
   // The admin's slug ("corp-gateway"), what a run names.
   id: string;
@@ -446,6 +452,9 @@ export interface ModelProvider {
   // calls through the run proxy (a gateway serving /deployments beside /inference). Absent is none; at most 8.
   // Changing them removes everyone's stored credential, as changing base_url does.
   path_prefixes?: string[];
+  // custom_endpoint, or anthropic_api_key / openai_api_key with a base_url: more model routes on base_url's host
+  // whose answers the meter reads, each with the usage shape it is in. Absent is none; at most 16.
+  inference_paths?: InferencePath[];
   // bedrock_sso / bedrock_bearer only.
   bedrock?: BedrockSettings;
   // azure_foundry only: the data-plane endpoint and the one route it serves.
