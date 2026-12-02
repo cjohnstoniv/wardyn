@@ -33,7 +33,12 @@ type Options struct {
 	Limits Limits
 	// Detect, when set, scans the stream: it is called for each byte stream the scan reads, and the reader
 	// also decodes the git directories in the stream and checks where they point. Nil reads without a scan.
+	// With a scan, Next reads each file whole and judges it before the caller gets any of its bytes: a file up to
+	// spoolMemBytes is held in memory, a larger one sealed in a temporary file in SpoolDir (spool.go), so no
+	// plaintext of it reaches the disk.
 	Detect func() Detector
+	// SpoolDir is where a scanned file larger than spoolMemBytes waits for its verdict, sealed; empty is os.TempDir().
+	SpoolDir string
 }
 
 // Reader reads one stream and applies every rule of it before a caller sees an entry's bytes. Next
@@ -58,6 +63,7 @@ type Reader struct {
 	// first. It is kept only for a scan.
 	gitOpen  []string
 	cur      *entry
+	spool    *spool
 	inflated int64
 	m        Manifest
 	done     bool
@@ -85,10 +91,11 @@ func (r *Reader) Next() (Header, io.Reader, error) {
 	if r.done {
 		return Header{}, nil, io.EOF
 	}
+	r.dropSpool()
 	if r.cur != nil {
 		e := r.cur
 		r.cur = nil
-		if err := r.finish(e); err != nil {
+		if err := r.finish(e, io.Discard); err != nil {
 			return Header{}, nil, r.fail(err)
 		}
 	}
@@ -129,11 +136,23 @@ func (r *Reader) Next() (Header, io.Reader, error) {
 	if h.Type != TypeFile {
 		return h, nil, nil
 	}
-	return h, e, nil
+	if r.o.Detect == nil {
+		return h, e, nil
+	}
+	// The scan's verdict, the git decoder's included, comes before any byte is passed on: a refusal cannot follow
+	// bytes a caller has already sent to the destination.
+	r.cur = nil
+	sp, err := r.spoolEntry(e)
+	if err != nil {
+		r.dropSpool()
+		return Header{}, nil, r.fail(err)
+	}
+	return h, sp, nil
 }
 
 // Close stops the current entry's git decoder, if any, for a caller that leaves a stream unfinished.
 func (r *Reader) Close() {
+	r.dropSpool()
 	if r.cur != nil && r.cur.git != nil {
 		_ = r.cur.git.pw.CloseWithError(fmt.Errorf("%w: the stream was left unfinished", ErrArchiveRefused))
 	}
@@ -300,9 +319,9 @@ func (r *Reader) readManifest() error {
 	return nil
 }
 
-// finish reads the rest of an entry through the digest and the scan, and records it. A refusal before its
-// git decoder has ended ends it, so no decoder outlives the entry.
-func (r *Reader) finish(e *entry) (err error) {
+// finish reads the rest of an entry through the digest and the scan into dst, and records it. A refusal before
+// its git decoder has ended ends it, so no decoder outlives the entry.
+func (r *Reader) finish(e *entry, dst io.Writer) (err error) {
 	if e.git != nil {
 		defer func() {
 			if err != nil {
@@ -310,7 +329,7 @@ func (r *Reader) finish(e *entry) (err error) {
 			}
 		}()
 	}
-	if _, err := io.Copy(io.Discard, e); err != nil {
+	if _, err := io.Copy(dst, e); err != nil {
 		return err
 	}
 	if e.n != e.h.Size {

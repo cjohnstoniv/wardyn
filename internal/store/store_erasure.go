@@ -69,6 +69,11 @@ type RetainedRunErasureStore interface {
 	// BlankRunTombstoneCreators empties created_by on the tombstones of runIDs that still name createdBy, keeping
 	// their unit, and returns how many it changed.
 	BlankRunTombstoneCreators(ctx context.Context, createdBy string, runIDs []uuid.UUID) (int, error)
+	// MarkRunRecordingsErased records, durably, that runIDs' recordings are being erased (recording_erasures, the
+	// recording fence), under a key-share lock on each run row still kept. The lock waits out a retention batch
+	// that is deleting one of them, so its tombstone is visible to the blank that follows; a later batch reads the
+	// mark and writes that run's tombstone with no creator (DeleteExpiredRuns).
+	MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) error
 }
 
 var _ RetainedRunErasureStore = PG{}
@@ -221,6 +226,32 @@ func (s PG) PersonRunIDs(ctx context.Context, createdBy string) (kept, deleted [
 		return nil, nil, fmt.Errorf("store: list a person's kept and deleted runs: %w", err)
 	}
 	return kept, deleted, nil
+}
+
+// MarkRunRecordingsErased — see RetainedRunErasureStore.
+func (s PG) MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) error {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("store: mark recordings erased: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
+	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, runIDs); err != nil {
+		return fmt.Errorf("store: mark recordings erased: lock runs: %w", err)
+	}
+	keys := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		keys[i] = id.String()
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO recording_erasures (run_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING`, keys); err != nil {
+		return fmt.Errorf("store: mark recordings erased: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("store: mark recordings erased: %w", err)
+	}
+	return nil
 }
 
 func (s PG) BlankRunTombstoneCreators(ctx context.Context, createdBy string, runIDs []uuid.UUID) (int, error) {

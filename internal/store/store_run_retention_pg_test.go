@@ -463,3 +463,158 @@ func TestPersonRunIDsReadsDeletedRunsUntilBlankedPG(t *testing.T) {
 		t.Fatalf("another person's tombstone creator = %q, %v", by, err)
 	}
 }
+
+// A run whose move still owes sweep work keeps its run_moves row, which cascades with the run: an in-flight move, a
+// committed move whose hold is not released, a pending source cleanup or a pending second revoke each hold the run.
+// A move with nothing left owed does not.
+func TestDeleteExpiredRunsHoldsUnsettledMovesPG(t *testing.T) {
+	f := newActionFixture(t)
+	pool := f.pool
+	withMove := func(state, cleanup, revoke string, released bool) uuid.UUID {
+		t.Helper()
+		run := f.run(t)
+		endRun(t, pool, run.ID, types.RunStopped, 40)
+		retentionExec(t, pool, `INSERT INTO run_moves (id, run_id, state, pause_gen, cleanup, source_revoke, released_at)
+			VALUES ($1, $2, $3, 1, $4, $5, CASE WHEN $6 THEN now() END)`, uuid.New(), run.ID, state, cleanup, revoke, released)
+		return run.ID
+	}
+	held := []uuid.UUID{
+		withMove("importing", "none", "none", false),
+		withMove("committed", "none", "done", false),
+		withMove("committed", "pending", "done", true),
+		withMove("committed", "done", "pending", true),
+		withMove("failed", "pending", "none", false),
+	}
+	settled := withMove("committed", "done", "done", true)
+	refused := withMove("refused", "none", "none", false)
+	if n := deleteExpired(t, f.st, 500); n != 2 {
+		t.Fatalf("deleted %d runs, want the 2 whose moves owe nothing", n)
+	}
+	for _, id := range held {
+		if !runExists(t, pool, id) || tombstoneCount(t, pool, id) != 0 {
+			t.Errorf("run %s, whose move still owes sweep work, was deleted", id)
+		}
+	}
+	for _, id := range []uuid.UUID{settled, refused} {
+		if runExists(t, pool, id) || tombstoneCount(t, pool, id) != 1 {
+			t.Errorf("run %s, whose move owes nothing, was kept", id)
+		}
+	}
+}
+
+// A run an erasure marked as having its recordings erased never gets a tombstone that names its creator, whichever
+// commits first: the mark before a batch (the batch writes no creator), a batch holding the run's row (the mark
+// waits for it, so the blank that follows finds the tombstone), or the mark holding the row (the batch skips the run
+// and a later one writes no creator).
+func TestDeleteExpiredRunsHonoursRecordingErasurePG(t *testing.T) {
+	f := newActionFixture(t)
+	pool, st, ctx := f.pool, f.st, t.Context()
+	creator := func(id uuid.UUID) string {
+		t.Helper()
+		var by string
+		if err := pool.QueryRow(ctx, `SELECT created_by FROM run_history_tombstones WHERE run_id = $1`, id).Scan(&by); err != nil {
+			t.Fatalf("tombstone of %s: %v", id, err)
+		}
+		return by
+	}
+	expired := func() types.AgentRun {
+		t.Helper()
+		run := f.run(t)
+		endRun(t, pool, run.ID, types.RunCompleted, 40)
+		return run
+	}
+
+	// The mark commits first.
+	first := expired()
+	if err := st.MarkRunRecordingsErased(ctx, []uuid.UUID{first.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if n := deleteExpired(t, st, 500); n != 1 || creator(first.ID) != "" {
+		t.Fatalf("a batch after the mark deleted %d and wrote creator %q, want 1 and none", n, creator(first.ID))
+	}
+
+	// A batch holds the run's row first: the mark waits for its commit, and the blank then finds the tombstone.
+	second := expired()
+	batch, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Rollback(ctx) //nolint:errcheck // committed below
+	if _, err := batch.Exec(ctx, `SELECT id FROM agent_runs WHERE id = $1 FOR UPDATE`, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	marked := make(chan error, 1)
+	go func() { marked <- st.MarkRunRecordingsErased(ctx, []uuid.UUID{second.ID}) }()
+	select {
+	case err := <-marked:
+		t.Fatalf("the mark did not wait for the batch holding the run: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := batch.Exec(ctx, `WITH gone AS (DELETE FROM agent_runs WHERE id = $1 RETURNING id, unit_id, created_by, created_at, ended_at)
+		INSERT INTO run_history_tombstones (run_id, unit_id, created_by, created_at, ended_at)
+		SELECT id, unit_id, created_by, created_at, ended_at FROM gone`, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-marked; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.BlankRunTombstoneCreators(ctx, second.CreatedBy, []uuid.UUID{second.ID}); err != nil || n != 1 || creator(second.ID) != "" {
+		t.Fatalf("blank after the batch committed = %d, %v, creator %q; want 1 and none", n, err, creator(second.ID))
+	}
+
+	// The mark holds the run's row first: the batch skips the run, and the next batch writes no creator.
+	third := expired()
+	mark, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mark.Rollback(ctx) //nolint:errcheck // committed below
+	if _, err := mark.Exec(ctx, `SELECT id FROM agent_runs WHERE id = $1 FOR KEY SHARE`, third.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := deleteExpired(t, st, 500); n != 0 {
+		t.Fatalf("a batch deleted %d runs while the mark held the run, want 0", n)
+	}
+	if _, err := mark.Exec(ctx, `INSERT INTO recording_erasures (run_id) VALUES ($1)`, third.ID.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mark.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := deleteExpired(t, st, 500); n != 1 || creator(third.ID) != "" {
+		t.Fatalf("the batch after the mark deleted %d and wrote creator %q, want 1 and none", n, creator(third.ID))
+	}
+}
+
+// A mark that commits after a batch's locking statement took its snapshot is honoured: the batch reads the marks in
+// the next statement, after its locks. The mark here commits once the run is locked, later than a mark that commits
+// before the lock, and through a plain insert, as a mark's KEY SHARE would wait for the batch.
+func TestDeleteExpiredRunsReadsAMarkCommittedAfterItsLockPG(t *testing.T) {
+	f := newActionFixture(t)
+	pool, st, ctx := f.pool, f.st, t.Context()
+	run := f.run(t)
+	endRun(t, pool, run.ID, types.RunCompleted, 40)
+	// The mark commits on a pool of its own while the batch holds its connection (WARDYN_TEST_POOL_GUARD).
+	side, err := pgxpool.NewWithConfig(ctx, pool.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer side.Close()
+	marks := 0
+	store.SetAfterRunRetentionLock(t, func() {
+		marks++
+		if _, err := side.Exec(ctx, `INSERT INTO recording_erasures (run_id) VALUES ($1)`, run.ID.String()); err != nil {
+			t.Error(err)
+		}
+	})
+	if n := deleteExpired(t, st, 500); n != 1 || marks != 1 {
+		t.Fatalf("the batch deleted %d runs with %d marks between its statements, want 1 and 1", n, marks)
+	}
+	var by string
+	if err := pool.QueryRow(ctx, `SELECT created_by FROM run_history_tombstones WHERE run_id = $1`, run.ID).Scan(&by); err != nil || by != "" {
+		t.Fatalf("tombstone creator = %q, %v; want none", by, err)
+	}
+}

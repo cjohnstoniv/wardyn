@@ -23,3 +23,11 @@ func SetRunRetentionReceiptTimeout(t *testing.T, d time.Duration) {
 	runRetentionReceiptTimeout = d
 	t.Cleanup(func() { runRetentionReceiptTimeout = prev })
 }
+
+// SetAfterRunRetentionLock runs f between a run retention batch's locking statement and its delete, for one test.
+func SetAfterRunRetentionLock(t *testing.T, f func()) {
+	t.Helper()
+	prev := afterRunRetentionLock
+	afterRunRetentionLock = f
+	t.Cleanup(func() { afterRunRetentionLock = prev })
+}

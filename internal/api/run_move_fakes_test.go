@@ -301,7 +301,9 @@ var (
 // moveStore keeps run_moves, run_placements and run_sandbox_specs in memory, under PG's terms.
 type moveStore struct {
 	*reviveStore
-	mmu        sync.Mutex
+	mmu sync.Mutex
+	// grantsErr, once set, fails ListGrantsByRun.
+	grantsErr  error
 	site       types.SiteConfig
 	moves      []*types.RunMove
 	placements []types.RunPlacement
@@ -317,11 +319,23 @@ type moveStore struct {
 	skew time.Duration
 	// beforeCommit runs at the top of CommitRunMove.
 	beforeCommit func()
-	unsettled    bool
-	stamps       int
+	// committedAudit is the success row a commit carried on its transaction (store.RunMoveCommit.Audit).
+	committedAudit []types.AuditEvent
+	unsettled      bool
+	stamps         int
 	// failWrites names writes that fail once: "pause_gen" errors, "pause_gen:none" changes no row, and
 	// "advance:<state>" errors the advance to that state.
 	failWrites map[string]bool
+}
+
+func (m *moveStore) ListGrantsByRun(ctx context.Context, runID uuid.UUID) ([]types.CredentialGrant, error) {
+	m.mmu.Lock()
+	err := m.grantsErr
+	m.mmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return m.reviveStore.ListGrantsByRun(ctx, runID)
 }
 
 // failing reports, once, whether the write named key is set to fail.
@@ -654,7 +668,11 @@ func (s *moveStore) CommitRunMove(_ context.Context, c store.RunMoveCommit) erro
 	}
 	now := s.now()
 	m.State, m.SourceRevoke, m.ManifestSHA256, m.Bytes, m.Skipped = types.MoveCommitted, types.MoveSourceRevokePending, c.ManifestSHA256, c.Bytes, c.Skipped
+	m.Cleanup = types.MoveCleanupPending
 	m.HeartbeatAt, m.CommittedAt = &now, &now
+	if c.Audit != nil {
+		s.committedAudit = append(s.committedAudit, *c.Audit)
+	}
 	return nil
 }
 

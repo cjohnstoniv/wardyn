@@ -1673,8 +1673,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_unavailable` | `409` on `POST /runs/{id}/move` and `GET /runs/{id}/placements`: moving a run is off in site config, or this release cannot turn it on. |
 | `move_not_running` | `409` on `POST /runs/{id}/move`: the run is not running, a Resume holds it, or it is still stopped where a move left it. |
 | `move_not_interactive` | `409` on `POST /runs/{id}/move`: only an interactive run moves. |
-| `move_kept_machine` | `409` on `POST /runs/{id}/move`: a run that keeps its machine does not move. |
-| `move_extra_containers` | `409` on `POST /runs/{id}/move`: a run with extra containers does not move. |
+| `move_kept_machine` / `move_extra_containers` | `409` on `POST /runs/{id}/move`: a run that keeps its machine, or has extra containers, does not move. |
 | `move_harness_login` | `409` on `POST /runs/{id}/move`: a run someone signed in to a harness inside does not move. |
 | `move_machine_kind_unsupported` | `409` on `POST /runs/{id}/move`: a macOS, Linux VM or Windows VM run. |
 | `move_gpu` | `409` on `POST /runs/{id}/move`: a run with a GPU does not move. |
@@ -1684,7 +1683,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_locally_contained` | `409` on `POST /runs/{id}/move`, and a failed move's reason: the run is held contained on its runner. |
 | `move_containment_unreadable` | `503` on `POST /runs/{id}/move`: whether the run is contained could not be read. |
 | `move_policy_unreadable` | `503` on `POST /runs/{id}/move`: a read the destination's judgement needs failed; nothing was stopped. |
-| `move_busy` | `409` on `POST /runs/{id}/move`: a move holds the run, or too many moves are in flight. |
+| `move_busy` | `409` on `POST /runs/{id}/move`: a move holds the run, or too many moves are in flight. Also a failed move's reason: other files filled the server's spool for files awaiting their scan. |
 | `move_runner_too_old` | `409` on `POST /runs/{id}/move`: a runner cannot carry a move. |
 | `move_destination_substrate` | `409` on `POST /runs/{id}/move`: the destination cannot hold an imported, unstarted sandbox. |
 | `move_sites_off` | `409` on `POST /runs/{id}/move`: a site was named and sites are off. |
@@ -1694,27 +1693,28 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_work_drive_refused` | `403` or `422` on `POST /runs/{id}/move`, and a failed move's reason: the destination keeps the work folder on a new drive of the run's person, and it cannot be made; the layer names the door. |
 | `move_resident_credential` | `403` on `POST /runs/{id}/move`: the run holds a credential where it runs. |
 | `move_mcp_token` | `403` on `POST /runs/{id}/move`: the run has a per-run MCP token. |
-| `move_policy_changed` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the destination's judgement changed before commit. |
-| `move_source_unsettled` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the source runner had not settled the run. |
-| `move_source_spool_pending` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the source runner had not delivered the run's spool. |
-| `move_archive_refused` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: an entry of the carried files was refused. |
-| `move_carried_too_large` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the carried files passed a size bound. |
-| `move_scan_uncovered` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the run's masking manifest does not cover it. |
-| `move_scan_unreadable` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: a git file could not be decoded. |
-| `move_scan_hit` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: a secret value was found in the carried files. |
-| `move_git_outside_roots` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: a git directory points outside what is carried. |
-| `move_digest_mismatch` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the carried files' digests differ. |
-| `move_plain_link` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: a runner link is not TLS. |
-| `move_run_ended` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the run was killed, ended or lost during the move. |
-| `move_pause_changed` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: a Resume took the run during the move. |
-| `move_orphaned` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the server running the move stopped answering. |
+| `move_policy_changed` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the destination's judgement changed before commit. |
+| `move_source_unsettled` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the source runner had not settled the run. |
+| `move_source_spool_pending` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the source runner had not delivered the run's spool. |
+| `move_archive_refused` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: an entry of the carried files was refused. |
+| `move_carried_too_large` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the carried files passed a size bound, or one file passed the 20 GiB scan spool, encryption included. |
+| `move_scan_uncovered` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the run's masking manifest does not cover it. |
+| `move_scan_unreadable` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: a git file could not be decoded. |
+| `move_scan_hit` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: a secret value was found in the carried files. |
+| `move_git_outside_roots` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: a git directory points outside what is carried. |
+| `move_digest_mismatch` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the carried files' digests differ. |
+| `move_plain_link` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: a runner link is not TLS. |
+| `move_run_ended` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the run was killed, ended or lost during the move. |
+| `move_pause_changed` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: a Resume took the run during the move. |
+| `move_orphaned` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the server running the move stopped answering. |
 | `move_stop_failed` | A failed move's reason, and `503` on `POST /runs/{id}/move` for a run already paused: the run could not be stopped. |
-| `move_create_failed` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the destination's sandbox could not be created. |
-| `move_export_failed` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the source's files could not be read. |
-| `move_relay_failed` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the stream broke between a runner and the server. |
-| `move_import_failed` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the destination could not take the files. |
-| `move_lease_refused` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the destination runner's lease was refused. |
-| `move_identity_refused` | A failed move's reason, on `GET /runs/{id}/placements` and its `run.move` row: the destination's identity could not be minted. |
+| `move_create_failed` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the destination's sandbox could not be created. |
+| `move_export_failed` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the source's files could not be read. |
+| `move_relay_failed` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the stream broke between a runner and the server. |
+| `move_import_failed` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the destination could not take the files. |
+| `move_audit_unavailable` | A failed move's reason: its audit row could not be built, so it did not commit. |
+| `move_lease_refused` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the destination runner's lease was refused. |
+| `move_identity_refused` | A failed move's reason on `GET /runs/{id}/placements` and `run.move`: the destination's identity could not be minted. |
 | `move_revoke_refused` | `409` on `POST /runs/{id}/move`, and a failed move's reason: a source credential's revoke was refused. |
 | `internal_decision_log_invalid` / `internal_decision_unrecorded` / `groundtruth_batch_invalid` / `groundtruth_batch_too_large` / `groundtruth_action_not_kernel` / `groundtruth_write_failed` / `internal_approval_request_invalid` / `unsupported_internal_approval_kind` / `missing_requested_scope` / `reserved_scope_key` / `mcp_call_scope_invalid` / `mcp_call_too_large` / `kube_call_scope_invalid` / `host_call_scope_invalid` / `internal_approval_count_unavailable` / `internal_approval_cap_reached` / `broker_not_configured` / `mint_grant_id_required` / `brokered_forge_single_lane` / `brokered_forge_single_lane_unverifiable` / `grant_run_mismatch` / `grant_not_found` / `grant_requires_spire` / `grant_run_revoked` / `grant_not_approved` / `grant_ref_ruleset_required` / `grant_kind_unsupported` / `run_renew_store_unavailable` / `run_renew_read_failed` / `run_renew_stamp_failed` / `run_renew_lease_busy` / `internal_liveness_read_failed` | `POST /internal/*` (`internal.go`, `internal_live_run.go`): the sidecar/proxy surface, not the member-facing API. Most values are already the exact strings each route's own audit row wrote before #656 slice 3 put them on the wire too; `internal_liveness_read_failed` is the shared `/internal/*` liveness gate every sidecar door runs through, and `internal_decision_unrecorded` is the decision door's retryable `503` for a decision whose row it could neither write nor spool. |
 | `run_token_prior_epoch` | Every `/internal/*` door behind the run-token check but the decision, activity and proxy load reports, `401`: the run token is from before the run's last stopped pause; the resumed or moved run has a new one. |

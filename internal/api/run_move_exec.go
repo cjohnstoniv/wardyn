@@ -27,7 +27,8 @@ import (
 
 // The move's executor: "stop-pause, export, relay and scan, import, commit, resume" on the same run id. The run is
 // stopped under its lock only once the destination is accepted, its files go from the source runner through this
-// process to the destination as one verified stream that is never written to disk here, and the run row is bound to
+// process to the destination as one verified stream whose plaintext is never written to disk here (a large file
+// waits for its scan sealed under a key held only in memory, movepack's spool), and the run row is bound to
 // the destination in one conditional transaction. Every path from admission to commit ends the move's row in a named
 // state with a reason and one run.move audit row. The executor holds the run with a heartbeat until it releases it;
 // a hold that goes stale is failed or released by the move sweep, which also tears down a failed move's destination,
@@ -102,6 +103,9 @@ type moveExec struct {
 	drained  bool
 	manifest runner.CarriedManifest
 	lapsed   atomic.Bool
+	// successAudit is the success row of a server with no audit preparation (moveSuccessEvent), which afterCommit
+	// records first; nil once the row committed with the move.
+	successAudit *types.AuditEvent
 }
 
 // stamp renews the executor's hold before a mutating step. False means the hold has lapsed or is about to: the
@@ -480,7 +484,8 @@ func (x *moveExec) relayAndImport(ctx context.Context, b moveDestBuild, set runn
 }
 
 // moveRelay reads the source's stream under the hostile-archive rules and the move's byte bound, scans it for the
-// run's secret values, and re-emits it onto dst. Nothing is written to disk: dst is a pipe the import reads.
+// run's secret values, and re-emits it onto dst, a pipe the import reads. No plaintext is written to disk: a file
+// over 4 MiB waits for its verdict sealed in a temporary file under a key held only in memory (movepack spool.go).
 func moveRelay(src io.Reader, dst io.Writer, set runner.CarriedSet, maxBytes int64, m secretmask.Masker) (movepack.Manifest, error) {
 	rd, err := movepack.NewReader(src, movepack.Options{Set: set, Limits: movepack.Limits{MaxBytes: maxBytes},
 		Detect: func() movepack.Detector { return secretmask.NewDetector(m) }})
@@ -556,6 +561,7 @@ func moveRelayReason(err error) string {
 		movepack.ErrScanUnreadable:  reasonMoveScanUnreadable,
 		movepack.ErrGitOutsideRoots: reasonMoveGitOutsideRoots,
 		movepack.ErrValueFound:      reasonMoveScanHit,
+		movepack.ErrSpoolBusy:       reasonMoveBusy,
 	} {
 		if errors.Is(err, sentinel) {
 			return reason
@@ -661,11 +667,24 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 	if err != nil {
 		return failMove(reasonMoveCreateFailed, "The run's sandbox spec could not be recorded for the destination.")
 	}
+	ev, prepared, err := x.moveSuccessEvent(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: a move's audit row could not be built; the move does not commit",
+			slog.String("run_id", x.run.ID.String()), slog.String("move_id", x.mv.ID.String()), slog.Any("err", err))
+		return failMove(reasonMoveAuditUnavailable, "The move's audit row could not be written, so the run stays where it is; move it again.")
+	}
+	var inTx *types.AuditEvent
+	if prepared {
+		inTx = &ev
+	}
 	err = x.ms.CommitRunMove(ctx, store.RunMoveCommit{MoveID: x.mv.ID, RunID: x.run.ID, PlacementFilled: x.dest.Filled,
 		PoolID: dest.PoolID, PoolRevision: dest.PoolRevision, PoolSelection: dest.PoolSelection, SiteID: dest.SiteID, Deliveries: x.plan.Deliveries,
-		ManifestSHA256: x.manifest.Digest, Bytes: x.manifest.Bytes, Skipped: len(x.manifest.Skipped), SandboxSpec: sealed})
+		ManifestSHA256: x.manifest.Digest, Bytes: x.manifest.Bytes, Skipped: len(x.manifest.Skipped), SandboxSpec: sealed, Audit: inTx})
 	switch {
 	case err == nil:
+		if !prepared {
+			x.successAudit = &ev
+		}
 		return nil
 	case errors.Is(err, store.ErrRunMoveRunEnded):
 		return failMove(reasonMoveRunEnded, "The run ended or was lost while it was moved.")
@@ -681,20 +700,14 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 	return moveLapsed
 }
 
-// afterCommit is the move's success row, the source's cleanup hint, and step 7: the second revoke of the source's
-// lineage, the destination's proxy and agent started by the sealed revive, and the stopped pause cleared. A step
-// that fails leaves the move committed and the run stopped at the destination, and releases the hold, so a person's
-// Resume takes over.
+// afterCommit is the move's success row when the commit could not write it, the source's notice, and step 7: the
+// second revoke of the source's lineage, the destination's proxy and agent started by the sealed revive, and the
+// stopped pause cleared. The source's cleanup was recorded by the commit. A step that fails leaves the move committed
+// and the run stopped at the destination, and releases the hold, so a person's Resume takes over.
 func (x *moveExec) afterCommit(ctx context.Context) {
 	s, wctx := x.s, context.WithoutCancel(ctx)
-	s.recordAudit(wctx, s.auditEvent(&x.run.ID, x.actorType, x.principal, "run.move", x.run.ID.String(), "success", mustJSON(map[string]any{
-		"move_id": x.mv.ID.String(), "from": string(x.mv.FromPlacement), "to": string(x.mv.ToPlacement),
-		"evidence_source": string(x.mv.ToEvidenceSource), "prior_evidence_source": string(x.mv.FromEvidenceSource),
-		"runner_trust_class": string(x.plan.Trust), "prior_runner_trust_class": string(x.mv.FromTrustClass),
-		"prior_deliveries": x.priorDeliveries(wctx), "manifest_sha256": x.manifest.Digest, "skipped": x.manifest.Skipped,
-	})))
-	if err := x.ms.SetRunMoveCleanup(wctx, x.mv.ID, types.MoveCleanupPending); err != nil {
-		slog.WarnContext(ctx, "wardynd: a moved run's source cleanup could not be recorded", slog.String("move_id", x.mv.ID.String()), slog.Any("err", err))
+	if x.successAudit != nil {
+		s.recordAudit(wctx, *x.successAudit)
 	}
 	if u, ok := s.cfg.Runner.(runner.MoveUnbounder); ok && x.run.RunnerID != nil {
 		if err := u.MoveUnbound(ctx, runner.MoveUnbound{RunID: x.run.ID, Ref: x.run.SandboxRef}); err != nil {
@@ -739,16 +752,16 @@ func (x *moveExec) afterCommit(ctx context.Context) {
 }
 
 // priorDeliveries is each grant's delivery as the source recorded it, for the success row.
-func (x *moveExec) priorDeliveries(ctx context.Context) map[string]string {
+func (x *moveExec) priorDeliveries(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
 	rows, err := x.s.cfg.Store.ListGrantsByRun(ctx, x.run.ID)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	for _, g := range rows {
 		out[g.ID.String()] = string(g.Delivery)
 	}
-	return out
+	return out, nil
 }
 
 // release ends the executor's hold on a committed move it gives up at stage, with one run.move failure row; a

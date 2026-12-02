@@ -57,4 +57,5 @@ const (
 	reasonMoveLeaseRefused           = "move_lease_refused"            // failure: the destination runner's lease was refused
 	reasonMoveIdentityRefused        = "move_identity_refused"         // failure: the destination's identity could not be minted
 	reasonMoveRevokeRefused          = "move_revoke_refused"           // 409, and a failure: a source credential's revoke was refused
+	reasonMoveAuditUnavailable       = "move_audit_unavailable"        // failure: the move's success row could not be built, so the move did not commit
 )

@@ -34,7 +34,9 @@ const (
 	containInboxDir = "contain"
 	containReqExt   = ".req"
 	containDoneExt  = ".done"
-	containPoll     = 200 * time.Millisecond
+	// containAppliedExt is serve's record that it applied a request and owes its receipt (offline containApplied).
+	containAppliedExt = ".applied"
+	containPoll       = 200 * time.Millisecond
 )
 
 // containRequestFile and containReceiptFile are the request this command writes and the receipt serve answers with.
@@ -96,7 +98,7 @@ func newContainCommand() *cobra.Command {
 		}
 		rc, err := waitContainReceipt(cmd.Context(), offlineDir, id, wait)
 		if errors.Is(err, errNoReceipt) {
-			return containExit{code: 5, msg: fmt.Sprintf("no receipt within %s: the request stays in %s; whether the proxies stopped is unknown", wait, path)}
+			return containExit{code: 5, msg: noReceiptMessage(offlineDir, id, wait, path)}
 		}
 		if err != nil {
 			return err
@@ -164,6 +166,19 @@ func writeContainRequest(offlineDir string, id uuid.UUID, req containRequestFile
 }
 
 var errNoReceipt = errors.New("no containment receipt")
+
+// noReceiptMessage says where request id stands once no receipt came: still in the inbox, or applied by serve, which
+// keeps its receipt owed across a restart and writes it on a later pass.
+func noReceiptMessage(offlineDir string, id uuid.UUID, wait time.Duration, path string) string {
+	applied := filepath.Join(offlineDir, containInboxDir, id.String()+containAppliedExt)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(applied); err == nil {
+			return fmt.Sprintf("no receipt within %s: serve applied the request and owes its receipt (%s); whether the proxies stopped is unknown", wait, applied)
+		}
+		return fmt.Sprintf("no receipt within %s: serve took the request; whether the proxies stopped is unknown", wait)
+	}
+	return fmt.Sprintf("no receipt within %s: the request stays in %s; whether the proxies stopped is unknown", wait, path)
+}
 
 // waitContainReceipt waits up to wait for serve's receipt of request id, then reads and removes it.
 func waitContainReceipt(ctx context.Context, offlineDir string, id uuid.UUID, wait time.Duration) (containReceiptFile, error) {

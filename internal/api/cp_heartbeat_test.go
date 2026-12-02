@@ -24,20 +24,37 @@ import (
 )
 
 // outageWindowsFake is store.OutageWindows in memory: it counts beats and link-window closes, and fails them on
-// demand.
+// demand. A successful beat more than gapOver after the last records a window, as the store does; a heal takes
+// healDelay.
 type outageWindowsFake struct {
-	mu       sync.Mutex
-	beats    int
-	closes   int
-	beatErr  error
-	closeErr error
+	mu        sync.Mutex
+	beats     int
+	closes    int
+	beatErr   error
+	closeErr  error
+	lastBeat  time.Time
+	windows   int
+	healDelay time.Duration
+	heals     int
+	healing   int
+	maxHeal   int
 }
 
-func (f *outageWindowsFake) BeatControlPlane(context.Context, time.Duration) (*store.OutageWindow, error) {
+func (f *outageWindowsFake) BeatControlPlane(_ context.Context, gapOver time.Duration) (*store.OutageWindow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.beats++
-	return nil, f.beatErr
+	if f.beatErr != nil {
+		return nil, f.beatErr
+	}
+	now := time.Now()
+	var w *store.OutageWindow
+	if !f.lastBeat.IsZero() && now.Sub(f.lastBeat) > gapOver {
+		f.windows++
+		w = &store.OutageWindow{Kind: store.OutageKindControlPlane, StartedAt: f.lastBeat, EndedAt: &now}
+	}
+	f.lastBeat = now
+	return w, nil
 }
 
 func (f *outageWindowsFake) OpenRunnerLinkWindow(context.Context, uuid.UUID, string, time.Duration) (bool, error) {
@@ -51,7 +68,35 @@ func (f *outageWindowsFake) CloseRunnerLinkWindow(context.Context, uuid.UUID) er
 	return f.closeErr
 }
 
-func (f *outageWindowsFake) HealRunnerLinkWindows(context.Context) (int, error) { return 0, nil }
+func (f *outageWindowsFake) HealRunnerLinkWindows(ctx context.Context) (int, error) {
+	f.mu.Lock()
+	f.heals++
+	f.healing++
+	f.maxHeal = max(f.maxHeal, f.healing)
+	d := f.healDelay
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.healing--
+		f.mu.Unlock()
+	}()
+	if d == 0 {
+		return 0, nil
+	}
+	select {
+	case <-time.After(d):
+		return 0, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+// counts answers beats, recorded windows, heals begun and the most heals at once.
+func (f *outageWindowsFake) counts() (beats, windows, heals, maxHeal int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.beats, f.windows, f.heals, f.maxHeal
+}
 
 func (f *outageWindowsFake) OpenServerOutageWindow(context.Context, time.Duration, map[string]any) error {
 	return nil
@@ -150,6 +195,55 @@ func TestRunCPHeartbeat_LogsOnceWhileFailing(t *testing.T) {
 		synctest.Wait()
 		if warned := strings.Count(logs.String(), failed); warned != 2 {
 			t.Fatalf("warnings after a success and a new failure = %d, want 2", warned)
+		}
+		cancel()
+		<-done
+	})
+}
+
+// A heal slower than the beat interval delays no beat, so a healthy replica records no outage of its own; heals run
+// one at a time, the next after the first beat that follows the last one's end.
+func TestRunCPHeartbeat_SlowUpkeepDelaysNoBeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ow := &outageWindowsFake{healDelay: 25 * time.Second}
+		srv := &Server{cfg: Config{Store: outageWindowsStore{outageWindowsFake: ow}}}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { srv.runCPHeartbeat(ctx); close(done) }()
+		time.Sleep(6*cpHeartbeatEvery + time.Second) // beats at 0 to 60 s; heals begin at 0 and 30 s, and at 60 s
+		synctest.Wait()
+		beats, windows, heals, maxHeal := ow.counts()
+		if beats != 7 || windows != 0 || heals != 3 || maxHeal != 1 {
+			t.Fatalf("beats %d, windows %d, heals %d, most at once %d; want 7, 0, 3 and 1", beats, windows, heals, maxHeal)
+		}
+		cancel()
+		<-done
+	})
+}
+
+// A real gap is still an outage: beats that fail for 40 s and then succeed record one window, and no upkeep runs
+// while the beat fails.
+func TestRunCPHeartbeat_GenuineOutageStillRecorded(t *testing.T) {
+	logs := captureSlog(t)
+	synctest.Test(t, func(t *testing.T) {
+		ow := &outageWindowsFake{}
+		srv := &Server{cfg: Config{Store: outageWindowsStore{outageWindowsFake: ow}}}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { srv.runCPHeartbeat(ctx); close(done) }()
+		synctest.Wait() // the beat and heal at 0 s
+		ow.failBeats(errors.New("database unreachable"))
+		time.Sleep(4*cpHeartbeatEvery + time.Second) // beats at 10 to 40 s fail
+		synctest.Wait()
+		ow.failBeats(nil)
+		time.Sleep(cpHeartbeatEvery) // the beat at 50 s succeeds after a 50 s gap
+		synctest.Wait()
+		beats, windows, heals, _ := ow.counts()
+		if beats != 6 || windows != 1 || heals != 2 {
+			t.Fatalf("beats %d, windows %d, heals %d; want 6, 1 and 2", beats, windows, heals)
+		}
+		if !strings.Contains(logs.String(), "recorded a control-plane outage window") {
+			t.Fatal("the recorded window was not logged")
 		}
 		cancel()
 		<-done
