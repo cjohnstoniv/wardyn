@@ -229,12 +229,13 @@ func TestDispatchConfigLoadsOnPreviousProxy(t *testing.T) {
 			took: injectsHost("api.openai.com"),
 		},
 		{
-			// A custom endpoint without alias_hosts writes none of the keys an aliased one needs.
-			name: "custom_endpoint without alias hosts",
+			// A custom endpoint with only settings the previous release already honours (no deployments, no alias_hosts): its refusals name the
+			// configured gateway, so the config carries no provider_names key (see runner.ProviderNamesFor).
+			name: "custom_endpoint with only pre-existing settings",
 			setup: func(t *testing.T, srv *Server) {
-				p := endpointProvider()
-				p.UID = "uid-skew-endpoint"
-				srv.cfg.Secrets = skewOwnerSecret(t, providerSecretName(p.UID, providerKeyPart), []byte("gw-key"))
+				p := types.ModelProvider{ID: "corp", Name: "Corp gateway", UID: "uid-skew-custom", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gateway.corp.example/inference",
+					Harnesses: []types.ProviderHarness{{Harness: "claude-code", Path: "/anthropic"}}}
+				srv.cfg.Secrets = skewOwnerSecret(t, providerSecretName(p.UID, providerKeyPart), []byte("sk-custom-test"))
 				seedSiteConfig(t, srv, types.SiteConfig{ModelProviders: providerBlock(p)})
 			},
 			body: claude,
@@ -330,6 +331,9 @@ func TestDispatchConfigLoadsOnPreviousProxy(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(spec.RunID, spec.ProxyConfig, runner.ProxyListenPort)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), `"provider_names"`) {
+				t.Fatalf("the %s run's config carries provider_names without provider_deployments:\n%s", tc.name, raw)
 			}
 			if k := refusedByPreviousProxy(t, raw); k != "" {
 				t.Fatalf("the %s proxy refuses key %q, so every %s run fails at sidecar start on an operator who "+

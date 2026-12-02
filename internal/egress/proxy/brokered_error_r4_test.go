@@ -59,7 +59,7 @@ func TestSharedGatewayAnswersInEachRoutesShape(t *testing.T) {
 			rec := httptest.NewRecorder()
 			p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, rt.prefix+"v1/x", nil))
 			v := decodeSDK(t, rt.shape, rec)
-			if rec.Code != http.StatusForbidden || !strings.HasPrefix(v.message, "wardyn: egress_denied: "+rt.vendor+" (via the configured gateway)") ||
+			if rec.Code != http.StatusForbidden || !strings.HasPrefix(v.message, "wardyn: egress_denied: the configured model gateway") ||
 				strings.Contains(rec.Body.String(), sharedGatewayHost) || rec.Header().Get("X-Wardyn-Host") != rt.vendor {
 				t.Errorf("status %d X-Wardyn-Host %q body %q", rec.Code, rec.Header().Get("X-Wardyn-Host"), rec.Body.String())
 			}
@@ -69,7 +69,7 @@ func TestSharedGatewayAnswersInEachRoutesShape(t *testing.T) {
 			rec := httptest.NewRecorder()
 			p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, rt.prefix+"v1/x", strings.NewReader("{}")))
 			v := decodeSDK(t, rt.shape, rec)
-			if rec.Code != http.StatusBadGateway || !strings.HasPrefix(v.message, "wardyn: upstream_error: "+rt.vendor+" (via the configured gateway)") ||
+			if rec.Code != http.StatusBadGateway || !strings.HasPrefix(v.message, "wardyn: upstream_error: the configured model gateway") ||
 				strings.Contains(rec.Body.String(), sharedGatewayHost) {
 				t.Errorf("status %d body %q", rec.Code, rec.Body.String())
 			}

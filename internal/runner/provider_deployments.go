@@ -35,6 +35,18 @@ func ProviderDeploymentsOf(in map[string]proxy.ProviderDeploymentsConfig) map[st
 	return out
 }
 
+// ProviderNamesFor is the provider names a run's proxy config may carry: those of a run that already maps
+// deployments, and none otherwise. provider_names only changes a refusal's wording, so it is sent only with a field
+// that already needs a proxy of this schema (provider_deployments): wardynd and the proxy image are upgraded
+// apart, and a proxy image from before the key refuses a config that has it. Without it a refusal names the
+// configured gateway, not the provider. Dispatch and every rebuild of a stored config apply it.
+func ProviderNamesFor(names map[string]string, deployments map[string]ProviderDeployments) map[string]string {
+	if len(deployments) == 0 {
+		return nil
+	}
+	return names
+}
+
 // proxyProviderDeployments is the proxy's form of ProxyConfig's deployments; nil when there are none.
 func proxyProviderDeployments(in map[string]ProviderDeployments) map[string]proxy.ProviderDeploymentsConfig {
 	if len(in) == 0 {

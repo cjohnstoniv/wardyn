@@ -101,7 +101,7 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - It fails closed the same way. These are refused: a body with no readable `model`; an encoded or over-limit body; a batch or upload; any other request on that address that is not a read. An operation the provider does not declare in `deployment_routes` is refused too.
 - A refusal is a `403` or `400` in the route's provider error shape, with a `brokered:provider-models` decision row.
 - A body the proxy has no room to hold at that moment is a `502` with a `brokered:llm` row instead, as under `allowed_models`.
-- The refusal names the provider as `model provider "<name>"`, its name in Settings → Model providers, and carries the name in the `X-Wardyn-Provider` header. The gateway's address is never shown. A provider with no gateway is named by its host.
+- A run whose providers map deployments names the provider in a refusal, as `model provider "<name>"`, and sets the `X-Wardyn-Provider` header. Any other run's refusal on a configured gateway says `the configured model gateway`, so an older proxy image still loads its config. The address is never shown.
 - The context window is shown to people only. The Claude Code and Codex CLI images read no context-window setting from Wardyn.
 
 ## More paths on the same host
@@ -169,6 +169,7 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - A known model route (chat, completions, responses, messages) whose path names one deployment (`deployments/{id}` or `engines/{id}`) is a call to that deployment's model. With a map, every deployment a path names must be mapped; map a deployment named like a model to itself.
 - The deployment's model must be on the run's `allowed_models` list when one is set, and on `models`. A body may leave `model` out; if it has one, it must be a non-empty string on both lists too. The body must be a JSON object, an encoded body is refused, and a rerouting key in it is refused.
 - These are refused: an id the provider does not map; a path that names two deployments; a path two routes match. A path spelled with a percent escape, and a body `model` that is empty or not a string, are refused too.
+- On a route you declare, a query that names `deployment`, `deployments`, `engine`, `model` or `model_id`, in any case, is refused; other parameters, such as `api-version`, pass.
 - Before downgrading Wardyn, drain the runs of providers that map deployments and remove their `deployments` or disable them: an older server reads a deployment id as a model name.
 - A passing call is metered like any model call, with no `inference_paths` entry needed. A declared route's answer is read in the route's `shape`; a known route's by its own dialect. The usage row's request model is the deployment's model.
 - A route's path is the full path on the gateway, `base_url`'s path included, as in `inference_paths`. `{id}` is one segment bound to `deployments`. `{name}` in `inference_paths` matches any segment. A deployment route may not match the same paths as an `inference_paths` entry: declare it once, here.
