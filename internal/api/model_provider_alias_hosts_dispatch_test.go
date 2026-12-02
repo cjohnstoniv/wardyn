@@ -64,7 +64,7 @@ func wantProviderWithheld(t *testing.T, inj []runner.InjectionGrant, mitm []stri
 // The base host is bound and the alias is not, through a ceiling deny the provider lane's allowlist cannot
 // outlive: the grant goes, and is named by its base host.
 func TestDispatch_UnboundAliasWithholdsTheGrant(t *testing.T) {
-	inj, mitm, audit, run := ceilingPhase(t, []string{adGW, adAlias, "open.example"}, dispatchCeiling{resolved: true, deny: []string{adAlias}}, nil, nil, aliasGrant())
+	inj, mitm, audit, run := ceilingPhase(t, []string{adGW, adAlias, "open.example"}, dispatchCeiling{resolved: true, deny: []string{adAlias}, profile: "unit"}, nil, nil, aliasGrant()) // a deny always comes with its profile, which the row names
 	wantProviderWithheld(t, inj, mitm)
 	if ev := findAudit(audit.snapshot(), run.ID, "run.ceiling.reassert", "success"); ev == nil || !strings.Contains(string(ev.Data), `"dropped_injection_hosts":["`+adGW+`"]`) {
 		t.Errorf("run.ceiling.reassert = %v, want the grant named by its base host", ev)
@@ -104,7 +104,7 @@ func TestAliasHosts_DeniesStillHold(t *testing.T) {
 	scope, _ := json.Marshal(map[string]any{"host": adGW, "header": "Authorization", "format": "Bearer %s", "secret_name": grant.Rule.SecretName,
 		"port": 443, "require_tls": true, "alias_hosts": []string{adAlias}})
 	row := types.CredentialGrant{ID: grant.GrantID, Spec: types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope}}
-	pairing, _ := json.Marshal(map[string]any{"host": adGW, "secret_name": grant.Rule.SecretName})
+	pairing, _ := json.Marshal(map[string]any{"host": adGW, "secret_name": grant.Rule.SecretName, "require_tls": true}) // the pairing names the grant's TLS-only bit too
 	for name, layer := range map[string]sealLayer{
 		"pairing":   {withheldGrants: []types.GrantSpec{{Kind: types.GrantAPIKey, Scope: pairing}}},
 		"scopeless": {withheldGrants: []types.GrantSpec{{Kind: types.GrantAPIKey}}},
