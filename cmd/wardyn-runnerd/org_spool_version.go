@@ -30,6 +30,8 @@ func (o *orgSpoolVersion) Set(v int) {
 func (o *orgSpoolVersion) Get() int { return max(int(o.v.Load()), 1) }
 
 // connectHook is RunnerHooks.SpoolVersion: it records the version an AUTH_OK named and tells the replay (set).
+//
+//lint:ignore U1000 used by the docker build (production_docker.go)
 func (o *orgSpoolVersion) connectHook(set func(int)) func(int) {
 	return func(v int) {
 		o.Set(v)
