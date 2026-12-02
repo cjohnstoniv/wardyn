@@ -11,6 +11,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -92,8 +94,9 @@ func secret43() string {
 }
 
 // startFakeControlPlane builds the recorder and starts it in the proxy's own network namespace, as soon as the
-// run's proxy exists, so it answers on the proxy's 127.0.0.1:8080. It returns a reader of what it recorded.
-func startFakeControlPlane(t *testing.T, cli *dockerclient.Client, runID uuid.UUID) func() []recordedCall {
+// run's proxy is running, so it answers on the proxy's 127.0.0.1:8080. It returns a reader of what it recorded and
+// a reader of why the control plane could not be started, which is nil while it is starting or once it has started.
+func startFakeControlPlane(t *testing.T, cli *dockerclient.Client, runID uuid.UUID) (func() []recordedCall, func() error) {
 	t.Helper()
 	src := t.TempDir()
 	for name, body := range map[string]string{"main.go": fakeControlPlane, "go.mod": "module fakecp\n\ngo 1.22\n"} {
@@ -116,33 +119,59 @@ func startFakeControlPlane(t *testing.T, cli *dockerclient.Client, runID uuid.UU
 	t.Cleanup(func() {
 		_, _ = cli.ContainerRemove(context.Background(), name, dockerclient.ContainerRemoveOptions{Force: true})
 	})
+	// The worker runs under its own context, cancelled and joined by the first cleanup to run (the last one
+	// registered), so it never outlives the test, the helper container's removal or the temp dirs it mounts. It
+	// reports through cpErr, which the test reads while it is live, never through t.
+	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	done := make(chan struct{})
+	var workerErr error
 	go func() {
-		ctx := context.Background()
-		var last error
+		defer close(done)
+		last := errors.New("the run's proxy never reached running")
 		// Join the proxy only once it is Running: a proxy that was created but is about to be removed and created
-		// again (the driver does that when it cannot give the proxy its MAC address) has no namespace to join, so a
-		// join that fails is removed and tried again against whatever proxy is there next.
-		for deadline := time.Now().Add(5 * time.Minute); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			insp, err := cli.ContainerInspect(ctx, proxy, dockerclient.ContainerInspectOptions{})
-			if err != nil || insp.Container.State == nil || !insp.Container.State.Running {
+		// again (the driver does that when it cannot give the proxy its MAC address) has no namespace to join, so
+		// every failure here, including a proxy that vanishes between the inspect and the create, is tried again
+		// against whatever proxy is there next, until the deadline.
+		for ; wctx.Err() == nil; time.Sleep(100 * time.Millisecond) {
+			insp, err := cli.ContainerInspect(wctx, proxy, dockerclient.ContainerInspectOptions{})
+			if err != nil {
+				last = fmt.Errorf("inspect the proxy: %w", err)
 				continue
 			}
-			c, err := cli.ContainerCreate(ctx, dockerclient.ContainerCreateOptions{Name: name,
+			if insp.Container.State == nil || !insp.Container.State.Running {
+				continue
+			}
+			c, err := cli.ContainerCreate(wctx, dockerclient.ContainerCreateOptions{Name: name,
 				Config: &container.Config{Image: "busybox:latest", Cmd: []string{"/cp/cp"}},
 				HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode("container:" + proxy),
 					Mounts: []mount.Mount{{Type: mount.TypeBind, Source: bin, Target: "/cp", ReadOnly: true}, {Type: mount.TypeBind, Source: rec, Target: "/rec"}}}})
 			if err != nil {
-				t.Errorf("create the fake control plane: %v", err)
+				last = fmt.Errorf("create the fake control plane: %w", err)
+				continue
+			}
+			if _, err = cli.ContainerStart(wctx, c.ID, dockerclient.ContainerStartOptions{}); err == nil {
 				return
 			}
-			if _, last = cli.ContainerStart(ctx, c.ID, dockerclient.ContainerStartOptions{}); last == nil {
-				return
-			}
-			_, _ = cli.ContainerRemove(ctx, c.ID, dockerclient.ContainerRemoveOptions{Force: true})
+			last = fmt.Errorf("start the fake control plane: %w", err)
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(wctx), 30*time.Second)
+			_, _ = cli.ContainerRemove(rctx, c.ID, dockerclient.ContainerRemoveOptions{Force: true})
+			rcancel()
 		}
-		t.Errorf("start the fake control plane: %v", last)
+		workerErr = last
 	}()
-	return func() []recordedCall {
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	cpErr := func() error {
+		select {
+		case <-done:
+			return workerErr
+		default:
+			return nil
+		}
+	}
+	calls := func() []recordedCall {
 		b, _ := os.ReadFile(filepath.Join(rec, "log"))
 		var out []recordedCall
 		for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
@@ -153,6 +182,7 @@ func startFakeControlPlane(t *testing.T, cli *dockerclient.Client, runID uuid.UU
 		}
 		return out
 	}
+	return calls, cpErr
 }
 
 func hasCall(calls []recordedCall, path, bodyHas string) bool {
@@ -212,14 +242,17 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 			ProxyConfig: runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "http://127.0.0.1:8080", GuestSensorToken: sensorSecret(sensor), GuestSensorProxyKey: sensorSecret(sensor),
 				Policy: types.RunPolicySpec{FirstUseApproval: types.FirstUseAlwaysDeny, MinConfinementClass: types.CC1}},
 			Resources: runner.Resources{CPUMillis: 2000, MemoryMiB: 2048}}
-		calls := startFakeControlPlane(t, cli, spec.RunID)
+		calls, cpErr := startFakeControlPlane(t, cli, spec.RunID)
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		began := time.Now()
 		sb, err := d.CreateSandbox(cctx, spec)
 		booted := time.Since(began)
 		if err != nil {
-			t.Fatalf("create: %v", err)
+			t.Fatalf("create: %v (fake control plane: %v)", err, cpErr())
+		}
+		if err := cpErr(); err != nil {
+			t.Fatalf("the fake control plane did not start: %v", err)
 		}
 		t.Cleanup(func() { _ = d.KillSandbox(context.Background(), sb.Ref) })
 		return d, sb, spec.RunID, calls, booted
