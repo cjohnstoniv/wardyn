@@ -1992,7 +1992,7 @@ func TestSSHAuditAuthFailure_KeyMapIsCapped(t *testing.T) {
 	}
 }
 
-// FUG-L750 N4: the gateway probes an established connection, and closes one whose client makes no progress for
+// The gateway probes an established connection, and closes one whose client makes no progress for
 // three intervals, so a dead SSH shell frees the attach slot it holds; a client that answers is left alone.
 func TestSSHGateway_ClosesAConnectionThatStopsAnswering(t *testing.T) {
 	st, run, principal := sshOwnedRunningRun(t)
