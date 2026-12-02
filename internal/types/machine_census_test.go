@@ -76,6 +76,7 @@ var isVMCensus = map[string]censusSite{
 	"api/via_org.go:handleViaOrg":                               {1, isVMAnyVM, "the relay mark counts for any VM guest's flow"},
 	"api/workspace_run.go:takeRecordCapture":                    {1, isVMAnyVM, "the host eBPF sensor is blind inside any VM guest, a Windows one too, so the recorded capture says so"},
 	"runner/docker/driver_network.go:runNetworkAndProxy":        {1, isVMAnyVM, "a VM's proxy serves the guest's relay"},
+	"runner/docker/naming.go:labelClass":                        {1, isVMAnyVM, "every VM path is enforced at CC3, a Windows VM too, so its objects are labelled CC3"},
 	"runner/remote/substrate.go:CreateSandbox":                  {2, isVMAnyVM, "a VM spec goes through the runner's VM caps check and is remembered as a VM"},
 	"runner/runneragent/dispatch.go:create":                     {1, isVMAnyVM, "create_vm starts any VM kind"},
 }
@@ -328,7 +329,7 @@ func selectorCall(n ast.Node, names ...string) bool {
 // a guest-agent feature that a Windows run is refused before it reaches.
 func TestIsVMCensus(t *testing.T) {
 	got := censusScan(t, []string{"../api", "../runner"}, nil, func(n ast.Node) bool { return selectorCall(n, "IsVM") })
-	censusCompare(t, "IsVM", got, isVMCensus, 37)
+	censusCompare(t, "IsVM", got, isVMCensus, 38)
 }
 
 // Every kind test outside the .IsVM() census is classified for windows_vm.
