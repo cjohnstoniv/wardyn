@@ -120,9 +120,10 @@ var policyPreviewGateExceptions = map[string]string{
 	"runFitSpec":                 "preview does not resolve a dispatch fit request",
 	"imageAdmission":             "preview reads no registry; it reports image_admission \"checked at launch\" (imageAdmissionPreview) instead",
 	"imageAdmissionOf":           "preview reads no registry; it reports image_admission \"checked at launch\" (imageAdmissionPreview) instead",
+	"runInputsRefusal":           "preview judges a policy, not a launch: it reads no person's uploaded inputs, and a run's inputs have no bearing on what the policy allows; create and preflight refuse them",
 }
 
-const policyPreviewGateExceptionsMax = 13 // 13: the extra-containers admission step calls imageAdmissionOf directly; the preview reads no registry, as for imageAdmission.
+const policyPreviewGateExceptionsMax = 14 // 14: run inputs are read at create and preflight only (the preview reads no uploads); 13: the extra-containers admission step calls imageAdmissionOf directly; the preview reads no registry, as for imageAdmission.
 
 // wantRunFoldSteps pins runFoldSteps: every step, in order, with the doors it
 // runs at. A lane adding a gate adds its step here in the same commit; a step
