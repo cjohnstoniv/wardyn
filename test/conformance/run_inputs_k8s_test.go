@@ -93,8 +93,11 @@ func testRunInputsStaged(t *testing.T, r runner.Runner, inputsImage string) {
 		Resources:   runner.Resources{CPUMillis: 250, MemoryMiB: 256},
 		InputBytes:  conformance.RunInputSize,
 	}
-	cp := conformance.NewRunInputsControlPlane(t, spec.RunID)
-	spec.ProxyConfig.ControlPlaneURL, spec.ProxyConfig.RunToken, spec.ProxyConfig.RunInputs = cp.URL(inputsHostForPods(t)), cp.Token, true
+	// A proxy takes plain http:// only to loopback, so the fixture serves TLS, with a certificate for the host address the
+	// pods reach and the CA pinned in the proxy's config.
+	cp := conformance.NewRunInputsControlPlane(t, spec.RunID, inputsHostForPods(t))
+	spec.ProxyConfig.ControlPlaneURL, spec.ProxyConfig.ControlPlaneCAPEM = cp.URL(), cp.CAPEM
+	spec.ProxyConfig.RunToken, spec.ProxyConfig.RunInputs = cp.Token, true
 	sb, err := r.CreateSandbox(ctx, spec)
 	if err != nil {
 		t.Fatalf("CreateSandbox with inputs: %v", err)
@@ -112,8 +115,12 @@ func testRunInputsStaged(t *testing.T, r runner.Runner, inputsImage string) {
 	if manifests, bodies := cp.Served(); manifests != 1 || bodies != 1 {
 		t.Errorf("the control plane served %d manifests and %d bodies, want one of each", manifests, bodies)
 	}
-	if code, out := keepExec(ctx, t, r, sb.Ref, conformance.RunInputsVerifyScript(cp)); code != 0 {
-		t.Fatalf("the staged files seen from the task: exit %d %q; want 0 (21 dir mode, 22 file mode, 23 size, 24 digest, 25 tmpfs, 26 manifest mode, 27 listing)", code, out)
+	// The task's own exec: its container mounts what the main container does, so it reads what staging wrote.
+	if _, err := r.Exec(ctx, sb.Ref, []string{"sh", "-c", conformance.RunInputsVerifyScript(cp)}); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if code, err := r.Wait(ctx, sb.Ref); err != nil || code != 0 {
+		t.Fatalf("the staged files seen from the task: exit %d, %v; want 0 (21 dir mode, 22 file mode, 23 size, 24 digest, 25 tmpfs, 26 manifest mode, 27 listing)", code, err)
 	}
 }
 

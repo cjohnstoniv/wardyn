@@ -116,8 +116,11 @@ func TestRunInputsDockerThroughRemote(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		spec := inputsSpec(agent)
-		cp := conformance.NewRunInputsControlPlane(t, spec.RunID)
-		spec.ProxyConfig.ControlPlaneURL, spec.ProxyConfig.RunToken, spec.ProxyConfig.RunInputs = cp.URL("host.docker.internal"), cp.Token, true
+		// The sidecar maps host.docker.internal to the Docker host's gateway (driver_proxy_revive.go), and a proxy takes
+		// plain http:// only to loopback, so the fixture serves TLS for that name and the proxy pins its CA.
+		cp := conformance.NewRunInputsControlPlane(t, spec.RunID, "host.docker.internal")
+		spec.ProxyConfig.ControlPlaneURL, spec.ProxyConfig.ControlPlaneCAPEM = cp.URL(), cp.CAPEM
+		spec.ProxyConfig.RunToken, spec.ProxyConfig.RunInputs = cp.Token, true
 		sb, err := r.CreateSandbox(ctx, spec)
 		if err != nil {
 			t.Fatalf("create: %v", err)
