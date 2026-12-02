@@ -406,6 +406,7 @@ func run() error {
 		return err
 	}
 	holder := sweeperHolder()
+	bootSinkResource(rootCtx, *f.auditSinks, holder, maskedRec)
 	leader := db.NewSweeperLeader(pool, holder)
 	ticks := sweephealth.New(db.NewSweepTicks(pool), holder, nil)
 	health := storehealth.New(time.Now, orZero(f.outage.lapseRecoveryGrace))

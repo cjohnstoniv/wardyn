@@ -37,6 +37,8 @@ type otlpLogRecord struct {
 	// omitted otherwise, and for a row with no run.
 	TraceID string `json:"traceId,omitempty"`
 	SpanID  string `json:"spanId,omitempty"`
+	// Flags is w3cSampled on a record that carries its span's ids, and absent otherwise.
+	Flags uint32 `json:"flags,omitempty"`
 }
 
 type otlpScopeLogs struct {
@@ -142,31 +144,21 @@ func logRecord(ev types.AuditEvent, withTraceIDs bool) otlpLogRecord {
 	if withTraceIDs {
 		if ids, ok := idsFor(ev); ok {
 			rec.TraceID, rec.SpanID = ids.trace, ids.span
+			rec.Flags = w3cSampled
 		}
 	}
 	return rec
 }
 
-// resourceAttrs is the resource both requests carry: service.name=wardynd, plus
-// service.instance.id when WARDYN_AUDIT_SOURCE is set, as the other sinks stamp it.
-func resourceAttrs() []otlpAttr {
-	attrs := []otlpAttr{{"service.name", otlpValue{"wardynd"}}}
-	if Source != "" {
-		attrs = append(attrs, otlpAttr{"service.instance.id", otlpValue{Source}})
-	}
-	return attrs
-}
-
 // encodeOTLPLogs serialises batch as one ExportLogsServiceRequest: a single
-// resource (service.name=wardynd, plus service.instance.id when
-// WARDYN_AUDIT_SOURCE is set, as the other sinks stamp it) and one scope.
-func encodeOTLPLogs(batch []types.AuditEvent, withTraceIDs bool) ([]byte, error) {
+// resource (OTLPConfig.resource) and one scope.
+func encodeOTLPLogs(batch []types.AuditEvent, withTraceIDs bool, resource []otlpAttr) ([]byte, error) {
 	records := make([]otlpLogRecord, len(batch))
 	for i := range batch {
 		records[i] = logRecord(batch[i], withTraceIDs)
 	}
 	var rl otlpResourceLogs
-	rl.Resource.Attributes = resourceAttrs()
+	rl.Resource.Attributes = resource
 	var scope otlpScopeLogs
 	scope.Scope.Name = "wardynd"
 	scope.LogRecords = records

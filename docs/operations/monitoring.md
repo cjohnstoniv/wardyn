@@ -125,6 +125,27 @@ processors:
 - A row whose run's trace id could not be read at that moment keeps its log record, with no trace or span id, and gets no span; it is never placed in the caller's trace.
 - Runs on local runners get no call spans in this release.
 
+### Resource, trace ids and samplers
+
+- The `otlp` sink's resource is `service.name` (the sink's `service_name`, default `wardynd`), `service.instance.id` (`WARDYN_AUDIT_SOURCE`, when set), then the sink's `resource_attributes`. Logs and spans carry the same one. The scope is always `wardynd`, so match Wardyn's own data by scope when the service name varies.
+- A traced run's own spans that Wardyn relays keep the app's resource, never the sink's. The app sets its own with `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`; a component's `OTEL_RESOURCE_ATTRIBUTES` members reach the run. To mark both alike, use a Collector `resource` processor with `action: upsert` on the pipeline that receives Wardyn's export.
+- A traced run's trace id is the one Wardyn made at create, 16 random bytes. The sandbox gets it in `TRACEPARENT` with flags `01`.
+- Any other run's trace id comes from the row and is sent nowhere else. It is the trace id of a correlation id that is a valid `traceparent`. Otherwise it is the first 16 bytes of SHA-256 of the correlation id, and otherwise the run id, a random UUID.
+- Each span the sink builds from an audit row carries `flags` `1`, the W3C sampled bit, and so does each log record that carries that span's ids.
+- A record with no ids gets no flag: spans off, a row with no run, or a row whose run's trace could not be read at that moment. A relayed app span keeps its own flags, and a caller's `traceparent` flags are not copied.
+- The sampled bit says Wardyn recorded the data: Wardyn does not sample its own spans, and every run-scoped row is sent. It is not a promise that your collector keeps anything. Retention is your collector's policy.
+- No head sampler sees a derived trace id: no `traceparent` or `TRACEPARENT` carries one.
+- A caller's `traceparent` with flags `00` (the caller did not sample) still sets the trace id and parent of an untraced run's spans, and those spans still carry `1`. A traced run only links to the caller's trace, so the caller's flags change nothing there.
+- The Collector's `probabilistic_sampler` decides each record by its trace id (or `tracestate`), not by the flag.
+- A run's spans and its log records share one trace id, but they are kept together only when one processor with the same settings decides them. Separate logs and traces pipelines, different settings, or a `sampling.priority` override can keep one and drop another. Two runs with the same non-`traceparent` correlation id share one trace id.
+- A log record with no trace id gives `probabilistic_sampler` nothing to sample by, and the processor refuses it by default (`fail_closed`). For a run's records, `attribute_source: record` with `from_attribute: wardyn.run_id` gives it one. A row with no run has no `wardyn.run_id` either: send those records through a pipeline without the sampler, or set `fail_closed: false` there.
+- In `tail_sampling` a trace is one decision. An unconditional `trace_flags` policy keeps every trace that contains a Wardyn span, whatever its other policies say, unless a `drop` policy matches. That includes an untraced run correlated with a caller's `traceparent`: it shares the caller's trace, so the caller's other services' spans are kept with it, even when the caller sent `00`.
+- To sample Wardyn's traces down, a `string_attribute` + `probabilistic` `and` policy added beside an unconditional `trace_flags` policy does not help: the `trace_flags` policy still keeps those traces.
+- Replace or scope the unconditional policy instead. For example, keep `trace_flags` only inside an `and` with a `string_attribute` on the services that should keep it, and add an `and` of `string_attribute` on your `service_name` with `probabilistic` for Wardyn.
+- Scoping changes other services too. A mixed trace that holds Wardyn's spans and another service's is kept when any policy keeps it, so a caller-correlated trace follows the most generous policy that matches any of its spans. Test the policy set against the processor's decision flow before you rely on it.
+- A `string_attribute` policy matches resource and span attributes. It selects data; it does not prove who sent it.
+- Before 0.11.0-rc.11 no span carried the flag. `trace_flags` then never kept a trace that held only Wardyn's spans, while a run correlated with a caller's sampled `traceparent` shared the caller's trace and was kept through the caller's own spans.
+
 ## OpenTelemetry metrics
 
 - An `otlp_metrics` block in `WARDYN_AUDIT_SINKS` makes each wardynd replica POST its `/metrics` body to `<endpoint>/v1/metrics` as OTLP/HTTP JSON every `interval` (default `60s`, at least `1s`). Off by default. Setup is in [ENV.md](../ENV.md#opentelemetry-metrics-otlp_metrics).

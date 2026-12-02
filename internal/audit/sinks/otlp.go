@@ -36,6 +36,12 @@ type OTLPConfig struct {
 	// as written, so a secret in one travels in cleartext over an http:// endpoint;
 	// put a credential in BearerToken, which refuses http://.
 	Headers map[string]string `json:"headers,omitempty"`
+	// ServiceName is the resource's service.name on every logs and traces request (default "wardynd"). An empty
+	// value means the default.
+	ServiceName string `json:"service_name,omitempty"`
+	// ResourceAttributes are extra string resource attributes on every logs and traces request, for example
+	// deployment.environment.name. service.name, service.instance.id and wardyn.* keys are refused (validateResource).
+	ResourceAttributes map[string]string `json:"resource_attributes,omitempty"`
 	// BatchSize is the maximum number of log records per POST (default 100).
 	BatchSize int `json:"batch_size,omitempty"`
 	// FlushInterval is how long to wait before flushing a partial batch (default 5s).
@@ -109,6 +115,9 @@ func (c OTLPConfig) validate() (target string, interval, base, timeout time.Dura
 	}
 	if c.SandboxTraces && !c.Traces {
 		return "", 0, 0, 0, fmt.Errorf("sinks.otlp: sandbox_traces needs traces: true")
+	}
+	if err := c.validateResource(); err != nil {
+		return "", 0, 0, 0, err
 	}
 	interval, err = time.ParseDuration(c.FlushInterval)
 	if err != nil {
@@ -305,7 +314,8 @@ func (o *OTLPSink) Close() error {
 // deliverWithRetry sends batch as logs and, when traces are on, its run-scoped
 // rows as spans. Each signal is delivered and counted on its own.
 func (o *OTLPSink) deliverWithRetry(ctx context.Context, batch []types.AuditEvent) {
-	body, err := encodeOTLPLogs(batch, o.traces != "")
+	res := o.cfg.resource()
+	body, err := encodeOTLPLogs(batch, o.traces != "", res)
 	if err != nil {
 		o.dropEncode(len(batch), err)
 	} else {
@@ -314,7 +324,7 @@ func (o *OTLPSink) deliverWithRetry(ctx context.Context, batch []types.AuditEven
 	if o.traces == "" {
 		return
 	}
-	spans, n, err := encodeOTLPSpans(batch)
+	spans, n, err := encodeOTLPSpans(batch, res)
 	switch {
 	case err != nil:
 		o.dropEncode(n, err)

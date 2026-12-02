@@ -19,6 +19,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - `hash` is HMAC-SHA256 under a new top-level `redact_key`.
   - The database copy and the hash chain are unchanged, and JSON sink rows say which fields changed.
   - `wardyn_audit_sink_redaction_config` shows each replica's rules, and `audit.sink_redaction.set` records them at each replica start.
+- The `otlp` audit sink takes `service_name` (default `wardynd`) and `resource_attributes` (string to string, for example `deployment.environment.name`). Both set the resource on every log and span it sends, so a shared collector can route and sample each deployment apart. `service.name`, `service.instance.id` and `wardyn.*` keys are refused in `resource_attributes`. A replica that sets either records `audit.sink_resource.set` at start. See [ENV.md](docs/ENV.md#opentelemetry-logs-otlp).
+
+### Changed
+
+- The `otlp` sink marks the spans it builds from audit rows, and the log records that carry their ids, as sampled (W3C trace flag `01`). This records that Wardyn kept them; it is not a retention promise. Where a Collector's `tail_sampling` has an unconditional `trace_flags` policy, that policy now keeps every trace containing a Wardyn span. That includes a run with no `traceparent` correlation id, which it dropped before, and a caller-correlated trace whose incoming `traceparent` was `00`. Relayed app spans keep their own flags. [Monitoring](docs/operations/monitoring.md#resource-trace-ids-and-samplers) says what each sampler sees.
 
 ### Before you upgrade
 - Nothing. Run inputs are off until you set `features.run_inputs.enabled`. Defaults changed: None.
@@ -40,6 +45,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Nothing to do when you add no `redact` block.
 - To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).
 - To roll back to an earlier release, remove the whole sink block of every restricted destination (or pause its ingest) before any older replica starts. Removing only `redact` sends that destination clear rows.
+- Defaults changed: with `"traces": true` on the `otlp` sink, Wardyn's spans and the log records carrying their ids now carry the sampled flag. A collector whose `tail_sampling` has an unconditional `trace_flags` policy keeps every trace containing a Wardyn span, caller-correlated mixed-service traces included. A policy added beside it does not reduce that. To sample Wardyn down, replace or scope the `trace_flags` policy, then sample Wardyn with a `string_attribute` policy on the sink's `service_name` inside an `and` with a `probabilistic` one. Check what the change does to other services' traces. `service_name` and `resource_attributes` change nothing until set.
+- Rollback: an older wardynd refuses a sinks config that has `service_name` or `resource_attributes` (unknown key) and does not boot. Remove both from the `otlp` block before you start an older release. Spans then go back to carrying no flag.
 
 ## [0.11.0] — 2026-12-02
 

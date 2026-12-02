@@ -59,6 +59,8 @@ type upgradeEstate struct {
 	// AWSCLISigV4Lane: the same for an organisation component row that runs the AWS CLI. Both are
 	// judged by dispatch's own awsSigV4Lane, so a lane that keeps its old path counts for neither.
 	BedrockSigV4Lane, AWSCLISigV4Lane bool
+	// OTLPSpans: the otlp audit sink sends spans (traces: true).
+	OTLPSpans bool
 }
 
 // defaultChange is one registry entry.
@@ -221,6 +223,16 @@ var defaultChanges = []defaultChange{
 			return e.BedrockSigV4Lane || e.AWSCLISigV4Lane
 		},
 	},
+	{
+		Release: "0.11.0-rc.11", Name: "otlp_spans_sampled",
+		Changed: "The otlp audit sink marks the spans it builds from audit rows, and the log records carrying their ids, as sampled (W3C trace flag 01). " +
+			"Where a Collector tail_sampling configuration has an unconditional trace_flags policy, it now keeps every trace containing a Wardyn span, " +
+			"including a caller-correlated trace whose incoming traceparent was not sampled; before, no Wardyn span carried the flag.",
+		Old: "Replace or scope the unconditional trace_flags policy, for example to the services that should keep it, and sample Wardyn's traces with a " +
+			"string_attribute policy on the sink's service_name inside an and policy with a probabilistic one. A policy added beside an unconditional " +
+			"trace_flags policy does not reduce what it keeps.",
+		Applies: func(e upgradeEstate) bool { return e.OTLPSpans },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -367,6 +379,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
 		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
+		OTLPSpans: s.cfg.TraceSpans,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.

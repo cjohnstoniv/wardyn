@@ -38,6 +38,8 @@ var auditHostViews = map[string]auditHostView{
 	"drive.write": {allow: []string{"backend", "home_template", "name", "object_scheme", "reclaim", "rehomed",
 		"rehomed_fields", "rehomed_subjects", "size_mib", "team", "writable"}},
 	"drive.member.create": {allow: []string{"backend", "count", "drive", "drive_id", "limit", "size_mib"}},
+	// replica_host: the serving process's host name, which the sink-resource row names beside its process id.
+	"audit.sink_resource.set": {withhold: []string{"replica_host"}},
 	// locator: a local_dir source's path, the reason GET /sources is super-only.
 	"source.write": {allow: []string{"kind", "ref", "writable"}},
 	// target: the scratch database's host:port/database.

@@ -2613,24 +2613,32 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `endpoint` | (required) | collector base URL, `http://` or `https://`. Credentials in the URL are sent in clear over http; use https |
 | `bearer_token` | (unset) | sent as `Authorization: Bearer`; requires an `https://` endpoint, boot fails otherwise |
 | `headers` | (unset) | extra request headers, for example a tenant id; sent as written, so a secret in one travels in cleartext over `http://`. `Authorization`, `Content-Type`, `Content-Length` and `Host` are refused |
+| `service_name` | `wardynd` | the resource's `service.name` on every log and span request: up to 256 bytes of UTF-8, no control characters. Collectors route and sample by it, so give each deployment its own. `otlp_metrics` keeps `wardynd` |
+| `resource_attributes` | (unset) | extra resource attributes, string to string, for example `{"deployment.environment.name": "staging"}`. Up to 32; the rules for a key and a value are below the tables. They are sent in clear: put no secret in one |
 | `batch_size` | `100` | records per POST |
 | `traces` | `false` | also POST one span per run-scoped row to `<endpoint>/v1/traces`, and add the span's `traceId` and `spanId` to the row's log record |
 | `flush_interval`, `buffer_size`, `max_retries`, `retry_base_delay`, `timeout` | as `webhook` | same meaning and limits, including the `15s` timeout cap |
 
 | Record part | Value |
 |---|---|
-| Resource | `service.name=wardynd`; `service.instance.id` is `WARDYN_AUDIT_SOURCE` when set |
+| Resource | `service.name` from `service_name` (default `wardynd`); `service.instance.id` from `WARDYN_AUDIT_SOURCE` when set; then each `resource_attributes` entry, sorted by key. The scope is always `wardynd`. Logs and spans carry the same resource; `redact` does not apply to it |
 | Body | the audit `action` |
 | Severity | `success` is INFO, `denied` is WARN, `failure` is ERROR |
 | Attributes | `wardyn.run_id` (run-scoped rows), `wardyn.actor`, `wardyn.target` (when set), `wardyn.outcome`, `wardyn.correlation_id` (when the row's `data` carries one, at most 128 characters), `wardyn.runner_label.<key>` (each of the row's `runner_labels`: the run's runner's operator labels) |
 
 - Nothing else from the row is sent: not the rest of `data`, `source_ip`, the hashes or the row id. The webhook sink's payload is the ceiling.
 - A traced run's rows carry `trace_id` on their way to every sink, and its spans add the attributes in [monitoring](operations/monitoring.md#call-spans).
+- A `resource_attributes` key is letters, digits, `_` and `-` in `.`-separated segments, starting with a letter, up to 128 bytes. A value is 1 to 256 bytes of UTF-8 with no control characters.
+- `service.name` (use `service_name`), `service.instance.id` (set by `WARDYN_AUDIT_SOURCE`) and keys starting with `wardyn.` are refused, in any case.
+- Invalid UTF-8 or an unpaired `\u` surrogate escape in `service_name`, a key or a value fails boot; it is never replaced. A value that is not a string fails boot. A key given twice keeps its last value.
+- These two fields play the part of `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`. wardynd does not read those variables, so a value a platform puts in the pod's environment does not change what the sink sends.
+- A traced run's own spans relayed through Wardyn (`sandbox_traces`) keep the app's resource; see [monitoring](operations/monitoring.md#resource-trace-ids-and-samplers).
 
 #### OpenTelemetry metrics (`otlp_metrics`)
 
 - Not an audit sink: it sends no audit row. Each wardynd replica POSTs its `/metrics` series as OTLP/HTTP JSON to `<endpoint>/v1/metrics`; see [monitoring](operations/monitoring.md#opentelemetry-metrics).
 - The block is independent of `otlp`: set either one, or both with different endpoints.
+- Its resource keeps `service.name=wardynd`: the `otlp` sink's `service_name` and `resource_attributes` do not apply to it.
 
 | Field | Default | Notes |
 |---|---|---|

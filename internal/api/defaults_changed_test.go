@@ -91,6 +91,7 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{AWSCLISigV4Lane: true},
 			off: upgradeEstate{AWSSSOProxyInject: true, Site: sso},
 		},
+		"otlp_spans_sampled": {on: upgradeEstate{OTLPSpans: true}, off: upgradeEstate{}},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
