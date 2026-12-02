@@ -17,11 +17,11 @@ const StageInputsUnsupportedMsg = "this runner does not support run inputs; upgr
 
 // checkInputBytes refuses a spec that asks for a run-inputs volume on a runner that does not advertise StageInputs:
 // an older runner would drop the field and start the run without the volume.
-func (s *Substrate) checkInputBytes(spec runner.SandboxSpec) error {
+func checkInputBytes(c runnerwire.Caps, spec runner.SandboxSpec) error {
 	if spec.InputBytes == 0 {
 		return nil
 	}
-	if c, ok := s.Caps(); !ok || !c.StageInputs {
+	if !c.StageInputs {
 		return runnerwire.Refuse(StageInputsUnsupportedMsg)
 	}
 	return nil

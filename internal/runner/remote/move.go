@@ -77,9 +77,6 @@ func (s *Substrate) ImportSandbox(ctx context.Context, spec runner.SandboxSpec, 
 			return fail(runner.ErrMoveCreate, err)
 		}
 	}
-	if err := s.moveCalls(); err != nil {
-		return fail(runner.ErrMoveCreate, err)
-	}
 	if err := runner.CheckImportSpec(spec); err != nil {
 		return fail(runner.ErrMoveCreate, err)
 	}
@@ -89,12 +86,19 @@ func (s *Substrate) ImportSandbox(ctx context.Context, spec runner.SandboxSpec, 
 	if err := s.refuseResident(spec.RunID, spec); err != nil {
 		return fail(runner.ErrMoveCreate, err)
 	}
-	if err := s.checkClass(ctx, spec.ConfinementClass); err != nil {
-		return fail(runner.ErrMoveCreate, err)
-	}
-	sess, err := s.pin(ctx)
+	// Judged on the caps of the session it is sent on, as a create is (pinCaps), before any carried file goes.
+	sess, c, err := s.pinCaps(ctx)
 	if err != nil {
 		return fail(runner.ErrMoveCreate, err)
+	}
+	if !c.MoveState {
+		return fail(runner.ErrMoveCreate, errMoveNotOffered)
+	}
+	if err := s.offersClass(c.Support, spec.ConfinementClass); err != nil {
+		return fail(runner.ErrMoveCreate, err)
+	}
+	if judgedSendHook != nil {
+		judgedSendHook()
 	}
 	var res runnerwire.StreamResult
 	if err := sess.Call(ctx, runnerwire.MethodMoveImport, runnerwire.MoveImportArgs{Spec: spec, Set: set, MaxBytes: maxBytes}, &res); err != nil {

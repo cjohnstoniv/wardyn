@@ -91,10 +91,11 @@ type peerCapsRead struct {
 	ok      bool
 }
 
-// holderCaps is the runner's caps as the holder of session route answers them, kept for peerCapsFor. No lock is
-// held across the read, which ends with ctx or after peerLookupTimeout, whichever comes first.
-func (s *Substrate) holderCaps(ctx context.Context, l *Link, route PeerRoute) (runnerwire.Caps, bool) {
-	pt := l.peerTransport()
+// holderCaps is the runner's caps as the holder of session route answers them, kept for peerCapsFor. The read is
+// made only while the holder row still names that session (callSession), so the answer kept for a session is never
+// another's: the door refuses a session it no longer holds, and the holder clears a replaced session's caps. No lock
+// is held across the read, which ends with ctx or after peerLookupTimeout, whichever comes first.
+func (s *Substrate) holderCaps(ctx context.Context, pt *PeerTransport, runnerID uuid.UUID, route PeerRoute) (runnerwire.Caps, bool) {
 	now := pt.now()
 	s.mu.Lock()
 	kept := s.peerCaps
@@ -105,7 +106,7 @@ func (s *Substrate) holderCaps(ctx context.Context, l *Link, route PeerRoute) (r
 	ctx, cancel := context.WithTimeout(ctx, peerLookupTimeout)
 	defer cancel()
 	var res PeerCaps
-	if err := pt.CallHolder(ctx, l.runner, PeerMethodCaps, nil, &res); err != nil {
+	if err := pt.callSession(ctx, runnerID, route.SessionID, PeerMethodCaps, nil, &res); err != nil {
 		return runnerwire.Caps{}, false
 	}
 	s.mu.Lock()

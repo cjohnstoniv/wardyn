@@ -171,8 +171,10 @@ func (s *Substrate) RunnerID() string { return s.id }
 
 // Caps is the caps the attached session's runner process last advertised, if any: a fresh session clears them
 // (attachCaps). While another replica holds the runner's session, by the holder view, it is that replica's answer
-// (door method caps), kept for peerCapsFor per session; a failed read answers none, so capabilities are never
-// guessed. The holder's read ends after peerLookupTimeout, the bound holderCaps already puts on it.
+// (door method caps) for the session the view names, kept for peerCapsFor per session; a failed read, or a session
+// the view still names after it was replaced, answers none, so capabilities are never guessed. The holder's read ends
+// after peerLookupTimeout, the bound holderCaps already puts on it. A create, an import, a revive, or a stop or end
+// at a policy generation does not read it: each is judged on the caps of the session it is sent on (pinCaps).
 func (s *Substrate) Caps() (runnerwire.Caps, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), peerLookupTimeout)
 	defer cancel()
@@ -184,7 +186,7 @@ func (s *Substrate) Caps() (runnerwire.Caps, bool) {
 func (s *Substrate) CapsContext(ctx context.Context) (runnerwire.Caps, bool) {
 	if l, ok := s.t.(*Link); ok && !l.HeldHere() {
 		if route, held := l.holder(); held && route.ReplicaID != l.peerTransport().Self() {
-			return s.holderCaps(ctx, l, route)
+			return s.holderCaps(ctx, l.peerTransport(), l.runner, route)
 		}
 	}
 	s.mu.Lock()
@@ -280,25 +282,18 @@ func (s *Substrate) own(ref string) error {
 }
 
 func (s *Substrate) refCall(ctx context.Context, method, ref string, result any) error {
-	return s.refCallAt(ctx, method, ref, 0, result)
-}
-
-// refCallAt is refCall naming the policy generation the call acts for (0 names none, and the wire omits it).
-// Callers send a generation only to a runner whose caps carry ProxyFence (fenceAware).
-func (s *Substrate) refCallAt(ctx context.Context, method, ref string, gen int, result any) error {
 	if err := s.own(ref); err != nil {
 		return err
 	}
-	return s.call(ctx, method, runnerwire.RefArgs{Ref: ref, PolicyGeneration: gen}, result)
+	return s.call(ctx, method, runnerwire.RefArgs{Ref: ref}, result)
 }
 
-// checkVMCaps refuses a VM spec for a runner whose last caps do not offer that kind. A VM is asked of
+// checkVMCaps refuses a VM spec for a runner whose caps c do not offer that kind. A VM is asked of
 // no runner that has not said it starts VMs of that kind: an older one would refuse create_vm anyway,
 // but this refusal names the reason and makes no call.
-func (s *Substrate) checkVMCaps(spec runner.SandboxSpec) error {
-	c, ok := s.Caps()
+func checkVMCaps(c runnerwire.Caps, spec runner.SandboxSpec) error {
 	if spec.MachineKind.IsMacOSVM() {
-		if !ok || c.MacOSVM == nil {
+		if c.MacOSVM == nil {
 			return runnerwire.Refuse("%s", MacOSVMNotOffered("This runner"))
 		}
 		if len(spec.Mounts) > 0 && !c.MacOSVM.Folders {
@@ -308,12 +303,12 @@ func (s *Substrate) checkVMCaps(spec runner.SandboxSpec) error {
 	}
 	// A Windows VM has its own caps, and nothing to share into the guest (the runner refuses a mount).
 	if spec.MachineKind == types.MachineWindowsVM {
-		if !ok || c.WindowsVM == nil {
+		if c.WindowsVM == nil {
 			return runnerwire.Refuse("this runner does not offer Windows VM sandboxes: it is older than 0.11, or its operator has not turned them on")
 		}
 		return nil
 	}
-	if !ok || c.LinuxVM == nil {
+	if c.LinuxVM == nil {
 		return runnerwire.Refuse("this runner does not offer Linux VM sandboxes: it is older than 0.10, or its operator has not turned them on")
 	}
 	// Nor a VM that carries a folder of a runner that cannot share one into the guest.
@@ -334,28 +329,28 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 			return runner.Sandbox{}, err
 		}
 	}
-	if err := s.checkClass(ctx, spec.ConfinementClass); err != nil {
+	// Every check below reads the caps of the one session the create is sent on.
+	sess, c, err := s.pinCaps(ctx)
+	if err != nil {
 		return runner.Sandbox{}, err
 	}
-	if len(spec.Containers) > 0 {
-		if c, ok := s.Caps(); !ok || !c.Support.ExtraContainers {
-			return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
-		}
+	if err := s.offersClass(c.Support, spec.ConfinementClass); err != nil {
+		return runner.Sandbox{}, err
 	}
-	if spec.GateAgent {
-		if c, ok := s.Caps(); !ok || !c.Support.GatedStart {
-			return runner.Sandbox{}, runner.ErrGatedStartUnsupported
-		}
+	if len(spec.Containers) > 0 && !c.Support.ExtraContainers {
+		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
+	}
+	if spec.GateAgent && !c.Support.GatedStart {
+		return runner.Sandbox{}, runner.ErrGatedStartUnsupported
 	}
 	guestSensorDropped := false
 	if spec.ProxyConfig.GuestSensorToken != "" {
-		caps, _ := s.Caps()
-		guestSensorDropped = dropUnofferedGuestSensor(caps, &spec)
+		guestSensorDropped = dropUnofferedGuestSensor(c, &spec)
 	}
-	if err := s.checkProxySettings(spec.ProxyConfig); err != nil {
+	if err := CheckProxySettings(c, spec.ProxyConfig); err != nil {
 		return runner.Sandbox{}, err
 	}
-	if err := s.checkInputBytes(spec); err != nil {
+	if err := checkInputBytes(c, spec); err != nil {
 		return runner.Sandbox{}, err
 	}
 	args := runnerwire.CreateSandboxArgs{Spec: spec, ExecOutput: spec.ExecOutput != nil}
@@ -367,7 +362,7 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		method = runnerwire.MethodCreateGated
 	}
 	if spec.MachineKind.IsVM() {
-		if err := s.checkVMCaps(spec); err != nil {
+		if err := checkVMCaps(c, spec); err != nil {
 			return runner.Sandbox{}, err
 		}
 		if spec.GateAgent {
@@ -384,8 +379,11 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		}
 		s.mu.Unlock()
 	}
+	if judgedSendHook != nil {
+		judgedSendHook()
+	}
 	var res runnerwire.CreateSandboxResult
-	err := s.call(ctx, method, args, &res, runnerwire.WithEvents(func(ev runnerwire.Event) {
+	err = sess.Call(ctx, method, args, &res, runnerwire.WithEvents(func(ev runnerwire.Event) {
 		var w runnerwire.Waiting
 		if ev.Kind == runnerwire.EventWaiting && json.Unmarshal(ev.Data, &w) == nil {
 			spec.NotifyWaiting(w.Detail)
@@ -432,19 +430,13 @@ func refusedCreate(err error) bool {
 	return errors.As(err, &re) && (re.Code == runnerwire.CodeRefused || re.Code == runnerwire.CodeImageArch)
 }
 
-// checkClass refuses a class the runner did not advertise, before anything is sent.
-func (s *Substrate) checkClass(ctx context.Context, class types.ConfinementClass) error {
-	cs, err := s.Classes(ctx)
-	if err != nil {
-		return err
-	}
+// offersClass refuses a class cs does not advertise.
+func (s *Substrate) offersClass(cs substrate.ClassSupport, class types.ConfinementClass) error {
 	if class == "" {
 		class = types.CC1
 	}
-	for _, c := range cs.Classes {
-		if c == class {
-			return nil
-		}
+	if slices.Contains(cs.Classes, class) {
+		return nil
 	}
 	return fmt.Errorf("remote: %s does not advertise class %q", s.Name(), class)
 }
@@ -482,12 +474,6 @@ func CheckProxySettings(c runnerwire.Caps, pc runner.ProxyConfig) error {
 		}
 	}
 	return nil
-}
-
-// checkProxySettings is CheckProxySettings against this runner's current caps, before anything is sent.
-func (s *Substrate) checkProxySettings(pc runner.ProxyConfig) error {
-	c, _ := s.Caps()
-	return CheckProxySettings(c, pc)
 }
 
 // LocalModelPortError refuses a CreateSandbox whose laptop local model is on a port the person has not
@@ -585,11 +571,11 @@ func (s *Substrate) teardown(ctx context.Context, method string, kind types.Runn
 // not cancel.
 const teardownQueueBound = 5 * time.Second
 
-// teardownAt is teardown naming the policy generation the call acts for. A call queued for an offline runner
-// carries none: the runner replays it as the plain verb.
+// teardownAt is teardown naming the policy generation the call acts for, sent as refCallFenced sends it. A call
+// queued for an offline runner carries none: the runner replays it as the plain verb.
 func (s *Substrate) teardownAt(ctx context.Context, method string, kind types.RunnerActionKind, ref string, gen int) error {
 	var res runnerwire.TeardownResult
-	err := s.refCallAt(ctx, method, ref, gen, &res)
+	err := s.refCallFenced(ctx, method, ref, gen, &res)
 	// A kill or an end is the last this substrate does for the sandbox, so its machine kind goes when the
 	// runner answered it (even with a failure, and a local deadline counts as one), and when it was queued
 	// for the runner to replay on its own side, which never comes back through here. The kind stays only for
@@ -668,13 +654,6 @@ func (s *Substrate) endAt(ctx context.Context, ref string, gen int) error {
 	return s.teardownAt(ctx, runnerwire.MethodEnd, types.RunnerActionEnd, ref, gen)
 }
 
-// fenceAware is whether the runner's last caps carry ProxyFence: it serves fence_proxy and reads the policy
-// generation on stop_proxy, end and replace_proxy. A runner without it is sent the plain verbs.
-func (s *Substrate) fenceAware() bool {
-	c, ok := s.Caps()
-	return ok && c.ProxyFence
-}
-
 // FenceProxy cuts the run's agent off every network it is attached to (runner.ProxyFencer). It is an
 // observation of the runner's state, not an action to replay, so an offline runner answers
 // runner.ErrRunnerOffline and nothing is queued.
@@ -683,19 +662,14 @@ func (s *Substrate) FenceProxy(ctx context.Context, ref string) error {
 }
 
 // StopProxyAt is StopProxy acting for policy generation gen (runner.ProxyGenerationStopper). The generation
-// goes only to a runner that advertised ProxyFence; any other gets the plain StopProxy, queue included.
+// goes only on a session whose own caps carry ProxyFence (refCallFenced); any other gets the plain StopProxy,
+// queue included.
 func (s *Substrate) StopProxyAt(ctx context.Context, ref string, gen int) error {
-	if gen == 0 || !s.fenceAware() {
-		return s.StopProxy(ctx, ref)
-	}
 	return s.teardownAt(ctx, runnerwire.MethodStopProxy, types.RunnerActionStopProxy, ref, gen)
 }
 
 // EndSandboxAt is EndSandbox acting for policy generation gen, sent as StopProxyAt sends it.
 func (s *Substrate) EndSandboxAt(ctx context.Context, ref string, gen int) error {
-	if gen == 0 || !s.fenceAware() {
-		return s.EndSandbox(ctx, ref)
-	}
 	return s.endAt(ctx, ref, gen)
 }
 
@@ -745,12 +719,9 @@ func (s *Substrate) ReplaceProxyHashed(ctx context.Context, ref string, cfgJSON 
 	return s.replaceProxyAt(ctx, ref, cfgJSON, 0)
 }
 
-// ReplaceProxyHashedAt is ReplaceProxyHashed acting for policy generation gen (runner.ProxyReviverAt),
-// sent only to a runner that advertised ProxyFence.
+// ReplaceProxyHashedAt is ReplaceProxyHashed acting for policy generation gen (runner.ProxyReviverAt), the
+// generation sent only on a session whose own caps carry ProxyFence.
 func (s *Substrate) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON []byte, gen int) (string, error) {
-	if gen == 0 || !s.fenceAware() {
-		return s.ReplaceProxyHashed(ctx, ref, cfgJSON)
-	}
 	return s.replaceProxyAt(ctx, ref, cfgJSON, gen)
 }
 
@@ -762,11 +733,23 @@ func (s *Substrate) replaceProxyAt(ctx context.Context, ref string, cfgJSON []by
 	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
 		return "", fmt.Errorf("remote: read the revived proxy config: %w", err)
 	}
-	if err := s.checkProxySettings(runner.ProxySettingsOf(cfg)); err != nil {
+	// Judged on the caps of the session it is sent on, as a create is (pinCaps): whether gen goes, and the settings
+	// its runner reads. None known answers the runner offline, which a retry retries.
+	sess, c, err := s.pinCaps(ctx)
+	if err != nil {
 		return "", err
 	}
+	if !c.ProxyFence {
+		gen = 0
+	}
+	if err := CheckProxySettings(c, runner.ProxySettingsOf(cfg)); err != nil {
+		return "", err
+	}
+	if judgedSendHook != nil {
+		judgedSendHook()
+	}
 	var res runnerwire.ReplaceProxyResult
-	err := s.call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
+	err = sess.Call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
 	return res.ConfigSHA256, err
 }
 

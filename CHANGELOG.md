@@ -120,6 +120,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A run launched from an assistant draft that waits in a queue, for a one-time start or a full pool, is marked drafted with AI on its `run.create` audit row, as an admitted run is. A run the sweep books for a schedule is not.
 - `wardyn governance changes show` names who can approve a pending change that one person decides.
 - The service identity token panel in Settings reads every page of tokens, so an older active token behind newer history can be seen and revoked.
+- A remote runner's create, move import, proxy revive, and proxy stop or end at a policy generation are now judged on the capabilities of the runner session they are sent on, including whether the policy generation is sent. A reconnect, or another replica taking over the runner's session, could replace that session between the check and the send. The call still went to the replacement: an older `wardyn-runnerd` decodes a spec without a proxy setting the run relies on, and a newer one was sent a revive without the generation its predecessor could not read. Such a call is now refused as the runner being offline (an offline stop or end is still queued), and its retry is judged on the new session's own capabilities. Capabilities not yet known for that session are refused as offline too, never as the runner being too old.
 
 ### Before you upgrade
 
