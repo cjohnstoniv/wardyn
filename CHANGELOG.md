@@ -23,6 +23,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - UI apps: every relayed request carries `X-Forwarded-Prefix`, the path the browser used up to the app's root (`/r/<run-id>/<app>`, behind `WARDYN_BASE_PATH` in path mode). The gateway sets it in path mode and in host mode and removes any value the browser or a front proxy sent. An app that writes root-absolute URLs can build them under it; host mode alone does not make such an app work ([UI-SANDBOXES.md](docs/UI-SANDBOXES.md#apps-that-write-root-absolute-urls)).
 - [What a kernel sensor can see](docs/CONFINEMENT.md#what-a-kernel-sensor-can-see): for each barrier and VM kind, what a host eBPF agent sees, whether the sandbox has a sensor of its own, and which `kernel.sensor.bypass` row the run records.
+- **Export redaction per audit sink.** Each `syslog`, `webhook` (best-effort and acknowledged), `file` and `otlp` block takes `redact` with `drop` and `hash` lists of field classes (`path`, `requester`, `tool_arguments`, `hostname`, `client_address`) or fields.
+  - `hash` is HMAC-SHA256 under a new top-level `redact_key`.
+  - The database copy and the hash chain are unchanged, and JSON sink rows say which fields changed.
+  - `wardyn_audit_sink_redaction_config` shows each replica's rules, and `audit.sink_redaction.set` records them at each replica start.
 
 ### Fixed
 
@@ -32,6 +36,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Before you upgrade
 
 - Double-prefixing depends on how an app combines a configured base path with `X-Forwarded-Prefix`. It reaches only an app that both trusts its proxy's prefix header and was started with `/r/<run-id>/<app>` as its base path. Such an app should keep one source. In path mode the base path the browser uses is `WARDYN_BASE_PATH` followed by `/r/<run-id>/<app>`, so a start-time base must use that published external path. No setting turns the header off.
+- Nothing to do when you add no `redact` block.
+- To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).
+- To roll back to an earlier release, remove the whole sink block of every restricted destination (or pause its ingest) before any older replica starts. Removing only `redact` sends that destination clear rows.
 
 ## [0.11.0] — 2026-12-02
 

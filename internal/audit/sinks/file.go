@@ -25,6 +25,9 @@ type FileConfig struct {
 	// Keep is the number of rotated files to retain (default 5). The active
 	// file is not counted; older files beyond Keep are deleted.
 	Keep int `json:"keep,omitempty"`
+	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
+	Redact   *RedactConfig `json:"redact,omitempty"`
+	redactor *redactor
 }
 
 func (c *FileConfig) withDefaults() FileConfig {
@@ -71,6 +74,7 @@ func (s *FileSink) Name() string { return "file" }
 // Emit serialises ev as a JSON line and appends it to the active log file,
 // rotating if necessary.
 func (s *FileSink) Emit(_ context.Context, ev types.AuditEvent) error {
+	ev, _ = s.cfg.redactor.apply(ev)
 	b, err := marshalEvent(ev)
 	if err != nil {
 		return fmt.Errorf("sinks.file: marshal: %w", err)

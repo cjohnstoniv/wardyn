@@ -61,6 +61,9 @@ type WebhookConfig struct {
 	// drain (default and maximum WebhookTimeout). Must be positive and at
 	// most WebhookTimeout, which wardynd's shutdown grace is sized on.
 	Timeout string `json:"timeout,omitempty"`
+	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
+	Redact   *RedactConfig `json:"redact,omitempty"`
+	redactor *redactor
 }
 
 func (c *WebhookConfig) withDefaults() WebhookConfig {
@@ -218,6 +221,7 @@ func (w *WebhookSink) Name() string { return "webhook" }
 // drains on recovery is the at-least-once upgrade — deferred: it needs its own
 // on-disk lifecycle + backpressure, larger than the metric this POC needs.
 func (w *WebhookSink) Emit(_ context.Context, ev types.AuditEvent) error {
+	ev, _ = w.cfg.redactor.apply(ev)
 	select {
 	case w.queue <- ev:
 	default:

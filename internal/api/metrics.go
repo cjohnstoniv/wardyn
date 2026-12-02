@@ -592,6 +592,7 @@ func (s *Server) writeHealthGauges(ctx context.Context, w io.Writer) {
 	}
 	s.writePartitionsAhead(ctx, w)
 	s.writeSinkDrops(w)
+	s.writeSinkRedaction(w)
 	s.writeOTLPPushFailures(w)
 	s.writeAuditDelivery(ctx, w)
 	s.writeAuditCheckpoint(w)

@@ -54,6 +54,9 @@ type OTLPConfig struct {
 	// "<endpoint>/v1/traces", and puts the span's trace and span ids on the row's
 	// log record. Off by default: a collector that takes logs only sees no change.
 	Traces bool `json:"traces,omitempty"`
+	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
+	Redact   *RedactConfig `json:"redact,omitempty"`
+	redactor *redactor
 }
 
 func (c OTLPConfig) withDefaults() OTLPConfig {
@@ -205,6 +208,7 @@ func (o *OTLPSink) Name() string { return "otlp" }
 // Emit enqueues ev for delivery; a full buffer drops it and counts the drop.
 // Emit never blocks.
 func (o *OTLPSink) Emit(_ context.Context, ev types.AuditEvent) error {
+	ev, _ = o.cfg.redactor.apply(ev)
 	select {
 	case o.queue <- ev:
 	default:
