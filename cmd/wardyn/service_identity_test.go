@@ -119,6 +119,36 @@ func TestNewSpellingsAreReachable_InvitationsAndServiceIdentitiesRefuseBeforeSen
 	}
 }
 
+// TestServiceIdentityUpdate_PrewrappedPrefix pins that --prewrapped-prefix sends the value, that an empty value
+// sends "" (a removal), and that no flag sends no key.
+func TestServiceIdentityUpdate_PrewrappedPrefix(t *testing.T) {
+	si := types.ServiceIdentity{Name: "ci-nightly", Sponsor: "alice", UserType: "member", State: types.ServiceIdentityActive}
+	for _, tc := range []struct {
+		name string
+		args []string
+		body string
+	}{
+		{"set", []string{"--prewrapped-prefix", "registry.example.com/team/*"}, `{"prewrapped_prefix":"registry.example.com/team/*"}`},
+		{"remove", []string{"--prewrapped-prefix", ""}, `{"prewrapped_prefix":""}`},
+		{"not named", []string{"--description", "nightly"}, `{"description":"nightly"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newCmdServer(t, 200, si)
+			args := append([]string{"service-identity", "update", "ci-nightly"}, tc.args...)
+			if _, err := execCmdCapture(t, append(args, "--url", srv.URL, "--token", "t")...); err != nil {
+				t.Fatalf("wardyn %s: %v", strings.Join(args, " "), err)
+			}
+			req := srv.last()
+			if req.method != "PATCH" || req.path != "/api/v1/service-identities/ci-nightly" {
+				t.Errorf("request = %s %s", req.method, req.path)
+			}
+			if string(req.body) != tc.body {
+				t.Errorf("body = %s, want %s", req.body, tc.body)
+			}
+		})
+	}
+}
+
 // TestNoClaimAndNoServiceTokenMintVerb pins design ruling D16: claiming an invitation and minting a
 // service token need a browser session, so the CLI has no verb for either, hidden or not.
 func TestNoClaimAndNoServiceTokenMintVerb(t *testing.T) {
