@@ -15,6 +15,12 @@
 set -euo pipefail
 
 : "${NS:?}" "${RUNNER_TEMP:?}"
+# API_TEST_BIN names internal/api's test binary, built from this checkout before the cluster (the workflow sets
+# it); it must exist. Without it the script compiles this checkout's tests itself.
+if [ -n "${API_TEST_BIN:-}" ] && [ ! -x "$API_TEST_BIN" ]; then
+	echo "::error::API_TEST_BIN=$API_TEST_BIN is not an executable test binary" >&2
+	exit 1
+fi
 # ghcr.io/cjohnstoniv/wardynd:0.10.1, the multi-platform index the v0.10.1 release published.
 IMAGE=ghcr.io/cjohnstoniv/wardynd@sha256:4435df7c2f2aca67f161b085fcb7b4db54bae8ea6dbb0ffadcf15df92354c079
 TESTS=(TestMixedVersion_OldServerSaveKeepsServiceGrant TestMixedVersion_ReleasedCLIGetSetKeepsServiceGrant)
@@ -91,8 +97,9 @@ kill -0 "$probe" 2>/dev/null && { kill -9 "$probe"; fail "the probe wardynd did 
 wait "$probe" 2>/dev/null || [ $? -gt 128 ] || fail "the probe wardynd did not stop on SIGTERM"
 
 names=$(IFS='|'; echo "${TESTS[*]}")
-if [ -x "$BIN/api.test" ]; then
-	phase use the api test binary the workflow built before the cluster
+if [ -n "${API_TEST_BIN:-}" ]; then
+	phase use the api test binary built before the cluster
+	cp "$API_TEST_BIN" "$BIN/api.test"
 else
 	phase build the api test binary
 	# The compile is the job's memory peak: two workers, a soft heap limit and internal/api without DWARF, as ci.yml's

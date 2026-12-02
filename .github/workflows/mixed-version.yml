@@ -59,15 +59,29 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # Swap for internal/api's -race test compile and for its run beside the kind node, Postgres and two
+      # replicas: with no swap the runner was shut down mid-step twice, its log never uploaded.
+      - name: Add swap for the internal/api test compile and run
+        run: |
+          swapon --show
+          sudo fallocate -l 8G /swapfile-wardyn
+          sudo chmod 600 /swapfile-wardyn
+          sudo mkswap /swapfile-wardyn
+          sudo swapon /swapfile-wardyn
+          free -m
       # The -race compile of internal/api's tests is near all of a hosted runner's memory. Beside the kind node,
-      # Postgres and two replicas it went to swap and ran past 40 minutes, so it runs here, before any of them exist;
-      # the released service-grant step below runs this binary.
+      # Postgres and two replicas it ran past 30 and then 40 minutes where it had taken 23, most likely in swap, so
+      # it runs here, before any of them exist. ci-api-prebuild.sh logs its peak memory and paging.
       - name: Build the internal/api test binary before the cluster exists
         timeout-minutes: 35
+        env:
+          WARDYN_TEST_REPORT_SPLIT_BIN: ${{ runner.temp }}/v0101-prebuilt/api.test
+          GOMAXPROCS: "2"
+          GOMEMLIMIT: 10GiB
+          GOFLAGS: -gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w
         run: |
-          mkdir -p "$RUNNER_TEMP/v0101"
-          GOMAXPROCS=2 GOMEMLIMIT=10GiB GOFLAGS="-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w" \
-            go test -race -c -p 2 -o "$RUNNER_TEMP/v0101/api.test" ./internal/api/
+          mkdir -p "$RUNNER_TEMP/v0101-prebuilt"
+          scripts/ci-api-prebuild.sh 2 -race
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
         uses: ./.github/actions/base-image-mirror
         with:
@@ -251,19 +265,11 @@ jobs:
       # Last of the cluster checks: it upgrades the old replica in place with a sign-in issuer.
       - name: The old server's sign-in callback refuses an issuer-portal person, and signs in an ordinary one
         run: bash .github/mixed-version/portal-artifacts.sh old-callback
-      # Headroom for the -race test binary run beside the kind node, Postgres and two replicas. The compile once
-      # ran here too, and with no swap the runner was shut down mid-step twice, its log never uploaded.
-      - name: Add swap for the internal/api test run
-        run: |
-          swapon --show
-          sudo fallocate -l 8G /swapfile-wardyn
-          sudo chmod 600 /swapfile-wardyn
-          sudo mkswap /swapfile-wardyn
-          sudo swapon /swapfile-wardyn
-          free -m
       - name: The service-grant tests against the released v0.10.1 wardynd and CLI
         # Its own bound inside the job's, so a stall fails here and the logs step still runs.
         timeout-minutes: 30
+        env:
+          API_TEST_BIN: ${{ runner.temp }}/v0101-prebuilt/api.test
         run: bash .github/mixed-version/released-service-grant-tests.sh
       - name: Logs on failure
         # cancelled() too: the job's own time limit cancels the job rather than failing it.
