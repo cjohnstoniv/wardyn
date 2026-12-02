@@ -35,12 +35,24 @@ func (s *Server) ownRunInputToken(w http.ResponseWriter, r *http.Request, audite
 	if claims.RunID.String() != chi.URLParam(r, "runID") {
 		if audited {
 			s.recordAudit(r.Context(), s.auditEvent(&claims.RunID, types.ActorAgent, claims.SPIFFEID, "run.input.fetch",
-				chi.URLParam(r, "inputID"), "denied", mustJSON(map[string]any{"reason": "other_run"})))
+				canonicalInputTarget(chi.URLParam(r, "inputID")), "denied", mustJSON(map[string]any{"reason": "other_run"})))
 		}
 		writeErrorReason(w, http.StatusForbidden, reasonRunIDMismatch, "run id mismatch")
 		return uuid.Nil, false
 	}
 	return claims.RunID, true
+}
+
+// invalidInputTarget is the audit target of a denied fetch whose input id did not parse.
+const invalidInputTarget = "invalid"
+
+// canonicalInputTarget is the audit target for a fetch: the input's id re-rendered from its parse, never the caller's
+// path text, and a fixed word for text that is no id.
+func canonicalInputTarget(raw string) string {
+	if id, err := uuid.Parse(raw); err == nil {
+		return id.String()
+	}
+	return invalidInputTarget
 }
 
 // handleInternalRunInputs serves GET /internal/run-inputs/{runID}: one tab-separated line per input, ordered by id:
@@ -86,7 +98,7 @@ func (s *Server) handleInternalRunInput(w http.ResponseWriter, r *http.Request) 
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		s.recordAudit(r.Context(), s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, "run.input.fetch",
-			chi.URLParam(r, "inputID"), "denied", mustJSON(map[string]any{"reason": "not_found"})))
+			canonicalInputTarget(chi.URLParam(r, "inputID")), "denied", mustJSON(map[string]any{"reason": "not_found"})))
 		writeErrorReason(w, http.StatusNotFound, reasonRunInputNotFound, "no such run input")
 		return
 	}

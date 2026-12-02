@@ -385,6 +385,8 @@ type AgentRun struct {
 	// InputIDs are the run inputs (features.run_inputs) the create binds to the run in its insert transaction.
 	// Never stored on the row or on the wire, and nil on a run read back: agent_runs.input_count is what lasts.
 	InputIDs []uuid.UUID `json:"-"`
+	// InputCount is agent_runs.input_count as dispatch read it, once, before anything was claimed; never stored or sent.
+	InputCount int `json:"-"`
 	// CapInputs are what the create decided EndsAt and LifetimeCapAt from, carried to the insert, which decides
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.

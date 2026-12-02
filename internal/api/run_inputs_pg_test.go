@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -26,54 +27,78 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 var inputsRunBody = `{"agent":"` + types.AssistantHarness + `","task":"t","inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true}`
 
-// stageRunner records every exec and wait the server makes, in order, and answers the staging exec as told.
+// stageRunner records every exec, staging stream and wait the server makes, in order, and answers the staging stream
+// as told. The staging stream writes marker on both of its streams.
 type stageRunner struct {
 	exitingRunner
-	mu      sync.Mutex
-	log     []string
-	argvs   [][]string
-	code    int
-	execErr error
-	waitErr error
-	hang    bool
+	mu        sync.Mutex
+	log       []string
+	argvs     [][]string
+	code      int
+	streamErr error
+	waitErr   error
+	hang      bool
+	marker    string
 }
 
 func newStageRunner() *stageRunner { return &stageRunner{exitingRunner: exitingRunner{&fakeRunner{}}} }
 
-func (r *stageRunner) Exec(ctx context.Context, ref string, argv []string) (string, error) {
+func (r *stageRunner) note(what string, argv []string) {
 	r.mu.Lock()
-	r.argvs = append(r.argvs, append([]string(nil), argv...))
-	r.log = append(r.log, "exec")
-	err := r.execErr
-	r.mu.Unlock()
-	if err != nil {
-		return "", err
+	defer r.mu.Unlock()
+	r.log = append(r.log, what)
+	if argv != nil {
+		r.argvs = append(r.argvs, append([]string(nil), argv...))
 	}
+}
+
+// Exec is the generic exec: the selftest and the task. Staging must never come through it.
+func (r *stageRunner) Exec(_ context.Context, _ string, argv []string) (string, error) {
+	r.note("exec", argv)
 	return "exec-id", nil
 }
 
-func (r *stageRunner) Wait(ctx context.Context, ref string) (int, error) {
-	r.mu.Lock()
-	r.log = append(r.log, "wait")
-	code, err, hang := r.code, r.waitErr, r.hang
-	r.mu.Unlock()
-	if hang {
-		<-ctx.Done()
-		return -1, ctx.Err()
-	}
-	return code, err
+func (r *stageRunner) Wait(context.Context, string) (int, error) {
+	r.note("wait", nil)
+	return 0, nil
 }
 
-func (r *stageRunner) StopSandbox(context.Context, string) error {
+// ExecStream is the staging session: its own exec, whose exit is the one its Wait answers.
+func (r *stageRunner) ExecStream(ctx context.Context, _ string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	r.note("stream", spec.Argv)
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.log = append(r.log, "stop")
+	err, code, werr, hang, marker := r.streamErr, r.code, r.waitErr, r.hang, r.marker
+	r.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &runner.ExecSession{
+		Stdin: stageSessionStdin{io.Discard}, Stdout: strings.NewReader(marker), Stderr: strings.NewReader(marker),
+		Wait: func() (int, error) {
+			r.note("wait", nil)
+			if hang {
+				<-ctx.Done()
+				return -1, ctx.Err()
+			}
+			return code, werr
+		},
+		Close: func() error { return nil },
+	}, nil
+}
+
+type stageSessionStdin struct{ io.Writer }
+
+func (stageSessionStdin) Close() error { return nil }
+
+func (r *stageRunner) StopSandbox(context.Context, string) error {
+	r.note("stop", nil)
 	return nil
 }
 
@@ -161,7 +186,13 @@ func (e *inputsEnv) seeded(owner string, state types.RunState, data string) type
 	if _, err := e.pg.CreateRun(ctx, run); err != nil {
 		e.t.Fatal(err)
 	}
+	run.InputCount = 1 // as dispatch reads it once before the claim
 	return run
+}
+
+// stage is staging a run as dispatch would run it, with the count already read.
+func (e *inputsEnv) stage(run types.AgentRun) bool {
+	return e.srv.stageRunInputs(context.Background(), run, "ref")
 }
 
 func (e *inputsEnv) state(id uuid.UUID) types.RunState {
@@ -215,7 +246,7 @@ func TestRunInputUpload_FeatureOff(t *testing.T) {
 	}
 	// A run that already holds inputs is still staged with the switch off.
 	run := e.seeded("tester", types.RunRunning, "x")
-	if !e.srv.stageRunInputs(context.Background(), run, "ref") || !e.staged(run.ID) {
+	if !e.stage(run) || !e.staged(run.ID) {
 		t.Error("a bound run was not staged with the switch off")
 	}
 }
@@ -304,8 +335,7 @@ func TestStageRunInputs_NoInputsNoExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{}
-	e.srv.applyRunInputsEnv(context.Background(), env, run)
-	if e.srv.runInputsUnplaceable(context.Background(), run) || !e.srv.stageRunInputs(context.Background(), run, "ref") {
+	if !e.srv.runInputsPlaceable(context.Background(), &run) || !e.stage(run) {
 		t.Fatal("a run with no inputs was refused")
 	}
 	if got := e.sr.calls(); len(got) != 0 {
@@ -320,15 +350,15 @@ func TestStageRunInputs_RunsBeforeTaskAndWaits(t *testing.T) {
 	e := newInputsEnv(t, true)
 	run := e.seeded("tester", types.RunRunning, "x")
 	env := map[string]string{}
-	e.srv.applyRunInputsEnv(context.Background(), env, run)
+	e.srv.applyRunInputsEnv(env, run)
 	if env["WARDYN_INPUTS_DIR"] != "/dev/shm/wardyn-inputs-"+run.ID.String() {
 		t.Errorf("env = %v", env)
 	}
-	if !e.srv.stageRunInputs(context.Background(), run, "ref") {
+	if !e.stage(run) {
 		t.Fatal("staging refused")
 	}
-	if got := fmt.Sprint(e.sr.calls()); got != "[exec wait]" {
-		t.Errorf("calls = %s, want exec then wait", got)
+	if got := fmt.Sprint(e.sr.calls()); got != "[stream wait]" {
+		t.Errorf("calls = %s, want the stream, then its wait", got)
 	}
 	want := []string{"/bin/sh", "-c", stageInputsScript, "wardyn-stage-inputs", run.ID.String(), "1"}
 	if got := e.sr.argvs[0]; fmt.Sprint(got) != fmt.Sprint(want) {
@@ -351,7 +381,7 @@ func TestStageRunInputs_FailsClosed(t *testing.T) {
 		{"exit 13", "fetch", func(e *inputsEnv, _ *types.AgentRun) { e.sr.code = 13 }},
 		{"exit 14", "manifest", func(e *inputsEnv, _ *types.AgentRun) { e.sr.code = 14 }},
 		{"exit 15", "verify", func(e *inputsEnv, _ *types.AgentRun) { e.sr.code = 15 }},
-		{"exec error", "exec", func(e *inputsEnv, _ *types.AgentRun) { e.sr.execErr = errors.New("boom") }},
+		{"stream error", "exec", func(e *inputsEnv, _ *types.AgentRun) { e.sr.streamErr = errors.New("boom") }},
 		{"wait error", "exec", func(e *inputsEnv, _ *types.AgentRun) { e.sr.waitErr = errors.New("boom") }},
 		{"timeout", "exec", func(e *inputsEnv, _ *types.AgentRun) { e.sr.hang = true }},
 		{"rows deleted", "rows", func(e *inputsEnv, r *types.AgentRun) {
@@ -360,9 +390,7 @@ func TestStageRunInputs_FailsClosed(t *testing.T) {
 			}
 		}},
 		{"runner set", "runner", func(_ *inputsEnv, r *types.AgentRun) { id := uuid.New(); r.RunnerID = &id }},
-		{"krun", "runner", func(e *inputsEnv, _ *types.AgentRun) {
-			e.sr.fakeRunner.capsResolved = map[types.ConfinementClass]string{types.CC2: "oci/krun"}
-		}},
+		{"exec-less sandbox", "exec", func(e *inputsEnv, _ *types.AgentRun) { e.sr.streamErr = runner.ErrExecStreamUnsupported }},
 	}
 	old := runInputStageTimeout
 	runInputStageTimeout = 50 * time.Millisecond
@@ -372,12 +400,12 @@ func TestStageRunInputs_FailsClosed(t *testing.T) {
 			e := newInputsEnv(t, true)
 			run := e.seeded("tester", types.RunRunning, "x")
 			tc.set(e, &run)
-			if e.srv.stageRunInputs(context.Background(), run, "ref") {
+			if e.stage(run) {
 				t.Fatal("staging reported success")
 			}
 			if tc.step == "rows" || tc.step == "runner" {
 				for _, c := range e.sr.calls() {
-					if c == "exec" {
+					if c == "stream" || c == "exec" {
 						t.Errorf("the sandbox was exec'd for %s", tc.name)
 					}
 				}
@@ -421,8 +449,8 @@ func TestStageRunInputs_MarkWriteFailsClosed(t *testing.T) {
 	if n != 2 {
 		t.Errorf("the stamp was tried %d times, want 2", n)
 	}
-	if got := e.sr.calls(); fmt.Sprint(got) != "[exec wait stop]" {
-		t.Errorf("calls = %v, want the one staging exec and then the stop, no task", got)
+	if got := e.sr.calls(); fmt.Sprint(got) != "[stream wait stop]" {
+		t.Errorf("calls = %v, want the one staging stream and then the stop, no task", got)
 	}
 	if e.state(run.ID) != types.RunFailed {
 		t.Error("run not FAILED")
@@ -495,7 +523,10 @@ func TestStageRunInputs_RehydratedRunKeepsCount_pg(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloaded.State = types.RunRunning
-	if e.srv.stageRunInputs(context.Background(), reloaded, "ref") {
+	if !e.srv.runInputsPlaceable(context.Background(), &reloaded) || reloaded.InputCount != 1 {
+		t.Fatalf("the reloaded run's count = %d, want the durable 1", reloaded.InputCount)
+	}
+	if e.stage(reloaded) {
 		t.Fatal("a reloaded run whose rows are gone started")
 	}
 	if n := e.count(`SELECT input_count FROM agent_runs WHERE id = $1`, run.ID); n != 1 {
@@ -644,7 +675,7 @@ func TestRunInputs_KubernetesRefusedAtCreatePreflightAndDispatch(t *testing.T) {
 		t.Errorf("a refused create left %d run rows", n)
 	}
 	run := e.seeded("tester", types.RunPending, "x")
-	if !e.srv.runInputsUnplaceable(context.Background(), run) {
+	if e.srv.runInputsPlaceable(context.Background(), &run) {
 		t.Fatal("dispatch went on for a run with inputs on Kubernetes")
 	}
 	if e.state(run.ID) != types.RunFailed {

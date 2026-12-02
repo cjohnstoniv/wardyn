@@ -5,11 +5,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -20,32 +21,35 @@ var runInputStageTimeout = 2 * time.Minute
 // reused home or a caller's name never decides it.
 func runInputsDir(run types.AgentRun) string { return "/dev/shm/wardyn-inputs-" + run.ID.String() }
 
-// applyRunInputsEnv names the inputs folder for a run created with inputs. The value is a path, not metadata; a store
-// with no run inputs has bound none. A count that cannot be read sets nothing: staging fails the run on it.
-func (s *Server) applyRunInputsEnv(ctx context.Context, env map[string]string, run types.AgentRun) {
-	if ris, ok := s.runInputStore(); ok {
-		if n, err := ris.RunInputCount(ctx, run.ID); err == nil && n > 0 {
-			env["WARDYN_INPUTS_DIR"] = runInputsDir(run)
-		}
+// applyRunInputsEnv names the inputs folder for a run created with inputs. The value is a path, not metadata. It reads
+// the count dispatch took once before anything was claimed (runInputsPlaceable), never the store again.
+func (s *Server) applyRunInputsEnv(env map[string]string, run types.AgentRun) {
+	if run.InputCount > 0 {
+		env["WARDYN_INPUTS_DIR"] = runInputsDir(run)
 	}
 }
 
-// runInputsUnplaceable ends, before anything is claimed or written, a run with inputs that is placed where the server
-// cannot stage them: a registered runner, or the Kubernetes substrate. It is the backstop of the create gate, for a
-// run that was queued or placed before the gate knew, and it reports true once it failed the run.
-func (s *Server) runInputsUnplaceable(ctx context.Context, run types.AgentRun) bool {
+// runInputsPlaceable reads the run's durable input count once, before anything is claimed, and keeps it on run for the
+// environment and the staging to use. It ends the run, and reports false, when the count cannot be read or when the
+// run is placed where the server cannot stage: a registered runner, a Kubernetes substrate, or one it cannot name.
+// It is the backstop of the create gate for a run that was queued or placed before the gate knew.
+func (s *Server) runInputsPlaceable(ctx context.Context, run *types.AgentRun) bool {
 	ris, ok := s.runInputStore()
 	if !ok {
+		return true
+	}
+	n, err := ris.RunInputCount(ctx, run.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "wardynd: the run's input count could not be read", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "count", -1, "the run's inputs could not be read")
 		return false
 	}
-	if n, err := ris.RunInputCount(ctx, run.ID); err != nil || n == 0 {
-		return false
+	run.InputCount = n
+	if n == 0 || (run.RunnerID == nil && s.substrateStagesInputs(ctx, run.RunnerPoolExecutor, run.ConfinementClass)) {
+		return true
 	}
-	if run.RunnerID == nil && !s.onK8sSubstrate(ctx, run.RunnerPoolExecutor, run.ConfinementClass) {
-		return false
-	}
-	s.failRunInputStage(context.WithoutCancel(ctx), run, "", types.RunPending, "runner", -1, "run inputs need an exec-capable Docker sandbox on this server")
-	return true
+	s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "runner", -1, "run inputs need an exec-capable Docker sandbox on this server")
+	return false
 }
 
 // failRunInputStage is the one way staging ends a run: an audit row naming the step, the sandbox stopped, the run FAILED.
@@ -59,23 +63,21 @@ func (s *Server) failRunInputStage(ctx context.Context, run types.AgentRun, ref 
 
 // stageRunInputs gives a run created with inputs its files before its task starts, and reports false once it failed
 // the run. It is the server's, not the launcher's: an older launcher, a custom image or a prewrapped one cannot skip
-// it, and a count that outlives the rows fails closed rather than starting the task without them. A run with no
-// inputs takes no exec.
+// it, and a count that outlives the rows fails closed rather than starting the task without them. It works from the
+// count dispatch read once (runInputsPlaceable); a run with none takes no exec. The staging is its own exec session,
+// unrecorded and with both streams discarded (runner.StageViaExecStream), so nothing the image prints reaches the
+// task's output, replay or recording, and an exec-less or Kubernetes sandbox that cannot repeat an exec ends the run
+// here, before its task.
 func (s *Server) stageRunInputs(ctx context.Context, run types.AgentRun, ref string) bool {
-	ris, ok := s.runInputStore()
-	if !ok {
-		return true
-	}
-	n, err := ris.RunInputCount(ctx, run.ID)
-	if err != nil {
-		slog.ErrorContext(ctx, "wardynd: the run's input count could not be read", slog.String("run_id", run.ID.String()), slog.Any("err", err))
-		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "count", -1, "the run's inputs could not be read")
-	}
+	n := run.InputCount
 	if n == 0 {
 		return true
 	}
-	caps, cerr := s.runCapabilities(ctx, run)
-	if run.RunnerID != nil || s.onK8sSubstrate(ctx, run.RunnerPoolExecutor, run.ConfinementClass) || (cerr == nil && strings.HasPrefix(caps.Resolved[run.ConfinementClass], "oci/krun")) {
+	ris, ok := s.runInputStore()
+	if !ok {
+		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "count", -1, "the run's inputs could not be read")
+	}
+	if run.RunnerID != nil || !s.substrateStagesInputs(ctx, run.RunnerPoolExecutor, run.ConfinementClass) {
 		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "runner", -1, "run inputs need an exec-capable Docker sandbox on this server")
 	}
 	rows, err := ris.ListRunInputs(ctx, run.ID)
@@ -89,14 +91,17 @@ func (s *Server) stageRunInputs(ctx context.Context, run types.AgentRun, ref str
 	// The timeout bounds the exec and its wait only: failing the run after it runs on the caller's own context.
 	execCtx, cancel := context.WithTimeout(ctx, runInputStageTimeout)
 	defer cancel()
-	code := -1
-	_, xerr := s.cfg.Runner.Exec(execCtx, ref, []string{"/bin/sh", "-c", stageInputsScript, "wardyn-stage-inputs", run.ID.String(), strconv.Itoa(n)})
-	if xerr == nil {
-		code, xerr = s.cfg.Runner.Wait(execCtx, ref)
-	}
+	argv := []string{"/bin/sh", "-c", stageInputsScript, "wardyn-stage-inputs", run.ID.String(), strconv.Itoa(n)}
+	code, xerr := runner.StageViaExecStream(execCtx, s.cfg.Runner, ref, argv)
 	if xerr != nil || code != 0 {
 		if xerr != nil {
-			slog.ErrorContext(ctx, "wardynd: staging a run's inputs failed", slog.String("run_id", run.ID.String()), slog.Any("err", xerr))
+			code = -1
+			var se *runner.StageError
+			class := "exec_failed"
+			if errors.As(xerr, &se) {
+				class = se.Class
+			}
+			slog.ErrorContext(ctx, "wardynd: staging a run's inputs failed", slog.String("run_id", run.ID.String()), slog.String("class", class))
 		}
 		step, sentence := runInputStageFailure(code)
 		return s.failRunInputStage(ctx, run, ref, types.RunRunning, step, code, sentence)

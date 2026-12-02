@@ -8,7 +8,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -64,5 +66,71 @@ func TestRunInputsPlacementRefusal(t *testing.T) {
 				t.Errorf("refusal = %+v, want 422 %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// byExecutor names the substrate an executor is, the default for none named, or an error.
+type byExecutor struct {
+	*fakeRunner
+	def  string
+	pins map[string]string
+	err  error
+}
+
+func (r byExecutor) SubstrateNameFor(_ context.Context, executor string, _ types.ConfinementClass) (string, error) {
+	if r.err != nil {
+		return "", r.err
+	}
+	if executor == "" {
+		return r.def, nil
+	}
+	name, ok := r.pins[executor]
+	if !ok {
+		return "", errors.New("not an executor of this deployment")
+	}
+	return name, nil
+}
+
+// Staging is judged on the substrate the run is really on: an answer that cannot be had refuses, and a pool's pinned
+// executor decides over the deployment's aggregate resolution, in both directions.
+func TestSubstrateStagesInputs_UnknownRefusesAndPinnedExecutorDecides(t *testing.T) {
+	for name, tc := range map[string]struct {
+		r        runner.Runner
+		executor string
+		want     bool
+	}{
+		"the namer fails":                           {byExecutor{&fakeRunner{}, "docker", nil, errors.New("probe failed")}, "", false},
+		"the namer fails for a pinned executor":     {byExecutor{&fakeRunner{}, "docker", map[string]string{"x": "docker"}, errors.New("probe failed")}, "x", false},
+		"the namer names nothing":                   {byExecutor{&fakeRunner{}, "", nil, nil}, "", false},
+		"an executor of this deployment is unknown": {byExecutor{&fakeRunner{}, "docker", map[string]string{}, nil}, "missing", false},
+		"aggregate k8s, pinned docker":              {byExecutor{&fakeRunner{}, "k8s", map[string]string{"d": "docker"}, nil}, "d", true},
+		"aggregate docker, pinned k8s":              {byExecutor{&fakeRunner{}, "docker", map[string]string{"k": "k8s"}, nil}, "k", false},
+		"aggregate docker, nothing pinned":          {byExecutor{&fakeRunner{}, "docker", nil, nil}, "", true},
+		"no runner at all":                          {nil, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.srv.cfg.Runner = tc.r
+			if got := h.srv.substrateStagesInputs(context.Background(), tc.executor, types.CC2); got != tc.want {
+				t.Errorf("substrateStagesInputs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	h := newHarness(t)
+	h.srv.cfg.Runner = byExecutor{&fakeRunner{}, "docker", nil, errors.New("probe failed")}
+	if got := h.srv.runInputsPlacementRefusal(context.Background(), types.CC2, runPlacement{}); got == nil || got.body.Reason != reasonRunInputsSubstrate {
+		t.Errorf("the create gate with an unavailable answer = %+v, want a refusal", got)
+	}
+}
+
+func TestCanonicalInputTarget(t *testing.T) {
+	id := uuid.NewString()
+	for in, want := range map[string]string{
+		id: id, strings.ToUpper(id): id, "urn:uuid:" + id: id, "": invalidInputTarget, "../etc/passwd": invalidInputTarget,
+		"<script>": invalidInputTarget, id + "x": invalidInputTarget,
+	} {
+		if got := canonicalInputTarget(in); got != want {
+			t.Errorf("canonicalInputTarget(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

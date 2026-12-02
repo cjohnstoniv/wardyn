@@ -55,18 +55,20 @@ type substrateNamer interface {
 	SubstrateNameFor(ctx context.Context, executor string, class types.ConfinementClass) (string, error)
 }
 
-// onK8sSubstrate reports whether a run of class, bound to executor ("" for none), is created on this server's own
-// Kubernetes substrate, whose runner takes one exec per sandbox, so it cannot stage inputs yet. With no executor
-// named it asks where the class routes by default, so an implicit choice is caught as an explicit one is.
-func (s *Server) onK8sSubstrate(ctx context.Context, executor string, class types.ConfinementClass) bool {
+// substrateStagesInputs reports whether a run of class, bound to executor ("" for none), lands on a substrate that is
+// known and can stage inputs: a Docker sandbox on this server. Kubernetes takes one exec per sandbox, so it cannot yet.
+// With no executor named it asks where the class routes by default, so an implicit choice is judged as an explicit
+// one is, and a pool's pinned executor decides over the deployment's aggregate resolution. An answer that cannot be
+// had is a refusal, never a pass.
+func (s *Server) substrateStagesInputs(ctx context.Context, executor string, class types.ConfinementClass) bool {
 	if s.cfg.Runner == nil {
 		return false
 	}
 	if n, ok := s.cfg.Runner.(substrateNamer); ok {
 		name, err := n.SubstrateNameFor(ctx, executor, class)
-		return err == nil && name == "k8s"
+		return err == nil && name != "" && name != "k8s"
 	}
-	return s.cfg.Runner.Name() == "k8s"
+	return s.cfg.Runner.Name() != "k8s"
 }
 
 // runInputsPlacementRefusal is the gate's answer for where the run would go: a pool that could place it on a
@@ -84,7 +86,7 @@ func (s *Server) runInputsPlacementRefusal(ctx context.Context, class types.Conf
 		}
 		return nil
 	}
-	if s.onK8sSubstrate(ctx, "", class) {
+	if !s.substrateStagesInputs(ctx, "", class) {
 		return runError(http.StatusUnprocessableEntity, reasonRunInputsSubstrate, runInputsSubstrateMsg)
 	}
 	return nil

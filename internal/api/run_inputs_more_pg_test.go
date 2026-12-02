@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -171,7 +172,7 @@ func TestEraseRunTasks_DeletesRunInputs_pg(t *testing.T) {
 		t.Errorf("another person's input count = %d, want it untouched", n)
 	}
 	// A run promoted from the queue after the erase reads fewer rows than its count and fails closed.
-	if e.srv.stageRunInputs(ctx, running, "ref") || e.state(running.ID) != types.RunFailed {
+	if e.stage(running) || e.state(running.ID) != types.RunFailed {
 		t.Error("a run whose inputs were erased started")
 	}
 	if n := e.count(`SELECT input_count FROM agent_runs WHERE id = $1`, queued.ID); n != 1 {
@@ -191,31 +192,138 @@ func TestRunInputs_CascadeOnRunDelete_pg(t *testing.T) {
 	}
 }
 
-// countFails is a store whose input count cannot be read.
-type countFails struct{ store.PG }
-
-func (countFails) RunInputCount(context.Context, uuid.UUID) (int, error) {
-	return 0, errors.New("no database")
+// flakyCount is a store whose input count fails on the calls named, and counts how often it is asked.
+type flakyCount struct {
+	store.PG
+	failFrom, failUntil int // 1-based call numbers; every call in [failFrom, failUntil] errors
+	calls               *int
 }
 
-// A run whose input count cannot be read does not start its task: the step is count.
-func TestStageRunInputs_CountReadErrorFailsClosed(t *testing.T) {
+func (f flakyCount) RunInputCount(ctx context.Context, id uuid.UUID) (int, error) {
+	*f.calls++
+	if *f.calls >= f.failFrom && *f.calls <= f.failUntil {
+		return 0, errors.New("no database")
+	}
+	return f.PG.RunInputCount(ctx, id)
+}
+
+// A single unreadable count ends the run before anything is claimed: nothing is staged, no exec is made, and the
+// refusal is the count's own step, not a placement one.
+func TestRunInputs_UnreadableCountRefusesBeforeClaim(t *testing.T) {
 	e := newInputsEnv(t, true)
-	run := e.seeded("tester", types.RunRunning, "x")
-	srv := e.otherServer(func(c *Config) { c.Store = countFails{e.pg} })
-	if srv.stageRunInputs(context.Background(), run, "ref") {
-		t.Fatal("staging reported success with an unreadable count")
+	run := e.seeded("tester", types.RunPending, "x")
+	run.InputCount = 0
+	n := 0
+	srv := e.otherServer(func(c *Config) { c.Store = flakyCount{PG: e.pg, failFrom: 1, failUntil: 1, calls: &n} })
+	if srv.runInputsPlaceable(context.Background(), &run) {
+		t.Fatal("a run whose count could not be read was placed")
 	}
-	for _, c := range e.sr.calls() {
-		if c == "exec" {
-			t.Error("the sandbox was exec'd")
-		}
-	}
-	if e.state(run.ID) != types.RunFailed {
-		t.Errorf("state = %s, want FAILED", e.state(run.ID))
+	if e.state(run.ID) != types.RunFailed || len(e.sr.calls()) != 0 {
+		t.Errorf("state = %s, calls = %v, want FAILED and no exec", e.state(run.ID), e.sr.calls())
 	}
 	rows := e.audits("run.input.stage")
 	if len(rows) != 1 || !strings.Contains(string(rows[0].Data), `"step":"count"`) {
 		t.Errorf("audit rows = %+v, want one failure with step count", rows)
+	}
+}
+
+// The count is read once: after a good read, the environment and the staging use it and ask the store nothing, so a
+// later transient error cannot start a task without its inputs.
+func TestRunInputs_CountReadOnceThenCarried(t *testing.T) {
+	e := newInputsEnv(t, true)
+	run := e.seeded("tester", types.RunPending, "x")
+	run.InputCount = 0
+	n := 0
+	srv := e.otherServer(func(c *Config) { c.Store = flakyCount{PG: e.pg, failFrom: 2, failUntil: 100, calls: &n} })
+	if !srv.runInputsPlaceable(context.Background(), &run) || run.InputCount != 1 {
+		t.Fatalf("placeable with count %d, want true and 1", run.InputCount)
+	}
+	env := map[string]string{}
+	srv.applyRunInputsEnv(env, run)
+	if env["WARDYN_INPUTS_DIR"] == "" {
+		t.Error("the environment did not name the inputs folder")
+	}
+	if !srv.stageRunInputs(context.Background(), run, "ref") {
+		t.Error("staging refused though the count was read")
+	}
+	if n != 1 {
+		t.Errorf("the store was asked for the count %d times, want once", n)
+	}
+}
+
+// A queued run reloaded from the store has no count of its own: dispatch reads the durable one, and a reloaded run on
+// Kubernetes is refused before it is claimed.
+func TestRunInputs_ReloadedQueuedRunReadsDurableCount(t *testing.T) {
+	e := newInputsEnv(t, true)
+	queued := e.seeded("tester", types.RunQueued, "x")
+	reloaded, err := e.pg.GetRun(context.Background(), queued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.InputCount != 0 {
+		t.Fatalf("a reloaded run carries count %d before dispatch reads it", reloaded.InputCount)
+	}
+	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "k8s"}
+	reloaded.State = types.RunPending
+	if e.srv.runInputsPlaceable(context.Background(), &reloaded) {
+		t.Fatal("a reloaded run with inputs was placed on Kubernetes")
+	}
+	if reloaded.InputCount != 1 || e.state(queued.ID) != types.RunFailed || len(e.sr.calls()) != 0 {
+		t.Errorf("count = %d, state = %s, calls = %v; want the durable 1, FAILED and no exec", reloaded.InputCount, e.state(queued.ID), e.sr.calls())
+	}
+}
+
+// Staging goes through its own unrecorded stream, never the generic exec, and what the image prints on either of its
+// streams reaches no log and no audit row.
+func TestStageRunInputs_UsesUnrecordedStreamAndKeepsOutputOut(t *testing.T) {
+	logs := &safeBuf{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	const marker = "STAGE-DIAGNOSTIC-MARKER-5e2a"
+	e := newInputsEnv(t, true)
+	e.sr.marker = marker
+	e.sr.code = 13
+	run := e.seeded("tester", types.RunRunning, "x")
+	if e.stage(run) {
+		t.Fatal("staging reported success on exit 13")
+	}
+	for _, c := range e.sr.calls() {
+		if c == "exec" {
+			t.Error("staging used the generic exec, which a recorder wraps and an output sink reads")
+		}
+	}
+	events, _ := json.Marshal(e.h.audit.snapshot())
+	if strings.Contains(logs.String(), marker) || strings.Contains(string(events), marker) {
+		t.Error("the image's staging output reached a log or an audit row")
+	}
+}
+
+// A denied fetch is audited under the input's canonical id, or a fixed word when the path text is no id, in both
+// denied branches; no other caller text reaches the row.
+func TestInternalRunInput_DeniedAuditTargetIsBounded(t *testing.T) {
+	e := newInputsEnv(t, true)
+	own := e.seeded("tester", types.RunRunning, "x")
+	other := e.seeded("tester", types.RunRunning, "x")
+	tok, theirs := runToken(t, e.srv, own.ID), runToken(t, e.srv, other.ID)
+	upper := "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+	for _, tc := range []struct{ name, token, input, want string }{
+		{"other run, invalid id", theirs, "not-an-id%3Cscript%3E", invalidInputTarget},
+		{"other run, upper-case id", theirs, upper, strings.ToLower(upper)},
+		{"own run, invalid id", tok, "not-an-id%3Cscript%3E", invalidInputTarget},
+		{"own run, id that is not kept", tok, upper, strings.ToLower(upper)},
+	} {
+		before := len(e.audits("run.input.fetch"))
+		w := do(t, e.srv, http.MethodGet, "/api/v1/internal/run-inputs/"+own.ID.String()+"/"+tc.input, tc.token, "")
+		if w.Code != http.StatusForbidden && w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d, want a refusal", tc.name, w.Code)
+		}
+		rows := e.audits("run.input.fetch")
+		if len(rows) != before+1 {
+			t.Fatalf("%s: %d new audit rows, want 1", tc.name, len(rows)-before)
+		}
+		if got := rows[len(rows)-1]; got.Target != tc.want || got.Outcome != "denied" {
+			t.Errorf("%s: row target %q outcome %q, want %q denied", tc.name, got.Target, got.Outcome, tc.want)
+		}
 	}
 }
