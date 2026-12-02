@@ -84,6 +84,20 @@ func winSpec() runner.SandboxSpec {
 	return s
 }
 
+// A Windows VM run that named CC1 is the CC3 sandbox, and every object its create makes (agent, swtpm sidecar, proxy
+// and network) says so.
+func TestCreateWinVM_ObjectsCarryTheEnforcedClass(t *testing.T) {
+	r := newWinRig(t)
+	spec := winSpec()
+	if spec.ConfinementClass != types.CC1 {
+		t.Fatalf("the fixture names %s, want CC1", spec.ConfinementClass)
+	}
+	if sb, err := r.d.CreateSandbox(context.Background(), spec); err != nil || sb.EnforcedClass != types.CC3 {
+		t.Fatalf("CreateSandbox = %+v, %v; want CC3", sb, err)
+	}
+	requireClassLabel(t, r.f, types.CC3)
+}
+
 func TestCreateWinVMHostConfig(t *testing.T) {
 	r := newWinRig(t)
 	spec := winSpec()

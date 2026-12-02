@@ -314,6 +314,20 @@ func TestMacVMRelayArgvDefaultAndOverride(t *testing.T) {
 	}
 }
 
+// A macOS VM run that named CC1 is the CC3 sandbox, and every object its create makes (helper, relay, proxy and
+// network) says so.
+func TestMacVMCreate_ObjectsCarryTheEnforcedClass(t *testing.T) {
+	r := newMacRig(t)
+	spec := macSpec()
+	if spec.ConfinementClass != types.CC1 {
+		t.Fatalf("the fixture names %s, want CC1", spec.ConfinementClass)
+	}
+	if sb, err := r.d.CreateSandbox(context.Background(), spec); err != nil || sb.EnforcedClass != types.CC3 {
+		t.Fatalf("CreateSandbox = %+v, %v; want CC3", sb, err)
+	}
+	requireClassLabel(t, r.f.fakeDocker, types.CC3)
+}
+
 // A macOS VM run: the ledger entry is taken before the helper starts, the relay is the guest's network
 // (attached before its start and handed over before the VM starts), the guest agent gets the sandbox
 // with the run's CA at its own path and none of the Linux CA paths, and the teardown releases the entry
