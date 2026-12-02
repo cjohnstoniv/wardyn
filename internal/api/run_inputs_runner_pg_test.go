@@ -51,13 +51,12 @@ func TestStageRunInputs_RerouteRefusedWhenResolverAndRefBothChange(t *testing.T)
 			e := newInputsEnv(t, true)
 			fr := &flippingRunner{stageRunner: e.sr, name: "docker"}
 			e.srv.cfg.Runner = fr
-			run := e.seeded("tester", types.RunPending, "x")
+			run := e.seeded("tester", types.RunRunning, "x") // staging ends a run that is RUNNING
 			run.InputCount, run.InputSubstrate = 0, ""
 			if !e.srv.runInputsPlaceable(context.Background(), &run) || run.InputSubstrate != "docker" {
 				t.Fatalf("the screen refused a Docker run, or carried %q", run.InputSubstrate)
 			}
 			fr.set(to) // the resolver and the created sandbox both moved
-			run.State = types.RunRunning
 			if e.stage(run) {
 				t.Fatal("staging went on after a reroute")
 			}
