@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -175,6 +176,23 @@ var gapAlignCases = map[string]struct {
 	"older rows still there": {[]gapAlignChunk{{1, 0, "aa"}, {1, 2, "bb"}}, 2, false, 0},
 }
 
+// storeGapAlignChunk stores c as the run's next chunk. A writer with no generation is refused once the run has one,
+// so a row with none, as an older release wrote it, is planted directly.
+func storeGapAlignChunk(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pg store.PG, run uuid.UUID, c gapAlignChunk) {
+	t.Helper()
+	if c.gen == 0 {
+		if _, err := pool.Exec(ctx, `INSERT INTO run_output_chunks (run_id, seq, replica, bytes_masked)
+			SELECT $1, COALESCE(max(seq), 0) + 1, 'gone', $2 FROM run_output_chunks WHERE run_id = $1`, run, []byte(c.b)); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	takeCaptures(t, pg, run, c.gen)
+	if _, err := pg.AppendRunOutputChunk(ctx, run, "gone", []byte(c.b), c.gen, c.start, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // wantAligned fails unless row's offsets say what the case says.
 func wantAligned(t *testing.T, row store.RunOutput, aligned bool, total int64) {
 	t.Helper()
@@ -195,10 +213,7 @@ func TestReadGapChunks_AlignmentOnlyForConsecutiveCurrentSuffix_pg(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 			for _, c := range tc.chunks {
-				takeCaptures(t, pg, run, c.gen)
-				if _, err := pg.AppendRunOutputChunk(ctx, run, "gone", []byte(c.b), c.gen, c.start, 1<<20); err != nil {
-					t.Fatal(err)
-				}
+				storeGapAlignChunk(t, ctx, pool, pg, run, c)
 			}
 			takeCaptures(t, pg, run, tc.current)
 			if _, err := pg.SaveGapRunOutput(ctx, run, "stdout", "", "run", 1<<20); err != nil {
@@ -223,10 +238,7 @@ func TestReadGapChunks_AlignmentThroughTheRecordingPath_pg(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			run := persistRun(t, ctx, pool, newRun(types.RunCompleted)).ID
 			for _, c := range tc.chunks {
-				takeCaptures(t, pg, run, c.gen)
-				if _, err := pg.AppendRunOutputChunk(ctx, run, "gone", []byte(c.b), c.gen, c.start, 1<<20); err != nil {
-					t.Fatal(err)
-				}
+				storeGapAlignChunk(t, ctx, pool, pg, run, c)
 			}
 			takeCaptures(t, pg, run, tc.current)
 			claim := queuedRecordingClaim(t, pg, run)
