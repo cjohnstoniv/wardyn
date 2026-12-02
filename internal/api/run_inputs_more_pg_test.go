@@ -264,6 +264,10 @@ func TestRunInputs_ReloadedQueuedRunReadsDurableCount(t *testing.T) {
 		t.Fatalf("a reloaded run carries count %d before dispatch reads it", reloaded.InputCount)
 	}
 	e.srv.cfg.Runner = routedTo{e.sr.exitingRunner.fakeRunner, "localtmux"}
+	// Dispatch sees the run after the queue promoted it, so the row is PENDING when the refusal ends it.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'PENDING' WHERE id = $1`, queued.ID); err != nil {
+		t.Fatal(err)
+	}
 	reloaded.State = types.RunPending
 	if e.srv.runInputsPlaceable(context.Background(), &reloaded) {
 		t.Fatal("a reloaded run with inputs was placed on a substrate that cannot stage")
