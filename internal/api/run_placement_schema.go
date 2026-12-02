@@ -103,7 +103,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.SiteEgress]():                   strings.Fields("BaselineHosts"),
 	reflect.TypeFor[types.SiteMacOSVM]():                  strings.Fields("MaxBaseAgeDays AllowBackgroundWatch AllowAttendedWindow AllowKeptMachines KeptMachineIdleDays MaxKeptMachinesPerPerson"), // a placement limit, three switches and two kept-machine limits, no credential
 	reflect.TypeFor[types.SiteDesktopWatermark]():         strings.Fields("Required"),                                                                                                               // a switch, no credential
-	reflect.TypeFor[types.SiteFeatureSwitches]():          strings.Fields("OrgSites WindowsVM RunMove MachineSnapshots LocalWindow PreviewURLs ComponentRequestRules OrgRunnerDrives"),              // the features block: switches and limits, no credential
+	reflect.TypeFor[types.SiteFeatureSwitches]():          strings.Fields("OrgSites WindowsVM RunMove MachineSnapshots LocalWindow PreviewURLs ComponentRequestRules OrgRunnerDrives RunInputs"),    // the features block: switches and limits, no credential
 	reflect.TypeFor[types.OrgSitesFeature]():              strings.Fields("Enabled"),
 	reflect.TypeFor[types.WindowsVMFeature]():             strings.Fields("Enabled"),
 	reflect.TypeFor[types.RunMoveFeature]():               strings.Fields("Enabled ToPersonalRunners MaxCarriedGiB"),
@@ -113,6 +113,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.PreviewURLsFeature]():           strings.Fields("Enabled MaxVisibility"),
 	reflect.TypeFor[types.ComponentRequestRulesFeature](): strings.Fields("Enabled"),
 	reflect.TypeFor[types.OrgRunnerDrivesFeature]():       strings.Fields("Enabled"),
+	reflect.TypeFor[types.RunInputsFeature]():             strings.Fields("Enabled"),
 	reflect.TypeFor[types.SiteRecording]():                strings.Fields("Level Locked"),
 	reflect.TypeFor[types.SiteSessions]():                 strings.Fields("UnconfirmedBudgetSec"), // a duration in seconds, no credential
 	reflect.TypeFor[types.StorageProviders]():             strings.Fields("Ephemeral UserDrive"),
