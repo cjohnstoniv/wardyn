@@ -100,7 +100,7 @@ func TestCaps_TraceFollowsEffectiveProxyImage(t *testing.T) {
 	r := releaseProxyRepo
 	custom := "example.com/other/wardyn-proxy:" + v
 	traced := func(e runtimeExtras) bool {
-		return slices.Contains(e.proxySettings(e.effectiveProxyMatchesBuild()), runnerwire.ProxySettingTrace)
+		return slices.Contains(e.proxySettings(e.effectiveProxyImage()), runnerwire.ProxySettingTrace)
 	}
 
 	// rig is a Docker runtime's image read, its hook and the resend count of the caps (proxyImageSetter).
@@ -190,6 +190,30 @@ func TestCaps_TraceFollowsEffectiveProxyImage(t *testing.T) {
 			t.Fatal("extras with no image read name trace")
 		}
 	})
+}
+
+// One caps send reads the effective proxy image once, and run_inputs, stage_inputs and trace all come from that read:
+// an image that answers differently the second time cannot split them.
+func TestCaps_OneImageReadPerSend(t *testing.T) {
+	old := buildVersion
+	buildVersion = func() string { return "0.11.0" }
+	t.Cleanup(func() { buildVersion = old })
+	var reads atomic.Int32
+	image := func() string {
+		if reads.Add(1) == 1 {
+			return releaseProxyImage()
+		}
+		return "example.com/other/wardyn-proxy:0.11.0"
+	}
+	caps := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64", runInputsImage: image})
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("the image was read %d times for one send, want 1", n)
+	}
+	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace} {
+		if !slices.Contains(caps.ProxySettings, s) {
+			t.Errorf("%s missing from caps built on one read of the release image: %v", s, caps.ProxySettings)
+		}
+	}
 }
 
 // The Docker runtime binds a member's folder bound to it (the driver's G1-G5 checks) and says so; a
