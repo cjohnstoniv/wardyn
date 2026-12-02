@@ -57,7 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   3. Stop every replica: the upgrade strategy is `Recreate`. Run the query once more while none runs, which catches a create that was in flight when the switch went off.
   4. Only when it returns no row, start the older release. When it lists a row, start this release again, kill that run, and go back to step 3.
   A run that is staged or has ended is safe on the older release, because no release starts a task twice.
-- Runs whose apps call model routes Wardyn does not parse now show those calls as not counted (`unknown_shape`), so `uncounted_calls` can rise after the upgrade where it read 0. Migration 0458 adds a column; rolling back leaves it in place and an older server ignores it.
+- Runs whose apps call model routes Wardyn does not parse now show those calls as not counted (`unknown_shape`), so `uncounted_calls` can rise after the upgrade where it read 0. Migration `0458_run_model_usage_url_template` adds a column; rolling back leaves it in place and an older server ignores it.
 - A run whose provider declares `inference_paths` needs a runner that carries the `inference_paths` proxy setting; an older runner is refused that run with `runner_proxy_setting_unsupported`. A runner of this release carries it.
 
 ## [0.11.0] — 2026-12-02

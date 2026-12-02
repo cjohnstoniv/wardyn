@@ -231,9 +231,16 @@ func TestPG_RunModelUsageConcurrentInsertKeepsOneSnapshot(t *testing.T) {
 	for i := range 20 {
 		seedTemplateRows(t, pool, run.ID, fmt.Sprintf("/t/%02d", i), 2)
 	}
+	// The concurrent inserts go through a pool of their own: the read's transaction holds a connection of
+	// pool, and a second acquire from it while it does is what WARDYN_TEST_POOL_GUARD refuses.
+	writer, err := pgxpool.New(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
 	restore := store.SetModelUsageBetweenReads(func() {
-		seedTemplateRows(t, pool, run.ID, "/wardyn/llm/anthropic/{id}/predict", 3) // its own pool connection, committed
-		seedTemplateRows(t, pool, run.ID, "", 1)
+		seedTemplateRows(t, writer, run.ID, "/wardyn/llm/anthropic/{id}/predict", 3) // its own connection, committed
+		seedTemplateRows(t, writer, run.ID, "", 1)
 	})
 	first, err := st.RunModelUsage(ctx, run.ID)
 	restore()
