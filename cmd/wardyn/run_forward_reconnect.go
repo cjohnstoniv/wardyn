@@ -258,6 +258,9 @@ func forwardLoop(ctx context.Context, c *sdk.Client, runID string, reconnect boo
 		}
 		var ae *sdk.APIError
 		if errors.As(err, &ae) && ae.Status < 500 {
+			if strings.HasPrefix(err.Error(), "forward: ") {
+				return err // a refused ticket mint already names the verb
+			}
 			return fmt.Errorf("forward: %w", err)
 		}
 		deadline := upAt.Add(forwardGiveUp)

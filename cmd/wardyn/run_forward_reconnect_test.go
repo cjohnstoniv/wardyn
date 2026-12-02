@@ -365,6 +365,9 @@ func TestForwardLoop_StopsOnARefusal(t *testing.T) {
 			if !errors.As(err, &ae) || ae.Reason != reason || len(a.get()) != 2 || exitCodeFor(err) != 1 {
 				t.Errorf("%s: err = %v (exit %d), attempts %d; want the refusal, exit 1 and no third attempt", reason, err, exitCodeFor(err), len(a.get()))
 			}
+			if strings.Contains(err.Error(), "forward: forward:") {
+				t.Errorf("%s: err = %q names the verb twice", reason, err)
+			}
 		}
 	})
 	t.Run("run read transport error", func(t *testing.T) {
