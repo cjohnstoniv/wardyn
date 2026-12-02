@@ -40,7 +40,7 @@ permissions:
 jobs:
   mixed-version:
     runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    timeout-minutes: 60
     env:
       NS: wardyn-mixed
       OLD_IMAGE: ghcr.io/cjohnstoniv/wardynd
@@ -254,8 +254,9 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: The service-grant tests against the released v0.10.1 wardynd and CLI
-        # Its own bound inside the job's, so a stall fails here and the logs step still runs.
-        timeout-minutes: 30
+        # Its own bound inside the job's, so a stall fails here and the logs step still runs. The -race compile of
+        # internal/api on two workers took 23-24 min on 2026-12-02 and once ran past 30, so the bound is 40.
+        timeout-minutes: 40
         run: bash .github/mixed-version/released-service-grant-tests.sh
       - name: Logs on failure
         # cancelled() too: the job's own time limit cancels the job rather than failing it.
