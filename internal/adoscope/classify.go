@@ -100,6 +100,9 @@ func Classify(req Request) (Verdict, error) {
 	if method == http.MethodOptions {
 		return locationDiscovery(r), nil
 	}
+	if identityPickerSearch(method, r) {
+		return Verdict{Capability: CapIdentityRead}, nil
+	}
 	if slices.Contains(readMethods, method) || readWrite(method, r) {
 		if a, ok := readAreaOf(r); ok {
 			return Verdict{Capability: a.cap}, nil
@@ -440,6 +443,15 @@ func readWrite(method string, r route) bool {
 		return strings.HasPrefix(r.host, "almsearch.") || strings.HasSuffix(r.host, ".almsearch.visualstudio.com")
 	}
 	return false
+}
+
+// identityPickerSearch reports the identity picker's search, POST _apis/IdentityPicker/Identities at the
+// organisation and nothing else: Azure DevOps' own clients send it to find a person, and it returns directory
+// identities, so it is CapIdentityRead. Not a readWrite entry, and not in readAreas: every other method and
+// every other IdentityPicker path (its most-recently-used list under Identities/{id} is written) keeps the
+// verdict it had, and the route is undocumented, so nothing wider is read into it.
+func identityPickerSearch(method string, r route) bool {
+	return method == http.MethodPost && r.apis == 0 && r.area == "identitypicker" && r.res == "identities" && r.at(3) == ""
 }
 
 // gitQueryResources are the repository sub-resources whose POST only reads:
