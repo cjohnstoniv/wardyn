@@ -37,12 +37,14 @@ import (
 // fakeControlPlane is the control plane the run's proxy talks to: one static binary that records each request
 // as a JSON line and answers 202 {"accepted":N} for the N events of a forward (201 {"recorded":true} on the silence
 // door): the shape the run's proxy takes as a committed batch (proxy.GuestBatchCommitted). TestFakeControlPlaneAnswer
-// pins it. ADDR and LOG override the listen address and log file, for that test.
+// pins it. ADDR and LOG override the listen address and log file, for that test; it prints the bound address as one
+// "listening <addr>" line, so ADDR may end in :0.
 const fakeControlPlane = `package main
 
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -63,7 +65,12 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	_ = http.ListenAndServe(env("ADDR", "127.0.0.1:8080"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ln, err := net.Listen("tcp", env("ADDR", "127.0.0.1:8080"))
+	if err != nil {
+		panic(err)
+	}
+	_, _ = os.Stdout.WriteString("listening " + ln.Addr().String() + "\n")
+	_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		line, _ := json.Marshal(map[string]string{"path": r.URL.Path, "auth": r.Header.Get("Authorization"),
 			"key": r.Header.Get("X-Wardyn-Guest-Sensor-Proxy"), "body": string(b)})

@@ -29,8 +29,6 @@ import sys
 
 # (path, enclosing top-level function): why the site may pick, free and reuse a port.
 ALLOWED = {
-    ("test/conformance/vm/guest_sensor_recorder_test.go", "TestFakeControlPlaneAnswer"):
-        "the recorder binary binds the named ADDR itself, so the test cannot hand it a listener; a lost race fails the bind and the test reports that the recorder did not answer",
     ("cmd/wardyn-runnerd/production_docker_test.go", "TestDockerSinkNeverListensOnAKeptAddressTheRelayMayNotUse"):
         "the port is only text in a kept-address file; the test never binds or dials it",
     ("cmd/wardyn-runnerd/relay_test.go", "TestRelayEnsureNeedsAPair"):

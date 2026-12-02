@@ -6,9 +6,9 @@
 package vm
 
 import (
+	"bufio"
 	"bytes"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -35,22 +35,37 @@ func TestFakeControlPlaneAnswer(t *testing.T) {
 	if out, err := exec.Command(goBin, "build", "-o", bin, filepath.Join(dir, "main.go")).CombinedOutput(); err != nil {
 		t.Fatalf("build the recorder: %v\n%s", err, out)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	cmd := exec.Command(bin)
+	cmd.Env = append(os.Environ(), "ADDR=127.0.0.1:0", "LOG="+filepath.Join(dir, "log"))
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	cmd := exec.Command(bin)
-	cmd.Env = append(os.Environ(), "ADDR="+addr, "LOG="+filepath.Join(dir, "log"))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	lines := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdout).ReadString('\n')
+		lines <- line
+	}()
+	var addr string
+	select {
+	case line := <-lines:
+		a, ok := strings.CutPrefix(strings.TrimSpace(line), "listening ")
+		if !ok {
+			t.Fatalf("the recorder printed %q, want a listening line", line)
+		}
+		addr = a
+	case <-time.After(10 * time.Second):
+		t.Fatal("the recorder did not report its address")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
 	post := func(path, body string) (int, []byte) {
 		var lastErr error
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-			resp, err := http.Post("http://"+addr+path, "application/json", strings.NewReader(body))
+			resp, err := client.Post("http://"+addr+path, "application/json", strings.NewReader(body))
 			if err != nil {
 				lastErr = err
 				continue
