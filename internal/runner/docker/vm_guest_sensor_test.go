@@ -158,3 +158,55 @@ func TestReplaceProxy_VMRefusedBeforeGuestSensorKey(t *testing.T) {
 		t.Fatal("the refused replacement still wrote a config")
 	}
 }
+
+// The proxy is created from the image id the gate inspected, even when its tag moves to another image after the
+// check: the labelled image is the one that launches.
+func TestGateGuestSensor_LaunchesTheInspectedImageAfterARetag(t *testing.T) {
+	r := newVMRig(t)
+	idA, idB := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	const ref = "wardyn-proxy:dev"
+	r.f.mu.Lock()
+	r.f.imageIDs = map[string]string{ref: idA}
+	r.f.images[idA], r.f.images[idB] = true, true
+	r.f.mu.Unlock()
+	spec := guestSensorSpec()
+	ctx, reason := r.d.gateGuestSensor(context.Background(), &spec)
+	if reason != "" || spec.ProxyConfig.GuestSensorToken == "" {
+		t.Fatalf("a labelled image was gated: %q", reason)
+	}
+	r.f.mu.Lock()
+	r.f.imageIDs[ref] = idB // a pull or a retag after the check
+	r.f.mu.Unlock()
+	if got := r.d.proxyLaunchImageFor(ctx); got != idA {
+		t.Fatalf("the proxy would launch from %q, want the checked %s", got, idA)
+	}
+	if got := r.d.proxyImageFor(ctx); got != ref {
+		t.Fatalf("the display name is %q, want the configured %s", got, ref)
+	}
+}
+
+func TestCreateVM_ProxyContainerUsesTheCheckedImageID(t *testing.T) {
+	r := newVMRig(t)
+	id := "sha256:" + strings.Repeat("c", 64)
+	r.f.mu.Lock()
+	r.f.imageIDs = map[string]string{"wardyn-proxy:dev": id}
+	r.f.mu.Unlock()
+	spec := guestSensorSpec()
+	if _, err := r.d.CreateSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.container(t, proxyContainerName(spec.RunID)).cfg.Image; got != id {
+		t.Fatalf("the proxy container was created from %q, want the inspected id %s", got, id)
+	}
+}
+
+func TestCreateVM_NoSensorKeyKeepsTheNamedProxyImage(t *testing.T) {
+	r := newVMRig(t)
+	spec := vmSpec()
+	if _, err := r.d.CreateSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.container(t, proxyContainerName(spec.RunID)).cfg.Image; got != "wardyn-proxy:dev" {
+		t.Fatalf("a run with no sensor key launched its proxy from %q", got)
+	}
+}

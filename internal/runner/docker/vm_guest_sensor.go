@@ -19,40 +19,63 @@ const proxyGuestSensorLabel = "io.wardyn.proxy.guest-sensor"
 // guestSensorProxyImageReason is the start row's reason when the effective proxy image predates the sensor.
 const guestSensorProxyImageReason = runner.GuestSensorReasonProxyImageUnsupported
 
-// proxyReadsGuestSensor reports whether image says it reads the guest-sensor config keys. An image whose
-// labels cannot be read counts as without the label: the keys are never sent on a guess.
-func (d *Driver) proxyReadsGuestSensor(ctx context.Context, image string) bool {
-	res, err := d.cli.ImageInspect(ctx, image)
-	return err == nil && res.InspectResponse.Config != nil && res.InspectResponse.Config.Labels[proxyGuestSensorLabel] == "1"
+// inspectProxyForGuestSensor inspects ref once and reports the image's immutable id and whether it says it reads the
+// guest-sensor config keys. An image whose labels cannot be read counts as without the label: the keys are never
+// sent on a guess.
+func (d *Driver) inspectProxyForGuestSensor(ctx context.Context, ref string) (id string, reads bool) {
+	res, err := d.cli.ImageInspect(ctx, ref)
+	if err != nil || res.InspectResponse.Config == nil {
+		return "", false
+	}
+	return res.InspectResponse.ID, res.InspectResponse.Config.Labels[proxyGuestSensorLabel] == "1"
 }
 
 // pinnedProxyImageKey carries the proxy image a create checked, to the start that launches it.
 type pinnedProxyImageKey struct{}
 
-// withPinnedProxyImage makes the proxy that ctx's create starts run image, the one it checked: SetProxyImage
-// may name another between the check and the start.
-func withPinnedProxyImage(ctx context.Context, image string) context.Context {
-	return context.WithValue(ctx, pinnedProxyImageKey{}, image)
+// pinnedProxyImage is the proxy image a create checked: Ref is the configured name, for display and the
+// peers-only note, and ID the immutable image id the proxy container is created from. A tag can move between the
+// check and the create, an id cannot. ID is empty when nothing was checked (the run sent no sensor key).
+type pinnedProxyImage struct{ Ref, ID string }
+
+// withPinnedProxyImage makes the proxy that ctx's create starts run the image it checked: SetProxyImage may name
+// another, and a pull may move the tag, between the check and the start.
+func withPinnedProxyImage(ctx context.Context, img pinnedProxyImage) context.Context {
+	return context.WithValue(ctx, pinnedProxyImageKey{}, img)
 }
 
-// proxyImageFor is the image a proxy started under ctx runs: the one its create pinned, else the driver's current one.
+// proxyImageFor is the proxy image's name under ctx: the one its create pinned, else the driver's current one.
 func (d *Driver) proxyImageFor(ctx context.Context) string {
-	if image, ok := ctx.Value(pinnedProxyImageKey{}).(string); ok && image != "" {
-		return image
+	if img, ok := ctx.Value(pinnedProxyImageKey{}).(pinnedProxyImage); ok && img.Ref != "" {
+		return img.Ref
 	}
 	return d.proxyImage()
 }
 
-// gateGuestSensor clears spec's guest-sensor token and proxy key unless the proxy image that will launch reads
-// them. It returns the reason to report when it cleared them, and ctx pinned to that image.
-func (d *Driver) gateGuestSensor(ctx context.Context, spec *runner.SandboxSpec) (context.Context, string) {
-	image := d.proxyImage()
-	ctx = withPinnedProxyImage(ctx, image)
-	if spec.ProxyConfig.GuestSensorToken == "" || d.proxyReadsGuestSensor(ctx, image) {
-		return ctx, ""
+// proxyLaunchImageFor is what ContainerCreate is given for a proxy started under ctx: the pinned image's id when its
+// create checked one, else the name.
+func (d *Driver) proxyLaunchImageFor(ctx context.Context) string {
+	if img, ok := ctx.Value(pinnedProxyImageKey{}).(pinnedProxyImage); ok && img.ID != "" {
+		return img.ID
 	}
-	spec.ProxyConfig.GuestSensorToken, spec.ProxyConfig.GuestSensorProxyKey = "", ""
-	return ctx, guestSensorProxyImageReason
+	return d.proxyImageFor(ctx)
+}
+
+// gateGuestSensor clears spec's guest-sensor token and proxy key unless the proxy image that will launch reads
+// them. It returns the reason to report when it cleared them, and ctx pinned to the image it inspected, by id. The
+// image was ensured present (vmImages) before this inspect, and a later ensure of the name only checks presence.
+func (d *Driver) gateGuestSensor(ctx context.Context, spec *runner.SandboxSpec) (context.Context, string) {
+	pin := pinnedProxyImage{Ref: d.proxyImage()}
+	if spec.ProxyConfig.GuestSensorToken == "" {
+		return withPinnedProxyImage(ctx, pin), ""
+	}
+	id, reads := d.inspectProxyForGuestSensor(ctx, pin.Ref)
+	if !reads || id == "" {
+		spec.ProxyConfig.GuestSensorToken, spec.ProxyConfig.GuestSensorProxyKey = "", ""
+		return withPinnedProxyImage(ctx, pin), guestSensorProxyImageReason
+	}
+	pin.ID = id
+	return withPinnedProxyImage(ctx, pin), ""
 }
 
 // guestSensorOutcome is the sandbox's sensor state and reason. Nothing when no token was sent. The image gate's
