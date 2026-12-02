@@ -40,7 +40,7 @@ From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CL
 | Inputs per run | 4, and 16 MiB together |
 | Unbound per person | 32, and 64 MiB together (`429` `run_input_quota`) |
 | Unbound life | 1 hour |
-| After the run ends | eligible for deletion at the next sweep; up to 500 rows per minute per replica |
+| After the run ends | eligible at the next sweep; up to 500 rows a minute per replica |
 
 - Each replica sweeps once a minute and deletes at most 500 rows, oldest upload first.
 - An unbound input past its expiry and a bound input whose run has ended share that batch.
