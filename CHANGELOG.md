@@ -18,12 +18,35 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - It belongs to the sponsorship it was set under: a new sponsor starts with none, whichever server version made the change, unless the same change names a prefix, which then belongs to the new sponsorship.
   - Setting or changing it is held for a second person when `WARDYN_GOVERNANCE_SECOND_HUMAN` is on; removing it on its own applies at once.
   - `GET /service-identities/{name}` shows it, and `base_images` rows now record which service identity registered them (`registered_by`).
+- The identity's token then reaches `POST /base-images` for a prewrapped image whose full reference is under the prefix, and nothing else there.
+  - It gets back the row's id, the image, whether it created the row, and the check's status.
+  - Each new image starts the same cluster check, and runs only once the check passes.
+- At most 4 of an identity's checks may be running at once. A check counts until a server has seen its pods gone from the cluster.
+  - Each registration that creates a row writes its `base_image.write` row, with `prefix` and `token_id`, in the same transaction.
+  - Each refusal is an `authz.denied` row (`service_image_prefix`, `service_image_checks_busy`) that names the rule, never the image.
+- Removing the prefix, a new sponsor, a suspension, a retirement, or a full revoke of the sponsor stops the identity's running checks.
+  - A responsive server asks the cluster to delete the check's pods within about 20 seconds, and does the same when it cannot read the identity or the sponsor's session state.
+  - The pods then stop asynchronously.
+  - A stopped check publishes no verdict, except when a full revoke of the sponsor lands in the instant between the last session read and the verdict's commit.
+  - A check's place, and its deny-all network policy, are released only two minutes after it could last have created a pod, once its pods are seen gone in its recorded namespace.
+  - If the server running a check stops, another server retries the cleanup until it is confirmed. There is no fixed upper bound, and the place frees no sooner than 15 minutes after registration.
+  - The two-minute wait is sized from the Kubernetes API server's default 60-second request timeout, but it is not a guarantee: even with default settings, a create the API server timed out can still land a check pod after its policy is gone, and that pod can run with no network policy for up to 600 seconds.
+  - With no server running, a check pod already created can still run up to 600 seconds behind its policy.
+  - `GET /me` shows the prefix.
 
 ### Before you upgrade
 
 - Migration `0461_service_prewrapped_prefix` adds `service_identities.prewrapped_prefix` and `prewrapped_prefix_since`, and `base_images.registered_by`, all empty on existing rows, and the empty table `service_image_check_work`, granted to the app role on split-role installs.
   - No row is rewritten.
-  - An older `wardynd` ignores the new columns and the table.
+- Nothing needs to be sequenced. During a rolling upgrade:
+  - an older server answers the identity's `POST /base-images` with `403` `service_scope`;
+  - a sponsor change, suspend or retire made on an older server still ends the identity's prefix or makes it unusable.
+- To roll back: an older `wardynd` ignores the new columns and the table, and the identity's `POST /base-images` answers `403` `service_scope`.
+  - Rows it registered stay ordinary prewrapped rows.
+  - A check that was running on an upgraded server that is replaced, with no upgraded server left, stops at its pod's 600-second limit after the pod starts, and the hourly orphan sweep removes it.
+  - On the next upgrade, the leftover rows of `service_image_check_work` are reaped and released.
+- On the next upgrade, a stored prefix works again only if the identity's sponsor did not change in between. To make sure it does not come back, remove it first with `--prewrapped-prefix ''`.
+- A held prefix change cannot be approved on an older `wardynd`: it answers `400`, because the held body has a field it does not know. Reject it, or let it expire.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `service_image_check_work` to every role that holds `UPDATE` on `base_images`, other than that table's owner. A role that is not one of those, nor a member of one, is granted it by hand.
 
 ## [0.11.0] — 2026-12-02

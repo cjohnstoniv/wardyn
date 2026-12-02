@@ -381,7 +381,7 @@ A service identity is automation that runs under its own name. It is not a perso
 |---|---|---|
 | `wardyn service-identity create --name N --sponsor P [--user-type T] [--description D]` | security tier | create it; `--user-type` is an existing user type, default `standard`. It has no token yet. |
 | `wardyn service-identity list`, `get <name>` | security tier | the identity with its state: `active`, `suspended`, `retired` or `sponsor_inactive`. |
-| `wardyn service-identity update <name> [--description D] [--sponsor P] [--suspend] [--resume]` | security tier | change it. A new sponsor revokes every token of the identity. |
+| `wardyn service-identity update <name> [--description D] [--sponsor P] [--prewrapped-prefix 'H/P/*'] [--suspend] [--resume]` | security tier | change it. A new sponsor revokes every token of the identity. |
 | `wardyn service-identity retire <name>` | security tier | end it for good. |
 | `wardyn service-identity token list <name>`, `token revoke <name> <token-id>` | the sponsor | read and revoke its tokens, never their values. |
 
@@ -390,6 +390,7 @@ A service identity is automation that runs under its own name. It is not a perso
   - With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, a create and any `PATCH` that changes the sponsor are held as governance change kind `service_identity` until a distinct human on the security tier approves ([governance writes](governance-writes.md)).
   - The `PATCH` is held whole. Description, suspend, resume and retire stay direct.
   - An approval applies only against the state the reviewer saw, otherwise `409` `governance_change_stale`.
+  - A `PATCH` that sets or changes `prewrapped_prefix` is held the same way; removing it on its own applies directly.
 
 | Caller of `POST /api/v1/me/service-identities/{name}/tokens` | Answer |
 |---|---|
@@ -431,9 +432,10 @@ A service identity is automation that runs under its own name. It is not a perso
 | `POST /workloads/{name}/preview` | what a `PUT` of the same body would do; stores nothing |
 | `PUT`, `DELETE /workloads/{name}/policy-pin` | pin its own workload to the launch policy digest a preview reported, or clear the pin |
 | `POST /templates/import` | the file check `diff` and `apply --dry-run` make; stores nothing |
+| `POST /base-images` | register a prewrapped image under its own prefix only ([Prewrapped images under a prefix](#prewrapped-images-under-a-prefix)) |
 
 - Every other route, including any added later, answers `403` `service_scope` with an `authz.denied` row.
-  - That covers attach, an inbound app's browser ticket (`POST /runs/{id}/apps/{app}/ticket`), approvals, secrets, tokens, SSH keys, invitations, `GET /audit/export`, `GET /workspaces/{id}` and every admin route.
+  - That covers attach, an inbound app's browser ticket (`POST /runs/{id}/apps/{app}/ticket`), approvals, secrets, tokens, SSH keys, invitations, `GET /audit/export`, `GET /workspaces/{id}` and every other admin route, `GET /base-images` included.
   - Its own calls to an inbound app go through the gateway, with its inbound token.
 - **Grants and credentials.**
   - Capability grants and governance assignments bind to the `user` subject type with the subject `service:<name>`.
@@ -464,6 +466,50 @@ A service identity is automation that runs under its own name. It is not a perso
 
 - Rows a service's own request writes have actor type `service`, actor `service:<name>` and `data.sponsor` ([AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md#service-identities)).
   - They name the service and its sponsor, not whoever holds the token.
+
+#### Prewrapped images under a prefix
+
+- A security admin gives one identity one prefix: `wardyn service-identity update <name> --prewrapped-prefix 'registry.example.com/team/*'`, or `PATCH /service-identities/{name}` with `prewrapped_prefix`. `""` removes it.
+- The prefix names a repository namespace: a lowercase registry host, at least one path segment and `/*`. A whole registry is refused `422` `service_identity_prewrapped_prefix_invalid`.
+- With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, setting or changing it is held as a `service_identity` change.
+  - Removing it on its own applies at once.
+  - Sent in the same PATCH as a sponsor change or `sponsor_cap: false`, the removal is held with them.
+- The prefix belongs to the sponsorship it was set under: a new sponsor starts with none.
+- The identity then calls `POST /base-images` with `{"kind":"prewrapped","image":"<host>/<path>/<repo>[:tag]@sha256:<64 hex>"}`.
+  - The image must be its full reference under the prefix, compared as typed; a tag plays no part.
+- The answer is `{"id", "image", "created", "status"}`.
+  - `201` with `created: true` when it registered the image.
+  - `200` with `created: false` when the image was already registered, by anyone.
+  - Post the same image again to read its `status` (`checking`, `ready` or `refused`).
+- A new image starts the same check as a person's registration, and runs only once the check passes.
+- **The cap.** At most 4 of its checks may be running at once. The next registration answers `409` `service_image_checks_busy` with `Retry-After`.
+  - A check holds its place until two minutes after it ends and a Wardyn server has then seen its pods gone from the check's namespace.
+  - If the server running it stopped, another server frees the place no sooner than 15 minutes after the registration. Cleanup is retried until it is confirmed, so there is no fixed upper bound.
+  - Deleting the image, checking it again, or the check's deadline passing does not free its place.
+  - A check pod stuck on an unreachable node keeps its place until the cluster removes the pod.
+  - A server whose configuration no longer includes the check's namespace never frees the place.
+- **Refusals** are `403` `service_image_prefix`: no prefix, another kind, outside the prefix, or the identity changed during the call.
+  - Each writes an `authz.denied` row that names the rule (`data.refusal`) and the identity's prefix.
+  - It never names the image, because a refused value is unchecked input.
+- It cannot list, check again or delete images, and an exchanged inbound token cannot register.
+- `sponsor_cap` does not bound this: the prefix does.
+- **What stops a running check.** Removing the prefix, a new sponsor, a suspension, a retirement, or a full revoke of the sponsor stops the identity's running checks.
+  - The server running a check tests every 15 seconds and, while it is responsive, asks the cluster to delete the check's pods within about 20 seconds.
+  - The pods then stop on the cluster's own schedule, and a failed delete is retried.
+  - The server also stops the check when it cannot read the identity or the sponsor's session state, so a database or session-store outage interrupts the identity's running checks, and a security admin checks them again.
+  - A stopped check publishes no verdict, and its row reads `check_interrupted`.
+  - One exception: a full revoke of the sponsor that lands in the instant between the server's last session read and the verdict's commit does not stop that one verdict.
+- If the server running a check is gone, another Wardyn server asks the cluster to delete its pods, typically 3 to 4 minutes after that server's last heartbeat when the cluster answers and few checks are waiting. Cleanup is retried until confirmed, with no fixed upper bound.
+- **Limits of the cleanup.**
+  - Wardyn waits two minutes after a check could last have created a pod before it removes the check's network policy and frees its place.
+  - The wait is sized from the Kubernetes API server's default 60-second request timeout, but it is not a guarantee: even with default settings, a request that timed out can keep running inside the API server.
+  - So a late check pod can appear after its network policy is gone. It runs the identity's image with no network policy for up to 600 seconds, and stays as a stopped pod until the hourly orphan sweep removes it once it is an hour old. Its place in the 4 may already have been freed.
+  - If no Wardyn server is running at all, a check pod that was already created can still start and run for up to 600 seconds behind its deny-all network policy, and a server that starts later cleans it up.
+  - Wardyn records the check's namespace but cannot tell one cluster from another: point a server at a different cluster only after the old cluster's checks have finished.
+  - Rows already ready stay until an admin deletes them.
+- `GET /me` shows the prefix as `prewrapped_prefix` in the `service` block.
+  - Each registration that creates a row writes its `base_image.write` row in the same transaction, with `prefix`, `token_id` and `attempt`.
+  - If that row cannot be prepared, the answer is `503` `audit_unavailable` and nothing is registered.
 
 ## Delegated run management (portals)
 
