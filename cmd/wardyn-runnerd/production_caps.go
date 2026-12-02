@@ -110,9 +110,9 @@ func (c *capsReporter) send(ctx context.Context, peer *runnerwire.Peer, reprobe,
 	}
 	caps.Capacity, caps.BYOISelftest, caps.Retire, caps.Resident = c.capacity(ctx), c.dispatcher.Selftests(), true, c.dispatcher.Residents()
 	caps.ViaOrgADO = true
-	matchesBuild := c.extra.effectiveProxyMatchesBuild() // one read of the image for both run-inputs bits
-	caps.ProxySettings, caps.AllowedRoots, caps.LocalModelPorts = c.extra.proxySettings(matchesBuild), c.extra.driveRoots, c.extra.localModelPorts
-	caps.StageInputs = c.dispatcher.StagesInputs() && matchesBuild
+	image := c.extra.effectiveProxyImage() // one read of the image for run_inputs, stage_inputs and trace
+	caps.ProxySettings, caps.AllowedRoots, caps.LocalModelPorts = c.extra.proxySettings(image), c.extra.driveRoots, c.extra.localModelPorts
+	caps.StageInputs = c.dispatcher.StagesInputs() && runInputsProxyImage(image)
 	caps.LinuxVM, caps.WindowsVM, caps.MacOSVM, caps.LocalAttach = c.extra.linuxVM, c.extra.windowsVM, c.extra.macOSVM.current(), c.hasLocal
 	caps.LocalWindow = c.hasLocal && c.extra.linuxVM != nil
 	_, snapshots := c.sub.(runner.Snapshotter)
