@@ -6,8 +6,12 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +21,8 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 )
@@ -112,19 +118,50 @@ func otlpStatus(t *testing.T, rec *httptest.ResponseRecorder) *statuspb.Status {
 	return st
 }
 
+// TestOTLPRoute_OffWithoutExportSpans builds the whole server from a config: a run with no trace and a traced run
+// with export_spans off get the unknown-route 404; a traced run with it on reaches the OTLP handler, which a wrong
+// content type refuses locally (415 and a protobuf Status) without contacting the control plane.
 func TestOTLPRoute_OffWithoutExportSpans(t *testing.T) {
-	stub := &otlpStub{}
-	// A traced config without export_spans and an untraced one both leave the flag false.
-	p, buf := otlpRoute(t, stub, false)
-	rec := postOTLP(t, p, "application/x-protobuf", strings.NewReader("x"), nil)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", rec.Code)
-	}
-	if rows := allDecisions(t, buf); len(rows) != 0 {
-		t.Fatalf("rows = %+v, want none", rows)
-	}
-	if stub.seen() != 0 {
-		t.Fatalf("control plane saw %d calls, want 0", stub.seen())
+	const trace = "0af7651916cd43dd8448eb211c80319c"
+	for _, tc := range []struct {
+		name, traceJSON string
+		served          bool
+	}{
+		{"no trace", "", false},
+		{"traced, export off", `,"trace":{"trace_id":"` + trace + `"}`, false},
+		{"traced, export on", `,"trace":{"trace_id":"` + trace + `","export_spans":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &otlpStub{}
+			cp := httptest.NewServer(stub)
+			t.Cleanup(cp.Close)
+			cfg, err := LoadConfigBytes(fmt.Appendf(nil, `{"run_id":%q,"control_plane_url":%q,"run_token":"t"%s}`, uuid.New(), cp.URL, tc.traceJSON))
+			if err != nil {
+				t.Fatal(err)
+			}
+			noDial := func(context.Context, string, string) (net.Conn, error) {
+				return nil, errors.New("no network in this test")
+			}
+			srv, err := newServer(context.Background(), cfg, cp.Client(), &bytes.Buffer{}, serverHooks{dial: noDial, res: publicResolver{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+			req := mustLocalReq(t, http.MethodPost, routeOTLPTraces, strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.http.Handler.ServeHTTP(rec, req)
+			if tc.served {
+				if rec.Code != http.StatusUnsupportedMediaType || otlpStatus(t, rec).GetCode() != 3 {
+					t.Fatalf("status = %d %q, want the OTLP handler's 415", rec.Code, rec.Body.String())
+				}
+			} else if rec.Code != http.StatusNotFound || rec.Body.String() != "unknown brokered route\n" {
+				t.Fatalf("status = %d %q, want the unknown-route 404", rec.Code, rec.Body.String())
+			}
+			if stub.seen() != 0 {
+				t.Errorf("the control plane saw %d calls, want none", stub.seen())
+			}
+		})
 	}
 }
 

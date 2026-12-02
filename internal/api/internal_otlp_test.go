@@ -82,12 +82,12 @@ func otlpServer(t *testing.T, run types.AgentRun, rule types.TransferRule, readE
 	return h.srv, h.audit
 }
 
-func tracedRun() types.AgentRun {
+func otlpTracedRun() types.AgentRun {
 	return types.AgentRun{ID: uuid.New(), State: types.RunRunning, TraceID: otlpTestTrace}
 }
 
 func TestInternalOTLP_Order(t *testing.T) {
-	run := tracedRun()
+	run := otlpTracedRun()
 	claims := otlpClaims(run.ID)
 	body := []byte("export")
 	const pb = "application/x-protobuf"
@@ -180,7 +180,7 @@ func TestInternalOTLP_Order(t *testing.T) {
 }
 
 func TestInternalOTLP_ErrorMapping(t *testing.T) {
-	run := tracedRun()
+	run := otlpTracedRun()
 	claims := otlpClaims(run.ID)
 	for _, tc := range []struct {
 		name       string
@@ -225,7 +225,7 @@ func TestInternalOTLP_ErrorMapping(t *testing.T) {
 }
 
 func TestInternalOTLP_InvalidLabelOnly(t *testing.T) {
-	run := tracedRun()
+	run := otlpTracedRun()
 	err := fmt.Errorf("%w: too_many_links", ErrOTLPInvalid)
 	srv, _ := otlpServer(t, run, types.TransferAllowed, nil, &fakeOTLPRelay{err: err})
 	w := callOTLP(srv, otlpClaims(run.ID), "application/x-protobuf", nil, []byte("x"))
