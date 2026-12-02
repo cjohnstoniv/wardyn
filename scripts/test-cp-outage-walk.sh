@@ -32,8 +32,8 @@ case "$got" in "1 1 "*) ;; *) fail "a 503 behind an open tunnel: want '1 1 ...',
 slow() { sleep 2; }
 if until_true 1 slow >/dev/null; then fail "until_true 1 slow: a probe that ended after the limit still counted as success"; fi
 
-# A probe that succeeds at once prints how long it took.
+# A probe that succeeds at once prints how long it took: 0, or 1 when the clock's second ticks between the two reads.
 got="$(until_true 3 true)"
-[ "$got" = 0 ] || fail "until_true 3 true: want 0, got '$got'"
+case "$got" in 0 | 1) ;; *) fail "until_true 3 true: want 0 or 1, got '$got'" ;; esac
 
 echo "PASS: scripts/test-cp-outage-walk.sh"
