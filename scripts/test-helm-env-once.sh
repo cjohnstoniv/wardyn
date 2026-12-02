@@ -102,6 +102,47 @@ render "${BASAL[@]}" --set 'extraEnv[0].name=WARDYN_ENV_ONCE_PROBE' --set 'extra
   || die "an unrelated extraEnv entry changed the rest of the default env, or did not render last"
 ok "an unrelated extraEnv entry adds only itself"
 
+# High availability: WARDYN_PEER_URL is built from a variable of the chart's own, WARDYN_POD_IP_PEER, which must be
+# declared before the URL: Kubernetes expands $(VAR) only from an earlier entry. A POD_IP an operator sets in env or
+# extraEnv renders elsewhere in the list and must not be what the URL waits on. An explicit WARDYN_PEER_URL wins.
+HA=("${BASAL[@]}" --set ha.enabled=true --set replicas=2 --set env.WARDYN_RECORDING_STORE=pg --set k8s.enabled=true
+  --set k8s.proxyImage=example/wardyn-proxy:test --set serviceAccount.automount=true --set k8s.runtimeClasses.CC2=gvisor
+  --set k8s.allowRunsInReleaseNamespace=true)
+peer_declared_first() { # <label> <render file>: every $(VAR) in WARDYN_PEER_URL is one earlier entry, with a value or a source
+  local label="$1" f="$2" url ref at ref_at n
+  url="$(value "$f" WARDYN_PEER_URL)"
+  [[ "$url" =~ ^https://\$\(([A-Z0-9_]+)\):[0-9]+$ ]] || die "$label: WARDYN_PEER_URL is $url, want https://\$(VAR):<port>"
+  ref="${BASH_REMATCH[1]}"
+  at="$(names "$f" | grep -nx WARDYN_PEER_URL | cut -d: -f1)"
+  n="$(names "$f" | grep -cx "$ref" || true)"
+  [[ "$n" == 1 ]] || die "$label: $ref renders $n times, want once"
+  ref_at="$(names "$f" | grep -nx "$ref" | cut -d: -f1)"
+  (( ref_at < at )) || die "$label: WARDYN_PEER_URL is entry $at but $ref, which it expands, is entry $ref_at: Kubernetes expands only an earlier entry"
+  [[ "$(y "select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"$ref\") | (.value // .valueFrom.fieldRef.fieldPath)" "$f")" != "" ]] \
+    || die "$label: $ref has neither a value nor a source"
+  ok "$label: WARDYN_PEER_URL ($at) expands $ref declared at $ref_at"
+}
+render "${HA[@]}" >"$TMP/ha.out"
+peer_declared_first "ha default" "$TMP/ha.out"
+[[ "$(y 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_POD_IP_PEER") | .valueFrom.fieldRef.fieldPath' "$TMP/ha.out")" == status.podIP ]] \
+  || die "ha default: WARDYN_POD_IP_PEER is not the downward API's status.podIP"
+render "${HA[@]}" --set-string env.POD_IP=10.9.9.9 >"$TMP/ha-env.out"
+peer_declared_first "ha with env POD_IP" "$TMP/ha-env.out"
+once "ha with env POD_IP: the operator's entry is kept" "$TMP/ha-env.out" POD_IP 10.9.9.9
+render "${HA[@]}" --set 'extraEnv[0].name=POD_IP' --set-string 'extraEnv[0].value=10.9.9.9' >"$TMP/ha-extra.out"
+peer_declared_first "ha with extraEnv POD_IP" "$TMP/ha-extra.out"
+once "ha with extraEnv POD_IP: the operator's entry is kept" "$TMP/ha-extra.out" POD_IP 10.9.9.9
+render "${HA[@]}" --set-string env.WARDYN_PEER_URL=https://peer.example:9443 >"$TMP/ha-url-env.out"
+once "ha with env WARDYN_PEER_URL: the explicit URL" "$TMP/ha-url-env.out" WARDYN_PEER_URL https://peer.example:9443
+render "${HA[@]}" --set 'extraEnv[0].name=WARDYN_PEER_URL' --set-string 'extraEnv[0].value=https://peer.example:9443' >"$TMP/ha-url-extra.out"
+once "ha with extraEnv WARDYN_PEER_URL: the explicit URL" "$TMP/ha-url-extra.out" WARDYN_PEER_URL https://peer.example:9443
+for f in ha-url-env ha-url-extra; do
+  [[ -z "$(names "$TMP/$f.out" | grep -x WARDYN_POD_IP_PEER || true)" ]] || die "$f: an explicit WARDYN_PEER_URL still renders WARDYN_POD_IP_PEER"
+done
+render "${BASAL[@]}" >"$TMP/solo.out"
+[[ -z "$(names "$TMP/solo.out" | grep -xE 'WARDYN_PEER_URL|WARDYN_POD_IP_PEER' || true)" ]] || die "the default render, without ha.enabled, carries a peer variable"
+ok "no peer variable without ha.enabled"
+
 # The probes follow the public listener: HTTPS when env or extraEnv sets both WARDYN_TLS_CERT and WARDYN_TLS_KEY by a
 # non-empty value or a valueFrom, the default scheme otherwise (one alone, emptied, name only, behind a terminating
 # ingress, or neither).
