@@ -540,7 +540,7 @@ func sourceWithheld(row store.RunOutput, reader, commandReader bool) bool {
 // is never hidden.
 func portalReadsAsNoRow(run types.AgentRun, row store.RunOutput) bool {
 	if row.CapturedAt != nil {
-		return row.CaptureGap && len(row.Output) == 0
+		return row.CaptureGap && rowOutputLen(row) == 0
 	}
 	return run.State.IsTerminal()
 }
@@ -752,6 +752,15 @@ func (s *Server) readStoredRunOutput(ctx context.Context, runID uuid.UUID) (stor
 		return store.RunOutput{}, false, nil
 	}
 	return st.GetRunOutput(ctx, runID)
+}
+
+// readStoredRunOutputMeta is readStoredRunOutput without the output's bytes when the store can leave them out; the
+// row's OutputLen is then its length.
+func (s *Server) readStoredRunOutputMeta(ctx context.Context, runID uuid.UUID) (store.RunOutput, bool, error) {
+	if rr, ok := s.cfg.Store.(store.RunOutputRowReader); ok {
+		return rr.GetRunOutputMeta(ctx, runID)
+	}
+	return s.readStoredRunOutput(ctx, runID)
 }
 
 // runOutputExpiredNow reports whether run ended longer ago than WARDYN_RUN_OUTPUT_RETENTION_DAYS, so a missing row

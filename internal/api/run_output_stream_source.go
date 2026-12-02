@@ -98,7 +98,7 @@ func (st *outputStream) switchGen(a int64) {
 	}
 	first := b.gen == 0
 	b.gen = a
-	st.finalSeen, st.known, st.fed, st.rowBody = false, false, false, nil
+	st.finalSeen, st.known, st.fed, st.rowSeen = false, false, false, false
 	switch {
 	case first && st.hasCursor && st.curGen == a:
 		b.started, b.next, b.rel, b.relOK, b.first = true, st.curOff, st.curOff, true, 0
@@ -112,6 +112,9 @@ func (st *outputStream) switchGen(a int64) {
 // readLive reads generation A from this process's tail, or from the chunks another replica wrote. It reads nothing
 // while the line buffer holds as much as one release may carry: the next release makes room.
 func (st *outputStream) readLive(ctx context.Context) {
+	if st.finalSeen || st.endNow {
+		return // a final row is the only source from the moment it exists
+	}
 	a, ok := st.authority(ctx)
 	if !ok || a == 0 {
 		return
@@ -149,7 +152,7 @@ func (st *outputStream) readLive(ctx context.Context) {
 	}
 	reason := "trimmed"
 	for _, seg := range rng.Segments {
-		p := st.lb.fit(seg.Bytes)
+		p := st.lb.fit(seg.Start, seg.Bytes)
 		if len(p) > 0 {
 			st.lb.feed(seg.Start, p, time.Now(), true, reason)
 			st.pendChunks = true
@@ -194,14 +197,14 @@ func (st *outputStream) readTail(e *execOutputTail) (more bool) {
 	finished, incomplete := e.finished, e.incomplete
 	e.fmu.Unlock()
 	reached := from + int64(len(p))
-	p = st.lb.fit(p)
+	p = st.lb.fit(from, p)
 	if len(p) > 0 {
 		st.lb.feed(from, p, time.Now(), true, "trimmed")
 		st.pendTail = true
 	}
 	if exact := from + int64(len(p)); finished && st.s.captureStore() == nil && exact == total && reached == exact {
-		if !st.lb.started { // an empty capture, finished: it starts and ends at its total
-			st.lb.started, st.lb.next, st.lb.first = true, from, from
+		if !st.lb.started || st.lb.restarts { // an empty capture, finished: it starts and ends at its total, a pending restart first
+			st.lb.feed(from, nil, time.Now(), true, "trimmed")
 		}
 		st.total, st.known, st.complete = total, true, !incomplete && !dropped
 	}
@@ -210,9 +213,14 @@ func (st *outputStream) readTail(e *execOutputTail) (more bool) {
 
 // observeRow reads the fence's final-row read. Once a row is captured it is the only source: when it cannot be
 // served to this reader, whatever is buffered is discarded and the stream ends incomplete, never falling back to a
-// tail or to chunks. Its bytes are fed as the buffer has room for them.
+// tail or to chunks. The same holds when the row that was being fed disappears (retention) or is replaced by a later
+// write. Its bytes are read as the buffer has room for them, a bounded slice at a time, and its incomplete and
+// capture-gap marks are read again at every observation.
 func (st *outputStream) observeRow(ctx context.Context, cur types.AgentRun, row store.RunOutput, found bool) {
 	if !found || row.CapturedAt == nil {
+		if st.finalSeen {
+			st.endNow = true // the row that authorized this stream's bytes is gone
+		}
 		return
 	}
 	st.finalSeen = true
@@ -222,9 +230,16 @@ func (st *outputStream) observeRow(ctx context.Context, cur types.AgentRun, row 
 		return
 	}
 	total := *row.TotalBytes
+	if st.rowSeen && (!row.CapturedAt.Equal(st.rowCap) || total != st.total) {
+		st.endNow = true // a later write replaced the row that was being fed
+		return
+	}
 	st.total, st.known = total, true
+	st.complete = !row.Incomplete && !row.CaptureGap
 	if !st.fed {
-		st.fed = true
+		st.fed, st.rowSeen, st.rowCap = true, true, *row.CapturedAt
+		n := int64(rowOutputLen(row))
+		st.rowStart, st.rowEnd = total-n, total
 		b := &st.lb
 		st.switchGen(a)
 		b.rewind(st.hasCursor && st.curGen == a, st.curOff)
@@ -232,26 +247,63 @@ func (st *outputStream) observeRow(ctx context.Context, cur types.AgentRun, row 
 			st.endNow = true // a cursor ahead of the capture's total
 			return
 		}
-		st.complete = !row.Incomplete && !row.CaptureGap
-		st.rowBody, st.rowAt = row.Output, total-int64(len(row.Output))
-		if len(row.Output) == 0 {
+		st.rowNext = st.rowStart
+		if b.started {
+			st.rowNext = max(st.rowNext, b.next)
+		}
+		if n == 0 {
 			b.feed(total, nil, time.Now(), false, "trimmed") // an empty capture still starts the stream at its total
 		}
 	}
-	st.feedRow()
+	st.feedRow(ctx, row)
 }
 
-// feedRow feeds the final row's bytes that the line buffer has room for.
-func (st *outputStream) feedRow() {
-	for len(st.rowBody) > 0 {
-		p := st.lb.fit(st.rowBody)
-		if len(p) == 0 {
+// rowOutputLen is the length of row's output, whether or not its bytes were read.
+func rowOutputLen(row store.RunOutput) int { return max(row.OutputLen, len(row.Output)) }
+
+// feedRow feeds the final row's bytes that the line buffer has room for, each read bounded by what it may take.
+func (st *outputStream) feedRow(ctx context.Context, row store.RunOutput) {
+	for st.rowNext < st.rowEnd {
+		room := st.lb.room()
+		if room == 0 {
 			return
 		}
-		st.lb.feed(st.rowAt, p, time.Now(), false, "trimmed")
-		st.rowBody, st.rowAt = st.rowBody[len(p):], st.rowAt+int64(len(p))
+		data, ok := st.rowBytes(ctx, row, int(min(int64(min(runOutputStreamRead, room)), st.rowEnd-st.rowNext)))
+		if !ok {
+			return
+		}
+		p := st.lb.fit(st.rowNext, data)
+		if len(p) > 0 {
+			st.lb.feed(st.rowNext, p, time.Now(), false, "trimmed")
+			st.rowNext += int64(len(p))
+		}
+		if len(p) < len(data) {
+			return
+		}
 	}
-	st.rowBody = nil
+}
+
+// rowBytes is the next n bytes of the final row at rowNext: a slice cut in the database when the store can, else
+// from the row as read. It reports false when they could not be read now, and ends the stream when the row is no
+// longer the one being fed.
+func (st *outputStream) rowBytes(ctx context.Context, row store.RunOutput, n int) ([]byte, bool) {
+	off := int(st.rowNext - st.rowStart)
+	if rr, ok := st.s.cfg.Store.(store.RunOutputRowReader); ok && row.Output == nil {
+		b, found, err := rr.ReadRunOutputSlice(ctx, st.id, st.rowCap, off, n)
+		switch {
+		case err != nil:
+			return nil, false // read again at the next tick
+		case !found || len(b) == 0:
+			st.endNow = true
+			return nil, false
+		}
+		return b, true
+	}
+	if off+n > len(row.Output) {
+		st.endNow = true
+		return nil, false
+	}
+	return row.Output[off : off+n], true
 }
 
 // servableRow is whether this reader may be served row: a stdout capture of generation a with offsets, that

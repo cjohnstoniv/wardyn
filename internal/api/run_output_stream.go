@@ -156,27 +156,56 @@ func (b *lineBuf) feed(start int64, p []byte, now time.Time, live bool, reason s
 	}
 }
 
-// fit is the prefix of p that the buffer may take now: within what it may hold between two releases, in bytes and in
-// events. A source is read no further than this, so a fast writer cannot grow the buffer faster than it is released.
-func (b *lineBuf) fit(p []byte) []byte {
-	room, events := max(0, runOutputStreamPend-b.pendB), max(0, runOutputStreamEvents-len(b.items))
-	if events == 0 {
-		return nil
-	}
-	p = p[:min(len(p), room)]
-	for i, c := range p {
-		if c == '\n' {
-			if events--; events == 0 {
-				return p[:i+1]
-			}
+// fit is the prefix of p, whose first byte is offset start, that the buffer may take now: within what it may hold
+// between two releases, in bytes and in events. It follows feed exactly, so every event feed would queue is counted: a
+// restart, a gap and the partial line it flushes, each line end and each split of an over-long line, and the one slot
+// the partial line left over will take when it goes out. A source is read no further than this, so a fast writer cannot
+// grow the buffer faster than it is released.
+func (b *lineBuf) fit(start int64, p []byte) []byte {
+	limit := runOutputStreamEvents - len(b.items)
+	cost, part, from := 0, len(b.part), 0
+	switch {
+	case b.restarts:
+		cost, part = 1, 0
+	case b.started && start > b.next:
+		cost = 1
+		if part > 0 {
+			cost++
+		}
+		part = 0
+	case b.started && start < b.next:
+		if skip := b.next - start; skip < int64(len(p)) {
+			from = int(skip)
+		} else {
+			return p // nothing of it is new
 		}
 	}
-	return p
+	if cost+slot(part) > limit {
+		return nil
+	}
+	end := min(len(p), from+max(0, runOutputStreamPend-b.pendB))
+	for i := from; i < end; i++ {
+		if part++; p[i] == '\n' || part >= runOutputStreamMaxLine {
+			cost, part = cost+1, 0
+		}
+		if cost+slot(part) > limit {
+			return p[:i]
+		}
+	}
+	return p[:end]
+}
+
+// slot is the event a partial line of n bytes will take when it goes out.
+func slot(n int) int {
+	if n > 0 {
+		return 1
+	}
+	return 0
 }
 
 // room is how many bytes the buffer may still take; zero pauses the stream's reads.
 func (b *lineBuf) room() int {
-	if len(b.items) >= runOutputStreamEvents {
+	if len(b.items)+slot(len(b.part)) >= runOutputStreamEvents {
 		return 0
 	}
 	return max(0, runOutputStreamPend-b.pendB)
@@ -220,11 +249,14 @@ type outputStream struct {
 	endNow    bool // end incomplete at the next release, serving nothing more
 	complete  bool // the final capture was not incomplete or a capture gap
 
-	rowBody    []byte // the final row's bytes not yet fed, and the offset of rowBody[0]'s capture
-	rowAt      int64
-	pendTail   bool // an unreleased byte was read from this process's tail
-	pendChunks bool // an unreleased byte was read from chunks another replica wrote
-	recovered  bool // the run's chunks include a recovery's (sticky: a terminal run never serves them)
+	rowSeen    bool      // a final row was fed from: a later read that is not that row ends the stream
+	rowCap     time.Time // the row's revision (captured_at), which names it
+	rowStart   int64     // the capture offset of the row's first byte, and the offset just past its last
+	rowEnd     int64
+	rowNext    int64 // the offset of the next row byte to read
+	pendTail   bool  // an unreleased byte was read from this process's tail
+	pendChunks bool  // an unreleased byte was read from chunks another replica wrote
+	recovered  bool  // the run's chunks include a recovery's (sticky: a terminal run never serves them)
 }
 
 // parseOutputCursor reads a "<gen>:<offset>" cursor: two non-negative decimals of at most 19 digits.
@@ -492,9 +524,10 @@ func (st *outputStream) endDecision(cur types.AgentRun) (end, complete bool) {
 	return true, st.complete && !st.lb.gaps && st.lb.first == 0
 }
 
-// settled is whether a terminal run's capture stayed unfinished for the settle bound.
+// settled is whether a terminal run's capture stayed unfinished for the settle bound. The bound is for waiting for a
+// capture: once a final row exists it is drained under the release and connection limits alone.
 func (st *outputStream) settled(cur types.AgentRun) bool {
-	return cur.State.IsTerminal() && !st.termSince.IsZero() && time.Since(st.termSince) >= runOutputStreamSettle
+	return !st.finalSeen && cur.State.IsTerminal() && !st.termSince.IsZero() && time.Since(st.termSince) >= runOutputStreamSettle
 }
 
 // capturePinned re-reads the run's current capture generation at the release and reports whether this tick may write.
@@ -517,7 +550,7 @@ func (st *outputStream) capturePinned(ctx context.Context) bool {
 // again from the source: nothing is lost by holding a release.
 func (st *outputStream) holdBack() {
 	st.lb.rewind(st.hasCursor && st.curGen == st.lb.gen, st.curOff)
-	st.fed, st.rowBody = false, nil
+	st.fed = false
 	st.pendTail, st.pendChunks = false, false
 }
 
@@ -560,7 +593,7 @@ func (st *outputStream) sourceAllowed(ctx context.Context, cur types.AgentRun) (
 // capturedAll is whether the capture is final and every byte up to its total is in the release. A partial line at
 // the end goes out with it.
 func (st *outputStream) capturedAll() bool {
-	if !st.known || !st.lb.started || st.lb.next != st.total || len(st.rowBody) > 0 {
+	if !st.known || !st.lb.started || st.lb.next != st.total || (st.fed && st.rowNext < st.rowEnd) {
 		return false
 	}
 	if len(st.lb.part) > 0 {
@@ -577,7 +610,7 @@ func (st *outputStream) fence(ctx context.Context) (types.AgentRun, bool) {
 	if err != nil {
 		return cur, false
 	}
-	row, found, err := s.readStoredRunOutput(ctx, st.id)
+	row, found, err := s.readStoredRunOutputMeta(ctx, st.id)
 	if errors.Is(err, store.ErrRunOutputErased) {
 		s.fenceRunOutput(st.id)
 		return cur, false
