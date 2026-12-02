@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- A Linux VM snapshot no longer leaves the guest's filesystems frozen when the runner stops between the freeze and the thaw: the restarted runner thaws that same VM if it still runs, with VM sandboxes on or off, and keeps trying until the guest reads thawed or the VM is gone. A thaw whose answer is lost or late is checked the same way, and a teardown that cannot remove the VM keeps what that thaw needs. A pending thaw the runner cannot read at start is read again until it can be, and snapshots wait while the runner cannot list them. The runner's start-up cleanup no longer cancels or deletes a snapshot that the new runner process starts while that cleanup runs.
+- A Linux VM snapshot no longer leaves the guest's filesystems frozen when the runner stops between the freeze and the thaw: the restarted runner thaws that same VM if it still runs, with VM sandboxes on or off, and keeps trying until the guest reads thawed or the VM is gone. A thaw whose answer is lost or late is checked the same way, and a teardown that cannot remove the VM keeps what that thaw needs. A pending thaw the runner cannot read at start is read again until it can be, and snapshots wait while the runner cannot list them, and on a VM until its own pending thaw is settled. The runner's start-up cleanup no longer cancels or deletes a snapshot that the new runner process starts while that cleanup runs.
 
 ## [0.11.0] — 2026-12-02
 

@@ -28,16 +28,42 @@ type SnapshotLeftovers = vmsnapstate.Leftovers
 // CaptureSnapshotLeftovers lists what earlier runner processes left under the VM state directory stateDir.
 // wardyn-runnerd calls it before EnableVM lets this process cut or commit a snapshot, so the start sweep acts
 // only on that list. A list of pending thaws that could not be read refuses every cut (ErrSnapshotBusy) until
-// the sweep has read a complete one.
+// the sweep has read a complete one. Each run with a pending thaw in the list refuses its cuts the same way until
+// the sweep has settled that thaw (recoverRun).
 func (d *Driver) CaptureSnapshotLeftovers(stateDir string) SnapshotLeftovers {
 	left := vmsnapstate.Capture(stateDir)
+	t := d.snaps()
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if left.ThawsErr != nil {
-		t := d.snaps()
-		t.mu.Lock()
 		t.unlisted = true
-		t.mu.Unlock()
+	} else {
+		t.recoverRunsLocked(left)
 	}
 	return left
+}
+
+// recoverRunsLocked holds every run of left's pending thaws, readable or not, for the start sweep (recovering).
+// A marker whose file name gives no run is left alone by the sweep and holds nothing.
+func (t *snapTable) recoverRunsLocked(left SnapshotLeftovers) {
+	for _, m := range left.Thaws {
+		t.recovering[m.Thaw.RunID]++
+	}
+	for _, p := range left.BadThaws {
+		if runID, ok := vmsnapstate.RunOf(p); ok {
+			t.recovering[runID]++
+		}
+	}
+}
+
+// recovered releases one of runID's pending thaws held by recoverRunsLocked, once the sweep is done with it.
+func (d *Driver) recovered(runID uuid.UUID) {
+	t := d.snaps()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.recovering[runID]--; t.recovering[runID] <= 0 {
+		delete(t.recovering, runID)
+	}
 }
 
 // thawRetryFirst and thawRetryMax are keepThawing's first and longest waits between tries; variables so the
@@ -77,8 +103,9 @@ func (d *Driver) SweepSnapshotTargets(ctx context.Context, left SnapshotLeftover
 }
 
 // completeInventory reads the leftovers again, the wait doubling from thawRetryFirst up to thawRetryMax, until
-// the pending thaws can be listed, then admits cuts. No cut runs meanwhile (CaptureSnapshotLeftovers), so all a
-// later read finds is still an earlier process's. It reports false once ctx ends first.
+// the pending thaws can be listed, then holds their runs (recoverRunsLocked) and admits cuts. No cut runs
+// meanwhile (CaptureSnapshotLeftovers), so all a later read finds is still an earlier process's. It reports
+// false once ctx ends first.
 func (d *Driver) completeInventory(ctx context.Context, left SnapshotLeftovers) (SnapshotLeftovers, bool) {
 	wait := thawRetryFirst
 	for left.ThawsErr != nil {
@@ -90,12 +117,15 @@ func (d *Driver) completeInventory(ctx context.Context, left SnapshotLeftovers) 
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, thawRetryMax)
-		left = vmsnapstate.Capture(left.StateDir)
+		if left = vmsnapstate.Capture(left.StateDir); left.ThawsErr == nil {
+			// Its runs are held before cuts are admitted, under the same lock.
+			t := d.snaps()
+			t.mu.Lock()
+			t.recoverRunsLocked(left)
+			t.unlisted = false
+			t.mu.Unlock()
+		}
 	}
-	t := d.snaps()
-	t.mu.Lock()
-	t.unlisted = false
-	t.mu.Unlock()
 	return left, true
 }
 
@@ -104,6 +134,9 @@ func (d *Driver) completeInventory(ctx context.Context, left SnapshotLeftovers) 
 // thaw: it goes once the run its file name gives has its VM seen stopped or gone (vmEnded), and one that names
 // no run is left alone. A marker gone ends it.
 func (d *Driver) keepReadingThaw(ctx context.Context, path string) {
+	if runID, ok := vmsnapstate.RunOf(path); ok {
+		defer d.recovered(runID)
+	}
 	wait := thawRetryFirst
 	for {
 		m, err := vmsnapstate.ReadThaw(path)
@@ -144,8 +177,13 @@ func (d *Driver) sweepRun(ctx context.Context, runID uuid.UUID, run vmsnapstate.
 		if err := d.reconcileThaw(ctx, m); err != nil {
 			slog.Warn("docker: a guest an earlier runner process froze for a snapshot may still be frozen; trying again",
 				slog.String("run_id", runID.String()), slog.String("file", m.Path), slog.String("err", err.Error()))
-			wg.Go(func() { d.keepThawing(ctx, m) })
+			wg.Go(func() {
+				d.keepThawing(ctx, m)
+				d.recovered(runID)
+			})
+			continue
 		}
+		d.recovered(runID)
 	}
 	if len(run.Targets) > 0 && d.holdRun(ctx, runID) {
 		for _, t := range run.Targets {

@@ -684,3 +684,61 @@ func TestSnapshot_StartWaitsForAListOfPendingThaws(t *testing.T) {
 		}
 	}
 }
+
+// TestSnapshot_StartHoldsARunUntilItsThawSettles: while the start sweep has not settled a run's pending thaw, a
+// cut of that run is refused as busy, whether it reuses the lost cut's id (whose marker it would write over) or
+// not, and the earlier marker is left as it was. Other VMs cut meanwhile. Once the thaw settles, the run cuts.
+func TestSnapshot_StartHoldsARunUntilItsThawSettles(t *testing.T) {
+	fastSnapshots(t, time.Hour, time.Minute, 2*time.Second)
+	fastThaws(t)
+	r := newSnapRig(t)
+	ctx := context.Background()
+	r.qmp.set(func(q *snapQMP) { q.runFor = 0 })
+	spec, sb := r.boot(t, nil)
+	otherSpec, other := r.boot(t, nil)
+	r.setFrozen(r.qgaPath(spec.RunID), true)
+	lost := uuid.New()
+	p, err := vmsnapstate.WriteThaw(r.vc.StateDir, vmsnapstate.Thaw{RunID: spec.RunID, SnapshotID: lost, ContainerID: sb.Ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(p)
+	statusPath := r.qgaPath(spec.RunID)
+	blocked := true
+	r.setQGAAnswer(func(conn int, cmd string) (time.Duration, bool, bool) { // under r.mu
+		return 0, false, blocked && cmd == "guest-fsfreeze-status" && r.connPath[conn] == statusPath
+	})
+	d2, left := r.restarted(t)
+	done := make(chan struct{})
+	go func() { d2.SweepSnapshotTargets(ctx, left); close(done) }()
+	for _, id := range []uuid.UUID{lost, uuid.New()} {
+		if _, err := d2.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: id}); !errors.Is(err, runner.ErrSnapshotBusy) {
+			t.Fatalf("a cut %s of the run under recovery = %v, want ErrSnapshotBusy", id, err)
+		}
+	}
+	if after, _ := os.ReadFile(p); string(after) != string(before) {
+		t.Fatalf("the earlier marker changed: %s, was %s", after, before)
+	}
+	if _, err := d2.SnapshotSandbox(ctx, other.Ref, runner.SnapshotRequest{ID: uuid.New()}); err != nil {
+		t.Fatalf("another VM's cut meanwhile: %v", err)
+	}
+	if marks, bad, err := vmsnapstate.RunThaws(r.vc.StateDir, otherSpec.RunID); len(marks)+len(bad) != 0 || err != nil {
+		t.Fatalf("the other VM's cut left markers %+v, bad %q, err %v", marks, bad, err)
+	}
+	r.mu.Lock()
+	blocked = false
+	r.mu.Unlock()
+	waitFor(t, func() bool { return !r.isFrozen(r.qgaPath(spec.RunID)) && !exists(p) })
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep did not finish once the thaw settled")
+	}
+	r.setQGAAnswer(nil)
+	if _, err := d2.SnapshotSandbox(ctx, sb.Ref, runner.SnapshotRequest{ID: lost}); err != nil {
+		t.Fatalf("a cut of the run once its thaw settled: %v", err)
+	}
+	if marks, bad, err := vmsnapstate.RunThaws(r.vc.StateDir, spec.RunID); len(marks)+len(bad) != 0 || err != nil {
+		t.Fatalf("the run's cut left markers %+v, bad %q, err %v", marks, bad, err)
+	}
+}

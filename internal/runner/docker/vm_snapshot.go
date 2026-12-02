@@ -93,6 +93,9 @@ type snapTable struct {
 	// unlisted is set while the start has no complete list of the pending thaws an earlier process left: no
 	// cut is admitted until it has one (SweepSnapshotTargets), so no cut's marker is taken for a leftover.
 	unlisted bool
+	// recovering counts, per run, the pending thaws an earlier process left that the start sweep has not yet
+	// settled: no cut of that run is admitted meanwhile, so a cut's freeze or marker never meets that recovery.
+	recovering map[uuid.UUID]int
 }
 
 // snapTables holds each driver's snapTable for the life of the process.
@@ -101,7 +104,7 @@ var snapTables sync.Map
 func (d *Driver) snaps() *snapTable {
 	t, _ := snapTables.LoadOrStore(d, &snapTable{pending: map[uuid.UUID]*pendingSnap{}, tombs: map[uuid.UUID]bool{},
 		committed: map[uuid.UUID]runner.SnapshotLayer{}, runs: map[uuid.UUID]bool{},
-		thawing: map[string]bool{}})
+		thawing: map[string]bool{}, recovering: map[uuid.UUID]int{}})
 	return t.(*snapTable)
 }
 
@@ -144,6 +147,9 @@ func (d *Driver) SnapshotSandbox(ctx context.Context, ref string, req runner.Sna
 	case t.unlisted:
 		t.mu.Unlock()
 		return runner.SnapshotCut{}, fmt.Errorf("%w: the runner has not yet read the snapshot state an earlier process left", runner.ErrSnapshotBusy)
+	case t.recovering[v.runID] > 0:
+		t.mu.Unlock()
+		return runner.SnapshotCut{}, fmt.Errorf("%w: the runner is still thawing this VM after an earlier process's snapshot", runner.ErrSnapshotBusy)
 	case t.runs[v.runID]:
 		t.mu.Unlock()
 		return runner.SnapshotCut{}, runner.ErrSnapshotBusy
