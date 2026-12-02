@@ -316,8 +316,12 @@ kill -0 "$pid" 2>&1 | grep -qi "not permitted"
 	})
 	t.Run("AgentCannotForge", func(t *testing.T) {
 		before := len(calls())
-		script := `for h in "" "Authorization: Bearer wrong"; do
- code=$(curl -s -o /dev/null -w '%{http_code}' -X POST ${h:+-H "$h"} -d '{"events":[]}' "$WARDYN_PROXY_URL/wardyn/v1/guest-sensor")
+		// The guest image has no curl, so the post goes over bash's /dev/tcp.
+		script := `hp=${WARDYN_PROXY_URL#*://}; hp=${hp%%/*}
+for h in "" "Authorization: Bearer wrong"; do
+ exec 3<>"/dev/tcp/${hp%:*}/${hp##*:}" || exit 2
+ printf 'POST /wardyn/v1/guest-sensor HTTP/1.0\r\nHost: %s\r\n%bContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{"events":[]}' "$hp" "${h:+$h\r\n}" >&3
+ read -r -t 15 _ code _ <&3; exec 3<&-
  test "$code" = 403 || exit 1
 done`
 		if code, out := run(t, d, sb.Ref, script); code != 0 {
