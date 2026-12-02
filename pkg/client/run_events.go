@@ -92,15 +92,15 @@ func (c *Client) runEventsOnce(ctx context.Context, runID uuid.UUID, afterID *ui
 	defer resp.Body.Close()
 	pd := newProgressDeadline(resp.Body, streamIdleFor)
 	defer pd.stop()
-	return readFrames(bufio.NewScanner(resp.Body), pd, func(f sseFrame) (bool, error) {
+	return readFrames(bufio.NewScanner(resp.Body), pd, func(f sseFrame) (bool, bool, error) {
 		var ev RunEvent
 		if err := json.Unmarshal([]byte(f.data), &ev); err != nil {
-			return false, fmt.Errorf("decode run event: %w", err)
+			return false, false, fmt.Errorf("decode run event: %w", err)
 		}
 		if err := fn(ev); err != nil {
-			return false, err
+			return false, false, err
 		}
 		*afterID = ev.ID
-		return ev.Type == RunEventEnded, nil
+		return ev.Type == RunEventEnded, true, nil
 	})
 }

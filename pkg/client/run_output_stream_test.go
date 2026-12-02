@@ -72,3 +72,32 @@ func TestRunOutputStream_RefusalIsAPIError(t *testing.T) {
 		t.Fatalf("err = %v after %d connections, want one *APIError 409", err, conns)
 	}
 }
+
+// TestRunOutputStream_UnknownEventsAreNotProgress: complete frames of a type the SDK does not handle are dropped and
+// never reset the idle cut, so a server that sends nothing else is a stalled one, with the cursor the last accepted
+// line left.
+func TestRunOutputStream_UnknownEventsAreNotProgress(t *testing.T) {
+	fastStreams(t, 100*time.Millisecond)
+	var delivered int
+	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request, n int, last string) {
+		if n == 1 {
+			fmt.Fprint(w, outLine(2, 0, "one\n"))
+			w.(http.Flusher).Flush()
+		}
+		for r.Context().Err() == nil {
+			if _, err := fmt.Fprint(w, "event: tick\ndata: {}\n\n"); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := New(srv.URL, "tok").RunOutputStream(ctx, uuid.New(), "", func(RunOutputEvent) error { delivered++; return nil })
+	wantStall(t, err, "2:4")
+	if delivered != 1 || time.Since(start) > 5*time.Second {
+		t.Fatalf("delivered %d events in %s, want the one line and a stall within the idle cut", delivered, time.Since(start))
+	}
+}

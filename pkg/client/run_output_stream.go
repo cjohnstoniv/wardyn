@@ -76,29 +76,29 @@ func (c *Client) runOutputStreamOnce(ctx context.Context, runID uuid.UUID, curso
 	defer pd.stop()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), 256<<10)
-	return readFrames(sc, pd, func(f sseFrame) (bool, error) {
+	return readFrames(sc, pd, func(f sseFrame) (bool, bool, error) {
 		switch f.event {
 		case RunOutputLine, RunOutputGap:
 			ev := RunOutputEvent{Type: f.event}
 			if err := json.Unmarshal([]byte(f.data), &ev); err != nil {
-				return false, fmt.Errorf("decode run output event: %w", err)
+				return false, false, fmt.Errorf("decode run output event: %w", err)
 			}
 			if f.event == RunOutputLine {
 				ev.Cursor = f.id
 			}
 			if err := fn(ev); err != nil {
-				return false, err
+				return false, false, err
 			}
 			if f.event == RunOutputLine {
 				*cursor = f.id
 			}
-			return false, nil
+			return false, true, nil
 		case "end":
 			if err := json.Unmarshal([]byte(f.data), end); err != nil {
-				return false, fmt.Errorf("decode run output end: %w", err)
+				return false, false, fmt.Errorf("decode run output end: %w", err)
 			}
-			return true, nil
+			return true, true, nil
 		}
-		return false, nil
+		return false, false, nil
 	})
 }

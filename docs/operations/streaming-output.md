@@ -38,8 +38,10 @@ data: {"offset":1800,"text":"Cloning org/repo...\n"}
 
 id: 3:2400
 event: end
-data: {"state":"COMPLETED","cursor":"3:2400","complete":true}
+data: {"state":"COMPLETED","cursor":"3:2400","complete":false}
 ```
+
+This end follows a gap, so `complete` is false: the stream did not deliver bytes `[0,1800)`.
 
 - An `output` event is one line, with `text` including its `\n`. `offset` is the line's first byte within its capture, and `id` is the cursor just past it.
 - `text` is JSON, so `\r` and invalid UTF-8 (sent as U+FFFD) cannot break the framing. Resume from `id`, never by counting `text`.
@@ -84,20 +86,31 @@ A role held in the request is read again at the next opening, at most 5 minutes 
 
 ## Following from a script
 
-Reconnect with the last `id` you saw. This loop keeps it in a file, and prints each event's JSON:
+Reconnect with the last `id` of a frame you received whole. This loop keeps it in a file, and prints each event's JSON; a frame cut before its blank line is dropped, and the reconnect sends it again:
 
 ```sh
 state=$(mktemp)
 until [ -e "$state.end" ]; do
   curl -sN -H "Authorization: Bearer $WARDYN_TOKEN" -H "Last-Event-ID: $(cat "$state")" \
     "$WARDYN_URL/api/v1/runs/$RUN/output/stream" |
-  while IFS= read -r line; do
-    case "$line" in
-      id:*) printf '%s' "${line#id: }" > "$state" ;;
-      event:*end) : > "$state.end" ;;
-      data:*) printf '%s\n' "${line#data: }" ;;
-    esac
-  done
+  {
+    id= ev= data=
+    while IFS= read -r line; do
+      case "$line" in
+        id:*) id=${line#id: } ;;
+        event:*) ev=${line#event: } ;;
+        data:*) data=${line#data: } ;;
+        "")
+          # A blank line closes a frame: only now is it delivered, so the cursor moves and the end counts.
+          if [ -n "$data" ]; then
+            printf '%s\n' "$data"
+            [ -z "$id" ] || printf '%s' "$id" > "$state"
+            [ "$ev" != end ] || : > "$state.end"
+          fi
+          id= ev= data= ;;
+      esac
+    done
+  }
   sleep 1
 done
 ```

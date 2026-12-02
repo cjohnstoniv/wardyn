@@ -74,10 +74,11 @@ func (p *progressDeadline) stop()       { p.t.Stop() }
 // sseFrame is one event of a text/event-stream, as dispatched on its blank line.
 type sseFrame struct{ event, id, data string }
 
-// readFrames reads one connection's frames. dispatch returns done to end the stream, or an error to abandon it;
-// only a frame it accepted counts as progress, with the exact line ": keepalive". A deadline cut or a read error
+// readFrames reads one connection's frames. dispatch returns done to end the stream, known to say it delivered a frame of a type it handles, or an error to
+// abandon it; only a delivered known frame counts as progress, with the exact line ": keepalive". A frame of any
+// other type is dropped and never resets the idle cut. A deadline cut or a read error
 // comes back wrapping errReconnect.
-func readFrames(sc *bufio.Scanner, pd *progressDeadline, dispatch func(sseFrame) (bool, error)) (done, progressed bool, err error) {
+func readFrames(sc *bufio.Scanner, pd *progressDeadline, dispatch func(sseFrame) (done, known bool, err error)) (done, progressed bool, err error) {
 	var f sseFrame
 	var data []string
 	for sc.Scan() {
@@ -89,10 +90,13 @@ func readFrames(sc *bufio.Scanner, pd *progressDeadline, dispatch func(sseFrame)
 				continue
 			}
 			f.data = strings.Join(data, "\n")
-			d, err := dispatch(f)
+			d, known, err := dispatch(f)
 			f, data = sseFrame{}, nil
 			if err != nil {
 				return false, progressed, err
+			}
+			if !known {
+				continue
 			}
 			pd.progress()
 			progressed = true
