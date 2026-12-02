@@ -1220,6 +1220,8 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/internal/activity":                       {class: classInternal},
 	"POST /api/v1/internal/proxy/loaded":                   {class: classInternal},
 	"POST /api/v1/internal/groundtruth":                    {class: classInternal},
+	"POST /api/v1/internal/guest-sensor":                   {class: classInternal},
+	"POST /api/v1/internal/guest-sensor/silence":           {class: classInternal},
 	"POST /api/v1/internal/token/renew":                    {class: classInternal},
 	"POST /api/v1/internal/token/recover":                  {class: classInternal},
 	"GET /api/v1/internal/runner-peer":                     {class: classRunnerStream},
