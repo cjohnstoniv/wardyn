@@ -46,6 +46,8 @@ type Server struct {
 	// read in Shutdown. Nil when no renewer was started.
 	renewStop    context.CancelFunc
 	renewStopped chan struct{}
+	// guestStop ends the in-guest sensor's silence watch (guest_sensor.go); nil without one.
+	guestStop func()
 	// maskKey is a ViaOrgEngine's own procRegistry key, evicted at Shutdown; uuid.Nil for a sidecar.
 	maskKey uuid.UUID
 	// allowedPeers is Config.AllowedPeers.
@@ -378,7 +380,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	p.residentMints = residentMintsByGrant(cfg.ResidentMints)
 	p.allowedModels = compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
 	p.providerModels, p.inferencePaths = compileProviderModels(cfg.ProviderModels), compileInferencePaths(cfg.InferencePaths)
-	p.deferredScan = deferred
+	p.deferredScan, p.guest = deferred, newGuestSensor(p, cfg, hooks.maskKey)
 	p.vm, p.portRule = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule)
 	p.setCandidate(cfg.EgressCandidate)
 	p.pushSets, p.pushBase, p.harnessRules, p.harnessCreds, p.mcp = cfg.PushRuleSets, compilePushRules(cfg.PushRuleBase), cfg.HarnessToolRules, cfg.HarnessCredentials, newMCPBroker(cfg.MCPServers, cfg.MCPBindings)
@@ -429,6 +431,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	// fresh for the life of the run and, alongside it, the activity reporter
 	// for the pause presence clock.
 	hooks.start(out, p, ts, cfg, client)
+	out.guestStop = p.guest.startWatch(hooks.engine)
 	started = true
 	return out, nil
 }
@@ -621,6 +624,9 @@ const shutdownDrainReserve = 2 * time.Second
 // Shutdown gracefully stops the HTTP server, stops the token renewer, and drains
 // the decision sink.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.guestStop != nil {
+		s.guestStop()
+	}
 	if s.renewStop != nil {
 		s.renewStop()
 		<-s.renewStopped

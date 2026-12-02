@@ -8,6 +8,9 @@
 # the agent user (uid 1000, home /home/agent), and /usr/lib/openssh/sftp-server for folder syncs.
 # No swap and no zram (#2972): the guest agent refuses to initialise a guest with any swap on, because
 # the desktop's sign-in store (keychain and browser profiles) is a tmpfs that must stay in memory.
+# The in-guest kernel sensor is optional in the contract: an image without it records "absent".
+# Bump with deploy/compose/docker-compose.yaml's tetragon pin, and refresh third_party/tetragon/ from the same tag.
+FROM quay.io/cilium/tetragon:v1.7.1@sha256:afc9458ba4bc3f2795da3df6b03d88ce50e175ac3903027de8036e2046b84a02 AS tetragon
 FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d AS builder
 WORKDIR /build
 ENV GOTOOLCHAIN=local
@@ -17,6 +20,7 @@ COPY go.mod go.sum ./
 RUN for i in 1 2 3; do go mod download && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /out/wardyn-guest-agent ./cmd/wardyn-guest-agent
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /out/wardyn-tetragon-ingest ./cmd/wardyn-tetragon-ingest
 
 FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
 # No console login (the serial console is the runner's log). The NIC is addressed as the network relay
@@ -28,6 +32,12 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update; \
     printf 'qemu_fw_cfg\n' > /etc/modules-load.d/wardyn.conf; \
     systemctl mask getty@.service serial-getty@.service systemd-networkd-wait-online.service
 COPY --from=builder /out/wardyn-guest-agent /usr/local/bin/wardyn-guest-agent
+COPY --from=tetragon /usr/bin/tetragon /usr/local/lib/wardyn-sensor/tetragon
+COPY --from=tetragon /var/lib/tetragon/ /usr/local/lib/wardyn-sensor/bpf/
+COPY --from=builder /out/wardyn-tetragon-ingest /usr/local/lib/wardyn-sensor/wardyn-tetragon-ingest
+COPY deploy/compose/tetragon-policies/wardyn-groundtruth.yaml /usr/local/lib/wardyn-sensor/policies/wardyn-groundtruth.yaml
+RUN chown -R root:root /usr/local/lib/wardyn-sensor && chmod 0700 /usr/local/lib/wardyn-sensor
+COPY deploy/images/vm-linux/third_party/tetragon/ /usr/share/doc/wardyn-sensor/tetragon/
 COPY deploy/images/vm-linux/wardyn-guest-agent.service deploy/images/vm-linux/wardyn-ca.service deploy/images/vm-linux/wardyn-resolv.service /etc/systemd/system/
 COPY deploy/images/vm-linux/wardyn-ca /usr/local/sbin/wardyn-ca
 COPY deploy/images/vm-linux/10-wardyn-link.network /etc/systemd/network/10-wardyn-link.network

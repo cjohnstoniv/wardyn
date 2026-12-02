@@ -138,6 +138,8 @@ var Table = []Entry{
 	// the Mac's own, limited to the hosts the run's proxy terminates; see the macOS
 	// VM inspection CA residual.
 	{Struct: StructProxyConfig, Field: "MITMCAKeyPEM", Class: ClassPlatform, Rule: RuleAllow, Variant: "per run; gains MITM of one's own sandbox only"},
+	{Struct: StructProxyConfig, Field: "GuestSensorToken", Class: ClassPlatform, Rule: RuleAllow, Variant: "per run; authenticates the in-guest sensor to its own run's proxy only"},
+	{Struct: StructProxyConfig, Field: "GuestSensorProxyKey", Class: ClassPlatform, Rule: RuleAllow, Variant: "per run; held by the run's proxy alone, never the guest; authenticates that proxy to the guest-sensor doors"},
 	{Struct: StructProxyConfig, Field: "Injection", Variant: "stored api_key, own namespace", Class: ClassOwn, Rule: RuleOwnerOnlyOwn},
 	{Struct: StructProxyConfig, Field: "Injection", Variant: "operator namespace or shared component; via_org replaces it with a ViaOrgRoutes entry", Class: ClassOperator, Rule: RuleDelivery, Delivery: ClassAPIKey, Reason: ReasonPlacementCredential, ViaOrg: true},
 	{Struct: StructProxyConfig, Field: "Injection", Variant: "the placeholder fill of a runner_resident env_secret, WARDYN_RUNNER_SECRET_PLACEHOLDERS on: a ViaOrgRoutes entry replaces it", Class: ClassOperator, Rule: RuleResidentViaOrg, Delivery: ClassEnvSecret, Reason: ReasonPlacementCredential},

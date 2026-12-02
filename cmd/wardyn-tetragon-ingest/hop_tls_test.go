@@ -102,7 +102,7 @@ func TestControlPlaneClient_FailsClosedOnWrongCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := newEventSinkWithSource(srv.URL, nil, 1, 1, time.Second, wrong)
+	sink := newEventSinkWithSource(srv.URL+hostIngestPath, nil, 1, 1, time.Second, wrong)
 	status, postErr := sink.doPost([]byte(`{"events":[]}`), "gt-bearer")
 	if status != 0 {
 		t.Fatalf("a server outside the pinned CA answered %d; want a refused handshake", status)
@@ -119,7 +119,7 @@ func TestControlPlaneClient_FailsClosedOnWrongCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink = newEventSinkWithSource(srv.URL, nil, 1, 1, time.Second, right)
+	sink = newEventSinkWithSource(srv.URL+hostIngestPath, nil, 1, 1, time.Second, right)
 	if status, _ := sink.doPost([]byte(`{"events":[]}`), "gt-bearer"); status != http.StatusOK || hits.Load() != 1 {
 		t.Fatalf("pinned to the right CA: status=%d hits=%d, want 200 and 1", status, hits.Load())
 	}

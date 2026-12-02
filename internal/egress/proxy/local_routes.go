@@ -119,6 +119,8 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 		p.handleBrokerAssistant(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, routeRunInputs):
 		p.handleBrokerRunInput(w, r)
+	case path == routeGuestSensor:
+		p.handleGuestSensor(w, r)
 	case strings.HasPrefix(path, routeVMNetPrefix):
 		p.handleVMNetReport(w, r)
 	case strings.HasPrefix(path, llmAnthropicPrefix):
@@ -565,7 +567,14 @@ func (p *Proxy) forwardToControlPlaneWith(ctx context.Context, method, path stri
 	}
 	// Inject the run token ONLY toward the control plane.
 	req.Header.Set("Authorization", "Bearer "+p.runToken.Get())
-	return p.localClient.Do(req)
+	client := p.localClient
+	if hdr.Get(headerGuestSensorProxy) != "" {
+		// The proxy key goes to the control plane and nowhere else: a redirect is an answer, never followed.
+		c := *client
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &c
+	}
+	return client.Do(req)
 }
 
 // reqOf builds the egress.Request every handler-side emitter records.

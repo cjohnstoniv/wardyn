@@ -334,6 +334,9 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 		}
 		return runner.Sandbox{}, err
 	}
+	// The proxy image that will launch is the one checked for the sensor's label: with no label the run starts
+	// without the sensor, and neither secret reaches the proxy's config bytes or the guest.
+	ctx, gateReason := d.gateGuestSensor(ctx, &spec)
 	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, false, infoRes.Info.ServerVersion)
 	if err != nil {
 		return runner.Sandbox{}, err
@@ -427,7 +430,7 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 	}
 	v := d.newVMRun(spec.RunID, dir)
 	rollback = append(rollback, func() { v.stop(); v.agent.Close() })
-	signIns, err := d.bootVM(ctx, v, name, spec, guestMounts)
+	booted, err := d.bootVM(ctx, v, name, spec, guestMounts)
 	if err != nil {
 		return fail(err)
 	}
@@ -435,8 +438,10 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 	d.vms.Store(name, v)
 	d.keepExecOutput(name, spec.ExecOutput)
 	// A hardware VM boundary: the CC3 family, as Kata and krun microVMs are.
-	return runner.Sandbox{Ref: name, Driver: driverName, EnforcedClass: types.CC3, Machine: machine, SignIns: signIns,
-		ProxyConfigSHA256: proxySHA, ProxyAddr: proxyIP}, nil
+	sb := runner.Sandbox{Ref: name, Driver: driverName, EnforcedClass: types.CC3, Machine: machine, SignIns: booted.SignIns,
+		ProxyConfigSHA256: proxySHA, ProxyAddr: proxyIP}
+	sb.GuestSensor, sb.GuestSensorReason = guestSensorOutcome(spec.ProxyConfig.GuestSensorToken != "", gateReason, booted)
+	return sb, nil
 }
 
 func (c VMConfig) user() string { return strconv.Itoa(c.UID) + ":" + strconv.Itoa(c.GID) }
@@ -752,14 +757,14 @@ func waitForSocket(ctx context.Context, path string, limit time.Duration) error 
 
 // bootVM waits for the guest agent, sets the guest clock through qemu-ga, checks that the running
 // VM is under KVM, then hands the guest agent the sandbox's env, managed files and mounts.
-// bootVM boots the guest and hands it its sandbox; it answers what the guest made of its sign-in store.
-func (d *Driver) bootVM(ctx context.Context, v *vmRun, ref string, spec runner.SandboxSpec, mounts []guestagent.Mount) (string, error) {
+// bootVM boots the guest and hands it its sandbox; it answers what the guest made of it: its sign-in store and its sensor.
+func (d *Driver) bootVM(ctx context.Context, v *vmRun, ref string, spec runner.SandboxSpec, mounts []guestagent.Mount) (guestagent.InitResult, error) {
 	vc := d.vmConfig()
 	ctx, cancel := context.WithTimeout(ctx, vc.BootTimeout)
 	defer cancel()
 	ctl := filepath.Join(v.dir, "ctl")
 	if err := waitForSocket(ctx, filepath.Join(ctl, qemu.AgentSocket), 30*time.Second); err != nil {
-		return "", fmt.Errorf("docker: the VM did not start: %w%s", err, d.vmLogTail(ref))
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM did not start: %w%s", err, d.vmLogTail(ref))
 	}
 	spec.NotifyWaiting("vm: booting")
 	err := v.agent.WaitReady(ctx, 20*time.Second, func() bool {
@@ -768,34 +773,37 @@ func (d *Driver) bootVM(ctx context.Context, v *vmRun, ref string, spec runner.S
 	})
 	switch {
 	case errors.Is(err, guestagent.ErrStopped):
-		return "", fmt.Errorf("docker: the VM stopped while booting%s", d.vmLogTail(ref))
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM stopped while booting%s", d.vmLogTail(ref))
 	case err != nil:
-		return "", fmt.Errorf("docker: the VM's guest agent did not answer within %s: %w%s", vc.BootTimeout, err, d.vmLogTail(ref))
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM's guest agent did not answer within %s: %w%s", vc.BootTimeout, err, d.vmLogTail(ref))
 	}
 	qgaConn, err := d.dialUnix(ctx, filepath.Join(ctl, qemu.QGASocket))
 	if err != nil {
-		return "", fmt.Errorf("docker: the VM's qemu-ga: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM's qemu-ga: %w", err)
 	}
 	qga, err := qemu.NewQGA(ctx, qgaConn)
 	if err != nil {
 		_ = qgaConn.Close()
-		return "", fmt.Errorf("docker: the VM's qemu-ga: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM's qemu-ga: %w", err)
 	}
 	err = qga.SetTime(ctx, time.Now())
 	_ = qga.Close()
 	if err != nil {
-		return "", fmt.Errorf("docker: set the VM's clock: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: set the VM's clock: %w", err)
 	}
 	if err := d.vmUnderKVM(ctx, ctl); err != nil {
-		return "", err
+		return guestagent.InitResult{}, err
 	}
 	in := guestagent.Init{Env: spec.Env, SecretEnv: spec.SecretEnv, Mounts: mounts, SignInsOff: spec.DesktopSignInsOff, Fork: spec.Snapshot != nil}
+	if t := spec.ProxyConfig.GuestSensorToken; t != "" { // set only when the proxy image gate passed
+		in.GuestSensor = &guestagent.GuestSensorInit{Token: t}
+	}
 	in.Files = vmGuestFiles(spec.ManagedFiles)
 	res, err := v.agent.Init(ctx, in)
 	if err != nil {
-		return "", fmt.Errorf("docker: hand the VM its sandbox: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: hand the VM its sandbox: %w", err)
 	}
-	return res.SignIns, nil
+	return res, nil
 }
 
 // vmGuestFiles is the run's managed files for the guest, each at its resolved mode (the guest writes

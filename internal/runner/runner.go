@@ -272,6 +272,10 @@ type ProxyConfig struct {
 	// key itself for a desktop VM, whose proxy's only client is the wardyn-vmnet
 	// relay it starts.
 	VM bool
+	// GuestSensorToken authenticates the in-guest kernel sensor to this run's proxy (guest_sensor.go); a Linux VM run only. omitempty, so a config without it is byte-for-byte today's.
+	GuestSensorToken string `json:"guest_sensor_token,omitempty"`
+	// GuestSensorProxyKey authenticates this run's proxy to wardynd's guest-sensor doors; set and cleared with GuestSensorToken, and never given to the guest.
+	GuestSensorProxyKey string `json:"guest_sensor_proxy_key,omitempty"`
 	// PortRule is a container run's port rule, "" (off), "dry_run" or "on"
 	// (WARDYN_EGRESS_PORT_RULE; proxy.Config.PortRule).
 	PortRule string
@@ -441,6 +445,15 @@ type ExecSession struct {
 	Abort func()
 }
 
+// Sandbox.GuestSensor values. GuestSensorUnsupported is the runner's own answer, for a runner or proxy image that
+// cannot take the sensor; the others are what the guest agent reported.
+const (
+	GuestSensorReady       = "ready"
+	GuestSensorAbsent      = "absent"
+	GuestSensorFailed      = "failed"
+	GuestSensorUnsupported = "unsupported"
+)
+
 // Sandbox is a handle to a created sandbox.
 type Sandbox struct {
 	Ref           string // container ID / pod name
@@ -451,6 +464,10 @@ type Sandbox struct {
 	// SignIns is what a VM's guest made of its sign-in store (guestagent.SignInsMemory or
 	// SignInsNone); empty for a container, or a guest or runner that predates the store.
 	SignIns string `json:",omitempty"`
+	// GuestSensor is what became of the in-guest kernel sensor (GuestSensorReady and its siblings); empty when
+	// no token was sent. GuestSensorReason says why it is not ready. "unsupported" is the runner's own answer.
+	GuestSensor       string `json:",omitempty"`
+	GuestSensorReason string `json:",omitempty"`
 	// KeychainTrust is what a macOS guest made of trusting this run's proxy CA in its System
 	// keychain; nil when nothing was attempted (a container, a Linux guest, a run with no proxy CA,
 	// or a guest or runner that predates it). Read it through Known.

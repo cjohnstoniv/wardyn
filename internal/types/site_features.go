@@ -20,6 +20,7 @@ type SiteFeatureSwitches struct {
 	ComponentRequestRules *ComponentRequestRulesFeature `json:"component_request_rules,omitempty"`
 	OrgRunnerDrives       *OrgRunnerDrivesFeature       `json:"org_runner_drives,omitempty"`
 	RunInputs             *RunInputsFeature             `json:"run_inputs,omitempty"`
+	GuestKernelSensor     *GuestKernelSensorFeature     `json:"guest_kernel_sensor,omitempty"`
 }
 
 // OrgSitesFeature is features.org_sites: sites that group runner pools and drives.
@@ -85,5 +86,10 @@ type OrgRunnerDrivesFeature struct {
 
 // RunInputsFeature is features.run_inputs: inputs to a run by reference, uploaded once and named in the run's create.
 type RunInputsFeature struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// GuestKernelSensorFeature is features.guest_kernel_sensor: a kernel sensor inside each Linux VM sandbox on a Docker runner.
+type GuestKernelSensorFeature struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }

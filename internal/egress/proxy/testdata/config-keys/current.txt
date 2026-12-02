@@ -72,6 +72,8 @@ github_api
 github_api.capabilities
 github_api.grants
 github_api.repos
+guest_sensor_proxy_key
+guest_sensor_token
 hard_deny
 hard_deny.cidrs
 hard_deny.hosts

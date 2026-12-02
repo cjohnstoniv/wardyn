@@ -880,6 +880,9 @@ func (s *Server) mountInternalRoutes(r chi.Router) {
 	// The proxy's "bytes moved" presence signal (#572), run from the token.
 	r.Post("/internal/activity", s.handleInternalActivity)
 	r.Post("/internal/proxy/loaded", s.handleInternalProxyLoaded)
+	// The in-guest kernel sensor's events and silence notices, from the run's own proxy (guest_sensor.go).
+	r.Post("/internal/guest-sensor", s.handleGuestSensorEvents)
+	r.Post("/internal/guest-sensor/silence", s.handleGuestSensorSilence)
 	r.Post("/internal/approvals", s.handleInternalRequestApproval)
 	r.Get("/internal/approvals/{id}", s.handleInternalGetApproval)
 	// wardyn-toolgate's give-up (#811) and a keyed MCP call's send record (approvals_mcp_call_send.go).

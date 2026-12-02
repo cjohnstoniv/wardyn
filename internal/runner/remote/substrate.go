@@ -347,6 +347,11 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 			return runner.Sandbox{}, runner.ErrGatedStartUnsupported
 		}
 	}
+	guestSensorDropped := false
+	if spec.ProxyConfig.GuestSensorToken != "" {
+		caps, _ := s.Caps()
+		guestSensorDropped = dropUnofferedGuestSensor(caps, &spec)
+	}
 	if err := s.checkProxySettings(spec.ProxyConfig); err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -409,6 +414,9 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		sink := s.outputs[spec.RunID] // registered here or by an earlier try of this create
 		s.mu.Unlock()
 		s.setSinkRef(sink, res.Sandbox.Ref)
+	}
+	if guestSensorDropped {
+		res.Sandbox.GuestSensor, res.Sandbox.GuestSensorReason = runner.GuestSensorUnsupported, guestSensorRunnerUnsupported
 	}
 	return res.Sandbox, nil
 }

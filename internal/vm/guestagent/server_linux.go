@@ -67,6 +67,14 @@ type Server struct {
 	// no store (tests only).
 	SignInStore func(off bool) error
 
+	// RunDir is the guest's /run, a tmpfs, under which the in-guest sensor gets a tmpfs of its own; empty is /run.
+	// SensorDir is where the sensor's binaries are, empty is SensorDir the constant. MountSensorTmpfs mounts that
+	// tmpfs (MountSensorTmpfs the function; nil answers failed, start_failed) and Statfs reads its type
+	// (unix.Statfs; nil refuses it). Tests set fakes.
+	RunDir, SensorDir string
+	MountSensorTmpfs  func(dir string) error
+	Statfs            func(path string, st *unix.Statfs_t) error
+
 	// signal signals a process group; nil is kill(2) (tests hold or fail it).
 	signal func(pgid int, sig unix.Signal) error
 
@@ -226,6 +234,9 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("mount %s at %s: %v", m.Tag, m.Target, err), http.StatusInternalServerError)
 			return
 		}
+	}
+	if in.GuestSensor != nil {
+		res.GuestSensor, res.GuestSensorReason = s.startGuestSensor(in)
 	}
 	s.env = s.env[:0]
 	for _, m := range []map[string]string{in.Env, in.SecretEnv} {

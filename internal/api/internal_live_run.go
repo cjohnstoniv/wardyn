@@ -58,6 +58,7 @@ var terminalGraceRoutes = []string{
 	"/internal/recordings/",
 	"/internal/scan-results/",
 	"/internal/sso-token/",
+	"/internal/guest-sensor", // the in-guest kernel sensor's events and silence notices, relayed by the run's proxy
 }
 
 // decisionDoorSegment is the egress proxy's decision door (handlePostDecision): its decisions, DNS rows and

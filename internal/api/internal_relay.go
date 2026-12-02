@@ -60,6 +60,8 @@ var relayedInternalRoutes = map[string]bool{
 	"PATCH /api/v1/internal/via-org/{grantID}/*":           true,
 	"DELETE /api/v1/internal/via-org/{grantID}/*":          true,
 	"OPTIONS /api/v1/internal/via-org/{grantID}/*":         true,
+	"POST /api/v1/internal/guest-sensor":                   true, // the run's own proxy, through its runner's relay
+	"POST /api/v1/internal/guest-sensor/silence":           true,
 	"PUT /api/v1/internal/scan-results/{runID}":            false, // trusted output is cluster-only
 	"PUT /api/v1/internal/sso-token/{runID}":               false, // container login is cluster-only
 	"POST /api/v1/internal/groundtruth":                    false, // no host sensor on a laptop

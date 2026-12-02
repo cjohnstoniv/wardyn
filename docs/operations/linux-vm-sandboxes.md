@@ -19,6 +19,7 @@
 | Nested shared folders | A folder whose path is inside another writable folder gets its mount folder made in that folder on the host, as in a container |
 | Bound folders | A workspace folder bound to this runner, inside its `--drive-root` ([more](hybrid-laptops.md#a-workspace-folder-on-your-runner)) |
 | Drives | An admin or team drive bound to this runner, shared the way a folder is ([Drives](#drives)) |
+| Kernel sensor | Off by default. With `features.guest_kernel_sensor` on and a guest image that carries it, Tetragon runs in the guest and its events become `kernel.guest.*` rows ([Kernel sensor in a VM guest](vm-guest-sensor.md)) |
 | Synced folders | A folder synced from another computer lands in the guest as in a container: through the guest agent and the image's `sftp-server`, as `agent`. The agent waits for the first sync |
 | Confinement | The VM boundary, which the runner treats as the `CC3` family (hardware virtualisation). The run's recorded `confinement_class` stays the one it asked for |
 | Network | On a Docker runner, QEMU's only link is the network relay (`wardyn-vmnet`), which hands connections to allowed hosts to the run's proxy. A Kubernetes VM pod has no relay yet |
@@ -228,6 +229,7 @@
 - Its keychain and browsers keep their data at the sign-in store's paths ([Sign-ins in the desktop](#sign-ins-in-the-desktop)), none of them a symbolic link. The guest agent mounts a tmpfs over each.
 - It runs systemd, `qemu-guest-agent` (with `hwclock`, which sets the guest clock), and the Wardyn guest agent at `/usr/local/bin/wardyn-guest-agent` with its unit enabled.
 - Rebuild the image, and so its guest agent, with each runner upgrade: an image older than the runner fails to boot, because its guest agent does not answer the runner's session handshake.
+- The in-guest kernel sensor under `/usr/local/lib/wardyn-sensor` is optional, and is `0700` root. An image without it records `absent` ([Kernel sensor in a VM guest](vm-guest-sensor.md)).
 - It has the user `agent` (uid 1000, home `/home/agent`), as a container agent image does, and `/usr/lib/openssh/sftp-server`, which a folder sync writes through.
 - It installs the run's CA from `/sys/firmware/qemu_fw_cfg/by_name/opt/org.wardyn/ca.pem/raw` on every boot, so a VM trusts its own run's CA and never another's.
 - Its one NIC is `10.0.2.15/24`, with `10.0.2.2` as gateway and resolver (the network relay's address).

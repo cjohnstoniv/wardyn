@@ -303,6 +303,9 @@ type Proxy struct {
 
 	now func() time.Time
 
+	// guest is the run's in-guest kernel sensor (guest_sensor.go); nil unless the config carries its token.
+	guest *guestSensor
+
 	// openTunnels counts the run's CONNECT tunnels, opaque (openTunnel) and terminated
 	// (mitmConnect), from before the dial or hijack to the tunnel's end; maxTunnels bounds it
 	// (maxOpenTunnels; tests lower it).

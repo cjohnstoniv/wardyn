@@ -40,6 +40,21 @@ const (
 	ActionSensorBlind = "kernel.sensor.bypass"
 )
 
+const (
+	ActionGuestProcessExec    = "kernel.guest.process.exec"    // an execve inside a VM guest, seen by the in-guest sensor
+	ActionGuestNetworkConnect = "kernel.guest.network.connect" // an outbound TCP connect inside a VM guest
+	ActionGuestFileWrite      = "kernel.guest.file.write"      // a write to a sensitive path inside a VM guest
+	ActionGuestSensorStart    = "kernel.guest.sensor.start"    // what the guest agent (or the runner) reported about the sensor before the agent's first process
+	ActionGuestSensorProbe    = "kernel.guest.sensor.probe"    // the run's proxy matched the token-bound start probe and Wardyn committed it
+	ActionGuestSensorPing     = "kernel.guest.sensor.ping"     // the in-guest sensor's liveness and loss counts, at most one per 5 minutes
+	ActionGuestSensorSilent   = "kernel.guest.sensor.silent"   // the run's proxy heard nothing from the in-guest sensor in time
+)
+
+// StreamGuest is data.stream on every kernel.guest.* row. It is never Stream ("ebpf"): a consumer keyed on
+// either the action or the stream cannot mistake the in-guest sensor, which an agent with root in the guest
+// can stop or forge, for the host sensor.
+const StreamGuest = "ebpf-guest"
+
 // KernelActionPrefix is the required prefix for every ground-truth action; the control-plane endpoint fail-closed rejects any action lacking it.
 const KernelActionPrefix = "kernel."
 
@@ -90,9 +105,13 @@ type EventData struct {
 	// Loader is true when the exec'd binary is a dynamic linker (ld-linux /
 	// ld-musl): such an exec can load+run an arbitrary ELF the execve hook
 	// never named. Flagged, not blocked.
-	Loader      bool        `json:"loader,omitempty"`
-	Correlation Correlation `json:"correlation"`      // "mapped" or "unmapped"
-	Reason      string      `json:"reason,omitempty"` // free-form explanation for sensor.blind / failure cases
+	Loader bool `json:"loader,omitempty"`
+	// Pid, ExecID and ParentExecID are Tetragon's process id and exec ids: the ids rebuild a process tree.
+	Pid          uint32      `json:"pid,omitempty"`
+	ExecID       string      `json:"exec_id,omitempty"`
+	ParentExecID string      `json:"parent_exec_id,omitempty"`
+	Correlation  Correlation `json:"correlation"`      // "mapped" or "unmapped"
+	Reason       string      `json:"reason,omitempty"` // free-form explanation for sensor.blind / failure cases
 }
 
 // MarshalData serialises d for an AuditEvent.Data field, folding in the error

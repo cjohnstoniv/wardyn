@@ -354,6 +354,12 @@ type Config struct {
 	// wardyn-vmnet (runner/docker prepareProxy); never by the control plane,
 	// and never for a container run or a Kubernetes VM pod.
 	VM bool `json:"vm,omitempty"`
+	// GuestSensorToken authenticates the in-guest kernel sensor of a Linux VM run to this proxy
+	// (guest_sensor.go); GuestSensorProxyKey authenticates this proxy to wardynd's guest-sensor doors and
+	// never reaches the guest. Set and cleared together, by the runner and proxy-image gates; omitempty, so a
+	// config without them is byte-for-byte what an older proxy accepts.
+	GuestSensorToken    string `json:"guest_sensor_token,omitempty"`
+	GuestSensorProxyKey string `json:"guest_sensor_proxy_key,omitempty"`
 	// PortRule is the container runs' port rule (port_rule.go): "" or "off"
 	// (today: a bare host is open on every port), "dry_run" (nothing refused,
 	// the allows the rule would refuse are marked) or "on". wardynd's
@@ -587,6 +593,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	if err := c.checkMCPApproveEach(); err != nil {
+		return nil, err
+	}
+	if err := c.validateGuestSensor(); err != nil {
 		return nil, err
 	}
 	if err := c.applyDefaultsAndValidate(); err != nil {
