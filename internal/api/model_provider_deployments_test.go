@@ -15,6 +15,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -251,5 +252,105 @@ func TestMissingProxySetting_ProviderDeployments(t *testing.T) {
 	}
 	if got := missingProxySetting(runner.ProxyConfig{ProviderNames: map[string]string{addr: "Corp gateway"}}, runnerwire.Caps{MoveState: true}); got != "" {
 		t.Errorf("a provider name alone: missing %q", got)
+	}
+}
+
+// Both doors that save model providers refuse a bad deployment or route with the same reason and field, and write
+// nothing; a good one is stored through each.
+func TestDeploymentsRefusedAtBothDoors(t *testing.T) {
+	route := deploymentRoute("/inference/deployments/{id}/infer")
+	for _, door := range extraHeaderPutRoutes {
+		for _, tc := range []struct {
+			name   string
+			deps   []types.ProviderDeployment
+			routes []types.ProviderDeploymentRoute
+			field  string // "" is accepted
+		}{
+			{"a deployment and a route", oneDeployment(), []types.ProviderDeploymentRoute{route}, ""},
+			{"a model off the list", []types.ProviderDeployment{{ID: "dep-1", Model: "huge-9"}}, nil, "deployments"},
+			{"a route with no deployment", nil, []types.ProviderDeploymentRoute{route}, "deployment_routes"},
+			{"another deployment named before the placeholder", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/deployments/other/{id}/infer")}, "deployment_routes"},
+			{"a route the gate already reads", oneDeployment(), []types.ProviderDeploymentRoute{deploymentRoute("/inference/deployments/{id}/chat/completions")}, "deployment_routes"},
+		} {
+			t.Run(door.path+" "+tc.name, func(t *testing.T) {
+				fake := &fakeSiteConfigStore{}
+				w := do(t, putServer(t, fake), http.MethodPut, door.path, adminToken, door.body(t, providerBlock(deploymentRow(tc.deps, tc.routes))))
+				if tc.field == "" {
+					if w.Code != http.StatusOK || fake.putSeen == nil || len(fake.putSeen.ModelProviders.Providers[0].Deployments) != len(tc.deps) {
+						t.Fatalf("PUT = %d %s, want it stored", w.Code, w.Body)
+					}
+					return
+				}
+				var body errorBody
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if w.Code != http.StatusBadRequest || body.Reason != reasonModelProviderDeploymentInvalid || body.Field != tc.field {
+					t.Errorf("PUT = %d reason=%q field=%q, want 400 %q and %q", w.Code, body.Reason, body.Field, reasonModelProviderDeploymentInvalid, tc.field)
+				}
+				if fake.putSeen != nil {
+					t.Error("a refused block was written")
+				}
+			})
+		}
+	}
+}
+
+// A run that maps deployments needs a runner whose wardyn-runnerd carries provider_deployments, at create and at
+// the revive of its stored config; an older runner is refused with the proxy-setting reason before anything is sent
+// or claimed, a capable one is not, and a run that only names its provider is not refused by either.
+func TestProviderDeploymentsNeedARunnerThatCarriesTheSetting(t *testing.T) {
+	const addr = "https://gw.corp.example:443"
+	mapped := runner.ProxyConfig{ProviderDeployments: map[string]runner.ProviderDeployments{addr: {
+		Map: map[string]string{"dep-1": "big-1"}, Routes: []runner.DeploymentRoute{{Path: "/inference/deployments/{id}/infer", Shape: "openai_chat"}}}}}
+	namedOnly := runner.ProxyConfig{ProviderNames: map[string]string{addr: "Corp gateway"}}
+
+	connect := func(t *testing.T, caps runnerwire.Caps) (*remote.Substrate, *callCountingTransport) {
+		t.Helper()
+		caps.Version = "test"
+		data, err := json.Marshal(caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := &callCountingTransport{}
+		sub := remote.New(uuid.NewString(), tr, remote.Options{})
+		sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+		return sub, tr
+	}
+
+	// Create.
+	sub, tr := connect(t, capsNaming(runnerwire.ProxySettingProviderDeployments))
+	_, err := sub.CreateSandbox(context.Background(), runner.SandboxSpec{ProxyConfig: mapped})
+	if hint, reason := sandboxCreateFailure(err); reason != reasonRunnerProxySetting || !strings.Contains(hint, "too old for provider_deployments") || tr.calls.Load() != 0 {
+		t.Fatalf("create on an older runner = %v (reason %q, hint %q, %d calls), want %s naming provider_deployments and no call", err, reason, hint, tr.calls.Load(), reasonRunnerProxySetting)
+	}
+	if _, err = sub.CreateSandbox(context.Background(), runner.SandboxSpec{ProxyConfig: namedOnly}); tr.calls.Load() == 0 {
+		t.Errorf("a create that only names its provider = %v, want it to reach the older runner", err)
+	}
+	sub, tr = connect(t, capsNaming())
+	if _, err = sub.CreateSandbox(context.Background(), runner.SandboxSpec{ProxyConfig: mapped}); tr.calls.Load() == 0 {
+		t.Errorf("a create on a capable runner = %v, want it to reach the runner", err)
+	}
+
+	// Revive: the stored config's deployments reach the check through runner.ProxySettingsOf.
+	cfg := proxy.Config{ProviderDeployments: map[string]proxy.ProviderDeploymentsConfig{addr: {
+		Map: map[string]string{"dep-1": "big-1"}, Routes: []proxy.DeploymentRouteConfig{{Path: "/inference/deployments/{id}/infer", Shape: "openai_chat"}}}}}
+	pc := runner.ProxySettingsOf(cfg)
+	if len(pc.ProviderDeployments[addr].Map) != 1 {
+		t.Fatalf("the stored config's deployments did not reach the proxy config the revive checks: %+v", pc.ProviderDeployments)
+	}
+	rerr := proxySettingRunnerRefusal(capsNaming(runnerwire.ProxySettingProviderDeployments), true, pc)
+	if rerr == nil || rerr.reason != reasonRunnerProxySetting || !strings.Contains(rerr.msg, "too old for provider_deployments") {
+		t.Fatalf("revive refusal = %+v, want %s naming provider_deployments", rerr, reasonRunnerProxySetting)
+	}
+	if rerr := proxySettingRunnerRefusal(capsNaming(), true, pc); rerr != nil {
+		t.Errorf("a runner naming the setting was refused: %+v", rerr)
+	}
+	if rerr := proxySettingRunnerRefusal(capsNaming(runnerwire.ProxySettingProviderDeployments), false, pc); rerr != nil {
+		t.Errorf("a runner not connected was refused here: %+v", rerr)
+	}
+	named := runner.ProxySettingsOf(proxy.Config{ProviderNames: map[string]string{addr: "Corp gateway"}})
+	if rerr := proxySettingRunnerRefusal(capsNaming(runnerwire.ProxySettingProviderDeployments), true, named); rerr != nil {
+		t.Errorf("a stored config that only names its provider was refused: %+v", rerr)
 	}
 }
