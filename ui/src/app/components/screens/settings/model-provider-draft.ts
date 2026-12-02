@@ -135,6 +135,8 @@ export interface ProviderDraft {
 // The address a provider's gateway is reached at: a Bedrock row's bedrock.base_url, any other row's base_url.
 export const providerGatewayAddress = (p: ModelProvider) => (isBedrock(p.kind) ? (p.bedrock?.base_url ?? "") : (p.base_url ?? ""));
 // The same address as the draft has it now.
+// Every kind with a base_url of its own may declare inference paths (the server refuses them without one).
+export const acceptsInferencePaths = (d: ProviderDraft) => !isBedrock(d.kind) && !isAzure(d.kind) && d.baseUrl.trim() !== "";
 // The kinds whose editor offers inference paths, once a base_url is set.
 export const hasInferencePaths = (d: ProviderDraft) =>
   (isEndpoint(d.kind) || d.kind === "anthropic_api_key" || d.kind === "openai_api_key") && d.baseUrl.trim() !== "";
@@ -323,9 +325,11 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
   // Sent as typed, trimmed: the server normalises and refuses ("/" included). Only a blank row is dropped.
   // None, or any other kind, is no key.
   const prefixes = endpoint ? draft.prefixes.map((p) => p.trim()).filter((p) => p !== "") : [];
-  // Sent as typed, trimmed; only a blank row is dropped. Kept only where the editor shows the rows: a base_url on
-  // a custom endpoint or an Anthropic / OpenAI key, as the server needs one. None is no key.
-  const inferencePaths = hasInferencePaths(draft)
+  // Sent as typed, trimmed; only a blank row is dropped. Kept only with a base_url, as the server needs one.
+  // None is no key.
+  // A kind whose editor hides the rows (a subscription or local model with a base_url) carries its stored ones
+  // through; where the rows are shown, deleting them all clears the list.
+  const inferencePaths = acceptsInferencePaths(draft)
     ? draft.inferencePaths.map((r) => ({ ...r, path: r.path.trim() })).filter((r) => r.path !== "")
     : [];
   const harnesses: ProviderHarness[] = Object.entries(draft.harnesses)

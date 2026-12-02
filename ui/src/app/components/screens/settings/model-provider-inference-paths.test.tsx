@@ -95,6 +95,22 @@ describe("inference paths: the record a save writes", () => {
     expect(providerFrom({ ...d, baseUrl: "" }, base, []).inference_paths).toBeUndefined();
   });
 
+  it("a subscription gateway or a local model with a base_url keeps its stored paths through a rename", () => {
+    for (const kind of ["anthropic_subscription", "local_model"] as const) {
+      const base = stored({ kind, inference_paths: IP });
+      const d = draftFrom(base, HARNESSES);
+      const sent = providerFrom({ ...d, name: "Renamed" }, base, []);
+      expect(sent.inference_paths, kind).toEqual(IP);
+      expect(JSON.parse(JSON.stringify(sent)).inference_paths, kind).toEqual(IP);
+      expect(providerFrom({ ...d, baseUrl: "" }, base, []).inference_paths, kind).toBeUndefined();
+    }
+  });
+
+  it("deleting every row where the rows are shown clears the list", () => {
+    const base = stored({ inference_paths: IP });
+    expect(providerFrom({ ...draftFrom(base, HARNESSES), inferencePaths: [] }, base, []).inference_paths).toBeUndefined();
+  });
+
   it("a refusal about the path rows never outlines Base URL, though it names base_url", () => {
     expect(refusedField(`invalid model providers: model_providers: "gw": inference_paths needs base_url: each path is on its host`)).toBeNull();
   });
