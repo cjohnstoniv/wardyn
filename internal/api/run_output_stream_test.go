@@ -145,6 +145,7 @@ func streamFixtureWith(t *testing.T, state types.RunState, shape ...func(*Config
 	streamTimers(t)
 	srv, _, seed := runOutputServer(t, shape...)
 	id := seed(types.AgentRun{State: state})
+	srv.runEvents.hold = 0 // the matrix server cuts a connection at once, which ends a stream the test means to follow
 	w := srv.openExecOutput(types.AgentRun{ID: id}, false)
 	ts := httptest.NewServer(panicFails(t, srv.Handler()))
 	t.Cleanup(ts.Close)

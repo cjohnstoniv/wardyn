@@ -172,7 +172,8 @@ func TestLineBuf_LingerHoldsAPartCharacter(t *testing.T) {
 		t.Fatalf("the end's event = %+v, want the dangling bytes sent as they are", last)
 	}
 	data, _ := json.Marshal(map[string]any{"text": last.text})
-	if want, _ := json.Marshal(map[string]any{"text": string([]byte("z\xf0\x9f"))}); !bytes.Equal(data, want) || !strings.Contains(string(data), `\ufffd`) {
-		t.Fatalf("the end's JSON = %s, want %s with U+FFFD for the dangling bytes", data, want)
+	var sent struct{ Text string }
+	if err := json.Unmarshal(data, &sent); err != nil || sent.Text != string([]rune{'z', utf8.RuneError, utf8.RuneError}) {
+		t.Fatalf("the end's JSON = %s, want each dangling byte sent as U+FFFD", data) // escaped or not, as the Go release encodes it
 	}
 }
