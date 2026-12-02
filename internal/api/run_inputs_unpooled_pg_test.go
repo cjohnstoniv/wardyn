@@ -74,7 +74,7 @@ func TestRunInputs_UnpooledGateRefusesAtCreateAndPreflight(t *testing.T) {
 func TestRunInputsRefusal_VMWithATaskIsRefused(t *testing.T) {
 	e := newInputsEnv(t, true)
 	id := e.uploaded(nil, "a.bin", []byte("x"))
-	run := types.AgentRun{CreatedBy: "tester", ConfinementClass: types.CC2}
+	run := types.AgentRun{CreatedBy: adminTokenPrincipal, ConfinementClass: types.CC2} // the upload above is the admin token's
 	for _, kind := range []string{string(types.MachineLinuxVM), string(types.MachineMacOSVM), string(types.MachineWindowsVM)} {
 		req := createRunRequest{Agent: types.AssistantHarness, Task: "t", MachineKind: kind, Inputs: []uuid.UUID{id}}
 		got := e.srv.runInputsRefusal(context.Background(), req, run, runPlacement{})
