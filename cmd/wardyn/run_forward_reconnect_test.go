@@ -406,7 +406,7 @@ func lastEnv(env []string, key string) string {
 
 func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	shrinkForwardTiming(t)
-	homeWithKey(t, false)
+	conflictingSSHConfig(t, homeWithKey(t, false))
 	hk := newTestHostKey(t)
 	f := newTicketFixture(t, ticketHealthz(hk, true, ""))
 	// The fixture has no run read; put one in front of it.
@@ -465,6 +465,9 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	wantLine := "LocalCommand=" + strings.ReplaceAll(shellQuote(exe)+" run forward-ready", "%", "%%")
 	for i, argv := range argvs {
 		joined := "\x00" + strings.Join(argv, "\x00") + "\x00"
+		if len(argv) <= len(forwardSupervised) || strings.Join(argv[1:1+len(forwardSupervised)], " ") != strings.Join(forwardSupervised, " ") {
+			t.Errorf("attempt %d argv %q, want %q first, ahead of the ssh config", i+1, argv, forwardSupervised)
+		}
 		if !strings.Contains(joined, "\x00PermitLocalCommand=yes\x00") || !strings.Contains(joined, "\x00"+wantLine+"\x00") {
 			t.Errorf("attempt %d argv %q, want PermitLocalCommand=yes and %q", i+1, argv, wantLine)
 		}
@@ -484,7 +487,8 @@ func TestForwardReadyOpts(t *testing.T) {
 	if !ok {
 		t.Fatal("ok = false for a plain path")
 	}
-	eq(t, opts, []string{"-o", "PermitLocalCommand=yes", "-o", "LocalCommand='/opt/war dyn%%x/wardyn' run forward-ready"})
+	eq(t, opts, []string{"-o", "ClearAllForwardings=no", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+		"-o", "PermitLocalCommand=yes", "-o", "LocalCommand='/opt/war dyn%%x/wardyn' run forward-ready"})
 	for _, bad := range []string{"/opt/a'b/wardyn", `/opt/a"b/wardyn`, `/opt/a\b/wardyn`, "/opt/a\nb/wardyn", ""} {
 		if opts, ok := forwardReadyOpts("linux", bad); ok || opts != nil {
 			t.Errorf("path %q: ok %v, opts %q; want no readiness", bad, ok, opts)
@@ -718,4 +722,69 @@ func TestRunSSHBinaryCancelSendsSIGTERMFirst(t *testing.T) {
 	if got, err := os.ReadFile(mark); err != nil || strings.TrimSpace(string(got)) != "term" {
 		t.Errorf("the child saw no SIGTERM (%v, %q); want SIGTERM before any kill", err, got)
 	}
+}
+
+// conflictingSSHConfig writes an ssh config under home that would make a ready report lie if it won: it drops the -L
+// listeners, forks ssh away and hands the forwards to a control master.
+func conflictingSSHConfig(t *testing.T, home string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, ".ssh", "config"), "Host *\n  ClearAllForwardings yes\n  ExitOnForwardFailure no\n  ForkAfterAuthentication yes\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%C\n")
+}
+
+// On the key path the supervised options come first on argv, so they win over the user's ssh config (ssh keeps the
+// first value it reads, and argv is read before any file); with reconnect off the argv is the one-shot one.
+func TestRunForward_SupervisedOptionsComeFirst(t *testing.T) {
+	conflictingSSHConfig(t, homeWithKey(t, true))
+	f := newGatewayFixture(t, gatewayOnHealthz, oneKey)
+	log := fakeSSH(t, "0")
+	if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000"); err != nil {
+		t.Fatal(err)
+	}
+	argv := readArgs(t, log)
+	if len(argv) <= len(forwardSupervised)+4 || strings.Join(argv[:len(forwardSupervised)], " ") != strings.Join(forwardSupervised, " ") {
+		t.Fatalf("argv %q, want %q first", argv, forwardSupervised)
+	}
+	if rest := argv[len(forwardSupervised):]; rest[0] != "-o" || rest[1] != "PermitLocalCommand=yes" || !strings.HasPrefix(rest[3], "LocalCommand=") || rest[4] != "-N" {
+		t.Errorf("argv %q, want the LocalCommand options and then the forward's own", argv)
+	}
+	log = fakeSSH(t, "0")
+	if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000", "--reconnect=false"); err != nil {
+		t.Fatal(err)
+	}
+	if joined := strings.Join(readArgs(t, log), " "); strings.Contains(joined, "ClearAllForwardings") || strings.Contains(joined, "ControlMaster") || strings.Contains(joined, "LocalCommand") {
+		t.Errorf("--reconnect=false argv %q, want the one-shot argv with no supervised options", joined)
+	}
+}
+
+// A report that comes just before the give-up deadline, with its settle crossing it, does not count the attempt up:
+// the loop stops at the deadline.
+func TestForwardLoop_LateReportDoesNotStretchTheGiveUp(t *testing.T) {
+	shrinkForwardTiming(t)
+	forwardSettle, forwardStartup = 200*time.Millisecond, 5*time.Second
+	_, c, _ := runReadServer(t, nil)
+	var a attempts
+	var stderr bytes.Buffer
+	err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, n int) error {
+		if n == 1 {
+			return upThenEnd(ctx, env, upFor)
+		}
+		// Report 100ms before the deadline, so the settle would end 100ms after it.
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Until(a.get()[0].end.Add(forwardGiveUp - 100*time.Millisecond))):
+		}
+		forwardNotify(readyValue(env))
+		<-ctx.Done()
+		return nil
+	})
+	returned := time.Now()
+	got := a.get()
+	if len(got) != 2 || !got[1].cancelled {
+		t.Fatalf("attempts = %d, want the late attempt cancelled at the deadline", len(got))
+	}
+	wantGaveUp(t, err, got[0].end, returned)
 }

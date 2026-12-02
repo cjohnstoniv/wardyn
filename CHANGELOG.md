@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
-- `wardyn run forward` reconnects on the gateway path, except on Windows. ssh reports when it has signed in and bound every local port, through a `wardyn run forward-ready` LocalCommand. Once that report has come and ssh has kept running 10 seconds, the forward is up. When it ends, the command starts ssh again after 1 second, backing off to 15, and each restart must report within 30 seconds. It stops with an error when the run ends, when the server refuses, or after 2 minutes with no forward up. Each attempt on the ticket path takes a new ticket. ssh now runs with `ServerAliveInterval=15` and `ServerAliveCountMax=4`. Ctrl-C exits 0, as the organisation path already did. `--reconnect=false` runs ssh once, as before.
+- `wardyn run forward` reconnects on the gateway path, except on Windows. ssh reports when it has signed in and bound every local port, through a `wardyn run forward-ready` LocalCommand. Once that report has come and ssh has kept running 10 seconds, the forward is up. When it ends, the command starts ssh again after 1 second, backing off to 15, and each restart must report within 30 seconds. It stops with an error when the run ends, when the server refuses, or after 2 minutes with no forward up. Each attempt on the ticket path takes a new ticket. Whatever the ssh config says, a reconnecting ssh keeps its `-L` listeners, fails on one it cannot bind, and uses no control master. ssh now runs with `ServerAliveInterval=15` and `ServerAliveCountMax=4`. Ctrl-C exits 0, as the organisation path already did. `--reconnect=false` runs ssh once, as before.
 
 ### Fixed
 

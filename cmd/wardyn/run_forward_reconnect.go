@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,12 +54,19 @@ const forwardReadyEnv = "WARDYN_FORWARD_READY"
 // exits, so the loop reconnects instead of leaving a forward that hangs until TCP gives up.
 var forwardKeepalive = []string{"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"}
 
-// errForwardNotUp is a reconnect stopped at forwardStartup.
+// errForwardNotUp is a reconnect stopped at forwardStartup, or at the give-up deadline before it was up.
 var errForwardNotUp = errors.New("forward: ssh did not bring the forward up in time")
 
-// forwardReadyOpts returns the options that make ssh(1) report an attempt ready: once it has authenticated and bound
-// every -L listener (ExitOnForwardFailure ends it first when one fails), it runs `wardyn run forward-ready` as its
-// LocalCommand. The line holds only this program's path, single-quoted for the user's shell, with every % doubled,
+// forwardSupervised pins, ahead of the user's ssh config (ssh keeps the first value it reads, and argv is read first),
+// what a ready report must mean: this ssh keeps its -L listeners (ClearAllForwardings), a listener it cannot bind
+// ends it (ExitOnForwardFailure), and it holds the forwards itself rather than handing them to a control master.
+// ForkAfterAuthentication is not pinned: OpenSSH before 8.7 refuses the keyword and would not start, and an ssh that
+// forks has its parent exit right after the report, so it never runs for forwardSettle and never counts as up.
+var forwardSupervised = []string{"-o", "ClearAllForwardings=no", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
+
+// forwardReadyOpts returns the options that make ssh(1) report an attempt ready, forwardSupervised first: once it has
+// authenticated and bound every -L listener (ExitOnForwardFailure ends it first when one fails), it runs
+// `wardyn run forward-ready` as its LocalCommand. The line holds only this program's path, single-quoted for the user's shell, with every % doubled,
 // since ssh expands % tokens in it. The address and token travel in ssh's environment, never in the line. ok is false
 // on Windows (Win32-OpenSSH 7.7 ends ssh on any LocalCommand, and how cmd.exe reads the line is unchecked) and for a
 // path holding a quote, a backslash or a control character (proxyCommandWords' rule: fish reads a backslash inside
@@ -68,7 +76,7 @@ func forwardReadyOpts(goos, exe string) (opts []string, ok bool) {
 		return nil, false
 	}
 	line := strings.ReplaceAll(shellQuote(exe)+" run forward-ready", "%", "%%")
-	return []string{"-o", "PermitLocalCommand=yes", "-o", "LocalCommand=" + line}, true
+	return append(slices.Clip(forwardSupervised), "-o", "PermitLocalCommand=yes", "-o", "LocalCommand="+line), true
 }
 
 // thisForwardReadyOpts is forwardReadyOpts for this program on this OS.
@@ -170,18 +178,24 @@ func forwardReadyCmd() *cobra.Command {
 
 // forwardAttempt runs attempt on a child of ctx and reports whether the forward came up: ready closed (ssh reported
 // its forwards bound) and attempt was still running forwardSettle later. A report ends the start bound, so a healthy
-// forward is never bounded. With startBy > 0, an attempt with no report by then is cancelled and returns
-// errForwardNotUp, however long the attempt itself would block.
-func forwardAttempt(ctx context.Context, startBy time.Duration, ready <-chan struct{}, attempt func(context.Context) error) (bool, error) {
+// forward is never bounded once up. With startBy > 0, an attempt with no report by then is cancelled and returns
+// errForwardNotUp, however long the attempt itself would block. With stopBy > 0, an attempt not yet up by then is
+// cancelled the same way, report or not: a report that comes late does not stretch the give-up deadline.
+func forwardAttempt(ctx context.Context, startBy, stopBy time.Duration, ready <-chan struct{}, attempt func(context.Context) error) (bool, error) {
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- attempt(actx) }()
-	var startC, settleC <-chan time.Time
+	var startC, stopC, settleC <-chan time.Time
 	if startBy > 0 {
 		t := time.NewTimer(startBy)
 		defer t.Stop()
 		startC = t.C
+	}
+	if stopBy > 0 {
+		t := time.NewTimer(stopBy)
+		defer t.Stop()
+		stopC = t.C
 	}
 	up := false
 	for {
@@ -194,8 +208,12 @@ func forwardAttempt(ctx context.Context, startBy time.Duration, ready <-chan str
 			defer t.Stop()
 			settleC = t.C
 		case <-settleC:
-			up, settleC = true, nil
+			up, settleC, stopC = true, nil, nil
 		case <-startC:
+			cancel()
+			<-done
+			return false, errForwardNotUp
+		case <-stopC:
 			cancel()
 			<-done
 			return false, errForwardNotUp
@@ -209,8 +227,8 @@ func forwardAttempt(ctx context.Context, startBy time.Duration, ready <-chan str
 // Without reconnect it runs attempt once with "". With reconnect, a first attempt that never came up returns its own
 // result, as before. After a forward has been up, the command stops with an error when no forward has been up for
 // forwardGiveUp, when the run has ended, or on a refusal (4xx) from the server. A failed run read that is not a
-// refusal is left to the next attempt. Every reconnect's start, the run read and the backoff all end at the
-// give-up deadline, so the command returns within forwardGiveUp of the last forward that was up, plus the time a
+// refusal is left to the next attempt. Every reconnect's start and settle, the run read and the backoff all end at
+// the give-up deadline, so the command returns within forwardGiveUp of the last forward that was up, plus the time a
 // cancelled ssh takes to exit.
 func forwardLoop(ctx context.Context, c *sdk.Client, runID string, reconnect bool, stderr io.Writer, attempt func(ctx context.Context, readyEnv string) error) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
@@ -236,16 +254,16 @@ func forwardLoop(ctx context.Context, c *sdk.Client, runID string, reconnect boo
 	var last error              // the last attempt's result, for the give-up message
 	backoff := forwardBackoffMin
 	for {
-		var startBy time.Duration
+		var startBy, stopBy time.Duration
 		if !upAt.IsZero() {
 			left := time.Until(upAt.Add(forwardGiveUp))
 			if left <= 0 {
 				return fmt.Errorf("forward: no forward has been up for %s; stopping (last attempt: %v)", forwardGiveUp, last)
 			}
-			startBy = min(forwardStartup, left)
+			startBy, stopBy = min(forwardStartup, left), left
 		}
 		env, ready := rd.arm()
-		up, err := forwardAttempt(ctx, startBy, ready, func(actx context.Context) error { return attempt(actx, env) })
+		up, err := forwardAttempt(ctx, startBy, stopBy, ready, func(actx context.Context) error { return attempt(actx, env) })
 		last = err
 		if ctx.Err() != nil {
 			return nil
