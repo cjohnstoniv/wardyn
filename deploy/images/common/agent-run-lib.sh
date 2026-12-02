@@ -222,9 +222,9 @@ install_mitm_ca() {
         wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
         wardyn_jrem() {
           wardyn_jn=`date +%s 2>/dev/null` || wardyn_jn=""
-          case "${wardyn_jt0:-}.$wardyn_jn" in *[!0-9.]*|.*|*.) echo 2; return 0;; esac
+          case "${wardyn_jt0:-}.$wardyn_jn" in *[!0-9.]*|.*|*.) echo 0; return 0;; esac
           wardyn_jn=`expr "$wardyn_jn" - "$wardyn_jt0"` || true
-          case "$wardyn_jn" in -*) wardyn_jn=0;; esac
+          case "$wardyn_jn" in -*) echo 0; return 0;; esac
           wardyn_jn=`expr 15 - "$wardyn_jn"` || true
           case "$wardyn_jn" in -*|0) echo 0;; 1) echo 1;; *) echo 2;; esac
           return 0
@@ -233,13 +233,15 @@ install_mitm_ca() {
           if [ -f "$1" ] && [ ! -L "$1" ]; then
             wardyn_jl=`expr ${#wardyn_jid} + ${#WARDYN_MITM_CA_P12} + 17` || wardyn_jl=0
             wardyn_jr=`wardyn_jrem`
+            wardyn_jv=""
             if [ "$wardyn_jr" != 0 ]; then
-              if command -v timeout >/dev/null 2>&1; then wardyn_jv=`timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; echo x`
-              elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=`dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; echo x`
-              else wardyn_jv=x
+              if command -v timeout >/dev/null 2>&1; then wardyn_jv=`timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; printf '@%s' "$?"`
+              elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=`dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; printf '@%s' "$?"`
               fi
-              if [ "${#wardyn_jv}" -le "$wardyn_jl" ]; then printf '%s' "${wardyn_jv%x}"; fi
             fi
+            case "$wardyn_jv" in
+            *@0) wardyn_jv="${wardyn_jv%@0}"; if [ "${#wardyn_jv}" -lt "$wardyn_jl" ]; then printf '%s' "$wardyn_jv"; fi;;
+            esac
           fi
           return 0
         }

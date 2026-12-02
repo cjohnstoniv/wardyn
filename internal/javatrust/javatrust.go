@@ -335,8 +335,8 @@ fi
 // It reads only a verified $j (not a link, a directory this user owns or the k8s volume), and never names a link at
 // state or truststore.p12. Every read of the state is a regular file, at most the longest record this start can write
 // (the identity and bundle it holds plus 16 bytes), and under timeout (else a non-blocking dd) for at most 2 s and what
-// is left of the same 15 s; with no bounded reader, a longer record or no time left it reads nothing, so the
-// state counts as not ready. The notice names no option value.
+// is left of the same 15 s. With no bounded reader, a longer record, a reader that fails or times out, no time left, or
+// no way to tell the time (date unusable, or the clock gone backwards) it reads nothing, so the state counts as not ready. The notice names no option value.
 const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
   case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
   *-Djavax.net.ssl.trustStore*) ;;
@@ -344,9 +344,9 @@ const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOS
     wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
     wardyn_jrem() {
       wardyn_jn=` + bq + `date +%s 2>/dev/null` + bq + ` || wardyn_jn=""
-      case "${wardyn_jt0:-}.$wardyn_jn" in *[!0-9.]*|.*|*.) echo 2; return 0;; esac
+      case "${wardyn_jt0:-}.$wardyn_jn" in *[!0-9.]*|.*|*.) echo 0; return 0;; esac
       wardyn_jn=` + bq + `expr "$wardyn_jn" - "$wardyn_jt0"` + bq + ` || true
-      case "$wardyn_jn" in -*) wardyn_jn=0;; esac
+      case "$wardyn_jn" in -*) echo 0; return 0;; esac
       wardyn_jn=` + bq + `expr 15 - "$wardyn_jn"` + bq + ` || true
       case "$wardyn_jn" in -*|0) echo 0;; 1) echo 1;; *) echo 2;; esac
       return 0
@@ -355,13 +355,15 @@ const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOS
       if [ -f "$1" ] && [ ! -L "$1" ]; then
         wardyn_jl=` + bq + `expr ${#wardyn_jid} + ${#WARDYN_MITM_CA_P12} + 17` + bq + ` || wardyn_jl=0
         wardyn_jr=` + bq + `wardyn_jrem` + bq + `
+        wardyn_jv=""
         if [ "$wardyn_jr" != 0 ]; then
-          if command -v timeout >/dev/null 2>&1; then wardyn_jv=` + bq + `timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; echo x` + bq + `
-          elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=` + bq + `dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; echo x` + bq + `
-          else wardyn_jv=x
+          if command -v timeout >/dev/null 2>&1; then wardyn_jv=` + bq + `timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; printf '@%s' "$?"` + bq + `
+          elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=` + bq + `dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; printf '@%s' "$?"` + bq + `
           fi
-          if [ "${#wardyn_jv}" -le "$wardyn_jl" ]; then printf '%s' "${wardyn_jv%x}"; fi
         fi
+        case "$wardyn_jv" in
+        *@0) wardyn_jv="${wardyn_jv%@0}"; if [ "${#wardyn_jv}" -lt "$wardyn_jl" ]; then printf '%s' "$wardyn_jv"; fi;;
+        esac
       fi
       return 0
     }

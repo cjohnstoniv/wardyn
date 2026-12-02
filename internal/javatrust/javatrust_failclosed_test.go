@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -414,5 +415,73 @@ func TestShExport_NoBoundedReaderDeclines(t *testing.T) {
 				t.Errorf("out %q err %q, want a silent decline", out, errOut)
 			}
 		})
+	}
+}
+
+// shimOnPath writes an executable script named name in a new directory and returns the PATH that puts it first.
+func shimOnPath(t *testing.T, name, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, name), "#!/bin/sh\n"+script)
+	if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir + ":" + os.Getenv("PATH")
+}
+
+// When elapsed time cannot be established (date fails or prints nothing numeric) or the clock goes backwards, the
+// exporter cannot hold every read to the one 15 s allowance, so it reads nothing and declines at once: no wait, no
+// export, and at most the one not-ready notice an advertised builder gets.
+func TestShExport_NoUsableClockDeclinesPromptly(t *testing.T) {
+	for name, script := range map[string]string{
+		"date-fails":       "exit 1\n",
+		"date-not-numeric": "echo soon\n",
+		"clock-goes-back":  "c=\"$0.n\"; if [ -f \"$c\" ]; then echo 900; else : > \"$c\"; echo 1000; fi\n",
+	} {
+		for _, sh := range shells {
+			for _, advertised := range []bool{false, true} {
+				t.Run(sh+"/"+name+"/advertised-"+map[bool]string{false: "no", true: "yes"}[advertised], func(t *testing.T) {
+					j := filepath.Join(t.TempDir(), "j")
+					mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+					mustWrite(t, filepath.Join(j, StoreName), "store")
+					env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD", "PATH": shimOnPath(t, "date", script)}
+					if advertised {
+						env["WARDYN_JAVA_IDLE"] = "script"
+					}
+					start := time.Now()
+					out, errOut, _ := run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)
+					if out != "" || time.Since(start) > 2*time.Second || strings.Count(errOut, "was not ready") != map[bool]int{false: 0, true: 1}[advertised] {
+						t.Errorf("out %q err %q after %v, want a prompt decline", out, errOut, time.Since(start))
+					}
+				})
+			}
+		}
+	}
+}
+
+// A read that fails or times out is declined whatever it printed: a timeout that writes a valid-looking record and
+// then exits 124 (or any other status) yields nothing, while the same output with status 0 is read.
+func TestShExport_FailedReadIsDeclined(t *testing.T) {
+	for _, sh := range shells {
+		for name, tc := range map[string]struct {
+			status int
+			want   bool
+		}{"status-0-control": {0, true}, "timed-out-124": {124, false}, "failed-1": {1, false}} {
+			t.Run(sh+"/"+name, func(t *testing.T) {
+				j := filepath.Join(t.TempDir(), "j")
+				mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+				mustWrite(t, filepath.Join(j, StoreName), "store")
+				script := "printf 'ok r1.c QUJD\\n'; exit " + strconv.Itoa(tc.status) + "\n"
+				env := map[string]string{"WARDYN_RUN_ID": "r1", "WARDYN_MITM_CA_P12": "QUJD", "PATH": shimOnPath(t, "timeout", script)}
+				out, errOut, _ := run(t, sh, strings.ReplaceAll(ShExport, LinuxDir, j)+`printf %s "${JAVA_TOOL_OPTIONS:-}"`, env)
+				want := ""
+				if tc.want {
+					want = Option(filepath.Join(j, StoreName))
+				}
+				if out != want || errOut != "" {
+					t.Errorf("out %q err %q, want %q", out, errOut, want)
+				}
+			})
+		}
 	}
 }
