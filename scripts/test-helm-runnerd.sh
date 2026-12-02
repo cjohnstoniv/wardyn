@@ -151,6 +151,41 @@ drv_role="$(docs "$drv" 'select(.kind == "Role" and .metadata.name == "r-wardyn-
   || die "drives.enabled did not reach serve as WARDYN_RUNNERD_DRIVES=1"
 ok "drives.enabled adds exactly persistentvolumeclaims: get to each runs Role and WARDYN_RUNNERD_DRIVES=1 to serve"
 
+# One predicate (runnerd.drives) decides both the env and the Role rule, so they never disagree. Only a YAML
+# boolean is accepted, as in the control-plane chart: a quoted "false" is a non-empty string and used to turn
+# both on. A release whose values predate the block (helm upgrade --reuse-values from 0.10.6) has no drives key
+# at all; `--set drives=null` and `--set drives.enabled=null` drop the chart default the way those values do.
+drives_state() { # <label> <want: on|off> <helm args...>: env and persistentvolumeclaims rule render together or not at all
+  local label="$1" want="$2" r env pvc
+  shift 2
+  r="$(render "$@")" || die "drives $label: did not render"
+  env="$(grep -c WARDYN_RUNNERD_DRIVES <<<"$r" || true)"
+  pvc="$(grep -c persistentvolumeclaims <<<"$r" || true)"
+  if [ "$want" = on ]; then
+    [ "$env" = 1 ] && [ "$pvc" = 1 ] || die "drives $label: env lines $env and persistentvolumeclaims rules $pvc, want 1 and 1"
+  else
+    [ "$env" = 0 ] && [ "$pvc" = 0 ] || die "drives $label: env lines $env and persistentvolumeclaims rules $pvc, want 0 and 0"
+  fi
+  ok "drives $label: $want"
+}
+drives_state "enabled=false (bool)" off --set drives.enabled=false
+drives_state "enabled=true (bool)" on --set drives.enabled=true
+drives_state "block absent (0.10.6 values)" off --set drives=null
+drives_state "enabled absent" off --set drives.enabled=null
+drives_state "block empty" off --set-json 'drives={}'
+drives_state "enabled=false, rbac.create=false" off --set rbac.create=false --set drives.enabled=false
+# rbac.create=false renders no Role, so only the env can show: it must follow the same predicate.
+rb="$(render --set rbac.create=false --set drives.enabled=true)"
+grep -q persistentvolumeclaims <<<"$rb" && die "rbac.create=false still rendered the drives Role rule"
+[ "$(val "$rb" 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_RUNNERD_DRIVES") | .value')" = "1" ] \
+  || die "rbac.create=false with drives.enabled=true did not give serve WARDYN_RUNNERD_DRIVES=1"
+ok "drives.enabled=true with rbac.create=false: env only, no Role"
+refused "drives.enabled is the string false" "drives.enabled must be true or false, got false (string)" -f "$VALUES" --set-string drives.enabled=false
+refused "drives.enabled is the string true" "drives.enabled must be true or false, got true (string)" -f "$VALUES" --set-string drives.enabled=true
+refused "drives.enabled is a number" "drives.enabled must be true or false" -f "$VALUES" --set drives.enabled=1
+refused "drives.enabled is the string false, rbac.create=false" "drives.enabled must be true or false" -f "$VALUES" --set rbac.create=false --set-string drives.enabled=false
+refused "drives is not a map" "drives must be a map" -f "$VALUES" --set drives=on
+
 # Several runs namespaces: every one gets the same Role, a RoleBinding to runnerd's ServiceAccount and a
 # --runs-namespace flag (the default first), and the ingress rule names all of them in one In list.
 multi="$(render --set extraRunsNamespaces[0]=wardyn-runs-b --set extraRunsNamespaces[1]=wardyn-runs-c)"

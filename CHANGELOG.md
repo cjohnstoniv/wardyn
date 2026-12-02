@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- The runner chart (`wardyn-runnerd`) no longer turns drives on when `drives.enabled` is the quoted string `"false"` (for example `--set-string`): both `WARDYN_RUNNERD_DRIVES=1` and the `persistentvolumeclaims` get rule in each runs-namespace Role were switched on by any non-empty string. One check now decides both, and it renders a release whose values have no `drives` block, as 0.10.6 values do under `helm upgrade --reuse-values`, with drives off instead of failing with a nil pointer. Upgrade note: a `drives.enabled` that is not a YAML boolean, quoted `"true"` or `"false"` included, now fails the render with a message naming the value; write it unquoted and use `--set`, not `--set-string`.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on
