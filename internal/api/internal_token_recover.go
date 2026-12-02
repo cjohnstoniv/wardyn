@@ -316,9 +316,11 @@ func sealRecoveryAnswer(r *http.Request, runID uuid.UUID, presented string, id i
 // and no lease, and a run.token.recover.replay row beside the one run.token.recover row. The sealed token is first
 // verified by the identity provider as any presented token is (signature, its own expiry, audience, revocation), and
 // must name the run, the successor jti, the presented token's subject and workload, and sponsor, the sponsor a
-// recovery would mint for now. A token that fails any of these, or has expired or been revoked, is not handed back:
-// token_lineage_retired, as before. A verification that could not be completed (a revocation store that cannot be
-// read) answers recovery_read_failed, retryable.
+// recovery would mint for now. Its verified expiry must still be ahead on this server's clock: Verify allows a
+// leeway past expiry for ordinary authentication, and a recovery answer must hand out a token with life left; the
+// answer carries that verified expiry. A token that fails any of these, or has expired or been revoked, is not
+// handed back: token_lineage_retired, as before. A verification that could not be completed (a revocation store that
+// cannot be read) answers recovery_read_failed, retryable.
 func (s *Server) answerRecoveryReplay(w http.ResponseWriter, r *http.Request, claims *identity.Claims, successor, sponsor string, answer tokenRenewResponse) {
 	got, err := s.cfg.Identity.Verify(r.Context(), answer.Token, internalAudience)
 	var expired *identity.ExpiredTokenError
@@ -333,10 +335,11 @@ func (s *Server) answerRecoveryReplay(w http.ResponseWriter, r *http.Request, cl
 		s.refuseRecover(w, r, claims, reasonRecoveryReadFailed)
 		return
 	case got.RunID != claims.RunID, got.JTI != successor, got.Sub != claims.Sub, got.SPIFFEID != claims.SPIFFEID,
-		got.Sponsor != sponsor:
+		got.Sponsor != sponsor, !got.Expiry.After(s.cfg.Now()):
 		s.refuseRecover(w, r, claims, reasonTokenLineageRetired)
 		return
 	}
+	answer.ExpiresAt = got.Expiry.UTC().Format(time.RFC3339) // the verified expiry, never the sealed text's
 	ev := s.auditEvent(&claims.RunID, types.ActorAgent, claims.SPIFFEID, "run.token.recover.replay", successor, "success",
 		mustJSON(map[string]any{"prev_jti": claims.JTI, "expires_at": answer.ExpiresAt}))
 	ev.SourceIP = r.RemoteAddr

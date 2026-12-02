@@ -319,13 +319,15 @@ func TestRecover_ReplayVerifiesTheSealedToken(t *testing.T) {
 	}{
 		{name: "its own expiry passed", reason: reasonTokenLineageRetired,
 			after: func(t *testing.T, e *ruEnv, st *ruStore, _ *ruFailJTIRevocations, runID uuid.UUID, presented, successor string, key []byte) {
-				tok := ruTokenAs(t, e.key, runID, successor, ruSub, ruSub, -time.Minute)
-				body, _ := json.Marshal(tokenRenewResponse{Token: tok, ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)})
-				seal, err := identity.SealRecovery(key, runID, presented, successor, body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				st.with(func(s *ruStore) { s.lineage.RecoverySeal, s.lineage.RenewedAt = seal, s.dbNow })
+				ruReseal(t, st, runID, presented, successor, key,
+					ruTokenAs(t, e.key, runID, successor, ruSub, ruSub, -2*time.Minute), time.Now().Add(-2*time.Minute))
+			}},
+		{name: "inside the verifier's leeway past its expiry", reason: reasonTokenLineageRetired,
+			after: func(t *testing.T, e *ruEnv, st *ruStore, _ *ruFailJTIRevocations, runID uuid.UUID, presented, successor string, key []byte) {
+				// 10 s past its exp: Verify's leeway still takes it, the sealed text claims an hour left, and the
+				// database's deadline is ahead; the replay must still refuse it.
+				ruReseal(t, st, runID, presented, successor, key,
+					ruTokenAs(t, e.key, runID, successor, ruSub, ruSub, -10*time.Second), time.Now().Add(time.Hour))
 			}},
 		{name: "revoked on its own", reason: reasonTokenLineageRetired,
 			after: func(t *testing.T, _ *ruEnv, _ *ruStore, revs *ruFailJTIRevocations, runID uuid.UUID, _, successor string, _ []byte) {
@@ -364,5 +366,56 @@ func TestRecover_ReplayVerifiesTheSealedToken(t *testing.T) {
 				t.Errorf("replay rows = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// ruReseal replaces st's sealed answer with tok and the expiry text exp, sealed as the door seals, and keeps the
+// database's deadline ahead (the stamp is now).
+func ruReseal(t *testing.T, st *ruStore, runID uuid.UUID, presented, successor string, key []byte, tok string, exp time.Time) {
+	t.Helper()
+	body, err := json.Marshal(tokenRenewResponse{Token: tok, ExpiresAt: exp.UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal, err := identity.SealRecovery(key, runID, presented, successor, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.with(func(s *ruStore) { s.lineage.RecoverySeal, s.lineage.RenewedAt = seal, s.dbNow })
+}
+
+// TestRecover_ReplayAnswersTheVerifiedExpiry: a replay's expires_at is the expiry the provider verified on the token,
+// not the text sealed beside it, in the answer and in the replay row.
+func TestRecover_ReplayAnswersTheVerifiedExpiry(t *testing.T) {
+	runID, jti := uuid.New(), uuid.NewString()
+	st := ruPassingStore(runID, jti)
+	st.dbNow = time.Now()
+	ruStampLands(st)
+	e := newRuEnv(t, st, nil, nil)
+	expired, keyText := e.expired(runID, jti, 2*time.Hour), identity.NewRecoveryKey()
+	key, _ := identity.ParseRecoveryKey(keyText)
+	if w := e.recoverKeyed(expired, keyText); w.Code != http.StatusOK {
+		t.Fatalf("first recover = %d %s, want 200", w.Code, w.Body.String())
+	}
+	var successor string
+	st.with(func(s *ruStore) { successor = s.stamps[0].jti })
+	tok := ruTokenAs(t, e.key, runID, successor, ruSub, ruSub, 20*time.Minute)
+	claims, err := e.idp.Verify(context.Background(), tok, internalAudience)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := claims.Expiry.UTC().Format(time.RFC3339)
+	ruReseal(t, st, runID, jti, successor, key, tok, time.Now().Add(3*time.Hour)) // the sealed text overstates it
+	w := e.recoverKeyed(expired, keyText)
+	var got ruReplayAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != http.StatusOK || err != nil || got.Token != tok || got.ExpiresAt != want {
+		t.Fatalf("replay = %d %s, want 200 with the token and its verified expiry %s", w.Code, w.Body.String(), want)
+	}
+	rows := e.audit.eventsFor(runID, "run.token.recover.replay")
+	var d struct {
+		ExpiresAt string `json:"expires_at"`
+	}
+	if len(rows) != 1 || json.Unmarshal(rows[0].Data, &d) != nil || d.ExpiresAt != want {
+		t.Fatalf("replay rows = %+v, want one naming expires_at %s", rows, want)
 	}
 }
