@@ -11,8 +11,8 @@
 #   WARDYN_MACVM_LIVE=1 WARDYN_MACVM_RUNNER=<runner> test/conformance/macvm/run.sh ./macvm_live.test window/p-suite [regex]
 #
 # A P-test that needs a person skips (NOT_RUN in the summary) unless WARDYN_MACVM_PROMPTS=1.
-# P23 (process binding) is a diagnostic: on the rented Mac its reason reads BINDING_FOUND or NO_BINDING, and anywhere else
-# it is NOT_RUN, never PASS.
+# P23 (process binding) is a diagnostic: on the rented Mac its row reads BINDING_FOUND or NO_BINDING, each counted apart from
+# PASS, and anywhere else it is NOT_RUN, never PASS.
 # Exit status: the summary's (2 when any row is BLOCK, 1 when any is FAIL, else 0), or 2 when
 # nothing could be run.
 set -uo pipefail

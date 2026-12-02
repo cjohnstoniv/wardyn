@@ -36,9 +36,10 @@ func (d *Dispatcher) sandboxUsage(ctx context.Context, args json.RawMessage) (an
 		inner = append(inner, local)
 	}
 	got, err := smp.SampleUsage(ctx, inner)
-	if err != nil {
+	if err != nil && len(got) == 0 {
 		return nil, err
 	}
+	// A sampler that fails for some refs but still read others (a macOS VM ref needs no daemon) gives the org those.
 	out := make(map[string]runner.SandboxUsage, len(got))
 	for local, u := range got {
 		if ref, asked := outer[local]; asked {

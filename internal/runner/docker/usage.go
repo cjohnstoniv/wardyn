@@ -36,24 +36,11 @@ var usageComponents = []string{componentAgent, componentProxy, componentMCP, com
 // cgroup counters (the cgroup v2 or v1 CPU total, and memory usage less the inactive file cache: the working set),
 // and nothing run inside a sandbox. A Linux VM run is its QEMU container, so its host cost is what is read. A run with
 // a container whose stats failed is Incomplete: it adds CPU but never raises the peak. A macOS VM ref is read from
-// Wardyn's own records, never from the guest (macReserved).
+// Wardyn's own records, never from the guest (macReserved), and is read even when the daemon cannot be: a failed
+// listing returns the readings that did not need it together with its error.
 func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]runner.SandboxUsage, error) {
-	lister, ok := d.cli.(containerListerAPI)
-	if !ok || len(refs) == 0 {
-		return nil, nil
-	}
-	res, err := lister.ContainerList(ctx, client.ContainerListOptions{Filters: client.Filters{}.Add("label", labelManaged+"=true")})
-	if err != nil {
-		return nil, fmt.Errorf("docker: list containers for usage: %w", err)
-	}
-	byRun := map[uuid.UUID][]container.Summary{}
-	for _, c := range res.Items {
-		runID, perr := uuid.Parse(c.Labels[labelRun])
-		if perr != nil || d.otherDeployment(c.Labels) || !slices.Contains(usageComponents, c.Labels[labelComponent]) {
-			continue
-		}
-		byRun[runID] = append(byRun[runID], c)
-	}
+	// A macOS VM ref is read from the Mac's own records, so it needs no Docker daemon: classify first, and let a daemon
+	// that is missing or fails to list cost only the refs that need it.
 	runOf := map[string]uuid.UUID{}
 	reserved := map[string]runner.SandboxUsage{}
 	for _, ref := range refs {
@@ -66,6 +53,28 @@ func (d *Driver) SampleUsage(ctx context.Context, refs []string) (map[string]run
 		if id, err := runIDFromAgentName(ref); err == nil {
 			runOf[ref] = id
 		}
+	}
+	orNil := func(m map[string]runner.SandboxUsage) map[string]runner.SandboxUsage {
+		if len(m) == 0 {
+			return nil
+		}
+		return m
+	}
+	lister, ok := d.cli.(containerListerAPI)
+	if !ok || len(runOf) == 0 {
+		return orNil(reserved), nil
+	}
+	res, err := lister.ContainerList(ctx, client.ContainerListOptions{Filters: client.Filters{}.Add("label", labelManaged+"=true")})
+	if err != nil {
+		return orNil(reserved), fmt.Errorf("docker: list containers for usage: %w", err)
+	}
+	byRun := map[uuid.UUID][]container.Summary{}
+	for _, c := range res.Items {
+		runID, perr := uuid.Parse(c.Labels[labelRun])
+		if perr != nil || d.otherDeployment(c.Labels) || !slices.Contains(usageComponents, c.Labels[labelComponent]) {
+			continue
+		}
+		byRun[runID] = append(byRun[runID], c)
 	}
 	sem := make(chan struct{}, usageStatsConcurrency)
 	var wg sync.WaitGroup

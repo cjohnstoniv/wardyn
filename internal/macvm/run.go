@@ -65,7 +65,7 @@ const DefaultStopTimeout = 30 * time.Second
 var ErrNetworkLost = errors.New("macvm: the macOS VM lost its network")
 
 // hardStopWait bounds the wait for a VM to end after a hard stop.
-const hardStopWait = 15 * time.Second
+var hardStopWait = 15 * time.Second
 
 type runner struct {
 	o       RunOptions
@@ -407,8 +407,17 @@ func (r *runner) serveGuest(m Machine) (func(), error) {
 func (r *runner) finish(m Machine, req stopRequest) {
 	r.stopOnce.Do(func() {
 		defer close(r.stopped)
+		// The held time ends where the VM's end is known: confirmed for a stop seen, and not for one that never came.
+		// It is taken here, before the heartbeat writer is joined.
+		var end time.Time
+		confirmed := false
+		mark := func(ok bool) {
+			if r.vt != nil {
+				end, confirmed = r.vt.now(), ok
+			}
+		}
 		if r.vt != nil {
-			defer r.vt.finish()
+			defer func() { r.vt.finish(end, confirmed) }()
 		}
 		if m == nil {
 			r.setState(StateStopped, "")
@@ -436,11 +445,13 @@ func (r *runner) finish(m Machine, req stopRequest) {
 				select {
 				case <-m.Done():
 				case <-time.After(hardStopWait):
+					mark(false)
 					r.setState(StateError, "the VM did not stop")
 					return
 				}
 			}
 		}
+		mark(true)
 		r.setState(StateStopped, "")
 	})
 }
