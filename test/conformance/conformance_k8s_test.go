@@ -339,7 +339,7 @@ func closedOffAfter(t *testing.T, r runner.Runner, cs kubernetes.Interface, ns, 
 	})
 	runPods := metav1.ListOptions{LabelSelector: "wardyn.run-id=" + spec.RunID.String()}
 
-	sess, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", teardownHeldScript}})
+	sess, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", teardownHeldScript}, NoStdin: true})
 	if err != nil {
 		t.Fatalf("ExecStream (hold a connection to the proxy): %v", err)
 	}

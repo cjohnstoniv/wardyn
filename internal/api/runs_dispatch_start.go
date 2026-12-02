@@ -241,7 +241,7 @@ func (s *Server) prepareMacOSInteractive(ctx context.Context, run types.AgentRun
 // runMacPrepare runs the prep launcher to its exit and returns the sentence the start fails with: empty when
 // it exited 0, the launcher's own sentence when it printed one, else a plain account of how it ended.
 func (s *Server) runMacPrepare(ctx context.Context, ref string) (exit int, sentence string) {
-	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: macPrepareArgv})
+	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: macPrepareArgv, NoStdin: true})
 	if err != nil {
 		return -1, "the machine could not be prepared: " + err.Error()
 	}

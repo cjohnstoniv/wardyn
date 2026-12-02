@@ -95,7 +95,7 @@ func keepExec(ctx context.Context, t *testing.T, r runner.Runner, ref, script st
 // keepExecArgv is keepExec for an argv.
 func keepExecArgv(ctx context.Context, t *testing.T, r runner.Runner, ref string, argv []string) (int, string) {
 	t.Helper()
-	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: argv})
+	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: argv, NoStdin: true})
 	if err != nil {
 		t.Fatalf("ExecStream %q: %v", argv, err)
 	}

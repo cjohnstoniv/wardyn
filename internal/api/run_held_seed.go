@@ -75,7 +75,7 @@ func (s *Server) releaseHeldSeed(ctx context.Context, run types.AgentRun, ref st
 // execToExit runs argv in the sandbox to its end and returns its exit code. Its output is drained and discarded:
 // an undrained stream blocks the exec's Wait. A ctx that ends first closes the exec and is the error.
 func (s *Server) execToExit(ctx context.Context, ref string, argv []string) (int, error) {
-	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: argv})
+	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: argv, NoStdin: true})
 	if err != nil {
 		return -1, err
 	}

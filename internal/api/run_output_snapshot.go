@@ -98,7 +98,7 @@ func (s *Server) capturePane(ctx context.Context, st store.RunOutputStore, run t
 	}
 	capCtx, cancel := context.WithTimeout(ctx, s.paneSnapshotBound())
 	defer cancel()
-	sess, err := s.cfg.Runner.ExecStream(capCtx, run.SandboxRef, runner.ExecSpec{Argv: paneSnapshotArgv})
+	sess, err := s.cfg.Runner.ExecStream(capCtx, run.SandboxRef, runner.ExecSpec{Argv: paneSnapshotArgv, NoStdin: true})
 	switch {
 	case errors.Is(err, runner.ErrSandboxGone):
 		return 0, "sandbox_gone"

@@ -814,7 +814,7 @@ func testExecStreamLoopbackRelay(t *testing.T, r runner.Runner, opts Options) {
 	sb := createStrongestSandbox(t, ctx, r, caps, opts, "ExecStreamLoopbackRelay")
 
 	// ── 1. start the in-sandbox listener over its own ExecStream ────────────
-	starter, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", loopbackRelayListenScript}})
+	starter, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", loopbackRelayListenScript}, NoStdin: true})
 	if errors.Is(err, runner.ErrExecStreamUnsupported) {
 		t.Skipf("ExecStream not implemented (driver %q): %v", r.Name(), err)
 	}
@@ -942,7 +942,7 @@ func testExecStreamLoopbackRelay(t *testing.T, r runner.Runner, opts Options) {
 // says so in what it returns.
 func loopbackRelayProbe(ctx context.Context, r runner.Runner, ref string) string {
 	const script = `nc -z 127.0.0.1 ` + loopbackRelayPort + `; echo "listener_probe_rc=$?"; ps -o pid,ppid,comm 2>&1`
-	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}, NoStdin: true})
 	if err != nil {
 		return "probe did not start: " + err.Error()
 	}
@@ -957,7 +957,7 @@ func loopbackRelayProbe(ctx context.Context, r runner.Runner, ref string) string
 // several verdicts at once: one exec, one recording, one transport to trust.
 func ExecKeyValues(t *testing.T, ctx context.Context, r runner.Runner, ref, script string) map[string]string {
 	t.Helper()
-	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}, NoStdin: true})
 	if err != nil {
 		t.Fatalf("ExecStream: %v", err)
 	}

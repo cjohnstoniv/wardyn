@@ -379,6 +379,12 @@ passed baseline "a clean fake run gives PASS and the whole bundle"
 [[ -z "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /create token/ && $2 !~ /--duration=4h/' "${c}/log")" ]] || fail "baseline: a token was made with another lifetime"
 [[ "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /get node [^ ]*-control-plane -o jsonpath=.*InternalIP/' "${c}/log" | wc -l)" == 3 ]] || fail "baseline: the control plane's InternalIP was not read for each suite kubeconfig (the canary dials its server from a pod)"
 passed baseline-token "the suite's token is minted at the start and again before each of the two passes, 4h each, with the server the control plane's InternalIP"
+# the Kata worker's /dev/shm is resized before the Kata proof: kata-qemu backs guest memory with a file there
+shm_at="$(awk -F'\t' -v w="exec ${NAME}-worker2 mount -o remount,size=4g /dev/shm" '$1 == "docker" && $2 == w { print NR; exit }' "${c}/log")"
+proof_at="$(awk -F'\t' '$1 == "kubectl" && $2 ~ /get pod qual-kata-proof/ { print NR; exit }' "${c}/log")"
+[[ -n "${shm_at}" && -n "${proof_at}" ]] && ((shm_at < proof_at)) || fail "baseline: /dev/shm on ${NAME}-worker2 was not resized before the Kata proof (lines '${shm_at}', '${proof_at}')"
+[[ -s "${c}/evidence/kata-node.txt" && ! -e "${c}/evidence/kata-diag.txt" ]] || fail "baseline: kata-node.txt is missing, or kata-diag.txt was written for a Kata proof that passed"
+passed baseline-shm "the Kata worker's /dev/shm is resized before the Kata proof, and recorded in kata-node.txt"
 
 # the pin readers hold what is at the head's ci.yml and nightly.yml
 ci_block="$(sed -n '/^  conformance-k8s-agent-sandbox:/,/^  compose:/p' "${ROOT}/.github/workflows/ci.yml")"
@@ -465,7 +471,9 @@ want_rc 3 "(i)"; want_result KATA-UNAVAILABLE "(i)"
 [[ "$(awk -F'\t' '$1 == "go" && $2 ~ /^bash scripts\/test-report.sh conformance-k8s/' "${c}/log" | wc -l)" == 1 ]] || fail "(i): the suite did not run exactly once"
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^bash scripts\/test-report.sh conformance-k8s/ && $12 != "CLASS=CC2"' "${c}/log")" ]] || fail "(i): the suite ran at another class than CC2"
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /TestConformanceK8sKata/' "${c}/log")" ]] || fail "(i): the Kata case ran"
-passed i "the Kata VM does not boot: rc 3, KATA-UNAVAILABLE, the suite ran once at CC2 and never at CC3"
+grep -qF -- "--- journalctl --no-pager -o short-precise -t kata -n 300" "${c}/evidence/kata-diag.txt" 2>/dev/null || fail "(i): kata-diag.txt is missing or has no kata journal section"
+[[ -n "$(awk -F'\t' -v n="${NAME}-worker2" '$1 == "docker" && index($2, "exec " n " /opt/kata/bin/kata-runtime --config ") == 1 && $2 ~ / check /' "${c}/log")" ]] || fail "(i): kata-runtime check did not run on ${NAME}-worker2"
+passed i "the Kata VM does not boot: rc 3, KATA-UNAVAILABLE, the suite ran once at CC2 and never at CC3, kata-diag.txt written"
 
 # (i2) outcome B and the teardown refuses (a different container id): never a success, rc 1, RESULT a FAIL naming outcome B
 run_case i2 "kata-boot-fail ids-differ"
@@ -837,7 +845,8 @@ vols_are "(hg) compile" go '^go test -tags k8s -count=1 -timeout ' bridge "${G_}
 vols_are "(hg) wardyn-rec build" go '^go build ' bridge "${G_}" "${R_}" "${state}/rec:${state}/rec"
 T_="${state}/go/reports:${repo}/test/reports" S_="${state}/wardynd.kubeconfig:${state}/wardynd.kubeconfig:ro"
 vols_are "(hg) suite" go '^bash scripts/test-report.sh conformance-k8s ' kind "${G_}" "${R_}" "${T_}" "${S_}"
-vols_are "(hg) move and kata" go ' -json ' kind "${G_}" "${R_}" "${T_}" "${S_}"
+vols_are "(hg) move" go ' -json .*internal/runner/k8s/' kind "${G_}" "${R_}" "${T_}" "${S_}"
+vols_are "(hg) kata" go ' -json .*TestConformanceK8sKata' kind "${G_}" "${R_}" "${T_}" "${S_}" /dev/kvm:/dev/kvm:ro
 [[ "$(awk -F'\t' '$1 == "go" && $2 ~ /^(bash|go test .* -json )/' "${c}/log" | wc -l)" == 5 ]] || fail "(hg): expected 5 test runs"
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^go test .* -tags k8s / && $2 !~ / -run \^\$ / && $2 !~ / -json /' "${c}/log")" ]] || fail "(hg): a go test of another shape"
 [[ -z "$(awk -F'\t' '$1 == "go" && $3 != "KC=" && $3 != "KC='"${state}"'/wardynd.kubeconfig"' "${c}/log")" ]] || fail "(hg): a go container has another kubeconfig than the suite's"
