@@ -890,11 +890,9 @@ type ImageDescriber interface {
 	DescribeImage(ctx context.Context, ref string) (string, error)
 }
 
-// ImageRemover is an OPTIONAL Runner capability: a substrate with a local
-// image store (docker) implements this so a superseded workspace-built image
-// can be reclaimed instead of leaking forever. Best-effort, same posture as
-// ImageChecker; a substrate that pulls fresh per launch (k8s) doesn't
-// implement this.
+// ImageRemover is an OPTIONAL Runner capability: a substrate with a local image store (docker) implements this so a
+// superseded workspace-built image can be reclaimed instead of leaking forever. Best-effort, same posture as
+// ImageChecker; a substrate that pulls fresh per launch (k8s) doesn't implement this.
 type ImageRemover interface {
 	ImageRemove(ctx context.Context, ref string) error // a ref already absent is NOT an error
 }

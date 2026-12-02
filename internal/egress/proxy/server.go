@@ -377,8 +377,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		ExclusionUnknown:     exclusionUnknown,
 		ViaOrgRoutes:         cfg.ViaOrgRoutes, ExportSpans: cfg.Trace != nil && cfg.Trace.ExportSpans,
 	})
-	p.residentMints = residentMintsByGrant(cfg.ResidentMints)
-	p.allowedModels = compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
+	p.residentMints, p.allowedModels = residentMintsByGrant(cfg.ResidentMints), compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
 	p.providerModels, p.inferencePaths = compileProviderModels(cfg.ProviderModels), compileInferencePaths(cfg.InferencePaths)
 	p.deferredScan, p.guest = deferred, newGuestSensor(p, cfg, hooks.maskKey)
 	p.vm, p.portRule, p.meterOff = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule), cfg.DisableModelUsage
