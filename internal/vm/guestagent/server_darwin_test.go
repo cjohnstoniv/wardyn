@@ -649,6 +649,14 @@ func javaDarwinServer(t *testing.T, answer func(cmd *exec.Cmd) error) (*Server, 
 	var cmds []*exec.Cmd
 	var dirs []uint32
 	s.Cred = &syscall.Credential{Uid: 501, Gid: 20}
+	// The hosted macOS job is not root: the CA and its bundle land under a temp root, and the system roots are read there.
+	s.Root = t.TempDir()
+	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path(MacSystemRoots), []byte("SYSTEM ROOTS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	s.JavaWorkDir = func(root string, uid, gid uint32) error {
 		if root != MacJavaRoot || gid != 20 {
 			t.Errorf("work dir %q %d %d", root, uid, gid)

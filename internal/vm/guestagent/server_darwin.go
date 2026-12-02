@@ -5,6 +5,7 @@ package guestagent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -83,6 +84,9 @@ type Server struct {
 	JavaWorkDir func(root string, uid, gid uint32) error
 	// JavaDirCheck checks it without creating it, for an Init that only cleans (macJavaCheck); nil is that function.
 	JavaDirCheck func(root string, uid uint32) (bool, error)
+	// Root is the directory the managed files and the CA bundle are written under (MacScrub.Root's counterpart);
+	// "" is /. Tests only: a non-root test run cannot make /Users/agent.
+	Root string
 	// BootScrub is this boot's scrub, which ran before the agent served; Init answers it once.
 	BootScrub *ScrubReport
 
@@ -410,11 +414,14 @@ func (s *Server) handleScrub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, rep)
 }
 
+// path is p under the server's Root.
+func (s *Server) path(p string) string { return filepath.Join(cmp.Or(s.Root, "/"), p) }
+
 // buildCA writes MacCAFullPath from the system roots and the CA Init has just written.
 func (s *Server) buildCA(files []File) error {
 	for _, f := range files {
 		if f.Path == MacCABundlePath {
-			return writeCAFull(MacSystemRoots, f.Content, MacCAFullPath)
+			return writeCAFull(s.path(MacSystemRoots), f.Content, s.path(MacCAFullPath))
 		}
 	}
 	return nil
@@ -566,10 +573,11 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+	dst := s.path(f.Path)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	tmp := f.Path + ".wardyn-tmp"
+	tmp := dst + ".wardyn-tmp"
 	_ = os.Remove(tmp)
 	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -586,7 +594,7 @@ func (s *Server) writeFile(f File) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, f.Path)
+		err = os.Rename(tmp, dst)
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
