@@ -29,6 +29,13 @@ A queued action can name a run the organisation has no row for, such as an erase
 
 A replayed spool record or overflow summary the organisation refuses for good is acknowledged, so the runner moves its cursor or overflow mark past it. The organisation moves its own to the same place when the event says where it sits next in the run's stream, and keeps a `runner.event.refuse` row with the hash and size, and for an overflow summary that moved the mark, its count and total, not the egress decision. The run's retirement receipt therefore still matches the runner's spool. A runner's own replay always says where a record sits, because it reads and checks each record before sending it. An event from anything else whose place cannot be read moves nothing: no later record is refused because of it, and the runner's spool seals only if it holds that same place.
 
+- Spool records have a version. A runner sends a record only to an organisation that stores its version. It holds a
+  run whose backlog has a newer record, and that run's exit, until the organisation is upgraded, and stays ready
+  meanwhile. Nothing is dropped.
+- A runner from a release before this one cannot read the newer records. Downgraded with any still on its disk, it
+  does not come ready until it is upgraded again. Nothing is deleted. Drain a runner before you downgrade it (see
+  the upgrade notes).
+
 A retirement the runner keeps deferring is abandoned after 16 successor actions, with reason `deferred_exhausted`. Its open actions are settled `abandoned` and one `runner.retire` row is written with outcome `failure`. The runner never receives a retirement for that run, so it keeps the run's local spool, output and exit. Nothing on the runner ages them out, and revoking the runner does not delete them; those deletions apply only to asserted subjects. Registering the computer again moves them into `previous/<runner id>` in the state directory, and from there they are the operator's to remove.
 
 Historical replay is accepted for a run that is `RUNNING` or in any terminal state, not only a killed one, and records audit history only. It cannot revive the run, renew credentials, update the activity clock or grant authority. Audit events use the organisation arrival time; the runner's timestamp appears as `observed_at` with `spooled: true` and `evidence_source: runner_asserted`.

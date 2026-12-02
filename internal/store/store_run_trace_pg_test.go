@@ -1,8 +1,8 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Postgres-backed tests for the sinks' trace-id lookup and for the spool's refusal of call records. Guarded by
-// WARDYN_TEST_PG; skipped cleanly when unset.
+// Postgres-backed tests for the sinks' trace-id lookup and for the spool's call records. Guarded by WARDYN_TEST_PG;
+// skipped cleanly when unset.
 package store_test
 
 import (
@@ -40,13 +40,13 @@ func TestRunTraceID_PG(t *testing.T) {
 	}
 }
 
-// TestRunnerSpool_CallRecordRefused_PG: in sequence order, a spooled call.end record, a decision carrying a call and a
-// decision carrying both a call and top-level usage are each refused as permanent (ErrRunnerSpoolRefused) under
-// either WARDYN_MODEL_USAGE setting, write no audit or usage row and leave the cursor where it was. The runner's
-// acknowledged refusal then moves the cursor past each, and the ordinary record after them replays. Each record is
-// next in line when it is tried, so only the call check can refuse the second and third: with it removed the
-// decision carrying a call is taken.
-func TestRunnerSpool_CallRecordRefused_PG(t *testing.T) {
+// TestRunnerSpool_CallShapesRefused_PG: in sequence order, a decision carrying a call, a decision carrying both a
+// call and top-level usage, and a call record carrying top-level usage are each refused as permanent
+// (ErrRunnerSpoolRefused) under either WARDYN_MODEL_USAGE setting, write no audit or usage row and leave the cursor
+// where it was. The runner's acknowledged refusal then moves the cursor past each, and the ordinary record after
+// them replays. Each record is next in line when it is tried, so only the shape check can refuse them: with it
+// removed the decision carrying a call is taken.
+func TestRunnerSpool_CallShapesRefused_PG(t *testing.T) {
 	for _, off := range []bool{false, true} {
 		t.Run(map[bool]string{false: "usage on", true: "usage off"}[off], func(t *testing.T) {
 			pool, st, rn, run, _ := spoolPGFixture(t)
@@ -69,9 +69,9 @@ func TestRunnerSpool_CallRecordRefused_PG(t *testing.T) {
 			}
 			steps := []step{
 				{"the plain record", egress.DecisionLog{Request: req(), Decision: egress.Allow, RuleSource: "policy:allowed"}, "taken"},
-				{"a call.end record", egress.DecisionLog{Request: req(), Decision: egress.CallEnded, RuleSource: "policy:allowed", SpanID: call.SpanID, Call: call}, "refused"},
 				{"a decision carrying a call", egress.DecisionLog{Request: req(), Decision: egress.Allow, RuleSource: "policy:allowed", Call: call}, "refused"},
 				{"a decision carrying a call and usage", egress.DecisionLog{Request: req(), Decision: egress.Allow, RuleSource: "llm:usage", Call: call, Usage: usage}, "refused"},
+				{"a call record carrying usage", egress.DecisionLog{Request: req(), Decision: egress.CallEnded, RuleSource: "policy:allowed", SpanID: call.SpanID, Call: call, Usage: usage}, "refused"},
 				{"the ordinary record after them", egress.DecisionLog{Request: req(), Decision: egress.Allow, RuleSource: "policy:allowed"}, "taken"},
 			}
 			for _, sp := range steps {

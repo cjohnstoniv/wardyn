@@ -18,6 +18,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -125,18 +126,18 @@ func validRunnerDecision(r runnerspool.Record) bool {
 	if !r.ValidHash() || r.Decision.Request.RunID == uuid.Nil || r.Seq < 0 {
 		return false
 	}
-	// Call records are taken only from a proxy posting to wardynd directly: a spool that holds one did not come
-	// from this release's proxy, so it is refused for good, as any record the replay cannot store. This runs
-	// before the usage and decision split, so a record with top-level usage as well is refused under either
-	// WARDYN_MODEL_USAGE setting.
-	if r.Decision.Decision == egress.CallEnded || r.Decision.Call != nil {
+	// A call record is its own row (runnerDecisionEvents). A call on any other record, or a call record that also
+	// carries usage or a DNS query, would be routed as something else, so it is refused for good. This runs before
+	// the usage and decision split, so such a record is refused under either WARDYN_MODEL_USAGE setting.
+	if (r.Decision.Call != nil && r.Decision.Decision != egress.CallEnded) ||
+		(r.Decision.Decision == egress.CallEnded && (r.Decision.Usage != nil || r.Decision.DNS != nil)) {
 		return false
 	}
 	if _, err := r.Marshal(); err != nil {
 		return false
 	}
 	switch r.Decision.Decision {
-	case egress.Allow, egress.Deny, egress.Pending:
+	case egress.Allow, egress.Deny, egress.Pending, egress.CallEnded:
 	default:
 		return false
 	}
@@ -252,7 +253,9 @@ func (c *spoolReceipt) accept(r runnerspool.Record) (bool, error) {
 	return false, nil
 }
 
-func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, r runnerspool.Record) ([]types.AuditEvent, error) {
+// runnerDecisionEvents is the audit events a replayed record that is not a usage row becomes. drop is the server's
+// model-usage opt-out (WARDYN_MODEL_USAGE=off): a call record then keeps no usage and no request model.
+func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, r runnerspool.Record, drop bool) ([]types.AuditEvent, error) {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 		return nil, err
@@ -270,6 +273,9 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 		}
 		return []types.AuditEvent{{ID: uuid.New(), Time: at, RunID: &runID, ActorType: types.ActorAgent, Actor: "runner:" + runnerID.String(),
 			Target: d.DNS.Name, Action: egress.DNSQueryAction, Outcome: d.DNS.AuditOutcome(), Data: b}}, nil
+	}
+	if d.Decision == egress.CallEnded {
+		return runnerCallEndEvents(runnerID, runID, r, at, drop)
 	}
 	data := map[string]any{"host": d.Request.Host, "port": d.Request.Port, "method": d.Request.Method, "path": d.Request.Path, "rule_source": d.RuleSource, "approval_id": d.ApprovalID, "observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted, "spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
 	if r.Count > 0 {
@@ -295,6 +301,9 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 	}
 	if d.GatewayCallID != "" {
 		data["gateway_call_id"] = d.GatewayCallID
+	}
+	if tracectx.ValidSpanID(d.SpanID) {
+		data["span_id"], data["evidence_source"] = d.SpanID, types.RunEvidenceRunnerAsserted
 	}
 	if d.GatewayRequestID != "" {
 		data["gateway_request_id"] = d.GatewayRequestID
@@ -340,4 +349,38 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 		events = append(events, ev)
 	}
 	return events, nil
+}
+
+// runnerCallEndEvents is the one egress.call.end row a replayed call record becomes: how a call the run's proxy sent
+// went, as the runner reported it (evidence runner_asserted, actor runner:<id>), never a decision. Its fields are
+// the ones the direct path writes, with the spool's own.
+func runnerCallEndEvents(runnerID, runID uuid.UUID, r runnerspool.Record, at time.Time, drop bool) ([]types.AuditEvent, error) {
+	d := r.Decision
+	data := map[string]any{"observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted,
+		"spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
+	if d.Request.Host != "" {
+		data["host"] = d.Request.Host
+	}
+	if d.Request.Port != 0 {
+		data["port"] = d.Request.Port
+	}
+	if d.Request.Method != "" {
+		data["method"] = d.Request.Method
+	}
+	if d.RuleSource != "" {
+		data["rule_source"] = d.RuleSource
+	}
+	call := d.Call
+	if drop && call != nil {
+		c := *call
+		c.Usage, c.RequestModel = nil, ""
+		call = &c
+	}
+	call.AuditFields(data, at) // a nil or invalid record writes call_invalid: true
+	b, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	return []types.AuditEvent{{ID: uuid.New(), Time: at, RunID: &runID, ActorType: types.ActorAgent, Actor: "runner:" + runnerID.String(),
+		Target: d.Request.Host, Action: egress.CallEndAction, Outcome: call.AuditOutcome(at), Data: b}}, nil
 }

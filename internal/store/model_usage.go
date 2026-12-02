@@ -142,7 +142,7 @@ func insertModelUsageTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, u egres
 func runnerRowEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, r runnerspool.Record, drop bool) ([]types.AuditEvent, bool, error) {
 	u := r.Decision.Usage
 	if u == nil {
-		events, err := runnerDecisionEvents(ctx, tx, runnerID, runID, r)
+		events, err := runnerDecisionEvents(ctx, tx, runnerID, runID, r, drop)
 		return events, false, err
 	}
 	if drop {

@@ -11,6 +11,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Runner spool records have a version.** Each connect, the organisation says which record version it stores and
+  the runner says which it writes. A runner sends a run's audit records only up to the version the organisation
+  stores. It holds the rest of that run's backlog, and the run's exit, until the organisation is upgraded, and stays
+  ready meanwhile. The organisation treats a record newer than it stores as a retryable error, never as a refusal, so
+  nothing is dropped. A runner from an earlier release cannot read the newer records: drain a runner before you
+  downgrade it. See [Runner offline enforcement](docs/runner-offline.md).
+
 ## [0.11.0-rc.11] — 2026-12-02
 
 ### Defaults changed by this upgrade
