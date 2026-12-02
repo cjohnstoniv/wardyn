@@ -256,7 +256,9 @@ func TestForwardLoop_CancelWhileStarting(t *testing.T) {
 	shrinkForwardTiming(t)
 	_, c, _ := runReadServer(t, nil)
 	t.Run("start", func(t *testing.T) {
-		forwardStartup = 300 * time.Millisecond // the start bound stays well past the 100ms cancel
+		// The start bound and the give-up stay far past the 100ms cancel, so an attempt that ignored the
+		// caller's cancel would run on to the start bound and miss the slack by more than a second.
+		forwardStartup, forwardGiveUp = 2*time.Second, 3*time.Second
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var a attempts
@@ -610,6 +612,7 @@ func TestForwardLoop_CompetingListenerAndAStalledStartAreBounded(t *testing.T) {
 
 func TestForwardLoop_ReadyButShortLivedIsNotUp(t *testing.T) {
 	shrinkForwardTiming(t)
+	forwardSettle = 120 * time.Millisecond // a stall in a 5ms attempt cannot reach the settle; attempt 1 still lasts upFor
 	_, c, _ := runReadServer(t, nil)
 	var a attempts
 	var stderr bytes.Buffer
@@ -693,13 +696,23 @@ func TestRunSSHBinaryCancelSendsSIGTERMFirst(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no SIGTERM; the child is killed after WaitDelay")
 	}
-	mark := filepath.Join(t.TempDir(), "got-term")
-	fakeBinOnPath(t, "ssh", "#!/bin/sh\ntrap 'echo term > "+mark+"; exit 0' TERM\nwhile :; do sleep 0.05; done\n")
+	dir := t.TempDir()
+	mark, ready := filepath.Join(dir, "got-term"), filepath.Join(dir, "ready")
+	fakeBinOnPath(t, "ssh", "#!/bin/sh\ntrap 'echo term > "+mark+"; exit 0' TERM\n: > "+ready+"\nwhile :; do sleep 0.05; done\n")
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(300*time.Millisecond, cancel)
-	start := time.Now()
+	defer cancel()
+	var cancelledAt atomic.Int64
+	go func() { // cancel only once the fake ssh has its trap set, so the signal cannot beat it
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+		}
+		cancelledAt.Store(time.Now().UnixNano())
+		cancel()
+	}()
 	_ = runSSHBinaryEnv(ctx, []string{"-N"}, nil)
-	if took := time.Since(start); took > time.Second {
+	if took := time.Since(time.Unix(0, cancelledAt.Load())); took > time.Second {
 		t.Errorf("ssh took %s to end after the cancel, want it to exit on SIGTERM well before the 2s kill", took)
 	}
 	if got, err := os.ReadFile(mark); err != nil || strings.TrimSpace(string(got)) != "term" {
