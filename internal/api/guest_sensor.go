@@ -153,7 +153,7 @@ type guestSensorSilenceOut struct {
 const guestSensorBatchEvents = 1000
 
 // handleGuestSensorEvents takes a batch of the in-guest sensor's events from the run's own proxy and records
-// each as a kernel.guest.* row on the token's run. The body names no run, and each row is built fresh from four
+// each as a kernel.guest_* row on the token's run. The body names no run, and each row is built fresh from four
 // fields: nothing else the guest sent reaches it. It answers 202 only after every row, and the probe row, committed.
 func (s *Server) handleGuestSensorEvents(w http.ResponseWriter, r *http.Request) {
 	arrived := time.Now()
@@ -258,7 +258,7 @@ func (s *Server) guestSensorVouched(ctx context.Context, run uuid.UUID, arrived 
 }
 
 // handleGuestSensorSilence takes the run's proxy's own notice that the sensor went quiet. It answers by the run's
-// state, and writes the one kernel.guest.sensor.silent row only for a live run and a notice that is not a hold ask.
+// state, and writes the one kernel.guest_sensor.silence row only for a live run and a notice that is not a hold ask.
 // A paused run's sensor stops beating for a known reason, and a run that is over ends cleanly: neither is a row.
 func (s *Server) handleGuestSensorSilence(w http.ResponseWriter, r *http.Request) {
 	claims, err := claimsFromContext(r)

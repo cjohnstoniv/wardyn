@@ -103,7 +103,7 @@ var proxyFieldExemptions = map[string]string{
 	"GuestSensorProxyKey": "set and cleared with GuestSensorToken, by the same two gates; never sent to the guest",
 	"GuestSensorToken": "a Linux VM run only, sent only where the runner's linux_vm caps name guest_sensor (remote.Substrate drops it otherwise) " +
 		"and the effective proxy image carries io.wardyn.proxy.guest-sensor (the Docker driver drops it otherwise): an older proxy gets today's " +
-		"config bytes and the run records kernel.guest.sensor.start unsupported, never an unbootable or widened proxy",
+		"config bytes and the run records kernel.guest_sensor.start unsupported, never an unbootable or widened proxy",
 	"DesktopSignins": "the org sets it only when signinTarget holds, which is false for a run with a runner or a pool " +
 		"(internal/api run_desktop_signin.go signinTarget; remote.Substrate is no runner.SigninExecer either), so a " +
 		"wardyn-runnerd never receives it set; dropped, " +

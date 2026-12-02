@@ -303,7 +303,7 @@ var classifyWriterPairs = classifyJoin(
 
 	classifyPairs("egress.deny", wallsControl,
 		"brokered:mint", "brokered:approvals", "brokered:recording", "brokered:scan-result", "brokered:sso-token",
-		"brokered:assistant"),
+		"brokered:assistant", "brokered:guest-sensor"),
 	classifyPairs("egress.deny", wallsFidelity,
 		"egress:dropped-decisions-<n>", "builtin:spool-lost", "builtin:spool-full"),
 	classifyPairs("egress.deny", wallsFault,

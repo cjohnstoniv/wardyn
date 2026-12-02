@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
-- `features.guest_kernel_sensor`, off by default: a Linux VM on a Docker runner can run a kernel sensor inside its guest. The guest's process starts, connections and sensitive-path writes become `kernel.guest.*` audit rows on the run, sent through the run's proxy. The guest image must carry the sensor, and the reference image's Dockerfile adds it ([Kernel sensor in a VM guest](docs/operations/vm-guest-sensor.md)).
+- `features.guest_kernel_sensor`, off by default: a Linux VM on a Docker runner can run a kernel sensor inside its guest. The guest's process starts, connections and sensitive-path writes become `kernel.guest_*` audit rows on the run, sent through the run's proxy. The guest image must carry the sensor, and the reference image's Dockerfile adds it ([Kernel sensor in a VM guest](docs/operations/vm-guest-sensor.md)).
 - [What a kernel sensor can see](docs/CONFINEMENT.md#what-a-kernel-sensor-can-see): for each barrier and VM kind, what a host eBPF agent sees, whether the sandbox has a sensor of its own, and which `kernel.sensor.bypass` row the run records.
 
 ### Changed
@@ -24,7 +24,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Before you upgrade
 
 - A rule keyed on `kernel.sensor.bypass` reasons sees three new values, on VM runs that had no row before.
-- To use the in-guest sensor, upgrade the runner and its proxy image to this release, rebuild the Linux VM guest image, then turn on `features.guest_kernel_sensor`. An older runner or proxy image starts the run without the sensor and records why. To stop it, turn the switch off.
+- To use the in-guest sensor, upgrade the runner and its proxy image to this release, rebuild the Linux VM guest image, then set `features.guest_kernel_sensor.enabled` to true in site config. An older runner or proxy image starts the run without the sensor and records why. To stop it, set `features.guest_kernel_sensor.enabled` back to false.
 
 ## [0.11.0] — 2026-12-02
 

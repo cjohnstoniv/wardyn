@@ -41,16 +41,16 @@ const (
 )
 
 const (
-	ActionGuestProcessExec    = "kernel.guest.process.exec"    // an execve inside a VM guest, seen by the in-guest sensor
-	ActionGuestNetworkConnect = "kernel.guest.network.connect" // an outbound TCP connect inside a VM guest
-	ActionGuestFileWrite      = "kernel.guest.file.write"      // a write to a sensitive path inside a VM guest
-	ActionGuestSensorStart    = "kernel.guest.sensor.start"    // what the guest agent (or the runner) reported about the sensor before the agent's first process
-	ActionGuestSensorProbe    = "kernel.guest.sensor.probe"    // the run's proxy matched the token-bound start probe and Wardyn committed it
-	ActionGuestSensorPing     = "kernel.guest.sensor.ping"     // the in-guest sensor's liveness and loss counts, at most one per 5 minutes
-	ActionGuestSensorSilent   = "kernel.guest.sensor.silent"   // the run's proxy heard nothing from the in-guest sensor in time
+	ActionGuestProcessExec    = "kernel.guest_process.exec"    // an execve inside a VM guest, seen by the in-guest sensor
+	ActionGuestNetworkConnect = "kernel.guest_network.connect" // an outbound TCP connect inside a VM guest
+	ActionGuestFileWrite      = "kernel.guest_file.write"      // a write to a sensitive path inside a VM guest
+	ActionGuestSensorStart    = "kernel.guest_sensor.start"    // what the guest agent (or the runner) reported about the sensor before the agent's first process
+	ActionGuestSensorProbe    = "kernel.guest_sensor.probe"    // the run's proxy matched the token-bound start probe and Wardyn committed it
+	ActionGuestSensorPing     = "kernel.guest_sensor.ping"     // the in-guest sensor's liveness and loss counts, at most one per 5 minutes
+	ActionGuestSensorSilent   = "kernel.guest_sensor.silence"  // the run's proxy heard nothing from the in-guest sensor in time
 )
 
-// StreamGuest is data.stream on every kernel.guest.* row. It is never Stream ("ebpf"): a consumer keyed on
+// StreamGuest is data.stream on every kernel.guest_* row. It is never Stream ("ebpf"): a consumer keyed on
 // either the action or the stream cannot mistake the in-guest sensor, which an agent with root in the guest
 // can stop or forge, for the host sensor.
 const StreamGuest = "ebpf-guest"

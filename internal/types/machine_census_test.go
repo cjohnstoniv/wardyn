@@ -74,6 +74,7 @@ var isVMCensus = map[string]censusSite{
 	"api/uigateway_desktop.go:serveDesktopRFB":                  {1, isVMAnyVM, "a stream with control is known to a window that opens; a Windows VM opens no Mac or local window, so nothing ends it"},
 	"api/uigateway_desktop.go:uiEnterDesktop":                   {1, isVMAnyVM, "a VM's desktop is the one door a Windows run has"},
 	"api/via_org.go:handleViaOrg":                               {1, isVMAnyVM, "the relay mark counts for any VM guest's flow"},
+	"api/workspace_run.go:takeRecordCapture":                    {1, isVMAnyVM, "the host eBPF sensor is blind inside any VM guest, a Windows one too, so the recorded capture says so"},
 	"runner/docker/driver_network.go:runNetworkAndProxy":        {1, isVMAnyVM, "a VM's proxy serves the guest's relay"},
 	"runner/remote/substrate.go:CreateSandbox":                  {2, isVMAnyVM, "a VM spec goes through the runner's VM caps check and is remembered as a VM"},
 	"runner/runneragent/dispatch.go:create":                     {1, isVMAnyVM, "create_vm starts any VM kind"},
@@ -85,6 +86,8 @@ var isVMCensus = map[string]censusSite{
 var kindTestCensus = map[string]censusSite{
 	"api/attach_forward.go:handleAttachForward":                           {1, kindUnreachable, "the port-forwarding door refuses a Windows run first (backgroundOnlyRefusal)"},
 	"api/desktop_files.go:desktopRun":                                     {1, kindUnreachable, "the desktop door refuses a Windows run first"},
+	"api/guest_sensor.go:guestSensorAssigned":                             {1, kindNonMac, "only a linux_vm run is assigned the in-guest sensor; a Windows run is assigned none, so it gets no token"},
+	"api/guest_sensor.go:guestSensorSecrets":                              {1, kindNonMac, "only a linux_vm run has a sensor to authenticate; for a Windows run the doors answer guest_sensor_not_enabled"},
 	"api/run_agent_cast.go:recordMacOSAgent":                              {1, kindNonMac, "the macOS agent-output cast; a Windows run has no agent and records nothing"},
 	"api/run_agent_cast.go:agentOutputRecorded":                           {1, kindNonMac, "the macOS agent-output cast; nothing is owed for a Windows run"},
 	"api/run_agent_cast.go:unoweAgentCast":                                {1, kindNonMac, "the macOS agent-output cast; nothing is owed for a Windows run"},
@@ -128,6 +131,7 @@ var kindTestCensus = map[string]censusSite{
 	"api/runs_dispatch.go:dispatchRun":                                    {1, kindNonMac, "no unstarted-end marker: it serves a macOS kept drive"},
 	"api/runs_dispatch_mounts.go:auditDriveMount":                         {1, kindUnreachable, "no drives, so the loop body never runs"},
 	"api/runs_dispatch_mounts.go:recordVMMachine":                         {1, kindNonMac, "a Windows run is never background-only"},
+	"api/runs_dispatch_sensor_bypass.go:sensorBypassReason":               {2, kindEdited, "a Windows VM has its own case, windows-vm-host-ebpf-blind, beside the Linux and macOS ones"},
 	"api/runs_dispatch_start.go:startAgentsOrIdle":                        {1, kindNonMac, "interactive with no macOS prep: the run waits for its desktop"},
 	"api/runs_dispatch_start.go:macPrepInterrupted":                       {1, kindNonMac, "false: no prep"},
 	"api/sandbox_sweep.go:sweepTerminalSandboxRun":                        {1, kindNonMac, "the container stop bound, as linux_vm"},
@@ -323,7 +327,7 @@ func selectorCall(n ast.Node, names ...string) bool {
 // a guest-agent feature that a Windows run is refused before it reaches.
 func TestIsVMCensus(t *testing.T) {
 	got := censusScan(t, []string{"../api", "../runner"}, nil, func(n ast.Node) bool { return selectorCall(n, "IsVM") })
-	censusCompare(t, "IsVM", got, isVMCensus, 36)
+	censusCompare(t, "IsVM", got, isVMCensus, 37)
 }
 
 // Every kind test outside the .IsVM() census is classified for windows_vm.
@@ -336,7 +340,7 @@ func TestMachineKindTestCensus(t *testing.T) {
 		sel, ok := n.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "MachineLinuxVM" || sel.Sel.Name == "MachineMacOSVM")
 	})
-	censusCompare(t, "kind test", got, kindTestCensus, 98)
+	censusCompare(t, "kind test", got, kindTestCensus, 102)
 }
 
 // Every Docker driver VM lookup is classified for the Windows VM's vmRun.
