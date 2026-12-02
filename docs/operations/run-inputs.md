@@ -50,7 +50,7 @@ From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CL
 | Kubernetes sandbox on this server | yes |
 | Registered runner that advertises `stage_inputs` | yes |
 | Registered runner without it, a substrate this server does not know | no: `422` `run_inputs_substrate_unsupported`, or `422` `placement_capability` from a pool or a named runner |
-| Linux, macOS and Windows VMs, interactive runs, runs with no task, krun | no: `422` `run_input_unsupported` |
+| Linux, macOS and Windows VMs, interactive runs, runs with no task, krun | no: `422` `run_input_unsupported`; when a runner pool places the run, placement judges first, so a pool that cannot offer a VM answers `422` `placement_capability` |
 | Pooled run, member resolving its class to krun | skipped; `422` `placement_capability` when none is left |
 | Repeating schedules | no: `422` `run_input_unsupported` |
 | Workloads and templates | no: a document naming `inputs` is refused, as it is for any field not saved with a template |
