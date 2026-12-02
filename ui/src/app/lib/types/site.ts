@@ -465,6 +465,10 @@ export interface ModelProvider {
   // calls through the run proxy (a gateway serving /deployments beside /inference). Absent is none; at most 8.
   // Changing them removes everyone's stored credential, as changing base_url does.
   path_prefixes?: string[];
+  // custom_endpoint only: more host names of base_url's own gateway that get the same credential, over TLS, on
+  // base_url's port and paths. Absent is none; at most 8. Changing them removes everyone's stored credential, as
+  // changing base_url does.
+  alias_hosts?: string[];
   // Any kind with a base_url (not Bedrock or Azure): more model routes on base_url's host whose answers the meter
   // reads, each with the usage shape it is in. The editor lists them for a custom endpoint and an Anthropic or
   // OpenAI key; other kinds keep what is stored. Absent is none; at most 16.

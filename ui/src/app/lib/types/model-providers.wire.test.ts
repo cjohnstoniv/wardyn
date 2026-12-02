@@ -73,6 +73,11 @@ describe("local_model wire", () => {
     expect(goJSONTags(goType, "ModelProvider")).toContain("extra_headers");
   });
 
+  it("the provider carries alias_hosts in both mirrors", () => {
+    expect(tsKeys(read("ui/src/app/lib/types/site.ts"), "ModelProvider")).toContain("alias_hosts");
+    expect(goJSONTags(goType, "ModelProvider")).toContain("alias_hosts");
+  });
+
   it("the provider carries path_prefixes in both mirrors", () => {
     expect(tsKeys(read("ui/src/app/lib/types/site.ts"), "ModelProvider")).toContain("path_prefixes");
     expect(goJSONTags(goType, "ModelProvider")).toContain("path_prefixes");
