@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -349,15 +350,31 @@ func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept 
 	s.countReauthTimeout(ctx, dl)
 }
 
+// consistentDecision is false for a call-end record that carries anything a decision carries beyond what the proxy
+// writes into one (the request's run, host, port, method and time, the rule source, the span id and the call), and
+// for a call on any other decision. A call-end post then has one route, one durability and no side effect, whichever
+// door (single, identified single or batch) it comes through: the sibling fields that would route it elsewhere (usage,
+// DNS, scan, upstream fault) are refused, as is any field a later release adds to the record.
+func consistentDecision(dl egress.DecisionLog) bool {
+	if dl.Decision != egress.CallEnded {
+		return dl.Call == nil
+	}
+	rest := dl
+	rest.Request.RunID, rest.Request.Host, rest.Request.Port, rest.Request.Method, rest.Request.Time = uuid.Nil, "", 0, "", time.Time{}
+	rest.RuleSource, rest.SpanID, rest.Call = "", "", nil
+	return reflect.DeepEqual(rest, egress.DecisionLog{})
+}
+
 // validDecisionBatch refuses a batch the proxy never sends: no records, a record without an id or with one
-// another record has, a usage record (posted alone), or a contact label other than "lost".
+// another record has, a usage record (posted alone), an inconsistent call-end envelope (consistentDecision), or a
+// contact label other than "lost".
 func validDecisionBatch(b proxy.DecisionBatch) bool {
 	if len(b.Records) == 0 {
 		return false
 	}
 	seen := make(map[uuid.UUID]bool, len(b.Records))
 	for _, rec := range b.Records {
-		if rec.ID == uuid.Nil || seen[rec.ID] || rec.Decision.Usage != nil || (rec.CPContact != "" && rec.CPContact != "lost") {
+		if rec.ID == uuid.Nil || seen[rec.ID] || rec.Decision.Usage != nil || !consistentDecision(rec.Decision) || (rec.CPContact != "" && rec.CPContact != "lost") {
 			return false
 		}
 		seen[rec.ID] = true

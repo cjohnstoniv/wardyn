@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -287,5 +288,84 @@ func TestDecisionEvents_OriginByDoor(t *testing.T) {
 				t.Errorf("an ordinary allow carries %v", d)
 			}
 		})
+	}
+}
+
+// TestDecisionDoor_RefusesInconsistentCallEnd: a call-end record that carries a sibling decision field, and a call on
+// any other decision, is refused with the decision-log reason through the single post, the batch record posted alone
+// and the batch: no decision or call row, no clock touch, no deny count, no hint. A well-formed call-end record is taken by each.
+func TestDecisionDoor_RefusesInconsistentCallEnd(t *testing.T) {
+	h := newHarness(t)
+	approval := uuid.New()
+	withCall := func(edit func(dl *egress.DecisionLog)) egress.DecisionLog {
+		dl := testCallEndLog(testCallEnd())
+		edit(&dl)
+		return dl
+	}
+	forms := map[string]egress.DecisionLog{
+		"usage": withCall(func(dl *egress.DecisionLog) {
+			dl.Usage = &egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", State: "counted", Input: 1}
+		}),
+		"dns": withCall(func(dl *egress.DecisionLog) {
+			dl.DNS = &egress.DNSQuery{Name: "dns.example.com", Type: "A", Outcome: "answered", Via: "proxy"}
+		}),
+		"upstream fault": withCall(func(dl *egress.DecisionLog) { dl.UpstreamFault = "throttled" }),
+		"scan bypass": withCall(func(dl *egress.DecisionLog) {
+			dl.Scan = &egress.ScanSummary{Coverage: "tunneled-opaque", Action: "bypass"}
+		}),
+		"scan": withCall(func(dl *egress.DecisionLog) {
+			dl.Scan = &egress.ScanSummary{Scanned: true, Coverage: "inspectable", Action: "block"}
+		}),
+		"path":            withCall(func(dl *egress.DecisionLog) { dl.Request.Path = "/v1/x" }),
+		"approval id":     withCall(func(dl *egress.DecisionLog) { dl.ApprovalID = &approval }),
+		"repeat":          withCall(func(dl *egress.DecisionLog) { dl.Repeat = 3 }),
+		"cause":           withCall(func(dl *egress.DecisionLog) { dl.Cause = "dial" }),
+		"gateway call id": withCall(func(dl *egress.DecisionLog) { dl.GatewayCallID = "call-1" }),
+		"refusal": withCall(func(dl *egress.DecisionLog) {
+			dl.Refusal = &egress.Refusal{By: egress.RefusedByWardyn, Reason: "policy"}
+		}),
+		"call on allow": {Request: egress.Request{Host: "api.example.com", Method: "GET"}, Decision: egress.Allow, RuleSource: "policy:allowlist",
+			Call: testCallEnd()},
+	}
+	for name, dl := range forms {
+		for _, how := range []string{"single", "alone", "batch"} {
+			t.Run(name+" "+how, func(t *testing.T) {
+				tok := h.mintRunToken(t, uuid.New())
+				st := &batchDoorStore{}
+				srv, rec := callEndServer(h, st, false)
+				var w *httptest.ResponseRecorder
+				switch how {
+				case "single":
+					raw, _ := json.Marshal(dl)
+					w = doWithHeaders(t, srv, http.MethodPost, callEndDoor, tok, string(raw), nil)
+				case "alone":
+					raw, _ := json.Marshal(dl)
+					hdr := map[string]string{proxy.DecisionIDHeader: uuid.NewString(), proxy.DecisionTimeHeader: time.Now().UTC().Format(time.RFC3339Nano)}
+					w = doWithHeaders(t, srv, http.MethodPost, callEndDoor, tok, string(raw), hdr)
+				case "batch":
+					body, _ := batchBody(t, time.Now().UTC(), dl)
+					w = doWithHeaders(t, srv, http.MethodPost, callEndDoor, tok, body, batchHeaders(false))
+				}
+				if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), reasonInternalDecisionLogInvalid) {
+					t.Fatalf("%s %s = %d %s, want 400 %s", name, how, w.Code, w.Body.String(), reasonInternalDecisionLogInvalid)
+				}
+				for _, row := range rec.snapshot() { // the refusal's own once-per-run trail row is the only one
+					if row.Action != runReportLostAction {
+						t.Errorf("a %s row was written for a refused post", row.Action)
+					}
+				}
+				if denies, reauth := decisionCounters(srv); denies != 0 || reauth != 0 || len(st.touched) != 0 || len(st.stamped) != 0 {
+					t.Errorf("side effects: denies %d reauth %d touched %v stamped %v", denies, reauth, st.touched, st.stamped)
+				}
+			})
+		}
+	}
+	// The consistent record is taken by every door.
+	for _, how := range []string{"single", "alone", "batch"} {
+		tok := h.mintRunToken(t, uuid.New())
+		srv, rec := callEndServer(h, &batchDoorStore{}, false)
+		if rows := postCallEnd(t, srv, rec, tok, how, testCallEndLog(testCallEnd())); len(rows) != 1 {
+			t.Errorf("%s: %d rows for a consistent call-end record, want 1", how, len(rows))
+		}
 	}
 }
