@@ -5422,7 +5422,7 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 | profile `deny_member_drives` | A governance profile refuses creation for its people. A person can still delete a drive they have |
 | `keep_main_drive` | Lets a run keep its work folder as its person's drive (`keep_work_folder` on the run). Off by default |
 | `team_drives` | Lets a person make a team drive shared with their governance unit and the units below it. Needs `storage.user_drive.team_drives` and Docker. Off by default |
-| `no_agent_config` | Stops every run taking agent config from a drive (`agent_config`), refused `422` `drive_agent_config_off`. Read at create and at a queued start, not on move or revive. Off by default |
+| `no_agent_config` | Stops every run taking agent config from a drive (`agent_config`), refused `422` `drive_agent_config_off`. Read at create and at a queued start, not on move or revive. Off by default. An image whose `HOME` is not `/home/agent` refuses drives with `path` |
 
 **What differs by substrate.**
 

@@ -2273,6 +2273,8 @@ curl -sN -H 'Authorization: Bearer demo-admin-token' \
 - `agent_config: true` on a `drive` or `drives[]` entry of `POST /api/v1/runs`, a preset or a template installs that drive's agent config when the run starts.
   - The preflight's and the preview's `attachments[].agent_config` show which drives will load. So does `GET /runs/{id}/launch-intent`.
   - What is read: `.claude/CLAUDE.md`, each entry of `.claude/skills/`, `commands/` and `agents/`, `.codex/AGENTS.md`, and each entry of `.agents/skills/`.
+  - A repository that links `.claude/skills` elsewhere makes every skill and command from a drive refuse as partial. Skills below the start folder are not compared. An image whose `HOME` is not `/home/agent` refuses with `path`.
+  - A shared template or preset with the flag lets every writer of that drive change what its runs load after it was written.
   - The image's, the repository's and an earlier drive's entries of the same name win. Nothing is written to the drive. See [Agent config from a drive](USERS.md#agent-config-from-a-drive).
 - `GET /api/v1/drives/member?limit=&offset=` (super admin) lists people's drives with their owner and storage object; `GET /drives` does not list them. `DELETE /api/v1/drives/member/{id}` deletes one and its files and answers `{drive, drive_id, owner, backend, object, outcome}`. SDK: `ListMemberDrives`, `DeleteMemberDrive`; CLI: `wardyn drive member list|delete --yes`.
 - For a disk drive kept on a Mac, that delete's `outcome` can be `deferred` (`202`: the delete waits for the Mac) or `record_only` (the Mac is no longer registered and keeps the image).

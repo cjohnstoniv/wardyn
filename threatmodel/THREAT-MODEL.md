@@ -1347,6 +1347,7 @@ ADMIN pre-authorized** —
   - `agent_config` makes the harness load a drive's skills, commands, agents and memory files. Whoever may attach the drive may set it, a preset, template, portal or service included. It is checked after the drive's own authorization, so the portal's uniform denial is unchanged.
   - Its instruction sources are the drive's writers (agents of runs that mount it writable included) and the author of the preset or template. The preview's `attachments[].agent_config`, the launch intent, `run.create` and `run.agent_config.load` show which drives loaded. A loaded entry runs under the same walls, tool gate and managed settings.
   - The installer (`internal/agentconfig`) opens every name from its folder's handle without following links. It refuses links, special files, any read error, and more than 8192 entries, 16 deep, 128 MiB or 60 seconds. It installs into the home's own harness folders without replacing anything, and never reads credentials or settings.
+  - A shared template or preset with the flag lets every writer of that drive change what its runs load, after the template was written.
   - The organisation switch `no_agent_config` is read at create and at the queue's start, not on move or revive. It is not containment.
 - **Read-only is TOP-LEVEL on a runtime that does not declare `rro`.**
   - A bind's `ro` reaches SUBMOUNTS only where the runtime declares the OCI recursive read-only
