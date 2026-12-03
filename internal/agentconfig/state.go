@@ -25,9 +25,14 @@ const (
 	ReasonStage      = "stage"      // the stage in ~/.wardyn could not be made or written
 )
 
-// State is StateFile, version 1: one entry per drive, in the run's order.
+// StateVersion is the version of StateFile this writes and internal/api decodes.
+const StateVersion = 2
+
+// State is StateFile, version StateVersion: the run it was written for (WARDYN_RUN_ID; empty when the sandbox
+// has none) and one entry per drive, in the run's order.
 type State struct {
 	V      int     `json:"v"`
+	Run    string  `json:"run"`
 	Drives []Drive `json:"drives"`
 }
 
