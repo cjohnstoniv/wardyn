@@ -8,8 +8,8 @@
 # A headless exec run prints a registered secret and a marker, completes, wardynd
 # restarts, and `wardyn run output` returns the same bytes before/after. The
 # registered secret is absent from run_outputs.output read with psql, and the
-# marker is present. In pg mode the row's source is "recording" and the JSON
-# output carries source=recording, incomplete=true, capture_gap=false, complete=true.
+# marker is present. In pg mode the recorder copies the run's output to stdout, so the row's source
+# is "stdout" and the JSON output carries source=stdout, incomplete=false, capture_gap=false, complete=true.
 #
 # It creates its OWN cluster with deploy/kind/quickstart.sh and deletes it on
 # exit; it refuses a cluster that already exists. WARDYN_KIND_WALK_KEEP=1 leaves
@@ -130,9 +130,9 @@ grep -q "${MARKER}" "${TMPDIR}/before.txt" || die "the marker is not in the outp
 echo "before restart: $(wc -c <"${TMPDIR}/before.txt") bytes"
 
 if [[ "${RECORDING}" == "pg" ]]; then
-  step "asserting JSON output fields (pg mode: source=recording)"
+  step "asserting JSON output fields (pg mode: source=stdout from the recorder)"
   w run output "${RUN_ID}" --json >"${TMPDIR}/before.json" 2>"${TMPDIR}/before.json.err" || { cat "${TMPDIR}/before.json.err" >&2; die "wardyn run output --json failed"; }
-  jq -e '.source == "recording" and .incomplete == true and .capture_gap == false and .complete == true' "${TMPDIR}/before.json" >/dev/null || { cat "${TMPDIR}/before.json" >&2; die "pg mode JSON assertions failed (see above)"; }
+  jq -e '.source == "stdout" and .incomplete == false and .capture_gap == false and .complete == true' "${TMPDIR}/before.json" >/dev/null || { cat "${TMPDIR}/before.json" >&2; die "pg mode JSON assertions failed (see above)"; }
 else
   step "asserting JSON output fields (off mode: source=stdout)"
   w run output "${RUN_ID}" --json >"${TMPDIR}/before.json" 2>"${TMPDIR}/before.json.err" || { cat "${TMPDIR}/before.json.err" >&2; die "wardyn run output --json failed"; }
@@ -157,7 +157,7 @@ psql_q "select run_id, source, incomplete, capture_gap, mask_scope, length(outpu
 [[ -s "${TMPDIR}/row.txt" ]] || die "no run_outputs row for the run"
 if [[ "${RECORDING}" == "pg" ]]; then
   src="$(psql_q "select source from run_outputs where run_id = '${RUN_ID}'")"
-  [[ "${src}" == "recording" ]] || die "pg mode: run_outputs.source is '${src}', want recording"
+  [[ "${src}" == "stdout" ]] || die "pg mode: run_outputs.source is '${src}', want stdout"
   echo "run_outputs.source: ${src}"
 fi
 leaked="$(psql_q "select count(*) from run_outputs where run_id = '${RUN_ID}' and position(convert_to('${SECRET_VALUE}', 'UTF8') in output) > 0")"
