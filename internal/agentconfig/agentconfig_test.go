@@ -102,9 +102,9 @@ func run(t *testing.T, o Options) (State, string) {
 
 // reset puts the bounds and seams back after a test changes them.
 func reset(t *testing.T) {
-	e, d, b, dl, l, p, n, g := maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp
+	e, d, b, dl, l, p, n, g, ly := maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp, layered
 	t.Cleanup(func() {
-		maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp = e, d, b, dl, l, p, n, g
+		maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp, layered = e, d, b, dl, l, p, n, g, ly
 	})
 }
 
@@ -677,6 +677,8 @@ func TestRunGivesUpOnAStuckDrive(t *testing.T) {
 	released := make(chan struct{})
 	finished := make(chan struct{})
 	looked = func(string) { <-released }
+	ended := make(chan struct{})
+	layered = func() { close(ended) }
 	var out syncBuf
 	start := time.Now()
 	go func() { defer close(finished); Run(Options{Home: h, Drives: d, Out: &out}) }()
@@ -692,6 +694,12 @@ func TestRunGivesUpOnAStuckDrive(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(out.String(), "nothing taken") })
 	waitFor(t, func() bool { _, err := os.Stat(h + "/.wardyn/" + StateFile); return err == nil })
 	gone(t, h+"/.claude/skills/s")
+	// The abandoned layer still reads the bounds this test's cleanup puts back: wait for it to end first.
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the abandoned layer did not end")
+	}
 }
 
 func waitFor(t *testing.T, ok func() bool) {

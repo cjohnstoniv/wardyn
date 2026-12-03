@@ -44,11 +44,12 @@ var (
 )
 
 // Test seams: looked runs between the look at a drive name and its open; publish runs before each rename into
-// place and fails it with its error; now is the clock.
+// place and fails it with its error; now is the clock; layered runs when Run's layer has returned, even one Run gave up on.
 var (
 	looked  = func(rel string) {}
 	publish = func(dest string) error { return nil }
 	now     = time.Now
+	layered = func() {}
 )
 
 // Options is one run's ask.
@@ -127,8 +128,10 @@ func refused(reason, format string, a ...any) error {
 // deadline has passed; the next start sweeps its stage.
 func Run(o Options) {
 	done := make(chan struct{})
+	ended := layered
 	go func() {
 		var st State
+		defer ended()
 		defer close(done)
 		defer func() {
 			if p := recover(); p != nil {
