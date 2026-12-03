@@ -335,7 +335,7 @@ func TestADOLaneGateFor(t *testing.T) {
 	newLane := func() *adoEntraLane {
 		return &adoEntraLane{gate: &proxy.ADOGrantConfig{Organization: "contoso", Hosts: []string{"dev.azure.com"}, CLITenantID: adoTestTenant}}
 	}
-	if g := newLane().gateFor(rule("dev.azure.com")); g == nil || g.CLITenantID != adoTestTenant {
+	if g := newLane().proxyGate(rule("dev.azure.com")); g == nil || g.CLITenantID != adoTestTenant {
 		t.Errorf("a rule on dev.azure.com gave %+v, want the key kept", g)
 	}
 	for name, ins := range map[string][]runner.InjectionGrant{
@@ -343,11 +343,11 @@ func TestADOLaneGateFor(t *testing.T) {
 		"the host's other spelling": rule("Login.MicrosoftOnline.com."),
 		"an alias":                  rule("gw.corp.example", "login.microsoftonline.com"),
 	} {
-		if g := newLane().gateFor(ins); g == nil || g.CLITenantID != "" || g.Organization != "contoso" {
+		if g := newLane().proxyGate(ins); g == nil || g.CLITenantID != "" || g.Organization != "contoso" {
 			t.Errorf("a rule on %s gave %+v, want the key cleared and the gate kept", name, g)
 		}
 	}
-	if g := (&adoEntraLane{}).gateFor(rule("login.microsoftonline.com")); g != nil {
+	if g := (&adoEntraLane{}).proxyGate(rule("login.microsoftonline.com")); g != nil {
 		t.Errorf("a nil gate gave %+v", g)
 	}
 }
@@ -545,7 +545,7 @@ func TestNarrowOracle_DenyOfEntraAppliesInPlace(t *testing.T) {
 		injections = append(injections, runner.InjectionGrant{GrantID: in.GrantID, Rule: in.InjectionRule})
 	}
 	raw, err := runner.BuildProxyConfig(run.ID, runner.ProxyConfig{
-		RunToken: "tok", ControlPlaneURL: "https://wardynd:8443", ControlPlaneCAPEM: "ca",
+		RunToken: "tok", ControlPlaneURL: "https://wardynd:8443", ControlPlaneCAPEM: string(testHopCA(t).CertPEM),
 		Policy:        types.RunPolicySpec{AllowedDomains: adoEntraEgressEntries("contoso")},
 		Injection:     injections,
 		MITMCACertPEM: "ca-cert", MITMCAKeyPEM: "ca-key", MITMHosts: adoEntraEgressEntries("contoso"),

@@ -61,10 +61,10 @@ func (s *Server) signInADOAzureCLI(ctx context.Context, run types.AgentRun, ado 
 	sandboxEnv[envAzureTelemetry] = "0"
 }
 
-// gateFor is the lane's gate as the proxy gets it, read once every credential is authored. A later phase (an MCP
+// proxyGate is the lane's gate as the proxy gets it, read once every credential is authored. A later phase (an MCP
 // server's header credential, a placed secret) may bind one to the Entra host, which the proxy refuses beside the
 // key (validateADOCLISignIn), so the key goes and the CLI's cache in the sandbox stays inert. The lane stays.
-func (l *adoEntraLane) gateFor(injections []runner.InjectionGrant) *proxy.ADOGrantConfig {
+func (l *adoEntraLane) proxyGate(injections []runner.InjectionGrant) *proxy.ADOGrantConfig {
 	entra := func(h string) bool { return hostEqual(h, proxy.AzureLoginHost) }
 	if l.gate != nil && slices.ContainsFunc(injections, func(in runner.InjectionGrant) bool {
 		return entra(in.Rule.Host) || slices.ContainsFunc(in.Rule.AliasHosts, entra)
