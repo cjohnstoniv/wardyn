@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
@@ -128,6 +129,25 @@ func TestCheckProxySettings_RunInputs(t *testing.T) {
 	}
 	if err := remote.CheckProxySettings(old, runner.ProxyConfig{}); err != nil {
 		t.Errorf("a run without inputs was refused: %v", err)
+	}
+}
+
+// An older runner is refused a run whose Azure DevOps gate signs the Azure CLI in, with the sentence naming the setting.
+func TestCheckProxySettings_ADOCLITenant(t *testing.T) {
+	pc := runner.ProxyConfig{ADOGrant: &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "t"}}
+	old := runnerwire.Caps{ProxySettings: []string{runnerwire.ProxySettingNoNetwork}}
+	err := remote.CheckProxySettings(old, pc)
+	var pe *remote.ProxySettingError
+	if !errors.As(err, &pe) || pe.Setting != runnerwire.ProxySettingADOCLITenant ||
+		err.Error() != "this runner's wardyn-runnerd is too old for ado_cli_tenant; upgrade it" {
+		t.Fatalf("older runner: %v", err)
+	}
+	if err := remote.CheckProxySettings(runnerwire.Caps{ProxySettings: runnerwire.ProxySettings}, pc); err != nil {
+		t.Errorf("a runner that names ado_cli_tenant was refused: %v", err)
+	}
+	gate := runner.ProxyConfig{ADOGrant: &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}}}
+	if err := remote.CheckProxySettings(old, gate); err != nil {
+		t.Errorf("a gate without the field was refused: %v", err)
 	}
 }
 

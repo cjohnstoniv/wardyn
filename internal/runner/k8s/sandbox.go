@@ -198,7 +198,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.netPolRefusal(ns); err != nil { // the canary's live verdict; running sandboxes are untouched
 		return runner.Sandbox{}, err
 	}
-	if err := d.checkRunInputsImage(spec); err != nil { // before anything exists
+	if err := cmp.Or(d.checkRunInputsImage(spec), d.checkADOCLIImage(spec.ProxyConfig.ADOGrant.CLITenant() != "")); err != nil { // before anything exists
 		return runner.Sandbox{}, err
 	}
 

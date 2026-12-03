@@ -61,6 +61,23 @@ func (d *Driver) proxyLaunchImageFor(ctx context.Context) string {
 	return d.proxyImageFor(ctx)
 }
 
+// proxyImagePair is the proxy image's name and what ContainerCreate is given, read once: the image a create fixed
+// (fixed), else ctx's pin with its checked id kept, else one read of the driver's current image for both. A VM
+// create passes no fixed image, so startProxy checks the very pair it starts.
+func (d *Driver) proxyImagePair(ctx context.Context, fixed string) (image, launch string) {
+	if fixed != "" {
+		return fixed, fixed
+	}
+	pin, _ := ctx.Value(pinnedProxyImageKey{}).(pinnedProxyImage)
+	if pin.Ref == "" {
+		pin.Ref = d.proxyImage()
+	}
+	if pin.ID == "" {
+		return pin.Ref, pin.Ref
+	}
+	return pin.Ref, pin.ID
+}
+
 // gateGuestSensor clears spec's guest-sensor token and proxy key unless the proxy image that will launch reads
 // them. It returns the reason to report when it cleared them, and ctx pinned to the image it inspected, by id. The
 // image was ensured present (vmImages) before this inspect, and a later ensure of the name only checks presence.

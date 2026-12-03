@@ -23,6 +23,11 @@ package proxy
 // a canned copy and never dials Entra. Every other path on the host (a token
 // request, instance discovery, a device code) is refused: the sandbox can
 // neither obtain nor renew a token.
+//
+// A run with no Azure CLI grant whose Azure DevOps grant signs the CLI in
+// (ADOGrantConfig.CLITenantID) gets the Entra half alone: the same document and
+// refusals, no Resource Manager host, and a CONNECT admitted by that key with no
+// allowlist entry (loginDoorAdmits), so nothing can keep the host once the key goes.
 
 import (
 	"context"
@@ -60,7 +65,7 @@ const (
 // 401, which the CLI reads as "sign in again" and answers with a token request.
 const (
 	azureARMRefusedPrefix    = "Wardyn refused this Azure request: "
-	azureARMLoginRefusal     = "Wardyn refused this Microsoft Entra request: this run's Azure CLI is signed in by Wardyn, which adds the token to each Azure Resource Manager request, so the sandbox cannot sign in, renew a token or ask for another one."
+	azureARMLoginRefusal     = "Wardyn refused this Microsoft Entra request: this run's Azure CLI is signed in by Wardyn, which adds the token to each request it lets through, so the sandbox cannot sign in, renew a token or ask for another one."
 	azureARMNoCredential     = azureARMRefusedPrefix + "this run has no Azure credential to add to it."
 	azureARMCredentialFailed = "Wardyn could not renew this run's Azure sign-in."
 	azureARMSignInTimedOut   = "Wardyn held this Azure request while its owner was asked to sign in to Azure again, " +
@@ -81,40 +86,66 @@ type AzureARMGrant struct {
 // azureARMDoor is the compiled grant.
 type azureARMDoor struct {
 	scope armscope.Scope
+	// resourceManager is false on the Entra half an Azure DevOps grant's CLI sign-in opens alone.
+	resourceManager bool
 	// discoveryPath is the one path the door answers on the Entra host, and
 	// discovery the document it answers with.
 	discoveryPath string
 	discovery     []byte
 }
 
-// newAzureARMDoor compiles the grant and adds the door's two hosts to the
-// MITM-eligible set on its one port. Nil without a grant.
-func newAzureARMDoor(g *AzureARMGrant, mitmHosts map[string]bool, mitmPorts map[string]int) *azureARMDoor {
-	if g == nil {
+// newAzureARMDoor compiles the grant, or with none the Entra half for loginTenant, and adds the door's hosts to
+// the MITM-eligible set on its one port. Nil with neither.
+func newAzureARMDoor(g *AzureARMGrant, loginTenant string, mitmHosts map[string]bool, mitmPorts map[string]int) *azureARMDoor {
+	if g == nil && loginTenant == "" {
 		return nil
 	}
-	for _, h := range []string{armscope.Host, AzureLoginHost} {
+	d, hosts := &azureARMDoor{resourceManager: g != nil}, []string{AzureLoginHost}
+	if g != nil {
+		loginTenant, hosts = g.TenantID, append(hosts, armscope.Host)
+		d.scope = armscope.Scope{Subscriptions: slices.Clone(g.Subscriptions), Write: g.Write}
+	}
+	for _, h := range hosts {
 		mitmHosts[h], mitmPorts[h] = true, azureARMPort
 	}
-	base := "https://" + AzureLoginHost + "/" + g.TenantID
-	doc, _ := json.Marshal(map[string]string{
+	base := "https://" + AzureLoginHost + "/" + loginTenant
+	d.discovery, _ = json.Marshal(map[string]string{
 		"issuer":                        base + "/v2.0",
 		"authorization_endpoint":        base + "/oauth2/v2.0/authorize",
 		"token_endpoint":                base + "/oauth2/v2.0/token",
 		"device_authorization_endpoint": base + "/oauth2/v2.0/devicecode",
 	})
-	return &azureARMDoor{
-		scope:         armscope.Scope{Subscriptions: slices.Clone(g.Subscriptions), Write: g.Write},
-		discoveryPath: "/" + g.TenantID + "/v2.0/.well-known/openid-configuration",
-		discovery:     doc,
-	}
+	d.discoveryPath = "/" + loginTenant + "/v2.0/.well-known/openid-configuration"
+	return d
 }
 
-// isAzureARMHost reports whether host is one of the door's two hosts on a run
+// isAzureARMHost reports whether host is one of the door's hosts on a run
 // that has one.
 func (p *Proxy) isAzureARMHost(host string) bool {
 	h := patAPIHost(host)
-	return p.arm != nil && (h == armscope.Host || h == AzureLoginHost)
+	return p.arm != nil && (h == AzureLoginHost || p.arm.resourceManager && h == armscope.Host)
+}
+
+// loginDoorAdmits is the one admission of the Entra host by the door's key, which evaluate
+// (Proxy.azureLoginDoorAdmit) and the config's own view (Config.TerminatedOutside) share so they cannot
+// disagree: on a run whose door is the Entra half alone, a CONNECT to that host on the door's port that the
+// config's own decision (gateConnect) does not refuse. An explicit deny, the port rule or a method
+// restriction still refuses it.
+func loginDoorAdmits(loginOnly bool, req egress.Request, gate connectGate) bool {
+	return loginOnly && gate.refusal == "" && req.Method == http.MethodConnect &&
+		patAPIHost(req.Host) == AzureLoginHost && req.Port == azureARMPort
+}
+
+// azureLoginDoorAdmit is evaluate's allow for loginDoorAdmits. No allowlist entry admits the host, and nothing
+// is dialled: handleConnect terminates the tunnel (the door put the host in the MITM table on this port) and
+// the door answers every request inside. Nil for any other request, and on a run with an Azure CLI grant,
+// whose Entra host its allowlist entry admits.
+func (p *Proxy) azureLoginDoorAdmit(req egress.Request, gate connectGate) *egress.DecisionLog {
+	if !loginDoorAdmits(p.arm != nil && !p.arm.resourceManager, req, gate) {
+		return nil
+	}
+	log := decisionLog(req, egress.Allow, ruleSourceAzureARMDiscovery)
+	return &log
 }
 
 // serveAzureARM is the door: judge, resolve, forward. The Entra host is
@@ -235,6 +266,9 @@ func azureTenantSafe(tenant string) bool {
 // of it, or on any other host, which the plain forward lane would otherwise
 // credential with nothing judging the request.
 func (c *Config) validateAzureARM() error {
+	if err := c.validateADOCLISignIn(); err != nil {
+		return err
+	}
 	g := c.AzureARM
 	for i, inj := range c.Injection {
 		if strings.HasPrefix(inj.SecretName, types.CLISecretPrefix) && !types.CLIKubectlTokenSecret(inj.SecretName) && (g == nil || patAPIHost(strings.TrimSpace(inj.Host)) != armscope.Host) {
@@ -277,6 +311,29 @@ func (c *Config) validateAzureARM() error {
 	}
 	if rules != 1 {
 		return fmt.Errorf("config: azure_arm requires exactly one injection rule on %s, found %d", armscope.Host, rules)
+	}
+	return nil
+}
+
+// validateADOCLISignIn refuses an Azure DevOps grant's CLI sign-in the door could not honour: beside an Azure
+// CLI grant (whose door owns the Entra host, for its own tenant), a tenant that is not one, or a credential
+// bound to the Entra host. Its CA is ado_grant's own (validateTerminatedGates).
+func (c *Config) validateADOCLISignIn() error {
+	tenant := c.ADOGrant.CLITenant()
+	switch {
+	case tenant == "":
+		return nil
+	case c.AzureARM != nil:
+		return fmt.Errorf("config: ado_grant.cli_tenant_id is set beside azure_arm, whose door already answers %s", AzureLoginHost)
+	case !azureTenantSafe(tenant):
+		return fmt.Errorf("config: ado_grant.cli_tenant_id %q is not a tenant identifier", tenant)
+	}
+	for i, inj := range c.Injection {
+		for _, h := range injectionHosts(inj) {
+			if patAPIHost(strings.TrimSpace(h)) == AzureLoginHost {
+				return fmt.Errorf("config: injection[%d]: no credential may be bound to %s on a run whose Azure CLI is signed in for Azure DevOps", i, AzureLoginHost)
+			}
+		}
 	}
 	return nil
 }

@@ -46,7 +46,7 @@ func TestRunnerRuntimeAdvertisesEveryProxySetting(t *testing.T) {
 	}
 	// Extras that read no image name neither run_inputs nor trace.
 	bare := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64"}).ProxySettings
-	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace} {
+	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace, runnerwire.ProxySettingADOCLITenant} {
 		if slices.Contains(bare, s) {
 			t.Fatalf("extras with no proxy image advertise %s", s)
 		}

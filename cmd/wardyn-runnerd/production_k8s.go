@@ -111,6 +111,7 @@ func k8sRunnerHooks(ctx context.Context, identity runneridentity.Identity, state
 		c.Namespaces = opts.runsNamespaces
 		c.RunnerID = runnerID
 		c.RunInputsProxyOK = runInputsProxyImage
+		c.ADOCLIProxyOK = traceProxyImage
 		c.Drives = env.drives
 		c.ControlPlaneRelay = relay.Ensure
 		c.RunnerdPeer = &k8s.RunnerdPeer{Namespace: ownNS, PodLabels: env.podSelector, RelayPort: env.relayPort, SinkPort: env.sink}

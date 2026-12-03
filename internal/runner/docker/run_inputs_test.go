@@ -13,6 +13,7 @@ import (
 
 	"github.com/moby/moby/api/types/system"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
@@ -191,4 +192,93 @@ func TestReplaceProxyHashedAt_RunInputsChecksImageBeforeRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func adoCLISpec() runner.SandboxSpec {
+	spec := testSpec()
+	spec.ProxyConfig.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "11111111-2222-3333-4444-555555555555"}
+	return spec
+}
+
+// A run whose Azure CLI is signed in for Azure DevOps has its proxy image checked the way a run with inputs does: read
+// once, refused before anything exists when the predicate fails for it, and started on the string it checked.
+func TestCreateSandbox_ADOCLISignInChecksImage(t *testing.T) {
+	t.Run("the predicate false refuses before any container", func(t *testing.T) {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", ADOCLIProxyOK: func(string) bool { return false }})
+		_, err := d.CreateSandbox(context.Background(), adoCLISpec())
+		if !errors.Is(err, errADOCLIProxyImage) {
+			t.Fatalf("create = %v, want errADOCLIProxyImage", err)
+		}
+		if len(f.containers) != 0 || len(f.networks) != 0 {
+			t.Errorf("the refused create made %d containers and %d networks", len(f.containers), len(f.networks))
+		}
+	})
+	t.Run("the predicate true starts the sidecar on the image it saw", func(t *testing.T) {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		var checked []string
+		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", ADOCLIProxyOK: func(img string) bool {
+			checked = append(checked, img)
+			return true
+		}})
+		spec := adoCLISpec()
+		if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
+			t.Fatalf("create = %v, want it admitted", err)
+		}
+		if got := f.containers[proxyContainerName(spec.RunID)].cfg.Image; got != "wardyn-proxy:dev" {
+			t.Errorf("the proxy ran %q", got)
+		}
+		if len(checked) == 0 {
+			t.Error("the predicate was never asked")
+		}
+		for _, img := range checked {
+			if img != "wardyn-proxy:dev" {
+				t.Errorf("checked %q", img)
+			}
+		}
+	})
+	t.Run("a runner with no predicate refuses", func(t *testing.T) {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		d := newWithClient(f, Config{RunnerID: "r", ProxyImage: "wardyn-proxy:dev"})
+		if _, err := d.CreateSandbox(context.Background(), adoCLISpec()); !errors.Is(err, errADOCLIProxyImage) {
+			t.Fatalf("create = %v, want errADOCLIProxyImage", err)
+		}
+	})
+	t.Run("this server's own driver, with neither, trusts its image", func(t *testing.T) {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		if _, err := newTestDriver(f).CreateSandbox(context.Background(), adoCLISpec()); err != nil {
+			t.Fatalf("create = %v, want it admitted", err)
+		}
+	})
+}
+
+// A replacement of a run whose config signs the Azure CLI in checks the effective image before it removes anything.
+func TestReplaceProxyHashedAt_ADOCLISignInChecksImageBeforeRemoval(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	ok := true
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", ADOCLIProxyOK: func(string) bool { return ok }})
+	sb, err := d.CreateSandbox(context.Background(), testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := adoCLISpec().ProxyConfig
+	pc.RunToken = "fresh"
+	cfg, err := runner.BuildProxyConfig(testSpec().RunID, pc, runner.ProxyListenPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok = false
+	old := f.containers[proxyContainerName(testSpec().RunID)]
+	_, err = d.ReplaceProxyHashedAt(context.Background(), sb.Ref, cfg, 3)
+	if !errors.Is(err, errADOCLIProxyImage) || errors.Is(err, runner.ErrProxyReplaceFailed) {
+		t.Fatalf("replace = %v, want the refusal, not a replace failure", err)
+	}
+	if now := f.containers[proxyContainerName(testSpec().RunID)]; now != old || now.removed {
+		t.Error("the refused replacement removed the working proxy")
+	}
 }

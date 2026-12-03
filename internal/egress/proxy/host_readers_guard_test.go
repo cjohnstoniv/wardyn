@@ -25,6 +25,7 @@ var hostReaderRe = regexp.MustCompile(`\b(in|inj|ic|ig|rule)\.(Rule\.|InjectionR
 // alias hosts; "names the grant" and "no host comparison" decide nothing by host. A new or edited reader goes
 // here, with its decision, before the guard passes.
 var classifiedHostReaders = map[string]string{
+	"internal/egress/proxy/azure_arm_door.go:validateADOCLISignIn: for i, inj := range c.Injection {":        "every name: the loop iterates injectionHosts",
 	"internal/egress/proxy/aws_sigv4.go:validateAWSSigV4: for i, inj := range c.Injection {":                 "every name: the loop's collision check iterates injectionHosts",
 	"internal/egress/proxy/aws_sigv4_gateway.go:validateAWSSigV4Gateways: for j, inj := range c.Injection {": "every name: the loop's collision check iterates injectionHosts",
 	"internal/egress/proxy/azure_arm_door.go:validateAzureARM: for i, inj := range c.Injection {":            "rule host only: the loop's CLI sign-in check, which alias_hosts refuses",

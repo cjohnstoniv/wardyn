@@ -70,6 +70,11 @@ type Config struct {
 	// the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by wardyn-runnerd; this
 	// server's own driver leaves it nil and trusts its configured image.
 	RunInputsProxyOK func(image string) bool
+	// ADOCLIProxyOK says whether the proxy image is known to load the Azure CLI sign-in's key
+	// (ado_grant.cli_tenant_id). CreateSandbox and a proxy replace refuse a run that sets it when this is false for
+	// ProxyImage, the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by
+	// wardyn-runnerd; this server's own driver leaves it nil and trusts its configured image.
+	ADOCLIProxyOK func(image string) bool
 	// ImagePullSecret optionally names a pre-existing Secret (imagePullSecrets)
 	// threaded onto every pod this substrate creates.
 	ImagePullSecret string

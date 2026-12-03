@@ -362,5 +362,6 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		RunInputs:           c.RunInputs,
 		Outage:              c.Outage,
 		Trace:               c.Trace,
+		ADOGrant:            c.ADOGrant,
 	}
 }

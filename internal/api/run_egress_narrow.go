@@ -399,6 +399,11 @@ func narrowOracle(ctx context.Context, run types.AgentRun, stored []byte, cfg *p
 		return slices.Contains(edit.remove, strings.ToLower(strings.TrimSpace(d)))
 	})
 	unionCeilingDenies(&model.Policy, slices.Concat(edit.remove, edit.deny))
+	// The Azure CLI sign-in's key is the one change the running proxy keeps: its policy gains the edit's deny,
+	// which evaluate applies before the key admits the door's CONNECT, so the edit still narrows in place.
+	if full.ADOGrant != nil && model.ADOGrant != nil {
+		model.ADOGrant.CLITenantID = full.ADOGrant.CLITenantID
+	}
 
 	jf, ferr := json.Marshal(full)
 	jm, merr := json.Marshal(model)
