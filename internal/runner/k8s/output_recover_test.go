@@ -223,6 +223,78 @@ func TestCopyExecLog_ReadErrorFlushesTheHeldTail(t *testing.T) {
 	}
 }
 
+// What is held back after the closing line is bounded: a log that follows it with diagnostic lines without end is output,
+// held at most maxHeldDiagnostics at a time, in time linear in its size; a later closing line still ends the copy.
+func TestCopyExecLog_HeldDiagnosticsAreBounded(t *testing.T) {
+	endLine := types.RecorderStdoutEndLine + "\n"
+	diag := "wardyn-rec: recording delivery failed (non-fatal): x\n"
+	h := &endHolder{w: io.Discard, end: []byte(endLine), prefix: []byte(recorderLogPrefix)}
+	chunk := []byte(strings.Repeat(diag, 20))
+	if _, err := h.Write([]byte(endLine)); err != nil {
+		t.Fatal(err)
+	}
+	most, start := 0, time.Now()
+	for written := 0; written < 4<<20; written += len(chunk) {
+		if _, err := h.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+		most = max(most, len(h.held))
+	}
+	if limit := len(endLine) + maxHeldDiagnostics; most > limit {
+		t.Errorf("held %d bytes after the closing line, want at most %d", most, limit)
+	}
+	if took := time.Since(start); took > 200*time.Millisecond {
+		t.Errorf("4 MiB of diagnostics took %v, want linear time", took)
+	}
+
+	marker := types.RecorderStdoutLine + "\n"
+	endless := marker + "out\n" + endLine + strings.Repeat(diag, (8<<20)/len(diag))
+	var out strings.Builder
+	if err := copyExecLog(&out, strings.NewReader(endless), true); !errors.Is(err, errRecorderCutShort) || out.String() != endless[len(marker):] {
+		t.Fatalf("endless diagnostics: err %v, copied %d bytes, want errRecorderCutShort and all %d", err, out.Len(), len(endless)-len(marker))
+	}
+
+	later := marker + "out\n" + endLine + strings.Repeat(diag, (2*maxHeldDiagnostics)/len(diag)) + "more\n" + endLine + diag
+	out.Reset()
+	if err := copyExecLog(&out, iotest.OneByteReader(strings.NewReader(later)), true); err != nil || !strings.HasSuffix(out.String(), "more\n") || strings.Contains(out.String(), "more\n"+endLine) {
+		t.Fatalf("a later closing line: err %v, ends %q", err, tail(out.String(), 40))
+	}
+}
+
+func tail(s string, n int) string {
+	return s[max(0, len(s)-n):]
+}
+
+// A write error is the copy's result and nothing more is written to the writer that failed; a read error still copies
+// what was held.
+func TestCopyExecLog_WriteErrorIsNotFlushed(t *testing.T) {
+	writeErr := errors.New("broken pipe")
+	marker := types.RecorderStdoutLine + "\n"
+	w := &failingWriter{err: writeErr, ok: 1}
+	log := io.MultiReader(strings.NewReader(marker+"a\nwardyn-rec: term"), strings.NewReader("x\n"), &failingReader{errors.New("connection reset")})
+	if err := copyExecLog(w, log, true); !errors.Is(err, writeErr) {
+		t.Fatalf("copyExecLog = %v, want %v", err, writeErr)
+	}
+	if w.calls != 2 {
+		t.Errorf("writer was written %d times, want 2: the one that worked and the one that failed", w.calls)
+	}
+}
+
+// failingWriter fails every write after the first ok with err and counts them.
+type failingWriter struct {
+	err   error
+	ok    int
+	calls int
+}
+
+func (f *failingWriter) Write(p []byte) (int, error) {
+	f.calls++
+	if f.calls > f.ok {
+		return 0, f.err
+	}
+	return len(p), nil
+}
+
 // failingReader fails every read with err.
 type failingReader struct{ err error }
 
