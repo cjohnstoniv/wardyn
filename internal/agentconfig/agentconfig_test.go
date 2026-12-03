@@ -580,27 +580,63 @@ func TestLayerSweepsOldStages(t *testing.T) {
 	h := newHome(t)
 	outside := t.TempDir()
 	put(t, outside+"/keep", "keep")
-	put(t, h+"/.wardyn/agent-config.old/0/x", "x")
-	put(t, h+"/.wardyn/agent-config.new/0/x", "x")
-	if err := os.Symlink(outside, h+"/.wardyn/agent-config.lnk"); err != nil {
+	w := h + "/.wardyn/"
+	oldStage, newStage, lnk := w+"agent-config.0123456789abcdef", w+"agent-config.fedcba9876543210", w+"agent-config.00000000000000aa"
+	put(t, oldStage+"/0/x", "x")
+	put(t, newStage+"/0/x", "x")
+	put(t, w+StateFile+".0123456789abcdef", "{}")
+	// Old entries the installer never makes: a similar name, a state file's name with other text, a file by a
+	// stage's name and a link by one. Each is left as it is.
+	put(t, w+"agent-config.old/0/x", "x")
+	put(t, w+StateFile+".keep", "{}")
+	put(t, w+"agent-config.00000000000000bb", "file")
+	if err := os.Symlink(outside, lnk); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-2 * staleStage)
-	_ = os.Chtimes(h+"/.wardyn/agent-config.old", old, old)
 	ts := []unix.Timespec{unix.NsecToTimespec(old.UnixNano()), unix.NsecToTimespec(old.UnixNano())}
-	if err := unix.UtimesNanoAt(unix.AT_FDCWD, h+"/.wardyn/agent-config.lnk", ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{oldStage, w + StateFile + ".0123456789abcdef", w + "agent-config.old", w + StateFile + ".keep", w + "agent-config.00000000000000bb", lnk} {
+		if err := unix.UtimesNanoAt(unix.AT_FDCWD, p, ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			t.Fatal(err)
+		}
 	}
 	d := filepath.Join(h, "drive")
 	put(t, d+"/.claude/CLAUDE.md", "m")
 	run(t, Options{Home: h, Drives: d})
-	gone(t, h+"/.wardyn/agent-config.old")
-	if body(t, h+"/.wardyn/agent-config.new/0/x") != "x" {
+	gone(t, oldStage)
+	gone(t, w+StateFile+".0123456789abcdef")
+	if body(t, newStage+"/0/x") != "x" {
 		t.Error("a stage another start may hold was removed")
 	}
-	gone(t, h+"/.wardyn/agent-config.lnk")
-	if body(t, outside+"/keep") != "keep" {
-		t.Error("the sweep followed a link")
+	for _, p := range []string{w + "agent-config.old/0/x", w + StateFile + ".keep", w + "agent-config.00000000000000bb"} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("the sweep removed %s, which the installer never makes", p)
+		}
+	}
+	if _, err := os.Lstat(lnk); err != nil || body(t, outside+"/keep") != "keep" {
+		t.Errorf("the sweep removed or followed a link by a stage's name: %v", err)
+	}
+}
+
+// An old stage holding more than the bound is left whole, and the drive is still taken.
+func TestLayerSweepLeavesAnOversizedStage(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	stage := h + "/.wardyn/agent-config.0123456789abcdef"
+	for i := range 6 {
+		put(t, fmt.Sprintf("%s/0/f%d", stage, i), "x")
+	}
+	old := time.Now().Add(-2 * staleStage)
+	_ = os.Chtimes(stage, old, old)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/CLAUDE.md", "m")
+	maxEntries = 4
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Outcome != OutcomeLoaded || got.Installed != 1 {
+		t.Errorf("drive = %+v, want CLAUDE.md installed\n%s", got, out)
+	}
+	if ents, _ := os.ReadDir(stage + "/0"); len(ents) != 6 {
+		t.Errorf("the oversized stage holds %d of its 6 files, want it left whole", len(ents))
 	}
 }
 

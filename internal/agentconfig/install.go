@@ -153,7 +153,7 @@ func (h *home) drive(r *Drive) {
 		h.refuse(r, refused(ReasonStage, "the stage cannot be made: %v", err))
 		return
 	}
-	defer func() { _ = unix.Close(stage); _ = removeAllAt(h.wardyn, name) }()
+	defer func() { _ = unix.Close(stage); _ = h.removeAllAt(h.wardyn, name, &walk{until: now().Add(giveUp)}, 0) }()
 	es, err := (&walk{until: h.until}).collect(root, stage)
 	if err != nil {
 		h.refuse(r, err)
@@ -682,7 +682,7 @@ func (h *home) newStage() (string, int, error) {
 		}
 		fd, err := unix.Openat(h.wardyn, name, dirFlags, 0)
 		if err != nil {
-			_ = removeAllAt(h.wardyn, name)
+			_ = h.removeAllAt(h.wardyn, name, &walk{until: now().Add(giveUp)}, 0)
 		}
 		return name, fd, err
 	}
@@ -696,22 +696,42 @@ func randHex() string {
 }
 
 // sweep removes what an earlier start left in ~/.wardyn and is older than staleStage: a stage, or a state file
-// it was writing.
+// it was writing. Only those names, as newStage and writeState make them, and of that kind are removed; anything
+// else is left. It counts against the run's bounds and deadline, and stops at the first it cannot remove whole.
 func (h *home) sweep() {
-	names, err := (&walk{until: h.until}).list(h.wardyn, ".wardyn")
+	w := &walk{until: h.until}
+	names, err := w.list(h.wardyn, ".wardyn")
 	if err != nil {
 		return
 	}
 	for _, n := range names {
 		var st unix.Stat_t
-		if n == StateFile || !strings.HasPrefix(n, "agent-config.") ||
-			unix.Fstatat(h.wardyn, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		kind := leftKind(n)
+		if kind == 0 || unix.Fstatat(h.wardyn, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+			uint32(st.Mode)&unix.S_IFMT != kind || now().Sub(time.Unix(st.Mtim.Unix())) <= staleStage {
 			continue
 		}
-		if now().Sub(time.Unix(st.Mtim.Unix())) > staleStage {
-			_ = removeAllAt(h.wardyn, n)
+		if err := w.count(); err != nil || h.removeAllAt(h.wardyn, n, w, 0) != nil {
+			return
 		}
 	}
+}
+
+// leftKind is the kind of file an earlier start leaves in ~/.wardyn under the name n: a stage folder
+// (agent-config.<16 hex>) or a state file being written (agent-config.json.<16 hex>); 0 for any other name.
+func leftKind(n string) uint32 {
+	if x, ok := strings.CutPrefix(n, StateFile+"."); ok && isHex16(x) {
+		return unix.S_IFREG
+	}
+	if x, ok := strings.CutPrefix(n, "agent-config."); ok && isHex16(x) {
+		return unix.S_IFDIR
+	}
+	return 0
+}
+
+// isHex16 reports whether s is what randHex makes: 16 lower-case hex digits.
+func isHex16(s string) bool {
+	return len(s) == 16 && !strings.ContainsFunc(s, func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') })
 }
 
 // writeState replaces ~/.wardyn/agent-config.json with st: written aside, then renamed over it.
@@ -737,25 +757,37 @@ func (h *home) writeState(st State) {
 	}
 }
 
-// removeAllAt removes name under at and everything in it, following no link.
-func removeAllAt(at int, name string) error {
+// removeAllAt removes name under at and everything in it, following no link and never into a folder on another
+// filesystem than the home. w bounds it: every name counts, and past the bound, the deadline or maxDepth folders
+// below name it stops with an error and leaves the rest for a later start.
+func (h *home) removeAllAt(at int, name string, w *walk, depth int) error {
 	err := unix.Unlinkat(at, name, 0)
 	if err == nil || errors.Is(err, unix.ENOENT) {
 		return nil
+	}
+	if depth > maxDepth {
+		return err
 	}
 	fd, oerr := unix.Openat(at, name, dirFlags, 0)
 	if oerr != nil {
 		return err
 	}
-	dup, derr := unix.Dup(fd)
-	if derr == nil {
-		f := os.NewFile(uintptr(dup), name)
-		names, _ := f.Readdirnames(-1)
-		_ = f.Close()
-		for _, n := range names {
-			_ = removeAllAt(fd, n)
+	if !h.onHome(fd) {
+		_ = unix.Close(fd)
+		return fmt.Errorf("%q is not on the home's filesystem", name)
+	}
+	names, err := w.list(fd, name)
+	for _, n := range names {
+		if err = w.count(); err == nil {
+			err = h.removeAllAt(fd, n, w, depth+1)
+		}
+		if err != nil {
+			break
 		}
 	}
 	_ = unix.Close(fd)
+	if err != nil {
+		return err
+	}
 	return unix.Unlinkat(at, name, unix.AT_REMOVEDIR)
 }
