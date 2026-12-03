@@ -224,6 +224,17 @@ resolves your drive the same way, in a dry run too:
 - And there is no self-service reset: a drive you have poisoned is reclaimed by
   your admin with a documented command, so ask.
 
+### Agent config from a drive
+
+- Put skills, commands, agents and a `CLAUDE.md` under `.claude/` in your drive. Put Codex's `AGENTS.md` under `.codex/` and its skills under `.agents/skills/`.
+- Attach the drive with `agent_config: true`, and the run starts with them, with no image change. A preset or template may set it. Review shows which drives load agent config.
+- What the image or the repository already has wins, by name. A skill and a command share one name. An agent is named by its front matter `name`. An earlier drive wins over a later one.
+- Only those folders are read. `rules/`, `output-styles/`, settings, plugins and credentials are not, and a `CLAUDE.md` `@` import is not followed. Nothing is written to the drive.
+- A link, a special file, an unreadable entry, more than 8192 entries, more than 16 folders deep or more than 128 MiB means nothing is taken from that drive. The run's output says why.
+- Entries are installed one at a time and never replace what is there. The run's output and the `run.agent_config.load` audit row say what was asked and what was installed.
+- It is read when the sandbox starts. A change to the drive mid-run reaches the next start.
+- A team drive works the same way. Everyone who can write to it, their runs' agents included, decides what your run loads. So does whoever wrote the preset or template you launch from.
+
 ## Your first run
 
 - Launching and killing a run is yours to do.

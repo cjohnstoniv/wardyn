@@ -13,6 +13,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- A run can take a person's or team's agent config from a drive it attaches.
+  - Set `agent_config: true` on the drive, directly or in a preset or template. Its Claude Code skills, commands, agents and `CLAUDE.md`, and Codex's `AGENTS.md` and skills, are installed when the run starts.
+  - What the image and the repository provide wins, and nothing is written to the drive. The preview's attachments show which drives load.
+  - `storage.user_drive.no_agent_config` turns it off.
 - A control-plane outage page says what keeps running while Wardyn's database or servers are down and for how long, what waits, what not to do, how to cut a person's access, what to do after restoring the database, and when an outage can still remove a sandbox.
 
 ### Fixed
