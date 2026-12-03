@@ -126,11 +126,34 @@ func refused(reason, format string, a ...any) error {
 // deadline has passed; the next start sweeps its stage.
 func Run(o Options) {
 	done := make(chan struct{})
-	go func() { defer close(done); Layer(o) }()
+	go func() {
+		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				stopped(o, p)
+			}
+		}()
+		Layer(o)
+	}()
 	select {
 	case <-done:
 	case <-time.After(deadline + giveUp):
 		say(o.Out, "gave up waiting on a drive after %s; nothing more is taken", deadline)
+	}
+}
+
+// stopped says that a panic ended Layer and records every drive of the run as refused, so a launcher that runs
+// this in its own process goes on without the config. What the drives gave before the panic stays in place.
+func stopped(o Options, p any) {
+	say(o.Out, "nothing more is taken: an internal error stopped it: %v", p)
+	st := State{V: 1}
+	for _, d := range strings.Split(o.Drives, ",") {
+		st.Drives = append(st.Drives, Drive{Path: d, Outcome: OutcomeRefused, Reason: ReasonUnreadable})
+	}
+	defer func() { _ = recover() }()
+	if h, err := openHome(o); err == nil {
+		defer h.close()
+		h.writeState(st)
 	}
 }
 
@@ -190,6 +213,8 @@ type entry struct {
 	name   string
 	staged string
 	names  []string
+	// unnamed is set when the entry has front matter whose name cannot be read: it is not installed.
+	unnamed bool
 }
 
 // walk counts one drive's read against the bounds.
@@ -213,6 +238,7 @@ func (w *walk) count() error {
 // collect copies into the stage every entry the picks take from the drive opened at root, and names each.
 func (w *walk) collect(root, stage int) ([]entry, error) {
 	var out []entry
+	nm := namer{w: &walk{until: w.until}, strict: true}
 	for _, p := range picks {
 		dir, err := openPath(root, p.from)
 		if errors.Is(err, unix.ENOENT) {
@@ -235,8 +261,9 @@ func (w *walk) collect(root, stage int) ([]entry, error) {
 			}
 			e := entry{p: p, name: n, staged: fmt.Sprint(len(out))}
 			if err = w.copy(dir, n, p.from+"/"+n, stage, e.staged, 0); err == nil {
-				e.names = entryNames(stage, e.staged, n, p.shape)
-				out = append(out, e)
+				if e.names, e.unnamed, err = nm.of(stage, e.staged, n, p.shape); err == nil {
+					out = append(out, e)
+				}
 			}
 		}
 		_ = unix.Close(dir)
