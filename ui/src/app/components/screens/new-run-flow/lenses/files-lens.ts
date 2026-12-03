@@ -199,6 +199,13 @@ export function setDriveAgentConfig(intent: RunIntent, driveId: string, on: bool
   return withKeys(lifted, { drives: lifted.drives.map((d) => (d.drive_id === driveId ? driveEntry(driveId, d.read_only === true, on) : d)) });
 }
 
+/** Takes the agent config mark off every drive, the older drive included. The drives stay attached, with their access. */
+export function clearAgentConfig(intent: RunIntent): RunIntent {
+  const drive = intent.drive?.agent_config ? { enabled: intent.drive.enabled, ...(intent.drive.read_only ? { read_only: true } : {}) } : intent.drive;
+  const drives = intent.drives?.map((d) => (d.agent_config ? driveEntry(d.drive_id, d.read_only === true, false) : d));
+  return withKeys(intent, { drive, drives });
+}
+
 /** The run starts in one attached drive. Never attaches it. */
 export const setStartsAtDrive = (intent: RunIntent, driveId: string, legacyId: string | undefined): RunIntent =>
   withKeys(liftLegacyDrive(intent, legacyId), { start_folder: { kind: "attachment", drive_id: driveId } });

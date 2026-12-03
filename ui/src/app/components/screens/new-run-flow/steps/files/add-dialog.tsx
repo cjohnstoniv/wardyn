@@ -79,8 +79,6 @@ interface PickOption {
   repo?: string;
   /** A team drive's groups and whether the others in them see what this run writes. */
   sharedWith?: string;
-  /** A drive others write too: whoever can write it decides what a run loads from it. */
-  othersWrite?: boolean;
   /** The note under a writable team drive: who else sees what this run writes. */
   othersSee?: string;
   /** A drive others write too: whoever can write it decides what a run loads from it. */

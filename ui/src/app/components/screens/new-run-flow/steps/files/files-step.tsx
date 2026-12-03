@@ -31,7 +31,7 @@ import { useLoaded } from "../shape/use-loaded";
 import { AddDialog, type AddDialogProps, type DialogOpen } from "./add-dialog";
 import { AttachCard } from "./attach-card";
 import { clearLocalFolder, ComputerFolderCard, setLocalFolder, useComputerFoldersAllowed } from "./computer-folder";
-import { fileItems, folderSources, legacyIdOf, removeItem, startIn, type FileItem, type ItemSources } from "./file-items";
+import { fileItems, folderSources, LEGACY_KEY, legacyIdOf, removeItem, startIn, type FileItem, type ItemSources } from "./file-items";
 import { useDriveCatalogue } from "./file-sources";
 import { readMainDrive, repoRows, useFilesPreflight } from "./files-seams";
 import { FilesSummary, summaryText } from "./files-summary";
@@ -140,6 +140,17 @@ export function FilesStep({ go, createUserDrive }: NewRunScreenProps & Pick<AddD
     setSubText(intent.start_folder?.subpath ?? "");
   }
   const sub = cleanSubfolder(subText);
+
+  // Review's Change: open the first marked drive's Edit, once, when the catalogue has named the drive.
+  const openEdit = draft.guided.openEditDrive;
+  const catalogueRead = drives.catalogue !== null || !!drives.reason;
+  React.useEffect(() => {
+    if (openEdit === undefined || !catalogueRead) return;
+    const item = items.find((i) => (openEdit === "" ? i.key === LEGACY_KEY : i.driveId === openEdit));
+    if (item) setDialog({ mode: "edit", item });
+    dispatch({ type: "guided", patch: { openEditDrive: undefined } });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- reads the items as they are when the step opens
+  }, [openEdit, catalogueRead]);
 
   const onSave: AddDialogProps["onSave"] = (apply, saved, mode) => {
     edit((i) => {

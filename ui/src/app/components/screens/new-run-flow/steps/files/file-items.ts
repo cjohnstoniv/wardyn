@@ -167,7 +167,7 @@ export interface ItemSources {
   attachments: readonly RunAttachment[];
 }
 
-const LEGACY_KEY = "drive:legacy";
+export const LEGACY_KEY = "drive:legacy";
 
 export function fileItems(intent: RunIntent, src: ItemSources): FileItem[] {
   const f = intent.start_folder?.kind === "attachment" ? intent.start_folder : undefined;

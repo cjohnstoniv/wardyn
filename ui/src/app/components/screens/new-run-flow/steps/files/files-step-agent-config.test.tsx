@@ -63,11 +63,19 @@ function Seed({ intent }: { intent: RunIntent }) {
 }
 const Drawn = () => <p data-testid="intent">{JSON.stringify(useNewRunDraft().intent)}</p>;
 const drawn = (): RunIntent => JSON.parse(screen.getByTestId("intent").textContent!);
-function show(intent: RunIntent) {
+function Ask({ drive }: { drive: string }) {
+  const dispatch = useNewRunDispatch();
+  React.useEffect(() => dispatch({ type: "guided", patch: { openEditDrive: drive } }), [dispatch, drive]);
+  return null;
+}
+const Asked = () => <p data-testid="asked">{String(useNewRunDraft().guided.openEditDrive)}</p>;
+function show(intent: RunIntent, ask?: string) {
   render(
     <MemoryRouter>
       <NewRunDraftProvider owner="alice">
         <Seed intent={intent} />
+        {ask !== undefined && <Ask drive={ask} />}
+        <Asked />
         <FilesStep location={{ screen: "step", step: "files" }} go={() => {}} startFromScratch={() => {}} />
         <Drawn />
       </NewRunDraftProvider>
@@ -138,6 +146,15 @@ describe("Load agent config on a drive's Edit dialog", () => {
     // A drive already marked can still be unmarked.
     await edit("Platform skills");
     expect(box()).toBeEnabled();
+  });
+
+  it("opens the drive Review's Change asked for, once", async () => {
+    show({ ...BASE, drives: [{ drive_id: MINE.id }, { drive_id: TEAM.id, agent_config: true }], start_folder: { kind: "attachment", drive_id: MINE.id } }, TEAM.id);
+    await within(await screen.findByRole("dialog")).findByRole("heading", { name: NR_FILES.EDIT_NAMED("Platform skills") });
+    expect(box()).toBeChecked();
+    await waitFor(() => expect(screen.getByTestId("asked")).toHaveTextContent("undefined"));
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("offers no box on a repository or a folder", async () => {

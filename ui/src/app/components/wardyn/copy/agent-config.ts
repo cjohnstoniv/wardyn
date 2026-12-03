@@ -36,16 +36,18 @@ export const AGENT_CONFIG = {
   REVIEW_FROM_DOCUMENT: "from the run document",
   /** Review's line above the setup card, up to the drives it names. */
   REVIEW_LEAD: (n: number) => `Loads agent config from ${drivesWord(n)}:`,
-  REVIEW_WRITERS: (names: readonly string[]) => `Anyone who can write ${nameList(names)} decides what it loads.`,
+  /** Anyone who can write the drives of a team: said once, with the drive names in bold between the two halves. */
+  WRITERS_LEAD: "Anyone who can write",
+  WRITERS_TAIL: "decides what it loads.",
 
   /** Review's blocker when the organisation's switch is off and the draft marks a drive. */
   REFUSED: (names: readonly string[]) =>
     `${ORG_OFF} ${nameList(names)} ${names.length === 1 ? "is" : "are"} marked to load it.`,
-  REFUSED_FIX: "Don't load it",
+  REFUSED_FIX: (n: number) => (n === 1 ? "Don't load it" : "Don't load them"),
 
-  /** The Save as template line, naming the drives the template marks. */
-  SAVE_LINE: (names: readonly string[]) =>
-    `Runs from this template load agent config from ${nameList(names)}. People who use it see this on Review before they launch.`,
+  /** The Save as template line, the drives the template marks in bold between the two halves. */
+  SAVE_LEAD: "Runs from this template load agent config from",
+  SAVE_TAIL: "People who use it see this on Review before they launch.",
 
   /** Settings > Workspace providers > Storage. */
   SWITCH: "Let runs load agent config from drives",
