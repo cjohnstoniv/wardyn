@@ -148,7 +148,9 @@ func (s *Server) resolveFileSecretValues(ctx context.Context, run types.AgentRun
 // completeMaskManifestWithFileSecrets is the file lane's place in dispatchRun:
 // the last values the run receives, resolved onto spec immediately before the
 // run's masking manifest completes over them, so the manifest is whole when
-// the sandbox is created. false means the run has been failed. The run's
+// the sandbox is created, and then the run's trace start (runTraceStart), the
+// first row of the run the sinks can link to its caller. false means the run
+// has been failed. The run's
 // runner_resident ssh_key and git_pat grants are authored here too
 // (authorResidentMints), and each resident value, of a file or a mint, joins
 // resident for deliverResident.
@@ -169,7 +171,11 @@ func (s *Server) completeMaskManifestWithFileSecrets(ctx context.Context, run ty
 		s.placeFileSecrets(ctx, run, by, rows, files, spec)
 	}
 	spec.ManagedFiles = append(spec.ManagedFiles, files...)
-	return s.completeMaskManifest(ctx, run)
+	if !s.completeMaskManifest(ctx, run) {
+		return false
+	}
+	s.runTraceStart(ctx, run)
+	return true
 }
 
 // fileSecretRenderings is what a delivered file's value is masked as: the same
