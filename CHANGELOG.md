@@ -11,6 +11,18 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **An Azure DevOps run has the Azure CLI signed in.** A run on an Azure DevOps Services `entra` row gets an
+  `~/.azure` profile with one tenant-level account in the row's tenant, and a token cache whose Azure DevOps token
+  is an inert placeholder. The proxy answers the tenant's public sign-in document on `login.microsoftonline.com`
+  and refuses every token request there, with no allowlist entry and no connection to Microsoft. `az account show`
+  succeeds, and `az rest --resource 499b84ac-1321-427f-aa17-267ca6975798` calls to the run's organisation are
+  authorised as the person. Unchanged: a run whose policy allows or denies `login.microsoftonline.com`, one whose
+  governance profile or the Wardyn boundary withholds it, a `via_org` run, and a run whose runner or proxy image is
+  not known to support it. A mirrored or digest-pinned server proxy image gets no sign-in. A runner names the new
+  `ado_cli_tenant` proxy setting.
+
 ### Added
 
 - A control-plane outage page says what keeps running while Wardyn's database or servers are down and for how long, what waits, what not to do, how to cut a person's access, what to do after restoring the database, and when an outage can still remove a sandbox.
