@@ -82,9 +82,14 @@ func uploadTimeout(n int) time.Duration {
 	return uploadClientTimeout + time.Duration(n)*time.Second/uploadMinBytesPerSec
 }
 
+// errReported is a failure run has already written to stderr, so main exits without printing it again.
+var errReported = errors.New("reported")
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -158,11 +163,15 @@ func run(args []string) error {
 			upload = startTailUploader(cast, *uploadURL, *runToken).finish
 		}
 		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
-		finishCopy() // before the upload, so the last lines are not held behind it
 		if err != nil {
-			return err
+			// Reported here, ahead of the closing line finishCopy writes, so that line is the last thing in the log.
+			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+			finishCopy()
+			return errReported
 		}
-		return deliverAndExit(cast, *outDir, upload, exitCode)
+		// Delivery first, so its diagnostics land ahead of the closing line; the copy has been streaming the output
+		// all along and only its last lines wait for delivery. finishCopy's join is bounded.
+		return deliverThenExit(cast, *outDir, upload, exitCode, finishCopy)
 	}
 
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
@@ -175,14 +184,16 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if copyOut {
-		fmt.Println(types.RecorderStdoutEndLine) // the whole of the agent's output was copied above
-	}
 	var upload func() error
 	if *uploadURL != "" {
 		upload = func() error { return retryFinal(func() error { return uploadLog(log, *uploadURL, *runToken) }) }
 	}
-	return deliverAndExit(log, *outDir, upload, exitCode)
+	closeCopy := func() {}
+	if copyOut {
+		// The whole of the agent's output was copied above; the closing line follows delivery's diagnostics.
+		closeCopy = func() { fmt.Println(types.RecorderStdoutEndLine) }
+	}
+	return deliverThenExit(log, *outDir, upload, exitCode, closeCopy)
 }
 
 // deliverAndExit runs best-effort delivery of the finished recording, then
@@ -194,9 +205,16 @@ func run(args []string) error {
 // no-op when neither -out-dir nor -upload-url is set, so this is safe to call
 // unconditionally (os.Exit only for a non-zero agent exit).
 func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) error {
+	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
+}
+
+// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit: the closing line of the
+// stdout copy is the last thing the process writes, so the diagnostics of delivery cannot follow it.
+func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, closeCopy func()) error {
 	if derr := deliver(srcPath, outDir, upload); derr != nil {
 		fmt.Fprintln(os.Stderr, "wardyn-rec: recording delivery failed (non-fatal):", derr)
 	}
+	closeCopy()
 	if exitCode != 0 {
 		os.Exit(exitCode)
 	}

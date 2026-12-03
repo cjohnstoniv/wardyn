@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -523,6 +524,43 @@ func TestDefaultsChangedRow_SecretPlaceholderSwitches(t *testing.T) {
 			if rowShows(detail, n) {
 				t.Errorf("%s: row %q, want no %s", c.name, detail, n)
 			}
+		}
+	}
+}
+
+// The recorded-output entry reaches a deployment through a claimed runner whose last caps say it ends its sandbox unkept
+// (a Kubernetes substrate), counted by upgradeEstate from the runner's own caps; a claimed runner that keeps its sandbox,
+// a revoked one that ends unkept and one that has reported no caps count for nothing.
+func TestDefaultsChangedRow_RecordedOutputReachesAClaimedKubernetesRunner(t *testing.T) {
+	kube, plain, revoked, silent := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for _, c := range []struct {
+		name    string
+		runners []types.Runner
+		want    bool
+	}{
+		{"a claimed runner that ends unkept", []types.Runner{{ID: kube, State: types.RunnerClaimed}}, true},
+		{"beside others that do not", []types.Runner{{ID: plain, State: types.RunnerClaimed}, {ID: kube, State: types.RunnerClaimed}}, true},
+		{"only a runner that keeps its sandbox", []types.Runner{{ID: plain, State: types.RunnerClaimed}}, false},
+		{"only a revoked runner that ends unkept", []types.Runner{{ID: revoked, State: types.RunnerRevoked}}, false},
+		{"only a runner with no caps held", []types.Runner{{ID: silent, State: types.RunnerClaimed}}, false},
+	} {
+		f := &upgradeFake{
+			runners:    c.runners,
+			restricted: map[string]map[string]bool{},
+			origin:     store.UpgradeOrigin{Recorded: true, Previous: "0.11.0-rc.11"},
+		}
+		s := &Server{cfg: Config{Store: f, RecordingStore: fsRecordingStore(t)}}
+		seedRunnerCaps(t, s, kube, runnerwire.Caps{EndsUnkept: true})
+		seedRunnerCaps(t, s, plain, runnerwire.Caps{MachineName: "build-mac"})
+		seedRunnerCaps(t, s, revoked, runnerwire.Caps{EndsUnkept: true})
+		var detail string
+		for _, chk := range s.upgradeChecks(context.Background(), types.SiteConfig{}) {
+			if chk.ID == "defaults_changed" {
+				detail = chk.Detail
+			}
+		}
+		if got := rowShows(detail, "k8s_recorded_output_stdout"); got != c.want {
+			t.Errorf("%s: k8s_recorded_output_stdout shown = %v, want %v (row %q)", c.name, got, c.want, detail)
 		}
 	}
 }
