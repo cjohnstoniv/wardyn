@@ -335,7 +335,7 @@ func TestADOLaneGateFor(t *testing.T) {
 	newLane := func() *adoEntraLane {
 		return &adoEntraLane{gate: &proxy.ADOGrantConfig{Organization: "contoso", Hosts: []string{"dev.azure.com"}, CLITenantID: adoTestTenant}}
 	}
-	if g := newLane().gateFor(rule("dev.azure.com")); g == nil || g.CLITenantID != adoTestTenant {
+	if g := newLane().proxyGate(rule("dev.azure.com")); g == nil || g.CLITenantID != adoTestTenant {
 		t.Errorf("a rule on dev.azure.com gave %+v, want the key kept", g)
 	}
 	for name, ins := range map[string][]runner.InjectionGrant{
@@ -343,11 +343,11 @@ func TestADOLaneGateFor(t *testing.T) {
 		"the host's other spelling": rule("Login.MicrosoftOnline.com."),
 		"an alias":                  rule("gw.corp.example", "login.microsoftonline.com"),
 	} {
-		if g := newLane().gateFor(ins); g == nil || g.CLITenantID != "" || g.Organization != "contoso" {
+		if g := newLane().proxyGate(ins); g == nil || g.CLITenantID != "" || g.Organization != "contoso" {
 			t.Errorf("a rule on %s gave %+v, want the key cleared and the gate kept", name, g)
 		}
 	}
-	if g := (&adoEntraLane{}).gateFor(rule("login.microsoftonline.com")); g != nil {
+	if g := (&adoEntraLane{}).proxyGate(rule("login.microsoftonline.com")); g != nil {
 		t.Errorf("a nil gate gave %+v", g)
 	}
 }
@@ -568,6 +568,19 @@ func TestNarrowOracle_DenyOfEntraAppliesInPlace(t *testing.T) {
 	}
 	if _, rerr := narrowOracle(context.Background(), run, raw, cfg, liveEgressEdit{deny: []string{"dev.azure.com"}}); rerr == nil {
 		t.Error("a deny that withdraws the lane was accepted in place")
+	}
+	// A deny the proxy applies to the door's endpoint narrows in place, whatever its spelling.
+	for _, deny := range []string{adoCLIEntraHost + ":443", "*.microsoftonline.com"} {
+		if _, rerr := narrowOracle(context.Background(), run, raw, cfg, liveEgressEdit{deny: []string{deny}}); rerr != nil {
+			t.Errorf("the deny %q of the door's endpoint was refused: %+v", deny, rerr)
+		}
+	}
+	// A deny of the Entra host on another port clears the key host-wide, but the running proxy would still open the
+	// door on 443, so the edit cannot narrow in place.
+	for _, deny := range []string{adoCLIEntraHost + ":8443", "*.microsoftonline.com:8443"} {
+		if _, rerr := narrowOracle(context.Background(), run, raw, cfg, liveEgressEdit{deny: []string{deny}}); rerr == nil {
+			t.Errorf("the deny %q on another port was accepted in place while the running proxy keeps the key", deny)
+		}
 	}
 }
 

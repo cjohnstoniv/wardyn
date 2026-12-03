@@ -61,10 +61,10 @@ func (s *Server) signInADOAzureCLI(ctx context.Context, run types.AgentRun, ado 
 	sandboxEnv[envAzureTelemetry] = "0"
 }
 
-// gateFor is the lane's gate as the proxy gets it, read once every credential is authored. A later phase (an MCP
+// proxyGate is the lane's gate as the proxy gets it, read once every credential is authored. A later phase (an MCP
 // server's header credential, a placed secret) may bind one to the Entra host, which the proxy refuses beside the
 // key (validateADOCLISignIn), so the key goes and the CLI's cache in the sandbox stays inert. The lane stays.
-func (l *adoEntraLane) gateFor(injections []runner.InjectionGrant) *proxy.ADOGrantConfig {
+func (l *adoEntraLane) proxyGate(injections []runner.InjectionGrant) *proxy.ADOGrantConfig {
 	entra := func(h string) bool { return hostEqual(h, proxy.AzureLoginHost) }
 	if l.gate != nil && slices.ContainsFunc(injections, func(in runner.InjectionGrant) bool {
 		return entra(in.Rule.Host) || slices.ContainsFunc(in.Rule.AliasHosts, entra)
@@ -78,14 +78,17 @@ func (l *adoEntraLane) gateFor(injections []runner.InjectionGrant) *proxy.ADOGra
 // host-wide, as withheld reads them. An outer layer's allowlist permits the door only by an entry naming that host
 // with no port or with 443, read as the proxy reads entries (domainmatch), so one for another port alone withholds it.
 func loginDoorWithheld(w withholding) bool {
-	names := func(entry string) bool {
-		exact, wild, port := domainmatch.Classify(entry)
-		return (exact == proxy.AzureLoginHost || wild != "" && domainmatch.MatchWild(proxy.AzureLoginHost, []string{wild})) &&
-			(port == 0 || port == 443)
-	}
 	return w.withheld(proxy.AzureLoginHost) || slices.ContainsFunc(w.layers, func(l sealLayer) bool {
-		return l.egress.AllowedDomains != nil && !slices.ContainsFunc(*l.egress.AllowedDomains, names)
+		return l.egress.AllowedDomains != nil && !slices.ContainsFunc(*l.egress.AllowedDomains, namesLoginDoor)
 	})
+}
+
+// namesLoginDoor reports whether entry names the door's one endpoint, login.microsoftonline.com:443, as the proxy
+// matches an entry per request: that host or a wildcard over it, with no port or with 443.
+func namesLoginDoor(entry string) bool {
+	exact, wild, port := domainmatch.Classify(entry)
+	return (exact == proxy.AzureLoginHost || wild != "" && domainmatch.MatchWild(proxy.AzureLoginHost, []string{wild})) &&
+		(port == 0 || port == 443)
 }
 
 // adoCLIDoorLoads reports whether the proxy the run starts next is positively known to load
