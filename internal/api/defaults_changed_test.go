@@ -109,6 +109,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{},
 			off: upgradeEstate{JavaTrustOff: true},
 		},
+		"k8s_recorded_output_stdout": {
+			on:  upgradeEstate{K8sExecutor: true, RecordingStoreOn: true},
+			off: upgradeEstate{K8sExecutor: true},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
