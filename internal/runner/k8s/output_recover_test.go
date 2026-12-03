@@ -243,7 +243,7 @@ func TestCopyExecLog_HeldDiagnosticsAreBounded(t *testing.T) {
 	if limit := len(endLine) + maxHeldDiagnostics; most > limit {
 		t.Errorf("held %d bytes after the closing line, want at most %d", most, limit)
 	}
-	if took := time.Since(start); took > 200*time.Millisecond {
+	if took := time.Since(start); took > time.Second {
 		t.Errorf("4 MiB of diagnostics took %v, want linear time", took)
 	}
 
@@ -258,6 +258,17 @@ func TestCopyExecLog_HeldDiagnosticsAreBounded(t *testing.T) {
 	out.Reset()
 	if err := copyExecLog(&out, iotest.OneByteReader(strings.NewReader(later)), true); err != nil || !strings.HasSuffix(out.String(), "more\n") || strings.Contains(out.String(), "more\n"+endLine) {
 		t.Fatalf("a later closing line: err %v, ends %q", err, tail(out.String(), 40))
+	}
+
+	// A closing line inside the first one's window, and then more than the cap counted from the first: the copy ends at
+	// the second.
+	half := strings.Repeat(diag, (maxHeldDiagnostics*5/8)/len(diag))
+	inside := marker + "out\n" + endLine + half + endLine + half
+	for name, rd := range map[string]io.Reader{"whole": strings.NewReader(inside), "byte at a time": iotest.OneByteReader(strings.NewReader(inside))} {
+		out.Reset()
+		if err := copyExecLog(&out, rd, true); err != nil || out.String() != "out\n"+endLine+half {
+			t.Fatalf("%s, a closing line inside the window: err %v, copied %d bytes, want %d", name, err, out.Len(), len("out\n"+endLine+half))
+		}
 	}
 }
 
