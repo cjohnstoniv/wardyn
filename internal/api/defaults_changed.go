@@ -284,6 +284,14 @@ var defaultChanges = []defaultChange{
 			"or as -Djavax.net.ssl.trustStore in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS.",
 		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
 	},
+	{
+		Release: "0.11.0-rc.12", Name: "sandbox_java_proxy",
+		Changed: "Where JAVA_TOOL_OPTIONS gains the Java trust store, it also gains the run's proxy properties (-Dhttp.proxyHost, " +
+			"-Dhttp.proxyPort, -Dhttps.proxyHost, -Dhttps.proxyPort and -Dhttp.nonProxyHosts), so a JVM that Maven or Gradle forks uses the proxy.",
+		Old: "Name a proxy property in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS, and Wardyn adds none. " +
+			"WARDYN_SANDBOX_JAVA_TRUST=false drops the proxy properties with the trust store.",
+		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {

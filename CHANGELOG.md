@@ -24,6 +24,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   not known to support it. A server proxy image gets no sign-in unless it is provably the release's, which a mirrored
   or digest-pinned one never is (wardynd carries no release digests); a runner's mirror named by its release digest
   is. A runner names the new `ado_cli_tenant` proxy setting.
+- **Java sandboxes use the run's proxy in forked JVMs**. Where `JAVA_TOOL_OPTIONS` gains the Java trust store, it also
+  gains the run's proxy properties (`-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and
+  `-Dhttp.nonProxyHosts`), so a JVM that Maven or Gradle forks uses the proxy. For the old behaviour: name a proxy
+  property in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, and Wardyn adds none.
+  `WARDYN_SANDBOX_JAVA_TRUST=false` drops the proxy properties with the trust store.
 
 ### Added
 
@@ -35,6 +40,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - A current runner whose proxy image Wardyn cannot prove is refused `run_inputs`, or a traced run's revive or move, with a hint that names the proxy image. It used to say that the runner's wardyn-runnerd was too old.
 - A Bedrock model call that AWS answers with a 5xx now leaves a run hint that says Amazon Bedrock failed the call, not that it refused it. A 4xx still reads as a refusal.
+- A traced run's root span now links to the caller's span when the run's `correlation_id` is a W3C `traceparent`. Its `run.trace.start` row is now written at dispatch, once the run's masking is complete, so the root span starts there; a run that fails before dispatch has none.
+- A JVM in a sandbox now uses the run's proxy even when Maven or Gradle forks it, such as a Surefire test fork. With the Java trust store, `JAVA_TOOL_OPTIONS` also gets the proxy properties `MAVEN_OPTS` and `GRADLE_OPTS` carry, unless your Java options already name one.
 
 ## [0.11.0-rc.11] — 2026-12-02
 

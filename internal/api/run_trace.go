@@ -44,17 +44,18 @@ func (s *Server) runTraceID(ctx context.Context) string {
 }
 
 // runTraceStart records a traced run's trace: the one row the otlp sink makes the run span from. Nothing for an
-// untraced run. It carries no data; the sinks stamp the trace id on the way out (data.trace_id).
-func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) {
+// untraced run. Dispatch writes it once the run's masking manifest is complete, so the run is covered and the sinks
+// stamp its correlation id (data.correlation_id) beside the trace id (data.trace_id): a W3C traceparent there links
+// the run span to the caller's span. The stored row carries no data, so a person's erasure of the id reaches it.
+func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun) {
 	if run.TraceID == "" {
 		return
 	}
-	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.trace.start", run.ID.String(), "success", json.RawMessage("{}")))
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.start", run.ID.String(), "success", json.RawMessage("{}")))
 }
 
-// auditRunCreated writes the rows that follow a run's run.create row: its trace start, then its components.
+// auditRunCreated writes the rows that follow a run's run.create row: its components.
 func (s *Server) auditRunCreated(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, comps runComponents) {
-	s.runTraceStart(ctx, run, actorType, actor)
 	s.auditRunComponents(ctx, run.ID, actorType, actor, comps)
 }
 

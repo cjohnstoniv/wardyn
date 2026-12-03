@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit/sinks"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -25,6 +27,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -456,9 +459,10 @@ func traceEnv(t *testing.T, on bool) *govEnv {
 
 const traceRunBody = `{"agent":"` + types.AssistantHarness + `","task":"t","inline_policy":{"min_confinement_class":"CC1","allow_all_egress":true}`
 
-// POST /runs with the switch on stores a trace id and writes one run.trace.start row, with no data, right after
-// run.create; a queued create does the same.
-func TestCreateRun_StoresTraceIDAndStartRow_PG(t *testing.T) {
+// POST /runs with the switch on stores a trace id; a queued create does the same. Neither writes run.trace.start at
+// create: dispatch writes it once the run's masking manifest is complete (TestDispatch_TraceStartAfterTheManifest_PG),
+// and these envs wire no runner, so nothing dispatches.
+func TestCreateRun_StoresTraceIDAndNoStartRowAtCreate_PG(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1") // the queued create names a start time
 	// A queued run waits in its runner pool's queue, and a create that names a start time with no pool is refused
 	// (scheduled_runs_unavailable), so the queued case runs on a placement env with a pool.
@@ -486,10 +490,96 @@ func TestCreateRun_StoresTraceIDAndStartRow_PG(t *testing.T) {
 		if err != nil || !tracectx.ValidTraceID(run.TraceID) {
 			t.Fatalf("%s: stored trace_id = %q (%v), want a valid id", name, run.TraceID, err)
 		}
-		create, starts, first, data := traceRows(e, id)
-		if create < 0 || starts != 1 || first <= create || data != "{}" {
-			t.Errorf("%s: run.create at %d, %d run.trace.start rows (first at %d, data %q), want exactly one after the create with {}", name, create, starts, first, data)
+		if create, starts, _, _ := traceRows(e, id); create < 0 || starts != 0 {
+			t.Errorf("%s: run.create at %d, %d run.trace.start rows, want a create and none before dispatch", name, create, starts)
 		}
+	}
+}
+
+// eventSink keeps every event the fan-out hands it.
+type eventSink struct {
+	mu  sync.Mutex
+	evs []types.AuditEvent
+}
+
+func (*eventSink) Name() string { return "events" }
+func (k *eventSink) Emit(_ context.Context, ev types.AuditEvent) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.evs = append(k.evs, ev)
+	return nil
+}
+
+// sinkTee records each row and also hands it to fan, as wardynd's recorder chain hands a stored row to its sinks.
+type sinkTee struct {
+	*recRecorder
+	fan *sinks.Fanout
+}
+
+func (r sinkTee) Record(ctx context.Context, ev types.AuditEvent) error {
+	_ = r.recRecorder.Record(ctx, ev)
+	return r.fan.Emit(ctx, ev)
+}
+
+// A traced run created with a W3C traceparent: dispatch writes run.trace.start once, with no stored data, after the
+// run's masking manifest is complete, so the sinks, wired as wardynd wires them, give it the caller's traceparent and
+// the run span its link.
+func TestDispatch_TraceStartAfterTheManifest_PG(t *testing.T) {
+	const callerTrace, callerSpan = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+	tp := "00-" + callerTrace + "-" + callerSpan + "-01"
+	l, srv, probe, audit, run := maskedDispatch(t, maskOwner)
+	ctx := context.Background()
+	run.TraceID = tracectx.NewTraceID()
+	if _, err := l.pool.Exec(ctx, `UPDATE agent_runs SET correlation_id = $1, trace_id = $2 WHERE id = $3`, tp, run.TraceID, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	var lastCovered atomic.Bool
+	sink := &eventSink{}
+	fan := sinks.NewFanout(sink)
+	fan.EnrichRuns(func(ctx context.Context, id uuid.UUID) (string, bool, error) {
+		return store.RunCorrelationID(ctx, l.pool, id)
+	}, nil, func(id uuid.UUID) bool {
+		held := srv.cfg.MaskManifests.Held(id)
+		lastCovered.Store(held)
+		return held
+	})
+	srv.cfg.Audit = sinkTee{recRecorder: audit, fan: fan}
+	if err := srv.cfg.Secrets.For(maskOwner).Put(ctx, "deploy-token", []byte("dispatch-time-secret-value")); err != nil {
+		t.Fatal(err)
+	}
+	scope, _ := json.Marshal(map[string]string{"name": "DEPLOY_TOKEN", "secret_name": "deploy-token"})
+	dispatchOf(srv, run, types.RunPolicySpec{EligibleGrants: []types.GrantSpec{{Kind: types.GrantEnvSecret, Scope: scope}}})
+	if !probe.sawCreate {
+		t.Fatalf("the sandbox was never created; events: %s", auditDump(audit.snapshot(), run.ID))
+	}
+
+	var stored []types.AuditEvent
+	for _, ev := range audit.snapshot() {
+		if ev.Action == "run.trace.start" {
+			stored = append(stored, ev)
+		}
+	}
+	if len(stored) != 1 || string(stored[0].Data) != "{}" {
+		t.Fatalf("stored run.trace.start rows = %d (%s), want one with {}", len(stored), auditDump(audit.snapshot(), run.ID))
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	var sent *types.AuditEvent
+	for i := range sink.evs {
+		if sink.evs[i].Action == "run.trace.start" {
+			sent = &sink.evs[i]
+		}
+	}
+	if sent == nil {
+		t.Fatal("the sinks got no run.trace.start")
+	}
+	var data struct {
+		CorrelationID string `json:"correlation_id"`
+	}
+	_ = json.Unmarshal(sent.Data, &data)
+	gotTrace, gotSpan, ok := tracectx.Strict(data.CorrelationID)
+	if !ok || gotTrace != callerTrace || gotSpan != callerSpan {
+		t.Errorf("the sinks' run.trace.start carries %s (covered %v), want the caller's traceparent %s", sent.Data, lastCovered.Load(), tp)
 	}
 }
 

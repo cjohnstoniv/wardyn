@@ -4,8 +4,8 @@
 // Package javatrust gives a sandbox's JVMs this run's CA: Encode writes the CA certificates as a PKCS #12 file of
 // trusted-certificate entries (RFC 7292, encoding/asn1; no key, no MAC, no encryption), and the shell texts have the
 // sandbox user's own keytool merge the JDK's default trust store into it, check it, and publish it, and Wardyn's
-// shells point JAVA_TOOL_OPTIONS at it. A leaf package (standard library only) so the VM guest agents can import it
-// without internal/runner.
+// shells point JAVA_TOOL_OPTIONS at it, with the run's proxy beside it (ProxyOptions). A leaf package (standard library
+// only) so the VM guest agents can import it without internal/runner.
 package javatrust
 
 import (
@@ -14,6 +14,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -182,8 +183,46 @@ func Fingerprints(certs []*x509.Certificate) string {
 // anywhere, replaces Wardyn's whole with nothing of Wardyn's left paired to it.
 func Option(path string) string { return trustStoreProp + "=" + path }
 
+// proxyProps are the prefixes of the proxy properties ProxyOptions sets. Any of them in a user's options leaves all of
+// Wardyn's proxy properties out, the trust store still added.
+var proxyProps = []string{"-Dhttp.proxy", "-Dhttps.proxy", "-Dhttp.nonProxyHosts"}
+
+// ProxyOptions is the JVM proxy properties that send a JVM's HTTP and HTTPS through the run's proxy at proxyURL
+// (http://host:port, the port 3128 when left out), with loopback and the proxy left direct. A JVM ignores HTTPS_PROXY.
+// MAVEN_OPTS and GRADLE_OPTS carry the same string, and so does JAVA_TOOL_OPTIONS beside the trust store, which reaches
+// the JVMs Maven and Gradle fork. It is "" unless the host is letters, digits and . _ - and the port is digits: the
+// options are split on spaces, and ShExport parses the URL the same way.
+func ProxyOptions(proxyURL string) string {
+	s := strings.TrimSpace(proxyURL)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
+	s = strings.TrimRight(s, "/")
+	host, port := s, "3128"
+	if i := strings.LastIndex(s, ":"); i >= 0 {
+		host, port = s[:i], s[i+1:]
+	}
+	if !allIn(host, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-") || !allIn(port, "0123456789") {
+		return ""
+	}
+	return fmt.Sprintf("-Dhttp.proxyHost=%s -Dhttp.proxyPort=%s -Dhttps.proxyHost=%s -Dhttps.proxyPort=%s "+
+		"-Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy", host, port, host, port)
+}
+
+// allIn reports whether s is not empty and every byte of it is in set.
+func allIn(s, set string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !strings.ContainsRune(set, rune(s[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 // Merge is the guests' Go form of ShExport's rule, over the guest's effective env (env, then secretEnv, which wins).
-// It returns the JAVA_TOOL_OPTIONS value with Option(path) appended, and ok=true, or "", false when Wardyn must
+// It returns the JAVA_TOOL_OPTIONS value with Option(path) appended, then ProxyOptions of env's WARDYN_PROXY_URL
+// unless one of the three options names a proxy property, and ok=true, or "", false when Wardyn must
 // leave the env alone: any of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS comes from a secret (never read,
 // rewritten, logged or handed on), or any of the three in env names a trust store (-Djavax.net.ssl.trustStore
 // anywhere, which also covers ...Type, ...Password and ...Provider). The existing value is kept byte for byte.
@@ -199,11 +238,17 @@ func Merge(env, secretEnv map[string]string, path string) (value string, ok bool
 			return "", false
 		}
 	}
+	add := Option(path)
+	if proxy := ProxyOptions(env["WARDYN_PROXY_URL"]); proxy != "" && !slices.ContainsFunc(opts, func(k string) bool {
+		return slices.ContainsFunc(proxyProps, func(p string) bool { return strings.Contains(env[k], p) })
+	}) {
+		add += " " + proxy
+	}
 	cur := env["JAVA_TOOL_OPTIONS"]
 	if cur == "" {
-		return Option(path), true
+		return add, true
 	}
-	return cur + " " + Option(path), true
+	return cur + " " + add, true
 }
 
 // bq is a backtick, for command substitution in the shell texts below: they may hold neither "$(" nor "$$"
@@ -327,17 +372,36 @@ if [ -n "${jown:-}" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -d "$j" ]; then
 fi
 `
 
+// shProxy sets wardyn_jx to " " and ProxyOptions of WARDYN_PROXY_URL, parsed as ProxyOptions parses it, or to "" when
+// that is "" or one of the three options already names a proxy property (proxyProps).
+const shProxy = `        wardyn_jx=""
+        case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+        *-Dhttp.proxy*|*-Dhttps.proxy*|*-Dhttp.nonProxyHosts*) ;;
+        *)
+          wardyn_jp="${WARDYN_PROXY_URL:-}"; wardyn_jp="${wardyn_jp#https://}"; wardyn_jp="${wardyn_jp#http://}"
+          while [ "${wardyn_jp%/}" != "$wardyn_jp" ]; do wardyn_jp="${wardyn_jp%/}"; done
+          wardyn_jh="$wardyn_jp"; wardyn_jq=3128
+          case "$wardyn_jp" in *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";; esac
+          case "$wardyn_jh" in ""|*[!0-9A-Za-z._-]*) wardyn_jq="";; esac
+          case "$wardyn_jq" in
+          ""|*[!0-9]*) ;;
+          *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy";;
+          esac;;
+        esac
+`
+
 // ShExport is the exporter every Wardyn shell runs (runner.ExecJavaTrust, install_mitm_ca after its build, and
 // attach-bashrc.sh). It adds -Djavax.net.ssl.trustStore=<LinuxDir>/truststore.p12 to JAVA_TOOL_OPTIONS only when this
-// run's build for this start reported ok, and leaves everything alone when JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or
-// _JAVA_OPTIONS already names a trust store (Merge's rule). When the runner advertises an idle builder
-// (WARDYN_JAVA_IDLE=script, or agent-run with an image whose agent-run and lib build), it first waits, bounded at 15 s
-// from its own start, for the state to be final for this start: no $j, no lock, no state and pending all mean not yet.
-// It reads only a verified $j (not a link, a directory this user owns or the k8s volume), and never names a link at
-// state or truststore.p12. Every read of the state is a regular file, at most the longest record this start can write
-// (the identity and bundle it holds plus 16 bytes), and under timeout (else a non-blocking dd) for at most 2 s and what
-// is left of the same 15 s. With no bounded reader, a longer record, a reader that fails or times out, no time left, or
-// no way to tell the time (date unusable, or the clock gone backwards) it reads nothing, so the state counts as not ready. The notice names no option value.
+// run's build for this start reported ok, with the run's proxy beside it (shProxy), and leaves everything alone when
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS already names a trust store (Merge's rule). When the runner
+// advertises an idle builder (WARDYN_JAVA_IDLE=script, or agent-run with an image whose agent-run and lib build), it
+// first waits, bounded at 15 s from its own start, for the state to be final for this start: no $j, no lock, no state
+// and pending all mean not yet. It reads only a verified $j (not a link, a directory this user owns or the k8s volume),
+// and never names a link at state or truststore.p12. Every read of the state is a regular file, at most the longest
+// record this start can write (the identity and bundle it holds plus 16 bytes), and under timeout (else a non-blocking
+// dd) for at most 2 s and what is left of the same 15 s. With no bounded reader, a longer record, a reader that fails
+// or times out, no time left, or no way to tell the time (date unusable, or the clock gone backwards) it reads nothing,
+// so the state counts as not ready. The notice names no option value.
 const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
   case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
   *-Djavax.net.ssl.trustStore*) ;;
@@ -394,7 +458,7 @@ const ShExport = `if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOS
     case "$wardyn_js" in
     "ok $wardyn_jid $WARDYN_MITM_CA_P12")
       if [ -f /tmp/wardyn-java/truststore.p12 ] && [ ! -L /tmp/wardyn-java/truststore.p12 ] && [ -r /tmp/wardyn-java/truststore.p12 ]; then
-        JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS
+` + shProxy + `        JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12$wardyn_jx"; export JAVA_TOOL_OPTIONS
       elif [ -n "$wardyn_jb" ]; then
         echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
       fi;;
