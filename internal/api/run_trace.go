@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -126,4 +127,45 @@ func (s *Server) runSpoolCalls(run types.AgentRun) bool {
 // spoolCallsByCaps is runSpoolCalls for a runner's last caps.
 func spoolCallsByCaps(caps runnerwire.Caps, connected bool) bool {
 	return connected && caps.SpoolVersion >= 2
+}
+
+// runnerTraceRefusal is why run's runner cannot carry its trace (remote.CheckProxySettings's refusal), nil when it can
+// or is not known: an untraced run, a run on this server, a runner not connected here, or one whose caps name trace.
+func (s *Server) runnerTraceRefusal(run types.AgentRun) *remote.ProxySettingError {
+	if run.TraceID == "" || run.RunnerID == nil {
+		return nil
+	}
+	caps, connected := s.runnerLastCaps(*run.RunnerID)
+	if !connected || slices.Contains(caps.ProxySettings, runnerwire.ProxySettingTrace) {
+		return nil
+	}
+	return remote.NewProxySettingError(caps, runnerwire.ProxySettingTrace)
+}
+
+// traceDropWarning is the create response's note for a traced run its runner will start without call tracing.
+func (s *Server) traceDropWarning(run types.AgentRun) []string {
+	if e := s.runnerTraceRefusal(run); e != nil {
+		return []string{"This run starts without call tracing, because " + e.Error() + "."}
+	}
+	return nil
+}
+
+// dispatchTraceID is the trace id run's dispatch carries: run.TraceID, or "" when its connected runner cannot carry it
+// (runnerTraceRefusal). Tracing is observability, not a control, so such a run starts without call tracing rather than
+// failing: its proxy and sandbox get no trace context, its stored config has none for a revive or move to carry, and a
+// run.trace.drop row, a span in its trace, names the cause. The row keeps its trace id (agent_runs.trace_id is written
+// at insert only), so Wardyn's own rows still make the trace. A runner not connected here keeps the trace, and its
+// create judges the caps it is sent on.
+func (s *Server) dispatchTraceID(ctx context.Context, run types.AgentRun) string {
+	e := s.runnerTraceRefusal(run)
+	if e == nil {
+		return run.TraceID
+	}
+	cause := "runner_version"
+	if e.ProxyImage {
+		cause = "proxy_image"
+	}
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.drop", run.ID.String(), "success",
+		mustJSON(map[string]any{"cause": cause, "note": e.Error()})))
+	return ""
 }

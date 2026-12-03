@@ -6,13 +6,13 @@ package api
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/domainmatch"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/version"
 )
 
 // The Azure CLI sign-in of an Azure DevOps Services run: `az` signed in to one tenant-level account in the
@@ -90,23 +90,14 @@ func loginDoorWithheld(w withholding) bool {
 
 // adoCLIDoorLoads reports whether the proxy the run starts next is positively known to load
 // ado_grant.cli_tenant_id: on a runner, its connected caps name the setting (the runner judges its own image,
-// and its driver re-checks the one it starts); here, this server's configured image does (proxyImageLoads).
+// and its driver re-checks the one it starts); here, this server's configured image does (runner.ProxyImageLoads).
 // connected is false only for a runner whose caps are not in hand.
 func (s *Server) adoCLIDoorLoads(run types.AgentRun) (loads, connected bool) {
 	if run.RunnerID != nil {
 		caps, connected := s.runnerLastCaps(*run.RunnerID)
 		return connected && slices.Contains(caps.ProxySettings, runnerwire.ProxySettingADOCLITenant), connected
 	}
-	return proxyImageLoads(s.cfg.ProxyImage, adoAzureCLIRelease), true
-}
-
-// proxyImageLoads reports whether image is positively known to load a proxy key first shipped in floor: exactly the
-// release repository, a release tag no older than floor, and no digest, the rule a runner judges its own image by
-// (cmd/wardyn-runnerd traceProxyImage). A mirror, a custom repository, a digest pin and an untagged or development
-// image are no evidence, whatever they hold, and read as not loading it.
-func proxyImageLoads(image, floor string) bool {
-	tag, ok := strings.CutPrefix(image, runner.ReleaseProxyRepo+":")
-	return ok && runner.ReleaseVersion.MatchString(tag) && !releaseBefore(tag, floor)
+	return runner.ProxyImageLoads(version.String(), s.cfg.ProxyImage, adoAzureCLIRelease), true
 }
 
 // adoLaneViaOrg reports whether a local run's Azure DevOps lane grant is delivered via_org, or whether that cannot

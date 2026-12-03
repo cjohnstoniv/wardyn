@@ -357,6 +357,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// repoSourceWarnings.
 	warnings = append(warnings, s.repoSourceWarnings(ctx, runID, spec, req)...)
 	warnings = append(warnings, f.fitWarnings...)
+	warnings = append(warnings, s.traceDropWarning(created)...) // its runner will start it without call tracing (dispatchTraceID)
 	// The end as stored: the insert decides it again on the database's clock (store stampRunTimes).
 	warnings = append(append(warnings, f.end.warnings(created)...), serviceCreateWarnings(run)...)
 
