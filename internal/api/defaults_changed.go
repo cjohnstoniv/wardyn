@@ -48,6 +48,9 @@ type upgradeEstate struct {
 	CustomComponentOpen bool
 	// K8sExecutor: the server's own executor is Kubernetes.
 	K8sExecutor bool
+	// K8sRunners counts claimed self-hosted runners that report a Kubernetes substrate (runnerwire.Caps.EndsUnkept) to
+	// this process; a runner that has not connected here reports none, so it is not counted.
+	K8sRunners int
 	// K8sRunService: the server's own Kubernetes executor gives each run a Service (WARDYN_K8S_RUN_SERVICE).
 	K8sRunService bool
 	// IdentityNarrowingEnforced: WARDYN_IDENTITY_NARROWING is enforce.
@@ -298,7 +301,7 @@ var defaultChanges = []defaultChange{
 			"gets an output gap after it, because the server reads the runner's current capability.",
 		Old: "Use agent images from this release, and rebuild registered pre-wrapped images on its agent-base; no setting restores the old source.",
 		Applies: func(e upgradeEstate) bool {
-			return e.K8sExecutor && e.RecordingStoreOn
+			return (e.K8sExecutor || e.K8sRunners > 0) && e.RecordingStoreOn
 		},
 	},
 }
@@ -483,6 +486,9 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 				continue
 			}
 			e.ClaimedRunners++
+			if caps, ok := s.runnerLastCaps(r.ID); ok && caps.EndsUnkept {
+				e.K8sRunners++
+			}
 			if r.OwnerKind != types.RunnerOwnerOrg {
 				e.ClaimedPersonal++
 			}
