@@ -6,11 +6,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,12 +30,15 @@ var _ store.RunAgentConfigStatusStore = (*agentConfigStatusStore)(nil)
 
 // agentConfigStatusStore is the agent-config-status surface over maps, with Postgres's write-once settle. The
 // embedded Store is nil on purpose: a pass that called any other store method would panic and fail its test.
+// longEnded marks a run that ended more than the settle bound ago; markFail fails the next marks.
 type agentConfigStatusStore struct {
 	store.Store
-	mu    sync.Mutex
-	runs  map[uuid.UUID]types.AgentRun
-	ended map[uuid.UUID]bool
-	rows  map[uuid.UUID]*agentConfigRow
+	mu        sync.Mutex
+	runs      map[uuid.UUID]types.AgentRun
+	ended     map[uuid.UUID]bool
+	longEnded map[uuid.UUID]bool
+	rows      map[uuid.UUID]*agentConfigRow
+	markFail  int
 }
 
 type agentConfigRow struct {
@@ -41,6 +46,7 @@ type agentConfigRow struct {
 	requested []string
 	drives    json.RawMessage
 	lastRead  string
+	settledAt time.Time
 	audited   bool
 }
 
@@ -69,7 +75,8 @@ func (s *agentConfigStatusStore) ListAgentConfigStatusRuns(context.Context) ([]s
 func (s *agentConfigStatusStore) NoteAgentConfigRead(_ context.Context, id uuid.UUID, lastRead string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if row, ok := s.rows[id]; ok && row.state == store.AgentConfigStateRequested {
+	if row, ok := s.rows[id]; ok && row.state == store.AgentConfigStateRequested &&
+		(lastRead != store.AgentConfigReadUnreachable || row.lastRead != store.AgentConfigReadMissing && row.lastRead != store.AgentConfigReadInvalid) {
 		row.lastRead = lastRead
 	}
 	return nil
@@ -85,25 +92,25 @@ func (s *agentConfigStatusStore) GetAgentConfigStatus(_ context.Context, id uuid
 	return store.AgentConfigStatus{State: row.state, Requested: row.requested, Drives: row.drives, LastRead: row.lastRead}, nil
 }
 
-func (s *agentConfigStatusStore) SettleAgentConfigStatus(_ context.Context, id uuid.UUID, state string, drives json.RawMessage) ([]string, bool, error) {
+func (s *agentConfigStatusStore) SettleAgentConfigStatus(_ context.Context, id uuid.UUID, state string, drives json.RawMessage) ([]string, time.Time, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	row, ok := s.rows[id]
 	if !ok || row.state != store.AgentConfigStateRequested {
-		return nil, false, nil
+		return nil, time.Time{}, false, nil
 	}
-	row.state, row.drives = state, drives
-	return row.requested, true, nil
+	row.state, row.drives, row.settledAt = state, drives, time.Now().UTC().Truncate(time.Microsecond)
+	return row.requested, row.settledAt, true, nil
 }
 
-func (s *agentConfigStatusStore) SettleEndedAgentConfigStatus(context.Context) ([]store.EndedAgentConfig, error) {
+func (s *agentConfigStatusStore) SettleEndedAgentConfigStatus(_ context.Context, read []uuid.UUID, _ time.Duration) ([]store.EndedAgentConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []store.EndedAgentConfig
 	for id, row := range s.rows {
-		if s.ended[id] && row.state == store.AgentConfigStateRequested {
-			row.state, row.drives = store.AgentConfigStateNotReported, json.RawMessage(`[]`)
-			out = append(out, store.EndedAgentConfig{RunID: id, Requested: row.requested, LastRead: row.lastRead})
+		if s.ended[id] && row.state == store.AgentConfigStateRequested && (slices.Contains(read, id) || s.runs[id].SandboxRef == "" || s.longEnded[id]) {
+			row.state, row.drives, row.settledAt = store.AgentConfigStateNotReported, json.RawMessage(`[]`), time.Now().UTC().Truncate(time.Microsecond)
+			out = append(out, store.EndedAgentConfig{RunID: id, Requested: row.requested, LastRead: row.lastRead, SettledAt: row.settledAt})
 		}
 	}
 	return out, nil
@@ -125,6 +132,10 @@ func (s *agentConfigStatusStore) ListEndedAgentConfigStatusRuns(_ context.Contex
 func (s *agentConfigStatusStore) MarkAgentConfigAudited(_ context.Context, id uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.markFail > 0 {
+		s.markFail--
+		return errors.New("store down")
+	}
 	if row, ok := s.rows[id]; ok && row.state != store.AgentConfigStateRequested {
 		row.audited = true
 	}
@@ -138,7 +149,7 @@ func (s *agentConfigStatusStore) ListUnauditedAgentConfigStatus(_ context.Contex
 	var out []store.UnauditedAgentConfig
 	for id, row := range s.rows {
 		if row.state != store.AgentConfigStateRequested && !row.audited && len(out) < limit {
-			out = append(out, store.UnauditedAgentConfig{RunID: id, State: row.state, Requested: row.requested, Drives: row.drives, LastRead: row.lastRead})
+			out = append(out, store.UnauditedAgentConfig{RunID: id, State: row.state, Requested: row.requested, Drives: row.drives, LastRead: row.lastRead, SettledAt: row.settledAt})
 		}
 	}
 	return out, nil
@@ -164,7 +175,7 @@ type agentConfigFixture struct {
 func newAgentConfigFixture(t *testing.T, answer func(ref string) (*runner.ExecSession, error)) *agentConfigFixture {
 	t.Helper()
 	f := &agentConfigFixture{now: time.Now().UTC().Truncate(time.Second)}
-	f.st = &agentConfigStatusStore{runs: map[uuid.UUID]types.AgentRun{}, ended: map[uuid.UUID]bool{}, rows: map[uuid.UUID]*agentConfigRow{}}
+	f.st = &agentConfigStatusStore{runs: map[uuid.UUID]types.AgentRun{}, ended: map[uuid.UUID]bool{}, longEnded: map[uuid.UUID]bool{}, rows: map[uuid.UUID]*agentConfigRow{}}
 	f.rn = &serviceStateRunner{fakeRunner: &fakeRunner{}, answer: answer}
 	f.h = newHarness(t)
 	cfg := baseTestConfig(f.h, f.st)
@@ -240,7 +251,7 @@ func agentConfigDriveText(path, outcome, reason string, installed int) string {
 		r = fmt.Sprintf(`"reason":%q,`, reason)
 	}
 	skipped := 1
-	if outcome == agentconfig.OutcomeNone {
+	if outcome == agentconfig.OutcomeNone || outcome == agentconfig.OutcomeRefused {
 		skipped = 0
 	}
 	return fmt.Sprintf(`{"path":%q,"outcome":%q,%s"installed":%d,"kept":0,"skipped":%d,"failed":0}`, path, outcome, r, installed, skipped)
@@ -285,13 +296,16 @@ func TestDecodeAgentConfigState_Strict(t *testing.T) {
 		"partial after an install": {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomePartial, 1, 0, 0, 0)), true},
 		"partial with a failure":   {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomePartial, 0, 0, 2, 1)), true},
 		"partial with neither":     {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomePartial, 0, 1, 1, 0)), false},
-		"refused after skips":      {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeRefused, 0, 0, 3, 0)), true},
+		"refused after skips":      {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeRefused, 0, 0, 3, 0)), false},
+		"refused, kept":            {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeRefused, 0, 1, 0, 0)), false},
+		"refused, failed":          {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeRefused, 0, 0, 0, 1)), false},
 		"refused with an install":  {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeRefused, 1, 0, 0, 0)), false},
 		// The installer refuses a drive whose every entry has a name it cannot read, counting each one failed.
-		"refused, every name unreadable": {agentConfigFileText("ctr-d", ok, `{"path":"/home/agent/drives/team","outcome":"refused","reason":"unreadable","installed":0,"kept":0,"skipped":0,"failed":3}`), true},
-		"none":                           {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 0, 0, 0, 0)), true},
-		"none with an install":           {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 1, 0, 0, 0)), false},
-		"none with a skipped entry":      {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 0, 0, 1, 0)), false},
+		"refused, every name unreadable":  {agentConfigFileText("ctr-d", ok, `{"path":"/home/agent/drives/team","outcome":"refused","reason":"unreadable","installed":0,"kept":0,"skipped":0,"failed":3}`), true},
+		"refused, unreadable after skips": {agentConfigFileText("ctr-d", ok, `{"path":"/home/agent/drives/team","outcome":"refused","reason":"unreadable","installed":0,"kept":1,"skipped":2,"failed":3}`), true},
+		"none":                            {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 0, 0, 0, 0)), true},
+		"none with an install":            {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 1, 0, 0, 0)), false},
+		"none with a skipped entry":       {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 0, 0, 1, 0)), false},
 	}
 	for name, c := range cases {
 		_, err := decodeAgentConfigState([]byte(c.text), agentConfigRunID("ctr-d"), asked)
@@ -515,6 +529,103 @@ func TestAgentConfigStatus_AuditReplayedAfterAFailure(t *testing.T) {
 	}
 }
 
+// dedupAgentConfigAudit keeps one row per event id and time, as the audit table does for an event written as a
+// replay (store.WithAuditReplay), and keeps every write in writes.
+type dedupAgentConfigAudit struct {
+	mu     sync.Mutex
+	seen   map[string]bool
+	writes []types.AuditEvent
+	next   interface {
+		Record(context.Context, types.AuditEvent) error
+	}
+}
+
+func (a *dedupAgentConfigAudit) Record(ctx context.Context, ev types.AuditEvent) error {
+	a.mu.Lock()
+	a.writes = append(a.writes, ev)
+	k := ev.ID.String() + "@" + ev.Time.Format(time.RFC3339Nano)
+	dup := a.seen[k]
+	a.seen[k] = true
+	a.mu.Unlock()
+	if dup {
+		return nil
+	}
+	return a.next.Record(ctx, ev)
+}
+
+// A settle whose audit row lands but whose mark fails is written again by the replay under the same event id and
+// time (the settle's stored time), which the audit table refuses as a second row: the run keeps one row.
+func TestAgentConfigStatus_ReplayAfterAFailedMarkIsOneRow(t *testing.T) {
+	file := agentConfigFileText("ctr-m", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 1))
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane(file, 0)(runner.ExecSpec{}) })
+	run := f.addRun(t, "ctr-m", time.Minute, "", "/home/agent/drive")
+	rec := &dedupAgentConfigAudit{seen: map[string]bool{}, next: f.h.audit}
+	f.srv.cfg.Audit = rec
+	f.st.markFail = 1
+	f.sweep(t)
+	if n := len(f.loads(run.ID)); n != 1 || f.st.rows[run.ID].audited {
+		t.Fatalf("rows %d, audited %v; want the row written and the mark failed", n, f.st.rows[run.ID].audited)
+	}
+	f.sweep(t)
+	if len(rec.writes) != 2 {
+		t.Fatalf("writes %d, want 2: the first and the replay", len(rec.writes))
+	}
+	first, again, at := rec.writes[0], rec.writes[1], f.st.rows[run.ID].settledAt
+	if first.ID != agentConfigLoadEventID(run.ID) || again.ID != first.ID || !first.Time.Equal(at) || !again.Time.Equal(at) {
+		t.Errorf("writes %s@%s and %s@%s, want both the run's event id at the settle's time %s", first.ID, first.Time, again.ID, again.Time, at)
+	}
+	if n := len(f.loads(run.ID)); n != 1 || !f.st.rows[run.ID].audited {
+		t.Errorf("rows %d, audited %v; want one row, marked", n, f.st.rows[run.ID].audited)
+	}
+	f.sweep(t)
+	if len(rec.writes) != 2 {
+		t.Errorf("writes %d after a third pass, want 2: a marked row is not written again", len(rec.writes))
+	}
+}
+
+// An ended run this replica may not read (its runner's session is held elsewhere) stays requested for the replica
+// that may; once it ended longer than agentConfigEndedSettle ago, any replica settles it not_reported.
+func TestAgentConfigStatus_EndedRunReadElsewhere(t *testing.T) {
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane("", 1)(runner.ExecSpec{}) })
+	f.srv.cfg.RunnerOnline = func(uuid.UUID) bool { return false }
+	run := f.addRun(t, "ctr-x", time.Minute, "", "/home/agent/drive")
+	rid := uuid.New()
+	run.RunnerID = &rid
+	f.st.runs[run.ID] = run
+	f.st.ended[run.ID] = true
+	f.sweep(t)
+	if n := len(f.loads(run.ID)); n != 0 || f.st.state(run.ID) != store.AgentConfigStateRequested || len(f.rn.execs) != 0 {
+		t.Fatalf("rows %d, state %q, reads %d; want none, still requested, none", n, f.st.state(run.ID), len(f.rn.execs))
+	}
+	f.st.longEnded[run.ID] = true
+	f.sweep(t)
+	if ev, d := f.onlyLoad(t, run.ID); ev.Outcome != "failure" || d.State != store.AgentConfigStateNotReported || d.Reason != agentConfigNotRead {
+		t.Errorf("row %s %+v, want not_reported not_read", ev.Outcome, d)
+	}
+}
+
+// An end read that gets no answer keeps the reason an earlier read found.
+func TestAgentConfigStatus_UnreachableEndReadKeepsTheReason(t *testing.T) {
+	var down atomic.Bool
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) {
+		if down.Load() {
+			return nil, errors.New("no answer")
+		}
+		return textPane("", 1)(runner.ExecSpec{})
+	})
+	run := f.addRun(t, "ctr-u", time.Minute, "", "/home/agent/drive")
+	f.sweep(t)
+	down.Store(true)
+	f.st.ended[run.ID] = true
+	f.sweep(t)
+	if len(f.rn.execs) != 2 {
+		t.Errorf("reads: %d, want 2: one while running, one at the end", len(f.rn.execs))
+	}
+	if _, d := f.onlyLoad(t, run.ID); d.State != store.AgentConfigStateNotReported || d.Reason != store.AgentConfigReadMissing {
+		t.Errorf("row %+v, want not_reported missing", d)
+	}
+}
+
 // A macOS VM run reads the guest's file, and its paths are the guest's: asked for, in the file and on the row.
 func TestAgentConfigStatus_MacOSReadsGuestPath(t *testing.T) {
 	file := agentConfigFileText("vm-1", agentConfigDriveText("/Users/agent/drive", agentconfig.OutcomeLoaded, "", 1))
@@ -564,7 +675,7 @@ func TestRunAgentConfigLoad_States(t *testing.T) {
 	want := []client.RunAgentConfigLoad{
 		{Path: "/home/agent/drive", State: "loaded", Installed: 4, Skipped: 1},
 		{Path: "/home/agent/drives/team", State: "none"},
-		{Path: "/home/agent/drives/old", State: "refused", Reason: "link", Skipped: 1},
+		{Path: "/home/agent/drives/old", State: "refused", Reason: "link"},
 	}
 	if got := f.srv.runAgentConfigLoad(ctx, run.ID); !slices.Equal(got, want) {
 		t.Errorf("after the report: %+v, want %+v", got, want)
@@ -596,11 +707,11 @@ func (s agentConfigRunStore) NoteAgentConfigRead(ctx context.Context, id uuid.UU
 func (s agentConfigRunStore) GetAgentConfigStatus(ctx context.Context, id uuid.UUID) (store.AgentConfigStatus, error) {
 	return s.ac.GetAgentConfigStatus(ctx, id)
 }
-func (s agentConfigRunStore) SettleAgentConfigStatus(ctx context.Context, id uuid.UUID, state string, d json.RawMessage) ([]string, bool, error) {
+func (s agentConfigRunStore) SettleAgentConfigStatus(ctx context.Context, id uuid.UUID, state string, d json.RawMessage) ([]string, time.Time, bool, error) {
 	return s.ac.SettleAgentConfigStatus(ctx, id, state, d)
 }
-func (s agentConfigRunStore) SettleEndedAgentConfigStatus(ctx context.Context) ([]store.EndedAgentConfig, error) {
-	return s.ac.SettleEndedAgentConfigStatus(ctx)
+func (s agentConfigRunStore) SettleEndedAgentConfigStatus(ctx context.Context, read []uuid.UUID, after time.Duration) ([]store.EndedAgentConfig, error) {
+	return s.ac.SettleEndedAgentConfigStatus(ctx, read, after)
 }
 func (s agentConfigRunStore) ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]store.AgentConfigStatusRun, error) {
 	return s.ac.ListEndedAgentConfigStatusRuns(ctx, limit)
@@ -626,7 +737,7 @@ func TestGetRunAgentConfigLoad(t *testing.T) {
 	st.putRun(plain)
 	srv.requestAgentConfigStatus(context.Background(), asked, "/home/agent/drive")
 	drives := mustJSON([]agentconfig.Drive{{Path: "/home/agent/drive", Outcome: agentconfig.OutcomePartial, Installed: 2, Failed: 1}})
-	if _, ok, _ := ac.SettleAgentConfigStatus(context.Background(), asked.ID, store.AgentConfigStateReported, drives); !ok {
+	if _, _, ok, _ := ac.SettleAgentConfigStatus(context.Background(), asked.ID, store.AgentConfigStateReported, drives); !ok {
 		t.Fatal("settle")
 	}
 	for _, tc := range []struct {

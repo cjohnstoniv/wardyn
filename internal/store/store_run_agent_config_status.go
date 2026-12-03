@@ -39,20 +39,23 @@ type AgentConfigStatusRun struct {
 }
 
 // EndedAgentConfig is a run whose requested row SettleEndedAgentConfigStatus settled: its run ended first. LastRead
-// is what the latest read found, ” when none was made.
+// is what the latest read found, ” when none was made; SettledAt is the settle's stored time (observed_at).
 type EndedAgentConfig struct {
 	RunID     uuid.UUID
 	Requested []string
 	LastRead  string
+	SettledAt time.Time
 }
 
-// UnauditedAgentConfig is a settled row whose run.agent_config.load is not yet recorded: what that row records.
+// UnauditedAgentConfig is a settled row whose run.agent_config.load is not yet recorded: what that row records,
+// and the settle's stored time, which is the event's time.
 type UnauditedAgentConfig struct {
 	RunID     uuid.UUID
 	State     string
 	Requested []string
 	Drives    json.RawMessage
 	LastRead  string
+	SettledAt time.Time
 }
 
 // AgentConfigStatus is a run's row as GET /runs/{id} reads it. Drives is the launcher's outcome per drive, a JSON
@@ -71,8 +74,8 @@ type RunAgentConfigStatusStore interface {
 	ListAgentConfigStatusRuns(ctx context.Context) ([]AgentConfigStatusRun, error)
 	NoteAgentConfigRead(ctx context.Context, runID uuid.UUID, lastRead string) error
 	GetAgentConfigStatus(ctx context.Context, runID uuid.UUID) (AgentConfigStatus, error)
-	SettleAgentConfigStatus(ctx context.Context, runID uuid.UUID, state string, drives json.RawMessage) ([]string, bool, error)
-	SettleEndedAgentConfigStatus(ctx context.Context) ([]EndedAgentConfig, error)
+	SettleAgentConfigStatus(ctx context.Context, runID uuid.UUID, state string, drives json.RawMessage) ([]string, time.Time, bool, error)
+	SettleEndedAgentConfigStatus(ctx context.Context, read []uuid.UUID, endedBefore time.Duration) ([]EndedAgentConfig, error)
 	ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]AgentConfigStatusRun, error)
 	MarkAgentConfigAudited(ctx context.Context, runID uuid.UUID) error
 	ListUnauditedAgentConfigStatus(ctx context.Context, settledBefore time.Duration, limit int) ([]UnauditedAgentConfig, error)
@@ -118,10 +121,12 @@ func (s PG) ListAgentConfigStatusRuns(ctx context.Context) ([]AgentConfigStatusR
 }
 
 // NoteAgentConfigRead keeps what the latest read of runID's file found, while its row is requested. It writes only
-// a change, so a run read every tick writes once per change.
+// a change, so a run read every tick writes once per change. An unreachable read never replaces a missing or invalid
+// one: that says more about the file than a read that got no answer.
 func (s PG) NoteAgentConfigRead(ctx context.Context, runID uuid.UUID, lastRead string) error {
 	if _, err := s.Pool.Exec(ctx, `UPDATE run_agent_config_status SET last_read = $2
-		WHERE run_id = $1 AND state = 'requested' AND last_read <> $2`, runID, lastRead); err != nil {
+		WHERE run_id = $1 AND state = 'requested' AND last_read <> $2
+		  AND NOT ($2 = 'unreachable' AND last_read IN ('missing', 'invalid'))`, runID, lastRead); err != nil {
 		return fmt.Errorf("store: note agent config read: %w", err)
 	}
 	return nil
@@ -146,39 +151,47 @@ func (s PG) GetAgentConfigStatus(ctx context.Context, runID uuid.UUID) (AgentCon
 	return st, nil
 }
 
-// SettleAgentConfigStatus writes runID's one outcome over its requested row and returns the paths it asked for.
-// ok is false when the row was already settled, or never requested, so the caller audits exactly once.
-func (s PG) SettleAgentConfigStatus(ctx context.Context, runID uuid.UUID, state string, drives json.RawMessage) ([]string, bool, error) {
+// SettleAgentConfigStatus writes runID's one outcome over its requested row and returns the paths it asked for and
+// the settle's stored time (observed_at), the time of the row's audit event. ok is false when the row was already
+// settled, or never requested, so the caller audits exactly once.
+func (s PG) SettleAgentConfigStatus(ctx context.Context, runID uuid.UUID, state string, drives json.RawMessage) ([]string, time.Time, bool, error) {
 	if len(drives) == 0 {
 		drives = json.RawMessage("[]")
 	}
 	var raw []byte
+	var at time.Time
 	err := s.Pool.QueryRow(ctx, `UPDATE run_agent_config_status SET state = $2, drives = $3, observed_at = now()
-		WHERE run_id = $1 AND state = 'requested' RETURNING requested`, runID, state, []byte(drives)).Scan(&raw)
+		WHERE run_id = $1 AND state = 'requested' RETURNING requested, observed_at`, runID, state, []byte(drives)).Scan(&raw, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, time.Time{}, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("store: settle agent config status: %w", err)
+		return nil, time.Time{}, false, fmt.Errorf("store: settle agent config status: %w", err)
 	}
 	var requested []string
 	if err := json.Unmarshal(raw, &requested); err != nil {
-		return nil, false, fmt.Errorf("store: settle agent config status: %w", err)
+		return nil, time.Time{}, false, fmt.Errorf("store: settle agent config status: %w", err)
 	}
-	return requested, true, nil
+	return requested, at, true, nil
 }
 
-// SettleEndedAgentConfigStatus marks not_reported every requested row whose run has ended, by the end time the run
-// list reads (runEndTimeR: ended_at, or lost_at for a run lost as ended), and returns each.
-func (s PG) SettleEndedAgentConfigStatus(ctx context.Context) ([]EndedAgentConfig, error) {
+// SettleEndedAgentConfigStatus marks not_reported the requested rows whose run has ended, by the end time the run
+// list reads (runEndTimeR: ended_at, or lost_at for a run lost as ended), and returns each. Only rows the caller may
+// settle: a run in read (its replica read it at its end, or tried), a run with no sandbox (no replica can read it),
+// or a run that ended more than endedBefore ago, which settles on any replica so no row stays requested for good.
+func (s PG) SettleEndedAgentConfigStatus(ctx context.Context, read []uuid.UUID, endedBefore time.Duration) ([]EndedAgentConfig, error) {
+	if read == nil {
+		read = []uuid.UUID{}
+	}
 	q := `UPDATE run_agent_config_status a SET state = 'not_reported', drives = '[]', observed_at = now()
 		FROM agent_runs r
 		WHERE a.run_id = r.id AND a.state = 'requested' AND (` + runEndTimeR + `) IS NOT NULL
-		RETURNING a.run_id, a.requested, a.last_read`
-	return collect(ctx, s.Pool, "settle", "ended agent config status", q, nil, func(row pgx.Row) (EndedAgentConfig, error) {
+		  AND (a.run_id = ANY($1) OR r.sandbox_ref = '' OR (` + runEndTimeR + `) < now() - make_interval(secs => $2))
+		RETURNING a.run_id, a.requested, a.last_read, a.observed_at`
+	return collect(ctx, s.Pool, "settle", "ended agent config status", q, []any{read, endedBefore.Seconds()}, func(row pgx.Row) (EndedAgentConfig, error) {
 		var e EndedAgentConfig
 		var raw []byte
-		if err := row.Scan(&e.RunID, &raw, &e.LastRead); err != nil {
+		if err := row.Scan(&e.RunID, &raw, &e.LastRead, &e.SettledAt); err != nil {
 			return EndedAgentConfig{}, err
 		}
 		return e, json.Unmarshal(raw, &e.Requested)
@@ -217,13 +230,13 @@ func (s PG) MarkAgentConfigAudited(ctx context.Context, runID uuid.UUID) error {
 // run.agent_config.load was never marked recorded: a settle whose audit failed, or whose process stopped between
 // the two. The age keeps a pass from recording again a row another pass is still recording.
 func (s PG) ListUnauditedAgentConfigStatus(ctx context.Context, settledBefore time.Duration, limit int) ([]UnauditedAgentConfig, error) {
-	q := `SELECT run_id, state, requested, drives, last_read FROM run_agent_config_status
+	q := `SELECT run_id, state, requested, drives, last_read, observed_at FROM run_agent_config_status
 		WHERE state <> 'requested' AND NOT audited AND observed_at < now() - make_interval(secs => $1)
 		ORDER BY observed_at, run_id LIMIT $2`
 	return collect(ctx, s.Pool, "list", "unaudited agent config status", q, []any{settledBefore.Seconds(), limit}, func(row pgx.Row) (UnauditedAgentConfig, error) {
 		var u UnauditedAgentConfig
 		var requested, drives []byte
-		if err := row.Scan(&u.RunID, &u.State, &requested, &drives, &u.LastRead); err != nil {
+		if err := row.Scan(&u.RunID, &u.State, &requested, &drives, &u.LastRead, &u.SettledAt); err != nil {
 			return UnauditedAgentConfig{}, err
 		}
 		u.Drives = drives
