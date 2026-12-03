@@ -130,6 +130,7 @@ func TestCopyExecLog(t *testing.T) {
 	marker := types.RecorderStdoutLine + "\n"
 	endLine := types.RecorderStdoutEndLine + "\n"
 	readErr := errors.New("connection reset")
+	diag := "wardyn-rec: recording delivery failed (non-fatal): x\n"
 	for _, tc := range []struct {
 		name     string
 		log      io.Reader
@@ -142,6 +143,12 @@ func TestCopyExecLog(t *testing.T) {
 		{"recorded with no output is complete", strings.NewReader(marker + endLine), true, "", nil},
 		{"the closing line follows an unfinished line", strings.NewReader(marker + "a" + endLine), true, "a", nil},
 		{"a closing line inside the output is output", strings.NewReader(marker + endLine + "a\n" + endLine), true, endLine + "a\n", nil},
+		{"recorder diagnostics after the closing line are dropped", strings.NewReader(marker + "out\n" + endLine + diag), true, "out\n", nil},
+		{"several diagnostics after the closing line are dropped", strings.NewReader(marker + "out\n" + endLine + diag + diag), true, "out\n", nil},
+		{"a diagnostic cut off after the closing line is dropped", strings.NewReader(marker + "out\n" + endLine + diag[:20]), true, "out\n", nil},
+		{"a line after the closing line that is not the recorder's keeps the closing line as output and is cut short", strings.NewReader(marker + "out\n" + endLine + "late\n"), true, "out\n" + endLine + "late\n", errRecorderCutShort},
+		{"a plain line after the diagnostics keeps them as output and is cut short", strings.NewReader(marker + "out\n" + endLine + diag + "late\n"), true, "out\n" + endLine + diag + "late\n", errRecorderCutShort},
+		{"diagnostics with no closing line are cut short", strings.NewReader(marker + "out\n" + diag), true, "out\n" + diag, errRecorderCutShort},
 		{"a partial closing line is output and cut short", strings.NewReader(marker + "a\nwardyn-rec: terminal"), true, "a\nwardyn-rec: terminal", errRecorderCutShort},
 		{"opened but never closed is cut short", strings.NewReader(marker + "a\n"), true, "a\n", errRecorderCutShort},
 		{"opened and nothing else is cut short", strings.NewReader(marker), true, "", errRecorderCutShort},
@@ -170,6 +177,49 @@ func TestCopyExecLog_ClosingLineSplitAcrossReads(t *testing.T) {
 	var out strings.Builder
 	if err := copyExecLog(&out, iotest.OneByteReader(strings.NewReader(log)), true); err != nil || out.String() != "ab\n" {
 		t.Fatalf("copyExecLog = %q, %v; want %q, nil", out.String(), err, "ab\n")
+	}
+}
+
+// Diagnostics after the closing line are dropped whatever the reads split, and a plain line after them is output, with the
+// log cut short.
+func TestCopyExecLog_DiagnosticsSplitAcrossReads(t *testing.T) {
+	diag := "wardyn-rec: recording delivery failed (non-fatal): x\n"
+	whole := types.RecorderStdoutLine + "\nout\n" + types.RecorderStdoutEndLine + "\n" + diag
+	for cut := len(types.RecorderStdoutLine) + 1; cut <= len(whole); cut++ {
+		for _, rd := range []io.Reader{
+			io.MultiReader(strings.NewReader(whole[:cut]), strings.NewReader(whole[cut:])),
+			iotest.OneByteReader(strings.NewReader(whole)),
+		} {
+			var out strings.Builder
+			if err := copyExecLog(&out, rd, true); err != nil || out.String() != "out\n" {
+				t.Fatalf("cut %d: copyExecLog = %q, %v; want %q, nil", cut, out.String(), err, "out\n")
+			}
+		}
+	}
+	var out strings.Builder
+	late := whole + "late\n"
+	if err := copyExecLog(&out, iotest.OneByteReader(strings.NewReader(late)), true); !errors.Is(err, errRecorderCutShort) || out.String() != late[len(types.RecorderStdoutLine)+1:] {
+		t.Fatalf("copyExecLog = %q, %v; want everything after the opening line, errRecorderCutShort", out.String(), err)
+	}
+}
+
+// A read error copies the bytes held back for a closing line that never came, so the capture keeps them; the closing line
+// and its diagnostics are not output even then.
+func TestCopyExecLog_ReadErrorFlushesTheHeldTail(t *testing.T) {
+	readErr := errors.New("connection reset")
+	marker := types.RecorderStdoutLine + "\n"
+	for _, tc := range []struct{ name, log, want string }{
+		{"a partial closing line", marker + "ab\nwardyn-rec: terminal outp", "ab\nwardyn-rec: terminal outp"},
+		{"one byte of one", marker + "ab\nw", "ab\nw"},
+		{"the closing line", marker + "ab\n" + types.RecorderStdoutEndLine + "\n", "ab\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			err := copyExecLog(&out, io.MultiReader(strings.NewReader(tc.log), &failingReader{readErr}), true)
+			if !errors.Is(err, readErr) || out.String() != tc.want {
+				t.Fatalf("copyExecLog = %q, %v; want %q, %v", out.String(), err, tc.want, readErr)
+			}
+		})
 	}
 }
 

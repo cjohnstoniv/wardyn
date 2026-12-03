@@ -115,10 +115,12 @@ const noStdoutWarning = "wardynd: exec output tail: the recorded exec's log did 
 
 // copyExecLog copies the agent exec container's log into w. A recorded exec's log opens with wardyn-rec's
 // types.RecorderStdoutLine and ends with types.RecorderStdoutEndLine, neither of which is output and both of which are
-// dropped. A recorded log that does not open with the first is not copied at all and is answered errRecorderNoStdout:
-// without the recorder's word that the bytes are the terminal's, they may be its diagnostics, so the capture is empty and
-// incomplete, as docs/operations/streaming-output.md says. A log that opened with it and ends without the second is
-// answered errRecorderCutShort, with what it held copied.
+// dropped; the recorder may follow the closing line with diagnostics of its own, lines that start with recorderLogPrefix,
+// which are dropped too and leave the copy complete. A recorded log that does not open with the first is not copied at
+// all and is answered errRecorderNoStdout: without the recorder's word that the bytes are the terminal's, they may be its
+// diagnostics, so the capture is empty and incomplete, as docs/operations/streaming-output.md says. A log that opened
+// with it and ends without the second is answered errRecorderCutShort, with what it held copied. A read error is
+// returned after the bytes held back at that point are copied, unless they are the closing line and its diagnostics.
 func copyExecLog(w io.Writer, log io.Reader, recorded bool) error {
 	if !recorded {
 		_, err := io.Copy(w, log)
@@ -132,49 +134,98 @@ func copyExecLog(w io.Writer, log io.Reader, recorded bool) error {
 	if err != nil || string(first) != types.RecorderStdoutLine+"\n" {
 		return errRecorderNoStdout
 	}
-	end := &endHolder{w: w, end: []byte(types.RecorderStdoutEndLine + "\n")}
+	end := &endHolder{w: w, end: []byte(types.RecorderStdoutEndLine + "\n"), prefix: []byte(recorderLogPrefix)}
 	if _, err := io.Copy(end, br); err != nil {
+		if _, ferr := end.release(); ferr != nil {
+			return ferr
+		}
 		return err
 	}
-	return end.finish()
+	closed, err := end.release()
+	if err != nil {
+		return err
+	}
+	if !closed {
+		return errRecorderCutShort
+	}
+	return nil
 }
 
-// endHolder passes what is written to w except a trailing types.RecorderStdoutEndLine: it holds back only the tail of a
-// write that could still become that line, so output is delayed by at most the few bytes that start it.
+// recorderLogPrefix starts every line wardyn-rec writes to its own stderr, and so to the log: the recorded output's first
+// and closing lines and its diagnostics.
+const recorderLogPrefix = "wardyn-rec: "
+
+// maxDiagnosticLine bounds one recorder diagnostic held back after the closing line; a longer line is output.
+const maxDiagnosticLine = 4 << 10
+
+// endHolder passes what is written to w except a trailing types.RecorderStdoutEndLine and the recorder's diagnostic lines
+// after it: it holds back only the tail of the stream that could still turn out to be that, so output is delayed by at
+// most the few bytes that start it (and a diagnostic line, which the recorder writes after the end of the output).
 type endHolder struct {
-	w    io.Writer
-	end  []byte
-	held []byte
+	w      io.Writer
+	end    []byte
+	prefix []byte
+	held   []byte
+}
+
+// closingTail reports whether b is a possible beginning of the closing line and its diagnostics, and whether it is the
+// whole of them: the closing line, then only complete or still-open lines that start with the recorder's prefix.
+func (h *endHolder) closingTail(b []byte) (possible, closed bool) {
+	if len(b) <= len(h.end) {
+		return bytes.HasPrefix(h.end, b), bytes.Equal(b, h.end)
+	}
+	if !bytes.HasPrefix(b, h.end) {
+		return false, false
+	}
+	for rest := b[len(h.end):]; len(rest) > 0; {
+		line, more := rest, []byte(nil)
+		if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
+			line, more = rest[:nl+1], rest[nl+1:]
+		}
+		if len(line) > maxDiagnosticLine || !bytes.HasPrefix(line, h.prefix) && !(more == nil && bytes.HasPrefix(h.prefix, line)) {
+			return false, false
+		}
+		rest = more
+	}
+	return true, true
 }
 
 func (h *endHolder) Write(p []byte) (int, error) {
 	buf := append(h.held, p...)
-	keep := 0
-	for k := min(len(h.end), len(buf)); k > 0; k-- {
-		if bytes.HasSuffix(buf, h.end[:k]) {
-			keep = k
+	keep := len(buf)
+	for i := 0; i < len(buf); {
+		j := bytes.IndexByte(buf[i:], h.end[0])
+		if j < 0 {
 			break
 		}
+		i += j
+		if possible, _ := h.closingTail(buf[i:]); possible {
+			keep = i
+			break
+		}
+		i++
 	}
-	if out := buf[:len(buf)-keep]; len(out) > 0 {
-		if _, err := h.w.Write(out); err != nil {
+	if keep > 0 {
+		if _, err := h.w.Write(buf[:keep]); err != nil {
 			return 0, err
 		}
 	}
-	h.held = append([]byte(nil), buf[len(buf)-keep:]...)
+	h.held = append([]byte(nil), buf[keep:]...)
 	return len(p), nil
 }
 
-// finish is nil when the copy ended with the closing line, which it drops; otherwise what it held back is output, and the
-// copy was cut short.
-func (h *endHolder) finish() error {
-	if bytes.Equal(h.held, h.end) {
-		return nil
+// release drops what it held back if that is the closing line and its diagnostics, and reports that the copy ended with
+// them; otherwise what it held is output, and it is written.
+func (h *endHolder) release() (closed bool, err error) {
+	held := h.held
+	h.held = nil
+	if _, closed := h.closingTail(held); closed && len(held) >= len(h.end) {
+		return true, nil
 	}
-	if len(h.held) > 0 {
-		if _, err := h.w.Write(h.held); err != nil {
-			return err
+	if len(held) > 0 {
+		if _, err := h.w.Write(held); err != nil {
+			return false, err
 		}
 	}
-	return errRecorderCutShort
+	return false, nil
 }
