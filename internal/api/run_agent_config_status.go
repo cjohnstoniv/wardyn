@@ -459,13 +459,16 @@ func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfig
 }
 
 // agentConfigTeardownRead bounds the read readAgentConfigBeforeTeardown makes.
-const agentConfigTeardownRead = 3 * time.Second
+const agentConfigTeardownRead = 2 * time.Second
 
 // readAgentConfigBeforeTeardown reads a run's state file once more just before finalizeRunEffects stops its sandbox,
 // so a run that wrote its file and ended before any pass read it is still reported: the stop clears the run's
 // sandbox ref, and the sweep then settles the row with what was read before. Only a row still requested is read,
 // within agentConfigTeardownRead (a third of what is left of ctx, if less), so a stuck runner cannot hold the stop.
-// What it finds is settled or noted as a pass's read is (readAgentConfigRun).
+// What it finds is settled or noted as a pass's read is (readAgentConfigRun). On Kubernetes the read is an exec into
+// the agent container, which cannot run once that container has exited, and the home is on no shared volume: there
+// the file is read only while the agent runs, and a run that ends before a read settles not_reported, reason
+// unreachable (or what an earlier read found).
 func (s *Server) readAgentConfigBeforeTeardown(ctx context.Context, runID uuid.UUID, ref string) {
 	st, ok := s.cfg.Store.(store.RunAgentConfigStatusStore)
 	if !ok || s.cfg.Runner == nil {
