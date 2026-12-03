@@ -146,6 +146,7 @@ func (a *AgentRun) Main(args []string) int {
 		a.say(err.Error())
 		return 1
 	}
+	a.layerAgentConfig(a.Env["HOME"], workdir)
 	if err := a.Chdir(workdir); err != nil {
 		a.say("the working folder " + workdir + ": " + err.Error())
 		return 1
@@ -189,12 +190,17 @@ func (a *AgentRun) prepareOnly() int {
 	if len(harnesses) == 0 {
 		harnesses = []string{""}
 	}
+	start := ""
 	for _, h := range harnesses {
-		if _, err := a.prepare(h); err != nil {
+		var err error
+		if start, err = a.prepare(h); err != nil {
 			a.say(err.Error())
 			return 1
 		}
 	}
+	// Once for the start, after every harness is prepared: each pass would replace the one state file, and a
+	// later pass finds the first one's entries in place, so the start's report would say none were installed.
+	a.layerAgentConfig(a.Env["HOME"], start)
 	return 0
 }
 
@@ -255,7 +261,8 @@ func (a *AgentRun) harness() (string, error) {
 }
 
 // prepare is the shared prep before the task: the harness's config, the files the control plane sent,
-// the work folders, git's broker routes and the run's clones. It returns the folder the task starts in.
+// the work folders, git's broker routes and the run's clones. It returns the folder the task starts in. The
+// caller takes the drives' agent config (layerAgentConfig) once, after the last prepare of the start.
 func (a *AgentRun) prepare(harness string) (string, error) {
 	home := a.Env["HOME"]
 	if !filepath.IsAbs(home) {
@@ -303,11 +310,7 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 	_ = a.git("", "config", "--global", "--add", "safe.directory", "*")
 	a.gitBrokerRoutes()
 	a.clones(workdir)
-	start, err := a.resolveWorkdir(workdir)
-	if err == nil {
-		a.layerAgentConfig(home, start)
-	}
-	return start, err
+	return a.resolveWorkdir(workdir)
 }
 
 func cmpOr(a, b string) string {

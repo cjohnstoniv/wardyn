@@ -16,9 +16,10 @@
 // Installing: a drive's entries are copied whole into a private stage under ~/.wardyn first, so validation is
 // all or nothing. Each entry is then renamed into its folder, never replacing anything there (RENAME_NOREPLACE
 // on Linux, RENAME_EXCL on macOS). The folders are opened from the home by handle and must be on the home's
-// filesystem. Installation is per entry: one that fails leaves those before it in place and is reported. Each
-// drive's outcome is said on stderr and written to ~/.wardyn/agent-config.json, which the server reads for the
-// run's run.agent_config.load audit row. A later start installs only what is still missing.
+// mount: another mount, even a bind mount of the home's own device, is refused. Installation is per entry: one
+// that fails leaves those before it in place and is reported. Each drive's outcome is said on stderr and
+// written to ~/.wardyn/agent-config.json, which the server reads for the run's run.agent_config.load audit row.
+// A later start installs only what is still missing.
 package agentconfig
 
 import (
