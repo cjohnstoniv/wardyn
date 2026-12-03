@@ -881,6 +881,31 @@ func TestLayerDriveRefusesAnUnreadableName(t *testing.T) {
 	}
 }
 
+// A CLAUDE.md or AGENTS.md that is a folder is not taken, and a later drive's plain file is installed in its place.
+func TestLayerMemoryFileMustBeAFile(t *testing.T) {
+	for _, rel := range []string{".claude/CLAUDE.md", ".codex/AGENTS.md"} {
+		t.Run(rel, func(t *testing.T) {
+			h := newHome(t)
+			d, team := filepath.Join(h, "drive"), filepath.Join(h, "shared", "team")
+			put(t, d+"/"+rel+"/x", "folder")
+			put(t, team+"/"+rel, "file")
+			st, out := run(t, Options{Home: h, Drives: d + "," + team})
+			if len(st.Drives) != 2 {
+				t.Fatalf("drives = %+v", st.Drives)
+			}
+			if got := st.Drives[0]; got.Outcome != OutcomeRefused || got.Reason != ReasonUnreadable || got.Failed != 1 || got.Installed != 0 {
+				t.Errorf("first drive = %+v, want the folder refused as unreadable\n%s", got, out)
+			}
+			if got := st.Drives[1]; got.Outcome != OutcomeLoaded || got.Installed != 1 {
+				t.Errorf("second drive = %+v, want its file installed\n%s", got, out)
+			}
+			if b := body(t, h+"/"+rel); b != "file" || !strings.Contains(out, "it is a folder, not a plain file") {
+				t.Errorf("~/%s = %q, want the second drive's file, with the folder's reason said\n%s", rel, b, out)
+			}
+		})
+	}
+}
+
 // A drive whose entries are an unreadable one and one already in place is partial, not loaded: the unreadable
 // entry is counted as not installed, never as already there.
 func TestLayerUnreadableBesideExistingIsPartial(t *testing.T) {

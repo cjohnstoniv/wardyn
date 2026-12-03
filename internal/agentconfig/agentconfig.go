@@ -238,7 +238,8 @@ type entry struct {
 	name   string
 	staged string
 	names  []string
-	// unreadable says why the entry cannot be taken (its front-matter name cannot be read); it is not installed.
+	// unreadable says why the entry cannot be taken (its front-matter name cannot be read, or a CLAUDE.md or
+	// AGENTS.md is a folder); it is not installed.
 	unreadable string
 }
 
@@ -285,7 +286,13 @@ func (w *walk) collect(root, stage int) ([]entry, error) {
 				break
 			}
 			e := entry{p: p, name: n, staged: fmt.Sprint(len(out))}
-			if err = w.copy(dir, n, p.from+"/"+n, stage, e.staged, 0); err == nil {
+			err = w.copy(dir, n, p.from+"/"+n, stage, e.staged, 0, p.shape == oneFile)
+			if errors.Is(err, errNotFile) {
+				e.unreadable, err = "it is a folder, not a plain file", nil
+				out = append(out, e)
+				continue
+			}
+			if err == nil {
 				var bad bool
 				if e.names, bad, err = nm.of(stage, e.staged, n, p.shape); err == nil {
 					if bad {
@@ -311,8 +318,13 @@ func folderErr(rel string, err error) error {
 	return refused(ReasonUnreadable, "%q cannot be opened: %v", rel, err)
 }
 
-// copy copies the drive entry name in the folder src, rel from the drive, into the stage folder dst as as.
-func (w *walk) copy(src int, name, rel string, dst int, as string, depth int) error {
+// errNotFile is copy's answer when a plain file was asked for and a folder found.
+var errNotFile = errors.New("a folder, not a plain file")
+
+// copy copies the drive entry name in the folder src, rel from the drive, into the stage folder dst as as. file
+// asks for a plain file (CLAUDE.md, AGENTS.md): a folder is not copied and gives errNotFile, decided by the same
+// look the copy is held to.
+func (w *walk) copy(src int, name, rel string, dst int, as string, depth int, file bool) error {
 	if err := w.count(); err != nil {
 		return err
 	}
@@ -325,6 +337,9 @@ func (w *walk) copy(src int, name, rel string, dst int, as string, depth int) er
 	case unix.S_IFREG:
 		return w.copyFile(src, name, rel, dst, as, &st)
 	case unix.S_IFDIR:
+		if file {
+			return errNotFile
+		}
 	default:
 		return refused(ReasonLink, "%q is a link or something else that is not a plain file or folder", rel)
 	}
@@ -352,7 +367,7 @@ func (w *walk) copy(src int, name, rel string, dst int, as string, depth int) er
 		if err != nil {
 			break
 		}
-		err = w.copy(sfd, n, rel+"/"+n, dfd, n, depth+1)
+		err = w.copy(sfd, n, rel+"/"+n, dfd, n, depth+1, false)
 	}
 	return err
 }
