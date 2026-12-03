@@ -30,7 +30,8 @@ const staleStage = time.Hour
 // frontMatterMax bounds the read of a staged skill's or agent's front matter for its name.
 const frontMatterMax = 64 << 10
 
-// inPlaceFrontMax bounds the same read for an entry already in place, whose name is guarded as far as it reads.
+// inPlaceFrontMax bounds the same read for an entry already in place. A block that runs past it is not read in full,
+// so the entry's names are unreadable, whatever names it showed before the bound.
 const inPlaceFrontMax = 1 << 20
 
 // home is the agent's home and ~/.wardyn, opened. Every other folder is opened from these by handle. roots maps
