@@ -504,12 +504,10 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// Every git_pat grant id of the run, which the proxy refuses at the
 			// raw mint relay (empty with the broker off).
 			BrokeredPATGrantIDs: brokeredPATIDs,
-			// The per-person Azure DevOps REST gate's grant (runs_dispatch_ado_inject.go).
-			// Nil for every run not on that lane, which leaves the gate off.
+			// The per-person Azure DevOps REST gate's grant (runs_dispatch_ado_inject.go): nil for every run not on that lane, which leaves the gate off.
 			ADOGrant:  ado.proxyGate(injections),
 			GitHubAPI: p.Components.GitHubAPI,
-			// The Azure CLI door's grant (runs_dispatch_cli_azure.go): nil without
-			// the row, and nil when a later phase withheld its credential.
+			// The Azure CLI door's grant (runs_dispatch_cli_azure.go): nil without the row, and nil when a later phase withheld its credential.
 			AzureARM: azureARM,
 			// The re-signed AWS lane's grant (runs_dispatch_aws_sigv4.go): nil while
 			// WARDYN_AWS_SIGV4_AT_PROXY is off and on every lane it does not re-sign.
