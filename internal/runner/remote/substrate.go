@@ -444,10 +444,36 @@ func (s *Substrate) offersClass(cs substrate.ClassSupport, class types.Confineme
 // ProxySettingError refuses a CreateSandbox whose spec sets a run proxy setting
 // the runner does not name in Caps.ProxySettings: an older runner would start
 // the run's proxy without it.
-type ProxySettingError struct{ Setting string }
+type ProxySettingError struct {
+	Setting string
+	// ProxyImage: the runner's release names Setting, and this runner withholds it because its proxy image is not
+	// provably a release image that loads the key (proxyImageGated), so upgrading wardyn-runnerd does not help.
+	ProxyImage bool
+}
 
 func (e *ProxySettingError) Error() string {
+	if e.ProxyImage {
+		// Only a released standalone or macOS wardyn-runnerd carries release digests, so the digest pin is offered for those alone.
+		return "this runner's proxy image cannot carry " + e.Setting + ": its wardyn-runnerd is current, but Wardyn cannot prove the image " +
+			"is the runner's release proxy image (name " + runner.ReleaseProxyRepo + " by tag, or, on a released standalone or macOS runner, " +
+			"a mirror's copy by the release digest)"
+	}
 	return "this runner's wardyn-runnerd is too old for " + e.Setting + "; upgrade it"
+}
+
+// proxyImageGated is each run proxy setting a runner names only while its proxy image provably loads the key
+// (runner.ProxyImageLoads, runner.RunInputsProxyImage), with the first release whose runner names it.
+var proxyImageGated = map[string]string{
+	runnerwire.ProxySettingRunInputs:    "0.11.0-rc.11",
+	runnerwire.ProxySettingTrace:        "0.11.0-rc.11",
+	runnerwire.ProxySettingADOCLITenant: "0.11.0-rc.12",
+}
+
+// NewProxySettingError is the refusal of setting on a runner whose caps c do not name it. A runner at or after the
+// release that introduced an image-gated setting, and that names other settings, withholds it for its proxy image.
+func NewProxySettingError(c runnerwire.Caps, setting string) *ProxySettingError {
+	first, gated := proxyImageGated[setting]
+	return &ProxySettingError{Setting: setting, ProxyImage: gated && len(c.ProxySettings) > 0 && runner.ReleaseAtLeast(c.Version, first)}
 }
 
 // CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not name, or a laptop
@@ -456,7 +482,7 @@ func (e *ProxySettingError) Error() string {
 func CheckProxySettings(c runnerwire.Caps, pc runner.ProxyConfig) error {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
 		if !slices.Contains(c.ProxySettings, setting) {
-			return &ProxySettingError{Setting: setting}
+			return NewProxySettingError(c, setting)
 		}
 	}
 	if !runnerwire.LocalModelRelayNeeded(pc) {

@@ -619,3 +619,42 @@ func TestCreateSandboxRefusesSendOnceOnARunnerWithoutIt(t *testing.T) {
 		t.Fatalf("the runner received mcp_approve_each %+v, want send once", m)
 	}
 }
+
+// TestProxySettingError_NamesTheProxyImage pins the refusal's cause: a runner whose release names an image-gated
+// setting, and that names other settings, withholds it for its proxy image; any other runner is too old.
+func TestProxySettingError_NamesTheProxyImage(t *testing.T) {
+	for _, c := range []struct {
+		setting, version string
+		none, image      bool
+	}{
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", image: true},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.11", image: true},
+		{setting: runnerwire.ProxySettingRunInputs, version: "0.11.0", image: true},
+		{setting: runnerwire.ProxySettingADOCLITenant, version: "0.11.0-rc.12", image: true},
+		{setting: runnerwire.ProxySettingADOCLITenant, version: "0.11.0-rc.11"},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.10"},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12+abc123"},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", none: true},
+		{setting: runnerwire.ProxySettingNoNetwork, version: "0.11.0-rc.12"},
+	} {
+		caps := runnerwire.Caps{Version: c.version}
+		if !c.none {
+			caps.ProxySettings = slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == c.setting })
+		}
+		var pc runner.ProxyConfig
+		if c.setting == runnerwire.ProxySettingADOCLITenant {
+			pc.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "t"}
+		} else {
+			proxySettingCases[c.setting](&pc)
+		}
+		var pe *remote.ProxySettingError
+		err := remote.CheckProxySettings(caps, pc)
+		if !errors.As(err, &pe) || pe.Setting != c.setting || pe.ProxyImage != c.image {
+			t.Errorf("%s at %s (no settings %v): %#v, want a ProxySettingError with ProxyImage %v", c.setting, c.version, c.none, err, c.image)
+			continue
+		}
+		if got := strings.Contains(err.Error(), "proxy image cannot carry "+c.setting); got != c.image || got == strings.Contains(err.Error(), "too old") {
+			t.Errorf("%s at %s: %q, want the proxy image named exactly when ProxyImage %v", c.setting, c.version, err, c.image)
+		}
+	}
+}

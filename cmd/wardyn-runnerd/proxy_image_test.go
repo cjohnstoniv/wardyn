@@ -193,6 +193,30 @@ func TestWarnPinnedProxyImageSkewAtStartup(t *testing.T) {
 	}
 }
 
+// A stamped runner whose proxy image proves no release warns once at startup, naming the digest pin; an unstamped one,
+// no image and a provable image stay silent.
+func TestWarnUnprovenProxyImage(t *testing.T) {
+	var buf strings.Builder
+	prev, oldVersion, oldDigests := slog.Default(), buildVersion, releaseDigests
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev); buildVersion, releaseDigests = oldVersion, oldDigests })
+	buildVersion = func() string { return "0.11.0-rc.12" }
+	idx := "sha256:" + strings.Repeat("1", 64)
+	releaseDigests = func() []string { return nil }
+	warnUnprovenProxyImage("registry.example/wardyn-proxy:0.11.0-rc.12")
+	releaseDigests = func() []string { return []string{idx} }
+	for _, image := range []string{"", releaseProxyRepo + ":0.11.0-rc.12", "registry.example/wardyn-proxy@" + idx} {
+		warnUnprovenProxyImage(image)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("an unstamped runner, no image or a provable image warned:\n%s", buf.String())
+	}
+	warnUnprovenProxyImage("registry.example:5000/wardyn-proxy:0.11.0-rc.12")
+	if want := "--proxy-image registry.example:5000/wardyn-proxy@" + idx; !strings.Contains(buf.String(), want) {
+		t.Fatalf("no warning naming %q:\n%s", want, buf.String())
+	}
+}
+
 // releaseTagCases is the same table of tags as in internal/runner/k8s/release_tag_test.go, which
 // checks that package's releaseTagRE on it: the two release patterns must agree on every row.
 var releaseTagCases = map[string]bool{
@@ -225,7 +249,7 @@ func TestReleaseVersionTable(t *testing.T) {
 }
 
 // run_inputs is offered on exactly this build's published proxy image: no mirror, no digest pin, no other tag, and
-// nothing on a build that has no published image.
+// nothing on a build that has no published image. This test binary carries no release digests; internal/runner's TestProxyImageRelease covers a stamped build.
 func TestRunInputsProxyImage_ExactCanonicalOnly(t *testing.T) {
 	old := buildVersion
 	t.Cleanup(func() { buildVersion = old })
@@ -250,7 +274,7 @@ func TestRunInputsProxyImage_ExactCanonicalOnly(t *testing.T) {
 }
 
 // trace is offered on a published release proxy image of this runner's own release or a later one: no mirror, no
-// digest pin, no custom repository, no older release, and nothing on a build that has no published image.
+// digest pin, no custom repository, no older release, and nothing on a build that has no published image. This test binary carries no release digests; internal/runner's TestProxyImageRelease covers a stamped build.
 func TestTraceProxyImage(t *testing.T) {
 	old := buildVersion
 	t.Cleanup(func() { buildVersion = old })
