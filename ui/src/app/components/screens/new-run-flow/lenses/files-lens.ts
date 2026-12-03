@@ -152,7 +152,7 @@ export const clearNothing = (intent: RunIntent): RunIntent => withKeys(intent, {
 export function liftLegacyDrive(intent: RunIntent, legacyId: string | undefined): RunIntent {
   if (!intent.drive) return intent;
   const entry: DriveAttachment | undefined = intent.drive.enabled && legacyId
-    ? { drive_id: legacyId, ...(intent.drive.read_only ? { read_only: true } : {}) } : undefined;
+    ? { drive_id: legacyId, ...(intent.drive.read_only ? { read_only: true } : {}), ...(intent.drive.agent_config ? { agent_config: true } : {}) } : undefined;
   const drives = [...(intent.drives ?? []).filter((d) => d.drive_id !== legacyId), ...(entry ? [entry] : [])];
   const f = intent.start_folder;
   const startsLegacy = f?.kind === "attachment" && f.attachment === START_FOLDER_DRIVE;
@@ -162,11 +162,19 @@ export function liftLegacyDrive(intent: RunIntent, legacyId: string | undefined)
   return withKeys(intent, { drive: undefined, drives: drives.length ? drives : undefined, start_folder });
 }
 
-/** Attaches one catalogue drive by id. Never touches the starting folder. */
-export function attachDrive(intent: RunIntent, driveId: string, legacyId: string | undefined, readOnly = false): RunIntent {
+/** One drive entry as the request holds it: the read-only narrowing and the agent config mark are each sent only when set. */
+const driveEntry = (driveId: string, readOnly: boolean, agentConfig: boolean): DriveAttachment =>
+  ({ drive_id: driveId, ...(readOnly ? { read_only: true } : {}), ...(agentConfig ? { agent_config: true } : {}) });
+
+/**
+ * Attaches one catalogue drive by id. Never touches the starting folder. Attaching a drive again keeps its agent
+ * config mark unless `agentConfig` says otherwise.
+ */
+export function attachDrive(intent: RunIntent, driveId: string, legacyId: string | undefined, readOnly = false, agentConfig?: boolean): RunIntent {
   const lifted = liftLegacyDrive(intent, legacyId);
   const rest = (lifted.drives ?? []).filter((d) => d.drive_id !== driveId);
-  return withKeys(lifted, { drives: [...rest, readOnly ? { drive_id: driveId, read_only: true } : { drive_id: driveId }], no_repositories_or_drives: undefined });
+  const marked = agentConfig ?? (lifted.drives ?? []).some((d) => d.drive_id === driveId && d.agent_config === true);
+  return withKeys(lifted, { drives: [...rest, driveEntry(driveId, readOnly, marked)], no_repositories_or_drives: undefined });
 }
 
 /** Detaches one drive; a start on it is cleared. */
@@ -181,7 +189,14 @@ export function detachDrive(intent: RunIntent, driveId: string, legacyId: string
 export function setDriveReadOnly(intent: RunIntent, driveId: string, readOnly: boolean, legacyId: string | undefined): RunIntent {
   const lifted = liftLegacyDrive(intent, legacyId);
   if (!lifted.drives?.some((d) => d.drive_id === driveId)) return lifted;
-  return withKeys(lifted, { drives: lifted.drives.map((d) => (d.drive_id === driveId ? (readOnly ? { drive_id: driveId, read_only: true } : { drive_id: driveId }) : d)) });
+  return withKeys(lifted, { drives: lifted.drives.map((d) => (d.drive_id === driveId ? driveEntry(driveId, readOnly, d.agent_config === true) : d)) });
+}
+
+/** Marks an attached drive to load its agent config when the run starts, or takes the mark off. Access is kept. */
+export function setDriveAgentConfig(intent: RunIntent, driveId: string, on: boolean, legacyId: string | undefined): RunIntent {
+  const lifted = liftLegacyDrive(intent, legacyId);
+  if (!lifted.drives?.some((d) => d.drive_id === driveId)) return lifted;
+  return withKeys(lifted, { drives: lifted.drives.map((d) => (d.drive_id === driveId ? driveEntry(driveId, d.read_only === true, on) : d)) });
 }
 
 /** The run starts in one attached drive. Never attaches it. */
