@@ -70,7 +70,7 @@ With the database down, nothing can be revoked in Wardyn: every revocation is a 
 
 | Case | What happens | Where |
 |---|---|---|
-| A run on the server's own Kubernetes, lost to a long outage, on a namespace whose NetworkPolicy check is not proven | Ended and torn down when Wardyn is back. On a proven namespace it is kept, and its owner can copy work out ([Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause)) | [`run_lost.go`](../../internal/api/run_lost.go) |
+| A run on the server's own Kubernetes, lost to a long outage, on a namespace whose NetworkPolicy check is not proven | Ended and torn down when Wardyn is back. On a proven namespace it keeps its agent pod and can be revived. On a registered Kubernetes runner, its owner can copy work out while `kept_copy_out` is true ([Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause)) | [`run_lost.go`](../../internal/api/run_lost.go) |
 | A headless run on an organisation runner, lost to a long outage | Ended, as before | [`run_lost.go`](../../internal/api/run_lost.go) |
 | A server run lost outside the three cases Wardyn reads as an outage | Ended, as before ([the three cases](run-lifetime.md#after-a-control-plane-outage)) | [`run_lost.go`](../../internal/api/run_lost.go) |
 | A sandbox with no run row, after a restore or a lossy failover | Removed by the orphan sweep, except on the server's own Docker while the hold lasts | [`reconcile.go`](../../internal/api/reconcile.go) |
