@@ -19,7 +19,7 @@ import { NR_FILES } from "../../../../wardyn/copy/new-run/files";
 import { MAC_DRIVES } from "../../../../wardyn/copy/mac-drives";
 import type { RunIntent } from "../../draft/run-intent";
 import {
-  attachDrive, attachFolder, detachDrive, detachWorkspace, excludeRepo, includeRepo, repoIncluded, setDriveReadOnly, setRepoRef,
+  attachDrive, attachFolder, detachDrive, detachWorkspace, excludeRepo, includeRepo, repoIncluded, setDriveAgentConfig, setDriveReadOnly, setRepoRef,
   setStartsAtDrive, setStartsHere, setWorkspaceReadOnly, setWorkspaceTarget, startsAt,
 } from "../../lenses/files-lens";
 import { withKeys } from "../../lenses/lens-keys";
@@ -117,6 +117,12 @@ export const driveKind = (d: MeDrive): FileKind =>
 /** "Shared with" for a team drive: the caller's groups it is allocated to; undefined for every other drive. */
 export const driveSharedWith = (d: MeDrive | undefined): string | undefined =>
   d?.team && d.shared_with?.length ? NR_FILES.SHARED_WITH(d.shared_with.join(", ")) : undefined;
+/**
+ * A drive whose files other people write: a team drive shared with a group or a unit, or one of theirs. A person's own
+ * team drive whose unit is gone reaches no one else, and an admin's shared drive gives each person a folder of their own.
+ */
+export const driveOthersWrite = (d: MeDrive | undefined): boolean =>
+  d?.team === true && (d.shared_with_unit === true || d.owned !== true || (d.shared_with?.length ?? 0) > 0);
 export const legacyIdOf = (catalogue: MeDriveCatalogue | null): string | undefined => catalogue?.drives.find((d) => d.legacy)?.id;
 
 /** One card. Exactly one of repo (workspaceId + repo), folder (workspaceId) and drive (driveId) refs is set. */
@@ -132,6 +138,10 @@ export interface FileItem {
   locked: boolean;
   /** A team drive's groups, as the card says them. */
   sharedWith?: string;
+  /** A drive the run loads its agent config from (the entry's `agent_config`). */
+  agentConfig?: boolean;
+  /** A drive others write too, so whoever can write it decides what the run loads. */
+  othersWrite?: boolean;
   /** The request may place it: a repository its workspace clones alone, or a workspace's one folder. */
   pathEditable: boolean;
   storedOn: string[];
@@ -202,6 +212,7 @@ export function fileItems(intent: RunIntent, src: ItemSources): FileItem[] {
       path: legacy?.target ?? src.attachments.find((a) => a.kind === "drive" && !a.drive_id)?.target,
       readOnly: intent.drive.read_only === true || legacy?.writable === false, locked: legacy?.writable === false, pathEditable: false,
       storedOn: legacy ? driveChips(legacy) : [], onMac: macLine(legacy), starts: f?.attachment === START_FOLDER_DRIVE, canStart: true, driveId: legacy?.id,
+      agentConfig: intent.drive.agent_config === true, othersWrite: driveOthersWrite(legacy),
     });
   }
   for (const a of intent.drives ?? []) {
@@ -212,6 +223,7 @@ export function fileItems(intent: RunIntent, src: ItemSources): FileItem[] {
       sharedWith: driveSharedWith(d),
       path: d?.target ?? served?.target, readOnly: a.read_only === true || d?.writable === false, locked: d?.writable === false,
       pathEditable: false, storedOn: d ? driveChips(d) : [], onMac: macLine(d), starts: f?.drive_id === a.drive_id, canStart: true, driveId: a.drive_id,
+      agentConfig: a.agent_config === true, othersWrite: driveOthersWrite(d),
     });
   }
   return out;
@@ -227,6 +239,8 @@ export interface ItemChoice {
   defaultPath?: string;
   branch?: string;
   readOnly: boolean;
+  /** A drive only: load its agent config when the run starts. */
+  agentConfig?: boolean;
 }
 
 type Apply = (intent: RunIntent) => RunIntent;
@@ -271,7 +285,10 @@ export function saveChoice(choice: ItemChoice, src: ItemSources, editing?: FileI
     const d = src.catalogue?.drives.find((x) => x.id === choice.sourceKey);
     if (!d) return intent;
     const narrow = choice.readOnly && d.writable;
-    return editing && !moved ? setDriveReadOnly(i, d.id, narrow, legacyId) : attachDrive(i, d.id, legacyId, narrow);
+    const agentConfig = choice.agentConfig === true;
+    return editing && !moved
+      ? setDriveAgentConfig(setDriveReadOnly(i, d.id, narrow, legacyId), d.id, agentConfig, legacyId)
+      : attachDrive(i, d.id, legacyId, narrow, agentConfig);
   };
 }
 

@@ -90,7 +90,7 @@ export function FilesStep({ go, createUserDrive }: NewRunScreenProps & Pick<AddD
   // Nothing is sent while a step's local issues are open; the size has no issue here, as an untouched prefill is not a request.
   const wire = React.useMemo(() => intentToWire(intent), [intent]);
   const open = [...EARLIER, "files" as const].some((step) => stepIssues(step, intent).some((i) => i.code !== FILES_CHOICE));
-  const pre = useFilesPreflight(open ? null : wire.body);
+  const { result: pre, agentConfigOff } = useFilesPreflight(open ? null : wire.body);
   const view = readMainDrive(pre, intent.experience);
   const size = useMainDriveSize(view);
   const life = lifecycleOf(intent, view);
@@ -315,6 +315,7 @@ export function FilesStep({ go, createUserDrive }: NewRunScreenProps & Pick<AddD
         computerAllowed={computerFolders.allowed}
         computerLookupFailed={computerFolders.failed ? computerFolders.retry : undefined}
         driveReason={drives.reason}
+        agentConfigOff={agentConfigOff}
         operator={operator}
         onSave={onSave}
         foldersAdded={foldersAdded}
