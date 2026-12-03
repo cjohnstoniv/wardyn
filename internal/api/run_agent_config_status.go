@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -33,13 +34,20 @@ import (
 //
 // A run whose file never decodes is settled not_reported only at its end, never on a timer: the installer runs after
 // the run's clones, so a slow image pull and a long clone can hold it past any grace, and the file has no
-// in-progress marker to tell a launcher still working from one that never will. The path read is fixed at the
-// agent home (/home/agent, /Users/agent on a macOS VM): an image whose home is elsewhere ends missing.
+// in-progress marker to tell a launcher still working from one that never will. Meanwhile each missing or invalid
+// read doubles the wait before the next, up to agentConfigReadMaxWait. The file names the run it was written for,
+// so one an earlier run left in a home this run reuses is invalid. The path read is fixed at the agent home
+// (/home/agent, /Users/agent on a macOS VM): an image whose home is elsewhere ends missing.
 const (
 	agentConfigStatePath     = "/home/agent/.wardyn/" + agentconfig.StateFile
 	agentConfigStateMaxBytes = 16 << 10
 	agentConfigStateMaxPath  = 512
 	agentConfigStateMaxCount = 8192 // the installer's own bound on a drive's entries
+
+	// agentConfigReadWait is the wait after a run's first missing or invalid read; each more doubles it, up to
+	// agentConfigReadMaxWait.
+	agentConfigReadWait    = time.Minute
+	agentConfigReadMaxWait = 8 * time.Minute
 )
 
 // agentConfigReasons is every refusal reason the installer writes.
@@ -76,10 +84,10 @@ func (s *Server) requestAgentConfigStatus(ctx context.Context, run types.AgentRu
 }
 
 // decodeAgentConfigState reads the file strictly: one JSON object of exactly the known keys and nothing after it,
-// version 1, at most maxRunDrives drives, each a path the run asked for (once), a known outcome, a reason only on
+// agentconfig.StateVersion, written for the run runID, at most maxRunDrives drives, each a path the run asked for (once), a known outcome, a reason only on
 // refused and one the installer writes, and counts in 0..agentConfigStateMaxCount. Anything else is an error, and
 // the caller counts the file unreadable.
-func decodeAgentConfigState(raw []byte, requested []string) (agentconfig.State, error) {
+func decodeAgentConfigState(raw []byte, runID uuid.UUID, requested []string) (agentconfig.State, error) {
 	var f agentconfig.State
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -90,8 +98,10 @@ func decodeAgentConfigState(raw []byte, requested []string) (agentconfig.State, 
 		return agentconfig.State{}, errors.New("agent config state: trailing data")
 	}
 	switch {
-	case f.V != 1:
+	case f.V != agentconfig.StateVersion:
 		return agentconfig.State{}, errors.New("agent config state: unknown version")
+	case f.Run != runID.String():
+		return agentconfig.State{}, errors.New("agent config state: written for another run")
 	case len(f.Drives) > maxRunDrives:
 		return agentconfig.State{}, errors.New("agent config state: too many drives")
 	}
@@ -174,7 +184,7 @@ type agentConfigRead struct {
 
 // sweepAgentConfigStatus is the run watcher's agent config pass. First, a requested row whose run ended is settled
 // not_reported, with what its latest read found as the reason. Then each running run with a requested row is read
-// once for the launcher's state file, on sweepCloneStatus's terms: a run with a runner by the replica that holds that
+// for the launcher's state file once its wait (agentConfigReadDue) is over, on sweepCloneStatus's terms: a run with a runner by the replica that holds that
 // runner's session, one with none by the sweep leader alone, the least recently checked first, within
 // cloneSweepBudget. Every settle is write-once, so a run is audited once whichever replica settles it.
 func (s *Server) sweepAgentConfigStatus(ctx context.Context) error {
@@ -205,8 +215,10 @@ func (s *Server) sweepAgentConfigStatus(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cloneSweepBudget)
 	defer cancel()
 	var reads, led []agentConfigRead
+	now := s.cfg.Now()
 	for _, r := range runs {
 		switch {
+		case now.Before(agentConfigReadDue(mem.get(r.Run.ID))):
 		case r.Run.RunnerID == nil:
 			led = append(led, agentConfigRead{ctx: ctx, run: r})
 		case s.runnerOnline(*r.Run.RunnerID):
@@ -258,9 +270,23 @@ func (s *Server) sweepAgentConfigStatus(ctx context.Context) error {
 	return nil
 }
 
+// agentConfigReadDue is when a run is next read: at once after no missing or invalid read, then agentConfigReadWait
+// after the last pick, doubling with each more, up to agentConfigReadMaxWait.
+func agentConfigReadDue(e cloneSweepRun) time.Time {
+	if e.attempts == 0 {
+		return time.Time{}
+	}
+	wait := agentConfigReadMaxWait
+	if e.attempts < 4 {
+		wait = min(agentConfigReadWait<<(e.attempts-1), agentConfigReadMaxWait)
+	}
+	return e.checked.Add(wait)
+}
+
 // readAgentConfigRun reads one run's state file and settles its row reported when the file decodes. Short of that it
-// notes what the read found (missing, invalid or unreachable), the reason the run's end settles it with, and reads
-// again next tick. It never calls TouchRun: a probe must not keep a run alive past an idle wall.
+// notes what the read found (missing, invalid or unreachable), the reason the run's end settles it with; a missing or
+// invalid read also counts toward the run's wait (agentConfigReadDue), and an unreachable one is read again next
+// tick. It never calls TouchRun: a probe must not keep a run alive past an idle wall.
 func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfigStatusStore, mem *cloneSweepState, ar store.AgentConfigStatusRun) {
 	run := ar.Run
 	pctx, cancel := context.WithTimeout(ctx, cloneProbeTimeout)
@@ -269,7 +295,7 @@ func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfig
 	seen := store.AgentConfigReadUnreachable
 	switch probe {
 	case cloneProbeRead:
-		f, err := decodeAgentConfigState(raw, ar.Requested)
+		f, err := decodeAgentConfigState(raw, run.ID, ar.Requested)
 		if err == nil {
 			s.settleAgentConfig(ctx, st, mem, run.ID, f.Drives)
 			return
@@ -277,6 +303,9 @@ func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfig
 		seen = store.AgentConfigReadInvalid
 	case cloneProbeMissing:
 		seen = store.AgentConfigReadMissing
+	}
+	if seen != store.AgentConfigReadUnreachable {
+		mem.update(run.ID, func(e *cloneSweepRun) { e.attempts++ })
 	}
 	if err := st.NoteAgentConfigRead(ctx, run.ID, seen); err != nil {
 		slog.WarnContext(ctx, "wardynd: noting a run's agent config read failed", slog.String("run_id", run.ID.String()), slog.Any("err", err))

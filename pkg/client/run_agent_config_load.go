@@ -23,7 +23,8 @@ type RunAgentConfigLoad struct {
 	// not_reported what the last read found (missing, invalid, unreachable, or not_read when the run ended first).
 	Reason string `json:"reason,omitempty"`
 	// Installed entries were put in place; Kept were already there; Skipped lost to a same-named entry of the image,
-	// the repository or an earlier drive; Failed were validated and not installed.
+	// the repository or an earlier drive, or have front matter whose name the installer cannot read for certain;
+	// Failed were validated and not installed.
 	Installed int `json:"installed"`
 	Kept      int `json:"kept"`
 	Skipped   int `json:"skipped"`
