@@ -988,8 +988,9 @@ func TestLayerDriveAndInPlaceShareOneBound(t *testing.T) {
 	}
 }
 
-// An agent in place that cannot be read in full, a folder past the depth bound, a file that cannot be read or a
-// block that runs past the read bound with no name in it, keeps the drive's agents out: they are not installed on a partial list of the names they would compete with.
+// An agent in place that cannot be read in full (a folder past the depth bound, a file that cannot be read, or a
+// block that runs past the read bound, with or without a name before it) keeps the drive's agents out: they are not
+// installed on a partial list of the names they would compete with.
 func TestLayerIncompleteInPlaceAgentsInstallNothing(t *testing.T) {
 	cases := map[string]func(t *testing.T, h string){
 		"a folder past the depth bound": func(t *testing.T, h string) {
