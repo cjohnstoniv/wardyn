@@ -22,6 +22,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // What a run's launcher installed from the drives it asked agent config of (run_agent_config.go): dispatch records
@@ -328,4 +329,44 @@ func (s *Server) auditAgentConfigLoad(ctx context.Context, runID uuid.UUID, stat
 		data["reason"] = reason
 	}
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.agent_config.load", runID.String(), outcome, mustJSON(data)))
+}
+
+// agentConfigPending is a drive's state on GET /runs/{id} while its run's file has not been read.
+const agentConfigPending = "pending"
+
+// runAgentConfigLoad is GET /runs/{id}'s agent_config_load: one entry per drive the run asked agent config of, in
+// its drive order, keyed by the path its attachment's target shows. Nil for a run that asked for none, or when the
+// row cannot be read: the field is a hint, and a store failure is logged rather than failing the run read.
+func (s *Server) runAgentConfigLoad(ctx context.Context, runID uuid.UUID) []client.RunAgentConfigLoad {
+	st, ok := s.cfg.Store.(store.RunAgentConfigStatusStore)
+	if !ok {
+		return nil
+	}
+	row, err := st.GetAgentConfigStatus(ctx, runID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.WarnContext(ctx, "wardynd: reading a run's agent config status failed", slog.String("run_id", runID.String()), slog.Any("err", err))
+		}
+		return nil
+	}
+	var drives []agentconfig.Drive
+	if row.State == store.AgentConfigStateReported && json.Unmarshal(row.Drives, &drives) != nil {
+		drives = nil
+	}
+	out := make([]client.RunAgentConfigLoad, 0, len(row.Requested))
+	for _, path := range row.Requested {
+		e := client.RunAgentConfigLoad{Path: path, State: agentConfigPending}
+		switch row.State {
+		case store.AgentConfigStateNotReported:
+			e.State, e.Reason = store.AgentConfigStateNotReported, cmp.Or(row.LastRead, agentConfigNotRead)
+		case store.AgentConfigStateReported:
+			e.State = store.AgentConfigStateNotReported // the report left this drive out
+			if i := slices.IndexFunc(drives, func(d agentconfig.Drive) bool { return d.Path == path }); i >= 0 {
+				d := drives[i]
+				e = client.RunAgentConfigLoad{Path: path, State: d.Outcome, Reason: d.Reason, Installed: d.Installed, Kept: d.Kept, Skipped: d.Skipped, Failed: d.Failed}
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }

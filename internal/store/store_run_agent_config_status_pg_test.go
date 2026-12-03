@@ -6,6 +6,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 
@@ -77,6 +78,15 @@ func TestRunAgentConfigStatus_RequestOnceSettleOnce_PG(t *testing.T) {
 	var entries []map[string]any
 	if state != store.AgentConfigStateReported || json.Unmarshal(got, &entries) != nil || len(entries) != 1 {
 		t.Errorf("row %s %s, want the first settle kept", state, got)
+	}
+	row, err := s.GetAgentConfigStatus(ctx, run.ID)
+	var rowDrives []struct{ Installed int }
+	if err != nil || row.State != store.AgentConfigStateReported || !slices.Equal(row.Requested, []string{"/home/agent/drive"}) ||
+		row.LastRead != store.AgentConfigReadMissing || json.Unmarshal(row.Drives, &rowDrives) != nil || len(rowDrives) != 1 || rowDrives[0].Installed != 1 {
+		t.Errorf("GetAgentConfigStatus: %+v (err %v), want the settled row", row, err)
+	}
+	if _, err := s.GetAgentConfigStatus(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetAgentConfigStatus of a run with no row: err %v, want ErrNotFound", err)
 	}
 	if lastRead != store.AgentConfigReadMissing {
 		t.Errorf("last_read %q, want the note made while requested, unchanged by the note after the settle", lastRead)

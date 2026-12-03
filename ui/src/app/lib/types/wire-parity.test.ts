@@ -593,11 +593,18 @@ describe("source parity — Go DTOs vs their TS mirrors (T-69)", () => {
     ["me_drives.go", "MeDriveCatalogue", "api/me-drives.ts", "MeDriveCatalogue"],
     // #1991: the create door now says whether a run may keep its work folder, and what binds a new drive's size.
     ["me_drives.go", "MemberDriveCreate", "api/me-drives.ts", "MemberDriveCreate"],
+    // GET /runs/{id}'s agent_config_load entries.
+    ["run_agent_config_load.go", "RunAgentConfigLoad", "types/runs.ts", "RunAgentConfigLoad"],
   ])("pkg/client/%s %s: full parity with the TS %s mirror", (goFile, goName, tsFile, tsName) => {
     const goTags = goJSONTags(readFileSync(join(root, "pkg/client", goFile), "utf8"), goName);
     expect(goTags.length).toBeGreaterThanOrEqual(2);
     const ts = readFileSync(join(root, "ui/src/app/lib", tsFile), "utf8");
     expect(new Set(tsInterfaceTopKeys(ts, tsName))).toEqual(new Set(goTags));
+  });
+
+  it("GET /runs/{id} serves agent_config_load, and the TS RunDetail carries it", () => {
+    expect(readFileSync(join(root, "internal/api/runs_policy.go"), "utf8")).toMatch(/AgentConfigLoad\s+\[\]client\.RunAgentConfigLoad\s+`json:"agent_config_load,omitempty"`/);
+    expect(tsInterfaceTopKeys(readFileSync(join(root, "ui/src/app/lib/types/runs.ts"), "utf8"), "RunDetail")).toContain("agent_config_load");
   });
 
   // #1991: the request field that keeps the run's work folder as the caller's drive.

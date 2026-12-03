@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -16,9 +17,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/agentconfig"
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 var _ store.RunAgentConfigStatusStore = (*agentConfigStatusStore)(nil)
@@ -69,6 +72,16 @@ func (s *agentConfigStatusStore) NoteAgentConfigRead(_ context.Context, id uuid.
 		row.lastRead = lastRead
 	}
 	return nil
+}
+
+func (s *agentConfigStatusStore) GetAgentConfigStatus(_ context.Context, id uuid.UUID) (store.AgentConfigStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, ok := s.rows[id]
+	if !ok {
+		return store.AgentConfigStatus{}, store.ErrNotFound
+	}
+	return store.AgentConfigStatus{State: row.state, Requested: row.requested, Drives: row.drives, LastRead: row.lastRead}, nil
 }
 
 func (s *agentConfigStatusStore) SettleAgentConfigStatus(_ context.Context, id uuid.UUID, state string, drives json.RawMessage) ([]string, bool, error) {
@@ -351,5 +364,104 @@ func TestAgentConfigStatus_NoAskNoRow(t *testing.T) {
 	f.sweep(t)
 	if f.st.state(run.ID) != "" || len(f.rn.execs) != 0 || len(f.loads(run.ID)) != 0 {
 		t.Errorf("state %q, reads %d, rows %d; want none", f.st.state(run.ID), len(f.rn.execs), len(f.loads(run.ID)))
+	}
+}
+
+// GET /runs/{id}'s agent_config_load, one entry per asked-for drive in the run's order: pending until the file is
+// read; then the installer's outcome and counts, or not_reported for a drive the report left out; and at a run's end
+// with no report, not_reported with what the last read found.
+func TestRunAgentConfigLoad_States(t *testing.T) {
+	ans := &switchable{code: 1} // run_clone_status_test.go
+	f := newAgentConfigFixture(t, ans.answer)
+	run := f.addRun(t, "ctr-s", time.Minute, "", "/home/agent/drive,/home/agent/drives/team,/home/agent/drives/old")
+	ctx := context.Background()
+	if got := f.srv.runAgentConfigLoad(ctx, uuid.New()); got != nil {
+		t.Errorf("a run that asked for none: %+v, want nil", got)
+	}
+	f.sweep(t)
+	pending := []client.RunAgentConfigLoad{{Path: "/home/agent/drive", State: "pending"}, {Path: "/home/agent/drives/team", State: "pending"}, {Path: "/home/agent/drives/old", State: "pending"}}
+	if got := f.srv.runAgentConfigLoad(ctx, run.ID); !slices.Equal(got, pending) {
+		t.Errorf("before a report: %+v, want %+v", got, pending)
+	}
+	ans.set(agentConfigFileText(agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 4),
+		agentConfigDriveText("/home/agent/drives/old", agentconfig.OutcomeRefused, agentconfig.ReasonLink, 0)), 0)
+	f.sweep(t)
+	want := []client.RunAgentConfigLoad{
+		{Path: "/home/agent/drive", State: "loaded", Installed: 4, Skipped: 1},
+		{Path: "/home/agent/drives/team", State: "not_reported"},
+		{Path: "/home/agent/drives/old", State: "refused", Reason: "link", Skipped: 1},
+	}
+	if got := f.srv.runAgentConfigLoad(ctx, run.ID); !slices.Equal(got, want) {
+		t.Errorf("after the report: %+v, want %+v", got, want)
+	}
+
+	ended := f.addRun(t, "ctr-x", time.Minute, types.MachineMacOSVM, "/home/agent/drive")
+	f.st.ended[ended.ID] = true
+	f.sweep(t)
+	if got := f.srv.runAgentConfigLoad(ctx, ended.ID); !slices.Equal(got, []client.RunAgentConfigLoad{{Path: "/Users/agent/drive", State: "not_reported", Reason: "not_read"}}) {
+		t.Errorf("an ended macOS run with no read: %+v", got)
+	}
+}
+
+// agentConfigRunStore is runTypeStore that also holds agent config status rows (agentConfigStatusStore).
+type agentConfigRunStore struct {
+	runTypeStore
+	ac *agentConfigStatusStore
+}
+
+func (s agentConfigRunStore) RequestAgentConfigStatus(ctx context.Context, id uuid.UUID, req []string) error {
+	return s.ac.RequestAgentConfigStatus(ctx, id, req)
+}
+func (s agentConfigRunStore) ListAgentConfigStatusRuns(ctx context.Context) ([]store.AgentConfigStatusRun, error) {
+	return s.ac.ListAgentConfigStatusRuns(ctx)
+}
+func (s agentConfigRunStore) NoteAgentConfigRead(ctx context.Context, id uuid.UUID, r string) error {
+	return s.ac.NoteAgentConfigRead(ctx, id, r)
+}
+func (s agentConfigRunStore) GetAgentConfigStatus(ctx context.Context, id uuid.UUID) (store.AgentConfigStatus, error) {
+	return s.ac.GetAgentConfigStatus(ctx, id)
+}
+func (s agentConfigRunStore) SettleAgentConfigStatus(ctx context.Context, id uuid.UUID, state string, d json.RawMessage) ([]string, bool, error) {
+	return s.ac.SettleAgentConfigStatus(ctx, id, state, d)
+}
+func (s agentConfigRunStore) SettleEndedAgentConfigStatus(ctx context.Context) ([]store.EndedAgentConfig, error) {
+	return s.ac.SettleEndedAgentConfigStatus(ctx)
+}
+
+// GET /runs/{id} serves agent_config_load to the run's owner for a run that asked, and has no such key otherwise.
+func TestGetRunAgentConfigLoad(t *testing.T) {
+	ac := &agentConfigStatusStore{runs: map[uuid.UUID]types.AgentRun{}, ended: map[uuid.UUID]bool{}, rows: map[uuid.UUID]*agentConfigRow{}}
+	st := agentConfigRunStore{runTypeStore: runTypeStore{newUIMemStore()}, ac: ac}
+	cfg := baseTestConfig(newHarness(t), st)
+	cfg.OIDC = newAccessAuth(t, nil, "", nil, nil)
+	srv := New(cfg)
+	owner := accessSessionOfType(t, "sub-pm", "pat@corp.example", oidc.RoleUser, "portfolio-manager", []string{})
+	asked := types.AgentRun{ID: uuid.New(), CreatedBy: "sub-pm", State: types.RunRunning}
+	plain := types.AgentRun{ID: uuid.New(), CreatedBy: "sub-pm", State: types.RunRunning}
+	st.putRun(asked)
+	st.putRun(plain)
+	srv.requestAgentConfigStatus(context.Background(), asked, "/home/agent/drive")
+	drives := mustJSON([]agentconfig.Drive{{Path: "/home/agent/drive", Outcome: agentconfig.OutcomePartial, Installed: 2, Failed: 1}})
+	if _, ok, _ := ac.SettleAgentConfigStatus(context.Background(), asked.ID, store.AgentConfigStateReported, drives); !ok {
+		t.Fatal("settle")
+	}
+	for _, tc := range []struct {
+		run  types.AgentRun
+		want string
+	}{
+		{asked, `[{"path":"/home/agent/drive","state":"partial","installed":2,"kept":0,"skipped":0,"failed":1}]`},
+		{plain, ""},
+	} {
+		w := doSSO(t, srv, http.MethodGet, "/api/v1/runs/"+tc.run.ID.String(), owner, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET run = %d; body=%s", w.Code, w.Body.String())
+		}
+		var one map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &one); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(one["agent_config_load"]); got != tc.want {
+			t.Errorf("run %s: agent_config_load %s, want %q", tc.run.ID, got, tc.want)
+		}
 	}
 }

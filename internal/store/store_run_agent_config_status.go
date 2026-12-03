@@ -45,12 +45,22 @@ type EndedAgentConfig struct {
 	LastRead  string
 }
 
+// AgentConfigStatus is a run's row as GET /runs/{id} reads it. Drives is the launcher's outcome per drive, a JSON
+// array; the api package owns its shape.
+type AgentConfigStatus struct {
+	State     string
+	Requested []string
+	Drives    json.RawMessage
+	LastRead  string
+}
+
 // RunAgentConfigStatusStore is the agent-config-status surface. Optional like RunCloneStatusStore: the api layer
 // records no load when a store lacks it.
 type RunAgentConfigStatusStore interface {
 	RequestAgentConfigStatus(ctx context.Context, runID uuid.UUID, requested []string) error
 	ListAgentConfigStatusRuns(ctx context.Context) ([]AgentConfigStatusRun, error)
 	NoteAgentConfigRead(ctx context.Context, runID uuid.UUID, lastRead string) error
+	GetAgentConfigStatus(ctx context.Context, runID uuid.UUID) (AgentConfigStatus, error)
 	SettleAgentConfigStatus(ctx context.Context, runID uuid.UUID, state string, drives json.RawMessage) ([]string, bool, error)
 	SettleEndedAgentConfigStatus(ctx context.Context) ([]EndedAgentConfig, error)
 }
@@ -102,6 +112,25 @@ func (s PG) NoteAgentConfigRead(ctx context.Context, runID uuid.UUID, lastRead s
 		return fmt.Errorf("store: note agent config read: %w", err)
 	}
 	return nil
+}
+
+// GetAgentConfigStatus reads runID's row; ErrNotFound when the run asked for no agent config.
+func (s PG) GetAgentConfigStatus(ctx context.Context, runID uuid.UUID) (AgentConfigStatus, error) {
+	var st AgentConfigStatus
+	var requested, drives []byte
+	err := s.Pool.QueryRow(ctx, `SELECT state, requested, drives, last_read FROM run_agent_config_status WHERE run_id = $1`, runID).
+		Scan(&st.State, &requested, &drives, &st.LastRead)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentConfigStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return AgentConfigStatus{}, fmt.Errorf("store: get agent config status: %w", err)
+	}
+	st.Drives = drives
+	if err := json.Unmarshal(requested, &st.Requested); err != nil {
+		return AgentConfigStatus{}, fmt.Errorf("store: get agent config status: %w", err)
+	}
+	return st, nil
 }
 
 // SettleAgentConfigStatus writes runID's one outcome over its requested row and returns the paths it asked for.
