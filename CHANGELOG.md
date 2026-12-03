@@ -27,19 +27,21 @@ and each audit sink can redact what it exports. The Kubernetes agent-sandbox bac
 supported with agent-sandbox `v1.0.9` only.
 
 This is the first final release of the 0.11 line, after 12 release candidates. Upgrading from 0.10.x, read the
-candidates' sections below, newest first: they list every change in detail, and each "Before you upgrade" step
-applies to you. Many features new in 0.11 stay off until an admin turns them on, with a `features` key in site config
-(0.11.0-rc.1) or a `WARDYN_*` setting that the candidate's section names; some, such as pause (0.11.0-rc.6) and extra
-containers (0.11.0-rc.4), have no switch. Take a database backup first: going back to a release without list
+0.11.0-rc.1 to 0.11.0-rc.12 sections of the [v0.11.0 changelog](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/CHANGELOG.md), newest first: they list every
+change in detail, and each "Before you upgrade" step applies to you. Many features new in 0.11 stay off until an admin
+turns them on, with a `features` key in site config (0.11.0-rc.1) or a `WARDYN_*` setting that the candidate's section
+names; some, such as pause (0.11.0-rc.6) and extra containers (0.11.0-rc.4), have no switch, and the defaults that
+changed are listed below. Take a database backup first: going back to a release without list
 sources means restoring the pre-upgrade dump, as for any forward-only migration (0.11.0-rc.8). There is no rolling
 upgrade across 0.11.0-rc.4, so stop every older replica before the first new one starts (0.11.0-rc.4). Upgrade the
 organisation before its devices (0.11.0-rc.4) and wardynd before runners (0.11.0-rc.11). On a split-role install, the
-"Split-role installs" bullets of the 0.11.0-rc.9, 0.11.0-rc.11 and 0.11.0-rc.12 notes name the grant for every table
-the 0.11 migrations add.
+"Split-role installs" bullets of the 0.11.0-rc.9, 0.11.0-rc.11 and 0.11.0-rc.12 sections of that changelog name the
+grant for every table the 0.11 migrations add.
 
 ### Defaults changed by this upgrade
 
-Each entry names the candidate that first shipped it; its notes have the detail.
+Each entry names the candidate that first shipped it; its section of the
+[v0.11.0 changelog](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/CHANGELOG.md) has the detail.
 
 - **Each run on the server's Kubernetes cluster reaches its proxy through its own ClusterIP Service** (rc.4), and its
   agent pod is created together with its proxy pod. With `k8s.rbac.create=false`, the runs Role needs `create`, `get`,
@@ -167,8 +169,9 @@ Each entry names the candidate that first shipped it; its notes have the detail.
   `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, and Wardyn adds none; `WARDYN_SANDBOX_JAVA_TRUST=false` drops both.
 - **Recorded Kubernetes runs keep their command output as `stdout`** (rc.12), streamed while the run runs, where it
   read `source` `recording` after the run ended. The output also sits unmasked in the agent container's log on its
-  node until the pod is deleted, readable with `pods/log` on the namespace. No setting restores the old source; use
-  agent images from this release.
+  node until the pod is deleted, readable with `pods/log` on the namespace, and a cluster log collector may ship it
+  off the node and keep it after the pod is deleted. No setting restores the old source; use agent images from this
+  release. See [streaming output](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/docs/operations/streaming-output.md).
 
 ## [0.11.0-rc.12] — 2026-12-03
 
