@@ -141,7 +141,8 @@ processors:
   proxy image is a release image at the runner's release or later. Proof is `ghcr.io/cjohnstoniv/wardyn-proxy` by
   tag, or a copy named by the runner's release digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
 - Otherwise the run starts without call tracing: no trace context and no call spans. A `run.trace.drop` row, a span
-  in the run's trace, names the cause (`proxy_image` or `runner_version`), and the create's response says so.
+  in the run's trace, names the cause (`proxy_image` or `runner_version`). A `POST /runs` response also warns; other launch paths write
+  the row alone.
 - A revive or move of a traced run onto such a runner is refused, and the hint names the cause: `this runner's proxy
   image cannot carry trace` or `too old for trace`.
 - Runs on runners get the trace, the run span and these variables; see [Call spans](#call-spans) for when they get call spans.
