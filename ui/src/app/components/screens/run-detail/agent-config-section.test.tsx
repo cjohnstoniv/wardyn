@@ -40,6 +40,13 @@ describe("what each reported state says (every state of one drive, option A)", (
     expect(agentConfigWords(entry)).toMatchObject({ chip, line });
   });
 
+  it("shows a state it does not know as neutral and unknown, never as waiting", () => {
+    const words = agentConfigWords(e({ state: "queued" as RunAgentConfigLoad["state"] }));
+    expect(words).toMatchObject({ chip: "Unknown state", tone: "neutral", line: AGENT_CONFIG.RUN_UNKNOWN });
+    expect(words.chip).not.toBe(AGENT_CONFIG.RUN_WAITING_CHIP);
+    expect(words.line).not.toBe(AGENT_CONFIG.RUN_WAITING);
+  });
+
   it("has a plain reason for every refusal the installer gives", () => {
     expect(Object.keys(AGENT_CONFIG_REFUSED_REASON).sort()).toEqual(["changed", "deadline", "limit", "link", "path", "stage", "unreadable"]);
   });

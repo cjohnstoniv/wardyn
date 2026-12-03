@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { AGENT_CONFIG, DRIVE_AGENT_CONFIG_OFF } from "../../../../wardyn/copy/agent-config";
 import { NR_FILES } from "../../../../wardyn/copy/new-run/files";
+import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
 import { filesPreflight, MAIN_DRIVE_FACTS, SCENARIO_FILES_WORKSPACES } from "../../../../../lib/new-run-fixtures/scenarios/files";
 import type { MeDrive, MeDriveCatalogue } from "../../../../../lib/api/me-drives";
 import type { RunIntent } from "../../draft/run-intent";
@@ -37,6 +38,7 @@ const TEAM: MeDrive = {
   id: "22222222-2222-4222-8222-222222222222", name: "Platform skills", section: "user", source: "team", backend: "docker_volume",
   target: "/home/agent/drives/platform-skills", writable: false, enforcement: "none", legacy: false, owned: false, team: true, shared_with: ["platform-team"],
 };
+const TEAM_TWO: MeDrive = { ...TEAM, id: "33333333-3333-4333-8333-333333333333", name: "Docs templates", target: "/home/agent/drives/docs-templates" };
 const BASE: RunIntent = { shape: "application", experience: "background", workload: { kind: "command", command: "make" } };
 
 beforeEach(() => {
@@ -45,7 +47,7 @@ beforeEach(() => {
   checks.reason = "";
   wfetchMock.mockImplementation(async (path: string) => {
     if (path.startsWith("/workspaces")) return json(SCENARIO_FILES_WORKSPACES.member);
-    if (path.startsWith("/me/drives")) return json({ drives: [MINE, TEAM], pool_checked: true } satisfies MeDriveCatalogue);
+    if (path.startsWith("/me/drives")) return json({ drives: [MINE, TEAM, TEAM_TWO], pool_checked: true } satisfies MeDriveCatalogue);
     if (path.startsWith("/setup/status")) return json({ runner: { driver: "", confinement_classes: [], kubernetes: false, computer_folders: false } });
     if (path.startsWith("/me/runners")) return json([]);
     throw new Error(`unexpected ${path}`);
@@ -143,9 +145,46 @@ describe("Load agent config on a drive's Edit dialog", () => {
     expect(within(dialog()).queryByText(AGENT_CONFIG.HINT)).toBeNull();
     await userEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // A drive already marked can still be unmarked.
+    // A drive already marked can still be unmarked, and the organisation's sentence is there too (frame 2).
     await edit("Platform skills");
+    expect(box()).toBeChecked();
     expect(box()).toBeEnabled();
+    expect(within(dialog()).getByText(AGENT_CONFIG.ORG_OFF)).toBeInTheDocument();
+    expect(within(dialog()).queryByText(AGENT_CONFIG.HINT)).toBeNull();
+    expect(box()).toHaveAccessibleDescription(AGENT_CONFIG.ORG_OFF);
+    await userEvent.click(box());
+    await userEvent.click(within(dialog()).getByRole("button", { name: NR_FILES.SAVE }));
+    await waitFor(() => expect(drawn().drives).toEqual([{ drive_id: MINE.id }, { drive_id: TEAM.id }]));
+  });
+
+  it("shows no organisation sentence while the switch is on", async () => {
+    show({ ...BASE, drives: [{ drive_id: TEAM.id, agent_config: true }], start_folder: { kind: "attachment", drive_id: TEAM.id } });
+    await edit("Platform skills");
+    expect(within(dialog()).queryByText(AGENT_CONFIG.ORG_OFF)).toBeNull();
+    expect(within(dialog()).getByText(AGENT_CONFIG.HINT)).toBeInTheDocument();
+  });
+
+  it("never carries one drive's mark to another drive the person picks while editing", async () => {
+    show({ ...BASE, drives: [{ drive_id: TEAM.id, agent_config: true }], start_folder: { kind: "attachment", drive_id: TEAM.id } });
+    await edit("Platform skills");
+    expect(box()).toBeChecked();
+    await userEvent.click(within(dialog()).getByRole("button", { name: NR_SHARED.BACK }));
+    await userEvent.click(await within(dialog()).findByRole("radio", { name: new RegExp(TEAM_TWO.name) }));
+    await userEvent.click(within(dialog()).getByRole("button", { name: new RegExp(NR_SHARED.CONTINUE) }));
+    expect(box()).not.toBeChecked();
+    await userEvent.click(within(dialog()).getByRole("button", { name: NR_FILES.SAVE }));
+    await waitFor(() => expect(drawn().drives).toEqual([{ drive_id: TEAM_TWO.id }]));
+    expect(within(card("Docs templates")).queryByText(AGENT_CONFIG.CHIP)).toBeNull();
+  });
+
+  it("gives the mark back when the person returns to the drive they started from", async () => {
+    show({ ...BASE, drives: [{ drive_id: TEAM.id, agent_config: true }], start_folder: { kind: "attachment", drive_id: TEAM.id } });
+    await edit("Platform skills");
+    await userEvent.click(within(dialog()).getByRole("button", { name: NR_SHARED.BACK }));
+    await userEvent.click(await within(dialog()).findByRole("radio", { name: new RegExp(TEAM_TWO.name) }));
+    await userEvent.click(within(dialog()).getByRole("radio", { name: new RegExp(TEAM.name) }));
+    await userEvent.click(within(dialog()).getByRole("button", { name: new RegExp(NR_SHARED.CONTINUE) }));
+    expect(box()).toBeChecked();
   });
 
   it("opens the drive Review's Change asked for, once", async () => {

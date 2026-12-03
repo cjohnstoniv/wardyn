@@ -54,7 +54,7 @@ export function draftReducer(draft: NewRunDraft, action: DraftAction): NewRunDra
       return {
         // A document's pick stands only beside a harness it starts with, where the picker shows it.
         ...draft, intent: keepModelPick(action.intent, action.intent), doc: undefined, revision: draft.revision + 1,
-        origin: draft.origin.kind === "scratch" ? { kind: "import" } : draft.origin,
+        origin: draft.origin.kind === "scratch" || draft.origin.kind === "import" ? { kind: "import", loaded: action.intent } : draft.origin,
         // A document the person commits holds the figures they chose, so leaving macOS takes none of them back, and
         // its agent text is the run as written, so no held text is given back over it.
         guided: { ...draft.guided, macosFill: undefined, heldText: undefined },

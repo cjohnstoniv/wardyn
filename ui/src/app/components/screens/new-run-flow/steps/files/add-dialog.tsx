@@ -117,7 +117,9 @@ const SELECT_CLASS =
  * One drive's choice to load its agent config when the run starts, under Access. A drive others can write says who
  * decides what loads; with the organisation's switch off the box is greyed out and says why.
  */
-function AgentConfigField({ checked, disabled, othersWrite, onChange }: { checked: boolean; disabled: boolean; othersWrite: boolean; onChange: (on: boolean) => void }) {
+function AgentConfigField({ checked, orgOff, othersWrite, onChange }: { checked: boolean; orgOff: boolean; othersWrite: boolean; onChange: (on: boolean) => void }) {
+  // A drive already marked can still be unmarked, so only an unmarked box is greyed out; the sentence shows either way.
+  const disabled = orgOff && !checked;
   const hintId = React.useId();
   return (
     <div className="mt-4 flex flex-col gap-2 border-t border-border pt-3.5">
@@ -133,10 +135,10 @@ function AgentConfigField({ checked, disabled, othersWrite, onChange }: { checke
         />
         <span className="flex flex-col gap-1">
           <b className="font-semibold">{AGENT_CONFIG.LABEL}</b>
-          {!disabled && <small id={hintId} className="text-xs leading-normal text-muted-foreground">{AGENT_CONFIG.HINT}</small>}
+          {!orgOff && <small id={hintId} className="text-xs leading-normal text-muted-foreground">{AGENT_CONFIG.HINT}</small>}
         </span>
       </label>
-      {disabled && <p id={hintId} className="pl-[26px] text-xs leading-normal text-muted-foreground">{AGENT_CONFIG.ORG_OFF}</p>}
+      {orgOff && <p id={hintId} className="pl-[26px] text-xs leading-normal text-muted-foreground">{AGENT_CONFIG.ORG_OFF}</p>}
       {othersWrite && (
         <p className="flex items-start gap-1.5 pl-[26px] text-xs leading-normal text-warning">
           <Users aria-hidden="true" className="mt-0.5 size-3.5 flex-none" />
@@ -602,7 +604,7 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
           {isDrive && (
             <AgentConfigField
               checked={s.agentConfig}
-              disabled={agentConfigOff === true && !s.agentConfig}
+              orgOff={agentConfigOff === true}
               othersWrite={source?.othersWrite ?? editing?.othersWrite ?? false}
               onChange={(on) => setS((c) => ({ ...c, agentConfig: on }))}
             />

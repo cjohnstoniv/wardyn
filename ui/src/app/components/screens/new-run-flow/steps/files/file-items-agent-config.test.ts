@@ -30,6 +30,26 @@ describe("a drive others write (frame 2's table)", () => {
   });
 });
 
+describe("a team drive's others-write value table", () => {
+  // team: true on every row; the three facts that can make others write, and what the predicate gives.
+  it.each<[string, Partial<MeDrive>, boolean]>([
+    ["not owned, shared with no one, no unit", { owned: false }, true],
+    ["ownership not stated, shared with no one", { owned: undefined }, true],
+    ["owned, shared with no one", { owned: true }, false],
+    ["owned, an empty group list", { owned: true, shared_with: [] }, false],
+    ["owned, unit flag off", { owned: true, shared_with_unit: false }, false],
+    ["owned, shared with a group", { owned: true, shared_with: ["platform-team"] }, true],
+    ["owned, shared with its unit", { owned: true, shared_with_unit: true }, true],
+    ["not owned, shared with its unit", { owned: false, shared_with_unit: true }, true],
+  ])("%s", (_, over, expected) => {
+    expect(driveOthersWrite({ ...D, team: true, ...over })).toBe(expected);
+  });
+
+  it("is false for a drive that is not a team drive, whatever else it states", () => {
+    expect(driveOthersWrite({ ...D, team: false, owned: false, shared_with: ["platform-team"], shared_with_unit: true })).toBe(false);
+  });
+});
+
 describe("a card's agent config mark", () => {
   it("reads from drives[] and from the older drive flag", () => {
     const items = fileItems({ ...BASE, drive: { enabled: true, agent_config: true } }, src(LEGACY, D));

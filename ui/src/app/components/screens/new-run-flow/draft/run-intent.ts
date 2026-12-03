@@ -39,7 +39,8 @@ export type NewRunOrigin =
   | { kind: "scratch" }
   | { kind: "template"; id: string; revision: number; name: string; templateKind: "template" | "policy" }
   | { kind: "again"; runId: string; title: string }
-  | { kind: "import" }
+  /** loaded: the document as committed, so a mark it carried is told from one the person added after. base stays {} for an import. */
+  | { kind: "import"; loaded?: RunIntent }
   | { kind: "composer" }
   /**
    * The assistant's draft, handed over by the composer: only its inline policy, to be completed on the steps like a

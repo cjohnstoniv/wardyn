@@ -46,6 +46,7 @@ const markedIn = (intent: RunIntent, id: string, legacy: boolean): boolean =>
 /** Every drive the intent marks, the older drive flag included, in the order the request holds them. */
 export function markedDrives(draft: Pick<NewRunDraft, "intent" | "base" | "origin">, facts: MarkFacts = {}): MarkedDrive[] {
   const { intent, base, origin } = draft;
+  const catalogueKnown = !!facts.catalogue;
   const catalogue = facts.catalogue?.drives ?? [];
   const legacyId = catalogue.find((d) => d.legacy)?.id;
   const entries: { id: string; legacy: boolean }[] = [];
@@ -55,12 +56,14 @@ export function markedDrives(draft: Pick<NewRunDraft, "intent" | "base" | "origi
     const known = id ? catalogue.find((d) => d.id === id) : undefined;
     const served = facts.attachments?.find((a) => a.kind === "drive" && (id ? a.drive_id === id : !a.drive_id));
     // A mark the person left as the origin loaded it is the origin's; any other is theirs.
-    const unchanged = markedIn(base, id, legacy);
+    // An import's base is empty, so the document itself is what it loaded.
+    const unchanged = markedIn(origin.kind === "import" && origin.loaded ? origin.loaded : base, id, legacy);
     return {
       id,
       name: served?.name ?? known?.name ?? (id || NR_FILES.KIND_USER_DRIVE),
       source: unchanged ? originWords(origin) : AGENT_CONFIG.REVIEW_ADDED,
-      othersWrite: driveOthersWrite(known),
+      // A catalogue not read (still loading, or failed) cannot say who writes the drive, so it is taken as written by others.
+      othersWrite: catalogueKnown ? driveOthersWrite(known) : true,
     };
   });
 }

@@ -12,6 +12,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { OperatorProvider } from "../../../wardyn/operator-context";
+import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import { AGENT_CONFIG, DRIVE_AGENT_CONFIG_OFF } from "../../../wardyn/copy/agent-config";
 import { SCENARIO_PREFLIGHT } from "../../../../lib/new-run-fixtures/scenarios/preflight";
 import type { MeDrive, MeDriveCatalogue } from "../../../../lib/api/me-drives";
@@ -73,7 +74,7 @@ function Marks({ children }: { children: React.ReactNode }) {
   return done ? children : null;
 }
 
-function open(intent: RunIntent, o: { via?: "template" | "again"; mark?: boolean; catalogue?: MeDriveCatalogue | null } = {}) {
+function open(intent: RunIntent, o: { via?: "template" | "again"; mark?: boolean; catalogue?: MeDriveCatalogue | null; groups?: string[] } = {}) {
   const loaders: SeedLoaders = {
     template: async (): Promise<Seed> => ({ origin: { kind: "template", id: TEMPLATE_ID, revision: 1, name: "Frontend investigation", templateKind: "template" }, intent }),
     again: async (): Promise<Seed> => ({ origin: { kind: "again", runId: RUN_ID, title: "Nightly" }, intent }),
@@ -81,7 +82,7 @@ function open(intent: RunIntent, o: { via?: "template" | "again"; mark?: boolean
   wfetchMock.mockImplementation(async (path: string, init?: { method?: string }) => {
     if (path.startsWith("/me/drives")) return json(CATALOGUE);
     if (path === "/me/walls") return json({ spec: {} });
-    if (path === "/templates" && init?.method !== "POST") return json({ templates: [], publish: { org: true, groups: [], groups_unverified: false } });
+    if (path === "/templates" && init?.method !== "POST") return json({ templates: [], publish: { org: false, groups: o.groups ?? [], group_labels: { "g-1": "Platform" }, groups_unverified: false } });
     if (path.startsWith("/templates/")) return json({ document: { needs_setup: [] } });
     throw new Error(`unexpected ${path}`);
   });
@@ -177,5 +178,36 @@ describe("Review: the organisation's switch is off", () => {
     open(TEMPLATE, { mark: true });
     await waitFor(() => expect(document.getElementById("nr-blockers")).toHaveTextContent(AGENT_CONFIG.REFUSED(["Platform skills", "My drive"])));
     expect(within(document.getElementById("nr-blockers")!).getByRole("button", { name: AGENT_CONFIG.REFUSED_FIX(2) })).toBeInTheDocument();
+  });
+});
+
+describe("Review: Save as template names what the saved template marks", () => {
+  // No markedFor is injected: the line is the screen's own wiring, over the draft the dialog filters.
+  const saveLine = async () => {
+    await userEvent.click(await screen.findByRole("button", { name: NR_REVIEW.SAVE_TEMPLATE }));
+    return within(await screen.findByRole("dialog"));
+  };
+
+  it("names both marked drives for Only me, then only the shared one once the audience is a group", async () => {
+    open(TEMPLATE, { mark: true, groups: ["g-1"] });
+    await line();
+    const dialog = await saveLine();
+    expect(await dialog.findByTestId("save-as-agent-config")).toHaveTextContent(`${AGENT_CONFIG.SAVE_LEAD} Platform skills and My drive.`);
+    await userEvent.selectOptions(dialog.getByLabelText("Available to"), "Platform group");
+    const note = dialog.getByTestId("save-as-agent-config");
+    expect(note).toHaveTextContent(`${AGENT_CONFIG.SAVE_LEAD} Platform skills. ${AGENT_CONFIG.SAVE_TAIL}`);
+    expect(note).not.toHaveTextContent("My drive");
+    // The dialog's filtered draft is what the line names, not the draft behind it: Review still marks both.
+    expect(now().intent.drives).toEqual([{ drive_id: SKILLS.id, read_only: true, agent_config: true }, { drive_id: MINE.id, agent_config: true }]);
+  });
+
+  it("names no drive once the part that holds them is left out of a subset", async () => {
+    open(TEMPLATE, { groups: ["g-1"] });
+    await line();
+    const dialog = await saveLine();
+    expect(await dialog.findByTestId("save-as-agent-config")).toHaveTextContent("Platform skills");
+    await userEvent.click(dialog.getByRole("radio", { name: "Choose a subset" }));
+    await userEvent.click(dialog.getByRole("checkbox", { name: /What it works on/i }));
+    expect(dialog.queryByTestId("save-as-agent-config")).toBeNull();
   });
 });

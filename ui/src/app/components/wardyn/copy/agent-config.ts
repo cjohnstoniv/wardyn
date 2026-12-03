@@ -54,6 +54,8 @@ export const AGENT_CONFIG = {
   RUN_COUNT: (n: number) => (n === 1 ? "1 drive" : `${n} drives`),
   RUN_WAITING_CHIP: "Waiting",
   RUN_WAITING: "Waiting for the sandbox to say what it installed.",
+  RUN_UNKNOWN_CHIP: "Unknown state",
+  RUN_UNKNOWN: "The sandbox reported a state this page does not know, so nothing is said about what it installed.",
   RUN_LOADED_CHIP: "Loaded",
   RUN_PARTIAL_CHIP: "Partial",
   RUN_REFUSED_CHIP: "Not loaded",
