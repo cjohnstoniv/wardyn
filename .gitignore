@@ -62,6 +62,7 @@ docker-compose.override.yml
 /wardyn-aws-sso
 /wardyn-runnerd
 /wardyn-toolgate
+/wardyn-agent-config
 
 # playwright/screenshot artifacts
 .playwright-mcp/

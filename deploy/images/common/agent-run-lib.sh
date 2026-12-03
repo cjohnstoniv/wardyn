@@ -914,6 +914,21 @@ repo_scan_ok() {
     find "$workdir" -maxdepth 2 -mindepth 1 -type d -name ".git" 2>/dev/null | grep . >/dev/null
 }
 
+# ── Agent config from drives ─────────────────────────────────────────────────
+# WARDYN_AGENT_CONFIG_DIRS (internal/api/run_agent_config.go) names the drives this run takes agent config
+# from. wardyn-agent-config (cmd/wardyn-agent-config, internal/agentconfig) installs their skills, agents,
+# commands and memory files under what the image and the repository provide, says on stderr what it took and
+# skipped, and writes ~/.wardyn/agent-config.json for the server. The macOS guest runs the same installer in
+# process. Call after resolve_workdir; it never fails the run.
+layer_agent_config() {
+    [[ -n "${WARDYN_AGENT_CONFIG_DIRS:-}" ]] || return 0
+    if ! command -v wardyn-agent-config >/dev/null 2>&1; then
+        echo "agent-run: agent config: this image has no wardyn-agent-config, so nothing is taken from the drives" >&2
+        return 0
+    fi
+    wardyn-agent-config "${workdir:-$HOME/work}" || true
+}
+
 # ── service supervisor (WARDYN_SERVICE=1) ─────────────────────────────────────
 # A service run keeps its command up inside the ONE agent exec: on k8s that exec
 # is an add-only ephemeral container, so the control plane cannot restart it,
