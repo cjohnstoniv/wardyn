@@ -43,6 +43,7 @@ func takeStdoutAsk() bool {
 // finish, called once asciinema has exited, copies what is left and returns.
 func startStdoutCopy(cast string, w io.Writer) (finish func()) {
 	stop, done, marked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	poll := stdoutPoll // read here, not in the copy's goroutine, which can outlive a test that set it
 	go func() {
 		defer close(done)
 		_, err := fmt.Fprintln(w, types.RecorderStdoutLine)
@@ -51,7 +52,7 @@ func startStdoutCopy(cast string, w io.Writer) (finish func()) {
 			fmt.Fprintln(os.Stderr, "wardyn-rec: writing the recorded output's first line to stdout failed:", err)
 			return
 		}
-		f := &castFollower{path: cast, stop: stop}
+		f := &castFollower{path: cast, stop: stop, poll: poll}
 		defer f.close()
 		if err := recording.CopyOutput(context.Background(), w, f); err != nil {
 			fmt.Fprintln(os.Stderr, "wardyn-rec: copying the recorded output to stdout stopped:", err)
@@ -76,11 +77,12 @@ func startStdoutCopy(cast string, w io.Writer) (finish func()) {
 	}
 }
 
-// castFollower reads a file that is still being written: at its end it waits stdoutPoll and reads again, until stop is
+// castFollower reads a file that is still being written: at its end it waits poll and reads again, until stop is
 // closed; it then reads on to the end once more and reports io.EOF. A file not created yet reads as empty.
 type castFollower struct {
 	path    string
 	stop    <-chan struct{}
+	poll    time.Duration
 	f       *os.File
 	stopped bool
 }
@@ -105,7 +107,7 @@ func (c *castFollower) Read(p []byte) (int, error) {
 		select {
 		case <-c.stop:
 			c.stopped = true
-		case <-time.After(stdoutPoll):
+		case <-time.After(c.poll):
 		}
 	}
 }
