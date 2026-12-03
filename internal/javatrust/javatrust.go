@@ -190,17 +190,24 @@ var proxyProps = []string{"-Dhttp.proxy", "-Dhttps.proxy", "-Dhttp.nonProxyHosts
 // ProxyOptions is the JVM proxy properties that send a JVM's HTTP and HTTPS through the run's proxy at proxyURL
 // (http://host:port, the port 3128 when left out), with loopback and the proxy left direct. A JVM ignores HTTPS_PROXY.
 // MAVEN_OPTS and GRADLE_OPTS carry the same string, and so does JAVA_TOOL_OPTIONS beside the trust store, which reaches
-// the JVMs Maven and Gradle fork. It is "" unless the host is letters, digits and . _ - and the port is digits: the
-// options are split on spaces, and ShExport parses the URL the same way.
+// the JVMs Maven and Gradle fork. It is "" unless the host is letters, digits and . _ - or a bracketed IPv6 literal
+// (hex digits, : and ., kept in its brackets, which the JVM reads as the address), and the port is digits: the options
+// are split on spaces, and ShExport parses the URL the same way.
 func ProxyOptions(proxyURL string) string {
 	s := strings.TrimSpace(proxyURL)
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
 	s = strings.TrimRight(s, "/")
 	host, port := s, "3128"
-	if i := strings.LastIndex(s, ":"); i >= 0 {
+	bracket := strings.HasPrefix(s, "[")
+	if i := strings.LastIndex(s, ":"); i >= 0 && (!bracket || !strings.HasSuffix(s, "]") && strings.Contains(s, "]:")) {
 		host, port = s[:i], s[i+1:]
 	}
-	if !allIn(host, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-") || !allIn(port, "0123456789") {
+	hostOK := allIn(host, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-")
+	if len(host) >= 2 && strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		inner := host[1 : len(host)-1]
+		hostOK = strings.Contains(inner, ":") && allIn(inner, "0123456789abcdefABCDEF:.")
+	}
+	if !hostOK || !allIn(port, "0123456789") {
 		return ""
 	}
 	return fmt.Sprintf("-Dhttp.proxyHost=%s -Dhttp.proxyPort=%s -Dhttps.proxyHost=%s -Dhttps.proxyPort=%s "+
@@ -381,8 +388,19 @@ const shProxy = `        wardyn_jx=""
           wardyn_jp="${WARDYN_PROXY_URL:-}"; wardyn_jp="${wardyn_jp#https://}"; wardyn_jp="${wardyn_jp#http://}"
           while [ "${wardyn_jp%/}" != "$wardyn_jp" ]; do wardyn_jp="${wardyn_jp%/}"; done
           wardyn_jh="$wardyn_jp"; wardyn_jq=3128
-          case "$wardyn_jp" in *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";; esac
-          case "$wardyn_jh" in ""|*[!0-9A-Za-z._-]*) wardyn_jq="";; esac
+          case "$wardyn_jp" in
+          \[*\]) ;;
+          \[*\]:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+          \[*) ;;
+          *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+          esac
+          case "$wardyn_jh" in
+          \[*\])
+            wardyn_jz="${wardyn_jh#?}"; wardyn_jz="${wardyn_jz%?}"
+            case "$wardyn_jz" in *:*) ;; *) wardyn_jq="";; esac
+            case "$wardyn_jz" in *[!0-9A-Fa-f:.]*) wardyn_jq="";; esac;;
+          ""|*[!0-9A-Za-z._-]*) wardyn_jq="";;
+          esac
           case "$wardyn_jq" in
           ""|*[!0-9]*) ;;
           *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy";;
