@@ -46,6 +46,8 @@ type upgradeEstate struct {
 	// deny for everyone names custom_component or `*`, and `feature` is not enforced unless an allow
 	// for everyone covers it.
 	CustomComponentOpen bool
+	// K8sExecutor: the server's own executor is Kubernetes.
+	K8sExecutor bool
 	// K8sRunService: the server's own Kubernetes executor gives each run a Service (WARDYN_K8S_RUN_SERVICE).
 	K8sRunService bool
 	// IdentityNarrowingEnforced: WARDYN_IDENTITY_NARROWING is enforce.
@@ -300,6 +302,21 @@ var defaultChanges = []defaultChange{
 			"ghcr.io/cjohnstoniv/wardyn-proxy by tag or a mirror's copy by the release digest.",
 		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
 	},
+	{
+		Release: "0.11.0-rc.12", Name: "k8s_recorded_output_stdout",
+		Changed: "A recorded task run on a Kubernetes runner now streams on GET /runs/{id}/output/stream while it runs, and GET /runs/{id}/output serves it " +
+			"as source stdout, complete once the capture is final, where it read source recording, always incomplete, after the run ended. " +
+			"The output also sits unmasked in the agent container's log on its node until the pod is deleted, as an unrecorded run's does: " +
+			"anyone with pods/log on the namespace can read it, not only pods/exec, and a cluster log collector may ship it off the node and keep it " +
+			"after the pod is deleted. Before this change a recorded run's terminal output was in neither place. An agent image older than this release " +
+			"keeps no output on such a run: it reads empty and incomplete. Two kinds of image keep an older wardyn-rec: one pinned in WARDYN_AGENT_IMAGES, " +
+			"and a registered pre-wrapped image built FROM an older agent-base. A run started before the upgrade whose recording recovery is still pending " +
+			"gets an output gap after it, because the server reads the runner's current capability.",
+		Old: "Use agent images from this release, and rebuild registered pre-wrapped images on its agent-base; no setting restores the old source.",
+		Applies: func(e upgradeEstate) bool {
+			return e.K8sExecutor && e.RecordingStoreOn
+		},
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -465,6 +482,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
 	if slices.Contains(s.configuredExecutors(), "k8s") {
+		e.K8sExecutor = true
 		e.K8sRunService = cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true)
 	}
 	fail := func(what string, err error) (upgradeEstate, bool) {

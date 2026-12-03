@@ -666,7 +666,7 @@ func (s *Server) interactiveNothingKept(run types.AgentRun, reader bool) string 
 
 // execOutputCapture asks the runner that serves run whether it can capture an
 // exec's output (runner.Capabilities.ExecOutputUncaptured): uncaptured is true
-// for a Kubernetes runner under the session recorder, whose runs keep no tail,
+// for a runner that reports it cannot capture an exec's output, whose runs keep no tail,
 // so a read says the output was not captured instead of serving an empty,
 // complete one. The runner is the run's own: the self-hosted runner it was
 // bound to (a person's laptop or an organisation's runner), else the executor

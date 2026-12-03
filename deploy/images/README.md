@@ -64,6 +64,7 @@ agent-run --idle          # mode 3: interactive runs only — see step 3
 > **On the Kubernetes runner substrate (`internal/runner/k8s`, `-tags k8s`) this binary is NOT optional.**
 > - That substrate always advertises `SessionRecording:true` with no opt-out, so `Exec` unconditionally wraps every launch with `wardyn-rec` (`exec.go`'s `recordCmd`) — an image without it fails every `Exec` closed (the ephemeral container can't start: `wardyn-rec` does not resolve).
 > - This is deliberate fail-closed behavior, not a bug: a driver that claims `SessionRecording:true` must actually deliver it, never silently downgrade to unrecorded.
+> - On that substrate the exec's stdout is the container's log, not a terminal. The driver sets `WARDYN_REC_STDOUT=1`, and `wardyn-rec` writes `wardyn-rec: terminal output follows` and then the recorded terminal output there: that is the run's command output. An image whose `wardyn-rec` predates this keeps no command output on a recorded run.
 > - The k8s conformance suite's own agent image ([`deploy/kind/Dockerfile.conformance-agent`](../kind/Dockerfile.conformance-agent)) exists specifically to carry a real `wardyn-rec` so this path is exercised for real.
 
 ### 4. `/usr/local/bin/wardyn-git-helper`

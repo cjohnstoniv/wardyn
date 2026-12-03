@@ -101,13 +101,16 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 		}
 	}
 
-	cmd := argv
+	cmd, env := argv, main.Env
 	if d.recordsPod(pod) {
 		runID := uuid.Nil
 		if id, perr := uuid.Parse(pod.Labels[labelRun]); perr == nil {
 			runID = id
 		}
 		cmd = recordCmd(runID, argv)
+		// The ephemeral container's stdout is its log, not a terminal: wardyn-rec copies what it records there and
+		// copyExecLog reads it. A clone, so the main container's env is never appended to; last, so it wins a duplicate.
+		env = append(slices.Clone(main.Env), corev1.EnvVar{Name: types.RecorderStdoutEnv, Value: "1"})
 	}
 	podCopy := pod.DeepCopy()
 	podCopy.Spec.EphemeralContainers = append(podCopy.Spec.EphemeralContainers, corev1.EphemeralContainer{
@@ -115,7 +118,7 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 			Name:    execContainerName,
 			Image:   main.Image,
 			Command: cmd,
-			Env:     main.Env, // copied verbatim: ephemeral containers inherit nothing
+			Env:     env, // the main container's, copied (ephemeral containers inherit nothing), plus the recorder's ask
 			// The user drive AND the disk budget's scratch volumes, read the
 			// same way as Env — from the live pod. Ephemeral containers
 			// inherit no mounts either, and the agent's real work happens
@@ -152,7 +155,8 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 // `get` on pods/log in the runs namespace. It returns nil when the log was read
 // to its end, or when there was none to read (the container never starts, or
 // the pod is gone), and the error that cut the read short otherwise: the tail's
-// owner reads that as an incomplete capture.
+// owner reads that as an incomplete capture. A recorded exec's log is read
+// through copyExecLog.
 func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 	ctx := context.Background()
 	pods := d.clientset.CoreV1().Pods(ns)
@@ -185,7 +189,10 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 			return err
 		}
 		defer rc.Close()
-		_, err = io.Copy(w, rc)
+		err = copyExecLog(w, rc, execRecorded(pod))
+		if errors.Is(err, errRecorderNoStdout) {
+			slog.Warn(noStdoutWarning(pod), slog.String("ref", ref))
+		}
 		return err
 	}
 }

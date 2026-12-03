@@ -294,8 +294,8 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   `pane_snapshot` for an interactive run's last screen, or `recording` for recovered
   asciicast output.
   The runner that served the run decides between `stdout` and `recording`:
-  only a recorded run on a Kubernetes runner under the session recorder reads `recording`
-  (OPERATIONS.md "Run output").
+  only a recorded run on a Kubernetes runner older than 0.11.0-rc.12 reads `recording`; a recorded run with an older
+  agent image on a newer runner reads an empty, incomplete `stdout` (OPERATIONS.md "Run output").
   `pane_snapshot` and `recording` keep the recording's owner-or-operator privacy gate,
   even after recording is disabled. A portal never reads `pane_snapshot`. An issuer
   portal's grant reads `stdout` and a successful `recording` recovery of its person's

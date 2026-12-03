@@ -30,6 +30,21 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   `-Dhttp.nonProxyHosts`), so a JVM that Maven or Gradle forks uses the proxy. For the old behaviour: name a proxy
   property in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, and Wardyn adds none.
   `WARDYN_SANDBOX_JAVA_TRUST=false` drops the proxy properties with the trust store.
+- **Recorded Kubernetes runs keep their command output as `stdout`**. A recorded task run on a Kubernetes runner
+  now streams on `GET /runs/{id}/output/stream` while it runs. `GET /runs/{id}/output` serves it as `source` `stdout`,
+  `complete` once the capture is final, where it read `source` `recording`, always incomplete, after the run ended.
+  The run's owner, its sponsor and an admin read it, as they read a Docker run's output; the replay keeps its own rule.
+  The output also sits unmasked in the agent container's log on its node until the pod is deleted, as an unrecorded
+  run's does. Anyone with `pods/log` on the namespace can read it, not only `pods/exec`, and a cluster log collector
+  may ship it off the node and keep it after the pod is deleted. Before this change a recorded run's terminal output
+  was in neither place.
+  Reaches: Kubernetes deployments with session recording on, and self-hosted Kubernetes runners once they run this
+  release. An agent image older than this release keeps no output
+  on such a run: it reads empty and `incomplete`, and its recording still replays. Two kinds of image keep an older
+  `wardyn-rec`: one pinned in `WARDYN_AGENT_IMAGES`, and a registered pre-wrapped image built `FROM` an older
+  agent-base, which carries its own `wardyn-rec` until it is rebuilt. A run started before the upgrade whose recording
+  recovery is still pending gets an output gap after it, because the server reads the runner's current capability.
+  Use agent images from this release; no setting restores the old source.
 
 ### Added
 
@@ -46,6 +61,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A run that ended before its first complete usage reading no longer shows a measured peak memory of 0. Its `usage` reads `memory_unmeasured: true` with no `peak_memory_bytes`, and `wardyn_run_memory_working_set_peak_bytes` leaves it out.
 - A model call to a provider's `alias_hosts` name is attributed to that provider in a run's and a unit's model usage, as a call to its `base_url` host is. It was named by the alias host.
 - A current runner whose proxy image Wardyn cannot prove is refused `run_inputs`, or a traced run's revive or move, with a hint that names the proxy image. It used to say that the runner's wardyn-runnerd was too old.
+- `GET /runs/{id}/output/stream` follows a recorded task run on a Kubernetes runner. It answered `409 run_output_not_captured` while the run ran and after it ended.
 - A Bedrock model call that AWS answers with a 5xx now leaves a run hint that says Amazon Bedrock failed the call, not that it refused it. A 4xx still reads as a refusal.
 - A traced run's root span now links to the caller's span when the run's `correlation_id` is a W3C `traceparent`. Its `run.trace.start` row is now written at dispatch, once the run's masking is complete, so the root span starts there; a run that fails before dispatch has none.
 - A JVM in a sandbox now uses the run's proxy even when Maven or Gradle forks it, such as a Surefire test fork. With the Java trust store, `JAVA_TOOL_OPTIONS` also gets the proxy properties `MAVEN_OPTS` and `GRADLE_OPTS` carry, unless your Java options already name one.

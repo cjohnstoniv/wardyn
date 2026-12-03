@@ -117,6 +117,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
 			off: upgradeEstate{Site: traceSite(true)},
 		},
+		"k8s_recorded_output_stdout": {
+			on:  upgradeEstate{K8sExecutor: true, RecordingStoreOn: true},
+			off: upgradeEstate{K8sExecutor: true},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]

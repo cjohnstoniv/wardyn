@@ -11,12 +11,18 @@
 
 The stream carries the masked stdout of a run that keeps its output, the same bytes `GET /runs/{id}/output` serves. It carries nothing else: no recording, no pane snapshot and no lifecycle events. For the lifecycle, follow [`GET /runs/{id}/events`](../sdk.md#following-a-runs-lifecycle).
 
+## Recorded runs on Kubernetes
+
+- A recorded task run on a Kubernetes runner of 0.11.0-rc.12 or later streams like any other run. Its session recorder copies what it records to the agent container's log, which is the run's stdout.
+- The agent runs on a terminal under the recorder, so lines carry the colours and `\r` redraws a terminal shows, as a Docker run's do.
+- An agent image older than 0.11.0-rc.12 makes no copy. Nothing streams, `end` says `complete` false, and `GET /runs/{id}/output` answers empty and `incomplete`. The run's recording still replays.
+
 It refuses a run that `GET /runs/{id}/output` refuses, with the same answer, and adds these:
 
 | Answer | When |
 |---|---|
 | `409` `run_output_interactive` | The run is interactive. |
-| `409` `run_output_not_captured` | The run's runner keeps no stdout of its own. |
+| `409` `run_output_not_captured` | The run's runner reports that it keeps no stdout of its own, as a Kubernetes runner older than 0.11.0-rc.12 does under the session recorder. |
 | `409` `run_output_not_kept` | A live run with no tail on this replica and no chunk store behind it, as with `WARDYN_RUN_OUTPUT_PERSIST=off` on another replica. |
 | `400` `run_output_cursor_invalid` | The cursor is not `<generation>:<offset>`. |
 | `422` `event_stream_cap` | The caller already holds 32 streams. The cap is shared with the events stream. |

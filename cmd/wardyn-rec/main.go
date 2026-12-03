@@ -129,6 +129,9 @@ func run(args []string) error {
 		return fmt.Errorf("create cast dir: %w", err)
 	}
 
+	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
+	copyOut := takeStdoutAsk()
+
 	// Determine recording mode and output path.
 	if path, err := exec.LookPath(*asciinemaBin); err == nil {
 		// asciinema path: exec replaces this process, so we must capture the
@@ -139,15 +142,22 @@ func run(args []string) error {
 		if err := removeStaleRecording(cast); err != nil {
 			return err
 		}
-		if *outDir == "" && *uploadURL == "" {
-			// No delivery: original fast-path — exec asciinema directly.
+		if *outDir == "" && *uploadURL == "" && !copyOut {
+			// No delivery and no copy: original fast-path — exec asciinema directly.
 			return execAsciinema(path, cast, agentArgv)
+		}
+		// In copy mode asciinema's own stdout is the null device, so nothing it writes can double the copy. The copy
+		// writes its marker line before the uploader starts, so no other line of this process can land ahead of it.
+		recStdout, finishCopy := io.Writer(os.Stdout), func() {}
+		if copyOut {
+			recStdout, finishCopy = nil, startStdoutCopy(cast, os.Stdout)
 		}
 		var upload func() error
 		if *uploadURL != "" {
 			upload = startTailUploader(cast, *uploadURL, *runToken).finish
 		}
-		exitCode, err := runAsciinema(path, cast, agentArgv)
+		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
+		finishCopy() // before the upload, so the last lines are not held behind it
 		if err != nil {
 			return err
 		}
@@ -157,6 +167,9 @@ func run(args []string) error {
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	log := logFile(*castDir, *runID)
+	if copyOut {
+		fmt.Println(types.RecorderStdoutLine) // recordToLog copies the agent's output to stdout itself
+	}
 	exitCode, err := recordToLog(log, agentArgv)
 	if err != nil {
 		return err
@@ -219,7 +232,9 @@ func execAsciinema(asciinemaPath, cast string, agentArgv []string) error {
 // the cast file after it exits. The returned int is the AGENT's exit code (0
 // on success); the caller must run delivery before propagating it via
 // os.Exit, so a non-zero agent exit is reported here rather than exited
-// directly. A non-nil error means asciinema itself could not be run.
+// directly. A non-nil error means asciinema itself could not be run. stdout is
+// asciinema's own stdout: os.Stdout, or nil (the null device) while wardyn-rec
+// copies the recording there itself.
 //
 // EXIT-CODE FIDELITY: `asciinema rec -c "<cmd>"` exits 0 on a SUCCESSFUL
 // RECORDING regardless of <cmd>'s own exit status — so asciinema's exit code
@@ -228,11 +243,11 @@ func execAsciinema(asciinemaPath, cast string, agentArgv []string) error {
 // into a reported success. buildAsciinemaArgv therefore appends a shell trailer
 // that writes the agent's real $? to a sidecar exit file; we read it back here
 // and prefer it over asciinema's (masked) code.
-func runAsciinema(asciinemaPath, cast string, agentArgv []string) (int, error) {
+func runAsciinema(asciinemaPath, cast string, agentArgv []string, stdout io.Writer) (int, error) {
 	argv := buildAsciinemaArgv(asciinemaPath, cast, agentArgv)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 	// A termination aimed at wardyn-rec reaches asciinema too, so the recorder ends and the cast is
 	// delivered below; without this wardyn-rec dies first and nothing is flushed.

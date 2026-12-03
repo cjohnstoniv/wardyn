@@ -439,7 +439,7 @@ func TestRunAsciinemaForwardsTermination(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, err := runAsciinema(fake, filepath.Join(dir, "r.cast"), []string{"true"})
+		code, err := runAsciinema(fake, filepath.Join(dir, "r.cast"), []string{"true"}, os.Stdout)
 		done <- result{code, err}
 	}()
 	select {
