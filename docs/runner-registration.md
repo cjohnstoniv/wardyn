@@ -430,6 +430,19 @@ A proxy that needs a user name and password cannot go in `runnerd.json`: the fil
 - Never put a proxy URL that holds a credential in the LaunchAgent: the plist is mode `0644`, readable by every local account.
 - Every runner behind one proxy shares one address at the organisation's ingress: see [Behind a shared ingress](operations/hybrid-laptops.md#behind-a-shared-ingress).
 
+### A proxy image mirror
+
+A runner offers traced runs and run inputs only on a proxy image it can prove is its own release's. A mirror's copy named by tag proves nothing, so name it by digest.
+
+1. Read the release's digest: `docker buildx imagetools inspect ghcr.io/cjohnstoniv/wardyn-proxy:<version> --format '{{json .Manifest.Digest}}'`, and check it as [VERIFY.md](VERIFY.md) says.
+2. Copy that image to the mirror with its digest unchanged, and confirm it: `docker buildx imagetools inspect registry.example/wardyn-proxy@sha256:<digest>`.
+3. Pin it: `wardyn-runnerd setup --proxy-image registry.example/wardyn-proxy@sha256:<digest>`.
+
+- The digest may be the multi-platform index's or one linux platform's manifest.
+- A runner carries only its own release's digests: move the pin when you upgrade the runner.
+- At startup, a runner that cannot prove its image logs `its proxy image is not provably this release's`, with the reference to pin.
+- The Kubernetes runner image, the organisation's own proxy image and a runner built from source carry no digests: they need `ghcr.io/cjohnstoniv/wardyn-proxy` by tag.
+
 ### A runner that never connected
 
 The console shows a runner that registered but has not connected as Offline. Read its log on that computer: `~/Library/Logs/wardyn/runnerd.log` on macOS, `journalctl --user -u wardyn-runnerd` on Linux.

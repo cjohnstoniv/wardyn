@@ -2455,6 +2455,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - It is PKCS12 with no password, and holds the JDK's own default trust (`jssecacerts` if the image has one, else `cacerts`) plus every certificate in `mitm-ca.pem` (this run's CA, `WARDYN_TRUSTED_CA_FILE` and a runner's own bundle).
 - It holds trusted certificates only: a JDK store with a key entry gets no Wardyn store.
 - `agent-run`, `wardyn exec` and SSH commands and attach shells then add `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12` to `JAVA_TOOL_OPTIONS`, after any value the image or the run set; a JVM prints `Picked up JAVA_TOOL_OPTIONS` on stderr.
+- Beside it they add the run's proxy: `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and `-Dhttp.nonProxyHosts`, the values `MAVEN_OPTS` and `GRADLE_OPTS` carry.
+- So a JVM that Maven or Gradle forks, such as a test fork, also uses the proxy. Java ignores `HTTPS_PROXY`.
+- If `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` already names a proxy property, Wardyn adds none of its own.
 - To turn this off for the whole deployment, set `WARDYN_SANDBOX_JAVA_TRUST=false` on the server: no sandbox builds a store and `JAVA_TOOL_OPTIONS` is left as the image and the run set it, on every substrate.
 - The setting is read when a run starts; runs already started, moved or revived keep the value they started with.
 - To use your own trust store, name it anywhere: on the `java` command line, or as any `-Djavax.net.ssl.trustStore...` option in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.

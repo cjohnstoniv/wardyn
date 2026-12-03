@@ -284,6 +284,22 @@ var defaultChanges = []defaultChange{
 			"or as -Djavax.net.ssl.trustStore in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS.",
 		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
 	},
+	{
+		Release: "0.11.0-rc.12", Name: "sandbox_java_proxy",
+		Changed: "Where JAVA_TOOL_OPTIONS gains the Java trust store, it also gains the run's proxy properties (-Dhttp.proxyHost, " +
+			"-Dhttp.proxyPort, -Dhttps.proxyHost, -Dhttps.proxyPort and -Dhttp.nonProxyHosts), so a JVM that Maven or Gradle forks uses the proxy.",
+		Old: "Name a proxy property in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS, and Wardyn adds none. " +
+			"WARDYN_SANDBOX_JAVA_TRUST=false drops the proxy properties with the trust store.",
+		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
+	},
+	{
+		Release: "0.11.0-rc.12", Name: "run_trace_drop",
+		Changed: "With features.run_tracing on, a run placed on a runner that cannot carry its trace starts without call tracing " +
+			"instead of failing with runner_proxy_setting_unsupported; a run.trace.drop row names the cause.",
+		Old: "None: such a run used to fail. To trace it, upgrade the runner, or name its proxy image " +
+			"ghcr.io/cjohnstoniv/wardyn-proxy by tag or a mirror's copy by the release digest.",
+		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {

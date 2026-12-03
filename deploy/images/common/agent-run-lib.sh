@@ -274,7 +274,21 @@ install_mitm_ca() {
         case "$wardyn_js" in
         "ok $wardyn_jid $WARDYN_MITM_CA_P12")
           if [ -f $j/truststore.p12 ] && [ ! -L $j/truststore.p12 ] && [ -r $j/truststore.p12 ]; then
-            JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=$j/truststore.p12"; export JAVA_TOOL_OPTIONS
+            wardyn_jx=""
+            case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+            *-Dhttp.proxy*|*-Dhttps.proxy*|*-Dhttp.nonProxyHosts*) ;;
+            *)
+              wardyn_jp="${WARDYN_PROXY_URL:-}"; wardyn_jp="${wardyn_jp#https://}"; wardyn_jp="${wardyn_jp#http://}"
+              while [ "${wardyn_jp%/}" != "$wardyn_jp" ]; do wardyn_jp="${wardyn_jp%/}"; done
+              wardyn_jh="$wardyn_jp"; wardyn_jq=3128
+              case "$wardyn_jp" in *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";; esac
+              case "$wardyn_jh" in ""|*[!0-9A-Za-z._-]*) wardyn_jq="";; esac
+              case "$wardyn_jq" in
+              ""|*[!0-9]*) ;;
+              *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy";;
+              esac;;
+            esac
+            JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=$j/truststore.p12$wardyn_jx"; export JAVA_TOOL_OPTIONS
           elif [ -n "$wardyn_jb" ]; then
             echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
           fi;;

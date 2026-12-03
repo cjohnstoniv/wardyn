@@ -58,9 +58,14 @@ func (s *Server) boundFolderOffItsRunner(ctx context.Context, run types.AgentRun
 }
 
 // dispatchStartable is dispatchAdmitted, then boundFolderOffItsRunner, then runInputsUnplaceable: every refusal made
-// before anything is claimed or written.
+// before anything is claimed or written. A run that passes them carries the trace its runner can (dispatchTraceDrop);
+// its run.trace.drop row waits for the claim (runTraceStart).
 func (s *Server) dispatchStartable(ctx context.Context, run *types.AgentRun, ceiling dispatchCeiling, p dispatchParams) bool {
-	return s.dispatchAdmitted(ctx, *run, ceiling) && !s.boundFolderOffItsRunner(ctx, *run, p) && s.runInputsPlaceable(ctx, run)
+	if !s.dispatchAdmitted(ctx, *run, ceiling) || s.boundFolderOffItsRunner(ctx, *run, p) || !s.runInputsPlaceable(ctx, run) {
+		return false
+	}
+	run.TraceDropCause = s.dispatchTraceDrop(*run)
+	return true
 }
 
 // dispatchPlacementDenied fails, before anything is claimed or written, a run whose placement its

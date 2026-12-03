@@ -393,6 +393,8 @@ type AgentRun struct {
 	// InputSubstrate is the local substrate the run was placed on before it was claimed, read with InputCount (never
 	// stored or sent): staging compares it with the substrate that holds the sandbox actually created.
 	InputSubstrate string `json:"-"`
+	// TraceDropCause is why dispatch starts this traced run without call tracing, "" if it carries it; never stored or sent.
+	TraceDropCause string `json:"-"`
 	// CapInputs are what the create decided EndsAt and LifetimeCapAt from, carried to the insert, which decides
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.
