@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.12] — 2026-12-03
+
 ### Defaults changed by this upgrade
 
 - With `features.run_tracing` on, a run placed on a runner that cannot carry its trace now starts without call tracing instead of failing with `runner_proxy_setting_unsupported`. Its proxy and sandbox get no trace context. A `run.trace.drop` row, a span in the run's trace, names the cause, and a `POST /runs` response warns. A revive or move of a traced run onto such a runner is still refused.
