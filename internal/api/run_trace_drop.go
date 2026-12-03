@@ -69,9 +69,13 @@ func (s *Server) dropStoredRunTrace(ctx context.Context, run types.AgentRun) err
 }
 
 // dropUntracedSpecEnv takes run's trace context out of env, its stored sandbox spec's, when its stored proxy config has
-// no trace key: a run whose create dropped the trace, or one never traced. Every reuse of the recorded env reads it
-// through this. A config that cannot be read is an error, so the caller refuses rather than sending the env.
+// no trace key: a run whose create dropped the trace. A run with no trace id was never traced, so applyRunTraceEnv
+// wrote nothing and env is left as it is. Every reuse of the recorded env reads it through this. A config that cannot
+// be read is an error, so the caller refuses rather than sending the env.
 func (s *Server) dropUntracedSpecEnv(ctx context.Context, run types.AgentRun, env map[string]string) error {
+	if run.TraceID == "" {
+		return nil
+	}
 	raw, err := s.loadRunProxyConfig(ctx, run.ID)
 	if err != nil {
 		return fmt.Errorf("read the run's proxy config: %w", err)
@@ -96,16 +100,23 @@ func decodeProxyConfigKeys(raw []byte) (map[string]json.RawMessage, error) {
 }
 
 // dropRunTraceEnv takes out of env what applyRunTraceEnv put there for run: its run span's TRACEPARENT, the OTLP trace
-// exporter variables when they point at the run's proxy, and the wardyn.run_id member of OTEL_RESOURCE_ATTRIBUTES (the
-// variable goes when nothing else is left in it). With export off, a component's own exporter values stay; with export
-// on, applyRunTraceEnv replaced them with the proxy's, so they go too.
+// exporter variables while each holds the value Wardyn writes for the run's proxy (runTraceExporterEnv of the env's
+// WARDYN_PROXY_URL, which no component may set), and the wardyn.run_id member of OTEL_RESOURCE_ATTRIBUTES (the
+// variable goes when nothing else is left in it). A run with no trace id was never given any, so env is left as it is.
+// With export off, a component's own exporter values stay; with export on, applyRunTraceEnv replaced them with the
+// proxy's, so they go too.
 func dropRunTraceEnv(run types.AgentRun, env map[string]string) {
+	if run.TraceID == "" {
+		return
+	}
 	if env["TRACEPARENT"] == tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID)) {
 		delete(env, "TRACEPARENT")
 	}
-	if strings.HasSuffix(env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], runTraceOTLPRoute) {
-		for _, k := range []string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION"} {
-			delete(env, k)
+	if exp := runTraceExporterEnv(env["WARDYN_PROXY_URL"]); env["WARDYN_PROXY_URL"] != "" && env[exp[0][0]] == exp[0][1] {
+		for _, kv := range exp {
+			if env[kv[0]] == kv[1] {
+				delete(env, kv[0])
+			}
 		}
 	}
 	attrs := env["OTEL_RESOURCE_ATTRIBUTES"]

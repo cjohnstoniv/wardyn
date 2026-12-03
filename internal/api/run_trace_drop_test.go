@@ -48,7 +48,7 @@ func TestTraceDropAtCreate_CapsChangeAfterTheDecision(t *testing.T) {
 		t.Fatalf("the caps before the claim drop the trace (%q), want them to carry it", cause)
 	}
 	ctx := context.Background()
-	own := map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service.name=app"}
+	own := map[string]string{"WARDYN_PROXY_URL": "http://wardyn-proxy:3128", "OTEL_RESOURCE_ATTRIBUTES": "service.name=app"}
 	env := maps.Clone(own)
 	srv.applyRunTraceEnv(run, "http://wardyn-proxy:3128", true, env)
 	pc := runner.ProxyConfig{RunToken: "run-token", Trace: proxyTrace(run, true, false)}
@@ -112,21 +112,26 @@ func TestWithTraceDrop_OnlyATracedRunsTrace(t *testing.T) {
 }
 
 // dropRunTraceEnv undoes applyRunTraceEnv: the env is what it was before, whatever the component set, except a
-// component's own wardyn.* resource attributes, which the run's trace had already replaced.
+// component's own wardyn.* resource attributes, which the run's trace had already replaced. A component's exporter on
+// another host keeps its values even on Wardyn's route, and a run never traced keeps its env as it is.
 func TestDropRunTraceEnv(t *testing.T) {
 	srv := New(Config{AdminToken: adminToken})
 	run := tracedRun()
+	const proxyURL = "http://wardyn-proxy:3128"
 	for _, c := range []struct {
 		name   string
 		export bool
 		env    map[string]string
 	}{
-		{"empty", true, map[string]string{}},
-		{"component attributes", true, map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service.name=app,team=x"}},
-		{"component exporter without export", false, map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://otel.example/v1/traces"}},
+		{"empty", true, map[string]string{"WARDYN_PROXY_URL": proxyURL}},
+		{"component attributes", true, map[string]string{"WARDYN_PROXY_URL": proxyURL, "OTEL_RESOURCE_ATTRIBUTES": "service.name=app,team=x"}},
+		{"component exporter without export", false, map[string]string{"WARDYN_PROXY_URL": proxyURL, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://otel.example/v1/traces"}},
+		{"component exporter on another host with Wardyn's route", false, map[string]string{"WARDYN_PROXY_URL": proxyURL,
+			"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://collector.example:3128" + runTraceOTLPRoute, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
+			"OTEL_EXPORTER_OTLP_TRACES_COMPRESSION": "none"}},
 	} {
 		env := maps.Clone(c.env)
-		srv.applyRunTraceEnv(run, "http://wardyn-proxy:3128", c.export, env)
+		srv.applyRunTraceEnv(run, proxyURL, c.export, env)
 		if maps.Equal(env, c.env) {
 			t.Fatalf("%s: applyRunTraceEnv changed nothing", c.name)
 		}
@@ -136,4 +141,13 @@ func TestDropRunTraceEnv(t *testing.T) {
 		}
 	}
 	dropRunTraceEnv(run, nil) // a stored spec with no env
+	untraced := tracedRun()
+	untraced.TraceID = ""
+	own := map[string]string{"WARDYN_PROXY_URL": proxyURL, "TRACEPARENT": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": runTraceExporterEnv(proxyURL)[0][1], "OTEL_RESOURCE_ATTRIBUTES": "wardyn.run_id=" + untraced.ID.String()}
+	env := maps.Clone(own)
+	dropRunTraceEnv(untraced, env)
+	if !maps.Equal(env, own) {
+		t.Errorf("a run never traced: env after the drop %v, want it untouched %v", env, own)
+	}
 }
