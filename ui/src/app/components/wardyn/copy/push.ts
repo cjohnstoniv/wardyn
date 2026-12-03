@@ -47,6 +47,8 @@ export const PUSH = {
   // row). HELD_NOTE above must not keep claiming "lets it through now" once
   // that's no longer true.
   HELD_EXPIRED: "No longer waiting — approving lets the next push of these same commits through.",
+  // On a run that is not interactive, while the hold is open: the proxy waits for an answer instead of refusing (push_rules.hold_unattended).
+  HELD_UNATTENDED: "This run is unattended, so the push waits for an approver's answer until the time runs out.",
   APPROVE_NOTE: "Approving lets this push through. The next push asks again.",
   TIMEOUT_BODY: "Nobody answered in time, so the push was refused and the run was told. It can push again.",
   // Never a held request — a push_rules.deny_paths match is refused
@@ -58,6 +60,8 @@ export const PUSH = {
   RAIL_BODY: (denied: number, review: number) =>
     `${denied} ${pathWord(denied)} denied · ${review} ${pathWord(review)} held for review`,
   RAIL_UNATTENDED: "Nobody is here to answer, so a push that would be held is refused instead.",
+  RAIL_UNATTENDED_HOLD: "This run is unattended, so a push that would be held waits for an approver's answer until its hold time runs out.",
+  RAIL_UNATTENDED_CLAMPED: "A policy above this one refuses it, so an unattended push is refused at once.",
 } as const;
 
 function pathWord(n: number): string {

@@ -55,6 +55,11 @@ func writeServerError(w http.ResponseWriter, r *http.Request, msg string, err er
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonOrgRevoked, orgRevokedMsg)
 		return
 	}
+	// A person list that names a portal person it may not (a role it cannot hold, or an issuer no portal is
+	// registered for) is a refusal about the write, whichever store write or held change reached it.
+	if writePortalRulingError(w, err) {
+		return
+	}
 	// A write for a deactivated or stale-epoch owner (the owner guard) is a refusal about the
 	// caller, not a fault, and gives no sentence that tells a suspension apart from a cut session.
 	if errors.Is(err, store.ErrIdentityDeactivated) {
@@ -73,6 +78,9 @@ func writeServerError(w http.ResponseWriter, r *http.Request, msg string, err er
 	if writeHostCapacityRefusal(w, r, err) {
 		return
 	}
+	if writeWindowsLicenceRefusal(w, err) {
+		return
+	}
 	// A lock, or the guarded credential write's connection (putOwned), that could not
 	// be taken in time is a retry, not a fault: 503 with a Retry-After.
 	if db.LockRefused(err) {
@@ -83,6 +91,16 @@ func writeServerError(w http.ResponseWriter, r *http.Request, msg string, err er
 	// person's credentials were erased meanwhile, so nothing was saved and a new attempt lands.
 	if errors.Is(err, secretstore.ErrGenerationChanged) {
 		writeErrorReason(w, http.StatusConflict, reasonCredentialErasedDuringWrite, credentialErasedDuringWriteMsg)
+		return
+	}
+	var sponsorUnresolved *errServiceSponsorUnresolved
+	if errors.As(err, &sponsorUnresolved) {
+		writeErrorReason(w, http.StatusForbidden, string(authz.ReasonServiceSponsorUnresolved), serviceSponsorUnresolvedMsg)
+		return
+	}
+	var sponsorConflict *errServiceSponsorCapConflict
+	if errors.As(err, &sponsorConflict) {
+		writeErrorReason(w, http.StatusConflict, string(authz.ReasonServiceSponsorCapConflict), serviceSponsorCapConflictMsg)
 		return
 	}
 	if errors.Is(err, errUserTypeUnknown) {
@@ -143,6 +161,9 @@ func writeCapReached(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, store.ErrApprovalRunCap):
 		writeErrorReason(w, http.StatusTooManyRequests, reasonInternalApprovalCapReached,
 			"this run has raised too many approvals; no more will be accepted")
+	case errors.Is(err, store.ErrApprovalMCPSandboxCap):
+		writeErrorReason(w, http.StatusTooManyRequests, reasonMCPSandboxApprovalCap,
+			"this MCP server has asked about too many hosts; no more will be accepted")
 	case errors.Is(err, store.ErrAPITokenCap):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonAPITokenCapReached,
 			fmt.Sprintf("too many live API tokens (max %d) — revoke one first", apiTokenMaxPerPrincipal))

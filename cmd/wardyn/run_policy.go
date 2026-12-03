@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	yaml "gopkg.in/yaml.v3"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/domainmatch"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -36,13 +37,18 @@ const (
 	// for an organization component's secret: policy validation refuses that mark.
 	runPolicyShared = "This run used an organization component's shared secret. This is a record of the run, not a policy to reuse: Wardyn refuses a policy that sets shared. Select the component again on the new run."
 	runPolicyHeader = "Changed when the run started"
+	// runPolicyAsValueHeader heads the secrets that went in as their value although a placeholder switch was on (#3741).
+	runPolicyAsValueHeader = "Went in as their value (no placeholder):"
 
-	// The host marks (#2956). The console's SUMMARY in policy-tab-copy.ts holds the same five strings.
-	runPolicyInspected          = "Inspected"
-	runPolicyTunnelOnly         = "Tunnel only"
-	runPolicyInspectedMeaning   = "Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate."
-	runPolicyTunnelOnlyMeaning  = "Wardyn passes this traffic through without reading it. It sees only the host name. Apps that pin their certificate work here."
-	runPolicyTunnelOnlyAllowAll = "Hosts not listed as Inspected pass through unread."
+	// The host marks (#2956). The console's SUMMARY in policy-tab-copy.ts holds the same strings.
+	runPolicyInspected             = "Inspected"
+	runPolicyPartlyInspected       = "Partly inspected"
+	runPolicyTunnelOnly            = "Tunnel only"
+	runPolicyInspectedMeaning      = "Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate."
+	runPolicyPartlyMeaning         = "Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread."
+	runPolicyPartlyUnlistedMeaning = "Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread."
+	runPolicyTunnelOnlyMeaning     = "Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate."
+	runPolicyTunnelOnlyAllowAll    = "Hosts not listed as Inspected pass through unread."
 )
 
 // runPolicyCmd returns `wardyn run policy <run-id> [--json]`. The header lines
@@ -136,6 +142,20 @@ func runPolicyHeaderLines(v sdk.RunPolicyView, person string) []string {
 			lines = append(lines, runPolicyChangeLabel(ch, person)+": "+strings.Join(runPolicyEntries(ch), ", "))
 		}
 	}
+	if len(v.SecretsAsValue) > 0 {
+		lines = append(lines, runPolicyAsValueHeader)
+		for _, e := range v.SecretsAsValue {
+			name := e.SecretName
+			if name == "" {
+				name = "(name hidden)"
+			}
+			to := ""
+			if e.Delivery == "runner_resident" {
+				to = ", to the runner"
+			}
+			lines = append(lines, "  "+e.Kind+" "+name+" for "+e.Host+to+": "+e.Reason)
+		}
+	}
 	lines = append(lines, runPolicyHostLines(v)...)
 	if !v.Complete {
 		lines = append(lines, runPolicyOlder)
@@ -149,7 +169,7 @@ func runPolicyHeaderLines(v sdk.RunPolicyView, person string) []string {
 	return lines
 }
 
-// runPolicyHostLines marks each allowed host Inspected or Tunnel only, then each host the proxy opens
+// runPolicyHostLines marks each allowed host Inspected, Partly inspected (with the destinations opened) or Tunnel only, then each host the proxy opens
 // outside the allowlist as Inspected, then says what each mark means. Nothing for a run that recorded
 // no marks. Under allow-all, the hosts the proxy opens outside the allowlist as Inspected, then the one
 // line that says every host not listed passes through unread.
@@ -167,12 +187,32 @@ func runPolicyHostLines(v sdk.RunPolicyView) []string {
 		}
 		return append(lines, runPolicyTunnelOnlyAllowAll)
 	}
-	var inspected, tunnel bool
+	var inspected, partlyListed, partlyUnlisted, tunnel bool
 	for _, host := range v.Spec.AllowedDomains {
 		mark := runPolicyTunnelOnly
-		if slices.Contains(v.HostMarks.Inspected, host) {
+		subset, partial := v.HostMarks.Partial[host]
+		isInspected := slices.Contains(v.HostMarks.Inspected, host)
+		// A record with no partial (an older server, or a current one with no partly-opened entry) puts an entry in
+		// Inspected when the proxy opened any of it. Read as the server itself reads such a record (scopedHostMarks):
+		// a wildcard is opened in part, which hosts unknown; a host with no port is opened whole only when terminated
+		// lists that host on every port, else in part, on the ports listed.
+		if isInspected && v.HostMarks.Partial == nil {
+			if sub, whole := legacyOpened(host, v.HostMarks.Terminated); !whole {
+				partial, subset = true, sub
+			}
+		}
+		switch {
+		case partial:
+			mark = runPolicyPartlyInspected
+			if len(subset) > 0 {
+				mark += " (opens " + strings.Join(subset, ", ") + ")"
+				partlyListed = true
+			} else {
+				partlyUnlisted = true
+			}
+		case isInspected:
 			mark, inspected = runPolicyInspected, true
-		} else {
+		default:
 			tunnel = true
 		}
 		lines = append(lines, host+": "+mark)
@@ -184,10 +224,43 @@ func runPolicyHostLines(v sdk.RunPolicyView) []string {
 	if inspected {
 		lines = append(lines, runPolicyInspected+": "+runPolicyInspectedMeaning)
 	}
+	if partlyListed {
+		lines = append(lines, runPolicyPartlyInspected+": "+runPolicyPartlyMeaning)
+	}
+	if partlyUnlisted {
+		lines = append(lines, runPolicyPartlyInspected+": "+runPolicyPartlyUnlistedMeaning)
+	}
 	if tunnel {
 		lines = append(lines, runPolicyTunnelOnly+": "+runPolicyTunnelOnlyMeaning)
 	}
 	return lines
+}
+
+// legacyOpened reads an Inspected entry of a record with no partial against its terminated list: whole for a host
+// and port, or for a host with no port that terminated lists with no port; else the terminated host:port entries of
+// that host (none for a wildcard, whose hosts cannot be told from here). The entry and each terminated host are
+// normalised by domainmatch.Classify, the function the server reads them with: an entry is stored as it was typed
+// ("PyPI.org", "pypi.org.") and terminated lists hosts as the proxy spells them.
+func legacyOpened(entry string, terminated []string) ([]string, bool) {
+	exact, wild, port := domainmatch.Classify(entry)
+	if wild != "" {
+		return nil, false
+	}
+	if port != 0 {
+		return nil, true
+	}
+	var sub []string
+	for _, t := range terminated {
+		host, _, tport := domainmatch.Classify(t)
+		if host != exact {
+			continue
+		}
+		if tport == 0 {
+			return nil, true
+		}
+		sub = append(sub, t)
+	}
+	return sub, false
 }
 
 // runPolicyHasSharedGrant reports whether any grant carries "shared": true in its

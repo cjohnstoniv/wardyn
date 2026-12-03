@@ -5,6 +5,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -33,6 +34,10 @@ type runDrive struct {
 	// macOS marks a macOS VM run's drive: target stays the container path the
 	// overlap checks and the mount read, and shownTarget is the guest's.
 	macOS bool
+	// portal marks a drive the run's issuer portal was allocated (run_drives_portal.go).
+	portal bool
+	// place is the organisation runner the drive is kept on (run_drive_places.go), nil for none.
+	place *types.DriveRunnerPlace
 }
 
 // shownTarget is the path a person is told the drive is at: the guest's on a
@@ -80,9 +85,24 @@ func driveSelectionRefusal(req createRunRequest) *runRefusal {
 // refuse rather than shadow each other.
 func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, ceiling governanceCeiling) ([]runDrive, *runRefusal) {
 	macOS := types.MachineKind(req.MachineKind).IsMacOSVM()
+	if len(req.Drives) == 0 && (req.Drive == nil || !req.Drive.Enabled) {
+		return nil, nil // nothing asked for: no store read
+	}
+	// A run through an issuer portal reaches only that portal's own allocations: the person's catalogue is not read, and the
+	// legacy flag is refused, in the one answer a portal's drives[] entry gets (run_drives_portal.go).
+	portal, viaPortal, portalRefusal := s.issuerPortalOf(r.Context())
+	if portalRefusal != nil {
+		return nil, portalRefusal
+	}
+	if len(req.Drives) == 0 && viaPortal {
+		return nil, portalDriveDenied() // the legacy flag is the person's own drive, which a portal does not reach
+	}
 	if len(req.Drives) == 0 {
 		resolved, refusal := s.authorizeRequestDrive(r, req, ceiling)
 		if resolved == nil {
+			return nil, refusal
+		}
+		if refusal := s.legacyDrivePlaceRefusal(r.Context(), resolved.Drive); refusal != nil {
 			return nil, refusal
 		}
 		return []runDrive{{resolved: *resolved, target: runner.DriveTargetFor(*resolved, true), narrow: req.Drive.ReadOnly, legacy: true, macOS: macOS}}, nil
@@ -90,14 +110,26 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 	if refusal := s.driveDoorsRefusal(r, ceiling); refusal != nil {
 		return nil, refusal
 	}
-	reach, err := s.reachableDrives(r.Context(), ceiling.Limits.MaxDriveSizeMiB)
+	reachable := s.reachableDrives
+	if viaPortal {
+		reachable = func(ctx context.Context, maxMiB int) ([]reachableDrive, error) {
+			return s.portalReachableDrives(ctx, portal, maxMiB)
+		}
+	}
+	reach, err := reachable(r.Context(), ceiling.Limits.MaxDriveSizeMiB)
 	if err != nil {
 		return nil, driveRunError(err)
 	}
 	out := make([]runDrive, 0, len(req.Drives))
 	for _, a := range req.Drives {
 		i := slices.IndexFunc(reach, func(d reachableDrive) bool { return d.winner.Drive.ID.String() == a.DriveID })
-		if i < 0 || reach[i].held {
+		if i < 0 || reach[i].held || reach[i].legacyHeld {
+			if viaPortal {
+				return nil, portalDriveDenied()
+			}
+			if i >= 0 && reach[i].legacyHeld {
+				return nil, driveDenied(authz.Deny(authz.ReasonDriveNotFound, "runs.drive", ""), legacyDriveHeldMsg(reach[i].winner.Drive))
+			}
 			// The row carries no id (authz.Datum records no sentence), so
 			// another person's drive and an id that names nothing leave the
 			// same row; only the 422 body echoes the id as sent. A kept work
@@ -110,6 +142,8 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 			return nil, driveRunError(d.err)
 		case d.resolved.Paused:
 			return nil, drivePausedRefusal(d.winner.Drive.Name)
+		case d.placeOff:
+			return nil, runError(http.StatusUnprocessableEntity, string(authz.ReasonDriveNotInPool), drivePlacedOffMsg(d.winner.Drive.Name))
 		case d.target() == "":
 			return nil, driveRunError(fmt.Errorf("%w: drive: this deployment cannot mount drive %s (its name gives it no folder; ask an admin to rename it)",
 				errDriveUnmountable, d.winner.Drive.Name))
@@ -118,7 +152,14 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 			msg := driveTargetConflictMsg(out[j].resolved.Drive.Name, d.winner.Drive.Name, d.target())
 			return nil, driveDenied(authz.Deny(authz.ReasonDriveTargetConflict, "runs.drive", msg), msg)
 		}
-		out = append(out, runDrive{resolved: *d.resolved, target: d.target(), narrow: a.ReadOnly, legacy: d.legacy, id: a.DriveID, macOS: macOS})
+		narrow := a.ReadOnly
+		if viaPortal {
+			narrow = portalDriveModeCap(r.Context(), a.DriveID, narrow)
+		}
+		out = append(out, runDrive{resolved: *d.resolved, target: d.target(), narrow: narrow, legacy: d.legacy, id: a.DriveID, macOS: macOS, portal: viaPortal, place: d.place})
+	}
+	if refusal := s.macDiskHeldRefusal(r.Context(), out); refusal != nil {
+		return nil, refusal
 	}
 	return out, driveKindMixRefusal(out)
 }
@@ -205,7 +246,7 @@ func (s *Server) seedRequestDrives(w http.ResponseWriter, r *http.Request,
 	// A run with a drive that has a second place, or a disk drive, mounts its drives
 	// where placement puts it (stepDriveEligibility builds them then); every other
 	// run builds them here, as it always has.
-	if slices.ContainsFunc(drives, func(d runDrive) bool { return driveBoundRunnerOf(d.resolved.Drive) != nil }) {
+	if slices.ContainsFunc(drives, func(d runDrive) bool { return d.boundRunner() != nil }) {
 		return drives, nil, true
 	}
 	mounts, ok := s.driveMountsAt(w, r, drives, drivePlace{})

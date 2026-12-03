@@ -36,7 +36,7 @@ import { IconTile } from "./icon-tile";
 import { githubAccess, kubectlAccess, kubectlSwitchOn, localMcpAccess, MODE_DELIVERY, mcpAccess, type RunFacts } from "./tool-access";
 import { NOTHING, ToolCard, type ToolAccess } from "./tool-card";
 import { CustomComponentDialog } from "./custom-component-dialog";
-import { isLocalMcp, useLocalMcpOn } from "./local-mcp";
+import { isLocalMcp, useLocalMcpMode } from "./local-mcp";
 import { StepSection } from "../../../../wardyn/step-section";
 
 type Category = "all" | "cli" | "mcp" | "api" | "secret";
@@ -162,7 +162,7 @@ export function AddTools({ access, answered, intent, answeredFor, githubRepos = 
   const dispatch = useNewRunDispatch();
   const announce = useAnnounce();
   const { mine, failed } = useMyComponents();
-  const localMcp = useLocalMcpOn();
+  const localMcp = useLocalMcpMode();
   // Absent reads as off: the kubectl card stays Coming soon until the server says the kind is on.
   const kubectlOn = kubectlSwitchOn(useShellSetupStatus().status);
   const [category, setCategory] = React.useState<Category>("all");
@@ -363,7 +363,7 @@ export function AddTools({ access, answered, intent, answeredFor, githubRepos = 
           <>
             <DoorCard icon={CARD_ICON.secret} title={NR_TOOLS.SECRET_CARD_TITLE} body={NR_TOOLS.SECRET_CARD_BODY} button={NR_TOOLS.SECRET_CARD_BUTTON} onOpen={() => open("secret")} />
             <DoorCard icon={CARD_ICON.host} title={NR_TOOLS.HOST_CARD_TITLE} body={NR_TOOLS.HOST_CARD_BODY} button={NR_TOOLS.HOST_CARD_BUTTON} onOpen={() => open("host")} />
-            <DoorCard icon={CARD_ICON.mcp} title={NR_TOOLS.MCP_CARD_TITLE} body={localMcp ? NR_TOOLS.MCP_CARD_BODY_LOCAL : NR_TOOLS.MCP_CARD_BODY} button={NR_TOOLS.MCP_CARD_BUTTON} reason={noDefine} onOpen={() => open("mcp")} />
+            <DoorCard icon={CARD_ICON.mcp} title={NR_TOOLS.MCP_CARD_TITLE} body={localMcp === "on" ? NR_TOOLS.MCP_CARD_BODY_LOCAL : NR_TOOLS.MCP_CARD_BODY} button={NR_TOOLS.MCP_CARD_BUTTON} reason={noDefine} onOpen={() => open("mcp")} />
           </>
         )}
       </ul>
@@ -412,7 +412,7 @@ export function AddTools({ access, answered, intent, answeredFor, githubRepos = 
         />
       )}
       {door === "mcp" && names && (
-        <AddMcpDialog names={names} namesFailure={namesFailure} localServers={localMcp} residentAllowed={residentAllowed} residentOffReason={residentOff} onAdd={attach} onClose={close} />
+        <AddMcpDialog names={names} namesFailure={namesFailure} localMode={localMcp} residentAllowed={residentAllowed} residentOffReason={residentOff} onAdd={attach} onClose={close} />
       )}
       {door === "custom" && names && <CustomComponentDialog names={names} namesFailure={namesFailure} residentAllowed={residentAllowed} secretsPath={SECRETS_PATH} onAttach={attach} onClose={close} />}
     </StepSection>

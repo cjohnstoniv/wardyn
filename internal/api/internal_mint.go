@@ -301,6 +301,18 @@ func (s *Server) liveWithholding(ctx context.Context, run types.AgentRun) (withh
 	if _, err := s.personalWalls(ctx, run.CreatedBy); err != nil {
 		return withholding{}, err
 	}
+	// The agent rules the same way (agentRulesSealLayers would seal instead).
+	if s.agentRulesKept() {
+		if ids, err := s.runHarnessIDs(ctx, run); err != nil {
+			return withholding{}, err
+		} else if _, err := s.agentRulesFor(ctx, ids); err != nil {
+			return withholding{}, err
+		}
+	}
+	// The walls of the run's runner the same way (runnerWallsSealLayer would seal instead).
+	if _, _, err := s.runnerWalls(ctx, run); err != nil {
+		return withholding{}, err
+	}
 	w := withholding{layers: s.outerLayers(ctx, run)}
 	if p != nil {
 		w.deny = p.Ceiling.DeniedDomains
@@ -423,6 +435,10 @@ func (s *Server) writeMintError(w http.ResponseWriter, r *http.Request, err erro
 		writeErrorReason(w, http.StatusNotFound, reasonGrantNotFound, "grant not found")
 	case errors.Is(err, broker.ErrRequiresSPIRE):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonGrantRequiresSPIRE, "grant requires the spire identity provider")
+	case errors.Is(err, types.ErrApprovalPolicyUnknown):
+		// The proxy has not proven it enforces the run's policy: not an error to retry blindly, a start window.
+		// Its own proxy reads this reason as "not yet" (the brokered git mint waits it out).
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
 	case errors.Is(err, broker.ErrRunRevoked):
 		writeErrorReason(w, http.StatusForbidden, reasonGrantRunRevoked, "this run's credentials were revoked, so no credential is minted for it")
 	case errors.Is(err, broker.ErrNotApproved):
@@ -554,6 +570,9 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 		s.auditRenewDenied(r, claims, "run_lost:"+string(run.LostReason))
 		// The SAME registered reason refuseTerminalRun's own kept-run arm writes.
 		writeErrorReason(w, http.StatusForbidden, string(authz.ReasonRunKept), "run is lost")
+		return
+	}
+	if s.refuseStoppedRenew(w, r, claims, run) {
 		return
 	}
 	// A run its Kubernetes runner holds as containment pending has a relay fence the runner keeps; this

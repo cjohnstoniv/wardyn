@@ -10,7 +10,9 @@
 
 import * as React from "react";
 import { getAuthGeneration, HttpError, isSignedOutHold } from "../../../../lib/api/core";
+import { assistantSessionHeader } from "../../../../lib/api/assistant";
 import { runs } from "../../../../lib/api/runs";
+import { runSchedules, type NewRunSchedule } from "../../../../lib/api/run-schedules";
 import type { CreateRunResult } from "../../../../lib/types/run-create";
 import { useDeferredBusy } from "../../../../lib/use-deferred-busy";
 import type { DraftIdentity } from "../draft/use-intent-checks";
@@ -49,7 +51,9 @@ export function useLaunchRun(identity: DraftIdentity, onCreated: (created: Creat
     };
   }, []);
 
-  const launch = async (body: CreateRunWire) => {
+  // One request at a time, held to the person who pressed Launch: post answers through `still`, which is false
+  // once another person has signed in since.
+  const send = async (post: (still: () => boolean) => Promise<void>) => {
     const { principal, resolved, authGeneration } = latest.current.identity;
     if (inFlight.current || !resolved || !principal || authGeneration !== getAuthGeneration() || isSignedOutHold()) return;
     const auth = getAuthGeneration();
@@ -59,9 +63,7 @@ export function useLaunchRun(identity: DraftIdentity, onCreated: (created: Creat
     setPolicy(undefined);
     setCreating(true);
     try {
-      const created = await runs.createRunWire(body);
-      // A run that was created is shown even when the dialog is gone; one made for another person never is.
-      if (still()) latest.current.onCreated(created);
+      await post(still);
     } catch (e) {
       if (!still() || !mounted.current) return;
       setRefusal(refusalText(e));
@@ -73,5 +75,22 @@ export function useLaunchRun(identity: DraftIdentity, onCreated: (created: Creat
     }
   };
 
-  return { launch, creating, spinning, refusal, policy };
+  // `assistantSession` is the assistant session the draft came from; with none, the request carries no header.
+  const launch = (body: CreateRunWire, assistantSession?: string) =>
+    send(async (still) => {
+      const session = assistantSession?.trim();
+      const created = session ? await runs.createRunWire(body, assistantSessionHeader(session)) : await runs.createRunWire(body);
+      // A run that was created is shown even when the dialog is gone; one made for another person never is.
+      if (still()) latest.current.onCreated(created);
+    });
+  // A repeating start: the schedule is made, and the caller moves to the Schedules screen. `assistantSession` names
+  // the assistant session the draft came from, so the schedule's create row is marked as drafted.
+  const schedule = (body: NewRunSchedule, onScheduled: () => void, assistantSession?: string) =>
+    send(async (still) => {
+      const session = assistantSession?.trim();
+      await (session ? runSchedules.create(body, assistantSessionHeader(session)) : runSchedules.create(body));
+      if (still()) onScheduled();
+    });
+
+  return { launch, schedule, creating, spinning, refusal, policy };
 }

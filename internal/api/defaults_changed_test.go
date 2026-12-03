@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -52,6 +55,60 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{ClaimedPersonal: 1},
 			off: upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true},
 		},
+		"k8s_run_service": {
+			on:  upgradeEstate{K8sRunService: true},
+			off: upgradeEstate{},
+		},
+		"push_hold_removals": {
+			on:  upgradeEstate{PushHoldRemovals: true},
+			off: upgradeEstate{},
+		},
+		"identity_narrowing_enforced": {
+			on:  upgradeEstate{IdentityNarrowingEnforced: true},
+			off: upgradeEstate{},
+		},
+		"cli_sign_in_require_code": {
+			on:  upgradeEstate{CLISignIn: true, CLISignInRequireCode: true},
+			off: upgradeEstate{CLISignIn: true},
+		},
+		"secret_placeholders": {
+			on:  upgradeEstate{FileSecretPlaceholders: true},
+			off: upgradeEstate{},
+		},
+		"runner_secret_placeholders": {
+			on:  upgradeEstate{RunnerSecretPlaceholders: true, ClaimedRunners: 1},
+			off: upgradeEstate{ClaimedRunners: 1},
+		},
+		"proxy_response_scrub": {
+			on:  upgradeEstate{ScrubProxyResponses: true},
+			off: upgradeEstate{},
+		},
+		"git_pat_broker_off_refused": {
+			on:  upgradeEstate{GitPATBrokerOff: true, RefuseGitPATBrokerOff: true},
+			off: upgradeEstate{GitPATBrokerOff: true},
+		},
+		"run_usage": {
+			on:  upgradeEstate{RunUsageOn: true},
+			off: upgradeEstate{},
+		},
+		"aws_sigv4_at_proxy": {
+			on:  upgradeEstate{AWSCLISigV4Lane: true},
+			off: upgradeEstate{AWSSSOProxyInject: true, Site: sso},
+		},
+		"provider_extra_headers_bound": {
+			on:  upgradeEstate{Site: extraHeadersSite([]types.ProviderHeader{{Name: "X-Gateway-Team", Value: "team-a"}})},
+			off: upgradeEstate{Site: extraHeadersSite(nil)},
+		},
+		"ui_forwarded_prefix": {
+			on:  upgradeEstate{UIGatewayOn: true},
+			off: upgradeEstate{},
+		},
+		"model_usage_unknown_shape": {on: upgradeEstate{ModelUsageOn: true}, off: upgradeEstate{}},
+		"otlp_spans_sampled":        {on: upgradeEstate{OTLPSpans: true}, off: upgradeEstate{}},
+		"sandbox_java_trust": {
+			on:  upgradeEstate{},
+			off: upgradeEstate{JavaTrustOff: true},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
@@ -67,6 +124,18 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 		}
 		if d.Changed == "" || d.Old == "" || !releaseNewer(d.Release, "0.8.8") {
 			t.Errorf("%s: entry incomplete or before the registry's window: %+v", d.Name, d)
+		}
+	}
+	// Each switch alone is not enough: the code is asked only where CLI sign-in is available, and the
+	// git PAT refusal only where the broker is off.
+	for name, e := range map[string]upgradeEstate{
+		"cli_sign_in_require_code":   {CLISignInRequireCode: true},
+		"git_pat_broker_off_refused": {RefuseGitPATBrokerOff: true},
+	} {
+		for _, d := range defaultChanges {
+			if d.Name == name && d.Applies(e) {
+				t.Errorf("%s: applies without its prerequisite: %+v", name, e)
+			}
 		}
 	}
 }
@@ -112,7 +181,8 @@ func TestDefaultChanges_ReleaseWindow(t *testing.T) {
 	}
 	all := upgradeEstate{
 		CustomComponentOpen: true, RunMaxAge: time.Hour, SelfHostRestricted: true, AWSSSOProxyInject: true, ClaimedPersonal: 1, RecordingStoreOn: true,
-		Site: types.SiteConfig{InternalHosts: []types.InternalHost{{HostSuffix: "corp.internal"}}, ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{ID: "aws", Kind: types.ModelProviderBedrockSSO}}}},
+		JavaTrustOff: true, // the one entry that applies unless switched off; these releases predate it
+		Site:         types.SiteConfig{InternalHosts: []types.InternalHost{{HostSuffix: "corp.internal"}}, ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{ID: "aws", Kind: types.ModelProviderBedrockSSO}}}},
 	}
 	names := func(ds []defaultChange) (out []string) {
 		for _, d := range ds {
@@ -173,7 +243,8 @@ func (f *upgradeFake) UpgradeOrigin(_ context.Context, current string) (store.Up
 // upgradeRows runs the two rows through upgradeChecks, as handleSetupStatus does.
 func upgradeRows(t *testing.T, f *upgradeFake) map[string]SetupCheck {
 	t.Helper()
-	s := &Server{cfg: Config{Store: f}}
+	// model usage and run usage off: their default changes apply to every estate and would add an entry to every count here.
+	s := &Server{cfg: Config{Store: f, ModelUsageOff: true, RunUsageOff: true}}
 	out := map[string]SetupCheck{}
 	for _, chk := range s.upgradeChecks(context.Background(), f.siteCfg) {
 		out[chk.ID] = chk
@@ -184,6 +255,8 @@ func upgradeRows(t *testing.T, f *upgradeFake) map[string]SetupCheck {
 // The defaults row lists what applies here since the release this deployment ran before, and goes away
 // when the operator sets the old behaviour back or the record says there is nothing to compare with.
 func TestDefaultsChangedRow_FollowsTheConfiguration(t *testing.T) {
+	// enforce, the default since 0.11.0-rc.8, would add its own entry to every count below.
+	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
 		runners:    []types.Runner{{State: types.RunnerClaimed}, {State: types.RunnerRevoked}},
 		restricted: map[string]map[string]bool{},
@@ -275,13 +348,15 @@ func (f upgradeStatusFake) GetCredentialDeliveryPolicy(context.Context) (types.C
 // Both rows reach an operator's GET /setup/status, which `wardyn setup status` and the console's setup
 // review print, and leave it when the configuration no longer calls for them.
 func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
+	// Under enforce, the default, its entry applies with no claimed runner and the row would stay.
+	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
 		runners:    []types.Runner{{State: types.RunnerClaimed}},
 		restricted: map[string]map[string]bool{capFeature: {featureSelfHostRunner: true}},
 		origin:     store.UpgradeOrigin{Recorded: true, Previous: "0.9.2"},
 	}
 	ids := func() []string {
-		return setupCheckIds(t, New(Config{AdminToken: adminToken, Store: upgradeStatusFake{f}}))
+		return setupCheckIds(t, New(Config{AdminToken: adminToken, Store: upgradeStatusFake{f}, ModelUsageOff: true, RunUsageOff: true}))
 	}
 	if got := ids(); !slices.Contains(got, "self_host_runner_grant") || !slices.Contains(got, "defaults_changed") {
 		t.Fatalf("setup status ids = %v, want self_host_runner_grant and defaults_changed", got)
@@ -296,8 +371,8 @@ func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
 // defaults shipped in 0.9.3-rc.2, so an estate on rc.2 is not told again at rc.3 or at 0.9.3, and one
 // coming from 0.9.2 is told both.
 func TestDefaultChanges_CandidateLabels(t *testing.T) {
-	storeOn := upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true}
-	storeOff := upgradeEstate{ClaimedPersonal: 1}
+	storeOn := upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true, JavaTrustOff: true} // the Java trust entry applies unless switched off
+	storeOff := upgradeEstate{ClaimedPersonal: 1, JavaTrustOff: true}
 	shown := func(prev, current string) (out []string) {
 		p, ok := previousRelease(store.UpgradeOrigin{Recorded: true, Previous: prev}, current)
 		if !ok {
@@ -324,7 +399,8 @@ func TestDefaultChanges_CandidateLabels(t *testing.T) {
 	}
 }
 
-// Organisation runners (0.9.3) count toward no entry: no earlier default reached them.
+// Organisation runners (0.9.3) count toward no entry before 0.11.0, nor toward the grant row: no
+// earlier default reached them.
 func TestDefaultChanges_OrganisationRunnersCountForNothing(t *testing.T) {
 	f := &upgradeFake{
 		runners:    []types.Runner{{State: types.RunnerClaimed, OwnerKind: types.RunnerOwnerOrg}},
@@ -354,5 +430,200 @@ func TestDefaultChanges_FromTheOneNineOneTipKeepsTheOneNineTwoEntry(t *testing.T
 	}
 	if !ok || prev != "0.9.1" || !slices.Contains(names, "internal_hosts_on_runners") {
 		t.Fatalf("previous = %q, %v; entries %v; want 0.9.1 and the internal_hosts entry", prev, ok, names)
+	}
+}
+
+// rowDetail is the defaults_changed row's detail on a server with cfg (cfg.Store set), "" without the row.
+func rowDetail(t *testing.T, cfg Config, site types.SiteConfig) string {
+	t.Helper()
+	s := &Server{cfg: cfg}
+	for _, chk := range s.upgradeChecks(context.Background(), site) {
+		if chk.ID == "defaults_changed" {
+			return chk.Detail
+		}
+	}
+	return ""
+}
+
+// rowShows reports whether detail lists the entry name ("<release> <name>: <changed>").
+func rowShows(detail, name string) bool { return strings.Contains(detail, " "+name+": ") }
+
+// Each placeholder switch reaches the row on its own, and the runner one needs a claimed registered
+// runner of either owner kind: an organisation's runner takes local placement as a person's does.
+func TestDefaultsChangedRow_SecretPlaceholderSwitches(t *testing.T) {
+	org := types.Runner{State: types.RunnerClaimed, OwnerKind: types.RunnerOwnerOrg}
+	person := types.Runner{State: types.RunnerClaimed, OwnerKind: types.RunnerOwnerPerson}
+	for _, c := range []struct {
+		name          string
+		cfg           Config
+		runners       []types.Runner
+		want, notWant []string
+	}{
+		{"env only", Config{EnvSecretPlaceholders: true}, nil, []string{"secret_placeholders"}, []string{"runner_secret_placeholders"}},
+		{"file only", Config{FileSecretPlaceholders: true}, nil, []string{"secret_placeholders"}, []string{"runner_secret_placeholders"}},
+		{"runner switch, no claimed runner", Config{RunnerSecretPlaceholders: true}, []types.Runner{{State: types.RunnerUnclaimed, OwnerKind: types.RunnerOwnerOrg}},
+			nil, []string{"secret_placeholders", "runner_secret_placeholders"}},
+		{"runner switch, organisation runner only", Config{RunnerSecretPlaceholders: true}, []types.Runner{org},
+			[]string{"runner_secret_placeholders"}, []string{"secret_placeholders"}},
+		{"runner switch, a person's runner", Config{RunnerSecretPlaceholders: true}, []types.Runner{person},
+			[]string{"runner_secret_placeholders"}, []string{"secret_placeholders"}},
+		{"runner switch off, organisation runner", Config{EnvSecretPlaceholders: true}, []types.Runner{org},
+			[]string{"secret_placeholders"}, []string{"runner_secret_placeholders"}},
+	} {
+		f := &upgradeFake{runners: c.runners, restricted: map[string]map[string]bool{}, origin: store.UpgradeOrigin{Recorded: true, Previous: "0.11.0-rc.9"}}
+		c.cfg.Store = f
+		detail := rowDetail(t, c.cfg, types.SiteConfig{})
+		for _, n := range c.want {
+			if !rowShows(detail, n) {
+				t.Errorf("%s: row %q, want %s", c.name, detail, n)
+			}
+		}
+		for _, n := range c.notWant {
+			if rowShows(detail, n) {
+				t.Errorf("%s: row %q, want no %s", c.name, detail, n)
+			}
+		}
+	}
+}
+
+// The relayed-prefix entry reaches a deployment only where the UI gateway is on: a listen address, a session key of at least
+// 32 bytes and a store, as uiGatewayEnabled reads them.
+func TestDefaultsChangedRow_UIForwardedPrefixFollowsTheGateway(t *testing.T) {
+	key := make([]byte, 32)
+	for _, c := range []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{"gateway on", Config{UIListenAddr: ":8081", UISessionKey: key}, true},
+		{"no listen address", Config{UISessionKey: key}, false},
+		{"session key too short", Config{UIListenAddr: ":8081", UISessionKey: key[:31]}, false},
+		{"gateway unset", Config{}, false},
+	} {
+		f := &upgradeFake{restricted: map[string]map[string]bool{}, origin: store.UpgradeOrigin{Recorded: true, Previous: "0.11.0-rc.10"}}
+		c.cfg.Store = f
+		if got := rowShows(rowDetail(t, c.cfg, types.SiteConfig{}), "ui_forwarded_prefix"); got != c.want {
+			t.Errorf("%s: ui_forwarded_prefix shown = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// upgradeExecutor is a server substrate named as configuredExecutors reads it.
+type upgradeExecutor struct {
+	runner.Runner
+	name string
+}
+
+func (x upgradeExecutor) Name() string { return x.name }
+
+// The run Service entry reads WARDYN_K8S_RUN_SERVICE only where the server's own executor is k8s.
+func TestDefaultsChangedRow_K8sRunServiceFollowsTheExecutor(t *testing.T) {
+	// enforce, the default since 0.11.0-rc.8, would add its own entry since rc.3.
+	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
+	for _, c := range []struct {
+		name, executor, env string
+		want                bool
+	}{
+		{"k8s, unset", "k8s", "", true},
+		{"k8s, on", "k8s", "true", true},
+		{"k8s, off", "k8s", "off", false},
+		{"docker, on", "docker", "true", false},
+		{"no executor, on", "", "true", false},
+	} {
+		t.Setenv("WARDYN_K8S_RUN_SERVICE", c.env)
+		f := &upgradeFake{restricted: map[string]map[string]bool{}, origin: store.UpgradeOrigin{Recorded: true, Previous: "0.11.0-rc.3"}}
+		cfg := Config{Store: f}
+		if c.executor != "" {
+			cfg.Runner = upgradeExecutor{name: c.executor}
+		}
+		if got := rowShows(rowDetail(t, cfg, types.SiteConfig{}), "k8s_run_service"); got != c.want {
+			t.Errorf("%s: k8s_run_service shown = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// upgradeComponentsFake adds component rows; it returns every row whatever owner is asked for, and
+// records the owners asked for.
+type upgradeComponentsFake struct {
+	*upgradeFake
+	store.ComponentStore
+	rows   []types.Component
+	owners []string
+}
+
+func (f *upgradeComponentsFake) ListComponents(_ context.Context, owner string) ([]types.Component, error) {
+	f.owners = append(f.owners, owner)
+	return f.rows, nil
+}
+
+// The AWS entry shows only where dispatch would re-sign a lane: an organisation AWS CLI row on its
+// own hosts, or a bedrock_sso provider on its hosts with a gateway's signing host in its place. A
+// lane that keeps its old path, a person's row, or a switch that is off leaves it out.
+func TestDefaultsChangedRow_AWSLanesDispatchWouldReSign(t *testing.T) {
+	on := Config{AWSSigV4AtProxy: true, AWSSSOProxyInject: true}
+	awsRow := func(owner string, hosts ...string) types.Component {
+		return types.Component{ID: uuid.New(), Owner: owner, Name: "aws", Definition: types.ComponentDefinition{Hosts: hosts,
+			CLI: &types.ComponentCLI{Kind: types.CLIKindAWS, AWS: &types.CLIAWS{StartURL: "https://example.awsapps.com/start", SSORegion: "us-east-1",
+				AccountID: "123456789012", RoleName: "Dev", Region: "us-east-1"}}}}
+	}
+	plain := types.Component{ID: uuid.New(), Name: "api", Definition: types.ComponentDefinition{Hosts: []string{"sts.amazonaws.com"}}}
+	site := func(ps ...types.ModelProvider) types.SiteConfig {
+		return types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: ps}}
+	}
+	gwNoIdentity := ssoGatewayProvider()
+	gwNoIdentity.GatewayIdentity = nil
+	disabled := awsSSOTestProvider()
+	disabled.Disabled = true
+	for _, c := range []struct {
+		name  string
+		cfg   Config
+		rows  []types.Component
+		site  types.SiteConfig
+		want  bool
+		reads int
+	}{
+		{"organisation AWS CLI row", on, []types.Component{awsRow("", "sts.amazonaws.com", "s3.us-east-1.amazonaws.com")}, types.SiteConfig{}, true, 1},
+		{"organisation row with no host", on, []types.Component{awsRow("")}, types.SiteConfig{}, false, 1},
+		{"organisation row on another port", on, []types.Component{awsRow("", "s3.us-east-1.amazonaws.com:8443")}, types.SiteConfig{}, false, 1},
+		{"organisation row on a host the proxy cannot sign", on, []types.Component{awsRow("", "sts.amazonaws.com", "api.example.com")}, types.SiteConfig{}, false, 1},
+		{"a person's AWS CLI row", on, []types.Component{awsRow("alice", "sts.amazonaws.com")}, types.SiteConfig{}, false, 1},
+		{"an organisation row with no AWS CLI", on, []types.Component{plain}, types.SiteConfig{}, false, 1},
+		{"re-signing off", Config{AWSSSOProxyInject: true}, []types.Component{awsRow("", "sts.amazonaws.com")}, site(awsSSOTestProvider()), false, 0},
+		{"session in the sandbox", Config{AWSSigV4AtProxy: true}, []types.Component{awsRow("", "sts.amazonaws.com")}, site(awsSSOTestProvider()), false, 0},
+		{"test endpoint", Config{AWSSigV4AtProxy: true, AWSSSOProxyInject: true, AWSSSOEndpointOverride: "http://fake:8090"},
+			[]types.Component{awsRow("", "sts.amazonaws.com")}, site(awsSSOTestProvider()), false, 0},
+		{"bedrock_sso provider", on, nil, site(awsSSOTestProvider()), true, 1},
+		{"bedrock_sso provider disabled", on, nil, site(disabled), false, 1},
+		{"bedrock_sso through a signing gateway", on, nil, site(ssoGatewayProvider()), true, 1},
+		{"bedrock_sso through a gateway with no identity", on, nil, site(gwNoIdentity), false, 1},
+	} {
+		f := &upgradeComponentsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{},
+			origin: store.UpgradeOrigin{Recorded: true, Previous: "0.11.0-rc.9"}}, rows: c.rows}
+		c.cfg.Store = f
+		if got := rowShows(rowDetail(t, c.cfg, c.site), "aws_sigv4_at_proxy"); got != c.want {
+			t.Errorf("%s: aws_sigv4_at_proxy shown = %v, want %v", c.name, got, c.want)
+		}
+		if len(f.owners) != c.reads || slices.ContainsFunc(f.owners, func(o string) bool { return o != "" }) {
+			t.Errorf("%s: component reads for owners %q, want %d of the organisation's", c.name, f.owners, c.reads)
+		}
+	}
+}
+
+// extraHeadersSite is a site with one custom_endpoint provider at https://gw.corp.example carrying headers.
+func extraHeadersSite(headers []types.ProviderHeader) types.SiteConfig {
+	return types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{
+		ID: "gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example", ExtraHeaders: headers,
+	}}}}
+}
+
+// TestUpgradeEstate_JavaTrustOff: the estate reads WARDYN_SANDBOX_JAVA_TRUST from the server's configuration.
+func TestUpgradeEstate_JavaTrustOff(t *testing.T) {
+	f := &upgradeFake{restricted: map[string]map[string]bool{}, runners: []types.Runner{{State: types.RunnerClaimed}}}
+	for _, on := range []bool{true, false} {
+		s := &Server{cfg: Config{Store: f, SandboxJavaTrust: on}}
+		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
+		if !ok || e.JavaTrustOff == on {
+			t.Errorf("SandboxJavaTrust=%v: JavaTrustOff=%v ok=%v", on, e.JavaTrustOff, ok)
+		}
 	}
 }

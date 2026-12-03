@@ -46,7 +46,7 @@ agent-run --idle          # mode 3: interactive runs only — see step 3
 - **Revive after a reboot (Docker).**
   - When a run lost to a reboot is revived, the control plane starts its kept container again, which re-runs `agent-run --idle` over the files the run left.
   - An image that calls `booted_before` ([`common/agent-run-lib.sh`](common/agent-run-lib.sh)) at the top of `--idle` takes a `--revive` branch instead: the same prep, and the run's seed is never started again.
-  - Claude Code continues its last conversation (`claude --continue`) when the run landed the human in the agent; codex-cli starts a fresh session on the first attach.
+  - In an agent-start run, Claude Code resumes a stopped pause's conversation (`claude --resume <id>`), else continues (`claude --continue`); codex-cli resumes (`codex resume <id>`) or starts fresh.
   - An image without it re-runs `--idle` as on the first boot, so a seeded run starts its seed over.
 
 - When the control plane sets `WARDYN_TASK_MODE=exec` (BYOA/CI lane — see [`docs/CI.md`](../../docs/CI.md)), `agent-run` runs the task as a plain shell command (`/bin/sh -c "<task>"`) instead of the agent harness: same MITM-CA/clone/ brokered-credential wiring, no model call. A login shell would reset `PATH`, so it is never used.
@@ -381,7 +381,7 @@ What the wrap does NOT add — your base must still provide:
 
 - **TLS-MITM trust per runtime.**
   - The per-run proxy CA is delivered at `/tmp/wardyn/mitm-ca.pem` (bare CA) and `/tmp/wardyn/ca-bundle.pem` (system roots + CA).
-  - "Install the CA" is one action PER TOOLCHAIN; dispatch sets all five (`runner.InstallSandboxTrustedCA`, [`internal/runner/trusted_ca.go`](../../internal/runner/trusted_ca.go)).
+  - "Install the CA" is one action PER TOOLCHAIN; dispatch sets all six (`runner.InstallSandboxTrustedCA`, [`internal/runner/trusted_ca.go`](../../internal/runner/trusted_ca.go)).
   - A **replaces** row must always name the COMBINED bundle — the bare CA there costs that runtime every public root.
 
 | Runtime | Variable | Dispatch sets | Adds to / replaces the trust store |
@@ -391,13 +391,16 @@ What the wrap does NOT add — your base must still provide:
 | Python `requests` | `REQUESTS_CA_BUNDLE` | `ca-bundle.pem` | **replaces** |
 | curl | `CURL_CA_BUNDLE` | `ca-bundle.pem` | **replaces** |
 | AWS CLI v2 | `AWS_CA_BUNDLE` | `ca-bundle.pem` | **replaces** — own Python + own CA store, reads none of the four above |
-| Java / JVM | none — `cacerts` keystore | nothing | **no variable reaches it** |
+| git (libcurl-gnutls) | `GIT_SSL_CAINFO` | `ca-bundle.pem` | **replaces** — reads none of the variables above |
+| Java / JVM | `JAVA_TOOL_OPTIONS` | `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12`, a store the sandbox builds with the image's own `keytool` (the JDK's roots plus the CA) | **replaces** — the store holds both |
 
-> [!WARNING]
-> **Java is not covered, and Wardyn does not do it for you**.
-> The JVM trusts a `cacerts` keystore no environment variable reaches.
-> So a Java toolchain in a custom image needs its own build-time `keytool -importcert` against that image's JDK.
-> Deno (`DENO_CERT`) is likewise uncovered.
+> [!NOTE]
+> **Java gets a store, not a variable**: the JVM trusts a keystore no environment variable reaches, so the sandbox builds one with the image's own `keytool` and names it in `JAVA_TOOL_OPTIONS`.
+> An image with no `keytool`, or a JDK whose keytool cannot write it, gets none and a one-line notice.
+> `WARDYN_SANDBOX_JAVA_TRUST=false` on the server turns it off; [docs/ENV.md](../../docs/ENV.md) has the details.
+> Deno (`DENO_CERT`) is not covered.
+
+- A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` itself trusts only the bundle it sets, so point it at `/tmp/wardyn/ca-bundle.pem`.
 
 - When the operator sets `WARDYN_TRUSTED_CA_FILE` ([docs/OPERATIONS.md](../../docs/OPERATIONS.md#corporate-tls-inspection-root) § "Corporate TLS-inspection root"), its PEM rides the same `ca-bundle.pem`
   - appended even on a run with no per-run MITM CA of its own

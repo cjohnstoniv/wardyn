@@ -479,19 +479,20 @@ func (s *Server) revokeUnrecordedRunPAT(ctx context.Context, runID uuid.UUID, sn
 
 // adoRunPATStanding is want plus every capability approved for the whole run,
 // for a token created with nothing cached to carry them forward (a restart or
-// a resume). An unreadable approval list adds nothing.
+// a resume), each held to the policy in force (adoApprovals). An unreadable approval list, or a stale capability
+// that cannot be ended, adds nothing.
 func (s *Server) adoRunPATStanding(ctx context.Context, runID uuid.UUID, sn adoEntraScopeSnapshot,
 	ceiling, want []adoscope.Capability,
 ) []adoscope.Capability {
 	if _, ok := s.cfg.Store.(runApprovalLister); !ok && s.cfg.Approvals == nil {
 		return want
 	}
-	rows, err := s.runApprovals(ctx, runID, "")
+	rows, cur, _, err := s.adoApprovals(ctx, runID)
 	if err != nil {
 		return want
 	}
 	out := slices.Clone(want)
-	for _, c := range adoStanding(sn, ceiling, rows) {
+	for _, c := range adoStanding(sn, ceiling, rows, cur) {
 		if !adoscope.Has(out, c) {
 			out = append(out, c)
 		}

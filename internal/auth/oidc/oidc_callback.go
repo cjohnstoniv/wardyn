@@ -203,8 +203,7 @@ const DenialReservedPrincipal = "reserved_principal"
 
 // The email policy refusals reported to onDenied (#155): the same codes the
 // browser sees as auth_error and a portal's token exchange records as its
-// refusal reason. Literals, equal to authErrorEmailVerifiedAbsent,
-// authErrorEmailUnverified and authErrorEmailDomain.
+// refusal reason.
 const (
 	DenialEmailVerifiedAbsent = "email_verified_absent"
 	DenialEmailUnverified     = "email_unverified"
@@ -221,6 +220,12 @@ func (a *Authenticator) CallbackHandlerWithDenials(reserved func(sub string) boo
 }
 
 func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request, reserved func(string) bool, onDenied func(*http.Request, string)) {
+	prov, closed := a.state()
+	if closed {
+		// The provider has not been reached: no cookie is consumed and no exchange is made.
+		pendingSignIn503(w)
+		return
+	}
 	// (1) CSRF and the one-time cookies — consumeCallbackCookies below.
 	nonce, verifier, widened, ok := a.consumeCallbackCookies(w, r)
 	if !ok {
@@ -257,15 +262,15 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request, reserve
 	// Inject the stored HTTP client so tests with a custom transport (e.g.
 	// rewriteTokenRT) work for token exchange.
 	exchangeCtx := r.Context()
-	if a.httpClient != nil {
-		exchangeCtx = gooidc.ClientContext(exchangeCtx, a.httpClient)
+	if prov.httpClient != nil {
+		exchangeCtx = gooidc.ClientContext(exchangeCtx, prov.httpClient)
 	}
 	grantGeneration, captureGrant := a.loginGrantGeneration(r.Context())
 	// A transient IdP hiccup (5xx, timeout) gets tokenExchangeRetries
 	// short-backoff attempts. A permanent rejection (bad secret, expired/
 	// replayed code) is never retried — the code is single-use, so resending
 	// it would just trade a clear error for a confusing invalid_grant one.
-	token, exchangeErr := retryExchange(exchangeCtx, a.oauth2, code, verifier)
+	token, exchangeErr := retryExchange(exchangeCtx, a.oauthConfig(prov), code, verifier)
 	if exchangeErr != nil {
 		if isTransientOIDCErr(exchangeErr) {
 			a.redirectAuthError(w, r, authErrorOIDCTransient)
@@ -282,7 +287,7 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request, reserve
 		http.Error(w, "id_token absent in token response", http.StatusUnauthorized)
 		return
 	}
-	idToken, err := a.verifier.Verify(r.Context(), rawIDToken)
+	idToken, err := prov.verifier.Verify(r.Context(), rawIDToken)
 	if err != nil {
 		http.Error(w, "id_token verification failed", http.StatusUnauthorized)
 		return
@@ -366,10 +371,11 @@ func idpRefusalCode(idpErr string) string {
 // loginFacts is what an admitted sign-in hands OnLogin. Only an Entra token carrying a well-formed
 // object id and a tenant is keyed by them; any other sign-in leaves both empty.
 func (a *Authenticator) loginFacts(sess Session, cc callbackClaims) LoginFacts {
+	roles, _ := sessionGroups(cc.roles, nil, nil)
 	f := LoginFacts{
 		Sub: sess.Sub, Role: sess.Role, UserType: sess.UserType,
-		Groups: sess.Groups, GroupsTruncated: sess.GroupsTruncated,
-		Issuer: cc.issuer, Email: cc.email,
+		Groups: sess.Groups, GroupsTruncated: sess.GroupsTruncated, Roles: roles,
+		Issuer: cc.issuer, Email: cc.email, EmailVerified: cc.emailVerified != nil && *cc.emailVerified,
 	}
 	if f.Issuer == "" {
 		f.Issuer = a.cfg.IssuerURL
@@ -424,31 +430,22 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 	if denied = a.admitIdentity(r, a.identityRef(sub, cc), onDenied); denied != "" {
 		return Session{}, denied
 	}
-	// (4) email_verified and domain checks — fail closed. The verified gate
-	// applies under a domain allowlist or WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED.
-	if len(a.cfg.AllowedEmailDomains) > 0 || a.cfg.RequireEmailVerified {
-		switch {
-		case cc.emailVerified == nil:
-			// Distinct from "false": the IdP said nothing about verification
-			// (Entra's normal shape). No opt-in flag relaxes this —
-			// allowlisting a self-asserted, unverifiable email is exactly
-			// the risk AllowedEmailDomains fails closed on.
-			// WARDYN_OIDC_ROLE_MAP (App Roles) is the better answer for an
-			// IdP that never sends this claim.
+	// (4) email_verified and domain checks — fail closed (EmailGate). The verified gate applies under a
+	// domain allowlist or WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED. An IdP that sends no email_verified claim
+	// (Entra's normal shape) is refused distinctly from one that says false, and no opt-in flag relaxes it:
+	// allowlisting a self-asserted, unverifiable email is the risk the allowlist fails closed on.
+	// WARDYN_OIDC_ROLE_MAP (App Roles) is the better answer for an IdP that never sends this claim.
+	if code := a.EmailGate(cc.email, cc.emailVerified); code != "" {
+		switch code {
+		case DenialEmailVerifiedAbsent:
 			slog.Warn("oidc: login denied — the id_token carries no email_verified claim",
 				"issuer", a.cfg.IssuerURL, "claim", "email_verified", "env", a.emailVerifiedEnv())
-			deny(onDenied, r, DenialEmailVerifiedAbsent)
-			return Session{}, authErrorEmailVerifiedAbsent
-		case !*cc.emailVerified:
+		case DenialEmailUnverified:
 			slog.Warn("oidc: login denied — the id_token says email_verified=false",
 				"issuer", a.cfg.IssuerURL, "claim", "email_verified", "env", a.emailVerifiedEnv())
-			deny(onDenied, r, DenialEmailUnverified)
-			return Session{}, authErrorEmailUnverified
 		}
-	}
-	if len(a.cfg.AllowedEmailDomains) > 0 && !emailDomainAllowed(cc.email, a.cfg.AllowedEmailDomains) {
-		deny(onDenied, r, DenialEmailDomain)
-		return Session{}, authErrorEmailDomain
+		deny(onDenied, r, code)
+		return Session{}, code
 	}
 
 	// (5) Role derivation — deriveLogin. A refusal names its auth_error code.
@@ -499,7 +496,7 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 			"sub", sub, "unreadable_claims", cc.unreadable)
 	}
 	sess := Session{
-		Sub: sub, Email: cc.email, Name: cc.name, Role: role, UserType: d.UserType,
+		Sub: sub, Email: cc.email, Name: cc.name, Role: role, UserType: d.UserType, UserTypeIncarnation: d.incarnation,
 		Groups: groups, GroupsTruncated: groupsTruncated,
 	}
 	if sub != subj.Sub {
@@ -576,5 +573,6 @@ func (a *Authenticator) deriveLogin(r *http.Request, sub string, cc callbackClai
 		slog.Warn("oidc: admin sign-in put on the standard user type; the types the role map names for it tie or don't exist",
 			"sub", sub, "tied_user_types", d.Tied, "unknown_user_types", d.Unknown)
 	}
+	d.incarnation = userTypes[d.UserType].Incarnation
 	return d, ""
 }

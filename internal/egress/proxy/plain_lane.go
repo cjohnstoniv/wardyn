@@ -45,9 +45,11 @@ func defaultPortForScheme(scheme string) int {
 func (p *Proxy) servePlain(w http.ResponseWriter, r *http.Request) {
 	// A host name on the wire is ASCII: a client sends an international name in its xn-- form. The
 	// transport maps any other spelling to an ASCII name before it pools a connection, names the TLS
-	// server and offers a certificate, so the request would go to a host this lane never judged.
-	if r.URL != nil && strings.ContainsFunc(r.URL.Host, func(c rune) bool { return c >= 0x80 }) {
-		http.Error(w, "the request's host name is not ASCII; send an international name in its xn-- form", http.StatusBadRequest)
+	// server and offers a certificate, so the request would go to a host this lane never judged. It is
+	// refused as CONNECT refuses it: evaluate's step 0 denies it (builtin:non-ascii-host) before any door,
+	// rule or dial, so the 403 and the denial row are the same on every lane.
+	if r.URL != nil && nonASCIIHost(r.URL.Host) {
+		p.handlePlain(w, r)
 		return
 	}
 	if p.refuseADOPlain(w, r) || p.refuseAzurePlain(w, r) || p.refusePATAPIPlain(w, r) || p.refuseGitHubAPIPlain(w, r) ||
@@ -87,7 +89,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		if log != nil {
 			p.sink.emit(*log)
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, host, decisionReason(log))
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
 		writeApprovalPending(w, log)
 		return
 	}
@@ -96,8 +98,8 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The run's allowed_models judges a model host's request on this lane as on the others.
-	releaseModels, modelRefused := p.allowedModelRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
+	// The run's allowed_models, and its provider's model list, judge a model host's request on this lane as on the others.
+	releaseModels, modelRefused := p.modelGatesRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
 	defer releaseModels()
 	if modelRefused {
 		return
@@ -242,8 +244,8 @@ func (p *Proxy) plainRefusedAfterPolicy(w http.ResponseWriter, r *http.Request, 
 		if log != nil {
 			p.sink.emit(decisionLog(log.Request, egress.Deny, ruleSourceRequireTLS))
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalDenied, host, ruleSourceRequireTLS)
-		http.Error(w, fmt.Sprintf(injectRequireTLSBody, host), http.StatusForbidden)
+		setEgressRefusalHeadersWithReason(w, egressRefusalDenied, p.sandboxHost(host), ruleSourceRequireTLS)
+		http.Error(w, fmt.Sprintf(injectRequireTLSBody, p.sandboxHost(host)), http.StatusForbidden)
 		return r, true
 	}
 	return r, false

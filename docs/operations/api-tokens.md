@@ -10,6 +10,8 @@ it honest, tokens for a person who never signs in, and the portals that act for 
 | Automation that acts as you | [A per-user token](#per-user-api-tokens-stop-sharing-the-admin-token) |
 | Automation under its own name | [A service identity](#service-identities) |
 | A caller of a run's inbound port | [An inbound token](#inbound-tokens) |
+| Your own agent, to run the assistant's read-only tools | [An assistant token](#assistant-tokens) |
+| A machine with a token from its own organization's identity provider | [Inbound federation](inbound-federation.md) |
 | The CLI signed in as you | [`wardyn login`](#cli-sign-in-wardyn-login) |
 | A portal acting for a group | [A delegated token](#delegated-run-management-portals) |
 | A person who never signs in | [A person record](#tokens-for-a-person-who-never-signs-in) |
@@ -32,11 +34,11 @@ it honest, tokens for a person who never signs in, and the portals that act for 
 - Revoking a human (`POST /api/v1/sessions/revoke`, `wardyn session revoke`) also revokes their API tokens, removes their registered SSH keys, and refuses their UI-app sessions at the next re-check, whether the revoke names the subject or the email.
   - The `all` arm applies all three actions deployment-wide, including the calling admin's own credentials.
   - Plan to re-mint tokens and re-register SSH keys after a global revoke.
-- To end only a person's browser sessions, send `"sessions_only": true` with `sub`: a session-only cut is stamped and nothing else changes.
-  - Their browser sessions end on every instance; their API tokens, SSH keys, portal-delegated tokens and sponsored services keep working; an API token can still approve a governance change.
-  - No token-borne credential is refused by the cut; an event stream a token opened before the cut closes at its next keepalive and reconnects.
+- To end only a person's sign-ins, send `"sessions_only": true` with `sub`: a session-only cut ends their browser and CLI sign-ins, and nothing else changes.
+  - Their browser sessions end on every instance, and each CLI sign-in ends at once with the tokens it holds. Their personal API tokens, SSH keys, portal-delegated tokens and sponsored services keep working; a personal API token can still approve a governance change.
+  - No personal API token is refused by the cut; an event stream one opened before the cut closes at its next keepalive and reconnects.
   - It is refused (`sessions_revoke_param_invalid`) with `all`.
-  - The audit row is the usual `session.revoke`, with `sessions_only` set and both counts `0`.
+  - The audit row is the usual `session.revoke`, with `sessions_only` set, `tokens_revoked` and `ssh_keys_deleted` both `0`, and `cli_sessions_ended` counting the CLI sign-ins it ended.
   - The People drawer's "Sign out everywhere" sends it.
 - **No `role` parameter on `POST /me/tokens`.**
   - A token always mints at the caller's own current role; there is no deliberately-downgraded mint.
@@ -160,27 +162,42 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 | `POST /api/v1/me/tokens` with `{"kind":"inbound"}` | any signed-in human | an inbound token for yourself, as the person you are |
 | `POST /api/v1/me/service-identities/{name}/tokens` with `{"kind":"inbound"}` | the identity's sponsor | an inbound token for the service identity, which a `service:<name>` caller entry names |
 
-- `kind` is `api` when omitted. Any value other than `api` or `inbound` is a `400`.
+- `kind` is `api` when omitted, or `inbound`. `POST /api/v1/me/tokens` from a signed-in console session also accepts `assistant` (an assistant token); the service identity door does not. Any other value is a `400`.
 - Every guard of an ordinary mint applies, because it is the same door: the `api_token` [feature](capabilities.md#feature), the show-once answer, and the cap of `20` live tokens per principal, inbound ones counted.
+  - A token [exchanged under a trust](inbound-federation.md) comes through another door: it counts against its trust's `max_live`, not the `20`, and lives at most an hour.
 - **It must expire.**
-  - The default and the maximum are `90d`, or the deployment cap `WARDYN_API_TOKEN_MAX_TTL` if lower, the rule a service token follows.
-  - A `ttl_seconds` above that is clamped, and the `token.create` row records the clamp.
+  - The default and the maximum are `90d`, or the deployment cap `WARDYN_API_TOKEN_MAX_TTL` if lower.
+  - A service identity's inbound token follows its other tokens' rule instead, so `WARDYN_SERVICE_TOKEN_MAX_TTL` caps it when set.
+  - A `ttl_seconds` above that is clamped, and the `token.create` row (`service_identity.token.create` for a service identity's) records the clamp.
 - Lists mark it: `GET /me/tokens`, `GET /tokens` and a service identity's token list carry `"inbound": true` on its row.
 - **Every call is re-checked** against the token's owner as an API call is: revocation, expiry, a person's sign-in, and for a service identity its live record and sponsor.
   - The gateway reuses the result for 30 seconds per token, run and app.
   - A WebSocket or other upgraded connection an inbound token opened is re-checked every 15 seconds and closed within 30 seconds of its last admitting check once the token no longer holds.
   - A person's inbound token also answers `401` `role_stamp_stale` once `WARDYN_ROLE_STAMP_TTL` has passed since its owner last signed in.
 - **Groups are the ones stamped on the token.** A `group:` caller entry matches a person's token by its stored groups: those of the mint, refreshed each time its owner signs in again. A group change reaches the token at that sign-in, not at once.
-- Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included.
+- Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included. Deleting a trust, or turning [inbound federation](inbound-federation.md) off, revokes the tokens exchanged under it.
 - The token never reaches the sandbox, which sees the caller as `X-Wardyn-Caller`. Wardyn does not bind it to a network.
+
+## Assistant tokens
+
+- An **assistant token** is a `wdn_` token of kind `assistant`. It lets your own agent list and run the assistant's read-only tools as you and read whether the assistant is available to you, and reaches nothing else. [The assistant](../ASSISTANT.md#your-own-agent) says how it is used.
+- It is minted with `POST /api/v1/me/tokens` and `{"kind":"assistant"}` from a signed-in console session, or from the console's token dialog, where it is the third kind. The service identity door does not take it, and a request made with another token, or from the CLI, cannot mint one.
+- It is minted only while the assistant is on for you. It lives 7 days when no lifetime is asked for, at most 30 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- A server of 0.11.0-rc.8 or later does not mint it while it sees, among the database's connections, a server older than 0.11.0-rc.7, which would take it as an ordinary API token; a `wardynd/` label that cannot be read, under any database login; or a connection under the server's own database login that names no release, such as a `psql` session. It answers `409` `assistant_token_peer_too_old` and names the connection in the server's log: finish the upgrade, or close that session. `503` `assistant_token_peers_unreadable` means the connections could not be read. This refuses only the older servers it can identify: a 0.11.0-rc.7 server still mints with no such check, and a server older than 0.10.2 under another database login is not seen. The upgrade rule stays the guarantee: create no assistant token until every replica runs 0.11.0-rc.7 or later, and revoke them before a rollback.
+- It reaches `GET /api/v1/assistant/tools`, `POST /api/v1/assistant/tools/{name}` and `GET /api/v1/me/assistant`. Any other route, a tool name that is not lower-case letters, digits, `_` and `-`, and a percent-encoded path answer `403` `assistant_scope`.
+- `wardyn assistant` reads the token from `--token` or `WARDYN_ASSISTANT_TOKEN` only, never from your sign-in or an admin token.
+- It counts toward the cap of `20` live tokens per principal.
 
 ## CLI sign-in (`wardyn login`)
 
 Off unless the operator sets `WARDYN_CLI_SIGN_IN=true`; it needs SSO. The CLI half: `wardyn login`, `whoami`, `logout`;
 a new login ends the last.
 
-- **Sign-in.** The CLI asks for a sign-in and opens the console. The person checks the computer name, the code and the
-  address on the approve page, which also shows the lifetimes that apply, and presses Approve or Deny. Approving needs
+- **Sign-in.** The CLI asks for a sign-in and opens the console. The person checks the computer name and the address on
+  the approve page, which also shows the lifetimes that apply, types the code the CLI printed, and presses Approve or
+  Deny. With `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` the page shows the code to check instead of asking for it. A CLI
+  from 0.10.5 or earlier, or 0.11.0-rc.6 or earlier, prints "Check that the page shows this code": type that code
+  in. Approving needs
   what minting an API token needs: admin mode, the `api_token` feature, a browser session (never a token).
 - **What the CLI keeps.** A session secret and a device key, in the keychain or in a file only its owner can read.
   They DO live on the laptop; the server keeps a hash. Requests use a 1-hour access token the CLI renews with them.
@@ -188,17 +205,17 @@ a new login ends the last.
 - **Lifetimes.** A session lasts 30 days (`WARDYN_CLI_SESSION_TTL`, 1 hour to 90 days) and ends after 7 days
   without a renewal (`WARDYN_CLI_SESSION_IDLE`). One kept in a file lasts at most 7 days, and
   `WARDYN_CLI_FILE_STORE=false` refuses the file. The access token lasts 1 hour, or `WARDYN_API_TOKEN_MAX_TTL` when
-  that is shorter.
+  that is shorter, and never past the sign-in's idle end.
 - **Every renewal re-checks.** A revoke, a sessions cut, deactivation, a stale role stamp and a lost `api_token`
   feature each refuse it, so a role or feature change reaches the CLI within the hour. Each renewal rotates the
   secret; an old secret presented again ends the session (`cli.session.reuse_detected`).
 - **Ending it.** `POST /sessions/revoke` (every scope, including `sessions_only`), a console sign-out, Signed-in CLIs
   (`DELETE /me/cli-sessions/{id}`) and SCIM deactivation end the session and its tokens at once. A sessions-only cut
-  leaves the person's own API tokens working, as before; `session.revoke` counts `cli_sessions_ended`.
+  leaves the person's personal API tokens and SSH keys working; `session.revoke` counts `cli_sessions_ended`.
   The CLI then says why only when the sign-in was signed out, reached its lifetime or went unused past its idle
   lifetime; every other end reads the same.
-- **Admins.** An admin's CLI acts as role `user`. `wardyn login --admin` asks for a fresh approval and gives a 1-hour
-  `cli_admin` token with the real role, never renewed, which ends with the session.
+- **Admins.** An admin's CLI acts as role `user`. `wardyn login --admin` asks for a fresh approval and gives a
+  `cli_admin` token with the real role that lasts 1 hour at most and never past the sign-in's idle end, is never renewed, and ends with the session.
 - **No browser.** `WARDYN_CLI_PASTE_SIGN_IN=true` lets the person paste a code back instead; the code lasts 5
   minutes and the request 10. Off by default, because a pasted code is easier to phish.
 - CLI tokens count toward the 20 live tokens per person and show in `GET /me/tokens` as `CLI: <computer>`.
@@ -272,7 +289,7 @@ a new login ends the last.
   - Only a row keyed by tenant and object id can be unbound (`409`, `identity_not_rebindable`, otherwise); any other is found by its principal alone and would be orphaned.
   - A deactivated or purged identity is refused too (`409`, `identity_deactivated`).
   - The unbind clears only the row's principal. It keeps `authority_epoch`, `deactivated_at` and the SCIM linkage, and it cuts the released `sub`'s sessions.
-  - **The old `sub` must hold nothing first.** After the re-bind a suspension reaches only the new `sub`, so the unbind is refused (`409`, `identity_principal_in_use`, with the counts) while the old `sub` still holds an API token, an SSH key, a claimed runner, an unspent runner registration token or a run that has not ended, sponsors a service identity, or is named by a pending invitation. Revoke or end them, then unbind.
+  - **The old `sub` must hold nothing first.** After the re-bind a suspension reaches only the new `sub`, so the unbind is refused (`409`, `identity_principal_in_use`, with the counts) while the old `sub` still holds an API token, an SSH key, a claimed runner, an unspent runner registration token or a run that has not ended, is named by a capability deny, sponsors a service identity, or is named by a pending invitation. Revoke or end them, move a deny to the person's email (which the re-bind keeps), then unbind.
   - Its stored credentials, workspaces and drive stay under the old principal, which the person no longer signs in as: expect to re-create them.
   - It writes an `identity.unbind` audit row naming the principal it released and the admin who did it. The next sign-in's bind is not audited; it shows as the identity's new principal on People.
 - `POST /people` answers `409` rather than create an ambiguous identity.
@@ -309,7 +326,7 @@ Both replace a token an admin created for someone else, and nothing that works t
 - **The invitation holds no secret.**
   - Only the target, signed in as themselves, can claim it, so a forwarded link reaches nothing.
   - Anyone else who is signed in, an admin included, gets `404` `invitation_not_found`, the answer for a missing id.
-  - The target's own claim of a dead invitation is `409` `invitation_not_pending`, with its `state`.
+  - The target's own claim of a dead invitation is `409` `invitation_not_pending`, with its `state` when it could be read.
   - The target's own `wdn_` token may list their pending invitations (`GET /me/invitations`); only a signed-in claim mints.
 - **A claim is a self-mint.**
   - The token carries the claimer's own role, user type and groups, exactly as `POST /me/tokens` does, and has no `minted_by`.
@@ -364,7 +381,7 @@ A service identity is automation that runs under its own name. It is not a perso
 |---|---|---|
 | `wardyn service-identity create --name N --sponsor P [--user-type T] [--description D]` | security tier | create it; `--user-type` is an existing user type, default `standard`. It has no token yet. |
 | `wardyn service-identity list`, `get <name>` | security tier | the identity with its state: `active`, `suspended`, `retired` or `sponsor_inactive`. |
-| `wardyn service-identity update <name> [--description D] [--sponsor P] [--suspend] [--resume]` | security tier | change it. A new sponsor revokes every token of the identity. |
+| `wardyn service-identity update <name> [--description D] [--sponsor P] [--prewrapped-prefix 'H/P/*'] [--suspend] [--resume]` | security tier | change it. A new sponsor revokes every token of the identity. |
 | `wardyn service-identity retire <name>` | security tier | end it for good. |
 | `wardyn service-identity token list <name>`, `token revoke <name> <token-id>` | the sponsor | read and revoke its tokens, never their values. |
 
@@ -373,6 +390,7 @@ A service identity is automation that runs under its own name. It is not a perso
   - With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, a create and any `PATCH` that changes the sponsor are held as governance change kind `service_identity` until a distinct human on the security tier approves ([governance writes](governance-writes.md)).
   - The `PATCH` is held whole. Description, suspend, resume and retire stay direct.
   - An approval applies only against the state the reviewer saw, otherwise `409` `governance_change_stale`.
+  - A `PATCH` that sets or changes `prewrapped_prefix` is held the same way; removing it on its own applies directly.
 
 | Caller of `POST /api/v1/me/service-identities/{name}/tokens` | Answer |
 |---|---|
@@ -390,10 +408,12 @@ A service identity is automation that runs under its own name. It is not a perso
 - **A service token** is an ordinary `wdn_` token with principal `service:<name>`, role `user` and no email or groups.
   - The sponsor can also mint it as an [inbound token](#inbound-tokens), which a `service:<name>` caller entry of an inbound app names.
   - It must expire: the default and maximum are `90d`, or the deployment cap if lower.
+  - `WARDYN_SERVICE_TOKEN_MAX_TTL` (see [ENV.md](../ENV.md)), when set, caps it instead of the deployment cap, up to `90d`, so a service token may outlive a person's. Off by default.
   - It is a bearer. Wardyn does not bind it to a workload or a network.
+  - An API-kind service token reads its own expiry from `GET /me`, as `token_expires_at` in the `service` block. Mint the next token before then.
 - **Every request is re-checked** against the live identity and its sponsor.
   - A missing, suspended or retired identity, a token older than the current sponsor, or a sponsor who is deactivated, purged or fully revoked after the token was minted is refused with the one `401` of an unknown token.
-  - A sponsor does not need a live session: signing out leaves the service's tokens working. A deactivated sponsor ends the identity.
+  - A sponsor does not need a live session. A session-only sign-out (`sessions_only`) leaves the service's tokens, namespace bindings and queued and workload launches working; a full revoke or a deactivation stops them all.
   - The `auth.fail` row says why: `service_identity_inactive` or `service_sponsor_inactive`.
   - A sponsor disabled only at the identity provider is not seen. Without SCIM or a session revoke the service's tokens work until they expire. Without SCIM its live runs continue.
 
@@ -412,15 +432,16 @@ A service identity is automation that runs under its own name. It is not a perso
 | `POST /workloads/{name}/preview` | what a `PUT` of the same body would do; stores nothing |
 | `PUT`, `DELETE /workloads/{name}/policy-pin` | pin its own workload to the launch policy digest a preview reported, or clear the pin |
 | `POST /templates/import` | the file check `diff` and `apply --dry-run` make; stores nothing |
+| `POST /base-images` | register a prewrapped image under its own prefix only ([Prewrapped images under a prefix](#prewrapped-images-under-a-prefix)) |
 
 - Every other route, including any added later, answers `403` `service_scope` with an `authz.denied` row.
-  - That covers attach, an inbound app's browser ticket (`POST /runs/{id}/apps/{app}/ticket`), approvals, secrets, tokens, SSH keys, invitations, `GET /audit/export`, `GET /workspaces/{id}` and every admin route.
+  - That covers attach, an inbound app's browser ticket (`POST /runs/{id}/apps/{app}/ticket`), approvals, secrets, tokens, SSH keys, invitations, `GET /audit/export`, `GET /workspaces/{id}` and every other admin route, `GET /base-images` included.
   - Its own calls to an inbound app go through the gateway, with its inbound token.
 - **Grants and credentials.**
   - Capability grants and governance assignments bind to the `user` subject type with the subject `service:<name>`.
   - It has no groups, so only `all` and user-type rows reach it.
   - Its secrets live in its own namespace. An `owner_only` grant fails closed on its runs when it has stored nothing.
-  - Its ceiling is its user type and grants, and is not bounded by its sponsor's: whoever holds a service token acts with the service's reach.
+  - Its ceiling is its user type and grants. It is not bounded by its sponsor's unless the identity has `sponsor_cap`. Then each request is met with what the same request would give its sponsor: the unit the request names to run in and its workspace's unit apply to the sponsor too, and the sponsor's access is what their last sign-in derives, however long ago that sign-in was. A sponsor who has not signed in, would now be refused sign-in, or cannot run in that unit refuses the request (`service_sponsor_unresolved`); a request where the service's profile and the sponsor's have nothing in common is refused `service_sponsor_cap_conflict`. The cap needs single sign-on, so it cannot be turned on without it; if single sign-on is removed later, a capped identity's runs are not revived until the cap is turned off. An approval rule approves an egress host on a capped identity's run only when the sponsor is granted that host too. A re-check of a run's launch grants made on another person's request uses the identity's own grants. If sign-in requires a verified email or limits sign-in to listed email domains, a capped identity whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too. Without the cap, whoever holds a service token acts with the service's reach.
 - **Runs.**
   - A run it launches belongs to `service:<name>` and is never operator-owned. The sponsor is the run's accountable human.
   - The current sponsor can list, read and kill its runs, and nothing more: not the held approvals, sandbox files or run tokens.
@@ -432,14 +453,63 @@ A service identity is automation that runs under its own name. It is not a perso
 | Event | Effect |
 |---|---|
 | The sponsor changes | Every live token of the identity is revoked in the same transaction. |
-| The sponsor's sessions are revoked in full | Their sponsored tokens are marked revoked and stop at once, except that an inbound token still calls a UI-sandbox port for up to 30 seconds. |
+| The sponsor changes (inbound federation) | Its [trusts](inbound-federation.md) are deleted with the tokens exchanged under them. |
+| The sponsor's sessions are revoked in full | Their sponsored tokens are marked revoked and stop at once, except that an inbound token still calls a UI-sandbox port for up to 30 seconds. Exchanges under the identity's [trusts](inbound-federation.md) stop too, as they do after a revoke of everyone's sessions, until the sponsor confirms each trust again. |
 | The sponsor is suspended through SCIM | State `sponsor_inactive`; tokens refused; its live runs end with the sponsor's. |
 | The sponsor's sign-in identity is unbound | Refused `409` `identity_principal_in_use` while they sponsor an identity or hold a pending invitation. |
 | An admin suspends it | Tokens refused; its live runs end. |
 | An admin retires it | Tokens revoked, its live runs ended and its stored credentials erased (`credential.erase`); the name stays taken. |
+| An admin retires it (inbound federation) | Its trusts are deleted with the tokens exchanged under them. |
+| The sponsor's access narrows (cap on) | The service is narrowed from its next request: launch, preview, queued start. A revive meets the sponsor's current denied hosts, placements, components and model providers, allowed macOS bases and required image signers. A running run keeps its policy. |
+| The request names a unit, or uses a workspace, its sponsor cannot run in (cap on) | Refused (`service_sponsor_unresolved`). |
+| The cap is turned off | With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, turning off the cap normally takes effect after all required approvals. Turning on the cap by itself takes effect immediately. |
 
 - Rows a service's own request writes have actor type `service`, actor `service:<name>` and `data.sponsor` ([AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md#service-identities)).
   - They name the service and its sponsor, not whoever holds the token.
+
+#### Prewrapped images under a prefix
+
+- A security admin gives one identity one prefix: `wardyn service-identity update <name> --prewrapped-prefix 'registry.example.com/team/*'`, or `PATCH /service-identities/{name}` with `prewrapped_prefix`. `""` removes it.
+- The prefix names a repository namespace: a lowercase registry host, at least one path segment and `/*`. A whole registry is refused `422` `service_identity_prewrapped_prefix_invalid`.
+- With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, setting or changing it is held as a `service_identity` change.
+  - Removing it on its own applies at once.
+  - Sent in the same PATCH as a sponsor change or `sponsor_cap: false`, the removal is held with them.
+- The prefix belongs to the sponsorship it was set under: a new sponsor starts with none.
+- The identity then calls `POST /base-images` with `{"kind":"prewrapped","image":"<host>/<path>/<repo>[:tag]@sha256:<64 hex>"}`.
+  - The image must be its full reference under the prefix, compared as typed; a tag plays no part.
+- The answer is `{"id", "image", "created", "status"}`.
+  - `201` with `created: true` when it registered the image.
+  - `200` with `created: false` when the image was already registered, by anyone.
+  - Post the same image again to read its `status` (`checking`, `ready` or `refused`).
+- A new image starts the same check as a person's registration, and runs only once the check passes.
+- **The cap.** At most 4 of its checks may be running at once. The next registration answers `409` `service_image_checks_busy` with `Retry-After`.
+  - A check holds its place until two minutes after it ends and a Wardyn server has then seen its pods gone from the check's namespace.
+  - If the server running it stopped, another server frees the place no sooner than 15 minutes after the registration. Cleanup is retried until it is confirmed, so there is no fixed upper bound.
+  - Deleting the image, checking it again, or the check's deadline passing does not free its place.
+  - A check pod stuck on an unreachable node keeps its place until the cluster removes the pod.
+  - A server whose configuration no longer includes the check's namespace never frees the place.
+- **Refusals** are `403` `service_image_prefix`: no prefix, another kind, outside the prefix, or the identity changed during the call.
+  - Each writes an `authz.denied` row that names the rule (`data.refusal`) and the identity's prefix.
+  - It never names the image, because a refused value is unchecked input.
+- It cannot list, check again or delete images, and an exchanged inbound token cannot register.
+- `sponsor_cap` does not bound this: the prefix does.
+- **What stops a running check.** Removing the prefix, a new sponsor, a suspension, a retirement, or a full revoke of the sponsor stops the identity's running checks.
+  - The server running a check tests every 15 seconds and, while it is responsive, asks the cluster to delete the check's pods within about 20 seconds.
+  - The pods then stop on the cluster's own schedule, and a failed delete is retried.
+  - The server also stops the check when it cannot read the identity or the sponsor's session state, so a database or session-store outage interrupts the identity's running checks, and a security admin checks them again.
+  - A stopped check publishes no verdict, and its row reads `check_interrupted`.
+  - One exception: a full revoke of the sponsor that lands in the instant between the server's last session read and the verdict's commit does not stop that one verdict.
+- If the server running a check is gone, another Wardyn server asks the cluster to delete its pods, typically 3 to 4 minutes after that server's last heartbeat when the cluster answers and few checks are waiting. Cleanup is retried until confirmed, with no fixed upper bound.
+- **Limits of the cleanup.**
+  - Wardyn waits two minutes after a check could last have created a pod before it removes the check's network policy and frees its place.
+  - The wait is sized from the Kubernetes API server's default 60-second request timeout, but it is not a guarantee: even with default settings, a request that timed out can keep running inside the API server.
+  - So a late check pod can appear after its network policy is gone. It runs the identity's image with no network policy for up to 600 seconds, and stays as a stopped pod until the hourly orphan sweep removes it once it is an hour old. Its place in the 4 may already have been freed.
+  - If no Wardyn server is running at all, a check pod that was already created can still start and run for up to 600 seconds behind its deny-all network policy, and a server that starts later cleans it up.
+  - Wardyn records the check's namespace but cannot tell one cluster from another: point a server at a different cluster only after the old cluster's checks have finished.
+  - Rows already ready stay until an admin deletes them.
+- `GET /me` shows the prefix as `prewrapped_prefix` in the `service` block.
+  - Each registration that creates a row writes its `base_image.write` row in the same transaction, with `prefix`, `token_id` and `attempt`.
+  - If that row cannot be prepared, the answer is `503` `audit_unavailable` and nothing is registered.
 
 ## Delegated run management (portals)
 
@@ -499,7 +569,7 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
 | `403 access_denied` | the person is not in the portal's group |
 
 - **What a delegated token can do.**
-  - Exactly: `POST /runs`, `POST /runs/preflight`, `GET /runs`, `GET /runs/{id}`, `GET /runs/{id}/events` (the lifecycle stream, at most 32 open per person across every portal and their own clients), `GET /runs/{id}/output` (command output only; nothing recovered from a recording), `PATCH /runs/{id}` (end and wait), `POST /runs/{id}/kill`, `POST /runs/{id}/attach-ticket` (also `/attach/ticket`, and the UI-gateway ticket), and `GET /me`.
+  - Exactly: `POST /runs`, `POST /runs/preflight`, `GET /runs`, `GET /runs/{id}`, `GET /runs/{id}/events` (the lifecycle stream, at most 32 open per person across every portal and their own clients), `GET /runs/{id}/output` (command output only: through an issuer portal, also its person's command output recovered from the run's recording; never an interactive run's last screen), `PATCH /runs/{id}` (end and wait), `POST /runs/{id}/kill`, `POST /runs/{id}/attach-ticket` (also `/attach/ticket`, and the UI-gateway ticket), and `GET /me`.
   - Every other route answers `403` with reason `delegation_scope` and an `authz.denied` row — including secrets, API tokens, SSH keys, approving or denying the person's own held egress, revive, and every admin route. A unit's [deciders](deciders.md) never change this: a delegated token decides nothing and lists nothing it could decide.
   - Setting a secret and adding an SSH key also refuse a delegated request in their own handlers, so a later change to the allow-list cannot open them.
   - The person is always treated at **user** reach, whatever their own role: an admin acting through a portal reaches only their own runs.
@@ -520,3 +590,188 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
   - Open WebSocket streams are the exception: a terminal or relayed socket already established keeps working until it closes or the run ends.
   - Runs a portal launched keep running after it is revoked: they are the person's runs.
   - With `?cut_in_flight=true` those runs also get no more gateway tokens ([When a run's gateway access ends](ai-gateway.md#when-a-runs-gateway-access-ends)). It is off by default, so a revoke changes nothing else for the person's work.
+
+### Portals with their own identity issuer
+
+- A portal can sign its people in against its own identity provider, not Wardyn's. Register it with an `issuer`.
+- Its people are the portal's own. They are never console sign-ins: their principal starts `delegate:person:`, which every human sign-in door refuses.
+- The credential has the prefix `wdi_` followed by 64 lowercase hex characters. It is shown once and stored only as a hash.
+- A portal without `issuer` is a console portal, and everything above this section stays as it was.
+- A registration answers 409 `portal_issuers_not_activated` until an admin has [switched issuer portals on](#switch-issuer-portals-on), and 409 `portal_issuers_need_sso` while console sign-in is not configured.
+
+| Field | Meaning |
+|---|---|
+| `issuer` | The exact issuer string in the tokens' `iss`, compared byte for byte. Another spelling of a bound issuer, even by a final `/`, is refused 409 `delegate_issuer_spelling_conflict`. |
+| `internal_issuer` | Where Wardyn fetches discovery and keys, when that differs. Its host must be listed in `WARDYN_PORTAL_INTERNAL_ISSUER_HOSTS`. A portal on an issuer already bound must use the binding's address, or 409 `delegate_issuer_address_conflict`. |
+| `token_profile` | `okta_id_token` or `okta_access_token`. A portal on a bound issuer must name a person by the same claim (`sub` or `uid`), or 409 `delegate_issuer_profile_conflict`. |
+| `audience`, `required_scopes` | Access-token profile only: the one `aud` and the scopes the token must carry. |
+| `email_domains` | ID-token profile only: the token's `email_verified` must be true and its domain listed. |
+| `groups_claim`, `group` | The claim that lists groups (default `groups`) and the one group a person must be in. |
+| `portal_managed_admission` | Set when the portal alone chooses its people: no group, and then no signal of Wardyn's own says the portal chose wrongly. A registration sets a group, or this flag, never both. |
+| `required_claim` | One optional `{claim, value}` match, checked in addition to the group (or the flag), never instead of it: the token's top-level claim must be that string. The claim should be one the person cannot edit at the provider. |
+| `user_type` | The user type every one of its people gets. It is never read from a claim, and their role is always `user`. |
+| `max_subject_token_age_seconds` | 300 to 600, default 300. The oldest a token's `iat` may be. |
+| `grant_ttl_seconds` | 300 up to the maximum age, default the maximum age. The longest a grant lives from its mint. A grant also ends at the token's own signed end, so it can live much less: read `expires_in` in the answer, which can be as low as 5 seconds. |
+| `ui_session_renewal` | Optional, issuer portals only: a person's browser-app session renews on the portal's grants ([longer browser sessions](#longer-browser-sessions)). A console portal that sets it is refused 422 `delegate_renewal_needs_issuer`. |
+| `run_in_under` | Required: the unit its runs live in. The pin covers that unit and every unit under it, for launching runs and for managing the runs its people own, so pinning a parent lets the portal's people work in any child unit. Its people need no membership for an ordinary run there: see [where a portal's person runs](#where-a-portals-person-runs). |
+
+- A registration answers its refusals with 422 or 409 and a reason in [the SDK reference](../sdk.md). `GET /admin/delegates` shows `admission_rev` only for an issuer portal. A console portal's answer keeps its 0.10.0 shape.
+- When changes are held for a second person, a registration by a signed-in person is a held change: the answer is 202, and the credential is in that answer only. The break-glass admin token is not held: its write applies at once, and each one writes a `governance.change.bypass` row.
+- A portal that sets no group and no required claim carries a note in the review diff and the audit row: the portal chooses who can use it, and anyone it selects who meets the token requirements can act as a user in the pinned unit and every unit under it.
+- The group claim of a token is read tolerantly: a value that is not a list of strings counts as no groups.
+- An issuer portal keeps no groups for a person: their sign-in record is empty, so no group of theirs reaches any grant or restriction. The portal's own registered `group` still gates its exchange, from the token's claim.
+- The People list keeps one display value per person and nothing authorises by it: the token's `email` claim for an ID token (empty if absent), the token's `sub` (the login name) for an access token.
+
+**Who a person is.**
+
+- A person's principal is `delegate:person:<k>:<e>`.
+  - `k` is the first 26 characters of the lowercase, unpadded base32 of SHA-256 over a fixed prefix and the exact issuer string.
+  - `e` is the lowercase, unpadded base32 of the person id's bytes.
+- The person id is the token's `uid` for an access token and its `sub` for an ID token. It is 1 to 128 printable ASCII characters with no space.
+- Two portals on one issuer share its people. What separates them is the unit each is pinned to: every request is checked against the portal's pin, and a person's own run outside it answers 403 `portal_unit_scope`.
+- Changing the issuer string means new people. The internal address and the pin are not part of who a person is.
+- `GET /api/v1/people` returns `issuer` for each portal person, and `internal_address` when the registration has an `internal_issuer` (it is left out when empty, so treat it as optional). The console's People screen does not show them yet.
+- A person's first exchange through any portal writes one `person.create` row, which carries no email.
+
+<a id="where-a-portals-person-runs"></a>**Where a portal's person runs.**
+
+- The pin is the person's place to run. Through that portal, the pin unit and every unit under it are their contexts, at the `user` role, with no membership needed.
+- With no `run_in`, a run lands in the pin unit, unless the person holds a home membership in the pin unit or a unit under it, which wins. A membership outside the pin is never picked by default. A workspace the run attaches can move it to the workspace's unit, as for a member.
+- A strict workspace, or an organisation component with a unit pin, still needs a membership of the person's own in that unit or a unit under it. The portal's pin does not satisfy it: without one, the launch answers 403 `workspace_unit_not_yours` or `component_unit_pinned`. A run that needs one keeps needing it, judged against the resource as it stands now: without a membership in the resource's unit or a unit under it, an extension, lease renewal, resume, revive or admin restart is refused `unit_membership_gone` and a move to another runner `move_destination_refused`, even when the person keeps one in a unit above it. A recorded workspace that has been deleted refuses a run the same way (start a new run without it), and a deleted organisation component is refused `component_gone`.
+- `run_in` may name the pin unit or any unit under it. A unit outside the pin answers 403 `unit_not_a_context`, or 403 `portal_unit_scope` when the person holds a membership there.
+- The unit's walls and the restrictions that cover the person apply as they do for a member.
+- While the portal stays registered, its grant can extend, end, kill and attach to such a run, which resumes a paused one. A revoked portal's grant reaches nothing.
+- A revive or an admin restart is not a portal action. When an operator revives or restarts a run outside the Default unit, Wardyn checks that its owner still holds the unit: through the pin of the live portal that started it, or else through a membership. A run in the Default unit needs neither.
+- This holds for an issuer portal's own people only. A console portal and a console sign-in take their contexts from memberships alone.
+- `POST /governance/check` checks memberships only. For a portal's person it does not show the pin unit they run in, and its answer carries `portal_pins_not_included: true` to say so.
+
+**Exchange.** `POST /api/v1/token`, with the portal's id and `wdi_` credential as HTTP Basic, as above.
+
+- `subject_token_type` must be the profile's: `urn:ietf:params:oauth:token-type:access_token` for `okta_access_token`, `…:id_token` for `okta_id_token`. Another type is 400 `invalid_request`.
+- The client sees an OAuth code. The audit row's `reason` is finer, so read the two apart:
+
+| Case | Client gets | `delegation.exchange` `reason` |
+|---|---|---|
+| `actor_token` sent | 400 `invalid_request` | `actor_token_unsupported` |
+| A `wdg_` token as the subject | 400 `invalid_grant` | `subject_token_delegated` |
+| The verifier refuses the token | 400 `invalid_grant`, or 400 `invalid_request` for a wrong type, or 403 `access_denied` when the portal may not act for them | the verifier's reason; `cause` or the claim's name beside it |
+| Issuer or keys cannot be reached | 503 `temporarily_unavailable`, with `Retry-After` when the wait is above zero | `portal_issuer_unavailable`, with `cause` |
+| The admission rule changed mid-exchange | 503 `temporarily_unavailable` | `portal_admission_changed` |
+| Identity deactivated or purged, or the session revoked | 400 `invalid_grant`, nothing minted | `identity_deactivated`, `session_revoked` |
+| A read failed | 503 `temporarily_unavailable` | `failure` row: the reply's code, `cause` names the step |
+| The grant ended before the reply | 503 `temporarily_unavailable` | `failure` row: `cause` is `grant_reply`, with the `grant` the `success` row named |
+| The sign-in record write failed | 503 `temporarily_unavailable` | `failure` row: `cause` is `sign_in_record_write` |
+| The identity or grant write failed unexpectedly | 500 `server_error` | `failure` row: `cause` is `issue_portal_identity` or `mint_portal_grant` |
+
+- A wrong, revoked or missing portal credential, or a binding retired mid-exchange, is 401 `invalid_client` and writes `auth.fail`, not a `delegation.exchange` row. A malformed form (`grant_type`, `subject_token`, a type or the actor fields) is refused 400 before the exchange and writes no row.
+- The answer is `{"access_token":"wdg_…","token_type":"Bearer","expires_in":N,…}`. The token has no refresh, and `expires_in` is the grant's remaining life, never below 5.
+- Every decision past client authentication writes a `delegation.exchange` row. A success row carries `grant`, `expires_at`, `user_type` and `role`; every row names the issuer, `k`, the profile, the two freshness settings and the admission rule by names only. Its fields are in [the audit reference](../AUDIT-ACTIONS.md).
+
+**What the verifier checks**, in this order for a token that passed the signature and `iss` check:
+
+| Check | Rule |
+|---|---|
+| Times | `exp` present and ahead; `nbf`, if present, not ahead; `iat` a number at most 60 seconds ahead and no older than the maximum age. |
+| Grant end | The earlier of `iat` plus the maximum age and `exp` must leave at least 5 seconds, or the token is stale. |
+| Access token | `cid` is the registered client id; `scp` holds every required scope; `aud` is exactly the one audience; `uid` is present. |
+| ID token | `aud` is exactly the client id; `azp`, if present, is it too; a header `typ`, if present, is `JWT`; no `cid`, `scp`, `scope` or `client_id` claim; `sub` is present. |
+| Person | The id is 1 to 128 printable ASCII characters. A `sub` or id that is a reserved name is refused `reserved_principal`. |
+| Admission | The `required_claim`, the group, and for an ID token the email domains. A miss is `subject_token_claim_mismatch`, `outside_scope`, `email_verified_absent`, `email_unverified` or `email_domain`. |
+
+- A grant ends at the earliest of `iat` plus the maximum age, the token's `exp`, and its mint plus `grant_ttl_seconds`.
+- A person disabled only at the provider keeps a grant for at most the maximum age (5 to 10 minutes) plus the 60-second clock allowance after their token was issued. That holds only if the provider issues no new token to a disabled user.
+- A Wardyn suspension of the person, or a revoke of the portal, ends grants at once.
+- Keep Wardyn's clock and the provider's synchronised. A token whose `iat` is more than 60 seconds ahead of Wardyn's clock is refused `subject_token_iat_future`.
+
+**Reaching the provider.**
+
+- Wardyn fetches discovery and keys itself: proxy environment variables never pick the destination, and the fetch goes direct unless the registration has no internal issuer address and the issuer's host is on `WARDYN_DAEMON_PROXY_ALWAYS`. It refuses redirects and caps each answer at 1 MiB.
+- It resolves the host and dials the address it checked. Loopback, link-local, metadata and other reserved addresses are refused for every host.
+- Any host may resolve to a public address. The extra private ranges (RFC 1918, unique-local and CGNAT, no other private space) and the extra CA from `WARDYN_PORTAL_INTERNAL_ISSUER_CA_FILE` apply only to the host and port a registration selects with `internal_issuer` that is also listed in `WARDYN_PORTAL_INTERNAL_ISSUER_HOSTS`. Listing a public issuer's host alone grants neither. An `internal_issuer` that is not listed is refused with `address_refused`, and nothing is resolved. Nothing skips verification.
+- Once a discovery or key fetch fails, or breaks a rule above, the issuer fails closed: exchanges answer 503 `temporarily_unavailable`; the audit reason is `portal_issuer_unavailable` and its `cause` is `issuer_unreachable`, `keys_unreachable`, `keys_cooldown`, `keys_off_origin`, `issuer_mismatch`, `address_refused`, `unreachable` or `request_canceled`. A key fetch that breaks a rule drops the keys it brought.
+- A failed fetch is enforced before it is logged or reported, so an exchange already under way is refused while the report runs. While a refusal of a discovery document or key address is in force, every unavailable answer carries that refusal's cause, through later failed retries and outages, until a refresh passes. Then `keys_cooldown` means a verified new key address is waiting for its keys.
+- A token whose key is not known triggers at most one key fetch per 30 seconds. Inside that interval the answer is 503 `temporarily_unavailable`, cause `keys_cooldown`.
+- An outage answer carries `Retry-After`, the rest of the 30-second interval. When a key fetch broke a rule, such as `address_refused`, the wait is zero and the header is left out.
+- Wardyn learns of an outage only at its own fetches.
+- Keys loaded by any fetch, one an unknown key triggers included, reopen an issuer whose discovery is healthy. A failing or refused discovery keeps it closed.
+- A key fetch that breaks a rule drops the keys, their address and the discovery record. Only a newer verified discovery supersedes that, never a key fetch alone.
+- A valid token whose keys reload after an address change gets 503 `temporarily_unavailable` (cause `keys_cooldown`), not `invalid_grant`. A key a successful fetch removed is still refused.
+- Each discovery and key request has its own 10-second bound, and a caller that leaves does not mark the issuer down.
+- A refresh failure counts on `wardyn_portal_issuer_refresh_failures_total{issuer_key,portal,source,cause}`.
+
+**Reaching the issuer through a proxy.**
+
+- For a registration without an internal issuer address, Wardyn uses the daemon proxy when the issuer host is on `WARDYN_DAEMON_PROXY_ALWAYS`. Registrations with an internal issuer address use the direct internal route. Wardyn still resolves the host and checks every address under the rules above, and asks the proxy to connect to an address it checked, never to the name.
+- On the proxy route the issuer is trusted only under `WARDYN_PORTAL_PROXIED_ISSUER_CA_FILE`. With it unset, a registration without an internal issuer address whose issuer host is listed is refused at its exchanges. The proxy must pass the issuer's TLS through uninspected.
+- The warning `portal issuer: refresh failed` names the `route` (`proxy` or `direct`) and a `detail`. A proxied fetch adds `proxy connect failed` (the proxy was not reached), `proxy target failed` (it was, and the issuer was not), `proxy status` and its family, such as `4xx` or `5xx` (the proxy answered the connect with anything but 200; a 302 logs `proxy status 3xx`), `proxy tls failed` (an https proxy's own handshake), `not the proxy` (cause `address_refused`) and `tls handshake failed`. Before any connect, `name not resolved` is an outage, `address refused` is a checked address Wardyn will not use, and `host not comparable` is an issuer host Wardyn cannot compare with the list (cause `address_refused`); `request failed` stands for any other transport error.
+- After a proxy connect, target or status failure, Wardyn tries the next address it checked while addresses and time remain. On the proxy route with no CA file set, the detail is `no proxied issuer roots`.
+
+#### Longer browser sessions
+
+- Without `ui_session_renewal`, a person's browser-app session ends with the grant it was opened under, at the latest `WARDYN_UI_SANDBOX_SESSION_TTL` (default 8 hours) after the ticket was redeemed.
+- With it, the session follows a chain: the grants this portal minted for that person while one of them was live. It ends at the redemption plus `WARDYN_UI_SANDBOX_SESSION_TTL` at the latest, and sooner when no grant of the chain is live.
+- Every new request asks the chain again. It is refused once no grant of the chain is live, the portal is revoked, or the person or the portal's unit refuses. A stream that is already open never follows the chain: it ends at the end it was admitted with.
+- Desktops (the sign-in desktop included), terminals and a helper's support sessions never renew, whatever the portal sets.
+- Only an issuer portal can set it. A registration that sets it on a console portal answers 422 `delegate_renewal_needs_issuer`. This release has longer browser sessions switched on, so a registration is not refused `delegate_renewal_withheld`.
+
+#### What a revoke or a suspension reaches
+
+- A new request, and a new connection, is checked at its own opening with no cached answer: after a revoke of the portal, a suspension or purge of the person, or a change of the portal's unit that leaves the run outside the portal's new unit and the units under it, it is refused at once. A run still under the portal's unit passes.
+- An open connection is re-checked on a beat, and ends at the first check that fails, or at the end it was admitted with. The design limits, counted from the event, are:
+
+| Connection | Re-checked | Each check limited to | Ends within |
+|---|---|---|---|
+| Browser app, including a stream or upgrade | every 30 seconds | 5 seconds | about 35 seconds |
+| Event stream | every 15 seconds | 5 seconds | about 20 seconds |
+| Terminal | every 30 seconds | 5 seconds | about 35 seconds |
+| Desktop | every 30 seconds | 10 seconds | about 40 seconds |
+
+- These are limits the design sets, read from the code. They are not measured times.
+- The person sees the connection drop with no clean close, and is refused when they reconnect.
+- An event stream whose opening check fails answers 403 `revoked`; one that cannot be checked answers 503 `revocation_unavailable`. A ticket for a run that no longer exists is refused 403 `ui_gateway_ticket_invalid`.
+- Every read that decides whether to open a session (the ticket, the run, the desktop's closed set, a terminal's opening) shares one 5-second budget and answers a retryable 503 when it gets no answer. An event stream whose run disappears during setup answers 404 `run_not_found`.
+- Starting the sandbox's side of a connection is limited too. Wardyn must start a local operation or begin sending a remote start within 25 seconds of the check that admitted it; a remote runner can receive and execute it later. A write that never started passes no bytes. An app that needs longer than 25 seconds to start from cold can be refused with a retryable 503 even when nothing was revoked, and a retry may find it started. A write that began in time can still be interrupted with an unknown byte count, a terminal that needed a resume can answer 502 `attach_resume_failed`, and an app's launcher may never become ready. A session that opened in time is not cut by this.
+- A request goes out on a connection of its own, never one shared with another request. A runner reached over a network link refuses a start whose time has passed at the link, and the runner needs no change for it. The bound ends where Wardyn hands the start to the link: a start handed over in time can still be delivered and run later on a busy runner.
+- A terminal opened with a portal ticket attaches through the organisation. On the local route it answers 409 `attach_local_unavailable` with `detail` `issuer_portal`.
+- Every browser-app or desktop connection the dispatch bound gates writes one `ui.dispatch` row when it closes; a terminal does not ([the audit reference](../AUDIT-ACTIONS.md)).
+
+#### Suspend, reactivate and purge a portal's person
+
+A person is one per issuer and provider id, so one suspension reaches them through every portal on that issuer. These routes are API only, and work only on a `delegate:person:` principal; any other principal is refused 422 `portal_person_only`.
+
+1. Find them. `GET /people/portal-person?issuer=<exact issuer>&person_id=<their id at the provider>` answers `principal`, `state` (`active`, `deactivated` or `purged`), `display_email`, `deactivated_at`, `purged_at` and `portals_used`, a list of `{delegate, name, run_in_under, revoked_at}` that keeps revoked portals. `GET /people/{principal}/portals` answers the same shape. Neither carries `purge_after`. An issuer with no binding answers 404 `portal_issuer_not_bound` (check its spelling); a bound issuer with no such person answers 404 `person_not_found`, and asking creates nobody.
+2. Suspend. `POST /people/{principal}/suspend` (admin or security admin) deactivates the person and deletes their grants in one step, so a grant stops at its next request, then sweeps their API tokens and SSH keys and kills every run of theirs. The body is optional: `purge_after_seconds` (0 to ten years, 0 or absent for none) schedules the permanent purge, and a positive value needs a super admin (403 `portal_purge_deadline_operator_only`).
+3. If it answers 503 `portal_lifecycle_incomplete`, a step is still pending. Send the same request again. A sweep also retries pending suspensions and purges every 15 minutes, with or without SCIM set up. A backend failure that continues can leave the work pending across sweeps.
+4. Look at what is stuck. `GET /admin/portal-lifecycle/status` (admin or security admin) answers `deactivated` (`person`, `deactivated_at`, `purge_after`), `pending` (`person`, `step`, `last_error`), `pending_suspensions` and `pending_purges`, naming each person by principal. It answers whether or not SCIM is configured. `GET /scim/status` stays the workforce's view: it lists only the people of its own SCIM issuer and tenant, and no portal person.
+5. Undo it. `POST /people/{principal}/reactivate` (super admin) clears the deactivation and any purge date. Grants, tokens, keys and runs the suspension removed do not come back. An otherwise valid token refused by the suspension cutoff is recorded as session_revoked. An older token can fail its validity checks first. A token issued after the suspension exchanges through a portal again, though the exchange can still be refused for any of its usual reasons.
+6. Or make it permanent. `POST /people/{principal}/purge` (super admin) needs a suspended person (409 `person_not_suspended`, which is also the answer when a reactivation commits first) and cannot be undone: every portal refuses that person for good, and the same issuer and person id can never sign in again. A purge of a person already purged retries its pending steps. A purge at its scheduled date, by the sweep, writes no `person.purge` row.
+
+Each answer reports `principal`, `state`, `deactivated_at`, `purge_after` and `purged_at`. A purged person answers 409 `person_purged` to a suspend or reactivate. The routes and their reasons are in [the SDK reference](../sdk.md); their audit rows are `person.suspend`, `person.reactivate`, `person.purge` and `identity.deactivate`.
+
+#### Switch issuer portals on
+
+Issuer portals are off in a new deployment. `POST /api/v1/admin/portal-issuers/activate` (admin only) switches them on, once, and nothing ever switches them off.
+
+1. Stop every wardynd older than 0.10.2 that uses this database. An older server does not know the new tables, so it must not run beside one that does.
+2. Wait for the server you call to have sampled the database's other sessions for two minutes. Until then the call answers 409 `portal_issuers_sample_warming` with a `Retry-After`.
+3. Call it with `{"old_servers_stopped": true}`. Without that statement it answers 422 `portal_issuers_statement_required`.
+4. If a session in the sample does not carry a label of 0.10.2 or later, the call answers 409 `portal_issuers_old_server_suspected` with `sessions`, a list of `{"label", "client_addr"}`. Stop them, or check each one and call again with `"confirm_listed_sessions": true`. The override audit row names them as `label@address`.
+5. The answer is 200 with `activated` and `overridden_sessions`. A call after the switch is on answers 200 with `already_activated`.
+
+- A 0.10.2 server labels each of its database sessions `application_name`: `wardynd/<version>/<replica>` for the server and `wardynd-<tool>/<version>` for a subcommand. A label of any other shape, a version before 0.10.2, or none is a suspect; a later version, or a prerelease of 0.10.2, is not.
+- The sample reads the database's own session list every 10 seconds, so it sees only sessions that exist when it looks, and a label is only what the client chose. It is a veto of the statement, never proof that old servers are stopped.
+- The call writes `portal_issuers.activate`, and `portal_issuers.activate_override` when sessions were confirmed past. After the switch each server checks hourly and writes `portal_issuers.old_client_seen` once per label and address per UTC day.
+- A server that cannot read the session sample answers as still warming, never as clean.
+
+#### Retire a binding, change an admission rule
+
+- `DELETE /api/v1/admin/portal-issuers/{k}` retires an issuer binding that never admitted anyone. A binding that a portal, a person, a grant or a stored rule still names answers 409 `portal_issuer_in_use`.
+- `PUT /api/v1/admin/delegates/{id}/admission` changes a portal's group, `portal_managed_admission` or required claim. The body names the rule you read as `expected`. A stale one answers 409 `delegate_admission_stale`.
+- A change in the admission rule counts into `admission_rev`. An exchange that began under the old rule answers 503 `temporarily_unavailable`, with `portal_admission_changed` as its audit reason, and the portal retries under the new one.
+- Both are admin only. With a second human required, a signed-in person's request is a held change that applies when approved. The break-glass admin token applies it directly and writes a `governance.change.bypass` row.
+
+#### The console issuer
+
+- A server with console sign-in configured records its console issuer at boot. Each console issuer a 0.10.2 server boots with stays recorded, so it can never become a portal's issuer on that deployment. The record starts empty at the upgrade: an issuer the console used only before it, or on a server that never booted 0.10.2, is not in it. Do not register a portal on an issuer the console has ever signed in against.
+- Boot refuses to start when the console issuer equals a portal binding's issuer. The message names the portal registrations on that binding, by id and name with revoked ones marked, up to five and then `and N more`. When none names it, it says so.
+- On a split-role install the app role needs `SELECT, INSERT` on `console_issuers` before that boot step can run: see [the migration list](../OPERATIONS.md#splitting-the-migrator-and-app-roles-wardyn_pg_migrate_dsn).

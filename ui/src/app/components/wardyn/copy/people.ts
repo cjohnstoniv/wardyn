@@ -20,6 +20,11 @@ export const PEOPLE_PAGE = {
   FILTER_ACTIVE: "Active",
   FILTER_DEACTIVATED: "Deactivated",
   COL_PERSON: "Person",
+  COL_ISSUER: "Issuer",
+  COL_INTERNAL: "Internal address",
+  PORTAL_PERSON: "Portal person",
+  INTERNAL_UNSET: "None set; the issuer address is used",
+  INTERNAL_FROM_ISSUER: "(fetched from the issuer)",
   COL_ROLE: "Role",
   COL_LAST: "Last sign-in",
   COL_STATE: "State",
@@ -27,6 +32,8 @@ export const PEOPLE_PAGE = {
   STATE_ACTIVE: "Active",
   STATE_DEACTIVATED: "Deactivated",
   STATE_NEVER: "Never signed in",
+  // A portal person the server has permanently purged: shown from the portals read, since a summary cannot say it.
+  STATE_PURGED: "Purged",
   // The row's "Holds" cell: only what the person holds, "—" for nothing.
   HOLDS: (p: { sessions: number; tokens: number; keys: number; credentials: number; running: number }) => {
     const parts = [
@@ -51,6 +58,25 @@ export const PEOPLE_PAGE = {
   ADD_SUBJECT_HINT: "The subject (sub) your identity provider sends for this person, exactly as it sends it.",
   ADD_EMAIL: "Email (optional)",
   ADD_HINT: "Add someone before their first sign-in, so you can give them a user type or key domain ahead of time. They create their own API tokens after they sign in.",
+  // The exact lookup of a portal person, beside the ordinary search.
+  FIND_TITLE: "Find a portal person",
+  FIND_ISSUER: "Issuer",
+  FIND_ISSUER_PLACEHOLDER: "Issuer, e.g. https://login.example.org",
+  FIND_PERSON_ID: "Person ID",
+  FIND_PERSON_ID_PLACEHOLDER: "Person ID, e.g. 00u1a2b3c4",
+  FIND_BUTTON: "Find exact",
+  FIND_BUSY: "Finding…",
+  FIND_ISSUER_NOT_BOUND: "No portal is registered for that issuer. Check how the issuer is spelled: it must match exactly.",
+  FIND_PERSON_NOT_FOUND: "That issuer is registered, but no portal has introduced a person with that ID.",
+  FIND_NOT_LISTED: "That person exists but is not in the list yet. Try again in a moment.",
+  FIND_FAILED: "Wardyn couldn't look up that person.",
+  // The drawer of a portal person: each portal they used, with the unit it is assigned to.
+  PORTALS: "Portals used",
+  PORTALS_NONE: "No portal used yet",
+  PORTALS_LOAD_FAILED: "Wardyn couldn't load the portals this person used.",
+  PORTAL_UNIT: (id: string) => `Unit ${id}`,
+  PORTAL_NO_UNIT: "No unit assigned",
+  PORTAL_REVOKED: (when: string) => `Revoked ${when}`,
   SESSIONS: "Sessions",
   SESSIONS_ACTIVE: (n: number) => `${n} active`,
   SIGN_OUT: "Sign out everywhere",
@@ -75,6 +101,8 @@ export const PEOPLE_PAGE = {
   CREDS_ERASE_CONFIRM: (p: string) => `Erase every credential ${p} has stored? This can't be undone.`,
   RUNS: "Runs",
   RUNNING_COUNT: (n: number) => `${n} running`,
-  RUNS_LINK: "View their runs",
+  // The link searches runs for the person's sign-in subject; the server's owner filter takes no principal.
+  RUNS_LINK: "Search runs for this person",
+  RUNS_LINK_HINT: "Finds runs whose title, task, repository or creator contains this person's sign-in subject, so it can list other people's runs too.",
   SETUP_LINK: "Manage people any time under People in the admin view.",
 } as const;

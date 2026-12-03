@@ -220,7 +220,7 @@ func (s *Server) handleRunFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, ok := s.getRunAuthorized(w, r, id)
-	if !ok {
+	if !ok || windowsVMDoorRefusal(run, "file listing").write(s, w, r) {
 		return
 	}
 	if s.cfg.Runner == nil {
@@ -258,7 +258,8 @@ func (s *Server) handleRunFiles(w http.ResponseWriter, r *http.Request) {
 		Argv: []string{"/bin/sh", "-c", runFilesScript},
 		// R is the repo clone's directory name under W for a --repo run (the leaf
 		// of org/name); empty otherwise. The script tries $W/$R before W itself.
-		Env: []string{"W=" + runWorkDir(run), "R=" + repoCloneLeaf(run.Repo)},
+		Env:     []string{"W=" + runWorkDir(run), "R=" + repoCloneLeaf(run.Repo)},
+		NoStdin: true,
 	})
 	if err != nil {
 		if errors.Is(err, runner.ErrSandboxGone) {

@@ -47,9 +47,11 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// defaultMaxTTL caps minted credential lifetime (GrantSpec.TTLSeconds may
+// DefaultMaxTTL caps minted credential lifetime (GrantSpec.TTLSeconds may
 // narrow but never widen). Mirrors types.GrantSpec documentation: max 1h.
-const defaultMaxTTL = time.Hour
+const DefaultMaxTTL = time.Hour
+
+const defaultMaxTTL = DefaultMaxTTL // the name this package's own code uses
 
 // branchNamespaceFormat is the push-branch confinement convention recorded in
 // minted github_token metadata.
@@ -174,6 +176,9 @@ type Minted struct {
 	// OwnerOnly carries an api_key grant's owner_only to the injection sink,
 	// which reads the value itself.
 	OwnerOnly bool `json:"-"`
+	// seal is a github_token's sealed copy, prepared before the mint transaction and written in it (TokenSeal);
+	// commitMint clears it before returning. JSON never carries it.
+	seal *preparedSeal
 }
 
 // GitHubMinter mints a short-lived, down-scoped GitHub App installation token.
@@ -311,7 +316,19 @@ type Broker struct {
 	// trustDomain is the SPIFFE trust domain the run's identity is issued under, for
 	// the actor a synthesized claim set or a revoke row names.
 	trustDomain string
+	// tokenSeal, when non-nil, keeps each github_token's value sealed so the hand-back worker
+	// (RunGitHubTokenRevokes) can return it to GitHub after RevokeRun queues it; revokeKick wakes that worker.
+	tokenSeal  *TokenSeal
+	revokeKick chan struct{}
+	// prepare, when non-nil, masks and seals an approval.cancel row before the close's transaction begins. Sealing
+	// reads the database on connections of its own, so it must not run inside the transaction.
+	prepare AuditPrepare
 }
+
+// AuditPrepare readies an audit row for the chain as the daemon's recorder does: masks it and seals its personal
+// fields. It reads the database, so the broker runs it outside any transaction, and a row it returns reaches the
+// chain unchanged: its id, action and every sealed field are fixed before the call.
+type AuditPrepare func(context.Context, types.AuditEvent) (types.AuditEvent, error)
 
 // envRequireRefRuleset opts IN to refusing a github_token mint whose repo is not
 // confined by a GitHub repository ruleset (VerifyRefRuleset).
@@ -376,6 +393,33 @@ func (b *Broker) WithSIEM(sink audit.Sink) *Broker {
 	return b
 }
 
+// WithAuditPrepare attaches the func that prepares the approval.cancel row of a credential approval closed for a
+// changed policy. A nil func is accepted: the row then carries the run's workload only and nothing sealed. Call
+// before the Broker is used.
+func (b *Broker) WithAuditPrepare(p AuditPrepare) *Broker {
+	b.prepare = p
+	return b
+}
+
+// WithTokenSeal attaches the store each github_token is kept sealed in, so RevokeRun can queue it for hand-back to
+// GitHub. A nil seal is accepted (no-op): tokens then expire on GitHub's own TTL. Call before the Broker is used.
+func (b *Broker) WithTokenSeal(s *TokenSeal) *Broker {
+	if s != nil {
+		b.tokenSeal, b.revokeKick = s, make(chan struct{}, 1)
+	}
+	return b
+}
+
+// DeleteOwnerTokenSeals deletes every sealed github_token under owner, a run's masking-manifest owner, and answers how
+// many: a person's erasure. A queued token deleted here is not handed back; it expires on GitHub's TTL. 0, nil with no
+// seal.
+func (b *Broker) DeleteOwnerTokenSeals(ctx context.Context, owner string) (int, error) {
+	if b.tokenSeal == nil {
+		return 0, nil
+	}
+	return b.tokenSeal.DeleteOwner(ctx, owner)
+}
+
 // grantApprovalRow is the joined grant+approval state read under FOR UPDATE.
 type grantApprovalRow struct {
 	grantID        uuid.UUID
@@ -390,6 +434,11 @@ type grantApprovalRow struct {
 	// decisionScope is approvals.decision_scope AS STORED — deliberately RAW,
 	// never types.ApprovalScope.Normalize()d. See leaseCoversRemint.
 	decisionScope types.ApprovalScope
+	// policyMCP is the approval's subject key, policyCurrent whether its stamp is the policy in force (the
+	// approval_policy_current function), and policyClosed whether the system closed it for a changed policy.
+	policyMCP     string
+	policyCurrent bool
+	policyClosed  bool
 }
 
 // MintForGrant is the public entry point. It verifies the caller's run owns the
@@ -425,26 +474,36 @@ func (b *Broker) MintForGrant(ctx context.Context, caller *identity.Claims, gran
 		return b.mint(ctx, caller, grantID, uuid.Nil)
 	}
 
-	// Approval-gated: find or create the approval, inspect its state.
-	ap, err := b.ensureApproval(ctx, grantID, grantRunID, spec)
-	if err != nil {
-		return Minted{}, err
-	}
-	switch ap.State {
-	case types.ApprovalPending:
-		return Minted{}, ErrApprovalPending{ApprovalID: ap.ID}
-	case types.ApprovalDenied, types.ApprovalExpired, types.ApprovalCancelled:
-		// CANCELLED joins the deny arm so the message an in-sandbox helper sees
-		// is honest: the run ended and the approval carries reason=run_killed
-		// (or run_completed/...), which ErrApprovalDenied surfaces verbatim. It
-		// is NOT a default-case fallthrough — that arm errors as "unexpected
-		// approval state", which would read as a Wardyn bug rather than as the
-		// run's own end.
-		return Minted{}, ErrApprovalDenied{ApprovalID: ap.ID, Reason: ap.Reason}
-	case types.ApprovalApproved:
-		return b.mint(ctx, caller, grantID, ap.ID)
-	default:
-		return Minted{}, fmt.Errorf("broker: unexpected approval state %q", ap.State)
+	// Approval-gated: find or create the approval, inspect its state. A lease that ends under the mint is asked
+	// again once, and the second pass answers with its replacement; two ends in a row are errLeaseEnded.
+	for pass := 0; ; pass++ {
+		ap, err := b.ensureApproval(ctx, grantID, grantRunID, spec)
+		if err != nil {
+			if pass == 0 && errors.Is(err, errCancelUnprepared) {
+				continue // the close was rolled back: the policy or the rows moved after the cancel row was prepared
+			}
+			return Minted{}, err
+		}
+		switch ap.State {
+		case types.ApprovalPending:
+			return Minted{}, ErrApprovalPending{ApprovalID: ap.ID}
+		case types.ApprovalDenied, types.ApprovalExpired, types.ApprovalCancelled:
+			// CANCELLED joins the deny arm so the message an in-sandbox helper sees
+			// is honest: the run ended and the approval carries reason=run_killed
+			// (or run_completed/...), which ErrApprovalDenied surfaces verbatim. It
+			// is NOT a default-case fallthrough — that arm errors as "unexpected
+			// approval state", which would read as a Wardyn bug rather than as the
+			// run's own end.
+			return Minted{}, ErrApprovalDenied{ApprovalID: ap.ID, Reason: ap.Reason}
+		case types.ApprovalApproved:
+			out, err := b.mint(ctx, caller, grantID, ap.ID)
+			if pass == 0 && errors.Is(err, errLeaseEnded) {
+				continue // the lease ended under this mint: the raise closes it if it is still open and answers with its replacement
+			}
+			return out, err
+		default:
+			return Minted{}, fmt.Errorf("broker: unexpected approval state %q", ap.State)
+		}
 	}
 }
 
@@ -746,6 +805,8 @@ var reservedBrokerSecretNames = map[string]bool{
 	"wardyn-gateway-client-ca": true,
 	// The audit checkpoint signing key: no grant may hand it into a sandbox.
 	"wardyn-audit-receipt-key": true,
+	// The runner peer key: no grant may hand it into a sandbox.
+	"wardyn-runner-peer-key": true,
 	// The hybrid device credential: no grant may hand it into a sandbox.
 	"wardyn-org-device-credential": true,
 	// internal/api's writeProbeSecretName: a store write probe's row, never a grant's value.
@@ -754,7 +815,9 @@ var reservedBrokerSecretNames = map[string]bool{
 
 // reservedBrokerSecret mirrors internal/api.reservedSecret (secrets.go): the
 // static keys above PLUS the managed-harness OAuth-blob pattern
-// (wardyn-harness-<provider>-oauth) PLUS every model-provider credential name PLUS every CLI sign-in name. The static map alone missed the pattern, so
+// (wardyn-harness-<provider>-oauth, which every egress list credential's name
+// matches too: types.EgressListCredentialSecretName) PLUS every model-provider
+// credential name PLUS every CLI sign-in name. The static map alone missed the pattern, so
 // a policy could name e.g. "wardyn-harness-anthropic-oauth" as a git_pat/ssh_key
 // secret and have the broker resolve the resident OAuth token into the sandbox.
 func reservedBrokerSecret(name string) bool {
@@ -840,14 +903,29 @@ func mintEvent(caller *identity.Claims, grantID, approvalID uuid.UUID, jti strin
 // late in the mint tx as possible, so the chain lock is always acquired AFTER this tx's
 // grant/approval row locks and can never invert a lock order with a concurrent mint.
 func insertAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) error {
+	_, err := insertStoredAuditEventTx(ctx, tx, ev)
+	return err
+}
+
+// insertStoredAuditEventTx is insertAuditEventTx answering the event as stored: the policy stamp in its data and the
+// two chain hashes the database computed, so a caller that fans the row out after the commit sends exactly the
+// stored fields.
+func insertStoredAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) (types.AuditEvent, error) {
 	stamped, err := stampPolicyDigestTx(ctx, tx, ev)
 	if err != nil {
-		return err
+		return types.AuditEvent{}, err
 	}
 	ev.Data = stamped
+	return appendAuditEventTx(ctx, tx, ev)
+}
+
+// appendAuditEventTx writes ev through audit_append exactly as it is, with no stamp of its own, and answers it with
+// the two chain hashes: the insert for a row prepared (masked and sealed) before the transaction began, whose fields
+// must reach the chain unchanged.
+func appendAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) (types.AuditEvent, error) {
 	dataJSON, err := json.Marshal(ev.Data)
 	if err != nil {
-		return fmt.Errorf("broker: marshal mint audit data: %w", err)
+		return types.AuditEvent{}, fmt.Errorf("broker: marshal mint audit data: %w", err)
 	}
 	// Same bound as store.InsertAuditEvent, and it matters MORE here: this insert
 	// shares the mint transaction, so an unbounded wait holds a half-finished
@@ -855,18 +933,18 @@ func insertAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) er
 	// mint rather than spooling, which is the fail-closed direction - no
 	// credential is issued that could not be audited. See db.AuditChainLockTimeout.
 	if _, err := tx.Exec(ctx, db.AuditChainLockTimeoutSQL()); err != nil {
-		return fmt.Errorf("broker: bound audit chain lock wait: %w", err)
+		return types.AuditEvent{}, fmt.Errorf("broker: bound audit chain lock wait: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, db.AuditChainLockKey); err != nil {
-		return fmt.Errorf("broker: lock audit chain (waited up to %s): %w", db.AuditChainLockTimeout, err)
+		return types.AuditEvent{}, fmt.Errorf("broker: lock audit chain (waited up to %s): %w", db.AuditChainLockTimeout, err)
 	}
-	const q = `SELECT seq FROM audit_append($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
+	const q = `SELECT seq, COALESCE(prev_hash, ''), COALESCE(row_hash, '') FROM audit_append($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
 	var seq int64
 	if err := tx.QueryRow(ctx, q,
 		ev.ID, ev.Time, ev.RunID, string(ev.ActorType), ev.Actor, ev.Action,
 		ev.Target, ev.Outcome, ev.SourceIP, dataJSON,
-	).Scan(&seq); err != nil {
-		return fmt.Errorf("broker: insert mint audit: %w", err)
+	).Scan(&seq, &ev.PrevHash, &ev.RowHash); err != nil {
+		return types.AuditEvent{}, fmt.Errorf("broker: insert mint audit: %w", err)
 	}
-	return nil
+	return ev, nil
 }

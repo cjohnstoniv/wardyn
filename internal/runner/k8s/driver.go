@@ -65,6 +65,11 @@ type Config struct {
 	// ProxyImage is the wardyn-proxy sidecar image — ALSO the image the
 	// boot-time egress canary launches (with -egress-canary).
 	ProxyImage string
+	// RunInputsProxyOK says whether the proxy image is known to serve a run's inputs
+	// (SandboxSpec.ProxyConfig.RunInputs). CreateSandbox refuses a run with inputs when this is false for ProxyImage,
+	// the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by wardyn-runnerd; this
+	// server's own driver leaves it nil and trusts its configured image.
+	RunInputsProxyOK func(image string) bool
 	// ImagePullSecret optionally names a pre-existing Secret (imagePullSecrets)
 	// threaded onto every pod this substrate creates.
 	ImagePullSecret string
@@ -107,7 +112,7 @@ type Config struct {
 	// under k8s.readNodes) so preflight and create can warn when no node a run may be placed on is large
 	// enough. Off by default: nodes are cluster-scoped and a shared-cluster tenant may not be granted them.
 	ReadNodes bool
-	// AgentSandbox is WARDYN_K8S_AGENT_SANDBOX (experimental, server mode only): an
+	// AgentSandbox is WARDYN_K8S_AGENT_SANDBOX (off by default, server mode only): an
 	// agents.x-k8s.io/v1beta1 Sandbox makes the agent pod, held by a scheduling gate until Wardyn has
 	// read it back (agentsandbox.go). Off builds no dynamic client and takes none of its branches.
 	AgentSandbox bool
@@ -119,6 +124,10 @@ type Config struct {
 	// work folder is a kept drive is kept and can be revived, and such a run reaches its proxy through its own Service
 	// (agentsandbox_keep.go).
 	AgentSandboxKeep bool
+	// RunServiceOff is WARDYN_K8S_RUN_SERVICE=off (server mode; default on): no run gets its own Service or
+	// EndpointSlice, so the runs Role needs neither. The agent pod starts after its proxy pod is Ready and pins that
+	// pod's IP, as a runner's does. Keep needs the Service (checkAgentSandboxKeep). The zero value keeps the Service.
+	RunServiceOff bool
 	// AgentSandboxBeforeUngate is a test seam: called with the pod's namespace and name after the
 	// read-back passed and before the gate is removed, while the pod is still unscheduled. Nil in
 	// production; an error refuses the run.
@@ -129,12 +138,17 @@ type Config struct {
 	// WarmPriorityClass is WARDYN_K8S_WARM_PRIORITY_CLASS: the PriorityClass placeholders take, so any run evicts
 	// them. Empty keeps the deployment placement's.
 	WarmPriorityClass string
+	// SPIFFE is the SPIRE Workload API mount for proxy pods (config.go); zero mounts nothing.
+	SPIFFE SPIFFEMount
 
 	// Runner mode (wardyn-runnerd, design K1 §3). Only runnerd sets these; with RunnerID empty every
 	// one is ignored and server mode is unchanged.
 	//
 	// RunnerID labels every object runner.LabelRunnerID; the sweep and label teardown select by it.
 	RunnerID string
+	// Drives lets a runner (RunnerID set) mount a drive an administrator keeps on it: a pre-provisioned claim
+	// (k8s_pvc_static) in the namespace the run is created in (refuseRunnerDrives). Off, a runner refuses every drive.
+	Drives bool
 	// ControlPlaneRelay returns the relay Service ClusterIP for a run's control-plane URL; the proxy
 	// pod's hostAliases map the URL's host to it. It refuses a URL whose port is not the relay's.
 	ControlPlaneRelay func(*url.URL) (string, error)
@@ -240,6 +254,12 @@ type Driver struct {
 	dynamic dynamic.Interface
 	// placement is cfg.SandboxPlacement, parsed and validated once at construction.
 	placement Placement
+	// untaintedPools are the pinned classes whose nodes the runner's own placement may also use (boot's
+	// readUntaintedPools); Classes reports them for the setup status. Set once at boot.
+	untaintedPools []types.ConfinementClass
+	// anyNodeClasses are the pinned classes whose RuntimeClass sets no scheduling, so their pods run on any
+	// node with the runtime (boot's checkClassPlacement); Classes reports them for the setup status.
+	anyNodeClasses []types.ConfinementClass
 	// nodeCache is the last node list, shared by every fit check (fit_nodes.go).
 	nodeCache nodeCache
 
@@ -263,10 +283,13 @@ type Driver struct {
 	// netPol is the live NetworkPolicy verdict per runs namespace, seeded by
 	// the boot canary and replaced whole by each re-check (canary_recheck.go).
 	netPol atomic.Pointer[netPolVerdict]
-	// netPolChanged is OnNetPolChange's hook, nil until one is set.
+	// netPolChanged is OnNetPolChange's hook, called when the NetworkPolicy verdict or the gated-start answer
+	// changes; nil until one is set.
 	netPolChanged atomic.Pointer[func()]
 	// stopRecheck stops the re-check loop and waits for it; nil until it starts.
 	stopRecheck func()
+	// stopGated stops the gated-start loop and waits for it; nil until it starts.
+	stopGated func()
 
 	warm warmState // warm pool reconcile state (warm_reconcile.go)
 
@@ -294,10 +317,24 @@ type Driver struct {
 
 	// runNamespaces maps a run ID to the namespace its objects live in (namespaces.go).
 	runNamespaces sync.Map
+	// gates maps a run ID to the *heldPod of its agent pod created held (gated_start.go): its cleanup identity,
+	// kept from the create until a teardown in this process completes or the held pod's start is reported.
+	gates sync.Map
+	// gated is the last gatedStartRefusal (gatedStartReason), read again every gatedStartTTL by the gated-start loop.
+	gated gatedStartAnswer
 	// runLocks serialise each run's evidence read-modify-write (runner mode).
 	runLocks sync.Map
+	// redrawing holds each run replacing a fenced proxy draw (proxy_redraw.go), from its first retire until
+	// the proxy step returns: the 30 s observation leaves such a run out (redrawUnderTick).
+	redrawing sync.Map
 	// brackets routes a creating pod's start-wait reads through its bracket (runner mode).
 	brackets sync.Map
+	// mcpPending holds each MCP sandbox Create made and Start has not finished, by mcpKey (mcp_sandbox.go).
+	mcpPending sync.Map
+	// mcpCleanupClock starts the bound of a failed MCP Create's or Start's cleanup; nil is mcpCleanupCtx. Tests set it.
+	mcpCleanupClock func(context.Context) (context.Context, context.CancelFunc)
+	// podWatch rings the pod waits when their pods change (podwatch.go). Nil until New sets it: every wait then polls.
+	podWatch *podWatch
 	// hardDeny is Config.HardDeny with the substrate's own apiserver added (runner mode).
 	hardDeny *HardDeny
 	// now is the wall clock evidence bounds and stamps read; a test seam.
@@ -325,16 +362,21 @@ func New(cfg Config) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One pod watch per runs namespace, started now: the boot log then says whether its waits ring or poll.
+	d.podWatch = newPodWatch(cs)
+	for _, ns := range d.cfg.Namespaces {
+		d.podWatch.start(ns)
+	}
 	d.startCanaryRecheck()
+	d.startGatedRecheck()
 	d.startWarmPools()
 	return d, nil
 }
 
-// clientQPS and clientBurst replace client-go's 5/10 default, which one
-// readiness poll consumes on its own: two overlapping starts would starve
-// every other pod and Secret call. Fixed, not configurable — nothing sets a knob.
-// ponytail: a shared pod informer replaces the Get polls if ~45 concurrent
-// task runs per replica ever saturate this.
+// clientQPS and clientBurst replace client-go's 5/10 default. The pod waits ring on one pod watch per
+// runs namespace and read on a change (podwatch.go), so a waiting pod no longer spends a request every
+// 200 ms. Without `watch` on pods they poll, and this limit is what bounds them. Fixed, not
+// configurable: nothing sets a knob.
 const (
 	clientQPS   = 50
 	clientBurst = 100
@@ -354,6 +396,9 @@ func newClientset(restCfg *rest.Config) (*kubernetes.Clientset, error) {
 // synthetic rest.Config — only its Host field matters, for the canary's
 // dial target).
 func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.Config, cfg Config) (*Driver, error) {
+	if cfg.AgentSandboxKeep && cfg.RunServiceOff {
+		return nil, errKeepNeedsRunService
+	}
 	cfg.withDefaults()
 	if cfg.ProxyImage == "" {
 		return nil, errProxyImageUnset
@@ -391,6 +436,12 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		}
 	}
 	d := &Driver{clientset: cs, restConfig: restCfg, cfg: cfg, dynamic: dyn, placement: placement, apiserverHostPort: hostPort, now: time.Now}
+	selectors, anyNode, err := d.checkClassPlacement(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.untaintedPools = d.readUntaintedPools(ctx, selectors)
+	d.anyNodeClasses = anyNode
 
 	// The canary runs in every namespace: each is where some run's NetworkPolicies must hold.
 	// NetworkPolicy reads as enforced only when every namespace proved it.
@@ -427,6 +478,8 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 			return nil, err
 		}
 	}
+	// The first read: logs a refusal once, at Info.
+	d.refreshGatedStart(ctx)
 	return d, nil
 }
 
@@ -463,27 +516,29 @@ func (d *Driver) Name() string { return driverName }
 // unconditional: reaching this point already proves the canary passed or the
 // operator opted out (see New); a later failed re-check refuses creates instead
 // (netPolRefusal) and reads here as NetworkPolicy false. CC2/CC3 each require an explicit
-// WARDYN_CONFINEMENT_MAP pin resolving to a RuntimeClass that exists and
-// whose .Handler passes the class's floor guard.
+// WARDYN_CONFINEMENT_MAP pin resolving to a RuntimeClass that exists, whose
+// .Handler passes the class's floor guard and whose scheduling passes
+// classPlacementRule, as create requires (pinnedRuntimeClass). A tier that
+// fails either is omitted; the others are still advertised.
 func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	classes := []types.ConfinementClass{types.CC1}
 	resolved := map[types.ConfinementClass]string{types.CC1: "k8s/(default)"}
 
 	if name := d.cfg.ConfinementRuntimes[types.CC2]; name != "" {
-		handler, err := d.runtimeClassHandler(ctx, name)
+		handler, err := d.advertisedHandler(ctx, types.CC2, name)
 		switch {
 		case err != nil:
-			return substrate.ClassSupport{}, fmt.Errorf("k8s: CC2 RuntimeClass %q: %w", name, err)
+			return substrate.ClassSupport{}, err
 		case handler != "" && strings.HasPrefix(handler, handlerRunscPrefix):
 			classes = append(classes, types.CC2)
 			resolved[types.CC2] = "k8s/" + handler
 		}
 	}
 	if name := d.cfg.ConfinementRuntimes[types.CC3]; name != "" {
-		handler, err := d.runtimeClassHandler(ctx, name)
+		handler, err := d.advertisedHandler(ctx, types.CC3, name)
 		switch {
 		case err != nil:
-			return substrate.ClassSupport{}, fmt.Errorf("k8s: CC3 RuntimeClass %q: %w", name, err)
+			return substrate.ClassSupport{}, err
 		case handler != "" && !runner.IsKnownNonVaultRuntime(handler):
 			classes = append(classes, types.CC3)
 			resolved[types.CC3] = "k8s/" + handler
@@ -491,6 +546,7 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	}
 
 	netPol := d.netPol.Load()
+	reason := d.gatedStartReason()
 	return substrate.ClassSupport{
 		Classes:          classes,
 		Resolved:         resolved,
@@ -502,6 +558,10 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		NetworkPolicyAcknowledged: netPol.acknowledged(),
 		// The live verdict for health, with the time of the check that produced it.
 		NetworkPolicyCheck: d.netPolCheck(),
+		// MCP servers in sandboxes of their own, only where NetworkPolicy, their one wall, is proven (mcp_sandbox.go).
+		MCPSandboxKinds: d.mcpSandboxKinds(netPol),
+		UntaintedPools:  d.untaintedPools,
+		AnyNodeClasses:  d.anyNodeClasses,
 		// Exec (exec.go's recordCmd) wraps the ephemeral-container argv with
 		// wardyn-rec via the masked brokered proxy upload — the only path
 		// this substrate supports, since mounts (and shared-volume delivery)
@@ -524,6 +584,12 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// point, in place and unreplaceable before any container starts. True
 		// only while that path exists, for UserDrives' reason.
 		ManagedFiles: true,
+		// Runs SandboxSpec.Containers in the agent pod (extra_containers.go). True only while that path
+		// exists; TestCreateSandbox_ExtraContainersShape pins the two together.
+		ExtraContainers: true,
+		// Holds an extra-container run's agent pod until its release (gated_start.go), from the gated-start loop's last read.
+		GatedStart:        reason == "",
+		GatedStartRefusal: reason,
 		// A run's disk_mib becomes the agent container's
 		// resources.limits[ephemeral-storage]; the kubelet enforces it by
 		// EVICTING the pod (measured periodically; the write is never
@@ -541,16 +607,19 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	}, nil
 }
 
-// runtimeClassHandler resolves a RuntimeClass's .Handler by name, treating
-// "not found" as "" (no error) so Classes can fail-closed-omit that class
-// rather than fail the whole call.
-func (d *Driver) runtimeClassHandler(ctx context.Context, name string) (string, error) {
+// advertisedHandler is the handler of class's pinned RuntimeClass name for Classes: "" for a class that does not
+// exist, or whose scheduling breaks classPlacementRule, which create would refuse; so that tier is not advertised.
+// A read that fails is the error, and fails the whole call.
+func (d *Driver) advertisedHandler(ctx context.Context, class types.ConfinementClass, name string) (string, error) {
 	rc, err := d.clientset.NodeV1().RuntimeClasses().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", nil
-		}
-		return "", err
+		return "", fmt.Errorf("k8s: %s RuntimeClass %q: %w", class, name, err)
+	}
+	if _, err := d.classPlacementRule(class, name, rc); err != nil {
+		return "", nil
 	}
 	return rc.Handler, nil
 }

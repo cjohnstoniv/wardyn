@@ -6,6 +6,11 @@
   },
   {
     "reason": "admin_surface",
+    "target": "\"drive.grant.portal\"",
+    "sentence": "portalDriveAllocationAdminMsg"
+  },
+  {
+    "reason": "admin_surface",
     "target": "\"governance.unit.\" + e.field",
     "sentence": "e.sentence"
   },
@@ -55,9 +60,19 @@
     "sentence": "userViewLaunchRefusal(typeID)"
   },
   {
+    "reason": "assistant_scope",
+    "target": "r.URL.Path",
+    "sentence": "assistantScopeRefusal"
+  },
+  {
     "reason": "attach_ticket_foreign_run",
     "target": "run.ID.String()",
     "sentence": "\"approval not found\""
+  },
+  {
+    "reason": "attach_ticket_foreign_run",
+    "target": "run.ID.String()",
+    "sentence": "\"run not found\""
   },
   {
     "reason": "attach_ticket_foreign_run",
@@ -140,6 +155,11 @@
     "sentence": "\"image \" + req.Image + \" is not granted to you — request it in Approvals, ask an admin for an image grant that covers it, \" + \"or launch with the agent's convention image or an onboarded workspace's base image\""
   },
   {
+    "reason": "byoi_user",
+    "target": "\"runs.image\"",
+    "sentence": "fmt.Sprintf(\"containers[%d]: image %s is not granted to you — ask an admin for an image grant that covers it\", i, c.Image)"
+  },
+  {
     "reason": "capKinds[capAgent].reason",
     "target": "\"runs.agent\"",
     "sentence": "\"you are not granted agent \" + req.Agent + \" — ask an admin to grant it, or launch one you hold\""
@@ -173,6 +193,16 @@
     "reason": "capKinds[capFeature].reason",
     "target": "\"runs.component\"",
     "sentence": "\"Custom components aren't turned on for you. Ask your admin.\""
+  },
+  {
+    "reason": "capKinds[capFeature].reason",
+    "target": "\"runs.gpu\"",
+    "sentence": "gpuNotGranted"
+  },
+  {
+    "reason": "capKinds[capFeature].reason",
+    "target": "\"runs.ssh_ticket\"",
+    "sentence": "sshTicketFeatureRefusal"
   },
   {
     "reason": "capKinds[capFeature].reason",
@@ -235,6 +265,11 @@
     "sentence": "\"you are not granted egress host \" + host + \" — an admin decides this one, or can grant it to you\""
   },
   {
+    "reason": "capability_egress_host",
+    "target": "id.String()",
+    "sentence": "\"you are not granted egress host \" + host + \" — an admin decides this one, or can grant it to you\""
+  },
+  {
     "reason": "capability_feature",
     "target": "run.ID.String()",
     "sentence": "\"run not found\""
@@ -270,9 +305,9 @@
     "sentence": "fmt.Sprintf(\"the deciders of unit %s allow this %s request to be decided up to %q; %q reaches further\", v.unit, v.kind, limit, scope)"
   },
   {
-    "reason": "delegation_scope",
+    "reason": "decision_scope_above_rule",
     "target": "id.String()",
-    "sentence": "(audit only)"
+    "sentence": "fmt.Sprintf(\"the unit deciders could not be read, so this %s request is decided once at most; %q reaches further\", v.kind, scope)"
   },
   {
     "reason": "delegation_scope",
@@ -283,6 +318,16 @@
     "reason": "delegation_scope",
     "target": "r.URL.Path",
     "sentence": "delegationRefusal"
+  },
+  {
+    "reason": "delegation_scope",
+    "target": "r.URL.Path",
+    "sentence": "delegationRefusal"
+  },
+  {
+    "reason": "drive_not_allocated_to_portal",
+    "target": "\"runs.drive\"",
+    "sentence": "portalDriveNotAllocatedMsg"
   },
   {
     "reason": "drive_not_found",
@@ -291,8 +336,28 @@
   },
   {
     "reason": "drive_not_found",
+    "target": "\"drives.member.seed\"",
+    "sentence": "msg"
+  },
+  {
+    "reason": "drive_not_found",
     "target": "\"runs.drive\"",
     "sentence": "(audit only)"
+  },
+  {
+    "reason": "drive_not_found",
+    "target": "\"runs.drive\"",
+    "sentence": "(audit only)"
+  },
+  {
+    "reason": "drive_not_in_pool",
+    "target": "\"runs.drive\"",
+    "sentence": "msg"
+  },
+  {
+    "reason": "drive_not_in_pool",
+    "target": "\"runs.drive\"",
+    "sentence": "msg"
   },
   {
     "reason": "drive_not_in_pool",
@@ -316,6 +381,26 @@
   },
   {
     "reason": "event_stream_cap",
+    "target": "\"walls\"",
+    "sentence": "fmt.Sprintf(\"too many open Walls view organisation streams (max %d) — close one and retry\", wallsOrgStreamsMax)"
+  },
+  {
+    "reason": "event_stream_cap",
+    "target": "\"walls\"",
+    "sentence": "fmt.Sprintf(\"too many open event streams (max %d) — close one and retry\", maxRunEventStreams)"
+  },
+  {
+    "reason": "event_stream_cap",
+    "target": "id.String()",
+    "sentence": "fmt.Sprintf(\"too many open event streams (max %d) — close one and retry\", maxRunEventStreams)"
+  },
+  {
+    "reason": "event_stream_cap",
+    "target": "id.String()",
+    "sentence": "fmt.Sprintf(\"too many open event streams (max %d) — close one and retry\", maxRunEventStreams)"
+  },
+  {
+    "reason": "event_stream_cap",
     "target": "id.String()",
     "sentence": "fmt.Sprintf(\"too many open event streams (max %d) — close one and retry\", maxRunEventStreams)"
   },
@@ -332,6 +417,16 @@
   {
     "reason": "governance_overlay_unsatisfiable",
     "target": "\"runs.desktop_window\"",
+    "sentence": "u.Error()"
+  },
+  {
+    "reason": "governance_overlay_unsatisfiable",
+    "target": "\"runs.desktop_window\"",
+    "sentence": "u.Error()"
+  },
+  {
+    "reason": "governance_overlay_unsatisfiable",
+    "target": "\"runs.ui_apps\"",
     "sentence": "u.Error()"
   },
   {
@@ -358,6 +453,11 @@
     "reason": "governance_unit",
     "target": "\"runs.component\"",
     "sentence": "deniedComponentMsg(cand.components[i].name)"
+  },
+  {
+    "reason": "governance_unit",
+    "target": "\"runs.containers\"",
+    "sentence": "fmt.Sprintf(\"extra containers are not allowed by your governance profile %q — an extra container runs what the agent sends it inside the sandbox, outside tool approvals, unattended the way exec does. Launch without containers.\", name)"
   },
   {
     "reason": "governance_unit",
@@ -422,6 +522,11 @@
   {
     "reason": "governance_unit",
     "target": "\"runs.schedule\"",
+    "sentence": "runScheduleResumeDeniedMsg"
+  },
+  {
+    "reason": "governance_unit",
+    "target": "\"runs.schedule\"",
     "sentence": "scheduledRunsDeniedMsg"
   },
   {
@@ -443,6 +548,11 @@
     "reason": "governance_unit",
     "target": "\"runs.ui_apps\"",
     "sentence": "fmt.Sprintf(\"UI apps are not allowed under the governance profile %q this run was launched under.\", p.Name)"
+  },
+  {
+    "reason": "groups_snapshot_stale",
+    "target": "\"governance.ceiling\"",
+    "sentence": "(audit only)"
   },
   {
     "reason": "groups_snapshot_stale",
@@ -585,6 +695,11 @@
     "sentence": "(audit only)"
   },
   {
+    "reason": "reason",
+    "target": "servicePrewrappedRoute",
+    "sentence": "sentence"
+  },
+  {
     "reason": "recording_governed",
     "target": "\"workspaces.record\"",
     "sentence": "recordingGovernedRefusal"
@@ -675,8 +790,33 @@
     "sentence": "serviceScopeRefusal"
   },
   {
+    "reason": "service_scope",
+    "target": "servicePrewrappedRoute",
+    "sentence": "serviceScopeRefusal"
+  },
+  {
+    "reason": "service_scope",
+    "target": "servicePrewrappedRoute",
+    "sentence": "serviceScopeRefusal"
+  },
+  {
+    "reason": "service_sponsor_cap_conflict",
+    "target": "\"governance.ceiling\"",
+    "sentence": "serviceSponsorCapConflictMsg"
+  },
+  {
+    "reason": "service_sponsor_unresolved",
+    "target": "\"governance.ceiling\"",
+    "sentence": "serviceSponsorUnresolvedMsg"
+  },
+  {
     "reason": "sponsor_not_entitled",
     "target": "run.ID.String()",
+    "sentence": "\"run not found\""
+  },
+  {
+    "reason": "sponsor_not_entitled",
+    "target": "t.RunID.String()",
     "sentence": "\"run not found\""
   },
   {

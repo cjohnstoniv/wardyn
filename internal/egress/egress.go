@@ -34,6 +34,9 @@ const (
 	// was raised (first-use approval flow). Its wire value is the verb the
 	// audit action carries (egress.hold), not the approval's state.
 	Pending Decision = "hold"
+	// CallEnded marks a call-end record: how a call the proxy sent went, never a decision. An older control plane
+	// that does not know Call writes it as an egress.call.end row ("egress." + decision) and never as activity.
+	CallEnded Decision = "call.end"
 )
 
 // Request is one normalized outbound attempt observed at the proxy.
@@ -51,6 +54,10 @@ type Request struct {
 	// It stays inside the proxy process and is never on the wire: a control plane that decodes runner records
 	// strictly would refuse a new key from a runner upgraded first.
 	Relayed bool `json:"-"`
+	// Call is the call span of the sandbox request this row is about, proxy-local and never sent: rows written
+	// after the request was first sent upstream carry its id (DecisionLog.SpanID). Nil when the run is not traced,
+	// its sink takes no call records, or the row is not about one sandbox request.
+	Call *CallSpan `json:"-"`
 }
 
 // DecisionLog is the structured record streamed to the control plane for
@@ -113,6 +120,10 @@ type DecisionLog struct {
 	// it been on (WARDYN_EGRESS_PORT_RULE=dry_run): the dry run's list of the
 	// non-web ports runs use. Empty on every other row.
 	PortRule string `json:"port_rule,omitempty"`
+	// Candidate, on an allow of a run whose unit has a candidate allowlist, says which revision of the list
+	// the request was checked against and how it fared. A candidate labels the allow and never changes it.
+	// Nil on every other row, and on every row of a run whose unit has none.
+	Candidate *CandidateVerdict `json:"candidate,omitempty"`
 	// Refusal, on a deny row, says whose refusal it was: Wardyn's, a peer outside it, or
 	// unknown. Nil on every allow and on every deny the proxy does not classify.
 	Refusal *Refusal `json:"refusal,omitempty"`
@@ -132,6 +143,11 @@ type DecisionLog struct {
 	// it. Set on the rows of an attempt that was answered, and only when the id is at most
 	// 128 printable ASCII characters. Empty on every other row, including every opaque tunnel.
 	GatewayRequestID string `json:"gateway_request_id,omitempty"`
+	// SpanID is the call span the request was sent under, 16 lowercase hex. Set on rows written
+	// after the first send of a traced run's request.
+	SpanID string `json:"span_id,omitempty"`
+	// Call, with Decision CallEnded, makes this record a call span (audit action egress.call.end), not a decision.
+	Call *CallEnd `json:"call,omitempty"`
 	// Usage, when non-nil, makes this row a model call's token counts (rule source
 	// llm:usage), sent once the answer has been relayed. It is not an egress
 	// decision: the call's own allow row was sent before the answer.
@@ -142,6 +158,22 @@ type DecisionLog struct {
 	// DNS, when non-nil, makes this row one DNS query from the run's sandbox,
 	// written as run.dns.query and never as an egress decision.
 	DNS *DNSQuery `json:"dns,omitempty"`
+}
+
+// The verdicts of a candidate allowlist on an allowed request.
+const (
+	// CandidateListed: the host check allowed the request and the candidate matches it.
+	CandidateListed = "listed"
+	// CandidateWouldDeny: the host check allowed it and the candidate does not match it.
+	CandidateWouldDeny = "would_deny"
+	// CandidateBrokered: a Wardyn broker allowed it on a route the host allowlist does not decide.
+	CandidateBrokered = "brokered"
+)
+
+// CandidateVerdict is the revision of a unit's candidate allowlist (ListRevision) and the verdict on one allow.
+type CandidateVerdict struct {
+	Rev     string `json:"rev"`
+	Verdict string `json:"verdict"`
 }
 
 // DNSQuery is one DNS query a run's sandbox asked and what it was told. Name is
@@ -202,6 +234,37 @@ type ModelUsage struct {
 	State      string    `json:"state"`            // counted | partial | uncounted
 	Reason     string    `json:"reason,omitempty"` // why a call is partial or uncounted
 }
+
+// CallEnd is one call span: a request the run proxy sent upstream on the sandbox's behalf, recorded once the proxy's
+// handler for it returned. The record's Request names only the host, port and method of the request's first
+// authorized decision row, and never a path. Every time is the proxy's clock.
+type CallEnd struct {
+	SpanID       string      `json:"span_id"`                 // the proxy's random id; DecisionLog.SpanID on the request's rows
+	Context      string      `json:"context"`                 // a CallContext*
+	StartedAt    time.Time   `json:"started_at"`              // the proxy took the sandbox's request
+	SentAt       time.Time   `json:"sent_at"`                 // the first send upstream began
+	AnsweredAt   *time.Time  `json:"answered_at,omitempty"`   // the relayed answer's headers arrived (the last answer)
+	EndedAt      time.Time   `json:"ended_at"`                // the handler returned
+	Status       int         `json:"status,omitempty"`        // the relayed answer's status; 0 when none came
+	Ending       string      `json:"ending"`                  // a CallEnding*
+	Stream       bool        `json:"stream,omitempty"`        // the answer was an event stream
+	RequestModel string      `json:"request_model,omitempty"` // a metered call's model as the request named it, cut to 256 bytes
+	Tool         string      `json:"tool,omitempty"`          // the one tool an MCP tools/call named
+	Usage        *ModelUsage `json:"usage,omitempty"`         // a metered call's counts, as its llm:usage row carries them
+}
+
+const (
+	CallContextRun       = "run"       // no traceparent: the proxy sent its own, a child of the run span
+	CallContextMalformed = "malformed" // an unparseable traceparent, or several: replaced by the proxy's
+	CallContextSigned    = "signed"    // an unparseable traceparent the sandbox's own signature covers: sent unchanged
+	CallContextSandbox   = "sandbox"   // a valid traceparent in the run's trace: sent unchanged
+	CallContextForeign   = "foreign"   // a valid traceparent in another trace: sent unchanged
+
+	CallEndingComplete = "complete" // the answer was read to its end and relayed, or an upgraded connection closed
+	CallEndingCut      = "cut"      // the answer's body was closed before its end
+	CallEndingError    = "error"    // no answer: the send failed
+	CallEndingRefused  = "refused"  // an answer came and the proxy withheld it (a deny row followed the send)
+)
 
 // ScanSummary is the CONTENT-FREE summary of one LLM content-inspection pass.
 // It NEVER carries raw matched bytes; ScanFinding.Sample is always a masking
@@ -276,6 +339,20 @@ type InjectionRule struct {
 	// is not looked at). Unlike PinPath it admits methods other than GET.
 	// When PinPath is also set, a request must satisfy both.
 	PinRoutes []PinRoute `json:"pin_routes,omitempty"`
+	// PathPrefixes, when set, narrows this rule's credential to requests whose
+	// path is one of these prefixes or under one, on whole segments (path_prefix.go).
+	// Every other request to Host is forwarded without it. Empty = every path.
+	// A model provider's grant sets it to its base_url path and its path_prefixes.
+	PathPrefixes []string `json:"path_prefixes,omitempty"`
+	// Port, set beside PathPrefixes or AliasHosts, is the one port the credential rides to: a provider's
+	// base_url port. A rule with PathPrefixes also rides only a TLS leg, and only a request whose wire
+	// path is in one normal form (proxy originAllows). 0 = every port the host is reached on.
+	Port int `json:"port,omitempty"`
+	// AliasHosts are more names of Host that carry this rule's credential under the same rule: the same header,
+	// TLS bound, port and path prefixes. A rule with them always has RequireTLS and Port, so the credential rides
+	// only TLS to that port on every name. The proxy files one entry under Host and each of them, so they share
+	// one resolve and refresh. A model provider's grant sets it to its alias_hosts; every other rule leaves it empty.
+	AliasHosts []string `json:"alias_hosts,omitempty"`
 	// Placeholder, when set, makes this a placeholder rule: the sandbox holds
 	// these bytes in place of the secret (an env or file secret's value) and
 	// the proxy swaps them for the secret wherever they appear in a request
@@ -288,6 +365,11 @@ type InjectionRule struct {
 type PinRoute struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
+}
+
+// Hosts is every name this rule's credential goes to: Host, then each of AliasHosts, in a new slice.
+func (r InjectionRule) Hosts() []string {
+	return append([]string{r.Host}, r.AliasHosts...)
 }
 
 // Pinned reports whether this rule narrows its credential to one request shape.
@@ -308,6 +390,9 @@ func (r InjectionRule) Pinned() bool { return r.PinPath != "" || len(r.PinRoutes
 // alone — the pin narrows WHICH account and role the session may be spent
 // on, not what else a caller may ask for.
 func (r InjectionRule) AllowsInjection(method, path, rawQuery string) bool {
+	if len(r.PathPrefixes) > 0 && !slices.ContainsFunc(r.PathPrefixes, func(pre string) bool { return UnderPathPrefix(path, pre) }) {
+		return false
+	}
 	if !r.Pinned() {
 		return true
 	}
@@ -400,6 +485,21 @@ const (
 	// broken before it carried an answer; the dial succeeded, so the allow row
 	// stands and this deny follows it.
 	RuleSourceTunnelFailed = "builtin:tunnel-failed"
+)
+
+// The three rule sources the host list itself decides. Every other rule_source on
+// an egress row (brokered, scan, approval, tool, host-rule, builtin) is something
+// else, and a caller that asks what a change to the host list would do counts only
+// these.
+const (
+	// RuleSourcePolicyAllowed marks a request the allow list admitted.
+	RuleSourcePolicyAllowed = "policy:allowed"
+	// RuleSourceDefaultDeny marks a request refused because its host is not on the
+	// allow list.
+	RuleSourceDefaultDeny = "policy:default-deny"
+	// RuleSourcePolicyDenied marks a request refused because its host is on the
+	// deny list.
+	RuleSourcePolicyDenied = "policy:denied"
 )
 
 // IsNetworkFault reports whether rule_source marks a network fault — a

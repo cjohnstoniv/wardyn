@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -87,6 +88,8 @@ type pauseClocks struct {
 	probes    map[uuid.UUID]*probeState
 	diskRoot  map[uuid.UUID]diskRootSample
 	denied    map[uuid.UUID]time.Time // the pause a refused resume already audited (firstDenial)
+	// When pruneStale last swept presence, activity and diskRoot.
+	presenceSwept, activitySwept, diskRootSwept time.Time
 }
 
 // thawRetryFloor is the first wait before an input retries a thaw that failed;
@@ -159,6 +162,10 @@ type diskRootSample struct {
 // figure is an uncapped, informational one (the walk counts the image too), and
 // a minute is well inside how fast it moves.
 const runDiskRootTTL = time.Minute
+
+// diskRootKeep is how long setRootSample keeps a sample once its map is large: a stale sample is still shown when a
+// walk is refused (run_resources.go), so only one this old, from a run long gone quiet, is dropped.
+const diskRootKeep = 10 * runDiskRootTTL
 
 // probeWait is how often beginSample looks for the walks it is waiting out.
 const probeWait = 10 * time.Millisecond
@@ -258,9 +265,10 @@ func (c *pauseClocks) rootSample(id uuid.UUID, now time.Time) (kb string, fresh 
 func (c *pauseClocks) setRootSample(id uuid.UUID, kb string, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.diskRoot == nil || len(c.diskRoot) > 4096 {
+	if c.diskRoot == nil {
 		c.diskRoot = map[uuid.UUID]diskRootSample{}
 	}
+	pruneStale(c.diskRoot, func(d diskRootSample) time.Time { return d.at }, diskRootKeep, now, &c.diskRootSwept)
 	c.diskRoot[id] = diskRootSample{kb: kb, at: now}
 }
 
@@ -278,10 +286,11 @@ func (c *pauseClocks) stampDue(presence bool, id uuid.UUID, now time.Time) bool 
 func (c *pauseClocks) stamped(presence bool, id uuid.UUID, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	m := c.clock(presence)
-	if len(m) > 4096 {
-		clear(m)
+	m, swept := c.clock(presence), &c.activitySwept
+	if presence {
+		swept = &c.presenceSwept
 	}
+	pruneStale(m, stampTime, presenceStampEvery, now, swept)
 	m[id] = now
 }
 
@@ -351,6 +360,12 @@ func (s *Server) stampPresence(ctx context.Context, runID uuid.UUID, actorType t
 		return false, nil
 	}
 	if err == nil {
+		if perr := personPauseRefusal(run, reason); perr != nil {
+			if errors.Is(perr, errRunPausedByPerson) {
+				s.pause.thawFailed(runID, s.cfg.Now()) // typed input does not take the lock on every key
+			}
+			return false, perr
+		}
 		err = s.resumeRun(ctx, pauser, run, actorType, principal, reason)
 	}
 	if err != nil {
@@ -395,12 +410,15 @@ func (s *Server) thawForExec(ctx context.Context, run types.AgentRun, actorType 
 	if run, err = s.getRunHeld(ctx, run.ID); err != nil || run.PausedAt == nil || !runLive(run) {
 		return err
 	}
+	if err := personPauseRefusal(run, reason); err != nil {
+		return err
+	}
 	return s.resumeRun(ctx, pauser, run, actorType, principal, reason)
 }
 
 // runLive reports whether run, read under its operation lock, is one a person's presence may resume: RUNNING and not
-// kept. resumeRun thaws the sandbox with no state check of its own, and a run that ended, or was kept, since an
-// earlier read may keep its sandbox for a computer folder's pass back.
+// kept. resumeRun refuses a run that is not (errResumeRunNotLive), as stampPresence and thawForExec do before it:
+// a run that ended, or was kept, since an earlier read may keep its sandbox for a computer folder's pass back.
 func runLive(run types.AgentRun) bool { return run.State == types.RunRunning && !runIsKept(run) }
 
 // noteAgentActive moves the presence clock for the agent's own activity: an
@@ -455,8 +473,8 @@ func (s *Server) approvalClosed(ctx context.Context, runID uuid.UUID) {
 	if !ok {
 		return
 	}
-	// Most runs are not paused: read before taking a lock connection.
-	if run, err := s.cfg.Store.GetRun(ctx, runID); err != nil || run.PausedAt == nil {
+	// Most runs are not paused: read before taking a lock connection. A person's pause is resumed only by Resume.
+	if run, err := s.cfg.Store.GetRun(ctx, runID); err != nil || run.PausedAt == nil || !run.PausedReason.Automatic() {
 		return
 	}
 	ctx, unlock, err := s.lockRunOp(ctx, runID)
@@ -467,7 +485,7 @@ func (s *Server) approvalClosed(ctx context.Context, runID uuid.UUID) {
 	}
 	defer unlock()
 	run, err := s.getRunHeld(ctx, runID)
-	if err != nil || run.PausedAt == nil {
+	if err != nil || run.PausedAt == nil || !run.PausedReason.Automatic() {
 		return
 	}
 	if open, err := heldRead(ctx, func(ctx context.Context) (bool, error) { return pauser.RunHasOpenRequest(ctx, runID) }); err != nil || open {
@@ -512,6 +530,11 @@ func (s *Server) resumeClosedRun(ctx context.Context, pauser store.RunPauser, c 
 	_ = s.resumeRun(ctx, pauser, run, types.ActorSystem, "wardynd", "request_closed")
 }
 
+// errResumeRunNotLive is resumeRun's answer for a run that is no longer RUNNING, is kept, or is past its lifetime
+// (runPastLifetime): it thaws nothing, clears nothing and writes no row. A kill or stop that won the terminal write while the run was paused leaves
+// its pause mark, and the sandbox when the stop failed to remove it, for a later request-closed resume to find.
+var errResumeRunNotLive = errors.New("the run is no longer running")
+
 // errResumedSandboxGone is resumeRun's answer when the thaw succeeded but the
 // sandbox is no longer running: a thaw of a missing container is a no-op
 // success, so it is the status re-read that tells the two apart.
@@ -524,9 +547,22 @@ var errResumedSandboxGone = errors.New("the run's sandbox is not running")
 // leave a frozen agent nobody knows about. The re-read keeps a vanished sandbox from
 // reading as a resumed run: its pause stays until the watcher or the
 // reconciler settles the run. The owner's authority is re-checked before the
-// thaw (resumeRefusal): a refusal thaws nothing.
+// thaw (resumeRefusal): a refusal thaws nothing. run is the row its caller read under the run's operation lock,
+// and a run that is not live (runLive) is refused first, before any thaw, clear or row.
 func (s *Server) resumeRun(ctx context.Context, pauser store.RunPauser, run types.AgentRun,
 	actorType types.ActorType, principal, reason string) error {
+	if err := s.refuseMoveInFlight(ctx, run.ID); err != nil {
+		return err
+	}
+	if !runLive(run) {
+		return errResumeRunNotLive
+	}
+	if past, err := s.runPastLifetime(ctx, run); err != nil || past {
+		if err == nil {
+			err = errResumeRunNotLive
+		}
+		return err
+	}
 	data := map[string]any{"reason": reason, "paused_reason": run.PausedReason, "paused_at": run.PausedAt}
 	if err := s.resumeRefusal(ctx, run, actorType, principal, data); err != nil {
 		return err
@@ -568,6 +604,24 @@ func (s *Server) resumeRun(ctx context.Context, pauser store.RunPauser, run type
 	return nil
 }
 
+// runPastLifetime reports whether run's lifetime has run out on the database's clock, by the lease sweep's own
+// rules (leaseRun): lifetimeEndDue, or an end time reached, which the sweep ends or kills the run at. A paused
+// run the sweep has not reached yet is not thawed to run past it. A clock that cannot be read is an error, as the
+// sweep's is: nothing is thawed, and the next resume reads it again.
+func (s *Server) runPastLifetime(ctx context.Context, run types.AgentRun) (bool, error) {
+	if run.EndsAt == nil && run.LifetimeCapAt == nil {
+		return false, nil
+	}
+	now, err := heldRead(ctx, s.dbNow)
+	if err != nil {
+		return false, err
+	}
+	if _, due := lifetimeEndDue(run, now); due {
+		return true, nil
+	}
+	return run.EndsAt != nil && !now.Before(*run.EndsAt), nil
+}
+
 // thawedSandboxRunning re-reads a just-thawed sandbox's status: nil only when
 // it is RUNNING.
 func (s *Server) thawedSandboxRunning(ctx context.Context, ref string) error {
@@ -599,6 +653,7 @@ func (s *Server) sweepRunPauses(ctx context.Context) error {
 		return nil
 	}
 	defer end()
+	s.sweepStaleResumes(ctx)
 	if canFreeze {
 		s.settlePauses(ctx, s.cfg.Runner.(runner.Freezer))
 	}
@@ -648,6 +703,9 @@ func (s *Server) sweepRunPauses(ctx context.Context) error {
 		}
 		if s.inDesktopSignin(ctx, &signins, run.ID) {
 			continue // a freeze would stop the person's display (run_desktop_signin.go)
+		}
+		if run.MachineKind == types.MachineWindowsVM {
+			continue // not freezable: a freeze stops the QEMU container under a person who may be at its desktop
 		}
 		quiet := now.Sub(activeSince(run))
 		switch {
@@ -724,10 +782,11 @@ func (s *Server) nextIdleSamples(runs []types.AgentRun) []types.AgentRun {
 	return out
 }
 
-// pauseRun freezes run, then marks it paused. Freezing first and marking with a
-// compare on the presence clock means a keystroke, or the request closing,
-// between the sweep's read and the mark wins: the mark fails and the agent is
-// thawed again.
+// pauseRun freezes run, then marks it paused. Before the freeze it reads the run
+// again under the lock (pauseStillDue), so a command admitted since the sample is
+// not frozen at all. Freezing first and marking with a compare on the presence
+// clock means a keystroke, or the request closing, between the sweep's read and
+// the mark wins: the mark fails and the agent is thawed again.
 //
 // Under a SweeperLease a stale leader can run this beside the current one (a
 // failover releases the lock under the old leader), so a failed mark is not
@@ -761,10 +820,47 @@ func (s *Server) pauseRun(ctx context.Context, pauser store.RunPauser, run types
 		return
 	}
 	defer unlock()
-	intent, wrote, ok := s.notePauseIntent(ctx, run.ID)
-	if !ok {
-		return
+	if !pauseStillDue(ctx, pauser, run) {
+		return // the run moved since the sample: the next sweep judges it again
 	}
+	_, _ = s.freezeAndMark(ctx, pass, run, freezeMark{
+		reason: reason, actorType: types.ActorSystem, principal: "wardynd",
+		data: map[string]any{"quiet_sec": int64(quiet.Seconds()), "active_at": run.ActiveAt},
+		mark: func(ctx context.Context) (bool, error) {
+			return pauser.MarkRunPaused(ctx, run.ID, reason, run.ActiveAt)
+		},
+	})
+}
+
+// freezeMark is one freeze's mark and its run.pause row: the sweep's MarkRunPaused or a person's MarkRunPausedBy.
+type freezeMark struct {
+	reason    types.PauseReason
+	actorType types.ActorType
+	principal string
+	data      map[string]any // the row's data beyond reason, method and flush
+	mark      func(context.Context) (bool, error)
+}
+
+// freezeOutcome is what freezeAndMark did: the flush's outcome, and the settle record it holds (wrote: this call's).
+type freezeOutcome struct {
+	flush  string
+	intent time.Time
+	wrote  bool
+}
+
+// errPauseIntentUnwritten is freezeAndMark's answer when the pause's intent could not be recorded: nothing was frozen.
+var errPauseIntentUnwritten = errors.New("the pause could not record its intent")
+
+// freezeAndMark is pauseRun's freeze under the run's lock held on ctx: intent, flush, freeze, mark, then the run.pause
+// row and the Azure DevOps revoke, else the compensation (undoFreeze) on pass. nil once the mark landed; a mark that
+// did not apply is errResumeRunNotLive, and a freeze the runtime cannot make is runner.ErrFreezeUnsupported.
+func (s *Server) freezeAndMark(ctx, pass context.Context, run types.AgentRun, m freezeMark) (freezeOutcome, error) {
+	var out freezeOutcome
+	var ok bool
+	if out.intent, out.wrote, ok = s.notePauseIntent(ctx, run.ID); !ok {
+		return out, errPauseIntentUnwritten
+	}
+	out.flush, _ = s.flushAgent(ctx, run, flushSync)
 	f := s.cfg.Runner.(runner.Freezer)
 	fctx, fcancel := context.WithTimeout(ctx, pauseRuntimeCallTimeout)
 	ferr := f.FreezeSandbox(fctx, run.SandboxRef)
@@ -783,32 +879,54 @@ func (s *Server) pauseRun(ctx context.Context, pauser store.RunPauser, run types
 			s.notePauseSettleOrRetry(nctx, run.ID)
 		}
 		// Any other error keeps the record too: a reply lost on its way back can hide a freeze that landed.
-		return
+		return out, ferr
 	}
 	applied, err := false, error(nil)
 	if s.leaseCurrent(ctx) {
-		applied, err = heldWrite(ctx, func(ctx context.Context) (bool, error) {
-			return pauser.MarkRunPaused(ctx, run.ID, reason, run.ActiveAt)
-		})
+		applied, err = heldWrite(ctx, m.mark)
 	}
 	if err == nil && applied {
-		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.pause",
-			run.ID.String(), "success", mustJSON(map[string]any{
-				"reason": reason, "quiet_sec": int64(quiet.Seconds()), "active_at": run.ActiveAt,
-			})))
-		if wrote {
-			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.clearPauseSettle(ctx, run.ID, intent) })
+		data := map[string]any{"reason": m.reason, "method": "freeze", "flush": out.flush}
+		maps.Copy(data, m.data)
+		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, m.actorType, m.principal, "run.pause",
+			run.ID.String(), "success", mustJSON(data)))
+		if out.wrote {
+			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.clearPauseSettle(ctx, run.ID, out.intent) })
 		}
 		// A paused run holds no Azure DevOps token; its resume creates one.
 		// After the mark, so a resolve racing it sees the pause and creates none.
 		heldCall(ctx, heldRevokeBound, func(ctx context.Context) { s.revokeRunPATs(ctx, run.ID, adoPATRevokePause) })
-		return
+		return out, nil
 	}
 	// The compensation outlives a lease lost mid-pass: a freeze must not be
 	// left behind because the sweep's context ended between freeze and thaw.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(pass), pauseCompensateTimeout)
 	defer cancel()
-	s.undoFreeze(cctx, ctx, f, run, reason, intent, wrote)
+	s.undoFreeze(cctx, ctx, f, run, m.reason, out.intent, out.wrote)
+	if err == nil {
+		err = errResumeRunNotLive
+	}
+	return out, err
+}
+
+// pauseStillDue re-reads run under its operation lock, from the store the mark writes, and reports whether the
+// pause it was sampled for may still freeze it: RUNNING, not kept, not paused, and its presence clock where the
+// sample read it. A command admitted between the sample and the lock moved that clock (thawForExec stamps it
+// under this lock), so it is never frozen; the mark's compare after the freeze still guards a stamp that lands
+// later. A read that fails freezes nothing. A store that cannot read a run leaves only the mark's compare.
+func pauseStillDue(ctx context.Context, pauser store.RunPauser, run types.AgentRun) bool {
+	rd, ok := pauser.(interface {
+		GetRun(context.Context, uuid.UUID) (types.AgentRun, error)
+	})
+	if !ok {
+		return true
+	}
+	cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return rd.GetRun(ctx, run.ID) })
+	if err != nil {
+		return false
+	}
+	same := cur.ActiveAt == nil && run.ActiveAt == nil || cur.ActiveAt != nil && run.ActiveAt != nil && cur.ActiveAt.Equal(*run.ActiveAt)
+	return same && cur.PausedAt == nil && runLive(cur)
 }
 
 // handleResumeRun serves POST /runs/{id}/resume: the person presses Resume.
@@ -825,6 +943,10 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if run.State != types.RunRunning || runIsKept(run) || run.SandboxRef == "" {
 		writeErrorReason(w, http.StatusConflict, reasonRunResumeNotRunning, "run is not running; there is nothing to resume (state="+string(run.State)+")")
+		return
+	}
+	if run.PausedReason.Kind() == types.PauseStop {
+		s.answerResumeStopped(w, r, run)
 		return
 	}
 	actorType, principal := actorFromRequest(r)

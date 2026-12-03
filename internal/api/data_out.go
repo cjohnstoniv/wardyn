@@ -132,19 +132,30 @@ func refuseDataOutUnreadable(ctx context.Context, w http.ResponseWriter, runID u
 	writeErrorReason(w, http.StatusServiceUnavailable, reasonDataOutUnreadable, dataOutUnreadableMsg)
 }
 
+// dataOutAllows is whether a reader may read run's content under its data_out rule: a security admin always, anyone
+// else only under an allowed rule. It writes nothing; rule is the rule that kept the content in when allowed is
+// false, and err says the rule could not be read.
+func (s *Server) dataOutAllows(ctx context.Context, run types.AgentRun, security bool) (allowed bool, rule types.TransferRule, err error) {
+	if security {
+		return true, types.TransferAllowed, nil
+	}
+	rule, _, err = s.runDataOutRule(ctx, run.ID)
+	if err != nil {
+		return false, rule, err
+	}
+	return rule == types.TransferAllowed, rule, nil
+}
+
 // refuseDataOutReader keeps a run's content from a reader who is not a security admin when its rule is review
 // or blocked. path names the door in the audit row and msg is the sentence a held rule answers with. It answers
 // and returns true on a refusal.
 func (s *Server) refuseDataOutReader(w http.ResponseWriter, r *http.Request, run types.AgentRun, path, msg string, security bool) bool {
-	if security {
-		return false
-	}
-	rule, _, err := s.runDataOutRule(r.Context(), run.ID)
+	allowed, rule, err := s.dataOutAllows(r.Context(), run, security)
 	if err != nil {
 		refuseDataOutUnreadable(r.Context(), w, run.ID, err)
 		return true
 	}
-	if rule == types.TransferAllowed {
+	if allowed {
 		return false
 	}
 	at, actor := actorFromRequest(r)
@@ -153,10 +164,10 @@ func (s *Server) refuseDataOutReader(w http.ResponseWriter, r *http.Request, run
 	return true
 }
 
-// refuseAppDataOut refuses a web app other than the desktop under a run whose rule is review or blocked: the
-// desktop is a display, and any other app can carry content out.
+// refuseAppDataOut refuses a web app other than a desktop (the VM's, a declared noVNC one or the sign-in display)
+// under a run whose rule is review or blocked: a desktop is a display, and any other app can carry content out.
 func (s *Server) refuseAppDataOut(w http.ResponseWriter, r *http.Request, run types.AgentRun, app string) bool {
-	if uiDesktopApp(app) {
+	if uiAppIsDesktopSession(app) {
 		return false
 	}
 	rule, _, err := s.runDataOutRule(r.Context(), run.ID)

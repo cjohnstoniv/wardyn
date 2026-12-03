@@ -19,13 +19,14 @@ import (
 // caller's bound never reaches it. Each one in this tree is listed here with why it may be unbounded, so a new one
 // is a test failure until it gets a bound or a reason.
 const (
-	ctxCreate        = "create path: a rollback or step of a sandbox create, which runs under no run lock"
-	ctxOwnLoop       = "own loop: a follower or recheck that lives as long as what it follows and is stopped by it"
-	ctxOwnHandle     = "own handle: the root of a VM's lifetime, cancelled by its own stop"
-	ctxProbe         = "probe: a host capability check at start, under no run lock"
-	ctxBoot          = "boot: daemon start, under no run lock"
-	ctxSettingsCheck = "settings check: an image check an admin starts from settings, under no run lock"
-	ctxCallerBound   = "caller bound: the caller ends the wait by closing the session (the api's waitExecWithin)"
+	ctxCreate      = "create path: a rollback or step of a sandbox create, which runs under no run lock"
+	ctxOwnLoop     = "own loop: a follower or recheck that lives as long as what it follows and is stopped by it"
+	ctxOwnHandle   = "own handle: the root of a VM's lifetime, cancelled by its own stop"
+	ctxProbe       = "probe: a host capability check at start, under no run lock"
+	ctxBoot        = "boot: daemon start, under no run lock"
+	ctxCallerBound = "caller bound: the caller ends the wait by closing the session (the api's waitExecWithin)"
+	ctxLogOnly     = "log only: the context reaches a log call alone; the work it names is a local file remove that takes no context"
+	ctxThawRetry   = "thaw retry: retries a guest's unconfirmed thaw until it reads thawed or its VM is gone; each try is bounded"
 )
 
 type runnerContextSite struct{ file, fn, kind string }
@@ -42,8 +43,6 @@ var runnerContextCensus = map[runnerContextSite]runnerContextRow{
 	{"docker/driver_dns.go", "Driver.mountProxyResolver", "Background"}:       {1, ctxCreate},
 	{"docker/driver_exec.go", "Driver.followMainProcessOutput", "Background"}: {1, ctxOwnLoop},
 	{"docker/driver_network.go", "Driver.CreateSandbox", "Background"}:        {1, ctxCreate},
-	{"docker/driver_network.go", "Driver.createRunNetwork", "Background"}:     {1, ctxCreate},
-	{"docker/driver_network.go", "Driver.daemonSubnet", "Background"}:         {1, ctxCreate},
 	{"docker/driver_network.go", "Driver.runNetworkAndProxy", "Background"}:   {3, ctxCreate},
 	{"docker/macvm.go", "Driver.createMacVM", "Background"}:                   {1, ctxCreate},
 	{"docker/macvm.go", "newMacVMRun", "Background"}:                          {1, ctxOwnHandle},
@@ -54,16 +53,28 @@ var runnerContextCensus = map[runnerContextSite]runnerContextRow{
 	{"docker/vm.go", "Driver.runOneShot", "Background"}:                       {1, ctxCreate},
 	{"docker/vm_probe.go", "Driver.probeQEMU", "Background"}:                  {1, ctxProbe},
 	{"docker/vm_probe.go", "Driver.probeVirtiofsd", "Background"}:             {1, ctxProbe},
+	{"docker/winvm.go", "Driver.ProbeWindowsVM", "Background"}:                {1, ctxProbe},
+	{"docker/winvm.go", "Driver.createWinVM", "Background"}:                   {2, ctxCreate},
+	{"docker/winvm.go", "Driver.newWinVMRun", "Background"}:                   {1, ctxOwnHandle},
 	{"k8s/canary_recheck.go", "Driver.startCanaryRecheck", "Background"}:      {1, ctxOwnLoop},
 	{"k8s/driver.go", "New", "Background"}:                                    {1, ctxBoot},
 	{"k8s/exec.go", "Driver.followExecOutput", "Background"}:                  {1, ctxOwnLoop},
-	{"k8s/imagecheck.go", "Driver.CheckPrewrappedImage", "WithoutCancel"}:     {1, ctxSettingsCheck},
-	{"k8s/imagecheck.go", "Driver.checkImageOnArch", "WithoutCancel"}:         {1, ctxSettingsCheck},
+	{"k8s/gated_start.go", "Driver.startGatedRecheck", "Background"}:          {1, ctxOwnLoop},
+	{"k8s/podwatch.go", "newPodWatch", "Background"}:                          {1, ctxOwnLoop},
 	{"k8s/sandbox.go", "Driver.CreateSandbox", "Background"}:                  {1, ctxCreate},
 	{"k8s/warm_loop.go", "Driver.startWarmPools", "Background"}:               {1, ctxOwnLoop},
+	{"offline/contain.go", "Manager.writeContainReceipts", "Background"}:      {1, ctxLogOnly},
+	{"offline/manager.go", "New", "Background"}:                               {1, ctxBoot},
 	{"offline/retirement.go", "Manager.ReleaseSettledOutput", "Background"}:   {1, ctxBoot},
+	{"remote/output.go", "Substrate.sinkLoop", "Background"}:                  {1, ctxOwnLoop},
+	{"remote/peer.go", "PeerTransport.open", "WithoutCancel"}:                 {1, ctxOwnLoop},
+	{"remote/peer.go", "PeerTransport.openOutput", "WithoutCancel"}:           {1, ctxOwnLoop},
 	{"remote/streams.go", "Substrate.ExecStream", "Background"}:               {1, ctxCallerBound},
 	{"runnerio/server.go", "Server.life", "Background"}:                       {1, ctxOwnLoop},
+
+	// The Linux VM snapshot's thaw retries (keepThawing, keepSettlingRun), handed off from these functions.
+	{"docker/vm_snapshot.go", "Driver.thawAfterCut", "Background"}:              {1, ctxThawRetry},
+	{"docker/vm_snapshot_restart.go", "Driver.settleRunThaws", "WithoutCancel"}: {1, ctxThawRetry},
 }
 
 // isContextCall reports whether e is a call of context.<one of names>.

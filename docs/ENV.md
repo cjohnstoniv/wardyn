@@ -55,7 +55,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Unset or empty (`docker run -e VAR` / compose `VAR=`) keeps the default quietly.
 - Every boolean `wardynd` and the runner substrates read goes through that one parser (`1`/`true`/`yes`/`on`, `0`/`false`/`no`/`off`, anything else exits 2 at boot).
 - The exception is `WARDYN_ENVBUILD_REGISTRY_INSECURE`: it takes Go's `strconv.ParseBool` forms (`1`/`t`/`true`, `0`/`f`/`false`, no `yes` or `on`) and fails the build on anything else.
-- The ten `internal/api` switches read per request (`WARDYN_EGRESS_SECOND_HUMAN`, `WARDYN_CAPABILITY_SECOND_HUMAN`, `WARDYN_GOVERNANCE_SECOND_HUMAN`, `WARDYN_ALLOW_USER_ENV_SECRET`, `WARDYN_ALLOW_AGENT_TELEMETRY`, `WARDYN_GIT_PAT_API_BITBUCKET_SERVER`, `WARDYN_SCHEDULED_RUNS`, `WARDYN_MCP_LOCAL_SERVERS`, `WARDYN_MACOS_VMS`, `WARDYN_SUPPORT_SESSIONS`) are also read once at boot so a bad value is refused there.
+- The eleven `internal/api` switches read per request (`WARDYN_EGRESS_SECOND_HUMAN`, `WARDYN_CAPABILITY_SECOND_HUMAN`, `WARDYN_GOVERNANCE_SECOND_HUMAN`, `WARDYN_ALLOW_USER_ENV_SECRET`, `WARDYN_ALLOW_AGENT_TELEMETRY`, `WARDYN_GIT_PAT_API_BITBUCKET_SERVER`, `WARDYN_SCHEDULED_RUNS`, `WARDYN_MCP_OWN_SANDBOX`, `WARDYN_MACOS_VMS`, `WARDYN_SUPPORT_SESSIONS`, `WARDYN_ATTACH_FORWARD`) are also read once at boot so a bad value is refused there.
 - So are `WARDYN_COMPONENT_ENV_RESERVE_EDITORS` and `WARDYN_KUBECTL_CLI`, read on every component check.
 - Two `wardyn-proxy` parsers are kept on purpose.
 - `WARDYN_LLM_SCAN` is a kill switch that can only disable.
@@ -114,12 +114,20 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_LISTEN` | string | `:8080` | HTTP listen address (flag `-listen`) |
 | `WARDYN_ADMIN_TOKEN` 🔒 | string | **binary: empty**; compose: `demo-admin-token` | admin bearer gating the public API (flag `-admin-token`), at least 32 bytes unless the bind is loopback-only. An empty token with no OIDC issuer on a loopback bind turns the gate off. [Details](#wardyn_admin_token) |
 | `WARDYN_PG_DSN` 🔒 | string | (unset, required) | Postgres DSN (flag `-dsn`). Operators who set it should size it **at least 4**; the section gives the lock and listener connections to budget per replica. [Details](#wardyn_pg_dsn) |
+| `WARDYN_LOCK_POOL_MAX_CONNS` | int | `8` | connections each replica holds for cross-replica locks, and its guarded credential-write dials, at once; 1 to 64 (flag `-lock-pool-max-conns`). [Details](#wardyn_lock_pool_max_conns) |
 | `WARDYN_PG_MIGRATE_DSN` 🔒 | string | (unset) | optional owner/migrator DSN; splits migrate vs runtime pool (flag `-migrate-dsn`). A migrator that owns nothing cannot run an upgrade's migrations, and wardynd fails closed rather than half-migrating. [Details](#wardyn_pg_migrate_dsn) |
 | `WARDYN_REHEARSE_PG_DSN` 🔒 | string | (unset) | the scratch database `wardynd -recovery-rehearse` reads; an environment variable only, so a password never shows in the process list. The rehearsal refuses the live database and the one the set was taken from. [Recovery set and restore rehearsal](operations/recovery-rehearsal.md) |
 | `WARDYN_MIGRATE_TIMEOUT` | duration | `5m` | how long `db.Migrate` may run before boot fails closed — separate from the fixed 30s connect budget, so a slow migration (e.g. an index build on a large table) doesn't crash-loop the upgrade (flag `-migrate-timeout`) |
 | `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` | bool | `false` | **break-glass**: boot even though `schema_migrations` records a migration this wardynd does not ship (flag `-allow-unknown-migrations`). Normally boot is **refused**; every boot that carries it WARNs. [Details](#wardyn_allow_unknown_migrations) |
 | `WARDYN_IDENTITY` | string | `embedded` | identity provider seam (flag `-identity`) |
+| `WARDYN_IDENTITY_NARROWING` | enum | `enforce` | narrowing by the identities behind a request, `enforce` or `audit`: a unit or group decider's own `egress_host` grant when approving an egress host, and restrictions on every user type a person's sign-in matches. [Details](#wardyn_identity_narrowing) |
 | `WARDYN_TRUST_DOMAIN` | string | `wardyn.local` | SPIFFE trust domain (flag `-trust-domain`) |
+| `WARDYN_SPIRE_AGENT_SOCKET` | string | (unset) | experimental, `WARDYN_IDENTITY=spire` only: wardynd's SPIRE Workload API address, e.g. `unix:///spiffe-workload-api/spire-agent.sock`. Required under spire. [SPIRE identity](operations/spire.md) |
+| `WARDYN_SPIRE_SERVER_ADDRESS` | `host:port` | (unset) | spire only: the SPIRE server, reached over mTLS as `spiffe://<trust domain>/spire/server`. Required under spire. |
+| `WARDYN_SPIRE_PARENT_ID` | SPIFFE ID | (unset) | spire only: the node alias that parents every run entry. It must select this cluster's agents only. Required under spire. |
+| `WARDYN_SPIRE_SELECTORS` | comma list | (unset) | spire only: run-entry selectors, each exactly once: `k8s:ns:` equal to `WARDYN_K8S_NAMESPACE`, `k8s:sa:` equal to `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT`, `k8s:pod-label:wardyn.component:proxy`, `k8s:pod-label:wardyn.run-id:{run_id}`. Anything else refuses boot. A second entry per run swaps the component for `mcp-proxy`. |
+| `WARDYN_POD_SERVICE_ACCOUNT` | string | (unset) | spire only: wardynd's own service account; never `default` or the proxy account. Its SPIRE admin entry must select on it. The chart sets it from the pod spec. |
+| `WARDYN_POD_MANAGED_BY` | string | (unset) | Set by the Helm chart from its pod's `app.kubernetes.io/managed-by` label, so `Helm`; no flag, and nothing else sets it. `wardynd -recovery-inventory` reports a Helm install only when it reads `Helm` here. |
 | `WARDYN_SECRET_STORE` | string | `pg` | secret store seam (flag `-secret-store`): `pg`, `vaultkv` or `azurekv`; store mode keeps each value in the organisation's external store. [Details](#wardyn_secret_store) |
 | `WARDYN_SECRET_STORE_TIMEOUT` | duration | `5s` | timeout of each call to an external secret store (flag `-secret-store-timeout`); a store-mode write is bounded at six times this. [Details](#wardyn_secret_store_timeout) |
 | `WARDYN_VAULT_ADDR` | string | (unset) | Vault address for the `vaultkv` store (flag `-vault-addr`); `http://` is refused except to a loopback host. [Details](#wardyn_vault_addr) |
@@ -160,6 +168,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_RECORDING_DIR` | string | `./data/recordings` | PTY recording directory; `fs` store only, **ignored by `pg`** (flag `-recording-dir`). An EMPTY value keeps the default (0.7, like every env var here) — it disables nothing; turn recording off with `WARDYN_RECORDING_STORE=off` |
 | `WARDYN_RECORDING_RETENTION_DAYS` | int | `0` | delete stored session recordings older than N days; `0` (the default) keeps them forever (flag `-recording-retention-days`). Nothing is deleted unless you set a window. [Details](#wardyn_recording_retention_days) |
 | `WARDYN_AUDIT_RETENTION_DAYS` | int | `0` | the audit log's retention window in days; `0` (the default) keeps it forever (flag `-audit-retention-days`). An **increase** applies at once; a **decrease** takes effect **30 days after the boot that first saw it**. [Details](#wardyn_audit_retention_days) |
+| `WARDYN_RUN_HISTORY_RETENTION_DAYS` | int | `0` | delete ended runs, with their approvals and usage, older than N days; `0` (the default) keeps them forever, otherwise at least `30` (flag `-run-history-retention-days`). See the section below. |
 | `WARDYN_AUDIT_RETENTION_AUTODROP` | bool | `false` | let the leader sweeper drop eligible oldest audit partitions itself (flag `-audit-retention-autodrop`). **Unattested**: no operator exported or checked the partition first. [Details](#wardyn_audit_retention_autodrop) |
 | `WARDYN_EXEC_OUTPUT_TAIL` | bool | `true` | keep the last `WARDYN_RUN_OUTPUT_TAIL_BYTES` of every non-interactive run's combined stdout/stderr, readable through `GET /api/v1/runs/{id}/output` by the run's owner or an admin (flag `-exec-output-tail`). [Details](#wardyn_exec_output_tail) |
 | `WARDYN_RUN_OUTPUT_TAIL_BYTES` | int | `65536` | size of each non-interactive run's in-memory output tail, and the cap on `GET /api/v1/runs/{id}/output?tail=` (flag `-run-output-tail-bytes`). Boot refuses a value below `1024` or above `1048576`. Memory bound: see OPERATIONS.md "Run output" |
@@ -177,7 +186,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_LOCAL_MODEL_PORT` | string | (unset: none) | **`wardyn-runnerd serve`** (flag `--local-model-port`): the port, or comma-separated ports, of a model server on this computer that runs here may use when the organisation allows it (`local.allow_on_laptop_runners`); unset, none may (or `runnerd.json` field `local_model_port`) |
 | `WARDYN_DRIVE_ROOT` | path list | (unset: none) | **`wardyn-runnerd serve`** (flag `--drive-root`, profile key `DriveRoot`): the absolute, cleaned folders a drive bound to this runner may mount from, separated by the path-list separator; docker only (or `runnerd.json` field `drive_root`, a JSON array) |
 | `WARDYN_RELAY_HOST_TARGET` | string | (unset: probed) | **`wardyn-runnerd serve` and `setup`** (flag `--relay-host-target`): what a run's proxy reaches the relay at, `host-gateway` or an IP (`parseRelayTarget`); setup writes it on a VM-backed engine (or `runnerd.json` field `relay_host_target`) |
-| `WARDYN_RELAY_ALLOWED_SOURCES` | string (CIDR list) | (unset: every source) | **`wardyn-runnerd serve`, Docker substrate**: comma-separated prefixes or addresses; a local relay connection from outside them is closed unread. Narrows only. A list that refuses a run's proxy cuts that run off from decisions, approvals and token renewal; see [Requirements](runner-registration.md#requirements) |
+| `WARDYN_RELAY_ALLOWED_SOURCES` | string (CIDR list; an IPv4-mapped entry such as `::ffff:10.1.0.0/112` means the IPv4 prefix it maps) | (unset or empty: every source; only spaces or commas: `serve` stops at start) | **`wardyn-runnerd serve`, Docker substrate**: comma-separated prefixes or addresses; a local relay connection from outside them is closed unread. Narrows only. A list that refuses a run's proxy cuts that run off from decisions, approvals and token renewal; see [Requirements](runner-registration.md#requirements) |
 | `WARDYN_ORG_CA_FILE` | string (path) | (unset) | **`wardyn-runnerd serve`, `setup` and `register`** (flag `--org-ca-file`, profile key `OrgCAFile`): roots for the runner's own organisation connection only, never a sandbox or run proxy; refused when writable by others, expired or not a CA (or `runnerd.json` field `org_ca_file`). (lock: `lock_security_settings`) |
 | `WARDYN_RUNNERD_RELAY_PORT` | port | (required) | **`wardyn-runnerd serve --substrate k8s`**, set by the `wardyn-runnerd` chart: the container port the run relay listens on, on the pod IP; must differ from the sink port |
 | `WARDYN_RUNNERD_RELAY_SERVICE_PORT` | port | (required) | **`serve --substrate k8s`**, chart-set: the relay Service's port, which run proxies dial at its ClusterIP |
@@ -188,9 +197,11 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_RUNNERD_POD_SELECTOR` | JSON object | (required) | **`serve --substrate k8s`**, chart-set: runnerd's own pod labels, which each run's proxy NetworkPolicy admits for the relay and sink ports |
 | `WARDYN_RUNNERD_ARCH` | `amd64` or `arm64` | (required for k8s) | **`register`, `serve --substrate k8s`**, `--arch`'s twin, chart `sandbox.arch`: run pods get this `kubernetes.io/arch` node selector and the runner reports it. Another selector arch refuses boot; Docker refuses it. Mixed clusters install one release per arch |
 | `WARDYN_RUNNERD_WORKLOAD_NAMESPACES` | namespace list | (unset) | **`serve --substrate k8s`**, chart-set from `workloads.namespaces`: comma-separated namespaces whose `WardynWorkload` resources runnerd watches and reports. Unset, it watches none. See [Workloads](operations/workloads.md) |
+| `WARDYN_RUNNERD_DRIVES` | `1` | (unset, **off**) | **`serve --substrate k8s`**, chart-set from `drives.enabled`: `1` mounts only a claim kept on this runner, in the run's namespace, named by Wardyn; boot then needs `persistentvolumeclaims: get`. Unset refuses every drive; other values refuse boot |
 | `WARDYN_DOCKER_PROXY_SANDBOX_PEERS_ONLY` | bool | on | **`wardynd` and `wardyn-runnerd`, Docker substrate**: each run's proxy serves only callers on the run's own network; others are closed before a byte is read. Proven on Docker; not tested on Podman. [Details](#wardyn_docker_proxy_sandbox_peers_only) |
 | `WARDYN_DOCKER_RUN_SUBNET_POOL` | IPv4 CIDR | (unset) | **`wardynd` and `wardyn-runnerd`, Docker substrate**: the range each run's network takes its own small subnet from, so runs stop using up the daemon's `default-address-pools`. Unset, the daemon picks each subnet. A full range refuses the run, naming this setting. [Details](OPERATIONS.md#docker-host-one-subnet-per-run) |
 | `WARDYN_DOCKER_RUN_SUBNET_SIZE` | int | `28` | **same**: the prefix length of each run's subnet in `WARDYN_DOCKER_RUN_SUBNET_POOL`, from the range's own length to `29`. Set without the pool, it refuses boot |
+| `WARDYN_DOCKER_GPU` | list | (unset) | **`wardynd`, Docker substrate**: the GPU kinds runs may ask for: `nvidia` (CDI), `render` (`/dev/dri` render nodes), or both. Only CC1 runs on runc get one, for people granted the `gpu` feature. Not yet tried on a GPU host. [Details](#wardyn_docker_gpu) |
 | `WARDYN_ALLOW_UNENFORCEABLE_CAPS` | bool | off | escape hatch: allow a run to start on a host where the resource caps (memory/pids/cpu) can't actually be enforced. Off by default, the gate fails closed; it applies to sandbox launches only. [Details](#wardyn_allow_unenforceable_caps) |
 | `WARDYN_ALLOW_HOST_REACHABLE_RUN_NETWORK` | bool | off | **`wardynd` and `wardyn-runnerd`, Docker substrate**: escape hatch. Starts runs that are otherwise refused, whose agent can reach services on the Docker host. [Details](#wardyn_allow_host_reachable_run_network) |
 | `WARDYN_SANDBOX_DEFAULT_CPU_MILLIS` | int | `0` (= `2000`) | milli-CPU limit for a sandbox whose policy sets none, read by every fallback site through `runner.EffectiveLimits()` (flag `-sandbox-default-cpu-millis`). The Helm chart sets `1000`. [Details](#wardyn_sandbox_default_cpu_millis) |
@@ -207,7 +218,10 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_K8S_READ_NODES` | bool | off | list the cluster's nodes so preflight and create can warn that no node a run may be placed on is large enough for one of its pods (`-tags k8s`); boot measures the cluster from them. Needs `list` on `nodes`. [Details](#wardyn_k8s_read_nodes) |
 | `WARDYN_K8S_CONTROL_PLANE_NAMESPACE` | string | (unset) | the namespace of wardynd's own pods: with the labels below, the only peer a No network run's proxy pod may reach (`-tags k8s`). The chart sets it. [Details](#wardyn_k8s_control_plane_namespace) |
 | `WARDYN_K8S_CONTROL_PLANE_POD_LABELS` | `k=v,k=v` | (unset) | wardynd's pod labels for that peer. The chart sets its selector labels and `app.kubernetes.io/component=control-plane`. Set both or neither. |
-| `WARDYN_K8S_AGENT_SANDBOX` | bool | off | experimental: the `k8s` substrate makes each run's agent pod through an agent-sandbox `Sandbox` (`-tags k8s`); server mode only, refused under `wardyn-runnerd`. Chart: `k8s.agentSandbox.enabled`. [Details](#wardyn_k8s_agent_sandbox) |
+| `WARDYN_K8S_SPIFFE_CSI_DRIVER` | string | (unset) | experimental, for spire (`-tags k8s`, server mode): the CSI driver each proxy pod mounts read-only at `/spiffe-workload-api`. Set with the account below or not at all; `wardyn-runnerd` refuses either. |
+| `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT` | string | (unset) | the service account every proxy pod runs as when the CSI driver is set; the agent pod stays on `default`. Under spire it must equal the `k8s:sa:` selector. |
+| `WARDYN_K8S_RUN_SERVICE` | bool | on | each server run gets its own Service and EndpointSlice, so its agent starts beside its proxy (`-tags k8s`). Off: the agent starts once its proxy is Ready, keep refuses to boot. Chart: `k8s.runService.enabled`. [Details](#wardyn_k8s_run_service) |
+| `WARDYN_K8S_AGENT_SANDBOX` | bool | off | the `k8s` substrate makes each run's agent pod through an agent-sandbox `Sandbox` (`-tags k8s`); server mode only, refused under `wardyn-runnerd`. Chart: `k8s.agentSandbox.enabled`. [Details](#wardyn_k8s_agent_sandbox) |
 | `WARDYN_K8S_AGENT_SANDBOX_KEEP` | bool | off | experimental: on the agent-sandbox backend, keeps an ended interactive `claude-code` or `codex-cli` run whose work folder is a kept drive, for revive (`-tags k8s`). Needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.keep.enabled`. [Details](#wardyn_k8s_agent_sandbox_keep) |
 | `WARDYN_K8S_AGENT_SANDBOX_TEMPLATE` | string | empty | experimental: a `SandboxTemplate` in each runs namespace whose `sandbox-template.wardyn.dev/` annotations the agent pod takes; needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.template`. [Details](#wardyn_k8s_agent_sandbox_template) |
 | `WARDYN_K8S_WARM_POOLS` | JSON | empty | experimental: idle placeholder pods per pool that hold room on a node with the pool's image pulled; a run that fits a pool prefers that node (`-tags k8s`); server mode only. Chart: `k8s.warmPools`. [Details](#wardyn_k8s_warm_pools) |
@@ -285,9 +299,16 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_DIRECTORY_TENANT` | string | (unset = derived from `WARDYN_OIDC_ISSUER`) | Entra tenant id or verified domain for the connector; unset, it is derived from a commercial-cloud issuer such as `https://login.microsoftonline.com/<tenant>/v2.0`, and any other issuer is a boot refusal (flag `-directory-tenant`). [Details](#wardyn_directory_tenant) |
 | `WARDYN_DIRECTORY_CLIENT_ID` | string | (unset = reuses `WARDYN_OIDC_CLIENT_ID`) | Client id of a dedicated, least-privilege app registration for the directory read; the three directory vars are set together or not at all (flag `-directory-client-id`). [Details](#wardyn_directory_client_id) |
 | `WARDYN_DIRECTORY_CLIENT_SECRET` 🔒 | string | (unset = reuses `WARDYN_OIDC_CLIENT_SECRET`) | Client secret of that dedicated app registration (flag `-directory-client-secret`); `WARDYN_DIRECTORY_PROVIDER=entra` is refused at boot when neither this nor `WARDYN_OIDC_CLIENT_SECRET` is set. [Details](#wardyn_directory_client_secret) |
+| `WARDYN_PORTAL_INTERNAL_ISSUER_HOSTS` | CSV (`host[:port]`) | (unset = none) | hosts an issuer portal's `internal_issuer` may name (flag `-portal-internal-issuer-hosts`), and the only ones reached at a private address, for discovery and keys only. Another host is refused `delegate_internal_issuer_not_allowed`; no portal field lifts this |
+| `WARDYN_PORTAL_INTERNAL_ISSUER_CA_FILE` | string (path) | (unset) | PEM CA bundle added to the system roots for `WARDYN_PORTAL_INTERNAL_ISSUER_HOSTS` only (flag `-portal-internal-issuer-ca-file`). An unreadable file refuses boot, as does a non-empty one with no certificate. No setting skips verification |
+| `WARDYN_PORTAL_PROXIED_ISSUER_CA_FILE` | string (path) | (unset) | PEM bundle of the only roots an issuer portal's issuer is trusted under when `WARDYN_DAEMON_PROXY_ALWAYS` lists its host (flag `-portal-proxied-issuer-ca-file`); unset, such a portal is refused. [Details](#wardyn_portal_proxied_issuer_ca_file) |
 | `WARDYN_APPROVAL_EXPIRY_AFTER` | duration | `24h` | PENDING approvals older than this expire; `0` or negative turns the sweeper off (boot warning). It then expires nothing: a pending approval stays pending past its run's wait budget unless the client that raised it withdraws it (flag `-approval-expiry-after`) |
 | `WARDYN_ENDED_RUN_GRACE` | duration | `168h` (7 days) | How long a run whose end has passed keeps its files; past the grace it is torn down, and `0` tears a run down at its end (flag `-ended-run-grace`). [Details](#wardyn_ended_run_grace) |
 | `WARDYN_RUN_MAX_AGE` | duration | (unset: off) | Absolute cap on a run's age since creation (no flag). It is every new run's lifetime cap; a run still live at it is killed. The reaper stops only older runs with no cap. [Details](#wardyn_run_max_age) |
+| `WARDYN_LAPSE_RECOVERY_GRACE` | duration | `25m` | How long the server counts as recovering after the database is reachable again and after every start. `0` turns it off; boot refuses a negative value or one above `2h` (flag `-lapse-recovery-grace`). [Details](#wardyn_lapse_recovery_grace) |
+| `WARDYN_LAPSE_MASS_SHARE` | int | `25` | Percent of the server's own runs whose lapse inside 30 minutes marks an outage; 1 to 100 (flag `-lapse-mass-share`). [Details](#wardyn_lapse_mass_share) |
+| `WARDYN_LAPSE_MASS_MIN` | int | `5` | Fewest lapsed server runs that can mark an outage; at least 1 (flag `-lapse-mass-min`). [Details](#wardyn_lapse_mass_min) |
+| `WARDYN_ORPHAN_SWEEP_HOLD` | duration | (unset: off) | After a database restore, keeps a server Docker sandbox that has no run row, stopped with no network, for this long before the orphan sweep removes it; at most `24h` (flag `-orphan-sweep-hold`). [Details](#wardyn_orphan_sweep_hold) |
 | `WARDYN_APPROVAL_EXPIRY_INTERVAL` | duration | `10m` | Sweep interval for stale approvals; 0 disables, which removes the only thing that bounds a PENDING request with no run-scoped wait/end (flag `-approval-expiry-interval`). [Details](#wardyn_approval_expiry_interval) |
 | `WARDYN_AUTOSTOP_INTERVAL` | duration | `1m` | lifecycle reaper scan interval; 0 disables (flag `-autostop-interval`) |
 | `WARDYN_AUDIT_COALESCE_WINDOW` | duration | `5m` | Fold identical consecutive `auth.fail` audit rows into the first row plus one new summary row; `0` disables the folding (flag `-audit-coalesce-window`). [Details](#wardyn_audit_coalesce_window) |
@@ -295,14 +316,16 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SCAN_AI_ADVISOR` | bool | `false` | opt-in advisory AI workspace-scan fallback (flag `-scan-ai-advisor`); the resident `claude` CLI runs with no tools or MCP servers, so it must accept `--tools` and `--strict-mcp-config` |
 | `WARDYN_REQUIRE_OPERATOR_SET_EGRESS` | bool | `true` (**on since 0.7**) | Gate an `egress:<host>` workspace requirement the same way a `secret:<name>` one is gated: only `operator_set` provenance is auto-added at launch (flag `-require-operator-set-egress`). [Details](#wardyn_require_operator_set_egress) |
 | `WARDYN_GIT_PAT_BROKER` | string | `on` | Never-resident `git_pat` lane: `on` (default since 0.7) mints a non-GitHub forge's PAT proxy-side, so the credential never enters the sandbox; only the literal `off` disables it (flag `-git-pat-broker`). [Details](#wardyn_git_pat_broker) |
-| `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` | bool | `false` | 0.10.0: while `WARDYN_GIT_PAT_BROKER` is `off`, refuse a PAT in the sandbox on operators' runs too; a member's run is refused it either way (flag `-git-pat-broker-off-refused`). [Details](#wardyn_git_pat_broker) |
+| `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` | bool | `true` | 0.10.0: while `WARDYN_GIT_PAT_BROKER` is `off`, refuse a PAT in the sandbox on operators' runs too; a member's run is refused it either way (flag `-git-pat-broker-off-refused`). [Details](#wardyn_git_pat_broker) |
 | `WARDYN_MULTI_AGENT_TASKS` | bool | `false` | 0.10.0: a background agent task may run several agents in one sandbox, each on its own `tools[].task`. Off, such a request is `422` `multi_agent_tasks_off`. Needs a 0.10.0 harnesses image ([sdk.md](sdk.md#several-agents-in-one-background-run); flag `-multi-agent-tasks`) |
-| `WARDYN_PROXY_RESPONSE_SCRUB` | bool | `false` | 0.10.0 switch: each run's proxy replaces a credential it added with `<secret-hidden>` when a response echoes it, in headers and body on intercepted and brokered routes (flag `-proxy-response-scrub`). On a stream, an event's last bytes can arrive with the next |
+| `WARDYN_PROXY_RESPONSE_SCRUB` | bool | `true` | 0.10.0 switch: a run's proxy, not an MCP server sandbox's, replaces a credential it added with `<secret-hidden>` when a response echoes it; a scrubbed answer with a body is sent without the upstream's Content-Length (flag `-proxy-response-scrub`). [Limits](CREDENTIALS.md#residuals) |
+| `WARDYN_SANDBOX_JAVA_TRUST` | bool | `true` | 0.11.0 switch: a sandbox builds a Java trust store (the JDK's roots plus the run's CA) and adds it to `JAVA_TOOL_OPTIONS`; `false` leaves Java as the image set it (flag `-sandbox-java-trust`). Read when a run starts. [Details](#wardyn_trusted_ca_file) |
+| `WARDYN_PUSH_HOLD_REMOVALS` | bool | `true` | A GitHub or Azure DevOps push that removes a `require_review_paths` file from a branch it updates is held like one that changes it, or refused on an unattended run unless `hold_unattended` is `hold` (flag `-push-hold-removals`). `false` stops it; see POLICIES.md |
 | `WARDYN_PUSH_HOLD_CANONICAL_REPOS` | bool | `false` | 0.10.0 switch: a held `git_pat` push to github.com names its repository lowercased and without `.git`, so one admin decision covers every spelling (flag `-push-hold-canonical-repos`). Other forges keep the spelling git sent |
-| `WARDYN_ENV_SECRET_PLACEHOLDERS` | bool | `false` | 0.10.0 switch: an `env_secret` grant whose scope names a `host` gets a placeholder in its variable, which the run's proxy fills in the `Authorization` header to that host. [POLICIES.md](POLICIES.md#env_secret) has the limits (flag `-env-secret-placeholders`) |
-| `WARDYN_FILE_SECRET_PLACEHOLDERS` | bool | `false` | 0.10.0 switch: the same for a `file_secret` grant whose scope names a `host`: the file holds the placeholder (flag `-file-secret-placeholders`) |
-| `WARDYN_RUNNER_SECRET_PLACEHOLDERS` | bool | `false` | 0.10.0 switch: the same for a `runner_resident` `env_secret` or `file_secret` grant whose scope names a `host`: the runner gets the placeholder instead of the value, and the organisation's egress fills it (`via_org`). [POLICIES.md](POLICIES.md#env_secret) has the limits (flag `-runner-secret-placeholders`) |
-| `WARDYN_ATTACH_LOCAL` | string | `off` | 0.10.0 switch: `on` lets a run's owner attach on their own runner's computer (`transport=local`), still admitted, recorded and audited by the organisation. Anything else answers 409 `attach_local_unavailable`, and the CLI attaches through the relay (flag `-attach-local`) |
+| `WARDYN_ENV_SECRET_PLACEHOLDERS` | bool | `true` | 0.10.0 switch: an `env_secret` grant whose scope names a `host` gets a placeholder in its variable, which the run's proxy fills in the `Authorization` header to that host. [POLICIES.md](POLICIES.md#env_secret) has the limits (flag `-env-secret-placeholders`) |
+| `WARDYN_FILE_SECRET_PLACEHOLDERS` | bool | `true` | 0.10.0 switch: the same for a `file_secret` grant whose scope names a `host`: the file holds the placeholder (flag `-file-secret-placeholders`) |
+| `WARDYN_RUNNER_SECRET_PLACEHOLDERS` | bool | `true` | 0.10.0 switch: the same for a `runner_resident` `env_secret` or `file_secret` grant whose scope names a `host`: the runner gets the placeholder instead of the value, and the organisation's egress fills it (`via_org`). [POLICIES.md](POLICIES.md#env_secret) has the limits (flag `-runner-secret-placeholders`) |
+| `WARDYN_ATTACH_LOCAL` | string | `on` | 0.10.0 switch, on by default: `on` lets a run's owner attach on their own runner's computer (`transport=local`), still admitted, recorded and audited by the organisation. Anything else answers 409 `attach_local_unavailable`, and the CLI attaches through the relay (flag `-attach-local`) |
 | `WARDYN_GIT_PAT_API_BITBUCKET_SERVER` | bool | `false` (**off**) | Opt in to the Bitbucket Server forge API door; with it off, a policy or governance write that sets it answers `400`. A garbage value exits 2 at boot. [Details](#wardyn_git_pat_api_bitbucket_server) |
 | `WARDYN_GIT_PAT_BROKER_HOSTS` | string (space-separated) | (set by dispatch) | **Sandbox-side, set by wardynd, never by an operator.** The hosts `agent-run` must route through the git_pat broker. Host names only — it carries no grant id, so it cannot be used to mint anything |
 | `WARDYN_ADO_LANE_DECLINED` | string | (set by dispatch) | **Sandbox-side, set by wardynd, never by an operator.** The reason code, set only when the run names an Azure DevOps repository but was not given the per-person credential. `agent-run` names it on a clone failure |
@@ -314,7 +337,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_ENVBUILD_CACHE_REPO` | string | **binary: (unset)**; compose: `registry:5000/wardyn/devcontainers` | OCI registry ref for layer cache / daemonless push (flag `-envbuild-cache-repo`); the compose value is the build container's own reach to the registry sidecar. [Details](#wardyn_envbuild_cache_repo) |
 | `WARDYN_CONFINEMENT_MAP` | string | (unset) | per-class substrate/runtime pins, e.g. `CC2=runsc;CC3=kata-qemu` (flag `-confinement-map`) |
 | `WARDYN_CONTROL_PLANE_URL` | string | `https://wardynd:8443` | the URL every run's proxy sidecar dials to reach this daemon's **internal TLS listener**; `http://` is refused at boot unless the host is loopback (flag `-control-plane-url`). [Details](#wardyn_control_plane_url) |
+| `WARDYN_PEER_URL` | string | (unset) | with `WARDYN_HA`, this replica's internal TLS address, `https://<pod IP>:8443`, where other replicas reach a registered runner whose session this replica holds; unset serves only those runners (flag `-peer-url`). [Details](#wardyn_peer_url) |
 | `WARDYN_INTERNAL_LISTEN` | string | `:8443` | listen address of the proxy-facing TLS listener, served with a certificate from wardynd's own internal CA; never publish it outside the network your proxies share with wardynd (flag `-internal-listen`). [Details](#wardyn_internal_listen) |
+| `WARDYN_INTERNAL_MTLS` | bool | `false` | require each run's proxy to present its run's SPIFFE certificate on the internal listener, beside its run token (flag `-internal-mtls`). [Details](#wardyn_internal_mtls) |
 | `WARDYN_PROXY_IMAGE` | string | (unset) | OCI image for the wardyn-proxy sidecar (flag `-proxy-image`). **Bump it in lockstep with wardynd**: since 0.7 the sidecar decodes its config strictly (`LoadConfigBytes`, [`internal/egress/proxy/config.go`](../internal/egress/proxy/config.go)) and refuses to start on a key it cannot honour. [Details](#wardyn_proxy_image) (or `runnerd.json` `proxy_image`) (lock: `lock_security_settings`) |
 | `WARDYN_PROXY_IMAGE_PINNED` | `1` | (unset) | **`wardyn-runnerd`**: `setup` writes it beside `WARDYN_PROXY_IMAGE` when `--proxy-image` named it; `serve` then keeps that image. Unmarked, the registration image and this project's release images are not pins: they follow the organisation's answer at connect (or `runnerd.json` `proxy_image`, a pin) |
 | `WARDYN_PROXY_IMAGE_AMD64` | string | (unset) | the proxy image a self-hosted runner that reports amd64 receives when it registers (flag `-proxy-image-amd64`); unset gives the runner `WARDYN_PROXY_IMAGE`. The organisation's own sandboxes always use `WARDYN_PROXY_IMAGE` |
@@ -329,26 +354,33 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_KUBECTL_CLI` | bool | off | Opt in to the kubectl component kind: a registered cluster's namespaces, reached through the proxy. Off, a kubectl row is refused as an unknown `cli.kind`. A garbage value exits 2 at boot. [Details](#wardyn_kubectl_cli) |
 | `WARDYN_COMPONENT_ENV_RESERVE_EDITORS` | bool | off | reserves `EDITOR`, `VISUAL`, `PAGER`, `GIT_EDITOR`, `GIT_PAGER` and `GIT_SEQUENCE_EDITOR`: no component may set them. A stored component that does is refused at its next save or attach |
 | `WARDYN_ALLOW_USER_ENV_SECRET` | bool | (unset) | let MEMBERS hold `env_secret` and `file_secret` grants. Default-unset DROPS a member's `env_secret` or `file_secret` grant even when the operator's ceiling lists the exact pairing (`dropAdminOnlyEnvSecretGrants`, `inline_policy_bounds.go`). [Details](#wardyn_allow_user_env_secret) |
-| `WARDYN_MCP_LOCAL_SERVERS` | bool | off | Sandboxed MCP servers (`transport: stdio`). **Each has the agent's access; the harness applies tool rules.** Off: saving one, a new run, a queued run's admission and a revive refuse it; a run already running keeps it until it ends. [Details](#wardyn_mcp_local_servers) |
+| `WARDYN_MCP_OWN_SANDBOX` | bool | off | MCP servers that start from a command (`transport: stdio`), each in a sandbox of its own, never the agent's. The organisation's Local MCP servers setting must be on too. Chart: `k8s.mcpOwnSandbox.enabled`. [Details](#wardyn_mcp_own_sandbox) |
+| `WARDYN_MCP_LOCAL_SERVERS` | bool | (removed) | No longer read. Set, it logs one warning at boot and changes nothing. [Details](#wardyn_mcp_local_servers) |
 | `WARDYN_MACOS_VMS` | bool | off | Lets a run ask for a macOS virtual machine (`machine_kind: macos_vm`) on a registered, company-managed Mac. Off: create refuses the kind with `400` `machine_kind_unknown`. A Mac also needs its own opt-in. [Details](#wardyn_macos_vms) |
 | `WARDYN_SUPPORT_SESSIONS` | bool | off | Lets a super admin ask to help inside a person's running run, and its owner accept for 15, 30 or 60 minutes. Off: a request or accept is refused with `409` `support_disabled`, and open help sessions close. [Details](#wardyn_support_sessions) |
+| `WARDYN_ATTACH_FORWARD` | bool | off | Lets `wardyn run forward` reach a run's own loopback port through the organisation when the SSH gateway is off, one attach ticket per connection. It obeys the SSH channel cap, `WARDYN_SSH_CHANNELS`, `data_out` and `deny_interactive`. Off: `409` `run_forward_off`. |
 | `WARDYN_EGRESS_SECOND_HUMAN` | bool | (unset) | four-eyes on egress approvals: the human who DECIDES an `egress_domain` approval must not be the human who created the run (`requireSecondHuman`, `approvals_second_human.go`). **Local mode REFUSES it**, and the `admin-token` principal BYPASSES it. [Details](#wardyn_egress_second_human) |
-| `WARDYN_CAPABILITY_SECOND_HUMAN` | bool | (unset) | four-eyes on Azure DevOps capability escalations and one MCP call's approval: the human who DECIDES one must not be the human who created the run. **Local mode REFUSES it**, and the `admin-token` principal BYPASSES it. [Details](#wardyn_capability_second_human) |
+| `WARDYN_CAPABILITY_SECOND_HUMAN` | bool | (unset) | four-eyes on capability escalations and on one MCP call, held kubectl write or held host call: the human who DECIDES must not be the run's creator. **Local mode REFUSES it**, and the `admin-token` principal BYPASSES it. [Details](#wardyn_capability_second_human) |
 | `WARDYN_GOVERNANCE_SECOND_HUMAN` | bool | (unset) | four-eyes on governance writes: a human's write to a governance profile, a capability grant, a key-domain assignment or `local_credential_delivery` is stored as a pending change. A second, distinct human must approve it. [Details](#wardyn_governance_second_human) |
 | `WARDYN_GOVERNANCE_CHANGE_TTL` | duration | `72h` | how long a governance change held for a second human waits for approval (flag `-governance-change-ttl`); past it the change reads as `expired` and cannot be approved. [Details](#wardyn_governance_change_ttl) |
+| `WARDYN_GOVERNANCE_MIN_APPROVALS` | int | `0` | the fewest approvals a held change of a kind with more than one decider needs (flag `-governance-min-approvals`); `0` leaves every change to one approver. [Details](#wardyn_governance_min_approvals) |
 | `WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY` | bool | `true` | `PUT /governance/units/{id}` updates an existing profile only; an id no profile holds answers `404` (flag `-governance-unit-put-existing-only`). [Details](#wardyn_governance_unit_put_existing_only) |
 | `WARDYN_EGRESS_HOST_PORT_GRANTS_INERT` | bool | `true` | a stored `egress_host` allow grant whose value carries a port is inert: marked so and never matched (flag `-egress-host-port-grants-inert`). [Details](#wardyn_egress_host_port_grants_inert) |
 | `WARDYN_HA` | bool | `false` | multi-replica mode (flag `-ha`): skip the single-instance lock so several wardynd replicas can serve one database; refused at boot unless the runner is the Kubernetes substrate. [Details](#wardyn_ha) |
 | `WARDYN_GOVERN_ADMIN_RUNS` | bool | (unset) | constrained-admin mode: govern every run an SSO admin or an admin-role personal API token launches, like a member's (flag `-govern-admin-runs`). **With OIDC unset the switch binds nobody**, and boot WARNs it (`warnGovernAdminRunsUnbound`, [`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)). [Details](#wardyn_govern_admin_runs) |
 | `WARDYN_GOVERN_ADMIN_RUNS_EXEMPT` | CSV | (unset) | the lanes left ungoverned under `WARDYN_GOVERN_ADMIN_RUNS`; the only value is `recording` (flag `-govern-admin-runs-exempt`). [Details](#wardyn_govern_admin_runs_exempt) |
-| `WARDYN_SCHEDULED_RUNS` | bool | (unset) | let a run be scheduled to start once, later (`start_at` on `POST /runs`, within 7 days less the run's wait); unset refuses `start_at` with `scheduled_runs_off`. Read per request. [Details](#wardyn_scheduled_runs) |
+| `WARDYN_SCHEDULED_RUNS` | bool | (unset) | let a run be scheduled to start once, later (`start_at` on `POST /runs`, within 7 days less the run's wait), or repeat daily, on weekdays or weekly (`POST /run-schedules`); unset refuses both with `scheduled_runs_off`. Read per request. [Details](#wardyn_scheduled_runs) |
 | `WARDYN_EGRESS_PORT_RULE` | enum | `off` | container runs' egress port rule, `off`, `dry_run` or `on` (flag `-egress-port-rule`); the proxy turns it on for runs dispatched as a desktop VM. [Details](#wardyn_egress_port_rule) |
+| `WARDYN_EGRESS_REASON_PATTERNS` | CSV | empty | Extra hosts whose allowlist entries need a written reason, beside the built-in list. [Details](#wardyn_egress_reason_patterns) |
 | `WARDYN_DESKTOP_SIGNINS` | enum | `off` | `on` lets a run's creator sign in to websites in a browser of their own inside the run's desktop, with the agent stopped, and share one site's login with the agent (flag `-desktop-signins`). [Details](#wardyn_desktop_signins) |
+| `WARDYN_BROWSER_LOCKDOWN` | enum | `off` | `on` delivers one Chromium managed policy into every container and Linux VM run, which the agent cannot change (flag `-browser-lockdown`). [Details](#wardyn_browser_lockdown) |
+| `WARDYN_BROWSER_POLICY_FILE` | path | empty | The organisation's own Chromium policies, added to the lockdown's (flag `-browser-policy-file`). [Details](#wardyn_browser_policy_file) |
 | `WARDYN_START_AFTER_READBACK` | enum | `off` | `on` starts a run's agent only after its proxy first confirms its policy; the run stays `STARTING` until then and fails if it does not confirm (flag `-start-after-readback`). [Details](#wardyn_start_after_readback) |
+| `WARDYN_RUN_USAGE` | enum | `on` | `on` reads each run's CPU time and peak memory from outside its sandbox every 30 seconds and at teardown; `off` takes no readings (flag `-run-usage`). [Details](#wardyn_run_usage) |
 | `WARDYN_APPROVAL_RULES` | enum | `off` | approval rules, `off`, `dry_run` or `on`: a security admin's rule may approve a held `tool_call` or first-use `egress_domain` approval on a service identity's run. [Details](#wardyn_approval_rules) |
 | `WARDYN_AWS_SSO_ENDPOINT_OVERRIDE` | string (URL) | (unset) | **TEST ONLY.** Re-points **both** AWS IAM Identity Center services at this base URL (flag `-aws-sso-endpoint-override`; `ValidateAWSSSOEndpointOverride`, [`internal/api/awssso_endpoint.go`](../internal/api/awssso_endpoint.go)); **REFUSED unless `WARDYN_ALLOW_TEST_ENDPOINTS=true`**. [Details](#wardyn_aws_sso_endpoint_override) |
 | `WARDYN_AWS_SSO_PROXY_INJECT` | enum | `on` | a captured AWS SSO session is injected **proxy-side** (flag `-aws-sso-proxy-inject`). `off` was removed in 0.10.0 and refuses boot. On a private-endpoint estate whose corporate proxy is also TLS-intercepting, the MITM re-origination fails closed unless `WARDYN_TRUSTED_CA_FILE` is ALSO staged. [Details](#wardyn_aws_sso_proxy_inject) |
-| `WARDYN_AWS_SIGV4_AT_PROXY` | enum | `off` | `on`: an AWS sign-in lane's sandbox profile holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds (flag `-aws-sigv4-at-proxy`). New dispatches only. [Details](#wardyn_aws_sigv4_at_proxy) |
+| `WARDYN_AWS_SIGV4_AT_PROXY` | enum | `on` | `on`: an AWS sign-in lane's sandbox profile holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds (flag `-aws-sigv4-at-proxy`). New dispatches only. [Details](#wardyn_aws_sigv4_at_proxy) |
 | `WARDYN_AWS_SSO_REFRESH_SKEW` | duration | `10m` | how long before a captured AWS SSO session's access token expires Wardyn renews it, at dispatch and for a live run (flag `-aws-sso-refresh-skew`); `5m` to `30m`. [Details](#wardyn_aws_sso_refresh_skew) |
 | `WARDYN_AWS_SSO_REFRESH_SERVE_FLOOR` | duration | `2m` | the validity an AWS SSO access token must keep to be served while another renewal of it is in flight (flag `-aws-sso-refresh-serve-floor`); `30s` to `10m`, below the skew. [Details](#wardyn_aws_sso_refresh_serve_floor) |
 | `WARDYN_AWS_SSO_REFRESH_RETRY_DELAY` | duration | `400ms` | the pause before an AWS SSO renewal's one retry after a throttle or a network failure (flag `-aws-sso-refresh-retry-delay`); `100ms` to `10s`. [Details](#wardyn_aws_sso_refresh_retry_delay) |
@@ -359,23 +391,29 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SSH_ADVERTISE` | string | (unset) | externally-reachable `host[:port]` for the SSH gateway (flag `-ssh-advertise`); purely advisory copy, the gateway itself binds `WARDYN_SSH_LISTEN`. [Details](#wardyn_ssh_advertise) |
 | `WARDYN_SSH_BIND_EARLY` | bool | `false` | override: bind the SSH gateway before the background workers start (flag `-ssh-bind-early`). On, a taken `WARDYN_SSH_LISTEN` port does not stop boot: the error is logged and `/healthz` omits `ssh`. Off, a bind failure is only logged |
 | `WARDYN_SSH_PROXY_COMMAND` | string | (unset) | an ssh `ProxyCommand` published on `/healthz` as `ssh.proxy_command` (flag `-ssh-proxy-command`), for an estate whose only way in is a TLS-terminating listener on 443. [Details](#wardyn_ssh_proxy_command) |
-| `WARDYN_SSH_MAX_CONNECTIONS` | int | `64` | authenticated SSH gateway connections, per replica (flag `-ssh-max-connections`). See [SSH.md](SSH.md#bounds) |
+| `WARDYN_SSH_MAX_CONNECTIONS` | int | `256` | authenticated SSH gateway connections, per replica (flag `-ssh-max-connections`). See [SSH.md](SSH.md#bounds) |
 | `WARDYN_SSH_MAX_CONNECTIONS_PER_PRINCIPAL` | int | `8` with SSO, else `WARDYN_SSH_MAX_CONNECTIONS` | authenticated SSH gateway connections one person may hold, per replica (flag `-ssh-max-connections-per-principal`). Without SSO every key is one person. See [SSH.md](SSH.md#bounds) |
+| `WARDYN_SSH_MAX_HANDSHAKES` | int | `64` | SSH gateway handshakes in progress at once from every source together, per replica (flag `-ssh-max-handshakes`). See [SSH.md](SSH.md#bounds) |
 | `WARDYN_SSH_MAX_HANDSHAKES_PER_SOURCE` | int | `16` | SSH gateway handshakes in progress per source address, per replica (flag `-ssh-max-handshakes-per-source`) |
-| `WARDYN_SSH_MAX_SESSIONS_PER_RUN` | int | `4` | most concurrent SSH channels one run may hold, a `POST /runs/{id}/exec` command counting as one, 1 to 64 (flag `-ssh-max-sessions-per-run`); boot refuses others. [Details](#wardyn_ssh_max_sessions_per_run) |
+| `WARDYN_SSH_MAX_SESSIONS_PER_RUN` | int | `8` | most concurrent SSH channels one run may hold, a `POST /runs/{id}/exec` command counting as one, 1 to 64 (flag `-ssh-max-sessions-per-run`); boot refuses others. [Details](#wardyn_ssh_max_sessions_per_run) |
 | `WARDYN_SSH_CHANNELS` | string | (unset: all four) | comma list of the SSH channel kinds the gateway serves: `shell`, `exec`, `sftp`, `forward` (flag `-ssh-channels`); unset (or empty) serves all four; boot refuses an unknown name or an empty item. [Details](#wardyn_ssh_channels) |
+| `WARDYN_SSH_TICKETS` | bool | off | lets a person reach a run over the SSH gateway with no registered key: the CLI's SSH commands and `wardyn sync` take a 30-second single-use ticket for `GET /runs/{id}/ssh` (flag `-ssh-tickets`); needs `WARDYN_SSH_LISTEN`; boot refuses it without. [Details](#wardyn_ssh_tickets) |
+| `WARDYN_SSH_TICKET` | string | (unset) | not daemon env: the CLI sets it only in ssh(1)'s child environment for `wardyn run ssh-proxy`, which unsets it at once, before it dials; never set it yourself; see [SSH.md](SSH.md#ssh-tickets) |
+| `WARDYN_FORWARD_READY` | string | (unset) | not daemon env: `wardyn run forward` sets it only in ssh(1)'s child environment, an address on 127.0.0.1 and a one-attempt token, for the `wardyn run forward-ready` LocalCommand; never set it yourself; see [Long forwards](operations/ssh-443-only.md#long-forwards) |
 | `WARDYN_SYNC_DIR` | path | `/home/agent/work` | not daemon env: an SSH `env` request read only by the `wardyn-sync` subsystem; see [SSH.md](SSH.md) |
 | `WARDYN_SYNC_DIRECTION` | enum | `unknown` | not daemon env: as `WARDYN_SYNC_DIR`; client-declared `push` or `pull`; see [SSH.md](SSH.md) |
-| `WARDYN_SYNC_DENY` | string | (unset) | comma-separated ignore patterns `wardyn sync` always leaves out (flag `-sync-deny`). [Details](#wardyn_sync_deny) |
+| `WARDYN_SYNC_DENY` | string | (unset) | comma-separated ignore patterns `wardyn sync` always leaves out (flag `-sync-deny`), and `--git` refuses a branch whose history holds a matching path. [Details](#wardyn_sync_deny) |
 | `WARDYN_LOCAL_FOLDER_SEED_WAIT` | duration | `10m` | how long a run holds its agent for its `local_folder`'s first sync (flag `-local-folder-seed-wait`). [Details](#wardyn_local_folder_seed_wait) |
 | `WARDYN_COMPUTER_FOLDERS` | bool | `false` | let a run take a folder from its creator's own folder-only runner (flag `-computer-folders`). [Details](#wardyn_computer_folders) |
 | `WARDYN_SSH_ROLE_TTL` | duration | `24h` | how stale a registered SSH key's admin-override stamp may be before `sshAuth` refuses the override (flag `-ssh-role-ttl`); since 0.8.5 it bounds only runs with no personal owner. [Details](#wardyn_ssh_role_ttl) |
 | `WARDYN_API_TOKEN_MAX_TTL` | duration | (unset: no cap) | longest lifetime a newly minted per-user API token may have (flag `-api-token-max-ttl`); with no cap set, an omitted TTL means the token never expires. [Details](#wardyn_api_token_max_ttl) |
+| `WARDYN_SERVICE_TOKEN_MAX_TTL` | duration | (unset: off) | longest lifetime a newly minted service identity token may have, in place of `WARDYN_API_TOKEN_MAX_TTL` and possibly above it, at most 90 days (flag `-service-token-max-ttl`). [Details](#wardyn_service_token_max_ttl) |
 | `WARDYN_CLI_SIGN_IN` | bool | `false` | lets `wardyn login` sign a CLI in through the console (flag `-cli-sign-in`); needs SSO. [Details](#wardyn_cli_sign_in) |
 | `WARDYN_CLI_PASTE_SIGN_IN` | bool | `false` | lets `wardyn login --no-browser` sign in by pasting a code from the console, for a computer with no browser (flag `-cli-paste-sign-in`). [Details](#wardyn_cli_paste_sign_in) |
 | `WARDYN_CLI_FILE_STORE` | bool | `true` | lets a computer with no keychain keep its CLI sign-in in a file only its owner can read, capped at 7 days; `false` refuses those sign-ins (flag `-cli-file-store`). [Details](#wardyn_cli_file_store) |
 | `WARDYN_CLI_SESSION_TTL` | duration | (unset = 30 days) | how long a CLI sign-in lasts from approval, however often it renews; `1h` to `2160h` (90 days) (flag `-cli-session-ttl`). [Details](#wardyn_cli_session_ttl) |
 | `WARDYN_CLI_SESSION_IDLE` | duration | (unset = 7 days) | ends a CLI sign-in that has not renewed for this long; at most the TTL (flag `-cli-session-idle`). [Details](#wardyn_cli_session_idle) |
+| `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` | bool | `true` | approving a CLI sign-in needs the code the terminal shows typed on the approve page, which then does not show it (flag `-cli-sign-in-require-code`). |
 | `WARDYN_ROLE_STAMP_TTL` | duration | (unset = off) | the oldest an API token's or console session's role stamp may be (flag `-role-stamp-ttl`); an older stamp sends the owner through sign-in again. Unset or `0` changes nothing. [Details](#wardyn_role_stamp_ttl) |
 | `WARDYN_OIDC_SESSION_TTL` | duration | (unset = the ID token's expiry) | how long a console SSO session lasts from sign-in (flag `-oidc-session-ttl`); unset or `0` ends it at the ID token's expiry, about an hour on Entra ID. Boot refuses a negative value or one above `24h`. [Details](#wardyn_oidc_session_ttl) |
 | `WARDYN_OIDC_SESSION_RENEW_CAP` | duration | (unset = off) | renews a console session on console activity, never past this long after sign-in (flag `-oidc-session-renew-cap`). Unset or `0` changes nothing. Boot refuses a negative value or one above `24h`. [Details](#wardyn_oidc_session_renew_cap) |
@@ -399,10 +437,12 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_RUNNER_LINUX_VM` | `1` | (unset, **off**) | **`wardyn-runnerd serve`**: `1` offers Linux VM sandboxes (`machine_kind: linux_vm`) once the start-up probe passes, else logs its fix. On Kubernetes the chart's `k8s.linuxVM` sets it and a `CC3` RuntimeClass pin must resolve. [Linux VM sandboxes](operations/linux-vm-sandboxes.md) |
 | `WARDYN_RUNNER_VM_QEMU_IMAGE` | string (image) | (unset) | **`wardyn-runnerd serve`**: the QEMU image (built from `deploy/runner/vm-qemu`) every VM container starts from; required with `WARDYN_RUNNER_LINUX_VM=1` |
 | `WARDYN_RUNNER_VM_CPU_MODEL` | string | `Haswell-v4` | **`wardyn-runnerd serve`**: the named QEMU CPU model every VM gets, started with `enforce`; recorded on each run |
+| `WARDYN_RUNNER_WINDOWS_VM` | `1` | (unset, **off**) | **`wardyn-runnerd serve`** on Docker: `1` offers Windows VM sandboxes (`machine_kind: windows_vm`) once the start-up probe passes, else logs its fix. It needs `WARDYN_RUNNER_LINUX_VM=1` and shares its QEMU image. |
 | `WARDYN_RUNNER_MACOS_VM` | `1` | (unset, **off**) | **`wardyn-runnerd serve`**, on a Mac (macOS 26 or later): `1` offers macOS VM sandboxes (`machine_kind: macos_vm`) once its checks pass, else logs the fix. The `MacOSVM` managed preference sets it too, and the organisation's [`WARDYN_MACOS_VMS`](#wardyn_macos_vms) must be on. [Details](operations/macos-vms.md) |
 | `WARDYN_DAEMON_PROXY_URL` | string (URL) | (unset = direct) | the forward proxy wardynd's own outbound HTTP calls traverse (flag `-daemon-proxy-url`; `installDaemonProxy`, [`cmd/wardynd/daemon_proxy.go`](../cmd/wardynd/daemon_proxy.go)); a malformed value refuses boot. [Details](#wardyn_daemon_proxy_url) |
 | `WARDYN_DAEMON_NO_PROXY` | string (CSV) | (unset) | destinations `WARDYN_DAEMON_PROXY_URL` must not be used for, in `NO_PROXY` spelling (flag `-daemon-no-proxy`; `x/net/http/httpproxy` semantics). Wardynd appends `KUBERNETES_SERVICE_HOST`, any `WARDYN_AWS_SSO_ENDPOINT_OVERRIDE` or `WARDYN_OIDC_INTERNAL_ISSUER` host, and the AWS link-local credential endpoints. Ignored when the proxy URL is unset |
 | `WARDYN_DAEMON_PROXY_SECRET` | string (path) | (unset) | path to a file holding one forward-proxy URL that MAY embed `user:pass@` (flag `-daemon-proxy-secret-file`; `installDaemonProxySecret`, [`cmd/wardynd/daemon_proxy.go`](../cmd/wardynd/daemon_proxy.go)); a group- or world-writable file refuses boot. [Details](#wardyn_daemon_proxy_secret) |
+| `WARDYN_DAEMON_PROXY_ALWAYS` | string (CSV) | (unset) | host names whose service grant token request and issuer portal fetches (with no internal issuer address) always use the daemon proxy (flag `-daemon-proxy-always`), past a no-proxy list: `WARDYN_DAEMON_PROXY_URL` or `_SECRET` (http, https), else `HTTPS_PROXY` (also socks5, socks5h, host:port). [Details](#wardyn_daemon_proxy_always) |
 | `WARDYN_DEMO_VIDEO_BASE_URL` | string (URL) | (unset) | operator-run mirror base URL re-pointing the Getting Started demo episodes (flag `-demo-video-base-url`; `ValidateDemoVideoBaseURL`, [`internal/api/llm_gateway.go`](../internal/api/llm_gateway.go)) for an air-gapped deployment; unset downloads from GitHub directly. [Details](#wardyn_demo_video_base_url) |
 | `WARDYN_CLI_ARTIFACT_BASE` | string (URL) | (unset) | internal mirror of the release assets, published on the anonymous `/healthz` as `cli_artifact_base` (flag `-cli-artifact-base`; `ValidateCLIArtifactBase`, [`internal/api/cli_artifact_base.go`](../internal/api/cli_artifact_base.go)). The console's install line and `wardyn runner setup` fetch from it; unset publishes nothing. [Details](#wardyn_cli_artifact_base) |
 | `WARDYN_ORG_CA_FINGERPRINTS` | string (CSV) | (unset) | SHA-256 fingerprints of the organisation's CA certificates, published on the anonymous `/healthz` as `org_ca_fingerprints` (flag `-org-ca-fingerprints`; `ParseOrgCAFingerprints`, [`internal/api/org_ca_fingerprints.go`](../internal/api/org_ca_fingerprints.go)) for people to compare with what `wardyn ca add` prints; unset publishes none. [Details](#wardyn_org_ca_fingerprints) |
@@ -429,7 +469,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - All on top of whatever the pool needs for its own request-serving queries.
 - Below 4 wardynd warns at boot, because a request that finds the pool empty waits rather than fails.
 - The process-lifetime locks take nothing from the pool: the single-instance lock (`db.SingleInstanceLockKey`; wardynd refuses to start while another instance holds it; `WARDYN_HA` lifts that, and then no replica holds it).
-- The sweeper leader's lock (`db.SweeperLeaderLockKey`, which elects the one replica that runs the approval, recording, credential, always-egress and pause sweepers, on a pool of any size).
+- The sweeper election connection, on a pool of any size. The sweeps that must run once are split into four families: runs, credentials, audit and records.
+- Each family is led by one replica under its own lock (`db.SweeperFamilyLockClass`), and a replica holds every family it leads on this one connection.
+- A family leader holds `db.SweeperLeaderLockKey` there in shared mode, so a replica of an older version never leads beside it.
 - And the ground-truth rotator's leader-election lock (`db.GroundTruthRotatorLockKey`, only with `WARDYN_GROUNDTRUTH_TOKEN_FILE` or `WARDYN_GROUNDTRUTH_TOKEN_SECRET` set).
 - They each hold a connection of their own, dialled from the same DSN.
 - `pool_max_conns` plus up to 3 dedicated lifetime connections per replica.
@@ -437,19 +479,31 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Each unserialized pass writes an `auth.signin_unserialized` audit row.
 - So give it at least 6 to serialize them through a tick.
 - The guarded write that stores a credential under a person's identity (`WithIdentityShared`; a sign-in's capture is one) dials its own connection as well, for the length of that write.
-- Up to 8 at once per replica (`db.LockPoolMaxConns`), separate from the 8 lock connections below.
-- And a write that finds all 8 in use waits two seconds and is then refused with `503` `lock_unavailable` (retry).
+- Up to `WARDYN_LOCK_POOL_MAX_CONNS` (default 8) at once per replica, separate from the lock connections below.
+- And a write that finds all of them in use waits two seconds and is then refused with `503` `lock_unavailable` (retry).
 - An organisation that enrols laptops (hybrid enrolment) should add headroom for them.
 - Each enrolled device's audit push holds one connection while its claimed hashes are recomputed, a device has at most one push in flight (a second concurrent push is answered 429 with `Retry-After`).
 - So budget one connection per device you expect to push at the same moment.
 - **Lock connections, on top of `pool_max_conns`:** the cross-replica locks (the per-run operation lock, the site-configuration and capability-enforcement writers, the audit chain verify sweep, and the AWS SSO and Azure DevOps sign-in refresh single-flights; [`internal/db/locks.go`](../internal/db/locks.go)).
 - They each hold a connection of their own, dialled from the same DSN and kept out of the request pool.
 - So a slow guarded operation can never starve the queries it guards.
-- A process holds at most **8** at once (`db.LockPoolMaxConns`, fixed, not configurable).
-- Nested locks share their caller's connection, and a lock that finds all 8 in use waits two seconds and is then refused with `503` `lock_unavailable` (retry), never skipped.
-- Budget Postgres `max_connections` for `pool_max_conns` plus 3 dedicated lifetime connections plus 8 lock connections plus 2 listener connections per replica, and up to 8 more for guarded credential writes.
-- So at worst `pool_max_conns` plus 21 per replica (every wardynd dials `LISTEN wardyn_live` and `LISTEN wardyn_mask` outside the pool, with `WARDYN_HA` or not).
+- A process holds at most **8** at once (`WARDYN_LOCK_POOL_MAX_CONNS`, default 8).
+- A run's start locks are not among them: they share 2 fence connections per replica, whatever the setting.
+- Nested locks share their caller's connection, and a lock that finds all of them in use waits two seconds and is then refused with `503` `lock_unavailable` (retry), never skipped.
+- Budget Postgres `max_connections` for `pool_max_conns` plus 3 dedicated lifetime connections plus 8 lock connections plus 2 fence connections plus 2 listener connections per replica, and up to 8 more for guarded credential writes.
+- That is at the default. With `WARDYN_LOCK_POOL_MAX_CONNS` set, count that number twice in place of the two 8s.
+- So at worst `pool_max_conns` plus 23 per replica at the default, or 7 plus twice `WARDYN_LOCK_POOL_MAX_CONNS` otherwise (every wardynd dials `LISTEN wardyn_live` and `LISTEN wardyn_mask` outside the pool, with `WARDYN_HA` or not).
 - The sign-in supersede lock is the one exception, and keeps its documented behaviour on a pooled connection (see above).
+
+### `WARDYN_LOCK_POOL_MAX_CONNS`
+
+- How many connections each replica holds for cross-replica locks at once (flag `-lock-pool-max-conns`; default 8, 1 to 64).
+- Each guarded operation that takes a lock holds one connection, and nested locks share it.
+- A lock that finds every connection in use waits two seconds and is then refused with `503` `lock_unavailable` (retry), never skipped.
+- A guarded credential write dials a connection of its own, and at most this many run at once.
+- Raising it adds the same number of dials, so each replica can use up to twice this number on top of its pool.
+- It is read once at boot. Changing it needs a restart.
+- 64 is the ceiling: three replicas at it already pass Postgres's default of 100 connections.
 
 ### `WARDYN_PG_MIGRATE_DSN`
 
@@ -665,10 +719,23 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Recorded at every boot through the database function `audit_retention_set_policy`, which decides what takes effect when.
 - An **increase** (including a finite window to `0`) applies at once, and a **decrease** (including `0` to a finite value) takes effect **30 days after the boot that first saw it**.
 - The pending value and its date are stored in the database, so a restart never moves the date and re-stating the same value at every boot changes nothing.
-- A boot that records a change writes an `audit.retention.set` audit row.
+- Every call that records a change writes an `audit.retention.set` audit row.
 - The window only makes the oldest closed monthly partition *eligible*: it is removed by an attested, digest-checked drop (`POST /audit/retention/drop`, `wardyn audit retention drop`) or by the autodrop below, never by this setting alone.
 - Set the same value on every replica.
 - 0..36500; see [`docs/OPERATIONS.md`](OPERATIONS.md), "Audit retention".
+
+### `WARDYN_RUN_HISTORY_RETENTION_DAYS`
+
+- Delete runs that ended more than N days ago; `0` (the default) keeps every run forever. A value from 1 to 29 is refused at startup.
+- A deleted run takes its approvals, model usage and other per-run rows with it. Its audit rows stay, under the audit log's own retention.
+- Kept whatever their age: a run with a held push's path list or an MCP call send, or one a runner retirement, a watermark or a resident-values row names.
+- Kept too: a terminal run with no end time, a run whose sandbox was never recorded gone or whose containment is pending, and the replacement run an owed workload end waits for.
+- A run dispatched to an enrolled runner since 0.9.3 is kept: its output watermark holds it. On an install whose runs go to runners, the sweep deletes only server-local runs.
+- Also kept: a run another run's pending action names (an action with no run holds it while it exists), a kept machine's run or fresh start, a workload's current run, a teardown hold's run.
+- The leader sweeps hourly, at most 10,000 runs an hour. A sweep that deleted anything writes a `run.retention.sweep` audit row.
+- A deleted run's recordings are not deleted with it; `WARDYN_RECORDING_RETENTION_DAYS` governs them. Erasing the run's creator still deletes them: the run's tombstone keeps its creator until then, and the erasure blanks it on each erased run's tombstone. Set it no longer than this window, or a recording outlives the run page it plays on.
+- A unit's model usage report and its opaque tunnel count (`llm.scan.bypass` rows) count only the runs still kept: a period that reaches before the window reads part of its data.
+- An audit query by a deleted run's id (`run_id`) answers empty, for its owner and a unit admin alike. The unit admin's audit feed still shows the run's rows.
 
 ### `WARDYN_AUDIT_RETENTION_AUTODROP`
 
@@ -676,12 +743,13 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - **Unattested**: no operator exported or checked the partition first, and the chained `audit.retention.partition_dropped` event says `attested: false`.
 - Each drop is still a chained event and an anchor, and the chain still verifies.
 - It drops nothing inside the retention window, nothing holding a live run's rows, and nothing while the flag is off.
+- It drops nothing until the sweeper leader has recorded its own `WARDYN_AUDIT_RETENTION_DAYS`. A boot that could not record it leaves the stored window in force, which can be shorter. Each daily sweep then writes it again first, and drops start once a write lands.
 - Only the elected sweeper leader runs it, so with several replicas exactly one does.
 
 ### `WARDYN_EXEC_OUTPUT_TAIL`
 
 - Keep the last `WARDYN_RUN_OUTPUT_TAIL_BYTES` of every non-interactive run's combined stdout/stderr, in wardynd's memory while the run lives and, with `WARDYN_RUN_OUTPUT_PERSIST` on, in Postgres once it ends (the managed-harness sign-in run keeps none.
-- On Kubernetes with recordings on there is no direct stdout to keep: once such a run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, the available recording is recovered into a masked tail marked `source` `recording` and always `incomplete`.
+- On Kubernetes with recordings on there is no direct stdout to keep: once such a run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, the available recording is recovered into a masked tail marked `source` `recording` and always `incomplete`. An issuer portal's grant also reads that tail of its own person's non-interactive run.
 - Or a `capture_gap` when the recording is missing, invalid or cannot be proven masked, and only the run's owner or an operator is served it.
 - A read while the run is live, with persistence off, or by a caller who may see the run but is neither, answers `409` (`run_output_not_captured`)).
 - With persistence off, the owner or an operator reading an ended run whose recording never arrived gets `409` (`run_output_not_kept`).
@@ -759,6 +827,19 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Meanwhile `wardyn-runnerd doctor`'s status stage says `peers-only not in effect: organisation older`.
 - Set to `true`, such a run is refused instead.
 
+### `WARDYN_DOCKER_GPU`
+
+- Off by default: unset, no run is given a GPU.
+- `nvidia` hands in every GPU the host's CDI specs name (`nvidia.com/gpu=all`); `render` hands in the host's `/dev/dri` render nodes, never a card node, with each node's group.
+- The device must exist: the NVIDIA Container Toolkit's CDI specs, with Docker's CDI support on, that list `nvidia.com/gpu=all`, or at least one `/dev/dri/renderD*` node.
+- Only CC1 runs on runc get a GPU, and only from this deployment's own Docker runner as a remote-hosted runner of the run's pool; a self-hosted or organization runner gives none. A daemon whose default runtime is `nvidia` (the toolkit's legacy setup) offers none unless `WARDYN_CONFINEMENT_MAP` pins CC1 to `runc`; use CDI with runc.
+- A GPU run should name `confinement_class` `CC1`: one that names none may get a stronger class its pool offers, which gets no GPU.
+- Every GPU run on the host shares the device. Docker has no partitioning.
+- The grant is asked when the run starts. A later deny stops new GPU runs; end a running one to take its GPU away.
+- A GPU run whose agent stopped is not revived, and a GPU run is not moved: start a new run.
+- A garbage value refuses boot.
+- Asking needs the [`gpu` grant](operations/capabilities.md#gpu). Not yet tried on a GPU host.
+
 ### `WARDYN_ALLOW_UNENFORCEABLE_CAPS`
 
 - Escape hatch: allow a run to start on a host where the resource caps (memory/pids/cpu) can't actually be enforced.
@@ -772,6 +853,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Off by default, a run is refused on a Docker Engine older than 28.0.0, and so is restarting or reviving a run whose network predates the upgrade.
 - Set, those runs start, each with a warning, and their agent can reach services on the Docker host. Set it only on a trusted host.
+- It never admits an MCP server that starts from a command: such a run fails with `mcp_sandbox_host_reachable`.
 - See [Docker host: run networks](OPERATIONS.md#docker-host-run-networks).
 
 ### `WARDYN_SANDBOX_DEFAULT_CPU_MILLIS`
@@ -844,16 +926,28 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_K8S_AGENT_SANDBOX`
 
-- Experimental, off by default (`-tags k8s`). The agent pod is made by a [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller from a `Sandbox`; the proxy pod, Secret and NetworkPolicies stay Wardyn's.
-- Boot refuses when the cluster does not serve `agents.x-k8s.io/v1beta1`, when wardynd lacks a needed verb, under `wardyn-runnerd`, or beside `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` or `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`.
-- Tested with agent-sandbox v1.0.9 only. Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
+- Off by default (`-tags k8s`). The agent pod is made by a [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller from a `Sandbox`; the proxy pod, Secret and NetworkPolicies stay Wardyn's.
+- Boot refuses under `wardyn-runnerd`, beside `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` or `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, and when wardynd lacks a needed verb.
+- Boot also refuses when the cluster does not serve `agents.x-k8s.io/v1beta1` `sandboxes`. With a platform template set, it refuses too when the cluster does not serve `extensions.agents.x-k8s.io/v1beta1` `sandboxtemplates`. It warns when a group it reads also serves, or prefers, another version ([details](operations/kubernetes-agent-sandbox.md#when-the-api-changes)).
+- Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI, and at CC3 under Kata by the hand-run sandbox qualification ([supported versions](operations/kubernetes-agent-sandbox.md#supported-versions)). Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
 
 ### `WARDYN_K8S_AGENT_SANDBOX_KEEP`
 
-- Experimental, off by default (`-tags k8s`). Needs `WARDYN_K8S_AGENT_SANDBOX`. Boot refuses it alone, under `wardyn-runnerd`, and when wardynd lacks a verb on `services` or `endpointslices.discovery.k8s.io` in a runs namespace.
-- A run that can be kept (interactive, with its work folder on a kept drive) gets a ClusterIP Service with no selector and an EndpointSlice Wardyn writes. Its agent's `wardyn-proxy` address and nameserver are the Service's, so a replaced proxy is reached without changing the agent pod.
+- Experimental, off by default (`-tags k8s`). Needs `WARDYN_K8S_AGENT_SANDBOX`. Boot refuses it alone, under `wardyn-runnerd`, with `WARDYN_K8S_RUN_SERVICE` off, and when wardynd lacks a verb on `services` or `endpointslices.discovery.k8s.io` in a runs namespace.
+- Keep needs the per-run Service and the Role's verbs for it.
+- With `WARDYN_K8S_RUN_SERVICE` on, every run on the server's cluster reaches its proxy through its own ClusterIP Service with no selector and an EndpointSlice Wardyn writes. Its agent's `wardyn-proxy` address and nameserver are the Service's. DNS lookups sent before that EndpointSlice names the proxy are neither answered nor recorded as `run.dns.query`.
+- Keep makes a run that can be kept (interactive, with its work folder on a kept drive) own its agent by that Service, so a replaced proxy is reached without changing the agent pod.
 - Every other run is built as with the switch off.
 - Keep, revive and what turning keep on widens: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md#keep-and-revive).
+
+### `WARDYN_K8S_RUN_SERVICE`
+
+- On by default (`-tags k8s`). Server only: a runner makes no Service either way.
+- On, each run on the server's cluster gets its own ClusterIP Service with no selector and an EndpointSlice Wardyn writes. The agent pod is made right after the proxy pod and pins the Service's address. The runs Role needs `create`, `get`, `delete` on `services` and `create`, `get`, `update`, `deletecollection` on `endpointslices.discovery.k8s.io`.
+- Off, as in 0.11.0-rc.3: the agent pod is made once its proxy pod is Ready and pins that pod's IP. No run makes, reads or deletes its own Service or EndpointSlice. The agent-sandbox backend's pod policies are separate.
+- With [`WARDYN_MCP_OWN_SANDBOX`](#wardyn_mcp_own_sandbox) on, MCP servers in their own sandbox still get a Service and an EndpointSlice. The Role keeps those verbs and both admission policies stay. With both off, none of them is needed.
+- Turning it off leaves behind the Service and EndpointSlice of any run that still has them. Let those runs end, and their cleanup finish, first. `WARDYN_K8S_AGENT_SANDBOX_KEEP` refuses to boot with it off.
+
 ### `WARDYN_K8S_AGENT_SANDBOX_TEMPLATE`
 
 - Experimental, empty by default (`-tags k8s`). The name of an agent-sandbox `SandboxTemplate` in each runs namespace. The agent pod takes only its annotations under `sandbox-template.wardyn.dev/`. Placement and runtime come only from `WARDYN_K8S_SANDBOX_PLACEMENT` and the confinement class, where the boot canary checks NetworkPolicy enforcement.
@@ -863,7 +957,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_K8S_WARM_POOLS`
 
 - Experimental, empty by default (`-tags k8s`). A JSON array of pools: `name` (a DNS label, at most 30 characters), `image`, `class` (`CC1`, `CC2` or `CC3`), `cpu`, `memory` and `size` (0 to 20; at most 50 across all pools).
-- Wardyn keeps `size` placeholder pods per pool in the default runs namespace. Each runs the pool's image idle, with no settings, secrets, files or credentials and, where the namespace enforces NetworkPolicy, no network. Each reserves `cpu` and `memory` plus a proxy's share.
+- Wardyn keeps `size` placeholder pods per pool in the default runs namespace. Each runs the pool's image idle, with no settings, secrets, files or credentials. Where the namespace enforces NetworkPolicy, Wardyn adds a policy that allows no traffic for placeholders. Other matching policies and the platform's network exceptions still apply. Each reserves `cpu` and `memory` plus a proxy's share.
 - A run whose image and class match a pool, and whose requests fit, removes one placeholder and prefers its node. The run's own pods are made fresh and checked as always.
 - Boot refuses a malformed value, a `CC2` or `CC3` pool whose RuntimeClass is not pinned, and any value under `wardyn-runnerd`. `WARDYN_K8S_WARM_PRIORITY_CLASS` names the PriorityClass placeholders take.
 - How placeholders are kept and claimed, and what they cost: [Kubernetes: warm pools](operations/kubernetes-warm-pools.md).
@@ -929,7 +1023,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Read once at boot.
 - A channel needs `id`, `type` (`webhook`, `teams`, `slack` or `smtp`) and, except for `smtp`, `url`.
 - `redact_requester` is an optional per-channel flag that omits the run owner from its messages.
-- Optional `routes` choose channels by approval `kinds` and leaf `profiles` ids through up to 5 ascending escalation `tiers` (`after`, `channels`, `notify` of `run_owner`, `profile_contact` or `unit_admins`).
+- Optional `routes` choose channels by approval `kinds` and leaf governance unit `units` ids (never names) through up to 5 ascending escalation `tiers` (`after`, `channels`, `notify` of `run_owner`, `profile_contact` or `unit_admins`).
 - `unit_admins` notifies user-subject unit-admin grants on the run's unit chain only; see OPERATIONS.
 - And boot refuses an unknown channel or kind, bad tiers, or `run_owner` on a redacting channel.
 - `hmac_secret` and `bearer_token` are optional and, like a URL carrying userinfo or a query, require `https://`.
@@ -1417,6 +1511,48 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The reaper scans every `WARDYN_AUTOSTOP_INTERVAL`, which must stay under the 10-minute grace; the reaper has to be enabled for the age stop, the pod deadlines work without it.
 - Chart: set it with `env`.
 
+### `WARDYN_LAPSE_RECOVERY_GRACE`
+
+- How long the server counts as recovering, after the database is reachable again and after every start (flag `-lapse-recovery-grace`).
+- `0` turns the outage rule off. Boot refuses a negative value or one above `2h`.
+- A run whose token lapsed is read as lost to an outage of the control plane, not to a dead proxy, in three cases. Any one is enough:
+  - the server is recovering;
+  - none of the server's own runs has renewed its token for 20 minutes;
+  - at least `WARDYN_LAPSE_MASS_MIN` of them, and at least `WARDYN_LAPSE_MASS_SHARE` percent, lapsed within the last 30 minutes.
+- In an outage the server's own Docker runs are kept, unattended ones as interactive ones are: the proxy is stopped, and the agent and its files stay. Revive brings one back.
+- Outside those cases a proxy that dies on its own is ended as before.
+- A run on the server's own cluster is kept after a long outage only on a namespace whose network policy check passed. Elsewhere, and for a run started before 0.11.0-rc.4, it is deleted as before ([details](operations/run-lifetime.md#kubernetes-keep-revive-restart-and-pause)).
+- A kept unattended run never finishes on its own: a pipeline sees it running until its own timeout, and it holds a concurrent-run slot while its agent runs.
+- On a server with one run of its own, every lapse of that run is read as an outage (no renewal for 20 minutes), so it is kept, not ended.
+- The server pings its database every 5 seconds. A ping that does not answer within 3 seconds, or fails, is not a good ping.
+- 30 seconds without a good ping restarts the count. A restart of wardynd also starts it again, so the first 25 minutes after every start keep every lapsed run.
+- A database pool starved for 30 seconds counts as unhealthy and starts the count again.
+- So a server whose pool is starved at least every 25 minutes keeps every lapsed run, with no network, until its end or maximum age.
+- The same grace holds idle stops: for this long after the database is reachable again, and after every start of the server, no run is idle-stopped.
+- The first pass that keeps an unattended run writes one [`run.lapse_sweep.hold`](AUDIT-ACTIONS.md#runs) row per outage, per server process.
+
+### `WARDYN_LAPSE_MASS_SHARE`
+
+- The share of the server's own runs, in percent (1 to 100, default 25), whose lapse inside the last 30 minutes marks an outage (flag `-lapse-mass-share`).
+- It counts only when at least `WARDYN_LAPSE_MASS_MIN` runs lapsed; see [`WARDYN_LAPSE_RECOVERY_GRACE`](#wardyn_lapse_recovery_grace) for the rule.
+- Boot refuses a value outside 1 to 100.
+
+### `WARDYN_LAPSE_MASS_MIN`
+
+- The fewest lapsed server runs, at least 1 (default 5), that can mark an outage by their share (flag `-lapse-mass-min`).
+- A small server whose few runs lapse together is not read as an outage by this condition alone; the recovery grace and the 20-minute silence still apply.
+- Boot refuses a value below 1.
+
+### `WARDYN_ORPHAN_SWEEP_HOLD`
+
+- How long the orphan sweep keeps a server Docker sandbox that has no run row, for example after a database restore, before it removes it (flag `-orphan-sweep-hold`; unset or `0` is off; at most `24h`).
+- A held sandbox has its proxy and agent stopped, so it has no network and runs nothing. Only its files are kept.
+- The cost is disk, not network or compute, for as long as the hold lasts.
+- Such a sandbox has no record: it cannot be ended or opened from the console, and its files are copied out only with host access.
+- The hold counts from the first sweep in this process that sees the sandbox with no row. A restart of wardynd starts the count again, so across restarts a held sandbox can outlive the hold.
+- After a restart, a held sandbox with a staged AWS profile is removed, because the server can no longer show its credential cache was wiped.
+- A sandbox with a run row, terminal or live, is never held. Server Kubernetes and registered runners keep the sweep they have.
+
 ### `WARDYN_APPROVAL_EXPIRY_INTERVAL`
 
 - Sweep interval for stale approvals; 0 disables.
@@ -1464,7 +1600,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - 0.10.0: with `off`, only an operator's run may hold the PAT. A member's run with a `git_pat` grant the broker-off lane would serve is refused at Review, at dispatch and on revive (`git_pat_broker_off_resident`).
   - An operator's run is one the governance ceiling treats as the operator's. On revive, it is one launched with the admin token or in local mode, or the owner's own revive while their role is an operator's.
   - A `runner_resident` grant, an Azure DevOps host and a GitHub-brokered forge are not refused: none is served by this lane.
-  - `WARDYN_GIT_PAT_BROKER_OFF_REFUSED=true` refuses operators' runs too: the staged retirement of `off` (flag `-git-pat-broker-off-refused`, default `false`).
+  - `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` refuses operators' runs too: the staged retirement of `off` (flag `-git-pat-broker-off-refused`, default `true` since 0.11.0).
 - An escape hatch for a forge that misbehaves under the rewrite, not a supported posture (flag `-git-pat-broker`).
 
 ### `WARDYN_KUBECTL_CLI`
@@ -1476,6 +1612,15 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The account needs `create` on `serviceaccounts/token` for itself (bind it with `resourceNames`). At each proxy refresh the control plane trades the stored token for a 10-minute one with the cluster's TokenRequest API, trusting only the row's CA bundle.
 - The sandbox gets a `~/.kube/config` with the run's own CA and an inert token. Neither the stored token nor a minted one enters the sandbox.
 - The proxy's door holds each request to the row's namespaces and access (`read` is `GET` only), allows discovery, and refuses cluster-wide resources, Secrets, token requests, `exec`, `attach`, `port-forward`, the API server proxy, ephemeral containers and impersonation.
+- A read row can read every pod's log in its namespaces, so a pod that prints a credential hands it to any run with read access there. Do not list a namespace whose pods print credentials.
+- With `write`, a pod or workload must set `automountServiceAccountToken: false`, since what a pod prints is readable through its log. It mounts only plain volumes: `emptyDir`, `configMap`, `downwardAPI`, `persistentVolumeClaim`, `ephemeral`, `image`, and `projected` with `configMap`, `downwardAPI` or `clusterTrustBundle` sources. Any other kind is refused.
+- Its variables come only from a field, a resource, a ConfigMap or a file. It uses no host access: `hostPID`, `hostIPC`, `hostNetwork`, a privileged or Windows host-process container, a capability beyond the Pod Security baseline set, an unmasked proc mount and a Windows service-account credential spec are refused.
+- A key the door reads that is spelled in another case is refused too, since the API server would ignore it. The door does not check seccomp, AppArmor, SELinux or sysctl settings; enforce Pod Security `baseline` on every namespace a `write` row lists.
+- It is sent as JSON, a patch may not touch its pod spec (replace the whole object instead), and a JSON Patch is refused. A ControllerRevision may be read or deleted but not written, since a StatefulSet builds its pods from one.
+- So `kubectl set image`, `set env`, `set resources`, `rollout undo`, `debug` into a running pod or onto a node, `apply --server-side`, and an `edit` or `apply` that changes a pod spec are refused; use `kubectl replace -f`. A body over 1 MiB is refused.
+- `kubectl run` and `kubectl create deployment|job|cronjob` do not set `automountServiceAccountToken: false` by themselves, so they are refused; create from a manifest. `scale`, `label`, `annotate`, `rollout restart|pause|resume` and `delete` still work.
+- A mutating admission webhook runs after the door, so one that injects a token or a secret still does; do not list a namespace whose service accounts or pod annotations trigger one.
+- The door reads only built-in pods and workloads; a custom resource whose controller creates pods is not judged, so do not grant the row's account write on one. A workload already in the namespace keeps what it mounts.
 - `access: restart` reads like `read` and admits one change: what `kubectl rollout restart` sends to a named deployment in `apps/v1`.
 - That is one strategic merge patch, at most 4 KiB with no `Content-Encoding`, that sets only the `kubectl.kubernetes.io/restartedAt` pod-template annotation (query: none, or `fieldManager=kubectl-rollout`). Anything else is refused with a `403`.
 - The shape was verified against kubectl v0.32.2. A kubectl that shapes the patch differently is refused.
@@ -1528,11 +1673,34 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - See [OPERATIONS.md](OPERATIONS.md#control-plane-to-proxy-tls) (flag `-control-plane-url`).
 - **Not the same address the CLI dials** — that is `WARDYN_URL` ([`wardyn` (CLI)](#wardyn-cli) below), which is not this variable under another name (#203).
 
+### `WARDYN_PEER_URL`
+
+- With `WARDYN_HA`, this replica's internal TLS address (`https://<pod IP>:8443`). The Helm chart sets it from the pod IP when `ha.enabled` (flag `-peer-url`).
+- A call for a registered runner whose session another replica holds goes to that replica's internal listener, at `/api/v1/internal/runner-peer`, and is replayed on that session only. A session that moved is refused, never served by another session.
+- Replicas authenticate each other with the install's peer key, secret-store row `wardyn-runner-peer-key`, made at the first high-availability boot. Each request carries a token valid for at most 30 seconds, bound to both replicas, the runner and the session.
+- Replica clocks must agree to within 10 seconds: the sender sets a token's expiry 20 seconds ahead on its own clock. A peer request whose token the holding replica reads as expired, or as more than 30 seconds ahead, is refused, and the refusal is logged with the class expired.
+- The client checks the holding replica's certificate against this replica's internal CA, by the host of `WARDYN_CONTROL_PLANE_URL`. While a rotation of that CA rolls through the replicas, a call between two replicas on different CAs fails and the runner reads as offline there, until the last replica has restarted.
+- Unset under `WARDYN_HA`, wardynd logs one warning at boot and serves only the runners whose sessions it holds.
+
 ### `WARDYN_INTERNAL_LISTEN`
 
 - Listen address of the proxy-facing TLS listener: `/api/v1/internal/*` and `/healthz` only, served with a certificate from wardynd's own internal CA (secret-store row `wardyn-internal-ca`, minted on first boot, kept across restarts and upgrades).
 - Runs whenever `WARDYN_CONTROL_PLANE_URL` is `https://`, and while it does the console listener refuses `/api/v1/internal/*` (404); a bind failure ends the daemon.
 - Never publish it outside the network your proxies share with wardynd (flag `-internal-listen`).
+
+### `WARDYN_INTERNAL_MTLS`
+
+- Off by default. On, the internal listener asks each client for a certificate, and every request from a run's proxy must present that run's X.509-SVID beside its run token.
+- The certificate must verify against the SPIRE trust bundle and name the same run as the token. Otherwise the request is refused (`internal_peer_required`, `internal_peer_invalid`, `internal_peer_not_a_run`, `internal_peer_mismatch`).
+- Boot refuses it on unless `WARDYN_CONTROL_PLANE_URL` is `https://` (so the internal listener runs), `WARDYN_IDENTITY` is `spire`, and `WARDYN_RUNNER` is `k8s`.
+- A run whose requests come through a runner's relay is bound by that runner instead and presents no certificate.
+- The bearer and the denylist are always checked; a certificate never admits a request on its own.
+- With it on, a run on an organization pool's remote-hosted runner is refused `internal_peer_required` at its proxy's first control-plane call, because that proxy has no run certificate. Estates with remote-hosted runners leave it off.
+- A run already running when the switch is turned on has a proxy with no run certificate, so it is refused the same way.
+- The proxy of an MCP server that starts from a command presents the run's certificate too, from the run's second SPIRE entry, and its five routes hold it to the same check.
+- Certificates are not revoked at the kill: a certificate lasts until it expires, and the denied run token is what stops the run.
+- A run's last upload after it ends also needs an unexpired certificate, so one sent more than the certificate lifetime (`x509_svid_ttl`) after the kill is refused.
+- The handshake is checked by unit tests in this release; it has not been run end to end on a cluster.
 
 ### `WARDYN_PROXY_IMAGE`
 
@@ -1584,33 +1752,34 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Only a run a helper can enter takes a request: running, not lost, owned by a person, not a service identity's, not a background, sign-in or workspace task, and not in local mode.
 - A helper enters governed. The run's profile, the channel switches and the data-out rule apply as for its owner.
 - A request left unanswered for 15 minutes lapses. The run ending, the helper signing out and the owner being revoked each end the grant.
-- Every request, answer and end is audited as `support.request`, `support.accept`, `support.decline` and `support.end`.
+- Requests, answers and ends are audited as `support.request`, `support.accept`, `support.decline` and `support.end`. The grant ends even when its `support.end` row is not written: a row lost because wardynd stopped, or because the audit sink and spool refused it, right after the end is not retried.
 - `GET /setup/status` publishes it as `features.support_sessions`, present only when on.
 - Needs migration `0293_run_support_grants`.
+- The server's database role needs `SELECT` and `UPDATE` on `run_support_grants`. Without `SELECT`, approval decisions are refused, since the server cannot tell whether the person deciding helped in the run, and a person's erasure fails until the grant is fixed. Without `UPDATE`, an erasure that has support-request text to remove fails the same way.
+- A value that is not a bool exits 2 at boot.
+
+### `WARDYN_MCP_OWN_SANDBOX`
+
+- Turns on MCP servers that start from a command: a component's `mcp` block with `transport: stdio` and a `launch` command (`command` and `args`, no shell) instead of a `url`.
+- Each such server runs in a sandbox of its own, never inside the agent's sandbox.
+- The organisation's Local MCP servers setting (`components.local_mcp_servers` in site config, `off` or `on`) must be on too. Unset reads on.
+- `command` is `npx` or the absolute path of a program in the image. A package `npx` fetches names one exact version, such as `@example/mcp-server@1.4.2`; a range, a tag or no version is refused.
+- Off (the default), or the setting off: saving such a component is refused with `component_definition_invalid`, and a run that attaches one with `mcp_own_sandbox_off`. A site config that cannot be read counts as off.
+- A run is refused with `mcp_own_sandbox_unsupported` on a macOS VM, on a Linux VM, on a person's own runner, or on a runner that cannot start such a sandbox.
+- A run may have at most four such servers (`mcp_sandbox_limit`).
+- On Docker, such a server needs Docker Engine 28.0.0 or later. On an older engine the run fails with `mcp_sandbox_host_reachable`, also with `WARDYN_ALLOW_HOST_REACHABLE_RUN_NETWORK` set.
+- On the server's Kubernetes cluster, such a server and its proxy each get a Service and an EndpointSlice, whatever [`WARDYN_K8S_RUN_SERVICE`](#wardyn_k8s_run_service) says. The runs Role needs the per-run Service's verbs.
+- The chart sets it with `k8s.mcpOwnSandbox.enabled`. With that, or an env entry of this name, on, it keeps those verbs and both Service admission policies.
+- Such a server's hosts are not added to the agent's allowlist.
+- A rebooted run's revive is refused while the switch or the setting is off, and for a run whose server ran inside the agent's sandbox before this release.
+- `GET /setup/status` publishes it as `features.mcp_own_sandbox`, and `features.local_mcp_servers` when the setting is on as well.
 - A value that is not a bool exits 2 at boot.
 
 ### `WARDYN_MCP_LOCAL_SERVERS`
 
-- Turns on MCP servers that run inside the run's sandbox: a component's `mcp` block with `transport: stdio` and a `launch` command (`command` and `args`, no shell) instead of a `url`.
-- `command` is `npx` or the absolute path of a program in the image. A package `npx` fetches names one exact version, such as `@example/mcp-server@1.4.2`; a range, a tag or no version is refused. The pin applies to the `npx` form only; an absolute program is trusted as the image is.
-- An organisation's row or a person's own may define one. A person's row keeps every cap a self-defined component has.
-- An organisation's MCP servers that run in the sandbox are refused on a person's own runner (`placement_credential`); they run on a remote-hosted runner.
-- **Before you upgrade, know what turning it on means:**
-  - A local server runs as the agent's user, with the agent's access: the run's network allowlist, its files, and every variable in its environment.
-  - The harness, not Wardyn's proxy, applies the run's rules to the server's tools.
-  - Claude Code applies them through its managed settings in an interactive run, and through the in-sandbox approval relay, which is cooperative, on the gated lane.
-  - A run is refused, never silently loosened, when its rules hold or block a local server's tools for a harness that can't apply them: Codex CLI in any mode, or any harness a command starts.
-  - Its `env` and `file` secrets are delivered inside the sandbox; a `header` secret for one of its hosts is added at the proxy like any component's.
-  - Fetching a package needs the registry on the run's allowlist, which comes from the organisation's policy.
-  - The person chooses which package runs. A pinned version and the organisation's registry access bound that supply-chain risk; they don't remove it.
-- Off (the default): saving such a component, attaching one to a new run, a queued run's admission and a rebooted run's revive are refused with `component_definition_invalid`.
-- A run already running keeps its server until it ends, as does a revive that leaves its agent running.
-- A rebooted run whose MCP components were erased is not revived while the switch is off, even when the erased server was remote.
-- The refusal says "MCP servers that run in the sandbox are off on this deployment; an operator turns them on with WARDYN_MCP_LOCAL_SERVERS".
-- What dispatch writes for remote servers is unchanged either way.
-- Each harness the server is turned on for is configured to start it: Claude Code's MCP file gets a `stdio` entry, Codex CLI a table in `config.toml` ([`WARDYN_MCP_STDIO_TOML`](#wardyn_mcp_stdio_toml)).
-- `GET /setup/status` publishes it as `features.mcp_local_servers`, and only the API takes local servers.
-- A value that is not a bool exits 2 at boot.
+- Removed: MCP servers no longer run inside the agent's sandbox, and this switch is not read.
+- Set, it logs one warning at boot and changes nothing else. The server does not exit for it.
+- An MCP server that starts from a command runs only in a sandbox of its own, behind [`WARDYN_MCP_OWN_SANDBOX`](#wardyn_mcp_own_sandbox) and the organisation's Local MCP servers setting.
 
 ### `WARDYN_ALLOW_USER_ENV_SECRET`
 
@@ -1638,7 +1807,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Each one writes `approval.second_human.bypass`, on the decision's own outcome.
 - `success` when the decision it was spent on was made, `failure` (with an `error` class of `already_decided`, `not_found` or `error`) when the bypass got past the gate and the decision then failed.
 - A deployment that wants this gate to bind must treat the admin token accordingly (SSO configured, token held out of band).
-- Scoped to `egress_domain` approvals and host rule holds (Azure DevOps capability escalations have their own switch, `WARDYN_CAPABILITY_SECOND_HUMAN`, below). A host rule hold is four-eyes when either switch is on.
+- Scoped to `egress_domain` approvals and host rule holds (capability escalations, single MCP calls and held kubectl writes follow `WARDYN_CAPABILITY_SECOND_HUMAN`, below). A host rule hold is four-eyes when either switch is on.
 - A value that is not a bool exits 2 at boot in every mode (`#202`; before that it was silently read as unset).
 - A unit's [deciders](operations/deciders.md) can turn the same rule on for its kind with `second_human`; it is never weaker than this switch, and the bypass row's `switch` then reads `unit deciders (<unit id>)`.
 - See [`docs/OPERATIONS.md`](OPERATIONS.md) and [`threatmodel/THREAT-MODEL.md`](../threatmodel/THREAT-MODEL.md) §5.
@@ -1649,10 +1818,13 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The human who DECIDES one (a `tool_call` approval raised by the control plane for an Azure DevOps capability, known structurally by its grant id) must not be the human who created the run.
 - Without it ownership is the whole member rule, so a run's creator can approve their own escalation, admin-class capabilities included.
 - It also governs one MCP call's approval (a `tool_call` approval known by its `call_sha256`, raised for a tool rule's `approve_each`), which the run's owner or an administrator decides.
+- And one held kubectl write (a `tool_call` approval known by `call_sha256` and cluster) and one held host call (known by `call_sha256` and host): `secondHumanGate`, `approvals_second_human.go`.
 - Same rules as `WARDYN_EGRESS_SECOND_HUMAN` above, applied to that kind.
 - Both verbs refused for the creator (`403`, `authz.denied` with `reason: second_human_required`, approval left `PENDING`), a different administrator decides, **local mode REFUSES it** with a `503` and warns at boot.
 - And **the `admin-token` principal BYPASSES it** with an `approval.second_human.bypass` row naming this switch.
-- Independent of the egress switch: each governs only its own kind.
+- The two switches overlap on one kind only. A held host call is four-eyes when either is on, and the capability switch is the one named when both are.
+- Egress approvals follow the egress switch alone. Capability escalations, single MCP calls and held kubectl writes follow this switch alone.
+- A reviewed download (`desktop.download` set to `review`) is always held to a second person, with no switch. The run's own people and the asker never decide it, and an `admin-token` decision writes a break-glass row.
 - A value that is not a bool exits 2 at boot in every mode.
 - It governs escalation decisions during a run only.
 - A standing capability list an admin-tier creator sets at launch (`azure_devops_capabilities`) is out of its scope and bounded by the row's ceiling.
@@ -1671,6 +1843,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The local credential delivery policy (`local_credential_delivery`, `PUT /governance/credential-delivery`), the egress baseline, a runner pool's use policy and a remote-hosted runner's people policy are held the same way.
 - So is adding a remote-hosted runner to an organization pool while another pool holds it under a use policy, or removing it from a pool with one; only a super admin approves those.
 - A service identity's create (`POST /service-identities`) and any `PATCH /service-identities/{name}` that changes its sponsor are held the same way; the PATCH is held whole, so its description or suspend part applies only with it. A description or suspend `PATCH`, unsuspend and retire apply directly.
+- Turning inbound federation on (`PUT /inbound-federation`) and adding a trust (`POST /inbound-trusts`) are held the same way. They need a signed-in person, never an API token, to propose and to approve. Turning it off and deleting a trust apply directly and take any admin credential; turning it off cancels a pending turn-on ([Inbound federation](operations/inbound-federation.md)).
 - A role-mapping change is approved by a super admin only (a security admin is refused `admin_surface`).
 - Distinct means a different principal AND a different mailbox (case-folded), so one person holding an SSO session and an API token is not two humans.
 - The proposer may reject their own change.
@@ -1683,12 +1856,30 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A value that is not a bool exits 2 at boot in every mode.
 - See [`docs/OPERATIONS.md`](OPERATIONS.md).
 
+### `WARDYN_IDENTITY_NARROWING`
+
+- Two narrowings ([deciders](operations/deciders.md#who), [keeping the strictest floor](operations/governance-writes.md); `identityNarrowingEnforced`, [`internal/api/identity_narrowing.go`](../internal/api/identity_narrowing.go)), read per request.
+- `enforce` (the default): a person a unit's deciders rule names as `unit_admins` or `group:<name>` needs the `egress_host` grant on the host to approve an `egress_domain` hold, as the run's owner does. Restrictions on every user type a person's sign-in matches apply. Other approval kinds are unchanged.
+  - While a restriction names a user type other than a person's stamped one, a stale or truncated group snapshot is refused. The answer is `403` `groups_snapshot_stale`, at launch and when reviving their own run; under `audit` it is an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
+- `audit`: nothing is refused or narrowed. An approve the check would refuse writes `approval.authority.alert`, and a restriction it would add writes `governance.restriction.alert`, at most once a day per person and set of restrictions.
+- Without single sign-on there is no sign-in to derive user types from, and the restriction half changes nothing.
+- Env-only on purpose: an administrator it binds cannot switch it off from the console. Any value other than `audit` or `enforce` exits 2 at boot.
+
 ### `WARDYN_GOVERNANCE_CHANGE_TTL`
 
 - How long a governance change held for a second human waits for approval (flag `-governance-change-ttl`).
 - Past it the change reads as `expired` and cannot be approved; the next proposal at the same target records the expiry (`governance.change.expire`).
 - A value that does not parse, or is not positive, exits 2 at boot.
 - Read only while `WARDYN_GOVERNANCE_SECOND_HUMAN` is on.
+
+### `WARDYN_GOVERNANCE_MIN_APPROVALS`
+
+- The fewest people who must approve a held governance change before it applies (flag `-governance-min-approvals`). A value outside 0 to 9 exits 2 at boot.
+- `0` (the default) leaves every change to one approver and changes nothing else. Elevation requests, image requests and run node records always have one decider, whatever this is set to.
+- A change keeps the count it was proposed with: unsetting or lowering this later never lowers a held change's count, and raising it raises the count of the changes already held.
+- An approval counts only while its person is still eligible on their latest sign-in record; the last approval re-checks every earlier one, and a person can take their own back (`DELETE /governance/changes/{id}/approval`).
+- Independent of `WARDYN_GOVERNANCE_SECOND_HUMAN`: the minimum is read for every held change of a kind with more than one decider, including one held with that switch off.
+- With the minimum set and no SSO sign-in records (local mode, or no OIDC), every approval of a change the minimum covers is refused. An approver is judged on their latest sign-in record; only the admin token can decide.
 
 ### `WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY`
 
@@ -1739,7 +1930,12 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Lets a run be scheduled to start once, later: `start_at` and `start_time_zone` on `POST /runs` (`wardyn run --start-at`) ([Scheduled runs](operations/runner-pools.md#scheduled-runs)).
 - The start is at most 6 days ahead for a background task, 6 days 23 hours for an interactive one, so the run keeps its wait before the 7-day cap.
 - The run waits in its pool's queue and starts through the queue's own start, which checks its owner, profile, policy and doors again.
-- Unset (the default) refuses `start_at` with `422` `scheduled_runs_off`. Turning it off later also ends each run already booked at its start time, `FAILED` `scheduled_runs_off`.
+- It also lets a person signed in with single sign-on keep repeating schedules: daily, on weekdays or weekly at a local time (`POST /run-schedules`, [Repeating schedules](operations/runner-pools.md#repeating-schedules)). Each start is booked as one such run 2 minutes ahead.
+- A schedule whose owner has not signed in with single sign-on for 30 days pauses, `owner_idle`, until the owner resumes it.
+- A booked start waits for its owner's model sign-in as any scheduled run does (`owner_sign_in`).
+- Unset (the default) refuses `start_at` and a new or resumed schedule with `422` `scheduled_runs_off`, and books no start. Turning it off later also ends each run already booked at its start time, `FAILED` `scheduled_runs_off`.
+- Set or not, each sweep finishes an erasure a run owes. A start booked while its schedule was deleted, or its owner's run tasks erased, has its text, commands and Run again document erased and is cancelled.
+- Set or not, each sweep also retries a cancel a schedule still owes (`cancel_pending:<reason>`), so a booking whose cancel failed before the switch went off is stopped and recorded once the store answers.
 - A deployment with no runner wired places no runs, so `start_at` is refused there with `scheduled_runs_unavailable`.
 - A value that is not a bool exits 2 at boot.
 
@@ -1752,6 +1948,12 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The proxy turns the rule on for every run dispatched as a desktop VM, whatever this says.
 - Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
 
+### `WARDYN_EGRESS_REASON_PATTERNS`
+
+- Extra hosts whose allowlist entries need a written reason, comma-separated, in allowlist form (a wildcard covers every host under it). Added to the built-in list ([`allowed_domains`](POLICIES.md#allowed_domains) names it).
+- Changing it affects saves from then on, not runs already started.
+- An invalid entry stops wardynd from starting, and so does an entry with a port. Default: empty. Not a secret, so it has no `_FILE` twin.
+
 ### `WARDYN_DESKTOP_SIGNINS`
 
 - Desktop sign-ins (flag `-desktop-signins`; [`internal/api/run_desktop_signin.go`](../internal/api/run_desktop_signin.go)). `off` (the default) mounts no sign-in store and opens no sign-in lane on any run.
@@ -1763,15 +1965,57 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The person's sign-in browser runs as a different uid in the same sandbox, not in a sandbox of its own: [THREAT-MODEL §5.1a](../threatmodel/THREAT-MODEL.md) says what that does and does not protect. A login reaches the agent only when the person shares that site, and after a share the agent holds those cookies within its egress.
 - Takes effect for runs dispatched after the change. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
 
+### `WARDYN_BROWSER_LOCKDOWN`
+
+- The sandbox browser lockdown (flag `-browser-lockdown`; [`internal/api/run_browser_lockdown.go`](../internal/api/run_browser_lockdown.go), #2970). `off` (the default) delivers nothing and refuses nothing.
+- `on` delivers one Chromium managed policy into every container and Linux VM run, root-owned and unwritable by the agent. It blocks every extension install but those `WARDYN_BROWSER_POLICY_FILE` allows (`ExtensionInstallBlocklist: ["*"]`). Developer tools stay available: Chromium's `DeveloperToolsAvailability: 2` also refuses DevTools sessions on pages, which would stop the agent driving pages through `wardyn-signin cdp --agent --session`.
+- The file is `/etc/chromium/policies/managed/wardyn.json` in the sandbox. Chromium started the normal way reads it, whoever starts it and with whatever flags.
+- An agent that can run its own code can start a browser that ignores the policy file, so the run's network policy stays the wall.
+- A Linux VM guest image that already ships `/etc/chromium/policies/managed` gets `wardyn.json` beside its own files there.
+- It covers Chromium only: builds that read `/etc/chromium/policies`. Google Chrome (which reads `/etc/opt/chrome`), Chrome for Testing and Firefox are not bound by it.
+- **Who is refused.** With `on`, these runs fail at dispatch with a hint that names the lockdown:
+  - a run whose runner does not deliver managed files;
+  - a run on an exec-less runtime its runner cannot vouch for (krun);
+  - on Docker, a run whose image's USER is root, whose `/etc/chromium` is not root-owned or is writable by group or others, or whose image ships `/etc/chromium/policies`.
+  - on Kubernetes, a run whose image ships `/etc/chromium/policies/managed`, or in which `/`, `/etc`, `/etc/chromium` or `/etc/chromium/policies` is a link, is not root-owned, is writable by group or others, or is closed to the agent.
+- A macOS VM run is accepted at create and fails at dispatch with the lockdown's hint, every such run while the lockdown is on.
+- Runs already started when the switch turns on keep running without the policy. It binds runs dispatched after wardynd restarts with it.
+- On Kubernetes the policy is mounted read-only. Before the agent starts, a check reads the image's own directories with its `sh` and `ls`, so an image without them is refused too.
+- A Kubernetes runner from a 0.11.0 release candidate that predates the check delivers the policy without it, and a 0.10 runner refuses the run. A run kept before the upgrade is revived from its saved template and starts without the check until it is started fresh.
+- Any other value exits 2 at boot, and so does `WARDYN_BROWSER_POLICY_FILE` set while this is `off`. Not a secret, so it has no `_FILE` twin.
+
+### `WARDYN_BROWSER_POLICY_FILE`
+
+- The organisation's own Chromium policies (flag `-browser-policy-file`), added to the lockdown's. It is read only with `WARDYN_BROWSER_LOCKDOWN=on`; empty (the default) delivers the lockdown's policies alone.
+- The file is one JSON object of Chromium policy names, at most 64 KiB, read once at boot. `ExtensionInstallAllowlist` names the extensions the agent's browser may install, each by its extension id (32 letters `a` to `p`).
+- It may not set a key the lockdown sets itself: every key in `browserpolicy.Owned` ([`internal/browserpolicy/browserpolicy.go`](../internal/browserpolicy/browserpolicy.go)), and every key that starts with `Proxy` or `DeveloperToolsAvailability`. Such a key, a malformed file or an extension id of another shape exits 2 at boot.
+
 ### `WARDYN_START_AFTER_READBACK`
 
 - Start after the policy readback (flag `-start-after-readback`; [`internal/api/run_start_after_readback.go`](../internal/api/run_start_after_readback.go)). `off` (the default) starts the agent as before, while the proxy's [policy readback](operations/run-lifetime.md#policy-readback) may still be pending.
 - `on`: a run's first start stays `STARTING` until its proxy confirms the policy it loaded. No agent task, attach or `wardyn run exec` runs before then, on any substrate. The console's file list and resource reads may still run fixed commands in the sandbox.
 - A revive, a restart with current limits or a live egress edit is not held: its new proxy has the usual 60 seconds to confirm while the agent runs.
 - The run fails with its sandbox stopped when the readback fails or is not in within 60 seconds, the runner or proxy image is older than 0.10.0-rc.18, or the store keeps no readback.
-- An interactive run with a task is refused, since its agent starts as the sandbox boots.
-- The sandbox's own startup still runs before the readback: the CA install, and an interactive run's workspace preparation.
+- An interactive run's task, its starting prompt or startup command, waits in the sandbox until the proxy confirms the policy, then starts. This needs a Wardyn agent image from 0.11.0 or later, or an image built on one; with an older image the run fails with its sandbox stopped.
+- An interactive VM run with a task is still refused, since its task starts as the machine boots.
+- A run with [extra containers](sdk.md#extra-containers) is held on Kubernetes 1.30 or later. Wardyn creates its pod unscheduled and releases it only after the proxy confirms the run's policy, so the pod's whole startup, extras included, comes after the readback.
+- If anything else removes that hold, the run is failed and its sandbox stopped; its containers may have started first.
+- If the answer to Wardyn's release is lost or comes too late, the run does not go on and its sandbox is stopped; its containers may have started, after the readback, before the stop.
+- The run's MCP servers that start in a sandbox of their own start before the readback, as for every run.
+- Where the pod cannot be held (Docker, the agent-sandbox backend, an older cluster, a service account without `pods: patch`, a runner older than this release), a new run is refused at create.
+- Wardyn, and each Kubernetes runner, checks this again every 30 seconds, so a grant or a revocation of `pods: patch` takes effect within about 35 seconds, without a restart.
+- A release the API server refuses (a missing grant or an admission policy) makes the next run with extra containers refuse within 5 seconds, until the next check. Setup status shows this server's reason as `k8s_gated_start` while this setting is on; a remote runner's answer shows in its capabilities.
+- A queued run is checked again at dispatch, under the setting and capabilities then current. Only one that cannot be held fails there, before any sandbox is created.
+- On the ordinary path, which a held run does not take, the sandbox's own startup still runs before the readback: the CA install, and an interactive run's workspace preparation.
 - Takes effect for runs dispatched after the change. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
+
+### `WARDYN_RUN_USAGE`
+
+- Run usage (flag `-run-usage`; [`internal/api/run_usage.go`](../internal/api/run_usage.go)). `on` (the default) records each run's CPU time and peak memory, and `off` takes no readings.
+- Readings come from outside the sandbox: Docker's stats, the Kubernetes metrics API (one list per namespace every 30 seconds, already allowed by the chart's Role), or the runner's own report. They are taken every 30 seconds and once at teardown.
+- They appear as `usage` on the run ([sdk.md](sdk.md#run-usage)) and in the usage histograms ([monitoring](operations/monitoring.md#what-a-sandbox-costs)).
+- With `off`, the sweep that counts ended runs still runs, so a run that reached `RUNNING` counts in `wardyn_run_usage_unmeasured_total`.
+- Takes effect at the next restart. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` form.
 
 ### `WARDYN_APPROVAL_RULES`
 
@@ -1813,14 +2057,14 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AWS_SIGV4_AT_PROXY`
 
-- Off by default (flag `-aws-sigv4-at-proxy`; `api.ResolveAWSSigV4AtProxy`). Off, both AWS sign-in lanes dispatch exactly what they did before it existed.
+- On by default since 0.11.0 (flag `-aws-sigv4-at-proxy`; `api.ResolveAWSSigV4AtProxy`). `off`, `false`, `0` or `no` turns it off; any other value is on, and boot warns of one it does not know. Off, both AWS sign-in lanes dispatch exactly what they did before it existed.
 - `on`: a `bedrock_sso` provider's lane, or an AWS CLI component's, gets a `~/.aws` profile whose `credential_process` prints a placeholder key pair. It has no SSO token cache and no route to the IAM Identity Center hosts.
 - The proxy terminates the lane's AWS hosts on port 443, checks each request and signs it again with role credentials it gets from the portal's `GetRoleCredentials` with the run's captured session. The session and the role's credentials never enter the sandbox of a lane the proxy re-signs.
 - It builds on the proxy-side session (`WARDYN_AWS_SSO_PROXY_INJECT`) and does nothing while `WARDYN_AWS_SSO_ENDPOINT_OVERRIDE` is set.
 - A lane is re-signed only when every one of its hosts is an exact AWS service host the proxy can sign for: `<service>.<region>.amazonaws.com`, a global `<service>.amazonaws.com`, or an S3 bucket host. Bedrock's runtime and control hosts qualify.
 - So does a Bedrock PrivateLink endpoint by the name AWS generates for it, `vpce-<id>[-<suffix>].<service>.<region>.vpce.amazonaws.com`, for `bedrock`, `bedrock-runtime`, `bedrock-agent` and `bedrock-agent-runtime` in a commercial Region (not GovCloud). It is signed for its own host and that Region.
 - Not re-signed, so the whole lane keeps its old path and the role credentials stay in the sandbox. That is a wildcard host, a port other than 443, a dual-stack host, another service's PrivateLink host or your own endpoint service's (`vpce-svc-…`), S3 Control, GovCloud IAM, and hosts outside `amazonaws.com`.
-- While it is on, operator setup (`/setup/status`, `aws_sigv4_fallback:<provider>`) warns when new runs using an AWS sign-in model provider's current settings would keep role credentials in the sandbox, and names the host or setting responsible.
+- While it is on, operator setup (`/setup/status`, `aws_sigv4_fallback:<provider>`) warns when new runs using a `bedrock_sso` model provider's current settings would keep role credentials in the sandbox, and names the host or setting responsible. An AWS CLI component's lane gets no warning.
 - Each run records what dispatch chose: `aws_signing` on `run.bedrock.configure` and `run.aws_cli.configure`, with the reason and host when it is `sandbox` ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
 - On a re-signed host, the proxy refuses (`403`, reason in `X-Wardyn-Reason`, decision row `brokered:aws-sigv4:refused`) and never forwards:
   - a request not signed with the placeholder key, or not signed at all (`aws_sigv4_not_placeholder`), and a presigned URL (`aws_sigv4_presigned`);
@@ -1837,7 +2081,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The role credentials live as long as the permission set's session duration, and the proxy renews them five minutes before they expire.
 - On a runner registered to the organisation, a person's own included, that runner's proxy re-signs the lane with the run owner's own AWS sign-in (`credential_source: per_user`, the only kind a model provider has).
 - A shared AWS session is refused there (`placement_credential`).
-- A runner whose `wardyn-runnerd` is older than 0.10 cannot re-sign, so its runs are refused, and operator setup names it (`aws_sigv4_refused:<runner>`).
+- A runner whose `wardyn-runnerd` is older than 0.10 cannot re-sign, so a re-signed lane's runs on it are refused. Operator setup names it (`aws_sigv4_refused:<runner>`) only when a `bedrock_sso` provider's lane is re-signed and the runner is claimed, connected to the replica that answers and listed by the runner store.
 - Role credentials the proxy has already redeemed keep signing until whichever comes first:
   - 5 minutes before they expire, at most the permission set's session duration (set it to `PT1H`);
   - about 1h5m after the runner loses its link.
@@ -1894,7 +2138,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The DAEMON default is off, but two shipped deployments turn it on.
 - `install.sh` writes `WARDYN_SSH_LISTEN=:2222` into every `.env` it creates **and backfills it on upgrade** (an install predating the listener vars would otherwise publish a port that refuses every connection), and [`deploy/desktop/wardyn.env.example`](../deploy/desktop/wardyn.env.example) ships it on too.
 - So on those two paths the pre-auth listener exists by default, bound to loopback via the compose host-port publish — see [SSH.md](SSH.md) and [`threatmodel/THREAT-MODEL.md`](../threatmodel/THREAT-MODEL.md) B9.
-- Registered-public-key auth only (no passwords), owner-or-admin authorization (`run.created_by` equals the key's principal, or the key was stamped `role=admin` and re-checked within `WARDYN_SSH_ROLE_TTL`); see [`docs/SSH.md`](SSH.md) Bounds.
+- Registered-public-key auth only on the TCP listener (no passwords); `GET /runs/{id}/ssh` accepts a single-use ticket when `WARDYN_SSH_TICKETS` is on. Owner-or-admin authorization (`run.created_by` equals the key's principal, or the key was stamped `role=admin` and re-checked within `WARDYN_SSH_ROLE_TTL`); see [`docs/SSH.md`](SSH.md) Bounds.
 
 ### `WARDYN_SSH_ADVERTISE`
 
@@ -1914,7 +2158,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_SSH_MAX_SESSIONS_PER_RUN`
 
 - The per-run cap on `session` and `direct-tcpip` channels together (flag `-ssh-max-sessions-per-run`).
-- The ceiling of 64 is the gateway's connection cap. `wardyn-sync` has its own fixed cap of `2` ([SSH.md](SSH.md)).
+- At most 64; the default is 8 (4 before 0.10.4). `wardyn-sync` has its own fixed cap of `2` ([SSH.md](SSH.md)).
 
 ### `WARDYN_SSH_CHANNELS`
 
@@ -1928,9 +2172,24 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - `/healthz` lists the served kinds as `ssh.channels`, and `wardyn run ssh`, `exec`, `forward` and `editor`, and `wardyn sync`, stop with one line before they dial when they need a kind that is off. `editor` needs all four.
 - See [SSH.md](SSH.md).
 
+### `WARDYN_SSH_TICKETS`
+
+- Off by default (flag `-ssh-tickets`). On, a person can reach a run over SSH with no registered key: `wardyn run ssh`, `exec`, `forward` and `editor` and `wardyn sync` mint a single-use ticket that lives 30 s at `POST /runs/{id}/attach/ticket`, and `GET /runs/{id}/ssh` carries the SSH connection over a WebSocket. `--key` on each keeps the registered key.
+- The TCP listener stays public key only.
+- A ticket opens only the channel kinds its purpose names: `ssh-shell` a terminal, `ssh-exec` one command, `ssh-forward` the ports it was minted for, `ssh-editor` a terminal, commands, file transfer and port forwarding, `ssh-sync` the `wardyn sync` subsystem, and `ssh-sync-git` that subsystem and commands.
+- `WARDYN_SSH_CHANNELS` and the run's `data_out` rule apply to a ticket connection as they do to a key's.
+- A ticket connection is re-checked at keepalive cadence. It closes when the sign-in that minted it ends, when the governance profile the run was launched under later denies interactive sessions (`deny_interactive`), or when the check cannot be made. A connection opened with a registered key stays open.
+- It needs the SSH gateway on (`WARDYN_SSH_LISTEN`); boot refuses it without.
+- With it on, SSH is reachable wherever the HTTPS API is, whatever guards `WARDYN_SSH_LISTEN`.
+- Turn it on only after every replica runs this release.
+- A ticket for SSH asks the `ssh_key` capability, as adding a key does: a person denied `ssh_key` gets `403` `capability_feature` and no ticket.
+- Behind a reverse proxy, set `WARDYN_TRUSTED_PROXIES`; without it the door's per-source handshake bound (16 at once) counts the proxy as one source for every ticket user.
+- See [SSH over an attach ticket](sdk.md#ssh-over-an-attach-ticket) and [SSH tickets](SSH.md#ssh-tickets).
+
 ### `WARDYN_SYNC_DENY`
 
 - Gitignore-syntax patterns, e.g. `.env*,*.pem`, served as `sync.deny` on `GET /runs/{id}`. No ignore file can re-include one.
+- `wardyn sync --git` sends whole commits. With these patterns set, it reads the bundle in a repository of its own. It checks every path any commit adds (even one later removed or renamed) and the tip's tree; with none set it skips this. A match refuses the send and names the path and pattern.
 - Boot refuses over 64 patterns, one over 256 bytes, or a control character. See [SSH.md](SSH.md#sync-a-directory-wardyn-sync).
 
 ### `WARDYN_LOCAL_FOLDER_SEED_WAIT`
@@ -1957,6 +2216,17 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - With no cap set, an omitted TTL means the token never expires.
 - Applies to tokens minted after it is set and never shortens an existing one; `0` or unset means no cap.
 - An expired token is refused with the same `401` as a revoked one — see [OPERATIONS.md](OPERATIONS.md), "Per-user API tokens: stop sharing the admin token".
+- A service identity's tokens take `WARDYN_SERVICE_TOKEN_MAX_TTL` in its place when that is set.
+
+### `WARDYN_SERVICE_TOKEN_MAX_TTL`
+
+- Longest lifetime a newly minted service identity token may have (flag `-service-token-max-ttl`), for both kinds its sponsor mints at `POST /me/service-identities/{name}/tokens`.
+- Unset or `0` (the default) keeps the rule a service token has always had: 90 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- Set, it caps those tokens in place of `WARDYN_API_TOKEN_MAX_TTL`, so it may be longer than the personal cap.
+- A mint with no `ttl_seconds` gets it, one that asks for more is clamped to it and the `service_identity.token.create` row records the clamp.
+- Boot refuses a negative value or one above `2160h` (90 days), the most a service token can live.
+- A service token is a bearer, bound to no workload or network: a longer lifetime than your people's tokens is a deliberate widening.
+- A person's tokens, inbound ones included, and tokens exchanged under an inbound trust do not read it. It never changes a token already minted.
 
 ### `WARDYN_CLI_SIGN_IN`
 
@@ -2176,12 +2446,29 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - **The re-originating proxy needs this too:** the Phase B AWS-SSO MITM lane (`WARDYN_AWS_SSO_PROXY_INJECT`, above) terminates and re-originates `portal.sso.<region>` on that SAME sidecar forwarding transport.
 - So behind a TLS-intercepting corporate proxy this var is what lets the re-origination trust it.
 - Unset, the re-origination fails `x509: certificate signed by unknown authority`, filed as the same bare `builtin:dial-failed` as any other dial failure.
-- Installing a CA is one action PER TOOLCHAIN, so dispatch sets five vars.
+- Installing a CA is one action PER TOOLCHAIN, so dispatch sets six vars.
 - Grep for whichever yours reads: `NODE_EXTRA_CA_CERTS` (Node — ADDS to its bundled roots, so it gets the bare CA)
-- Plus `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` / `AWS_CA_BUNDLE` (OpenSSL-Python, `requests`, curl, AWS CLI v2 — each REPLACES its trust store, so all four get the combined bundle
+- Plus `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` / `AWS_CA_BUNDLE` / `GIT_SSL_CAINFO` (OpenSSL-Python, `requests`, curl, AWS CLI v2, git — each REPLACES its trust store, so all five get the combined bundle
 - AWS CLI v2 needs its own because it ships its own Python and CA store and reads none of the other four).
-- **Java is reached by none of them**: the JVM's `cacerts` keystore sits behind no environment variable, so a Java toolchain in a custom image needs its own build-time `keytool -importcert` step.
-- Wardyn does not do it for you (same for Deno's `DENO_CERT`).
+- **Java gets a trust store, not a variable**: the JVM's default trust sits behind no environment variable.
+- Where the image has a `keytool` (every JDK and JRE ships one), the sandbox writes `/tmp/wardyn-java/truststore.p12` as the sandbox user.
+- It is PKCS12 with no password, and holds the JDK's own default trust (`jssecacerts` if the image has one, else `cacerts`) plus every certificate in `mitm-ca.pem` (this run's CA, `WARDYN_TRUSTED_CA_FILE` and a runner's own bundle).
+- It holds trusted certificates only: a JDK store with a key entry gets no Wardyn store.
+- `agent-run`, `wardyn exec` and SSH commands and attach shells then add `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12` to `JAVA_TOOL_OPTIONS`, after any value the image or the run set; a JVM prints `Picked up JAVA_TOOL_OPTIONS` on stderr.
+- To turn this off for the whole deployment, set `WARDYN_SANDBOX_JAVA_TRUST=false` on the server: no sandbox builds a store and `JAVA_TOOL_OPTIONS` is left as the image and the run set it, on every substrate.
+- The setting is read when a run starts; runs already started, moved or revived keep the value they started with.
+- To use your own trust store, name it anywhere: on the `java` command line, or as any `-Djavax.net.ssl.trustStore...` option in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.
+- Wardyn then adds nothing, so import `/tmp/wardyn/mitm-ca.pem` into your store yourself.
+- The store needs a keytool that writes a password-less PKCS12 and reads the JDK's store: JDK 8u342 or later, 11.0.12 or later, or 17, 21 or 25. These are the oldest updates each release is tested on.
+- An older JDK whose keytool cannot gets no store and a one-line notice; its JVMs trust only their own roots, as before.
+- A run on an exec-less runtime (krun) builds the store inline: its `agent-run` builds it, as the task's own user and within the same bounds, before the task starts.
+- The build has up to 15 seconds per keytool step.
+- A command that starts while it runs waits for it up to 15 seconds, then runs without the Java store and says so on stderr.
+- A launcher of your own that replaces `agent-run` without sourcing `agent-run-lib.sh` gets the file but not the variable; add the lines `ExecJavaTrust` in [`internal/runner/sandbox.go`](../internal/runner/sandbox.go) holds.
+- On a laptop runner whose own bundle rides only the mounted file (over 64 KiB with the organisation's), the Java store lacks that bundle.
+- A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` (a vendored `certifi`, a client that sets its own bundle) trusts only what that bundle holds, and the run's CA is not in it.
+- For such a library, point it at `/tmp/wardyn/ca-bundle.pem` (the system roots plus the CA), or add `/tmp/wardyn/mitm-ca.pem` to the bundle it uses.
+- Deno's `DENO_CERT` is not set for you.
 - Per-toolchain table: [deploy/images/README.md](../deploy/images/README.md).
 - **Named ceiling**: on a BYOI base image missing every system CA-bundle path, OpenSSL-shaped clients (curl, Python, Ruby) inside the sandbox lose public trust entirely once this is set — see [docs/ENVBUILD.md](ENVBUILD.md#base-image-trust-byoi) and [docs/adoption/corp-image-authoring.md](adoption/corp-image-authoring.md).
 - Not a `SiteConfig` field: posture is operator-set at process boot, never a live API write, never agent-reachable.
@@ -2245,6 +2532,34 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - That value is a chart-render-time default, not a boot-time guarantee; `daemonProxySecretMode` still independently refuses only a group- or world-**writable** file regardless of what `defaultMode` renders.
 - A Kubernetes Secret volume is always root-owned, never wardynd's own uid, so the other-readable refusal above never fires on it either.
 - `0440`, `0400` and even a wider `0644`/`0444` all boot — only a writable `defaultMode` (e.g. `0660`) is caught.
+
+### `WARDYN_DAEMON_PROXY_ALWAYS`
+
+- Host names whose **service grant token request** and **issuer portal discovery and key fetches** always go to the daemon proxy, past `WARDYN_DAEMON_NO_PROXY` and `NO_PROXY` (flag `-daemon-proxy-always`; `serviceGrantTransport`, [`cmd/wardynd/daemon_proxy.go`](../cmd/wardynd/daemon_proxy.go); `newPortalProxyClient`, [`internal/auth/oidc/portal_fetch_proxy.go`](../internal/auth/oidc/portal_fetch_proxy.go)). List the token URL's host as well when it differs from the issuer's.
+- Only those calls, each on its own transport. A portal fetch counts only for a registration with no internal issuer address; one with an internal issuer address stays direct. Every other call routes as it did without the list, and a portal fetch for a host not on the list stays direct.
+- For a proxied portal fetch, wardynd resolves the issuer host itself, refuses a private, loopback, link-local or metadata answer, and asks the proxy to connect to the address it checked, never to the name.
+- A proxied portal fetch checks the issuer's certificate through the tunnel against `WARDYN_PORTAL_PROXIED_ISSUER_CA_FILE` only, so the proxy must pass that host's TLS through uninspected and allow a CONNECT to an address. A name wardynd cannot resolve is an outage.
+- The proxy is `WARDYN_DAEMON_PROXY_URL` or `_SECRET`, else `HTTPS_PROXY`.
+- Match: the exact host, case-insensitive; a trailing dot and a port are ignored.
+- A non-ASCII token address matches in its IDNA-ASCII form, so list `xn--` names.
+- Subdomains are **not** included: `login.corp.example` never covers `x.login.corp.example` or `corp.example`.
+- `WARDYN_DAEMON_NO_PROXY` matches as `x/net/http/httpproxy` does: `corp.example` covers it and its subdomains, `.corp.example` or `*.corp.example` only the subdomains, `*` all.
+- Boot refuses an entry that is an IP address, a numeric name such as `127.1`, `localhost`, or not a host name.
+- Boot refuses a host wardynd always reaches directly: the Kubernetes API, the AWS SSO override, the internal issuer, a portal internal issuer host, a link-local endpoint. It is compared in its IDNA-ASCII form, so a Unicode spelling of either side matches; one that does not convert refuses boot.
+- A refusal names the variable and the entry's position, never its text.
+- Boot also refuses with no proxy, or an `HTTPS_PROXY` that is not usable, or a proxy port outside 1 to 65535, so a listed host is never sent direct.
+- Every mode that installs the daemon transport refuses too, key rotation, rewrap and recovery rehearsal included, as for a malformed `WARDYN_DAEMON_PROXY_URL`.
+
+### `WARDYN_PORTAL_PROXIED_ISSUER_CA_FILE`
+
+- A PEM file of the root certificates that sign the certificates of the issuer hosts `WARDYN_DAEMON_PROXY_ALWAYS` lists, read at boot into a fresh pool (flag `-portal-proxied-issuer-ca-file`; `portalProxiedIssuerRoots`, [`cmd/wardynd/boot_portal.go`](../cmd/wardynd/boot_portal.go)). It is the only trust a proxied issuer portal's discovery and key fetches use.
+- It never uses the system roots or `WARDYN_TRUSTED_CA_FILE`, so a certificate authority the image or the operator added for a TLS-inspecting proxy cannot stand in for the issuer.
+- One pool for the whole installation. Every root in this file is trusted for every listed issuer host, so if two issuers use different private authorities, either authority can vouch for either host. Include only roots you trust for all of them.
+- Boot refuses an unreadable file, an empty one, one with no certificate, and one holding a certificate whose public key is also in a certificate in `WARDYN_TRUSTED_CA_FILE`.
+- That check refuses a shared public key only. An inspection intermediate in `WARDYN_TRUSTED_CA_FILE`, signed by a root in this file, passes, and the pool then accepts what it issues.
+- The key is compared as encoded, algorithm identifier included, so one RSA key under `rsaEncryption` and again under `RSASSA-PSS` is not matched.
+- Name the provider's own roots, never the proxy's inspection CA; include every root your provider publishes for the issuer host.
+- Unset while `WARDYN_DAEMON_PROXY_ALWAYS` is set: boot logs a warning, and each registration without an internal issuer address whose issuer host is listed is refused at its exchanges, with `no proxied issuer roots` in the log.
 
 ### `WARDYN_DEMO_VIDEO_BASE_URL`
 
@@ -2323,35 +2638,138 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Each audit row becomes one OTLP/HTTP JSON log record, POSTed in batches to `<endpoint>/v1/logs` (the path is added unless `endpoint` already ends in it). Stdlib only, no SDK.
 - Best-effort, like the webhook sink: a full queue or a batch that fails every retry is shed and counted in `wardyn_audit_sink_drops_total{sink="otlp"}`. It is not lossless; use the acknowledged webhook for that.
 - Spans are off unless `traces` is `true`; see [monitoring](operations/monitoring.md#opentelemetry-logs).
+- With `traces` on, `features.run_tracing` gives each run its own trace; see [monitoring](operations/monitoring.md#run-tracing).
 
 | Field | Default | Notes |
 |---|---|---|
 | `endpoint` | (required) | collector base URL, `http://` or `https://`. Credentials in the URL are sent in clear over http; use https |
 | `bearer_token` | (unset) | sent as `Authorization: Bearer`; requires an `https://` endpoint, boot fails otherwise |
 | `headers` | (unset) | extra request headers, for example a tenant id; sent as written, so a secret in one travels in cleartext over `http://`. `Authorization`, `Content-Type`, `Content-Length` and `Host` are refused |
+| `service_name` | `wardynd` | the resource's `service.name` on every log and span request: up to 256 bytes of UTF-8, no control characters. Collectors route and sample by it, so give each deployment its own. `otlp_metrics` keeps `wardynd` |
+| `resource_attributes` | (unset) | extra resource attributes, string to string, for example `{"deployment.environment.name": "staging"}`. Up to 32; the rules for a key and a value are below the tables. They are sent in clear: put no secret in one |
 | `batch_size` | `100` | records per POST |
 | `traces` | `false` | also POST one span per run-scoped row to `<endpoint>/v1/traces`, and add the span's `traceId` and `spanId` to the row's log record |
+| `sandbox_traces` | `false` | needs `traces`. A traced run may post its own spans to its proxy (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) while its `data_out` is `allowed`. wardynd checks each export and posts its own re-encoding to `<endpoint>/v1/traces` with this sink's `bearer_token` and `headers`. See [monitoring](operations/monitoring.md#run-tracing) |
 | `flush_interval`, `buffer_size`, `max_retries`, `retry_base_delay`, `timeout` | as `webhook` | same meaning and limits, including the `15s` timeout cap |
 
 | Record part | Value |
 |---|---|
-| Resource | `service.name=wardynd`; `service.instance.id` is `WARDYN_AUDIT_SOURCE` when set |
+| Resource | `service.name` from `service_name` (default `wardynd`); `service.instance.id` from `WARDYN_AUDIT_SOURCE` when set; then each `resource_attributes` entry, sorted by key. The scope is always `wardynd`. Logs and spans carry the same resource; `redact` does not apply to it |
 | Body | the audit `action` |
 | Severity | `success` is INFO, `denied` is WARN, `failure` is ERROR |
-| Attributes | `wardyn.run_id` (run-scoped rows), `wardyn.actor`, `wardyn.target` (when set), `wardyn.outcome`, `wardyn.correlation_id` (when the row's `data` carries one, at most 128 characters) |
+| Attributes | `wardyn.run_id` (run-scoped rows), `wardyn.actor`, `wardyn.target` (when set), `wardyn.outcome`, `wardyn.correlation_id` (when the row's `data` carries one, at most 128 characters), `wardyn.runner_label.<key>` (each of the row's `runner_labels`: the run's runner's operator labels) |
 
-- Nothing else from the row is sent: not `data`, `source_ip`, the hashes or the row id. The webhook sink's payload is the ceiling.
+- Nothing else from the row is sent: not the rest of `data`, `source_ip`, the hashes or the row id. The webhook sink's payload is the ceiling.
+- A traced run's rows carry `trace_id` on their way to every sink, and its spans add the attributes in [monitoring](operations/monitoring.md#call-spans).
+- A `resource_attributes` key is letters, digits, `_` and `-` in `.`-separated segments, starting with a letter, up to 128 bytes. A value is 1 to 256 bytes of UTF-8 with no control characters.
+- `service.name` (use `service_name`), `service.instance.id` (set by `WARDYN_AUDIT_SOURCE`) and keys starting with `wardyn.` are refused, in any case.
+- Invalid UTF-8 or an unpaired `\u` surrogate escape in `service_name`, a key or a value fails boot; it is never replaced. A value that is not a string fails boot. `service_name` and `resource_attributes` match without case, and a repeat of either fails boot. Attribute keys are case-sensitive: `a` and `A` are distinct, and a repeated `a` fails boot.
+- These two fields play the part of `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`. wardynd does not read those variables, so a value a platform puts in the pod's environment does not change what the sink sends.
+- A traced run's own spans relayed through Wardyn (`sandbox_traces`) keep the app's resource; see [monitoring](operations/monitoring.md#resource-trace-ids-and-samplers).
 
 #### OpenTelemetry metrics (`otlp_metrics`)
 
 - Not an audit sink: it sends no audit row. Each wardynd replica POSTs its `/metrics` series as OTLP/HTTP JSON to `<endpoint>/v1/metrics`; see [monitoring](operations/monitoring.md#opentelemetry-metrics).
 - The block is independent of `otlp`: set either one, or both with different endpoints.
+- Its resource keeps `service.name=wardynd`: the `otlp` sink's `service_name` and `resource_attributes` do not apply to it.
 
 | Field | Default | Notes |
 |---|---|---|
 | `endpoint` | (required) | collector base URL, `http://` or `https://`; `/v1/metrics` is added to its path |
 | `bearer_token`, `headers`, `timeout` | as `otlp` | same meaning and limits |
 | `interval` | `60s` | how often the series are pushed; at least `1s` |
+
+#### Export redaction (`redact`)
+
+- Each audit sink block (`syslog`, `webhook`, `file`, `otlp`) takes an optional `redact` block, `{"drop": [...], "hash": [...]}`. It changes only what that sink sends. The database copy, the hash chain and the other sinks keep every field.
+- `otlp_metrics` takes none, and boot refuses one.
+- An entry is a field class or a selector:
+  - `path` (request paths and path lists);
+  - `requester` (every person or principal a row names: a human or service actor, `run_owner`, `subject`, `sponsor`, the person a row targets, and the other person fields, at any depth);
+  - `tool_arguments` (`argv`, `command`, MCP `arguments`, and the digests of a command or call);
+  - `hostname` (`host`, host lists and URLs, and the `target` of egress, scan and DNS rows);
+  - `client_address` (`source_ip` and client address fields);
+  - `actor`, `target`, `source_ip`, or `data.<key>[.<key>...]`.
+- The exact keys are in [AUDIT-ACTIONS.md](AUDIT-ACTIONS.md#redacted-exports).
+- `drop` removes the value. `hash` replaces it with the lowercase hex HMAC-SHA256 under `redact_key.secret`. Anyone who holds the key can test a guess, and nobody else can.
+- Where both reach a field, `drop` wins.
+- `id`, `time`, `run_id`, `actor_type`, `action`, `outcome`, `prev_hash`, `row_hash` and `seq` cannot be redacted.
+- A JSON sink's row that a rule changed carries `data.redacted_fields`. Compare its `row_hash` with Wardyn's copy; do not recompute it.
+
+```json
+{
+  "redact_key": {"id": "2026-12", "secret": "<at least 32 bytes>"},
+  "webhook": {"url": "https://siem.eu.example.com/ingest", "bearer_token": "...",
+              "redact": {"drop": ["tool_arguments", "path"], "hash": ["requester", "hostname"]}},
+  "file":    {"path": "/var/log/wardyn/audit.log", "redact": {"drop": ["data.correlation_id"]}},
+  "otlp":    {"endpoint": "https://otel.example.com:4318"}
+}
+```
+
+- The `redact_key` has an `id` of 1 to 32 characters of `A-Z`, `a-z`, `0-9`, `.`, `_` or `-`, and a `secret` of at least 32 bytes, used as raw bytes.
+- Deliver the config through `WARDYN_AUDIT_SINKS_FILE`.
+- Under `WARDYN_AUDIT_SEAL`, a sealed field is ciphertext before any sink sees it, so its digest differs on every row.
+- Boot refuses an unknown class or selector, a protected field, a duplicate, an empty block, or a `hash` rule with no key.
+- **OTLP:**
+  - The `otlp` sink sends no `data` and no hashes. Its rules change the `wardyn.actor`, `wardyn.target`, `wardyn.correlation_id` and `wardyn.runner_label.*` attributes, and the trace id derived from the correlation id.
+  - Redacting `data.correlation_id` stops a W3C `traceparent` from joining the caller's trace on that sink.
+- **Collector match:** a string value hashed under the same key bytes gives the same digest as the OpenTelemetry Collector `redaction` processor with `hash_function: hmac-sha256` and that `hmac_key`.
+  - Arrays are hashed here one element at a time, and numbers through their JSON text.
+  - A Collector rule over a different projection of the same value can give a different digest.
+- Each replica records `audit.sink_redaction.set` at start and reports `wardyn_audit_sink_redaction_config{sink,digest}`; see [monitoring](operations/monitoring.md).
+
+##### Rollout, rotation and rollback
+
+The rule: a restricted destination must never receive a row from a sender that is not running its rules.
+
+- `WARDYN_AUDIT_SINKS` is read once per replica at boot.
+- During a rolling change, old and new replicas send at once.
+- The acknowledged loop runs on whichever replica leads, and resends its backlog from the checkpoint.
+
+To turn rules on, or change them, for a destination that already receives rows:
+
+1. Pause the destination's ingest from Wardyn, at the destination: revoke or rotate its token, or block the source.
+   - The acknowledged webhook then gets a terminal 4xx and halts at its checkpoint, losing nothing.
+   - The best-effort webhook and `otlp` shed and count in `wardyn_audit_sink_drops_total`.
+   - `syslog`: stop the receiver or block the port.
+   - `file`: this does not pause it. Use "A restricted file destination" below.
+2. Put the new config on every replica, and restart every replica.
+3. Check that `count by (sink, digest) (wardyn_audit_sink_redaction_config)` shows one digest per sink, with a count equal to your replica count. Then check one exported row at a staging copy of the destination.
+4. Restore ingest. The acknowledged loop resends its backlog from the checkpoint. It reads the stored rows and redacts each batch as it sends, so the backlog goes out under the new rules.
+
+##### A restricted file destination
+
+Use this when a shipper or tailer carries the `file` sink's output to a restricted consumer. Moving the active file aside is not a pause. The sink keeps its open descriptor and rotates by renaming to `<path>.1`, `.2` and so on, so a tailer can follow the old inode or read the rotation set.
+
+1. Stop or isolate every reader of that path on every replica: the shipper, tailer or collector agent. Quarantine or clear a shipper's unsent spool before it reconnects.
+2. Stop every wardynd that writes the path under the old rules. A writer holds its descriptor until it exits.
+3. Quarantine the clear files. Move the active file and every rotated file (`<path>.1` to `<path>.<keep>`) out of every reader's inputs, and delete the reader's saved offsets or registry entries for those files.
+4. Start the redacting replicas with a new `file.path` that no reader has seen, and run the gauge check from step 3 above.
+5. Inspect the new file's first rows. Then point the readers at the new path and start them.
+
+To roll back such a destination:
+
+- Remove its entire file sink block from every replica's config before any older wardynd starts.
+- Then apply steps 1 to 3 to the files the redacting replicas wrote, if the older consumer must not read them.
+
+Acceptance check, to run once per site before relying on it:
+
+1. Set up a tailer following the path, with at least one rotated file present, then run steps 1 to 5.
+2. After step 5, cause one known row that a rule matches. For example, edit a test run's egress as a known person when `requester` is hashed or dropped.
+3. It passes when all of these hold:
+   - that row reaches the consumer with the person's clear value absent (dropped, or the expected digest);
+   - its `data.redacted_fields` names that field;
+   - no clear active or rotated file, and no unsent pre-cutover spool, remains in the readers' inputs.
+4. Rows that no rule touches carry no `redacted_fields`, so the check is never "every row has a marker".
+
+Other changes:
+
+- **Rotating `redact_key`:** run the same four steps, or the five above for a file destination. During them nothing reaches the destination, so no consumer sees digests from two keys mixed.
+- **Adding a new restricted destination:** give it a new sink config with its rules from the first boot. Stop every replica that does not have that config before the destination's ingest opens.
+- **Rolling back to a release without `redact`:**
+  - An older wardynd refuses `redact` and `redact_key` and cannot redact.
+  - Before any older replica starts, remove the whole sink block of every destination that needs redaction from the config every replica will read, or pause that destination's ingest as in step 1. Removing only `redact` makes the older replica send clear rows there.
+  - The acknowledged checkpoint is kept when the block is removed. Re-upgrading resends from it under the rules then configured.
 
 #### Acknowledged delivery (`delivery: acknowledged`)
 
@@ -2414,7 +2832,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_PROXY_LIVE_DENY_DIR` | path | (unset) | Set by wardynd or a runner on a Kubernetes proxy pod, never by an operator. The proxy keeps live edit denies in `live-denies.json` here, reapplies them at start and takes new ones on `narrow.sock`. An invalid list stops the proxy. |
 | `WARDYN_GIT_BROKER_ENFORCE_BRANCH_NS` | enum, optionally scoped | (unset = **App on, PAT off**) | push branch-namespace confinement on BOTH brokered git lanes: a `git-receive-pack` may update only refs under `refs/heads/wardyn/<run-id>/` (403 otherwise). A bare value sets the App lane only; mixed or unrecognized values fail CLOSED. [Details](#wardyn_git_broker_enforce_branch_ns) |
 | `WARDYN_CREDENTIAL_REAUTH_TIMEOUT` | duration | `600s` | how long the proxy **HOLDS** a request while the credential's owner signs in again, instead of failing it. Clamped to `[10s, 1800s]`; unparseable or non-positive values keep the default. [Details](#wardyn_credential_reauth_timeout) |
-| `WARDYN_GIT_APPROVAL_TIMEOUT` | duration | `120s` | how long the proxy's git broker waits on a `wait_for_review` git-mint approval before failing; an unparseable or non-positive value keeps the default. Set it on wardynd: both container runners forward it to every proxy sidecar. |
+| `WARDYN_GIT_APPROVAL_TIMEOUT` | duration | `120s` | how long the proxy's git broker waits per request, queued behind another or for a `wait_for_review` approval, before failing; an unparseable or non-positive value keeps the default. Set it on wardynd: both container runners forward it to every proxy sidecar. |
 | `WARDYN_PROXY_STALE_CREDENTIAL_MAX` | duration | `15m` | how long past its lease the proxy adds an injected credential's last good value while wardynd does not answer; never past the credential's own expiry. `0` adds none; longer or invalid keeps `15m`. Forwarded to every proxy sidecar. |
 
 ### `WARDYN_PROXY_CONFIG_STDIN`
@@ -2504,8 +2922,10 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_GROUNDTRUTH_BUFFER` | int | `4096` | event buffer before backpressure drops (flag `-buffer`) |
 | `WARDYN_GROUNDTRUTH_BLIND_RUNS` | CSV | (unset) | run ids the host sensor is blind to, CC3/Kata (flag `-blind-runs`) |
 | `WARDYN_GROUNDTRUTH_FORWARD_UNMAPPED_HOST_EVENTS` | bool | `false` | opt-in: forward kernel exec/connect/write events the host sensor could not correlate to a Wardyn-managed run (other containers, the bare host) to the audit sink/SIEM. OFF by default so the undeletable audit log stays sandbox-scoped (flag `-forward-unmapped-host-events`) |
-| `WARDYN_GROUNDTRUTH_SOURCE` | string | `docker` | where container→run correlation comes from: `docker` (the Compose sidecar) or `k8s` (a Kubernetes DaemonSet: each event names its own pod, and docker is never touched). Any other value refuses start (flag `-source`) |
+| `WARDYN_GROUNDTRUTH_SOURCE` | string | `docker` | where container→run correlation comes from: `docker` (the Compose sidecar), `k8s` (a Kubernetes DaemonSet: each event names its pod) or `guest` (inside a Linux VM guest). Any other value refuses start (flag `-source`) |
 | `WARDYN_GROUNDTRUTH_K8S_NAMESPACES` | CSV | (unset) | `k8s` source only: the namespaces Wardyn runs agent pods in; events from any other namespace stay unmapped. Required with `WARDYN_GROUNDTRUTH_SOURCE=k8s`: unset or empty refuses start (flag `-k8s-namespaces`) |
+| `WARDYN_GROUNDTRUTH_GUEST_ENDPOINT` | URL | (unset) | `guest` source only: the run proxy's route, `http://<host>:<port>/wardyn/v1/guest-sensor`, with no user info, query or fragment. Required with `WARDYN_GROUNDTRUTH_SOURCE=guest`: anything else refuses start (flag `-guest-endpoint`) |
+| `WARDYN_GROUNDTRUTH_GUEST_READY_FILE` | path | (unset) | `guest` source only: a file written once, mode `0600`, after the control plane answers 2xx to a batch holding the start probe (flag `-guest-ready-file`) |
 | `WARDYN_NODE_NAME` | string | (unset) | `k8s` source only: this sensor's node (downward API `spec.nodeName`), carried on the heartbeat and on events whose export line has no `node_name` (flag `-node-name`) |
 
 ### `WARDYN_CONTROL_PLANE_CA_FILE`
@@ -2519,21 +2939,23 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 | Variable | Type | Default | Notes |
 |---|---|---|---|
-| `WARDYN_URL` | string | `http://localhost:8080` | control plane URL the CLI dials, from OUTSIDE the daemon (flag `-url`); a permanent CLI-side alias, not a stale duplicate. [Details](#wardyn_url) |
+| `WARDYN_URL` | string | `http://localhost:8080` | control plane URL the CLI dials, from OUTSIDE the daemon (flag `--url`); a permanent CLI-side alias, not a stale duplicate. [Details](#wardyn_url) |
 | `WARDYN_ADMIN_TOKEN` 🔒 | string | (unset) | admin bearer for CLI calls |
 | `WARDYN_TOKEN` 🔒 | string | (unset) | fallback source for the CLI's admin bearer ([`cmd/wardyn/main.go`](../cmd/wardyn/main.go)) — read by the CLI and by `wardyn-runnerd setup --claim` (your own personal API token), never by `wardynd` |
+| `WARDYN_ASSISTANT_TOKEN` 🔒 | string | (unset) | the `assistant` token `wardyn assistant tools` and `call` send when `--token` is not given ([`cmd/wardyn/assistant.go`](../cmd/wardyn/assistant.go)); never your sign-in or an admin token, and never read by `wardynd`. [The assistant](ASSISTANT.md#your-own-agent) |
 | `WARDYN_CLI_ALLOW_PLAINTEXT` | bool | `false` | silence the warning the CLI prints when the admin token would travel in cleartext (`http://` to a non-loopback wardynd). Advisory only — the call is never refused; set it when TLS terminates in front of the control plane |
 
 ### `wardyn doctor`
 
-- Read-only checks of how the CLI reaches the organisation, one line per stage. They cover the URL (`--url`, `WARDYN_URL`, the profile) and its source, DNS and the proxy route (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`). They also cover the TLS issuer and trust store, `/healthz` and `/api/v1/me`.
-- It never prints a token or a proxy credential, writes nothing and exits 1 when a stage fails; `--json` gives the stages as data.
+- Checks of how the CLI reaches the organisation, one line per stage. They cover the URL (`--url`, `WARDYN_URL`, the profile) and its source, DNS and the proxy route (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`). They also cover the TLS issuer and trust store, `/healthz` and `/api/v1/me`.
+- It never prints a token or a proxy credential and changes no setting. Like every command that calls the server, it renews a saved sign-in whose access token is spent, and stores the renewal, or the server's refusal of it, with that sign-in.
+- It exits 1 when a stage fails; `--json` gives the stages as data.
 - It trusts what the CLI trusts: the system roots, and for the organisation's host the CAs `wardyn ca add` stored. It reads `WARDYN_TRUSTED_CA_FILE` only to say whether that bundle, which a runner trusts, would verify the server.
 - With a runner installed it appends that runner's stages ([details](runner-registration.md#check-a-runners-connection)). Its `runner-exits` stage fails when the organisation parked one of that runner's exit receipts ([runner-offline.md](runner-offline.md)).
 
 ### `WARDYN_URL`
 
-- Control plane URL the CLI dials, from OUTSIDE the daemon (flag `-url`).
+- Control plane URL the CLI dials, from OUTSIDE the daemon (flag `--url`).
 - **#203: a permanent CLI-side alias, not a stale duplicate** — `WARDYN_CONTROL_PLANE_URL` above is the canonical name for wardynd's own internal TLS listener address (what the daemon advertises to its OWN proxies).
 - `WARDYN_URL` is the separate, CLI-facing name for the address a human or script reaches the daemon's public API on.
 - The two can be, and usually are, different addresses (a CLI on a laptop talking to a control plane behind a load balancer, say)
@@ -2574,15 +2996,25 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_RUN_ID` | string | (unset) | this run's id, injected into sidecar/sandbox |
 | `WARDYN_REPO_URL` | string | (unset) | repo clone URL for the run |
 | `WARDYN_REPO_SLUG` | string | (unset) | repo slug for the run |
-| `WARDYN_REPOS` | string (JSON) | (unset) | multi-repo spec for the run |
+| `WARDYN_REPOS` | string (JSON) | (unset) | multi-repo spec for the run. `agent-run` writes each clone's outcome to `~/.wardyn/clones.json`, which wardynd reads once; `WARDYN_CLONE_STATE_FILE` moves that file for [`scripts/test-clone-state.sh`](../scripts/test-clone-state.sh) only |
 | `WARDYN_EPHEMERAL_DIRS` | string (CSV) | (unset) | scratch targets a workspace's ephemeral sources ask for: `agent-run` mkdirs them in the sandbox. No host path is involved — they die with the run |
+| `WARDYN_INPUTS_DIR` | string | (unset) | a run created with [run inputs](operations/run-inputs.md) gets the folder the server staged them in, in the run's memory volume, `/run/wardyn-inputs/<run id>`. Wardyn sets it; user env cannot |
 | `WARDYN_START_FOLDER` | string | (unset) | the run's `start_folder`: a folder inside one attachment, or `image_default` for the image's own directory. `agent-run` fails rather than start elsewhere |
 | `WARDYN_USER_DRIVE` | string (`<target>:ro\|rw`) | (unset) | the run's USER DRIVE, present ONLY when one is mounted: the in-container target and the mode. An ANNOUNCEMENT, never the mechanism: the mount is made by the runner (`applyUserDriveEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)). [Details](#wardyn_user_drive) |
 | `WARDYN_SSH_GRANTS` 🔒 | string (JSON) | (unset) | brokered SSH grants |
 | `WARDYN_MITM_CA_PEM` | string (PEM bundle) | (unset) | CA certificate(s) the sandbox trusts: the per-run TLS-MITM CA when active, with the operator's `WARDYN_TRUSTED_CA_FILE` bundle appended when configured (`runner.InstallSandboxTrustedCA`, [`internal/runner/trusted_ca.go`](../internal/runner/trusted_ca.go)). [Details](#wardyn_mitm_ca_pem) |
+| `WARDYN_MITM_CA_P12` | string (base64) | (unset) | the run's CA certificates as a password-less PKCS #12, public certificates only, for the JDK trust store ([details](#wardyn_mitm_ca_pem)). Also the store's bundle identity. Set by the runner or VM guest, never by an operator |
+| `WARDYN_MITM_CA_SHA256` | string (hex) | (unset) | the SHA-256 fingerprints of `WARDYN_MITM_CA_P12`'s certificates, space-separated. The Java trust-store builder declines a merged store lacking any of them. Set with `WARDYN_MITM_CA_P12`, never by an operator |
+| `WARDYN_KEYTOOL` | string (path) | (unset) | the `keytool` the Java trust-store builder runs on a macOS VM guest. Unset, it uses `$JAVA_HOME/bin/keytool`, else `keytool` on `PATH`. Set by the VM guest, never by an operator |
+| `WARDYN_JAVA_BOOT` | string (hex) | (unset) | the identity a VM guest gives its Java trust-store builder: a fresh random nonce at every guest Init, so a reused or forked disk never shares one. A container never has it. Set by the VM guest |
+| `WARDYN_JAVA_NOSTATE` | bool | (unset) | `1` when Wardyn shells must leave `/tmp/wardyn-java` alone (no Java trust store): Java trust is off, the run has no CA, or a mount or image volume there outlives a start. Set by the Docker runner |
+| `WARDYN_JAVA_VOLUME` | bool | (unset) | `1` when the pod mounts its own `emptyDir` at `/tmp/wardyn-java`, owned by the kubelet, so the trust-store shells accept a directory the sandbox user does not own. Set by the Kubernetes runner, never by an operator |
+| `WARDYN_JAVA_IDLE` | string | (unset) | which entrypoint builds this start's Java trust store: `script`, `agent-run` or `inline` (an exec-less runtime, where the task's own `agent-run` builds it first). Set by the runner, never by an operator |
+| `WARDYN_JAVA_BUILDER` | bool | (unset) | `1` inside an image's `agent-run --idle` or `--revive`, marking the process that builds the Java trust store. `agent-run-lib.sh` clears an inherited value. Set by the image's `agent-run`, never by an operator |
 | `WARDYN_TASK_MODE` | string | (unset) | run task mode (e.g. exec) |
 | `WARDYN_INTERACTIVE_START` | string | (unset) | `agent` makes an INTERACTIVE run's attach shell open in the image's agent CLI in the prepared workspace; unset/`shell` is a bare shell. Only ever set for interactive runs. [Details](#wardyn_interactive_start) |
 | `WARDYN_INTERACTIVE_SEED` | string | (unset) | the run's optional boot seed, its `task`, exported verbatim for an interactive run only; fires once at sandbox boot. [Details](#wardyn_interactive_seed) |
+| `WARDYN_HELD_SEED` | string | (unset) | the boot seed in place of `WARDYN_INTERACTIVE_SEED` while [`WARDYN_START_AFTER_READBACK`](#wardyn_start_after_readback) is on; set by dispatch only. The image starts it once the server writes `~/.wardyn/seed-release`, after the proxy confirms its policy |
 | `WARDYN_APPLICATION_RUN` | bool | (unset) | `1` marks an interactive application run, set by dispatch only. A revive then starts the seed again |
 | `WARDYN_SERVICE` | bool | `0` | `1` marks a service run (Keep it running), else `0`; set by dispatch only (`serviceEnv`, [`internal/api/run_service.go`](../internal/api/run_service.go)). `agent-run` then supervises the command and writes its state to `~/.wardyn/service.json`, which wardynd reads; `WARDYN_SERVICE_STATE_FILE` moves that file for [`scripts/test-service-supervisor.sh`](../scripts/test-service-supervisor.sh) only. See [Services](SERVICES.md) |
 | `WARDYN_SERVICE_RESTART` | `on-failure` or `never` | (unset) | a service's restart rule, set with `WARDYN_SERVICE` |
@@ -2594,9 +3026,12 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_HARNESSES` | string | (unset) | the harnesses a run launched with the harness set carries, space-separated in set order (`applyHarnessSetEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)). Unset for a run launched without the set |
 | `WARDYN_START_HARNESS` | string | (unset) | the one harness of `WARDYN_HARNESSES` that starts with the run; empty when none does. Set together with `WARDYN_HARNESSES`. `agent-run --tasks` passes each agent its own `WARDYN_TASK_PREPPED` mark, touched once its prep is done |
 | `WARDYN_CODEX_BASE_URL` | string (URL) | (unset) | the base URL a `codex-cli` run's codex is pointed at: the brokered `<proxy>/wardyn/llm/openai` route plus the path the final upstream needs (`codexBaseURL`, [`internal/api/runs_dispatch_provider.go`](../internal/api/runs_dispatch_provider.go)). [Details](#wardyn_codex_base_url) |
-| `WARDYN_CODEX_MODEL` | string | (unset) | **Switched off in 0.8.6:** a provider write of the `azure_foundry` kind answers `400` "the azure_foundry kind is not available in this release", so no run sets this yet (`providerAzureLane.env`, [`internal/api/provider_azure.go`](../internal/api/provider_azure.go)). [Details](#wardyn_codex_model) |
+| `WARDYN_LLM_BASE_URL` | string (URL) | (unset) | the brokered model base of one family, for an app that brings its own SDK; use it unchanged. Unset with no model lane and on a subscription, Bedrock or Azure lane. [Details](CREDENTIALS.md#bring-your-own-app-not-a-harness) |
+| `WARDYN_CODEX_MODEL` | string | (unset) | the model a `codex-cli` run starts on, from the stored harness model: `local_model` always, `custom_endpoint` and `openai_api_key` when one is stored. `azure_foundry` is switched off: it answers `400` "the azure_foundry kind is not available in this release". [Details](#wardyn_codex_model) |
+| `WARDYN_HARNESS_RESUME_ID` | string | (unset) | the conversation id the macOS guest agent resumes with `claude --resume` or `codex exec resume`, as a lowercase UUID; anything else is ignored. No wardynd path sets it yet, and it is untried on a real Mac ([`macos_agentrun.go`](../internal/vm/guestagent/macos_agentrun.go)) |
 | `WARDYN_MCP_SERVERS_JSON` 🔒 | string (JSON) | (unset) | a `codex-cli` run's MCP servers as `{"<server key>":"<broker URL>"}`, set only when a server is on for Codex CLI; each URL carries Codex's own broker token, so it rides the secret env (`dispatchMCP`, [`internal/api/run_mcp.go`](../internal/api/run_mcp.go)). [Details](#wardyn_mcp_servers_json) |
-| `WARDYN_MCP_STDIO_TOML` | string (TOML) | (unset) | a `codex-cli` run's MCP servers that run in the sandbox, as the `[mcp_servers.<key>]` tables its agent-run adds to `config.toml`; set only when such a server is on for Codex CLI ([`WARDYN_MCP_LOCAL_SERVERS`](#wardyn_mcp_local_servers)). No credential, so plain env (`codexLocalTOML`, [`internal/api/run_mcp.go`](../internal/api/run_mcp.go)). [Details](#wardyn_mcp_stdio_toml) |
+| `WARDYN_MCP_STDIO_TOML` | string (TOML) | (unset) | The control plane no longer sets it: an MCP server that starts from a command is never in the agent's sandbox. [Details](#wardyn_mcp_stdio_toml) |
+| `WARDYN_MCP_LAUNCH_JSON` | string (JSON) | (unset) | Only in an MCP server's own sandbox, never the agent's: the server's launch command and arguments. It is the one name beside the proxy and CA variables that such a sandbox's platform env may carry (`MCPSandboxSpec.Validate`, [`internal/runner/mcp_sandbox.go`](../internal/runner/mcp_sandbox.go)) |
 | `WARDYN_TOOL_APPROVALS` | string | (unset) | `hold` routes an AUTONOMOUS (non-interactive) Claude Code run's own tool calls to a Wardyn approval instead of running unsupervised; unset/`auto` is today's `--dangerously-skip-permissions` behavior. Never set for an interactive run or for codex-cli. [Details](#wardyn_tool_approvals) |
 | `WARDYN_HARNESS_SANDBOX` | string | (unset) | `read-only` / `workspace-write`: a background `codex-cli` run's `codex exec` runs in Codex's own sandbox in that mode, after a check that it starts; set from the run's `harness_inner_walls`, beside `/etc/codex/requirements.toml`. Unset is today's launch. |
 | `WARDYN_TOOLGATE_CREDENTIAL` | secret | (unset) | The started harness's approval credential (two or more harnesses), sent by `wardyn-toolgate` as a Bearer. Not container env: the file `/run/wardyn/secrets/wardyn-toolgate-<harness>` its launch reads; Docker 0400 agent uid, Kubernetes 0440 fsGroup 1000 from the run Secret. Never set by hand |
@@ -2608,9 +3043,10 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_PROBE_CONNECT_TIMEOUT` | int (seconds) | `5` | redirectProbeScript's curl `--connect-timeout` for both probe legs. Test-only knob so a test that deliberately stalls a probe (an accept-and-hold listener) can shrink it instead of waiting out the real 5s per curl — unset in production |
 | `WARDYN_PROBE_MAX_TIME` | int (seconds) | `15` | redirectProbeScript's curl `--max-time` for both probe legs. Test-only knob, same reason as `WARDYN_PROBE_CONNECT_TIMEOUT` above — unset in production |
 | `WARDYN_SCAN_ONLY` | bool | (unset) | scan-only run flag |
+| `WARDYN_ASSISTANT` | bool | (unset) | `1` marks the run of an assistant session, set by dispatch only, never on a workspace or source run (`applyDispatchModeEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)) |
 | `WARDYN_ARTIFACT_CONFIG_B64` 🔒 | base64 | (unset) | artifact config blob |
 | `WARDYN_CLAUDE_MANAGED_B64` 🔒 | base64 | (unset) | managed Claude credential blob |
-| `WARDYN_AWS_SSO_CONFIG_B64` | base64 | (unset) | captured AWS SSO session as a synthetic `~/.aws`, materialized by `agent-run`. With `WARDYN_AWS_SSO_PROXY_INJECT` on (the default) it is a placeholder in plain env with no token; secret (🔒) only when proxy-inject is off |
+| `WARDYN_AWS_SSO_CONFIG_B64` | base64 | (unset) | captured AWS SSO session as a synthetic `~/.aws`, materialized by `agent-run`. Always a placeholder in plain env with no token; the sign-in token stays at the proxy. The resident form that made it a secret was removed in 0.10.0 |
 | `WARDYN_AZURE_CLI_CONFIG_B64` | base64 | (unset) | an Azure CLI component's generated `~/.azure`, materialized by `agent-run`: the profile listing its subscriptions and a token cache whose access token is an inert placeholder. It carries no credential (`authorAzureCLI`, [`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)) |
 | `WARDYN_KUBECTL_CONFIG_B64` | base64 | (unset) | a kubectl component's generated `~/.kube/config`, materialized by `agent-run`: the API server, the run's own CA and an inert token. It carries no credential (`authorKubectlCLI`, [`internal/api/cli_kubectl.go`](../internal/api/cli_kubectl.go)) |
 | `WARDYN_AWS_SSO_ACCOUNT_ID` | string | (unset) | the AWS account a sign-in in the **container-login** sandbox may capture, seeded from the agent roster row's `sso_account_id`. Set together with the role below, or not at all. [Details](#wardyn_aws_sso_account_id) |
@@ -2661,14 +3097,14 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_CODEX_MODEL`
 
-- **Switched off in 0.8.6:** a provider write of the `azure_foundry` kind answers `400` "the azure_foundry kind is not available in this release"
-- So no run sets this yet; the rest of this row describes the design a later release turns on.
-- The deployment a `codex-cli` run on an `azure_foundry` provider is pinned to (`ProviderHarness.Model`; `providerAzureLane.env`, [`internal/api/provider_azure.go`](../internal/api/provider_azure.go)).
-- Set by dispatch for that provider only, beside `WARDYN_CODEX_BASE_URL` (the endpoint plus `/openai/v1`) and `CODEX_API_KEY=wardyn-proxy-injected`.
-- The codex image's `prepare_codex_config` ([`deploy/images/codex-cli/agent-run`](../deploy/images/codex-cli/agent-run)) writes it into `config.toml` as the one top-level `model`, replacing a person's own
-- And passes `-m <it>` to the boot-seeded `codex` and to `codex exec`, each only when the variable is non-empty
-- So every other codex run is unchanged.
-- A repo config or the interactive model picker can still ask for another model; the proxy's route gate then refuses that request.
+- The model a `codex-cli` run starts on, set by dispatch from the model stored on the provider's `codex-cli` harness entry (`applyProviderEnv`, [`internal/api/runs_dispatch_provider.go`](../internal/api/runs_dispatch_provider.go)).
+- A `local_model` provider: set to the harness entry's model. The proxy's local-model route gate also checks each request's model against that provider's allowlist.
+- A `custom_endpoint` or `openai_api_key` provider: set only when the admin stored a model on the entry. With none stored it is left unset and codex keeps its own default. It is a starting model, not a pin: this variable does not restrict a later request for another model.
+- The `azure_foundry` kind sets it from its deployment, beside `WARDYN_CODEX_BASE_URL` (the endpoint plus `/openai/v1`) and `CODEX_API_KEY=wardyn-proxy-injected` (`providerAzureLane.env`, [`internal/api/provider_azure.go`](../internal/api/provider_azure.go)). That kind is switched off in this release: a provider write of it answers `400` "the azure_foundry kind is not available in this release", so this case is dormant. The limit belongs to that kind alone.
+- Every other codex run, including a run no provider serves, has it unset.
+- The codex image's `prepare_codex_config` ([`deploy/images/codex-cli/agent-run`](../deploy/images/codex-cli/agent-run)) writes it into `config.toml` as the one top-level `model`, replacing a person's own.
+- And passes `-m <it>` to the boot-seeded `codex` and to `codex exec`, each only when the variable is non-empty.
+- A repo config or the interactive model picker can still ask for another model. Whether that request is refused depends on the provider's route rules: the local-model gate refuses a model off its allowlist.
 - No real credential is in the sandbox.
 
 ### `WARDYN_MCP_SERVERS_JSON`
@@ -2680,10 +3116,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_MCP_STDIO_TOML`
 
-- A `codex-cli` run's local MCP servers: one `[mcp_servers.<key>]` table each, with `command`, `args` and `env_vars`, rendered by dispatch (`codexLocalTOML`, [`internal/api/run_mcp.go`](../internal/api/run_mcp.go)).
-- `env_vars` names every variable of the sandbox's environment and the server's own, except the broker URLs.
-- Codex CLI starts a server with only a few variables of its own, and a local server runs with the agent's access.
-- `prepare_codex_config` ([`deploy/images/codex-cli/agent-run`](../deploy/images/codex-cli/agent-run)) appends the tables after the broker tables, replacing a table of the same key.
+- The control plane no longer sets it: an MCP server that starts from a command runs only in a sandbox of its own ([`WARDYN_MCP_OWN_SANDBOX`](#wardyn_mcp_own_sandbox)).
+- The Codex CLI image no longer reads it. The macOS VM guest still reads it when it is present.
 
 ### `WARDYN_TOOL_APPROVALS`
 
@@ -2729,7 +3163,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ## Compose / scripts (shell-only — not read by Go)
 
-- Read by [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml) and the operator scripts, never by Go, so they carry no flag and are exempted from the reverse ratchet by name (`envDocShellOnly` in [`cmd/wardynd/envdoc_guard_test.go`](../cmd/wardynd/envdoc_guard_test.go)).
+- Read by [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml) and the operator scripts, and by Go only for `WARDYN_WORKSPACES_ROOT` and `WARDYN_MANAGED_DIR`. They carry no flag and are exempted from the reverse ratchet by name (`envDocShellOnly` in [`cmd/wardynd/envdoc_guard_test.go`](../cmd/wardynd/envdoc_guard_test.go)).
 - The first table is the compose stack itself — mostly scoping, so several stacks can coexist on one host (see [docs/CI.md](CI.md#concurrent-jobs-on-a-shared-host)); the second is the `make setup` installer.
 
 | Variable | Type | Default | Notes |
@@ -2749,7 +3183,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `GOPROXY` | string | (unset ⇒ `https://proxy.golang.org,direct`) | build arg forwarded into every Go builder stage's `ARG GOPROXY=` / `ENV GOPROXY=${GOPROXY}` — an alternate Go module mirror (Athens/Artifactory/Nexus) for `go mod download`. Empty is identical to unset: the go command falls back to `$GOROOT/go.env` |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | string | (unset) | forwarded from the operator's shell as **build args** so image builds traverse a corporate proxy, and read by [`scripts/up.sh`](../scripts/up.sh) for its corp-CA preflight. Never set as wardynd runtime env. [Details](#http_proxy--https_proxy--no_proxy) |
 | `WARDYN_HOST_GOOS` / `WARDYN_HOST_GOARCH` | string | derived from `uname` | build target for the host-native `wardyn` used by host-side proxy detection. Override only when cross-building for a different host |
-| `WARDYN_CI_PROJECT` | string | `wardyn-ci-$$` (unique per invocation) | [`scripts/ci-run.sh`](../scripts/ci-run.sh) only: the one name used for **both** `COMPOSE_PROJECT_NAME` and `WARDYN_NS`. Pin it to the CI job id for a greppable stack name. See [below](#four-variables-that-need-more-than-a-table-cell) |
+| `WARDYN_CI_PROJECT` | string | `wardyn-ci-` plus 12 random hex characters (unique per invocation) | [`scripts/ci-run.sh`](../scripts/ci-run.sh) only: the one name used for **both** `COMPOSE_PROJECT_NAME` and `WARDYN_NS`. Pin it to the CI job id for a greppable stack name; an override must be unique among the jobs that share one container engine. See [below](#four-variables-that-need-more-than-a-table-cell) |
 | `WARDYN_CI_TOOLS_DIR` | string (path) | (set per invocation) | **Not operator-settable — an output, not a knob.** [`scripts/ci-run.sh`](../scripts/ci-run.sh) `export`s it to a fresh `mktemp -d` it stages the runner tools into, overwriting any value you export; [`deploy/compose/docker-compose.ci.yaml`](../deploy/compose/docker-compose.ci.yaml) consumes it (`${WARDYN_CI_TOOLS_DIR:?exported by scripts/ci-run.sh}`) |
 | `WARDYN_DOCKER_SOCK` | string (path) | `/var/run/docker.sock` | which host Docker socket `wardynd` binds and drives. The driver probes CC2/CC3 runtimes against this socket's daemon and fails closed when they are absent, so a runc-only daemon caps the whole stack at CC1. [Details](#wardyn_docker_sock) |
 | `WARDYN_WORKSPACES_ROOT` | string (path) | (unset = no host path exposed) | compose only — bind-mounts this host directory READ-ONLY at the *same path* inside the `wardynd` container so `local_dir` workspace onboarding ([`internal/api/workspaces.go`](../internal/api/workspaces.go)) can see host source. Point it at the narrowest project directory, **never** your home directory. [Details](#wardyn_workspaces_root) |
@@ -2811,6 +3245,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Point it at the narrowest project directory you have — **never** your home directory (wardynd could then read `~/.ssh`, `~/.aws`, `~/.claude`).
 - The interactive prompt below enforces this itself — typing your home directory (or `~`) is refused with a warning and reverts to whatever was set before, not merely discouraged in copy.
 - Unset means local-directory import stays unavailable rather than silently exposing anything.
+- wardynd's source scan reads it only to word its failure detail when a `local_dir` source's path cannot be read (`scanLocalDirSource`, [`internal/api/source_scan.go`](../internal/api/source_scan.go)). Setting it grants no access by itself: the bind-mount and the source-admission checks stay separate.
 - [`scripts/setup.sh`](../scripts/setup.sh)'s containerized path prompts for it interactively (TTY only, and only when it is unset) and persists a non-empty answer into `deploy/compose/.env`.
 - An already-exported env var wins silently and is persisted UNCHECKED — skipping the prompt (and its guard) entirely — and a bare Enter with no prior `.env` value leaves it unset/sealed — never the current directory.
 - It is singular for the same reason `WARDYN_USER_DRIVE_HOST_ROOT` below is.
@@ -2837,6 +3272,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - OR a private Sigstore trusted root for image admission: site setting `images.admission.trusted_roots[].path` must name a file in `/etc/wardyn/sigstore` (on Kubernetes, mount it there with `extraVolumes` and `extraVolumeMounts`). A path anywhere else, or a link that leads out of that directory, refuses the write.
 - Unlike `WARDYN_WORKSPACES_ROOT` above, only the HOST side varies — the container side is the literal `/etc/wardyn`.
 - A deployment needing neither leaves it unset and mounts a harmless empty path.
+- `wardynd -recovery-inventory` does not read it. It is a mount, never in the `wardynd` container's environment, and a plain Compose install may set it for a CA bundle, so it does not mark the managed desktop (`recoveryDeployment`, [`cmd/wardynd/recovery_inventory.go`](../cmd/wardynd/recovery_inventory.go)).
 
 ### Setup / operator scripts (shell-only)
 
@@ -2853,7 +3289,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_UP_NO_BROWSER` | bool | (unset = open one) | `1` stops [`scripts/up.sh`](../scripts/up.sh) and [`scripts/setup.sh`](../scripts/setup.sh) opening the console in a browser when they finish. Set it on headless boxes, in recorded demos, and anywhere `up` is driven by another script |
 | `WARDYN_SETUP_RUNNER_DISK_GB` | int (GB) | (unset = measured on this host, else asked at a terminal) | GB of disk free for runs on the server's Docker host when nothing measures it (Docker Desktop). [`scripts/lib/runner-limits.sh`](../scripts/lib/runner-limits.sh) proposes the runner's limits from it. Read by `make setup`, `make demo`, `make test-drive` and [`scripts/ci-run.sh`](../scripts/ci-run.sh) |
 | `WARDYN_SETUP_RUNNER_LIMITS` | string | (unset = the proposal) | the server runner's whole limit set as `wardyn runner set` flags, set instead of the proposal when the runner has none; the walk scripts set their own. Same readers as `WARDYN_SETUP_RUNNER_DISK_GB` |
-| `WARDYN_UP_SKIP_RUN_IMAGES` | bool | (unset = build them) | `1` makes [`scripts/up.sh`](../scripts/up.sh) skip building the agent + proxy run images, for a console-only look. Runs then fail until you build them: `make agent-images-core && docker compose -f deploy/compose/docker-compose.yaml --profile build-only build proxy-image` |
+| `WARDYN_UP_SKIP_RUN_IMAGES` | bool | (unset = build them) | `1` makes [`scripts/up.sh`](../scripts/up.sh) skip its final run-image build, for a console-only look. Images the pull-first step already fetched stay; a run fails only for one still missing, such as the Claude sign-in image: `make agent-images-core` |
 | `WARDYN_SCM_SSH_HOSTS` | string (space-separated) | `github.com` | hosts [`scripts/setup.sh`](../scripts/setup.sh) fetches SSH host keys for while importing SCM credentials, e.g. `"github.com dev.azure.com"` |
 | `WARDYN_GEN_DEPLOY_KEY` | bool | (unset = ask) | `1` makes [`scripts/setup.sh`](../scripts/setup.sh) generate a per-repo deploy key headlessly instead of prompting for one |
 | `WARDYN_DEPLOY_KEY_HOST` | string | `github.com` | the host that deploy key is generated for ([`scripts/setup.sh`](../scripts/setup.sh)); read only when a key is actually being generated |
@@ -2906,7 +3342,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_CODEX_BIN_URL` 🔒 | string (URL) | (unset) | `scripts/stage-agent-binary.sh codex-cli` only, build-time: the native `codex` binary to stage for `CODEX_INSTALL=native`. Codex has no Wardyn-verified public download contract, so this one is staged-only and refuses to guess a URL. [Details](#wardyn_codex_bin_url) |
 | `WARDYN_IDLE_PID` | int (pid) | (unset = falls back to pid 1) | [`deploy/images/common/agent-run-lib.sh`](../deploy/images/common/agent-run-lib.sh)'s `start_wardyn_session`: **exported** to the boot pane so `boot_seed_wait_for_prep` can bound its wait on the exact `--idle` process. Handed over via `tmux set-environment` on the respawn path since the tmux server differs from the one that created the session |
 | `WARDYN_NOVNC_GEOMETRY` | string (`WxHxDEPTH`) | `1280x800x24` | the `novnc` image's X display geometry (`deploy/images/novnc/wardyn-ui-novnc`) |
-| `WARDYN_PROXY_WAIT_SECS` | int | `10` | how many seconds an agent image's `agent-run` waits for `WARDYN_PROXY_URL` to accept a connection before it carries on with one stderr line; shell-only; no run sets it |
+| `WARDYN_PROXY_WAIT_SECS` | int | `10` | how many seconds an agent image's `agent-run` waits for `WARDYN_PROXY_URL` to accept a connection, then carries on with one stderr line. With `WARDYN_K8S_RUN_SERVICE` on, the Kubernetes server sets an interactive run's to its start budget unless the run does |
 | `WARDYN_REC_WRAP` | internal (bash array) | empty | `boot_seed_rec_wrap` (`agent-run-lib.sh`) fills this **same-process, never-exported** array with the `wardyn-rec` prefix a boot-seed pane's argv runs under when `WARDYN_RECORDING=1`; both agent images' `--boot-seed` branches share the one function rather than each keeping their own copy |
 | `WARDYN_SESSION_START` | internal (shell var) | empty | `start_wardyn_session`'s own return signal (`created` / `respawned`), read back by the same `agent-run` invocation that set it — never exported, never read by another process |
 | `WARDYN_SSH_AGENT_DIR` | internal (path) | per `ssh` | `wardyn-git-helper ssh-exec` ([`cmd/wardyn-git-helper/sshagent.go`](../cmd/wardyn-git-helper/sshagent.go)) sets it for its `ssh`: the `0700` directory of the agent sockets `agent-run`'s ssh config names; removed when `ssh` exits |
@@ -2928,7 +3364,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - **`WARDYN_NS`** — compose sets wardynd's `WARDYN_INTERNAL_NETWORK` from the same value; they **must** stay equal or each run's proxy sidecar joins the wrong bridge.
 - **`WARDYN_UI_STAGE`** — when the in-image build fails, [`scripts/up.sh`](../scripts/up.sh) builds the UI on the host and retries with `ui-prebuilt` automatically.
 - Setting it explicitly forces one stage *and disables that retry*.
-- **`WARDYN_CI_PROJECT`** — the per-PID default guarantees concurrent invocations never collide, and that one job's `down --volumes` cannot tear down another's.
+- **`WARDYN_CI_PROJECT`** — the default is `wardyn-ci-` plus 6 random bytes in hex, not a process id. A PID repeats across the PID namespaces of jobs sharing one engine, so random keeps one job's `down --volumes` from tearing down another's.
+- An override carries no such protection: two jobs on one engine that pick the same name destroy each other's stack, so make it unique per job.
 
 ## Test / internal-only (not operator configuration)
 

@@ -162,6 +162,8 @@ func (d *Driver) CoversKind(kind types.MachineKind) bool {
 		return true
 	case types.MachineMacOSVM:
 		return d.macVMConfig() != nil
+	case types.MachineWindowsVM:
+		return d.winVMConfig() != nil
 	}
 	return false
 }
@@ -373,6 +375,10 @@ func macGuestInit(spec runner.SandboxSpec, trustedPEM string) (guestagent.Init, 
 		if lv, ok := linux[k]; ok && v == lv {
 			continue
 		}
+		// The guest encodes its own store from its CA file, and these ride only on a container.
+		if k == runner.JavaTrustEnv || k == runner.JavaTrustSumsEnv {
+			continue
+		}
 		env[k] = v
 	}
 	// The pinned harness CLIs are root's under /usr/local/bin, so the run's agent user cannot update them:
@@ -473,7 +479,11 @@ func (d *Driver) createMacVM(ctx context.Context, spec runner.SandboxSpec) (runn
 	if err != nil {
 		return fail(err)
 	}
-	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, insp.proxy, false)
+	version, err := d.engineVersion(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, insp.proxy, "", false, version)
 	if err != nil {
 		return fail(err)
 	}

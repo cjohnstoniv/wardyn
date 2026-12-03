@@ -11,7 +11,7 @@
 # docs/operations/unit-admins.md 990 adds 34 over 956, measured: unit-view values are codes (no free text), no held push paths, the target filter rule.
 # docs/operations/unit-admins.md 1007 adds 17 over 990, measured at the rc.16 w3 batch B train: the merged lanes' additions together.
 # docs/operations/unit-admins.md=902 measured (+82 over 820): the deciders pointers, the lock bullet and the held-write row.
-# docs/operations/unit-admins.md 1089 = ours 1007 + theirs 902 - base 820 at the 0.10 W7 merge of the 0.10 W7 merge of lane/016-approvers-docs into the rc.16 w3 batch D train.
+# docs/operations/unit-admins.md 1089 = ours 1007 + theirs 902 - base 820 at the 0.10 merge of the 0.10 merge of the approvers docs work into the rc.16 batch D train.
 # docs/operations/unit-admins.md 1105 adds 16 over 1089, measured: the audit export serves a unit admin only runs they created.
 # docs/operations/unit-admins.md 1152 adds 47 over 1105, measured: a unit's own held changes are decided strictly from above it.
 # docs/operations/unit-admins.md 1171 adds 19 over 1152, measured: the elevation requests row.
@@ -20,4 +20,6 @@
 # docs/operations/unit-admins.md 1340 adds 4 over 1336, measured: a person's withdrawal of their own request shows them as the actor.
 # docs/operations/unit-admins.md 1405 adds 65 over 1340, measured: the envelope rows in the four-eyes table and the platform tenancy link.
 # docs/operations/unit-admins.md 1421 adds 16 over 1405, measured: the root row says what applies directly and what only security decides.
-docs/operations/unit-admins.md=1421 share=35
+# docs/operations/unit-admins.md=1432 share=35 # 1432 measured (+11: the take-back route row)
+# docs/operations/unit-admins.md=1451 share=35 # 1451 measured: the candidate egress allowlist (dry run), +19
+docs/operations/unit-admins.md=1497 share=35 # 1497 measured: the written reason for broad allowlist entries

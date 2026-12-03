@@ -207,6 +207,8 @@ export const POOLS = {
   POOL_LIMITS: (parts: string) => `Pool limits: ${parts}`,
   DEFAULT_MADE: (name: string) => `${name} is now the organisation default`,
   DEFAULT_CLEARED: "Organisation default cleared",
+  DEFAULT_MOVED: (name: string) => `The organisation default changed to ${name} since this page loaded, so nothing was cleared.`,
+  DEFAULT_GONE: "The organisation default was already cleared.",
 } as const;
 
 /** The pool details sheet (mock frames A5, A8, B2). */
@@ -254,8 +256,8 @@ export const POOL_DRAWER = {
   WHO_EVERYONE: "Everyone who may launch runs on organisation pools can use this pool.",
   WHO_NOBODY: "Nobody can use this pool.",
   WHO_NOBODY_BODY: "Everyone it listed has left. Add people, groups or roles, or clear the policy.",
-  HELD: "Held for a second person.",
-  HELD_BODY: "Nothing changes until they approve it in Governance.",
+  HELD: "Held for approval.",
+  HELD_BODY: "Nothing changes until it is approved in Governance.",
   EDIT_WHO: "Edit who may use it",
   SAVE_WHO: "Save who may use it",
   WHO_SAVED: "Who may use it saved",
@@ -304,7 +306,7 @@ export const POOL_DIALOG = {
   ON_DONE: (name: string) => `${name} is on`,
   CLEAR_TITLE: (name: string) => `Let everyone use ${name}?`,
   CLEAR_BODY: "Clearing the use policy opens the pool to everyone who may launch runs on organisation pools.",
-  CLEAR_HELD: "Where a second person has to approve this, it is held until they do.",
+  CLEAR_HELD: "Where this needs approval, it is held until it has the approvals it needs.",
   CLEAR_DONE: "Everyone who may launch runs on organisation pools can use it",
   DELETE_TITLE: (name: string) => `Delete ${name}?`,
   DELETE_UNDONE: "This can't be undone.",

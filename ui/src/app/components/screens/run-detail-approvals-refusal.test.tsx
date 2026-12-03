@@ -50,6 +50,7 @@ import { ModelAccessProvider } from "../wardyn/model-access-context";
 import { HttpError } from "../../lib/api/core";
 import { DENIED } from "../../lib/permissions-copy";
 import { APPROVALS_TAB } from "../wardyn/copy/approvals";
+import { toast } from "sonner";
 
 const ME = "member@corp";
 const RUN_ROW = {
@@ -125,6 +126,15 @@ describe("RunDetailScreen Approvals tab — a request the server refuses the vie
     expect(within(region).queryByText(DENIED.APPROVE_CHIP)).not.toBeInTheDocument();
   });
 
+  it("a runner_walls_host refusal says the runner's walls block the host, never the run owner's", async () => {
+    approveMock.mockRejectedValueOnce(new HttpError(403, "The walls of the runner this run is on block registry.example.test, so no approval can admit it.", "runner_walls_host"));
+    const region = await decideFromTab();
+    expect(within(region).getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    const note = await within(region).findByTestId("approval-walls-block");
+    expect(note).toHaveTextContent("This runner's walls block registry.example.test.");
+    expect(note).not.toHaveTextContent(/Your walls|for this run\./);
+  });
+
   // A 403 with another reason (the Always scope is admin-only) must not read as the host being withheld.
   it.each([
     [409, "approval_not_pending"],
@@ -135,5 +145,55 @@ describe("RunDetailScreen Approvals tab — a request the server refuses the vie
     expect(within(region).getByRole("button", { name: /^approve$/i })).not.toBeDisabled();
     expect(within(region).getByRole("button", { name: /^deny$/i })).not.toBeDisabled();
     expect(within(region).queryByText(DENIED.APPROVE_CHIP)).not.toBeInTheDocument();
+  });
+});
+
+// The live strip sits in the Overview tab, which unmounts when another tab opens. The page holds the walls refusals
+// above its tabs, so the strip and the Approvals tab keep the same ones.
+function showRun() {
+  getRunMock.mockResolvedValue(RUN_ROW);
+  listApprovalsMock.mockResolvedValue([EGRESS]);
+  render(
+    <MemoryRouter initialEntries={["/runs/run-1"]}>
+      <OperatorProvider operator={false} securityOperator={false} principal={ME}>
+        <ModelAccessProvider status={null} onRefresh={() => {}}>
+          <Routes>
+            <Route path="/runs/:id" element={<RunDetailScreen />} />
+          </Routes>
+        </ModelAccessProvider>
+      </OperatorProvider>
+    </MemoryRouter>,
+  );
+  return userEvent.setup({ pointerEventsCheck: 0 });
+}
+const stripButton = (name: RegExp) => within(screen.getByTestId("live-approvals")).getByRole("button", { name });
+
+describe("RunDetailScreen — a walls refusal on the live strip and the Approvals tab", () => {
+  it("a strip refusal keeps Approve off on the Approvals tab, and on the strip after it mounts again", async () => {
+    approveMock.mockRejectedValueOnce(new HttpError(403, "The walls of the runner this run is on block registry.example.test, so no approval can admit it.", "runner_walls_host"));
+    const user = showRun();
+    const strip = await screen.findByTestId("live-approvals");
+    await user.click(await within(strip).findByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    await waitFor(() => expect(stripButton(/^deny$/i)).toBeEnabled());
+    expect(stripButton(/^approve$/i)).toBeDisabled();
+    await user.click(screen.getByRole("tab", { name: /approvals/i }));
+    const region = await screen.findByRole("region", { name: APPROVALS_TAB.WAITING });
+    expect(within(region).getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    await user.click(screen.getByRole("tab", { name: /^overview$/i }));
+    const again = await screen.findByTestId("live-approvals");
+    expect(await within(again).findByRole("button", { name: /^approve$/i })).toBeDisabled();
+    expect(approveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a boundary refusal on the Approvals tab turns Approve off there and on the live strip", async () => {
+    approveMock.mockRejectedValueOnce(new HttpError(403, "The Wardyn boundary does not allow registry.example.test.", "boundary_host"));
+    const region = await decideFromTab();
+    expect(within(region).getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    expect(within(region).getByRole("button", { name: /^deny$/i })).not.toBeDisabled();
+    await userEvent.setup({ pointerEventsCheck: 0 }).click(screen.getByRole("tab", { name: /^overview$/i }));
+    const strip = await screen.findByTestId("live-approvals");
+    expect(await within(strip).findByRole("button", { name: /^approve$/i })).toBeDisabled();
+    expect(within(strip).getByRole("button", { name: /^deny$/i })).toBeEnabled();
   });
 });

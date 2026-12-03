@@ -14,25 +14,39 @@ import (
 )
 
 func (s *Spool) readJSON(name string, limit int64, out any) error {
+	b, err := s.readFile(name, limit)
+	if err != nil {
+		return err
+	}
+	return decodeJSON(b, out)
+}
+
+// readFile returns name's bytes, at most limit+1 of them, once it is a regular 0600 file, not a link, of at most
+// limit bytes.
+func (s *Spool) readFile(name string, limit int64) ([]byte, error) {
 	f, err := s.root.Open(name)
 	if err != nil {
-		return inDir(s.dir, err)
+		return nil, inDir(s.dir, err)
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	link, err := s.root.Lstat(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !st.Mode().IsRegular() || link.Mode()&os.ModeSymlink != 0 || !os.SameFile(st, link) || st.Mode().Perm() != 0600 || st.Size() > limit {
-		return errors.New("unsafe or oversized spool file")
+		return nil, errors.New("unsafe or oversized spool file")
 	}
-	dec := json.NewDecoder(io.LimitReader(f, limit+1))
+	return io.ReadAll(io.LimitReader(f, limit+1))
+}
+
+func decodeJSON(b []byte, out any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
 	// Unknown keys are ignored (from 0.9.3 on) so a spool a later runner wrote still loads after a
-	// rollback; the file checks above, trailing data and each caller's validation still refuse.
+	// rollback; readFile's checks, trailing data and each caller's validation still refuse.
 	if err := dec.Decode(out); err != nil {
 		return err
 	}

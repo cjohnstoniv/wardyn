@@ -45,7 +45,6 @@ export const NR_TOOLS = {
   SUB_STARTS: "Starts with the run",
   SUB_AVAILABLE: "Available inside the sandbox",
   SUB_COMMAND: "Runs on its own; no harness",
-  SUB_NO_CREDENTIAL: "No credential",
   SUB_SAVED: "Saved to your components",
   SUB_RUN_ONLY: "This run only",
   NOTE_COMMAND: "Package registry access comes from your organisation's default policy.",
@@ -54,11 +53,9 @@ export const NR_TOOLS = {
   REPO_SUB: "Via Wardyn's git broker · this run's repositories only",
   STATUS_NEEDS_SETUP: "Needs setup",
   STATUS_READY: "Ready",
-  STATUS_HELD: "Held for approval",
   DETAILS_FOR: (name: string | number) => `Details for ${name}`,
   DETAIL_NETWORK: "Network",
   DETAIL_CREDENTIAL: "Credential",
-  DETAIL_APPROVAL: "Approval",
   DETAIL_MCP: "MCP",
   DETAIL_IMAGE: "Image",
   DETAIL_NOTE: "Note",
@@ -195,18 +192,17 @@ export const NR_TOOLS = {
   MCP_URL_PLACEHOLDER: "https://mcp.example.com/mcp",
   MCP_TOKEN: "Token",
   MCP_NO_TOKEN: "No token",
-  MCP_LOCAL_SOON: "Servers that run inside the sandbox (a local command) are Coming soon.",
+  MCP_LOCAL_SOON: "Servers that start from a command are Coming soon.",
+  /** Under the remote form while the deployment has the feature but the organisation's Local MCP servers setting is Off. */
+  MCP_LOCAL_OFF: "Your organisation has turned off MCP servers that start from a command.",
   MCP_ERR_URL: "Enter the server URL.",
-  /** Switch on (features.mcp_local_servers): F1MCP-1r2. */
-  MCP_CARD_BODY_LOCAL: "Connect a remote MCP server by URL, or start one in a sandbox. A remote server's token stays with the proxy.",
+  /** Both switches on (features.local_mcp_servers). */
+  MCP_CARD_BODY_LOCAL: "Connect a remote MCP server by URL, or start one in its own sandbox. A remote server's token stays with the proxy.",
   MCP_TAB_LOCAL: "Runs in a sandbox",
-  MCP_WHERE_RUN: "This run's sandbox",
-  MCP_WHERE_RUN_HINT:
-    "A server Wardyn starts as a command inside this run's sandbox. It runs with the agent's access: anything the agent can read or reach, the server can too, and the agent can use the server's secrets.",
   MCP_WHERE_OWN: "Its own sandbox",
   MCP_WHERE_OWN_HINT: "Runs the server in a sandbox of its own, apart from the agent, with its own access.",
   MCP_LOCAL_NAME_PLACEHOLDER: "e.g. docs-search",
-  MCP_COMMAND_HELP: "The command and its arguments, started in the sandbox and spoken to over stdio. Pin the package version, for example @1.4.2.",
+  MCP_COMMAND_HELP: "The command and its arguments, started in its own sandbox and spoken to over stdio. Pin the package version, for example @1.4.2.",
   MCP_ERR_COMMAND: "Enter the command.",
   MCP_ERR_PIN: "Pin the package version, for example @example/mcp-server@1.4.2.",
   /** The next two are the server's own sentences (internal/types validateLocal), minus the field path the error already sits on. */
@@ -214,12 +210,48 @@ export const NR_TOOLS = {
   MCP_ERR_NPX_FLAG: "npx takes only -y before the package here; name the package as its first argument.",
   MCP_HOSTS_PLACEHOLDER: "e.g. api.example.com",
   MCP_HOSTS_HELP: "The hosts the server reaches. Your organisation's ceiling still applies.",
-  MCP_DELIVERY_NOTE: "A request header is added by the proxy and never enters the sandbox. An environment variable or a file is placed in the sandbox.",
-  MCP_HARNESS_RULES: "Rules for this server's tools are applied by the harness, not by Wardyn's proxy.",
-  MCP_RUNS_HERE: "Runs in this run's sandbox",
-  MCP_SANDBOX_READABLE: "Any process in the sandbox can read it, the agent included.",
-  MCP_REFUSED: (harness: string | number, server: string | number) =>
-    `${harness} can't apply rules for ${server}'s tools, so this run would be refused. Turn ${server} off for ${harness}, or remove its rules for ${harness}.`,
+  MCP_DELIVERY_NOTE: "A request header is added by this server's own proxy. An environment variable or a file is placed in this server's sandbox, never in the agent's.",
+  MCP_PROXY_CHECKS: "Wardyn's proxy checks every call to this server's tools against your rules.",
+  /** The chips of an MCP server that starts from a command, and of a remote one, beside its name. */
+  MCP_OWN_CHIP: "Own sandbox",
+  MCP_REMOTE_CHIP: "Remote",
+  /** The policy picker of a server's own sandbox (Add an MCP server, the organisation's component editor). */
+  MCP_POLICY_LEGEND: "Its sandbox's access",
+  MCP_POLICY_SAME: "Same as the run",
+  MCP_POLICY_SAME_HINT: "Reaches what the run reaches, plus the hosts you list for it. Those hosts are not added to the agent's access.",
+  MCP_POLICY_NARROWER: "Narrower than the run",
+  MCP_POLICY_NARROWER_HINT: "Reaches only the part of the run's access you pick.",
+  MCP_POLICY_OWN: "Its own policy",
+  MCP_POLICY_OWN_HINT: "Its own hosts and size, within your organisation's limits. It can reach a host the agent can't.",
+  MCP_NARROW_HOSTS: "Hosts it can reach",
+  MCP_NARROW_ANY: "Any host",
+  MCP_NARROW_ANY_HINT: "Off: only the hosts checked above.",
+  MCP_NARROW_WIDENS: "This would reach more than the run. Narrower can only remove access.",
+  MCP_METHODS: "Methods",
+  MCP_METHODS_NONE: "Pick at least one method.",
+  MCP_SIZE: "Size",
+  MCP_CLAMP_HOST: (host: string) => `${host} is outside your organisation's limits and is removed.`,
+  MCP_CLAMP_CPU: (cpu: string) => `Lowered to ${cpu} CPU, your limit.`,
+  MCP_CLAMP_MEMORY: (mib: number) => `Lowered to ${mib} MiB, your limit.`,
+  /** Review: a server's row in the Access group. */
+  MCP_SUMMARY: (parts: readonly string[]) => parts.join(" \u00b7 "),
+  /** The count is of the filtered list the declared-hosts line shows, so it says "declared", never "reached". */
+  MCP_SUMMARY_DECLARED: (n: number) => `${n} more host${n === 1 ? "" : "s"} declared`,
+  MCP_SUMMARY_RESOURCES: (cpu: string, mib: number) => `${cpu} CPU, ${mib} MiB`,
+  MCP_DECLARES_HOSTS: (server: string, hosts: readonly string[]) =>
+    `${server} declares ${hosts.join(", ")}, beyond this run's hosts.`,
+  MCP_DECLARES_NONE: () => "No additional host is shown for this server.",
+  MCP_HOLDS_REFUSED: (server: string) => `Requests this run holds for a person to decide are refused in ${server}'s sandbox.`,
+  MCP_NPX_REGISTRY: (server: string) =>
+    `${server} starts with npx, and its own host list doesn't include the package registry.`,
+  MCP_REGISTRY_REFUSED: (server: string) => `${server} declares the package registry, and this run's policy refuses it.`,
+  MCP_CRED_HEADING: (server: string) => `For ${server}, held by its proxy`,
+  /** The fix beside a refusal of a server's own sandbox (the served sentence stays the server's). */
+  MCP_FIX_REMOVE: (server: string) => `Remove ${server}`,
+  MCP_FIX_EDIT: (server: string) => `Edit ${server}`,
+  MCP_FIX_RUNNER: "Choose another runner",
+  MCP_FIX_MACHINE: "Choose another machine",
+  MCP_FIX_REVIEW: "Review MCP servers",
   CODEX_NOTE_REMOTE:
     "Rules for Codex CLI's remote MCP tools are enforced by the proxy.",
   CC_INTRO:
@@ -308,9 +340,6 @@ export const NR_TOOLS = {
   SETUP_SIGN_IN_TO: (provider: string | number) => `Sign in to ${provider}`,
   /** pending W-54: a stored sign-in's door, the recommended text until the owner answers. */
   SETUP_SIGN_IN_AGAIN: "Sign in again",
-  SIGN_IN_INTRO:
-    "You'll sign in with your own account in a new window. Wardyn keeps a refresh grant and issues the run a short-lived credential when it starts. The sandbox never sees your sign-in.",
-  SIGN_IN_CONFIRM: "Continue to sign in",
   SIGNED_IN: "Signed in. The credential is issued when the run starts.",
   TOKEN_INTRO:
     "Paste the token once. It's stored encrypted as one of your secrets, and the proxy adds it to requests, so the sandbox never holds it.",

@@ -178,6 +178,12 @@ func (s *Server) readResidentValue(ctx context.Context, run types.AgentRun, gran
 	if class == "" || grant.Delivery != types.GrantDeliveryResident || grant.RunID != run.ID || run.RunnerID == nil || s.cfg.Secrets == nil {
 		return residentValue{}, errors.New("api: the grant cannot be delivered runner_resident")
 	}
+	// A name the value sinks refuse (nameSinkReservedSecret: the platform-internal keys, every model-provider
+	// credential, every egress list credential) is never read into a run or its runner, whatever a stored grant
+	// names: refused before the read, as a missing secret is.
+	if nameSinkReservedSecret(secretName) {
+		return residentValue{}, errors.New("api: the grant names a reserved platform-internal secret, which is never delivered runner_resident")
+	}
 	// The organisation's row is read here, so a ref bound to a person's own
 	// row is never served (an operator-owned run's own row is that one).
 	if grant.Spec.OwnerOnlyFor(secretName) && !run.OperatorOwned {
@@ -403,6 +409,9 @@ func (s *Server) leaseDeliverCreate(ctx, createCtx context.Context, run types.Ag
 	if !s.deliverResident(createCtx, run, spec.ProxyConfig.Policy, values) {
 		return execution, runner.Sandbox{}, true, nil
 	}
+	if u := unstartedEndOf(createCtx); u != nil {
+		u.asked.Store(true) // the runner is asked from here: a failure no longer says nothing was created
+	}
 	sb, err := s.createSandboxAtTarget(createCtx, run, spec)
 	return execution, sb, false, err
 }
@@ -411,7 +420,7 @@ func (s *Server) leaseDeliverCreate(ctx, createCtx context.Context, run types.Ag
 // path, when this replica holds the runner's session; the sweep retries
 // whatever it leaves.
 func (s *Server) kickResidentErase(runnerID uuid.UUID) {
-	if s.runnerOnline(runnerID) {
+	if s.runnerHeldHere(runnerID) {
 		s.startResidentErase(runnerID)
 	}
 }
@@ -469,7 +478,7 @@ func (s *Server) sweepResidentErase(ctx context.Context) error {
 	}
 	errs := []error{abandonErr, s.finishMacDiskDeletes(ctx), s.sweepKeptMachines(ctx)}
 	for _, id := range runners {
-		if s.runnerOnline(id) {
+		if s.runnerHeldHere(id) { // every replica runs this sweep: each erases only on the runners it holds
 			errs = append(errs, s.eraseResidentOn(ctx, st, id))
 		}
 	}

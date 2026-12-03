@@ -40,7 +40,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -107,6 +106,8 @@ type Options struct {
 	// RealProxy says the proxy sidecar is the real wardyn-proxy, so a case may assert its answers. False is a stand-in that only
 	// exists on the network (the docker suites run busybox): NoNetwork then asserts only that a connect through it fails.
 	RealProxy bool
+	// AfterCreate is called after each successful create; nil does nothing.
+	AfterCreate func(t *testing.T, spec runner.SandboxSpec, sb runner.Sandbox)
 }
 
 func (o Options) timeout() time.Duration {
@@ -187,6 +188,7 @@ func testCapabilities(t *testing.T, r runner.Runner, opts Options) {
 	if err != nil {
 		t.Fatalf("CreateSandbox with strongest class %q failed: %v", strongest, err)
 	}
+	opts.afterCreate(t, spec, sb)
 	defer func() {
 		// Best-effort cleanup; ignore error (StopSandbox idempotency tested separately).
 		_ = r.StopSandbox(context.Background(), sb.Ref)
@@ -237,6 +239,7 @@ func testCreateStatusStop(t *testing.T, r runner.Runner, opts Options) {
 		}
 		t.Skipf("CreateSandbox not available (driver %q): %v", r.Name(), err)
 	}
+	opts.afterCreate(t, spec, sb)
 	ref := sb.Ref
 
 	// Status must be queryable immediately after creation.
@@ -656,6 +659,7 @@ func CheckRecordingCapability(t *testing.T, r runner.Runner, opts RecordingOptio
 	if err != nil {
 		t.Fatalf("CreateSandbox for recording probe: %v", err)
 	}
+	opts.afterCreate(t, spec, sb)
 	defer func() { _ = r.StopSandbox(context.Background(), sb.Ref) }()
 
 	// Run a short-lived recorded command if the driver supplied an argv builder,
@@ -699,6 +703,7 @@ func createStrongestSandboxWith(t *testing.T, ctx context.Context, r runner.Runn
 	if err != nil {
 		t.Fatalf("CreateSandbox for %s: %v", caseName, err)
 	}
+	opts.afterCreate(t, spec, sb)
 	// BOUNDED, not context.Background(): cleanup runs AFTER the case has produced
 	// its verdict, and it runs on a substrate that may be the very thing that is
 	// slow. An unbounded StopSandbox there can spend the package's remaining
@@ -809,7 +814,7 @@ func testExecStreamLoopbackRelay(t *testing.T, r runner.Runner, opts Options) {
 	sb := createStrongestSandbox(t, ctx, r, caps, opts, "ExecStreamLoopbackRelay")
 
 	// ── 1. start the in-sandbox listener over its own ExecStream ────────────
-	starter, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", loopbackRelayListenScript}})
+	starter, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", loopbackRelayListenScript}, NoStdin: true})
 	if errors.Is(err, runner.ErrExecStreamUnsupported) {
 		t.Skipf("ExecStream not implemented (driver %q): %v", r.Name(), err)
 	}
@@ -937,7 +942,7 @@ func testExecStreamLoopbackRelay(t *testing.T, r runner.Runner, opts Options) {
 // says so in what it returns.
 func loopbackRelayProbe(ctx context.Context, r runner.Runner, ref string) string {
 	const script = `nc -z 127.0.0.1 ` + loopbackRelayPort + `; echo "listener_probe_rc=$?"; ps -o pid,ppid,comm 2>&1`
-	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}, NoStdin: true})
 	if err != nil {
 		return "probe did not start: " + err.Error()
 	}
@@ -947,38 +952,12 @@ func loopbackRelayProbe(ctx context.Context, r runner.Runner, ref string) string
 	return out()
 }
 
-// drainBoth reads an ExecSession's stdout and stderr concurrently so neither
-// pipe can block the exec, and returns a func that yields the combined text
-// once both are done. Used for the loopback-relay listener, whose only output
-// is diagnostic.
-func drainBoth(sess *runner.ExecSession) func() string {
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var buf bytes.Buffer
-	wg.Add(2)
-	for _, rd := range []io.Reader{sess.Stdout, sess.Stderr} {
-		go func(rd io.Reader) {
-			defer wg.Done()
-			b, _ := io.ReadAll(rd)
-			mu.Lock()
-			buf.Write(b)
-			mu.Unlock()
-		}(rd)
-	}
-	return func() string {
-		wg.Wait()
-		mu.Lock()
-		defer mu.Unlock()
-		return buf.String()
-	}
-}
-
 // ExecKeyValues runs script in the sandbox through ExecStream and returns its
 // `key=value` stdout lines (parseKeyValueLines' rules). For probes that report
 // several verdicts at once: one exec, one recording, one transport to trust.
 func ExecKeyValues(t *testing.T, ctx context.Context, r runner.Runner, ref, script string) map[string]string {
 	t.Helper()
-	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}})
+	sess, err := r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", script}, NoStdin: true})
 	if err != nil {
 		t.Fatalf("ExecStream: %v", err)
 	}

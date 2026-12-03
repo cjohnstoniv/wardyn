@@ -36,6 +36,7 @@ export function ApprovalsTab({
   viewerBlocked = false,
   refused,
   presetRefused,
+  onStaleClosed,
 }: {
   approvals: ApprovalRequest[];
   // This page always has the run loaded by the time this tab can render
@@ -53,6 +54,8 @@ export function ApprovalsTab({
   presetRefused?: ReadonlySet<string>;
   /** Requests the server refused this viewer with capability_egress_host. */
   refused?: ReadonlySet<string>;
+  /** A stale request was closed from its card: read the run's approvals and count again. */
+  onStaleClosed?: (id: string) => void | Promise<void>;
 }) {
   const adminView = useConsoleMode() === "admin";
   // A run that holds Azure DevOps tokens widens one when access is approved.
@@ -102,6 +105,7 @@ export function ApprovalsTab({
                 onDecline={onDecline}
                 refused={refused?.has(a.id)}
                 presetBlocked={presetRefused?.has(a.id)}
+                onStaleClosed={onStaleClosed}
               />
             ),
           )}

@@ -27,4 +27,13 @@ export const WHY_CARD = {
   ENFORCED_AT_ATTACH: "By Wardyn, before the terminal opens",
   NO_WAY_TO_ASK: (owner: string) => `No way to ask is listed. Contact ${owner} directly.`,
   NO_OWNER: "This limit names no owner. Ask your Wardyn admin.",
+  // The approval card's other walls: a runner's, an organisation's rules for an agent, and the Wardyn boundary, whose
+  // ask line is the boundary refusal's own words, never its contact. A runner's owner and an organisation's runner get
+  // no Can change row: the console has no place to change a runner's walls.
+  RUNNER_WALLS: "This runner's walls",
+  AGENT_RULES: (name: string) => `Your organisation's rules for ${name}`,
+  CAN_CHANGE_RUNNER_OTHER: "Not from here. The runner's owner can.",
+  CAN_CHANGE_AGENT_RULES: "A security admin can change them.",
+  CAN_CHANGE_BOUNDARY: "A security admin can change the boundary.",
+  ASK_BOUNDARY: "Ask a security admin to change the boundary.",
 } as const;

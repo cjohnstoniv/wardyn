@@ -88,7 +88,8 @@ func providerStoreReadRefusal(name string, err error) (status int, reason, body 
 // provider is re-read by UID on every resolve and must still be the one the
 // run was launched with for the grant's harness (sinkHarnessProvider), on,
 // serving that harness and of a kind with a key; the host, header and format
-// it derives must equal the grant's. Every miss fails closed. run is the one
+// it derives must equal the grant's, and a grant's path scope the row's
+// (providerKeyScopeHolds). Every miss fails closed. run is the one
 // the withheld check read on this delivery (mintInjectionGrant); nil is a run
 // it could not read.
 func (s *Server) resolveProviderKeyInjection(w http.ResponseWriter, r *http.Request,
@@ -133,7 +134,7 @@ func (s *Server) resolveProviderKeyInjection(w http.ResponseWriter, r *http.Requ
 	}
 	host, header, format, ok := providerKeyDestination(p, harness)
 	if !ok || !hostEqual(minted.Injection.Host, host) ||
-		minted.Injection.Header != header || minted.Injection.Format != format {
+		minted.Injection.Header != header || minted.Injection.Format != format || !providerKeyScopeHolds(rec, p) {
 		return fail(http.StatusForbidden, "provider_changed", providerKeyChanged)
 	}
 	secret, found, err := s.ownSecret(rctx, rec.OwnerSubject, name)

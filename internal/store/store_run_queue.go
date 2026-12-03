@@ -54,6 +54,12 @@ type RunQueueEntry struct {
 	// (KeptDriveLimit), so no promotion sees a waiting keep run without its drive. Write-only.
 	KeptDrive      *types.UserDrive
 	KeptDriveLimit int
+	// Schedule is the repeating schedule a booking is made for. CreateQueuedRun holds that schedule's row FOR KEY
+	// SHARE to its commit, so a delete of it (the owner's, or an erasure's) waits for the run, which the erasure
+	// then reaches; a schedule already gone writes the run marked erased (tasks_erased_at) in the same transaction,
+	// with no launch intent and its extras' commands left out, so it is never promoted and RunsOwingErasure lists it
+	// until its erasure is done. Write-only.
+	Schedule *uuid.UUID
 }
 
 const runQueueCols = `run_id, pool_id, owner, queued_at, deadline_at, policy_ref, authority, launch, start_at`
@@ -120,22 +126,28 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 	if err != nil {
 		return types.AgentRun{}, err
 	}
-	var locked uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM runner_pools WHERE id = $1 FOR NO KEY UPDATE`, *r.RunnerPoolID).Scan(&locked); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return types.AgentRun{}, ErrRunnerPoolStale
+	// The person's limit on runs at once is held as an immediate insert holds it, and before the pool's lock, in
+	// the order CreateRunUnderCap takes them: a waiting run counts toward the limit.
+	if r.ConcurrentRunLimit > 0 {
+		if err := admitCreatorRun(ctx, tx, r.CreatedBy, r.ConcurrentRunLimit); err != nil {
+			return types.AgentRun{}, err
 		}
-		return types.AgentRun{}, fmt.Errorf("store: lock runner pool: %w", err)
 	}
-	if maxPerOwner > 0 {
-		var waiting int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2`,
-			*r.RunnerPoolID, r.CreatedBy).Scan(&waiting); err != nil {
-			return types.AgentRun{}, fmt.Errorf("store: count waiting runs: %w", err)
-		}
-		if waiting >= maxPerOwner {
-			return types.AgentRun{}, ErrRunQueueFull
-		}
+	if err := lockQueuePool(ctx, tx, *r.RunnerPoolID); err != nil {
+		return types.AgentRun{}, err
+	}
+	scheduleGone, err := lockBookingSchedule(ctx, tx, e.Schedule)
+	if err != nil {
+		return types.AgentRun{}, err
+	}
+	containers := r.Containers
+	if scheduleGone {
+		// The erasure has finished: the copies of the task its run_tasks step blanks or deletes are never written.
+		keep = false
+		containers = withoutCommands(r.Containers)
+	}
+	if err := checkOwnerQueueRoom(ctx, tx, *r.RunnerPoolID, r.CreatedBy, maxPerOwner); err != nil {
+		return types.AgentRun{}, err
 	}
 	anchor, err := db.CaptureAppClock(ctx, tx, s.now)
 	if err != nil {
@@ -147,37 +159,29 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 		args[2] = anchor.Translate(r.UpdatedAt)
 	}
 	stampRunTimes(anchor, r, args)
-	created, err := scanRun(tx.QueryRow(ctx, createRunSQL, args...))
+	created, err := scanRun(tx.QueryRow(ctx, runInsertFor(r, createRunSQL), args...))
 	if err != nil {
 		return types.AgentRun{}, runInsertErr(err)
 	}
 	if err := bindRunCreateKey(ctx, tx, created.ID); err != nil {
 		return types.AgentRun{}, err
 	}
+	if scheduleGone {
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET tasks_erased_at = now() WHERE id = $1`, created.ID); err != nil {
+			return types.AgentRun{}, fmt.Errorf("store: mark a booking whose schedule is gone: %w", err)
+		}
+	}
+	if err := insertRunChildren(ctx, tx, created.ID, r, containers); err != nil {
+		return types.AgentRun{}, err
+	}
+	created.Containers = containers
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO run_queue (`+runQueueCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		created.ID, *r.RunnerPoolID, r.CreatedBy, e.QueuedAt, e.DeadlineAt,
-		jsonOrEmpty(e.PolicyRef), jsonOrEmpty(e.Authority), jsonOrEmpty(e.Launch), e.StartAt); err != nil {
-		return types.AgentRun{}, fmt.Errorf("store: insert run queue row: %w", err)
-	}
-	if e.KeptDrive != nil {
-		if _, err := insertMemberDrive(ctx, tx, *e.KeptDrive, e.KeptDriveLimit); err != nil {
-			return types.AgentRun{}, err
-		}
-	}
-	if len(e.Components) > 0 {
-		if err := insertRunComponents(ctx, tx, created.ID, e.Components); err != nil {
-			return types.AgentRun{}, fmt.Errorf("store: put run components: %w", err)
-		}
-	}
-	if len(e.Harnesses) > 0 {
-		if err := insertRunHarnesses(ctx, tx, created.ID, e.Harnesses); err != nil {
-			return types.AgentRun{}, fmt.Errorf("store: put run harnesses: %w", err)
-		}
+	if err := insertQueueRowAndSnapshots(ctx, tx, created.ID, r, e); err != nil {
+		return types.AgentRun{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return types.AgentRun{}, err
@@ -185,23 +189,110 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 	return created, nil
 }
 
-// LeaveRunQueue is the one way a run leaves QUEUED: one statement moves it to `to` (only while it is
-// still QUEUED) and deletes its run_queue row, so no exit can keep the row or drop it without the
-// state. admittedAt is promotion's stamp (QUEUED to PENDING) and nil for every other exit. false with a
-// nil error means another exit won first. UpdateRunStateIf from QUEUED is this call with no stamp.
-func (s PG) LeaveRunQueue(ctx context.Context, id uuid.UUID, to types.RunState, admittedAt *time.Time) (bool, error) {
+// lockQueuePool takes the pool row FOR NO KEY UPDATE, the lock promotion takes first, or ErrRunnerPoolStale when it is gone.
+func lockQueuePool(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) error {
+	var locked uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM runner_pools WHERE id = $1 FOR NO KEY UPDATE`, poolID).Scan(&locked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRunnerPoolStale
+		}
+		return fmt.Errorf("store: lock runner pool: %w", err)
+	}
+	return nil
+}
+
+// lockBookingSchedule takes FOR KEY SHARE on a booking's schedule and reports whether it is gone; no schedule is not gone.
+func lockBookingSchedule(ctx context.Context, tx pgx.Tx, schedule *uuid.UUID) (gone bool, err error) {
+	if schedule == nil {
+		return false, nil
+	}
+	var id uuid.UUID
+	switch err := tx.QueryRow(ctx, `SELECT id FROM run_schedules WHERE id = $1 FOR KEY SHARE`, *schedule).Scan(&id); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("store: lock the booking's schedule: %w", err)
+	}
+	return false, nil
+}
+
+// checkOwnerQueueRoom is ErrRunQueueFull when owner already has maxPerOwner runs waiting for poolID; maxPerOwner <= 0 is unlimited.
+func checkOwnerQueueRoom(ctx context.Context, tx pgx.Tx, poolID uuid.UUID, owner string, maxPerOwner int) error {
+	if maxPerOwner <= 0 {
+		return nil
+	}
+	var waiting int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2`,
+		poolID, owner).Scan(&waiting); err != nil {
+		return fmt.Errorf("store: count waiting runs: %w", err)
+	}
+	if waiting >= maxPerOwner {
+		return ErrRunQueueFull
+	}
+	return nil
+}
+
+// insertQueueRowAndSnapshots writes the run's queue row, then e's kept drive and its component and harness snapshots.
+func insertQueueRowAndSnapshots(ctx context.Context, tx pgx.Tx, runID uuid.UUID, r types.AgentRun, e RunQueueEntry) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO run_queue (`+runQueueCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		runID, *r.RunnerPoolID, r.CreatedBy, e.QueuedAt, e.DeadlineAt,
+		jsonOrEmpty(e.PolicyRef), jsonOrEmpty(e.Authority), jsonOrEmpty(e.Launch), e.StartAt); err != nil {
+		return fmt.Errorf("store: insert run queue row: %w", err)
+	}
+	if e.KeptDrive != nil {
+		if _, err := insertMemberDrive(ctx, tx, *e.KeptDrive, e.KeptDriveLimit); err != nil {
+			return err
+		}
+	}
+	if len(e.Components) > 0 {
+		if err := insertRunComponents(ctx, tx, runID, e.Components); err != nil {
+			return fmt.Errorf("store: put run components: %w", err)
+		}
+	}
+	if len(e.Harnesses) > 0 {
+		if err := insertRunHarnesses(ctx, tx, runID, e.Harnesses); err != nil {
+			return fmt.Errorf("store: put run harnesses: %w", err)
+		}
+	}
+	return nil
+}
+
+// QueueExit is what one exit from the queue writes besides the state. The zero value is UpdateRunStateIf(QUEUED, to).
+type QueueExit struct {
+	// Detail and Hint are the reason a queue exit ends a run: status_detail ("queue: <token>") and the sentence for
+	// failure_hint. Both are written when either is set, and left as they are when both are empty.
+	Detail, Hint string
+	// AdmittedAt is promotion's stamp (QUEUED to PENDING) and nil for every other exit.
+	AdmittedAt *time.Time
+}
+
+// LeaveRunQueueIn is the one statement by which a run leaves QUEUED: it moves the run to `to` (only while it is
+// still QUEUED), writes x, deletes the run's run_queue row and, when `to` is terminal, takes the claim on the drive
+// the run kept (keptDriveHoldSQL), all in one statement so no exit can keep the row, drop it or miss the claim
+// without the state. q may be a caller's transaction, so a caller's lock and currency test wrap it and every
+// effect commits together. false with a nil error means another exit won first.
+func LeaveRunQueueIn(ctx context.Context, q Querier, id uuid.UUID, to types.RunState, x QueueExit) (applied bool, err error) {
 	var moved int
-	if err := s.Pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		WITH moved AS (
 			UPDATE agent_runs SET state=$2, updated_at=now(), ended_at=CASE WHEN $3 THEN now() ELSE ended_at END,
-				admitted_at=COALESCE($4::timestamptz, admitted_at)
+				admitted_at=COALESCE($4::timestamptz, admitted_at),
+				status_detail=CASE WHEN $6::text <> '' OR $7::text <> '' THEN $6::text ELSE status_detail END,
+				failure_hint=CASE WHEN $6::text <> '' OR $7::text <> '' THEN $7::text ELSE failure_hint END
 			WHERE id=$1 AND state=$5 RETURNING id),
-		gone AS (DELETE FROM run_queue WHERE run_id IN (SELECT id FROM moved) RETURNING run_id)
+		gone AS (DELETE FROM run_queue WHERE run_id IN (SELECT id FROM moved) RETURNING run_id),
+		held AS (`+keptDriveHoldSQL+` AND $3)
 		SELECT count(*) FROM moved`,
-		id, string(to), to.IsTerminal(), admittedAt, string(types.RunQueued)).Scan(&moved); err != nil {
+		id, string(to), to.IsTerminal(), x.AdmittedAt, string(types.RunQueued), x.Detail, x.Hint).Scan(&moved); err != nil {
 		return false, fmt.Errorf("store: leave run queue: %w", err)
 	}
 	return moved > 0, nil
+}
+
+// LeaveRunQueue is LeaveRunQueueIn on the pool with only promotion's stamp. UpdateRunStateIf from QUEUED is this
+// call with no stamp.
+func (s PG) LeaveRunQueue(ctx context.Context, id uuid.UUID, to types.RunState, admittedAt *time.Time) (bool, error) {
+	return LeaveRunQueueIn(ctx, s.Pool, id, to, QueueExit{AdmittedAt: admittedAt})
 }
 
 // RunQueuePosition is how many runs stand ahead of run id in its pool's line (a count, never whose), or

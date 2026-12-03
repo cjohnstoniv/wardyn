@@ -36,6 +36,7 @@ import { RUN_FACTS } from "../wardyn/copy/door";
 import { RUN_PLACEMENT, runnerLabel } from "../wardyn/copy/runners";
 import { PENDING_NO_DETAIL, statusDetailSentence } from "./run-status-detail";
 import { titleFromTask } from "../../lib/run-title";
+import { PROVIDER_MODELS } from "../../lib/provider-models-copy";
 
 
 // Live-ticking duration since `createdAt`, frozen at `endedAt` once the run
@@ -340,6 +341,7 @@ export function SummaryHeader({
         {/* P-85: under the queued run's end sentence, when its wall preset changed or went while it waited. */}
         <WallPresetQueuedChanged preset={run.wall_preset} className="basis-full" />
         {run.model_provider_id && <RunProviderChip run={run} />}
+        {run.model && <Chip tone="neutral" mono>{PROVIDER_MODELS.RUN_MODEL(run.model)}</Chip>}
         <ConfinementChip value={run.confinement_class} />
         {workload && (
           <Link
@@ -371,7 +373,7 @@ export function SummaryHeader({
           </Chip>
         )}
         <span className="text-muted-foreground" aria-label={`${terminal ? "Total run time" : "Running for"} ${elapsed}`}>
-          {terminal ? RUN_HEADER.RAN(elapsed, shortTime(run.updated_at)) : elapsed}
+          {terminal ? RUN_HEADER.RAN(elapsed, shortTime(run.ended_at ?? run.updated_at)) : elapsed}
         </span>
         {/* #3034: the run's lifetime is two pill menus on the facts row, not a band under the header. */}
         {onLifetimeChanged && <RunEndsControls run={run} onChanged={onLifetimeChanged} />}

@@ -11,13 +11,31 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
-// AttachSession prepares an authenticated session without admitting calls or
+// sessionCaps is a handler whose caps publish only from the session attached last (Substrate). attachSession binds
+// every session it attaches, so a session's own caps publish and a replaced session's late ones never do.
+type sessionCaps interface {
+	attachCaps(peer *runnerwire.Peer, resumed bool)
+	handleSessionCaps(from *runnerwire.Peer, ev runnerwire.Event)
+}
+
+var _ sessionCaps = (*Substrate)(nil)
+
+// AttachSession prepares an authenticated fresh session without admitting calls or
 // unsolicited streams. Start drives it; Ready admits dispatch after replay or
 // the full PENDING/STATE/spool/READY sequence. Attach retains its loopback API.
 func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *runnerwire.Peer {
+	return l.attachSession(conn, cfg, false)
+}
+
+// attachSession is AttachSession of a fresh or a resumed session. Only the new session's caps publish from here on,
+// bound before Start lets any of its events in; a fresh one starts with none, a resumed one keeps them (attachCaps).
+// attachCaps takes the substrate's lock under l.mu: the substrate never calls the link while holding its own.
+func (l *Link) attachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig, resumed bool) *runnerwire.Peer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cfg.Org = true
+	var self *runnerwire.Peer
+	sc, _ := l.h.(sessionCaps)
 	if l.h != nil {
 		checked := cfg.OnEventChecked
 		h := l.h
@@ -27,11 +45,15 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 					return err
 				}
 			}
+			if sc != nil && ev.Kind == runnerwire.EventCaps {
+				sc.handleSessionCaps(self, ev)
+				return nil
+			}
 			h.HandleEvent(ev)
 			return nil
 		}
 		cfg.OnOpen = func(s *runnerwire.Stream, o runnerwire.Open) error {
-			if !l.Online() {
+			if !l.HeldHere() {
 				return runnerwire.ErrNotReady
 			}
 			return h.HandleOpen(s, o)
@@ -39,7 +61,11 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 	}
 	old := l.peer
 	l.peer = runnerwire.NewPeer(conn, cfg)
-	l.ready, l.stated = false, false
+	self = l.peer
+	if sc != nil {
+		sc.attachCaps(self, resumed)
+	}
+	l.ready, l.stated, l.admit = false, false, nil
 	if old != nil {
 		old.Close()
 	}
@@ -54,8 +80,30 @@ func (l *Link) Ready(peer *runnerwire.Peer) error {
 	if l.peer != peer || !peer.Online() {
 		return fmt.Errorf("%w: superseded session", runnerwire.ErrNotReady)
 	}
-	l.ready = true
+	l.ready, l.admit = true, nil
 	return nil
+}
+
+// readyIf is Ready decided under the link's lock: the gate opens only if admit, asked at that moment, says yes.
+// A check made just before cannot be overtaken, and a refused peer is never READY, not even for an instant.
+func (l *Link) readyIf(peer *runnerwire.Peer, admit func() bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.peer != peer || !peer.Online() {
+		return fmt.Errorf("%w: superseded session", runnerwire.ErrNotReady)
+	}
+	if !admit() {
+		return errAuthorityLapsed
+	}
+	l.ready, l.admit = true, admit
+	return nil
+}
+
+// readyNow reports whether the gate is open now: ready, and the check it opened under (readyIf), asked again at
+// this moment, still says yes, so a peer past its authority deadline admits no work before its expiry has run.
+// The caller holds l.mu; admit takes Hub.mu and the Hub's clock, in that order, after it.
+func (l *Link) readyNow() bool {
+	return l.ready && (l.admit == nil || l.admit())
 }
 
 // ReadyPeer is the session Ready admitted, nil while none is admitted and online. A caller that
@@ -63,7 +111,7 @@ func (l *Link) Ready(peer *runnerwire.Peer) error {
 func (l *Link) ReadyPeer() *runnerwire.Peer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.ready || l.peer == nil || !l.peer.Online() {
+	if !l.readyNow() || l.peer == nil || !l.peer.Online() {
 		return nil
 	}
 	return l.peer
@@ -122,11 +170,22 @@ func (l *Link) suspend(peer *runnerwire.Peer) {
 	l.mu.Unlock()
 }
 
-// Send carries LEASE and administrative control on the active session.
+// Send carries LEASE and administrative control on the active session. Under a holder door method (ctx from
+// ServeHolderMethod) it sends only on the session that method was authorised for: a session replaced since is
+// errOffline, and the frame never reaches its replacement.
 func (l *Link) Send(ctx context.Context, frame runnerwire.Frame) error {
+	if pin, ok := ctx.Value(pinnedSendKey{}).(pinnedPeer); ok {
+		if pin.l != l || l.current() != pin.p || !l.HeldHere() {
+			return errOffline
+		}
+		return pin.p.Send(ctx, frame)
+	}
 	p := l.current()
-	if p == nil || !l.Online() {
+	if p == nil || !l.HeldHere() {
 		return errOffline
 	}
 	return p.Send(ctx, frame)
 }
+
+// pinnedSendKey carries, in a holder door method's context, the session the method was authorised for.
+type pinnedSendKey struct{}

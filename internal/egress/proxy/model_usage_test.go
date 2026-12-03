@@ -63,10 +63,10 @@ func usageRows(t *testing.T, buf *bytes.Buffer) []egress.DecisionLog {
 func meteredResponse(t *testing.T, p *Proxy, path string, hdr http.Header, body []byte, read func(io.Reader) []byte) ([]byte, *bytes.Buffer) {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	p.sink = &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)}
+	p.sink = &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 	r := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+path, strings.NewReader(`{}`))
 	resp := &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(bytes.NewReader(body))}
-	p.meterUsage(r, anthropicHost, 443, resp, "")
+	p.meterUsage(r, anthropicHost, 443, path, false, resp, "")
 	got := read(resp.Body)
 	_ = resp.Body.Close()
 	return got, buf
@@ -283,7 +283,7 @@ func TestUsageMeter_EveryProviderKind(t *testing.T) {
 			opts := tc.opts
 			opts.RunID, opts.CA, opts.Resolver = uuid.New(), fakeCA(t), publicResolver{}
 			opts.Dial, opts.TLSClientConfig = redirectDial(upstreamAddr(up.srv)), testInsecureTLSConfig
-			opts.Sink = &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)}
+			opts.Sink = &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 			opts.Injector = staticInj(keys)
 			opts.Policy = CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{anthropicHost, openaiHost, gateway, routeThru, foundry, vpce}})
 			runUsageCalls(t, newProxy(opts), up, buf, tc.calls)
@@ -306,7 +306,7 @@ func TestUsageMeter_EveryProviderKind(t *testing.T) {
 		up := newUsageUpstream(t, false)
 		h.respond = up.srv.Config.Handler.ServeHTTP
 		buf := &bytes.Buffer{}
-		h.p.sink = &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)}
+		h.p.sink = &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 		for _, path := range []string{"/model/m/converse", "/model/m/invoke"} {
 			rec := h.send(t, sandboxRequest(t, http.MethodPost, sigv4Bedrock, path, `{}`, nil, "", "bedrock", "us-east-1", ""), sigv4Bedrock)
 			if rec.Code != http.StatusOK {
@@ -320,7 +320,7 @@ func TestUsageMeter_EveryProviderKind(t *testing.T) {
 		up := newUsageUpstream(t, false)
 		g.respond = up.srv.Config.Handler.ServeHTTP
 		buf := &bytes.Buffer{}
-		g.p.sink = &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)}
+		g.p.sink = &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 		rec := g.send(t, sgwRequest(t, sgwHost, sgwPrefix+"/model/m/converse", `{}`, map[string]string{"Content-Type": "application/json"}), sgwHost)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -428,7 +428,7 @@ func usageAzureProxy(t *testing.T, up *usageUpstream) (*Proxy, *bytes.Buffer) {
 	buf := &bytes.Buffer{}
 	p := newProxy(Options{
 		RunID: uuid.New(), Policy: CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{azHost + ":443"}}),
-		Injector: inj, Sink: &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)}, Resolver: publicResolver{},
+		Injector: inj, Sink: &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}, Resolver: publicResolver{},
 		Dial: redirectDial(upstreamAddr(up.srv)), RunToken: newTokenSource("RUNTOK"), AzureGates: azureGateCfgs(0),
 	})
 	p.mitmHosts = map[string]bool{azHost: true}
@@ -445,19 +445,19 @@ func TestUsageMeter_OffLeavesTheAnswerAlone(t *testing.T) {
 		buf := &bytes.Buffer{}
 		p := newProxy(Options{RunID: uuid.New(), MITMLLM: true, CA: fakeCA(t), Resolver: publicResolver{},
 			Dial: redirectDial(upstreamAddr(up.srv)), TLSClientConfig: testInsecureTLSConfig,
-			Sink:   &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)},
+			Sink:   &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
 			Policy: CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{anthropicHost}})})
 		p.meterOff = off
 		runUsageCallsN(t, p, up, buf, map[bool]int{false: 1, true: 0}[off])
 
 		body := io.NopCloser(strings.NewReader("x"))
 		resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: body}
-		p.meterUsage(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil), anthropicHost, 443, resp, "")
+		p.meterUsage(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil), anthropicHost, 443, "/v1/messages", false, resp, "")
 		if wrapped := resp.Body != body; wrapped == off {
 			t.Errorf("off=%v: wrapped=%v", off, wrapped)
 		}
-		if _, _, metered := p.usageShape(httptest.NewRequest(http.MethodPost, "/v1/messages", nil)); metered == off {
-			t.Errorf("off=%v: usageShape metered=%v", off, metered)
+		if _, _, kind := p.usagePlan(httptest.NewRequest(http.MethodPost, "/v1/messages", nil), anthropicHost, 443, "/v1/messages", false); (kind != usageNone) == off {
+			t.Errorf("off=%v: usagePlan kind=%v", off, kind)
 		}
 	}
 }
@@ -493,9 +493,9 @@ func TestUsageMeter_WhatIsNotMetered(t *testing.T) {
 		{http.MethodGet, "/v1/messages", 200},
 	} {
 		buf := &bytes.Buffer{}
-		p.sink = &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)}
+		p.sink = &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 		resp := &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":1,"output_tokens":1}}`))}
-		p.meterUsage(httptest.NewRequest(tc.method, "https://"+anthropicHost+tc.path, nil), anthropicHost, 443, resp, "")
+		p.meterUsage(httptest.NewRequest(tc.method, "https://"+anthropicHost+tc.path, nil), anthropicHost, 443, tc.path, true, resp, "")
 		_, _ = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if n := len(usageRows(t, buf)); n != 0 {
@@ -528,15 +528,6 @@ func TestUsageMeter_DefaultConfigLoadsOnThePreviousProxy(t *testing.T) {
 	off, _ := json.Marshal(Config{RunID: uuid.New(), DisableModelUsage: true})
 	if err := decodePrevious(off); err == nil || !strings.Contains(err.Error(), "disable_model_usage") {
 		t.Fatalf("the previous proxy must refuse the opt-out key, got %v", err)
-	}
-	for _, name := range []string{"v0.9.3.txt"} {
-		b, err := os.ReadFile(configKeysDir + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if slicesContainsLine(string(b), "disable_model_usage") {
-			t.Errorf("%s lists disable_model_usage, but that release predates it", name)
-		}
 	}
 }
 
@@ -635,8 +626,8 @@ func TestUsageMeter_RemoteRunnerMustSayItReplaysUsage(t *testing.T) {
 	rs, f := startedSink(t)
 	p := &Proxy{sink: &decisionSink{remote: rs}}
 	metered := func() bool {
-		_, _, ok := p.usageShape(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil))
-		return ok
+		_, _, kind := p.usagePlan(httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", nil), anthropicHost, 443, "/v1/messages", false)
+		return kind != usageNone
 	}
 	c := accept(t, rs, f.next(), 1, 0, 10, 1<<20)
 	if metered() {

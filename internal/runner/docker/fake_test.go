@@ -73,6 +73,9 @@ func (r fakePullResponse) Wait(context.Context) error {
 // container joined through NetworkConnect.
 const fakeJoinedNetIP = "172.30.0.9"
 
+// fakeMCPHost is the host program a fake MCP proxy's image carries at mcpHostImagePath.
+const fakeMCPHost = "\x7fELF fake wardyn-mcp-host"
+
 // fakeExec records one ExecCreate.
 type fakeExec struct {
 	cmd     []string
@@ -92,6 +95,8 @@ type createdContainer struct {
 	connectedTo []string
 	// cut lists networks NetworkDisconnect took the container off: an endpoint that is gone stays gone.
 	cut map[string]bool
+	// connectedIPs is the address a NetworkConnect pinned on each network it named one for.
+	connectedIPs map[string]netip.Addr
 	// id, when set, is the id inspect reports for the container (the name's other face, as a daemon has two).
 	id      string
 	state   *container.State
@@ -113,7 +118,8 @@ type fakeDocker struct {
 	// stopFailures is how many more ContainerStop calls on a container fail with a cancelled context.
 	stopFailures map[string]int
 
-	info system.Info
+	info      system.Info
+	infoCalls int // Info calls made
 	// pingErr is what Ping answers; pingBlock makes it wait for ctx instead.
 	pingErr   error
 	pingBlock bool
@@ -315,6 +321,8 @@ type fakeDocker struct {
 	// ContainerInspect calls per name.
 	failRemove   map[string]int
 	inspectCalls map[string]int
+	// inspectStall makes ContainerInspect of a name wait for its context to end, that many times first.
+	inspectStall map[string]int
 
 	// probeExitCode is the exit code ContainerWait reports for a container
 	// whose name carries the drive-probe prefix ("wardyn-drive-probe-") —
@@ -366,8 +374,10 @@ type fakeDocker struct {
 	// legacyProxyImages are proxy images from before the ready marker: they carry no label and
 	// their proxy prints no marker. A tag the fake has not seen is a current image.
 	legacyProxyImages map[string]bool
-	proxyReadyAt      time.Time
-	createdAt         map[string]time.Time
+	// noGuestSensorImages are proxy images from before the guest sensor: ready marker only, no sensor label.
+	noGuestSensorImages map[string]bool
+	proxyReadyAt        time.Time
+	createdAt           map[string]time.Time
 
 	// startedAtOverride, keyed by container name, overrides ContainerStart's default (real, current-time)
 	// StartedAt for that container: it simulates a daemon whose clock lags the host's, to prove
@@ -481,7 +491,8 @@ func (c *fakeStdinConn) Read(p []byte) (int, error) {
 	refuses := c.f.olderProxyRefuses != "" && bytes.Contains(c.f.stdin[c.id], []byte(`"`+c.f.olderProxyRefuses+`"`))
 	c.f.mu.Unlock()
 	delay, never := c.delay, c.never
-	if ct == nil || !strings.HasPrefix(ct.name, "wardyn-proxy-") || exits || refuses || c.legacy {
+	isProxy := ct != nil && (strings.HasPrefix(ct.name, "wardyn-proxy-") || strings.HasPrefix(ct.name, "wardyn-mcp-proxy-"))
+	if !isProxy || exits || refuses || c.legacy {
 		return 0, io.EOF
 	}
 	if !c.sent && !never {
@@ -515,6 +526,9 @@ func (f *fakeDocker) stdinOf(id string) []byte {
 }
 
 func (f *fakeDocker) Info(ctx context.Context, _ client.InfoOptions) (client.SystemInfoResult, error) {
+	f.mu.Lock()
+	f.infoCalls++
+	f.mu.Unlock()
 	return client.SystemInfoResult{Info: f.info}, nil
 }
 
@@ -569,6 +583,9 @@ func (f *fakeDocker) ImageInspect(ctx context.Context, imageID string, _ ...clie
 		if !f.legacyProxyImages[imageID] {
 			resp.Config = &dockerspec.DockerOCIImageConfig{}
 			resp.Config.Labels = map[string]string{proxyReadyLabel: "1"}
+			if !f.noGuestSensorImages[imageID] {
+				resp.Config.Labels[proxyGuestSensorLabel] = "1"
+			}
 		}
 		if vols := f.imageVolumes[imageID]; len(vols) > 0 {
 			if resp.Config == nil {
@@ -659,6 +676,7 @@ func (f *fakeDocker) NetworkInspect(ctx context.Context, networkID string, _ cli
 	opts := f.networks[networkID]
 	var res client.NetworkInspectResult
 	res.Network.Name = networkID
+	res.Network.Labels = opts.Labels
 	res.Network.IPAM.Config = []network.IPAMConfig{{Subnet: f.subnets[networkID]}}
 	// What the create asked for, as a daemon reports it back.
 	res.Network.Internal, res.Network.Options = opts.Internal, opts.Options
@@ -694,7 +712,21 @@ func (f *fakeDocker) NetworkConnect(ctx context.Context, networkID string, opts 
 		return client.NetworkConnectResult{}, fakeNotFound{msg: "no such container: " + opts.Container}
 	}
 	c.connectedTo = append(c.connectedTo, networkID)
+	if ep := opts.EndpointConfig; ep != nil && ep.IPAMConfig != nil && ep.IPAMConfig.IPv4Address.IsValid() {
+		if c.connectedIPs == nil {
+			c.connectedIPs = map[string]netip.Addr{}
+		}
+		c.connectedIPs[networkID] = ep.IPAMConfig.IPv4Address
+	}
 	return client.NetworkConnectResult{}, nil
+}
+
+// endpoint is the container's create-time endpoint settings on the network, nil when it has none.
+func (c *createdContainer) endpoint(name string) *network.EndpointSettings {
+	if c.net == nil {
+		return nil
+	}
+	return c.net.EndpointsConfig[name]
 }
 
 // onNet says whether the container has an endpoint on the network now: its primary NetworkMode, an
@@ -944,6 +976,9 @@ func (f *fakeDocker) CopyFromContainer(ctx context.Context, id string, opts clie
 		for _, h := range hdrs {
 			_ = tw.WriteHeader(h)
 		}
+	case opts.SourcePath == mcpHostImagePath && strings.HasPrefix(f.containers[id].name, "wardyn-mcp-proxy-"):
+		_ = tw.WriteHeader(&tar.Header{Name: "wardyn-mcp-host", Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(fakeMCPHost))})
+		_, _ = tw.Write([]byte(fakeMCPHost))
 	case opts.SourcePath == "/etc/passwd" && f.passwd != "":
 		_ = tw.WriteHeader(&tar.Header{Name: "passwd", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(f.passwd))})
 		_, _ = tw.Write([]byte(f.passwd))
@@ -1019,6 +1054,16 @@ func (f *fakeDocker) containerStart(id string) (client.ContainerStartResult, err
 
 func (f *fakeDocker) ContainerInspect(ctx context.Context, id string, _ client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
 	f.mu.Lock()
+	stall := f.inspectStall[id] > 0
+	if stall {
+		f.inspectStall[id]--
+	}
+	f.mu.Unlock()
+	if stall { // an engine connection that never answers: only the caller's context ends the call
+		<-ctx.Done()
+		return client.ContainerInspectResult{}, ctx.Err()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.inspectCalls == nil {
 		f.inspectCalls = map[string]int{}
@@ -1065,6 +1110,12 @@ func (f *fakeDocker) ContainerInspect(ctx context.Context, id string, _ client.C
 			return
 		}
 		if _, ok := nets[name]; !ok {
+			// An endpoint pinned to an address, at create or at a connect, gets it, as a daemon gives it.
+			if pin, ok := c.connectedIPs[name]; ok {
+				ip = pin.String()
+			} else if ep := c.endpoint(name); ep != nil && ep.IPAMConfig != nil && ep.IPAMConfig.IPv4Address.IsValid() {
+				ip = ep.IPAMConfig.IPv4Address.String()
+			}
 			nets[name] = &network.EndpointSettings{IPAddress: netip.MustParseAddr(ip), NetworkID: name}
 		}
 	}

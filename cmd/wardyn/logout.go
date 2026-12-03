@@ -54,6 +54,14 @@ func logoutCmd(serverURL func() string) *cobra.Command {
 				return fmt.Errorf(errRenewBusy, origin)
 			}
 			defer unlock()
+			// The store as recorded now, under the lock: a sign-in may have moved the item since it was read above.
+			if kind, err = cliprofile.ReadSessionStore(dir, origin); err != nil {
+				return err
+			}
+			if kind == "" {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), copyNotSignedIn+"\n", origin)
+				return err
+			}
 			// The item as stored now, under the lock: another command may have rotated it since.
 			var serverErr error
 			it, found, getErr := storeFor(kind, dir).get(origin)

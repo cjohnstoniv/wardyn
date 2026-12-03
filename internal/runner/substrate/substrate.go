@@ -46,11 +46,31 @@ type ClassSupport struct {
 	// member's user drive / deliver a root-owned file; false fail-closed.
 	UserDrives   bool
 	ManagedFiles bool
+	// ExtraContainers is CONJUNCTION-aggregated like UserDrives: can this substrate run
+	// SandboxSpec.Containers. False fail-closed.
+	ExtraContainers bool
+	// GatedStart is CONJUNCTION-aggregated like ExtraContainers: can this substrate create an agent pod
+	// held and start it only on ReleaseGate (SandboxSpec.GateAgent). False fail-closed.
+	GatedStart bool
+	// GatedStartRefusal is why GatedStart is false on this substrate, "" when it is true or the substrate never holds.
+	// Never on the wire: a runner's caps carry ClassSupport whole (hostCaps), and the reason names namespaces and
+	// API errors, so it stays with the substrate that wrote it.
+	GatedStartRefusal string `json:"-"`
 	// EphemeralDiskEnforcement names what binds runner.Resources.DiskMiB —
 	// `filesystem`, `eviction`, or `none`/empty. Aggregated as the WEAKEST.
 	EphemeralDiskEnforcement types.StorageEnforcement
-	Freeze                   map[types.ConfinementClass]bool // per-class pause/resume support; absent/false = none
-	ExecOutputUncaptured     bool                            // an exec's output cannot be captured (runner.Capabilities.ExecOutputUncaptured)
+	Freeze                   map[types.ConfinementClass]bool            // per-class pause/resume support; absent/false = none
+	GPU                      map[types.ConfinementClass][]types.GPUKind // per class, the GPU kinds this substrate hands in; absent = none
+	ExecOutputUncaptured     bool                                       // an exec's output cannot be captured (runner.Capabilities.ExecOutputUncaptured)
+	// UntaintedPools are the pinned classes whose RuntimeClass nodes the substrate's own placement may also
+	// use: a pool labelled and not tainted (k8s, read at boot). OR-merged; absent on an older runner.
+	UntaintedPools []types.ConfinementClass
+	// AnyNodeClasses are the pinned classes whose RuntimeClass sets no scheduling, so their pods run on any
+	// node with the runtime (k8s, read at boot). OR-merged; absent on an older runner.
+	AnyNodeClasses []types.ConfinementClass
+	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes here (runner.MCPSandboxer).
+	// INTERSECTED across substrates, like UserDrives: absent means none.
+	MCPSandboxKinds []types.MachineKind
 }
 
 // Substrate is runner.Runner's lifecycle contract for ONE confinement substrate.

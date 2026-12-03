@@ -150,6 +150,9 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 	if len(argv) == 0 {
 		return "", errors.New("docker: exec: empty argv")
 	}
+	if err := d.refuseMCPRef(ctx, ref); err != nil {
+		return "", err
+	}
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return "", fmt.Errorf("docker: exec: %w", err)
 	} else if v != nil {
@@ -377,7 +380,7 @@ func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("docker: wait: no agent exec tracked for ref %q (Exec not called?)", ref)
 	}
-	return d.pollExecExit(ctx, execID)
+	return d.pollExecExit(ctx, execID, pollIntervalIdle)
 }
 
 // pollExecExit polls execID's inspect until it has exited and returns its
@@ -392,9 +395,15 @@ func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
 // yet. Returning then reported exit 0 for a process that had yet to run. That
 // state is polled past, for the same budget as a daemon blip; an exec that
 // still has not started by then is an error, never a silent 0.
-func (d *Driver) pollExecExit(ctx context.Context, execID string) (int, error) {
+//
+// idle is the cadence once the exec has run for waitFastFor: the agent's Wait slows to pollIntervalIdle, while a
+// streamed exec's Wait, which a person waits on, passes pollInterval. A failed probe or an exec not started yet keeps
+// pollInterval, so both budgets stay about a minute.
+func (d *Driver) pollExecExit(ctx context.Context, execID string, idle time.Duration) (int, error) {
 	errs, unstarted := 0, 0
+	start := time.Now()
 	for {
+		running := false
 		insp, err := d.cli.ExecInspectRaw(ctx, execID)
 		switch {
 		case err == nil:
@@ -406,6 +415,8 @@ func (d *Driver) pollExecExit(ctx context.Context, execID string) (int, error) {
 				if unstarted++; unstarted >= waitMaxProbeErrors {
 					return 0, fmt.Errorf("docker: exec wait: exec %s was never started (%d polls)", execID, unstarted)
 				}
+			} else {
+				running = true
 			}
 		case isNotFound(err):
 			// The daemon drops a container's execs with it: the sandbox is gone.
@@ -415,10 +426,14 @@ func (d *Driver) pollExecExit(ctx context.Context, execID string) (int, error) {
 				return 0, fmt.Errorf("docker: exec wait: exec inspect (%d consecutive errors): %w", errs, err)
 			}
 		}
+		delay := pollInterval
+		if running && time.Since(start) >= waitFastFor {
+			delay = idle
+		}
 		select {
 		case <-ctx.Done():
 			return 0, fmt.Errorf("docker: exec wait: %w", ctx.Err())
-		case <-time.After(pollInterval):
+		case <-time.After(delay):
 		}
 	}
 }
@@ -595,8 +610,18 @@ const mainProcessExecID = runner.MainProcessExecID
 // caller into its bounded-retry/backoff path rather than finalizing a
 // healthy live-restore run.
 func (d *Driver) AgentStatus(ctx context.Context, ref, agentExecID string) (runner.Status, error) {
-	if v := d.vmFor(ctx, ref); v != nil {
+	v, lerr := d.vmLookup(ctx, ref)
+	if v != nil {
 		return d.vmAgentStatus(ctx, v, ref, agentExecID)
+	}
+	if errors.Is(lerr, errVMUnreachable) && agentExecID != "" && agentExecID != mainProcessExecID {
+		// A Linux VM kept while Linux VM sandboxes are off: its guest cannot be asked, and the exec id
+		// is the guest's, not Docker's, so Docker would only answer "not found" (ambiguous while the
+		// VM's container runs) and fail every inventory that reads it. While that container runs the
+		// VM is there and its agent is unknown; any other state is read below as for any container.
+		if cst, cerr := d.Status(ctx, ref); cerr == nil && cst.State == types.RunRunning {
+			return runner.Status{Message: "the VM's guest can't be reached while Linux VM sandboxes are off"}, nil
+		}
 	}
 	if agentExecID == "" || agentExecID == mainProcessExecID {
 		return d.Status(ctx, ref)

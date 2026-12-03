@@ -198,7 +198,7 @@ func macWindowAuthorityFrom(ctx context.Context, actor types.ActorType, principa
 var errMacWindowNoBinding = errors.New("the window's grant names no token or CLI session")
 
 // macWindowCredentialGone is whether the token or CLI session a's window is bound to has ended: a token revoked or
-// expired, a CLI session ended or past its lifetime. A store that cannot say is an error.
+// expired, a CLI session ended, past its lifetime or idle. A store that cannot say is an error.
 func (s *Server) macWindowCredentialGone(ctx context.Context, a macWindowAuthority) (bool, error) {
 	switch {
 	case a.CLISessionID != uuid.Nil:
@@ -215,7 +215,7 @@ func (s *Server) macWindowCredentialGone(ctx context.Context, a macWindowAuthori
 		if err != nil {
 			return false, err
 		}
-		return sess.EndedAt != nil || !s.cfg.Now().Before(sess.ExpiresAt), nil
+		return s.cliSessionEnded(sess, s.cfg.Now()) != "", nil
 	case a.TokenID != uuid.Nil:
 		tr, ok := s.cfg.Store.(store.LiveAPITokenReader)
 		if !ok {
@@ -788,6 +788,8 @@ func macWindowEndReason(sess macWindowSession) string {
 func (s *Server) watchMacWindow(ctx context.Context, w *macWindow) {
 	tick, stop := s.macWindowTicks(macWindowRecheckEvery)
 	defer stop()
+	b := s.newSessionBudget(ctx, sessionWatchID{Run: w.runID, Actor: w.auth.ActorType, Principal: w.auth.Principal, Surface: sessionSurfaceWindow})
+	defer b.leave()
 	var down <-chan struct{}
 	if s.cfg.BaseCtx != nil {
 		down = s.cfg.BaseCtx.Done()
@@ -802,50 +804,13 @@ func (s *Server) watchMacWindow(ctx context.Context, w *macWindow) {
 		case <-down:
 			s.closeMacWindow(ctx, w, macWindowLinkLost, "")
 			return
-		case <-tick:
-			if reason, by := s.macWindowRecheck(ctx, w); reason != "" {
+		case <-tickOrRetry(tick, b):
+			if reason, by, unread := s.macWindowRecheck(ctx, w); ctx.Err() == nil && b.stepEnds("recheck", reason != "", unread) {
 				s.closeMacWindow(ctx, w, reason, by)
 				return
 			}
 		}
 	}
-}
-
-// macWindowRecheck asks again what the open asked: the run as it stands now, the person's credential and the
-// rows of macWindowRefusal, with the same own-runner rule (no delegate, no service identity, no operator-owned
-// run). It returns the close reason, "" while the window may stay, and the check that refused. Anything it
-// cannot read ends the window (fail closed). A window that stays stamps the run's presence and touches the run,
-// so an open window keeps the run from idling out from under the person. A window that ends touches nothing.
-func (s *Server) macWindowRecheck(ctx context.Context, w *macWindow) (reason, by string) {
-	run, err := s.cfg.Store.GetRun(ctx, w.runID)
-	if err != nil {
-		slog.ErrorContext(ctx, "wardynd: could not re-check a window", "run_id", w.runID, "err", err)
-		return macWindowRefusedRecheck, reasonRunUnreadable
-	}
-	if isTerminalRunState(run.State) || runIsKept(run) {
-		return macWindowRunEnded, ""
-	}
-	revoked, err := s.macWindowRevoked(ctx, w.auth)
-	if err != nil {
-		slog.ErrorContext(ctx, "wardynd: could not re-check a window's credential", "run_id", w.runID, "err", err)
-		return macWindowRefusedRecheck, uiDeniedReasonRevocationUnavailable
-	}
-	if revoked {
-		return macWindowRevoked, ""
-	}
-	if run.RunnerID == nil || *run.RunnerID != w.runnerID {
-		return macWindowRefusedRecheck, reasonMacWindowNotYourMac
-	}
-	rf := s.macWindowRefusal(ctx, run, w.auth, macWindowAsk{reopen: true})
-	switch {
-	case rf == nil:
-		_, _ = s.stampPresence(ctx, w.runID, types.ActorHuman, w.auth.Principal, macWindowSurface)
-		_ = s.cfg.Store.TouchRun(ctx, w.runID) // as attachKeepalive: an error only leaves the run to the reaper
-		return "", ""
-	case rf.err == nil && rf.decision == nil && (rf.body.Reason == reasonMacWindowOffline || rf.body.Reason == reasonMacWindowNotHere):
-		return macWindowRunnerOffline, rf.body.Reason
-	}
-	return macWindowRefusedRecheck, macWindowRefusalReason(rf)
 }
 
 // macWindowView is what GET /runs/{id} says of a window onto the run.

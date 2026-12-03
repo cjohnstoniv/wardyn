@@ -25,6 +25,8 @@ const (
 	ReasonBYOIUser                       Reason = "byoi_user"
 	ReasonCapabilityAgent                Reason = "capability_agent"
 	ReasonCapabilityEgressHost           Reason = "capability_egress_host"
+	ReasonServiceSponsorUnresolved       Reason = "service_sponsor_unresolved"
+	ReasonServiceSponsorCapConflict      Reason = "service_sponsor_cap_conflict"
 	ReasonCapabilityFeature              Reason = "capability_feature"
 	ReasonCapabilityPolicy               Reason = "capability_policy"
 	ReasonCapabilitySecret               Reason = "capability_secret"
@@ -64,6 +66,16 @@ const (
 	// ReasonServiceScope: a service identity's token asked for a route outside
 	// its fixed allow-list (#1508).
 	ReasonServiceScope Reason = "service_scope"
+	// ReasonServiceImagePrefix: a service identity's POST /base-images named no prewrapped image under the one registry
+	// prefix the security tier gave it, or it has none, or its grant changed during the call. Audited with the rule
+	// that refused it (data.refusal), never the image.
+	ReasonServiceImagePrefix Reason = "service_image_prefix"
+	// ReasonServiceImageChecksBusy: a service identity already has the most prewrapped image checks that may be
+	// running. 409, audited; retry once one settles.
+	ReasonServiceImageChecksBusy Reason = "service_image_checks_busy"
+	// ReasonAssistantScope: an assistant token asked for a route outside its
+	// allow-list (the tool list, one tool call and the person's availability).
+	ReasonAssistantScope Reason = "assistant_scope"
 	// ReasonEventStreamCap: the caller already holds the most concurrent run
 	// event streams one principal may (#1407). A limit, not a denial: not
 	// audited, like ReasonRunQuota.
@@ -84,6 +96,10 @@ const (
 	ReasonDriveNotFound       Reason = "drive_not_found"
 	ReasonDriveTargetConflict Reason = "drive_target_conflict"
 	ReasonDriveNotInPool      Reason = "drive_not_in_pool"
+	// ReasonDriveNotAllocatedToPortal: a run through an issuer portal named a drive that is not allocated to that
+	// portal, or asked for the legacy drive flag. 403, audited, one body for every cause: another portal's drive, a
+	// group's, the person's, nobody's, or an id that names nothing.
+	ReasonDriveNotAllocatedToPortal Reason = "drive_not_allocated_to_portal"
 	// ReasonRoleStampStale: an API token's role and group stamp is older than
 	// WARDYN_ROLE_STAMP_TTL. Its owner signs in again to re-stamp it.
 	ReasonRoleStampStale Reason = "role_stamp_stale"
@@ -167,6 +183,8 @@ var refusals = map[Reason]Refusal{
 	ReasonBYOIUser:                       {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityAgent:                {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityEgressHost:           {Effect: EffectDeny, Audit: true},
+	ReasonServiceSponsorUnresolved:       {Effect: EffectDeny, Audit: true},
+	ReasonServiceSponsorCapConflict:      {Effect: EffectConflict, Audit: true},
 	ReasonCapabilityFeature:              {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityPolicy:               {Effect: EffectDeny, Audit: true},
 	ReasonCapabilitySecret:               {Effect: EffectDeny, Audit: true},
@@ -194,11 +212,15 @@ var refusals = map[Reason]Refusal{
 	ReasonUserViewPreview:                {Effect: EffectConflict, Audit: true},
 	ReasonDelegationScope:                {Effect: EffectDeny, Audit: true},
 	ReasonServiceScope:                   {Effect: EffectDeny, Audit: true},
+	ReasonServiceImagePrefix:             {Effect: EffectDeny, Audit: true},
+	ReasonServiceImageChecksBusy:         {Effect: EffectConflict, Audit: true},
+	ReasonAssistantScope:                 {Effect: EffectDeny, Audit: true},
 	ReasonEventStreamCap:                 {Effect: EffectUnprocessable},
 	ReasonMaskStateUnavailable:           {Effect: EffectUnavailable, Audit: true},
 	ReasonDriveNotFound:                  {Effect: EffectUnprocessable, Audit: true},
 	ReasonDriveTargetConflict:            {Effect: EffectUnprocessable, Audit: true},
 	ReasonDriveNotInPool:                 {Effect: EffectUnprocessable, Audit: true},
+	ReasonDriveNotAllocatedToPortal:      {Effect: EffectDeny, Audit: true},
 	ReasonRoleStampStale:                 {Effect: EffectUnauthenticated, Audit: true, Sentence: "this token's role is out of date: its owner must sign in again to refresh it"},
 	ReasonAuditExportPartitionFilter:     {Effect: EffectBadRequest},
 	ReasonKeyDomainUnknown:               {Effect: EffectUnprocessable, Audit: true},

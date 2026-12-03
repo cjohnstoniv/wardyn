@@ -30,7 +30,30 @@ const (
 	notRunMarker   = "NOT_RUN: "
 	untestedMarker = "UNTESTED: "
 	blockMarker    = "BLOCK_ITEM"
+	// diagnosticMarker precedes a diagnostic row's result: BINDING_FOUND or NO_BINDING, then the facts.
+	diagnosticMarker = "DIAGNOSTIC: "
 )
+
+// diagnosticRows are the rows that decide nothing: a pass of one reads as its diagnostic result, counted apart from PASS,
+// and a row that did not run is NOT_RUN, never PASS.
+var diagnosticRows = map[string]bool{"TestP23_ProcessBinding": true}
+
+var diagnosticResults = []string{"BINDING_FOUND", "NO_BINDING"}
+
+// diagnosticOf is the result and its facts from a diagnostic row's own output lines; the result is "" when none says one.
+func diagnosticOf(lines []string) (result, facts string) {
+	for _, l := range lines {
+		if i := strings.Index(l, diagnosticMarker); i >= 0 {
+			rest := strings.TrimSpace(l[i+len(diagnosticMarker):])
+			for _, r := range diagnosticResults {
+				if f, ok := strings.CutPrefix(rest, r); ok {
+					return r, clean(strings.TrimPrefix(strings.TrimSpace(f), ":"))
+				}
+			}
+		}
+	}
+	return "", ""
+}
 
 // pRows are the proof rows the window reports, one top-level test each. The summary has exactly one
 // row for each; TestSummaryRowsMatchTests pins this list to the TestP functions in the package.
@@ -39,7 +62,7 @@ var pRows = []string{
 	"TestP08_Throughput", "TestP09_Desktop", "TestP09b_LocalWindow", "TestP10_CleanupBoundary", "TestP11_CAAndTools",
 	"TestP12_CapSlotsAndLogins", "TestP13_RunnerRestart", "TestP14_PkgUpgrade", "TestP15_HostSleep",
 	"TestP16_WedgedGuest", "TestP17_DiskBound", "TestP18_ThermalAndPower", "TestP19_TeardownHygiene",
-	"TestP20_ManagedGate", "TestP21_GuestClock", "TestP22_DistinctIdentities",
+	"TestP20_ManagedGate", "TestP21_GuestClock", "TestP22_DistinctIdentities", "TestP23_ProcessBinding",
 }
 
 // blockItems are the tests whose failure is BLOCK: macOS VMs do not ship until it passes. A listed
@@ -245,6 +268,14 @@ func summarizeRow(dir, row string) (rowResult, []detail) {
 			}
 		}
 		r.Reason = clean(strings.Join(ev, " "))
+		if diagnosticRows[row] {
+			// A diagnostic row passes by saying what it found; one that says nothing is a failure, not a pass.
+			if res, facts := diagnosticOf(out[row]); res != "" {
+				r.Outcome, r.Reason = res, facts
+			} else {
+				r.Outcome, r.Reason = "FAIL", "the diagnostic row finished with no result line"
+			}
+		}
 	}
 	r.BlockNotRun = r.Outcome == "NOT_RUN" && hasBlock(row)
 	return r, ds
@@ -287,8 +318,9 @@ func runSummary(dir string, w io.Writer) int {
 	if len(untested) > 0 {
 		fmt.Fprintf(w, "Listed untested (never a pass, not an outcome):\n%s\n", strings.Join(untested, "\n"))
 	}
-	fmt.Fprintf(w, "PASS %d FAIL %d BLOCK %d NOT_RUN %d of %d P-rows\n", n["PASS"], n["FAIL"], n["BLOCK"], n["NOT_RUN"], len(pRows))
-	if n["PASS"]+n["FAIL"]+n["BLOCK"]+n["NOT_RUN"] != len(pRows) {
+	fmt.Fprintf(w, "PASS %d FAIL %d BLOCK %d NOT_RUN %d BINDING_FOUND %d NO_BINDING %d of %d P-rows\n",
+		n["PASS"], n["FAIL"], n["BLOCK"], n["NOT_RUN"], n["BINDING_FOUND"], n["NO_BINDING"], len(pRows))
+	if n["PASS"]+n["FAIL"]+n["BLOCK"]+n["NOT_RUN"]+n["BINDING_FOUND"]+n["NO_BINDING"] != len(pRows) {
 		fmt.Fprintln(w, "summary: the counts do not add up to the P-rows")
 		return 3
 	}
@@ -331,12 +363,12 @@ func declaredRows(t *testing.T) []string {
 	return got
 }
 
-// TestSummaryRowsMatchTests pins pRows to the package's TestP functions: 20 rows, no more, no less.
+// TestSummaryRowsMatchTests pins pRows to the package's TestP functions: 21 rows, no more, no less.
 func TestSummaryRowsMatchTests(t *testing.T) {
 	got := declaredRows(t)
 	want := slices.Sorted(slices.Values(pRows))
-	if !slices.Equal(got, want) || len(pRows) != 20 {
-		t.Fatalf("TestP functions %v\npRows %v (want the same 20)", got, want)
+	if !slices.Equal(got, want) || len(pRows) != 21 {
+		t.Fatalf("TestP functions %v\npRows %v (want the same 21)", got, want)
 	}
 	for k := range blockItems {
 		row, _, _ := strings.Cut(k, "/")
@@ -374,6 +406,54 @@ func readTSV(t *testing.T, path string) map[string][]string {
 		rows[f[0]] = f[1:]
 	}
 	return rows
+}
+
+// P23 reads BINDING_FOUND, NO_BINDING or NOT_RUN: each is its own count, none is PASS, and a pass that says no result or a
+// failure stays visible.
+func TestSummaryDiagnosticRow(t *testing.T) {
+	const row = "TestP23_ProcessBinding"
+	passWith := func(lines ...string) []event {
+		evs := []event{{Action: "run", Test: row}}
+		for _, l := range lines {
+			evs = append(evs, event{Action: "output", Test: row, Output: l + "\n"})
+		}
+		return append(evs, event{Action: "pass", Test: row})
+	}
+	for name, tc := range map[string]struct {
+		evs        []event
+		exit       int
+		outcome    string
+		wantCounts string
+		wantStatus int
+		wantReason string
+	}{
+		"binding found": {passWith("p23.go:9: DIAGNOSTIC: BINDING_FOUND: 1 process, parent is the helper"), 0, "BINDING_FOUND",
+			"PASS 0 FAIL 0 BLOCK 0 NOT_RUN 20 BINDING_FOUND 1 NO_BINDING 0 of 21 P-rows", 0, "parent is the helper"},
+		"no binding": {passWith("p23.go:9: DIAGNOSTIC: NO_BINDING: 2 processes, none parented"), 0, "NO_BINDING",
+			"PASS 0 FAIL 0 BLOCK 0 NOT_RUN 20 BINDING_FOUND 0 NO_BINDING 1 of 21 P-rows", 0, "none parented"},
+		"not run": {[]event{{Action: "run", Test: row}, {Action: "output", Test: row, Output: "    x.go:1: " + notRunMarker + "not on a Mac\n"}, {Action: "skip", Test: row}}, 0, "NOT_RUN",
+			"PASS 0 FAIL 0 BLOCK 0 NOT_RUN 21 BINDING_FOUND 0 NO_BINDING 0 of 21 P-rows", 0, "not on a Mac"},
+		"skipped on a hosted Mac": {[]event{{Action: "run", Test: row}, {Action: "output", Test: row, Output: "    x.go:1: not darwin/arm64\n"}, {Action: "skip", Test: row}}, 0, "NOT_RUN",
+			"PASS 0 FAIL 0 BLOCK 0 NOT_RUN 21 BINDING_FOUND 0 NO_BINDING 0 of 21 P-rows", 0, "not darwin/arm64"},
+		"passed with no result": {passWith("p23.go:9: EVIDENCE: nothing"), 0, "FAIL",
+			"PASS 0 FAIL 1 BLOCK 0 NOT_RUN 20 BINDING_FOUND 0 NO_BINDING 0 of 21 P-rows", 1, "no result line"},
+		"failed": {[]event{{Action: "run", Test: row}, {Action: "output", Test: row, Output: "    x.go:1: DIAGNOSTIC: NO_BINDING: x\n"}, {Action: "output", Test: row, Output: "    x.go:2: boom\n"}, {Action: "fail", Test: row}}, 1, "FAIL",
+			"PASS 0 FAIL 1 BLOCK 0 NOT_RUN 20 BINDING_FOUND 0 NO_BINDING 0 of 21 P-rows", 1, "boom"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeEvents(t, dir, row, tc.exit, tc.evs...)
+			var out strings.Builder
+			code := runSummary(dir, &out)
+			rows := readTSV(t, filepath.Join(dir, "summary.tsv"))
+			if got := rows[row]; len(got) != 2 || got[0] != tc.outcome || !strings.Contains(got[1], tc.wantReason) {
+				t.Errorf("row %v, want %s with %q", got, tc.outcome, tc.wantReason)
+			}
+			if !strings.Contains(out.String(), tc.wantCounts) || code != tc.wantStatus {
+				t.Errorf("status %d, want %d; counts line %q missing:\n%s", code, tc.wantStatus, tc.wantCounts, out.String())
+			}
+		})
+	}
 }
 
 // TestSummaryMapping feeds fake test2json events and pins each mapping: every row's outcome and
@@ -574,12 +654,12 @@ echo "--- PASS: $name (0.00s)"; echo PASS
 		t.Errorf("TestP13's .exit is %q, want its own status 3", b)
 	}
 	rows := readTSV(t, filepath.Join(c, "summary.tsv"))
-	if len(rows) != 20 || rows["TestP04_WarmStartAndIdentity"][0] != "PASS" || rows["TestP08_Throughput"][0] != "FAIL" ||
+	if len(rows) != 21 || rows["TestP04_WarmStartAndIdentity"][0] != "PASS" || rows["TestP08_Throughput"][0] != "FAIL" ||
 		rows["TestP13_RunnerRestart"][0] != "FAIL" || !strings.Contains(rows["TestP13_RunnerRestart"][1], "exit 3") ||
 		rows["TestP19_TeardownHygiene"][0] != "PASS" || rows["TestP05_AgentSession"][0] != "NOT_RUN" {
 		t.Errorf("summary rows %v", rows)
 	}
-	if !strings.Contains(out, "PASS 2 FAIL 2 BLOCK 0 NOT_RUN 16 of 20 P-rows") {
+	if !strings.Contains(out, "PASS 2 FAIL 2 BLOCK 0 NOT_RUN 17 BINDING_FOUND 0 NO_BINDING 0 of 21 P-rows") {
 		t.Errorf("run.sh output lacks the counts:\n%s", out)
 	}
 }

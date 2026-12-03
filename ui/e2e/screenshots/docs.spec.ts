@@ -99,8 +99,8 @@ async function restagePresentableRuns(page: Page): Promise<void> {
   );
   if (waitingId) {
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${randomUUID()}', '${waitingId}', 'egress_domain', '{"domain":"api.stripe.com","port":443}'::jsonb, 'PENDING', now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${randomUUID()}', '${waitingId}', 'egress_domain', '{"domain":"api.stripe.com","port":443}'::jsonb, 'PENDING', now(), 1)`,
     );
   }
 }

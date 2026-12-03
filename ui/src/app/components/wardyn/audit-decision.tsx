@@ -20,6 +20,7 @@
 import { Link } from "react-router-dom";
 import { cn } from "../ui/utils";
 import { ALLOWED_MODELS } from "../../lib/governance-copy";
+import { PROVIDER_MODELS } from "../../lib/provider-models-copy";
 import { erasedFieldNames, toolRuleDecision, type AuditEvent } from "../../lib/types";
 import { AUDIT } from "../screens/audit-copy";
 import { Chip } from "./primitives";
@@ -112,6 +113,8 @@ export function ruleSourceLabel(source: string): RuleSourceLabel | null {
   if (!source || source.startsWith("policy:tool-")) return null; // toolRuleDecision's rows
   // Every refusal of the gate reads the same, whatever the cause text on the row says; the cause names which.
   if (source === "brokered:allowed-models") return { label: ALLOWED_MODELS.AUDIT_REFUSED, tone: "danger" };
+  // The model provider's list. Not an attributed refusal: the run's policy did not set it, so its remedy is not the policy's.
+  if (source === "brokered:provider-models") return { label: PROVIDER_MODELS.AUDIT_REFUSED, tone: "danger" };
   if (source === "policy:allowed") return { label: "Allowed by policy", tone: "neutral" };
   // Every other policy:* value the proxy emits is a refusal (denied,
   // default-deny, method, evaluator-error) — the row's outcome column already

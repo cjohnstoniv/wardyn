@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
@@ -89,11 +90,28 @@ type Options struct {
 	// MacOSVMDisks, when set, takes the macOS VM disk reports a runner's stop, kill, end and sweep replies
 	// carry. They are the runner's word; an older runner sends none.
 	MacOSVMDisks func(ctx context.Context, reports []runner.MacOSVMDisk)
+	// RunOutputLauncher, under high availability, reads where a run's output is kept: the replica whose process
+	// holds the run's watcher lease. With it set, an output open with no sink here is forwarded there
+	// (forwardOpen). Nil refuses such an open.
+	RunOutputLauncher func(ctx context.Context, run uuid.UUID) (OutputLauncher, error)
+	// OutputLease, under high availability, is the rule a sink is kept by: keep is whether this process may
+	// keep serving run's sink, sole whether no other process holds the run's watcher lease fresh. The sink check
+	// (checkSinks) and ServableOutput read it. Nil keeps every sink and runs no check.
+	OutputLease func(ctx context.Context, run uuid.UUID) (keep, sole bool, err error)
+	// OutputYielded runs once after a sink yields (OutputLease answered keep false) and before the sink is
+	// finished, so the caller frees the run's tail first.
+	OutputYielded func(run uuid.UUID)
+	// OutputSinkCheck is the sink check's period; zero is outputSinkCheck.
+	OutputSinkCheck time.Duration
+	// SinkCheckReads is the sink checks' lease read slots, made by NewSinkCheckReads and shared by every Substrate
+	// of the process, so N runners hold at most sinkCheckReads store connections, not N times that. Nil gives this
+	// Substrate slots of its own.
+	SinkCheckReads chan struct{}
 }
 
 // callTimeout bounds the calls an io-shaped method (Resize, ExecSession.Wait)
-// makes without a caller context.
-const callTimeout = 30 * time.Second
+// makes without a caller context. A variable only so a test can scale it.
+var callTimeout = 30 * time.Second
 
 // Substrate is one runner as a substrate.Substrate.
 type Substrate struct {
@@ -103,8 +121,16 @@ type Substrate struct {
 
 	mu       sync.Mutex
 	caps     *runnerwire.Caps
+	peerCaps peerCapsRead // the holder's answer to caps, while another replica holds the session
+	// capsPeer is the session whose caps events publish: set at each attach (attachCaps), so a replaced
+	// session's late report is dropped under mu, the same lock that publishes and clears caps.
+	capsPeer *runnerwire.Peer
 	outputs  map[uuid.UUID]*outputSink
-	resident map[uuid.UUID]leafHashes // SHA-256 of what DeliverResident delivered; never the value
+	forwards map[uuid.UUID]*outputForward // sink-less output opens on their way to the run's launcher
+	checking bool                         // the sink check loop is running
+	sinkNext uuid.UUID                    // the first sink the last check did not start: the next one starts there
+	readSlot chan struct{}                // the sink checks' lease read slots, held until each read returns (checkSinks)
+	resident map[uuid.UUID]leafHashes     // SHA-256 of what DeliverResident delivered; never the value
 	// vmKinds is the machine kind of each VM sandbox this substrate created, so a desktop or a pause is
 	// gated by that kind's caps; a ref missing from it (created before a restart) is gated by either.
 	vmKinds                    map[string]types.MachineKind
@@ -113,7 +139,8 @@ type Substrate struct {
 
 // New builds the substrate of runnerID over t.
 func New(runnerID string, t Transport, opts Options) *Substrate {
-	s := &Substrate{id: runnerID, t: t, opts: opts, outputs: map[uuid.UUID]*outputSink{}, resident: map[uuid.UUID]leafHashes{},
+	s := &Substrate{id: runnerID, t: t, opts: opts, outputs: map[uuid.UUID]*outputSink{},
+		forwards: map[uuid.UUID]*outputForward{}, resident: map[uuid.UUID]leafHashes{},
 		vmKinds: map[string]types.MachineKind{}}
 	t.SetHandler(s)
 	return s
@@ -142,8 +169,26 @@ func (s *Substrate) Name() string { return placement.RunnerSubstrateName(s.id) }
 // RunnerID is the runner's id.
 func (s *Substrate) RunnerID() string { return s.id }
 
-// Caps is the runner's last advertised capabilities, if any.
+// Caps is the caps the attached session's runner process last advertised, if any: a fresh session clears them
+// (attachCaps). While another replica holds the runner's session, by the holder view, it is that replica's answer
+// (door method caps) for the session the view names, kept for peerCapsFor per session; a failed read, or a session
+// the view still names after it was replaced, answers none, so capabilities are never guessed. The holder's read ends
+// after peerLookupTimeout, the bound holderCaps already puts on it. A create, an import, a revive, or a stop or end
+// at a policy generation does not read it: each is judged on the caps of the session it is sent on (pinCaps).
 func (s *Substrate) Caps() (runnerwire.Caps, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), peerLookupTimeout)
+	defer cancel()
+	return s.CapsContext(ctx)
+}
+
+// CapsContext is Caps with the holder's read bound by ctx as well as by its own limit, so a caller that goes away
+// stops waiting on an unreachable holder.
+func (s *Substrate) CapsContext(ctx context.Context) (runnerwire.Caps, bool) {
+	if l, ok := s.t.(*Link); ok && !l.HeldHere() {
+		if route, held := l.holder(); held && route.ReplicaID != l.peerTransport().Self() {
+			return s.holderCaps(ctx, l.peerTransport(), l.runner, route)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.caps == nil {
@@ -165,7 +210,7 @@ func (s *Substrate) Advertised() (runner.TargetFacts, bool) {
 	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
 		EphemeralDiskEnforcement: c.Support.EphemeralDiskEnforcement, KeepsEnded: !c.EndsUnkept, UserDrives: c.Support.UserDrives,
 		Records: c.Support.SessionRecording && c.Support.RecordPerRun, RecordsUnasked: c.Support.SessionRecording && !c.Support.RecordPerRun,
-		RunsNamespaces: slices.Clone(c.RunsNamespaces)}, true
+		RunsNamespaces: slices.Clone(c.RunsNamespaces), StagesInputs: c.StageInputs && slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs), ExecLessClasses: runner.ExecLessOf(c.Support.Resolved)}, true
 }
 
 // HandleEvent keeps the `caps` event and passes the rest to Options.OnEvent.
@@ -182,6 +227,35 @@ func (s *Substrate) HandleEvent(ev runnerwire.Event) {
 	if s.opts.OnEvent != nil {
 		s.opts.OnEvent(ev)
 	}
+}
+
+// attachCaps makes peer the only session whose caps publish, under the lock that publishes them. A fresh session
+// also drops the caps the previous one reported: until the runner reports its own, Classes refuses a create as
+// "no capabilities reported yet", so an older build is never judged on a newer one's caps. A resumed session is
+// the same runner process and keeps them.
+func (s *Substrate) attachCaps(peer *runnerwire.Peer, resumed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.capsPeer = peer
+	if !resumed {
+		s.caps = nil
+	}
+}
+
+// handleSessionCaps publishes a caps event of from only while from is still the attached session. The check and
+// the write are under one lock with attachCaps, so a callback of a replaced session that stalled before this point
+// never puts its caps back after the replacement attached.
+func (s *Substrate) handleSessionCaps(from *runnerwire.Peer, ev runnerwire.Event) {
+	var c runnerwire.Caps
+	if json.Unmarshal(ev.Data, &c) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if from == nil || from != s.capsPeer {
+		return // a replaced session's late report
+	}
+	s.caps = &c
 }
 
 // Classes serves the last `caps` event: no call is made.
@@ -208,25 +282,18 @@ func (s *Substrate) own(ref string) error {
 }
 
 func (s *Substrate) refCall(ctx context.Context, method, ref string, result any) error {
-	return s.refCallAt(ctx, method, ref, 0, result)
-}
-
-// refCallAt is refCall naming the policy generation the call acts for (0 names none, and the wire omits it).
-// Callers send a generation only to a runner whose caps carry ProxyFence (fenceAware).
-func (s *Substrate) refCallAt(ctx context.Context, method, ref string, gen int, result any) error {
 	if err := s.own(ref); err != nil {
 		return err
 	}
-	return s.call(ctx, method, runnerwire.RefArgs{Ref: ref, PolicyGeneration: gen}, result)
+	return s.call(ctx, method, runnerwire.RefArgs{Ref: ref}, result)
 }
 
-// checkVMCaps refuses a VM spec for a runner whose last caps do not offer that kind. A VM is asked of
+// checkVMCaps refuses a VM spec for a runner whose caps c do not offer that kind. A VM is asked of
 // no runner that has not said it starts VMs of that kind: an older one would refuse create_vm anyway,
 // but this refusal names the reason and makes no call.
-func (s *Substrate) checkVMCaps(spec runner.SandboxSpec) error {
-	c, ok := s.Caps()
+func checkVMCaps(c runnerwire.Caps, spec runner.SandboxSpec) error {
 	if spec.MachineKind.IsMacOSVM() {
-		if !ok || c.MacOSVM == nil {
+		if c.MacOSVM == nil {
 			return runnerwire.Refuse("%s", MacOSVMNotOffered("This runner"))
 		}
 		if len(spec.Mounts) > 0 && !c.MacOSVM.Folders {
@@ -234,7 +301,14 @@ func (s *Substrate) checkVMCaps(spec runner.SandboxSpec) error {
 		}
 		return nil
 	}
-	if !ok || c.LinuxVM == nil {
+	// A Windows VM has its own caps, and nothing to share into the guest (the runner refuses a mount).
+	if spec.MachineKind == types.MachineWindowsVM {
+		if c.WindowsVM == nil {
+			return runnerwire.Refuse("this runner does not offer Windows VM sandboxes: it is older than 0.11, or its operator has not turned them on")
+		}
+		return nil
+	}
+	if c.LinuxVM == nil {
 		return runnerwire.Refuse("this runner does not offer Linux VM sandboxes: it is older than 0.10, or its operator has not turned them on")
 	}
 	// Nor a VM that carries a folder of a runner that cannot share one into the guest.
@@ -255,10 +329,28 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 			return runner.Sandbox{}, err
 		}
 	}
-	if err := s.checkClass(ctx, spec.ConfinementClass); err != nil {
+	// Every check below reads the caps of the one session the create is sent on.
+	sess, c, err := s.pinCaps(ctx)
+	if err != nil {
 		return runner.Sandbox{}, err
 	}
-	if err := s.checkProxySettings(spec.ProxyConfig); err != nil {
+	if err := s.offersClass(c.Support, spec.ConfinementClass); err != nil {
+		return runner.Sandbox{}, err
+	}
+	if len(spec.Containers) > 0 && !c.Support.ExtraContainers {
+		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
+	}
+	if spec.GateAgent && !c.Support.GatedStart {
+		return runner.Sandbox{}, runner.ErrGatedStartUnsupported
+	}
+	guestSensorDropped := false
+	if spec.ProxyConfig.GuestSensorToken != "" {
+		guestSensorDropped = dropUnofferedGuestSensor(c, &spec)
+	}
+	if err := CheckProxySettings(c, spec.ProxyConfig); err != nil {
+		return runner.Sandbox{}, err
+	}
+	if err := checkInputBytes(c, spec); err != nil {
 		return runner.Sandbox{}, err
 	}
 	args := runnerwire.CreateSandboxArgs{Spec: spec, ExecOutput: spec.ExecOutput != nil}
@@ -266,9 +358,15 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		return runner.Sandbox{}, err
 	}
 	method := runnerwire.MethodCreateSandbox
+	if spec.GateAgent {
+		method = runnerwire.MethodCreateGated
+	}
 	if spec.MachineKind.IsVM() {
-		if err := s.checkVMCaps(spec); err != nil {
+		if err := checkVMCaps(c, spec); err != nil {
 			return runner.Sandbox{}, err
+		}
+		if spec.GateAgent {
+			return runner.Sandbox{}, runner.ErrGatedStartUnsupported
 		}
 		method = runnerwire.MethodCreateVM
 	}
@@ -281,8 +379,11 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		}
 		s.mu.Unlock()
 	}
+	if judgedSendHook != nil {
+		judgedSendHook()
+	}
 	var res runnerwire.CreateSandboxResult
-	err := s.call(ctx, method, args, &res, runnerwire.WithEvents(func(ev runnerwire.Event) {
+	err = sess.Call(ctx, method, args, &res, runnerwire.WithEvents(func(ev runnerwire.Event) {
 		var w runnerwire.Waiting
 		if ev.Kind == runnerwire.EventWaiting && json.Unmarshal(ev.Data, &w) == nil {
 			spec.NotifyWaiting(w.Detail)
@@ -309,6 +410,15 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		s.vmKinds[res.Sandbox.Ref] = spec.MachineKind
 		s.mu.Unlock()
 	}
+	if spec.ExecOutput != nil {
+		s.mu.Lock()
+		sink := s.outputs[spec.RunID] // registered here or by an earlier try of this create
+		s.mu.Unlock()
+		s.setSinkRef(sink, res.Sandbox.Ref)
+	}
+	if guestSensorDropped {
+		res.Sandbox.GuestSensor, res.Sandbox.GuestSensorReason = runner.GuestSensorUnsupported, guestSensorRunnerUnsupported
+	}
 	return res.Sandbox, nil
 }
 
@@ -320,19 +430,13 @@ func refusedCreate(err error) bool {
 	return errors.As(err, &re) && (re.Code == runnerwire.CodeRefused || re.Code == runnerwire.CodeImageArch)
 }
 
-// checkClass refuses a class the runner did not advertise, before anything is sent.
-func (s *Substrate) checkClass(ctx context.Context, class types.ConfinementClass) error {
-	cs, err := s.Classes(ctx)
-	if err != nil {
-		return err
-	}
+// offersClass refuses a class cs does not advertise.
+func (s *Substrate) offersClass(cs substrate.ClassSupport, class types.ConfinementClass) error {
 	if class == "" {
 		class = types.CC1
 	}
-	for _, c := range cs.Classes {
-		if c == class {
-			return nil
-		}
+	if slices.Contains(cs.Classes, class) {
+		return nil
 	}
 	return fmt.Errorf("remote: %s does not advertise class %q", s.Name(), class)
 }
@@ -346,10 +450,10 @@ func (e *ProxySettingError) Error() string {
 	return "this runner's wardyn-runnerd is too old for " + e.Setting + "; upgrade it"
 }
 
-// checkProxySettings refuses, before anything is sent, a spec that sets a run
-// proxy setting the runner did not advertise. An unset setting is never checked.
-func (s *Substrate) checkProxySettings(pc runner.ProxyConfig) error {
-	c, _ := s.Caps()
+// CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not name, or a laptop
+// local model on a port c does not allow. An unset setting is never checked. A create (the spec) and a revive
+// (runner.ProxySettingsOf of its stored config) both run it, and so does the org before a revive's claim.
+func CheckProxySettings(c runnerwire.Caps, pc runner.ProxyConfig) error {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
 		if !slices.Contains(c.ProxySettings, setting) {
 			return &ProxySettingError{Setting: setting}
@@ -463,11 +567,15 @@ func (s *Substrate) teardown(ctx context.Context, method string, kind types.Runn
 	return s.teardownAt(ctx, method, kind, ref, 0)
 }
 
-// teardownAt is teardown naming the policy generation the call acts for. A call queued for an offline runner
-// carries none: the runner replays it as the plain verb.
+// teardownQueueBound bounds queueing a teardown for the runner's next session, on a context the caller's expiry does
+// not cancel.
+const teardownQueueBound = 5 * time.Second
+
+// teardownAt is teardown naming the policy generation the call acts for, sent as refCallFenced sends it. A call
+// queued for an offline runner carries none: the runner replays it as the plain verb.
 func (s *Substrate) teardownAt(ctx context.Context, method string, kind types.RunnerActionKind, ref string, gen int) error {
 	var res runnerwire.TeardownResult
-	err := s.refCallAt(ctx, method, ref, gen, &res)
+	err := s.refCallFenced(ctx, method, ref, gen, &res)
 	// A kill or an end is the last this substrate does for the sandbox, so its machine kind goes when the
 	// runner answered it (even with a failure, and a local deadline counts as one), and when it was queued
 	// for the runner to replay on its own side, which never comes back through here. The kind stays only for
@@ -480,14 +588,21 @@ func (s *Substrate) teardownAt(ctx context.Context, method string, kind types.Ru
 	if err == nil && res.MacOSVMDisk != nil {
 		s.macOSVMDisks(ctx, []runner.MacOSVMDisk{*res.MacOSVMDisk})
 	}
-	if err == nil || !errors.Is(err, runner.ErrRunnerOffline) || s.opts.Queue == nil {
+	// A kill, end or proxy stop whose call ran out of time on a link that stopped answering may never have reached
+	// the runner: it is queued too, so the next fresh session carries it (the runner settles a repeat as one).
+	unanswered := errors.Is(err, context.DeadlineExceeded) &&
+		(kind == types.RunnerActionKill || kind == types.RunnerActionEnd || kind == types.RunnerActionStopProxy)
+	if err == nil || !(errors.Is(err, runner.ErrRunnerOffline) || unanswered) || s.opts.Queue == nil {
 		return err
 	}
-	if qerr := s.opts.Queue(ctx, kind, ref); qerr != nil {
+	// The caller's ctx may be the one that just expired; the queue write must still land.
+	qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownQueueBound)
+	defer cancel()
+	if qerr := s.opts.Queue(qctx, kind, ref); qerr != nil {
 		return errors.Join(err, qerr)
 	}
 	if l, ok := s.t.(*Link); ok {
-		l.requireFresh(ctx)
+		l.requireFresh(qctx)
 	}
 	if ends {
 		s.dropVMKind(ref)
@@ -539,13 +654,6 @@ func (s *Substrate) endAt(ctx context.Context, ref string, gen int) error {
 	return s.teardownAt(ctx, runnerwire.MethodEnd, types.RunnerActionEnd, ref, gen)
 }
 
-// fenceAware is whether the runner's last caps carry ProxyFence: it serves fence_proxy and reads the policy
-// generation on stop_proxy, end and replace_proxy. A runner without it is sent the plain verbs.
-func (s *Substrate) fenceAware() bool {
-	c, ok := s.Caps()
-	return ok && c.ProxyFence
-}
-
 // FenceProxy cuts the run's agent off every network it is attached to (runner.ProxyFencer). It is an
 // observation of the runner's state, not an action to replay, so an offline runner answers
 // runner.ErrRunnerOffline and nothing is queued.
@@ -554,19 +662,14 @@ func (s *Substrate) FenceProxy(ctx context.Context, ref string) error {
 }
 
 // StopProxyAt is StopProxy acting for policy generation gen (runner.ProxyGenerationStopper). The generation
-// goes only to a runner that advertised ProxyFence; any other gets the plain StopProxy, queue included.
+// goes only on a session whose own caps carry ProxyFence (refCallFenced); any other gets the plain StopProxy,
+// queue included.
 func (s *Substrate) StopProxyAt(ctx context.Context, ref string, gen int) error {
-	if gen == 0 || !s.fenceAware() {
-		return s.StopProxy(ctx, ref)
-	}
 	return s.teardownAt(ctx, runnerwire.MethodStopProxy, types.RunnerActionStopProxy, ref, gen)
 }
 
 // EndSandboxAt is EndSandbox acting for policy generation gen, sent as StopProxyAt sends it.
 func (s *Substrate) EndSandboxAt(ctx context.Context, ref string, gen int) error {
-	if gen == 0 || !s.fenceAware() {
-		return s.EndSandbox(ctx, ref)
-	}
 	return s.endAt(ctx, ref, gen)
 }
 
@@ -616,12 +719,9 @@ func (s *Substrate) ReplaceProxyHashed(ctx context.Context, ref string, cfgJSON 
 	return s.replaceProxyAt(ctx, ref, cfgJSON, 0)
 }
 
-// ReplaceProxyHashedAt is ReplaceProxyHashed acting for policy generation gen (runner.ProxyReviverAt),
-// sent only to a runner that advertised ProxyFence.
+// ReplaceProxyHashedAt is ReplaceProxyHashed acting for policy generation gen (runner.ProxyReviverAt), the
+// generation sent only on a session whose own caps carry ProxyFence.
 func (s *Substrate) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON []byte, gen int) (string, error) {
-	if gen == 0 || !s.fenceAware() {
-		return s.ReplaceProxyHashed(ctx, ref, cfgJSON)
-	}
 	return s.replaceProxyAt(ctx, ref, cfgJSON, gen)
 }
 
@@ -629,28 +729,28 @@ func (s *Substrate) replaceProxyAt(ctx context.Context, ref string, cfgJSON []by
 	if err := s.own(ref); err != nil {
 		return "", err
 	}
-	if err := s.checkRevivedModelList(cfgJSON); err != nil {
+	var cfg proxy.Config
+	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+		return "", fmt.Errorf("remote: read the revived proxy config: %w", err)
+	}
+	// Judged on the caps of the session it is sent on, as a create is (pinCaps): whether gen goes, and the settings
+	// its runner reads. None known answers the runner offline, which a retry retries.
+	sess, c, err := s.pinCaps(ctx)
+	if err != nil {
 		return "", err
 	}
+	if !c.ProxyFence {
+		gen = 0
+	}
+	if err := CheckProxySettings(c, runner.ProxySettingsOf(cfg)); err != nil {
+		return "", err
+	}
+	if judgedSendHook != nil {
+		judgedSendHook()
+	}
 	var res runnerwire.ReplaceProxyResult
-	err := s.call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
+	err = sess.Call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
 	return res.ConfigSHA256, err
-}
-
-// checkRevivedModelList refuses, before anything is sent, a revived config that limits the run's
-// models on a runner that did not advertise the list: an older runner would start the replacement
-// proxy without it, admitting every model.
-func (s *Substrate) checkRevivedModelList(cfgJSON []byte) error {
-	var head struct {
-		AllowedModels *[]string `json:"allowed_models"`
-	}
-	if err := json.Unmarshal(cfgJSON, &head); err != nil {
-		return fmt.Errorf("remote: read the revived proxy config: %w", err)
-	}
-	if c, _ := s.Caps(); head.AllowedModels != nil && !slices.Contains(c.ProxySettings, runnerwire.ProxySettingAllowedModels) {
-		return &ProxySettingError{Setting: runnerwire.ProxySettingAllowedModels}
-	}
-	return nil
 }
 
 func (s *Substrate) EnsureProxyImage(ctx context.Context) error {
@@ -707,7 +807,7 @@ func (s *Substrate) RecoverOutput(ctx context.Context, ref string, w io.Writer) 
 		return err
 	}
 	// The stream is claimed on the session that answered the call, as Attach does.
-	sess, err := s.pin()
+	sess, err := s.pin(ctx)
 	if err != nil {
 		return err
 	}
@@ -754,6 +854,7 @@ func (s *Substrate) RecoverOutput(ctx context.Context, ref string, w io.Writer) 
 	if res.Gap > 0 {
 		gapper.OutputGap(res.Gap)
 	}
+	s.setSinkRef(adopted, ref)
 	if adopted != nil {
 		// ACK what w accepts, as receiveOutput does, and let the runner's next OPEN resume into w.
 		adopted.mu.Lock()

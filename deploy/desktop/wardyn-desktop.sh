@@ -69,17 +69,36 @@ SITE_CONFIG="${MANAGED_DIR}/site-config.json"
 # ships them root-owned 0644; one another account can write is refused, the
 # same owner and write rule secret.env gets below (readable is fine for these).
 refuse_shared_write() { # FILE
-  local st perm own
-  # A link is followed (below), and must itself be owned by this uid, as the file it names must be.
-  if [ -L "$1" ]; then
-    own="$(stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1" 2>/dev/null || true)"
-    [ "${own}" = "$(id -u)" ] || die "wardyn-desktop.sh: $1 is a symlink owned by uid ${own:-unknown}, not by uid $(id -u). Ship the file from MDM as a regular file or a root-owned link, then re-run."
-    # Whoever can write the link's directory can replace the link between this check and the read.
-    st="$(stat -c '%a %u' "$(dirname "$1")" 2>/dev/null || stat -f '%OLp %u' "$(dirname "$1")" 2>/dev/null || true)"
-    [ -n "${st}" ] || die "wardyn-desktop.sh: cannot stat $(dirname "$1") — refusing a link whose directory's mode and owner are unknown"
+  local st perm own cur="$1" next hops=0
+  # Every hop of a link chain must itself be owned by this uid and sit in a directory no other account can write,
+  # as the file it finally names must be.
+  while [ -L "${cur}" ]; do
+    hops=$((hops + 1))
+    [ "${hops}" -le 8 ] || die "wardyn-desktop.sh: $1 is a chain of more than 8 symlinks. Ship the file from MDM as a regular file, then re-run."
+    own="$(stat -c '%u' "${cur}" 2>/dev/null || stat -f '%u' "${cur}" 2>/dev/null || true)"
+    [ "${own}" = "$(id -u)" ] || die "wardyn-desktop.sh: ${cur} is a symlink owned by uid ${own:-unknown}, not by uid $(id -u). Ship the file from MDM as a regular file or a root-owned link, then re-run."
+    # Another account that owns, or may write, the link's directory could replace the link between this check and
+    # the read. A link is kept only in a directory no other account can write, sticky or not.
+    # -L: a directory reached through a symlink is judged by its target; without it Linux reads a link as 777 and macOS as the link's own 0755.
+    st="$(stat -L -c '%a %u' "$(dirname "${cur}")" 2>/dev/null || stat -L -f '%OLp %u' "$(dirname "${cur}")" 2>/dev/null || true)"
+    [ -n "${st}" ] || die "wardyn-desktop.sh: cannot stat $(dirname "${cur}") — refusing a link whose directory's mode and owner are unknown"
+    perm=$(( 8#${st%% *} ))
+    if [ "${st##* }" != "$(id -u)" ]; then
+      die "wardyn-desktop.sh: ${cur} is a symlink in $(dirname "${cur}"), a directory owned by uid ${st##* }, not uid $(id -u), so that account can replace the link. Ship the file from MDM as a regular file, or keep the link in a directory only root can write, then re-run."
+    fi
+    if [ $(( perm & 0022 )) -ne 0 ]; then
+      die "wardyn-desktop.sh: ${cur} is a symlink in $(dirname "${cur}"), a group/world-writable directory (mode ${st%% *}). A link is kept only in a directory no other account can write, sticky bit or not. Ship the file from MDM as a regular file, or keep the link in a directory only root can write, then re-run."
+    fi
+    next="$(readlink "${cur}")" || die "wardyn-desktop.sh: cannot read the symlink ${cur}"
+    case "${next}" in /*) cur="${next}" ;; *) cur="$(dirname "${cur}")/${next}" ;; esac
+  done
+  if [ "${hops}" -gt 0 ]; then
+    # The file the last link names: its directory gets the same rule, or another account could swap the file.
+    st="$(stat -L -c '%a %u' "$(dirname "${cur}")" 2>/dev/null || stat -L -f '%OLp %u' "$(dirname "${cur}")" 2>/dev/null || true)"
+    [ -n "${st}" ] || die "wardyn-desktop.sh: cannot stat $(dirname "${cur}") — refusing a link whose target's directory mode and owner are unknown"
     perm=$(( 8#${st%% *} ))
     if [ "${st##* }" != "$(id -u)" ] || [ $(( perm & 0022 )) -ne 0 ]; then
-      die "wardyn-desktop.sh: $1 is a symlink in $(dirname "$1"), a directory owned by uid ${st##* } and/or group/world-writable (mode ${st%% *}), so another account can replace the link. Ship the file from MDM as a regular file, or keep the link in a directory only root can write, then re-run."
+      die "wardyn-desktop.sh: $1 names ${cur}, in $(dirname "${cur}"), a directory owned by uid ${st##* } or group/world-writable (mode ${st%% *}), so another account could replace the file. Keep the file in a directory only root can write, then re-run."
     fi
   fi
   st="$(stat -L -c '%a %u' "$1" 2>/dev/null || stat -L -f '%OLp %u' "$1" 2>/dev/null || true)"

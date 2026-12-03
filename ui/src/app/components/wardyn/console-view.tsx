@@ -83,12 +83,19 @@ export type ViewVerdict =
 
 // The only admin paths a role `user` with a unit-admin grant may open, matched exactly (query strings are not
 // part of the pathname). Every other /admin/* path still refuses them. UX only: the server's authz is the gate.
-export const UNIT_ADMIN_SCREENS: readonly string[] = ["/admin/governance", "/admin/audit"];
+export const UNIT_ADMIN_SCREENS: readonly string[] = ["/admin/governance", "/admin/audit", "/admin/walls"];
+
+// A change's own page, the one path under /admin/governance a unit admin may also open: they decide the changes the
+// Changes tab lists, and the tab opens each on this page. Never widened to the rest of /admin/governance.
+const UNIT_ADMIN_CHANGE_PAGE = /^\/admin\/governance\/changes\/[^/]+$/;
+// One run's walls, the one path under /admin/walls a unit admin may also open: the Walls list opens each of their
+// units' runs on it, and the screen shows them traffic only. Never widened to the rest of /admin/walls.
+const UNIT_ADMIN_WALLS_RUN = /^\/admin\/walls\/runs\/[^/]+$/;
 
 export function viewVerdict(path: string, access: ViewAccess, unitAdmin = false): ViewVerdict {
   const p = path.length > 1 ? path.replace(/\/+$/, "") : path;
   if (viewOfPath(p) === "admin") {
-    if (access === "user-only") return unitAdmin && UNIT_ADMIN_SCREENS.includes(p) ? { kind: "pass" } : { kind: "refuse" };
+    if (access === "user-only") return unitAdmin && (UNIT_ADMIN_SCREENS.includes(p) || UNIT_ADMIN_CHANGE_PAGE.test(p) || UNIT_ADMIN_WALLS_RUN.test(p)) ? { kind: "pass" } : { kind: "refuse" };
     // Entering admin authority is always a click: there is no user→admin twin.
     if (access === "session-user") return { kind: "to-admin" };
     return { kind: "pass" };

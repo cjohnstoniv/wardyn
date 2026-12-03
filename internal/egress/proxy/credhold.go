@@ -140,11 +140,14 @@ const reauthEndedSentence = "wardyn asked this AWS SSO credential request's owne
 // the same approval id. It owns its own goroutine rather than running the
 // poll loop under the entry's reMu, so a caller hanging up is free and a
 // retry joins the same wait instead of opening a fresh counted workflow.
+// The sign-in hold (query nil) is ONLY the approval wait: one approval may stand behind several host
+// entries, so it resolves no credential, and each waiting entry resolves its own grant once it is approved.
+// Its budget slot, deadline and timeout report are the approval's and never change.
 type reauthWorkflow struct {
 	approvalID uuid.UUID
 	deadline   time.Time
 	done       chan struct{}
-	// resolved/err are written ONCE by run(), before done is closed.
+	// resolved/err are written ONCE by run(), before done is closed. resolved stays empty on the sign-in hold.
 	resolved types.ResolvedInjection
 	err      error
 	// poll is the tick this workflow uses, snapshot at creation (a test seam).
@@ -157,6 +160,17 @@ type reauthWorkflow struct {
 	query url.Values
 	// onceTaken is claimed by the ONE waiter that forwards on a `once` approval.
 	onceTaken atomic.Bool
+	// epoch is the coordinator's epoch at the ask whose 423 admitted this workflow (capability holds only).
+	epoch uint64
+	// grant is the grant the capability hold resolves for. An escalation is one grant's; any other caller only
+	// waits on it.
+	grant uuid.UUID
+	// coord is the coordinator that admitted this workflow: a capability hold whose re-resolve answers a sign-in
+	// or consent joins that approval's one shared wait through it.
+	coord *reauthCoordinator
+	// signInLife is the lifetime a sign-in or consent wait this capability hold opens gets from its admission:
+	// a sign-in's budget under the asking request's engine ceiling, which the hold's own goroutine lacks.
+	signInLife time.Duration
 }
 
 // finished reports whether the workflow already has its terminal result.
@@ -173,8 +187,25 @@ func (w *reauthWorkflow) finished() bool {
 // that ends first returns ctx.Err() and nothing else: no decision row, no
 // 401 body, no effect on the workflow.
 func (w *reauthWorkflow) await(ctx context.Context) (types.ResolvedInjection, error) {
+	return w.wait(ctx, 0, true)
+}
+
+// waitOnly is await for a caller that writes no timeout report of its own (the Azure DevOps capability arm):
+// its own wait is also bounded by limit (0 = no bound of its own), and no expiry it sees, its own or the
+// hold's, claims the hold's one report, which stays for a caller that writes it. Every expiry it sees is
+// errReauthTimedOutAgain.
+func (w *reauthWorkflow) waitOnly(ctx context.Context, limit time.Duration) (types.ResolvedInjection, error) {
+	return w.wait(ctx, limit, false)
+}
+
+// wait is await and waitOnly. report says whether this caller may claim the hold's one timeout report.
+func (w *reauthWorkflow) wait(ctx context.Context, limit time.Duration, report bool) (types.ResolvedInjection, error) {
 	var spent <-chan time.Time // the joiner's own request may have less hold time than the workflow
-	if left, ok := holdLeft(ctx); ok {
+	left, bounded := holdLeft(ctx)
+	if limit > 0 && (!bounded || limit < left) {
+		left, bounded = limit, true
+	}
+	if bounded {
 		t := time.NewTimer(left)
 		defer t.Stop()
 		spent = t.C
@@ -185,7 +216,7 @@ func (w *reauthWorkflow) await(ctx context.Context) (types.ResolvedInjection, er
 		return types.ResolvedInjection{}, ctx.Err()
 	case <-spent:
 		// This caller's time ran out first: the first observer of an expiry reports it, as below.
-		if w.reported.CompareAndSwap(false, true) {
+		if report && w.reported.CompareAndSwap(false, true) {
 			return types.ResolvedInjection{}, errReauthTimedOut
 		}
 		return types.ResolvedInjection{}, errReauthTimedOutAgain
@@ -195,7 +226,7 @@ func (w *reauthWorkflow) await(ctx context.Context) (types.ResolvedInjection, er
 	}
 	// The first live observer reports the expiry; later callers get the same
 	// answer without a second decision row.
-	if errors.Is(w.err, errReauthTimedOut) && !w.reported.CompareAndSwap(false, true) {
+	if errors.Is(w.err, errReauthTimedOut) && (!report || !w.reported.CompareAndSwap(false, true)) {
 		return types.ResolvedInjection{}, errReauthTimedOutAgain
 	}
 	return types.ResolvedInjection{}, w.err
@@ -211,8 +242,37 @@ func (w *reauthWorkflow) run(base string, token *tokenSource, grantID uuid.UUID,
 	// caller's, so a disconnecting caller can't end a hold still in progress.
 	ctx, cancel := context.WithDeadline(context.Background(), w.deadline)
 	defer cancel()
-	w.resolved, w.err = holdForReauth(ctx, w.poll, w.stop, base, token, grantID, w.query, client, approvals, w.approvalID)
+	var chain func(context.Context, uuid.UUID) error
+	if w.query != nil && w.coord != nil {
+		chain = func(ctx context.Context, id uuid.UUID) error {
+			return w.waitOn(ctx, id, base, token, client, approvals)
+		}
+	}
+	w.resolved, w.err = holdForReauth(ctx, w.poll, w.stop, base, token, grantID, w.query, client, approvals, w.approvalID, chain)
 	close(w.done)
+}
+
+// waitOn is a capability hold waiting, under its own deadline, on the sign-in or consent approval id its
+// re-resolve answered. That approval may stand behind several grants and requests, so the hold joins its one
+// shared wait (a sign-in workflow: one slot, its own deadline, one timeout report) rather than polling it
+// itself, and leaves it at the hold's own deadline without shortening it or claiming its report.
+func (w *reauthWorkflow) waitOn(ctx context.Context, id uuid.UUID, base string, token *tokenSource,
+	client *http.Client, approvals approvalReader,
+) error {
+	wait, fresh, ok := w.coord.admitWith(id, w.signInLife, holdAsk{capWait: true})
+	if !ok {
+		return errReauthCapped
+	}
+	if fresh {
+		go wait.run(base, token, uuid.Nil, client, approvals)
+	}
+	if _, err := wait.waitOnly(ctx, 0); err != nil {
+		if ctx.Err() != nil {
+			return errReauthTimedOut // this hold's own deadline
+		}
+		return err
+	}
+	return nil
 }
 
 // reauthCoordinator owns the workflows, keyed by APPROVAL ID. One per injector.
@@ -229,9 +289,14 @@ type reauthCoordinator struct {
 	counted int
 	// capCounted is the same budget for capability escalations (maxCapabilityHolds).
 	capCounted int
+	// waitCounted is the same budget for the capability arm's sign-in and consent waits (maxCapabilityWaits).
+	waitCounted int
 	// standing is what a person approved "for this run" mid-run, on top of the
 	// run's dispatch-time grant. Only ever grows.
 	standing map[adoscope.Capability]bool
+	// epoch counts the live egress edits this proxy has taken. An answer is honoured only under the
+	// epoch of the ask that produced it. Guarded by mu, which is also the edit's lock.
+	epoch uint64
 }
 
 // holdBudget is the hold time one request on a via_org engine may spend in all: the relay's idle
@@ -305,28 +370,74 @@ func (c *reauthCoordinator) stop() {
 // created it and must start its goroutine. ok=false means the per-run cap
 // refuses a NEW lifecycle; an EXISTING one is always joinable.
 func (c *reauthCoordinator) admit(approvalID uuid.UUID, budget time.Duration) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, budget, nil)
+	return c.admitWith(approvalID, budget, holdAsk{})
 }
+
+// admitWait is admit for the Azure DevOps capability arm's sign-in or consent 423: the request only waits on
+// the approval and then asks again for its own capability. epoch is its ask's: an edit since refuses it.
+func (c *reauthCoordinator) admitWait(approvalID uuid.UUID, budget time.Duration, epoch uint64) (wf *reauthWorkflow, fresh, ok bool) {
+	return c.admitWith(approvalID, budget, holdAsk{epoch: epoch, bound: true, capWait: true})
+}
+
+// holdAsk is what an admission is for. query nil is a wait only (the sign-in hold).
+type holdAsk struct {
+	query url.Values
+	grant uuid.UUID
+	epoch uint64
+	// bound refuses the admission once the epoch has moved past the ask's.
+	bound bool
+	// capWait is a wait opened from the capability arm: its 423 does not say whether it is a sign-in or a
+	// consent, which the control plane counts in different budgets, so it has its own (maxCapabilityWaits).
+	capWait bool
+	// signInLife is a capability hold's reauthWorkflow.signInLife.
+	signInLife time.Duration
+}
+
+// maxCapabilityWaits bounds the sign-in and consent waits the capability arm opens: the control plane admits
+// at most maxReauthHolds sign-ins and maxCapabilityHolds escalations and consents a run, and its admission is
+// the authority on which one a wait is, so neither of the proxy's other budgets is spent on one.
+const maxCapabilityWaits = maxReauthHolds + maxCapabilityHolds
 
 // admitCapability is admit for an Azure DevOps escalation: its own budget, and
 // the re-resolve ask the workflow ends with.
-func (c *reauthCoordinator) admitCapability(ctx context.Context, approvalID uuid.UUID, query url.Values) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), query)
+// epoch is the epoch of the ask that came back 423: an edit since then refuses the admission. grant is the
+// grant it resolves for.
+func (c *reauthCoordinator) admitCapability(ctx context.Context, approvalID uuid.UUID, query url.Values, epoch uint64,
+	grant uuid.UUID) (wf *reauthWorkflow, fresh, ok bool) {
+	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), holdAsk{
+		query: query, grant: grant, epoch: epoch, bound: true, signInLife: holdCap(ctx, credentialReauthBudget()),
+	})
 }
 
-func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration, query url.Values) (wf *reauthWorkflow, fresh, ok bool) {
+func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration, ask holdAsk) (wf *reauthWorkflow, fresh, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	query := ask.query
+	if ask.bound && ask.epoch != c.epoch {
+		return nil, false, false // an edit landed since the ask: nothing is counted
+	}
 	if existing, found := c.workflows[approvalID]; found {
+		if (existing.query == nil) != (query == nil) {
+			// A workflow of the other kind under this id is never replaced or reused as this kind: the caller
+			// only waits on it (a sign-in wait carries no capability result, and a capability hold's is its own).
+			return existing, false, true
+		}
 		// A capability hold that ended without a credential is not sticky: a
 		// retry behind this id waits again, counted against maxCapabilityHolds.
-		if query == nil || !existing.finished() || existing.err == nil {
+		// One that ended replaced by another escalation is: a later ask naming
+		// it follows it to the replacement. A workflow of an older epoch is
+		// replaced either way. A sign-in hold (query nil) is always joined: it
+		// is the approval's one wait.
+		if query == nil || (existing.epoch == c.epoch && (!existing.finished() || existing.err == nil || replaced(existing.err))) {
 			return existing, false, true
 		}
 	}
 	counter, limit := &c.counted, maxReauthHolds
-	if query != nil {
+	switch {
+	case query != nil:
 		counter, limit = &c.capCounted, maxCapabilityHolds
+	case ask.capWait:
+		counter, limit = &c.waitCounted, maxCapabilityWaits
 	}
 	if *counter >= limit {
 		return nil, false, false
@@ -334,20 +445,38 @@ func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration
 	*counter++
 	wf = &reauthWorkflow{
 		approvalID: approvalID, deadline: time.Now().Add(budget),
-		done: make(chan struct{}), poll: holdPollInterval, stop: c.quit, query: query,
+		done: make(chan struct{}), poll: holdPollInterval, stop: c.quit, query: query, epoch: c.epoch, grant: ask.grant, coord: c,
+		signInLife: ask.signInLife,
 	}
 	c.workflows[approvalID] = wf
 	return wf, true, true
 }
 
-// widen records a capability approved for the rest of this run.
-func (c *reauthCoordinator) widen(capability adoscope.Capability) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// addStandingLocked records a capability approved for the rest of this run. The caller holds c.mu.
+func (c *reauthCoordinator) addStandingLocked(capability adoscope.Capability) {
 	if c.standing == nil {
 		c.standing = map[adoscope.Capability]bool{}
 	}
 	c.standing[capability] = true
+}
+
+// endStanding is a live egress edit: it moves the epoch, so every answer to an earlier ask is refused,
+// and empties the run's standing capabilities. Safe on a nil coordinator.
+func (c *reauthCoordinator) endStanding() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	c.standing = nil
+}
+
+// epochNow is the epoch an ask taken now carries.
+func (c *reauthCoordinator) epochNow() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.epoch
 }
 
 // holds reports whether capability was approved for the rest of this run.
@@ -364,13 +493,14 @@ type approvalReader interface {
 }
 
 // holdForReauth polls the APPROVAL until answered, the budget ends, or the
-// caller disconnects, then re-resolves the injection exactly once. query is
-// the capability hold's re-resolve ask (nil = the re-auth hold): a re-resolve
-// there may answer a NEW 423, and the loop then polls that request under the
-// same deadline.
+// caller disconnects. query is the capability hold's re-resolve ask, made on
+// approval (capabilityResolve): a replacement escalation ends the hold with
+// its id, and a sign-in or consent is waited on through chain. The re-auth
+// hold (query nil) resolves nothing: an approval answers an empty result, and
+// each waiting entry resolves its own grant.
 func holdForReauth(ctx context.Context, poll time.Duration, stop <-chan struct{},
 	base string, token *tokenSource, grantID uuid.UUID, query url.Values,
-	client *http.Client, approvals approvalReader, approvalID uuid.UUID,
+	client *http.Client, approvals approvalReader, approvalID uuid.UUID, chain func(context.Context, uuid.UUID) error,
 ) (types.ResolvedInjection, error) {
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
@@ -404,22 +534,59 @@ func holdForReauth(ctx context.Context, poll time.Duration, stop <-chan struct{}
 		notFound = 0
 		switch state {
 		case types.ApprovalApproved:
-			// Its own short bound, not the budget ctx: a deadline landing
-			// mid-call would leave a mint success the proxy discards as expired.
-			rctx, rcancel := context.WithTimeout(context.Background(), reauthFinalResolveTimeout)
-			out, rerr := resolveInjectionQuery(rctx, base, token.Get(), grantID, query, client)
-			rcancel()
-			var next errReauthPending
-			if query != nil && errors.As(rerr, &next) && next.approvalID != approvalID {
-				approvalID, notFound = next.approvalID, 0
+			if query == nil {
+				return types.ResolvedInjection{}, nil
+			}
+			out, next, rerr := capabilityResolve(ctx, base, token, grantID, query, client, approvalID, chain)
+			if next != uuid.Nil {
+				approvalID, notFound = next, 0
 				continue
 			}
-			if rerr != nil {
-				return types.ResolvedInjection{}, reauthEndedResolve
-			}
-			return out, nil
+			return out, rerr
 		case types.ApprovalDenied, types.ApprovalExpired, types.ApprovalCancelled:
 			return types.ResolvedInjection{}, reauthEndedAnswered
+		}
+	}
+}
+
+// replaced reports whether a capability hold ended replaced by another escalation (capabilityResolve).
+func replaced(err error) bool {
+	var next errReauthPending
+	return errors.As(err, &next) && next.state == capabilityPendingState
+}
+
+// capabilityResolve is the capability hold's re-resolve once approvalID is approved. A replacement escalation
+// (a capability_pending 423 naming another id) ends the hold with that errReauthPending: it is redeemed under
+// its own id, on its own one hold, by every caller of this one. A sign-in or consent the ask now needs is
+// waited on through chain, that approval's one shared wait, and then the hold's own query is asked again; the
+// same sign-in asked for twice ends the hold. With no chain (no coordinator) the next id is polled here.
+func capabilityResolve(ctx context.Context, base string, token *tokenSource, grantID uuid.UUID, query url.Values,
+	client *http.Client, approvalID uuid.UUID, chain func(context.Context, uuid.UUID) error,
+) (out types.ResolvedInjection, next uuid.UUID, err error) {
+	waited := map[uuid.UUID]bool{}
+	for {
+		// Its own short bound, not the budget ctx: a deadline landing
+		// mid-call would leave a mint success the proxy discards as expired.
+		rctx, rcancel := context.WithTimeout(context.Background(), reauthFinalResolveTimeout)
+		res, rerr := resolveInjectionQuery(rctx, base, token.Get(), grantID, query, client)
+		rcancel()
+		var pending errReauthPending
+		switch {
+		case !errors.As(rerr, &pending) || pending.approvalID == approvalID:
+			if rerr != nil {
+				return types.ResolvedInjection{}, uuid.Nil, reauthEndedResolve
+			}
+			return res, uuid.Nil, nil
+		case chain == nil:
+			return types.ResolvedInjection{}, pending.approvalID, nil
+		case pending.state == capabilityPendingState:
+			return types.ResolvedInjection{}, uuid.Nil, pending
+		case waited[pending.approvalID]:
+			return types.ResolvedInjection{}, uuid.Nil, reauthEndedResolve
+		}
+		waited[pending.approvalID] = true
+		if werr := chain(ctx, pending.approvalID); werr != nil {
+			return types.ResolvedInjection{}, uuid.Nil, werr
 		}
 	}
 }

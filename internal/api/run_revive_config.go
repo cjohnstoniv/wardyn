@@ -102,7 +102,8 @@ func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling,
 		re.droppedLane = append(re.droppedLane, adoCeilingLane)
 	}
 	cfg.Injection = slices.DeleteFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
-		if w.withheld(in.Host) || adoLane && isADOLaneRule(in.InjectionRule) {
+		// Any name withheld withholds the whole credential: a model provider's alias hosts share its rule.
+		if slices.ContainsFunc(in.Hosts(), w.withheld) || adoLane && isADOLaneRule(in.InjectionRule) {
 			re.droppedInjection = append(re.droppedInjection, in.Host)
 			return true
 		}
@@ -148,7 +149,8 @@ func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling,
 func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 	bound := proxy.CompilePolicy(cfg.Policy).AllowedExactHost
 	cfg.Injection = slices.DeleteFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
-		if bound(strings.TrimSpace(in.Host)) { // as buildInjectorFor reads it
+		// Every name bound, as buildInjectorFor reads them: one unbound alias host withholds the whole credential.
+		if !slices.ContainsFunc(in.Hosts(), func(h string) bool { return !bound(strings.TrimSpace(h)) }) {
 			return false
 		}
 		hosts = append(hosts, in.Host)
@@ -168,7 +170,7 @@ func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
 	cfg.MITMHosts = slices.DeleteFunc(cfg.MITMHosts, func(entry string) bool {
 		host := interceptionEntryHost(entry)
 		return !s.isModelProviderHost(host) && !slices.ContainsFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
-			return hostEqual(in.Host, host)
+			return slices.ContainsFunc(in.Hosts(), func(h string) bool { return hostEqual(h, host) }) // any name of the rule
 		})
 	})
 }
@@ -190,11 +192,13 @@ func interceptionEntryHost(entry string) string {
 // control-plane hop (URL and CA) set to this deployment's current pair BEFORE
 // the strict loader validates it. A config rendered before the TLS hop names
 // an http control plane the loader now refuses, and every reader here (revive,
-// extend) hands the proxy the current pair anyway. Only those two fields change,
-// on the raw JSON object: every other field, an unknown one included, still
-// meets the loader as written, and the run id and the per-run MITM CA are read
-// back exactly as rendered.
-func (s *Server) loadRenderedProxyConfig(raw []byte) (*proxy.Config, error) {
+// extend) hands the proxy the current pair anyway. The run certificate's peer ID
+// follows the current switch too (proxyPeerID): set for this daemon's own
+// Kubernetes proxy with WARDYN_INTERNAL_MTLS on, removed otherwise. Only those
+// three fields change, on the raw JSON object: every other field, an unknown one
+// included, still meets the loader as written, and the run id and the per-run
+// MITM CA are read back exactly as rendered.
+func (s *Server) loadRenderedProxyConfig(raw []byte, run types.AgentRun) (*proxy.Config, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -208,6 +212,11 @@ func (s *Server) loadRenderedProxyConfig(raw []byte) (*proxy.Config, error) {
 			return nil, err
 		}
 		fields[k] = b
+	}
+	if id := s.proxyPeerID(run); id != "" {
+		fields["control_plane_peer_id"] = mustJSON(id)
+	} else {
+		delete(fields, "control_plane_peer_id")
 	}
 	b, err := json.Marshal(fields)
 	if err != nil {

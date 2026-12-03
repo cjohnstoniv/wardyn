@@ -139,8 +139,8 @@ test("a held approval is not covered by the dialog and Approve works from it, at
   const CMD = "bash.exec --run the-nightly-integration-suite-with-extra-long-name";
   // Its own approval, removed after, so a later test on the same run sees one Deny, not two.
   const approvalId = randomUUID();
-  sql(`INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${approvalId}', '${id}', 'tool_call', '${JSON.stringify({ tool: "bash.exec", cmd: CMD })}'::jsonb, 'PENDING', now() - interval '5 min')`);
+  sql(`INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${approvalId}', '${id}', 'tool_call', '${JSON.stringify({ tool: "bash.exec", cmd: CMD })}'::jsonb, 'PENDING', now() - interval '5 min', 1)`);
   try {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
@@ -243,8 +243,8 @@ test("Escape over a Deny confirm closes only the confirm, and the next Escape cl
   const id = await openRun(page);
   const approvalId = randomUUID();
   sql(
-    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-     VALUES ('${approvalId}','${id}','tool_call','{"tool":"expand-escape.exec"}'::jsonb,'PENDING',now())`,
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+     VALUES ('${approvalId}','${id}','tool_call','{"tool":"expand-escape.exec"}'::jsonb,'PENDING',now(), 1)`,
   );
   try {
     await page.goto(`/runs/${id}`);

@@ -12,12 +12,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -279,6 +282,10 @@ type contextQuery struct {
 	users, groups []string
 	userType      string
 	unusable      bool
+	// own says the query is the caller's own: the restrictions then cover every user type their sign-in
+	// matches, derived from their groups and email (which may be empty).
+	own   bool
+	email string
 }
 
 // contextPick is the selected context: its unit (Default when no membership places the person,
@@ -307,7 +314,7 @@ func (s *Server) resolveContext(ctx context.Context, deployment governanceCeilin
 	// snapshot that is present, non-nil and INCOMPLETE, and the group whose membership walls them
 	// is exactly as likely to be missing as any other.
 	q := contextQuery{users: subj.users, groups: subj.groups, userType: subj.userType,
-		unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx)}
+		unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx), own: true, email: oidcEmailFromContext(ctx)}
 	return s.contextCeiling(ctx, q, contextChoiceFrom(ctx), deployment)
 }
 
@@ -318,7 +325,7 @@ func (s *Server) contextCeiling(ctx context.Context, q contextQuery, choice cont
 	if err != nil {
 		return governanceCeiling{}, err
 	}
-	return s.applyRestrictions(ctx, q, c)
+	return s.applyIdentityRestrictions(ctx, q, c)
 }
 
 // contextCeilingBelowRestrictions selects q's context under choice and composes it. Default is the
@@ -366,7 +373,11 @@ func (s *Server) selectContext(ctx context.Context, q contextQuery, choice conte
 		if err != nil {
 			return contextPick{}, err
 		}
-		pick, _, err := s.pickContext(ctx, activeMemberships(ms), choice)
+		active, err := s.portalPinMemberships(ctx, activeMemberships(ms), choice)
+		if err != nil {
+			return contextPick{}, err
+		}
+		pick, _, err := s.pickContext(ctx, active, choice)
 		return pick, err
 	}
 	// A hidden group row only ever ADDS memberships. So a legacy=false row that matched is a sound
@@ -382,7 +393,11 @@ func (s *Server) selectContext(ctx context.Context, q contextQuery, choice conte
 			if err != nil {
 				return contextPick{}, "", err
 			}
-			pick, sound, err := s.pickContext(ctx, activeMemberships(ms), choice)
+			active, err := s.portalPinMemberships(ctx, activeMemberships(ms), choice)
+			if err != nil {
+				return contextPick{}, "", err
+			}
+			pick, sound, err := s.pickContext(ctx, active, choice)
 			if err != nil && contextRunRefusal(err) == nil {
 				return contextPick{}, "", err
 			}
@@ -670,18 +685,46 @@ func (s *Server) admitGovernanceMaxDepth(w http.ResponseWriter, r *http.Request,
 // unit above it. The owner's own session re-resolves their memberships in full. Anyone else knows
 // the owner only by the sub and the user type stamped on the run, so the check passes while a
 // membership row on p's path could still match the owner: a user row naming their sub, a row for
-// their stamped type, an `all` row, or any group row (a restart or revive of a group-keyed owner's
-// run keeps today's reach). An email-keyed user row never counts here: the run does not record the
-// owner's email, so such a row could only admit a guess. The refusal names the arm
+// their stamped type, an `all` row, or, unless the owner is an issuer-portal person, any group row (a
+// restart or revive of a group-keyed owner's run keeps today's reach). An email-keyed user row never counts here: the run does not record the
+// owner's email, so such a row could only admit a guess. A run an issuer portal started for its own
+// person also passes while that portal is registered and its pin covers the run's unit, unless the run
+// carries a strict workspace or a pinned organisation component (portalPinHoldsOwner). The refusal names the arm
 // taken (owner_session or row_can_match), which a revive audits.
+//
+// p is the unit the run is placed in, nil for a run that needs none to be placed (no unit, or the Default unit a
+// restriction put it in). Every run first has its recorded workspaces and organisation components read
+// (runStrictPins): one that is gone refuses it, whoever owns it. A run launched governed also needs, for each strict
+// workspace and each organisation component with a unit pin it carries, a membership in that resource's unit or a
+// unit under it, on the same arm and, when p is set, on p's path, as at launch. A run launched ungoverned
+// (runLaunchedUngoverned) is held to no pin.
 func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun, p *ResolvedUnit) (*ownerRefusal, error) {
-	if p == nil {
+	// Before the exemption: a recorded resource that is gone refuses every run.
+	pins, gone, err := s.runStrictPins(ctx, run)
+	if err != nil || gone != nil {
+		return gone, err
+	}
+	if runLaunchedUngoverned(run) {
+		pins = nil
+	}
+	if p == nil && len(pins) == 0 {
 		return nil, nil
 	}
-	path := make(map[uuid.UUID]bool, len(p.Chain))
-	for _, l := range p.Chain {
-		path[l.ID] = true
+	var byID map[uuid.UUID]types.GovernanceUnit
+	if len(pins) > 0 {
+		units, err := s.unitOutlines(ctx)
+		if err != nil {
+			return nil, err
+		}
+		byID = unitsByID(units)
 	}
+	path := map[uuid.UUID]bool{}
+	if p != nil {
+		for _, l := range p.Chain {
+			path[l.ID] = true
+		}
+	}
+	counts := membershipCounts(p, path, byID, pins)
 	arm := "row_can_match"
 	found := false
 	if sub := oidcHumanFromContext(ctx); sub != "" && sub == run.CreatedBy && !oidcGroupsTruncatedFromContext(ctx) {
@@ -698,7 +741,7 @@ func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun,
 				return nil, err
 			}
 			for _, m := range activeMemberships(ms) {
-				found = found || path[m.Unit.ID]
+				found = found || counts(m.Unit.ID)
 			}
 		}
 	}
@@ -708,25 +751,131 @@ func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun,
 			return nil, err
 		}
 		for _, m := range rows {
-			found = found || (path[m.UnitID] && membershipCanMatchOwner(m, run))
+			found = found || (counts(m.UnitID) && membershipCanMatchOwner(m, run))
 		}
+	}
+	if !found && p != nil {
+		held, err := s.portalPinHoldsOwner(ctx, run, path)
+		if err != nil {
+			return nil, err
+		}
+		found = held
 	}
 	if found {
 		return nil, nil
 	}
-	return &ownerRefusal{status: http.StatusConflict, reason: reasonUnitMembershipGone, arm: arm,
-		msg: fmt.Sprintf("the run's owner is no longer a member of %q, the unit this run was launched in; start a new run", p.Name)}, nil
+	return &ownerRefusal{status: http.StatusConflict, reason: reasonUnitMembershipGone, arm: arm, msg: ownerMembershipMsg(p, pins)}, nil
+}
+
+// membershipCounts is the test ownerMembershipRefusal puts each membership's unit to: it counts on the run's path
+// (when it has a unit) and at or below every strict pin, as at launch (strictPinCandidates keeps a candidate only at
+// or below each pin).
+func membershipCounts(p *ResolvedUnit, path map[uuid.UUID]bool, byID map[uuid.UUID]types.GovernanceUnit, pins []uuid.UUID) func(uuid.UUID) bool {
+	return func(unit uuid.UUID) bool {
+		if p != nil && !path[unit] {
+			return false
+		}
+		for _, pin := range pins {
+			if !onPath(byID, unit, pin) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// ownerMembershipMsg is the refusal's sentence: it names the unit the run was launched in when it has one, and the
+// strict workspace or pinned component whose unit is also needed when the run carries one.
+func ownerMembershipMsg(p *ResolvedUnit, pins []uuid.UUID) string {
+	switch {
+	case p != nil && len(pins) == 0:
+		return fmt.Sprintf("the run's owner is no longer a member of %q, the unit this run was launched in; start a new run", p.Name)
+	case p != nil:
+		return fmt.Sprintf("the run's owner is no longer a member of %q, the unit this run was launched in, at or below the unit of a strict workspace or pinned component this run uses; start a new run", p.Name)
+	}
+	return "the run's owner holds no membership in the unit of a strict workspace or pinned component this run uses, or a unit under it; start a new run"
 }
 
 // membershipCanMatchOwner is whether row could match the run's owner, known only by the run row. A
-// user row matches only the stamped sub: an email row never admits the owner here.
+// user row matches only the stamped sub: an email row never admits the owner here. A group row never
+// matches an issuer-portal person: their groups are stored empty, so no group row holds them.
 func membershipCanMatchOwner(m types.GovernanceMembership, run types.AgentRun) bool {
 	switch m.SubjectType {
 	case types.CapabilitySubjectUser:
 		return m.Subject == types.CanonicalUserSubject(run.CreatedBy)
 	case types.CapabilitySubjectUserType:
 		return run.UserType != "" && m.Subject == run.UserType
-	default: // all, and a group the run does not record
+	case types.CapabilitySubjectGroup: // a group the run does not record
+		return !types.IsPortalPersonPrincipal(run.CreatedBy)
+	default: // all
 		return true
 	}
+}
+
+// portalPinMemberships is active with the pin contexts of the issuer portal the request came through added
+// first: one row per unit at or under the pin, nearest the pin first. With no run_in, a row the person holds
+// outside the pin is dropped, so it is never a default pick. A request that is not an issuer portal person's
+// through their own live, pinned portal, or that carries a strict pin, gets active back unchanged.
+func (s *Server) portalPinMemberships(ctx context.Context, active []store.MembershipMatch, choice contextChoice) ([]store.MembershipMatch, error) {
+	via, ok := audit.DelegationFrom(ctx)
+	if !ok {
+		return active, nil
+	}
+	p := oidcHumanFromContext(ctx)
+	if !types.IsPortalPersonPrincipal(p) || len(choice.StrictPins) > 0 {
+		return active, nil
+	}
+	dr, ok := s.cfg.Store.(store.DelegateReader)
+	if !ok {
+		return nil, errPortalUnitUnavailable
+	}
+	d, err := dr.GetDelegateByID(ctx, via.Delegate)
+	if err != nil {
+		slog.ErrorContext(ctx, "portal pin context: read the portal", slog.String("delegate", via.Delegate.String()), slog.Any("err", err))
+		return nil, errPortalUnitUnavailable
+	}
+	if !portalPinsPerson(d, p) {
+		return active, nil
+	}
+	// Full rows, never outlines: a unit with no parent is composed from the row it is handed.
+	rows, err := s.cfg.Store.ListGovernanceUnits(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "portal pin context: read the units", slog.Any("err", err))
+		return nil, errPortalUnitUnavailable
+	}
+	byID := unitsByID(rows)
+	pin := *d.RunInUnder
+	if _, found := byID[pin]; !found {
+		return active, nil
+	}
+	subject := types.CanonicalUserSubject(p)
+	var pinned []store.MembershipMatch
+	depth := map[uuid.UUID]int{}
+	for _, u := range rows {
+		if !onPath(byID, u.ID, pin) {
+			continue
+		}
+		depth[u.ID] = stepsToAncestor(byID, u.ID, pin)
+		pinned = append(pinned, store.MembershipMatch{
+			Membership: types.GovernanceMembership{SubjectType: types.CapabilitySubjectUser, Subject: subject, UnitID: u.ID},
+			Unit:       u,
+		})
+	}
+	sort.SliceStable(pinned, func(i, j int) bool {
+		di, dj := depth[pinned[i].Unit.ID], depth[pinned[j].Unit.ID]
+		if di != dj {
+			return di < dj
+		}
+		return pinned[i].Unit.Name < pinned[j].Unit.Name
+	})
+	kept := active
+	if choice.RunIn == uuid.Nil {
+		kept = nil
+		for _, m := range active {
+			if onPath(byID, m.Unit.ID, pin) {
+				kept = append(kept, m)
+			}
+		}
+	}
+	return append(pinned, kept...), nil
 }

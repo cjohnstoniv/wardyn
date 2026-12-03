@@ -686,6 +686,7 @@ func TestAttachWS_SecondClientReadOnlyThenTakeover(t *testing.T) {
 	if err := c1.Write(wctx, websocket.MessageBinary, []byte("echo hi\r")); err != nil {
 		t.Fatalf("write keystrokes: %v", err)
 	}
+	waitFor(t, "the holder's session to open", func() bool { return fr.session(0) != nil })
 	waitFor(t, "the holder's keystrokes to reach the session", func() bool { return fr.session(0).written() > 0 })
 
 	// second client: read-only
@@ -850,6 +851,7 @@ func TestSSHAttachHolder_RegistersAndIsDisplaced(t *testing.T) {
 		v := srv.attachHolderFor(run.ID).view()
 		return v.Cols == 200 && v.Rows == 60
 	})
+	waitFor(t, "the holder's session to open", func() bool { return fr.session(0) != nil })
 	waitFor(t, "the session to be resized", func() bool { return fr.session(0).resizeCount() > 0 })
 
 	// The CLI holder is visible to the browser's endpoint...

@@ -24,6 +24,7 @@ import {
 } from "../../wardyn/operator-context";
 import { type ConsoleView } from "../../wardyn/console-view";
 import { useSupportHelperDoors } from "../../wardyn/support-helper-context";
+import { useShellSetupStatus } from "../../wardyn/model-access-context";
 import { VIEWER_APPROVAL_BLOCKS_NOTE } from "../../wardyn/copy";
 import { deriveTitle } from "../approvals";
 import { viewerBlockedOnDecision } from "./viewer-blocked";
@@ -55,6 +56,7 @@ export function Cockpit({
   held,
   outcomeReady,
   killConfirmWaitOver,
+  killConfirmReadFailed,
   pending,
   recording,
   recState,
@@ -64,6 +66,8 @@ export function Cockpit({
   onGoRecording,
   onGoOutput,
   onGoApprovals,
+  wallsHeld,
+  onWallsRefusal,
 }: {
   run: RunDetail;
   view: ConsoleView; // M-7: no relaunch/SSH/credential door in admin view.
@@ -79,6 +83,8 @@ export function Cockpit({
   outcomeReady: boolean;
   /** The page's kill wait ran out with a sandbox stop still unconfirmed: the outcome block says so. */
   killConfirmWaitOver?: boolean;
+  /** The page's last read of run.kill.confirm rows failed: the block does not say none exists. */
+  killConfirmReadFailed?: boolean;
   /** This run's PENDING approvals — the viewer note, and (B3) the ONE live
    *  held count every widget reads; the decision surface itself is
    *  LiveApprovals' own poll. */
@@ -91,6 +97,9 @@ export function Cockpit({
   onGoRecording: () => void;
   onGoOutput: () => void;
   onGoApprovals: () => void;
+  /** The page's walls refusals and where a new one goes, for the live strip (LiveApprovals). */
+  wallsHeld?: ReadonlySet<string>;
+  onWallsRefusal?: (id: string, e: unknown) => void;
 }) {
   const principal = usePrincipal();
   // The run's REQUEST-scoped facts, off its run.create audit row — the only
@@ -110,6 +119,8 @@ export function Cockpit({
   const operatorResolved = useOperatorResolved();
   // The doors of the open grant this viewer helps through (null for anyone else): the Desktop and Attach tiles draw for it.
   const helperDoors = useSupportHelperDoors();
+  // The site switch for preview URLs (the setup answer's features.preview_urls); the Preview URLs tile draws only while it is on.
+  const previewsOn = useShellSetupStatus().status?.features?.preview_urls === true;
   // "blocked until an admin decides": see viewerBlockedOnDecision for what it leaves out (re-auth, an owned ADO escalation).
   const isRunOwner = run.created_by === principal;
   const viewerBlocked = viewerBlockedOnDecision(pending, securityOperator, isRunOwner);
@@ -136,7 +147,7 @@ export function Cockpit({
           the states this block explains, so this block takes no onClone. */}
       <LoginSandboxNote run={run} />
       {outcomeReady && (
-        <RunFailureBlock run={run} audit={audit} held={held} killConfirmWaitOver={killConfirmWaitOver} onGoAudit={onGoAudit} />
+        <RunFailureBlock run={run} audit={audit} held={held} killConfirmWaitOver={killConfirmWaitOver} killConfirmReadFailed={killConfirmReadFailed} onGoAudit={onGoAudit} />
       )}
       <TerminalPane
         run={run}
@@ -177,7 +188,7 @@ export function Cockpit({
               {VIEWER_APPROVAL_BLOCKS_NOTE}
             </p>
           )}
-          <LiveApprovals runId={run.id} hasWorkspace={runHasWorkspace(run)} run={run} adminView={view === "admin"} />
+          <LiveApprovals runId={run.id} hasWorkspace={runHasWorkspace(run)} run={run} adminView={view === "admin"} wallsHeld={wallsHeld} onWallsRefusal={onWallsRefusal} />
         </div>
       )}
     </>
@@ -190,6 +201,8 @@ export function Cockpit({
     principal,
     operator, operatorResolved, view, // ssh widget: owner-or-admin AND the user view (M-7).
     helperDoors,
+    previewsOn,
+    securityOperator,
     grants,
     egress,
     // B3 — the SAME derivation the command bar's "sandbox held" and the board's

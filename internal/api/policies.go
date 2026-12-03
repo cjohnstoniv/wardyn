@@ -147,7 +147,7 @@ func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
 // member share.
 //
 // contexts and unit_path are the policy tree's: the caller's own units (omitted for a caller no
-// ceiling binds and for one no unit places, whose body stays today's) and, for a security admin only,
+// ceiling binds, and for one the Default unit places who holds no live elevation, whose body stays today's) and, for a security admin only,
 // the path of the unit answered, leaf first, names only (absent for the Default unit): a member is
 // told the leaf's name and nothing of the units above it. ?run_in= answers for another of the
 // caller's units, as POST /runs' run_in does.
@@ -232,8 +232,11 @@ func (s *Server) handleGetDefaultPolicy(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	if !ceiling.Operator && ceiling.Unit != nil && !restrictionDefaultUnit(ceiling.Unit) && s.cfg.Store != nil {
-		if resp.Contexts, err = s.callerContexts(r.Context()); err != nil {
+	if !ceiling.Operator && s.cfg.Store != nil {
+		// A caller the Default unit places lists their contexts only when an elevation gives them a
+		// second one to choose; with none the response stays as it was.
+		home := ceiling.Unit == nil || restrictionDefaultUnit(ceiling.Unit)
+		if resp.Contexts, err = s.callerContexts(r.Context(), home); err != nil {
 			writeCeilingError(w, r, err)
 			return
 		}
@@ -243,13 +246,31 @@ func (s *Server) handleGetDefaultPolicy(w http.ResponseWriter, r *http.Request) 
 
 // callerContexts is the caller's own contexts, as the check route lists them for an admin. With a
 // group snapshot that cannot be read, only the rows it cannot hide are listed (selectContext's rule).
-func (s *Server) callerContexts(ctx context.Context) ([]defaultPolicyContext, error) {
+// needElevation answers nothing unless there are two or more contexts: a caller the Default unit places
+// has one only when an elevation adds another.
+func (s *Server) callerContexts(ctx context.Context, needElevation bool) ([]defaultPolicyContext, error) {
 	subj, err := s.callerSubjects(ctx)
 	if err != nil {
 		return nil, err
 	}
 	q := contextQuery{users: subj.users, groups: subj.groups, userType: subj.userType,
 		unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx)}
+	if needElevation {
+		// The eligibility read comes first and ends the answer for a caller with no elevation, so that caller
+		// costs this one membership read. It matches the groups checkContexts matches: none when the
+		// snapshot cannot be read.
+		groups := q.groups
+		if q.unusable {
+			groups = nil
+		}
+		ms, err := s.cfg.Store.ListMembershipsFor(ctx, q.users, groups, q.userType)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(ms, func(m store.MembershipMatch) bool { return m.Membership.ExpiresAt != nil }) {
+			return nil, nil
+		}
+	}
 	home, err := s.selectContext(ctx, q, contextChoice{})
 	if err != nil {
 		return nil, err
@@ -260,6 +281,9 @@ func (s *Server) callerContexts(ctx context.Context) ([]defaultPolicyContext, er
 	all, _, err := s.checkContexts(ctx, q, home)
 	if err != nil {
 		return nil, err
+	}
+	if needElevation && len(all) < 2 {
+		return nil, nil
 	}
 	out := make([]defaultPolicyContext, len(all))
 	for i, c := range all {
@@ -427,11 +451,20 @@ func redactScopeSecretRefs(scope json.RawMessage) json.RawMessage {
 }
 
 // handleCreatePolicy validates the spec and persists a new policy. Returns 201
-// with the created policy, or 400 on an invalid body/spec.
+// with the created policy, or 400 on an invalid body/spec. With ?restricted=true the new policy is restricted
+// ("Available to: Only these") before it is written (restrictBeforeCreate), so only admins may use it until its list
+// is written.
 func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
+	restricted, ok := createRestricted(w, r, reasonPolicyRequestInvalid)
+	if !ok {
+		return
+	}
 	req, reason, msg := decodePolicyRequest(w, r, s.adoHostsLoader(r.Context()), nil)
 	if msg != "" {
 		writeErrorReason(w, http.StatusBadRequest, reason, msg)
+		return
+	}
+	if s.ruleUIAppCallersHTTP(w, r, req.Spec) {
 		return
 	}
 	// Authoring fail-fast: a policy's user-workspace mounts/repos must be onboarded
@@ -464,7 +497,21 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt: now,
 		Spec:      req.Spec,
 	}
+	undo := func() {}
+	if restricted {
+		if undo, err = s.restrictBeforeCreate(r, capPolicy, []string{id.String()}); err != nil {
+			writeServerError(w, r, "restrict the new policy", err)
+			return
+		}
+	}
 	created, err := s.cfg.Store.CreatePolicy(r.Context(), p)
+	if err != nil {
+		// Lift the restriction only when the policy is known not to exist. A write whose answer was lost may have
+		// committed, and lifting then would leave the policy open to everyone.
+		if _, gerr := s.cfg.Store.GetPolicy(context.WithoutCancel(r.Context()), id); errors.Is(gerr, store.ErrNotFound) {
+			undo()
+		}
+	}
 	if errors.Is(err, store.ErrConflict) {
 		// run_policies.name is UNIQUE — a duplicate name is a
 		// caller-fixable 409, not a raw Postgres 500 (contrast CreateApproval's
@@ -480,6 +527,9 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		"policy.create", id.String(), "success", mustJSON(map[string]any{
 			"name": created.Name, "min_confinement_class": created.Spec.MinConfinementClass, "after": created.Spec,
 		})))
+	if restricted {
+		s.auditCreatedRestricted(r, capPolicy, []string{id.String()})
+	}
 	writeJSON(w, http.StatusCreated, client.PolicySaved{RunPolicy: created, Requirements: s.policyRequirements(r, req.Spec, needed)})
 }
 
@@ -501,6 +551,9 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	})
 	if msg != "" {
 		writeErrorReason(w, http.StatusBadRequest, reason, msg)
+		return
+	}
+	if s.ruleUIAppCallersHTTP(w, r, req.Spec) {
 		return
 	}
 	if code, reason, err := s.validateWorkspaceSources(r.Context(), req.Spec, runCarrierRule{}); err != nil {

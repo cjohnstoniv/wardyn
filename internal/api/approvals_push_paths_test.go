@@ -24,6 +24,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -381,6 +382,9 @@ func (a pgApprovalService) ExpireOne(ctx context.Context, id uuid.UUID, actor, r
 func (a pgApprovalService) CountForRun(ctx context.Context, runID uuid.UUID) (int, error) {
 	return a.CountApprovalsForRun(ctx, runID)
 }
+func (a pgApprovalService) CountForMCPSandbox(ctx context.Context, runID uuid.UUID, key string) (int, error) {
+	return a.CountMCPSandboxApprovals(ctx, runID, key)
+}
 
 // pgPathFixture is a Server over a throwaway, migrated Postgres with one
 // attended run holding a github_token grant.
@@ -594,7 +598,7 @@ func TestPG_PushScopeWithoutUpdatesMatchesNoNewRaise(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(trimmed, "updates")
-	stored, err := pgApprovalService{PG: pg}.Request(ctx, types.ApprovalRequest{
+	stored, err := pgApprovalService{PG: pg}.Request(approvaltest.RaiseCtx(ctx, t, pg.Pool, runID), types.ApprovalRequest{
 		RunID: runID, Kind: types.ApprovalPushContent, RequestedScope: mustJSON(trimmed)})
 	if err != nil {
 		t.Fatal(err)

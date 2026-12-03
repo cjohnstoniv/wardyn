@@ -18,6 +18,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -53,7 +54,7 @@ func TestPG_SpendFileDownloadApproval_KindAndFileBound(t *testing.T) {
 		t.Fatalf("decide: %v", err)
 	}
 	// The tool_call spend never spends a file_download row.
-	if spent, err := pg.SpendApprovalOnce(ctx, ap.ID, "jti-ado"); err != nil || spent {
+	if spent, err := pg.SpendApprovalOnce(approvaltest.RaiseCtx(ctx, t, pool, run.ID), ap.ID, run.ID, "jti-ado"); err != nil || spent {
 		t.Fatalf("the tool_call spend spent a file_download row: %v %v", spent, err)
 	}
 	for name, c := range map[string]struct {
@@ -111,7 +112,7 @@ func TestPG_SpendFileDownloadApproval_OtherKindRefused(t *testing.T) {
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	want := fdScope("report.csv", fdSum, 17)
 	raw, _ := json.Marshal(want)
-	ap, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{RunID: run.ID, Kind: types.ApprovalToolCall, RequestedScope: raw})
+	ap, err := approval.RequestApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), st, types.ApprovalRequest{RunID: run.ID, Kind: types.ApprovalToolCall, RequestedScope: raw})
 	if err != nil {
 		t.Fatalf("raise: %v", err)
 	}

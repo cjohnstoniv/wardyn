@@ -49,6 +49,7 @@ var kernelDoors = map[string][]string{
 	"admittingCarrier":          {"capWorkspace"}, // narrowUserInlinePolicy's workspace bound, and the carrier the run then uses
 	"seededImageRefusal":        {"capImage"},
 	"inboundDeclaredRefusal":    {"capFeature"}, // an inbound ui_app the request itself declares
+	"stepGPU":                   {"capFeature"}, // a gpu the request asks for: the gpu feature, at create, preflight and the preview
 	"workspaceProvidersRefusal": {"capWorkspaceProvider"},
 	"chooseRunModelProvider":    {"capModelProvider"},
 	// A desktop run's sign-in variant of the person's own image (#2972 M1):
@@ -70,6 +71,11 @@ var kernelDoors = map[string][]string{
 	"decidableKindAndOwner": {"capEgressHost"},
 	// A unit's decider rule matching the run's owner on an egress approval: the same egress_host grant.
 	"resolveDecider": {"capEgressHost"},
+	// A unit or group decider's approve of an egress approval: their own egress_host grant on the host (#4073).
+	"admitDeciderAuthority": {"capEgressHost"},
+	// An approval rule deciding a capped service's egress approval: the sponsor's own egress_host grant on the
+	// host, asked after the service's own and only when that one allows, so it narrows and never grants.
+	"sponsorEgressHostAllowed": {"capEgressHost"},
 	// Attaching a component: an org row by id, a person-defined one by feature.
 	"componentAttachRefusal": {"capComponent", "capFeature"},
 	// The hosts a component reaches: the same egress_host rows that bound an
@@ -79,9 +85,12 @@ var kernelDoors = map[string][]string{
 	// run's context only for a caller it is granted to, asked as the attach door
 	// asks it, so an ungranted caller never learns the pinned unit. It grants nothing.
 	"componentPins": {"capComponent"},
+	// A drive fill's grant: kept only when the caller holds the secret capability on its shared name and the egress capability on github.com.
+	"driveFillKeeps": {"capEgressHost", "capSecret"},
 	// Minting a personal credential.
 	"handleAddSSHKey": {"capFeature"},
 	"mintGuards":      {"capFeature"}, // both mint doors: POST /me/tokens and an invitation claim
+	"sshTicketScope":  {"capFeature"}, // an SSH ticket mint asks ssh_key, as adding a key does
 	// A CLI session's refresh re-asks the api_token feature on every rotation.
 	"cliSessionCutsPass": {"capFeature"},
 	// Self-hosting: POST /me/runners/tokens asks the self_host_runner value.
@@ -90,6 +99,9 @@ var kernelDoors = map[string][]string{
 	"handleMeCapabilities": {"capFeature"},
 	// A sponsor entering a service identity's run: service_attach, asked with the operator step off (F6).
 	"sponsorMayEnter": {"capFeature"},
+	// The assistant: every marked provider the person is not granted is denied to them, for GET /me/assistant,
+	// the preview and start, and each later message and edit of a session.
+	"assistantLimitsFor": {"capModelProvider"},
 	// The key and sign-in doors, answered as an unknown provider (D-6).
 	"denyProviderAsMissing": {"capModelProvider"},
 	// A workspace read hides a pin to a provider the reader may not use.

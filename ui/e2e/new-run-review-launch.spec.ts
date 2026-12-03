@@ -28,6 +28,10 @@ import { SCENARIO_ACCESS } from "../src/app/lib/new-run-fixtures/scenarios/tools
 import { NR_SAVE } from "../src/app/components/wardyn/copy/new-run/save";
 import { NR_TOOLS as TOOLS_COPY } from "../src/app/components/wardyn/copy/new-run/tools";
 import { ENDS_NONE } from "../src/app/components/wardyn/copy/run-lifetime";
+import { preview } from "../src/app/lib/new-run-fixtures/base";
+import { CODEX } from "../src/app/lib/new-run-fixtures/scenarios/tools-harness";
+import { PROVIDER_MODELS } from "../src/app/lib/provider-models-copy";
+import { TEMPLATE_REFUSAL } from "../src/app/lib/template-refusals";
 
 const RUN_ID = "b2222222-2222-4222-8222-222222222222";
 const CLEAR = SCENARIO_PREFLIGHT.member;
@@ -42,6 +46,24 @@ const BEDROCK = {
   harnesses: ["claude-code"],
   host: "bedrock-runtime.us-east-1.amazonaws.com",
 };
+/** The harness the model pick test starts in. */
+const HARNESS = CODEX.harness;
+/** A key provider that lists two models; the harness defaults to the first. */
+const LISTED = {
+  id: "listed-e2e",
+  name: "Listed key (e2e)",
+  kind: "openai_api_key",
+  harnesses: [HARNESS],
+  host: "api.openai.com",
+  models: [{ id: "big-x", context_window: 200000 }, { id: "small-x" }],
+  default_models: { [HARNESS]: "big-x" },
+};
+/** An interactive agent task that starts in the harness, for the model pick on Tools. */
+const AGENT_STARTS = [
+  "shape: agent_task", "experience: interactive", "no_repositories_or_drives: true",
+  "tools:", `  - id: ${HARNESS}`, "    kind: harness",
+  "startup:", "  kind: harness", `  tool: ${HARNESS}`,
+];
 const BREACH =
   "this run needs 2 CPU, 4Gi memory, more than quota runs-quota has left (1 CPU, 2Gi memory). Stop a run, or ask your admin to raise the quota.";
 
@@ -54,7 +76,7 @@ interface Checks {
   preflight: typeof CLEAR | typeof MISSING | { status: number; body: object };
 }
 
-async function stub(page: Page, checks: Checks, withBedrock = false): Promise<{ created: string[] }> {
+async function stub(page: Page, checks: Checks, withBedrock = false, extraStatus: Record<string, unknown> = {}): Promise<{ created: string[] }> {
   const seen = { created: [] as string[] };
   await page.route("**/api/v1/runs/preflight", (route) => {
     const next = checks.preflight;
@@ -71,6 +93,7 @@ async function stub(page: Page, checks: Checks, withBedrock = false): Promise<{ 
         model_providers: [{ ...BEDROCK, default_for: ["claude-code"] }],
         provider_access: [{ provider: BEDROCK.id, state: "not_configured", action: AGENTS.SIGN_IN_AWS }],
       }),
+      ...extraStatus,
     };
     await route.fulfill({ json: status });
   });
@@ -84,11 +107,11 @@ async function stub(page: Page, checks: Checks, withBedrock = false): Promise<{ 
 }
 
 /** Start, then the document path to Review with a complete draft. */
-async function openReview(page: Page) {
+async function openReview(page: Page, document = DOCUMENT) {
   await gotoConsole(page);
   await navToRoute(page, "/runs/new");
   await press(page, NR_START.DOC_YAML);
-  await page.getByRole("textbox", { name: NR_DOCUMENT.EDITOR_ARIA("YAML") }).fill(DOCUMENT);
+  await page.getByRole("textbox", { name: NR_DOCUMENT.EDITOR_ARIA("YAML") }).fill(document);
   await press(page, NR_DOCUMENT.CONTINUE_REVIEW);
   await expect(page.getByRole("heading", { name: NR_REVIEW.TITLE })).toBeVisible();
 }
@@ -230,6 +253,46 @@ test.describe("New Run, Launch: the Name dialog and the Launched screen", () => 
 
     await page.getByRole("link", { name: NR_LAUNCH.VIEW_RUN }).click();
     await expect(page).toHaveURL(new RegExp(`/runs/${RUN_ID}`));
+  });
+
+  // The model is chosen at launch, on Tools, from the list the run's provider offers; a document cannot name it.
+  test("a model picked on Tools from the provider's list is carried to the create as the top-level model", async ({ page }) => {
+    const access = { ...SCENARIO_ACCESS.member, harnesses: [CODEX] };
+    const seen = await stub(page, { preflight: { ...CLEAR, access } as never }, false, {
+      model_providers: [LISTED],
+      provider_access: [{ provider: LISTED.id, state: "live" }],
+    });
+    await page.route("**/api/v1/runs/policy-preview", (route) => route.fulfill({ json: preview({ access }) }));
+    await openReviewWith(page, AGENT_STARTS);
+    await press(page, `${NR_REVIEW.CHANGE} ${NR_REVIEW.GROUP_ACCESS}`);
+    await press(page, NR_REVIEW.EDIT_TOOLS_ACCESS);
+    await expect(page.getByRole("heading", { name: NR_TOOLS.TITLE })).toBeVisible();
+    await page.getByRole("combobox", { name: NR_TOOLS.PROVIDER_LABEL, exact: true }).selectOption(LISTED.id);
+    const model = page.getByRole("combobox", { name: PROVIDER_MODELS.PICK_LABEL, exact: true });
+    await model.selectOption("small-x");
+    await expect(model).toHaveValue("small-x");
+    await press(page, NR_TOOLS.REVIEW_RUN);
+    await expect(page.getByRole("heading", { name: NR_REVIEW.TITLE })).toBeVisible();
+
+    await openNameDialog(page);
+    const dialog = nameDialog(page);
+    await dialog.getByLabel(NR_LAUNCH.TITLE_LABEL).fill("picked model");
+    await dialog.getByRole("button", { name: NR_LAUNCH.LAUNCH, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`\\?launched=${RUN_ID}$`));
+    expect(seen.created).toHaveLength(1);
+    expect(JSON.parse(seen.created[0])).toMatchObject({ model: "small-x" });
+  });
+
+  test("a run document that names intent.model is refused in the editor and creates nothing", async ({ page }) => {
+    const seen = await stub(page, { preflight: CLEAR });
+    await gotoConsole(page);
+    await navToRoute(page, "/runs/new");
+    await press(page, NR_START.DOC_YAML);
+    await page.getByRole("textbox", { name: NR_DOCUMENT.EDITOR_ARIA("YAML") }).fill(`${DOCUMENT}  model: small-x\n`);
+    await press(page, NR_DOCUMENT.CONTINUE_REVIEW);
+    await expect(page.getByText(TEMPLATE_REFUSAL.FIELD_EXCLUDED("intent.model"), { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: NR_REVIEW.TITLE })).toHaveCount(0);
+    expect(seen.created).toHaveLength(0);
   });
 
   test("a queued run with under an hour left names the time it gives up, not 'In 1 hour' (FR-0101)", async ({ page }) => {

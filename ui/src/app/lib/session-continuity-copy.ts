@@ -35,6 +35,7 @@ export const SESSION_MENU = {
   // Not drawn: an expiry on a later day names its day.
   SIGNED_IN_UNTIL_DAY: (time: string, day: string) => `Signed in until ${time} on ${day}`,
   SIGN_OUT_HINT: "Ends your Wardyn session in this browser.",
+  SIGN_OUT_HINT_SSO: "Ends your Wardyn sessions in every browser and on the command line. Your API tokens and SSH keys keep working.", // PROPOSED
 } as const;
 
 /** The run terminal across a sign-out. */

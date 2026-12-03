@@ -240,6 +240,7 @@ jobs:
       nightly_run: ${{ steps.green.outputs.nightly_run }}
       nightly_sha: ${{ steps.green.outputs.nightly_sha }}
       digests: ${{ steps.staging.outputs.digests }}
+      float_writer: ${{ steps.writer.outputs.float_writer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Every write below (registry push, signature, attestation, Release upload,
@@ -251,6 +252,21 @@ jobs:
         run: |
           echo "::error::dry_run=false needs the dispatch ref to be a vX.Y.Z tag (got ${GITHUB_REF}); rehearse with dry_run=true"
           exit 1
+      # float-latest's concurrency group (that job, below) must know before the job starts whether its run can write
+      # :latest. An expression has no regex, and startsWith/contains admit an undashed non-final tag such as v1.2,
+      # which float-latest.sh refuses to write, so it is decided once, here: a vX.Y.Z tag ref, by float-latest.sh's
+      # own FINAL_RE, that is not a dry run. test-repo-guards.sh guard 38 runs this step for each kind of ref.
+      - id: writer
+        name: Decide whether float-latest can write
+        env:
+          DRY: ${{ inputs.dry_run == true }}
+        run: |
+          # scripts/float-latest.sh's FINAL_RE, character for character (guard 38 holds the two equal).
+          FINAL_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          w=false
+          if [ "$DRY" != true ] && [ "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME" ] && [[ "$GITHUB_REF_NAME" =~ $FINAL_RE ]]; then w=true; fi
+          echo "float_writer=${w}" >> "$GITHUB_OUTPUT"
+          echo "float-latest can write: ${w} (${GITHUB_REF}, dry_run=${DRY})"
       # Which publish path runs: build rebuilds the images at the tag, promote
       # copies the digests the candidate's nightly staged. A dispatch asks for one
       # (the input defaults to build). A tag push promotes when green-by-tree.sh,
@@ -269,7 +285,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          watched="task-e2e-live ssh-e2e-live test-drive ci-mode-dogfood docker-tagged-live byoi-e2e-live ui-sandbox-e2e-live kind-sso-walk kek-conformance fuzz gvisor-cc2-live kind-sso-ado-walk compose-sso-roles daemon-proxy-secret-kind provider-subscription-docker-pg managed-settings-drift runner-compat-walk kind-survival-walk k6-kind-conformance k6-workload-e2e kind-acceptance-walks hybrid-walk kind-upgrade-walk ssh-editors-live"
+          watched="task-e2e-live ssh-e2e-live test-drive ci-mode-dogfood docker-tagged-live byoi-e2e-live ui-sandbox-e2e-live kind-sso-walk kek-conformance fuzz gvisor-cc2-live kind-sso-ado-walk compose-sso-roles daemon-proxy-secret-kind provider-subscription-docker-pg managed-settings-drift runner-compat-walk kind-survival-walk k6-kind-conformance k6-workload-e2e kind-acceptance-walks hybrid-walk kind-upgrade-walk ssh-editors-live ai-gateway-kind"
           echo "watched=${watched}" >> "$GITHUB_OUTPUT"
           choice=build
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
@@ -450,8 +466,8 @@ jobs:
           # freshly-installed daemon with no WARDYN_AGENT_IMAGES override
           # actually pulls — is ghcr.io/cjohnstoniv/agent-<key>:<version>, the
           # daemon's OWN version.Version (D19), which the semver `:${RELEASE_TAG}`
-          # tag every matrix row pushes below satisfies. The extra `:latest`
-          # here is the fallback for a build with no version string (agentImageTag
+          # tag every matrix row pushes below satisfies. The `:latest` the float-latest job keeps on these rows
+          # is the fallback for a build with no version string (agentImageTag
           # returns "latest" only then); pushing it keeps that last-resort tag
           # pullable too. wardynd/wardyn-proxy don't need it: the Helm chart pins
           # their tag to .Chart.AppVersion (the release semver).
@@ -527,31 +543,14 @@ jobs:
         run: |
           tag="${REF_NAME#v}"
           echo "tag=${tag//\//-}" >> "$GITHUB_OUTPUT"
-      # W30-S1-2: docker/build-push-action's `tags:` accepts a newline-
-      # separated list — push the semver tag always, plus `:latest` on the
-      # float-latest rows (see the matrix comment above for why), never for a
-      # prerelease tag (one holding `-`), as the promote path below. cosign
-      # still signs by DIGEST (build.outputs.digest), so floating `:latest`
-      # doesn't change what gets signed.
+      # The semver tag only. `:latest` on the float-latest rows is written by the float-latest job below, after
+      # every image is pushed, so a patch to an older line cannot move it back.
       - name: Compute the image tags
         id: tags
         env:
           IMAGE_NAME: ghcr.io/cjohnstoniv/${{ matrix.name }}
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
-          FLOAT_LATEST: ${{ matrix.float-latest }}
-        run: |
-          latest=0
-          if [ "$FLOAT_LATEST" = "true" ]; then
-            case "$RELEASE_TAG" in *-*) ;; *) latest=1 ;; esac
-          fi
-          {
-            echo "tags<<EOF"
-            echo "${IMAGE_NAME}:${RELEASE_TAG}"
-            if [ "$latest" = 1 ]; then
-              echo "${IMAGE_NAME}:latest"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+        run: echo "tags=${IMAGE_NAME}:${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -620,6 +619,10 @@ jobs:
             exit 0
           fi
           syft "registry:${IMAGE_REF}" -o cyclonedx-json > "sbom-${{ matrix.name }}.cdx.json"
+          # A scan that finds nothing is a scan that ran against the wrong thing. Checked on the image's own scan,
+          # before the lockfile entries are merged in below: those alone would satisfy it.
+          test "$(jq '.components | length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
+            || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
           # wardynd embeds the console as a Vite bundle, which strips every
           # package.json — so scanning the IMAGE finds zero npm packages however
           # you point it, and the whole frontend dependency tree is invisible.
@@ -634,9 +637,6 @@ jobs:
             test "$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
               || { echo "wardynd SBOM still reports zero npm packages after the merge"; exit 1; }
           fi
-          # A scan that finds nothing is a scan that ran against the wrong thing.
-          test "$(jq '.components | length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
-            || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
       - name: Attest the SBOM to the digest
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
@@ -964,14 +964,13 @@ jobs:
       # A copy moves the manifest bytes as they are, so the digest cannot change;
       # the check after each copy is what proves it did not. --force is needed
       # because cosign copy refuses to move a tag that already holds a different
-      # digest, and :latest already exists on the three float-latest rows. It is
-      # safe: staging is unsigned (nightly.yml signs nothing there), so there is
-      # no release signature on the source for it to overwrite, and the equality
-      # check proves the tag ended up on $DIGEST. `:latest` moves only for a
-      # final release on a float-latest row: a prerelease (a tag holding `-`)
-      # never takes it. The SBOM scans the staged copy of the digest being
-      # promoted: the same bytes as the release tags, and readable in a dry run,
-      # where nothing is copied.
+      # digest (a re-run of this job finds its versioned tags there). It is safe:
+      # staging is unsigned (nightly.yml signs nothing there), so there is no
+      # release signature on the source for it to overwrite, and the equality
+      # check proves the tag ended up on $DIGEST. This job never writes :latest;
+      # the float-latest job does. The SBOM scans the staged copy of the digest
+      # being promoted: the same bytes as the release tags, and readable in a dry
+      # run, where nothing is copied.
       - name: Promote, sign and attest each image (no rebuild)
         env:
           # Copies, signs and attests only on a vX.Y.Z tag ref and not under dry_run (guard 29).
@@ -982,22 +981,15 @@ jobs:
           RELEASE_TAG="${RELEASE_TAG//\//-}"
           export RELEASE_TAG
           promote_one() {
-            local NAME="$1" DIGEST FLOAT IMAGE_REF tag got work sbom latest=0
+            local NAME="$1" DIGEST IMAGE_REF tag got work sbom
             local -a tags
             DIGEST="$(jq -r --arg n "$NAME" '.[$n] // ""' <<<"$DIGESTS")"
-            FLOAT="$(NAME="$NAME" yq -r '.[] | select(.name == strenv(NAME)) | .["float-latest"] // ""' <<<"$IMAGES")"
             echo "== ${NAME} ${DIGEST}"
             if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "preflight-green passed no valid staged digest for ${NAME} (got '${DIGEST}')"
               exit 1
             fi
-            if [ "$FLOAT" = "true" ]; then
-              case "$RELEASE_TAG" in *-*) ;; *) latest=1 ;; esac
-            fi
             tags=("ghcr.io/cjohnstoniv/${NAME}:${RELEASE_TAG}")
-            if [ "$latest" = 1 ]; then
-              tags+=("ghcr.io/cjohnstoniv/${NAME}:latest")
-            fi
             IMAGE_REF="ghcr.io/cjohnstoniv/${NAME}@${DIGEST}"
             sbom="sboms/sbom-${NAME}.cdx.json"
             if [ "$DRY_RUN" != true ]; then
@@ -1010,6 +1002,9 @@ jobs:
               cosign sign --yes "${IMAGE_REF}"
             fi
             syft "registry:ghcr.io/cjohnstoniv/staging/${NAME}@${DIGEST}" -o cyclonedx-json > "$sbom"
+            # Checked on the image's own scan, before the lockfile merge below (see the `images` job).
+            test "$(jq '.components | length' "$sbom")" -gt 0 \
+              || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
             # wardynd embeds the console as a Vite bundle, which strips every
             # package.json, so the lockfile scan is merged in (see the `images` job).
             if [[ "$NAME" == wardynd* ]]; then
@@ -1021,9 +1016,6 @@ jobs:
               test "$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' "$sbom")" -gt 0 \
                 || { echo "wardynd SBOM still reports zero npm packages after the merge"; exit 1; }
             fi
-            # A scan that finds nothing is a scan that ran against the wrong thing.
-            test "$(jq '.components | length' "$sbom")" -gt 0 \
-              || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
             if [ "$DRY_RUN" != true ]; then
               cosign attest --yes --type cyclonedx --predicate "$sbom" "${IMAGE_REF}"
             fi
@@ -1131,6 +1123,48 @@ jobs:
           name: sbom-promoted
           path: sboms/sbom-*.cdx.json
           if-no-files-found: error
+
+  # `:latest` on each float-latest row names the highest FINAL release across every line. Every
+  # :latest write is here. Only a run that can write joins the release-floating-aliases group: preflight-green's
+  # `writer` step decides it once, with float-latest.sh's own final-tag shape (a vX.Y.Z tag ref, not a dry run).
+  # Two finals' writes never overlap, and an RC, a dry run or an undashed tag such as v1.2, for which
+  # float-latest.sh writes nothing, runs in a group of its own and cannot replace a final's pending job. A newer
+  # final can still replace an older final's pending job; its run points :latest at the highest published final,
+  # never just its own tag, so :latest never moves down, and the cancelled job is rerun (RELEASING.md step 6).
+  # scripts/float-latest.sh holds the rule; scripts/test-release-image-tag.sh tests it.
+  float-latest:
+    name: Float latest to the highest final release
+    runs-on: ubuntu-26.04
+    needs: [preflight-green, images, images-ui-sandbox, images-ui-sandbox-signin, promote]
+    # !failure() lets this run when the path choice skipped images or promote; any job that FAILED stops it.
+    if: ${{ !cancelled() && !failure() }}
+    timeout-minutes: 15
+    concurrency:
+      group: ${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: "v2.6.4"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Point each floating alias at the highest published final
+        env:
+          # Writes only on a vX.Y.Z tag ref and not under dry_run (guard 29).
+          DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mapfile -t floats < <(yq -r '.jobs.promote.env.IMAGES' .github/workflows/release.yml | yq -r '.[] | select(.["float-latest"] == "true") | .name')
+          [ "${#floats[@]}" -gt 0 ] || { echo "::error::release.yml's promote IMAGES names no float-latest row"; exit 1; }
+          DRY_RUN="$DRY_RUN" scripts/float-latest.sh "$REF_NAME" "${floats[@]}"
 
   # Standalone CLI and runner binaries (Windows: the CLI only). The images and the chart cover the two install paths,
   # but neither gives you just `wardyn` — for CI, for an air-gapped host, or for
@@ -1340,7 +1374,7 @@ jobs:
           if grep -Eiq '\.(ipsw|img)$' <<<"$payload"; then echo "::error::the package payload lists a macOS image"; exit 1; fi
           pkgutil --expand-full wardyn-runnerd.pkg "$RUNNER_TEMP/pkg"
           # The package installs on macOS 26: no binary slice and no Distribution os-version asks for more.
-          above26() { awk -v m="$1" 'BEGIN { split(m, v, "."); exit !(v[1] + 0 > 26 || (v[1] + 0 == 26 && v[2] + 0 > 0)) }'; }
+          above26() { awk -v m="$1" 'BEGIN { split(m, v, "."); exit !(v[1] + 0 > 26 || (v[1] + 0 == 26 && (v[2] + 0 > 0 || v[3] + 0 > 0))) }'; }
           for b in wardyn-runnerd wardyn wardyn-macvm wardyn-guest-agent; do
             f="$(find "$RUNNER_TEMP/pkg" -path "*/Payload/usr/local/wardyn/bin/$b" -type f)"
             mins="$(otool -arch all -l "$f" | awk '$1 == "minos" { print $2 }')"
@@ -1422,6 +1456,22 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Both charts' versions are checked against the tag before either is pushed or signed, so a
+      # mismatch in the second never leaves a half-published release.
+      - name: Check both chart versions against the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then
+            ver="$(grep -E '^version:' deploy/helm/wardyn/Chart.yaml | awk '{print $2}')"
+          fi
+          for chart in wardyn wardyn-runnerd; do
+            chart_ver="$(grep -E '^version:' "deploy/helm/$chart/Chart.yaml" | awk '{print $2}')"
+            test "$chart_ver" = "$ver" \
+              || { echo "$chart Chart.yaml version=$chart_ver but the tag is $ver — bump it (RELEASING.md step 1b)"; exit 1; }
+          done
       - name: Package and push
         id: push
         env:
@@ -1450,6 +1500,29 @@ jobs:
       - name: Sign the chart (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         run: cosign sign --yes "ghcr.io/cjohnstoniv/charts/wardyn@${{ steps.push.outputs.digest }}"
+      # The runner chart rides the same path as the server chart: same OCI repository prefix, version
+      # checked against the tag, signed by digest. A cluster that runs only the runner pins this one.
+      - name: Package and push the runner chart
+        id: push-runnerd
+        env:
+          TAG: ${{ github.ref_name }}
+          PUBLISH: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then
+            ver="$(grep -E '^version:' deploy/helm/wardyn-runnerd/Chart.yaml | awk '{print $2}')"
+          fi
+          helm package deploy/helm/wardyn-runnerd -d dist/
+          if [ "$PUBLISH" != "true" ]; then
+            echo "not a release tag run, or a dry run: packaged dist/wardyn-runnerd-${ver}.tgz, not pushing"
+            exit 0
+          fi
+          helm push "dist/wardyn-runnerd-${ver}.tgz" oci://ghcr.io/cjohnstoniv/charts 2>&1 | tee push-runnerd.log
+          echo "digest=$(grep -oE 'sha256:[a-f0-9]{64}' push-runnerd.log | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Sign the runner chart (keyless, by digest)
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        run: cosign sign --yes "ghcr.io/cjohnstoniv/charts/wardyn-runnerd@${{ steps.push-runnerd.outputs.digest }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: chart

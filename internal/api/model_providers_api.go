@@ -35,6 +35,7 @@ const (
 func (s *Server) mountModelProviderRoutes(r, operatorOnly chi.Router) {
 	operatorOnly.Get("/model-providers", s.handleGetModelProviders)
 	operatorOnly.Put("/model-providers", s.handlePutModelProviders)
+	s.mountServiceGrantRoutes(operatorOnly) // provider_service_grant_routes.go
 	s.mountModelProviderCredentialRoutes(r)
 	s.mountProviderSignInRoutes(r)
 }
@@ -75,9 +76,14 @@ func (s *Server) handleGetModelProviders(w http.ResponseWriter, r *http.Request)
 		writeServerError(w, r, "count connected people", err)
 		return
 	}
+	grants, cleanups, err := s.serviceGrantReadFields(r.Context(), sc.ModelProviders)
+	if err != nil {
+		writeServerError(w, r, "read service grants", err)
+		return
+	}
 	w.Header().Set("ETag", computeETag(block))
 	writeJSON(w, http.StatusOK, types.ModelProvidersRead{
-		ModelProviders: block, ConnectedPeople: connected,
+		ModelProviders: block, ConnectedPeople: connected, ServiceGrants: grants, ServiceGrantCleanups: cleanups,
 		EntraLoginConfigured: s.providerWriteEnv(nil).EntraLoginConfigured, KindsAvailable: kindsAvailable(),
 		GatewayIdentityIssuer: s.gatewayIdentityIssuer(), GatewayJWKSPath: s.cfg.BasePath + gatewayJWKSRoute,
 		GatewayIdentityBedrockSSO: s.gatewayBedrockSSOAvailable(),
@@ -90,10 +96,15 @@ func (s *Server) handleGetModelProviders(w http.ResponseWriter, r *http.Request)
 // refused while the agent roster names it — the admin chooses another default
 // first. Turning one off is not: that is the incident switch. Adding a Claude
 // subscription is refused until its sign-in image resolves (E4); keeping or
-// turning off one already stored never is.
+// turning off one already stored never is. With ?restricted=true every provider the save adds is restricted before the
+// block is written (restrictBeforeCreate); a save that adds none is refused.
 //
 //	PUT /api/v1/model-providers
 func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request) {
+	restricted, ok := createRestricted(w, r, reasonSiteConfigInvalid)
+	if !ok {
+		return
+	}
 	var body types.ModelProviders
 	if !decodeStrict(w, r, &body) {
 		return
@@ -110,9 +121,11 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 		}
 		internalHosts = stored.InternalHosts
 	}
-	warnings, err := validateModelProviders(block, s.providerWriteEnv(internalHosts))
+	env := s.providerWriteEnv(internalHosts)
+	env.SkipHeaders = true // the extra-header rule runs under the write lock, below
+	warnings, err := validateModelProviders(block, env)
 	if err != nil {
-		writeErrorReasonField(w, http.StatusBadRequest, reasonSiteConfigInvalid, "invalid model providers: "+err.Error(), refusalField(err))
+		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
 		return
 	}
 	imageOK := s.claudeSignInImageOK(ctx, block)
@@ -126,6 +139,12 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	existing, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {
 		writeServerError(w, r, "get site config", err)
+		return
+	}
+	// A provider whose extra headers this save leaves as stored keeps the rule they passed when saved; decided
+	// on the read this save persists against, since another save may have changed them since the body was checked.
+	if err := validateModelProviderHeaders(block, existing.ModelProviders); err != nil {
+		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
 		return
 	}
 	if !ifMatchSatisfied(r, computeETag(storedModelProviders(existing))) {
@@ -144,8 +163,34 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	assignModelProviderUIDs(block, existing.ModelProviders)
+	plan, ok := s.planServiceGrantDoor(w, r, existing.ModelProviders, block, true)
+	if !ok {
+		return
+	}
+	// ?restricted=true restricts every provider this save adds before the document that holds it is written
+	// (restrictBeforeCreate). A save that adds none has nothing to restrict and is refused.
+	var added []string
+	if block != nil {
+		for _, p := range block.Providers {
+			if _, held := modelProviderByID(existing.ModelProviders, p.ID); !held {
+				added = append(added, p.ID)
+			}
+		}
+	}
+	undo := func() {}
+	if restricted {
+		if len(added) == 0 {
+			writeErrorReason(w, http.StatusBadRequest, reasonSiteConfigInvalid, "invalid model providers: restricted=true needs a provider this save adds")
+			return
+		}
+		if undo, err = s.restrictBeforeCreate(r, capModelProvider, added); err != nil {
+			writeServerError(w, r, "restrict the new model provider", err)
+			return
+		}
+	}
 	invalidated, err := s.purgeProviderCredentials(ctx, existing.ModelProviders, block)
 	if err != nil {
+		undo()
 		writeServerError(w, r, modelProviderPurgeFailedMsg, err)
 		return
 	}
@@ -153,17 +198,28 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	candidate.ModelProviders = block
 	candidate.EffectiveScmHosts = nil
 	candidate.WithheldScmHosts = nil
-	saved, err := s.cfg.Store.PutSiteConfig(ctx, candidate)
-	if err != nil {
-		writeServerError(w, r, "put site config", err)
+	saved, err := s.putSiteConfigGrants(ctx, candidate, plan.change)
+	if err != nil && restricted {
+		// As in handleCreatePolicy: lift only when the stored block is known to hold none of the added providers.
+		now, gerr := s.cfg.Store.GetSiteConfig(context.WithoutCancel(ctx))
+		if gerr == nil && !slices.ContainsFunc(added, func(id string) bool { _, held := modelProviderByID(now.ModelProviders, id); return held }) {
+			undo()
+		}
+	}
+	if writeSiteConfigSaveError(w, r, err) {
 		return
 	}
+	warnings, cleanup := s.finishServiceGrantWrite(ctx, plan, warnings)
 	s.endUnanswerableSignIns(ctx, existing.ModelProviders, saved.ModelProviders)
 	savedBlock := storedModelProviders(saved)
 	datum := modelProviderAuditData(storedModelProviders(existing), savedBlock)
 	datum["per_user_credentials_invalidated"] = invalidated
+	auditServiceGrantCleanup(datum, cleanup)
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"model_provider.write", "model_providers", "success", mustJSON(datum)))
+	if restricted {
+		s.auditCreatedRestricted(r, capModelProvider, added)
+	}
 	w.Header().Set("ETag", computeETag(savedBlock))
 	writeJSON(w, http.StatusOK, modelProvidersWritten{ModelProviders: savedBlock, ModelProviderWarnings: warnings})
 }
@@ -199,11 +255,13 @@ func stillDefaultRefusal(roster *types.AgentProviders, block *types.ModelProvide
 // changed (the change that, once people hold credentials for a provider,
 // invalidates every one of them), and which changed kind — and so got a fresh
 // UID (assignModelProviderUIDs), leaving every credential given for the old
-// kind to no provider. Never a base URL or a start URL: the audit log is read by
+// kind to no provider, and how many models each provider lists and whose list
+// changed. Never a base URL or a start URL: the audit log is read by
 // more people than the providers page is.
 func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	ids, kinds, pairs, disabled, pins, changed := []string{}, []string{}, []string{}, []string{}, []string{}, []string{}
-	rekinded, identity, unbound := []string{}, []string{}, []string{}
+	rekinded, identity, unbound, grants, modelsChanged := []string{}, []string{}, []string{}, []string{}, []string{}
+	models := map[string]int{}
 	prior, priorByID := map[string]types.ModelProvider{}, map[string]types.ModelProvider{}
 	for _, p := range before.Providers {
 		prior[p.UID], priorByID[p.ID] = p, p
@@ -231,11 +289,20 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 		if p.OIDC.Unbound() { // named on every write that carries it, so setting it is on the record
 			unbound = append(unbound, p.ID)
 		}
+		if p.OIDC != nil && p.OIDC.ServiceGrant != nil { // the providers that carry a service grant
+			grants = append(grants, p.ID)
+		}
 		if old, ok := priorByID[p.ID]; ok && old.Kind != p.Kind {
 			rekinded = append(rekinded, p.ID)
 		}
+		if len(p.Models) > 0 {
+			models[p.ID] = len(p.Models)
+		}
+		if old, ok := prior[p.UID]; ok && !slices.Equal(old.Models, p.Models) {
+			modelsChanged = append(modelsChanged, p.ID)
+		}
 	}
-	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound} {
+	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound, grants, modelsChanged} {
 		slices.Sort(l)
 	}
 	data := map[string]any{
@@ -251,6 +318,19 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	if len(unbound) > 0 { // absent unless a row signs people in without tying it to their console sign-in
 		data["oidc_unbound"] = unbound
 	}
+	if len(grants) > 0 { // absent unless a provider carries a service grant
+		data["service_grant"] = grants
+	}
+	if len(models) > 0 { // how many models each listing provider lists; absent when none lists any
+		data["models"] = models
+	}
+	if len(modelsChanged) > 0 { // the providers whose list this write changed; absent when none did
+		data["models_changed"] = modelsChanged
+	}
+	if counts := aliasHostsAuditCounts(after); counts != nil { // how many alias hosts each lists, never a name; absent when none has any
+		data["alias_hosts"] = counts
+	}
+	deploymentsAuditData(data, before, after)
 	return data
 }
 
@@ -258,7 +338,8 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 // person's credential is sent, differs between two versions of one provider.
 func providerAddressChanged(a, b types.ModelProvider) bool {
 	if a.BaseURL != b.BaseURL || bedrockAddress(a) != bedrockAddress(b) || authHeader(a.Auth) != authHeader(b.Auth) ||
-		azureAddress(a) != azureAddress(b) || oidcAddress(a) != oidcAddress(b) || extraHeadersAddress(a) != extraHeadersAddress(b) {
+		azureAddress(a) != azureAddress(b) || oidcAddress(a) != oidcAddress(b) || extraHeadersAddress(a) != extraHeadersAddress(b) ||
+		pathPrefixesAddress(a) != pathPrefixesAddress(b) || aliasHostsAddress(a) != aliasHostsAddress(b) {
 		return true
 	}
 	for _, ha := range a.Harnesses {
@@ -291,6 +372,12 @@ func providerAddressDigest(p types.ModelProvider) string {
 	}
 	if len(p.ExtraHeaders) > 0 { // likewise: only a row with headers appends
 		parts = append(parts, extraHeadersAddress(p))
+	}
+	if len(p.PathPrefixes) > 0 { // likewise: only a row with path prefixes appends
+		parts = append(parts, pathPrefixesAddress(p))
+	}
+	if len(p.AliasHosts) > 0 { // likewise: only a row with alias hosts appends
+		parts = append(parts, aliasHostsAddress(p))
 	}
 	sum := sha256.Sum256(mustJSON(parts))
 	return hex.EncodeToString(sum[:])
@@ -346,6 +433,11 @@ type SetupModelProvider struct {
 	// sign-in is their access state (SetupProviderAccess), not a property of the row.
 	SignIn          string `json:"sign_in,omitempty"`
 	IdentityBinding string `json:"identity_binding,omitempty"`
+
+	// Models are the models the provider lists, which a run may pick from; DefaultModels each harness's
+	// default model on it, the one a run that picks none uses. Both absent when the provider lists none.
+	Models        []types.ProviderModel `json:"models,omitempty"`
+	DefaultModels map[string]string     `json:"default_models,omitempty"`
 }
 
 // setupModelProviders is SetupStatus.ModelProviders: nil (absent) with no block,
@@ -377,6 +469,7 @@ func (s *Server) setupModelProviders(ctx context.Context, sc types.SiteConfig) [
 				row.DefaultFor = append(row.DefaultFor, h.Harness)
 			}
 		}
+		row.Models, row.DefaultModels = setupProviderModels(p, row.Harnesses)
 		if len(row.Harnesses) > 0 {
 			out = append(out, row)
 		}

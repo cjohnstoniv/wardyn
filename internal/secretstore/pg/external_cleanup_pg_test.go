@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -255,17 +256,23 @@ func TestPG_PutExternal_RemovalOfAMissedValueSparesALaterPutOfIt(t *testing.T) {
 	mustGetOwned(t, s, "bob", "tok", "v2")
 }
 
-// A rollover whose commit lands after its caller gave up leaves a clean-up of
-// both objects. A Delete queued on the row's lock ahead of that clean-up takes
-// the row and the new object first; the clean-up still removes the old object,
-// which no row names.
+// A rollover whose commit lands after the Put stopped waiting for it leaves a
+// clean-up of both objects. A Delete queued on the row's lock ahead of that
+// clean-up takes the row and the new object first; the clean-up still removes
+// the old object, which no row names.
 func TestPG_PutExternal_ACleanUpBehindADeleteStillRemovesTheOldObject(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ext := newRotExt()
 	s := mixedStore(t, pool, mustIdentity(t), false, ext, true)
 	mustPut(t, s, "bob", "tok", "v1") // object A
-	// The rollover's commit waits for the test's lock, and lands even after its
-	// caller has given up: a cancel request is caught and the wait resumed.
+	// Once the store holds the new object, the Put's row write and commit wait
+	// on the store's own bound, not the caller's: the rollover runs on a copy
+	// with a short bound (3 s), and the Delete on s keeps its 30 s, so it
+	// outlasts the Put's wait. Each bound is set before any call reads it.
+	short := *s
+	short.extTimeout = 500 * time.Millisecond
+	// The rollover's commit waits for the test's lock, and lands even after the
+	// Put has stopped waiting: a cancel request is caught and the wait resumed.
 	release := holdTestLock(t, pool)
 	if _, err := pool.Exec(t.Context(), `
 		CREATE FUNCTION held_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -275,23 +282,20 @@ func TestPG_PutExternal_ACleanUpBehindADeleteStillRemovesTheOldObject(t *testing
 			FOR EACH ROW WHEN (NEW.kek_id = 'vaultkv:B') EXECUTE FUNCTION held_commit();`); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	put := make(chan error, 1)
-	go func() { put <- s.For("bob").Put(ctx, "tok", []byte("v2")) }() // object B
+	go func() { put <- short.For("bob").Put(t.Context(), "tok", []byte("v2")) }() // object B
 	// Its commit waits on the test's lock, holding the row's.
 	waitLock(t, pool, 7357, 1, false)
 	deleted := make(chan error, 1)
 	go func() { deleted <- s.For("bob").Delete(t.Context(), "tok") }()
 	waitRowLock(t, pool, "bob", "tok", false) // the Delete is queued on the row's lock
-	cancel()
 	select {
 	case err := <-put:
-		if !errors.Is(err, secretstore.ErrRowNotWritten) {
-			t.Fatalf("the rollover Put whose caller gave up = %v; want ErrRowNotWritten", err)
+		if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "is unknown") {
+			t.Fatalf("the rollover Put whose commit wait ended = %v; want ErrRowNotWritten saying whether the row was written is unknown", err)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the rollover Put did not answer once its caller gave up")
+		t.Fatal("the rollover Put did not answer once its own bound ended")
 	}
 	release() // the commit lands, the Delete runs, then the clean-up
 	select {

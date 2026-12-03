@@ -39,16 +39,18 @@ var governanceChangeStates = []string{
 	types.GovernanceChangeExpired, types.GovernanceChangeStale,
 }
 
-// mountGovernanceChangeRoutes registers the five /governance/changes routes on the unit-admin tier
+// mountGovernanceChangeRoutes registers the seven /governance/changes routes on the unit-admin tier
 // (governance.go): a unit admin lists, reads and decides the changes inside their units, and the
 // per-change approver below decides which those are. The group a mount function receives is decided
 // at the call site, and authz_test.go's chi.Walk matrix is what enforces it.
 func (s *Server) mountGovernanceChangeRoutes(unit chi.Router) {
 	unit.Get("/governance/changes", s.handleListGovernanceChanges)
 	unit.Get("/governance/changes/{id}", s.handleGetGovernanceChange)
+	unit.Get("/governance/changes/{id}/impact", s.handleGetGovernanceChangeImpact)
 	unit.Post("/governance/changes/{id}/approve", s.handleApproveGovernanceChange)
 	unit.Post("/governance/changes/{id}/reject", s.handleRejectGovernanceChange)
 	unit.Put("/governance/changes/{id}/note", s.handlePutGovernanceChangeNote)
+	unit.Delete("/governance/changes/{id}/approval", s.handleTakeBackGovernanceApproval)
 }
 
 // handleListGovernanceChanges lists changes newest first. ?state= narrows to one state and defaults to
@@ -98,7 +100,12 @@ func (s *Server) handleListGovernanceChanges(w http.ResponseWriter, r *http.Requ
 	if truncated {
 		w.Header().Set("X-Wardyn-Truncated", "true")
 	}
-	writeJSON(w, http.StatusOK, out)
+	body, err := s.listWithApprovals(r, out)
+	if err != nil {
+		writeServerError(w, r, "list governance change approvals", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleGetGovernanceChange returns one change with its diff. A change the caller may not approve
@@ -119,7 +126,7 @@ func (s *Server) handleGetGovernanceChange(w http.ResponseWriter, r *http.Reques
 		writeServerError(w, r, "read governance change", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, governanceChangeRead{GovernanceChange: s.changeForRead(r, ch), Approvers: s.changeApprovers(r.Context(), ch)})
+	s.writeChangeView(w, r, ch)
 }
 
 func (s *Server) handleApproveGovernanceChange(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +143,9 @@ type govRefusal struct {
 	write func(w http.ResponseWriter, r *http.Request)
 	// why is a short label for the error text.
 	why string
+	// failure, when set, is the class an approval refused this way records on its failure row; an empty
+	// failure records none.
+	failure string
 }
 
 func (e *govRefusal) Error() string { return "governance change refused: " + e.why }
@@ -206,7 +216,8 @@ func secondApproverSentence() string {
 
 // recheckApprover re-establishes, inside the decision transaction, that the approver still has the
 // authority they had when the request was authenticated (the admin token is never re-checked). A
-// session's identity is the one it authenticated with, so its approver predicate is asked again with
+// session's identity is the one it authenticated with: its session is read again on q (recheckLiveSession),
+// then its approver predicate is asked again with
 // the unit scope read on q: a grant revoked, or a unit re-parented out of the approver's subtree,
 // after the pre-check refuses. An API token's row is read again by id (revoked or expired is refused),
 // its owner check is asked again as apiTokenAuth asks it (the credential cutoff and the identity row,
@@ -244,13 +255,14 @@ func (s *Server) recheckApprover(ctx context.Context, r *http.Request, q store.Q
 }
 
 // recheckLiveToken re-reads a token caller's token on q: revoked or expired, a revoked session and a
-// stale role stamp each refuse as the auth lane does. A session caller (no token) gets nil, nil. A
+// stale role stamp each refuse as the auth lane does. A session caller has no token: its session is read again on q
+// instead (recheckLiveSession), and it gets nil and that answer. A
 // proposer's withdraw takes this check too, so a token revoked after the request was authenticated
 // cannot withdraw.
 func (s *Server) recheckLiveToken(ctx context.Context, q store.Querier) (*types.APIToken, error) {
 	tokenID := apiTokenIDFromContext(ctx)
 	if tokenID == uuid.Nil {
-		return nil, nil
+		return nil, s.recheckLiveSession(ctx, q)
 	}
 	t, err := store.GetLiveAPITokenQ(ctx, q, tokenID)
 	switch {
@@ -285,14 +297,62 @@ func (s *Server) recheckLiveToken(ctx context.Context, q store.Querier) (*types.
 	return &t, nil
 }
 
+// recheckLiveSession re-reads, on q, the session that admitted a caller with no token, as oidc's Middleware reads
+// it on that session's next request: signed out, revoked, turned off, or past the authority epoch it was issued
+// under since the request was authenticated, it is refused with that request's answer and audited as an auth
+// failure. A caller whose session carries no epoch is read at epoch -1. Nothing is read without a revocation store
+// or without a person.
+func (s *Server) recheckLiveSession(ctx context.Context, q store.Querier) error {
+	principal := oidcHumanFromContext(ctx)
+	if s.cfg.SessionRevocations == nil || principal == "" {
+		return nil
+	}
+	epoch, ok := oidc.AuthorityEpochFromContext(ctx)
+	if !ok {
+		epoch = -1
+	}
+	issue := oidc.Issue{At: oidc.IssuedAtFromContext(ctx), Seq: oidc.RevocationSeqFor(ctx, principal)}
+	status, err := s.sessionStatusAtEpoch(ctx, q, principal, oidcEmailFromContext(ctx), issue, epoch)
+	code, reason, msg := http.StatusUnauthorized, "", ""
+	switch {
+	case err != nil:
+		code, reason, msg = http.StatusServiceUnavailable, sessionRevocationUnavailable, sessionUnavailableMsg
+	case status == oidc.SessionDeactivated:
+		reason, msg = sessionDeactivated, sessionDeactivatedMsg
+	case status != oidc.SessionLive:
+		reason, msg = sessionRevoked, sessionRevokedMsg
+	default:
+		return nil
+	}
+	return &govRefusal{why: "approver session " + reason, write: func(w http.ResponseWriter, r *http.Request) {
+		if reason == sessionRevocationUnavailable {
+			s.metrics.authStoreErrorInc()
+		}
+		s.auditRejectedSession(r, reason)
+		writeErrorReason(w, code, reason, msg)
+	}}
+}
+
 // A database-backed revocation check must share the decision's connection.
 func (s *Server) approverSessionStatus(ctx context.Context, q store.Querier, t types.APIToken) (oidc.SessionStatus, error) {
+	return s.sessionStatusAt(ctx, q, t.Principal, t.Email, oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq})
+}
+
+// sessionStatusAt is the identity-level (epoch -1) status of a credential issued at issue, read on q.
+func (s *Server) sessionStatusAt(ctx context.Context, q store.Querier, principal, email string, issue oidc.Issue) (oidc.SessionStatus, error) {
+	return s.sessionStatusAtEpoch(ctx, q, principal, email, issue, -1)
+}
+
+// sessionStatusAtEpoch is the status of a credential issued at issue, read on q, for a credential admitted under
+// epoch. A session cookie's own epoch (0 or more) also counts the browser-session cuts and an identity row past
+// that epoch, as the cookie's own check does; -1 is the identity-level status.
+func (s *Server) sessionStatusAtEpoch(ctx context.Context, q store.Querier, principal, email string, issue oidc.Issue, epoch int64) (oidc.SessionStatus, error) {
 	if rev, ok := s.cfg.SessionRevocations.(interface {
 		SessionStatusQ(context.Context, store.Querier, string, string, oidc.Issue, int64) (oidc.SessionStatus, error)
 	}); ok {
-		return rev.SessionStatusQ(ctx, q, t.Principal, t.Email, oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq}, -1)
+		return rev.SessionStatusQ(ctx, q, principal, email, issue, epoch)
 	}
-	return oidc.CheckSession(ctx, s.cfg.SessionRevocations, t.Principal, t.Email, oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq}, -1)
+	return oidc.CheckSession(ctx, s.cfg.SessionRevocations, principal, email, issue, epoch)
 }
 
 // denyApprover is the refusal a caller whose tier does not pass the kind's approver predicate gets.
@@ -360,44 +420,69 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 		s.denyApprover(kind).write(w, r)
 		return
 	}
-	if approve && head.TargetKind == govKindUnit {
-		// The site-config lock before the decision transaction's graph lock, as writeGovernanceUnit
-		// takes them: applyUnitChange reads governance_max_depth, so a lowering cannot slip between.
-		var unlock func()
-		if r, unlock, ok = s.lockDoor(w, r, db.SiteConfigLockClass); !ok {
-			return
-		}
-		defer unlock()
-		ctx = r.Context()
+	if approve && head.TargetKind == govKindAssistantSettings && !s.assistantHoldDecidable(w, r) {
+		return
 	}
-
-	decision := store.GovernanceDecision{To: types.GovernanceChangeApplied, By: principal, ByEmail: email}
-	if !approve {
-		decision.To, decision.Reason = types.GovernanceChangeRejected, reason
+	ar, ok := s.approvalRunFor(w, r, head, approve, bypass, principal, email, reason)
+	if !ok {
+		return
 	}
 	var applied govApplied
-	out, err := s.cfg.Store.DecideGovernanceChange(ctx, id, decision, s.decideInTx(ctx, r, kind, approve, bypass, withdraw, principal, email, &applied))
+	var out types.GovernanceChange
+	if approve && head.TargetKind == govKindEgressListSource {
+		// Its fetch runs before any lock, then each attempt plans, takes the site-config door lock and decides
+		// (egress_list_held.go).
+		if out, ok, err = s.decideListSourceApproval(w, r, id, head, kind, bypass, actorType, principal, email, ar, &applied); !ok {
+			return
+		}
+	} else {
+		if approve && (head.TargetKind == govKindUnit || head.TargetKind == govKindRestriction) {
+			// The site-config lock before the decision transaction's graph lock, as writeGovernanceUnit
+			// takes them: applyUnitChange reads governance_max_depth, and both applies read the site's image
+			// signers, so a lowering or a signer removal (PUT /site-config holds this lock) cannot slip
+			// between the read and the write.
+			var unlock func()
+			if r, unlock, ok = s.lockDoor(w, r, db.SiteConfigLockClass); !ok {
+				return
+			}
+			defer unlock()
+			ctx = r.Context()
+		}
+		decision := store.GovernanceDecision{To: types.GovernanceChangeApplied, By: principal, ByEmail: email}
+		if !approve {
+			decision.To, decision.Reason = types.GovernanceChangeRejected, reason
+		}
+		out, err = s.cfg.Store.DecideGovernanceChange(ctx, id, decision, s.decideInTx(ctx, r, kind, approve, bypass, withdraw, principal, email, ar, &applied))
+	}
+	if errors.Is(err, store.ErrGovernanceApprovalRecorded) {
+		s.answerRecordedApproval(w, r, out, ar, actorType)
+		return
+	}
 	if err != nil {
 		s.answerFailedDecision(w, r, head, approve, bypass, actorType, principal, err)
 		return
 	}
+	tokensNotRevoked, runsNotEnded := s.auditDecision(r, out, applied, approve, bypass, actorType, principal, email, reason)
+	s.answerDecided(w, r, out, tokensNotRevoked, runsNotEnded)
+}
 
-	if tokensNotRevoked, runsNotEnded := s.auditDecision(r, out, applied, approve, bypass, actorType, principal, email, reason); tokensNotRevoked || runsNotEnded {
-		// An approved role-mapping change whose revocation failed says so, as the direct write does; so does an
-		// approved service identity suspension that could not end every live run.
-		detail := roleTokensNotReached
-		if runsNotEnded {
-			detail = serviceRunsNotEnded
-		}
-		writeJSON(w, http.StatusOK, struct {
-			types.GovernanceChange
-			TokensRevocationFailed bool   `json:"tokens_revocation_failed,omitempty"`
-			RunsEndFailed          bool   `json:"runs_end_failed,omitempty"`
-			Detail                 string `json:"detail"`
-		}{s.changeForRead(r, out), tokensNotRevoked, runsNotEnded, detail})
+// answerDecided is a decided change's 200. An approved role-mapping change whose revocation failed says so, as the
+// direct write does; so does an approved service identity suspension that could not end every live run.
+func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types.GovernanceChange, tokensNotRevoked, runsNotEnded bool) {
+	if !tokensNotRevoked && !runsNotEnded {
+		writeJSON(w, http.StatusOK, s.changeForRead(r, out))
 		return
 	}
-	writeJSON(w, http.StatusOK, s.changeForRead(r, out))
+	detail := roleTokensNotReached
+	if runsNotEnded {
+		detail = serviceRunsNotEnded
+	}
+	writeJSON(w, http.StatusOK, struct {
+		types.GovernanceChange
+		TokensRevocationFailed bool   `json:"tokens_revocation_failed,omitempty"`
+		RunsEndFailed          bool   `json:"runs_end_failed,omitempty"`
+		Detail                 string `json:"detail"`
+	}{s.changeForRead(r, out), tokensNotRevoked, runsNotEnded, detail})
 }
 
 // decideInTx is the decision transaction's body: a proposer's withdraw re-reads their token and
@@ -405,7 +490,7 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 // approver (and the distinct-human rule on approve) unless the admin token bypasses, then an approval
 // applies the held write into *applied.
 func (s *Server) decideInTx(ctx context.Context, r *http.Request, kind govKind, approve, bypass, withdraw bool,
-	principal, email string, applied *govApplied) store.GovernanceDecideFunc {
+	principal, email string, ar *approvalRun, applied *govApplied) store.GovernanceDecideFunc {
 	return func(q store.Querier, ch types.GovernanceChange) error {
 		if withdraw {
 			if _, err := s.recheckLiveToken(ctx, q); err != nil {
@@ -429,11 +514,11 @@ func (s *Server) decideInTx(ctx context.Context, r *http.Request, kind govKind, 
 		if !approve {
 			return nil
 		}
-		if ch.DeploymentHash != computeETag(s.cfg.DefaultPolicy) {
-			return store.ErrGovernanceChangeStale
+		if ar != nil {
+			return s.decideMulti(ctx, r, q, kind, ch, ar, applied)
 		}
 		var err error
-		*applied, err = kind.apply(s, r, q, ch)
+		*applied, err = s.applyHeld(r, q, kind, ch)
 		return err
 	}
 }
@@ -449,6 +534,9 @@ func (s *Server) auditDecision(r *http.Request, out types.GovernanceChange, appl
 	ctx := r.Context()
 	data := map[string]any{"target_kind": out.TargetKind, "target_key": out.TargetKey, "proposed_by": out.ProposedBy}
 	if approve {
+		for k, v := range applied.approvalData {
+			data[k] = v
+		}
 		// The target's own row, as a direct write would have written it, with the actor the approver
 		// and the two facts that tie it to the proposal.
 		tdata := map[string]any{}
@@ -490,9 +578,9 @@ func (s *Server) auditDecision(r *http.Request, out types.GovernanceChange, appl
 
 // answerFailedDecision writes the response for a decision that did not commit as asked, and the audit
 // rows that record it: a lapsed change is moved to expired (governance.change.expire), and an approval
-// that failed for a stale target, a change no longer pending or an error is recorded as
-// governance.change.approve with outcome failure and that class, beside a failed bypass row when the
-// admin token spent one.
+// that failed for a stale target, a change no longer pending, an error or a refusal that names a failure
+// class is recorded as governance.change.approve with outcome failure and that class, beside a failed
+// bypass row when the admin token spent one.
 func (s *Server) answerFailedDecision(w http.ResponseWriter, r *http.Request, head types.GovernanceChange, approve, bypass bool,
 	actorType types.ActorType, principal string, err error) {
 	ctx := r.Context()
@@ -511,6 +599,9 @@ func (s *Server) answerFailedDecision(w http.ResponseWriter, r *http.Request, he
 	var write *unitWriteError
 	switch {
 	case errors.As(err, &refusal):
+		if refusal.failure != "" {
+			failed(refusal.failure)
+		}
 		refusal.write(w, r)
 	case errors.As(err, &notPending):
 		if notPending.Lapsed {

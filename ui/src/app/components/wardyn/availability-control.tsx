@@ -29,6 +29,7 @@ import { getExpectedPrincipal, PendingChangeError } from "../../lib/api/core";
 import { permissions as api } from "../../lib/api/permissions";
 import { getErrorMessage } from "../../lib/format";
 import { AVAILABILITY } from "../../lib/availability-copy";
+import { AVAILABILITY_PEOPLE } from "../../lib/availability-people-copy";
 import { useDeferredBusy } from "../../lib/use-deferred-busy";
 import { SubmittedNote } from "../screens/governance/submitted-note";
 import { SUBJECT_LABEL } from "../screens/permissions";
@@ -40,11 +41,15 @@ import { Input } from "../ui/input";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { Field } from "./form-primitives";
 import { Chip } from "./primitives";
+import { PersonPicker, type PickedPerson } from "./availability-person-picker";
 
 // The three audiences a resource's "Only…" list can name. Here the resource IS
 // the audience picker, so all three are offered, each a plain typed value: a
 // user type is a Wardyn-local id, not an external-directory claim.
 type AudienceType = Exclude<CapabilitySubjectType, "all">;
+// What an add came to: written, held for a second person's approval (202), kept in a creation form's draft until
+// the form saves, or refused (false, the refusal shown under the adder).
+type AddOutcome = "applied" | "held" | "draft" | false;
 const AUDIENCES: { value: AudienceType; label: string; hint: string }[] = [
   { value: "user_type", label: SUBJECT_LABEL.user_type, hint: AVAILABILITY.HINT_USER_TYPE },
   { value: "group", label: SUBJECT_LABEL.group, hint: AVAILABILITY.HINT_GROUP },
@@ -152,20 +157,21 @@ function Control({ kind, value, ...family }: AvailabilityControlProps) {
     void load();
   }, [load]);
 
-  const run = async (what: "choice" | "add" | "remove", fn: () => Promise<void>): Promise<boolean> => {
+  // What a write came to: applied, or held for a second person (202), or refused (false).
+  const run = async (what: "choice" | "add" | "remove", fn: () => Promise<void>): Promise<AddOutcome> => {
     setBusy(what);
     setChoiceError(null);
     setListError(null);
     setSubmitted(null);
     try {
       await fn();
-      return true;
+      return "applied";
     } catch (e) {
       if (e instanceof PendingChangeError) {
         // Held for a second person (202): nothing changed, so `view` stays and the list is read again.
         setSubmitted(e.change);
         await load();
-        return true;
+        return "held";
       }
       (what === "choice" ? setChoiceError : setListError)(getErrorMessage(e));
       return false;
@@ -189,6 +195,7 @@ function Control({ kind, value, ...family }: AvailabilityControlProps) {
         pendingOnly={pendingOnly && !view.restricted}
         audiences={grants}
         coveredBy={view.covered_by}
+        warnings={view.warnings}
         typeName={typeName}
         busy={busy}
         choiceError={choiceError}
@@ -211,10 +218,11 @@ function Control({ kind, value, ...family }: AvailabilityControlProps) {
           }
           void run("choice", async () => setView(await api.putAvailability(kind, value, restricted)));
         }}
-        onAdd={(subject_type, subject) =>
+        // person is who clicked Add, read at the click: every write of this add is made as them.
+        // keep_deny: this list shows no denies, so an add must never lift one (409 capability_grant_deny_held).
+        onAdd={(subject_type, subject, person) =>
           run("add", async () => {
-            const person = getExpectedPrincipal();
-            await api.upsertGrant({ subject_type, subject, capability: kind, value, effect: "allow" }, person);
+            await api.upsertGrant({ subject_type, subject, capability: kind, value, effect: "allow", keep_deny: true }, person);
             if (pendingOnly && !view.restricted) {
               setView(await api.putAvailability(kind, value, true, person));
               setPendingOnly(false);
@@ -223,12 +231,13 @@ function Control({ kind, value, ...family }: AvailabilityControlProps) {
             await load();
           })
         }
-        onRemove={(i) =>
+        onRemove={(i) => {
+          const person = getExpectedPrincipal();
           void run("remove", async () => {
-            await api.deleteGrant(grants[i].id);
+            await api.deleteGrant(grants[i].id, person);
             await load();
-          })
-        }
+          });
+        }}
       />
     </>
   );
@@ -269,23 +278,49 @@ export function AvailabilityDraft({
         const listed = draft.audiences.some((a) => a.subject_type === subject_type && a.subject === subject);
         const audiences = listed ? draft.audiences : [...draft.audiences, { subject_type, subject }];
         onChange({ ...settled, audiences, restricted: draft.restricted || !!pending });
-        return true;
+        return "draft";
       }}
       onRemove={(i) => onChange({ ...settled, audiences: draft.audiences.filter((_, j) => j !== i) })}
     />
   );
 }
 
+// Thrown by writeAvailability when audiences were held for a second person's approval (202): the resource is
+// saved, every audience was sent, and the held ones join its list once approved.
+export class AvailabilityHeldError extends Error {
+  held: string[];
+  constructor(held: string[]) {
+    super(AVAILABILITY.CREATE_HELD_LIST(held.join(", ")));
+    this.name = "AvailabilityHeldError";
+    this.held = held;
+  }
+}
+
 // writeAvailability writes a creation form's choice once the resource has its
 // value, in the mock's order: the list, then Only these. Throws the first
-// refusal; what landed before it stays. `person` is getExpectedPrincipal() as
+// refusal; what landed before it stays. A held audience does not stop the others: they are all sent, then
+// AvailabilityHeldError names the held ones. `person` is getExpectedPrincipal() as
 // read before the form's first request, so every write names the person who
 // saved, never whoever signed in while the resource was being created.
-export async function writeAvailability(kind: string, value: string, draft: AvailabilityDraftValue, person: string): Promise<void> {
+// createdRestricted: the create already restricted the value (?restricted=true), so only the list is written.
+export async function writeAvailability(
+  kind: string,
+  value: string,
+  draft: AvailabilityDraftValue,
+  person: string,
+  createdRestricted = false,
+): Promise<void> {
+  const held: string[] = [];
   for (const a of draft.audiences) {
-    await api.upsertGrant({ subject_type: a.subject_type, subject: a.subject, capability: kind, value, effect: "allow" }, person);
+    try {
+      await api.upsertGrant({ subject_type: a.subject_type, subject: a.subject, capability: kind, value, effect: "allow", keep_deny: true }, person);
+    } catch (e) {
+      if (!(e instanceof PendingChangeError)) throw e;
+      held.push(a.subject);
+    }
   }
-  if (draft.restricted) await api.putAvailability(kind, value, true, person);
+  if (draft.restricted && !createdRestricted) await api.putAvailability(kind, value, true, person);
+  if (held.length > 0) throw new AvailabilityHeldError(held);
 }
 
 function AvailabilityFields({
@@ -293,6 +328,7 @@ function AvailabilityFields({
   pendingOnly,
   audiences,
   coveredBy,
+  warnings,
   typeName,
   busy,
   choiceError,
@@ -310,12 +346,14 @@ function AvailabilityFields({
   pendingOnly?: boolean;
   audiences: Audience[];
   coveredBy?: AvailabilityView["covered_by"];
+  warnings?: AvailabilityView["warnings"];
   typeName: (id: string) => string;
   busy: "choice" | "add" | "remove" | null;
   choiceError?: string | null;
   listError?: string | null;
   onRestrictedChange: (restricted: boolean) => void;
-  onAdd: (subject_type: AudienceType, subject: string) => Promise<boolean>;
+  // person: getExpectedPrincipal() read at the Add click, for every write the add makes.
+  onAdd: (subject_type: AudienceType, subject: string, person: string) => Promise<AddOutcome>;
   onRemove: (index: number) => void;
 }) {
   const [audienceType, setAudienceType] = React.useState<AudienceType>("user_type");
@@ -333,9 +371,31 @@ function AvailabilityFields({
   const lastLocked = restricted && audiences.length === 1;
   const lockedReason = adminsOnly ? AVAILABILITY.LAST_AUDIENCE_LOCKED_IMAGE : AVAILABILITY.LAST_AUDIENCE_LOCKED;
 
+  // The person picked from People for a User entry: Add saves their principal. With none picked, Add saves
+  // exactly what was typed; nothing typed is ever resolved to someone on its own.
+  const [picked, setPicked] = React.useState<PickedPerson | null>(null);
+  const [outcome, setOutcome] = React.useState<AddOutcome | null>(null);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const typeAudience = (text: string) => {
+    setAudience(text);
+    setPicked(null);
+  };
   const add = async () => {
-    const subject = audience.trim();
-    if (subject && (await onAdd(audienceType, subject))) setAudience("");
+    const person = getExpectedPrincipal();
+    const subject = audienceType === "user" && picked ? picked.principal : audience.trim();
+    if (!subject) return;
+    setOutcome(null);
+    const result = await onAdd(audienceType, subject, person);
+    if (result) {
+      typeAudience("");
+      setOutcome(result);
+    }
+  };
+  // A warning's action: the adder on User, searching People for what the entry says.
+  const findPerson = (subject: string) => {
+    setAudienceType("user");
+    typeAudience(subject);
+    inputRef.current?.focus();
   };
 
   return (
@@ -420,21 +480,40 @@ function AvailabilityFields({
             </div>
           )}
           {lastLocked && <p className="text-meta text-muted-foreground">{lockedReason}</p>}
+          {warnings?.map((w) => (
+            <div key={w.grant_id} className="flex flex-wrap items-center gap-2" data-testid="availability-warning">
+              <p className="text-xs leading-snug text-warning">
+                {AVAILABILITY_PEOPLE.WARN[w.kind](w.subject)}
+              </p>
+              <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => findPerson(w.subject)}>
+                {AVAILABILITY_PEOPLE.FIND}
+              </Button>
+            </div>
+          ))}
+          {outcome === "draft" && (
+            <p role="status" className="text-meta text-muted-foreground">
+              {AVAILABILITY_PEOPLE.DRAFT_ADDED}
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <Segmented
               value={audienceType}
-              onChange={setAudienceType}
+              onChange={(t) => {
+                setAudienceType(t);
+                setPicked(null);
+              }}
               disabled={disabled}
               options={AUDIENCES.map((a) => ({ value: a.value, label: a.label }))}
             />
             <Input
+              ref={inputRef}
               aria-label={AUDIENCES.find((a) => a.value === audienceType)?.hint}
               placeholder={AVAILABILITY.ADD_PLACEHOLDER}
               aria-invalid={listError ? true : undefined}
               aria-describedby={listError ? `${id}-list-error` : undefined}
               value={audience}
-              onChange={(e) => setAudience(e.target.value)}
+              onChange={(e) => typeAudience(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -455,6 +534,7 @@ function AvailabilityFields({
               {AVAILABILITY.ADD_CTA}
             </Button>
           </div>
+          {audienceType === "user" && <PersonPicker query={audience} picked={picked} onPick={setPicked} disabled={disabled} />}
           {listError && (
             <p id={`${id}-list-error`} role="alert" className="text-xs leading-snug text-danger">
               {listError}

@@ -23,6 +23,7 @@
 | `ghcr.io/cjohnstoniv/agent-novnc` | agent-base + a minimal X/noVNC desktop, for the UI-sandbox relay |
 | `ghcr.io/cjohnstoniv/agent-novnc-signin` | agent-novnc plus desktop sign-ins (`WARDYN_DESKTOP_SIGNINS=on`) |
 | `ghcr.io/cjohnstoniv/charts/wardyn` | the Helm chart, as an OCI artifact |
+| `ghcr.io/cjohnstoniv/charts/wardyn-runnerd` | the Kubernetes runner chart, as an OCI artifact, signed the same way |
 
 > [!NOTE]
 > There is deliberately **no published image containing Anthropic's Claude Code CLI** — it is not open source, and its terms are not even readable from inside an image that bundles it.
@@ -102,6 +103,16 @@ cosign verify \
   "ghcr.io/cjohnstoniv/charts/wardyn:${WARDYN_VERSION}"
 ```
 
+- The runner chart is signed by the same workflow, so verify it by digest the same way:
+
+```sh
+digest="$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/charts/wardyn-runnerd:${WARDYN_VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+cosign verify \
+  --certificate-identity "https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v${WARDYN_VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "ghcr.io/cjohnstoniv/charts/wardyn-runnerd@${digest}"
+```
+
 - Then install it directly — `oci://` is native Helm, no `helm repo add`:
 
 ```sh
@@ -126,14 +137,17 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "${WARDYN_
 - `gh release download` is a GitHub CLI command too, so it needs the same sign-in; the assets are also plain downloads at `https://github.com/cjohnstoniv/wardyn/releases/download/v${WARDYN_VERSION}/<asset>`.
 
 ```sh
+set -eu   # in a script: a failed step ends it non-zero
 gh release download "v${WARDYN_VERSION}" --repo cjohnstoniv/wardyn
-sha256sum -c SHA256SUMS   # macOS: shasum -a 256 -c SHA256SUMS
 cosign verify-blob \
   --certificate SHA256SUMS.pem --signature SHA256SUMS.sig \
   --certificate-identity "https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v${WARDYN_VERSION}" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
+sha256sum -c SHA256SUMS   # macOS: shasum -a 256 -c SHA256SUMS
 ```
+
+Run these lines as a script, not pasted into your own shell. `set -eu` stops at the first failed step, so a manifest that fails its signature check, or a file that fails its checksum, ends the script with a non-zero exit.
 
 From 0.10.0, `SHA256SUMS.sigstore.json` carries the same signature as a Sigstore bundle:
 
@@ -203,11 +217,11 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 ## The continuous lane
 
 - Everything above is about **release** images — the ten `vX.Y.Z`-tagged images `release.yml` publishes.
-- A second lane publishes each push to `main` once CI passes on it: [`.github/workflows/publish-image.yml`](../.github/workflows/publish-image.yml) builds `wardynd` alone and pushes `ghcr.io/cjohnstoniv/wardynd:latest` and `:sha-<short-sha>`.
+- A second lane publishes each push to `main` once CI passes on it: [`.github/workflows/publish-image.yml`](../.github/workflows/publish-image.yml) builds `wardynd` alone and pushes `ghcr.io/cjohnstoniv/wardynd:sha-<short-sha>`. It runs the version command for the two amd64 CLIs in the image, checks that every regular file copied out of each architecture's image contains the revision text, and signs that digest. Only then does `ghcr.io/cjohnstoniv/wardynd:latest` move to it.
 
 Those tags are **signed but not attested**, and their signature is under a different identity:
 
-- **Signed.** The workflow runs `cosign sign --yes` on the pushed digest, keyless.
+- **Signed.** The workflow runs `cosign sign --yes` on the pushed digest, keyless, before `:latest` or any other name moves to it.
 - **No SBOM, no provenance.** It runs no `cosign attest` and no `attest-build-provenance` step, so §2 and §3 above have nothing to fetch for these tags — `cosign verify-attestation` finds no attestation, which is the expected answer, not a tampering signal.
 - **A different certificate identity.** The identity every command on this page uses is pinned to `release.yml@refs/tags/v${WARDYN_VERSION}` and structurally cannot match a `main`-push signature. Verify a continuous tag with its own:
 

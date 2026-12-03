@@ -1,0 +1,1 @@
+{"spool_id":"6fb8ac1d-8bfd-40bc-aab3-ce857bbed086","seq":2,"hash":"c994592bbe587ef234880deb74c8b3f005e3b31c11532f4b63817297defff55b","decision":{"request":{"RunID":"6de21abe-0000-4000-8000-000000000001","Host":"blocked.example.test","Port":443,"Method":"CONNECT","Path":"","Time":"2026-12-01T12:00:01.123456789Z"},"decision":"deny","rule_source":"policy:denied","cause":"policy"}}

@@ -478,6 +478,7 @@ func TestPG_GovernanceChanges_UnchangedAvailabilityPutNeverReachesTheStore(t *te
 	if err := e.pg.SetCapabilityRestriction(context.Background(), capAgent, govAgentVal, true, "seed"); err != nil {
 		t.Fatal(err)
 	}
+	e.seedUserType(govTypeDev, 1)
 	if _, err := e.pg.UpsertCapabilityGrant(context.Background(), types.CapabilityGrant{
 		SubjectType: types.CapabilitySubjectUserType, Subject: govTypeDev, Capability: capAgent, Value: govAgentVal,
 		Effect: types.CapabilityAllow, CreatedBy: "seed",

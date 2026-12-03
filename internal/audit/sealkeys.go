@@ -75,6 +75,9 @@ var sealFields = map[string][]SealField{
 	"approval.decide": {{Path: "reason", Subject: SubjectActor}},
 	// The free text the rejecting admin typed with the decision (gov4).
 	"governance.change.reject": {{Path: "reason", Subject: SubjectActor}},
+	// The free text an approver typed with an approval, whether it was recorded or applied the change.
+	"governance.change.approval": {{Path: "reason", Subject: SubjectActor}},
+	"governance.change.approve":  {{Path: "reason", Subject: SubjectActor}},
 	// The free text the proposer typed on a held change.
 	"governance.change.note": {{Path: "reason", Subject: SubjectActor}},
 	// An elevation request's reason is the requester's (the row's actor); its ticket is not sealed.
@@ -92,6 +95,8 @@ var sealFields = map[string][]SealField{
 	"person.attach": {{Path: "sub", Subject: SubjectActor}},
 	// The free text the security admin typed to justify a runner's trust change.
 	"runner.trust.write": {{Path: "reason", Subject: SubjectActor}},
+	// The free text an administrator typed to say why a runner is drained.
+	"runner.drain": {{Path: "reason", Subject: SubjectActor}},
 	// The run's title before and after a rename, which the owner typed or copied from the task.
 	"run.title.set": {{Path: "from", Subject: SubjectActor}, {Path: "to", Subject: SubjectActor}},
 }

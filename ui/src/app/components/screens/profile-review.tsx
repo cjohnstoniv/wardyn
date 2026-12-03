@@ -52,6 +52,7 @@ import { Chip, ConfinementChip, OperatorOnlyHint, RiskBadge } from "../wardyn/pr
 import {
   AvailabilityControl,
   AvailabilityDraft,
+  AvailabilityHeldError,
   writeAvailability,
   type AvailabilityDraftValue,
 } from "../wardyn/availability-control";
@@ -453,7 +454,7 @@ function SavePolicyDialog({
   const [error, setError] = React.useState<string | null>(null);
   const [audience, setAudience] = React.useState<AvailabilityDraftValue>({ restricted: false, audiences: [] });
   // The policy exists but its list write was refused: it stays available to everyone meanwhile.
-  const [partial, setPartial] = React.useState<{ policy: RunPolicy; message: string } | null>(null);
+  const [partial, setPartial] = React.useState<{ policy: RunPolicy; message: string; held: boolean } | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -474,11 +475,11 @@ function SavePolicyDialog({
     setSaving(true);
     const person = getExpectedPrincipal();
     try {
-      const created = await api.createPolicy(name.trim(), spec);
+      const created = await api.createPolicy(name.trim(), spec, { restricted: audience.restricted });
       try {
-        await writeAvailability("policy", created.id, audience, person);
+        await writeAvailability("policy", created.id, audience, person, audience.restricted);
       } catch (e) {
-        setPartial({ policy: created, message: getErrorMessage(e) });
+        setPartial({ policy: created, message: getErrorMessage(e), held: e instanceof AvailabilityHeldError });
         setSaving(false);
         return;
       }
@@ -507,9 +508,17 @@ function SavePolicyDialog({
         <div className="space-y-2 py-1">
           {partial && (
             <div role="alert" className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
+              <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
               <span>{partial.message}</span>
-              <span>{AVAILABILITY.CREATE_PARTIAL_EVERYONE}</span>
+              <span>
+                {partial.held
+                  ? audience.restricted
+                    ? AVAILABILITY.CREATE_HELD_RESTRICTED
+                    : AVAILABILITY.CREATE_HELD_EVERYONE
+                  : audience.restricted
+                    ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED
+                    : AVAILABILITY.CREATE_PARTIAL_EVERYONE}
+              </span>
             </div>
           )}
           <Label htmlFor="profile-policy-name">Policy name</Label>

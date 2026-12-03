@@ -116,7 +116,7 @@ func (s *Server) keptMachine(args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.Op != runnerwire.KeptMachineOpDelete {
+	if a.Op != runnerwire.KeptMachineOpDelete && a.Op != runnerwire.KeptMachineOpDeleteExpired {
 		return nil, runnerwire.Refuse("kept_machine op %q is unknown", a.Op)
 	}
 	s.mu.Lock()
@@ -225,6 +225,14 @@ func (s *Server) handle(ctx context.Context, id uint32, method string, args json
 			return nil, runner.ErrReviveUnsupported
 		}
 		return nil, rv.EnsureProxyImage(ctx)
+	}
+	return s.usageOrRefMethod(ctx, method, args)
+}
+
+// usageOrRefMethod serves sandbox_usage, whose argument is a list of refs, and sends every other verb to refMethod.
+func (s *Server) usageOrRefMethod(ctx context.Context, method string, args json.RawMessage) (any, error) {
+	if method == runnerwire.MethodSandboxUsage {
+		return s.sandboxUsage(ctx, args)
 	}
 	return s.refMethod(ctx, method, args)
 }
@@ -634,4 +642,41 @@ func replaceProxy(ctx context.Context, rv runner.ProxyReviver, ref string, cfg [
 		return runnerwire.ReplaceProxyResult{ConfigSHA256: sum}, err
 	}
 	return nil, rv.ReplaceProxy(ctx, ref, cfg)
+}
+
+// sandboxUsage answers sandbox_usage from the substrate when it samples, with refs mapped to its own form and back,
+// and with no readings when it does not.
+func (s *Server) sandboxUsage(ctx context.Context, args json.RawMessage) (any, error) {
+	a, err := decode[runnerwire.SandboxUsageArgs](args)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+	smp, ok := s.sub.(runner.UsageSampler)
+	if !ok {
+		return runnerwire.SandboxUsageReply{Usage: map[string]runnerwire.UsageRefWire{}}, nil
+	}
+	outer := make(map[string]string, len(a.Refs))
+	inner := make([]string, 0, len(a.Refs))
+	for _, ref := range a.Refs {
+		local, err := s.local(ref)
+		if err != nil {
+			return nil, err
+		}
+		outer[local] = ref
+		inner = append(inner, local)
+	}
+	got, err := smp.SampleUsage(ctx, inner)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]runner.SandboxUsage, len(got))
+	for local, u := range got {
+		if ref, asked := outer[local]; asked {
+			out[ref] = u
+		}
+	}
+	return runnerwire.UsageToWire(out), nil
 }

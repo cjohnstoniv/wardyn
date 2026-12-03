@@ -141,7 +141,7 @@
   - The gateway sees `wardyn-proxy` as its caller. Unless a provider opts in, Wardyn adds no run or person identity. The harness's own headers pass through, except credential-shaped ones, which Wardyn strips before it injects the credential.
   - A provider can opt in to run identity: a signed token in `X-Wardyn-Identity` naming the person, the run and the runner, and a call id in `X-Wardyn-Call-Id` that joins the gateway's log to the run's audit rows. The [claims and the join](operations/ai-gateway.md#the-claims-a-gateway-receives) and [the TLS chain](operations/ai-gateway.md#the-tls-chain) are on the setup page.
   - A gateway that asks for a client certificate also gets [one naming the run](operations/ai-gateway.md#the-runs-client-certificate).
-  - The token format is `1`, and the key set's address is stable through 0.11.
+  - The token format is `1`. The key set's address is stable; a move is announced a minor release ahead.
   - A Bedrock key provider opts in with its gateway in `bedrock.base_url`. A Bedrock SSO provider cannot.
   - Without it, a per-person limit can key only on what the gateway still sees: a person's sign-in token for a subscription provider, and nothing per person once the gateway swaps in its own key. With it, a rule can key on the token's `sub`, `wardyn_run` and `wardyn_runner`.
   - Two policy points can disagree. Decide which one owns model choice and tool access, and keep the other permissive for that concern. Prompt checks can be left to a provider's gateway, except the run's own secret values: see [Who inspects](operations/ai-gateway.md#who-inspects).
@@ -149,7 +149,7 @@
   - It pays off when an organisation already sends all model and MCP traffic through one gateway.
   - For a single team, a provider's settings in Wardyn are enough.
 - LiteLLM, Portkey, OpenRouter and Presidio recipes, with the versions checked, are in [Model gateways and detectors](operations/model-gateways.md).
-- Wardyn's CI has no green run against an external gateway yet. A nightly job for one is new, and [AI gateway setup](operations/ai-gateway.md) is the config it runs. The model route is the same path as any internal gateway.
+- Wardyn's CI runs this setup in the nightly `ai-gateway-kind` job, which release candidates also run. Governed runs send a model request and an MCP tool call through the pinned image; the job checks the audit rows and the gateway log. [gateway.yaml](../deploy/kind/gateway/gateway.yaml) is the config, set out in [AI gateway setup](operations/ai-gateway.md). The model route is the one any internal gateway uses.
 
 ### A Kubernetes sandbox controller (for example agent-sandbox)
 
@@ -157,9 +157,9 @@
 - It sits at the physical-sandbox layer. It takes its isolation from a RuntimeClass (gVisor, Kata).
   - A sandbox template can carry a NetworkPolicy with coarse egress rules (by default, public Internet only).
   - It has no per-domain egress decisions, and no credential, approval or audit controls.
-- Wardyn's `k8s` substrate creates its own pods by default. An experimental switch (`k8s.agentSandbox.enabled`, off by default) makes the agent pod through a bare `Sandbox` instead.
+- Wardyn's `k8s` substrate creates its own pods by default. A switch (`k8s.agentSandbox.enabled`, off by default) makes the agent pod through a bare `Sandbox` instead.
   - Wardyn keeps its own NetworkPolicies, proxy pod and managed files, and holds the pod behind a scheduling gate until it has read it back.
-  - Server mode only, no pause in place, and none of the upstream claims or warm pools. Tested with agent-sandbox v1.0.9 only.
+  - Server mode only, no pause in place, and none of the upstream claims or warm pools. Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI, and at CC3 under Kata by the hand-run sandbox qualification.
   - Experimental: with `k8s.agentSandbox.keep.enabled`, an ended interactive `claude-code` or `codex-cli` run whose work folder is a kept drive is kept and can be revived ([keep and revive](operations/kubernetes-agent-sandbox.md#keep-and-revive)).
   - Experimental: `k8s.agentSandbox.template` names a platform-owned `SandboxTemplate`. Wardyn takes only its annotations under one prefix and refuses any other field, placement included, until the boot canary covers template placement. The extensions controller stays uninstalled.
   - It trusts the controller with every run's pod. See [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md).
@@ -195,7 +195,7 @@
 | Subsystem | Interface | Shipped out-of-box default | Recommended (prod) | Registered alternates | Conformance | Seam status |
 |---|---|---|---|---|---|---|
 | Sandbox / confinement | `substrate.Substrate` (under the `orchestrator` `runner.Runner`) | `docker`/OCI substrate; CC1 runc / CC2 runsc / CC3 kata\* | **Kata-CC3** (QEMU by default; experimental today, see README Confinement Classes) | The `k8s` substrate, OCI runtime pins and a non-OCI VMM; see [below](#sandbox--confinement-registered-alternates). | `test/conformance` and orchestrator routing tests, run in CI against both targets; see [below](#sandbox--confinement-conformance). | shipped; the `k8s` substrate is not the out-of-box default and not at parity with it; see [below](#sandbox--confinement-seam-status). |
-| Identity | `identity.Provider` | `embedded` (SPIFFE-shaped JWT-SVID) | **SPIRE** (attestation, short-lived SVIDs) | `spire` (planned) | `identity/identitytest` | shipped |
+| Identity | `identity.Provider` | `embedded` (SPIFFE-shaped JWT-SVID) | **SPIRE** (attestation, short-lived SVIDs) | `spire` (experimental, off by default, Kubernetes only, `WARDYN_IDENTITY=spire`); it adds a run-start, renew and boot dependency on the SPIRE server. See [SPIRE identity](operations/spire.md). | `identity/identitytest`, run against `embedded` and `spire`; not yet run against a live SPIRE server | shipped |
 | Secret store | `secretstore.Store` (0.7: `For(owner)` is part of the interface — per-principal namespacing, not a `pg`-only feature); store mode adds `secretstore.External`, the backend a pointer row names | `pg` (envelope-encrypted Postgres rows) | **Vault** store mode (the organisation's Vault holds every value; OpenBao is a supported endpoint) | `vaultkv`, `azurekv` and the key that wraps a `pg` row; see [below](#secret-store-registered-alternates). | `secretstore/secretstoretest`, run against `pg`, `vaultkv` on a fake Vault, `azurekv` on a fake Key Vault, and live Vault OSS and OpenBao (`WARDYN_TEST_VAULT`) | shipped |
 | Key-encryption key | `kek.KEK`: wraps and unwraps each `pg` row's data key; see [below](#key-encryption-key-interface). | `local` (derived from `WARDYN_AGE_KEY`) | **Vault Transit** (the key never leaves Vault and every unwrap is in its audit log), or store mode above, which needs no KEK at all | `transit`, `azurekv` and `awskms`; see [below](#key-encryption-key-registered-alternates). | `kek` golden vectors; `secretstore/secretstoretest` run through `pg` under a fake Transit; live Vault OSS and OpenBao (`WARDYN_TEST_VAULT`) | shipped (selected by `WARDYN_KEK`, not the component registry: a KEK is a part of the `pg` store, not a store) |
 | Recording | `recording.Store` | `pg` (`fs` via `WARDYN_RECORDING_STORE=fs`) | `pg` (readable from any process, unlike `fs`; object storage optional at scale). More than one replica is opt-in via `ha.enabled` ([docs/OPERATIONS.md](OPERATIONS.md)) | `fs`; S3/GCS object store (planned) | `recording/recordingtest` | shipped |
@@ -216,7 +216,7 @@
 - `k8s` substrate ([`internal/runner/k8s`](../internal/runner/k8s), `-tags k8s`, `WARDYN_RUNNER=k8s`) — pods instead of containers, L1/NetworkPolicy-backed (not L0/structural: the boot-time egress canary refuses to construct unless the cluster's CNI actually enforces `NetworkPolicy`),
   - CC1-only until `WARDYN_CONFINEMENT_MAP`/the Helm chart's `k8s.runtimeClasses` pins CC2/CC3 to a registered RuntimeClass;
 - OCI runtime pins via `WARDYN_CONFINEMENT_MAP` (kata-qemu, kata-clh, gVisor, sysbox);
-- an experimental agent-sandbox switch inside the `k8s` substrate (off by default; [setup and limits](operations/kubernetes-agent-sandbox.md));
+- an agent-sandbox switch inside the `k8s` substrate (off by default; [setup and limits](operations/kubernetes-agent-sandbox.md));
 - non-OCI VMM (SmolVM/Firecracker) via a new `Substrate` impl.
 
 ### Sandbox / confinement: conformance
@@ -231,7 +231,7 @@
 - shipped (registry + `init()` self-registration — the `docker` impl registers under `-tags docker`, the `k8s` impl under `-tags k8s`; runtime-pluggable + substrate sub-interface).
 - The `k8s` substrate is registered and conformance-green on kind+Calico, but is NOT the shipped out-of-box default (that stays `docker`) and is not at parity with it —
 - no BYOI/devcontainer builds, no `local_dir` mounts, a ground-truth sensor only when you turn it on and run your own Tetragon ([Kubernetes ground truth](operations/kubernetes-ground-truth.md); [`docs/operations/kubernetes-known-gaps.md`](operations/kubernetes-known-gaps.md)'s "Kubernetes: known gaps").
-- The agent-sandbox switch is experimental and covered by its own CI job; it is not part of the shipped default.
+- The agent-sandbox switch is covered by its own CI job; it is not part of the shipped default.
 - Non-OCI VMM impl planned.
 
 ### Secret store: registered alternates
@@ -302,4 +302,4 @@
 - [EXTENDING.md](EXTENDING.md#extension-points) lists each seam's interface, registry and test package, including the closed sets (model provider kinds, credential classes) that have no seam.
 - `Store.For(owner)` is part of the secret-store contract: `RunConformance`'s `owner_*` cases hold an alternate to the fallback and isolation rules `pg` implements.
 - `WARDYN_CONFINEMENT_MAP` in `cmd/wardynd` maps a confinement class to a substrate and runtime.
-- Planned impls (seams ready, alternates not built): the non-OCI VMM `Substrate` (SmolVM/Firecracker), SPIRE identity, OPA/Cedar evaluator, an external LLM gateway.
+- Planned impls (seams ready, alternates not built): the non-OCI VMM `Substrate` (SmolVM/Firecracker), OPA/Cedar evaluator, an external LLM gateway.

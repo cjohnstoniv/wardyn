@@ -452,6 +452,15 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 		// PinRoutes is the method-and-path set form of the pin (the Azure
 		// route gate's rule); see egress.InjectionRule.PinRoutes.
 		PinRoutes []egress.PinRoute `json:"pin_routes"`
+		// PathPrefixes narrows the credential to these paths on Host (a model provider's
+		// base_url path and its path_prefixes); see egress.InjectionRule.PathPrefixes.
+		PathPrefixes []string `json:"path_prefixes"`
+		// Port is the base_url port a rule with PathPrefixes or AliasHosts is bound to; see egress.InjectionRule.Port.
+		Port int `json:"port"`
+		// AliasHosts are more names of Host that carry the same credential under the same rule (a model
+		// provider's alias_hosts, providerKeyGrantScope); see egress.InjectionRule.AliasHosts.
+		// validateEligibleGrantMode refuses it in any authored policy.
+		AliasHosts []string `json:"alias_hosts"`
 		// Placeholder marks the grant dispatch authors for an env or file
 		// secret's placeholder (authorSecretPlaceholder); carried to the rule.
 		// validateEligibleGrantMode refuses it in any authored policy.
@@ -475,6 +484,30 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 			return egress.InjectionRule{}, fmt.Errorf("api_key scope pin_routes entry %q %q needs an upper-case method and an absolute path", rt.Method, rt.Path)
 		}
 	}
+	// The proxy refuses the same prefixes at load (validateInjectionPathPrefixes): refused here, at the grant.
+	for _, p := range sc.PathPrefixes {
+		if why := egress.PathPrefixRefusal(p); why != "" {
+			return egress.InjectionRule{}, fmt.Errorf("api_key scope path_prefixes entry %q %s", p, why)
+		}
+	}
+	if (sc.Port != 0 || len(sc.PathPrefixes) > 0) && ((len(sc.PathPrefixes) == 0 && len(sc.AliasHosts) == 0) || sc.Port < 1 || sc.Port > 65535) {
+		return egress.InjectionRule{}, fmt.Errorf("api_key scope port %d: path_prefixes or alias_hosts, and a port from 1 to 65535, go together", sc.Port)
+	}
+	// The proxy refuses the same alias hosts at load (validateInjectionAliasHosts): refused here, at the grant.
+	for i, a := range sc.AliasHosts {
+		if !types.ValidAliasHost(a) {
+			return egress.InjectionRule{}, fmt.Errorf("api_key scope alias_hosts entry %q is not a host name", a)
+		}
+		if hostEqual(a, sc.Host) || slices.ContainsFunc(sc.AliasHosts[:i], func(o string) bool { return hostEqual(o, a) }) {
+			return egress.InjectionRule{}, fmt.Errorf("api_key scope alias_hosts entry %q is the scope's host or listed twice", a)
+		}
+	}
+	if len(sc.AliasHosts) > 0 && (!sc.RequireTLS || sc.Port == 0) {
+		return egress.InjectionRule{}, errors.New("api_key scope alias_hosts needs require_tls and a port")
+	}
+	if len(sc.AliasHosts) > 0 && (sc.Placeholder != "" || sc.PinPath != "" || len(sc.PinQuery) > 0 || len(sc.PinRoutes) > 0) {
+		return egress.InjectionRule{}, errors.New("api_key scope alias_hosts cannot be combined with placeholder, pin_path, pin_query or pin_routes")
+	}
 	if sc.Header == "" {
 		sc.Header = "Authorization"
 	}
@@ -484,7 +517,7 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 	return egress.InjectionRule{
 		Host: sc.Host, Header: sc.Header, SecretName: sc.SecretName, Format: sc.Format,
 		RequireTLS: sc.RequireTLS, PinPath: sc.PinPath, PinQuery: sc.PinQuery, PinRoutes: sc.PinRoutes,
-		Placeholder: sc.Placeholder,
+		PathPrefixes: sc.PathPrefixes, Port: sc.Port, AliasHosts: sc.AliasHosts, Placeholder: sc.Placeholder,
 	}, nil
 }
 

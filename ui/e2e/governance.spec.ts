@@ -421,6 +421,23 @@ test.describe("governance — the resolved preview", () => {
     await expect(page.getByText(GOV.PREVIEW_NOT_SAVED)).toBeVisible();
   });
 
+  test("a portal person's preview says it checks membership only, and anyone else's does not", async ({ page }) => {
+    let portal = true;
+    await page.route("**/api/v1/governance/check", async (route) => {
+      await route.fulfill({ json: { contexts: [], dormant: [], effective: null, ...(portal ? { portal_pins_not_included: true } : {}) } });
+    });
+    await gotoConsole(page, "admin");
+    await navTo(page, "Governance");
+
+    await resolve(page, "delegate:person:k1:abc");
+    await expect(page.getByText(GOV.PREVIEW_PORTAL_PINS)).toBeVisible();
+
+    portal = false;
+    await resolve(page, "nobody@corp.example");
+    await expect(page.getByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeVisible();
+    await expect(page.getByText(GOV.PREVIEW_PORTAL_PINS)).toHaveCount(0);
+  });
+
   test("claims nothing matches resolve to the deployment ceiling, not to a profile", async ({ page }) => {
     await gotoConsole(page, "admin");
     await navTo(page, "Governance");
@@ -523,8 +540,8 @@ test.describe("governance — the security admin's console (real per-person toke
     expect(runId, "no seeded runs found — is the backend up and seeded?").not.toBe("");
     sql(`DELETE FROM approvals WHERE state = 'PENDING'`);
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${randomUUID()}', '${runId}', 'egress_domain', '{"host":"github.example.com"}'::jsonb, 'PENDING', now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${randomUUID()}', '${runId}', 'egress_domain', '{"host":"github.example.com"}'::jsonb, 'PENDING', now(), 1)`,
     );
 
     await gotoConsole(page);

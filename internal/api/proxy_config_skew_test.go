@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/ghscope"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
@@ -24,12 +25,13 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// previousProxyTag is the last release. Operators pin the proxy image apart
-// from wardynd (WARDYN_PROXY_IMAGE, k8s.proxyImage), so the config this tree
-// writes meets that release's proxy, whose strict decoder refuses any key it
-// does not know. Its key set was generated at the tag by
-// internal/egress/proxy's configKeyPaths; bump both at each release.
-const previousProxyTag = "v0.9.3"
+// previousProxyTag is the last final release a pinned proxy may still run.
+// Operators pin the proxy image apart from wardynd (WARDYN_PROXY_IMAGE,
+// k8s.proxyImage), so the config this tree writes meets that release's proxy,
+// whose strict decoder refuses any key it does not know. Its key set was
+// generated at the tag by internal/egress/proxy's configKeyPaths; bump both at
+// each release.
+const previousProxyTag = "v0.10.6"
 
 // refusedByPreviousProxy returns the first key in a proxy config that the
 // previous release's decoder refuses, or "" if that proxy loads it. It walks
@@ -88,8 +90,9 @@ func refusedByPreviousProxy(t *testing.T, raw []byte) string {
 // the previous proxy lacks is refused there naming the key (want), the
 // fail-closed half: dispatch hands the policy to the proxy whole, so an older
 // proxy stops the run instead of enforcing it without, say, its push rules.
-// Every key below reached v0.9.3 except the port rule and the VM flag, which
-// load only while absent; add a case beside each key a release adds.
+// Every key below reached v0.10.6 except the candidate allowlist, the path
+// prefixes and the model list, which load only while absent; add a case beside
+// each key a release adds.
 func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	base := runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "https://wardynd:8443", ControlPlaneCAPEM: "ca"}
 	pushRules := base
@@ -121,6 +124,28 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	portRuleDryRun.PortRule = proxy.PortRuleDryRun
 	vmRun := base
 	vmRun.VM = true
+	// Only a run whose unit has a candidate allowlist carries the key.
+	candidateOn := base
+	candidateOn.EgressCandidate = &proxy.EgressCandidateConfig{Revision: egress.ListRevision([]string{"a.example"}), AllowedDomains: []string{"a.example"}}
+	// Only a provider with path_prefixes narrows its credential rule; any other rule writes neither key.
+	ruleOnly := base
+	ruleOnly.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k"}}}
+	prefixed := base
+	prefixed.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+		PathPrefixes: []string{"/inference", "/deployments"}, Port: 443}}}
+	// Only a provider with alias_hosts lists them on its rule, beside its port and require_tls.
+	aliased := base
+	aliased.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+		RequireTLS: true, Port: 443, AliasHosts: []string{"gw-apps.corp.example"}}}}
+	// Only a provider with alias_hosts maps them to its gateway, the grant delivered or withheld.
+	aliasOrigins := base
+	aliasOrigins.AliasOrigins = map[string]string{"gw-apps.corp.example": "gw.corp.example:443"}
+	// Only a run with a provider that lists models carries the key.
+	providerModels := base
+	providerModels.ProviderModels = map[string][]string{"https://gw.corp.example": {"corp-model-5"}}
+	// Only a run with a provider that declares inference paths carries the key.
+	inferencePaths := base
+	inferencePaths.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
 
 	for _, tc := range []struct {
 		name string
@@ -136,16 +161,23 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"azure devops capabilities chosen by the policy", adoCaps, ""},
 		{"github capabilities chosen by the policy", ghCaps, ""},
 		{"aws sigv4 re-signing off", sigv4Off, ""},
-		{"aws sigv4 re-signing on", sigv4On, "aws_sigv4"},
-		// Only a run whose policy chooses inner walls carries the key, and the previous proxy refuses it.
-		{"harness inner walls chosen by the policy", innerWalls, "policy.harness_inner_walls"},
+		{"aws sigv4 re-signing on", sigv4On, ""},
+		// Only a run whose policy chooses inner walls carries the key, which the previous proxy knows.
+		{"harness inner walls chosen by the policy", innerWalls, ""},
 		// Likewise desktop rules: only a policy that sets one carries the key.
-		{"desktop rules chosen by the policy", desktop, "policy.desktop"},
+		{"desktop rules chosen by the policy", desktop, ""},
 		// wardynd sends the port rule's "off" as no key (cmd/wardynd egressPortRule).
 		{"port rule off, sent as no key", base, ""},
-		{"port rule on", portRuleOn, "port_rule"},
-		{"port rule dry run", portRuleDryRun, "port_rule"},
-		{"a desktop VM run", vmRun, "vm"},
+		{"port rule on", portRuleOn, ""},
+		{"port rule dry run", portRuleDryRun, ""},
+		{"a desktop VM run", vmRun, ""},
+		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
+		{"a credential rule with no path prefixes", ruleOnly, ""},
+		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
+		{"a credential rule with alias hosts", aliased, "injection.alias_hosts"},
+		{"a withheld provider grant's alias origins", aliasOrigins, "alias_origins"},
+		{"a provider's model list", providerModels, "provider_models"},
+		{"a provider's inference paths", inferencePaths, "inference_paths"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)
@@ -199,6 +231,19 @@ func TestDispatchConfigLoadsOnPreviousProxy(t *testing.T) {
 			},
 			body: `{"agent":"codex-cli","repo":"acme/widgets","task":"do the thing"}`,
 			took: injectsHost("api.openai.com"),
+		},
+		{
+			// A custom endpoint with only settings the previous release already honours (no deployments, no alias_hosts): its refusals name the
+			// configured gateway, so the config carries no provider_names key (see runner.ProviderNamesFor).
+			name: "custom_endpoint with only pre-existing settings",
+			setup: func(t *testing.T, srv *Server) {
+				p := types.ModelProvider{ID: "corp", Name: "Corp gateway", UID: "uid-skew-custom", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gateway.corp.example/inference",
+					Harnesses: []types.ProviderHarness{{Harness: "claude-code", Path: "/anthropic"}}}
+				srv.cfg.Secrets = skewOwnerSecret(t, providerSecretName(p.UID, providerKeyPart), []byte("sk-custom-test"))
+				seedSiteConfig(t, srv, types.SiteConfig{ModelProviders: providerBlock(p)})
+			},
+			body: claude,
+			took: injectsHost("gateway.corp.example"),
 		},
 		{
 			name: "anthropic_subscription",
@@ -290,6 +335,9 @@ func TestDispatchConfigLoadsOnPreviousProxy(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(spec.RunID, spec.ProxyConfig, runner.ProxyListenPort)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), `"provider_names"`) {
+				t.Fatalf("the %s run's config carries provider_names without provider_deployments:\n%s", tc.name, raw)
 			}
 			if k := refusedByPreviousProxy(t, raw); k != "" {
 				t.Fatalf("the %s proxy refuses key %q, so every %s run fails at sidecar start on an operator who "+

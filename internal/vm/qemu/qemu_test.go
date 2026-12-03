@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
@@ -133,7 +134,8 @@ func TestVirtiofsdReadOnly(t *testing.T) {
 }
 
 // An unprivileged virtiofsd creates files only as itself: the guest's agent user must map to the
-// runner's user, or every guest write to a writable folder fails with EPERM.
+// runner's user, or every guest write to a writable folder fails with EPERM. A runner whose ids are
+// the agent's gets no map.
 func TestVirtiofsdMapsTheAgentUserToTheRunner(t *testing.T) {
 	a := VirtiofsdArgs(0, false, 1001, 121)
 	for _, f := range []string{"--translate-uid=map:1000:1001:1", "--translate-uid=forbid-guest:1001:1",
@@ -143,8 +145,21 @@ func TestVirtiofsdMapsTheAgentUserToTheRunner(t *testing.T) {
 		}
 	}
 	for _, f := range VirtiofsdArgs(0, false, 1000, 1000) {
-		if strings.HasPrefix(f, "--translate-") {
+		if strings.Contains(f, "map:") || strings.Contains(f, "forbid-guest:1000:") {
 			t.Fatalf("an identity map was passed: %q", f)
+		}
+	}
+}
+
+// The guest's root may not create in a share or make root a file's owner: whatever the runner's ids,
+// both translations forbid guest id 0, or its new files land as the runner's user.
+func TestVirtiofsdForbidsTheGuestsRoot(t *testing.T) {
+	for _, ids := range [][2]int{{1000, 1000}, {1001, 121}, {65532, 65532}} {
+		a := VirtiofsdArgs(0, false, ids[0], ids[1])
+		for _, f := range []string{"--translate-uid=forbid-guest:0:1", "--translate-gid=forbid-guest:0:1"} {
+			if !slices.Contains(a, f) {
+				t.Fatalf("args for runner %d:%d %q lack %s", ids[0], ids[1], a, f)
+			}
 		}
 	}
 }
@@ -253,7 +268,12 @@ func TestDecodeReplyCapsAndQuotesGuestText(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"error": {"class": "GenericError", "desc": "`+strings.Repeat(`\u001b[31m\n`, 8192)+`"}}`), &rep); err != nil {
 		t.Fatal(err)
 	}
-	msg := decodeReply("QGA x", rep, nil).Error()
+	err := decodeReply("QGA x", rep, nil)
+	var answered *ReplyError
+	if !errors.As(err, &answered) {
+		t.Fatalf("an error answer is %T, want a *ReplyError", err)
+	}
+	msg := err.Error()
 	if len(msg) > 4*maxGuestText+100 || strings.ContainsAny(msg, "\x1b\n") || !strings.Contains(msg, `\x1b[31m\n`) {
 		t.Fatalf("error text is not capped and quoted (%d bytes): %.80q", len(msg), msg)
 	}

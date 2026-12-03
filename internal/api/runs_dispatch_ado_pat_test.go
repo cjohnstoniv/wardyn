@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
@@ -203,6 +204,7 @@ type adoPATFixture struct {
 	st      *adoPATStore
 	pats    *fakeADOPATs
 	fa      *fakeApprovals
+	gate    *adoGateApprovals
 	run     types.AgentRun
 	ado     adoEntraRun
 	grants  map[string]uuid.UUID
@@ -267,7 +269,8 @@ func newADOPATLane(t *testing.T) *adoPATFixture {
 	}
 	fx := &adoPATFixture{adoFixture: f, st: st, pats: &fakeADOPATs{}, fa: fa, subject: subject, now: adoTestNow,
 		grants: map[string]uuid.UUID{}}
-	f.srv.cfg.Store, f.srv.cfg.Approvals = st, fa
+	f.srv.cfg.Store = st
+	fx.gate = gateADOApprovals(f.srv, st.adoCapStore, fa, &adoPrepared{})
 	f.srv.cfg.Now = fx.clock
 	f.srv.adoPATs = fx.pats
 	end := adoTestNow.Add(24 * time.Hour)
@@ -308,6 +311,7 @@ func (fx *adoPATFixture) resolve(t *testing.T, host string, q url.Values) (*http
 	t.Helper()
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/internal/injection/"+fx.grants[host].String()+"?"+q.Encode(), nil)
+	r = r.WithContext(audit.WithPolicyToken(r.Context(), fx.run.ID, adoCapTokenJTI)) // the proxy's run token, as the door sets it
 	fx.srv.resolveADOInjection(w, r,
 		&identity.Claims{RunID: fx.run.ID, Sub: fx.subject, SPIFFEID: "spiffe://wardyn.local/run"},
 		broker.Minted{JTI: "jti-" + host, Injection: &egress.InjectionRule{Host: host, SecretName: types.ADOEntraAccessTokenSecret}},
@@ -917,5 +921,36 @@ func TestMintedPAT_StopApprovalCascadeLeavesTheTokensToRevokeStoppedRun(t *testi
 	fx.srv.RevokeStoppedRun(ctx, fx.run.ID)
 	if got := fx.pats.revokedIDs(); !slices.Contains(got, first.JTI) {
 		t.Fatalf("RevokeStoppedRun revoked %v, want %s", got, first.JTI)
+	}
+}
+
+// A token created after a restart carries only the capabilities approved for the run under the policy in force: one
+// approved under an earlier policy is ended, in the same resolve, and left out of the token's scope.
+func TestMintedPAT_RestartTokenDropsAndEndsAStaleStandingCapability(t *testing.T) {
+	fx := newADOPATFixture(t)
+	fx.ok(t, "dev.azure.com", nil)
+	ask := url.Values{"capability": {string(adoscope.CapPR)}, "first_use": {string(types.FirstUseWaitForReview)},
+		"method": {"POST"}, "path": {"/contoso/proj/_apis/git/repositories/app/pullrequests"}}
+	w, _ := fx.resolve(t, "dev.azure.com", ask)
+	id := pendingID(t, w, adoCapabilityPendingState)
+	if _, err := fx.fa.Decide(context.Background(), id, types.ActorHuman,
+		types.ApprovalDecision{State: types.ApprovalApproved, Scope: types.ScopeRun}); err != nil {
+		t.Fatal(err)
+	}
+	fx.gate.move(adoGate2) // the run's policy moved on after the approval
+	if err := fx.srv.dropRunPAT(t.Context(), fx.run.ID); err != nil {
+		t.Fatal(err)
+	}
+	fx.ok(t, "dev.azure.com", nil)
+
+	base, _ := adoscope.PATScope([]adoscope.Capability{adoscope.CapCodeRead, adoscope.CapCodeWrite})
+	if creates := fx.pats.creates; len(creates) == 0 || creates[len(creates)-1].Scope != base {
+		t.Fatalf("restart token scope = %+v, want the dispatch scope %q only", creates, base)
+	}
+	if calls := fx.st.endCalls(); len(calls) != 1 || calls[0].id != id || calls[0].runID != fx.run.ID {
+		t.Fatalf("end calls = %+v, want one, for approval %s", calls, id)
+	}
+	if got, _ := fx.fa.Get(context.Background(), id); got.State != types.ApprovalCancelled || got.Reason != "policy_changed" {
+		t.Fatalf("the stale approval is %s/%s, want CANCELLED/policy_changed", got.State, got.Reason)
 	}
 }

@@ -38,6 +38,9 @@ import (
 // refused before that (a name that is not plain, no such file, a run it may not enter) writes no row.
 const (
 	desktopTransferFolder = "~/Transfers"
+	// desktopTransferDir is desktopTransferFolder as an absolute path, which an upload before the run's agent has
+	// started names to the substrate (runner.ExecSpec.AgentDir).
+	desktopTransferDir = runUserHome + "/Transfers"
 	// maxDesktopUploadBytes bounds one upload. The body streams into the sandbox; the bound is a
 	// stated limit on what a console upload is for, not a buffer size.
 	maxDesktopUploadBytes = 256 << 20
@@ -139,7 +142,7 @@ func (s *Server) desktopRun(w http.ResponseWriter, r *http.Request) (types.Agent
 	if s.refuseBackgroundOnly(w, r, run, "desktop") {
 		return run, types.DesktopControls{}, false
 	}
-	if refuseDesktopNotLive(w, run) {
+	if s.refuseDesktopNotLive(w, r, run) {
 		return run, types.DesktopControls{}, false
 	}
 	if s.cfg.Runner == nil {
@@ -161,17 +164,30 @@ func (s *Server) desktopRun(w http.ResponseWriter, r *http.Request) (types.Agent
 		// data_out review: ~/Transfers is open for reviewed downloads alone, on a run with no desktop.
 		rules = types.DesktopControls{PasteIn: types.TransferBlocked, CopyOut: types.TransferBlocked, Upload: types.TransferBlocked, Download: types.TransferReview}
 	}
+	// A kept run (only its owner gets this far: refuseDesktopNotLive) is open only to copy work out: nothing goes in,
+	// and a download needs the rule allowed outright, since the lost mark cancelled the run's approvals.
+	if runIsKept(run) {
+		download := types.TransferBlocked
+		if rules.Download == types.TransferAllowed {
+			download = types.TransferAllowed
+		}
+		rules = types.DesktopControls{PasteIn: types.TransferBlocked, CopyOut: types.TransferBlocked, Upload: types.TransferBlocked, Download: download}
+	}
 	return run, rules, true
 }
 
-// refuseDesktopNotLive answers a run with no live sandbox to move files to: not RUNNING, no sandbox, or kept.
-// True when it has answered.
-func refuseDesktopNotLive(w http.ResponseWriter, run types.AgentRun) bool {
+// refuseDesktopNotLive answers a run with no live sandbox to move files to: not RUNNING, no sandbox, or kept, except a
+// kept run whose owner may copy work out of it (keptCopyOutRefusal). True when it has answered.
+func (s *Server) refuseDesktopNotLive(w http.ResponseWriter, r *http.Request, run types.AgentRun) bool {
 	switch {
 	case run.State != types.RunRunning || run.SandboxRef == "":
 		writeErrorReason(w, http.StatusConflict, reasonAttachNotRunning, "run is not RUNNING; no files can move (state="+string(run.State)+")")
 	case runIsKept(run):
-		writeErrorReason(w, http.StatusConflict, reasonAttachRunKept, "run has ended; no files can move")
+		msg := s.keptCopyOutRefusal(r.Context(), run, principalFromRequest(r), "run has ended; no files can move")
+		if msg == "" {
+			return false
+		}
+		writeErrorReason(w, http.StatusConflict, reasonAttachRunKept, msg)
 	default:
 		return false
 	}
@@ -205,7 +221,10 @@ func (s *Server) desktopAdmit(w http.ResponseWriter, r *http.Request, run types.
 	switch {
 	case err != nil:
 		writeServerError(w, r, "get run", err)
-	case refuseDesktopNotLive(w, fresh):
+	case !runIsKept(run) && runIsKept(fresh):
+		// Marked kept since desktopRun read it: its rules were the live run's, never the kept run's narrowed ones.
+		writeErrorReason(w, http.StatusConflict, reasonAttachRunKept, "run has ended; no files can move")
+	case s.refuseDesktopNotLive(w, r, fresh):
 	case !thaw && fresh.PausedAt != nil:
 		writeErrorReason(w, http.StatusConflict, reasonRunInspectPaused, runPausedReadMsg)
 	default:
@@ -221,7 +240,16 @@ func (s *Server) desktopAdmit(w http.ResponseWriter, r *http.Request, run types.
 func (s *Server) desktopExec(ctx context.Context, run types.AgentRun, start startHold, script string, stdin io.Reader, out func(io.Reader) error, args ...string) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sess, err := s.execAdmitted(ctx, start, run.SandboxRef, runner.ExecSpec{Argv: append([]string{"sh", "-c", script, "sh"}, args...)})
+	spec := runner.ExecSpec{Argv: append([]string{"sh", "-c", script, "sh"}, args...)}
+	// An upload into a task run whose agent has not started (agentNotStarted) names the transfer folder. On Kubernetes
+	// the exec then runs in the pod's main container, so the sandbox refuses a folder on none of the volumes the agent's
+	// container will mount (runner.ErrAgentDirNotMounted); other substrates ignore the name. A list, a download and an
+	// upload once the agent has started name none and go where they always went: an interactive run's main container
+	// is the one its desktop and agent share.
+	if script == desktopUploadScript && agentNotStarted(run) {
+		spec.AgentDir = desktopTransferDir
+	}
+	sess, err := s.execAdmitted(ctx, start, run.SandboxRef, spec)
 	if err != nil {
 		return -1, err
 	}
@@ -360,6 +388,12 @@ func (s *Server) handleUploadDesktopFile(w http.ResponseWriter, r *http.Request)
 	digest := hex.EncodeToString(sum.Sum(nil))
 	if err != nil || code != 0 {
 		s.auditDesktopTransfer(r, run, "upload", "failure", r.ContentLength, "")
+		if errors.Is(err, runner.ErrAgentDirNotMounted) {
+			// Refused before the exec started, so no byte reached the sandbox.
+			writeErrorReason(w, http.StatusConflict, reasonDesktopTransferUnavailable, "the upload was refused: "+desktopTransferFolder+
+				" is on no volume the agent's container will mount, so a copy made before the agent starts would not reach it. Nothing was sent; upload it again once the agent has started.")
+			return
+		}
 		// Only the script's own exit 4 says the partial file is gone; a lost exit status proves nothing.
 		msg := "the upload to " + desktopTransferFolder + " failed, and some bytes may remain there."
 		switch code {

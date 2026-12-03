@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -174,6 +175,9 @@ func (s *Server) newStepRun(ctx context.Context, runID uuid.UUID, actor, task st
 	// runIdentitySubject's, so a LocalMode X-Wardyn-Principal header cannot point
 	// a server-launched step/probe/login run at another principal's stored rows.
 	operatorOwned := operatorOwnedRequest(ctx)
+	if !gov.mintBy.IsZero() && !s.cfg.Now().Before(gov.mintBy) {
+		return types.AgentRun{}, "", errStepRunMintLate
+	}
 	id, err := s.cfg.Identity.MintRunIdentity(ctx, runID, runIdentitySubject(ctx, actor), requestSponsor(ctx, actor), internalAudience, operatorOwned)
 	if err != nil {
 		return types.AgentRun{}, "", fmt.Errorf("mint run identity: %w", err)
@@ -193,7 +197,12 @@ func (s *Server) newStepRun(ctx context.Context, runID uuid.UUID, actor, task st
 	if s.poolsPlaceRuns() {
 		run.Placement = types.PlacementRemote
 	}
+	governed := !gov.ceiling.Operator
+	run.LaunchGoverned = &governed
 	s.captureRunLimits(&run, gov.ceiling, nil)
+	if gov.counted && gov.ceiling.Unit != nil {
+		run.ConcurrentRunLimit = gov.ceiling.Limits.MaxConcurrentRuns
+	}
 	if set != nil {
 		set(&run)
 	}
@@ -330,7 +339,13 @@ type stepRunGovernance struct {
 	// decided is set only by the constructors below, so the zero value is
 	// distinguishable from a deliberate "neither limit binds".
 	decided bool
+	// mintBy, when set, is the server time (cfg.Now) by which the identity must be minted: at or past it the
+	// start is refused before the mint (errStepRunMintLate).
+	mintBy time.Time
 }
+
+// errStepRunMintLate refuses a step run whose start reached its mint at or past its mintBy.
+var errStepRunMintLate = errors.New("api: the run's start reached its identity mint too late")
 
 // stepRunGoverned is the general constructor: state both answers explicitly.
 func stepRunGoverned(ceiling governanceCeiling, interactive, counted bool) stepRunGovernance {
@@ -420,11 +435,27 @@ func (s *Server) stepRunCeilingLimits(ctx context.Context, actor string, gov ste
 			return fmt.Errorf("count active runs: %w", err)
 		}
 		if active >= limit {
-			//lint:ignore ST1005 canon member sentence (docs/design/governance-prompt.md limits table), pinned verbatim by governance_limits_test.go; it ends the way the doc writes it
-			return recordCeilingError{fmt.Errorf("%w: too many runs at once (max %d) — your governance profile %q caps how many runs you can have going, and %d are still active. Stop one first.", errRecordCeilingLimit, limit, name, active), s.ceilingPolicy(ctx, ceiling), ceiling.lockOf("max_concurrent_runs")}
+			return s.stepRunQuotaError(ctx, ceiling, limit, active)
 		}
 	}
 	return nil
+}
+
+// stepRunQuotaError is a counted step run's refusal at max_concurrent_runs, with the count that refused it.
+func (s *Server) stepRunQuotaError(ctx context.Context, ceiling governanceCeiling, limit, active int) error {
+	//lint:ignore ST1005 canon member sentence (docs/design/governance-prompt.md limits table), pinned verbatim by governance_limits_test.go; it ends the way the doc writes it
+	return recordCeilingError{fmt.Errorf("%w: too many runs at once (max %d) — your governance profile %q caps how many runs you can have going, and %d are still active. Stop one first.", errRecordCeilingLimit, limit, ceiling.Unit.Name, active), s.ceilingPolicy(ctx, ceiling), ceiling.lockOf("max_concurrent_runs")}
+}
+
+// stepRunInsertRefusal is a counted step run's insert error: the insert's own count of the person's runs, taken
+// under the lock on them (store.ConcurrentRunLimitError), refuses as the count before it does; any other error is
+// returned as it is.
+func (s *Server) stepRunInsertRefusal(ctx context.Context, ceiling governanceCeiling, err error) error {
+	var lim *store.ConcurrentRunLimitError
+	if ceiling.Unit == nil || !errors.As(err, &lim) {
+		return err
+	}
+	return s.stepRunQuotaError(ctx, ceiling, lim.Limit, lim.Active)
 }
 
 // recordSessionPolicy is the spec one record session launches under. EXTRACTED
@@ -605,6 +636,12 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 		return types.AgentRun{}, false, fmt.Errorf("runner declares no confinement class")
 	}
 	weakCC := cc == types.CC1
+	// The session's policy, built one function over (recordSessionPolicy) and met with the agent rules BEFORE the
+	// claim: an org-policy refusal is returned bare, never through abort(), for the reason given above.
+	policy, merr := s.recordBoundPolicy(ctx, ceiling, s.recordSessionPolicy(ws, cc, confined, ceiling.Spec.AllowedDomains), cc, caps)
+	if merr != nil {
+		return types.AgentRun{}, false, merr
+	}
 
 	runID := uuid.New()
 	_, release, err := s.claimImportStep(ctx, ws, runID)
@@ -636,14 +673,11 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	now := run.CreatedAt
 	run.Interactive = true
 	run.ModelProviderID = mp.provider.ID
-	// The session's policy, built one function over (recordSessionPolicy).
-	policy, merr := boundaryRecordPolicy(ceiling, s.recordSessionPolicy(ws, cc, confined, ceiling.Spec.AllowedDomains))
-	if merr != nil {
-		return types.AgentRun{}, false, abort(merr)
-	}
 	run.AutoStopAfterSec = policy.AutoStopAfterSec // reaper reads the run row
 	cloneURLs, ephemeralDirs, werr := wireWorkspaceSource(&run, &policy, ws)
 	if werr != nil {
+		// A refused source target leaves no row, so the release's cascade never runs: the identity is revoked here.
+		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
 		return types.AgentRun{}, false, abort(werr)
 	}
 	// The workspace's REQUIRED contract rows ride a session the SAME way they
@@ -671,6 +705,8 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	bound := &egressBound{trusted: ceiling.Spec.AllowedDomains}
 	reqEvents, refusal := s.applyWorkspaceRequirementsFor(ctx, nil, &policy, "claude-code", []types.Workspace{ws}, []types.Workspace{ws}, nil, bound)
 	if refusal != nil {
+		// A refused requirement leaves no row either.
+		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
 		return types.AgentRun{}, false, abort(refusal)
 	}
 	for _, warn := range bound.dropped {
@@ -678,7 +714,9 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
-		return types.AgentRun{}, false, abort(fmt.Errorf("create record run: %w", err))
+		// An insert that stored no row leaves the release's cascade nothing to run; with a row, the second revoke is harmless.
+		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+		return types.AgentRun{}, false, abort(fmt.Errorf("create record run: %w", s.stepRunInsertRefusal(ctx, ceiling, err)))
 	}
 	// Clone grants only AFTER the run row exists — credential_grants.run_id has an
 	// immediate FK to agent_runs(id). Only the FIRST repo source's clone gets an

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -100,8 +102,8 @@ type injectedHeader struct {
 	placeholder string
 }
 
-// injEntry is one host's injection: grantID is immutable; header + expiresAt are guarded by reMu,
-// which also single-flights re-resolution. expiresAt==0 marks a static credential that never re-resolves.
+// injEntry is one host's injection: grantID is immutable; header + expiresAt are guarded by reMu, and
+// refreshing single-flights re-resolution. expiresAt==0 marks a static credential that never re-resolves.
 type injEntry struct {
 	grantID uuid.UUID
 	reMu    sync.Mutex
@@ -109,6 +111,9 @@ type injEntry struct {
 	// reauth is the re-auth workflow open for this entry (single-flight stopping a second control-plane
 	// call for one lapse). Guarded by reMu; the wait happens with reMu released (resolveCtx).
 	reauth *reauthWorkflow
+	// reauthSeq is pubSeq when this entry's ask opened or joined reauth: a later caller does not wait on a
+	// hold opened before a newer publication. Guarded by reMu.
+	reauthSeq uint64
 	// requireTLS is the rule's transport declaration; immutable after buildInjector, so no lock needed.
 	requireTLS bool
 	// rule is the authored rule, kept for PinPath/PinQuery; immutable after buildInjector, so no lock needed.
@@ -124,6 +129,28 @@ type injEntry struct {
 	// Guarded by reMu.
 	staleJTI string
 	staleAt  time.Time
+	// refreshing is open while one caller re-resolves this entry, and closed when its answer is on the entry.
+	// Another caller serves the header meanwhile if it is still good, or waits on it with its own ctx.
+	// Guarded by reMu (resolveCtx, reresolve).
+	refreshing chan struct{}
+	// pubSeq counts the credentials a capability approval published onto this entry (publishResolved). A refresh
+	// notes it when it starts and installs only if it is unchanged, so a delayed older answer never replaces a
+	// newer publication. Only this entry's own refreshes and sign-in waits compare against it. Guarded by reMu.
+	pubSeq uint64
+}
+
+// stillGood reports whether e's header may still be sent: there is one, and neither its lease nor the
+// credential's own stated expiry has passed. Caller holds reMu.
+func (e *injEntry) stillGood(now time.Time) bool {
+	return e.header.value != "" && now.Before(time.UnixMilli(e.expiresAt)) &&
+		(e.credExpiresAt == 0 || now.Before(time.UnixMilli(e.credExpiresAt)))
+}
+
+// servable reports whether e's header may be sent now without a re-resolve: there is one, and it is not
+// past its refresh point (or it is static, or riding out an outage). Caller holds reMu.
+func (e *injEntry) servable(now time.Time) bool {
+	return e.header.value != "" &&
+		(e.expiresAt == 0 || now.Before(time.UnixMilli(e.expiresAt).Add(-injectRefreshMargin)) || now.Before(e.retryAt))
 }
 
 // install writes a re-resolved credential onto e, pacing like an outage if the answer is already
@@ -215,6 +242,9 @@ func buildInjectorFor(ctx context.Context, maskKey uuid.UUID, lazyADO bool, base
 		if lazyADO && r.SecretName == types.ADOEntraAccessTokenSecret {
 			// An entry with no header is never served: its first resolve is the request's own, with the hold.
 			inj.byHost[host] = &injEntry{grantID: r.GrantID, requireTLS: r.RequireTLS, rule: r.InjectionRule}
+			if err := inj.fileAliasHosts(pol, host, r.AliasHosts); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		// No hold at boot: this runs under the proxy's 30s startupCtx, seconds after dispatch refreshed the
@@ -237,8 +267,28 @@ func buildInjectorFor(ctx context.Context, maskKey uuid.UUID, lazyADO bool, base
 		// SECURITY: register in the process-global Registry so every rendering is masked from
 		// decision-log output and sandbox-facing errors.
 		registerHeaderCredentialFor(inj.maskKey, resolved.Value)
+		if err := inj.fileAliasHosts(pol, host, r.AliasHosts); err != nil {
+			return nil, err
+		}
 	}
 	return inj, nil
+}
+
+// fileAliasHosts files host's entry under each of its rule's alias hosts too: the same pointer, so every name
+// shares one resolve, refresh and sign-in hold under one rule. An alias outside the exact allowlist, or one
+// that already carries a rule, fails startup closed, as a second rule for a host does.
+func (i *injector) fileAliasHosts(pol *Policy, host string, aliases []string) error {
+	for _, alias := range aliases {
+		a := hostKey(alias)
+		if !pol.AllowedExactHost(a) {
+			return fmt.Errorf("injection rule alias host %q is not in the exact allowlist", a)
+		}
+		if _, dup := i.byHost[a]; dup {
+			return fmt.Errorf("injection rule host %q has more than one rule; a host carries one credential", a)
+		}
+		i.byHost[a] = i.byHost[host]
+	}
+	return nil
 }
 
 // resolve returns host's current injection header: startup-minted for a static entry, re-resolved
@@ -261,20 +311,25 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 	if !ok {
 		return injectedHeader{}, false, nil
 	}
+	return i.resolveEntry(ctx, e, key, false)
+}
 
-	// reMu single-flights the ordinary re-resolve but never spans a HOLD — that would queue every later
-	// caller on an uncancellable mutex for the whole re-auth budget, so a hung-up SDK would never release.
+// resolveEntry is resolveCtx for e. reMu guards the entry but is never held across a control-plane call or a
+// HOLD: the re-resolve is a single flight (e.refreshing) that a caller with a still-good header does not wait
+// for, and one whose header has run out waits for with its own ctx, so a hung-up SDK always leaves.
+// signedIn is a caller whose sign-in hold was approved: it resolves e's own grant and joins no hold, and an
+// answer asking for a sign-in again ends it (reauthEndedResolve) rather than holding round and round.
+func (i *injector) resolveEntry(ctx context.Context, e *injEntry, key string, signedIn bool) (injectedHeader, bool, error) {
 	for {
 		e.reMu.Lock()
 		now := time.Now()
 		// A dropped header (empty) is never served: it re-resolves whatever its expiry says.
-		if e.header.value != "" &&
-			(e.expiresAt == 0 || now.Before(time.UnixMilli(e.expiresAt).Add(-injectRefreshMargin)) || now.Before(e.retryAt)) {
+		if e.servable(now) {
 			h := e.header
 			e.reMu.Unlock()
 			return h, true, nil // static, dynamic and still fresh, or riding out an outage
 		}
-		if wf := e.reauth; wf != nil {
+		if wf := e.reauth; wf != nil && !signedIn {
 			if wf.finished() {
 				// Hold over: drop it and re-resolve (the owner may have signed in, or the control plane
 				// may name a new request). The coordinator still holds the old workflow by approval id
@@ -283,75 +338,165 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 				e.reMu.Unlock()
 				continue
 			}
+			if e.reauthSeq != e.pubSeq {
+				// This entry joined it before a credential an approval has published since: ask afresh rather than
+				// wait on a person for it. A 423 naming the same approval joins the same hold again.
+				e.reauth = nil
+				e.reMu.Unlock()
+				continue
+			}
 			// A hold is open: join it rather than make a second control-plane call for one lapse; reMu released first.
 			e.reMu.Unlock()
-			resolved, err := wf.await(ctx)
-			if err != nil {
+			if _, err := wf.await(ctx); err != nil {
 				e.dropIfFinished(wf)
 				return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
 			}
-			return i.installHeader(e, wf, resolved), true, nil
+			return i.afterSignIn(ctx, e, key, wf)
 		}
 
+		// One re-resolve is out: serve the header while it is still good, otherwise wait with the caller's ctx.
+		if ch := e.refreshing; ch != nil {
+			if e.stillGood(now) {
+				h := e.header
+				e.reMu.Unlock()
+				return h, true, nil
+			}
+			e.reMu.Unlock()
+			select {
+			case <-ch:
+			case <-ctx.Done():
+			}
+			// Both may be ready at once, and select then picks either: a request that has ended takes no answer.
+			if err := ctx.Err(); err != nil {
+				return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
+			}
+			continue
+		}
+		// This caller re-resolves, and learns the answer itself: a refusal or failure reaches the request that asked.
 		var query url.Values
 		if e.staleJTI != "" {
 			query = url.Values{"stale_jti": {e.staleJTI}}
 		}
-		resolved, err := resolveInjectionQuery(ctx, i.base, i.token.Get(), e.grantID, query, i.client)
-		if err == nil {
-			e.install(resolved, time.Now())
-			h := e.header
-			e.reMu.Unlock()
-			registerHeaderCredentialFor(i.maskKey, resolved.Value)
-			return h, true, nil
-		}
-		if ctx.Err() != nil && transientResolveFailure(err) {
-			// The caller went away mid-ask, which says nothing about the control plane: arm neither
-			// last-good nor its pacing, and leave the entry for the next caller to re-resolve.
-			e.reMu.Unlock()
-			return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
-		}
-		if e.lastGood(err, time.Now()) {
-			h, until := e.header, e.lastGoodDeadline()
-			e.reMu.Unlock()
-			slog.WarnContext(ctx, "wardyn-proxy: re-resolving an injected credential failed transiently; serving the last-good value",
-				slog.String("host", key), slog.Time("until", until), slog.Any("err", err))
-			return h, true, nil
-		}
-		// Definitive, or grace spent: drop the header now so nothing later serves it as last-good (a 423 counts).
-		e.header, e.retryAt = injectedHeader{}, time.Time{}
-		var pending errReauthPending
-		if !errors.As(err, &pending) {
-			e.reMu.Unlock()
-			// errReauthTimedOut travels out wrapped but intact: errors.Is still answers true on a wrapped sentinel.
-			return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
-		}
-		// 423: the control plane needs a human — open or join the workflow by approval id, publish it, release reMu before waiting.
-		if i.reauth == nil || i.approvals == nil {
-			e.reMu.Unlock()
-			// No hold lane on this injector: the 423 is a refusal to report, but nothing expired.
-			return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key,
-				errReauthEnded{reason: "this proxy has no re-auth hold lane"})
-		}
-		wf, fresh, admitted := i.reauth.admit(pending.approvalID, holdCap(ctx, credentialReauthBudget()))
-		if !admitted {
-			e.reMu.Unlock()
-			return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, errReauthCapped)
-		}
-		e.reauth = wf
+		e.refreshing = make(chan struct{})
+		seq := e.pubSeq
 		e.reMu.Unlock()
-		if fresh {
-			go wf.run(i.base, i.token, e.grantID, i.client, i.approvals)
-		}
-		// Wait here, not around the loop: looping back would re-read the entry, see the terminal sticky
-		// workflow, drop it and re-resolve — round and round.
-		held, herr := wf.await(ctx)
-		if herr != nil {
-			e.dropIfFinished(wf)
-			return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, herr)
-		}
-		return i.installHeader(e, wf, held), true, nil
+		return i.reresolve(ctx, e, key, query, seq, signedIn)
 	}
+}
+
+// afterSignIn ends e's part in the approved sign-in hold wf and resolves e's own credential. The hold resolved
+// nothing: an approval may stand behind several entries, and each resolves its own grant under its own fence.
+func (i *injector) afterSignIn(ctx context.Context, e *injEntry, key string, wf *reauthWorkflow) (injectedHeader, bool, error) {
+	e.reMu.Lock()
+	if e.reauth == wf {
+		e.reauth = nil // the hold is over
+	}
+	e.reMu.Unlock()
+	return i.resolveEntry(ctx, e, key, true)
+}
+
+// reresolve asks the control plane for e's credential with reMu released. The caller has opened e.refreshing;
+// reresolve closes it once the answer is on the entry, before any re-auth wait, so later callers join that hold.
+// seq is the entry's pubSeq when the flight opened: an answer is installed only if no capability publication
+// has landed since, else the entry keeps the newer credential (the flight still ends). signedIn is resolveEntry's.
+func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query url.Values, seq uint64,
+	signedIn bool) (injectedHeader, bool, error) {
+	landed := false
+	defer func() {
+		if !landed { // the ask panicked: end the flight, or every later caller waits on it for good
+			e.reMu.Lock()
+			close(e.refreshing)
+			e.refreshing = nil
+			e.reMu.Unlock()
+		}
+	}()
+	var resolved types.ResolvedInjection
+	var err error
+	for {
+		resolved, err = resolveInjectionQuery(ctx, i.base, i.token.Get(), e.grantID, query, i.client)
+		e.reMu.Lock()
+		// Azure DevOps refused a credential while this ask was out (dropStale), and the answer is that same
+		// credential: ask again with the hint, or the refused credential goes back on the entry and the hint is lost.
+		if err != nil || e.staleJTI == "" || resolved.JTI != e.staleJTI || query.Get("stale_jti") == e.staleJTI {
+			break
+		}
+		query = url.Values{"stale_jti": {e.staleJTI}}
+		e.reMu.Unlock()
+	}
+	landed = true
+	close(e.refreshing)
+	e.refreshing = nil
+	superseded := e.pubSeq != seq
+	if err == nil {
+		// Masked before the header is visible to any other caller.
+		registerHeaderCredentialFor(i.maskKey, resolved.Value)
+		if !superseded {
+			e.install(resolved, time.Now())
+		} else if !e.servable(time.Now()) {
+			// An approval published a credential while this ask was out; it is the entry's, but it has since been
+			// refused or has run out, and this older answer must not stand in for it: ask again.
+			e.reMu.Unlock()
+			return i.resolveEntry(ctx, e, key, signedIn)
+		}
+		h := e.header
+		e.reMu.Unlock()
+		return h, true, nil
+	}
+	if ctx.Err() != nil && transientResolveFailure(err) {
+		// The caller went away mid-ask, which says nothing about the control plane: arm neither
+		// last-good nor its pacing, and leave the entry for the next caller to re-resolve.
+		e.reMu.Unlock()
+		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
+	}
+	if e.lastGood(err, time.Now()) {
+		h, until := e.header, e.lastGoodDeadline()
+		e.reMu.Unlock()
+		slog.WarnContext(ctx, "wardyn-proxy: re-resolving an injected credential failed transiently; serving the last-good value",
+			slog.String("host", key), slog.Time("until", until), slog.Any("err", err))
+		return h, true, nil
+	}
+	// Definitive, or grace spent: drop the header now so nothing later serves it as last-good (a 423 counts).
+	// Not when an approval published it while this ask was out: the cache keeps the newer credential, and the
+	// refusal still reaches this caller below.
+	if !superseded {
+		e.header, e.retryAt = injectedHeader{}, time.Time{}
+	}
+	if signedIn {
+		// The sign-in was approved and this entry's own credential still could not be resolved.
+		e.reMu.Unlock()
+		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, reauthEndedResolve)
+	}
+	var pending errReauthPending
+	if !errors.As(err, &pending) {
+		e.reMu.Unlock()
+		// errReauthTimedOut travels out wrapped but intact: errors.Is still answers true on a wrapped sentinel.
+		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
+	}
+	// 423: the control plane needs a human — open or join the workflow by approval id, publish it, release reMu before waiting.
+	if i.reauth == nil || i.approvals == nil {
+		e.reMu.Unlock()
+		// No hold lane on this injector: the 423 is a refusal to report, but nothing expired.
+		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key,
+			errReauthEnded{reason: "this proxy has no re-auth hold lane"})
+	}
+	wf, fresh, admitted := i.reauth.admit(pending.approvalID, holdCap(ctx, credentialReauthBudget()))
+	if !admitted {
+		e.reMu.Unlock()
+		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, errReauthCapped)
+	}
+	e.reauth, e.reauthSeq = wf, seq
+	e.reMu.Unlock()
+	if fresh {
+		// No grant: the sign-in hold only waits for the approval, and each entry behind it resolves its own.
+		go wf.run(i.base, i.token, uuid.Nil, i.client, i.approvals)
+	}
+	// Wait here, not around resolveCtx's loop: looping back would re-read the entry, see the terminal sticky
+	// workflow, drop it and re-resolve — round and round.
+	if _, herr := wf.await(ctx); herr != nil {
+		e.dropIfFinished(wf)
+		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, herr)
+	}
+	return i.afterSignIn(ctx, e, key, wf)
 }
 
 // dropStale drops host's header after Azure DevOps refused the credential named jti, so the host's
@@ -383,7 +528,7 @@ func (i *injector) dropStale(host, jti string) {
 }
 
 // reresolveStale is dropStale followed at once by the re-resolve, for a request that will be
-// retried with the answer. The re-resolve is resolveCtx's own: single-flighted on reMu, and a 423
+// retried with the answer. The re-resolve is resolveCtx's own: single-flighted on refreshing, and a 423
 // joins the re-auth hold exactly as an expiry re-resolve does. A paced drop re-resolves nothing and
 // answers the header the entry holds.
 func (i *injector) reresolveStale(ctx context.Context, host, jti string) (injectedHeader, error) {
@@ -403,19 +548,6 @@ func (e *injEntry) dropIfFinished(wf *reauthWorkflow) {
 		e.reauth = nil // the next caller re-resolves
 	}
 	e.reMu.Unlock()
-}
-
-// installHeader writes a hold's resolved credential onto the entry, taking reMu only for the write so the wait above holds no lock.
-func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types.ResolvedInjection) injectedHeader {
-	e.reMu.Lock()
-	e.install(resolved, time.Now())
-	if e.reauth == wf {
-		e.reauth = nil // the hold is over and its credential is installed
-	}
-	h := e.header
-	e.reMu.Unlock()
-	registerHeaderCredentialFor(i.maskKey, resolved.Value)
-	return h
 }
 
 // requiresTLS reports whether host's injection rule declares require_tls, without minting or
@@ -489,14 +621,29 @@ func registerBasicAuthCredential(key uuid.UUID, user, tok string) {
 // X-Amz-Security-Token, X-Functions-Key, X-Access-Token, Anthropic-Api-Key, Cookie).
 // Proxy-Authorization is hop-by-hop, already stripped elsewhere. owned is stripped alongside the
 // list since it can't know a rule-specific header; an injected request overwrites it, a pin-withheld one doesn't.
+// Names are compared ignoring punctuation and case.
 func stripSandboxCredentials(h http.Header, owned string) {
-	if owned != "" {
-		h.Del(owned)
-	}
-	for _, name := range strippedCredentialHeaders {
-		h.Del(name)
+	ownedFold := headerfold.Fold(owned)
+	for k := range h {
+		kf := headerfold.Fold(k)
+		if owned != "" && kf == ownedFold {
+			delete(h, k)
+			continue
+		}
+		if slices.Contains(strippedCredentialFolds, kf) {
+			delete(h, k)
+		}
 	}
 }
+
+// strippedCredentialFolds is strippedCredentialHeaders as headerfold.Fold reads each name.
+var strippedCredentialFolds = func() []string {
+	out := make([]string, len(strippedCredentialHeaders))
+	for i, name := range strippedCredentialHeaders {
+		out[i] = headerfold.Fold(name)
+	}
+	return out
+}()
 
 // strippedCredentialHeaders is the fixed list stripSandboxCredentials removes. An admin's extra gateway
 // header may not take any of these names (ReservedExtraHeader).
@@ -567,7 +714,7 @@ func (p *Proxy) applyInjection(req *http.Request, host string, port int) {
 	}
 	p.stripGatewayRoutingHeaders(req.Header, host, owned)
 	p.inject.apply(req, host, port)
-	p.applyExtraHeaders(req.Header, host, owned)
+	p.applyExtraHeaders(req.Header, host, port, req.URL.Scheme == "https", owned)
 }
 
 // apply strips the sandbox's own credential headers and sets the injected one if an exactly-allowed
@@ -578,8 +725,9 @@ func (i *injector) apply(req *http.Request, host string, port int) {
 	if err != nil || !ok {
 		return
 	}
+	tls := strings.EqualFold(req.URL.Scheme, "https")
 	if h.placeholder != "" {
-		if i.allowsInjection(host, req.Method, req.URL.Path, req.URL.RawQuery) {
+		if i.allowsInjection(host, port, tls, req.Method, req.URL.Path, req.URL.EscapedPath(), req.URL.RawQuery) {
 			fillPlaceholder(req.Header, h)
 		}
 		return
@@ -588,7 +736,7 @@ func (i *injector) apply(req *http.Request, host string, port int) {
 	// MITM lane makes, or the pin is bypassable by skipping TLS. A placeholder replacement (above)
 	// deliberately keeps the scheme and the other headers.
 	stripSandboxCredentials(req.Header, h.name)
-	if !i.allowsInjection(host, req.Method, req.URL.Path, req.URL.RawQuery) {
+	if !i.allowsInjection(host, port, tls, req.Method, req.URL.Path, req.URL.EscapedPath(), req.URL.RawQuery) {
 		return
 	}
 	req.Header.Set(h.name, h.value)
@@ -651,8 +799,10 @@ func resolveInjectionQuery(ctx context.Context, base, token string, grantID uuid
 }
 
 // allowsInjection reports whether host's rule lets THIS request carry the credential; true for an
-// unknown host and every unpinned rule, so every lane but captured-AWS-SSO is unchanged.
-func (i *injector) allowsInjection(host, method, path, rawQuery string) bool {
+// unknown host and every unpinned rule, so every lane but captured-AWS-SSO is unchanged. port is the
+// destination port, tls whether the proxy runs the leg to it, path the decoded path and wirePath the
+// escaped path the lane forwards (originAllows).
+func (i *injector) allowsInjection(host string, port int, tls bool, method, path, wirePath, rawQuery string) bool {
 	if i == nil {
 		return true
 	}
@@ -663,7 +813,26 @@ func (i *injector) allowsInjection(host, method, path, rawQuery string) bool {
 	if !ok {
 		return true
 	}
-	return e.rule.AllowsInjection(method, path, rawQuery)
+	return e.rule.AllowsInjection(method, path, rawQuery) && originAllows(e.rule, port, tls, wirePath)
+}
+
+// originAllows binds a rule with path_prefixes to its provider's origin and to one spelling of the path.
+// The credential rides only when the proxy's own leg to the upstream is TLS (a provider's base_url is always
+// https), only to the rule's port (a rule with prefixes and no port never carries it), and only for a request
+// whose wire path types.CredentialPathAllowed passes, the check a provider write holds each harness's
+// brokered path to as well. A rule with alias hosts and no prefixes is bound to TLS on its port on every name,
+// base_url's host included. Any other rule is unchanged: it carries no prefix or port.
+func originAllows(r egress.InjectionRule, port int, tls bool, wirePath string) bool {
+	if len(r.PathPrefixes) == 0 {
+		if len(r.AliasHosts) > 0 { // a rule with alias hosts is bound to TLS on its port on every name
+			return tls && port == r.Port
+		}
+		return r.Port == 0 || port == r.Port
+	}
+	if !tls || r.Port == 0 || port != r.Port {
+		return false
+	}
+	return types.CredentialPathAllowed(wirePath, r.PathPrefixes)
 }
 
 // applyCredential puts a rule's credential on an upstream request.

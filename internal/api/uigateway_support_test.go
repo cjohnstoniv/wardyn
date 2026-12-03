@@ -507,6 +507,7 @@ func TestSupportUI_WatchEndsRelayedStreams(t *testing.T) {
 			t.Run(kind+"/"+cut.name, func(t *testing.T) {
 				setSupportWatch(t, 20*time.Millisecond, 2*time.Second)
 				rig := newSupportUIRig(t, "web_apps", "desktop")
+				rig.srv.sessionBudgets.test = ptr(time.Duration(0)) // an unreadable grant ends the stream at its first check
 				app := map[string]string{"socket": "code", "novnc": "novnc", "events": "code"}[kind]
 				ended := rig.openStream(kind, rig.helperSession(app))
 				requireStreamOpen(t, ended)
@@ -524,6 +525,57 @@ func TestSupportUI_WatchEndsRelayedStreams(t *testing.T) {
 		requireStreamOpen(t, ended)
 		rig.store.dropRun(rig.run.ID)
 		_ = wantStreamEnded(t, ended)
+	})
+}
+
+// A helper's stream rides a grant read that fails for a while inside the budget, and a stream whose grant is then
+// found revoked ends with the revoke; past the budget a read that keeps failing ends it.
+func TestSupportUI_WatchRidesTheBudget(t *testing.T) {
+	t.Run("a grant read that fails once is ridden", func(t *testing.T) {
+		setSupportWatch(t, 20*time.Millisecond, 2*time.Second)
+		rig := newSupportUIRig(t, "web_apps")
+		rig.srv.sessionBudgets.test, rig.srv.sessionBudgets.retry = ptr(time.Hour), 10*time.Millisecond
+		ended := rig.openStream("events", rig.helperSession("code"))
+		requireStreamOpen(t, ended)
+		rig.grants.failOn("SupportGrantLive", errors.New("db down"))
+		waitFor(t, "the window to open", func() bool { return rig.grants.failedLives() >= 1 })
+		rig.grants.failOn("SupportGrantLive", nil)
+		_, data := wantUnconfirmedRows(t, rig.audit, 1)
+		if data[0]["result"] != "rode_through" || data[0]["surface"] != sessionSurfaceUIApp {
+			t.Fatalf("row %v, want rode_through on ui_app", data[0])
+		}
+		requireStreamOpen(t, ended)
+	})
+	t.Run("a revoke found after the ride ends the stream", func(t *testing.T) {
+		setSupportWatch(t, 20*time.Millisecond, 2*time.Second)
+		rig := newSupportUIRig(t, "web_apps")
+		rig.srv.sessionBudgets.test, rig.srv.sessionBudgets.retry = ptr(time.Hour), 10*time.Millisecond
+		ended := rig.openStream("events", rig.helperSession("code"))
+		requireStreamOpen(t, ended)
+		rig.grants.failOn("SupportGrantLive", errors.New("db down"))
+		waitFor(t, "the window to open", func() bool { return rig.grants.failedLives() >= 1 })
+		// Revoked while the read still fails, so the first read that answers finds the revoke inside the window. Restoring
+		// the read first let a check land between the two, ride through and close the window before the revoke.
+		rig.endGrant("revoked")
+		rig.grants.failOn("SupportGrantLive", nil)
+		_ = wantStreamEnded(t, ended)
+		_, data := wantUnconfirmedRows(t, rig.audit, 1)
+		if data[0]["result"] != "refused" {
+			t.Fatalf("row %v, want refused", data[0])
+		}
+	})
+	t.Run("a grant read that keeps failing ends the stream past the budget", func(t *testing.T) {
+		setSupportWatch(t, 20*time.Millisecond, 2*time.Second)
+		rig := newSupportUIRig(t, "web_apps")
+		rig.srv.sessionBudgets.test, rig.srv.sessionBudgets.retry = ptr(80*time.Millisecond), 10*time.Millisecond
+		ended := rig.openStream("events", rig.helperSession("code"))
+		requireStreamOpen(t, ended)
+		rig.grants.failOn("SupportGrantLive", errors.New("db down"))
+		_ = wantStreamEnded(t, ended)
+		_, data := wantUnconfirmedRows(t, rig.audit, 1)
+		if data[0]["result"] != "ended" {
+			t.Fatalf("row %v, want ended", data[0])
+		}
 	})
 }
 
@@ -572,16 +624,49 @@ func TestSupportUI_EveryHelperRequestRechecksWithNoDebounce(t *testing.T) {
 	})
 }
 
-// check-2 M7: an owner's relayed request is not watched, and neither is any session without a grant: the
-// context comes back as it went in and the grant record is never read.
-func TestSupportUI_OwnersStreamIsNotWatched(t *testing.T) {
+// An owner's relayed request, and any session without a grant, runs under the limit watch alone: the context is a
+// derived one that ends with stop or with its parent, and the grant record is never read.
+func TestSupportUI_OwnersStreamGetsOnlyTheLimitWatch(t *testing.T) {
 	setSupportWatch(t, 20*time.Millisecond, 2*time.Second)
 	rig := newSupportUIRig(t, "web_apps")
-	parent := context.Background()
-	if ctx, stop := rig.srv.supportWatchCtx(parent, uiSession{}); ctx != parent {
-		t.Fatal("a session with no grant got a derived context")
-	} else {
-		stop()
+	counted := &helperRunCountStore{supportGrantedStore: rig.srv.cfg.Store.(*supportGrantedStore)}
+	rig.srv.cfg.Store = counted // the limit watch reads the run on each tick, so its reads show whether it runs
+	parent, cancelParent := context.WithCancel(context.Background())
+	defer cancelParent()
+	ctx, stop := rig.srv.supportWatchCtx(parent, uiSession{})
+	if ctx == parent {
+		t.Fatal("a session with no grant got its parent context, not the limit watch's")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("the limit watch's context is already done: %v", ctx.Err())
+	}
+	stop()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("stop did not cancel the limit watch's context")
+	}
+	time.Sleep(100 * time.Millisecond) // the stopped watch's last read, if one was in flight
+	reads := counted.n.Load()
+	parent2, cancelParent2 := context.WithCancel(context.Background())
+	ctx2, stop2 := rig.srv.supportWatchCtx(parent2, uiSession{})
+	defer stop2()
+	for deadline := time.Now().Add(time.Second); counted.n.Load() == reads; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the limit watch never read the run: it is not running")
+		}
+	}
+	cancelParent2()
+	select {
+	case <-ctx2.Done():
+	case <-time.After(time.Second):
+		t.Fatal("cancelling the parent did not cancel the limit watch's context")
+	}
+	time.Sleep(100 * time.Millisecond) // a read in flight at the cancel
+	reads = counted.n.Load()
+	time.Sleep(100 * time.Millisecond) // five ticks
+	if got := counted.n.Load(); got != reads {
+		t.Fatalf("run reads went from %d to %d after the parent was cancelled: the watch goroutine did not end", reads, got)
 	}
 	owner := rig.session(rig.ticket(rig.run.ID, rig.owner, oidc.RoleUser), "code")
 	ended := rig.openStream("events", owner)
@@ -634,12 +719,12 @@ func TestSupportUI_VMDesktopClosesThroughItsRecheck(t *testing.T) {
 			now := rig.clock.now().Unix()
 			sess := uiSession{Run: rig.run.ID, App: uiDesktopAppName, Principal: supportHelperSub, Role: oidc.RoleUser, Desktop: true,
 				IssuedAt: now, AuthorizedAt: now, SupportGrant: rig.grant.ID}
-			_, code, why := rig.srv.desktopRunCheck(context.Background(), sess)
+			_, code, why, _ := rig.srv.desktopRunCheck(context.Background(), sess)
 			if (tc.name == "the desktop door is not ticked") != (code == desktopCloseNotAuthorized) {
 				t.Fatalf("before the cut: %d %s", code, why)
 			}
 			tc.cut(rig)
-			if _, code, why = rig.srv.desktopRunCheck(context.Background(), sess); code != desktopCloseNotAuthorized {
+			if _, code, why, _ = rig.srv.desktopRunCheck(context.Background(), sess); code != desktopCloseNotAuthorized {
 				t.Fatalf("after the cut: %d %s, want %d", code, why, desktopCloseNotAuthorized)
 			}
 		})

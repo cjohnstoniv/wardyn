@@ -10,7 +10,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/federation"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
@@ -35,25 +37,27 @@ func diskCapped(e types.StorageEnforcement) bool {
 	return e == types.StorageEnforcementFilesystem || e == types.StorageEnforcementEviction
 }
 
-// selfHostedUsage is a self-hosted runner's usage: online is the hub's live view, and what it reports
-// is its last caps event on this replica.
-func (s *Server) selfHostedUsage(row types.Runner, used types.RunnerTally) types.RunnerUsage {
+// selfHostedUsage is a self-hosted runner's usage: online is the holder view, and what it reports is
+// caps (capsOK false for none), its last caps event, read once by the caller from the replica that holds its
+// session. Its disk is capped as the runner's advertised facts say: only while it is online.
+func (s *Server) selfHostedUsage(row types.Runner, used types.RunnerTally, caps runnerwire.Caps, capsOK bool) types.RunnerUsage {
 	online := row.State == types.RunnerClaimed && s.runnerOnline(row.ID)
-	facts, _ := s.runnerFacts(row.ID)
 	var reported *types.RunnerAmounts
-	if caps, _, _ := s.runnerReportedCaps(row.ID); caps != nil {
-		reported = &types.RunnerAmounts{CPUMillis: caps.CPUMillisMax, MemoryMiB: caps.MemoryMiBMax}
+	if capacity, _, _ := reportedCaps(caps, capsOK); capacity != nil {
+		reported = &types.RunnerAmounts{CPUMillis: capacity.CPUMillisMax, MemoryMiB: capacity.MemoryMiBMax}
 	}
-	return runnerpool.Usage(row.Limits, used, online, diskCapped(facts.EphemeralDiskEnforcement), reported)
+	capped := capsOK && online && diskCapped(caps.Support.EphemeralDiskEnforcement)
+	return runnerpool.Usage(row.Limits, used, online, capped, reported)
 }
 
-// remoteUsage is a remote-hosted runner's usage: online is its last health read, and what it reports
-// is what its substrate measures now. A runner this server does not run is offline and reports nothing.
+// remoteUsage is a remote-hosted runner's usage: online is its last health read and this replica's substrate
+// probe, and what it reports is what its substrate measures now. A runner this server does not run is offline and reports nothing.
 func (s *Server) remoteUsage(ctx context.Context, rr types.RemoteRunner, used types.RunnerTally) types.RunnerUsage {
 	if !s.remoteRunnerConfigured(rr.ID) {
 		return runnerpool.Usage(rr.Limits, used, false, false, nil)
 	}
 	facts, online := s.executorFacts(ctx, rr.ID)
+	online = online && s.substrateAnswers(ctx) // a driver that answers from local state is not proof its API server does
 	var reported *types.RunnerAmounts
 	m, why := s.measureRemote(ctx, rr.ID)
 	if m != (types.RunnerAmounts{}) {
@@ -64,6 +68,13 @@ func (s *Server) remoteUsage(ctx context.Context, rr types.RemoteRunner, used ty
 		u.ReportedWhy = why
 	}
 	return u
+}
+
+// substrateAnswers is whether this replica's last probe of its runner's substrate found it usable
+// (substrate_health.go). With no runner configured there is nothing to be down.
+func (s *Server) substrateAnswers(ctx context.Context) bool {
+	state, ok := s.runnerSubstrateState(ctx)
+	return !ok || state == runner.SubstrateOK
 }
 
 // poolCapacity adds up a pool's runners the caller's catalogue row may show: its organization runners (the claimed ones bound

@@ -30,8 +30,11 @@ import (
 
 const (
 	// serviceTokenMaxTTL is the default and the most a service token's lifetime can be; the deployment's
-	// own cap (WARDYN_API_TOKEN_MAX_TTL) applies when it is lower (D5).
+	// own cap (WARDYN_API_TOKEN_MAX_TTL) applies when it is lower, unless WARDYN_SERVICE_TOKEN_MAX_TTL
+	// is set, which then caps the service door's tokens in its place.
 	serviceTokenMaxTTL = 90 * 24 * time.Hour
+	// MaxServiceTokenTTL is serviceTokenMaxTTL for boot, which refuses a WARDYN_SERVICE_TOKEN_MAX_TTL above it.
+	MaxServiceTokenTTL = serviceTokenMaxTTL
 	// serviceDescriptionMaxLen is the description cap, in characters, as the table's check.
 	serviceDescriptionMaxLen = 200
 )
@@ -127,7 +130,10 @@ func (s *Server) handleCreateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	si := types.ServiceIdentity{
 		Name: req.Name, Description: req.Description, Sponsor: req.Sponsor, UserType: userType,
-		CreatedBy: principalFromRequest(r),
+		CreatedBy: principalFromRequest(r), SponsorCap: req.SponsorCap,
+	}
+	if req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
+		return
 	}
 	mode, ok := s.governanceWriteMode(w, r)
 	if !ok {
@@ -145,7 +151,7 @@ func (s *Server) handleCreateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	stateErr := s.withServiceState(r, &created)
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"service_identity.create", created.Principal(), "success",
-		mustJSON(map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType})))
+		mustJSON(map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType, "sponsor_cap": created.SponsorCap})))
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindServiceIdentity, created.Principal(), "success", nil)
 	}
@@ -248,8 +254,69 @@ func (s *Server) handleGetServiceIdentity(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, si)
 }
 
+// sponsorCapNeedsSSO answers 409 needs_sso and reports false when the server has no single sign-on: the cap reads
+// the sponsor's sign-in, so it cannot be turned on without it. It runs before the four-eyes hold, so a held
+// write cannot carry it.
+func (s *Server) sponsorCapNeedsSSO(w http.ResponseWriter) bool {
+	if s.cfg.OIDC != nil {
+		return true
+	}
+	writeErrorReason(w, http.StatusConflict, reasonNeedsSSO, "sponsor_cap needs single sign-on: the cap reads the sponsor's sign-in")
+	return false
+}
+
+// serviceUpdateHeld reports whether a PATCH is a governance write: it changes the sponsor, turns the
+// sponsor cap off or sets a prewrapped image prefix. Only these are held for a second person.
+func serviceUpdateHeld(req updateServiceIdentityRequest) bool {
+	return req.Sponsor != nil || (req.SponsorCap != nil && !*req.SponsorCap) || (req.PrewrappedPrefix != nil && *req.PrewrappedPrefix != "")
+}
+
 // updateServiceIdentityRequest IS the SDK's body (dto_alias_test.go pins it): the fields present change.
 type updateServiceIdentityRequest = client.UpdateServiceIdentityRequest
+
+// serviceUpdateGate applies the four-eyes hold to a PATCH. A PATCH that changes the sponsor or turns the sponsor
+// cap off is a governance write, held whole. A sponsor that names the current one, or a cap-off on an uncapped
+// identity, changes nothing there and is dropped first; the rest applies directly unless it still does one of
+// the two. A PATCH that sets or changes the prewrapped prefix is held the same way. A removal applies directly,
+// unless the same PATCH carries a held write: the PATCH is then held whole, the removal included, as a suspend sent
+// with a sponsor change is. It returns the request left to apply and the write mode, and done when it has answered.
+func (s *Server) serviceUpdateGate(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, req updateServiceIdentityRequest) (updateServiceIdentityRequest, govWriteMode, bool) {
+	mode := govDirect
+	if !serviceUpdateHeld(req) || !envEnabled(envGovernanceSecondHuman) {
+		return req, mode, false
+	}
+	cur, err := ss.GetServiceIdentity(r.Context(), name)
+	if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
+		return req, mode, true
+	}
+	if err != nil {
+		writeServerError(w, r, "read service identity", err)
+		return req, mode, true
+	}
+	if req.Sponsor != nil && cur.Sponsor == *req.Sponsor {
+		req.Sponsor = nil
+	}
+	if req.SponsorCap != nil && !*req.SponsorCap && !cur.SponsorCap {
+		req.SponsorCap = nil
+	}
+	// A prefix named beside a real sponsor move is kept even when it equals the old sponsorship's: it is then a grant
+	// to the new sponsorship (the store binds it to the new sponsor_since), not a no-op.
+	if req.PrewrappedPrefix != nil && req.Sponsor == nil && *req.PrewrappedPrefix == cur.PrewrappedPrefix {
+		req.PrewrappedPrefix = nil
+	}
+	if !serviceUpdateHeld(req) {
+		return req, mode, false
+	}
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return req, mode, true
+	}
+	if mode == govQueue {
+		s.holdServiceIdentityUpdate(w, r, cur, req)
+		return req, mode, true
+	}
+	return req, mode, false
+}
 
 func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Request) {
 	ss, ok := s.serviceStoreOr409(w)
@@ -260,8 +327,8 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if !decodeStrict(w, r, &req) {
 		return
 	}
-	if req.Description == nil && req.Sponsor == nil && req.Suspended == nil {
-		writeErrorReason(w, http.StatusBadRequest, reasonServiceIdentityPatchEmpty, "name at least one of description, sponsor or suspended")
+	if req.Description == nil && req.Sponsor == nil && req.Suspended == nil && req.SponsorCap == nil && req.PrewrappedPrefix == nil {
+		writeErrorReason(w, http.StatusBadRequest, reasonServiceIdentityPatchEmpty, "name at least one of description, sponsor, suspended, sponsor_cap or prewrapped_prefix")
 		return
 	}
 	if req.Description != nil && !serviceDescriptionOK(w, *req.Description) {
@@ -271,37 +338,19 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
 		return
 	}
-	ctx, name := r.Context(), chi.URLParam(r, "name")
-	mode := govDirect
-	if req.Sponsor != nil && envEnabled(envGovernanceSecondHuman) {
-		// A PATCH that changes the sponsor is a governance write, held whole. One that names the current
-		// sponsor changes nothing there, so its sponsor is dropped and the rest applies directly: a
-		// direct write never moves the sponsor while the switch is on.
-		cur, err := ss.GetServiceIdentity(ctx, name)
-		if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
-			return
-		}
-		if err != nil {
-			writeServerError(w, r, "read service identity", err)
-			return
-		}
-		if cur.Sponsor == *req.Sponsor {
-			req.Sponsor = nil
-		} else {
-			var ok bool
-			if mode, ok = s.governanceWriteMode(w, r); !ok {
-				return
-			}
-			if mode == govQueue {
-				s.holdServiceIdentityUpdate(w, r, cur, req)
-				return
-			}
-		}
+	if req.PrewrappedPrefix != nil && *req.PrewrappedPrefix != "" && !servicePrewrappedPrefixOK(*req.PrewrappedPrefix) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentityPrewrappedPrefixInvalid, servicePrewrappedPrefixMsg)
+		return
 	}
-	changed, err := ss.UpdateServiceIdentity(ctx, name, store.ServiceIdentityChange{
-		Description: req.Description, Sponsor: req.Sponsor, Suspended: req.Suspended,
-		By: principalFromRequest(r),
-	})
+	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
+		return
+	}
+	ctx, name := r.Context(), chi.URLParam(r, "name")
+	req, mode, done := s.serviceUpdateGate(w, r, ss, name, req)
+	if done {
+		return
+	}
+	changed, err := ss.UpdateServiceIdentity(ctx, name, serviceIdentityChangeOf(req, principalFromRequest(r)))
 	if writeServiceUpdateError(w, r, err) {
 		return
 	}
@@ -333,14 +382,21 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 }
 
 // serviceUpdateAuditData is service_identity.update's data without the state: the tokens revoked, and
-// what changed.
+// what changed, and how many running prewrapped image checks it ended.
 func serviceUpdateAuditData(changed store.ServiceIdentityChanged) map[string]any {
-	data := map[string]any{"tokens_revoked": changed.TokensRevoked}
+	data := map[string]any{"tokens_revoked": changed.TokensRevoked, "trusts_removed": changed.TrustsRemoved,
+		"checks_ended": changed.ChecksEnded}
+	if changed.After.PrewrappedPrefix != changed.Before.PrewrappedPrefix {
+		data["prewrapped_prefix_from"], data["prewrapped_prefix_to"] = changed.Before.PrewrappedPrefix, changed.After.PrewrappedPrefix
+	}
 	if changed.After.Sponsor != changed.Before.Sponsor {
 		data["sponsor_from"], data["sponsor_to"] = changed.Before.Sponsor, changed.After.Sponsor
 	}
 	if changed.After.Description != changed.Before.Description {
 		data["description_changed"] = true
+	}
+	if changed.After.SponsorCap != changed.Before.SponsorCap {
+		data["sponsor_cap"] = changed.After.SponsorCap
 	}
 	return data
 }
@@ -386,7 +442,8 @@ func (s *Server) handleRetireServiceIdentity(w http.ResponseWriter, r *http.Requ
 		return
 	default:
 		s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "service_identity.retire", retired.After.Principal(), "success",
-			mustJSON(map[string]any{"tokens_revoked": retired.TokensRevoked})))
+			mustJSON(map[string]any{"tokens_revoked": retired.TokensRevoked, "trusts_removed": retired.TrustsRemoved,
+				"checks_ended": retired.ChecksEnded})))
 	}
 	// So do its runs waiting in a pool's queue: a retired identity's run never starts.
 	if _, err := s.cancelQueuedRunsOf(ctx, retired.After.Principal(), queueCancelServiceRetired); err != nil {
@@ -594,17 +651,42 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, created)
 }
 
-// serviceTokenLifetime resolves a service token's lifetime: always an expiry, defaulting to and at most 90
-// days, or the deployment's cap when that is lower (D5). The second result is the lifetime asked for when
-// it was cut down, 0 when it was not.
+// serviceTokenLifetime resolves the lifetime of a token minted at a service identity's door, of either kind:
+// always an expiry, defaulting to and at most serviceTokenLimit. The second result is the lifetime asked for
+// when it was cut down, 0 when it was not.
 func (s *Server) serviceTokenLifetime(w http.ResponseWriter, requested int64) (life, clampedFrom time.Duration, ok bool) {
+	return expiringTokenLifetime(w, requested, s.serviceTokenLimit())
+}
+
+// inboundTokenLifetime resolves a person's inbound token's lifetime: always an expiry, defaulting to and at
+// most 90 days, or the deployment's cap when that is lower. WARDYN_SERVICE_TOKEN_MAX_TTL never reaches it.
+func (s *Server) inboundTokenLifetime(w http.ResponseWriter, requested int64) (life, clampedFrom time.Duration, ok bool) {
+	return expiringTokenLifetime(w, requested, s.personalExpiringLimit())
+}
+
+// serviceTokenLimit is the longest a service identity's token may live: WARDYN_SERVICE_TOKEN_MAX_TTL when it
+// is set, held to 90 days (boot refuses more), and otherwise what personalExpiringLimit allows.
+func (s *Server) serviceTokenLimit() time.Duration {
+	if c := s.cfg.ServiceTokenMaxTTL; c > 0 {
+		return min(c, serviceTokenMaxTTL)
+	}
+	return s.personalExpiringLimit()
+}
+
+// personalExpiringLimit is 90 days, or the deployment's cap when that is lower.
+func (s *Server) personalExpiringLimit() time.Duration {
+	if c := s.cfg.APITokenMaxTTL; c > 0 && c < serviceTokenMaxTTL {
+		return c
+	}
+	return serviceTokenMaxTTL
+}
+
+// expiringTokenLifetime is the requested lifetime against limit: none asked for gets limit, more than limit
+// is cut to it and the ask returned as clampedFrom. A request outside 0..a hundred years is a 400.
+func expiringTokenLifetime(w http.ResponseWriter, requested int64, limit time.Duration) (life, clampedFrom time.Duration, ok bool) {
 	if requested < 0 || requested > apiTokenMaxTTLSeconds {
 		writeErrorReason(w, http.StatusBadRequest, reasonAPITokenTTLInvalid, "ttl_seconds: must be between 0 and a hundred years")
 		return 0, 0, false
-	}
-	limit := serviceTokenMaxTTL
-	if c := s.cfg.APITokenMaxTTL; c > 0 && c < limit {
-		limit = c
 	}
 	life = time.Duration(requested) * time.Second
 	switch {

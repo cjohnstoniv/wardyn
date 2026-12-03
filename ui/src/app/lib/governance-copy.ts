@@ -179,6 +179,9 @@ export const GOVERNANCE = {
   // r16 T2-e: what the two doors also turn off. Said after LIMIT_INTERACTIVE_HINT, and as the hint of the Deny UI apps row.
   LIMIT_INTERACTIVE_INBOUND: "Inbound ports are turned off too, since a port can serve a shell.",
   LIMIT_UI_APPS_HINT: "Also turns off inbound ports.",
+  // #3943: what a limit set later does to a session already open. Said after each row's hint.
+  LIMIT_INTERACTIVE_OPEN: "A desktop, terminal or inbound browser session already open closes within about a minute, and an open desktop sign-in ends. An SSH connection made with an SSH key is not closed: it runs until it disconnects.",
+  LIMIT_UI_APPS_OPEN: "An app window already open closes within about a minute.",
   GRADE_NOTE: "Grades this ceiling as written — advisory, the same meter the policy editor shows.",
   SAVE: "Save profile",
   LIMIT_DRIVE_LABEL: "Deny mounting a user drive",
@@ -279,6 +282,7 @@ export const GOVERNANCE = {
   MATCHED_ALL: "the everyone assignment",
   PREVIEW_RESULT_DEFAULT: "These claims resolve to the deployment ceiling — no assignment matches them.",
   PREVIEW_RESULT_UNKNOWN: "Couldn't resolve this — try again.",
+  PREVIEW_PORTAL_PINS: "This preview checks membership. A portal can choose a different unit for a run.",
   PREVIEW_NOT_SAVED: "Nothing here is saved.",
 
   // ---- §7.4 write refusals and the omission warning ----
@@ -423,7 +427,7 @@ export const CHANGES = {
   TAB_COUNT: (n: number) => `Changes · ${n}`,
   // The tab when the server cut the list (X-Wardyn-Truncated): more wait than the rows it sent.
   TAB_COUNT_CUT: (n: number) => `Changes · ${n}+`,
-  LEAD: "Changes and requests waiting for a second person. A change or request applies only when someone other than its proposer approves it.",
+  LEAD: "Changes and requests waiting for approval. A change applies when it has the approvals its kind needs, never counting its proposer. A request needs one person.",
   // Above the list when the server says it cut it (X-Wardyn-Truncated): the 500 newest the viewer may see.
   TRUNCATED: "Showing the first 500 matching changes.",
   COL_CHANGE: "Change",
@@ -431,6 +435,20 @@ export const CHANGES = {
   COL_BY: "Proposed by",
   COL_PROPOSED: "Proposed",
   COL_EXPIRES: "Expires",
+  COL_APPROVALS: "Approvals",
+  APPROVED: (have: number, required: number) => `${have} of ${required} approved`,
+  // The marks a row carries for the viewer, and the filters that keep the rows with each mark.
+  NEEDS_YOU: "Needs you",
+  WAITING_ON_OTHERS: "Waiting on others",
+  YOU_PROPOSED: "You proposed",
+  YOU_APPROVED: "You approved",
+  // A request, or a change with no minimum in force, has no count: one person decides.
+  ONE_PERSON_DECIDES: "One person decides",
+  FILTER_NEEDS_YOU: "Needs you",
+  FILTER_WAITING: "Waiting on others",
+  // PROPOSED: what an empty "Needs you" or "Waiting on others" filter says.
+  FILTER_EMPTY_NEEDS_YOU: "Nothing needs you right now",
+  FILTER_EMPTY_WAITING: "Nothing is waiting on others",
   // A held organization runner removal reads as a sentence, with who decides it under it.
   ORG_RUNNER_REMOVE: (runner: string, pool: string) => `Remove organization runner ${runner} from ${pool}`,
   SUPER_ADMIN_DECIDES: "A super admin decides this.",
@@ -443,6 +461,9 @@ export const CHANGES = {
     capability_availability: "Capability availability",
     user_type_priority: "User type priority",
     role_mapping: "Role mapping",
+    delegate: "Portal registration",
+    delegate_admission: "Portal admission change",
+    portal_issuer_retire: "Portal issuer retirement",
     key_domain_assignment: "Key domain assignment",
     egress_baseline: "Egress baseline",
     runner_pool_use_policy: "Runner pool use policy",
@@ -462,6 +483,10 @@ export const CHANGES = {
     governance_image_request: "Image",
     governance_unit_admin: "Unit admin",
     approval_rule: "Approval rule",
+    agent_rules: "Agent rules",
+    governance_approval_counts: "Approvals needed",
+    // PROPOSED: the label for a held change to the assistant's settings.
+    assistant_settings: "Assistant settings",
   } as Record<string, string>,
   // By op. An op this console predates shows its raw name.
   OP: {
@@ -472,8 +497,9 @@ export const CHANGES = {
     replace: "Replace",
     set: "Set",
   } as Record<string, string>,
-  EMPTY_TITLE: "Nothing is waiting for a second person",
-  EMPTY_BODY: "A covered governance change applies only when someone other than its proposer approves it. It waits here until then.",
+  // PROPOSED: the empty state's title and body.
+  EMPTY_TITLE: "Nothing is waiting for approval",
+  EMPTY_BODY: "A covered governance change applies when it has the approvals its kind needs, never counting its proposer. It waits here until then.",
   // The empty state's one door: the decided changes are in the audit trail (#2907, owner option B).
   EMPTY_CTA: "Open the audit trail →",
   META: (who: string, when: string, expires: string) => `Proposed by ${who} ${when} · expires ${expires}`,

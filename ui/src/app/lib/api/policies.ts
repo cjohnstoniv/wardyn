@@ -18,7 +18,7 @@ import { asJson, errText, HttpError, unwrapList, wfetch, withLimit } from "./cor
 // assignment — absent, never "". That is what lets the member surfaces follow
 // the absent-row doctrine: no profile ⇒ no chip, no line, no placeholder, and
 // today's screens byte for byte.
-// contexts (the caller's own units; absent for a caller no ceiling binds or no unit places) and
+// contexts (the caller's own units; absent for a caller no ceiling binds, or one the Default unit places who holds no live elevation) and
 // unit_path (the answered unit and those above it, leaf first, names only; security admins only,
 // absent for the Default unit) are the policy tree's.
 export interface DefaultPolicyContext {
@@ -59,9 +59,10 @@ export const policies = {
   },
 
   // POST /api/v1/policies  { name, spec } -> 201 created policy.
-  // The server validates the spec; a 400 surfaces as an HttpError.
-  async createPolicy(name: string, spec: RunPolicySpec): Promise<PolicySaved> {
-    const res = await wfetch("/policies", {
+  // The server validates the spec; a 400 surfaces as an HttpError. restricted: the server restricts the new policy
+  // ("Available to: Only these") before writing it, so it is never available to everyone; its list comes after.
+  async createPolicy(name: string, spec: RunPolicySpec, opts: { restricted?: boolean } = {}): Promise<PolicySaved> {
+    const res = await wfetch(opts.restricted ? "/policies?restricted=true" : "/policies", {
       method: "POST",
       asPerson: true,
       body: JSON.stringify({ name, spec }),

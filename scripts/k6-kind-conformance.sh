@@ -16,7 +16,9 @@
 #     fingerprint, then runnerd dialling the org's hub outbound; it serves two runs namespaces;
 #   - enrols a second, personal runner (a person's token, a second chart release) for the trust
 #     placement case;
-#   - runs TestK6Org (test/k6) against that org and the live runnerd, then scales runnerd down and
+#   - runs TestK6Org and TestK6OrgDrives (test/k6) against that org and the live runnerd (the drives case
+#     keeps a static claim on the runner and runs an older published wardynd beside the org's, see
+#     org_before_migration), then scales runnerd down and
 #     runs TestK6, which drives the same runner identity's Driver in process under runnerd's own
 #     ServiceAccount token, never cluster-admin;
 #   - deletes the cluster, and every image it built, on any exit (trap).
@@ -41,6 +43,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/lib/common.sh"
 # shellcheck source=scripts/lib/image-build.sh disable=SC1091
 source "$ROOT/scripts/lib/image-build.sh"
+# shellcheck source=scripts/lib/kind-org.sh disable=SC1091
+source "$ROOT/scripts/lib/kind-org.sh"
 cd "$ROOT"
 
 [ "${WARDYN_TEST_K8S:-}" = "1" ] || skip_lane "k6-kind-conformance: WARDYN_TEST_K8S=1 not set; skipping"
@@ -54,6 +58,8 @@ for s in $SUITES; do
   case "$s" in org | inproc | workload) ;; *) die "K6_SUITES names '$s', want org, inproc and/or workload" ;; esac
 done
 want() { case " $SUITES " in *" $1 "*) return 0 ;; esac; return 1; }
+# gk_drives_wanted: the org suite runs TestK6OrgDrives (a K6_ORG_RUN that names TestK6Org alone, development only, does not).
+gk_drives_wanted() { want org && case "${K6_ORG_RUN:-drives}" in *rives*) return 0 ;; esac; return 1; }
 CALICO_VERSION="${K6_CALICO_VERSION:-v3.28.0}"
 CLUSTER="wardyn-k6-$$"
 TAG="k6-$$"
@@ -101,6 +107,7 @@ cleanup() {
   local rc=$?
   set +e
   [ -n "${SAMPLER:-}" ] && kill "$SAMPLER" 2>/dev/null
+  [ -z "${GK_OLD_STAGED:-}" ] || gk_cleanup_old || echo "k6: the older wardynd could not be removed on exit" >&2
   if [ "${K6_KEEP:-}" = 1 ]; then
     echo "K6_KEEP=1: kept cluster '${CREATED:-none}', work dir $WORK and the $TAG images; remove them with:"
     echo "  kind delete cluster --name $CLUSTER; docker rmi $RUNNERD_IMAGE $PROXY_IMAGE $WARDYND_IMAGE $PG_IMAGE $AGENT_IMAGE; rm -rf $WORK"
@@ -121,11 +128,6 @@ kind get clusters 2>/dev/null | grep -x "$CLUSTER" >/dev/null && die "a kind clu
 # Installed only after the guard, so a pre-existing cluster of this name is never deleted.
 trap cleanup EXIT
 
-# load_image IMAGE NODE imports a local image into a kind node's containerd directly. kind load
-# cannot detect the snapshotter of newer node images (containerd 2) on older kind releases.
-load_image() {
-  docker save "$1" | docker exec -i "$2" ctr --namespace=k8s.io images import --digests - >/dev/null
-}
 
 mem_check() {
   local avail
@@ -147,37 +149,12 @@ free -m | awk '/^Mem:/{print $3}' >"$WORK/mem.base"
 SAMPLER=$!
 
 mem_check
-log "building images ($TAG)"
-make runnerd-image >"$WORK/build.log" 2>&1 || { tail -40 "$WORK/build.log"; die "make runnerd-image failed"; }
-docker compose -f deploy/compose/docker-compose.yaml --profile build-only build proxy-image >>"$WORK/build.log" 2>&1 \
-  || { tail -40 "$WORK/build.log"; die "proxy image build failed"; }
-docker tag wardyn/wardyn-runnerd:local "$RUNNERD_IMAGE"
-docker tag wardyn/wardyn-proxy:local "$PROXY_IMAGE"
-wardyn_docker_build -f deploy/compose/Dockerfile.wardynd -t "$WARDYND_IMAGE" . || die "wardynd image build failed"
-# The agent and postgres are rebuilt as single-platform local images: kind load cannot import a
-# pulled multi-platform index from Docker Desktop's containerd store (content digest not found).
-mkdir -p "$WORK/agent"
-CGO_ENABLED=0 go build -o "$WORK/agent/wardyn-rec" ./cmd/wardyn-rec || die "building wardyn-rec failed"
-CGO_ENABLED=0 go build -o "$WORK/agent/agentprobe" ./test/k6/agentprobe || die "building agentprobe failed"
-# The org execs a run's task as `agent-run TASK`; the harness's agent-run runs TASK as a shell line,
-# so a case chooses what its agent does (a long sleep keeps the run live).
-# shellcheck disable=SC2016  # $1 is the shim's own argument, expanded when it runs
-printf '#!/bin/sh\n[ "$1" = --idle ] && exec sleep 2147483647\nexec sh -c "$1"\n' >"$WORK/agent/agent-run"
-chmod 0755 "$WORK/agent/agent-run"
-printf 'FROM busybox:1.36\nCOPY wardyn-rec agentprobe agent-run /usr/local/bin/\n' >"$WORK/agent/Dockerfile"
-wardyn_docker_build -t "$AGENT_IMAGE" "$WORK/agent" || die "agent image build failed"
-printf 'FROM postgres:17\n' | wardyn_docker_build -t "$PG_IMAGE" - || die "postgres image build failed"
+build_org_images
 
 docker pull -q "$RUNNER_IMAGE" >/dev/null
 CGO_ENABLED=0 go test -c -tags k8s -o "$WORK/k6.test" ./test/k6/ || die "building test/k6 failed"
 
-log "organisation TLS ($ORG_HOST)"
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=k6 org CA" \
-  -keyout "$WORK/ca.key" -out "$WORK/ca.pem" >/dev/null 2>&1
-openssl req -newkey rsa:2048 -nodes -subj "/CN=$ORG_HOST" -keyout "$WORK/tls.key" -out "$WORK/tls.csr" >/dev/null 2>&1
-printf 'subjectAltName=DNS:%s\n' "$ORG_HOST" >"$WORK/san.ext"
-openssl x509 -req -in "$WORK/tls.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial -days 1 \
-  -extfile "$WORK/san.ext" -out "$WORK/tls.crt" >/dev/null 2>&1
+mint_org_tls
 if want workload; then
   # Dex serves its issuer over TLS from the same CA: wardynd refuses a plain http:// issuer while it
   # serves TLS itself. The OIDC client secret is minted per run and reaches Dex and wardynd only through
@@ -232,6 +209,10 @@ env:
 extraVolumes: [{name: org-tls, secret: {secretName: org-tls}}]
 extraVolumeMounts: [{name: org-tls, mountPath: /etc/wardyn/org-tls, readOnly: true}]
 EOF
+
+# The older wardynd that TestK6OrgDrives runs across the org's migration holds the database's single-instance lock, so the org's
+# own wardynd runs in high-availability mode (it takes no lock), on the one replica its chart allows.
+if gk_drives_wanted; then printf 'ha:\n  enabled: true\n' >>"$WORK/org-values.yaml"; fi
 
 # The workload suite's people sign in through Dex (a binding is made by a signed-in person, never an API
 # token), so the org gets OIDC on top of its admin token, trusting the CA above for Dex's TLS. Dex reuses
@@ -357,34 +338,15 @@ egress:
           port: 8080
 EOF
 
+# The org suite keeps a drive on the runner (TestK6OrgDrives): its chart release mounts drives, as
+# drives.enabled sets it.
+if want org; then printf 'drives:\n  enabled: true\n' >>"$WORK/values.yaml"; fi
+
 SUMMARY="$WORK/summary.tsv"
 : >"$SUMMARY"
 rc=0
 case_line() { printf '%s\t%s\t%s\t%s\n' "$VERSION" "$1" "$2" "$3" >>"$SUMMARY"; }
 
-# api TOKEN METHOD PATH [BODY]: the org's answer lands in $WORK/resp.json; the status is printed.
-# The call runs on the control-plane node: the kind network need not be routable from this host.
-api() {
-  local args=(-sS --max-time 20 --cacert /k6-org-ca.pem --resolve "$ORG_HOST:$ORG_PORT:$CP_IP"
-    -o /k6-resp.json -w '%{http_code}' -X "$2" "https://$ORG_HOST:$ORG_PORT$3" -H "Authorization: Bearer $1")
-  [ -n "${4:-}" ] && args+=(-H "Content-Type: application/json" -d "$4")
-  docker exec "$CLUSTER-control-plane" curl "${args[@]}" || echo 000
-  docker exec "$CLUSTER-control-plane" cat /k6-resp.json >"$WORK/resp.json" 2>/dev/null || : >"$WORK/resp.json"
-}
-
-# patch_https_probes DEPLOYMENT NS: the org serves its runner URL over TLS on the probed port.
-# The deployment controller can update the object between the get and the replace (a Conflict),
-# so the read-modify-replace is retried on a fresh read.
-patch_https_probes() {
-  local i
-  for i in 1 2 3 4 5; do
-    kubectl -n "$2" get deployment "$1" -o json | jq '.spec.template.spec.containers[0] |=
-      ((.livenessProbe.httpGet.scheme, .readinessProbe.httpGet.scheme, .startupProbe.httpGet.scheme) = "HTTPS")' |
-      kubectl replace -f - >/dev/null && return 0
-    sleep "$i"
-  done
-  return 1
-}
 
 # deploy_dex stands up the workload suite's Dex in $ORG_NS and waits until it serves, so wardynd's OIDC
 # discovery at boot meets a ready issuer; it leaves Dex's node port in DEX_PORT. The control plane pulls
@@ -401,98 +363,218 @@ deploy_dex() {
   DEX_PORT="$(kubectl -n "$ORG_NS" get svc k6-dex -o jsonpath='{.spec.ports[0].nodePort}')"
 }
 
-# deploy_org stands up postgres and wardynd in $ORG_NS and seeds the security operator's token.
-deploy_org() {
-  local node_cidr
-  node_cidr="$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -v ':' | grep -v '^$' | head -1)"
-  kubectl create namespace "$ORG_NS" >/dev/null
-  kubectl create namespace "$ORG_RUNS_NS" >/dev/null
-  kubectl -n "$ORG_NS" apply -f - >/dev/null <<EOF
+
+# gk_old_release FLOOR prints the newest wardynd release published below FLOOR (a MAJOR.MINOR.PATCH with an
+# optional -rc.N, which sorts before the release itself), read anonymously from the registry's tag list. A
+# release below the floor has no drive_runner_places table and reads no place.
+gk_old_release() {
+  local floor=$1 token url link tags="" i
+  token="$(curl -fsS --max-time 30 "https://ghcr.io/token?scope=repository:cjohnstoniv/wardynd:pull&service=ghcr.io" | jq -r '.token // empty')" || return 1
+  [ -n "$token" ] || return 1
+  url="https://ghcr.io/v2/cjohnstoniv/wardynd/tags/list?n=1000"
+  for i in $(seq 1 50); do
+    curl -fsS --max-time 30 -D "$WORK/gk-tags.hdr" -o "$WORK/gk-tags.json" -H "Authorization: Bearer $token" "$url" || return 1
+    tags+="$(jq -r '.tags[]?' "$WORK/gk-tags.json")"$'\n'
+    link="$(tr -d '\r' <"$WORK/gk-tags.hdr" | sed -n 's/^[Ll]ink: <\([^>]*\)>; *rel="next".*/\1/p' | head -1)"
+    case "$link" in
+      "") break ;;
+      /*) url="https://ghcr.io$link" ;;
+      *) url="$link" ;;
+    esac
+  done
+  printf '%s' "$tags" | jq -Rrs --arg floor "$floor" '
+    def gkkey: capture("^(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)(?:-rc\\.(?<r>[0-9]+))?$")
+      | [(.a | tonumber), (.b | tonumber), (.c | tonumber), (if .r then (.r | tonumber) else 1000000 end)];
+    ($floor | gkkey) as $f
+    | [split("\n")[] | select(length > 0) | . as $t | gkkey as $k | select($k < $f) | {t: $t, k: $k}]
+    | (max_by(.k) | .t) // empty'
+}
+
+# gk_old_names are the older wardynd's objects, fixed so a cleanup knows them before anything is created: a Deployment and a
+# ClusterIP Service in the org's namespace, and the Secret holding the admin token it serves with.
+GK_OLD=k6-old-wardynd
+GK_OLD_AUTH=k6-old-wardynd-auth
+GK_OLD_STAGED=""
+
+# gk_cleanup_old removes the older wardynd and proves it gone: no Deployment, Service, Secret or pod of its name is left,
+# so no older sweeper survives into later cases. Every error is printed. It returns 1 when anything is left or a command failed.
+gk_cleanup_old() {
+  local bad=0 out left i
+  out="$(kubectl --kubeconfig "$WORK/admin.kc" -n "$ORG_NS" delete "deployment/$GK_OLD" "service/$GK_OLD" "secret/$GK_OLD_AUTH" \
+    --ignore-not-found --wait=true --timeout=120s 2>&1)" || { echo "k6: deleting the older wardynd: $out" >&2; bad=1; }
+  left="x"
+  for i in $(seq 1 30); do
+    left="$(kubectl --kubeconfig "$WORK/admin.kc" -n "$ORG_NS" get "deployment/$GK_OLD" "service/$GK_OLD" "secret/$GK_OLD_AUTH" -o name --ignore-not-found 2>&1)" || true
+    left+="$(kubectl --kubeconfig "$WORK/admin.kc" -n "$ORG_NS" get pods -l "app=$GK_OLD" -o name 2>&1)" || true
+    [ -z "$left" ] && break
+    sleep 2
+  done
+  if [ -n "$left" ]; then echo "k6: the older wardynd is not gone: $left" >&2; bad=1; fi
+  [ "$bad" = 0 ] && GK_OLD_STAGED=""
+  return "$bad"
+}
+
+# gk_stage_old_first starts the older wardynd on the org's database before the org's own wardynd first migrates it: the newest
+# published release below the floor of internal/api/drive_place_fence.go, serving the pre-0453 schema it migrated itself. It
+# records the ready pod's UID and restart count and that 0453 is absent, which the case compares after the org's wardynd has
+# migrated the database. It is built by hand (a runner of none, a ClusterIP Service, no NodePort): the org's chart is not
+# installed yet. Break-glass is not set; only the case's later restart sets it.
+gk_stage_old_first() {
+  local floor img pod mig
+  floor="$(sed -n 's/^const drivePlaceFloor = "\(.*\)"$/\1/p' internal/api/drive_place_fence.go)"
+  [ -n "$floor" ] || { GK_OLD_ERR="drivePlaceFloor is not in internal/api/drive_place_fence.go"; return 1; }
+  GK_OLD_VER="$(gk_old_release "$floor")" || GK_OLD_VER=""
+  [ -n "$GK_OLD_VER" ] || { GK_OLD_ERR="no published wardynd release below $floor could be listed from ghcr.io anonymously"; return 1; }
+  img="ghcr.io/cjohnstoniv/wardynd:$GK_OLD_VER"
+  if ! docker exec "$CLUSTER-control-plane" crictl pull "$img" >"$WORK/gk-pull.log" 2>&1; then
+    tail -5 "$WORK/gk-pull.log" >&2
+    GK_OLD_ERR="the kind node could not pull $img anonymously"
+    return 1
+  fi
+  GK_OLD_STAGED=1
+  kubectl -n "$ORG_NS" create secret generic "$GK_OLD_AUTH" --from-literal=admin-token="$ADMIN_TOKEN" >/dev/null \
+    || { GK_OLD_ERR="creating the older wardynd's Secret failed"; return 1; }
+  kubectl apply -f - >/dev/null <<OLD || { GK_OLD_ERR="applying the older wardynd failed"; return 1; }
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: postgres}
+metadata: {name: $GK_OLD, namespace: $ORG_NS}
 spec:
-  selector: {matchLabels: {app: postgres}}
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: $GK_OLD}}
   template:
-    metadata: {labels: {app: postgres}}
+    metadata: {labels: {app: $GK_OLD}}
     spec:
       ${CP_PLACE//$'\n'/$'\n'      }
       containers:
-        - name: postgres
-          image: $PG_IMAGE
+        - name: wardynd
+          image: $img
           imagePullPolicy: IfNotPresent
+          args: ["-listen=:8080"]
           env:
-            - {name: POSTGRES_USER, value: wardyn}
-            - {name: POSTGRES_PASSWORD, value: wardyn}
-            - {name: POSTGRES_DB, value: wardyn}
-          ports: [{containerPort: 5432}]
+            - {name: WARDYN_PG_DSN, valueFrom: {secretKeyRef: {name: wardyn-postgres-dsn, key: dsn}}}
+            - {name: WARDYN_AGE_KEY, valueFrom: {secretKeyRef: {name: wardyn-postgres-dsn, key: age-key}}}
+            - {name: WARDYN_ADMIN_TOKEN, valueFrom: {secretKeyRef: {name: $GK_OLD_AUTH, key: admin-token}}}
+            - {name: WARDYN_TLS_CERT, value: /etc/wardyn/org-tls/tls.crt}
+            - {name: WARDYN_TLS_KEY, value: /etc/wardyn/org-tls/tls.key}
+            - {name: WARDYN_RECORDING_STORE, value: "off"}
+            - {name: WARDYN_AUDIT_SPOOL, value: /tmp/audit-spool.jsonl}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTPS}, periodSeconds: 3}
+          volumeMounts:
+            - {name: org-tls, mountPath: /etc/wardyn/org-tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: org-tls, secret: {secretName: org-tls}}
+        - {name: tmp, emptyDir: {}}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: postgres}
+metadata: {name: $GK_OLD, namespace: $ORG_NS}
 spec:
-  selector: {app: postgres}
-  ports: [{port: 5432}]
-EOF
-  kubectl -n "$ORG_NS" create secret generic wardyn-postgres-dsn \
-    --from-literal=dsn="postgres://wardyn:wardyn@postgres:5432/wardyn?sslmode=disable" --from-literal=age-key="$AGE_KEY" >/dev/null
-  kubectl -n "$ORG_NS" create secret tls org-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" >/dev/null
-  kubectl -n "$ORG_NS" rollout status deployment/postgres --timeout=180s >/dev/null
-  if want workload; then deploy_dex || return 1; fi
-  sed "s#NODE_CIDR#$node_cidr#" "$WORK/org-values.yaml" >"$WORK/org-values-$VERSION.yaml"
-  helm install "$ORG_RELEASE" deploy/helm/wardyn -n "$ORG_NS" -f "$WORK/org-values-$VERSION.yaml" "${ORG_OIDC[@]}" >/dev/null
-  patch_https_probes "$ORG_FULL" "$ORG_NS"
-  if ! kubectl -n "$ORG_NS" rollout status "deployment/$ORG_FULL" --timeout=300s >/dev/null; then
-    kubectl -n "$ORG_NS" describe pods -l app.kubernetes.io/name=wardyn | tail -30 || true
-    kubectl -n "$ORG_NS" logs "deployment/$ORG_FULL" --tail=60 || true
+  type: ClusterIP
+  selector: {app: $GK_OLD}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+OLD
+  if ! kubectl -n "$ORG_NS" rollout status "deployment/$GK_OLD" --timeout=240s >/dev/null; then
+    kubectl -n "$ORG_NS" describe pods -l "app=$GK_OLD" | tail -30 || true
+    kubectl -n "$ORG_NS" logs "deployment/$GK_OLD" --tail=40 || true
+    GK_OLD_ERR="the older wardynd $GK_OLD_VER did not become ready on the pre-migration database"
     return 1
   fi
-  ORG_PORT="$(kubectl -n "$ORG_NS" get svc "$ORG_FULL" -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}')"
-  # The security operator is a person with an api token, which the org's runner doors read as a
-  # signed-in human (the same seeding scripts/runner-laptop-walk.sh does for its member).
+  pod="$(kubectl -n "$ORG_NS" get pods -l "app=$GK_OLD" -o json | jq -c '[.items[] | select(.status.phase == "Running")] | if length == 1 then .[0] | {uid: .metadata.uid, restarts: ([.status.containerStatuses[].restartCount] | add)} else empty end')" \
+    || pod=""
+  GK_OLD_UID="$(jq -r '.uid // empty' <<<"$pod")"
+  GK_OLD_RESTARTS="$(jq -r '.restarts // empty' <<<"$pod")"
+  [ -n "$GK_OLD_UID" ] && [ -n "$GK_OLD_RESTARTS" ] || { GK_OLD_ERR="the older wardynd has not exactly one running pod"; return 1; }
+  # It booted on this database: it applied its own migrations, and 0453 is not among them.
+  mig="$(kubectl -n "$ORG_NS" exec deploy/postgres -- psql -U wardyn -d wardyn -qtAc \
+    "SELECT count(*) FILTER (WHERE filename = '0453_drive_runner_places.sql') || ' ' || count(*) FROM schema_migrations")" \
+    || { GK_OLD_ERR="reading schema_migrations before the org's wardynd started failed"; return 1; }
+  case "$mig" in
+    "0 "[1-9]*) ;;
+    *) GK_OLD_ERR="before the org's wardynd started, schema_migrations has '$mig' (0453 count, rows): the older release did not migrate it, or 0453 is already there"; return 1 ;;
+  esac
+  GK_OLD_MIG_BEFORE=absent
+  return 0
+}
+
+# org_before_migration is the hook deploy_org (scripts/lib/kind-org.sh) calls once postgres is up and before the org's wardynd
+# first starts. Here it stages the older wardynd, or records why it could not; a failure removes what was created.
+org_before_migration() {
+  GK_OLD_ERR="" GK_OLD_VER="" GK_OLD_UID="" GK_OLD_RESTARTS="" GK_OLD_MIG_BEFORE=""
+  gk_drives_wanted || return 0
+  if ! gk_stage_old_first; then
+    [ -n "$GK_OLD_ERR" ] || GK_OLD_ERR="staging the older wardynd failed"
+    [ -z "$GK_OLD_STAGED" ] || gk_cleanup_old || GK_OLD_ERR="$GK_OLD_ERR; and removing it failed"
+  fi
+  return 0
+}
+
+# gk_stage_drives readies TestK6OrgDrives: the org keeps one administrator drive on a static claim, allocated to an ordinary
+# member (an api token of role user, minted here for the run), and the claim is seeded in the runs namespace under the name
+# POST /drives/preview prints. The seed file is the one the member's run reads. A step that fails sets GK_DRIVE_ERR, which
+# the case reports.
+gk_stage_drives() {
+  local code claim seed pv
+  GK_MEMBER_TOKEN="wdn_$(openssl rand -hex 32)"
   kubectl -n "$ORG_NS" exec deploy/postgres -- psql -U wardyn -d wardyn -qtAc "INSERT INTO api_tokens
     (id, principal, email, role, user_type, groups, groups_truncated, name, token_sha256) VALUES (gen_random_uuid(),
-    'k6-security', 'k6-security@k6.wardyn.invalid', 'admin', 'standard', '[]', false, 'k6 security operator',
-    '$(printf '%s' "$SEC_TOKEN" | sha256sum | cut -d' ' -f1)')" >/dev/null
+    'k6-member', 'k6-member@k6.wardyn.invalid', 'user', 'standard', '[]', false, 'k6 member',
+    '$(printf '%s' "$GK_MEMBER_TOKEN" | sha256sum | cut -d' ' -f1)')" >/dev/null \
+    || { GK_DRIVE_ERR="minting the member's token failed"; return 0; }
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives '{"name":"k6-kept","backend":"k8s_pvc_static","home_template":"hash"}')"
+  [ "$code" = 201 ] || { GK_DRIVE_ERR="creating the drive answered $code $(head -c 300 "$WORK/resp.json")"; return 0; }
+  GK_DRIVE_ID="$(jq -r '.id // empty' "$WORK/resp.json")"
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/grants "{\"subject_type\":\"user\",\"subject\":\"k6-member\",\"drive_id\":\"$GK_DRIVE_ID\"}")"
+  case "$code" in 200 | 201) ;; *) GK_DRIVE_ERR="allocating the drive answered $code $(head -c 300 "$WORK/resp.json")"; return 0 ;; esac
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/preview '{"user_subjects":["k6-member","k6-member@k6.wardyn.invalid"]}')"
+  claim="$(jq -r '.object_name // empty' "$WORK/resp.json")"
+  { [ "$code" = 200 ] && [ -n "$claim" ]; } || { GK_DRIVE_ERR="the drive preview answered $code $(head -c 300 "$WORK/resp.json")"; return 0; }
+  seed="seeded-by-k6-$(openssl rand -hex 4)"
+  pv="k6-orgdrive-$(openssl rand -hex 4)"
+  docker exec "$PIN" sh -c "mkdir -p /var/k6-orgdrive && echo '$seed' >/var/k6-orgdrive/seed.txt && chmod -R a+rX /var/k6-orgdrive" \
+    || { GK_DRIVE_ERR="seeding /var/k6-orgdrive on $PIN failed"; return 0; }
+  kubectl apply -f - >/dev/null <<DRIVE || { GK_DRIVE_ERR="seeding the claim $claim failed"; return 0; }
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: $pv}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: k6-static
+  hostPath: {path: /var/k6-orgdrive, type: Directory}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [$PIN]}]
+  claimRef: {namespace: $RUNS_NS, name: $claim}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $claim, namespace: $RUNS_NS}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: k6-static
+  volumeName: $pv
+  resources: {requests: {storage: 1Gi}}
+DRIVE
+  printf 'K6_ORGDRIVE_ID=%s\nK6_ORGDRIVE_CLAIM=%s\nK6_ORGDRIVE_SEED=%s\nK6_ORGDRIVE_SEED_FILE=seed.txt\nK6_ORG_MEMBER_TOKEN=%s\n' \
+    "$GK_DRIVE_ID" "$claim" "$seed" "$GK_MEMBER_TOKEN" >>"$WORK/env-$VERSION.list"
 }
 
-# install_runnerd RELEASE OWN_NS RUNS_NS TOKEN [EXTRA_RUNS_NS] installs the runnerd chart registering with
-# TOKEN (placing runs in EXTRA_RUNS_NS too when given), waits for its boot checks, and leaves the
-# deployment's name in INSTALLED; it fails when runnerd never boots.
-install_runnerd() {
-  local release=$1 own=$2 runs=$3 token=$4 extra=${5:-} ns
-  local extra_set=()
-  kubectl create namespace "$own" >/dev/null
-  for ns in "$runs" ${extra:+"$extra"}; do
-    kubectl create namespace "$ns" >/dev/null
-    kubectl label namespace "$ns" pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest >/dev/null
-  done
-  [ -z "$extra" ] || extra_set=(--set "extraRunsNamespaces[0]=$extra")
-  # The workload suite's two namespaces, watched by the org runner only: one the case binds, one never bound.
-  if [ "$release" = "$RELEASE" ] && want workload; then
-    kubectl create namespace "$WL_NS" >/dev/null
-    kubectl create namespace "$WL_FREE_NS" >/dev/null
-    extra_set+=(--set "workloads.namespaces={$WL_NS,$WL_FREE_NS}")
+# gk_stage stages the drive and hands both stagings' errors to the cases through the env file (one line each).
+gk_stage() {
+  GK_DRIVE_ERR=""
+  gk_stage_drives
+  if [ -z "${GK_OLD_ERR:-}" ] && [ -n "${GK_OLD_UID:-}" ]; then
+    printf 'K6_OLD_VERSION=%s\nK6_OLD_DEPLOY=%s\nK6_OLD_POD_UID=%s\nK6_OLD_RESTARTS=%s\nK6_OLD_MIG_BEFORE=%s\n' \
+      "$GK_OLD_VER" "$GK_OLD" "$GK_OLD_UID" "$GK_OLD_RESTARTS" "$GK_OLD_MIG_BEFORE" >>"$WORK/env-$VERSION.list"
   fi
-  kubectl -n "$own" create configmap k6-org-ca --from-file=ca.pem="$WORK/ca.pem" >/dev/null
-  kubectl -n "$own" create secret generic k6-registration --from-literal=token="$token" >/dev/null
-  sed -e "s/arch: ARCH/arch: $ARCH/" -e "s/^runsNamespace: .*/runsNamespace: $runs/" \
-    "$WORK/values.yaml" >"$WORK/values-$release-$VERSION.yaml"
-  helm install "$release" deploy/helm/wardyn-runnerd -n "$own" -f "$WORK/values-$release-$VERSION.yaml" "${extra_set[@]}" >/dev/null
-  INSTALLED="$(kubectl -n "$own" get deploy -l "app.kubernetes.io/instance=$release" -o jsonpath='{.items[0].metadata.name}')"
-  if kubectl -n "$own" rollout status "deployment/$INSTALLED" --timeout=300s >/dev/null &&
-     timeout 300 bash -c "until kubectl -n $own logs deployment/$INSTALLED -c runnerd 2>/dev/null | grep 'k8s runner ready to connect' >/dev/null; do sleep 3; done"; then
-    return 0
-  fi
-  kubectl -n "$own" describe pods -l "app.kubernetes.io/instance=$release" | tail -40 || true
-  kubectl -n "$own" logs "deployment/$INSTALLED" --all-containers --tail=60 || true
-  return 1
+  printf 'K6_ORGDRIVE_ERR=%s\nK6_OLD_ERR=%s\n' "$(tr -d '\n' <<<"$GK_DRIVE_ERR")" "$(tr -d '\n' <<<"${GK_OLD_ERR:-}")" >>"$WORK/env-$VERSION.list"
 }
 
-# fingerprint OWN_NS DEPLOYMENT is the key fingerprint runnerd printed at registration.
-fingerprint() {
-  kubectl -n "$1" logs "deployment/$2" -c register 2>/dev/null | sed -n 's/.*key fingerprint \([^ ]*\).*/\1/p' | head -1
-}
 
 for image in $NODE_IMAGES; do
   VERSION="${image##*:}"
@@ -507,29 +589,7 @@ for image in $NODE_IMAGES; do
     continue
   fi
   CREATED="$CLUSTER"
-  export KUBECONFIG="$WORK/admin.kc"
-  kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" >/dev/null
-  kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s >/dev/null
-  kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=300s >/dev/null
-  kubectl wait --for=condition=Ready nodes --all --timeout=180s >/dev/null
-  # Cluster DNS on the control plane too: a case that stops a worker's kubelet must not take away the
-  # organisation's only way to resolve postgres.
-  kubectl -n kube-system patch deployment coredns --type merge -p \
-    '{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""}}}}}' >/dev/null
-  kubectl -n kube-system rollout status deployment/coredns --timeout=180s >/dev/null
-  for node in $(kind get nodes --name "$CLUSTER"); do
-    for img in "$RUNNERD_IMAGE" "$PROXY_IMAGE" "$AGENT_IMAGE"; do
-      load_image "$img" "$node"
-    done
-  done
-  for img in "$WARDYND_IMAGE" "$PG_IMAGE"; do
-    load_image "$img" "$CLUSTER-control-plane"
-  done
-  ARCH="$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')"
-  CP_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$CLUSTER-control-plane")"
-  docker cp "$WORK/ca.pem" "$CLUSTER-control-plane:/k6-org-ca.pem" >/dev/null
-  PIN="$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | sort | head -1)"
-  kubectl label node "$PIN" "$SCHED_LABEL=on" --overwrite >/dev/null
+  prepare_org_cluster
 
   log "[$VERSION] the organisation (wardynd and postgres:17)"
   if ! deploy_org; then
@@ -540,10 +600,7 @@ for image in $NODE_IMAGES; do
     CREATED=""
     continue
   fi
-  code="$(api "$ADMIN_TOKEN" PUT /api/v1/runners/settings '{"enabled":true}')"
-  [ "$code" = 200 ] || die "turning runners on answered $code: $(cat "$WORK/resp.json")"
-  code="$(api "$SEC_TOKEN" POST /api/v1/runners/org-tokens '{"name":"k6 kind conformance"}')"
-  [ "$code" = 201 ] || die "minting the org runner token answered $code: $(cat "$WORK/resp.json")"
+  org_runner_token
 
   log "[$VERSION] the runnerd chart, registering with the org's token"
   boot=PASS
@@ -551,26 +608,23 @@ for image in $NODE_IMAGES; do
   DEPLOY="$INSTALLED"
   case_line in-cluster-runnerd-boot "$boot" "chart Role in two runs namespaces; SSAR, foreign objects, the canary in each, kubelet floor, relay listen and the relay source probe on Calico (log: k8s runner ready to connect)"
 
-  # The claim: the security operator confirms the fingerprint runnerd printed at registration.
-  FP="$(fingerprint "$OWN_NS" "$DEPLOY")"
-  api "$SEC_TOKEN" GET /api/v1/runners >/dev/null
-  RUNNER_ID="$(jq -r '[.[] | select(.owner_kind == "org")][0].id // empty' "$WORK/resp.json")"
-  hub=FAIL
-  detail="runnerd printed fingerprint '${FP}', the org lists org runner '${RUNNER_ID}'"
-  if [ -n "$FP" ] && [ -n "$RUNNER_ID" ]; then
-    code="$(api "$SEC_TOKEN" POST "/api/v1/runners/$RUNNER_ID/claim-org" "{\"fingerprint\":\"$FP\"}")"
-    detail="claim-org answered $code $(jq -c '{state, reason, error}' "$WORK/resp.json" 2>/dev/null)"
-    if [ "$code" = 200 ]; then
-      for _ in $(seq 1 60); do
-        api "$SEC_TOKEN" GET "/api/v1/runners/$RUNNER_ID" >/dev/null
-        if jq -e '.online == true' "$WORK/resp.json" >/dev/null; then hub=PASS; break; fi
-        sleep 3
-      done
-      detail="minted by the org, registered by the chart, claimed by fingerprint; $(jq -c '{state, online, trust_class, owner_kind}' "$WORK/resp.json")"
-    fi
-  fi
+  claim_org_runner
   [ "$hub" = PASS ] || { rc=1; kubectl -n "$OWN_NS" logs "deployment/$DEPLOY" -c runnerd --tail=30 || true; }
   case_line org-hub-session "$hub" "$detail"
+
+  # #4065: under the charts' own Roles, both binaries' pod waits ring on a pod watch. The Info line is
+  # logged at boot for each runs namespace; the Forbidden fallback's Warn line must never appear.
+  if [ "$hub" = PASS ]; then
+    pw=PASS
+    org_log="$(kubectl -n "$ORG_NS" logs "deployment/$ORG_FULL" --all-containers 2>/dev/null || true)"
+    rd_log="$(kubectl -n "$OWN_NS" logs "deployment/$DEPLOY" -c runnerd 2>/dev/null || true)"
+    for l in "$org_log" "$rd_log"; do
+      grep -q 'pod waits ring on a pod watch' <<<"$l" || pw=FAIL
+      if grep -q 'grants no watch on pods' <<<"$l"; then pw=FAIL; fi
+    done
+    [ "$pw" = PASS ] || rc=1
+    case_line pod-watch-under-chart-rbac "$pw" "wardynd and runnerd log 'pod waits ring on a pod watch' and never 'grants no watch on pods' (#4065)"
+  fi
 
   # A person's own runner (trust class personal) for the walk's refusal: the same security operator,
   # signed in as themself, self-mints a token, registers a second chart release with it, claims it by
@@ -670,8 +724,33 @@ EOF
     if [ -n "${K6_KEEP_LOGS:-}" ]; then cp "$WORK/test-$1-$VERSION.log" "$K6_KEEP_LOGS/" || true; fi
   }
   if want org && [ "$hub" = PASS ]; then
-    log "[$VERSION] org cases (TestK6Org, against the org and the live runnerd)"
-    suite org "${K6_ORG_RUN:-^TestK6Org\$}"
+    if gk_drives_wanted; then gk_stage; fi
+    if [ -n "${K6_ORG_RUN:-}" ]; then
+      log "[$VERSION] org cases (K6_ORG_RUN ${K6_ORG_RUN})"
+      suite org "$K6_ORG_RUN"
+      if [ -n "$GK_OLD_STAGED" ] && ! gk_cleanup_old; then case_line drives-old-wardynd-cleanup FAIL "the older wardynd could not be removed (see the output above)"; rc=1; fi
+    else
+      # Two invocations, so neither depends on the other's order: the drives case ends with the older wardynd gone and the
+      # org's pool free, and TestK6Org then runs, ending with the runner revoked.
+      log "[$VERSION] drive cases (TestK6OrgDrives, against the org and the live runnerd)"
+      suite org-drives '^TestK6OrgDrives$'
+      # A drive suite that skipped or never ran emits no rows, and its PASS would still read green: every row must be there and PASS.
+      if gk_drives_wanted; then
+        for c in drives-old-wardynd-fence drives-place-kept drives-member-run-reads-claim-read-only drives-place-unserved-namespace-refused drives-switch-off-refuses-run drives-runner-drives-off-refuses-place; do
+          if ! awk -F'\t' -v v="$VERSION" -v c="$c" '$1==v && $2==c && $3=="PASS"{f=1} END{exit !f}' "$SUMMARY"; then
+            case_line "$c" FAIL "no PASS row for this case: the drive suite did not pass it (failed, skipped or not invoked)"
+            rc=1
+          fi
+        done
+      fi
+      if [ -n "$GK_OLD_STAGED" ] && ! gk_cleanup_old; then
+        case_line drives-old-wardynd-cleanup FAIL "the older wardynd is still there or could not be removed (see the output above); TestK6Org did not run"
+        rc=1
+      else
+        log "[$VERSION] org cases (TestK6Org, against the org and the live runnerd)"
+        suite org '^TestK6Org$'
+      fi
+    fi
   fi
   if want workload && [ "$hub" = PASS ]; then
     log "[$VERSION] workload case (TestK6Workload, Dex sign-ins against the org and the live runnerd)"
@@ -706,6 +785,51 @@ POOL
   if want inproc && [ "${K6_SKIP_INPROC:-}" != 1 ]; then
     log "[$VERSION] in-process cases (TestK6, under runnerd's token)"
     suite inproc '^TestK6$'
+    # Drives kept on this runner: upgrade runnerd's release with drives.enabled (its Role gains persistentvolumeclaims
+    # get), still at 0 replicas, then seed a static volume on the pin worker and a read-only claim in the runs
+    # namespace, named as a portal's claim is (wardyn-portal-<32 hex>-p-<20 hex>). TestK6Drives drives the Driver
+    # in process under the same token, as TestK6 does. It rides this leg, so it adds no nightly leg.
+    log "[$VERSION] drive cases (TestK6Drives, drives.enabled on)"
+    if helm upgrade "$RELEASE" deploy/helm/wardyn-runnerd -n "$OWN_NS" --reuse-values --set drives.enabled=true >/dev/null; then
+      # The upgrade may bring runnerd back: hold it at 0 and wait, as above.
+      kubectl -n "$OWN_NS" scale "deployment/$DEPLOY" --replicas=0 >/dev/null
+      kubectl -n "$OWN_NS" wait --for=delete pod -l "app.kubernetes.io/instance=$RELEASE" --timeout=120s >/dev/null 2>&1 || true
+      DRIVE_CLAIM="wardyn-portal-$(openssl rand -hex 16)-p-$(openssl rand -hex 10)"
+      DRIVE_PV="k6-drive-$(openssl rand -hex 4)"
+      DRIVE_SEED="seeded-by-k6-$(openssl rand -hex 4)"
+      docker exec "$PIN" sh -c "mkdir -p /var/k6-drive && echo '$DRIVE_SEED' >/var/k6-drive/seed.txt && chmod -R a+rX /var/k6-drive"
+      kubectl apply -f - >/dev/null <<DRIVE
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: $DRIVE_PV}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: k6-static
+  hostPath: {path: /var/k6-drive, type: Directory}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [$PIN]}]
+  claimRef: {namespace: $RUNS_NS, name: $DRIVE_CLAIM}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $DRIVE_CLAIM, namespace: $RUNS_NS}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: k6-static
+  volumeName: $DRIVE_PV
+  resources: {requests: {storage: 1Gi}}
+DRIVE
+      printf 'K6_DRIVE_CLAIM=%s\nK6_DRIVE_SEED_FILE=seed.txt\nK6_DRIVE_SEED=%s\n' "$DRIVE_CLAIM" "$DRIVE_SEED" >>"$WORK/env-$VERSION.list"
+      suite drives '^TestK6Drives$'
+    else
+      echo "k6: helm upgrade with drives.enabled failed" >&2
+      case_line drives-upgrade FAIL "helm upgrade --set drives.enabled=true failed"
+      rc=1
+    fi
   fi
 
   if [ "${K6_KEEP:-}" = 1 ]; then break; fi

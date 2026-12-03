@@ -30,6 +30,9 @@ import (
 type preflightResponse struct {
 	SetupItems               []SetupItem            `json:"setup_items"`
 	EnforcedConfinementClass types.ConfinementClass `json:"enforced_confinement_class"`
+	// ConfinementRaiseCause says the blast-radius floor lifted that class to CC3. Closed vocabulary, one value
+	// today: blast_radius_floor. Absent when it did not (the class the request named or the default stood).
+	ConfinementRaiseCause string `json:"confinement_raise_cause,omitempty"`
 	// RiskAssessment/OverallRisk are composer.Grade/OverallLevel run on this run's
 	// resolved spec — the IDENTICAL grader compose.go runs for the AI Run
 	// Composer's Review (composeResponse carries the same two fields under the
@@ -341,14 +344,12 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The create's window grant, after the fold as at create: refused as the create would be, stored by none.
-	if s.macWindowRecordPending(w, r, uuid.Nil, req.DesktopWindow, "", "", false) {
+	if s.macWindowRecordPending(w, r, uuid.Nil, req.DesktopWindow, "", "", false) ||
+		s.runInputsRefusal(r.Context(), req, types.AgentRun{CreatedBy: principalFromRequest(r), ConfinementClass: f.enforced}, f.place).write(s, w, r) {
 		return
 	}
 	spec, enforced, mpChoice, modelCred, autonomy := f.spec, f.enforced, f.mpChoice, f.modelCred, f.autonomy
-	clampWarnings := f.policyWarns
-	if mpChoice.renewAtLaunch {
-		clampWarnings = append(clampWarnings, fmt.Sprintf(mpBRRenewAtLaunch, mpChoice.provider.ID))
-	}
+	clampWarnings := mpChoice.withRenewWarning(f.policyWarns)
 	// After renewAtLaunch: Review's warning order, so it stays at the door.
 	if f.adoNarrowed != "" {
 		clampWarnings = append(clampWarnings, f.adoNarrowed)
@@ -421,7 +422,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	}
 	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, managedSettingsRun{req: &req, spec: spec, harnesses: f.harnesses, level: f.autonomy.Level,
 		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: enforced, place: f.place, comps: f.comps}, bound)...)
-	warnings = append(warnings, f.fitWarnings...)
+	warnings = append(append(warnings, f.fitWarnings...), blastRadiusRaiseWarning(f.confinementRaised)...)
 	warnings = append(warnings, serviceWarnings(req.Service != nil, ceiling.Limits.PauseIdleAfterSec, f.end.capSec > 0, f.end.endSec != nil)...)
 
 	// A zero residency means no provider was chosen (none serves the agent, or a
@@ -440,7 +441,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 		Attachments:              f.attachments,
 	}
 	resp.RunnerPool, resp.RunnerPools = f.place.facts()
-	resp.BarrierOptions = f.barrierOptions
+	resp.BarrierOptions, resp.ConfinementRaiseCause = f.barrierOptions, blastRadiusRaiseCause(f.confinementRaised)
 	resp.Image, resp.HarnessSet = f.image, harnessSetFact(f.harnesses, f.harnessChoices)
 	resp.AllowedModels, resp.AllowedModelsProfile = modelLimitOf(f.ceiling).models, modelLimitOf(f.ceiling).profile
 	resp.Limits, resp.ResourcesApplied = f.place.sizeFacts()
@@ -505,4 +506,12 @@ type credentialSetupWriter struct {
 type preflightCredentialRefusal struct {
 	errorBody
 	SetupItems []SetupItem `json:"setup_items,omitempty"`
+}
+
+// withRenewWarning is warns with the note of an expired but renewable session added, when the check did not renew it.
+func (c runProviderChoice) withRenewWarning(warns []string) []string {
+	if c.renewAtLaunch {
+		warns = append(warns, fmt.Sprintf(mpBRRenewAtLaunch, c.provider.ID))
+	}
+	return warns
 }

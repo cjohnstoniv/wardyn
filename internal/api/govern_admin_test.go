@@ -101,6 +101,10 @@ func governSites() []governSite {
 	}
 	boundSrv := func(t *testing.T) *Server { s, _, _ := memberBoundFixture(t, wide); return s }
 	plain := func(*testing.T) *Server { return New(Config{Audit: &recRecorder{}}) }
+	mcpHoldSrv := func(*testing.T) *Server { // the deployment ceiling, with no store, holds one host rule
+		hold := []types.HostRuleSet{{Rules: []types.HostRule{{Host: "api.files.test", Paths: []string{"/admin"}, Effect: types.HostRuleHold}}}}
+		return New(Config{Audit: &recRecorder{}, DefaultPolicy: types.RunPolicySpec{HostRules: hold}})
+	}
 	admitSrv := func(*testing.T) *Server {
 		return New(Config{Store: &admitSourcesStore{siteConfig: admitSite()}, Audit: &recRecorder{}})
 	}
@@ -188,6 +192,10 @@ func governSites() []governSite {
 		{"run_schedule_door.go scheduleDoorRefusal", capSrv(&capStore{}),
 			func(t *testing.T, s *Server, ctx context.Context) bool {
 				return s.scheduleDoorRefusal(ctx, walled(types.GovernanceLimits{DenyScheduledRuns: true})) != nil
+			}},
+		{"run_schedule_repeat.go scheduleResumeDoorRefusal", capSrv(&capStore{}),
+			func(t *testing.T, s *Server, ctx context.Context) bool {
+				return s.scheduleResumeDoorRefusal(ctx, walled(types.GovernanceLimits{DenyScheduledRuns: true})) != nil
 			}},
 		{"user_drives_run.go driveDoorProfile", plain,
 			func(t *testing.T, s *Server, ctx context.Context) bool {
@@ -326,6 +334,16 @@ func governSites() []governSite {
 			func(t *testing.T, s *Server, ctx context.Context) bool {
 				return s.workspaceProvidersRefusal(governReq(ctx), "runs.workspace_provider", capProviderRepo) != nil
 			}},
+		{"run_mcp_policy.go mcpHoldsRewritten (Review's own-policy holds)", mcpHoldSrv,
+			func(t *testing.T, s *Server, ctx context.Context) bool {
+				comps, _ := stdioAccessComps(&types.ComponentMCPSandboxPolicy{Mode: types.ComponentMCPSandboxOwn, Spec: &types.RunPolicySpec{}})
+				for _, n := range s.mcpHoldsRewritten(ctx, accessInputs{comps: comps}) {
+					if n > 0 {
+						return true // the member ceiling's hold rule reached the server's own policy
+					}
+				}
+				return false
+			}},
 		{"run_request_governance.go runRequestGovernance", plain,
 			func(t *testing.T, s *Server, ctx context.Context) bool {
 				_, refusal := s.runRequestGovernance(governReq(ctx), createRunRequest{DevcontainerRepo: "acme/devcontainer"})
@@ -340,31 +358,35 @@ func governSites() []governSite {
 // EverySiteIsListed holds the table to the call sites, so a new site is a failure until it is here or
 // has a row, and an entry whose function no longer asks runUngoverned is a failure too.
 var governSiteElsewhere = map[string]string{
-	"resolveRunPolicyFacts":    "row: inline_policy.go resolveRunPolicy inline clamp",
-	"resolveChainCeiling":      "row: governance.go resolveEffectiveCeiling",
-	"boundaryEndPlan":          "row: run_end_wait.go handleSetRunEndAndWait (the end bound)",
-	"memberResources":          "row: runs_dispatch_ceiling.go boundResources",
-	"uiAppsDenied":             "row: governance_run_doors.go boundUIApps",
-	"inboundAppsDenied":        "row: governance_run_doors.go boundInboundApps",
-	"recordLaneVeto":           "row: workspace_admission.go laneVetoedBy",
-	"deniedPlacements":         "test: run_placement_capabilities_test.go",
-	"gitHubOwnTokenDecider":    "test: gh_own_pat_test.go",
-	"handleRecordGoverned":     "test: record_govern_admin_test.go",
-	"markGovernanceExempt":     "test: govern_admin_doors_test.go",
-	"meGovernanceContact":      "none: /me display read, no switch-on test",
-	"attachAuthority":          "test: attach_authority_test.go",
-	"refuseNoTicketAttach":     "none: attach entry door, no switch-on test",
-	"revivePATNarrowing":       "test: run_revive_test.go",
-	"unionDirectGitHubEgress":  "none: direct GitHub egress union, no switch-on test",
-	"imageDigestVerdict":       "test: run_image_digest_test.go",
-	"reviveImageDigestRefusal": "test: run_image_digest_test.go",
-	"imageAdmission":           "test: run_image_admission_test.go",
-	"imageAdmissionPreview":    "test: policy_preview_image_admission_test.go",
-	"markImageAdmissionExempt": "test: run_image_admission_exempt_test.go",
-	"reviveImageAdmission":     "test: run_revive_image_admission_test.go",
-	"conventionImageAdmission": "test: run_image_pin_test.go",
-	"macOSBaseAllowedFor":      "none: a macOS base's allowance, shared by create and the pool list, no switch-on test",
-	"ownerExemptAsAdmin":       "test: component_grant_withdrawn_test.go",
+	"resolveRunPolicyFacts":     "row: inline_policy.go resolveRunPolicy inline clamp",
+	"resolveChainCeiling":       "row: governance.go resolveEffectiveCeiling",
+	"boundaryEndPlan":           "row: run_end_wait.go handleSetRunEndAndWait (the end bound)",
+	"memberResources":           "row: runs_dispatch_ceiling.go boundResources",
+	"uiAppsDenied":              "row: governance_run_doors.go boundUIApps",
+	"inboundAppsDenied":         "row: governance_run_doors.go boundInboundApps",
+	"desktopAppsDeniedWarnings": "none: a desktop warning that drops nothing; TestBoundUIAppsWarnsADesktopUnderDenyInteractive pins it but does not turn GovernAdminRuns on",
+	"recordLaneVeto":            "row: workspace_admission.go laneVetoedBy",
+	"deniedPlacements":          "test: run_placement_capabilities_test.go",
+	"gitHubOwnTokenDecider":     "test: gh_own_pat_test.go",
+	"driveFillKeeps":            "none: the drive fill skips the capability pre-checks as the create does, no switch-on test",
+	"handleRecordGoverned":      "test: record_govern_admin_test.go",
+	"markGovernanceExempt":      "test: govern_admin_doors_test.go",
+	"meGovernanceContact":       "none: /me display read, no switch-on test",
+	"attachAuthority":           "test: attach_authority_test.go",
+	"refuseNoTicketAttach":      "none: attach entry door, no switch-on test",
+	"revivePATNarrowing":        "test: run_revive_test.go",
+	"unionDirectGitHubEgress":   "none: direct GitHub egress union, no switch-on test",
+	"imageDigestVerdict":        "test: run_image_digest_test.go",
+	"reviveImageDigestRefusal":  "test: run_image_digest_test.go",
+	"imageAdmissionOf":          "test: run_image_admission_test.go",
+	"imageAdmissionPreview":     "test: policy_preview_image_admission_test.go",
+	"markImageAdmissionExempt":  "test: run_image_admission_exempt_test.go",
+	"reviveImageAdmission":      "test: run_revive_image_admission_test.go",
+	"reviveContainersAdmission": "none: an extra container's revive re-check spares the owner as reviveImageAdmission does, no switch-on test",
+	"conventionImageAdmission":  "test: run_image_pin_test.go",
+	"macOSBaseAllowedFor":       "none: a macOS base's allowance, shared by create and the pool list, no switch-on test",
+	"ownerExemptAsAdmin":        "test: component_grant_withdrawn_test.go",
+	"mcpPolicyBaseAt":           "none: an own-mode MCP server's ceiling read at dispatch, no switch-on test",
 }
 
 // runUngovernedCallers is every function in dir's non-test sources that calls

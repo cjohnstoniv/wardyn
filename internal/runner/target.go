@@ -6,6 +6,8 @@ package runner
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -31,8 +33,18 @@ type TargetFacts struct {
 	// Records: the target records a run its organisation asks it to (Capabilities.SessionRecording,
 	// and for a self-hosted runner one that takes the per-run SandboxSpec.Record).
 	Records bool
+	// StagesInputs: the target mounts a run's inputs volume and stages them before the task (SandboxSpec.InputBytes).
+	// A registered runner says so in Caps.StageInputs; an executor of this deployment is true, and the checks that
+	// govern its eligibility stay with the server (run_inputs.go).
+	StagesInputs bool
+	// ExecLessClasses: the classes whose runtime runs the task as the container's only process (krun), where nothing can
+	// be staged beside it (ExecLessOf). A run with inputs is not placed on a target at one of them.
+	ExecLessClasses []types.ConfinementClass
 	// ExecOutputUncaptured: the target cannot capture an exec's output (Capabilities.ExecOutputUncaptured).
 	ExecOutputUncaptured bool
+	// GPU is, per class, the GPU kinds the target hands a run (substrate.ClassSupport.GPU of one executor of this
+	// deployment); nil for a registered runner, which advertises none.
+	GPU map[types.ConfinementClass][]types.GPUKind
 	// ProbeErr comes only with a false answer: a configured executor whose probe failed. It might
 	// enforce the run, so a caller with no other candidate cannot decide admission and answers that
 	// it is unavailable, not that the target is offline.
@@ -75,3 +87,19 @@ type ExactExecutor interface {
 // ErrExecutorUnavailable: the named executor is not one this deployment runs, or cannot enforce the
 // run's class. A pinned placement is honoured or refused, never substituted.
 var ErrExecutorUnavailable = errors.New("runner: the executor is not available")
+
+// ExecLessRuntimePrefix starts the substrate label (Capabilities.Resolved) of an exec-less runtime: a krun microVM,
+// whose container is the agent, so no exec can enter it.
+const ExecLessRuntimePrefix = "oci/krun"
+
+// ExecLessOf is the classes of resolved, a substrate label per class, whose runtime is exec-less.
+func ExecLessOf(resolved map[types.ConfinementClass]string) []types.ConfinementClass {
+	var out []types.ConfinementClass
+	for cc, label := range resolved {
+		if strings.HasPrefix(label, ExecLessRuntimePrefix) {
+			out = append(out, cc)
+		}
+	}
+	slices.Sort(out)
+	return out
+}

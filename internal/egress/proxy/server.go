@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/contentscan"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
+	"github.com/cjohnstoniv/wardyn/internal/identity/svidsource"
 )
 
 // Server bundles a Proxy with its http.Server and async decision sink for
@@ -36,6 +36,9 @@ type Server struct {
 	proxy *Proxy
 	http  *http.Server
 	sink  *decisionSink
+	// runCert is the SPIRE source behind the control-plane client certificate (control_mtls.go), nil
+	// unless the config names a peer ID. Shutdown closes it.
+	runCert io.Closer
 	// renewStop stops the run-token renewer started by NewServer; renewStopped
 	// closes once it has exited. Both set ONCE in NewServer (never from
 	// ListenAndServe): production runs ListenAndServe in one goroutine and
@@ -43,6 +46,8 @@ type Server struct {
 	// read in Shutdown. Nil when no renewer was started.
 	renewStop    context.CancelFunc
 	renewStopped chan struct{}
+	// guestStop ends the in-guest sensor's silence watch (guest_sensor.go); nil without one.
+	guestStop func()
 	// maskKey is a ViaOrgEngine's own procRegistry key, evicted at Shutdown; uuid.Nil for a sidecar.
 	maskKey uuid.UUID
 	// allowedPeers is Config.AllowedPeers.
@@ -51,6 +56,8 @@ type Server struct {
 	signinListen string
 	// vm is Config.VM: open the relay's listener (vmnetListen).
 	vm bool
+	// mcpRelay is an MCP sandbox proxy's relay listener (mcp_relay_inbound.go); nil for any other proxy.
+	mcpRelay *http.Server
 	// onListening, when set, runs once the main listener is bound (see OnListening).
 	onListening func()
 	// bound is the main listener's address, set just before onListening runs (see BoundAddr).
@@ -101,6 +108,7 @@ func (h serverHooks) start(out *Server, p *Proxy, ts *tokenSource, cfg *Config, 
 	p.maskKey, out.maskKey = h.maskKey, h.maskKey
 	if h.engine {
 		p.engine = true
+		p.exactSlots = make(chan struct{}, 4) // an engine's exact cap is set here: start runs inside newServer, before anything is served
 		p.localClient = client
 		return
 	}
@@ -156,6 +164,20 @@ func controlPlaneClient(client *http.Client, cpTLS *tls.Config) *http.Client {
 	return client
 }
 
+// controlPlaneTLS is the control-plane hop's TLS config, pinned to wardynd's internal CA, then the SPIRE
+// source of its client certificate when the config names a peer ID (withRunCertificate), in that order.
+func controlPlaneTLS(ctx context.Context, cfg *Config) (*tls.Config, io.Closer, error) {
+	cpTLS, err := hoptls.ClientConfig(cfg.ControlPlaneCAPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	runCert, err := withRunCertificate(ctx, cpTLS, cfg.ControlPlanePeerID, svidsource.Open)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cpTLS, runCert, nil
+}
+
 // ErrUpstreamProxyHostRefused marks a server build refused because its upstream proxy's host is written in a
 // spelling the proxy refuses in every request. It is permanent: no retry builds the server until the URL is
 // rewritten. The error's own text is the host's refusal, which names the host and never the URL's user info.
@@ -208,6 +230,7 @@ func upstreamProxyFor(ctx context.Context, cfg *Config, maskKey uuid.UUID) (*ups
 	return up, nil
 }
 
+//nolint:funlen // one linear boot: compile the config and wire each of its fields into Options; splitting it would scatter the wiring
 func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.Writer, hooks serverHooks) (*Server, error) {
 	pol := CompilePolicy(cfg.Policy)
 	pol.live.set(cfg.LiveDenies)
@@ -220,7 +243,9 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	// own-subnet/control-plane exclusion needs both before any request is
 	// served. net.InterfaceAddrs() already sees the control-plane network at
 	// this point, since NetworkConnect precedes ContainerStart on the docker
-	// driver.
+	// driver. An MCP sandbox's proxy relies on the same order for its relay
+	// link: the docker runner connects that network to the created, unstarted
+	// container, so the relay subnet is in this snapshot too.
 	//
 	// A lookup failure for either is non-fatal but NOT free: the exclusion is
 	// a CLAMP on the lift, so an empty clamp would widen it instead of
@@ -251,10 +276,12 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	if err != nil {
 		return nil, err
 	}
-	cpTLS, err := hoptls.ClientConfig(cfg.ControlPlaneCAPEM)
+	cpTLS, runCert, err := controlPlaneTLS(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
+	started := false
+	defer closeUnlessStarted(runCert, &started)
 	client = controlPlaneClient(client, cpTLS)
 
 	sink, err := configuredDecisionSink(cfg, ts, client, stdout)
@@ -274,7 +301,6 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		_ = sink.close(context.Background())
 		return nil, err
 	}
-
 	// TLS-MITM CA: build whenever the per-run PEMs are provided. MITM serves
 	// TWO purposes — content inspection (scanner) AND subscription credential
 	// injection (which must terminate TLS to swap the Authorization header
@@ -336,6 +362,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		InternalHosts:        cfg.InternalHosts,
 		LLMUpstreams:         cfg.LLMUpstreams,
 		LLMChannelHosts:      cfg.LLMChannelHosts,
+		AliasOrigins:         compileAliasOrigins(cfg.Injection, cfg.AliasOrigins),
 		LLMUnavailableDetail: cfg.LLMUnavailableDetail,
 		LocalModels:          cfg.LocalModels,
 		GatewayIdentity:      cfg.GatewayIdentity,
@@ -344,28 +371,34 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		ScrubResponses:       cfg.ScrubResponses,
 		NoNetwork:            cfg.NoNetwork,
 		CanonicalPushRepos:   cfg.CanonicalPushRepos,
+		PushHoldRemovals:     cfg.PushHoldRemovals,
+		RunInputs:            cfg.RunInputs,
 		Attribution:          cfg.Attribution,
 		LocalSubnets:         localSubnets,
 		ControlPlaneIPs:      cpIPs,
 		ExclusionUnknown:     exclusionUnknown,
-		ViaOrgRoutes:         cfg.ViaOrgRoutes,
+		ViaOrgRoutes:         cfg.ViaOrgRoutes, ExportSpans: cfg.Trace != nil && cfg.Trace.ExportSpans,
 	})
-	p.residentMints = residentMintsByGrant(cfg.ResidentMints)
-	p.allowedModels = compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
-	p.deferredScan = deferred
-	p.vm, p.portRule = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule)
+	p.residentMints, p.allowedModels = residentMintsByGrant(cfg.ResidentMints), compileAllowedModels(cfg.AllowedModels, cfg.BedrockRoutes)
+	p.providerModels, p.inferencePaths, p.providerDeployments, p.providerNames = compileProviderModels(cfg.ProviderModels), compileInferencePaths(cfg.InferencePaths), compileProviderDeployments(cfg.ProviderDeployments), compileProviderNames(cfg.ProviderNames)
+	p.deferredScan, p.guest = deferred, newGuestSensor(p, cfg, hooks.maskKey)
+	p.vm, p.portRule, p.meterOff = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule), cfg.DisableModelUsage
+	p.setCandidate(cfg.EgressCandidate)
 	p.pushSets, p.pushBase, p.harnessRules, p.harnessCreds, p.mcp = cfg.PushRuleSets, compilePushRules(cfg.PushRuleBase), cfg.HarnessToolRules, cfg.HarnessCredentials, newMCPBroker(cfg.MCPServers, cfg.MCPBindings)
 	p.mcp.setApproveEach(cfg.MCPApproveEach)
 	p.forgeHosts = forgeHostSet(cfg.ForgeHosts)
-	p.meterOff = cfg.DisableModelUsage
+	p.setTrace(cfg.Trace)
 	if p.hardDeny, err = compileHardDeny(cfg.HardDeny); err != nil {
 		_ = sink.close(context.Background())
 		return nil, fmt.Errorf("hard deny: %w", err)
 	}
-	// k8s runners only: the proxy is closed until its first renew and lapses
-	// for good at the last renew's send time + RunTokenTTL (§6.2).
+	// k8s runners: the proxy is closed until its first renew, pauses at the last renew's send time + the
+	// run's outage allowance (lapses there for good under strict terms), and the process ends on a lapse
+	// (#4082). A pause sends the runner no frame.
 	if cfg.SelfLapse {
-		p.lapse = newLapseGate(hooks.clock(), selfLapseTTL)
+		span, strict := outageSpan(cfg)
+		p.lapse = newLapseGate(hooks.clock(), span, gateOpts{pausable: !strict, exitOnLapse: true})
+		p.lapse.onPause = logGatePause
 		if sink.remote != nil {
 			p.lapse.onLapse = sink.remote.lapse
 		}
@@ -377,7 +410,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 
 	srv := &http.Server{
 		Addr:    cfg.Listen,
-		Handler: p.countedHandler(),
+		Handler: p.forwardHandler(cfg),
 		// SECURITY: the agent-facing listener is the untrusted side of the
 		// boundary. With ReadTimeout 0 there is NO header deadline unless this
 		// is set, so a partial-header connection would pin a goroutine
@@ -391,14 +424,31 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		// Marks the sign-in and relay listeners' connections (desktop_signin_lane.go, vmnet_flows.go).
 		ConnContext: laneConnContext,
 	}
-	out := &Server{proxy: p, http: srv, sink: sink, allowedPeers: cfg.AllowedPeers, signinListen: cfg.SigninListen, vm: cfg.VM}
+	out := &Server{proxy: p, http: srv, sink: sink, runCert: runCert, allowedPeers: cfg.AllowedPeers, signinListen: cfg.SigninListen, vm: cfg.VM}
 	out.watchShutdown()
+	out.mcpRelay = newMCPRelayInbound(p, cfg, srv)
 
 	// Start the run-token renewer, which keeps this sidecar's short-TTL token
 	// fresh for the life of the run and, alongside it, the activity reporter
 	// for the pause presence clock.
 	hooks.start(out, p, ts, cfg, client)
+	out.guestStop = p.guest.startWatch(hooks.engine)
+	started = true
 	return out, nil
+}
+
+// outageSpan is the gate's span and strictness from the run's outage terms (cfg.Outage): absent, one
+// hour (the token's lifetime), not strict.
+func outageSpan(cfg *Config) (time.Duration, bool) {
+	if cfg.Outage == nil {
+		return selfLapseTTL, false
+	}
+	return time.Duration(cfg.Outage.AllowanceS) * time.Second, cfg.Outage.Strict
+}
+
+// logGatePause is a gate's onPause: one line, under the gate's lock.
+func logGatePause() {
+	slog.Warn("wardyn-proxy: run egress paused: the control plane has not confirmed the run within its outage allowance")
 }
 
 // gatesFirstRenew is the one rule for which sidecars stay closed until their first token renewal: a
@@ -418,12 +468,15 @@ func startRunTokenRenewer(out *Server, p *Proxy, ts *tokenSource, cfg *Config, c
 	if cfg.ControlPlaneURL == "" {
 		return
 	}
-	// A replacement proxy serves nothing until a renewal under its own token has landed: one started
-	// late by a superseded revive, whose token was retired or revoked, never binds. A self-lapsing
-	// proxy (k8s runner) already has its gate; any other gets one with no deadline.
-	selfLapse := p.lapse != nil
-	if !selfLapse && gatesFirstRenew(cfg) {
-		p.lapse = newLapseGate(clock, math.MaxInt64)
+	// Every proxy with a control plane is gated at its outage allowance (#4082). A replacement proxy serves
+	// nothing until a renewal under its own token has landed: one started late by a superseded revive, whose
+	// token was retired or revoked, never binds. A self-lapsing proxy (k8s runner) already has its gate; any
+	// other serves from its start.
+	selfLapse := cfg.SelfLapse
+	if !selfLapse {
+		span, strict := outageSpan(cfg)
+		p.lapse = newLapseGate(clock, span, gateOpts{pausable: !strict, startOpen: !gatesFirstRenew(cfg)})
+		p.lapse.onPause = logGatePause
 	}
 	gate := p.lapse
 	rctx, cancel := context.WithCancel(context.Background())
@@ -436,9 +489,12 @@ func startRunTokenRenewer(out *Server, p *Proxy, ts *tokenSource, cfg *Config, c
 			runSelfLapseRenewer(rctx, ts, cfg.ControlPlaneURL, client, gate, tune)
 			return
 		}
+		go gate.watch(rctx, time.Second)
 		runTokenRenewerGated(rctx, ts, cfg.ControlPlaneURL, client, defaultRenewerTuning(), gate)
 	}()
-	go runActivityReporter(rctx, &p.streamMoved, ts, cfg.ControlPlaneURL, client, activityReportEvery)
+	if !cfg.mcpSandbox() { // an MCP sandbox's token cannot post activity, and its egress is not the agent's
+		go runActivityReporter(rctx, &p.streamMoved, ts, cfg.ControlPlaneURL, client, activityReportEvery)
+	}
 }
 
 // ListenAndServe starts serving and blocks until the server stops.
@@ -468,6 +524,18 @@ func (s *Server) ListenAndServe() error {
 		go func() {
 			if err := s.http.Serve(vmnetListener{ln}); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				slog.Error("wardyn-proxy: the relay listener stopped", slog.Any("err", err))
+			}
+		}()
+	}
+	// An MCP sandbox proxy's relay listener has its own server and handler, never the forward one.
+	if s.mcpRelay != nil {
+		ln, err := s.listen(s.mcpRelay.Addr)
+		if err != nil {
+			return err
+		}
+		go func() {
+			if err := s.mcpRelay.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("wardyn-proxy: the MCP relay listener stopped", slog.Any("err", err))
 			}
 		}()
 	}
@@ -557,6 +625,9 @@ const shutdownDrainReserve = 2 * time.Second
 // Shutdown gracefully stops the HTTP server, stops the token renewer, and drains
 // the decision sink.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.guestStop != nil {
+		s.guestStop()
+	}
 	if s.renewStop != nil {
 		s.renewStop()
 		<-s.renewStopped
@@ -607,12 +678,19 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			procRegistry.Evict(key)
 		}()
 	}
-	return errors.Join(httpErr, sinkErr)
+	var certErr error
+	if s.runCert != nil {
+		certErr = s.runCert.Close()
+	}
+	return errors.Join(httpErr, sinkErr, certErr)
 }
 
-// Lapsed closes when a self-lapsing proxy lapses; the process must then shut
-// down and exit non-zero, never serve again. Nil (never fires) otherwise.
-func (s *Server) Lapsed() <-chan struct{} { return s.proxy.lapse.Done() }
+// Lapsed closes when the proxy's process must end: a k8s runner's proxy on any
+// lapse, and any other gated proxy only on a lapse before its first renew. It
+// must then shut down and exit non-zero, never serve again. A gated proxy that
+// lapses after serving refuses everything and stays up until its owner stops
+// it. Nil (never fires) for a gate-less proxy.
+func (s *Server) Lapsed() <-chan struct{} { return s.proxy.lapse.exited() }
 
 // Addr returns the configured listen address.
 func (s *Server) Addr() string { return s.http.Addr }

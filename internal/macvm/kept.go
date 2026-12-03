@@ -78,6 +78,10 @@ type KeptRecord struct {
 	// ActiveRun is the run id that booted the machine and has not yet stopped it (KeptStopUpdate clears it);
 	// a stop that is not that run's changes nothing. LastUsed is the latest boot or stop.
 	ActiveRun string `json:"active_run,omitempty"`
+	// LastStopRun is the run whose stop wrote the record's current LastStop and ExpiresAt (KeptStopUpdate
+	// sets it); empty for a machine that has not stopped since a runner that records it. The organisation
+	// settles an idle machine only from a record whose LastStopRun is the run it is waiting on.
+	LastStopRun string `json:"last_stop_run,omitempty"`
 	// IdleDays is the allowance the latest boot or stop gave ExpiresAt (KeptRecordIdleDays reads it).
 	IdleDays int       `json:"idle_days,omitempty"`
 	LastUsed time.Time `json:"last_used,omitzero"`
@@ -104,6 +108,69 @@ func ReadKept(dir, id string) (KeptRecord, error) {
 		return KeptRecord{}, fmt.Errorf("%w: %s holds %q, not %q", ErrKeptIDMismatch, dir, rec.ID, id)
 	}
 	return rec, nil
+}
+
+// ErrKeptRecordInvalid is a kept machine folder or kept.json that does not show which machine it is: a folder that
+// is a link or not a directory, a kept.json that is not a regular file or not JSON, or an id that is missing, not a
+// UUID or not in its canonical form. It is never taken for another machine's record (ErrKeptIDMismatch).
+var ErrKeptRecordInvalid = errors.New("macvm: the kept machine record does not show which machine it is")
+
+// ReadKeptRecord reads dir's kept.json for a caller that compares the id itself: a kept machine's delete and
+// expiry, which must tell this machine's folder or copy from another's that shares its key (KeptCopyOwner). dir
+// must be a directory, not a link to one, and kept.json a regular file, both lstat'd before anything is opened,
+// so a link is never followed and a FIFO never waited on. A missing dir or kept.json wraps os.ErrNotExist; a
+// record that does not name a machine by its canonical full id is ErrKeptRecordInvalid.
+func ReadKeptRecord(dir string) (KeptRecord, error) {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return KeptRecord{}, err
+	}
+	if !fi.IsDir() {
+		return KeptRecord{}, fmt.Errorf("%w: %s is not a directory", ErrKeptRecordInvalid, dir)
+	}
+	p := filepath.Join(dir, KeptFile)
+	if fi, err = os.Lstat(p); err != nil {
+		return KeptRecord{}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return KeptRecord{}, fmt.Errorf("%w: %s is not a regular file", ErrKeptRecordInvalid, p)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return KeptRecord{}, err
+	}
+	var rec KeptRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return KeptRecord{}, fmt.Errorf("%w: %s: %v", ErrKeptRecordInvalid, p, err)
+	}
+	if u, err := uuid.Parse(rec.ID); err != nil || rec.ID != u.String() {
+		return KeptRecord{}, fmt.Errorf("%w: %s holds the id %q", ErrKeptRecordInvalid, dir, rec.ID)
+	}
+	return rec, nil
+}
+
+// ErrKeptOwnerUnknown is a copy beside a kept machine's folder (a tools update's staging copy, or an old generation
+// it moved aside) that does not show which kept machine it belongs to: it is not a directory, or its kept.json is
+// missing, names no machine, or names a machine of another folder.
+var ErrKeptOwnerUnknown = errors.New("macvm: a copy beside the kept machine does not show which machine it belongs to")
+
+// KeptCopyOwner is the full id of the kept machine whose copy dir is (a tools update's staging copy, or an old
+// generation it moved aside), by the copy's own kept.json (ReadKeptRecord), which the exchange moved with it. A
+// folder's name holds only the id's first 12 hex digits (RunKey), so two machines can share it, and a delete removes
+// a copy only when the copy names the machine. The id must be a machine of the folder the copy is named for (the
+// name's first RunKeyLen characters). Anything else is ErrKeptOwnerUnknown, naming the copy.
+func KeptCopyOwner(dir string) (uuid.UUID, error) {
+	name := filepath.Base(dir)
+	rec, err := ReadKeptRecord(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return uuid.Nil, fmt.Errorf("%w: %s holds no %s", ErrKeptOwnerUnknown, name, KeptFile)
+	case err != nil:
+		return uuid.Nil, fmt.Errorf("%w: %s: %v", ErrKeptOwnerUnknown, name, err)
+	case len(name) < RunKeyLen || RunKey(rec.ID) != name[:RunKeyLen]:
+		return uuid.Nil, fmt.Errorf("%w: %s names a machine of another folder", ErrKeptOwnerUnknown, name)
+	}
+	return uuid.MustParse(rec.ID), nil
 }
 
 // WriteKept writes rec as dir's kept.json (0600, atomically), making dir (0700) if need be.
@@ -358,6 +425,13 @@ func openKept(e Engine, cfg RunConfig, dir string, now time.Time) (man Manifest,
 		if rec, err = checkKept(dir, k, now); err != nil {
 			return man, id, nil, err
 		}
+		if old, oerr := OldGenerations(dir); oerr != nil {
+			return man, id, nil, oerr
+		} else if len(old) > 0 {
+			// A failed tools update left the copy it refused in dir and moved the person's old copy aside: boot
+			// neither until the old copy is put back or the machine is deleted.
+			return man, id, nil, fmt.Errorf("%w: a failed tools update left the old copy at %s", ErrKeptIncomplete, old[0])
+		}
 		rec.Name = cmp.Or(k.Name, rec.Name) // the organisation's rename, if it sent one
 		if k.Mode == KeptFresh {
 			man, id, err = resetKept(e, cfg, dir, rec, now)
@@ -418,8 +492,14 @@ func KeptStopUpdate(rec *KeptRecord, runID string, now time.Time, idleDays int) 
 	if runID == "" || rec.ActiveRun != runID {
 		return false
 	}
-	rec.ActiveRun, rec.LastUsed, rec.ExpiresAt, rec.IdleDays = "", now, keptExpiry(now, idleDays), keptIdleDays(idleDays)
+	rec.ActiveRun, rec.LastStopRun, rec.LastUsed, rec.ExpiresAt, rec.IdleDays = "", runID, now, keptExpiry(now, idleDays), keptIdleDays(idleDays)
 	return true
+}
+
+// KeptExpired reports whether rec is past its expiry with no session holding it: a machine a run holds
+// never expires under it, and a record with no expiry has none to pass.
+func KeptExpired(rec KeptRecord, now time.Time) bool {
+	return rec.ActiveRun == "" && !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt)
 }
 
 // checkKept reads dir's record and refuses a boot by anyone but the machine's owner on its runner, and one

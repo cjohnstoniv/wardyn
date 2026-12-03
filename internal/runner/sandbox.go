@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 	"github.com/cjohnstoniv/wardyn/internal/runner/sizing"
 )
 
@@ -37,24 +38,10 @@ const (
 	DefaultPidsLimit = sizing.DefaultPidsLimit // max processes/threads (fork-bomb guard)
 )
 
-// AgentIdleScript is the agent sandbox's main (idle) process for
-// non-interactive runs: installs the per-run TLS-MITM CA (when delivered),
-// required so claude trusts the proxy's TLS termination of api.anthropic.com,
-// then idles while the task Exec does the real work. Writes the exact paths
-// internal/api pins (/tmp/wardyn, any-uid-writable) and assembles the
-// COMBINED bundle (system roots + per-run CA) that
-// SSL_CERT_FILE/REQUESTS_CA_BUNDLE/CURL_CA_BUNDLE point at, since those vars
-// REPLACE the client trust store. Keep in lockstep with install_mitm_ca in
-// deploy/images/common/agent-run-lib.sh. A runner's own bundle mounted at
-// TrustedCAMountPath is appended after the PEM. No-op when WARDYN_MITM_CA_PEM is
-// unset and nothing is mounted there. Each file is written to a temp file in the same
-// directory and renamed into place, mitm-ca.pem first and ca-bundle.pem last, so a
-// reader (ExecCAWait, a TLS client) never sees a partial file. The script holds no "$$" or "$(": Kubernetes
-// rewrites those in a pod Command, and bring-back matches PID 1's command line to this text byte for byte. The idle loop is
-// TERM-aware: as PID 1, a bare `sleep` ignores SIGTERM and would wait out the full
-// kill timeout; this exits 143/130, not 0, so an out-of-band stop still reads as a
-// signal kill downstream.
-const AgentIdleScript = `d=/tmp/wardyn
+// PriorAgentIdleScript is AgentIdleScript as 0.10.0 through 0.11.0-rc.10 shipped it, byte for byte. A sandbox started
+// by a runner or server of those releases still runs it as PID 1, and agentStoppable accepts it so a folder bring-back
+// still works across an upgrade. Never edit it; TestPriorAgentIdleScript_Frozen pins its hash.
+const PriorAgentIdleScript = `d=/tmp/wardyn
 t=` + TrustedCAMountPath + `
 if [ -n "${WARDYN_MITM_CA_PEM:-}" ] || [ -s "$t" ]; then
   mkdir -p "$d" 2>/dev/null; chmod 1777 "$d" 2>/dev/null || true
@@ -78,6 +65,50 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 while :; do sleep 3600 & wait $!; done`
 
+// AgentIdleScript is the agent sandbox's main (idle) process for
+// non-interactive runs: installs the per-run TLS-MITM CA (when delivered),
+// required so claude trusts the proxy's TLS termination of api.anthropic.com,
+// then idles while the task Exec does the real work. Writes the exact paths
+// internal/api pins (/tmp/wardyn, any-uid-writable) and assembles the
+// COMBINED bundle (system roots + per-run CA) that
+// SSL_CERT_FILE/REQUESTS_CA_BUNDLE/CURL_CA_BUNDLE point at, since those vars
+// REPLACE the client trust store. Keep in lockstep with install_mitm_ca in
+// deploy/images/common/agent-run-lib.sh. A runner's own bundle mounted at
+// TrustedCAMountPath is appended after the PEM. No-op when WARDYN_MITM_CA_PEM is
+// unset and nothing is mounted there. Each file is written to a temp file in the same
+// directory and renamed into place, mitm-ca.pem first and ca-bundle.pem last, so a
+// reader (ExecCAWait, a TLS client) never sees a partial file. The script holds no "$$" or "$(": Kubernetes
+// rewrites those in a pod Command, and bring-back matches PID 1's command line to this text byte for byte. The idle loop is
+// TERM-aware: as PID 1, a bare `sleep` ignores SIGTERM and would wait out the full
+// kill timeout; this exits 143/130, not 0, so an out-of-band stop still reads as a
+// signal kill downstream. The traps are first, so TERM during a Java build is handled within one 0.2 s poll. On every
+// start it takes this start's Java lock; the owner removes earlier Java files and, after ca-bundle.pem, builds
+// /tmp/wardyn-java/truststore.p12 (javatrust) as this user, bounded, with its own state file. Nothing here waits on it.
+const AgentIdleScript = `trap 'exit 143' TERM
+trap 'exit 130' INT
+d=/tmp/wardyn
+t=` + TrustedCAMountPath + `
+j="$d-java"
+` + javatrust.ShPrepare + `if [ -n "${WARDYN_MITM_CA_PEM:-}" ] || [ -s "$t" ]; then
+  mkdir -p "$d" 2>/dev/null; chmod 1777 "$d" 2>/dev/null || true
+  n="$d/.ca-tmp"
+  { { [ -z "${WARDYN_MITM_CA_PEM:-}" ] || printf '%s\n' "$WARDYN_MITM_CA_PEM"; [ ! -s "$t" ] || cat "$t"; } > "$n" && chmod 0644 "$n" && mv -f "$n" "$d/mitm-ca.pem"; } 2>/dev/null || rm -f "$n" 2>/dev/null || true
+  sys=""
+  for c in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+    [ -f "$c" ] && sys="$c" && break
+  done
+  if [ -n "$sys" ]; then
+    { cat "$sys" "$d/mitm-ca.pem" > "$n" && chmod 0644 "$n" && mv -f "$n" "$d/ca-bundle.pem"; } 2>/dev/null || rm -f "$n" 2>/dev/null || true
+  else
+    { cp "$d/mitm-ca.pem" "$n" && chmod 0644 "$n" && mv -f "$n" "$d/ca-bundle.pem"; } 2>/dev/null || rm -f "$n" 2>/dev/null || true
+    echo "wardyn: no system CA bundle found; ca-bundle.pem is proxy-CA-only (non-MITM TLS hosts will not verify)" >&2
+  fi
+  if command -v update-ca-certificates >/dev/null 2>&1; then
+    cp "$d/mitm-ca.pem" /usr/local/share/ca-certificates/wardyn-mitm.crt 2>/dev/null && update-ca-certificates >/dev/null 2>&1 || true
+  fi
+` + javatrust.ShBuild + `fi
+while :; do sleep 3600 & wait $!; done`
+
 // ExecCAWait is the shell a person's exec runs first (internal/api's sshExecArgv). A run reads RUNNING
 // once its sandbox has started, while the idle process (AgentIdleScript, or install_mitm_ca under
 // `agent-run --idle`) may still be writing /tmp/wardyn/mitm-ca.pem and ca-bundle.pem, so a TLS call
@@ -85,6 +116,7 @@ while :; do sleep 3600 & wait $!; done`
 // a CA was delivered (the idle script's own test), it waits up to 15 seconds for both, then refuses
 // with a sentence and exit 1. A run with no CA, or whose variables name other files, never waits, nor
 // does a macOS guest, where nothing writes /tmp/wardyn (its CA lands in ~/.wardyn). The counter's name is one no image is expected to export.
+// It then exports this run's Java trust store once this start's build reports ok (ExecJavaTrust).
 const ExecCAWait = `if [ "${SSL_CERT_FILE:-}" = /tmp/wardyn/ca-bundle.pem ] && { [ -n "${WARDYN_MITM_CA_PEM:-}" ] || [ -s ` + TrustedCAMountPath + ` ]; } && [ "$(uname -s 2>/dev/null)" = Linux ]; then
   wardyn_ca_wait=0
   while [ ! -s /tmp/wardyn/mitm-ca.pem ] || [ ! -s /tmp/wardyn/ca-bundle.pem ]; do
@@ -95,7 +127,13 @@ const ExecCAWait = `if [ "${SSL_CERT_FILE:-}" = /tmp/wardyn/ca-bundle.pem ] && {
     if sleep 0.2 2>/dev/null; then wardyn_ca_wait=$((wardyn_ca_wait+1)); else sleep 1; wardyn_ca_wait=$((wardyn_ca_wait+5)); fi
   done
 fi
-`
+` + ExecJavaTrust
+
+// ExecJavaTrust is the part of ExecCAWait that adds -Djavax.net.ssl.trustStore to JAVA_TOOL_OPTIONS (javatrust.ShExport):
+// the same text install_mitm_ca and attach-bashrc.sh carry, so every Wardyn shell exports the one store the same way.
+// With an idle builder advertised in WARDYN_JAVA_IDLE it waits, at most 15 s, for this start's build; it never waits
+// for the CA files, and with no advertisement it never waits at all.
+const ExecJavaTrust = javatrust.ShExport
 
 // knownNonVaultRuntimes are OCI runtime families known to NOT boot a
 // per-sandbox KVM VM: runc/crun/sysbox share the host kernel, and runsc
@@ -219,6 +257,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		RunID:                runID,
 		ControlPlaneURL:      pc.ControlPlaneURL,
 		ControlPlaneCAPEM:    pc.ControlPlaneCAPEM,
+		ControlPlanePeerID:   pc.ControlPlanePeerID,
 		RunToken:             pc.RunToken,
 		Policy:               pc.Policy,
 		Injection:            inj,
@@ -245,6 +284,11 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		LLMUpstreams:         pc.LLMUpstreams,
 		LLMChannelHosts:      pc.LLMChannelHosts,
 		LLMHeaders:           pc.LLMHeaders,
+		ProviderModels:       pc.ProviderModels,
+		InferencePaths:       pc.InferencePaths,
+		ProviderDeployments:  proxyProviderDeployments(pc.ProviderDeployments),
+		ProviderNames:        ProviderNamesFor(pc.ProviderNames, pc.ProviderDeployments),
+		AliasOrigins:         pc.AliasOrigins,
 		LLMUnavailableDetail: pc.LLMUnavailableDetail,
 		LocalModels:          pc.LocalModels,
 		AllowedModels:        pc.ModelLimit.proxyList(),
@@ -253,7 +297,11 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		Unattended:           pc.Unattended,
 		ScrubResponses:       pc.ScrubResponses,
 		CanonicalPushRepos:   pc.CanonicalPushRepos,
+		PushHoldRemovals:     pc.PushHoldRemovals,
+		RunInputs:            pc.RunInputs,
 		Attribution:          pc.Attribution,
+		Outage:               pc.Outage,
+		Trace:                pc.Trace,
 		PushRuleSets:         pc.PushRuleSets,
 		PushRuleBase:         pc.PushRuleBase,
 		ForgeHosts:           pc.ForgeHosts,
@@ -265,11 +313,54 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		MCPApproveEach:       pc.MCPApproveEach,
 		ActivityIgnoreHosts:  pc.ActivityIgnoreHosts,
 		VM:                   pc.VM,
+		GuestSensorToken:     pc.GuestSensorToken,
+		GuestSensorProxyKey:  pc.GuestSensorProxyKey,
 		PortRule:             pc.PortRule,
+		EgressCandidate:      pc.EgressCandidate,
 		NoNetwork:            pc.NoNetwork,
 	}
 	if pc.DesktopSignins {
 		cfg.SigninListen = ":" + strconv.Itoa(SigninListenPort)
 	}
 	return cfg
+}
+
+// ProxySettingsOf is the part of a ProxyConfig that a stored proxy.Config still says: every field a run proxy
+// setting gates (runnerwire.ProxySettingsSet, LocalModelRelayNeeded). A revive reads its runner's caps against it,
+// as a create reads them against the spec, so the two checks cannot differ. Fields no setting gates are left zero.
+func ProxySettingsOf(c proxy.Config) ProxyConfig {
+	var inj []InjectionGrant
+	for _, ic := range c.Injection { // for injection_path_prefixes
+		inj = append(inj, InjectionGrant{GrantID: ic.GrantID, Rule: ic.InjectionRule})
+	}
+	return ProxyConfig{
+		Injection:           inj,
+		Policy:              c.Policy,
+		AWSSigV4:            c.AWSSigV4,
+		ScrubResponses:      c.ScrubResponses,
+		VM:                  c.VM,
+		PortRule:            c.PortRule,
+		GuestSensorToken:    c.GuestSensorToken,
+		GuestSensorProxyKey: c.GuestSensorProxyKey,
+		EgressCandidate:     c.EgressCandidate,
+		LocalModels:         c.LocalModels,
+		KubeAPI:             c.KubeAPI,
+		CanonicalPushRepos:  c.CanonicalPushRepos,
+		GatewayIdentity:     c.GatewayIdentity,
+		GitPushWithheld:     c.GitPushWithheld,
+		ForgeHosts:          c.ForgeHosts,
+		ModelLimit:          ModelLimitOf(c.AllowedModels, c.BedrockRoutes),
+		MCPApproveEach:      c.MCPApproveEach,
+		LLMHeaders:          c.LLMHeaders,
+		ProviderModels:      c.ProviderModels,
+		InferencePaths:      c.InferencePaths,
+		ProviderDeployments: ProviderDeploymentsOf(c.ProviderDeployments),
+		ProviderNames:       c.ProviderNames,
+		AliasOrigins:        c.AliasOrigins,
+		NoNetwork:           c.NoNetwork,
+		PushHoldRemovals:    c.PushHoldRemovals,
+		RunInputs:           c.RunInputs,
+		Outage:              c.Outage,
+		Trace:               c.Trace,
+	}
 }

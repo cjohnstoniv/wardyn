@@ -24,7 +24,7 @@ the ADMIN pre-authorized.
 | `agent` | exact `--agent` string | narrows | which agent/harness a member may launch (same seam). Deliberately NOT constrained to the harness catalog, at the gate or at the grant write: `WARDYN_AGENT_IMAGES` custom agents are supported, so a catalog check would make an operator's own entry unwriteable |
 | `workspace_provider` | exact git provider row id | narrows | which git provider row a member's repositories may come from; see [`workspace_provider`](#workspace_provider) |
 | `model_provider` | exact model provider id | narrows | which model provider a person's run may use; see [`model_provider`](#model_provider) |
-| `feature` | `ssh_key`, `api_token`, `custom_component`, `service_attach`, `self_host_runner` or `inbound` | narrows | whether a member may add an SSH key, mint an API token, define a custom component, enter the runs of a service identity they sponsor, mint a token for a runner of their own or declare an app other people and services can call; see [`feature`](#feature) |
+| `feature` | `ssh_key`, `api_token`, `custom_component`, `service_attach`, `self_host_runner`, `inbound` or `gpu` | narrows | whether a member may add an SSH key, take an SSH ticket (`ssh_key`, while `WARDYN_SSH_TICKETS` is on), mint an API token, define a custom component, enter the runs of a service identity they sponsor, mint a token for a runner of their own or declare an app other people and services can call; see [`feature`](#feature) |
 | `policy` | stored policy uuid | narrows | which stored policy a member may select for their own run (`policy_id` on `POST /runs`/preflight, `denyUserRequest`, same seam) |
 | `component` | org component uuid | narrows | which org component (an admin-written row) a person may attach to their own run (`componentAttachRefusal`, [`internal/api/components_authz.go`](../../internal/api/components_authz.go)) |
 
@@ -86,12 +86,12 @@ the ADMIN pre-authorized.
 
 - **Subjects, and the group snapshot's ceiling.**
 - A grant's `subject_type` is
-  - `user` (matches **either** the lowercased OIDC `sub` **or** the email — an admin writing a grant shouldn't have to guess which the IdP made authoritative; a deny on either identity hits),
+  - `user` (matches **either** the lowercased OIDC `sub` **or** the email — an admin writing a grant shouldn't have to guess which the IdP made authoritative; a deny on either identity hits, while an allow on the email counts only when sign-in vouches for the email: [`WARDYN_CAPABILITY_GRANTS_VERIFIED_EMAIL`](../ENV.md#wardyn_capability_grants_verified_email), on by default),
   - `group` (the login-time union of the ID token's `roles` and `groups` claims, lowercased and deduped — so Entra App Roles are grantable for free),
   - `user_type` (everyone of one user type, named by the type's id),
   - or `all` (every signed-in human).
 
-- A person holds exactly one user type, stamped at sign-in,
+- A person holds exactly one user type for capability grants, stamped at sign-in,
   - so a `user_type` row is one more subject in the union above:
     - a type **allow** is one more way in, and a type **deny** is a wall no user or group allow lifts for anyone of that type.
 - A security admin of that type is bound by it like anyone else; only a super admin is exempt.
@@ -99,6 +99,7 @@ the ADMIN pre-authorized.
 - For the governance ceiling and user drives the type is a **tier**, not a union: `user > group > user_type > all`, so a group assignment overrides the type's profile and the type's profile overrides `all`.
 - An API token carries no type yet and answers as the built-in `standard` type.
 - A session whose type was deleted after sign-in is refused (`403`, `user_type_unknown`) wherever a control names a type, never resolved without it.
+- Restrictions are the exception: under `WARDYN_IDENTITY_NARROWING=enforce` they combine over every user type a person's sign-in matches ([keeping the strictest floor](governance-writes.md)).
 
 - A `group` subject must be **printable ASCII**, and the write is refused with that reason when it is not — the same rule a console role mapping already gets.
 - The snapshot a group grant is matched against carries printable ASCII only.
@@ -201,10 +202,10 @@ the ADMIN pre-authorized.
 | Route | Does |
 |---|---|
 | `GET /permissions` | the whole grant table plus every enforcement switch, one call |
-| `POST /permissions/grants` | upsert one grant on its natural key (`201` new, `200` updated) |
+| `POST /permissions/grants` | upsert one grant on its natural key (`201` new, `200` updated). With `keep_deny`, an allow whose key a deny holds is refused `409` `capability_grant_deny_held` instead of replacing it |
 | `DELETE /permissions/grants/{id}` | remove one grant |
 | `PUT /permissions/enforcement` | replace the whole switch map — an omitted kind means *off* |
-| `GET /permissions/availability/{kind}/{value}` | one resource's "Available to": `restricted`, and `allowed_by`, the allow rows naming it |
+| `GET /permissions/availability/{kind}/{value}` | one resource's "Available to": `restricted`, `allowed_by`, the allow rows naming it, and `warnings`, the person rows that match no one or several people |
 | `PUT /permissions/availability/{kind}/{value}` | `{"restricted": true}` turns on "Only…" for one resource, `false` turns it back to Everyone |
 | `GET /permissions/explain?subject_type=&subject=&kinds=` | the Explain grid, one named subject's state for every kind; see [`GET /permissions/explain`](#get-permissionsexplain) |
 | `GET /access` | the merged role-mapping table (chart + console rows, with collision/shadow provenance) plus the same before/after/changes posture the write guards below evaluate |
@@ -226,6 +227,8 @@ the ADMIN pre-authorized.
 - Security admins are bound like anyone; only the admin tier is exempt.
 - On `image`, the one widening kind, the restriction also switches that one image on for the people listed while the kind stays off for every other image.
 - Turning "Only…" on with no allow row naming the value is refused `400`, since the resource would then be available to nobody.
+- A policy created with `POST /policies?restricted=true`, or a model provider added with `PUT /model-providers?restricted=true`, is restricted before it is written, so it is never available to everyone, not even for a moment. Until its list is written through `POST /permissions/grants`, only admins may use it. If the restriction cannot be written, nothing is created; if the create fails after it, the restriction is lifted once the resource is confirmed absent. The console does this whenever "Only these" is chosen on a new policy or provider. An organisation `component` always starts restricted.
+- A person (`user`) row matches a sign-in id or email, never a display name. With OIDC sign-in, `warnings` names (`grant_id`, `subject`) each person row that misfits People: `unknown_person` (no current People record matches; an existing session may still use the address), `unverified_email` (an email sign-in does not vouch for, so it grants nothing), `email_unconfirmed` (a directory address, such as a SCIM or pre-created one, that Wardyn's records cannot confirm a sign-in uses) or `several_people` (more than one current People record matches). Rows are never rewritten. The console's User adder saves the person picked from People by sign-in id, or the typed text as is, and sends `keep_deny`.
 - `egress_host` and `secret` values can't be restricted (`400`).
 - The value is the rest of the path, so an image ref's slashes need no escaping.
 
@@ -256,6 +259,7 @@ the ADMIN pre-authorized.
 
 - whether a member may add an SSH key (`POST /me/ssh-keys`), mint an API token (`POST /me/tokens`) or define a custom component of their own at all
 - One check at each mint door (the token door keeps its user-view `409`; the SSH door stores a capped key).
+- `ssh_key` also gates the SSH ticket mint (`POST /runs/{id}/attach/ticket` with an `ssh-*` purpose, target `runs.ssh_ticket`) while `WARDYN_SSH_TICKETS` is on; an `attach-forward` ticket is not asked. A connection already open is not closed by a later deny.
 - Mint only: a key or token that already exists keeps working until it is removed or revoked.
 - `custom_component` gates saving a component (`POST`/`PUT /me/components`) and attaching one the person defined, inline or saved, to a run (`componentAttachRefusal`, [`internal/api/components_authz.go`](../../internal/api/components_authz.go)).
   - It is on for everyone from the release that adds it, until a deny row names it. This is the one value that sets aside "an upgrade with no configuration changes nothing".
@@ -265,6 +269,7 @@ the ADMIN pre-authorized.
 - `service_attach` gates a service identity's sponsor entering one of its runs (a terminal or a UI app); see [`service_attach`](#service_attach).
 - `self_host_runner` gates a person minting a registration token for a runner of their own; see [`self_host_runner`](#self_host_runner).
 - `inbound` gates declaring a UI app that named callers can reach through the gateway; see [`inbound`](#inbound).
+- `gpu` gates asking for a GPU in a run; see [`gpu`](#gpu).
 - Any other value is refused at write time (`400`), except an allow of a lowercase snake_case name: it is stored inert and grants nothing until a release ships that feature, so it can be staged before upgrading.
 
 #### `service_attach`
@@ -298,6 +303,17 @@ the ADMIN pre-authorized.
 - A withdrawn grant refuses new runs and ends none already going.
 - It gates the declaration only. Calling an inbound app needs no grant: the callers a run names are the allow-list, and a profile's `deny_ui_apps` or `deny_interactive` removes the apps ([UI sandboxes](../UI-SANDBOXES.md#inbound-let-named-callers-reach-a-port)).
 - Minting the inbound token a caller uses is the `api_token` door above, not this value.
+
+#### `gpu`
+
+- Off for everyone: migration `0440_run_gpu` restricts the value, so a `*` allow grants nobody.
+  - An allow that names `gpu` admits its subject. The grant for everyone is `POST /api/v1/permissions/grants` with `{"subject_type": "all", "capability": "feature", "value": "gpu", "effect": "allow"}`.
+  - A deny wins.
+- Asked when a request carries `gpu` (`nvidia` or `render`): at `POST /runs`, preflight and the policy preview. A refusal is `capability_feature` with the target `runs.gpu`.
+- Admins are not asked.
+- The grant is asked when the run starts. A later deny stops new GPU runs; end a running one to take its GPU away.
+  - A proxy-only revive, which is allowed, restores a run's network without asking again.
+- The grant is one of several conditions: the run must also land on a remote-hosted runner that offers the GPU ([`WARDYN_DOCKER_GPU`](../ENV.md#wardyn_docker_gpu)).
 
 ### `GET /permissions/explain`
 

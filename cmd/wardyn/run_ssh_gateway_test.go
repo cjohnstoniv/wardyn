@@ -178,6 +178,9 @@ var gatewayCommands = []struct {
 
 func TestGatewayCommands_GatewayOffIsOneLineAndTouchesNothing(t *testing.T) {
 	for _, tc := range gatewayCommands {
+		if tc.name == "forward" {
+			continue // with the gateway off, forward asks the organisation first: run_forward_attach_test.go
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			home := homeWithKey(t, false)
 			log := fakeSSH(t, "0")
@@ -387,10 +390,13 @@ func TestRunForward_SSHArgv(t *testing.T) {
 	home := homeWithKey(t, true)
 	log := fakeSSH(t, "0")
 	f := newGatewayFixture(t, gatewayOnHealthz, oneKey)
-	if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000", "8080:4000"); err != nil {
+	// --reconnect=false: the reconnect path's LocalCommand holds this test binary's path; its argv is pinned by
+	// TestRunForward_TicketPathReportsAndMintsPerAttempt.
+	if _, err := runGateway(t, runForwardCmd, f, "", testRunID, "3000", "8080:4000", "--reconnect=false"); err != nil {
 		t.Fatal(err)
 	}
 	eq(t, readArgs(t, log), []string{"-N", "-o", "ExitOnForwardFailure=yes",
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
 		"-L", "127.0.0.1:3000:127.0.0.1:3000", "-L", "127.0.0.1:8080:127.0.0.1:4000",
 		"-i", filepath.Join(home, ".wardyn", "id_ed25519"), "-o", "IdentitiesOnly=yes",
 		testRunID + "@gw.example.com", "-p", "2222"})

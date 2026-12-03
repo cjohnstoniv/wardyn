@@ -15,8 +15,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
 	"os/user"
@@ -44,6 +42,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
 	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg" // also registers the "pg" secret store
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/storehealth"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -182,15 +181,11 @@ func run() error {
 	// sandbox get the SAME pemBundle forwarded at dispatch time (api.Config
 	// below); see trusted_ca.go. Refuse boot on error: an operator-typed trust
 	// boundary that fails to parse must not silently fall back to a narrower one.
-	trustedCAPEM, trustedCAPool, trustedCACount, err := loadTrustedCA(*f.trustedCAFile, *f.refuseWritableCA)
+	// installTrustedCA + WARDYN_DAEMON_PROXY_URL then mutate the shared http.DefaultTransport in place, and
+	// the service grant's transport comes out — see loadBootTrust and installBootTransport (kept out of run(),
+	// which is low-branching).
+	trustedCAPEM, serviceGrantTr, alwaysRt, err := loadBootTrust(f)
 	if err != nil {
-		return err
-	}
-	logTrustedCA(trustedCACount, trustedCAPEM)
-	// installTrustedCA + WARDYN_DAEMON_PROXY_URL, both mutating the shared
-	// http.DefaultTransport in place — see installBootTransport (kept out of
-	// run() itself, which is deliberately low-branching per its doc comment).
-	if err := installBootTransport(http.DefaultTransport, trustedCAPool, f); err != nil {
 		return err
 	}
 	// After the transport, which image admission's registry client copies (image_admission.go).
@@ -227,12 +222,6 @@ func run() error {
 	}
 	defer releaseInstance()
 
-	// bootCtx bounds the REST of the boot sequence (signing-key load, optional
-	// features) — unrelated to the connect/migrate split above, which now runs
-	// under its own two budgets rather than sharing this one.
-	bootCtx, cancel := context.WithTimeout(rootCtx, 30*time.Second)
-	defer cancel()
-
 	// SecretRegistry: process-wide secret masking registry. Minted github_token
 	// values and resolved api_key injection values are registered here so they
 	// can be masked ("<secret-hidden>") from PTY/asciicast captures and audit
@@ -248,7 +237,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, *f.approvalExpiryAfter); err != nil {
+	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, *f.approvalExpiryAfter,
+		notifyDeadAudit(pool, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc, siemSink(fan))); err != nil {
 		return err
 	}
 
@@ -261,6 +251,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// bootCtx bounds the REST of the boot sequence (the boot-key reads, signing-key load,
+	// optional features). It starts once the secret store is open: opening it can convert rows
+	// or prove key domains for longer than this budget, under rootCtx, and must not use it up.
+	bootCtx, cancel := context.WithTimeout(rootCtx, 30*time.Second)
+	defer cancel()
 	// The key-domain service behind /key-domains: the domains the file
 	// declares (already built and proven by the store above), and the
 	// assignments that place a person's next principal key.
@@ -300,11 +295,13 @@ func run() error {
 	}
 	// Identity provider (pluggable seam; default "embedded"). pgRevocations is the
 	// pg-backed kill-switch denylist, supplied to whichever provider is selected.
-	idp, err := identity.New(*f.identitySel, identity.Deps{
+	idp, err := newIdentityProvider(*f.identitySel, *f.runnerSel, identity.Deps{
 		SigningKey:  signKey,
 		TrustDomain: *f.trustDomain,
 		Revocations: &pgRevocations{pool: pool},
 		Audit:       maskedRec,
+		Bindings:    pgTokenBindings{pg: store.NewPG(pool)},
+		BootCtx:     bootCtx,
 	})
 	if err != nil {
 		return fmt.Errorf("identity provider: %w", err)
@@ -326,7 +323,9 @@ func run() error {
 	// otherwise github_token grants fail closed at mint with a clear error.
 	// The broker shares maskedRec so its credential.* events fan out to SIEM.
 	gh := buildGitHubMinter(secrets)
-	brk := buildBroker(pool, secrets, maskedRec, idp, gh, maskReg, *f.trustDomain, fan)
+	brk := buildBroker(pool, secrets, maskedRec, idp, gh, maskReg, *f.trustDomain, fan, func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+		return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
+	})
 	// The rows the database writes itself (a key destroy here, the retention rows below) go to the
 	// same sinks after their commit.
 	siem := siemSink(fan)
@@ -359,10 +358,13 @@ func run() error {
 		return err
 	}
 	defer closeRunner(run) // after the server drains, before the pool closes
+	// WARDYN_INTERNAL_MTLS: refused at the check below, with the AWS SSO hatch's own refusal, unless the
+	// identity provider is spire, the control-plane URL is https and the runner is k8s.
+	mtls, mtlsErr := loadInternalMTLS(*f.internalMTLS, idp, *f.controlURL, *f.runnerSel)
 
 	// The gated AWS SSO endpoint test hatch — see resolveAWSSSOEndpointOverride.
 	awsSSOEndpointOverride, err := resolveAWSSSOEndpointOverride(f)
-	if err != nil {
+	if err = errors.Join(mtlsErr, err); err != nil {
 		return err
 	}
 
@@ -378,8 +380,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	runnerPeer, peerErr := loadRunnerPeer(bootCtx, f, bootKeys, hopRootsOf(feats.hop.caCertPEM()), *f.controlURL)
 	gtWrite, gtK8sSensor, err := groundtruthTokenDelivery(feats.hop)
-	if err != nil {
+	if err = errors.Join(peerErr, err); err != nil {
 		return err
 	}
 	warnPublicAPIDisabled(*f.adminToken, lm.enabled, feats.authn != nil)
@@ -403,19 +406,40 @@ func run() error {
 		return err
 	}
 	holder := sweeperHolder()
+	bootSinkResource(rootCtx, *f.auditSinks, holder, maskedRec)
 	leader := db.NewSweeperLeader(pool, holder)
 	ticks := sweephealth.New(db.NewSweepTicks(pool), holder, nil)
+	health := storehealth.New(time.Now, orZero(f.outage.lapseRecoveryGrace))
+	go health.Run(rootCtx, st.Ping)
 	receiptKeys, checkpointStatus := startAuditCheckpoints(rootCtx, *f.auditCheckpointInterval, bootKeys, st, maskedRec)
 	// Nil unless WARDYN_AUDIT_SINKS has an otlp_metrics block; started after the workers below.
 	otlpMetrics := newOTLPMetrics(*f.auditSinks)
+	// Each audit sink's export redaction on this replica: one audit row, and the gauge's digests.
+	sinkRedaction := bootSinkRedaction(rootCtx, *f.auditSinks, maskedRec)
 	gatewayClientCA := bootKeys.gatewayClientCA()
 	bootKeys.ensureGatewayClientCA(bootCtx, gatewayClientCA)
+	// Console sign-in's issuer is recorded, and refused when a portal binding already uses it, after the
+	// migrations and before this replica serves a request; the portal verifier set is built after that.
+	portalIssuers, portalFailures, err := bootPortalIssuers(bootCtx, pool, f, lm.operator, st, feats.authn, alwaysRt, trustedCAPEM)
+	if err != nil {
+		return err
+	}
+	reasonPatterns, err := egressReasonPatternsFromEnv(os.Getenv("WARDYN_EGRESS_REASON_PATTERNS"))
+	if err != nil {
+		return err
+	}
+	otlpRelay := newOTLPTraceRelay(fan, runValueMasker(maskReg, maskScopes.covers))
 	srv := api.New(api.Config{
-		ImageAdmissionConfig: api.ImageAdmissionConfig{ImageAdmitter: imageAdmission},
-		SweeperLease:         leader,
-		SweepHealth:          ticks,
-		Store:                st,
-		Identity:             idp,
+		OTLPTraceRelay:        otlpRelay,
+		EgressReasonPatterns:  reasonPatterns,
+		PortalIssuers:         portalIssuers,
+		PortalRefreshFailures: portalFailures,
+		ImageAdmissionConfig:  api.ImageAdmissionConfig{ImageAdmitter: imageAdmission},
+		SweeperLease:          leader,
+		SweepHealth:           ticks,
+		StoreHealth:           health,
+		Store:                 st,
+		Identity:              idp,
 		// Reads its row on first use, so an install with identity off has no key
 		// and takes no query per anonymous JWKS request past one each 30 seconds.
 		GatewayIdentity: bootKeys.gatewayIdentity(),
@@ -426,7 +450,7 @@ func run() error {
 		// sweeper (runApprovalSweeper) enforces the same value, and dispatch
 		// mirrors it onto a hold-mode run's sandbox (RL-1).
 		ApprovalExpiryAfter: *f.approvalExpiryAfter,
-		RunLeaseConfig:      api.RunLeaseConfig{EndedRunGrace: *f.endedRunGrace, RunMaxAge: cliutil.EnvDuration("WARDYN_RUN_MAX_AGE", 0)},
+		RunLeaseConfig:      api.RunLeaseConfig{EndedRunGrace: *f.endedRunGrace, RunMaxAge: cliutil.EnvDuration("WARDYN_RUN_MAX_AGE", 0), LapseMassSharePct: orZero(f.outage.lapseMassShare), LapseMassMin: orZero(f.outage.lapseMassMin), OrphanSweepHold: orZero(f.outage.orphanSweepHold)},
 		// Same minter, second use: the setup checklist asks it whether GitHub
 		// confines the App to the run branch namespace. nil when no App is
 		// configured, which omits the row.
@@ -443,6 +467,7 @@ func run() error {
 		AuditSpool:           auditSpool,
 		AuditDrainRecorder:   auditDrainRec,
 		AuditSinkDrops:       sinkDropsReporter(fan),
+		AuditSinkRedaction:   sinkRedaction,
 		ForgetRunCorrelation: forgetRunCorrelation(fan),
 		AuditDelivery:        auditDeliveryReporter(*f.auditSinks, st),
 		AuditCoalesceWindow:  *f.auditCoalesceWindow,
@@ -458,9 +483,14 @@ func run() error {
 		TrustedCAPEM:         trustedCAPEM,
 		EgressPortRule:       egressPortRule(*f.egressPortRule),
 		ModelUsageOff:        modelUsageOff,
+		TraceSpans:           fan.ExportsSpans(),
+		SandboxTraces:        fan.RelaysSandboxSpans(),
 		DesktopSignins:       *f.desktopSignins == "on",
+		BrowserPolicy:        f.browserPolicy,
 		StartAfterReadback:   *f.startAfterReadback == "on",
+		RunUsageOff:          *f.runUsage == "off",
 		DemoVideoBaseURL:     knobs.demoVideoBaseURL,
+		HealthzProbeTTL:      2 * time.Second,
 		CLIArtifactBase:      knobs.cliArtifactBase,
 		OrgCAFingerprints:    knobs.orgCAFingerprints,
 		RunnerTarget:         runnerTarget,
@@ -471,11 +501,14 @@ func run() error {
 		UIDir:                *f.uiDir,
 		ControlPlaneURL:      *f.controlURL,
 		ControlPlaneCAPEM:    feats.hop.caCertPEM(),
+		InternalMTLS:         mtls,
+		RunnerPeer:           runnerPeer,
 		RecordingStore:       feats.recStore,
 		OIDC:                 feats.authn,
 
 		// The OTLP metrics push's failure count; nil (no series) with the push off.
-		OTLPPushConfig: api.OTLPPushConfig{OTLPMetricsPushFailures: otlpMetricsFailures(otlpMetrics)},
+		OTLPPushConfig:        api.OTLPPushConfig{OTLPMetricsPushFailures: otlpMetricsFailures(otlpMetrics)},
+		ServiceGrantTransport: serviceGrantTr,
 
 		// The runner stream's anonymous in-flight bound per client address.
 		RunnerStreamHandshakesPerAddress: *f.runnerPerAddr,
@@ -491,7 +524,11 @@ func run() error {
 		// (the read side Middleware checks), given here to internal/api so the
 		// admin revoke-sessions endpoint has the write side. nil exactly when
 		// OIDC is unconfigured — sessionsRevocable's own nil-safe gate on both.
+		// PortalRevocations is the same store for issuer portals alone, wired
+		// with or without console sign-in, so a portal exchange always checks
+		// the person's suspension cutoff.
 		SessionRevocations:            sessionRevocationsFor(feats.authn, pool),
+		PortalRevocations:             portalRevocationsFor(portalIssuers, pool),
 		OperatorEmails:                splitCSV(*f.oidcOperatorEmails),
 		AllowEmailMappings:            *f.oidcAllowEmailMappings,
 		UnverifiedEmailCapGrantsMatch: f.unverifiedEmailGrants(),
@@ -546,7 +583,9 @@ func run() error {
 		DisableGitPATBroker:      strings.EqualFold(strings.TrimSpace(*f.gitPATBroker), "off"),
 		RefuseGitPATBrokerOff:    *f.gitPATBrokerOffRefused,
 		ScrubProxyResponses:      *f.proxyResponseScrub,
+		SandboxJavaTrust:         *f.sandboxJavaTrust,
 		CanonicalPushRepos:       *f.pushHoldCanonicalRepos,
+		PushHoldRemovals:         *f.pushHoldRemovals,
 		AttachLocal:              strings.EqualFold(strings.TrimSpace(*f.attachLocal), "on"),
 		EnvSecretPlaceholders:    *f.envSecretPlaceholders,
 		FileSecretPlaceholders:   *f.fileSecretPlaceholders,
@@ -579,19 +618,23 @@ func run() error {
 		SSHRoleTTL:           *f.sshRoleTTL,
 		SSHMaxSessionsPerRun: *f.sshMaxSessionsPerRun,
 		SSHChannels:          sshChannelSet(f.sshChannels),
+		SSHTickets:           *f.sshTickets,
 		SyncDeny:             api.SplitSyncDeny(*f.syncDeny),
 		LocalFolderSeedWait:  *f.localFolderSeedWait,
 		ComputerFolders:      *f.computerFolders,
 		APITokenMaxTTL:       *f.apiTokenMaxTTL,
+		ServiceTokenMaxTTL:   orZero(f.serviceTokenMaxTTL),
 		CLISignIn:            f.cliSignIn.config(*f.oidcRedirectURL),
 		RoleStampTTL:         *f.roleStampTTL,
 		// The SSH gateway's established-connection ceiling and per-source handshake bound.
 		SSHMaxConnections:             *f.sshMaxConns,
 		SSHMaxHandshakesPerSource:     *f.sshPerSource,
+		SSHMaxHandshakes:              *f.sshMaxHandshakes,
 		SSHMaxConnectionsPerPrincipal: *f.sshPerPrincipal,
 		// How long a governance change held for a second human waits (the switch itself is read
 		// per request by internal/api).
-		GovernanceChangeTTL: *f.governanceChangeTTL,
+		GovernanceChangeTTL:    *f.governanceChangeTTL,
+		GovernanceMinApprovals: *f.governanceMinApprovals,
 		// UI-sandbox gateway (pillar 4): same "empty = off" shape as SSH above —
 		// UISessionKey is nil unless -ui-sandbox-listen is set, and the gateway
 		// checks both.
@@ -624,14 +667,9 @@ func run() error {
 	attachLoginGrantSink(feats.authn, srv)
 	srv.LogGrantSwitches(bootCtx)
 
-	// The network settings a rebuilt database lost, from WARDYN_SITE_CONFIG_SEED_FILE,
-	// before anything is served. A no-op when the file is unset.
-	if err := srv.SeedSiteConfig(bootCtx, knobs.siteConfigSeed); err != nil {
-		return err
-	}
-
-	// The remote-provided runner pool an upgraded deployment starts with, once. Before anything is served.
-	if err := srv.BootstrapRunnerPools(bootCtx); err != nil {
+	// The network settings a rebuilt database lost, from WARDYN_SITE_CONFIG_SEED_FILE (a no-op when the file is
+	// unset), then the remote-provided runner pool an upgraded deployment starts with, once. Before anything is served.
+	if err := seedBootState(bootCtx, srv, knobs.siteConfigSeed); err != nil {
 		return err
 	}
 
@@ -646,7 +684,7 @@ func run() error {
 
 	// Periodic goroutines (lifecycle reaper, groundtruth token rotator, approval
 	// expiry sweeper) + the boot-time reconciliation pass (C3).
-	startBackgroundWorkers(rootCtx, f, srv, run, pool, st, idp, brk, maskedRec, feats.recStore, leader, ticks, gtWrite)
+	startBackgroundWorkers(rootCtx, f, srv, run, pool, st, idp, brk, maskedRec, feats.recStore, leader, ticks, health, gtWrite)
 	// OTLP metrics, off unless the sinks config has an otlp_metrics block; on every replica.
 	startOTLPMetrics(rootCtx, otlpMetrics, srv.MetricsText)
 
@@ -957,43 +995,4 @@ func printGroundtruthToken(ctx context.Context, idp identity.Provider) error {
 	}
 	fmt.Println(ri.Token)
 	return nil
-}
-
-// serveKnobs are the values parseServeKnobs reads and checks for the Server.
-type serveKnobs struct {
-	defaultPolicy         types.RunPolicySpec
-	siteConfigSeed        *api.SiteConfigSeed
-	demoVideoBaseURL      string
-	cliArtifactBase       string
-	orgCAFingerprints     []string
-	governAdminRunsExempt []string
-	trustedProxies        []netip.Prefix
-}
-
-// parseServeKnobs reads, once at boot and failing closed on a malformed value, the two
-// files the Server is given (WARDYN_DEFAULT_POLICY and WARDYN_SITE_CONFIG_SEED_FILE) and
-// the free-text knobs api.Config carries parsed: WARDYN_DEMO_VIDEO_BASE_URL,
-// WARDYN_CLI_ARTIFACT_BASE, WARDYN_ORG_CA_FINGERPRINTS, WARDYN_GOVERN_ADMIN_RUNS_EXEMPT
-// and WARDYN_TRUSTED_PROXIES.
-func parseServeKnobs(f *bootFlags) (k serveKnobs, err error) {
-	if k.defaultPolicy, err = api.LoadPolicySpec(*f.policyPath); err != nil {
-		return serveKnobs{}, err
-	}
-	if k.siteConfigSeed, err = api.LoadSiteConfigSeed(*f.siteConfigSeedFile); err != nil {
-		return serveKnobs{}, err
-	}
-	if k.demoVideoBaseURL, err = api.ValidateDemoVideoBaseURL(*f.demoVideoBaseURL); err != nil {
-		return serveKnobs{}, err
-	}
-	if k.cliArtifactBase, err = api.ValidateCLIArtifactBase(*f.cliArtifactBase); err != nil {
-		return serveKnobs{}, err
-	}
-	if k.orgCAFingerprints, err = api.ParseOrgCAFingerprints(*f.orgCAFingerprints); err != nil {
-		return serveKnobs{}, err
-	}
-	if k.trustedProxies, err = api.ParseTrustedProxies(*f.trustedProxies); err != nil {
-		return serveKnobs{}, err
-	}
-	k.governAdminRunsExempt, err = parseGovernAdminRunsExempt(*f.governAdminRunsExempt, *f.governAdminRuns)
-	return k, err
 }

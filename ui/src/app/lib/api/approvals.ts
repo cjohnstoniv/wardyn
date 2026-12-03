@@ -100,6 +100,18 @@ export const approvals = {
     return asJson<ApprovalRequest>(res);
   },
 
+  // POST /api/v1/approvals/{id}/close-stale  { reason }: closes a request raised under an earlier policy without
+  // deciding it. One that matches the current policy again stays pending and answers 409 approval_policy_current
+  // (internal/api/approvals_close_stale.go). A server without the route answers 404 and decides nothing.
+  async closeStale(id: string, reason: string): Promise<ApprovalRequest> {
+    const res = await wfetch(`/approvals/${encodeURIComponent(id)}/close-stale`, {
+      method: "POST",
+      asPerson: true,
+      body: JSON.stringify({ reason }),
+    });
+    return asJson<ApprovalRequest>(res);
+  },
+
   // "Needs you" (#2963): a human_takeover request's three verbs (internal/api/approvals_takeover.go).
   // POST /api/v1/approvals/{id}/take-over → the row and where the person drives.
   async takeOver(id: string): Promise<ApprovalRequest & { surface: "desktop" | "terminal" }> {

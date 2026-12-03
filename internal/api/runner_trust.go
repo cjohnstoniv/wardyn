@@ -118,7 +118,13 @@ func (p *runPlacement) narrowToPersonOwned() {
 
 // narrow keeps the eligible runners keep admits; remote-hosted targets are left as they are.
 func (p *runPlacement) narrow(keep func(poolTarget) bool) {
-	p.eligible = slices.DeleteFunc(slices.Clone(p.eligible), func(t poolTarget) bool { return t.runnerID != nil && !keep(t) })
+	p.keepTargets(func(t poolTarget) bool { return t.runnerID == nil || keep(t) })
+}
+
+// keepTargets keeps the eligible targets, of either kind, that keep admits. Whether every one left is full is
+// recomputed from the narrowed set.
+func (p *runPlacement) keepTargets(keep func(poolTarget) bool) {
+	p.eligible = slices.DeleteFunc(slices.Clone(p.eligible), func(t poolTarget) bool { return !keep(t) })
 	noRoom := !slices.ContainsFunc(p.eligible, func(t poolTarget) bool { return !t.full })
 	p.runnersFull = p.queues() && len(p.eligible) > 0 && noRoom
 	p.waitsForRoom = p.waitsForRoom && noRoom

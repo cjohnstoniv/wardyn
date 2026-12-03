@@ -44,6 +44,10 @@ func TestNewSpellingsAreReachable_InvitationsAndServiceIdentities(t *testing.T) 
 			"DELETE", "/api/v1/invitations/" + id.String(), "", "", "revoked invitation " + id.String(), ""},
 		{"create", []string{"service-identity", "create", "--name", "ci-nightly", "--sponsor", "alice", "--user-type", "member"}, 201, si,
 			"POST", "/api/v1/service-identities", "", `{"name":"ci-nightly","description":"","sponsor":"alice","user_type":"member"}`, "ci-nightly", ""},
+		{"create capped", []string{"service-identity", "create", "--name", "ci-nightly", "--sponsor", "alice", "--user-type", "member", "--sponsor-cap"}, 201, si,
+			"POST", "/api/v1/service-identities", "", `{"name":"ci-nightly","description":"","sponsor":"alice","user_type":"member","sponsor_cap":true}`, "ci-nightly", ""},
+		{"update cap only", []string{"service-identity", "update", "ci-nightly", "--sponsor-cap=false"}, 200, si,
+			"PATCH", "/api/v1/service-identities/ci-nightly", "", `{"sponsor_cap":false}`, "ci-nightly", ""},
 		{"list", []string{"service-identity", "list"}, 200, []types.ServiceIdentity{si},
 			"GET", "/api/v1/service-identities", "", "", "ci-nightly", ""},
 		{"get", []string{"service-identity", "get", "ci-nightly"}, 200, si,
@@ -112,6 +116,36 @@ func TestNewSpellingsAreReachable_InvitationsAndServiceIdentitiesRefuseBeforeSen
 		if err := execCmd(t, tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("wardyn %s = %v, want an error containing %q", strings.Join(tc.args, " "), err, tc.want)
 		}
+	}
+}
+
+// TestServiceIdentityUpdate_PrewrappedPrefix pins that --prewrapped-prefix sends the value, that an empty value
+// sends "" (a removal), and that no flag sends no key.
+func TestServiceIdentityUpdate_PrewrappedPrefix(t *testing.T) {
+	si := types.ServiceIdentity{Name: "ci-nightly", Sponsor: "alice", UserType: "member", State: types.ServiceIdentityActive}
+	for _, tc := range []struct {
+		name string
+		args []string
+		body string
+	}{
+		{"set", []string{"--prewrapped-prefix", "registry.example.com/team/*"}, `{"prewrapped_prefix":"registry.example.com/team/*"}`},
+		{"remove", []string{"--prewrapped-prefix", ""}, `{"prewrapped_prefix":""}`},
+		{"not named", []string{"--description", "nightly"}, `{"description":"nightly"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newCmdServer(t, 200, si)
+			args := append([]string{"service-identity", "update", "ci-nightly"}, tc.args...)
+			if _, err := execCmdCapture(t, append(args, "--url", srv.URL, "--token", "t")...); err != nil {
+				t.Fatalf("wardyn %s: %v", strings.Join(args, " "), err)
+			}
+			req := srv.last()
+			if req.method != "PATCH" || req.path != "/api/v1/service-identities/ci-nightly" {
+				t.Errorf("request = %s %s", req.method, req.path)
+			}
+			if string(req.body) != tc.body {
+				t.Errorf("body = %s, want %s", req.body, tc.body)
+			}
+		})
 	}
 }
 

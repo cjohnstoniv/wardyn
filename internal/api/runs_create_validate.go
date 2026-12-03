@@ -33,6 +33,7 @@ var reservedRunTasks = map[string]bool{
 	harnessLoginTask:   true,
 	"workspace record": true,
 	"workspace verify": true,
+	assistantRunTask:   true, // the assistant's run: WARDYN_ASSISTANT starts the relay in it
 }
 
 // Length ceilings for the run's free-text display fields. Both are trust
@@ -237,8 +238,9 @@ func (s *Server) decodeAndValidateCreateRun(w http.ResponseWriter, r *http.Reque
 const macOSVMsOff = "macOS virtual machines are turned off in this organisation."
 
 // machineKindRefusal is why kind cannot be created, or "" when it can. With WARDYN_MACOS_VMS off the
-// closed set is today's two kinds, and a refusal reads as it did before macos_vm existed, except that
-// macos_vm itself says the switch is off.
+// closed set is the kinds before macos_vm and windows_vm, and a refusal reads as it did before macos_vm
+// existed, except that macos_vm itself says the switch is off. windows_vm is admitted here whatever
+// WARDYN_MACOS_VMS says: the fold refuses it while features.windows_vm is off (stepWindowsImage).
 func machineKindRefusal(kind types.MachineKind) string {
 	if envEnabled(envMacOSVMs) {
 		if err := kind.Validate(); err != nil {
@@ -247,7 +249,7 @@ func machineKindRefusal(kind types.MachineKind) string {
 		return ""
 	}
 	switch kind {
-	case "", types.MachineContainer, types.MachineLinuxVM:
+	case "", types.MachineContainer, types.MachineLinuxVM, types.MachineWindowsVM:
 		return ""
 	case types.MachineMacOSVM:
 		return macOSVMsOff
@@ -348,7 +350,8 @@ func effectiveToolApprovals(req createRunRequest, ceiling governanceCeiling) str
 // request names no agent when it includes no harness: its image comes from the
 // harness set (harnessSetImage), the agent base image for none.
 func agentRequirementError(req createRunRequest) string {
-	if req.Agent != "" || req.UsesRunMode() {
+	// A Windows VM run is desktop-only and starts no agent (stepWindowsImage refuses one).
+	if req.Agent != "" || req.UsesRunMode() || types.MachineKind(req.MachineKind) == types.MachineWindowsVM {
 		return ""
 	}
 	if req.TaskMode != "exec" {
@@ -499,10 +502,9 @@ func (s *Server) denyUserGovernance(w http.ResponseWriter, r *http.Request, req 
 // so there is no cap to read and no global default one to fall back to (the
 // `all` assignment IS the opt-in for a deployment-wide cap).
 //
-// ponytail: count-then-create, so two simultaneous creates can both see N-1 and
-// both land. Accepted, exactly as the two 20-caps above accept it — the cap is a
-// runaway-loop guard, not a licence meter, and a transaction around create just
-// to make a soft cap exact is not worth the write path it would complicate.
+// This count answers early; the insert counts again in its own transaction, under
+// a lock on the person (store.admitCreatorRun), so two simultaneous creates that
+// both saw N-1 cannot both land.
 func (s *Server) denyUserRunQuota(w http.ResponseWriter, r *http.Request, ceiling governanceCeiling) bool {
 	return s.runQuotaRefusal(r, ceiling).write(s, w, r)
 }

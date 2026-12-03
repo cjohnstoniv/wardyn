@@ -14,6 +14,7 @@
 package envbuild
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -90,6 +92,8 @@ type Builder struct {
 	// cli is the Docker API client; set by New / newWithClient.
 	cli        envbuilderDockerAPI
 	liveBuilds liveBuildTracker // in-flight build container IDs; see reaper.go
+	// reuseIDs maps a reuse key to the ID of the image this process built for it (reuse.go).
+	reuseIDs sync.Map
 
 	// EnvbuilderImage is the envbuilder OCI image reference to use. Defaults to defaultEnvbuilderImage.
 	EnvbuilderImage string
@@ -123,9 +127,9 @@ type Builder struct {
 type BuildSpec struct {
 	// RepoURL is the git URL envbuilder will clone (ENVBUILDER_GIT_URL).
 	RepoURL string
-	// Ref is the git branch/tag/SHA to check out (ENVBUILDER_GIT_REF); optional, envbuilder default applies when empty.
+	// Ref is a git branch, tag or SHA. Any non-empty Ref is refused (ErrRefUnsupported): the pinned envbuilder cannot check one out.
 	Ref string
-	// DevcontainerPath is the path inside the repo to devcontainer.json (ENVBUILDER_DEVCONTAINER_PATH). Optional.
+	// DevcontainerPath is the path inside the repo to devcontainer.json. Any non-empty path is refused (ErrDevcontainerPathUnsupported): the pinned envbuilder ignores it.
 	DevcontainerPath string
 	// OutputImageTag is the local Docker image reference the finalize stage tags; Build returns this tag for runner.SandboxSpec.Image.
 	OutputImageTag string
@@ -589,9 +593,19 @@ func hasNonzeroDigit(v string) bool {
 	return strings.Trim(m, "0._") != ""
 }
 
+// ErrRefUnsupported refuses a devcontainer build that names a git ref. The pinned envbuilder (defaultEnvbuilderImage) has
+// no ref option and builds the repository's default branch whatever is asked, so a named branch, tag or commit is
+// refused rather than built from the wrong source.
+var ErrRefUnsupported = errors.New("envbuild: a devcontainer build can't use a branch, tag or commit yet: the image builder always builds the repository's default branch. Remove the ref to build the default branch, or point the repository URL at a repository whose default branch is the one you want")
+
+// ErrDevcontainerPathUnsupported refuses a devcontainer build that names a devcontainer.json path. The pinned
+// envbuilder ignores the path option and reads the repository's default devcontainer, so a named path is refused
+// rather than built from the wrong file.
+var ErrDevcontainerPathUnsupported = errors.New("envbuild: a devcontainer build can't use a devcontainer path yet: the image builder always reads the repository's default devcontainer. Remove the path to build the default one")
+
 // validateBuildInput enforces a scheme allowlist on the caller-supplied git URL/ref: file://,
 // ext::<cmd>, and ssh:// transports enable host file disclosure, RCE, or key abuse. Only https://
-// and git:// clones are permitted; refs must be sane git ref chars.
+// and git:// clones are permitted; a ref or a devcontainer path is refused outright.
 func validateBuildInput(spec BuildSpec) error {
 	// Bound every caller-supplied string so a pathological spec cannot smuggle a huge/crafted value into envbuilder's environment or git's argv.
 	for _, f := range []struct{ name, val string }{
@@ -628,15 +642,11 @@ func validateBuildInput(spec BuildSpec) error {
 		return fmt.Errorf("envbuild: RepoURL must not contain a git transport-helper (\"::\") sequence")
 	}
 	if r := spec.Ref; r != "" {
-		if strings.ContainsAny(r, " \t\r\n\x00") || strings.HasPrefix(r, "-") {
-			return fmt.Errorf("envbuild: Ref %q contains illegal characters or a leading dash", r)
-		}
+		return fmt.Errorf("%w (asked for %q)", ErrRefUnsupported, r)
 	}
 	// The devcontainer path is read relative to the cloned repo root; constrain it to repo-relative with no ".." traversal so it cannot escape the tree.
 	if p := spec.DevcontainerPath; p != "" {
-		if err := validateRepoRelPath("DevcontainerPath", p); err != nil {
-			return err
-		}
+		return fmt.Errorf("%w (asked for %q)", ErrDevcontainerPathUnsupported, p)
 	}
 	return nil
 }
@@ -800,22 +810,39 @@ func (b *Builder) pushedBaseRef(buildTag string) string {
 	return repo + ":" + buildTag
 }
 
+// finalizeInput is one finalize stage's input: the base it builds FROM, the base digest it records, and the
+// build context (the generated Dockerfile, the gitconfig and the tools).
+type finalizeInput struct {
+	from, baseDigest string
+	context          []byte
+}
+
 // finalizeImage runs the second-stage build: FROM the pushed image, COPY Wardyn's runner tools onto
 // PATH, tag as outputTag. Only FROM+COPY on the host daemon — no untrusted RUN — so it needs no build
 // sandbox. pullBase pulls fresh before the wrap; BYOI passes false since ensureImage already made the base present.
 func (b *Builder) finalizeImage(ctx context.Context, baseRef, outputTag, toolsDir string, logSink io.Writer, pullBase bool) (Built, error) {
+	in, err := b.prepareFinalize(ctx, baseRef, toolsDir, pullBase)
+	if err != nil {
+		return Built{}, err
+	}
+	return b.runFinalize(ctx, in, outputTag, nil, logSink)
+}
+
+// prepareFinalize checks and pulls the base as finalizeImage does, runs the wrap-safety preflight, and builds the
+// finalize context in memory.
+func (b *Builder) prepareFinalize(ctx context.Context, baseRef, toolsDir string, pullBase bool) (finalizeInput, error) {
 	if strings.ContainsAny(baseRef, " \t\r\n\x00") {
-		return Built{}, fmt.Errorf("envbuild: finalize base ref %q contains illegal whitespace/control characters", baseRef)
+		return finalizeInput{}, fmt.Errorf("envbuild: finalize base ref %q contains illegal whitespace/control characters", baseRef)
 	}
 	// Pull here (not via ImageBuild's PullParent) so the ONBUILD preflight below inspects the exact image the wrap build resolves as FROM (avoids TOCTOU).
 	if pullBase {
 		if err := dockerutil.PullImage(ctx, b.cli, baseRef, "envbuild"); err != nil {
-			return Built{}, err
+			return finalizeInput{}, err
 		}
 	}
 	baseID, digestRef, err := b.assertWrapSafeBase(ctx, baseRef)
 	if err != nil {
-		return Built{}, err
+		return finalizeInput{}, err
 	}
 	// A BYOI wrap (pullBase=false) builds FROM the image ID the preflight inspected: its tag is shared, and a refresh
 	// that pulls it again in between must not hand the build an image the preflight never saw. The digest the image
@@ -830,13 +857,23 @@ func (b *Builder) finalizeImage(ctx context.Context, baseRef, outputTag, toolsDi
 	}
 	tarCtx, err := buildFinalizeContext(from, toolsDir)
 	if err != nil {
-		return Built{}, err
+		return finalizeInput{}, err
 	}
-	resp, err := b.cli.ImageBuild(ctx, tarCtx, client.ImageBuildOptions{
+	data, err := io.ReadAll(tarCtx)
+	if err != nil {
+		return finalizeInput{}, fmt.Errorf("envbuild: read the finalize context: %w", err)
+	}
+	return finalizeInput{from: from, baseDigest: baseDigest, context: data}, nil
+}
+
+// runFinalize builds in under outputTag, with labels on the image (nil for none).
+func (b *Builder) runFinalize(ctx context.Context, in finalizeInput, outputTag string, labels map[string]string, logSink io.Writer) (Built, error) {
+	resp, err := b.cli.ImageBuild(ctx, bytes.NewReader(in.context), client.ImageBuildOptions{
 		Tags:        []string{outputTag},
 		Dockerfile:  "Dockerfile",
 		Remove:      true,
 		ForceRemove: true,
+		Labels:      labels,
 		// The base already passed the ONBUILD preflight above; re-pulling here would build from an image the preflight never saw.
 		PullParent: false,
 	})
@@ -849,7 +886,7 @@ func (b *Builder) finalizeImage(ctx context.Context, baseRef, outputTag, toolsDi
 	if err != nil {
 		return Built{}, fmt.Errorf("envbuild: finalize image build failed: %w", err)
 	}
-	return Built{Ref: outputTag, ID: id, BaseDigest: baseDigest}, nil
+	return Built{Ref: outputTag, ID: id, BaseDigest: in.baseDigest}, nil
 }
 
 // assertWrapSafeBase enforces the wrap-only contract: wrapping adds layers, it never executes

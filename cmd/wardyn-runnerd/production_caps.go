@@ -14,8 +14,10 @@ import (
 	"sync/atomic"
 
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/runneragent"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
+	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
@@ -109,10 +111,23 @@ func (c *capsReporter) send(ctx context.Context, peer *runnerwire.Peer, reprobe,
 	}
 	caps.Capacity, caps.BYOISelftest, caps.Retire, caps.Resident = c.capacity(ctx), c.dispatcher.Selftests(), true, c.dispatcher.Residents()
 	caps.ViaOrgADO = true
-	caps.ProxySettings, caps.AllowedRoots, caps.LocalModelPorts = c.extra.proxySettings(), c.extra.driveRoots, c.extra.localModelPorts
-	caps.LinuxVM, caps.MacOSVM, caps.LocalAttach = c.extra.linuxVM, c.extra.macOSVM.current(), c.hasLocal
+	image := c.extra.effectiveProxyImage() // one read of the image for run_inputs, stage_inputs and trace
+	caps.ProxySettings, caps.AllowedRoots, caps.LocalModelPorts = c.extra.proxySettings(image), c.extra.driveRoots, c.extra.localModelPorts
+	caps.StageInputs = c.dispatcher.StagesInputs() && runInputsProxyImage(image)
+	caps.LinuxVM, caps.WindowsVM, caps.MacOSVM, caps.LocalAttach = c.extra.linuxVM, c.extra.windowsVM, c.extra.macOSVM.current(), c.hasLocal
+	caps.LocalWindow = c.hasLocal && c.extra.linuxVM != nil
+	_, snapshots := c.sub.(runner.Snapshotter)
+	caps.Snapshots = snapshots && c.extra.linuxVM != nil // a Docker runner's Linux VMs
+	if caps.MacOSVM != nil {
+		// A copy: the handle's own caps are shared with every other sender.
+		mac, prior := *caps.MacOSVM, peer.PriorSessions()
+		mac.PriorSessions = &prior
+		caps.MacOSVM = &mac
+	}
 	caps.BoundFolders = c.extra.boundFolders
 	caps.RunsNamespaces = c.extra.runsNamespaces
+	caps.Drives = c.extra.drives
+	caps.SpoolVersion = runnerspool.RecordVersion // this runner writes and replays every version this build knows
 	if !c.extra.report.fill(ctx, &caps, reprobe) && !always {
 		return nil
 	}
@@ -148,7 +163,7 @@ func (c *capsReporter) resendRelay(ctx context.Context) {
 }
 
 // netPolChanged is the Kubernetes driver's hook after a canary re-check changed its verdict, or the time
-// of the check behind it. It only marks the change, so the re-check loop never waits on the network;
+// of the check behind it; the proxy image followed to another release marks the same way (proxyImageSetter). It only marks the change, so the re-check loop never waits on the network;
 // marks made before resendNetPol takes one are sent as one.
 func (c *capsReporter) netPolChanged() {
 	select {
@@ -170,7 +185,7 @@ func (c *capsReporter) resendNetPol(ctx context.Context) {
 		c.dirty.Store(true)
 		if peer := c.online.Load(); peer != nil {
 			if err := c.send(ctx, peer, false, true); err != nil {
-				slog.WarnContext(ctx, "runner caps after a NetworkPolicy verdict change failed", "error", err)
+				slog.WarnContext(ctx, "runner caps after a NetworkPolicy verdict or proxy image change failed", "error", err)
 			}
 		}
 	}

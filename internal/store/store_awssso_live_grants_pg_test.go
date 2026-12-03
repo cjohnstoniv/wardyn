@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -53,7 +54,7 @@ func TestPG_ListLiveAWSSSOGrants_OnlyALiveRunsMintableGrant(t *testing.T) {
 			if runID != nil {
 				on = *runID
 			}
-			if _, err := pg.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: on, GrantID: &grantID,
+			if _, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, on), types.ApprovalRequest{ID: uuid.New(), RunID: on, GrantID: &grantID,
 				Kind: types.ApprovalCredential, RequestedScope: apScope, State: state, RequestedAt: time.Now().UTC()}); err != nil {
 				t.Fatalf("create approval: %v", err)
 			}

@@ -187,7 +187,7 @@ func (s *Server) catalogueEntry(r *http.Request, in *poolListInput, row store.Ru
 			return s.runnerOnline(id)
 		}
 		_, known := in.executorFacts(ctx, s, key)
-		return known && s.remoteRunnerConfigured(key)
+		return known && s.remoteRunnerConfigured(key) && s.substrateAnswers(ctx)
 	})
 	if envEnabled(envMacOSVMs) {
 		e.MacOSVM = s.poolMacOSVMOf(ctx, fit, in.fits, in.denied, in.ceiling)

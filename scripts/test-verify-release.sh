@@ -34,11 +34,16 @@ IMAGES="$(grep -oE '^[[:space:]]+- name: [a-z0-9-]+$' "${RELEASE_YML}" | awk '{p
 grep -qx 'install-cli.sh' <<<"${WANT}" && grep -qx 'install-cli.ps1' <<<"${WANT}" || fail "the CLI installers are not on release.yml's required-asset list, so verify-release would not check them"
 grep -qx 'wardyn-runnerd.pkg' <<<"${WANT}" || fail "the macOS runner package is not on release.yml's required-asset list, so verify-release would not check it"
 printf '%s\n' "${WANT}" > "${dir}/want.txt"; printf '%s\n' "${IMAGES}" > "${dir}/images.txt"
+# The version each image first shipped in, kept literal here on purpose so that a change to verify-release.sh's table fails this test.
+since_of() { case "$1" in wardynd-fips) echo 0.8.6 ;; wardyn-runnerd) echo 0.9.3 ;; agent-base) echo 0.6.2 ;;
+  agent-vscode|agent-novnc) echo 0.8.0 ;; agent-novnc-signin) echo 0.10.0 ;; *) echo 0.0.0 ;; esac; }
 
 cat > "${bin}/cosign" <<'STUB'
 #!/usr/bin/env bash
 echo "cosign $*" >> "${LOG}"
 [ -z "${CHART_UNSIGNED:-}" ] || [[ "$*" != */charts/* ]] || { echo "no matching signatures" >&2; exit 1; }
+[ -z "${BAD_SIG:-}" ] || [[ "$*" != *--signature* ]] || { echo "invalid signature" >&2; exit 1; }
+[ -z "${BAD_BUNDLE:-}" ] || [[ "$*" != *--bundle* ]] || { echo "invalid bundle" >&2; exit 1; }
 mode="" id="" re="" iss=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -59,8 +64,10 @@ cat > "${bin}/docker" <<'STUB'
 echo "docker $*" >> "${LOG}"
 case "$*" in
   *"buildx imagetools inspect"*) [ -z "${IMG_ERR:-}" ] || { echo "${IMG_ERR}" >&2; exit 1; } ;;&
+  *"buildx imagetools inspect"*":latest --format"*"Manifest.Digest"*) echo "\"${LATEST_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000001}\"" ;;
   *"buildx imagetools inspect"*"Manifest.Digest"*) echo '"sha256:0000000000000000000000000000000000000000000000000000000000000001"' ;;
-  *"buildx imagetools inspect"*) echo "linux/amd64 linux/arm64 " ;;
+  # A tag repointed after its digest was read: a platform list asked of the tag (not of a digest) is the replacement's.
+  *"buildx imagetools inspect"*) if [ -n "${REPOINT:-}" ] && [[ "$*" != *"@sha256:"* ]]; then echo "linux/amd64 linux/arm64 linux/s390x "; else echo "linux/amd64 linux/arm64 "; fi ;;
   *) echo "docker: mutating or unexpected verb: $*" >&2; exit 99 ;;
 esac
 STUB
@@ -71,16 +78,24 @@ case "$1 $2" in
   "release view")
     pre=false; case "${VER}" in *-*) pre=true ;; esac
     echo "prerelease=${RELEASE_PRERELEASE-${pre}} draft=${RELEASE_DRAFT-false} assets=0 title=\"$(t=${RELEASE_TITLE-Wardyn v${VER}}; printf '%s' "${t//$'\n'/\\n}")\""
-    while read -r i; do echo "sbom-$i.cdx.json"; done < "${DIR}/images.txt"
+    # A historical fixture lists exactly the names of the file HISTORY points at.
+    if [ -n "${HISTORY:-}" ]; then cat "${HISTORY}"; exit 0; fi
+    while read -r i; do echo "sbom-$i.cdx.json"; done < "${DIR}/images-ver.txt"
     # The package exists from 0.9.3 (and a test can leave it out).
     # The licence tarball exists from 0.9.4.
     if [ "$(printf '%s\n' "${VER%%-*}" 0.9.4 | sort -V | head -1)" = 0.9.4 ]; then cat "${DIR}/want.txt"; else grep -vx 'wardyn-licenses.tar.gz' "${DIR}/want.txt"; fi > "${DIR}/want-ver0.txt"
     # The CLI installers exist from 0.10.0 (and a test can leave them out).
     if [ -n "${NO_INSTALL_CLI:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.10.0 | sort -V | head -1)" != 0.10.0 ]; then grep -vE '^(install-cli\.|SHA256SUMS\.sigstore\.json$|wardyn-windows-)' "${DIR}/want-ver0.txt"; elif [ -n "${NO_WINDOWS:-}" ]; then grep -v '^wardyn-windows-' "${DIR}/want-ver0.txt"; else cat "${DIR}/want-ver0.txt"; fi > "${DIR}/want-ver.txt"
     if [ -n "${NO_PKG:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.9.3 | sort -V | head -1)" != 0.9.3 ] || [ "${VER}" = 0.9.3-rc.1 ] || [ "${VER}" = 0.9.3-rc.2 ]; then grep -vx 'wardyn-runnerd.pkg' "${DIR}/want-ver.txt"; else cat "${DIR}/want-ver.txt"; fi
-    echo "wardyn-${VER}.tgz" ;;
+    echo "wardyn-${VER}.tgz"
+    # The runner chart's package is on the release from 0.11.0-rc.8 (and a test can leave it out).
+    if [ -z "${NO_RUNNERD_TGZ:-}" ] && { [ "${VER}" = 0.11.0 ] || [[ "${VER}" =~ ^0\.11\.0-rc\.([0-9]+)$ && "${BASH_REMATCH[1]}" -ge 8 ]] || [ "$(printf '%s\n' "${VER%%-*}" 0.11.1 | sort -V | head -1)" = 0.11.1 ]; }; then echo "wardyn-runnerd-${VER}.tgz"; fi ;;
   "release list")
-    echo "${RELEASE_LATEST-v${VER}}" ;;
+    # Like gh: at most --limit releases, newest first. LIST_FAIL_ABOVE=N fails a read that asks for more than N.
+    lim=30 prev=""; for a in "$@"; do [ "${prev}" = --limit ] && lim="${a}"; prev="${a}"; done
+    if [ -n "${LIST_FAIL_ABOVE:-}" ] && [ "${lim}" -gt "${LIST_FAIL_ABOVE}" ]; then echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1; fi
+    { if [ -n "${RELEASES+x}" ]; then printf '%s\n' "${RELEASES}"
+      else case "${VER}" in *-*) echo "v${VER} false false true"; echo "v0.9.9 true false false" ;; *) echo "v${VER} true false false" ;; esac; fi; } | head -n "${lim}" ;;
   "release download")
     pats=()
     while [ $# -gt 0 ]; do [ "$1" = "--dir" ] && out="$2"; [ "$1" = "--pattern" ] && pats+=("$2"); shift; done
@@ -97,8 +112,12 @@ case "$1 $2" in
     [ -z "${DL_FAIL:-}" ] || { echo "HTTP 502" >&2; exit 1; }
     [ -z "${TAMPER:-}" ] || echo "swapped bytes" > "${out}/${TAMPER}"
     if [ -n "${UNLISTED:-}" ]; then grep -v " ${UNLISTED}\$" "${out}/SHA256SUMS" > "${out}/.sums"; mv "${out}/.sums" "${out}/SHA256SUMS"; fi
-    if [ "${SIGFORM}" = bundle ]; then echo b > "${out}/SHA256SUMS.sigstore.json"
-    else echo s > "${out}/SHA256SUMS.sig"; echo p > "${out}/SHA256SUMS.pem"; fi
+    # release.yml publishes the bundle and the sig+pem pair together; `bundleonly` is a release with the bundle alone.
+    case "${SIGFORM}" in
+      bundle) echo b > "${out}/SHA256SUMS.sigstore.json"; echo s > "${out}/SHA256SUMS.sig"; echo p > "${out}/SHA256SUMS.pem" ;;
+      bundleonly) echo b > "${out}/SHA256SUMS.sigstore.json" ;;
+      *) echo s > "${out}/SHA256SUMS.sig"; echo p > "${out}/SHA256SUMS.pem" ;;
+    esac
     # Like gh: with --pattern, only the files that match one are downloaded.
     if [ "${#pats[@]}" -gt 0 ]; then
       for f in "${out}"/*; do
@@ -112,7 +131,8 @@ STUB
 cat > "${bin}/helm" <<'STUB'
 #!/usr/bin/env bash
 echo "helm $*" >> "${LOG}"
-printf 'name: wardyn\nversion: %s\nappVersion: %s\n' "${VER}" "${APP_VER:-${VER}}"
+all="$*"; nm="${all##*/}"; nm="${CHART_NAME:-${nm%%@*}}"
+printf 'name: %s\nversion: %s\nappVersion: %s\n' "${nm}" "${CHART_VER:-${VER}}" "${APP_VER:-${VER}}"
 STUB
 cat > "${bin}/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -125,7 +145,13 @@ chmod +x "${bin}"/*
 run() {
   : > "${dir}/log"
   rc=0
-  out="$(PATH="${bin}:${PATH}" NO_PKG="${NO_PKG:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
+  # The images this version shipped: each image's first version is at or below it (wardyn-runnerd also missed 0.9.3-rc.1 and rc.2).
+  while read -r i; do
+    [ "$(printf '%s\n' "${1%%-*}" "$(since_of "${i}")" | sort -V | head -1)" = "$(since_of "${i}")" ] || continue
+    case "${i}:$1" in wardyn-runnerd:0.9.3-rc.1|wardyn-runnerd:0.9.3-rc.2) continue ;; esac
+    echo "${i}"
+  done < "${dir}/images.txt" > "${dir}/images-ver.txt"
+  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_RUNNERD_TGZ="${NO_RUNNERD_TGZ:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" CHART_VER="${CHART_VER:-}" CHART_NAME="${CHART_NAME:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
 }
 
 for form in bundle sigpem; do
@@ -134,7 +160,7 @@ for form in bundle sigpem; do
   [ "${rc}" = 0 ] || fail "V=0.8.3 signed by v0.8.3 (${form}) exited ${rc}, want 0: $(printf '%s' "${out}" | tail -5)"
   printf '%s' "${out}" | grep '^fails=0$' >/dev/null || fail "V=0.8.3 signed by v0.8.3 (${form}) did not report fails=0"
   id='https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v0.8.3'
-  nimg="$(wc -l < "${dir}/images.txt")"
+  nimg="$(wc -l < "${dir}/images-ver.txt")"
   nverify="$(grep -c "^cosign verify .*--certificate-identity ${id} --certificate-oidc-issuer https://token.actions.githubusercontent.com\$" "${dir}/log" || true)"
   # one per image, plus the Helm chart (docs/VERIFY.md section 4), by digest and under the same exact identity
   [ "${nverify}" = "$((nimg + 1))" ] || fail "(${form}) ${nverify} of $((nimg + 1)) 'cosign verify' calls carried the exact identity + OIDC issuer: $(grep '^cosign' "${dir}/log" | head -3)"
@@ -144,7 +170,9 @@ for form in bundle sigpem; do
     || fail "(${form}) verify-blob did not pin the exact identity + OIDC issuer: $(grep verify-blob "${dir}/log")"
   ! grep -q -- '-regexp' "${dir}/log" || fail "(${form}) a -regexp identity form still reaches cosign: $(grep -- -regexp "${dir}/log" | head -1)"
   case "${form}" in
-    bundle) grep -q '^cosign verify-blob .*--bundle .*/SHA256SUMS\.sigstore\.json ' "${dir}/log" || fail "the bundle branch did not run verify-blob --bundle on SHA256SUMS.sigstore.json" ;;
+    bundle)
+      grep -q '^cosign verify-blob .*--bundle .*/SHA256SUMS\.sigstore\.json ' "${dir}/log" || fail "the bundle branch did not run verify-blob --bundle on SHA256SUMS.sigstore.json"
+      grep -q '^cosign verify-blob .*--signature' "${dir}/log" || fail "the bundle branch did not also run verify-blob --signature: the installers verify only the sig+pem pair" ;;
     sigpem) grep -q '^cosign verify-blob .*--signature' "${dir}/log" || fail "the sig+pem branch did not run verify-blob --signature" ;;
   esac
 
@@ -158,6 +186,22 @@ for form in bundle sigpem; do
   printf '%s' "${out}" | grep '^fails=[1-9]' >/dev/null || fail "(${form}) fails was not > 0 for the wrong signer tag"
 done
 pass "verify-release binds the signer to the requested tag (images, bundle blob, sig+pem blob)"
+
+# The CLI installers verify SHA256SUMS.sig with SHA256SUMS.pem and nothing else, so that pair is required, and a bad one
+# is refused even beside a good bundle.
+run 0.10.0 v0.10.0 bundleonly
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL SHA256SUMS.sig and SHA256SUMS.pem are required: the CLI installers verify only that pair' >/dev/null \
+  || fail "S1 a bundle alone was accepted: rc=${rc} $(printf '%s' "${out}" | grep -i 'verify-blob\|required' | head -3)"
+BAD_SIG=1 run 0.10.0 v0.10.0 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL verify-blob (sig+pem)' >/dev/null \
+  || fail "S2 a bad .sig beside a good bundle was accepted: rc=${rc} $(printf '%s' "${out}" | grep -i 'verify-blob' | head -3)"
+# The reverse: a good sig+pem pair beside a bundle that fails verify-blob is refused too, by name.
+BAD_BUNDLE=1 run 0.10.0 v0.10.0 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL verify-blob (SHA256SUMS.sigstore.json)' >/dev/null \
+  || fail "S3 a bad bundle beside a good sig+pem pair was accepted: rc=${rc} $(printf '%s' "${out}" | grep -i 'verify-blob' | head -3)"
+printf '%s' "${out}" | grep -Fx 'OK   SHA256SUMS verify-blob (sig+pem)' >/dev/null \
+  || fail "S3 the good sig+pem pair was not reported verified beside the bad bundle"
+pass "the sig+pem pair the installers verify is required, and a bad one is refused beside a good bundle, and a bad bundle beside a good pair"
 
 # 2b. every asset is checksummed: a swapped binary, or an asset SHA256SUMS does not list, fails the run.
 for tamper in wardyn-darwin-arm64 wardyn-runnerd.pkg; do
@@ -221,6 +265,23 @@ NO_WINDOWS=1 run 0.10.0 v0.10.0 bundle
   || fail "V=0.10.0 without the Windows CLI binaries was accepted"
 pass "install-cli.sh, install-cli.ps1 and the Windows CLI binaries are required from 0.10.0 on, and not before"
 
+# 3b2b. an older release is held to what it shipped: v0.9.5's real asset names, as its tagged release workflow defines them
+# (no agent-novnc-signin image or SBOM, no Windows binary, no install-cli script, no Sigstore bundle).
+hist="${dir}/hist-0.9.5.txt"
+{ printf '%s\n' SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem THIRD-PARTY-NOTICES.md LICENSE NOTICE install.sh \
+    wardyn-linux-amd64 wardyn-linux-arm64 wardyn-darwin-amd64 wardyn-darwin-arm64 \
+    wardyn-runnerd-linux-amd64 wardyn-runnerd-linux-arm64 wardyn-runnerd-darwin-amd64 wardyn-runnerd-darwin-arm64 \
+    wardyn-runner-units.tar.gz wardyn-runnerd.pkg wardyn-licenses.tar.gz wardyn-0.9.5.tgz
+  for i in agent-aws-sso agent-base agent-codex-cli agent-novnc agent-vscode wardyn-proxy wardyn-runnerd wardynd wardynd-fips; do echo "sbom-${i}.cdx.json"; done; } > "${hist}"
+HISTORY="${hist}" run 0.9.5 v0.9.5 sigpem
+[ "${rc}" = 0 ] && printf '%s' "${out}" | grep -Fx 'OK   asset names match the expected set (28)' >/dev/null \
+  || fail "H1 v0.9.5's own asset list was refused: rc=${rc} $(printf '%s' "${out}" | grep -E 'FAIL|missing|unexpected' | head -4)"
+{ cat "${hist}"; echo wardyn-windows-amd64.exe; } > "${dir}/hist-0.9.5-win.txt"
+HISTORY="${dir}/hist-0.9.5-win.txt" run 0.9.5 v0.9.5 sigpem
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL unexpected asset: wardyn-windows-amd64.exe' >/dev/null \
+  || fail "H2 a Windows binary in v0.9.5 was accepted: rc=${rc}"
+pass "an older release is checked against the images and files it shipped (v0.9.5's own list passes; a Windows binary in it fails)"
+
 # 3b3. the Release title is "Wardyn v<version>" from 0.10.0 on, and not checked before.
 run 0.10.0-rc.14 v0.10.0-rc.14 bundle
 printf '%s' "${out}" | grep '^OK   release title$' >/dev/null || fail "V=0.10.0-rc.14 with its title did not report 'OK   release title': $(printf '%s' "${out}" | grep -i title)"
@@ -245,14 +306,51 @@ RELEASE_PRERELEASE=false run 0.10.0-rc.14 v0.10.0-rc.14 bundle
 [ "${rc}" != 0 ] && printf '%s' "${out}" | grep '^FAIL release state: prerelease=false draft=false (want prerelease=true draft=false)$' >/dev/null || fail "V=0.10.0-rc.14 published as a final was accepted: rc=${rc}"
 RELEASE_DRAFT=true run 0.10.0 v0.10.0 bundle
 [ "${rc}" != 0 ] && printf '%s' "${out}" | grep '^FAIL release state: prerelease=false draft=true ' >/dev/null || fail "V=0.10.0 still a draft was accepted: rc=${rc}"
-RELEASE_LATEST=v0.9.9 run 0.10.0 v0.10.0 bundle
-[ "${rc}" != 0 ] && printf '%s' "${out}" | grep '^FAIL latest release: v0.9.9 (want v0.10.0 or a newer release)$' >/dev/null || fail "V=0.10.0 published but not Latest was accepted: rc=${rc}"
-RELEASE_LATEST='' run 0.10.0 v0.10.0 bundle
-[ "${rc}" != 0 ] && printf '%s' "${out}" | grep '^FAIL latest release: none ' >/dev/null || fail "V=0.10.0 with no Latest release was accepted: rc=${rc}"
-RELEASE_LATEST=v0.10.1 run 0.10.0 v0.10.0 bundle
-[ "${rc}" = 0 ] || fail "V=0.10.0 with a newer Latest (v0.10.1) exited ${rc}: $(printf '%s' "${out}" | grep -i latest)"
+# Latest names the highest published final across every line (lines are: tag isLatest isDraft isPrerelease).
+latest_case() { # NAME RELEASES VERSION WANT_RC LINE
+  RELEASES="$2" run "$3" "v$3" bundle
+  if [ "$4" = 0 ]; then [ "${rc}" = 0 ] || fail "latest $1: exited ${rc}: $(printf '%s' "${out}" | grep -i latest)"
+  else [ "${rc}" != 0 ] || fail "latest $1: was accepted"; fi
+  printf '%s' "${out}" | grep -Fx -- "$5" >/dev/null || fail "latest $1: no line [$5]: $(printf '%s' "${out}" | grep -i latest)"
+}
+latest_case "L1 label left behind" $'v0.10.0 false false false\nv0.9.9 true false false' 0.10.0 1 'FAIL latest release: v0.9.9 (want v0.10.0, the highest published final)'
+latest_case "L2 no Latest" 'v0.10.0 false false false' 0.10.0 1 'FAIL latest release: none (want v0.10.0, the highest published final)'
+latest_case "L3 a newer final is Latest" $'v0.10.1 true false false\nv0.10.0 false false false' 0.10.0 0 'OK   latest release (v0.10.1)'
+latest_case "L4 an older-line final" $'v0.11.0 true false false\nv0.10.9 false false false' 0.10.9 0 'OK   latest release (v0.11.0)'
+latest_case "L5 label moved back" $'v0.11.0 false false false\nv0.10.9 true false false' 0.10.9 1 'FAIL latest release: v0.10.9 (want v0.11.0, the highest published final)'
+latest_case "L6 a draft and an RC are not the bar" $'v0.11.0 false true false\nv0.11.1-rc.1 false false true\nv0.10.9 true false false' 0.10.9 0 'OK   latest release (v0.10.9)'
+latest_case "L7 an RC is checked too" $'v0.11.0-rc.2 false false true\nv0.10.9 false false false\nv0.10.8 true false false' 0.11.0-rc.2 1 'FAIL latest release: v0.10.8 (want v0.10.9, the highest published final)'
+# :latest on every floating image is the highest final's image.
+LATEST_DIGEST="sha256:$(printf '0%.0s' $(seq 63))2" run 0.10.0 v0.10.0 bundle
+d1="sha256:$(printf '0%.0s' $(seq 63))1"; d2="sha256:$(printf '0%.0s' $(seq 63))2"
+[ "${rc}" != 0 ] || fail "F1 :latest on another digest was accepted"
+for img in agent-base agent-codex-cli agent-aws-sso; do
+  printf '%s' "${out}" | grep -Fx -- "FAIL ${img}:latest is ${d2}, not v0.10.0's image (${d1})" >/dev/null || fail "F1 no FAIL line for ${img}: $(printf '%s' "${out}" | grep ':latest')"
+done
+[ "$(printf '%s' "${out}" | grep -c '^FAIL .*:latest is ' || true)" = 3 ] || fail "F1 want exactly three :latest FAIL lines: $(printf '%s' "${out}" | grep ':latest')"
+run 0.10.0 v0.10.0 bundle
+[ "${rc}" = 0 ] || fail "F2 :latest in sync exited ${rc}"
+for img in agent-base agent-codex-cli agent-aws-sso; do
+  printf '%s' "${out}" | grep -Fx -- "OK   ${img}:latest is v0.10.0's image (${d1})" >/dev/null || fail "F2 no OK line for ${img}: $(printf '%s' "${out}" | grep ':latest')"
+done
 run 0.10.0 v0.10.0 bundle
 printf '%s' "${out}" | grep '^OK   latest release (v0.10.0)$' >/dev/null || fail "V=0.10.0 as Latest did not report it: $(printf '%s' "${out}" | grep -i latest)"
+# An older tag is held to the same rule: a patch to an older line must leave Latest on the newest final.
+RELEASES=$'v0.10.5 false false false\nv0.9.5 true false false' HISTORY="${hist}" run 0.9.5 v0.9.5 sigpem
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL latest release: v0.9.5 (want v0.10.5, the highest published final)' >/dev/null \
+  || fail "L8 an older tag was not held to the Latest rule: rc=${rc} $(printf '%s' "${out}" | grep -i latest | head -3)"
+LATEST_DIGEST="$d2" HISTORY="${hist}" run 0.9.5 v0.9.5 sigpem
+[ "${rc}" != 0 ] && [ "$(printf '%s' "${out}" | grep -c '^FAIL .*:latest is ' || true)" = 3 ] \
+  || fail "L9 an older tag did not check :latest: rc=${rc} $(printf '%s' "${out}" | grep ':latest' | head -4)"
+# gh returns at most --limit releases, so a final past the first read is found only by reading on to the last page.
+paged="$(for i in $(seq 1 100); do echo "v0.9.${i} false false false"; done; echo 'v0.10.0 true false false')"
+latest_case "Lpage the highest final is on a later page" "${paged}" 0.10.0 0 'OK   latest release (v0.10.0)'
+# A failed read of a later page is propagated, never read as an empty or partial list.
+LIST_FAIL_ABOVE=100 RELEASES="${paged}" run 0.10.0 v0.10.0 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL latest release: the release list could not be read (gh release list --limit 200 exited 1)' >/dev/null \
+  && printf '%s' "${out}" | grep -F 'HTTP 502' >/dev/null && ! printf '%s' "${out}" | grep -E '^OK   (latest release|.*:latest is)' >/dev/null \
+  || fail "Lfail a failed read of a later page was not reported: rc=${rc} $(printf '%s' "${out}" | grep -iE 'latest|502' | head -4)"
+pass "the Latest label and :latest on every floating image must name the highest published final"
 RELEASE_PRERELEASE=true run 0.9.5 v0.9.5 bundle
 [ "${rc}" = 0 ] || fail "V=0.9.5 (cut before the state was held) exited ${rc} over its state: $(printf '%s' "${out}" | tail -3)"
 pass "a final is published and not a prerelease, and an RC is a prerelease, from 0.10.0 on"
@@ -262,6 +360,18 @@ IMG_ERR='ERROR: docker: unknown command: docker buildx' run 0.8.3 v0.8.3 bundle
 [ "${rc}" != 0 ] && printf '%s' "${out}" | grep 'FAIL wardynd: no index digest' >/dev/null && printf '%s' "${out}" | grep 'unknown command: docker buildx' >/dev/null \
   || fail "a failed imagetools call did not surface its stderr: $(printf '%s' "${out}" | head -4)"
 pass "an imagetools failure reports its cause"
+
+# 3c2. the tag is resolved once: the platform list comes from the digest cosign verifies, not from the tag
+# looked up again, which a repair may have repointed in between.
+REPOINT=1 run 0.8.3 v0.8.3 bundle
+nimg="$(wc -l < "${dir}/images-ver.txt")"
+[ "${rc}" = 0 ] || fail "a repointed tag changed the exit code to ${rc}: $(printf '%s' "${out}" | grep FAIL | head -3)"
+! printf '%s' "${out}" | grep 's390x' >/dev/null || fail "an OK line reports the platforms of a replacement index, not of the verified digest: $(printf '%s' "${out}" | grep s390x | head -1)"
+[ "$(printf '%s' "${out}" | grep -c '^OK   .*@sha256:0*1  \[linux/amd64 linux/arm64 \]$' || true)" = "${nimg}" ] \
+  || fail "not every image reported the verified digest's platforms: $(printf '%s' "${out}" | grep '^OK   .*@sha256' | head -3)"
+[ "$(grep -c '^docker buildx imagetools inspect ghcr.io/cjohnstoniv/.*@sha256:0*1 --format {{range' "${dir}/log" || true)" = "${nimg}" ] \
+  || fail "the platform list was not read from the verified digest: $(grep 'range' "${dir}/log" | head -3)"
+pass "the platform list is read from the digest that is verified, not from the tag again"
 
 # 3d. the chart is held to its own signature and to this release's appVersion (#2227).
 CHART_UNSIGNED=1 run 0.8.3 v0.8.3 bundle
@@ -274,6 +384,65 @@ run 0.8.3 v0.8.3 bundle
 grep -q '^helm show chart oci://ghcr.io/cjohnstoniv/charts/wardyn@sha256:0*1$' "${dir}/log" \
   || fail "appVersion was not read from the cosign-verified digest: $(grep '^helm' "${dir}/log")"
 pass "the Helm chart's signature and appVersion are verified"
+
+# 3e. from 0.11.0-rc.8 the runner chart is verified too (signature by digest, name, appVersion, and its package asset);
+# 0.11.0-rc.7 and earlier carry one chart and are not asked for the second.
+id8='https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v0.11.0-rc.8'
+run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" = 0 ] || fail "R1 V=0.11.0-rc.8 with both charts exited ${rc}: $(printf '%s' "${out}" | grep FAIL | head -3)"
+grep -q "^cosign verify ghcr.io/cjohnstoniv/charts/wardyn-runnerd@sha256:0*1 --certificate-identity ${id8} --certificate-oidc-issuer https://token.actions.githubusercontent.com\$" "${dir}/log" \
+  || fail "R1 the runner chart was not cosign-verified by digest with the exact identity: $(grep '/charts/' "${dir}/log" | head -3)"
+grep -q "^cosign verify ghcr.io/cjohnstoniv/charts/wardyn@sha256:0*1 " "${dir}/log" || fail "R1 the server chart was not verified beside the runner chart"
+grep -q '^helm show chart oci://ghcr.io/cjohnstoniv/charts/wardyn-runnerd@sha256:0*1$' "${dir}/log" || fail "R1 the runner chart's metadata was not read from its verified digest"
+printf '%s' "${out}" | grep -E '^OK   helm chart wardyn-runnerd@sha256:' >/dev/null || fail "R1 no OK line for the runner chart"
+CHART_UNSIGNED=1 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL helm chart cosign verify' >/dev/null && printf '%s' "${out}" | grep -Fx 'FAIL helm chart wardyn-runnerd cosign verify' >/dev/null \
+  || fail "R2 unsigned charts were not both refused at rc.8: rc=${rc}"
+APP_VER=0.11.0-rc.7 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart wardyn-runnerd appVersion '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  || fail "R3 a runner chart with another appVersion was accepted"
+NO_RUNNERD_TGZ=1 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL missing asset: wardyn-runnerd-0.11.0-rc.8.tgz' >/dev/null \
+  || fail "R4 a release without the runner chart's package was accepted"
+for old in 0.11.0-rc.7 0.11.0-rc.1; do
+  run "${old}" "v${old}" bundle
+  [ "${rc}" = 0 ] || fail "R5 V=${old} (one chart) exited ${rc}: $(printf '%s' "${out}" | grep FAIL | head -3)"
+  ! grep -q 'charts/wardyn-runnerd@' "${dir}/log" || fail "R5 V=${old} was asked for the runner chart: $(grep 'charts/wardyn-runnerd@' "${dir}/log" | head -1)"
+done
+for new in 0.11.0 0.11.0-rc.10 0.12.0; do
+  run "${new}" "v${new}" bundle
+  [ "${rc}" = 0 ] || fail "R6 V=${new} exited ${rc}: $(printf '%s' "${out}" | grep FAIL | head -3)"
+  grep -q 'charts/wardyn-runnerd@' "${dir}/log" || fail "R6 V=${new} did not verify the runner chart"
+done
+run 0.10.6 v0.10.6 bundle
+[ "${rc}" = 0 ] && ! grep -q 'charts/wardyn-runnerd@' "${dir}/log" || fail "R7 V=0.10.6 was asked for the runner chart: rc=${rc}"
+# The chart's own version must be the release too, for each chart.
+CHART_VER=0.11.0-rc.7 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart version '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  && printf '%s' "${out}" | grep -Fx "FAIL helm chart wardyn-runnerd version '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  || fail "R8 a chart whose version is another release was accepted: rc=${rc}"
+CHART_VER=0.8.2 run 0.8.3 v0.8.3 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart version '0.8.2' is not 0.8.3" >/dev/null \
+  || fail "R8 a one-chart release with a chart of another version was accepted: rc=${rc}"
+# A chart whose own name is not the one its ref names is refused, for each chart.
+CHART_NAME=other run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL helm chart name is not wardyn' >/dev/null \
+  && printf '%s' "${out}" | grep -Fx 'FAIL helm chart wardyn-runnerd name is not wardyn-runnerd' >/dev/null \
+  || fail "R10 a chart carrying another chart's name was accepted: rc=${rc}"
+# A release.yml that signs only the runner chart (or only the server chart) cannot verify at all: each ref is required by itself.
+for row in "0.11.0-rc.8 charts/wardyn@" "0.11.0-rc.7 charts/wardyn@" "0.11.0-rc.8 charts/wardyn-runnerd@"; do
+  read -r v drop <<<"${row}"
+  tree="${dir}/tree-${v}-${drop//[^a-z]/}"; mkdir -p "${tree}/scripts" "${tree}/.github/workflows"
+  cp "${VERIFY}" "${tree}/scripts/verify-release.sh"; grep -vF "cosign sign --yes \"ghcr.io/cjohnstoniv/${drop}" "${RELEASE_YML}" > "${tree}/.github/workflows/release.yml"
+  [ "$(grep -c 'cosign sign --yes .*charts/' "${tree}/.github/workflows/release.yml")" = "$(( $(grep -c 'cosign sign --yes .*charts/' "${RELEASE_YML}") - 1 ))" ] || fail "R9 the planted release.yml did not lose exactly the ${drop} signing line"
+  : > "${dir}/log"; rc=0
+  PATH="${bin}:${PATH}" LOG="${dir}/log" DIR="${dir}" VER="${v}" SIGNER_TAG="v${v}" SIGFORM=bundle "${tree}/scripts/verify-release.sh" "${v}" >"${dir}/r9.out" 2>&1 || rc=$?
+  case "${drop}" in
+    charts/wardyn@) [ "${rc}" = 2 ] && grep -q 'could not derive the server chart' "${dir}/r9.out" || fail "R9 V=${v} without the server chart's signing line did not stop with exit 2: rc=${rc} $(tail -2 "${dir}/r9.out")" ;;
+    *) [ "${rc}" = 2 ] && grep -q 'could not derive the runner chart' "${dir}/r9.out" || fail "R9 V=${v} without the runner chart's signing line did not stop with exit 2: rc=${rc} $(tail -2 "${dir}/r9.out")" ;;
+  esac
+done
+pass "the runner chart is verified from 0.11.0-rc.8 on, and an earlier release (one chart) still verifies"
 
 # 4. a malformed V exits 2 BEFORE any network call, and never reaches a regexp.
 for bad in '0.8.3.*' '0.8' 'v0.8.3' '0.8.3 ' '0.8.3/../x' '0.8.3;id' '..*'; do

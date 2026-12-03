@@ -44,6 +44,25 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- toJson (prepend (.Values.extraRunsNamespaces | default list) .Values.runsNamespace) -}}
 {{- end -}}
 
+{{/*
+runnerd.drives is "true" when runs on this runner may mount a drive (drives.enabled), else empty. One predicate
+for the Deployment's WARDYN_RUNNERD_DRIVES and the runs Role's persistentvolumeclaims get rule, so the two never
+disagree. A release whose values predate the drives block, or a null block or key, keeps drives off. A value that
+is not a YAML boolean is refused, as the control-plane chart refuses its own: a quoted "false" is a non-empty
+string, and a truthiness test would turn the feature and its Role rule on.
+*/}}
+{{- define "runnerd.drives" -}}
+{{- $d := .Values.drives -}}
+{{- if and (not (kindIs "invalid" $d)) (not (kindIs "map" $d)) -}}
+{{- fail (printf "wardyn-runnerd: drives must be a map holding enabled, got %v (%s)." $d (kindOf $d)) -}}
+{{- end -}}
+{{- $d = $d | default dict -}}
+{{- if and (hasKey $d "enabled") (not (kindIs "invalid" $d.enabled)) (not (kindIs "bool" $d.enabled)) -}}
+{{- fail (printf "wardyn-runnerd: drives.enabled must be true or false, got %v (%s). Write it unquoted, and use --set, not --set-string." $d.enabled (kindOf $d.enabled)) -}}
+{{- end -}}
+{{- if and (hasKey $d "enabled") (kindIs "bool" $d.enabled) $d.enabled }}true{{ end -}}
+{{- end -}}
+
 {{- define "runnerd.validate" -}}
 {{- if not .Values.org -}}
 {{- fail "wardyn-runnerd: org is required (the organisation's public HTTPS URL)." -}}

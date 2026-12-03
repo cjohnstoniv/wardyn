@@ -341,7 +341,12 @@ describe("PolicySummary host marks", () => {
   const INSPECTED_MEANING =
     "Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate.";
   const TUNNEL_MEANING =
-    "Wardyn passes this traffic through without reading it. It sees only the host name. Apps that pin their certificate work here.";
+    "Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate.";
+  const PARTLY = "Partly inspected";
+  const PARTLY_MEANING =
+    "Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread.";
+  const PARTLY_UNLISTED_MEANING =
+    "Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread.";
   const ALLOW_ALL_LINE = "Hosts not listed as Inspected pass through unread.";
   const ALLOW_ALL_TEXT = "Allow-all egress (block-list only)";
   const spec = { allowed_domains: ["artifacts.corp.example", "pypi.org"] } as RunPolicySpec;
@@ -353,8 +358,11 @@ describe("PolicySummary host marks", () => {
     expect(SUMMARY.inspectedMeaning).toBe(INSPECTED_MEANING);
     expect(SUMMARY.tunnelOnlyMeaning).toBe(TUNNEL_MEANING);
     expect(SUMMARY.tunnelOnlyAllowAll).toBe(ALLOW_ALL_LINE);
+    expect(SUMMARY.partlyInspected).toBe(PARTLY);
+    expect(SUMMARY.partlyInspectedMeaning).toBe(PARTLY_MEANING);
+    expect(SUMMARY.partlyInspectedUnlistedMeaning).toBe(PARTLY_UNLISTED_MEANING);
     const cli = readFileSync(join(__dirname, "../../../../../../cmd/wardyn/run_policy.go"), "utf8");
-    for (const s of [INSPECTED, TUNNEL, INSPECTED_MEANING, TUNNEL_MEANING, ALLOW_ALL_LINE]) expect(cli).toContain(`"${s}"`);
+    for (const s of [INSPECTED, TUNNEL, INSPECTED_MEANING, TUNNEL_MEANING, ALLOW_ALL_LINE, PARTLY, PARTLY_MEANING, PARTLY_UNLISTED_MEANING]) expect(cli).toContain(`"${s}"`);
   });
 
   it("puts each chip on its own host, and one meaning line per mark present", () => {
@@ -365,6 +373,81 @@ describe("PolicySummary host marks", () => {
     expect(within(row("pypi.org")).queryByText(INSPECTED)).toBeNull();
     expect(screen.getByText(INSPECTED_MEANING)).toBeInTheDocument();
     expect(screen.getByText(TUNNEL_MEANING)).toBeInTheDocument();
+  });
+
+  it("marks a wildcard Partly inspected beside a tunneled sibling, and names what is opened", () => {
+    const wild = { allowed_domains: ["*.corp.example", "build.corp.example", "artifacts.corp.example"] } as RunPolicySpec;
+    render(
+      <PolicySummary
+        spec={wild}
+        hostMarks={{
+          inspected: ["artifacts.corp.example"],
+          partial: { "*.corp.example": ["artifacts.corp.example", "git.corp.example:8443"] },
+          terminated: ["artifacts.corp.example", "git.corp.example:8443"],
+          outside: [],
+        }}
+      />,
+    );
+    expect(within(row("*.corp.example")).getByText(PARTLY)).toBeInTheDocument();
+    expect(within(row("*.corp.example")).queryByText(INSPECTED)).toBeNull();
+    expect(screen.getByText("Opens artifacts.corp.example, git.corp.example:8443")).toBeInTheDocument();
+    expect(within(row("build.corp.example")).getByText(TUNNEL)).toBeInTheDocument();
+    expect(within(row("artifacts.corp.example")).getByText(INSPECTED)).toBeInTheDocument();
+    for (const s of [PARTLY_MEANING, INSPECTED_MEANING, TUNNEL_MEANING]) expect(screen.getByText(s)).toBeInTheDocument();
+  });
+
+  it("a wildcard in an older server's inspected list is not claimed whole, and a host with a list of none is partial", () => {
+    const old = { allowed_domains: ["*.corp.example", "artifacts.corp.example"] } as RunPolicySpec;
+    const { unmount } = render(
+      <PolicySummary spec={old} hostMarks={{ inspected: ["*.corp.example", "artifacts.corp.example"], terminated: ["artifacts.corp.example"], outside: [] }} />,
+    );
+    expect(within(row("*.corp.example")).getByText(PARTLY)).toBeInTheDocument();
+    expect(within(row("*.corp.example")).queryByText(INSPECTED)).toBeNull();
+    expect(within(row("artifacts.corp.example")).getByText(INSPECTED)).toBeInTheDocument();
+    expect(screen.queryByText(/^Opens /)).toBeNull(); // which destinations is not known
+    expect(screen.getByText(PARTLY_UNLISTED_MEANING)).toBeInTheDocument();
+    expect(screen.queryByText(PARTLY_MEANING)).toBeNull(); // there is no list for the line to point at
+    unmount();
+    render(<PolicySummary spec={old} hostMarks={{ inspected: [], partial: { "*.corp.example": [] }, terminated: [], outside: [] }} />);
+    expect(within(row("*.corp.example")).getByText(PARTLY)).toBeInTheDocument();
+  });
+
+  // A record with no `partial` is read as the server reads it: a host with no port is opened whole only when `terminated`
+  // lists that host on every port, and an entry and a terminated host are compared as the server normalises them.
+  it.each([
+    ["a host opened on one port is partly, with that port", "pypi.org", ["pypi.org:8443"], true],
+    ["a host opened on every port is whole", "pypi.org", ["pypi.org"], false],
+    ["an entry in capitals is read against the proxy's lower case host", "PyPI.org", ["pypi.org"], false],
+    ["an entry with a trailing dot is read against the proxy's host", "pypi.org.", ["pypi.org"], false],
+    ["an IPv6 entry in a long spelling is read against its canonical form", "FD00:0:0:0:0:0:0:1", ["fd00::1"], false],
+    ["an entry in capitals opened on one port is partly", "PyPI.org", ["pypi.org:8443"], true],
+    ["a host and port is whole", "pypi.org:443", [], false],
+  ])("a record with no partial: %s", (_name, entry, terminated, partly) => {
+    const one = { allowed_domains: [entry] } as RunPolicySpec;
+    render(<PolicySummary spec={one} hostMarks={{ inspected: [entry], terminated, outside: [] }} />);
+    expect(within(row(entry)).queryByText(PARTLY) !== null).toBe(partly);
+    expect(within(row(entry)).queryByText(INSPECTED) !== null).toBe(!partly);
+    if (partly) {
+      expect(screen.getByText(`Opens ${terminated.join(", ")}`)).toBeInTheDocument();
+      expect(screen.getByText(PARTLY_MEANING)).toBeInTheDocument();
+    }
+  });
+
+  it("a host with no port that terminated does not list is partly, with no list to point at", () => {
+    const one = { allowed_domains: ["pypi.org"] } as RunPolicySpec;
+    render(<PolicySummary spec={one} hostMarks={{ inspected: ["pypi.org"], terminated: ["api.github.com"], outside: [] }} />);
+    expect(within(row("pypi.org")).getByText(PARTLY)).toBeInTheDocument();
+    expect(screen.queryByText(/^Opens /)).toBeNull();
+    expect(screen.getByText(PARTLY_UNLISTED_MEANING)).toBeInTheDocument();
+    expect(screen.queryByText(PARTLY_MEANING)).toBeNull();
+  });
+
+  it("a host named like an inherited object key is not read as partial", () => {
+    const keys = { allowed_domains: ["constructor", "toString", "pypi.org"] } as RunPolicySpec;
+    render(<PolicySummary spec={keys} hostMarks={{ inspected: [], partial: { "pypi.org": ["pypi.org:8443"] }, terminated: [], outside: [] }} />);
+    expect(within(row("constructor")).getByText(TUNNEL)).toBeInTheDocument();
+    expect(within(row("toString")).getByText(TUNNEL)).toBeInTheDocument();
+    expect(within(row("pypi.org")).getByText(PARTLY)).toBeInTheDocument();
   });
 
   it("explains only the marks present", () => {
@@ -514,20 +597,21 @@ describe("PolicySummary: the wall preset's notes (P-63, P-62b)", () => {
     allowed_domains: ["a.example.com"], denied_domains: ["paste.example.net"], first_use_approval: "always_deny",
     push_rules: { deny_all: true }, git_push_any_branch: false,
   } as unknown as RunPolicySpec;
-  const chip = { label: "Wall preset: Sealed", fields: new Set(["allowed_domains", "push_rules"]) };
-  const chipsIn = (group: string, label: string) => within(row(group, label)).queryAllByText("Wall preset: Sealed");
+  const sources = new Map([["allowed_domains", "the Sealed wall preset"], ["push_rules", "the Sealed wall preset"]]);
+  const captions = () => [...document.querySelectorAll("p")].map((p) => p.textContent ?? "").filter((t) => t.includes(": changed by "));
 
-  it("puts the preset's chip on the rows built from fields it decided, and only those", () => {
-    render(<PolicySummary spec={spec} notes={{ chip }} />);
-    expect(chipsIn("Network", "Allowed hosts")).toHaveLength(1);
-    expect(chipsIn("Tools and pushes", "Pushes")).toHaveLength(1);
-    expect(chipsIn("Network", "Blocked hosts")).toHaveLength(0);
-    expect(chipsIn("Network", "Any other host")).toHaveLength(0);
+  it("names the preset in a caption for each field it decided, under the group of that field's last row, and puts no chip on a row", () => {
+    render(<PolicySummary spec={spec} notes={{ sources }} />);
+    expect(captions()).toEqual(["Allowed hosts: changed by the Sealed wall preset.", "Push rules: changed by the Sealed wall preset."]);
+    expect(within(section("Network")).getByText("Allowed hosts: changed by the Sealed wall preset.")).toBeInTheDocument();
+    expect(within(section("Tools and pushes")).getByText("Push rules: changed by the Sealed wall preset.")).toBeInTheDocument();
+    expect(screen.queryByText("Wall preset: Sealed")).toBeNull();
+    for (const dd of document.querySelectorAll("dd")) expect(dd.textContent).not.toContain("changed by");
   });
 
-  it("draws no chip without notes, or for a chip with no fields", () => {
-    render(<PolicySummary spec={spec} notes={{ chip: { ...chip, fields: new Set() } }} />);
-    expect(screen.queryByText("Wall preset: Sealed")).toBeNull();
+  it("draws no caption without notes, or for a field with no source", () => {
+    render(<PolicySummary spec={spec} notes={{ sources: new Map() }} />);
+    expect(captions()).toEqual([]);
   });
 
   it("reads Pushes can't be stopped on this install when the server says so, ahead of the no-write and branch lines", () => {
@@ -546,7 +630,9 @@ describe("PolicySummary: the wall preset's notes (P-63, P-62b)", () => {
 
 describe("PolicySummary: the Host rules row", () => {
   // The board's text (RN-3), written out in full.
-  const MEANING = "A path covers itself and every path under it. A person's answer to a held request stands for that host, method and path for this proxy; a new proxy asks again.";
+  const PATH_MEANING = "A path covers itself and every path under it.";
+  const HOLD_MEANING = "For a Hold rule, a person can decide once or for the run. A run decision applies to that host, method and path in this proxy instance.";
+  const EACH_MEANING = "For an Approve each rule: Each approval permits at most one matching request. Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.";
   const NARROWS = "Host rules only narrow a host: a request must also pass the rest of the network settings.";
   const API = { rules: [{ host: "api.example.com", effect: "allow", methods: ["GET"], paths: ["/public"] }] };
   const API_LINE = "api.example.com: allows GET within /public. Any other request is refused.";
@@ -558,7 +644,9 @@ describe("PolicySummary: the Host rules row", () => {
     expect(r).toHaveTextContent(API_LINE);
     expect(within(r).getByText("api.example.com")).toHaveClass("font-mono");
     expect(screen.queryByText("host_rules")).toBeNull();
-    expect(section("Network")).toHaveTextContent(MEANING);
+    expect(section("Network")).toHaveTextContent(PATH_MEANING);
+    expect(section("Network")).not.toHaveTextContent(HOLD_MEANING);
+    expect(section("Network")).not.toHaveTextContent(EACH_MEANING);
     expect(section("Network")).toHaveTextContent(NARROWS);
   });
 
@@ -574,11 +662,25 @@ describe("PolicySummary: the Host rules row", () => {
     expect(items[9]).toHaveTextContent("h9.example.com: holds POST anywhere for a person to decide. Any other request is refused.");
   });
 
+  it.each([
+    ["Hold only", ["hold"], true, false],
+    ["Approve each only", ["approve_each"], false, true],
+    ["a mix of Hold and Approve each", ["hold", "approve_each"], true, true],
+  ])("shows the meaning of each effect it displays, and no other: %s", (_n, effects, hold, each) => {
+    const sets = [{ rules: effects.map((effect, i) => ({ host: `h${i}.example.com`, effect, methods: ["POST"] })) }];
+    render(<PolicySummary spec={withRules(sets)} />);
+    const n = section("Network");
+    expect(n).toHaveTextContent(PATH_MEANING);
+    expect(n).toHaveTextContent(NARROWS);
+    expect(screen.queryAllByText(HOLD_MEANING)).toHaveLength(hold ? 1 : 0);
+    expect(screen.queryAllByText(EACH_MEANING)).toHaveLength(each ? 1 : 0);
+  });
+
   it.each([["absent", undefined], ["empty", []]])("shows no row and no meaning lines when host_rules is %s", (_n, v) => {
     render(<PolicySummary spec={withRules(v)} />);
     expect(screen.queryByText("Host rules")).toBeNull();
     expect(screen.queryByText("host_rules")).toBeNull();
-    expect(screen.queryByText(MEANING)).toBeNull();
+    expect(screen.queryByText(PATH_MEANING)).toBeNull();
     expect(screen.queryByText(NARROWS)).toBeNull();
   });
 
@@ -603,6 +705,22 @@ describe("PolicySummary: the Host rules row", () => {
     expect(items[0]).not.toHaveTextContent("at start");
     expect(items[1]).toHaveTextContent("registry.example.com: allows GET, HEAD anywhere. Any other request is refused.Added at start");
     expect(items[2]).toHaveTextContent("files.example.com: allows GET within /downloads. Any other request is refused.Removed at start");
+  });
+
+  it.each([
+    ["a Hold rule changed to Approve each", "hold", "approve_each", true, true],
+    ["the last Approve each rule removed", "approve_each", "allow", false, true],
+  ])("keeps the meaning of a removed effect on a comparison: %s", (_n, was, now, hold, each) => {
+    const OLD = { rules: [{ host: "api.example.com", effect: was, methods: ["POST"] }] };
+    const NOW = { rules: [{ host: "api.example.com", effect: now, methods: ["POST"] }] };
+    const sets = [NOW] as never as import("../../../lib/types").HostRuleSet[];
+    const marks: PolicyChangeMarks = {
+      of: (field, entry) => (field === "host_rules" && entry === hostRuleSetKey(sets[0]) ? "added" : undefined),
+      removed: (field) => (field === "host_rules" ? [JSON.stringify(OLD)] : []),
+    };
+    render(<PolicySummary spec={withRules(sets)} marks={marks} />);
+    expect(screen.queryAllByText(HOLD_MEANING)).toHaveLength(hold ? 1 : 0);
+    expect(screen.queryAllByText(EACH_MEANING)).toHaveLength(each ? 1 : 0);
   });
 
   it("a host whose words did not change in an edited set carries no mark and is not listed again as removed", () => {
@@ -654,5 +772,65 @@ describe("PolicySummary: the Host rules row", () => {
     expect(hostRuleSetKey({ rules: [{ host: "a.example.com", effect: "allow", methods: ["POST", "GET", "GET"], paths: ["/b&c", "/a"] }, { host: "b.example.com", effect: "deny", methods: [], paths: [] }] })).toBe(
       '{"rules":[{"host":"a.example.com","methods":["GET","POST"],"paths":["/a","/b\\u0026c"],"effect":"allow"},{"host":"b.example.com","effect":"deny"}]}',
     );
+  });
+});
+
+describe("PolicySummary — folders from your computer (local_folders)", () => {
+  const WALLS = { deny_remote: true, deny_pull: true, max_push_mib: 512, max_pull_mib: 256, deny: ["*.pem", "secrets/"] };
+  const LABEL = "Folders from your computer";
+  const spec = (local_folders: unknown) =>
+    ({ workspace_mounts: [{ source: "/srv/reference", target: "/data", read_only: true }], local_folders }) as unknown as RunPolicySpec;
+  const unit = { layer: "unit", name: "Platform", locked: true };
+
+  it("lists one line per wall after Folders from the host, with sizes in the console's byte form", () => {
+    const { container } = render(<PolicySummary spec={spec(WALLS)} />);
+    const labels = within(section("Files and code")).getAllByText(/.+/, { selector: "dt" }).map((d) => d.textContent);
+    expect(labels).toEqual(["Folders from the host", LABEL]);
+    expect(row("Files and code", LABEL)).toHaveTextContent(
+      "Not allowed for a run on another machine" +
+        "Changes in the sandbox don't sync back to your computer" +
+        "Sends up to 512.0 MB per session" +
+        "Brings back up to 256.0 MB per session" +
+        "Skipped by wardyn sync and the runner" +
+        "*.pem, secrets/",
+    );
+    expect(container).not.toHaveTextContent("local_folders");
+    expect(container).not.toHaveTextContent(/never synced/i);
+    expect(screen.queryByRole("heading", { name: "Other settings" })).toBeNull();
+  });
+
+  it("a draft has no layers, so its lines carry no chip", () => {
+    render(<PolicySummary spec={spec(WALLS)} />);
+    expect(within(row("Files and code", LABEL)).queryByText("Locked")).toBeNull();
+    expect(within(row("Files and code", LABEL)).queryByText("Wardyn boundary")).toBeNull();
+  });
+
+  it("walls one locked unit set share one chip pair, on the first line", () => {
+    const layers = { deny_remote: unit, deny_pull: unit, max_push_mib: unit };
+    render(<PolicySummary spec={spec({ deny_remote: true, deny_pull: true, max_push_mib: 512, deny: ["*.pem", "secrets/"] })} facts={{ localFolderLayers: layers }} />);
+    const cell = row("Files and code", LABEL);
+    expect(within(cell).getAllByText("Platform walls")).toHaveLength(1);
+    expect(within(cell).getAllByText("Locked")).toHaveLength(1);
+    expect(within(cell).getByText("Platform walls").closest("li")).toHaveTextContent("Not allowed for a run on another machine");
+  });
+
+  it("each wall names its own layer, so one row can show two", () => {
+    const layers = { max_push_mib: { layer: "boundary" }, max_pull_mib: unit };
+    render(<PolicySummary spec={spec({ max_push_mib: 512, max_pull_mib: 256 })} facts={{ localFolderLayers: layers }} />);
+    const cell = row("Files and code", LABEL);
+    expect(within(cell).getByText("Wardyn boundary").closest("li")).toHaveTextContent("Sends up to 512.0 MB per session");
+    expect(within(cell).getByText("Platform walls").closest("li")).toHaveTextContent("Brings back up to 256.0 MB per session");
+    expect(within(cell).getAllByText("Locked")).toHaveLength(1);
+  });
+
+  it("a wall the run's own policy set says so", () => {
+    render(<PolicySummary spec={spec({ deny_pull: true })} facts={{ localFolderLayers: { deny_pull: { layer: "member" } } }} />);
+    expect(within(row("Files and code", LABEL)).getByText("This run's policy")).toBeInTheDocument();
+  });
+
+  it("shows no row for walls that set nothing", () => {
+    render(<PolicySummary spec={spec({})} />);
+    expect(within(section("Files and code")).queryByText(LABEL)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Other settings" })).toBeNull();
   });
 });

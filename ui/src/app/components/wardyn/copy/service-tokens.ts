@@ -137,6 +137,10 @@ export const TOKEN_DIALOG = {
   USE_LABEL: "Use",
   USE_API: "Wardyn API",
   USE_INBOUND: "Calling inbound ports",
+  // PROPOSED: the assistant use, offered on a person's own mint only.
+  USE_ASSISTANT: "An assistant's read-only tools",
+  ASSISTANT_HELP: "An assistant token can list and run the assistant's read-only tools as you, and nothing else. It can't use the rest of the Wardyn API.",
+  ASSISTANT_HINT: "At most 30 days, or less if the server's limit is lower.",
   INBOUND_HELP: (who: string) => `An inbound token can call the ports that name ${who} as a caller. It can't use the Wardyn API. It expires within 90 days.`,
   NAME_LABEL: "Token name",
   NAME_HINT: "Helps you tell your tokens apart.",
@@ -159,6 +163,8 @@ export const TOKEN_DIALOG = {
 
   REVEAL_TITLE: "Your new token",
   REVEAL_WARNING: "You won't see this token again. Copy it now and keep it somewhere safe.",
+  // PROPOSED: CLI-SKILL board, shown under REVEAL_WARNING for an assistant token.
+  REVEAL_ASSISTANT: "Give this token only to an agent you run: it reads what you can read, through the assistant's tools.",
   REVEAL_UNCOPIED: "You haven't copied it yet. Once you close this, it can't be shown again.",
   TOKEN_LABEL: "Token",
   DETAIL_NAME: "Name",

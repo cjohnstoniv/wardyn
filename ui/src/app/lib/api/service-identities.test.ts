@@ -32,7 +32,24 @@ describe("serviceIdentities - request shape", () => {
   it("listMyTokens GETs /me/tokens", async () => {
     const sent = stub(json([{ id: "t1", name: "ci-old-key" }]));
     expect(await serviceIdentities.listMyTokens()).toEqual([{ id: "t1", name: "ci-old-key" }]);
-    expect(sent()).toMatchObject({ url: "/api/v1/me/tokens?limit=1000", method: "GET" });
+    expect(sent()).toMatchObject({ url: "/api/v1/me/tokens?limit=1000&offset=0", method: "GET" });
+  });
+
+  // /me/tokens lists newest first and sets X-Wardyn-Truncated while more remain: an active token behind a full page
+  // of newer history is on the second page.
+  it("listMyTokens reads every page, so an active token past the first page is listed", async () => {
+    const newer = Array.from({ length: 1000 }, (_, i) => ({ id: `new-${i}`, revoked_at: "2026-11-01T00:00:00Z" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(newer), { status: 200, headers: { "Content-Type": "application/json", "X-Wardyn-Truncated": "true" } }),
+      )
+      .mockResolvedValueOnce(json([{ id: "old-active", name: "ci-old-key" }]));
+    vi.stubGlobal("fetch", fetchMock);
+    const got = await serviceIdentities.listMyTokens();
+    expect(got).toHaveLength(1001);
+    expect(got.at(-1)).toEqual({ id: "old-active", name: "ci-old-key" });
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual(["/api/v1/me/tokens?limit=1000&offset=0", "/api/v1/me/tokens?limit=1000&offset=1000"]);
   });
 
   it("mintMyToken POSTs to /me/tokens as the person, naming the inbound kind, and returns the plaintext once", async () => {
@@ -58,13 +75,33 @@ describe("serviceIdentities - request shape", () => {
   it("listAll GETs /service-identities, the security tier's whole list", async () => {
     const sent = stub(json([{ name: "billing", state: "active" }]));
     expect(await serviceIdentities.listAll()).toHaveLength(1);
-    expect(sent()).toMatchObject({ url: "/api/v1/service-identities?limit=1000", method: "GET" });
+    expect(sent()).toMatchObject({ url: "/api/v1/service-identities?limit=1000&offset=0", method: "GET" });
   });
 
   it("listMine GETs /me/service-identities", async () => {
     const sent = stub(json([{ name: "ci-nightly", state: "active" }]));
     expect(await serviceIdentities.listMine()).toHaveLength(1);
-    expect(sent()).toMatchObject({ url: "/api/v1/me/service-identities?limit=1000", method: "GET" });
+    expect(sent()).toMatchObject({ url: "/api/v1/me/service-identities?limit=1000&offset=0", method: "GET" });
+  });
+
+  // Both routes page by limit and offset and set X-Wardyn-Truncated while more remain; the list includes retired
+  // identities, so an active one past the first page must still be read.
+  it.each([
+    ["listMine", "/api/v1/me/service-identities", () => serviceIdentities.listMine()],
+    ["listAll", "/api/v1/service-identities", () => serviceIdentities.listAll()],
+  ])("%s reads every page, so an active identity past the first page is listed", async (_name, path, call) => {
+    const retired = Array.from({ length: 1000 }, (_, i) => ({ name: `old-${i}`, state: "retired" }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(retired), { status: 200, headers: { "Content-Type": "application/json", "X-Wardyn-Truncated": "true" } }),
+      )
+      .mockResolvedValueOnce(json([{ name: "zz-active", state: "active" }]));
+    vi.stubGlobal("fetch", fetchMock);
+    const got = await call();
+    expect(got).toHaveLength(1001);
+    expect(got.map((r) => r.name)).toContain("zz-active");
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual([`${path}?limit=1000&offset=0`, `${path}?limit=1000&offset=1000`]);
   });
 
   it("mintToken POSTs to the identity's tokens and returns the plaintext once", async () => {
@@ -81,7 +118,25 @@ describe("serviceIdentities - request shape", () => {
   it("listTokens GETs the identity's tokens", async () => {
     const sent = stub(json([{ id: "t1", name: "deploy" }]));
     expect(await serviceIdentities.listTokens("ci-nightly")).toEqual([{ id: "t1", name: "deploy" }]);
-    expect(sent()).toMatchObject({ url: "/api/v1/me/service-identities/ci-nightly/tokens?limit=1000", method: "GET" });
+    expect(sent()).toMatchObject({ url: "/api/v1/me/service-identities/ci-nightly/tokens?limit=1000&offset=0", method: "GET" });
+  });
+
+  // The route lists newest first and sets X-Wardyn-Truncated while more remain: an active token behind a full page
+  // of newer history is on the second page, and the panel must be able to revoke it.
+  it("listTokens reads every page, so an active token past the first page is listed", async () => {
+    const newer = Array.from({ length: 1000 }, (_, i) => ({ id: `new-${i}`, revoked_at: "2026-11-01T00:00:00Z" }));
+    const path = "/api/v1/me/service-identities/ci-nightly/tokens";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(newer), { status: 200, headers: { "Content-Type": "application/json", "X-Wardyn-Truncated": "true" } }),
+      )
+      .mockResolvedValueOnce(json([{ id: "old-active", name: "deploy" }]));
+    vi.stubGlobal("fetch", fetchMock);
+    const got = await serviceIdentities.listTokens("ci-nightly");
+    expect(got).toHaveLength(1001);
+    expect(got.at(-1)).toEqual({ id: "old-active", name: "deploy" });
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual([`${path}?limit=1000&offset=0`, `${path}?limit=1000&offset=1000`]);
   });
 
   it("revokeToken DELETEs one token and accepts the 204", async () => {

@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/composer"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -53,13 +52,16 @@ type unitChangePayload struct {
 	Overlay       json.RawMessage        `json:"overlay,omitempty"`
 	OverlayLimits json.RawMessage        `json:"overlay_limits,omitempty"`
 	LockedKnobs   *[]string              `json:"locked_knobs,omitempty"`
+	// DomainReasons is the request's map as sent: absent when it omitted the map (a payload from before reasons
+	// existed reads the same), which keeps the stored reasons at apply.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
 }
 
 func unitPayloadOf(req governanceUnitRequest) unitChangePayload {
 	return unitChangePayload{
 		Name: req.Name, Mode: req.Mode, Ceiling: req.Ceiling, Limits: req.Limits,
 		Contact: req.Contact, ParentID: req.ParentID, Overlay: req.Overlay, OverlayLimits: req.OverlayLimits,
-		LockedKnobs: req.LockedKnobs,
+		LockedKnobs: req.LockedKnobs, DomainReasons: req.DomainReasons,
 	}
 }
 
@@ -89,6 +91,8 @@ type heldUnitWrite struct {
 	row  types.GovernanceUnit
 	res  *ResolvedUnit
 	keep mountKeep
+	// review is what the exemption found (unitWriteVerdict), stored with the held change.
+	review *changeReview
 }
 
 // unitWriteExempt reports whether a human's profile update applies without a second human. Only an
@@ -109,36 +113,8 @@ type heldUnitWrite struct {
 // profile a person is given (renameMaySelect), whichever proof would otherwise admit it. Nothing else
 // is exempt.
 func (s *Server) unitWriteExempt(ctx context.Context, all []types.GovernanceUnit, p types.GovernanceUnit, res *ResolvedUnit) bool {
-	byID := unitsByID(all)
-	cur, exists := byID[p.ID]
-	if !exists || res == nil || locksRemoved(cur.LockedKnobs, p.LockedKnobs) || s.reparentDropsLocks(all, cur, p) {
-		return false
-	}
-	if !sameJSON(nonZeroContact(cur.Contact), nonZeroContact(unitContactAfter(cur, p))) {
-		return false
-	}
-	if cur.Name != p.Name && s.renameMaySelect(ctx, p.ID) {
-		return false
-	}
-	if sameJSON(cur.Ceiling, p.Ceiling) && sameJSON(cur.Limits, p.Limits) && sameJSON(cur.ParentID, p.ParentID) &&
-		sameJSON(cur.Overlay, p.Overlay) && sameJSON(cur.OverlayLimits, p.OverlayLimits) {
-		return true
-	}
-	if s.envelopeExempt(ctx, all, p, res) {
-		return true
-	}
-	chain, err := chainFromRows(byID, p.ID, store.MaxUnitDepthCap)
-	if err != nil {
-		return false
-	}
-	curRes, err := s.composeChain(chain)
-	if err != nil {
-		return false
-	}
-	// Leq reads a maximum set where none was as tighter; the member cap reads it as the size, so the
-	// cap is compared too.
-	return composer.Leq(res.Ceiling, curRes.Ceiling, res.Limits, curRes.Limits) &&
-		len(memberCapRaises(s.resolvedMemberCap(res), s.resolvedMemberCap(curRes))) == 0
+	exempt, _ := s.unitWriteVerdict(ctx, all, p, res)
+	return exempt
 }
 
 // renameMaySelect reports whether renaming profile id could change which profile a person resolves
@@ -194,6 +170,7 @@ type unitDiffStored struct {
 	Overlay       *types.CeilingOverlay  `json:"overlay,omitempty"`
 	OverlayLimits *types.LimitsOverlay   `json:"overlay_limits,omitempty"`
 	LockedKnobs   []string               `json:"locked_knobs,omitempty"`
+	DomainReasons map[string]string      `json:"domain_reasons,omitempty"`
 }
 
 // unitDiffView is a profile as the reviewer reads it: the stored fields and what composing them
@@ -210,6 +187,7 @@ func newUnitDiffView(row types.GovernanceUnit, res *ResolvedUnit, tier specReadT
 		Name: row.Name, Mode: cmp.Or(row.Mode, types.UnitModeOwnWalls), Ceiling: redactSpecForRead(row.Ceiling, tier), Limits: row.Limits,
 		Contact: nonZeroContact(row.Contact), ParentID: row.ParentID,
 		Overlay: redactOverlayForRead(row.Overlay, tier), OverlayLimits: row.OverlayLimits, LockedKnobs: row.LockedKnobs,
+		DomainReasons: row.DomainReasons,
 	}}
 	if res != nil {
 		v.Effective = &governanceEffective{
@@ -292,9 +270,22 @@ func unitBaseState(all []types.GovernanceUnit, id uuid.UUID, base *uuid.UUID) an
 	if base == nil {
 		base = row.ParentID
 	}
+	state["bases"] = unitChainAbove(byID, id, base)
+	// A move also depends on the chain it leaves: the approver's before view resolves under the stored
+	// parent, so a limit that chain gains while the move waits makes the held move stale. Absent for every
+	// change that keeps its parent, so those keep the hash they were proposed with.
+	if ok && !sameJSON(row.ParentID, base) {
+		state["stored_bases"] = unitChainAbove(byID, id, row.ParentID)
+	}
+	return state
+}
+
+// unitChainAbove is the rows from `from` up the parents, stopping at a cycle through id, a missing row or
+// the depth cap.
+func unitChainAbove(byID map[uuid.UUID]types.GovernanceUnit, id uuid.UUID, from *uuid.UUID) []types.GovernanceUnit {
 	bases := []types.GovernanceUnit{}
 	seen := map[uuid.UUID]bool{id: true}
-	for cur := base; cur != nil && !seen[*cur] && len(bases) <= store.MaxUnitDepthCap; {
+	for cur := from; cur != nil && !seen[*cur] && len(bases) <= store.MaxUnitDepthCap; {
 		row, ok := byID[*cur]
 		if !ok {
 			break
@@ -303,8 +294,7 @@ func unitBaseState(all []types.GovernanceUnit, id uuid.UUID, base *uuid.UUID) an
 		bases = append(bases, row)
 		cur = row.ParentID
 	}
-	state["bases"] = bases
-	return state
+	return bases
 }
 
 // holdUnitWrite stores a profile create or update that build accepted as a pending change.
@@ -327,7 +317,7 @@ func (s *Server) holdUnitWrite(w http.ResponseWriter, r *http.Request, id uuid.U
 	after := newUnitDiffView(row, h.res, tier)
 	p := govProposal{
 		kind: govKindUnit, op: op, key: id.String(), payload: heldProfilePayload(req, h.keep),
-		after: after, baseState: unitBaseState(h.all, id, h.row.ParentID),
+		after: after, baseState: unitBaseState(h.all, id, h.row.ParentID), review: s.unitReviewRisk(r.Context(), h.all, id, h.review, h.res),
 	}
 	if exists && cur.Name != row.Name {
 		shift, err := s.renameShift(r.Context(), id, row.Name)
@@ -423,11 +413,21 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 	if msg != "" {
 		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, "%s", msg)
 	}
+	if msg := s.unitRequiredSignersRefusal(ctx, q, req); msg != "" {
+		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, "%s", msg)
+	}
 	var effective *ResolvedUnit
+	var reasonsBefore map[string]string
 	saved, err := store.WriteGovernanceUnitQ(ctx, q, id, func(all []types.GovernanceUnit, _ []types.GovernanceMembership) (types.GovernanceUnit, error) {
+		reasonsBefore = unitsByID(all)[id].DomainReasons
 		base, _, _ := composedFrom(all, id, req.comp)
 		if computeETag(unitBaseState(all, id, base)) != ch.BaseHash {
 			return types.GovernanceUnit{}, store.ErrGovernanceChangeStale
+		}
+		if _, exists := unitsByID(all)[id]; !exists {
+			if err := unitIDReuseRefusal(ctx, q, id, ch.ID); err != nil {
+				return types.GovernanceUnit{}, err
+			}
 		}
 		limit, err := unitDepthLimitQ(ctx, q) // on the transaction, under the graph lock
 		if err != nil {
@@ -463,7 +463,9 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 	if err != nil {
 		return govApplied{}, err
 	}
-	return govApplied{action: "governance.unit.write", target: saved.ID.String(), data: unitWriteAuditData(saved, effective)}, nil
+	data := unitWriteAuditData(saved, effective)
+	addDomainReasonsAudit(data, reasonsBefore, saved.DomainReasons)
+	return govApplied{action: "governance.unit.write", target: saved.ID.String(), data: data}, nil
 }
 
 func applyUnitDelete(ctx context.Context, q store.Querier, ch types.GovernanceChange, id uuid.UUID) (govApplied, error) {
@@ -660,7 +662,7 @@ func (s *Server) holdMembershipUpsert(w http.ResponseWriter, r *http.Request, a 
 		_, err = store.UpsertGovernanceMembershipQ(ctx, q, a)
 		return err
 	})
-	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) {
+	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) || unknownUserTypeIf(w, err) {
 		return
 	}
 	if err != nil {

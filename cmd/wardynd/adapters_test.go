@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,8 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/api"
+	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -342,6 +345,21 @@ func TestMaskingRecorder_MasksJSONEscapedSecretInData(t *testing.T) {
 	}
 }
 
+// A write the store answered "busy" (every append slot taken for the chain lock's whole wait bound) is spooled
+// like a lock timeout, not lost.
+func TestSpoolingRecorderSpoolsABusyAppend(t *testing.T) {
+	busy := fmt.Errorf("record: %w", store.ErrAuditAppendBusy)
+	spool, err := api.NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := types.AuditEvent{ID: uuid.New(), Action: "person.deprovision", Time: time.Now().UTC()}
+	err = spoolingRecorder{inner: &fakeAuditRecorder{retErr: busy}, spool: spool}.Record(t.Context(), ev)
+	if !errors.Is(err, audit.ErrSpooled) || !errors.Is(err, store.ErrAuditAppendBusy) || spool.Lines() != 1 {
+		t.Errorf("busy append: err %v, spool %d rows; want ErrSpooled wrapping ErrAuditAppendBusy and 1 row", err, spool.Lines())
+	}
+}
+
 // A row the store refuses and the spool holds answers audit.ErrSpooled with the store's error, so a caller can
 // tell it durably accepted; a row neither takes answers the store's error alone.
 func TestSpoolingRecorderMarksASpooledRow(t *testing.T) {
@@ -360,3 +378,15 @@ func TestSpoolingRecorderMarksASpooledRow(t *testing.T) {
 		t.Errorf("row with no spool: err %v, want the store's error and not ErrSpooled", err)
 	}
 }
+
+// The approval service and its store carry the optional policy methods the api handlers and the FSM look for, so a
+// rename on either side breaks the build, not the raise gate at run time.
+var (
+	_ approval.PolicyStamper    = approvalStore{}
+	_ approval.RejoinStamper    = approvalStore{}
+	_ approval.PolicyReconciler = approvalStore{}
+	_ interface {
+		ApprovalPolicyStamp(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error)
+		ReconcilePolicyStale(context.Context, types.ApprovalRequest) (types.ApprovalRequest, error)
+	} = (*approvalService)(nil)
+)

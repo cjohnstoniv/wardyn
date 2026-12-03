@@ -28,6 +28,9 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// policyChangedReason is the reason of a row the store closed because the policy it was raised under is no longer in force.
+const policyChangedReason = "policy_changed"
+
 // ErrAlreadyDecided re-exports the store's sentinel (defined in internal/types)
 // so errors.Is matches whichever layer raised it.
 var ErrAlreadyDecided = types.ErrApprovalAlreadyDecided
@@ -51,23 +54,43 @@ type Store interface {
 	Record(ctx context.Context, ev types.AuditEvent) error
 }
 
-// RequestApproval creates a new PENDING approval, or returns the existing
-// PENDING approval when one already exists for the same run+kind+scope hash
-// (deduplication guard).
+// PolicyStamper is the optional store method behind the raise gate: the policy the raiser in ctx enforces, or
+// types.ErrApprovalPolicyUnknown when the request names none. A store without it (a test fake) gives the zero stamp,
+// so it dedups as it did before the stamp.
+type PolicyStamper interface {
+	ApprovalPolicyStamp(ctx context.Context, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalPolicyStamp, error)
+}
+
+// policyStampOf is the stamp the raiser in ctx would be given now, read without locks. The zero stamp is the answer
+// of a store that cannot name one.
+func policyStampOf(ctx context.Context, st Store, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+	ps, can := st.(PolicyStamper)
+	if !can {
+		return types.ApprovalPolicyStamp{}, nil
+	}
+	stamp, err := ps.ApprovalPolicyStamp(ctx, runID, kind)
+	if err != nil {
+		return types.ApprovalPolicyStamp{}, fmt.Errorf("approval: policy stamp: %w", err)
+	}
+	return stamp, nil
+}
+
+// RequestApproval creates a new PENDING approval, or returns the existing PENDING approval when one already
+// exists for the same run, kind, scope hash and policy stamp (deduplication guard).
 func RequestApproval(ctx context.Context, st Store, req types.ApprovalRequest) (types.ApprovalRequest, error) {
 	// The insert carries the canonical spelling, so the pending index, which hashes the stored bytes,
 	// refuses a value-equal raise that races past the dedup read below.
 	req.RequestedScope = canonicalScope(req.RequestedScope)
-	// Dedup: return any existing PENDING approval for the same run+kind+scope.
+	// The store names the policy the raiser enforces (store_approval_policy.go); a caller's is never kept.
+	req.PolicyGeneration, req.PolicyDigest, req.PolicyMCPServer, req.PolicyChanged = 0, "", "", false
+	stamp, err := policyStampOf(ctx, st, req.RunID, req.Kind)
+	if err != nil {
+		return types.ApprovalRequest{}, err // ErrApprovalPolicyUnknown: this raiser joins nothing and inserts nothing
+	}
+	// Dedup: join any existing PENDING approval for the same run+kind+scope+stamp.
 	hash := scopeHash(req.RunID, req.Kind, req.RequestedScope)
-	if existing, found, err := findPendingDup(ctx, st, req, hash); err != nil || found {
-		if found {
-			// A raise that lands on a PENDING row is a held request re-entering the hold.
-			if rejoined, ok, rerr := Rejoin(ctx, st, existing.ID, existing.RunID, existing.Kind); rerr == nil && ok {
-				return rejoined, nil
-			}
-		}
-		return existing, err
+	if ap, joined, err := joinPending(ctx, st, req, hash, stamp); err != nil || joined {
+		return ap, err
 	}
 
 	// Normalise fields before persisting.
@@ -95,13 +118,33 @@ func RequestApproval(ctx context.Context, st Store, req types.ApprovalRequest) (
 		// 0022/0002) rejects the loser as ErrDuplicatePendingApproval; tolerate
 		// it as a dedup signal and re-read the winner's row.
 		if errors.Is(err, types.ErrDuplicatePendingApproval) {
-			if existing, found, rerr := findPendingDup(ctx, st, req, hash); rerr != nil || found {
-				return existing, rerr
+			if ap, joined, jerr := joinPending(ctx, st, req, hash, stamp); jerr != nil || joined {
+				return ap, jerr
 			}
 		}
 		return types.ApprovalRequest{}, fmt.Errorf("approval: create: %w", err)
 	}
 	return created, nil
+}
+
+// joinPending joins the PENDING row this raise matches: same run, kind, scope and stamp (P4). joined is false when
+// there is none, or the store would not rejoin it; the caller then inserts, which the store gates again.
+func joinPending(ctx context.Context, st Store, req types.ApprovalRequest, hash string, stamp types.ApprovalPolicyStamp) (types.ApprovalRequest, bool, error) {
+	existing, found, err := findPendingDup(ctx, st, req, hash, stamp)
+	if err != nil || !found {
+		return types.ApprovalRequest{}, false, err
+	}
+	if _, can := st.(RejoinStamper); !can {
+		return existing, true, nil // a store with no rejoin stamp: today's answer
+	}
+	rejoined, ok, err := Rejoin(ctx, st, existing.ID, existing.RunID, existing.Kind)
+	switch {
+	case errors.Is(err, types.ErrApprovalPolicyChanged):
+		return types.ApprovalRequest{}, false, nil // Rejoin closed it and wrote its cancel row; insert under the new stamp
+	case err != nil:
+		return types.ApprovalRequest{}, false, err // ErrApprovalPolicyUnknown above all
+	}
+	return rejoined, ok, nil
 }
 
 // RejoinStamper is the optional store method behind Rejoin. A store without it
@@ -113,6 +156,10 @@ type RejoinStamper interface {
 // Rejoin records that a held request re-entered the hold on approval id, which
 // must be a PENDING row of runID and kind, so Hold measures the bounded hold
 // from the store's clock. ok is false when there is no such row, or the store cannot stamp one.
+//
+// The store's gate runs first: its error is returned with the row the store gave (types.ErrApprovalPolicyUnknown
+// when the raiser's policy cannot be named). A row the store closed because its policy changed comes back with a
+// *types.ApprovalPolicyChangedError, and Rejoin writes that close's approval.cancel row before it returns.
 func Rejoin(ctx context.Context, st Store, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error) {
 	rs, can := st.(RejoinStamper)
 	if !can {
@@ -120,21 +167,166 @@ func Rejoin(ctx context.Context, st Store, id, runID uuid.UUID, kind types.Appro
 	}
 	ap, ok, err := rs.StampApprovalRejoin(ctx, id, runID, kind)
 	if err != nil {
-		return types.ApprovalRequest{}, false, fmt.Errorf("approval: stamp rejoin: %w", err)
+		var changed *types.ApprovalPolicyChangedError
+		if errors.As(err, &changed) {
+			recordPolicyCancel(ctx, st, ap)
+		}
+		return ap, false, fmt.Errorf("approval: stamp rejoin: %w", err)
 	}
 	return ap, ok, nil
 }
 
-// findPendingDup returns the existing PENDING approval matching req's
-// run+kind+scope hash, if any. Shared by the pre-insert dedup scan and the
-// post-unique-violation re-read.
-func findPendingDup(ctx context.Context, st Store, req types.ApprovalRequest, hash string) (types.ApprovalRequest, bool, error) {
+// PolicyReconciler is the optional store method behind ReconcilePolicyStale. A store without it never closes a row
+// for a changed policy on a poll.
+type PolicyReconciler interface {
+	ReconcilePolicyStale(ctx context.Context, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error)
+}
+
+// ReconcilePolicyStale is the poll's close: it asks the store to close ap, a PENDING row whose policy is no longer in
+// force, under the raiser's gate and the subject's lock, and writes the approval.cancel row when it closed one. The
+// row returned replaces ap: the CANCELLED row, or the row as the store read it when an abandon made it current
+// again. The gate's error (types.ErrApprovalPolicyUnknown) is returned. A store without PolicyReconciler gives ap back.
+func ReconcilePolicyStale(ctx context.Context, st Store, ap types.ApprovalRequest) (types.ApprovalRequest, error) {
+	pr, can := st.(PolicyReconciler)
+	if !can {
+		return ap, nil
+	}
+	row, closed, err := pr.ReconcilePolicyStale(ctx, ap.ID, ap.RunID, ap.Kind)
+	if err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("approval: reconcile policy: %w", err)
+	}
+	if closed {
+		recordPolicyCancel(ctx, st, row)
+	}
+	return row, nil
+}
+
+// RunPolicyCloser is the optional store method behind ClosePolicyStaleForRun. A store without it closes nothing when a
+// run's policy generation takes effect.
+type RunPolicyCloser interface {
+	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) ([]types.ApprovalRequest, error)
+}
+
+// policyCancelRecordBudget bounds the background write of a run close's approval.cancel rows (ClosePolicyStaleForRun).
+const policyCancelRecordBudget = 30 * time.Second
+
+// ClosePolicyStaleForRun is the close when a run's policy generation gen takes effect: the store closes every PENDING
+// row of runID that the run's current proxy would close at its next poll, on ctx, and each closed row gets its one
+// approval.cancel row, as a refused decision's close does. It returns how many it closed.
+//
+// The rows are written in the background, never on ctx: the caller may hold a run lock under an edit's deadline, and
+// each row's sink work can take seconds. They go as one audit batch (audit.RecordBatch) under its own batch outcome,
+// so the sinks' emits wait until the store or the spool has answered for every row, and a slow sink cannot spend
+// the budget the spool's fallback needs. policyCancelRecordBudget bounds that store-or-spool write only, detached from
+// ctx's end; the sinks then run detached, and a process that exits first loses what was not yet written, so the
+// return promises no row is durable. recorded closes when the write and the sinks are done.
+func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen int) (n int, recorded <-chan struct{}, err error) {
+	done := make(chan struct{})
+	pc, can := st.(RunPolicyCloser)
+	if !can {
+		close(done)
+		return 0, done, nil
+	}
+	closed, err := pc.ClosePolicyStaleForRun(ctx, runID, gen)
+	if err != nil || len(closed) == 0 {
+		close(done)
+		if err != nil {
+			return 0, done, fmt.Errorf("approval: close a run's approvals raised under an earlier policy: %w", err)
+		}
+		return 0, done, nil
+	}
+	evs := make([]types.AuditEvent, len(closed))
+	for i, row := range closed {
+		evs[i] = PolicyCancelEvent(row)
+	}
+	octx, out := audit.WithBatchOutcome(context.WithoutCancel(ctx))
+	rctx, cancel := context.WithTimeout(octx, policyCancelRecordBudget)
+	go func() {
+		defer close(done)
+		err := audit.RecordBatch(rctx, st, evs)
+		cancel()
+		if err != nil {
+			for _, ev := range evs {
+				audit.LogWriteFailure(octx, ev, err)
+			}
+		}
+		out.Release(octx, true) // the held sink emits, after the store or spool answered; this is the only attempt
+	}()
+	return len(closed), done, nil
+}
+
+// StaleCloser is the optional store method behind CloseStale.
+type StaleCloser interface {
+	CloseApprovalPolicyStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error)
+}
+
+// CloseStale is a person's Close on approval id, raised under a policy that is no longer in force: the store
+// closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. The row's
+// actor is the closer (byType and by), written as any person's row is, so a full seal and an erasure cover it; it
+// stays a cancel with reason policy_changed, not a decision. An approval
+// current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
+// ErrAlreadyDecided. A store without the method answers types.ErrApprovalPolicyCurrent, closing nothing.
+func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
+	sc, can := st.(StaleCloser)
+	if !can {
+		return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
+	}
+	closed, err := sc.CloseApprovalPolicyStale(ctx, id)
+	if err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("approval: close a stale approval: %w", err)
+	}
+	ev := PolicyCancelEvent(closed)
+	ev.ActorType, ev.Actor = byType, by
+	if err := st.Record(ctx, ev); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+	}
+	return closed, nil
+}
+
+// recordPolicyCancel writes the one approval.cancel row of a row the store closed as policy_changed, in
+// CancelForRun's shape. Log-loud on a failed write, like the other FSM rows.
+func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequest) {
+	ev := PolicyCancelEvent(closed)
+	if err := st.Record(ctx, ev); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+	}
+}
+
+// PolicyCancelEvent is the approval.cancel row of one approval closed as policy_changed, in CancelForRun's shape:
+// the target is the approval's id. A caller that ends a row itself writes it with the end.
+func PolicyCancelEvent(closed types.ApprovalRequest) types.AuditEvent {
+	data, _ := json.Marshal(map[string]any{
+		"approval_id": closed.ID,
+		"run_id":      closed.RunID,
+		"reason":      policyChangedReason,
+		"count":       1,
+		"by_kind":     map[string]int{TallyKey(closed): 1},
+	})
+	return types.AuditEvent{
+		ID:        uuid.New(),
+		Time:      time.Now().UTC(),
+		RunID:     &closed.RunID,
+		ActorType: types.ActorSystem,
+		Actor:     "wardyn/approval-cancel",
+		Action:    "approval.cancel",
+		Target:    closed.ID.String(),
+		Outcome:   "success",
+		Data:      json.RawMessage(data),
+	}
+}
+
+// findPendingDup returns the existing PENDING approval matching req's run+kind+scope hash and the raiser's stamp,
+// if any: a row whose policy has changed, or that another stamp raised, is not a match (P4). Shared by the
+// pre-insert dedup scan and the post-unique-violation re-read.
+func findPendingDup(ctx context.Context, st Store, req types.ApprovalRequest, hash string, stamp types.ApprovalPolicyStamp) (types.ApprovalRequest, bool, error) {
 	pending, err := st.ListPendingApprovalsForRuns(ctx, []uuid.UUID{req.RunID})
 	if err != nil {
 		return types.ApprovalRequest{}, false, fmt.Errorf("approval: list pending for dedup: %w", err)
 	}
 	for _, existing := range pending {
-		if existing.RunID == req.RunID && existing.Kind == req.Kind &&
+		if existing.RunID == req.RunID && existing.Kind == req.Kind && !existing.PolicyChanged &&
+			existing.PolicyGeneration == stamp.Generation && existing.PolicyDigest == stamp.Digest &&
+			existing.PolicyMCPServer == stamp.MCPServer &&
 			scopeHash(existing.RunID, existing.Kind, existing.RequestedScope) == hash {
 			return existing, true, nil
 		}
@@ -154,6 +346,12 @@ func Decide(ctx context.Context, st Store, id uuid.UUID, decidedByType types.Act
 		// Return the bare sentinel so callers only need to import this package.
 		if errors.Is(err, ErrAlreadyDecided) {
 			return types.ApprovalRequest{}, ErrAlreadyDecided
+		}
+		// The store refused the decision for a changed policy and closed the row: the failure row and the
+		// cancel row, then the refusal itself.
+		var changed *types.ApprovalPolicyChangedError
+		if errors.As(err, &changed) {
+			recordPolicyDecideFailure(ctx, st, id, decidedByType, decision, result, changed)
 		}
 		return types.ApprovalRequest{}, fmt.Errorf("approval: decide: %w", err)
 	}
@@ -199,8 +397,15 @@ func Decide(ctx context.Context, st Store, id uuid.UUID, decidedByType types.Act
 		var call types.HostCallScope
 		if json.Unmarshal(result.RequestedScope, &call) == nil {
 			data["host"], data["method"], data["path"], data["call_sha256"] = call.Host, call.Method, call.Path, call.CallSHA256
+			if e := call.Exact; e != nil { // an approve_each hold names the one request a person decided
+				data["scheme"], data["port"], data["instance"] = e.Scheme, e.Port, e.Instance
+				data["query_sha256"], data["query_bytes"] = e.QuerySHA256, e.QueryBytes
+				data["media_type"], data["content_type_sha256"], data["content_type_bytes"] = e.MediaType, e.ContentTypeSHA256, e.ContentTypeBytes
+				data["content_encoding"], data["body_sha256"], data["body_bytes"] = e.ContentEncoding, e.BodySHA256, e.BodyBytes
+			}
 		}
 	}
+	addRaisedPolicy(data, result)
 	if decision.ExpiresAt != nil {
 		data["decision_expires_at"] = decision.ExpiresAt.UTC()
 	}
@@ -214,6 +419,9 @@ func Decide(ctx context.Context, st Store, id uuid.UUID, decidedByType types.Act
 	}
 	if decision.Rule != nil {
 		data["rule"] = decision.Rule
+	}
+	if decision.DecidersUnreadable { // a security caller decided while the deciders could not be read
+		data["deciders_unreadable"] = true
 	}
 	auditData, _ := json.Marshal(data)
 	ev := types.AuditEvent{
@@ -235,6 +443,66 @@ func Decide(ctx context.Context, st Store, id uuid.UUID, decidedByType types.Act
 	}
 
 	return result, nil
+}
+
+// policyStamped reports whether ap carries a policy stamp: a generation of 1 or more, or a digest. An exempt kind
+// and a row raised before the stamp carry none.
+func policyStamped(ap types.ApprovalRequest) bool {
+	return ap.PolicyGeneration >= 1 || ap.PolicyDigest != ""
+}
+
+// addRaisedPolicy adds the policy a decision's row was raised under. The store's fence checked, under the subject's
+// lock, that it was in force when the decision committed, so these keys name the policy the decision was made under.
+func addRaisedPolicy(data map[string]any, ap types.ApprovalRequest) {
+	if !policyStamped(ap) {
+		return
+	}
+	data["raised_policy_generation"], data["raised_policy_digest"] = ap.PolicyGeneration, ap.PolicyDigest
+	if ap.PolicyMCPServer != "" {
+		data["raised_policy_mcp_server"] = ap.PolicyMCPServer
+	}
+}
+
+// recordPolicyDecideFailure writes the approval.decide failure row of a decision the fence refused, then the
+// approval.cancel row of the close that came with it. closed is the CANCELLED row the store returned.
+func recordPolicyDecideFailure(ctx context.Context, st Store, id uuid.UUID, decidedByType types.ActorType,
+	decision types.ApprovalDecision, closed types.ApprovalRequest, changed *types.ApprovalPolicyChangedError) {
+	if closed.ID == uuid.Nil {
+		closed.ID = id
+	}
+	data := map[string]any{
+		"approval_id":               id,
+		"decision":                  string(decision.State),
+		"error":                     "approval_policy_changed",
+		"raised_policy_generation":  changed.RaisedGeneration,
+		"raised_policy_digest":      changed.RaisedDigest,
+		"current_policy_generation": changed.CurrentGeneration,
+		"current_policy_digest":     changed.CurrentDigest,
+	}
+	// A stamped MCP row recorded its server; a legacy labelled hold never did, so no raised key is invented for
+	// it. The current digest is the sandbox's own, so the current server is named whenever the error names one.
+	if closed.PolicyMCPServer != "" {
+		data["raised_policy_mcp_server"] = closed.PolicyMCPServer
+	}
+	if changed.MCPServer != "" {
+		data["current_policy_mcp_server"] = changed.MCPServer
+	}
+	auditData, _ := json.Marshal(data)
+	ev := types.AuditEvent{
+		ID:        uuid.New(),
+		Time:      time.Now().UTC(),
+		RunID:     &closed.RunID,
+		ActorType: decidedByType,
+		Actor:     decision.DecidedBy,
+		Action:    "approval.decide",
+		Target:    id.String(),
+		Outcome:   "failure",
+		Data:      json.RawMessage(auditData),
+	}
+	if err := st.Record(ctx, ev); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+	}
+	recordPolicyCancel(ctx, st, closed)
 }
 
 // requestedScopeHost best-effort-extracts "host" from RequestedScope JSON;

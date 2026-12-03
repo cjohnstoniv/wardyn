@@ -43,12 +43,15 @@ decide's rule 4 refuses one on this kind, so the console never builds one.
 | `PUSH.BLAST` | the whole push reaches the branch, including files not listed here. Approving does not narrow it to the paths under review. | after `APPROVAL_BANNER_LABEL.blast` |
 | `PUSH.HELD_NOTE` | The push is waiting at the proxy for a short time. Approving lets it through now, or the next time the run pushes. | |
 | `PUSH.HELD_EXPIRED` | No longer waiting — approving lets the next push of these same commits through. | once the hold window passes; frozen, packet 7b Q7b-1, 2026-09-22 |
+| `PUSH.HELD_UNATTENDED` | This run is unattended, so the push waits for an approver's answer until the time runs out. | while held, on a run that is not interactive |
 | `PUSH.APPROVE_NOTE` | Approving lets this push through. The next push asks again. | |
 | `PUSH.TIMEOUT_BODY` | Nobody answered in time, so the push was refused and the run was told. It can push again. | |
 | `PUSH.DENIED_PATH_BODY` | This push touched a path your rules deny, so it was refused and the run was told. Nobody was asked. | |
 | `PUSH.RAIL_TITLE` | Push rules | |
 | `PUSH.RAIL_BODY(d, r)` | {d} paths denied · {r} paths held for review | singular "path" for exactly 1 |
 | `PUSH.RAIL_UNATTENDED` | Nobody is here to answer, so a push that would be held is refused instead. | |
+| `PUSH.RAIL_UNATTENDED_HOLD` | This run is unattended, so a push that would be held waits for an approver's answer until its hold time runs out. | in place of `PUSH.RAIL_UNATTENDED` when `push_rules.hold_unattended` is `hold` |
+| `PUSH.RAIL_UNATTENDED_CLAMPED` | A policy above this one refuses it, so an unattended push is refused at once. | under the line, when the preview carries the clamp warning |
 
 Reused, not reinvented: `APPROVAL.CANCELLED_BODY`, `VIEWER_APPROVAL_BLOCKS_NOTE`,
 `APPROVAL_BANNER_LABEL.what`/`.blast`, `SECURITY_ONLY_REASON`. State ("Pending"/

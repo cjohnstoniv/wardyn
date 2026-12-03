@@ -202,6 +202,7 @@ func testEphemeralDiskLimit(t *testing.T, r runner.Runner, opts Options) {
 		if err != nil {
 			t.Fatalf("CreateSandbox with DiskMiB %d: %v", diskMiB, err)
 		}
+		opts.afterCreate(t, spec, sb)
 		t.Cleanup(func() { _ = r.StopSandbox(context.Background(), sb.Ref) })
 		return sb
 	}
@@ -333,6 +334,7 @@ func testEphemeralDiskFilesystemQuota(t *testing.T, r runner.Runner, opts Option
 	if err != nil {
 		t.Fatalf("CreateSandbox with DiskMiB %d: %v", ephemeralDiskLimitMiB, err)
 	}
+	opts.afterCreate(t, spec, sb)
 	t.Cleanup(func() { _ = r.StopSandbox(context.Background(), sb.Ref) })
 	if st, err := r.Status(ctx, sb.Ref); err != nil || st.State != types.RunRunning {
 		t.Fatalf("before the fill the sandbox is state=%q (Status err %v), want %q: a refusal from a sandbox that never ran proves nothing", st.State, err, types.RunRunning)

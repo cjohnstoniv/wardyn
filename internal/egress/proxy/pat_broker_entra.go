@@ -157,11 +157,12 @@ func (p *Proxy) serveADOGit(w http.ResponseWriter, r *http.Request, host, rest, 
 	// (push_advert.go). Without it a shallow clone's push is thin and every
 	// one of them is refused as uninspectable.
 	noThin := p.noThinAdvert(r, verb)
-	authorize := func(out *http.Request) {
+	authorize := func(out *http.Request) error {
 		if noThin {
 			out.Header.Set("Accept-Encoding", "identity")
 		}
 		out.Header.Set(hdr.name, hdr.value)
+		return nil
 	}
 	body, replay := adoGitReplayBody(r, verb, body)
 	resp, ok := p.forwardBrokeredGit(w, r, host, rest, body, allowSrc, ruleSourceADOGitDenied, authorize)
@@ -367,9 +368,10 @@ func adoGitRepoKeys(r *http.Request) []string {
 
 // writeADOGitRefusal answers git in its own terms, never as a 401. A push that asked for report-status
 // gets a 200 receive-pack result with an error unpack status and every ref "ng" with the reason (git
-// prints "! [remote rejected] <ref> (<reason>)"); anything else gets a 403 with a plain-text body.
+// prints "! [remote rejected] <ref> (<reason>)"); anything else gets a 403 with a plain-text body. A refusal
+// git could not read as one (a line past a pkt-line, or a ref git's ref-name rule refuses) gets the 403 too.
 func writeADOGitRefusal(w http.ResponseWriter, push *adoGitPush, msg string) {
-	if push == nil || !slices.ContainsFunc(push.caps, func(c string) bool { return c == "report-status" || c == "report-status-v2" }) {
+	if push == nil || !slices.ContainsFunc(push.caps, func(c string) bool { return c == "report-status" || c == "report-status-v2" }) || !gitRefusalFits(push.refs, msg) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusForbidden)
@@ -411,6 +413,24 @@ func writeADOGitRefusal(w http.ResponseWriter, push *adoGitPush, msg string) {
 // pktLine frames s as one git pkt-line.
 func pktLine(s string) string { return fmt.Sprintf("%04x", len(s)+4) + s }
 
+// maxPktData is the most one pkt-line carries: its four hex digits count to 65520, themselves included.
+const maxPktData = 65516
+
+// gitRefusalFits reports whether git can read the report-status refusal for refs: every "ng" line and the
+// side-band message fit one pkt-line, and every ref passes git's ref-name rule. Past either, git reports
+// a protocol error instead of the refusal.
+func gitRefusalFits(refs []string, msg string) bool {
+	if len("\x02"+msg+"\n") > maxPktData {
+		return false
+	}
+	for _, ref := range refs {
+		if len("ng "+ref+" "+msg+"\n") > maxPktData || adoscope.CheckRefName(ref) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // readADOGitPush reads a receive-pack command section and returns its bytes for the forward, the refs it
 // moves and the capabilities git asked for. msg is the refusal when it can't be read.
 func readADOGitPush(r *http.Request) (head []byte, push *adoGitPush, msg string) {
@@ -420,8 +440,20 @@ func readADOGitPush(r *http.Request) (head []byte, push *adoGitPush, msg string)
 	}
 	var seen bytes.Buffer // what the parser consumed, bounded by its own cap
 	head, err := readReceivePackCommands(io.TeeReader(r.Body, &seen), "")
-	push = &adoGitPush{}
-	for b := seen.Bytes(); len(b) >= 4; {
+	push = receivePackHead(seen.Bytes())
+	if err != nil {
+		push.refs = nil // a section that did not read cleanly names no ref to answer for
+		return nil, push, "Wardyn refused this git push: " + err.Error()
+	}
+	return head, push, ""
+}
+
+// receivePackHead reads the refs a receive-pack command section moves and the capabilities git asked for
+// from b's leading pkt-lines, stopping at the first flush or malformed line: what writeADOGitRefusal needs
+// to answer git in its own terms.
+func receivePackHead(b []byte) *adoGitPush {
+	push := &adoGitPush{}
+	for len(b) >= 4 {
 		n, perr := strconv.ParseUint(string(b[:4]), 16, 16)
 		if perr != nil || n < 5 || int(n) > len(b) {
 			break
@@ -432,12 +464,9 @@ func readADOGitPush(r *http.Request) (head []byte, push *adoGitPush, msg string)
 			push.caps = strings.Fields(caps)
 		}
 		cmd = strings.TrimSuffix(cmd, "\n")
-		if parts := strings.SplitN(cmd, " ", 3); err == nil && !strings.HasPrefix(cmd, "shallow ") && len(parts) == 3 {
+		if parts := strings.SplitN(cmd, " ", 3); !strings.HasPrefix(cmd, "shallow ") && len(parts) == 3 {
 			push.refs = append(push.refs, parts[2])
 		}
 	}
-	if err != nil {
-		return nil, push, "Wardyn refused this git push: " + err.Error()
-	}
-	return head, push, ""
+	return push
 }

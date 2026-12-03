@@ -36,8 +36,13 @@ type Capabilities struct {
 	NetworkPolicyAcknowledged bool                              `json:"network_policy_acknowledged,omitempty"` // operator accepted a canary failure as expected rather than proven
 	SessionRecording          bool                              `json:"session_recording"`                     // wardyn-rec sidecar support
 	// UserDrives and ManagedFiles are fail-closed: false means the control plane refuses rather than admit a request the driver would reject.
-	UserDrives   bool `json:"user_drives,omitempty"`
-	ManagedFiles bool `json:"managed_files,omitempty"` // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
+	UserDrives        bool   `json:"user_drives,omitempty"`
+	ManagedFiles      bool   `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
+	ExtraContainers   bool   `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
+	GatedStart        bool   `json:"gated_start,omitempty"`      // the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser)
+	GatedStartRefusal string `json:"-"`                          // why GatedStart is false here; never on the wire
+	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes (MCPSandboxer). Fail closed: absent means none.
+	MCPSandboxKinds []types.MachineKind `json:"mcp_sandbox_kinds,omitempty"`
 	// EphemeralDiskEnforcement names what binds Resources.DiskMiB:
 	// `filesystem` (docker quota), `eviction` (k8s, never refuses the write),
 	// or `none`/empty. Aggregated as the WEAKEST across substrates.
@@ -48,8 +53,10 @@ type Capabilities struct {
 	// ExecOutputUncaptured: the driver cannot capture an exec's output into
 	// SandboxSpec.ExecOutput, so the control plane hands it no writer and says
 	// so to a reader rather than serving an empty capture. OR-aggregated.
-	ExecOutputUncaptured bool        `json:"-"`
-	NetworkPolicyCheck   NetPolCheck `json:"network_policy_check,omitzero"` // the k8s canary's live verdict and the time of the check that produced it; the worst across substrates
+	ExecOutputUncaptured bool                     `json:"-"`
+	NetworkPolicyCheck   NetPolCheck              `json:"network_policy_check,omitzero"` // the k8s canary's live verdict and the time of the check that produced it; the worst across substrates
+	UntaintedPools       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass nodes the runner's own placement may also use, read at boot
+	AnyNodeClasses       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass sets no scheduling, so their pods run on any node with the runtime, read at boot
 }
 
 // SandboxSpec is everything a driver needs to create one governed sandbox.
@@ -106,6 +113,10 @@ type SandboxSpec struct {
 	// POLICY-controlled. A driver that doesn't advertise
 	// Capabilities.ManagedFiles MUST refuse rather than start without them.
 	ManagedFiles []ManagedFile
+	Containers   []ExtraContainer `json:"containers,omitempty"` // beside the agent; omitted when empty, so an older runner gets the bytes it always did (extra_containers.go)
+	// GateAgent asks for the agent pod held until ReleaseGate; CreateSandbox then returns without waiting for it.
+	// Omitted when false. A substrate that cannot hold refuses (ErrGatedStartUnsupported); an older runner is never sent it.
+	GateAgent bool `json:"gate_agent,omitempty"`
 	// OnWaiting, non-nil, reports WHY the sandbox isn't up yet, each time the
 	// reason CHANGES. Called SYNCHRONOUSLY on CreateSandbox's own goroutine
 	// (must not block). Call NotifyWaiting, never the field.
@@ -117,6 +128,11 @@ type SandboxSpec struct {
 	// tmpfs only the person's uid can open, gone with the container. Set only
 	// with WARDYN_DESKTOP_SIGNINS=on, on a run whose policy declares a desktop.
 	DesktopSignins bool `json:"desktop_signins,omitempty"`
+	// InputBytes is the total size of the run's inputs (run inputs by reference), 0 for a run with none. The substrate
+	// mounts a memory-backed volume of that size, plus a manifest's share, at InputsMount, for the staging before the
+	// task to write into. Omitted when 0, so a runner that predates it gets the bytes it always did; the org sends a
+	// nonzero value only to a runner whose caps carry StageInputs.
+	InputBytes int64 `json:"input_bytes,omitempty"`
 	// ExecOutput, non-nil, receives a copy of the agent exec's combined
 	// stdout/stderr (GET /runs/{id}/output). Its Write must never block or
 	// fail: the driver drains the exec through it. A writer that also
@@ -136,6 +152,8 @@ type SandboxSpec struct {
 	// KeptMachine, when set, makes a macos_vm run the session of one person's kept machine: a new one
 	// to keep, or an existing one to resume or reset. Only a macOS VM on the person's own Mac reads it.
 	KeptMachine *KeptMachineSpec `json:"kept_machine,omitempty"`
+	// Snapshot, when set, makes a linux_vm run a fork: its disk is a new overlay on that snapshot's layer.
+	Snapshot *SnapshotSource `json:"snapshot,omitempty"`
 	// ImageArches, when set, are the only architectures Image runs on: a prewrapped image's accepted
 	// set (design final §3). A Kubernetes substrate places the agent pod on a node of one of them.
 	ImageArches []string `json:"image_arches,omitempty"`
@@ -184,6 +202,10 @@ type ProxyConfig struct {
 	RunToken          string // authenticates the sidecars to the control plane (NOT usable outside the platform)
 	ControlPlaneURL   string // where sidecars stream decisions/recordings
 	ControlPlaneCAPEM string // wardynd's internal CA; empty with a loopback http URL only
+	// ControlPlanePeerID is the run's SPIFFE ID the proxy presents to the control plane as its client
+	// certificate; set only for this daemon's own Kubernetes proxies with WARDYN_INTERNAL_MTLS on. Unset, it
+	// stays out of the bytes an older runner is sent.
+	ControlPlanePeerID string `json:"control_plane_peer_id,omitempty"`
 	// Policy is the run's egress policy, handed verbatim to the wardyn-proxy
 	// sidecar. Drivers MUST deliver it at launch: a proxy without a policy
 	// fails closed and the sandbox has no working egress at all.
@@ -233,6 +255,8 @@ type ProxyConfig struct {
 	Unattended           bool                      // a run nobody is driving: a held push is refused instead
 	ScrubResponses       bool                      // replace proxy-held credentials in relayed responses (proxy.Config.ScrubResponses)
 	CanonicalPushRepos   bool                      // one held-push key per github.com repository spelling (proxy.Config.CanonicalPushRepos)
+	PushHoldRemovals     bool                      `json:"push_hold_removals,omitempty"` // hold a push that removes a review path (proxy.Config.PushHoldRemovals)
+	RunInputs            bool                      `json:"run_inputs,omitempty"`         // serve the run's inputs on the brokered route (proxy.Config.RunInputs); set when the run has any
 	Attribution          *policyref.Ref            // the policy named in a policy-decided refusal; nil when none
 	PushRuleSets         []types.PushRuleSet       // push content rules per SCM entry (provider+org); proxy.Config.PushRuleSets
 	PushRuleBase         *types.PushRulesSpec      // the run's push rules after the ceiling, for an entry with no set; proxy.Config.PushRuleBase
@@ -241,16 +265,29 @@ type ProxyConfig struct {
 	ViaOrgRoutes         []proxy.ViaOrgRoute       // a runner's via_org destinations; set only by placement's local copy
 	MCPServers           []proxy.MCPServerConfig   // the run's MCP servers on the broker route; proxy.Config.MCPServers
 	MCPBindings          []proxy.MCPBinding        // SHA-256 of each harness's MCP token; proxy.Config.MCPBindings (never the token)
-	// LLMHeaders is proxy.Config.LLMHeaders: gateway host -> the non-secret headers set on its requests.
-	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
+	// LLMHeaders is proxy.Config.LLMHeaders: gateway host -> the non-secret headers set on its requests; omitted when empty.
 	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
-	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds the
-	// key itself for a desktop VM, whose proxy's only client is the wardyn-vmnet
-	// relay it starts.
+	// ProviderModels is proxy.Config.ProviderModels: a key lane's address -> the models its provider lists.
+	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
+	ProviderModels map[string][]string `json:"provider_models,omitempty"`
+	// InferencePaths is proxy.Config.InferencePaths: a key lane's address -> the model routes its provider
+	// declares. Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
+	InferencePaths      map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
+	ProviderDeployments map[string]ProviderDeployments           `json:"provider_deployments,omitempty"` // proxy.Config.ProviderDeployments: a key lane's address -> its deployments and routes; omitted when empty
+	ProviderNames       map[string]string                        `json:"provider_names,omitempty"`       // proxy.Config.ProviderNames: a key lane's address -> its provider's name; omitted when empty
+	AliasOrigins        map[string]string                        `json:"alias_origins,omitempty"`        // proxy.Config.AliasOrigins: each provider alias host -> its gateway's host:port; omitted without alias hosts
+	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds it for a desktop VM, whose proxy's only client is the wardyn-vmnet relay.
 	VM bool
+	// GuestSensorToken authenticates the in-guest kernel sensor to this run's proxy (guest_sensor.go); a Linux VM run only. omitempty, so a config without it is byte-for-byte today's.
+	GuestSensorToken string `json:"guest_sensor_token,omitempty"`
+	// GuestSensorProxyKey authenticates this run's proxy to wardynd's guest-sensor doors; set and cleared with GuestSensorToken, and never given to the guest.
+	GuestSensorProxyKey string `json:"guest_sensor_proxy_key,omitempty"`
 	// PortRule is a container run's port rule, "" (off), "dry_run" or "on"
 	// (WARDYN_EGRESS_PORT_RULE; proxy.Config.PortRule).
 	PortRule string
+	// EgressCandidate is the candidate allowlist of the run's unit (proxy.Config.EgressCandidate); nil, and no key, when
+	// the unit has none.
+	EgressCandidate *proxy.EgressCandidateConfig `json:"egress_candidate,omitempty"`
 	// DesktopSignins opens the proxy's sign-in listener (SigninListenPort) for the person's sign-in browser; see SandboxSpec.DesktopSignins.
 	DesktopSignins  bool                                `json:"desktop_signins,omitempty"`
 	ForgeHosts      []string                            `json:"forge_hosts,omitempty"` // code hosts the deny_all guard refuses (proxy.Config.ForgeHosts)
@@ -263,6 +300,10 @@ type ProxyConfig struct {
 	ActivityIgnoreHosts []string                    `json:"activity_ignore_hosts,omitempty"` // proxy.Config.ActivityIgnoreHosts: hosts whose allowed requests are not activity
 	// NoNetwork is proxy.Config.NoNetwork: a run launched with the no-network wall preset.
 	NoNetwork bool `json:"no_network,omitempty"`
+	// Outage is the run's outage terms (#4082); nil for the default ones, so an older proxy never sees the key.
+	Outage *proxy.OutageConfig `json:"outage,omitempty"`
+	// Trace is proxy.Config.Trace: set only for a traced run, so an older proxy never sees the key.
+	Trace *proxy.TraceConfig `json:"trace,omitempty"`
 }
 
 // InjectionGrant pairs an api_key grant with its proxy-side injection rule (never the secret value).
@@ -290,7 +331,8 @@ type Resources struct {
 	// fails closed only for a size a policy wrote, and runs a soft one uncapped.
 	// The JSON member keeps its old name, DiskMiBFilled, so a runner and a
 	// control plane of different versions still agree on the bit.
-	DiskMiBSoft bool `json:"DiskMiBFilled"`
+	DiskMiBSoft bool          `json:"DiskMiBFilled"`
+	GPU         types.GPUKind `json:",omitempty"` // the GPU to hand in (#2958); a driver that cannot gives none and refuses the create
 	// LifetimeCap is how much longer the run may live, counted from the sandbox
 	// create: the run's own lifetime cap (lifetime_cap_at) less now. Zero means the
 	// run has no cap. The k8s substrate reads it as the run pods'
@@ -301,6 +343,9 @@ type Resources struct {
 	// (ProxyLimitsFor). Only FitChecker.CheckFit reads it, in-process; the sandbox create reads
 	// ProxyConfig.AzureGates, so it never rides the runner wire.
 	ProxyAzure bool `json:"-"`
+	// ConfinementClass is the class whose RuntimeClass the agent pod runs under: the k8s fit judges the pod
+	// with that class's scheduling and overhead. In-process only, like ProxyAzure; never on the runner wire.
+	ConfinementClass types.ConfinementClass `json:"-"`
 }
 
 // AttachOptions configures an interactive attach; zero Cols/Rows let the driver pick a sane default (e.g. 80x24).
@@ -374,16 +419,22 @@ type ExecSpec struct {
 	// corrupted by interleaved stderr without one.
 	TTY        bool
 	Cols, Rows uint16 // initial PTY window size (TTY only); zero => implementation default
+	// AgentDir, when set, says the exec reads and writes only under this folder of the agent's. Kubernetes refuses it
+	// before the agent's own container exists when the folder is on no volume that container will mount
+	// (ErrAgentDirNotMounted), and runs it in the pod's main container once that container has ended
+	// (ErrAgentDirUnshared when the folder is on no volume the two share); other substrates ignore it.
+	AgentDir string `json:",omitempty"`
+	// NoStdin says the caller sends no input. Kubernetes then starts the exec with no stdin at all, so no stdin close
+	// reaches the node: under Kata a stdin close ends the exec's output after the reads already waiting. ExecSession.Stdin
+	// stays non-nil; its Close is harmless and a Write may fail. Ignored with TTY, and by other substrates.
+	NoStdin bool `json:",omitempty"`
 }
 
-// ExecSession is a live, bidirectional stream into ONE exec started by
-// Runner.ExecStream. A PLAIN STRUCT of streams/closures, deliberately NEVER
-// an interface: a fake can construct a partial ExecSession by filling in
-// fields directly. Resize, Wait, and Close take NO context: an implementation
-// binds them to whatever context it created the exec with.
-// Wait may still return the exec's own exit after that context ended, when the
-// exec had already exited; a caller that must tell a cut from an exit checks
-// its own context, not Wait's error.
+// ExecSession is a live, bidirectional stream into ONE exec started by Runner.ExecStream. A PLAIN STRUCT of
+// streams/closures, deliberately NEVER an interface: a fake can construct a partial ExecSession by filling in fields
+// directly. Resize, Wait, and Close take NO context: an implementation binds them to whatever context it created the
+// exec with. Wait may still return the exec's own exit after that context ended, when the exec had already exited; a
+// caller that must tell a cut from an exit checks its own context, not Wait's error.
 type ExecSession struct {
 	// Stdin writes to the exec's stdin. Close HALF-closes the write side only
 	// — implementations MUST NOT tear down Stdout/Stderr when Stdin.Close is
@@ -400,7 +451,20 @@ type ExecSession struct {
 	Resize func(cols, rows uint16) error // no-op returning nil with no TTY
 	Wait   func() (int, error)
 	Close  func() error // tears down ONLY this exec stream — never the sandbox, agent, or any sidecar
+	// Abort stops this exec's input at once, with no I/O on any shared link: no byte written to Stdin
+	// passes to the substrate after Abort returns, and it never waits on a blocked Stdin.Write or on
+	// another stream. Nil: Close already does this.
+	Abort func()
 }
+
+// Sandbox.GuestSensor values. GuestSensorUnsupported is the runner's own answer, for a runner or proxy image that
+// cannot take the sensor; the others are what the guest agent reported.
+const (
+	GuestSensorReady       = "ready"
+	GuestSensorAbsent      = "absent"
+	GuestSensorFailed      = "failed"
+	GuestSensorUnsupported = "unsupported"
+)
 
 // Sandbox is a handle to a created sandbox.
 type Sandbox struct {
@@ -412,6 +476,10 @@ type Sandbox struct {
 	// SignIns is what a VM's guest made of its sign-in store (guestagent.SignInsMemory or
 	// SignInsNone); empty for a container, or a guest or runner that predates the store.
 	SignIns string `json:",omitempty"`
+	// GuestSensor is what became of the in-guest kernel sensor (GuestSensorReady and its siblings); empty when
+	// no token was sent. GuestSensorReason says why it is not ready. "unsupported" is the runner's own answer.
+	GuestSensor       string `json:",omitempty"`
+	GuestSensorReason string `json:",omitempty"`
 	// KeychainTrust is what a macOS guest made of trusting this run's proxy CA in its System
 	// keychain; nil when nothing was attempted (a container, a Linux guest, a run with no proxy CA,
 	// or a guest or runner that predates it). Read it through Known.
@@ -433,7 +501,9 @@ type Sandbox struct {
 	// when its namespace's NetworkPolicy is proven enforced; otherwise why not ("netpol_not_enforced" and
 	// "netpol_ambient_acknowledged", which only an override admits, or "netpol_not_proven").
 	// Empty for any other run, and from a driver or runner that predates it.
-	NoNetworkProxyOnly string `json:",omitempty"`
+	NoNetworkProxyOnly string        `json:",omitempty"`
+	Where              *SandboxWhere `json:",omitempty"` // where it runs (sandbox_where.go); nil from other drivers and older runners
+	GateUID            string        `json:",omitempty"` // the held agent pod's UID from the create; non-empty means the pod is held until ReleaseGate
 }
 
 // ErrRunnerOffline is the answer for a call to a registered runner whose link
@@ -623,6 +693,13 @@ type Selftester interface {
 	Selftest(ctx context.Context, ref string) (int, error)
 }
 
+// InputStager is an OPTIONAL Runner capability: stage a run's inputs into its sandbox before its task
+// (stage_inputs.go). Only the orchestrator and the remote substrate implement it; any other substrate is staged
+// by StageViaExecStream through its own ExecStream.
+type InputStager interface {
+	StageInputs(ctx context.Context, ref string, runID uuid.UUID, count int) (int, error)
+}
+
 // ErrSelftestUnsupported is Selftester's answer from a router whose substrate
 // for ref has no selftest of its own.
 var ErrSelftestUnsupported = errors.New("runner: this substrate has no BYOI selftest of its own")
@@ -668,6 +745,52 @@ var ErrLocalAttachUnsupported = errors.New("runner: this runner does not support
 type SandboxStarter interface {
 	StartSandbox(ctx context.Context, ref string) error
 }
+
+// GateRelease names one held agent pod and the start whose enforced policy readback releases it.
+type GateRelease struct {
+	Ref              string `json:"ref"`
+	PodUID           string `json:"pod_uid"`
+	PolicyGeneration int    `json:"policy_generation"`
+}
+
+// GateReleaser is a substrate that can start an agent pod it created held (SandboxSpec.GateAgent).
+//
+// The control plane calls ReleaseGate only under the run's operation lock, after re-reading the run
+// (STARTING, the same ref) and its proxy start (enforced, at PolicyGeneration) under that lock.
+// ReleaseGate releases only the pod whose UID is PodUID, only while it is still held, with a patch that
+// tests that identity and records PolicyGeneration in the pod in the same write. It does not wait for
+// the containers. It returns nil once the release applied; that answer is about the pod, and may come
+// after ctx's deadline or after the caller lost its lock, so the caller decides from its own lock and
+// deadline whether the run may go on.
+//
+// An error wraps ErrGateNotReleased only when the release provably did not apply: this process created
+// the pod, has not released it, has no earlier patch of its outstanding, and every patch it sent for
+// this call was refused with a definite answer, or none was sent. Any other error means the outcome is
+// unknown (no record of the pod here, a second release, an answer that did not arrive), and the caller
+// treats the pod as possibly released. On any error after it finds the pod, ReleaseGate tears the
+// sandbox down first, on a bound of its own (30 s) that the caller's cancellation does not cut. An
+// uncertain patch can also spend up to 5 s on one follow-up read of the pod, on a bound of its own,
+// before that teardown. So an error returns within its context's deadline plus up to 5 s plus 30 s.
+//
+// AwaitGatedStart waits for a released pod's containers to run and reports where it runs, or answers
+// ErrGateGone when no pod released under rel is held here, when another pod holds its name, or when a
+// teardown of it has begun in this process. In the process that created the pod, the pod's name and UID
+// stay recorded until a teardown there completes or AwaitGatedStart reports the start. Until then, in
+// server mode, every teardown there, overlapping ones and retries included, deletes the pod by name
+// under that UID, deletes no other agent pod of the run, and keeps the run's NetworkPolicies until it,
+// and every pod with the run's label, is gone. In runner mode a teardown reaches each pod by name and
+// refuses one without the run's labels; it keeps the policies until both pods are proven stopped, but
+// it does not promise to leave another agent pod alone.
+type GateReleaser interface {
+	ReleaseGate(ctx context.Context, rel GateRelease) error
+	AwaitGatedStart(ctx context.Context, rel GateRelease, onWaiting func(detail string)) (*SandboxWhere, error)
+}
+
+// ErrGateHoldLost is carried beside ErrGateNotReleased by a release that sent no patch because the held pod
+// was no longer held when it was read: its gate or hold annotation gone, or the pod bound, past Pending,
+// scheduled, or with a container running or ended. The release did not apply, but the containers may have
+// started before Wardyn checked it. It has no wire code: across a runner it reads as ErrGateNotReleased alone.
+var ErrGateHoldLost = errors.New("the held sandbox was no longer held, so the containers may have started before Wardyn checked it")
 
 // Freezer is an OPTIONAL Runner capability: pause and resume the AGENT
 // container in place. FreezeSandbox pauses the agent process — memory, disk
@@ -767,122 +890,27 @@ type ImageDescriber interface {
 	DescribeImage(ctx context.Context, ref string) (string, error)
 }
 
-// ImageRemover is an OPTIONAL Runner capability: a substrate with a local
-// image store (docker) implements this so a superseded workspace-built image
-// can be reclaimed instead of leaking forever. Best-effort, same posture as
-// ImageChecker; a substrate that pulls fresh per launch (k8s) doesn't
-// implement this.
+// ImageRemover is an OPTIONAL Runner capability: a substrate with a local image store (docker) implements this so a
+// superseded workspace-built image can be reclaimed instead of leaking forever. Best-effort, same posture as
+// ImageChecker; a substrate that pulls fresh per launch (k8s) doesn't implement this.
 type ImageRemover interface {
 	ImageRemove(ctx context.Context, ref string) error // a ref already absent is NOT an error
 }
 
-// DriveProbeResult is the closed set of answers a DriveProber gives about one
-// resolved drive mount. Three states, not a bool, because "I checked and it
-// is fine" and "I could not tell" are different claims with different
-// remedies — see DriveProbeUnknown.
-type DriveProbeResult string
+// ErrDriveUntouched marks a refusal a DriveReclaimer made before it changed anything: nothing was deleted, and the
+// object is as it was. A caller that issued a delete under a claim may then give the claim up. It rides beside the
+// refusal's own sentinel (see Untouched) and is never answered for a refusal that may have changed something, nor
+// by a Mac, whose answer crosses the wire without it.
+var ErrDriveUntouched = errors.New("runner: the drive's storage was not touched")
 
-const (
-	DriveProbeReadable   DriveProbeResult = "readable"   // probe ran AS THE AGENT'S OWN UID (never root) and could read the mount
-	DriveProbeUnreadable DriveProbeResult = "unreadable" // agent uid could NOT read it — the failure a daemon-side root os.Stat cannot see
-	// DriveProbeUnknown: the probe could not be run to a conclusion (e.g. k8s
-	// can only Get the claim's phase). A caller MUST NOT treat Unknown as
-	// DriveProbeReadable.
-	DriveProbeUnknown DriveProbeResult = "unknown"
-)
+// untouched is err that also answers errors.Is(ErrDriveUntouched); its text is err's.
+type untouched struct{ err error }
 
-// DriveProbe is a DriveProber's answer for one resolved mount.
-type DriveProbe struct {
-	Result DriveProbeResult
-	Detail string // operator-facing context; never shown to the member
-}
+func (u untouched) Error() string   { return u.err.Error() }
+func (u untouched) Unwrap() []error { return []error{u.err, ErrDriveUntouched} }
 
-// DriveProber is an OPTIONAL Runner capability, modelled on ImageChecker: a
-// substrate that can ask whether the SANDBOX'S OWN USER — not the daemon's
-// own root process — can actually read a resolved user-drive mount (a
-// daemon-side os.Stat always runs as root and misses this).
-type DriveProber interface {
-	// ProbeDrive answers whether mount would be readable by the sandbox's
-	// uid, bounded by ctx. Called BEFORE a sandbox exists and MUST honour
-	// ctx's deadline.
-	ProbeDrive(ctx context.Context, mount types.DriveMount) (DriveProbe, error)
-}
-
-// SubstrateState is the closed set of answers a SubstrateProber gives about
-// whether the control plane can use its substrate right now. Three failure
-// classes, not one bool, because the remedies differ: a substrate that cannot
-// be reached is a network or daemon fault, a refused credential is a token to
-// renew, and a refused verb is a missing grant.
-type SubstrateState string
-
-const (
-	SubstrateOK           SubstrateState = "ok"
-	SubstrateUnreachable  SubstrateState = "unreachable"  // no answer, a transport error, or the probe's deadline
-	SubstrateUnauthorized SubstrateState = "unauthorized" // the substrate refused the credential (401)
-	SubstrateForbidden    SubstrateState = "forbidden"    // the credential is valid but may not do this (403, a permission error)
-)
-
-// SubstrateProber is an OPTIONAL Runner capability, in the shape of
-// DriveProber: a cheap read-only call that proves the control plane can reach
-// and use its substrate (Kubernetes: one namespaced pod list; Docker: a daemon
-// ping). It never creates anything. The implementation classifies its own
-// errors, and MUST honour ctx's deadline; a ctx that ended is SubstrateUnreachable.
-type SubstrateProber interface {
-	ProbeSubstrate(ctx context.Context) SubstrateState
-}
-
-// DriveReclaimOutcome is the closed set of answers a DriveReclaimer gives for
-// one object it was asked to destroy. The second is not an error: the object
-// being gone already is the same END STATE the caller asked for. Telling the
-// two apart matters only to the audit row.
-type DriveReclaimOutcome string
-
-const (
-	DriveReclaimDeleted DriveReclaimOutcome = "deleted" // this call issued the delete and the substrate accepted it
-	// DriveReclaimAlreadyAbsent: no object answered to that name. Not an
-	// error, but never reported as "deleted" — an operator must be able to
-	// trust that row.
-	DriveReclaimAlreadyAbsent DriveReclaimOutcome = "already_absent"
-)
-
-// ErrDriveInUse is the sentinel a DriveReclaimer returns when a sandbox still
-// holds the object; the caller answers 409. A refusal rather than a
-// force-delete: a forced remove would pull the volume out from under a live
-// agent mid-write.
-var ErrDriveInUse = errors.New("runner: the drive's storage is still held by a running sandbox")
-
-// ErrDriveNotReclaimable is the sentinel a DriveReclaimer returns when the
-// object answering to the drive's name is NOT the storage it allocated — a
-// reclaim that gets this wrong deletes another member's files.
-var ErrDriveNotReclaimable = errors.New("runner: the object under this drive's name is not the storage it allocated")
-
-// DriveReclaimer is an OPTIONAL Runner capability, modelled on ImageRemover: a
-// substrate that can DESTROY the per-person storage object a user drive
-// allocated. The one irreversible verb in this file; a drive OUTLIVES every
-// run that mounts it, so no automatic reclaim path may exist. On Kubernetes
-// the chart's Role gains `delete` only under `drives.reclaim.enabled`.
-type DriveReclaimer interface {
-	// ReclaimDrive destroys the storage object mount names, bounded by ctx.
-	// MUST refuse rather than destroy when the object is not this drive's
-	// (ErrDriveNotReclaimable) or is still held by a sandbox (ErrDriveInUse),
-	// and MUST answer DriveReclaimAlreadyAbsent, not an error, when nothing
-	// answers to the name.
-	ReclaimDrive(ctx context.Context, mount types.DriveMount) (DriveReclaimOutcome, error)
-}
-
-// ErrDriveLifecycleUnavailable is the sentinel a DriveLifecycleChecker returns
-// (and the orchestrator returns when no substrate can check) when this
-// deployment could not later destroy a drive it created.
-var ErrDriveLifecycleUnavailable = errors.New("runner: this substrate cannot delete the drives it would create")
-
-// DriveLifecycleChecker is an OPTIONAL Runner capability beside DriveReclaimer:
-// whether this substrate can both create and destroy a managed drive object of
-// its own backend. nil means yes. Member drive creation asks it first, so no
-// object is ever created that DriveReclaimer couldn't remove. Any other answer
-// wraps ErrDriveLifecycleUnavailable.
-type DriveLifecycleChecker interface {
-	CanManageDrives(ctx context.Context) error
-}
+// Untouched marks err, a refusal made before anything changed, as ErrDriveUntouched too.
+func Untouched(err error) error { return untouched{err} }
 
 // Containment-pending kinds (a k8s runner, design K1 §3.1 Q2): StopProxy could not prove the proxy
 // stopped, and the run's other pod is either proven stopped (agent_only) or also past its delete

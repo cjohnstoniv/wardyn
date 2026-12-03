@@ -36,6 +36,12 @@ type OTLPConfig struct {
 	// as written, so a secret in one travels in cleartext over an http:// endpoint;
 	// put a credential in BearerToken, which refuses http://.
 	Headers map[string]string `json:"headers,omitempty"`
+	// ServiceName is the resource's service.name on every logs and traces request (default "wardynd"). An empty
+	// value means the default.
+	ServiceName string `json:"service_name,omitempty"`
+	// ResourceAttributes are extra string resource attributes on every logs and traces request, for example
+	// deployment.environment.name. service.name, service.instance.id and wardyn.* keys are refused (validateResource).
+	ResourceAttributes map[string]string `json:"resource_attributes,omitempty"`
 	// BatchSize is the maximum number of log records per POST (default 100).
 	BatchSize int `json:"batch_size,omitempty"`
 	// FlushInterval is how long to wait before flushing a partial batch (default 5s).
@@ -54,6 +60,12 @@ type OTLPConfig struct {
 	// "<endpoint>/v1/traces", and puts the span's trace and span ids on the row's
 	// log record. Off by default: a collector that takes logs only sees no change.
 	Traces bool `json:"traces,omitempty"`
+	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
+	Redact   *RedactConfig `json:"redact,omitempty"`
+	redactor *redactor
+	// SandboxTraces, when true, lets a traced run export its own spans through its proxy: wardynd checks each export
+	// and posts its own re-encoding to <endpoint>/v1/traces with this sink's bearer_token and headers. Needs Traces.
+	SandboxTraces bool `json:"sandbox_traces,omitempty"`
 }
 
 func (c OTLPConfig) withDefaults() OTLPConfig {
@@ -99,6 +111,12 @@ func (c OTLPConfig) validate() (target string, interval, base, timeout time.Dura
 		return "", 0, 0, 0, fmt.Errorf("sinks.otlp: bearer_token requires an https:// endpoint (scheme %q would send the credential in cleartext)", u.Scheme)
 	}
 	if err := c.validateHeaders(); err != nil {
+		return "", 0, 0, 0, err
+	}
+	if c.SandboxTraces && !c.Traces {
+		return "", 0, 0, 0, fmt.Errorf("sinks.otlp: sandbox_traces needs traces: true")
+	}
+	if err := c.validateResource(); err != nil {
 		return "", 0, 0, 0, err
 	}
 	interval, err = time.ParseDuration(c.FlushInterval)
@@ -204,13 +222,19 @@ func (o *OTLPSink) Name() string { return "otlp" }
 
 // Emit enqueues ev for delivery; a full buffer drops it and counts the drop.
 // Emit never blocks.
-func (o *OTLPSink) Emit(_ context.Context, ev types.AuditEvent) error {
+func (o *OTLPSink) Emit(ctx context.Context, ev types.AuditEvent) error {
+	ev, _ = o.cfg.redactor.apply(ev)
+	// The fan-out's trace authority, read from the context and stamped after redaction, so no selector can drop or
+	// hash the state that routes the row's ids; this sink's queued copy only.
+	if a, ok := traceAuthorityFrom(ctx); ok {
+		ev.Data = a.stamp(ev.Data)
+	}
 	select {
 	case o.queue <- ev:
 	default:
 		// A shed row loses its log record and, with traces on, its span too.
 		lost := int64(1)
-		if o.traces != "" && hasTrace(ev) {
+		if o.traces != "" && hasSpan(ev) {
 			lost = 2
 		}
 		o.drops.Add(lost)
@@ -290,7 +314,8 @@ func (o *OTLPSink) Close() error {
 // deliverWithRetry sends batch as logs and, when traces are on, its run-scoped
 // rows as spans. Each signal is delivered and counted on its own.
 func (o *OTLPSink) deliverWithRetry(ctx context.Context, batch []types.AuditEvent) {
-	body, err := encodeOTLPLogs(batch, o.traces != "")
+	res := o.cfg.resource()
+	body, err := encodeOTLPLogs(batch, o.traces != "", res)
 	if err != nil {
 		o.dropEncode(len(batch), err)
 	} else {
@@ -299,7 +324,7 @@ func (o *OTLPSink) deliverWithRetry(ctx context.Context, batch []types.AuditEven
 	if o.traces == "" {
 		return
 	}
-	spans, n, err := encodeOTLPSpans(batch)
+	spans, n, err := encodeOTLPSpans(batch, res)
 	switch {
 	case err != nil:
 		o.dropEncode(n, err)

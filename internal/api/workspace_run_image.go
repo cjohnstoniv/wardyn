@@ -12,7 +12,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -57,6 +59,12 @@ func repoDevcontainerCacheKey(url, ref string) string {
 	sum := sha256.Sum256([]byte("repo-devcontainer|" + url + "|" + ref))
 	return hex.EncodeToString(sum[:])
 }
+
+// errWorkspaceRefUnsupported refuses a workspace repository source that names a ref, for the repository's own
+// devcontainer. The image builder builds the default branch whatever ref is asked, so an image cached under that ref
+// was built from the default branch too: the refusal comes before the cache, and the run fails rather than run on the
+// convention image.
+var errWorkspaceRefUnsupported = errors.New("a devcontainer build can't use a branch, tag or commit yet: the image builder always builds the repository's default branch. Remove the ref from the workspace's repository source to build its default branch")
 
 // repoDevcontainerImageCaveats fires when the session's image comes from the
 // repo's OWN devcontainer (resolveWorkspaceImage's repo-own-devcontainer
@@ -152,6 +160,56 @@ func (s *Server) removeStaleImage(ctx context.Context, ref, next string) {
 	}
 }
 
+// runImageReclaimBound bounds reclaimRunImageAfterTeardown's reads, well inside backgroundShutdownBudget. The removal is
+// not under it: runner.RemoveUnlessHeld bounds itself once it holds the image lock, so a reclaim queued behind others is
+// not spent while it waits.
+const runImageReclaimBound = 30 * time.Second
+
+// perRunImageTag reports whether ref has the form of a tag Wardyn built in run runID's launch: a custom image wrapped
+// for it or its dev container image. A workspace's chosen base image is wrapped under the same form and then kept on
+// the workspace row for later runs, so the form alone does not make a tag removable (reclaimRunImageAfterTeardown).
+func perRunImageTag(runID uuid.UUID, ref string) bool {
+	id := runID.String()
+	return ref == "wardyn-byoi/"+id+":latest" || ref == "wardyn-devcontainer/"+id+":latest"
+}
+
+// reclaimRunImageAfterTeardown removes, in the background, the image tag Wardyn built for this run alone, once a
+// confirmed teardown has cleared the run's sandbox ref: with no sandbox the run cannot be revived, so nothing reads
+// that tag again unless a workspace row records it. It re-reads the run and removes nothing unless the run is terminal, has no sandbox ref and runs its
+// own per-run tag. A launch holding the tag keeps it (runner.RemoveUnlessHeld). Errors are logged only, as
+// removeStaleImage's are: a tag left behind costs disk, never a run.
+func (s *Server) reclaimRunImageAfterTeardown(ctx context.Context, runID uuid.UUID) {
+	ir, ok := s.cfg.Runner.(runner.ImageRemover)
+	if !ok || s.cfg.Store == nil {
+		return
+	}
+	base := context.WithoutCancel(ctx)
+	s.goBackground(func() {
+		ctx, cancel := context.WithTimeout(base, runImageReclaimBound)
+		defer cancel()
+		run, err := s.cfg.Store.GetRun(ctx, runID)
+		if err != nil || !isTerminalRunState(run.State) || run.SandboxRef != "" || !perRunImageTag(runID, run.Image) {
+			return
+		}
+		// A workspace's chosen base image is wrapped under the tag of the run that first built it and kept on the workspace
+		// row for every later run (resolveWorkspaceImage). That tag is the workspace's: removeStaleImage reclaims it when it is
+		// superseded. A list that cannot be read removes nothing.
+		wss, err := s.cfg.Store.ListWorkspaces(ctx)
+		if err != nil || slices.ContainsFunc(wss, func(ws types.Workspace) bool { return ws.ImageRef == run.Image }) {
+			return
+		}
+		held, err := runner.RemoveUnlessHeld(base, run.Image, ir.ImageRemove)
+		switch {
+		case held:
+			slog.InfoContext(ctx, "wardynd: kept an ended run's own image a run launch is using",
+				slog.String("run_id", runID.String()), slog.String("image", run.Image))
+		case err != nil:
+			slog.WarnContext(ctx, "wardynd: could not remove an ended run's own image",
+				slog.String("run_id", runID.String()), slog.String("image", run.Image), slog.Any("err", err))
+		}
+	})
+}
+
 // orNop is f, or a no-op when f is nil.
 func orNop(f func()) func() {
 	if f == nil {
@@ -222,8 +280,7 @@ type imageResolveResult struct {
 	Image          string
 	OK, Superseded bool
 	Record         *types.ImageBuild
-	// BaseErr is why wrapping the workspace's chosen base image failed; set on that failure only, so a
-	// caller that must not substitute the convention image can tell it from the lanes that may fall back.
+	// BaseErr is a refusal the caller must not replace with the convention image: the workspace's chosen base image failed to wrap, or its repository source names a ref the image builder cannot build. Set on those failures only, so a caller can tell them from the lanes that may fall back.
 	BaseErr error
 	// ImageArches are a ready prewrapped base image's checked architectures; nil for any other image.
 	ImageArches []string
@@ -245,6 +302,13 @@ func (s *Server) prewrappedWorkspaceImage(ctx context.Context, ref string) image
 		return imageResolveResult{BaseErr: errPrewrappedNotRegistered}
 	}
 	return imageResolveResult{Image: pw.Image, OK: true, ImageArches: pw.Check.AcceptedArches}
+}
+
+// byoiWrapCached reports whether primary's cached image is the wrap of the same base ref (byoiHash), still
+// present, and built from opts' pin, so a launch reuses it instead of wrapping again.
+func (s *Server) byoiWrapCached(ctx context.Context, primary types.Workspace, byoiHash string, opts imageResolveOpts) bool {
+	return !opts.Refresh && primary.ImageRef != "" && primary.BuiltProfileHash == byoiHash && s.cachedImageStillPresent(ctx, primary.ImageRef) &&
+		s.wrapBuiltFromPin(ctx, primary, opts.Pinned)
 }
 
 // resolveWorkspaceImageWith is resolveWorkspaceImage with opts, and the full answer.
@@ -303,8 +367,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		// to a different base ref) always busts the cache instead of reading a
 		// stale image built for a different source.
 		byoiHash := byoiCacheKey(b.Kind, b.Image)
-		if !opts.Refresh && primary.ImageRef != "" && primary.BuiltProfileHash == byoiHash && s.cachedImageStillPresent(ctx, primary.ImageRef) &&
-			s.wrapBuiltFromPin(ctx, primary, opts.Pinned) {
+		if s.byoiWrapCached(ctx, primary, byoiHash, opts) {
 			hit := map[string]any{"source": "base_image:" + b.Kind, "base": b.Image, "image": primary.ImageRef, "cache_hit": true}
 			s.addCacheHitFields(ctx, primary, hit)
 			buildAudit("success", hit)
@@ -353,6 +416,12 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 	// image unless the operator's devcontainer installs it — deliberate.
 	if url := repoOwnDevcontainerURL(primary, p); url != "" {
 		repoSrc := primary.Sources[0]
+		if repoSrc.Ref != "" {
+			// SECURITY: before the cache too, since an image cached under this ref was built from the default branch.
+			// BaseErr, so the launch fails the run instead of substituting the convention image.
+			buildAudit("failure", map[string]any{"source": "repo-devcontainer", "ref": repoSrc.Ref, "error": errWorkspaceRefUnsupported.Error()})
+			return imageResolveResult{BaseErr: errWorkspaceRefUnsupported}
+		}
 		// Cache per (repo URL, ref), the same fix as the byoi branch above:
 		// without it, this lane would rebuild the repo's OWN devcontainer on
 		// every session (a fixed tag, but no cache-hit check before building
@@ -417,7 +486,8 @@ func (s *Server) buildGeneratedImage(ctx context.Context, runID uuid.UUID, prima
 	var pins workspacescan.Pins
 	rebuild := false
 	if reason == types.ImageBuildReasonImageMissing {
-		if rec, _, _ := s.imageBuildView(ctx, primary); rec != nil && rec.Lane == types.ImageBuildLaneGenerated {
+		// The image is already known gone; asking the builder again could only fail and lose the pins.
+		if rec := currentImageBuild(primary); rec != nil && rec.Lane == types.ImageBuildLaneGenerated {
 			rebuild, pins = true, workspacescan.PinsFromInputs(rec.Inputs)
 		}
 	}

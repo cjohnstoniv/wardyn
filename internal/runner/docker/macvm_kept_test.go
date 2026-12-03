@@ -584,7 +584,16 @@ func TestKeptMachineSweepDeletesExpiredAndForeign(t *testing.T) {
 	}
 	defer unlock()
 	for _, dir := range []string{expired, current} {
-		if err := os.MkdirAll(dir+".update.old-"+uuid.NewString(), 0o700); err != nil {
+		// An old generation holds its folder's own kept.json: the exchange moved the whole folder aside.
+		old := dir + ".update.old-" + uuid.NewString()
+		b, err := os.ReadFile(filepath.Join(dir, macvm.KeptFile))
+		if err == nil {
+			err = os.MkdirAll(old, 0o700)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(old, macvm.KeptFile), b, 0o600)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1028,8 +1037,8 @@ func TestKeptStopThatCannotLockReportsPending(t *testing.T) {
 	if rec := readKept(t, dir, id); rec.ActiveRun != "" || !rec.ExpiresAt.Equal(now.AddDate(0, 0, 1)) {
 		t.Fatalf("the recovered machine %+v, want the launched 1 day", rec)
 	}
-	if k, err := r.d.KeptMachines(); err != nil || k.Machines[0].InUse || !k.Machines[0].ExpiresAt.Equal(now.AddDate(0, 0, 1)) {
-		t.Fatalf("the inventory after recovery: %+v, %v", k, err)
+	if k, err := r.d.KeptMachines(); err != nil || k.Machines[0].InUse || !k.Machines[0].ExpiresAt.Equal(now.AddDate(0, 0, 1)) || k.Machines[0].StopRunID != run.String() {
+		t.Fatalf("the inventory after recovery: %+v, %v, want idle, the launched 1 day and the stop of run %s", k, err, run)
 	}
 }
 

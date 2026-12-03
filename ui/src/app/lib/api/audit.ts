@@ -62,10 +62,21 @@ export type RunEndingFacts = RunEnding & {
   killId?: string;
 };
 
-export type SpooledEgressDecision = EgressDecision & { spooled_at?: string; spool_full?: boolean };
+export type SpooledEgressDecision = EgressDecision & {
+  spooled_at?: string;
+  spool_full?: boolean;
+  /** The MCP server whose sandbox made the connection (the row's `mcp_sandbox` datum); absent for the agent's own. */
+  mcp_sandbox?: string;
+  /** A call the agent made to an MCP server whose sandbox was not running (rule_source brokered:mcp:relay-down): the server's key, "" when the row's path does not name one. Absent on every other row. */
+  mcp_relay_down?: string;
+};
 
 // The rule_source of the refusal a runner records when its offline log is full (internal/runnerspool).
 const SPOOL_FULL_RULE = "builtin:spool-full";
+// The rule_source of a call the MCP proxy never took, and the path the proxy records for it: /wardyn/mcp/<redacted:harness>/<server key>
+// (mcp_broker.go routeMCPBroker, mcpRedactedPath, mcpServerKeyRE). A key that is not well formed is left off the path.
+const MCP_RELAY_DOWN_RULE = "brokered:mcp:relay-down";
+const MCP_BROKER_PATH = /^\/wardyn\/mcp\/<redacted(?::[^>]*)?>\/([a-z0-9][a-z0-9-]{0,31})$/;
 
 // Project egress.allow / egress.deny / egress.hold audit events into
 // the EgressDecision shape the run-detail screen renders. Exported so callers
@@ -104,6 +115,8 @@ export function egressFromAudit(events: AuditEvent[]): SpooledEgressDecision[] {
         approval_id: str(d.approval_id),
         ...(d.spooled === true && str(d.observed_at) ? { spooled_at: str(d.observed_at) } : {}),
         ...(str(d.rule_source) === SPOOL_FULL_RULE ? { spool_full: true } : {}),
+        ...(str(d.mcp_sandbox) ? { mcp_sandbox: str(d.mcp_sandbox) } : {}),
+        ...(str(d.rule_source) === MCP_RELAY_DOWN_RULE ? { mcp_relay_down: MCP_BROKER_PATH.exec(str(d.path) ?? "")?.[1] ?? "" } : {}),
       } satisfies SpooledEgressDecision;
     });
 }
@@ -387,6 +400,8 @@ export type AuditListFilter = {
   actionPrefix?: string;
   /** A run's newest page instead of its oldest (`order=desc`), handed back oldest-first like any other read. */
   newest?: boolean;
+  /** The page size (`limit`); the default is LIST_LIMIT. The run page's poll reads a small newest window with it. */
+  limit?: number;
 };
 
 // The call id a row was sent to the gateway under (data.gateway_call_id), on an egress.allow or egress.deny row only.
@@ -396,6 +411,31 @@ export function gatewayCallId(e: AuditEvent): string | null {
   if (e.action !== "egress.allow" && e.action !== "egress.deny") return null;
   const id = e.data?.gateway_call_id;
   return typeof id === "string" && CALL_ID.test(id) ? id : null;
+}
+
+// A whole partition export starts with its manifest line and ends with its footer line, as the CLI checks
+// (cmd/wardyn/audit_cmd.go partitionExportCheck). An empty 200 (a caller below the security tier) or a cut body is
+// not an archive, so nothing is handed to the browser. Only the two ends are read.
+export const EXPORT_NONE = "The server sent no archive: only a security operator is sent one.";
+export const EXPORT_INCOMPLETE =
+  "The archive does not start with its manifest line and end with its footer line, so it is incomplete. Nothing was saved.";
+const EXPORT_CHECK_BYTES = 64 << 10;
+const lineType = (line: string | undefined): string => {
+  try {
+    const t = (JSON.parse(line ?? "") as { type?: unknown }).type;
+    return typeof t === "string" ? t : "";
+  } catch {
+    return "";
+  }
+};
+async function exportIncomplete(blob: Blob): Promise<string | undefined> {
+  if (blob.size === 0) return EXPORT_NONE;
+  const head = await blob.slice(0, EXPORT_CHECK_BYTES).text();
+  const tail = await blob.slice(Math.max(0, blob.size - EXPORT_CHECK_BYTES)).text();
+  if (!tail.endsWith("\n")) return EXPORT_INCOMPLETE;
+  const first = head.split("\n", 1)[0];
+  const last = tail.slice(0, -1).split("\n").at(-1);
+  return lineType(first) === "manifest" && lineType(last) === "footer" ? undefined : EXPORT_INCOMPLETE;
 }
 
 export const audit = {
@@ -416,7 +456,7 @@ export const audit = {
     if (filter?.actionPrefix) params.set("action_prefix", filter.actionPrefix);
     if (filter?.newest && runId) params.set("order", "desc");
     const qs = params.toString() ? `?${params.toString()}` : "";
-    const res = await wfetch(withLimit(`/audit${qs}`), { method: "GET" });
+    const res = await wfetch(withLimit(`/audit${qs}`, filter?.limit), { method: "GET" });
     const rows = unwrapList<AuditEvent>(await asJson<unknown>(res));
     return filter?.newest && runId ? rows.reverse() : rows;
   },
@@ -449,6 +489,9 @@ export const audit = {
       const { message, reason } = await errEnvelope(res);
       throw new HttpError(res.status, message, reason);
     }
-    return res.blob();
+    const blob = await res.blob();
+    const missing = await exportIncomplete(blob);
+    if (missing) throw new Error(missing);
+    return blob;
   },
 };

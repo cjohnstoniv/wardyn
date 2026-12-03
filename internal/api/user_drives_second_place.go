@@ -27,6 +27,8 @@ import (
 type drivePlace struct {
 	runner *uuid.UUID
 	macOS  bool
+	// namespace is the runs namespace placement chose on runner, "" for none.
+	namespace string
 }
 
 // driveSecondPlaceMsg is the admin save refusal for a second place of the wrong shape.
@@ -104,9 +106,9 @@ func drivesBoundRunner(drives []runDrive, keep *keptWorkFolder) *uuid.UUID {
 	if (keep != nil && !keep.onMac()) || len(drives) == 0 {
 		return nil
 	}
-	first := driveBoundRunnerOf(drives[0].resolved.Drive)
+	first := drives[0].boundRunner()
 	for _, d := range drives {
-		if id := driveBoundRunnerOf(d.resolved.Drive); first == nil || id == nil || *id != *first {
+		if id := d.boundRunner(); first == nil || id == nil || *id != *first {
 			return nil
 		}
 	}
@@ -198,6 +200,9 @@ func (s *Server) drivePathsOn(candidate uuid.UUID, drives []types.DriveMount) ma
 	var disks []string
 	for i, d := range drives {
 		switch path := "SandboxSpec.Drives[" + strconv.Itoa(i) + "]"; {
+		case d.RunnerID != nil && d.Namespace != "" && *d.RunnerID == candidate && s.runnerMountsPlacedDrives(context.Background(), candidate, d.Namespace):
+			// A drive kept on an organisation runner is verified on that runner while it mounts drives in that namespace.
+			disks = append(disks, path)
 		case d.RunnerID != nil && d.Backend == types.DriveBackendHostPath:
 			bound[path] = boundLocalPath{Runner: *d.RunnerID, Path: d.ObjectName}
 		case d.RunnerID != nil && d.Backend == types.DriveBackendMacDisk && *d.RunnerID == candidate:

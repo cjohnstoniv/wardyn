@@ -21,6 +21,9 @@ type CreateServiceIdentityRequest struct {
 	Sponsor string `json:"sponsor"`
 	// UserType is an existing user type; it sets the identity's ceiling.
 	UserType string `json:"user_type"`
+	// SponsorCap, when true, caps each of the identity's requests by what the same request would give its
+	// sponsor. It needs single sign-on, and is off when omitted.
+	SponsorCap bool `json:"sponsor_cap,omitempty"`
 }
 
 // UpdateServiceIdentityRequest is the PATCH /api/v1/service-identities/{name} body: the fields present
@@ -29,6 +32,10 @@ type UpdateServiceIdentityRequest struct {
 	Description *string `json:"description,omitempty"`
 	Sponsor     *string `json:"sponsor,omitempty"`
 	Suspended   *bool   `json:"suspended,omitempty"`
+	SponsorCap  *bool   `json:"sponsor_cap,omitempty"`
+	// PrewrappedPrefix sets the one registry prefix ("<host>/<path>/*") under which the identity may register a
+	// prewrapped image; "" removes it.
+	PrewrappedPrefix *string `json:"prewrapped_prefix,omitempty"`
 }
 
 // MintServiceTokenRequest is the POST /api/v1/me/service-identities/{name}/tokens body. internal/api

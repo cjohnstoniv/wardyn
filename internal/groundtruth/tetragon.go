@@ -42,6 +42,7 @@ type TetragonEvent struct {
 // TetragonProcessExec carries a process execve.
 type TetragonProcessExec struct {
 	Process *TetragonProcess `json:"process,omitempty"`
+	Parent  *TetragonProcess `json:"parent,omitempty"`
 }
 
 // TetragonProcessKprobe carries a kprobe hit — the workhorse event kind for
@@ -54,7 +55,8 @@ type TetragonProcessKprobe struct {
 	Args         []TetragonArg    `json:"args,omitempty"`
 	// Return is the hooked function's return value, present when the policy
 	// asks for it (return: true).
-	Return *TetragonArg `json:"return,omitempty"`
+	Return *TetragonArg     `json:"return,omitempty"`
+	Parent *TetragonProcess `json:"parent,omitempty"`
 }
 
 // TetragonArg is one kprobe argument: path-bearing shapes (file_arg.path,
@@ -88,6 +90,8 @@ type TetragonProcess struct {
 	Arguments string `json:"arguments,omitempty"`
 	CgroupID  uint64 `json:"cgroup_id,string,omitempty"`
 	Docker    string `json:"docker,omitempty"` // container id (truncated)
+	Pid       uint32 `json:"pid,omitempty"`
+	ExecID    string `json:"exec_id,omitempty"`
 	// Pod is set on Kubernetes nodes: the pod and container the process runs in.
 	Pod *TetragonPod `json:"pod,omitempty"`
 }
@@ -206,7 +210,16 @@ func (m *Mapper) mapExec(e *TetragonProcessExec, node string) (types.AuditEvent,
 		Loader:      loader,
 		Correlation: correlation,
 	}
+	data.Pid, data.ExecID, data.ParentExecID = lineage(p, e.Parent)
 	return auditFor(runID, ActionProcessExec, p.Binary, "success", data), true
+}
+
+// lineage reads the ids that rebuild a process tree from Tetragon's export: the process's pid and exec id, and its parent's exec id.
+func lineage(p, parent *TetragonProcess) (pid uint32, execID, parentExecID string) {
+	if parent != nil {
+		parentExecID = parent.ExecID
+	}
+	return p.Pid, p.ExecID, parentExecID
 }
 
 // mapKprobe maps a process_kprobe from a hook whose meaning it knows: a
@@ -221,7 +234,7 @@ func (m *Mapper) mapKprobe(e *TetragonProcessKprobe, node string) (types.AuditEv
 	}
 	switch {
 	case isConnectKprobe(e.FunctionName):
-		return m.mapConnect(p, kprobeSock(e), node)
+		return m.mapConnect(p, e.Parent, kprobeSock(e), node)
 	case strings.TrimSpace(e.FunctionName) == filePermissionKprobe:
 		return m.mapFileWrite(p, e, node)
 	}
@@ -229,7 +242,7 @@ func (m *Mapper) mapKprobe(e *TetragonProcessKprobe, node string) (types.AuditEv
 }
 
 // mapConnect emits a kernel.network.connect from a connect kprobe's sock_arg.
-func (m *Mapper) mapConnect(p *TetragonProcess, sock *TetragonSockArg, node string) (types.AuditEvent, bool) {
+func (m *Mapper) mapConnect(p, parent *TetragonProcess, sock *TetragonSockArg, node string) (types.AuditEvent, bool) {
 	runID, correlation := m.correlate(p)
 	ip, port := connectDst(sock)
 	dst := ""
@@ -256,6 +269,7 @@ func (m *Mapper) mapConnect(p *TetragonProcess, sock *TetragonSockArg, node stri
 		Dst:         dst,
 		Correlation: correlation,
 	}
+	data.Pid, data.ExecID, data.ParentExecID = lineage(p, parent)
 	return auditFor(runID, ActionNetworkConnect, dst, outcome, data), true
 }
 
@@ -282,6 +296,7 @@ func (m *Mapper) mapFileWrite(p *TetragonProcess, e *TetragonProcessKprobe, node
 		Path:        path,
 		Correlation: correlation,
 	}
+	data.Pid, data.ExecID, data.ParentExecID = lineage(p, e.Parent)
 	return auditFor(runID, ActionFileWrite, path, "success", data), true
 }
 

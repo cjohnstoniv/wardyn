@@ -314,6 +314,20 @@ func TestMacVMRelayArgvDefaultAndOverride(t *testing.T) {
 	}
 }
 
+// A macOS VM run that named CC1 is the CC3 sandbox, and every object its create makes (helper, relay, proxy and
+// network) says so.
+func TestMacVMCreate_ObjectsCarryTheEnforcedClass(t *testing.T) {
+	r := newMacRig(t)
+	spec := macSpec()
+	if spec.ConfinementClass != types.CC1 {
+		t.Fatalf("the fixture names %s, want CC1", spec.ConfinementClass)
+	}
+	if sb, err := r.d.CreateSandbox(context.Background(), spec); err != nil || sb.EnforcedClass != types.CC3 {
+		t.Fatalf("CreateSandbox = %+v, %v; want CC3", sb, err)
+	}
+	requireClassLabel(t, r.f.fakeDocker, types.CC3)
+}
+
 // A macOS VM run: the ledger entry is taken before the helper starts, the relay is the guest's network
 // (attached before its start and handed over before the VM starts), the guest agent gets the sandbox
 // with the run's CA at its own path and none of the Linux CA paths, and the teardown releases the entry
@@ -760,5 +774,21 @@ func TestMacGuestInitTranslatesLinuxPaths(t *testing.T) {
 	spec.ManagedFiles = append(spec.ManagedFiles, runner.ManagedFile{Path: "/etc/claude-code/other.json"})
 	if _, err := macGuestInit(spec, ""); err == nil || !strings.Contains(err.Error(), "/etc/claude-code/other.json") {
 		t.Fatalf("an unmapped managed file reached the guest: %v", err)
+	}
+}
+
+// TestMacGuestInit_DropsJavaTrustEnv: the guest encodes its own store from its CA file, so neither the server's store
+// nor its fingerprints ride in the guest's env.
+func TestMacGuestInit_DropsJavaTrustEnv(t *testing.T) {
+	spec := macSpec()
+	spec.Env[runner.JavaTrustEnv], spec.Env[runner.JavaTrustSumsEnv] = "p12", "fp"
+	in, err := macGuestInit(spec, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{runner.JavaTrustEnv, runner.JavaTrustSumsEnv} {
+		if _, ok := in.Env[k]; ok {
+			t.Errorf("%s reached the guest's env", k)
+		}
 	}
 }

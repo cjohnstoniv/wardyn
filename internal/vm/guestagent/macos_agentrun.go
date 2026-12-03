@@ -571,6 +571,9 @@ func (a *AgentRun) claude(task string) int {
 	}
 	a.say("anthropic auth mode = " + mode)
 	argv := []string{"claude", "-p", task, "--output-format", "text", "--dangerously-skip-permissions"}
+	if id := a.resumeID(); id != "" {
+		argv = slices.Concat([]string{"claude", "--resume", id}, argv[1:])
+	}
 	if unix.Access(macClaudeMCPConfig, unix.R_OK) == nil {
 		argv = append(argv, "--mcp-config", macClaudeMCPConfig, "--strict-mcp-config")
 	}
@@ -603,7 +606,22 @@ func (a *AgentRun) codex(task string) int {
 	if m := a.Env["WARDYN_CODEX_MODEL"]; m != "" {
 		argv = append(argv, "-m", m)
 	}
+	if id := a.resumeID(); id != "" {
+		argv = slices.Concat([]string{"codex", "exec", "resume", id}, argv[2:])
+	}
 	return a.exec(macCodexPath, append(argv, task))
+}
+
+// macResumeID is the conversation id form WARDYN_HARNESS_RESUME_ID must take: a lowercase 8-4-4-4-12 UUID.
+var macResumeID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// resumeID is WARDYN_HARNESS_RESUME_ID when it is a conversation id, else "": the seam a later macOS pause or move
+// uses to resume the harness's conversation by id. No wardynd path sets it yet, and it is not yet tried on a real Mac.
+func (a *AgentRun) resumeID() string {
+	if id := a.Env["WARDYN_HARNESS_RESUME_ID"]; macResumeID.MatchString(id) {
+		return id
+	}
+	return ""
 }
 
 // prepareCodex is prepare_codex_config: Codex's route and model in config.toml, the run's MCP servers,

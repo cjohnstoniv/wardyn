@@ -19,6 +19,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -41,9 +42,10 @@ func TestPG_SpendApprovalOnce_ExactlyOnceUnderConcurrency(t *testing.T) {
 	}
 	scope := json.RawMessage(`{"lane":"azure_devops","provider_id":"ado-row-1","org":"contoso","grant_id":"` +
 		grantID.String() + `","capability":"pr","repo":"app","ref_class":"","tool":"Azure DevOps","cmd":"x"}`)
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	raise := func() types.ApprovalRequest {
 		t.Helper()
-		ap, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{
+		ap, err := approval.RequestApproval(raiseCtx, st, types.ApprovalRequest{
 			RunID: run.ID, GrantID: &grantID, Kind: types.ApprovalToolCall, RequestedScope: scope,
 		})
 		if err != nil {
@@ -57,7 +59,7 @@ func TestPG_SpendApprovalOnce_ExactlyOnceUnderConcurrency(t *testing.T) {
 	}
 
 	// Not approved yet: nothing to spend.
-	if spent, err := pg.SpendApprovalOnce(ctx, a.ID, "jti-early"); err != nil || spent {
+	if spent, err := pg.SpendApprovalOnce(raiseCtx, a.ID, run.ID, "jti-early"); err != nil || spent {
 		t.Fatalf("spent a PENDING row: %v %v", spent, err)
 	}
 	if _, err := pg.DecideApproval(ctx, a.ID, types.ApprovalDecision{
@@ -75,7 +77,7 @@ func TestPG_SpendApprovalOnce_ExactlyOnceUnderConcurrency(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			spent, err := pg.SpendApprovalOnce(ctx, a.ID, "jti-"+strconv.Itoa(i))
+			spent, err := pg.SpendApprovalOnce(raiseCtx, a.ID, run.ID, "jti-"+strconv.Itoa(i))
 			if err != nil {
 				t.Errorf("spend %d: %v", i, err)
 			}

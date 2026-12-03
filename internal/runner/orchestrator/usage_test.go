@@ -1,0 +1,108 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+)
+
+// usageSubstrate is a fakeSubstrate that answers sandbox usage with reply, or by echoing one reading per ref.
+type usageSubstrate struct {
+	*fakeSubstrate
+	mu    sync.Mutex
+	calls [][]string
+	err   error
+	reply func(refs []string) map[string]runner.SandboxUsage
+}
+
+func (s *usageSubstrate) SampleUsage(_ context.Context, refs []string) (map[string]runner.SandboxUsage, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, slices.Clone(refs))
+	s.mu.Unlock()
+	if s.reply != nil {
+		return s.reply(refs), s.err
+	}
+	return echoUsage(refs), s.err
+}
+
+func echoUsage(refs []string) map[string]runner.SandboxUsage {
+	out := map[string]runner.SandboxUsage{}
+	for _, r := range refs {
+		out[r] = runner.SandboxUsage{Complete: true}
+	}
+	return out
+}
+
+// TestOrchestrator_SampleUsageRoutes: a local ref and two runners' refs each reach their own substrate, every
+// reading carries its substrate's name, and one substrate's error keeps the others' readings.
+func TestOrchestrator_SampleUsageRoutes(t *testing.T) {
+	local := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "docker", refPrefix: "d-"}}
+	a := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:A"}, err: errors.New("a failed")}
+	b := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:B"}}
+	plain := &fakeSubstrate{name: "vmm", refPrefix: "v-"}
+	o := New(local, a, b, plain)
+	o.mu.Lock()
+	o.byRef["d-1"], o.byRef["v-1"] = local, plain
+	o.mu.Unlock()
+
+	got, err := o.SampleUsage(context.Background(), []string{"d-1", "runner:A/a1", "runner:B/b1", "v-1", "unrouted", "runner:C/c1"})
+	if err == nil || err.Error() != "a failed" {
+		t.Errorf("err = %v, want only A's", err)
+	}
+	for ref, origin := range map[string]string{"d-1": "docker", "runner:A/a1": "runner:A", "runner:B/b1": "runner:B"} {
+		if got[ref].Origin != origin {
+			t.Errorf("%s origin = %q, want %q", ref, got[ref].Origin, origin)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("readings = %v, want d-1 and both runners' refs only", got)
+	}
+	if len(local.calls) != 1 || len(a.calls) != 1 || len(b.calls) != 1 {
+		t.Errorf("calls local %v a %v b %v, want one each", local.calls, a.calls, b.calls)
+	}
+}
+
+// TestOrchestrator_SampleUsageMembership: a reply with one unsolicited key is dropped whole even at the same size,
+// a key naming another runner is dropped, and 257 refs to a runner make two calls of 256 and 1.
+func TestOrchestrator_SampleUsageMembership(t *testing.T) {
+	a := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:A"}, reply: func([]string) map[string]runner.SandboxUsage {
+		return echoUsage([]string{"runner:A/a1", "runner:B/b1"})
+	}}
+	b := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:B"}}
+	o := New(a, b)
+	got, err := o.SampleUsage(context.Background(), []string{"runner:A/a1", "runner:A/a2", "runner:B/b1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["runner:A/a1"]; ok || got["runner:B/b1"].Origin != "runner:B" || len(got) != 1 {
+		t.Errorf("A's same-size differing reply was not dropped whole: %v", got)
+	}
+
+	// A key in A's request set but prefixed for B is also refused: it is B's, not A's.
+	a.reply = func([]string) map[string]runner.SandboxUsage { return echoUsage([]string{"runner:B/b1"}) }
+	if got, _ := o.SampleUsage(context.Background(), []string{"runner:A/a1", "runner:B/b1"}); got["runner:B/b1"].Origin != "runner:B" {
+		t.Errorf("a foreign-prefix key was credited to A: %v", got)
+	}
+
+	big := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:Z"}}
+	o = New(big)
+	refs := make([]string, 257)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("runner:Z/%d", i)
+	}
+	got, err = o.SampleUsage(context.Background(), refs)
+	if err != nil || len(got) != 257 {
+		t.Fatalf("err %v readings %d", err, len(got))
+	}
+	if len(big.calls) != 2 || len(big.calls[0]) != 256 || len(big.calls[1]) != 1 {
+		t.Errorf("calls = %d, want 256 then 1", len(big.calls))
+	}
+}

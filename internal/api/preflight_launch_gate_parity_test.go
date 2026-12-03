@@ -99,12 +99,15 @@ var preflightGateExceptions = map[string]string{
 	// reports an unenforceable class as a fixable checklist row instead of a
 	// fatal error that blanks the Review panel.
 	"resolveEnforcedConfinement": "preflight calls enforcedConfinement directly; the runner-capability + cloud_sts tail gates are reported by the checklist instead (doc comment)",
+	// handleCreateRun calls it only to fill the new run row's trace id (run_trace.go). It returns a string and
+	// refuses nothing: an unreadable site config leaves the run untraced, and a dry run writes no row to carry the id.
+	"runTraceID": "names the trace id of the run row create writes; it never refuses a launch, so there is no gate for preflight to reproduce",
 }
 
 // preflightGateExceptionsMax caps preflightGateExceptions, which may only
 // shrink or stay (authorization-kernel design G3). Lower it when an entry
 // goes; raising it needs a reviewed reason.
-const preflightGateExceptionsMax = 2
+const preflightGateExceptionsMax = 3 // 3: runTraceID fills a run row's trace id and refuses nothing; 2: validateImageBuildRequest, resolveEnforcedConfinement
 
 var policyPreviewGateExceptions = map[string]string{
 	"runQuotaRefusal":            "preview does not count this member's runs",
@@ -119,9 +122,12 @@ var policyPreviewGateExceptions = map[string]string{
 	"refuseRunFit":               "preview does not read Kubernetes quota",
 	"runFitSpec":                 "preview does not resolve a dispatch fit request",
 	"imageAdmission":             "preview reads no registry; it reports image_admission \"checked at launch\" (imageAdmissionPreview) instead",
+	"imageAdmissionOf":           "preview reads no registry; it reports image_admission \"checked at launch\" (imageAdmissionPreview) instead",
+	"runTraceID":                 "preview writes no run row to carry a trace id, and the call never refuses a launch",
+	"runInputsRefusal":           "preview judges a policy, not a launch: it reads no person's uploaded inputs, and a run's inputs have no bearing on what the policy allows; create and preflight refuse them",
 }
 
-const policyPreviewGateExceptionsMax = 12
+const policyPreviewGateExceptionsMax = 15 // 15: runTraceID names a run row's trace id and refuses nothing, so the preview, which writes no row, has nothing to reproduce; 14: run inputs are read at create and preflight only (the preview reads no uploads); 13: the extra-containers admission step calls imageAdmissionOf directly; the preview reads no registry, as for imageAdmission.
 
 // wantRunFoldSteps pins runFoldSteps: every step, in order, with the doors it
 // runs at. A lane adding a gate adds its step here in the same commit; a step
@@ -131,7 +137,9 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepPortalUnit", foldCreate | foldPreflight | foldPreview},
 	{"stepBaseline", foldCreate | foldPreflight | foldPreview},
 	{"stepPolicy", foldCreate | foldPreflight | foldPreview},
+	{"stepWindowsImage", foldCreate | foldPreflight | foldPreview},
 	{"stepComputerFolderDataOut", foldCreate | foldPreflight | foldPreview},
+	{"stepLocalFolderWalls", foldCreate | foldPreflight | foldPreview},
 	{"stepSeedWorkspace", foldCreate | foldPreflight | foldPreview},
 	{"stepADOOverride", foldCreate | foldPreflight | foldPreview},
 	{"stepDrive", foldCreate | foldPreflight | foldPreview},
@@ -144,14 +152,22 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepComponents", foldCreate | foldPreflight | foldPreview},
 	{"stepPlacementDenied", foldCreate | foldPreflight | foldPreview},
 	{"stepPlacement", foldCreate | foldPreflight | foldPreview},
+	{"stepLocalFolderWallsPlaced", foldCreate | foldPreflight | foldPreview},
 	{"stepScheduleDoor", foldCreate | foldPreflight | foldPreview},
 	{"stepDriveEligibility", foldCreate | foldPreflight | foldPreview},
 	{"stepResources", foldCreate | foldPreflight | foldPreview},
+	{"stepContainersBudget", foldCreate | foldPreflight | foldPreview},
+	{"stepContainersRecording", foldCreate | foldPreflight | foldPreview},
 	{"stepLocalEligibility", foldCreate | foldPreflight | foldPreview},
 	{"stepConfinement", foldCreate | foldPreflight | foldPreview},
 	{"stepPlacementCapability", foldCreate | foldPreflight | foldPreview},
+	{"stepGPU", foldCreate | foldPreflight | foldPreview},
+	{"stepContainersPlacement", foldCreate | foldPreflight | foldPreview},
+	{"stepMCPSandbox", foldCreate | foldPreflight | foldPreview},
+	{"stepWindowsPlacement", foldCreate | foldPreflight | foldPreview},
 	{"stepMainDrive", foldCreate | foldPreflight | foldPreview},
 	{"stepModelProvider", foldCreate | foldPreflight | foldPreview},
+	{"stepModelPick", foldCreate | foldPreflight | foldPreview},
 	{"stepDenyLists", foldCreate | foldPreflight | foldPreview},
 	{"stepAWSCLIProfile", foldCreate | foldPreflight | foldPreview},
 	{"stepAllowedModelsChecked", foldCreate | foldPreflight | foldPreview},
@@ -167,6 +183,7 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepPATNarrowing", foldPreflight | foldPreview},
 	{"stepRunEnd", foldCreate | foldPreflight | foldPreview},
 	{"stepImageAdmission", foldCreate | foldPreflight},
+	{"stepContainerAdmission", foldCreate | foldPreflight},
 	{"stepHostCapacity", foldCreate | foldPreflight},
 	{"stepRunCap", foldCreate | foldPreflight},
 	{"stepRunFit", foldCreate | foldPreflight},

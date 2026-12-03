@@ -10,6 +10,9 @@
 // turned it on) the page shows the code once instead. The mode is the request's own, so this page offers paste
 // only for a request the server made in that mode.
 //
+// When the operator requires the code (WARDYN_CLI_SIGN_IN_REQUIRE_CODE) the server sends no code, and the page asks the
+// person to type the one the terminal shows; Approve sends it and the server checks it.
+//
 // The page reads the address-mismatch verdict from the server and does not decide it: it is advisory, and behind
 // an unlisted proxy both sides read the proxy and always match.
 import * as React from "react";
@@ -22,6 +25,7 @@ import { getErrorMessage } from "../../lib/format";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
 import type { CLISignInView } from "../../lib/types/cli-sign-in";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { approveRefusal, SIGN_IN as T, stampOf } from "../wardyn/copy/cli-sign-in";
 import { Notice } from "../wardyn/notice";
 import { RouteFallback } from "../wardyn/route-fallback";
@@ -79,13 +83,13 @@ export function CliSignInScreen() {
   }, [id]);
   React.useEffect(load, [load]);
 
-  const decide = async (view: CLISignInView, approve: boolean) => {
+  const decide = async (view: CLISignInView, approve: boolean, typedCode?: string) => {
     if (busy) return;
     setBusy(true);
     setRefusal("");
     try {
       if (approve) {
-        const r = await cliSignIn.approve(view.id);
+        const r = await cliSignIn.approve(view.id, typedCode);
         if (view.mode === "paste") setPhase({ kind: "pasted", code: r.code, lifeSeconds: r.code_expires_in });
         else if (r.redirect_url && isLoopbackCallback(r.redirect_url)) window.location.assign(r.redirect_url);
         else setRefusal(T.NO_CALLBACK);
@@ -157,7 +161,7 @@ function Request({
   who: string;
   busy: boolean;
   refusal: string;
-  onDecide: (view: CLISignInView, approve: boolean) => void;
+  onDecide: (view: CLISignInView, approve: boolean, typedCode?: string) => void;
   onExpired: () => void;
 }) {
   // The time left, not the whole lifetime; at zero the page is the expired page.
@@ -171,6 +175,9 @@ function Request({
     if (left <= 0) onExpired();
   }, [left, onExpired]);
   const leftSeconds = Math.max(1, Math.ceil(left / 60_000)) * 60;
+  // No code in the view means the person has to type it.
+  const needsCode = view.user_code === "";
+  const [typed, setTyped] = React.useState("");
   return (
     <Card>
       <div className="space-y-1.5">
@@ -198,11 +205,27 @@ function Request({
         <Field label={T.REQUESTED} note={T.EXPIRES_IN(leftSeconds)}>
           {stampOf(view.created_at)}
         </Field>
-        <Field label={T.CODE} note={T.CODE_NOTE}>
-          <span className="font-mono text-2xl font-medium tracking-widest" data-testid="cli-user-code">
-            {view.user_code}
-          </span>
-        </Field>
+        {needsCode ? (
+          <Field label={T.CODE_INPUT_LABEL} note={T.CODE_INPUT_NOTE}>
+            <Input
+              type="text"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              aria-label={T.CODE_INPUT_LABEL}
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              spellCheck={false}
+              className="font-mono"
+              data-testid="cli-user-code-input"
+            />
+          </Field>
+        ) : (
+          <Field label={T.CODE} note={T.CODE_NOTE}>
+            <span className="font-mono text-2xl font-medium tracking-widest" data-testid="cli-user-code">
+              {view.user_code}
+            </span>
+          </Field>
+        )}
         <Field label={T.ALLOWS}>
           {view.admin
             ? T.ADMIN_GRANT(view.access_ttl_seconds)
@@ -217,7 +240,12 @@ function Request({
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button type="button" className="h-11 sm:h-9" disabled={busy} onClick={() => onDecide(view, true)}>
+        <Button
+          type="button"
+          className="h-11 sm:h-9"
+          disabled={busy || (needsCode && typed.trim() === "")}
+          onClick={() => onDecide(view, true, needsCode ? typed : undefined)}
+        >
           {T.APPROVE}
         </Button>
         <Button type="button" variant="outline" className="h-11 sm:h-9" disabled={busy} onClick={() => onDecide(view, false)}>

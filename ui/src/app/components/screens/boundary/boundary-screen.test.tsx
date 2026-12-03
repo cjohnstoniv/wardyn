@@ -21,7 +21,7 @@ vi.mock("../../../lib/api/health", async () => {
   return { ...actual, health: { ...actual.health, whoami: (...a: unknown[]) => whoamiMock(...a) } };
 });
 vi.mock("../../../lib/api/boundary", () => ({
-  boundary: { get: () => getMock(), put: (...a: unknown[]) => putMock(...a), dryRun: (...a: unknown[]) => dryRunMock(...a) },
+  boundary: { get: () => getMock(), put: (...a: unknown[]) => putMock(...a), dryRun: (...a: unknown[]) => dryRunMock(...a), listBindings: () => Promise.resolve([]) },
 }));
 
 import { setField } from "../../../../test/set-field";
@@ -34,6 +34,7 @@ import type { BoundaryReport } from "../../../lib/api/boundary";
 import { SECURITY_ONLY_REASON } from "../../wardyn/copy";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { BoundaryScreen } from "./boundary-screen";
+import { DOMAIN_REASONS as DR } from "../../wardyn/copy/domain-reasons";
 
 const noLimits = { mode: "no_limits", spec: {}, limits: {}, etag: '"b1"' };
 // A boundary already in hard_limits (set through the store).
@@ -240,13 +241,13 @@ describe("BoundaryScreen", () => {
     expect(BOUNDARY_DRY_RUN.TILE_PEOPLE(2)).toBe("people narrow");
   });
 
-  it("an empty report says No change", async () => {
+  it("an empty report says no existing policies would change", async () => {
     getMock.mockResolvedValue(hardLimits);
     const user = userEvent.setup();
     renderScreen();
     await draftHosts("paste.example.org");
     await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
-    expect(await within(await screen.findByTestId("boundary-dry-run")).findByText(BOUNDARY_DRY_RUN.NO_CHANGE)).toBeInTheDocument();
+    expect(await within(await screen.findByTestId("boundary-dry-run")).findByText(BOUNDARY_DRY_RUN.NO_POLICY_CHANGE)).toBeInTheDocument();
   });
 
   it("a desktop lock drafts into the dry run and the PUT, keeping the stored locks it does not touch", async () => {
@@ -266,6 +267,22 @@ describe("BoundaryScreen", () => {
       { mode: "hard_limits", spec: {}, limits: {}, locked_knobs: ["allowed_domains", "desktop.copy_out"] },
       '"b1"',
     );
+  });
+
+  it("a lock-only Data out edit shows the Data out value and the lock in the review table, and no policy change", async () => {
+    getMock.mockResolvedValue({ ...hardLimits, spec: { data_out: "review" } });
+    const user = userEvent.setup();
+    renderScreen();
+    const row = await screen.findByRole("group", { name: "Content leaving a run" });
+    await user.click(within(row).getByRole("checkbox", { name: BOUNDARY_DESKTOP.LOCK_ROW }));
+    await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+    const report = await screen.findByTestId("boundary-dry-run");
+    expect(within(report).getByRole("row", { name: new RegExp(`^${BOUNDARY_DRY_RUN.DATA_OUT_LOCK}`) })).toHaveTextContent(
+      `${BOUNDARY_DRY_RUN.DATA_OUT_LOCK}${BOUNDARY_DRY_RUN.DATA_OUT_UNLOCKED}${BOUNDARY_DRY_RUN.DATA_OUT_LOCKED}`,
+    );
+    expect(within(report).getByRole("row", { name: /^Data out Review Review/ })).toBeInTheDocument();
+    expect(await within(report).findByText("No existing policies would change")).toBeInTheDocument();
+    expect(within(report).queryByText("No change")).toBeNull();
   });
 
   it("a Data out choice and its lock are sent, keeping the other spec keys and the stored locks", async () => {
@@ -341,7 +358,7 @@ describe("BoundaryScreen", () => {
     expect(within(report).getByRole("button", { name: BOUNDARY_DRY_RUN.SUBMIT_SAVE })).toBeDisabled();
     await user.click(within(report).getByRole("button", { name: BOUNDARY_DRY_RUN.RETRY }));
     await waitFor(() => expect(dryRunMock).toHaveBeenCalledTimes(2));
-    expect(await within(report).findByText(BOUNDARY_DRY_RUN.NO_CHANGE)).toBeInTheDocument();
+    expect(await within(report).findByText(BOUNDARY_DRY_RUN.NO_POLICY_CHANGE)).toBeInTheDocument();
   });
 
   // The dry run names the person (asPerson); a session another tab switched to someone else is refused 412
@@ -420,5 +437,117 @@ describe("BoundaryScreen", () => {
 
   it("a pending boundary change is named Wardyn boundary on the Changes tab", () => {
     expect(CHANGES.KIND.governance_boundary).toBe(BOUNDARY.TITLE);
+  });
+
+  describe("the allowlist with its reasons (mock State 23)", () => {
+    const listed = {
+      ...hardLimits,
+      spec: { allowed_domains: ["api.example.com", "*.pkgs.example.org", "s3.amazonaws.com"] },
+      domain_reasons: { "*.pkgs.example.org": "Builds pull release assets from every mirror under this name." },
+    };
+
+    it("shows the boundary's allowlist, each broad entry with its reason box", async () => {
+      getMock.mockResolvedValue(listed);
+      renderScreen();
+      const section = within(await screen.findByTestId("boundary-domain-reasons"));
+      expect(section.getByText(DR.TITLE(BOUNDARY.TITLE))).toBeInTheDocument();
+      expect(section.getByText(DR.SINGLE_HOST)).toBeInTheDocument();
+      expect(section.getByLabelText("*.pkgs.example.org")).toHaveValue(listed.domain_reasons["*.pkgs.example.org"]);
+      // Stored before reasons were required: it reads "No reason recorded" until clicked.
+      const legacy = section.getByRole("button", { name: "s3.amazonaws.com" });
+      expect(legacy).toHaveTextContent(DR.NO_REASON);
+      expect(section.getByText(DR.LEGACY_HINT)).toBeInTheDocument();
+      await userEvent.click(legacy);
+      expect(section.getByLabelText("s3.amazonaws.com")).toHaveAttribute("placeholder", DR.PLACEHOLDER_BOUNDARY);
+    });
+
+    it("a boundary with no allowlist shows no such section", async () => {
+      getMock.mockResolvedValue(hardLimits);
+      renderScreen();
+      await screen.findByTestId("boundary-hard-limits");
+      expect(screen.queryByTestId("boundary-domain-reasons")).toBeNull();
+    });
+
+    it("a reason edit is a change, and the PUT carries the whole map over the stored spec", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      expect(await screen.findByRole("button", { name: BOUNDARY.REVIEW })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "s3.amazonaws.com" }));
+      setField(screen.getByLabelText("s3.amazonaws.com"), " Release buckets. ");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const report = await screen.findByTestId("boundary-dry-run");
+      await user.click(await within(report).findByRole("button", { name: BOUNDARY_DRY_RUN.SUBMIT_SAVE }));
+      expect(putMock).toHaveBeenCalledWith(
+        {
+          mode: "hard_limits",
+          spec: { allowed_domains: listed.spec.allowed_domains },
+          limits: {},
+          domain_reasons: { "*.pkgs.example.org": listed.domain_reasons["*.pkgs.example.org"], "s3.amazonaws.com": "Release buckets." },
+        },
+        '"b1"',
+      );
+    });
+
+    it("the review has a reasons row naming the entries whose reasons are added, changed or cleared", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      await user.click(await screen.findByRole("button", { name: "s3.amazonaws.com" }));
+      setField(await screen.findByLabelText("s3.amazonaws.com"), "Release buckets.");
+      setField(screen.getByLabelText("*.pkgs.example.org"), "");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const row = within(await screen.findByTestId("boundary-dry-run")).getByText(BOUNDARY_DRY_RUN.REASONS).closest("tr")!;
+      expect(row).toHaveTextContent(BOUNDARY_DRY_RUN.REASONS_TODAY(1));
+      expect(row).toHaveTextContent(`${BOUNDARY_DRY_RUN.REASONS_ADDED}: s3.amazonaws.com; ${BOUNDARY_DRY_RUN.REASONS_CLEARED}: *.pkgs.example.org`);
+    });
+
+    it("a changed reason reads as changed", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      setField(await screen.findByLabelText("*.pkgs.example.org"), " More.");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const row = within(await screen.findByTestId("boundary-dry-run")).getByText(BOUNDARY_DRY_RUN.REASONS).closest("tr")!;
+      expect(row).toHaveTextContent(`${BOUNDARY_DRY_RUN.REASONS_CHANGED}: *.pkgs.example.org`);
+    });
+
+    it("a review that changes something else reads unchanged on the reasons row", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      await draftHosts("paste.example.org");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const row = within(await screen.findByTestId("boundary-dry-run")).getByText(BOUNDARY_DRY_RUN.REASONS).closest("tr")!;
+      expect(row).toHaveTextContent(BOUNDARY_DRY_RUN.REASONS_UNCHANGED);
+    });
+
+    it("a save that leaves the reasons alone still sends the stored map, and none when there is none", async () => {
+      getMock.mockResolvedValue({ ...listed, domain_reasons: undefined });
+      const user = userEvent.setup();
+      renderScreen();
+      await draftHosts("paste.example.org");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const report = await screen.findByTestId("boundary-dry-run");
+      await user.click(await within(report).findByRole("button", { name: BOUNDARY_DRY_RUN.SUBMIT_SAVE }));
+      expect(putMock.mock.calls[0][0]).not.toHaveProperty("domain_reasons");
+    });
+
+    it("a refusal naming entries marks them under their boxes once back on the page", async () => {
+      getMock.mockResolvedValue(listed);
+      putMock.mockRejectedValue(
+        new HttpError(400, "these allowlist entries need a written reason (a wildcard or shared host): s3.amazonaws.com", "domain_reason_required"),
+      );
+      const user = userEvent.setup();
+      renderScreen();
+      setField(await screen.findByLabelText("*.pkgs.example.org"), " More.");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const report = await screen.findByTestId("boundary-dry-run");
+      await user.click(await within(report).findByRole("button", { name: BOUNDARY_DRY_RUN.SUBMIT_SAVE }));
+      await within(report).findByText(BASELINE.REFUSED_TITLE);
+      await user.click(within(report).getByRole("button", { name: BOUNDARY_DRY_RUN.BACK }));
+      const section = within(await screen.findByTestId("boundary-domain-reasons"));
+      expect(section.getByText(DR.REQUIRED_LINE("s3.amazonaws.com"))).toBeInTheDocument();
+    });
   });
 });

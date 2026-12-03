@@ -244,13 +244,15 @@ func (a admittedRun) keys() []string {
 
 // queuePage is one page of the pool's queue rows in line order (runQueueLine, then run_id), after the
 // given row (nil: from the head). A scheduled run whose start time is still ahead is not in the page:
-// nothing judges or promotes it before then. It takes no lock: whether a run is still QUEUED is the
-// promotion CAS's to say.
+// nothing judges or promotes it before then, and neither is a run whose text an erasure blanked while it
+// waits (tasks_erased_at): it waits for its cancel (RunsOwingErasure). It takes no lock: whether a
+// run is still QUEUED and unmarked is the promotion CAS's to say.
 func (s PG) queuePage(ctx context.Context, poolID uuid.UUID, after *RunQueueEntry, limit int) ([]RunQueueEntry, error) {
 	if limit <= 0 {
 		limit = 1 << 30
 	}
-	q, args := `SELECT `+runQueueCols+` FROM run_queue WHERE pool_id = $1 AND (start_at IS NULL OR start_at <= $3)`, []any{poolID, limit, s.now()}
+	q, args := `SELECT `+runQueueCols+` FROM run_queue WHERE pool_id = $1 AND (start_at IS NULL OR start_at <= $3)
+		AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id = run_queue.run_id AND r.tasks_erased_at IS NOT NULL)`, []any{poolID, limit, s.now()}
 	if after != nil {
 		q += ` AND (` + runQueueLine + `, run_id) > ($4, $5)`
 		args = append(args, after.lineAt(), after.RunID)
@@ -330,8 +332,10 @@ func (s PG) promoteAdmitted(ctx context.Context, pass PromotePass, admitted []ad
 			}
 			if !ok {
 				// The run left QUEUED some other way and left its row behind; a row exists only while its
-				// run is QUEUED, so put that right instead of judging it again every pass.
-				if _, err := q.Exec(ctx, `DELETE FROM run_queue WHERE run_id = $1`, e.RunID); err != nil {
+				// run is QUEUED, so put that right instead of judging it again every pass. A run still QUEUED
+				// the CAS refused for its erasure mark keeps its row.
+				if _, err := q.Exec(ctx, `DELETE FROM run_queue WHERE run_id = $1
+					AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE id = $1 AND state = $2)`, e.RunID, string(types.RunQueued)); err != nil {
 					return fmt.Errorf("store: drop orphan queue row: %w", err)
 				}
 				continue
@@ -371,9 +375,9 @@ func queuedRunPlace(a admittedRun, rooms map[string]runnerRoom, needOn func(stri
 	return bind, remote, key, sized, true
 }
 
-// roomiest is the runner of keys that fits the run at the size it reserves there (need) with the most
-// runs left, the first of them on a tie, a self-hosted runner before any remote-hosted one, "" when none
-// fits: a pass spreads its runs over the runners rather than filling the first.
+// roomiest is the runner of keys, drained ones passed over, that fits the run at the size it reserves there
+// (need) with the most runs left, the first of them on a tie, a self-hosted runner before any remote-hosted
+// one, "" when none fits: a pass spreads its runs over the runners rather than filling the first.
 func roomiest(keys []string, rooms map[string]runnerRoom, need func(key string) types.RunnerAmounts) string {
 	best := ""
 	for _, remote := range []bool{false, true} {
@@ -382,6 +386,9 @@ func roomiest(keys []string, rooms map[string]runnerRoom, need func(key string) 
 				continue
 			}
 			room := rooms[k]
+			if room.drained {
+				continue // a drained runner takes no promotion; the run waits for another
+			}
 			if room.fits(need(k)) && (best == "" || room.runsLeft() > rooms[best].runsLeft()) {
 				best = k
 			}
@@ -417,10 +424,12 @@ func reservedOf(ctx context.Context, q Querier, ids []uuid.UUID) (map[uuid.UUID]
 
 // promoteQueuedRun is the promotion CAS: QUEUED to PENDING, admitted_at and the watcher lease stamped,
 // the runner it now holds a place on written when runner or remote is set (and the other kind's cleared, so
-// the run is counted on that one runner alone), its reservation set to the size it was admitted at there
-// (sized) when the promotion sized it, and the run_queue row deleted in the
-// same statement, the run row before its queue row as every exit from the queue takes them. ok is false
-// when another exit won first.
+// the run is counted on that one runner alone), and both cleared when the promotion bound it to none: the
+// runner its create placed it on while it queued is a preference, not a place the promotion took, so its
+// start never holds it as its own (a drained runner's exemption, StartQueuedRun). Its reservation is set
+// to the size it was admitted at there (sized) when the promotion sized it, and the run_queue row deleted
+// in the same statement, the run row before its queue row as every exit from the queue takes them. ok is false
+// when another exit won first, or an erasure marked the run (tasks_erased_at) since the pass read it.
 func promoteQueuedRun(ctx context.Context, q Querier, id uuid.UUID, owner string, runner *uuid.UUID, remote string, sized *types.RunnerAmounts) (types.AgentRun, bool, error) {
 	var cpu, mem, disk *int64
 	if sized != nil {
@@ -429,11 +438,10 @@ func promoteQueuedRun(ctx context.Context, q Querier, id uuid.UUID, owner string
 	run, err := scanRun(q.QueryRow(ctx, `
 		WITH moved AS (
 			UPDATE agent_runs SET state=$2, updated_at=now(), admitted_at=now(), watcher_owner=$3, watcher_heartbeat=now(),
-				runner_id=CASE WHEN $6 <> '' THEN NULL ELSE COALESCE($5, runner_id) END,
-				runner_pool_executor=CASE WHEN $5::uuid IS NOT NULL THEN '' ELSE COALESCE(NULLIF($6, ''), runner_pool_executor) END,
+				runner_id=$5::uuid, runner_pool_executor=$6,
 				reserved_cpu_millis=COALESCE($7, reserved_cpu_millis), reserved_memory_mib=COALESCE($8, reserved_memory_mib),
 				reserved_disk_mib=COALESCE($9, reserved_disk_mib)
-			WHERE id=$1 AND state=$4 RETURNING `+runCols+`),
+			WHERE id=$1 AND state=$4 AND tasks_erased_at IS NULL RETURNING `+runCols+`),
 		gone AS (DELETE FROM run_queue WHERE run_id IN (SELECT id FROM moved) RETURNING run_id)
 		SELECT `+runCols+` FROM moved`,
 		id, string(types.RunPending), owner, string(types.RunQueued), runner, remote, cpu, mem, disk))
@@ -566,16 +574,19 @@ type QueueStart struct {
 	SPIFFEID string
 	// TokenJTI is the id of the token the start minted. The start stamps it with token_renewed_at=now(),
 	// so a run that waited in the queue does not start with the stamp of its enqueue.
-	TokenJTI          string
-	ConfinementClass  types.ConfinementClass
-	ModelProviderID   string
-	AutonomyLevel     types.AutonomyLevel
-	InnerWalls        *types.HarnessInnerWalls
-	EndsAt            *time.Time
-	WaitBudgetSec     int
-	RunLimits         types.RunLimits
-	UnitID            *uuid.UUID
-	RestrictionIDs    []uuid.UUID
+	TokenJTI         string
+	ConfinementClass types.ConfinementClass
+	ModelProviderID  string
+	AutonomyLevel    types.AutonomyLevel
+	InnerWalls       *types.HarnessInnerWalls
+	EndsAt           *time.Time
+	WaitBudgetSec    int
+	RunLimits        types.RunLimits
+	UnitID           *uuid.UUID
+	RestrictionIDs   []uuid.UUID
+	// LaunchGoverned is whether the start's ceiling was governed (types.AgentRun.LaunchGoverned); nil keeps the
+	// stored one.
+	LaunchGoverned    *bool
 	LifetimeCapAt     *time.Time
 	LifetimeCapSource types.LimitSource
 	Placement         types.Placement
@@ -603,6 +614,9 @@ type QueueStart struct {
 	// Binding, set for a custom resource's run, is the namespace binding its launch was authorised under:
 	// the start holds only while that binding exists (ErrWorkloadBindingGone).
 	Binding *uuid.UUID
+	// Containers are the run's extras with the start's image admission verdicts (types.AgentRun.Containers),
+	// written over the create's; nil leaves the stored row.
+	Containers []types.RunExtraContainer
 }
 
 // ErrRunTasksErased is StartQueuedRun's answer for a promoted run, not yet started, that its owner's
@@ -637,14 +651,24 @@ func (s PG) StartQueuedRun(ctx context.Context, id uuid.UUID, st QueueStart) (ru
 			for _, f := range st.RunnerFallbacks {
 				keys = append(keys, f.String())
 			}
-			chosen, err := admitOnFirstRunner(ctx, q, keys, st.Reserved, id)
+			// The runner the promotion bound the run to holds its place, taken before any drain since; a
+			// drained fallback is a new sandbox there and is passed over.
+			var held *uuid.UUID
+			if err := q.QueryRow(ctx, `SELECT runner_id FROM agent_runs WHERE id = $1`, id).Scan(&held); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("store: read promoted runner: %w", err)
+			}
+			heldKey := ""
+			if held != nil {
+				heldKey = held.String()
+			}
+			chosen, err := admitOnFirstRunner(ctx, q, keys, st.Reserved, id, heldKey)
 			if err != nil {
 				return err
 			}
 			bound := uuid.MustParse(chosen)
 			st.RunnerID = &bound
 		case st.RunnerPoolExecutor != "":
-			chosen, err := admitOnFirstRunner(ctx, q, append([]string{st.RunnerPoolExecutor}, st.RemoteFallbacks...), st.Reserved, id)
+			chosen, err := admitOnFirstRunner(ctx, q, append([]string{st.RunnerPoolExecutor}, st.RemoteFallbacks...), st.Reserved, id, "")
 			if err != nil {
 				return err
 			}
@@ -675,14 +699,14 @@ func startQueuedRun(ctx context.Context, q Querier, id uuid.UUID, st QueueStart,
 			placement=$12, placement_filled=$13, runner_id=$14, evidence_source=$15, runner_pool_executor=$16, updated_at=now(),
 			reserved_cpu_millis=$18, reserved_memory_mib=$19, reserved_disk_mib=$20, inner_walls=$21, restriction_ids=$22,
 			image_input=COALESCE($23, image_input), wall_preset=$24, image_admission=$25,
-			token_renewed_at=now(), token_jti=NULLIF($26, ''), token_prev_jti=NULL
+			token_renewed_at=now(), token_jti=NULLIF($26, ''), token_prev_jti=NULL, launch_governed=COALESCE($27, launch_governed)
 		WHERE id=$1 AND state=$17 AND admitted_at IS NOT NULL AND sandbox_ref = '' AND tasks_erased_at IS NULL
 		RETURNING `+runCols,
 		id, st.SPIFFEID, string(st.ConfinementClass), st.ModelProviderID, string(st.AutonomyLevel), st.EndsAt,
 		st.WaitBudgetSec, limits, st.UnitID, st.LifetimeCapAt, string(st.LifetimeCapSource),
 		string(st.Placement), st.PlacementFilled, st.RunnerID, string(st.EvidenceSource), st.RunnerPoolExecutor,
 		string(types.RunPending), st.Reserved.CPUMillis, st.Reserved.MemoryMiB, st.Reserved.DiskMiB, walls, restrictionIDsParam(st.RestrictionIDs),
-		st.ImageInput, wallPreset, imageAdmission, st.TokenJTI))
+		st.ImageInput, wallPreset, imageAdmission, st.TokenJTI, st.LaunchGoverned))
 	if errors.Is(err, ErrNotFound) {
 		// Nothing matched: a kill or another end moved the run, or the erasure marked it.
 		var marked bool
@@ -698,6 +722,20 @@ func startQueuedRun(ctx context.Context, q Querier, id uuid.UUID, st QueueStart,
 	}
 	if err != nil {
 		return types.AgentRun{}, false, fmt.Errorf("store: start queued run: %w", err)
+	}
+	if st.Containers != nil {
+		doc, err := json.Marshal(st.Containers)
+		if err != nil {
+			return types.AgentRun{}, false, fmt.Errorf("store: start queued run: containers: %w", err)
+		}
+		tag, err := q.Exec(ctx, `UPDATE run_containers SET containers = $2 WHERE run_id = $1`, id, doc)
+		if err != nil {
+			return types.AgentRun{}, false, fmt.Errorf("store: start queued run: containers: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return types.AgentRun{}, false, fmt.Errorf("store: start queued run: containers: %d stored rows, want 1", tag.RowsAffected())
+		}
+		run.Containers = st.Containers
 	}
 	return run, true, nil
 }
@@ -806,45 +844,37 @@ func (s PG) SetHeldQueueWaits(ctx context.Context, poolID uuid.UUID, details map
 	})
 }
 
-// ExitQueuedRun moves a QUEUED run to a terminal state through LeaveRunQueue and, in the same
+// ExitQueuedRun moves a QUEUED run to a terminal state through LeaveRunQueueIn and, in the same
 // statement, writes the reason the queue ended it: status_detail ("queue: <token>") and the sentence
 // for failure_hint. false means another exit won first.
 func (s PG) ExitQueuedRun(ctx context.Context, id uuid.UUID, to types.RunState, detail, hint string) (bool, error) {
-	var moved int
-	if err := s.Pool.QueryRow(ctx, `
-		WITH moved AS (
-			UPDATE agent_runs SET state=$2, updated_at=now(), ended_at=now(), status_detail=$3, failure_hint=$4
-			WHERE id=$1 AND state=$5 RETURNING id),
-		gone AS (DELETE FROM run_queue WHERE run_id IN (SELECT id FROM moved) RETURNING run_id)
-		SELECT count(*) FROM moved`,
-		id, string(to), detail, hint, string(types.RunQueued)).Scan(&moved); err != nil {
-		return false, fmt.Errorf("store: exit queued run: %w", err)
-	}
-	return moved > 0, nil
+	return LeaveRunQueueIn(ctx, s.Pool, id, to, QueueExit{Detail: detail, Hint: hint})
 }
 
 // cancelPoolQueue ends every run waiting for poolID as KILLED with the removal reason, deleting the
-// queue rows with them, inside the caller's transaction, and returns the run ids. The pool delete runs
-// it under the pool row's lock, so no enqueue can add a run behind it.
-func cancelPoolQueue(ctx context.Context, q Querier, poolID uuid.UUID, detail, hint string) ([]uuid.UUID, error) {
+// queue rows with them, inside the caller's transaction, and returns each run with the time it queued and the
+// time this statement ended it. The pool delete runs it under the pool row's lock, so no enqueue can add a
+// run behind it.
+func cancelPoolQueue(ctx context.Context, q Querier, poolID uuid.UUID, detail, hint string) ([]CancelledRun, error) {
 	rows, err := q.Query(ctx, `
 		WITH moved AS (
-			UPDATE agent_runs SET state=$2, updated_at=now(), ended_at=now(), status_detail=$3, failure_hint=$4
-			WHERE state=$5 AND id IN (SELECT run_id FROM run_queue WHERE pool_id=$1) RETURNING id),
-		gone AS (DELETE FROM run_queue WHERE pool_id=$1 RETURNING run_id)
-		SELECT id FROM moved`,
+			UPDATE agent_runs a SET state=$2, updated_at=now(), ended_at=now(), status_detail=$3, failure_hint=$4
+			FROM run_queue rq WHERE rq.pool_id=$1 AND a.id=rq.run_id AND a.state=$5 RETURNING a.id, rq.queued_at, a.ended_at),
+		gone AS (DELETE FROM run_queue WHERE pool_id=$1 RETURNING run_id),
+		held AS (`+keptDriveHoldSQL+`)
+		SELECT id, queued_at, ended_at FROM moved`,
 		poolID, string(types.RunKilled), detail, hint, string(types.RunQueued))
 	if err != nil {
 		return nil, fmt.Errorf("store: cancel pool queue: %w", err)
 	}
 	defer rows.Close()
-	var ids []uuid.UUID
+	var cancelled []CancelledRun
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var c CancelledRun
+		if err := rows.Scan(&c.ID, &c.QueuedAt, &c.EndedAt); err != nil {
 			return nil, fmt.Errorf("store: cancel pool queue: %w", err)
 		}
-		ids = append(ids, id)
+		cancelled = append(cancelled, c)
 	}
-	return ids, rows.Err()
+	return cancelled, rows.Err()
 }

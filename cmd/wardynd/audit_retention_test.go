@@ -110,10 +110,10 @@ func TestLeaderGo_AuditEnsureRunsOnOneReplica(t *testing.T) {
 		leader := db.NewSweeperLeader(r.pool, r.name)
 		go leader.Run(ctx)
 		leaderGo(ctx, leader, "audit.retention", func(c context.Context) {
-			runAuditRetentionSweeper(c, r.c, false, 20*time.Millisecond)
+			runAuditRetentionSweeper(c, r.c, 0, false, 20*time.Millisecond)
 		})
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(45 * time.Second) // two replicas booting together: a family gets its leader after the spreading wait
 	for a.ensures.Load()+b.ensures.Load() < 8 {
 		if time.Now().After(deadline) {
 			t.Fatalf("no replica ensured the partitions: a=%d b=%d", a.ensures.Load(), b.ensures.Load())

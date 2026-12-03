@@ -4,6 +4,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setExpectedPrincipal } from "../../../lib/api/core";
 import { templatesApi } from "./templates-api";
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -43,13 +44,27 @@ describe("templates api", () => {
 
     fetchMock.mockReset();
     fetchMock.mockResolvedValueOnce(json(201, {}));
-    await templatesApi.publishToOrg("t1");
+    await templatesApi.publishToOrg("t1", 3);
     expect(call()).toMatchObject({ url: expect.stringMatching(/\/templates\/t1\/copy$/), method: "POST" });
-    expect(JSON.parse(call().body as string)).toEqual({ scope: "org" });
+    expect(JSON.parse(call().body as string)).toEqual({ scope: "org", expected_revision: 3 });
   });
 
   it("a refusal carries the server's reason and sentence", async () => {
     fetchMock.mockResolvedValueOnce(json(409, { error: "taken", reason: "template_name_taken" }));
     await expect(templatesApi.remove("t1")).rejects.toMatchObject({ status: 409, reason: "template_name_taken", message: "taken" });
+  });
+
+  it("sends the assistant session header on an update only when it is given", async () => {
+    setExpectedPrincipal("alice@example.com");
+    fetchMock.mockImplementation(async () => json(200, {}));
+    const req = { scope: "person" as const, name: "n", document: { api_version: "wardyn/v1", kind: "RunTemplate", intent: {} }, expected_revision: 1 };
+    await templatesApi.update("t1", req, undefined, { "X-Wardyn-Assistant-Session": "s-1" });
+    await templatesApi.update("t1", req);
+    const [, withSession] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [, without] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(new Headers(withSession.headers).get("X-Wardyn-Assistant-Session")).toBe("s-1");
+    expect(new Headers(without.headers).has("X-Wardyn-Assistant-Session")).toBe(false);
+    expect(new Headers(withSession.headers).get("X-Wardyn-Expected-Principal")).toBe(encodeURIComponent("alice@example.com"));
+    setExpectedPrincipal("");
   });
 });

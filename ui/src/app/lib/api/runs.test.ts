@@ -5,6 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { runs } from "./runs";
+import { setExpectedPrincipal } from "./core";
 import { aheadByHours } from "../test-clock";
 
 // grantsFromRecords projects the GET /runs/{id}/grants ELIGIBILITY records into
@@ -117,6 +118,62 @@ describe("runs.listRunsFiltered — sponsored", () => {
   });
 });
 
+describe("runs.listRunsFiltered — service", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    fetchMock = vi.fn(() => Promise.resolve(new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } })));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends service=1 only when asked", async () => {
+    await runs.listRunsFiltered({ view: "user" });
+    expect(String(fetchMock.mock.calls[0][0])).not.toContain("service=");
+    await runs.listRunsFiltered({ view: "user", service: true });
+    expect(String(fetchMock.mock.calls[1][0])).toContain("service=1");
+  });
+});
+
+describe("runs.listRunsFiltered — counts", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    fetchMock = vi.fn(() => Promise.resolve(new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } })));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("skipCounts sends counts=skip and reads countsRead from the headers", async () => {
+    await runs.listRunsFiltered({ view: "user" });
+    expect(String(fetchMock.mock.calls[0][0])).not.toContain("counts=");
+    const skipped = await runs.listRunsFiltered({ view: "user", skipCounts: true });
+    expect(String(fetchMock.mock.calls[1][0])).toContain("counts=skip");
+    expect(skipped.countsRead).toBe(false);
+
+    fetchMock.mockResolvedValueOnce(
+      new Response("[]", {
+        status: 200,
+        headers: { "Content-Type": "application/json", "X-Wardyn-Hidden-Older": "0", "X-Wardyn-Hidden-Killed": "0" },
+      }),
+    );
+    const counted = await runs.listRunsFiltered({ view: "user" });
+    expect(counted.countsRead).toBe(true);
+  });
+
+  it("endedAfter sends ended_after and reads X-Wardyn-Ended-After back", async () => {
+    const cut = new Date(Date.now() - 3_600_000).toISOString();
+    fetchMock.mockResolvedValueOnce(
+      new Response("[]", { status: 200, headers: { "Content-Type": "application/json", "X-Wardyn-Ended-After": cut } }),
+    );
+    const delta = await runs.listRunsFiltered({ view: "user", skipCounts: true, endedAfter: cut });
+    expect(String(fetchMock.mock.calls[0][0])).toContain(`ended_after=${encodeURIComponent(cut)}`);
+    expect(delta.endedAfter).toBe(cut);
+
+    const whole = await runs.listRunsFiltered({ view: "user" });
+    expect(String(fetchMock.mock.calls[1][0])).not.toContain("ended_after=");
+    expect(whole.endedAfter).toBeUndefined();
+  });
+});
+
 // #159: opting into BOTH limit and offset switches listRuns() onto explicit
 // server-side paging and widens its return to { runs, truncated } — reading
 // X-Wardyn-Truncated off the response, which unwrapList's bare array return
@@ -187,5 +244,35 @@ describe("runs.reviveRun — denied_added", () => {
       ),
     );
     expect((await runs.reviveRun("run-1")).denied_added).toEqual([]);
+  });
+});
+
+describe("runs.createRunWire — the optional headers", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const stub = () => {
+    const f = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "run-1" }), { status: 201, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", f);
+    return f;
+  };
+  const headersOf = (f: ReturnType<typeof stub>) => new Headers((f.mock.calls[0] as unknown as [string, RequestInit])[1].headers);
+
+  it("sends no assistant header when none is given", async () => {
+    const f = stub();
+    await runs.createRunWire({ title: "x" });
+    expect(headersOf(f).has("X-Wardyn-Assistant-Session")).toBe(false);
+  });
+
+  it("passes a header into the request and still names the person", async () => {
+    const f = stub();
+    setExpectedPrincipal("alice@example.com");
+    try {
+      await runs.createRunWire({ title: "x" }, { "X-Wardyn-Assistant-Session": "s-1" });
+    } finally {
+      setExpectedPrincipal("");
+    }
+    const h = headersOf(f);
+    expect(h.get("X-Wardyn-Assistant-Session")).toBe("s-1");
+    // The person marking (asPerson) goes out with the draft, so another tab's cookie cannot submit it as someone else.
+    expect(h.get("X-Wardyn-Expected-Principal")).toBe(encodeURIComponent("alice@example.com"));
   });
 });

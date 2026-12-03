@@ -49,6 +49,7 @@ the code that makes it true; there is no separate "trust us" layer.
 
 - Streams the append-only audit log to the operator's own SIEM.
 - Every event **whose Postgres write succeeded** carries its hash-chain `prev_hash`/`row_hash` (migration `0047`),
+  - from 0.11.0 the hash also covers a per-row salt that stays in the database and in an unprojected raw export, never in a sink stream,
   - so what the SIEM holds off-box is a head hash Wardyn cannot later disown —
   - that comparison, not anything in the database, is what detects a rewritten or truncated trail ([`docs/OPERATIONS.md`](OPERATIONS.md)).
 - The qualifier is load-bearing:
@@ -69,6 +70,19 @@ the code that makes it true; there is no separate "trust us" layer.
   - the operator holds the account, the credentials, and the data-processing relationship with that vendor directly.
 - Wardyn's own outbound reach, as the table above shows, is limited to routing traffic *to* those operator-chosen destinations and pulling its own OCI image —
   - Wardyn itself is never a party the operator's data passes through to reach a fourth party.
+
+## The assistant: model egress and the build-file read
+
+The [assistant](ASSISTANT.md) is off until a super admin turns it on. These are the two ways it moves data.
+
+- **Model egress.** An assistant session runs as a run whose egress allows only the marked model provider ([`internal/api/assistant_run.go#assistantRunPolicy`](../internal/api/assistant_run.go)).
+  - Prompt inspection is on and blocking, and a scanner error blocks (same function).
+  - The first message carries the records the person was shown in the preview, and the model call goes through that run's proxy ([`internal/api/assistant_context.go#Server.assistantInputs`](../internal/api/assistant_context.go)).
+- **The server's build-file read.** For a repository draft, wardynd reads root files from a fixed list. The repository is one in the person's workspace, and the read goes through that workspace's existing repository access ([`internal/api/assistant_build_files.go#Server.repoBuildFiles`](../internal/api/assistant_build_files.go)).
+  - The files are held on the session until the person confirms them.
+  - Before then, each file passes a scan for well-known secret formats, and a file that matches is held back ([`internal/assistant/buildfiles.go#HeldBack`](../internal/assistant/buildfiles.go)).
+  - The scan matches known secret formats only. A secret in any other format is not caught, and it is sent once the person confirms.
+  - The confirmation lists each file's name and size, not its contents, so it is not a check for secrets ([`internal/api/assistant_build_files.go#assistantBuildFilesEvent`](../internal/api/assistant_build_files.go)).
 
 ## What is logged where
 

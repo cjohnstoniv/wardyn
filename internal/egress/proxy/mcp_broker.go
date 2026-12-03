@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -102,6 +101,7 @@ type mcpServer struct {
 	port    int
 	path    string // the URL's path, which a gateway identity route's prefix is matched against
 	grantID *uuid.UUID
+	relay   *MCPRelayTarget // a server in its own sandbox (mcp_relay.go); nil for a remote one
 
 	mu        sync.Mutex
 	header    injectedHeader
@@ -115,6 +115,10 @@ func newMCPBroker(servers []MCPServerConfig, bindings []MCPBinding) *mcpBroker {
 	}
 	b := &mcpBroker{servers: map[string]*mcpServer{}, bindings: bindings}
 	for _, s := range servers {
+		if s.Relay != nil {
+			b.servers[s.Key] = newMCPRelayServer(s)
+			continue
+		}
 		u, _ := url.Parse(s.URL)
 		port := 443
 		if u.Port() != "" {
@@ -147,17 +151,11 @@ func (b *mcpBroker) bind(token string) (string, []string) {
 	if b == nil || token == "" {
 		return "", nil
 	}
-	sum := sha256.Sum256([]byte(token))
-	got := hex.EncodeToString(sum[:])
-	var harness string
-	var servers []string
-	for _, bd := range b.bindings {
-		// No early exit: the loop's length must not depend on which one matched.
-		if subtle.ConstantTimeCompare([]byte(got), []byte(bd.SHA256)) == 1 {
-			harness, servers = bd.Harness, bd.Servers
-		}
+	i := types.MatchDigest(types.TokenDigest(token), len(b.bindings), func(i int) string { return b.bindings[i].SHA256 })
+	if i < 0 {
+		return "", nil
 	}
-	return harness, servers
+	return b.bindings[i].Harness, b.bindings[i].Servers
 }
 
 // parseMCPBrokerPath splits /wardyn/mcp/<token>/<key>. Nothing may follow the
@@ -215,7 +213,7 @@ func (p *Proxy) handleMCPBroker(w http.ResponseWriter, r *http.Request) {
 	if s := p.mcp.server(key); s != nil {
 		x.server, host, port = s, s.host, s.port
 	}
-	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), RunID: p.runID, Host: host, Port: port,
+	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), Call: callOf(r.Context()), RunID: p.runID, Host: host, Port: port,
 		Method: strings.ToUpper(r.Method), Path: mcpRedactedPath(harness, key), Time: p.now(), Relayed: p.relayLane(r.Context())}
 	switch {
 	case harness == "":
@@ -231,7 +229,8 @@ func (p *Proxy) handleMCPBroker(w http.ResponseWriter, r *http.Request) {
 	// A server on the host and port of an identity route that does not cover it is not sent, as on the
 	// other lanes (gatewayOffRouteRefused): there the proxy sends only what carries the token. It is
 	// refused before the body is read, so no call to it is held for a person first (holdApproveEach).
-	if cause := p.gatewayOffRouteCause(x.server.host, x.server.port, x.server.path); cause != "" {
+	// A relay server is on no identity route: it is a literal address on the run's relay link.
+	if cause := p.gatewayOffRouteCause(x.server.host, x.server.port, x.server.path); x.server.relay == nil && cause != "" {
 		if p.sink != nil {
 			log := decisionLog(x.req, egress.Deny, ruleSourceMCPCredential)
 			log.Cause = cause
@@ -242,7 +241,7 @@ func (p *Proxy) handleMCPBroker(w http.ResponseWriter, r *http.Request) {
 	}
 	// A route there that covers the server but is another destination's is refused here as forward
 	// refuses it, before the body is read: no person is asked and no credential is resolved first.
-	if rt := p.gatewayRouteFor(x.server.host, x.server.port, x.server.path); rt != nil && rt.MCPKey != x.server.key {
+	if rt := p.gatewayRouteFor(x.server.host, x.server.port, x.server.path); x.server.relay == nil && rt != nil && rt.MCPKey != x.server.key {
 		x.emit(egress.Deny, ruleSourceMCPCredential)
 		p.httpError(w, "the MCP server's gateway identity route is not its own", errors.New("another destination's route covers this server"), http.StatusBadGateway)
 		return
@@ -396,6 +395,9 @@ func (x *mcpExchange) refuseBlockedCalls(w http.ResponseWriter, body []byte) boo
 		writeJSONRPC(w, jsonRPCError(nil, -32700, "Wardyn could not read this MCP request: "+err.Error()))
 		return true
 	}
+	if !batch && len(msgs) == 1 && msgs[0].tool != "" {
+		callOf(x.r.Context()).NoteTool(cutUsageField(msgs[0].tool, usageFieldBytes)) // the record's own limit; routing keeps the name
+	}
 	if !slices.ContainsFunc(msgs, func(m mcpMessage) bool {
 		return m.tool != "" && x.p.mcpCallEffect(x.harness, x.server.key, m.tool) == types.ToolDeny
 	}) {
@@ -534,6 +536,10 @@ func writeJSONStatus(w http.ResponseWriter, status int, contentType string, v an
 // and internal hosts as configured). A redirect is refused, never followed.
 func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	p, s := x.p, x.server
+	if s.relay != nil {
+		x.forwardRelay(w, body)
+		return
+	}
 	target, ok := x.vetTarget(w)
 	if !ok {
 		return
@@ -551,11 +557,19 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 		x.deny(w, ruleSourceMCPRequest, "build the MCP request", http.StatusBadGateway)
 		return
 	}
+	if x.approvalID != nil {
+		// An approved call goes out once: with no GetBody, no fallback or transport retry can send its body
+		// again after any of it may have been written (resendable, net/http and x/net all need GetBody to).
+		out.GetBody = nil
+	}
 	copyHeader(out.Header, x.r.Header)
 	removeHopByHop(out.Header)
 	stripSandboxCredentials(out.Header, "")
 	// An MCP server gets the call id on a run with a gateway route, and the identity token only on its own route.
 	p.stripGatewayHeaders(out.Header)
+	if !x.mcpCallHeaders(w, out.Header, body) {
+		return
+	}
 	if s.grantID != nil {
 		hdr, ok := x.credential(w)
 		if !ok {
@@ -661,7 +675,7 @@ func (x *mcpExchange) credential(w http.ResponseWriter) (injectedHeader, bool) {
 // relayStreaming is relay, flushing each chunk: a streamable HTTP server may
 // answer with an event stream the harness reads as it arrives.
 func (p *Proxy) relayStreaming(w http.ResponseWriter, resp *http.Response) {
-	w, done := p.scrubbed(w)
+	w, done := p.scrubbed(w, resp)
 	defer done()
 	flushRelay(w, resp)
 }
@@ -728,6 +742,12 @@ func (c *Config) validateMCP() error {
 		if !mcpServerKeyRE.MatchString(s.Key) || slices.ContainsFunc(c.MCPServers[:i], func(o MCPServerConfig) bool { return o.Key == s.Key }) {
 			return fmt.Errorf("config: mcp_servers[%d].key: %q is not a unique server key", i, s.Key)
 		}
+		if s.Relay != nil {
+			if err := s.validateRelay(); err != nil {
+				return fmt.Errorf("config: mcp_servers[%d]: %w", i, err)
+			}
+			continue
+		}
 		d, err := types.MCPURLDestination(s.URL)
 		if err != nil {
 			return fmt.Errorf("config: mcp_servers[%d].url: %w", i, err)
@@ -738,8 +758,10 @@ func (c *Config) validateMCP() error {
 		hosts[d.Host] = true
 	}
 	for _, in := range c.Injection {
-		if hosts[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.Host), "."))] {
-			return fmt.Errorf("config: injection rule host %q is an MCP server's: its credential is the MCP broker's alone", in.Host)
+		for _, h := range injectionHosts(in) {
+			if hosts[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))] {
+				return fmt.Errorf("config: injection rule host %q is an MCP server's: its credential is the MCP broker's alone", h)
+			}
 		}
 	}
 	for i, b := range c.MCPBindings {

@@ -9,4 +9,8 @@ docs/design/README.md=221 share=1
 # docs/operations/high-availability.md 1095 adds 24 over 1071, measured: finish a rollout before reviving a run (B7).
 # docs/operations/high-availability.md 1238 adds 143 over 1095, measured: before turning on AI gateway identity.
 # docs/operations/high-availability.md 1263 adds 25 over 1238, measured: a refusal is held 30 seconds, so up to about a minute; an older replica answers as an unregistered path.
-docs/operations/high-availability.md=1263 share=6
+# docs/operations/high-availability.md 1320 adds 57 over 1263, measured: readiness reads /healthz by default
+# docs/operations/high-availability.md 1636 measured (+316: the database section, the hung database, readiness with several replicas and the closed watcher row)
+# docs/operations/high-availability.md 1694 adds 58 over 1636, measured: /healthz gives up its Postgres reads after half a second and still answers
+# docs/operations/high-availability.md 1840 adds 146 over 1694, measured: a replica that does not hold a runner session passes its calls to the one that does; the doors and residuals
+docs/operations/high-availability.md=2473 share=6 # 2473 measured (+80: the mixed-version events in order); earlier: 2393 measured (+278: the exact request slots and the mixed-version approval consequences for B5 and B7); earlier: 2115 measured (+7: keep one replica without the internal TLS listener); earlier: 2108 measured (+40: which doors the two-replica tests cover, and the internal TLS listener the peer door needs); earlier: 2068 adds 228 over 1840, measured: the window input residual, a runner that lists online while its holder is unreachable, what to check, and the exact clock limit

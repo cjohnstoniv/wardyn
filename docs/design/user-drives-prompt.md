@@ -652,21 +652,21 @@ confirming happens through the API.
 | `ENFORCEMENT_NONE` | Size shown, not enforced |
 | `ENFORCEMENT_EVICTION` | Size limited by eviction — over it, the run is stopped, not the write |
 | `HONESTY` | Wardyn never enforces a drive's size itself. On Kubernetes the size is the volume request and the storage class decides whether it binds — block disks do, network-share provisioners do not. On Docker a managed drive has no byte cap, the same gap `disk_mib` has. A share is bounded by its own quota. The size you see is the allocation, not a guarantee. |
-| `BACKEND_K8S_PVC_STATIC_TEAM` | Share provisioned by your platform (one pre-created volume claim for the team) |
+| `BACKEND_K8S_PVC_STATIC_TEAM` | Share provisioned by your platform (a pre-created volume claim for the groups, and one for each issuer portal) |
 | `FIELD_TEAM` | Team drive |
 | `FIELD_TEAM_WRITE` | Members can write |
-| `TEAM_ALLOC_HINT` | A team drive is allocated to groups, never to one person or to everyone. Every mount is audited with who mounted it. |
+| `TEAM_ALLOC_HINT` | A team drive is allocated to groups or issuer portals, never to one person or to everyone. Every mount is audited with who mounted it. |
 | `TEAM_CHIP` | Team drive |
-| `TEAM_CLAIM_NOTE` | Every member mounts the same claim, so it must allow many writers at once (ReadWriteMany). Ask your platform team if you're not sure. |
+| `TEAM_CLAIM_NOTE` | Everyone who mounts a claim shares it, so it must allow many writers at once (ReadWriteMany). Each issuer portal has its own claim. Ask your platform team if you're not sure. |
 | `TEAM_EMPTY_READ_ONLY` | Nobody can write to a read-only team drive on a Wardyn-managed volume, so it stays empty. Use a share your platform fills, or turn on Members can write. |
 | `TEAM_GROUP_PLACEHOLDER` | Choose a group |
-| `TEAM_HINT` | One folder shared by everyone it is allocated to. Each person's runs see, and can run, what the others' runs wrote there. |
-| `TEAM_NO_HOME` | Everyone gets the same folder, so a team drive has no directory per person. |
+| `TEAM_HINT` | People who share a folder can read what others leave there. Each allocated issuer portal has its own folder. |
+| `TEAM_NO_HOME` | Members of the allocated groups share one folder. Each allocated issuer portal has its own folder. A team drive has no directory per person. |
 | `TEAM_ONE_HOST` | Works on one host only. A Docker volume lives on the host that made it, so runs on another host get a different, empty folder. |
 | `TEAM_ONE_HOST_CHIP` | One host only |
 | `TEAM_RECLAIM_CELL` | Kept (team drive) |
-| `TEAM_RECLAIM_KEPT` | Kept. A team drive belongs to its groups, so a leaver's cleanup skips it. |
-| `TEAM_SIZE_HINT` | One size for the whole team: members share it. |
+| `TEAM_RECLAIM_KEPT` | Kept. A person's cleanup leaves shared folders in place. |
+| `TEAM_SIZE_HINT` | One size for each shared folder: the people who mount it share it. |
 | `TEAM_WRITE_HINT` | Off by default: members' runs can read the drive and never change it. On, any member's run can change what the others' runs read and run. |
 | `TEAM_WRITE_UNKNOWN` | This drive has more allocations than this page lists, so its write setting cannot be changed here. Saving leaves every allocation's write setting as it is. A group you add here can't write. |
 | `COL_MOUNTS_FROM` | Mounts from |
@@ -747,6 +747,8 @@ With the switch off nothing else on the screen changes.
 | `OVERRIDE_HOME(name)` | Directory · {name} |
 | `PAUSED_CHIP` | Paused |
 | `ALLOC_REPLACED` | This subject already had an allocation — it was replaced. |
+| `REPLACE_CTA` | Make it their only drive |
+| `REPLACE_CONFIRM(who, name)` | Make "{name}" the only drive allocated to {who}? Every other drive allocated to {who} is removed, including any this page doesn't show. Nothing on those drives is deleted — the directories stay until you reclaim them. |
 | `REMOVE_CONFIRM(who, name)` | Remove "{name}" from {who}? Their next run mounts whatever else matches them, or nothing. Nothing on the drive is deleted — the directory stays until you reclaim it. |
 | `EMPTY_ALLOC_TITLE` | No allocations yet |
 | `EMPTY_ALLOC_BODY` | A drive with no allocation is mounted by nobody. Allocate one to a group to start. |
@@ -830,8 +832,9 @@ name is therefore a digest string that appears nowhere in what was pasted.
 (a writable override, in the mode's own chip vocabulary), `OVERRIDE_HOME`, and `PAUSED_CHIP` for
 `enabled=false`; `OVERRIDES_NONE` when there are none and the row is enabled.
 `HOME_OVERRIDE_NA` replaces `HOME_OVERRIDE_HINT` under a disabled directory-name field when the
-subject type is not a user. `ALLOC_REPLACED` is an inline `plain` note after an upsert that
-repointed an existing row — not a toast: it is worth reading twice.
+subject type is not a user. `ALLOC_REPLACED` is an inline `plain` note after a confirmed
+replacement (`REPLACE_CTA`, `REPLACE_CONFIRM`) that repointed an existing row — not a toast: it is
+worth reading twice. Allocate itself is additive (`additional`) and removes nothing.
 
 ### 7.4 Write refusals and states
 
@@ -888,6 +891,7 @@ SUPER only.
 | `NR_PAUSED` | Your drive is paused by your admin. |
 | `NR_DENIED(profile)` | Your governance profile "{profile}" does not allow mounting a drive. |
 | `NR_UNAVAILABLE` | Your drive couldn't be checked, so it stays unmounted for this run. Try again, or ask an admin. |
+| `NR_DELETING` | This drive is still being deleted, so it can't be added to a run. Wardyn retries on its own, and you can try again a minute after its last try. |
 | `NR_GOVERNANCE_UNAVAILABLE` | Your governance profile couldn't be resolved, so your drive stays unmounted for this run — sign in again. |
 | `GS_DRIVE_CHIP(name, size, mode)` | Drive · {name}, {size}, {mode} |
 | `GS_DRIVE_CHIP_NOSIZE(name, mode)` | Drive · {name}, {mode} |

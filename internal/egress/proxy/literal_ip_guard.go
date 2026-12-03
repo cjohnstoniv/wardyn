@@ -139,7 +139,7 @@ func nonStandardIPSpelling(host string) bool {
 // refuseNoNetwork writes a run with no network's refusal of a request that never reaches evaluate.
 func (p *Proxy) refuseNoNetwork(w http.ResponseWriter, r *http.Request, authority string) {
 	host, port := splitHostPort(authority, 443)
-	log := decisionLog(egress.Request{AuditReservation: spoolTicket(r.Context()), RunID: p.runID, Host: host, Port: port,
+	log := decisionLog(egress.Request{AuditReservation: spoolTicket(r.Context()), Call: callOf(r.Context()), RunID: p.runID, Host: host, Port: port,
 		Method: strings.ToUpper(r.Method), Time: p.now()}, egress.Deny, ruleSourceNoNetwork)
 	p.sink.emit(log)
 	p.writeEgressDeny(w, host, port, &log, false)

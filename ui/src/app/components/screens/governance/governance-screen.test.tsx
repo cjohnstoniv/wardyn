@@ -3,10 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// GovernanceScreen — the security admin's profiles/assignments surface (0.7
-// Phase 4). Every assertion reads its expected string from a copy module rather
-// than retyping it, the convention permissions.test.tsx and access-panel.test
-// .tsx already follow: these tests fail the moment a rendered string stops
+// GovernanceScreen — the security admin's profiles/assignments surface. Every assertion reads its expected
+// string from a copy module rather than retyping it: these tests fail the moment a rendered string stops
 // coming from the canon.
 //
 // Four things are pinned here because they are DECISIONS, not rendering:
@@ -25,19 +23,11 @@ import { MemoryRouter } from "react-router-dom";
 // The SafetyMeter (one per profile row, plus the editor's) debounces a
 // POST /policies/grade. Stub it so no test touches the network.
 const gradePolicyMock = vi.fn();
-vi.mock("../../../lib/api/runs", () => ({
-  runs: { gradePolicy: (...a: unknown[]) => gradePolicyMock(...a) },
-}));
+vi.mock("../../../lib/api/runs", () => ({ runs: { gradePolicy: (...a: unknown[]) => gradePolicyMock(...a) } }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
-const getGovernanceMock = vi.fn();
-const createProfileMock = vi.fn();
-const updateProfileMock = vi.fn();
-const deleteProfileMock = vi.fn();
-const upsertAssignmentMock = vi.fn();
-const deleteAssignmentMock = vi.fn();
-const previewGovernanceMock = vi.fn();
-const listChangesMock = vi.fn();
+const [getGovernanceMock, createProfileMock, updateProfileMock, deleteProfileMock] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+const [upsertAssignmentMock, deleteAssignmentMock, previewGovernanceMock, listChangesMock, getMyAssistantMock] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
 vi.mock("../../../lib/api/governance", async () => {
   const actual = await vi.importActual<typeof import("../../../lib/api/governance")>("../../../lib/api/governance");
   return {
@@ -61,17 +51,16 @@ vi.mock("../../../lib/api/governance", async () => {
 // that wants suggestions overrides it. The combobox's own states are pinned in
 // wardyn/directory-combobox.test.tsx.
 const directorySearchMock = vi.fn();
-vi.mock("../../../lib/api/directory", async () => {
-  const actual = await vi.importActual<typeof import("../../../lib/api/directory")>("../../../lib/api/directory");
-  return { ...actual, directory: { search: (...a: unknown[]) => directorySearchMock(...a) } };
-});
+vi.mock("../../../lib/api/directory", async () => ({
+  ...(await vi.importActual<typeof import("../../../lib/api/directory")>("../../../lib/api/directory")),
+  directory: { search: (...a: unknown[]) => directorySearchMock(...a) },
+}));
 
 // UT-7a: the assignment form's "User type" branch — permissions.tsx's shared
 // UserTypeSubjectSelect, a closed picker rather than the DirectoryCombobox.
 const listUserTypesMock = vi.fn();
-vi.mock("../../../lib/api/user-types", () => ({
-  userTypes: { listUserTypes: () => listUserTypesMock() },
-}));
+vi.mock("../../../lib/api/user-types", () => ({ userTypes: { listUserTypes: () => listUserTypesMock() } }));
+vi.mock("../../../lib/api/assistant", () => ({ assistant: { getMyAssistant: (...a: unknown[]) => getMyAssistantMock(...a) } }));
 
 import { HttpError, PendingChangeError } from "../../../lib/api/core";
 import type { DirectoryEntry } from "../../../lib/api/directory";
@@ -149,6 +138,7 @@ function renderScreen(snap: GovernanceSnapshot | null = snapshot()) {
 }
 
 beforeEach(() => {
+  getMyAssistantMock.mockReset().mockResolvedValue({ state: "off" });
   gradePolicyMock.mockReset();
   gradePolicyMock.mockResolvedValue({ overall_risk: "medium", risk_assessment: [] });
   getGovernanceMock.mockReset();
@@ -576,6 +566,20 @@ describe("GovernanceScreen — assignments and the resolved preview", () => {
     await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "nobody");
     await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
     expect(await screen.findByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeInTheDocument();
+  });
+
+  it("says a portal person's preview leaves out portal pins, and says nothing for anyone else", async () => {
+    previewGovernanceMock.mockResolvedValueOnce({ portal_pins_not_included: true });
+    renderScreen();
+    await screen.findByText(GOV.PREVIEW_TITLE);
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "delegate:person:k1:abc");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_PORTAL_PINS)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText(PREVIEW.FIELD_CLAIMS));
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "nobody");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeInTheDocument();
+    expect(screen.queryByText(GOV.PREVIEW_PORTAL_PINS)).not.toBeInTheDocument();
   });
 
   it("a failed preview is the one honest cause of PREVIEW_RESULT_UNKNOWN", async () => {

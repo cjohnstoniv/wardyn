@@ -917,7 +917,10 @@ func (s *Server) internalAuth(next http.Handler) http.Handler {
 		// Claims first, then LIVENESS (refuseTerminalRun), then the relay binding on the run that read.
 		r = r.WithContext(contextWithClaims(r.Context(), claims))
 		run, ok := s.refuseTerminalRun(s.decisionGate(w, r, claims), r, claims)
-		if !ok || s.refuseRelayBinding(s.decisionGate(w, r, claims), r, claims, run) {
+		if !ok || s.refuseRelayBinding(s.decisionGate(w, r, claims), r, claims, run) || s.refuseUnverifiedPeer(s.decisionGate(w, r, claims), r, claims) {
+			return
+		}
+		if s.refusePriorEpochToken(w, r, claims) {
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(contextWithLiveRun(r.Context(), run)))
@@ -965,7 +968,7 @@ func (s *Server) internalAuthGroundtruth(next http.Handler) http.Handler {
 }
 
 func contextWithClaims(ctx context.Context, c *identity.Claims) context.Context {
-	return context.WithValue(audit.WithPolicyToken(ctx, c.RunID, c.JTI), claimsCtxKey{}, c) // rows it records carry the token's policy generation
+	return context.WithValue(audit.WithRunIdentity(audit.WithPolicyToken(ctx, c.RunID, c.JTI), c.Sub, c.Sponsor, c.SPIFFEID), claimsCtxKey{}, c) // rows it records carry the token's policy generation and run identity
 }
 
 // claimsFromContext returns the verified run claims placed by internalAuth.

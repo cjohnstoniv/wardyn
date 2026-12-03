@@ -8,9 +8,11 @@ Open **New run** (`/runs/new`) for three cards.
 
 | Card | What it does |
 |---|---|
-| **AI composer** | Marked **Coming soon**. It cannot be opened. |
+| **AI composer** (**Assisted**) | Describe the run, and the assistant drafts it with your own model credential. You accept each part and launch it yourself. **Start composing** stays off, with the reason beside it, until the assistant is ready for you. |
 | **Guided setup** (**Fastest**) | Opens step 1, Shape. Your organisation's defaults fill what you skip. |
 | **YAML / JSON** (**Advanced**) | Opens the [run document](#the-run-document) editor. |
+
+The AI composer shows you what will be sent before it starts, and it never saves or launches anything for you. [The assistant](ASSISTANT.md) says how an admin turns it on, what it sends, and what each audit row means.
 
 The other starting points sit outside the Start screen's cards.
 
@@ -56,9 +58,11 @@ Pick one of three shapes. The server records it as `shape` ([run documents](sdk.
 - **How should it run?** (Agent task only): **Interactive** or **Autonomous**.
   - Interactive means you work in the sandbox, and one harness can start with it.
   - Autonomous means an agent runs on its own, with no SSH or terminal. **When should it run?** offers **Run now**, plus **Schedule for later** when [scheduled runs](ENV.md#wardyn_scheduled_runs) are on.
+  - Under **Schedule for later**, **Repeat** makes it a [repeating schedule](operations/runner-pools.md#repeating-schedules): **Every day**, **Every weekday** or **Every week on** the first start's weekday, at a time in a zone. Review then says **Checked again at every start.**, and **Create schedule** makes it and opens **Schedules**.
 - **What should run?** (Application sandbox only): **Automation / script** or **Application / server**.
 - **Command** is required for an automation. It runs verbatim, and the run ends when it exits.
 - **Keep it running** (a background automation on a container) restarts the command on failure and checks a port: [Services](SERVICES.md#start-a-service).
+  - Its ports are optional, and only a port [callable from outside](UI-SANDBOXES.md#inbound-let-named-callers-reach-a-port) can be reached: a background run's page has no Open.
 - An **Application / server** takes a required **Start command** and one to eight **Ports**, each with a name, a port and a path. The run is interactive and keeps going until you end it or it reaches its lifetime limit.
   - Each port opens from the run page through the web app gateway. Only people who may enter the run can open it, unless the port is [callable from outside](UI-SANDBOXES.md#inbound-let-named-callers-reach-a-port). Review holds Launch when the gateway is off.
   - **Callable from outside the run** lets the callers under **Who can call it** (people, groups, service identities; **Add a caller**) reach that port through the gateway with no terminal open. It needs inbound access turned on for you.
@@ -152,10 +156,12 @@ The step reads the server's policy preview for the draft ([the `access` block](s
 | Organisation components | MCP servers and APIs your admin published, marked **From your organisation** |
 | **Add a secret** | One of your saved secrets as **Request header** (preferred), **Environment variable** or **File** |
 | **Allow a host** | One more host with no credential. Your organisation's ceiling still applies |
-| **Add an MCP server** | A remote server by HTTPS URL with an optional token. With [`WARDYN_MCP_LOCAL_SERVERS`](ENV.md#wardyn_mcp_local_servers) on, the dialog also offers **Runs in a sandbox**, a command that runs in this run's sandbox |
+| **Add an MCP server** | A remote server by HTTPS URL with an optional token. With [`WARDYN_MCP_OWN_SANDBOX`](ENV.md#wardyn_mcp_own_sandbox) and your organisation's Local MCP servers setting on, **Runs in a sandbox** adds a command that starts in a sandbox of its own |
 | **Custom component** | Hosts and a secret bundled for reuse. Disabled when your organisation does not let you define components |
 
 - Your admin can turn off environment-variable and file delivery (`resident_off`); use a request header then.
+- An MCP server's sandbox size is shown on the run page, but it is not counted against the host's capacity or the run limits.
+- After an MCP server's sandbox restarts, a host approved for This run is asked about again.
 - A repository whose token or key lane the run drops reads **Needs setup**, with "No credential is set up for this repository, so the run starts without one." (`repo_no_credential`) under it.
 - A background Claude Code run with no MCP server and no tool-approval hold still loads the repository's own `.mcp.json`. That traffic goes through the run's egress policy like any other.
 - Harnesses in one sandbox run as the same user, so each can read the others' MCP addresses. The rules that hold for a server are those of the least restricted harness that has it turned on.
@@ -171,6 +177,7 @@ Review shows what Wardyn will create and where each value came from. The **Prett
 - **Effective policy** shows "What the sandbox can actually do": barrier, network, credentials, files and tool handling. **Only what I changed** filters it.
   - A policy that grants Azure DevOps access adds one line that starts "Azure DevOps:" and names what it grants.
   - A background run whose policy holds pushes for review adds "Nobody is here to answer, so a push that would be held is refused instead."
+  - If that policy sets `push_rules.hold_unattended: hold`, the line reads "This run is unattended, so a push that would be held waits for an approver's answer until its hold time runs out." instead.
 - A chosen wall preset shows as its own line with **Change**, and **Effective policy** has a **Pushes** row. A preset that is no longer available holds Launch until you pick another or **Open**.
 - **YAML** and **JSON** show the draft as a read-only `kind: Run` document with **Copy**. **Edit YAML** (or **Edit JSON**) opens the editor.
 
@@ -201,7 +208,7 @@ The **Templates** screen lists saved starting points at `/templates` (User view)
 |---|---|---|
 | **Use** | Anyone who can read the row | Opens New run at Review, on the listed revision |
 | **Rename**, **Delete** | The owner of a personal template; an organisation admin for an organisation one; the group's template managers for a group one | `template_scope_forbidden`, `template_group_unverified` |
-| **Publish to organization** | An organisation admin, in the Admin view only | Copies the current revision to the organisation |
+| **Publish to organization** | An organisation admin, in the Admin view only | Copies the revision the row shows to the organisation. If the template was saved since, the server answers `template_revision_conflict` and publishes nothing |
 | **Save as template**, **Save as policy** (Review) | You, to **Only me** or a group you manage | Never the organisation from Review |
 
 - [`internal/types/template.go#TemplateAuthorize`](../internal/types/template.go) decides authority. A template you cannot read answers `template_not_found`, like a missing one.
@@ -240,7 +247,7 @@ The `wardyn template` commands are listed in [Run templates](sdk.md#run-template
 - A refusal shows the server's sentence, and what you typed stays.
 - A launch the run's Azure DevOps token refused adds a note. Either connect again with **Connect Azure DevOps**, after which the dialog checks once more, or read that your organisation restricts who can create personal access tokens.
 
-The Launched screen opens at `?launched=<run id>`. It refreshes every 4 seconds while the run is starting or waiting.
+The Launched screen opens at `?launched=<run id>`. While the run is starting or waiting, the screen updates as soon as the run changes, and also refreshes every 4 seconds.
 
 | Badge | Run state | Shows |
 |---|---|---|

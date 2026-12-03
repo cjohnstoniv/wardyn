@@ -27,6 +27,7 @@ var unitGovernanceDataKeys = []string{
 	"unit_id", "from_unit_id", "parent_id", "units", "subject_type", "subject", "priority", "home",
 	"unit_scope", "changed", "added", "removed", "duration", "expires_at", "expired_at", "change_id",
 	"withdrawn", "image", "grant_id",
+	"revision", "was_revision", "allowed_domains", "list_source", "list_revision",
 }
 
 // unitGovernanceSubject is the shape of a subject, or of a group name in added and removed: a person's

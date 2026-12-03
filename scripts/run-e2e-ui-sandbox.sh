@@ -25,6 +25,7 @@
 #     no wardyn_* cookie, no Authorization and no ?ticket reaches the app; a
 #     non-wardyn cookie does; the app's own Set-Cookie: wardyn_* is dropped on
 #     the way out while its ordinary cookie survives
+#   - the app gets X-Forwarded-Prefix from the gateway, never the client's
 #   - the exec baseline: one relayed socat exec is POOLED, not one per request
 #     (20 requests must not leave 20 execs), and the pool's idle reap actually
 #     ends them
@@ -62,6 +63,12 @@ source "${ROOT}/scripts/lib/runner-limits.sh"
 if [[ "${WARDYN_TEST_DOCKER:-}" != "1" ]]; then
   skip_lane "run-e2e-ui-sandbox: set WARDYN_TEST_DOCKER=1 to run the Docker-dependent UI-sandbox e2e (skipping)."
 fi
+# WARDYN_E2E_UISBX_BASE_IMAGE: an image named by digest that the background command run starts from, instead of the
+# local build (nightly.yml's released-agent-base-run passes the newest release's agent-base). Checked here, before
+# any docker call; unset, nothing below changes.
+if [[ -n "${WARDYN_E2E_UISBX_BASE_IMAGE:-}" && ! "${WARDYN_E2E_UISBX_BASE_IMAGE}" =~ ^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
+  die "WARDYN_E2E_UISBX_BASE_IMAGE must name an image by digest (<repo>@sha256:<64 hex>), got '${WARDYN_E2E_UISBX_BASE_IMAGE}'"
+fi
 wardyn_pick_docker_host
 
 command -v docker >/dev/null 2>&1 || die "docker not found"
@@ -88,8 +95,10 @@ REGISTRY_PORT=15011
 AGENT_IMAGE="wardynv06uisbx/agent-vscode:pinned"
 # The background command run has no harness, so it starts from the "base" image. Mapping base too keeps it on
 # the local image: unmapped, it falls back to the published agent-base tagged with the daemon's version, and a
-# release candidate's version has no such tag until it is cut.
-AGENT_IMAGES="$(jq -nc --arg img "${AGENT_IMAGE}" '{"claude-code":$img, base:$img}')"
+# release candidate's version has no such tag until it is cut. WARDYN_E2E_UISBX_BASE_IMAGE (checked above) maps it
+# to a pulled, digest-named image instead.
+BASE_IMAGE="${WARDYN_E2E_UISBX_BASE_IMAGE:-${AGENT_IMAGE}}"
+AGENT_IMAGES="$(jq -nc --arg img "${AGENT_IMAGE}" --arg base "${BASE_IMAGE}" '{"claude-code":$img, base:$base}')"
 # Same reason, for the two images the stack itself runs: reusing wardyn/*:local
 # meant this lane graded whatever another job on the daemon last built.
 # docker-compose.yaml takes these overrides and defaults to the :local names,
@@ -165,6 +174,10 @@ fi
 # old :pinned tag keeps this stack on the code-server image from the first run
 # that ever created it.
 docker tag wardyn/agent-vscode:local "${AGENT_IMAGE}" || die "could not tag ${AGENT_IMAGE}"
+if [[ -n "${WARDYN_E2E_UISBX_BASE_IMAGE:-}" ]]; then
+  docker image inspect "${BASE_IMAGE}" >/dev/null 2>&1 \
+    || die "${BASE_IMAGE} is not on this engine; pull it by digest first (this script never pulls it)"
+fi
 # One age key for the stack's whole life: the host-mode walk recreates wardynd, and with a fresh ephemeral key it
 # refuses to start over the secrets the path-mode walk sealed.
 AGE_KEY="$(docker run --rm --pull=never --entrypoint /wardynd "${WARDYND_IMAGE}" -gen-age-key | grep -E '^AGE-SECRET-KEY-' | head -1)"
@@ -401,6 +414,7 @@ ECHO_SESS="$(sed -n 's/.*[Ss]et-[Cc]ookie: *wardyn_ui_sess=\([^;]*\).*/\1/p' "${
 code=$(curl -sS -m 60 -o "${TMPDIR}/echo.txt" -D "${TMPDIR}/echo.h" -w '%{http_code}' \
   -H "Cookie: wardyn_ui_sess=${ECHO_SESS}; wardyn_admin_token=MUST-NOT-LEAK; app_cookie=keepme" \
   -H "Authorization: Bearer MUST-NOT-LEAK" \
+  -H "X-Forwarded-Prefix: /MUST-NOT-LEAK" \
   "${UIBASE}/r/${RUN_ID}/echo/probe?ticket=MUST-NOT-LEAK&keep=yes")
 if [[ "${code}" == "200" ]] && grep -q "ECHO-END" "${TMPDIR}/echo.txt"; then
   if ! grep -qi "MUST-NOT-LEAK" "${TMPDIR}/echo.txt" \
@@ -411,6 +425,11 @@ if [[ "${code}" == "200" ]] && grep -q "ECHO-END" "${TMPDIR}/echo.txt"; then
   else
     fail "inbound strip: the app saw something it must not:
 $(cat "${TMPDIR}/echo.txt")"
+  fi
+  if grep -qix "x-forwarded-prefix: /r/${RUN_ID}/echo" "${TMPDIR}/echo.txt"; then
+    pass "prefix: the app got X-Forwarded-Prefix /r/<run>/echo from the gateway, and not the client's value"
+  else
+    fail "prefix: X-Forwarded-Prefix at the app: $(grep -i 'x-forwarded-prefix' "${TMPDIR}/echo.txt" | tr '\n' '|')"
   fi
   if ! grep -qi "set-cookie:.*wardyn_" "${TMPDIR}/echo.h" && grep -qi "set-cookie:.*app_ok=1" "${TMPDIR}/echo.h"; then
     pass "outbound strip: the app's Set-Cookie: wardyn_ui_sess was dropped, its ordinary cookie kept"
@@ -585,6 +604,15 @@ RUN_HM_ID="$(launch_json "$(jq -nc --argjson port "${ECHO_PORT}" --argjson edito
                {name:"api", port:$port, path:"/", inbound:true, callers:["user:e2e-caller"]}]}}')")" \
   || die "could not launch the interactive run with the editor"
 pass "host mode: background run ${RUN_BG_ID} (inbound api) and interactive run ${RUN_HM_ID} (vscode + inbound api) are RUNNING"
+if [[ -n "${WARDYN_E2E_UISBX_BASE_IMAGE:-}" ]]; then
+  want_img="$(docker image inspect --format '{{.Id}}' "${BASE_IMAGE}" 2>/dev/null || true)"
+  got_img="$(docker inspect --format '{{.Image}}' "wardyn-agent-${RUN_BG_ID}" 2>/dev/null || true)"
+  if [[ -n "${want_img}" && "${got_img}" == "${want_img}" ]]; then
+    pass "background run ${RUN_BG_ID} runs ${BASE_IMAGE} (image ${want_img})"
+  else
+    fail "background run ${RUN_BG_ID} runs image '${got_img}', want ${BASE_IMAGE} (${want_img:-not on this engine})"
+  fi
+fi
 
 # ── host-mode request helpers ───────────────────────────────────────────────
 uihost() { printf 'run-%s.localhost:%s' "$1" "${UI_PORT}"; }
@@ -634,7 +662,7 @@ refill() { sleep 2; }
 code="000"
 for _ in $(seq 1 12); do
   code=$(hreq "${RUN_BG_ID}" "${TMPDIR}/tok" -H "Authorization: Bearer ${CALLER_INBOUND}" \
-    -H "X-Wardyn-Caller: spoofed-admin" -H "X-Wardyn-Admin: yes" "$(iurl "${RUN_BG_ID}" api "probe?secret=querysecret")")
+    -H "X-Wardyn-Caller: spoofed-admin" -H "X-Wardyn-Admin: yes" -H "X-Forwarded-Prefix: /spoofed-prefix" "$(iurl "${RUN_BG_ID}" api "probe?secret=querysecret")")
   [[ "${code}" == "200" ]] && grep -q "ECHO-END" "${TMPDIR}/tok.body" && break
   sleep 5
 done
@@ -650,11 +678,16 @@ if [[ "$(grep -ic '^x-wardyn-caller:' "${TMPDIR}/tok.body")" == "1" ]] \
 else
   fail "token path: caller headers at the app: $(grep -i 'x-wardyn' "${TMPDIR}/tok.body" | tr '\n' '|')"
 fi
-if ! grep -qiE 'spoofed-admin|x-wardyn-admin|^authorization:' "${TMPDIR}/tok.body" && ! grep -q "${CALLER_INBOUND}" "${TMPDIR}/tok.body"; then
-  pass "token path: a client-sent X-Wardyn-* header and the bearer did not reach the app"
+if ! grep -qiE 'spoofed-admin|spoofed-prefix|x-wardyn-admin|^authorization:' "${TMPDIR}/tok.body" && ! grep -q "${CALLER_INBOUND}" "${TMPDIR}/tok.body"; then
+  pass "token path: a client-sent X-Wardyn-* header, a spoofed X-Forwarded-Prefix and the bearer did not reach the app"
 else
   fail "token path: the app saw something it must not:
 $(cat "${TMPDIR}/tok.body")"
+fi
+if grep -qix "x-forwarded-prefix: /r/${RUN_BG_ID}/api" "${TMPDIR}/tok.body"; then
+  pass "token path: X-Forwarded-Prefix reached the app, set by the gateway (host mode)"
+else
+  fail "token path: X-Forwarded-Prefix at the app: $(grep -i 'x-forwarded-prefix' "${TMPDIR}/tok.body" | tr '\n' '|')"
 fi
 
 refill

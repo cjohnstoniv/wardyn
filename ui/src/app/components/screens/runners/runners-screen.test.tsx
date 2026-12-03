@@ -332,12 +332,14 @@ describe("Admin -> Runners list", () => {
     expect(screen.queryByRole("heading", { name: "Add this computer" })).toBeNull();
   });
 
-  it("a failed read shows its own title and a Retry that reads again", async () => {
+  it("a failed read shows its own title in the shared error card and a Retry that reads again", async () => {
     listMock.mockRejectedValueOnce(new HttpError(500, "boom"));
     const user = userEvent.setup();
     renderScreen();
     expect(await screen.findByText("Couldn't load runners")).toBeInTheDocument();
     expect(screen.getByText(/Runners already claimed keep running their owners' runs under your policy/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: RUNNERS.FETCH_FAILED_TITLE, level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" }).querySelector(".lucide-rotate-cw")).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "laptop-7" })).toBeInTheDocument();
   });
@@ -702,7 +704,7 @@ describe("Admin -> Runners remote-hosted runner", () => {
     await user.click(box);
     await waitFor(() => expect(setPeopleMock).toHaveBeenCalledWith("shared-docker", { revision: 3, people_pools: "everyone" }));
     await user.click(box);
-    expect(await within(drawer).findByText("Held for a second person.")).toBeInTheDocument();
+    expect(await within(drawer).findByText("Held for approval.")).toBeInTheDocument();
     unmount();
     renderScreen({ operator: false });
     await user.click(await screen.findByRole("button", { name: "shared-docker" }));

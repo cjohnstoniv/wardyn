@@ -56,8 +56,16 @@ literal_dates() {
 }
 
 declare -A ALLOWLIST=(
+  ["internal/api/runner_inventory_peer_test.go"]=1 # injected clock only: srv.cfg.Now answers this instant and the check times are set from it, never compared to the wall clock
+  ["ui/src/app/components/screens/run-detail/policy-tab.runner-walls.test.tsx"]=2 # passthrough only: the run row's created_at and updated_at, never compared to the clock
+  ["ui/src/app/components/screens/walls/scrub.test.tsx"]=1 # label only: a beat's t keys its column and shows as the paused time (scrub.tsx), never compared to the clock
+  ["ui/src/app/components/screens/walls/canvas/citadel-build.test.ts"]=2 # ordering and label only: created_at orders the runs (org-model.ts) and as_of keys the snapshot, never compared to the clock
+  ["ui/src/app/components/screens/walls/citadel-hud.test.tsx"]=2 # ordering and label only: created_at orders the runs (org-model.ts) and as_of keys the snapshot, never compared to the clock
+  ["ui/src/app/components/screens/walls/canvas/scale-build.test.ts"]=1 # passthrough only: a beat's t, carried into the scene, never compared to the clock
   ["internal/api/uigateway_record_test.go"]=1 # injected clock only: srv.cfg.Now starts here and steps a second per call, never compared to the wall clock
   ["internal/recording/rfb_test.go"]=4 # injected clock only: the recorder's clock starts here and the test advances it, never compared to the wall clock
+  ["internal/api/drive_place_fence_test.go"]=6 # injected clock and passthrough only: gaClock and f.now are the fence's own clock, and BackendStart is a backend row's start echoed back, never compared to the wall clock
+  ["internal/egress/proxy/git_broker_policy_window_test.go"]=1 # passthrough only: the minted token's expires_at in a canned broker answer, never compared to the clock
   ["cmd/wardyn-runnerd/proxy_image_wait_test.go"]=1 # passthrough only: status.json's next-try time, echoed in the stage detail, never compared to the clock
   ["internal/auditreceipt/statement_test.go"]=3 # passthrough only: a checkpoint statement's signed_at, compared as bytes, never compared to the clock
   ["internal/auditreceipt/verify_test.go"]=2 # passthrough only: checkpoint statements' signed_at, signed or parsed as given, never compared to the clock
@@ -70,6 +78,22 @@ declare -A ALLOWLIST=(
   ["cmd/wardyn-runnerd/doctor_folders_unix_test.go"]=2 # passthrough only: the base manifest's created time copied into the edit record, never compared to the clock
   ["internal/api/runner_retirement_pg_test.go"]=4 # passthrough only: computer folder records' seed and back times, stored as given, never compared to the clock
   ["internal/store/store_runner_retirement_pg_test.go"]=6 # passthrough only: computer folder records' seed, back and given-up times, stored as given; the keep reads given_up_at's JSON type only, never compares it to the clock
+  ["cmd/wardyn/run_forward_reconnect_test.go"]=1 # injected instants only: base anchors the deadlines judgeForwardReport is given, never compared to the wall clock
+  ["internal/api/guest_sensor_test.go"]=7 # passthrough only: the silence report's since, echoed into the audit row and checked for presence, never compared to the clock
+  ["internal/api/run_usage_test.go"]=2 # passthrough only: a usage sample's sampled_at, stored and echoed back as given, never compared to the clock
+  ["internal/audit/sinks/otlp_trace_call_test.go"]=1 # injected instants only: the call's start, from which every span time is offset, never compared to the wall clock
+  ["internal/audit/sinks/otlp_trace_fixes_test.go"]=11 # passthrough only: call row start and end times converted to span nanos (including out-of-range ones), never compared to the clock
+  ["internal/audit/sinks/redact_test.go"]=2 # passthrough only: an event's time and the same time in the golden JSON, never compared to the clock
+  ["internal/egress/activity_test.go"]=1 # injected instants only: the activity clock's start, never compared to the wall clock
+  ["internal/egress/call_end_test.go"]=2 # injected instants only: callNow is the call's own clock and started_at is its offset echo, never compared to the wall clock
+  ["internal/egress/call_span_test.go"]=1 # injected instants only: the span's start, from which the test steps, never compared to the wall clock
+  ["internal/egress/proxy/guest_sensor_test.go"]=2 # injected clock and passthrough only: guestClock starts here, and a canned audit row's time is parsed as given, never compared to the wall clock
+  ["internal/egress/proxy/trace_core_test.go"]=2 # passthrough only: a request's Time and the same time in the golden JSON, never compared to the clock
+  ["internal/identity/recovery_seal_test.go"]=1 # passthrough only: an opaque sealed answer's expires_at, compared as bytes after opening, never compared to the clock
+  ["internal/runner/offline/contain_durable_test.go"]=1 # passthrough only: a containment request file's requested_at, never compared to the clock
+  ["ui/src/app/components/screens/new-run-flow/launch/name-run-dialog-schedule.test.tsx"]=1 # passthrough only: a created schedule's next_at in a mocked answer, never compared to the clock
+  ["ui/src/app/lib/api/run-schedules.test.ts"]=5 # ordering only: rows' next_at sorted against each other, never compared to the clock
+  ["ui/src/app/lib/api/service-identities.test.ts"]=2 # passthrough only: revoked_at on filler rows in a paged list, never compared to the clock
   ["ui/src/app/components/screens/approvals-mcp-call.test.tsx"]=2 # passthrough only: a wire row's requested_at and decided_at, decoded as given, never compared to the clock
   ["internal/auditsign/keyring_test.go"]=8 # injected clock only: the keyring's key times start at t0 and the refused documents' created_at and replaced_at are parsed as given, never compared to the wall clock
   ["internal/modelusage/usage_test.go"]=1 # passthrough only: the created_at of a documented Ollama response, which the parser ignores
@@ -101,7 +125,8 @@ declare -A ALLOWLIST=(
   # table renders in the packet's own wording ("3 Oct 2026", "Oct 2026"), asserted as literal
   # strings so the canon wording is pinned. Nothing compares them against the clock. +2: the
   # Not-started row's bounds; its state comes from the fixture, not the date.
-  ["ui/src/app/components/screens/audit-retention.test.tsx"]=15
+  ["ui/src/app/components/screens/audit-retention.test.tsx"]=18 # +3: three ISO literals in the drop-dialog tests (the mid-day cutover and its partition bound, and the midnight cutover); display data, never compared to the clock
+  ["ui/e2e/audit-retention.spec.ts"]=1 # the mid-day cutoff the drop question must print exactly; display data, never compared to the clock
   ["ui/src/app/components/screens/runners/remote-runner-drawer.test.tsx"]=2 # passthrough only: the runner fixture's created_at and updated_at, never compared to the clock
   ["internal/api/access_test.go"]=1
   ["internal/api/ado_entra_test.go"]=1
@@ -180,6 +205,12 @@ declare -A ALLOWLIST=(
   # Invitations and service identities: a fixed instant that is wire passthrough (CLI table rows, the account
   # lists) or the frozen clock the token dialog and the copy formatters are tested against; nothing reads the real clock.
   ["cmd/wardyn/service_identity_test.go"]=1
+  # The pinned kill receipt: a fixed id and time carried into the event unchanged and compared for equality only;
+  # nothing reads the real clock.
+  ["internal/api/portal_kill_guard_test.go"]=2
+  # The drive delete fence backfill: a created_at in the year 2100 stands for a database clock set back, so the
+  # backfill must mark the row whatever its stored time says; the migration reads no clock against it.
+  ["internal/db/drive_delete_fence_migration_pg_test.go"]=2
   ["ui/src/app/components/screens/settings/token-dialog.test.tsx"]=1
   ["ui/src/app/components/screens/settings/your-account-screen.test.tsx"]=2
   ["ui/src/app/components/wardyn/copy/service-tokens.test.ts"]=4
@@ -228,7 +259,12 @@ declare -A ALLOWLIST=(
   ["ui/e2e/team-drives.spec.ts"]=1
   ["ui/src/app/components/screens/new-run-flow/draft/draft-reducer.test.ts"]=1
   ["ui/src/app/components/screens/new-run-flow/draft/intent-to-wire.test.ts"]=2
-  ["ui/src/app/components/screens/new-run-flow/draft/launch-start.test.ts"]=4
+  # Repeating schedules: next-slot and first-start math on an injected clock (NOW, or the now each helper is given),
+  # and next_at/due_at/paused.at values the screens only format in a zone; nothing reads the wall clock.
+  ["ui/src/app/components/screens/new-run-flow/draft/launch-start.test.ts"]=16 # injected clock only: every call passes NOW or a fixed now, so past/far/first-start never read the wall clock
+  ["ui/src/app/components/screens/new-run-flow/launch/review-with-launch-schedule.test.tsx"]=1 # passthrough only: the created schedule's next_at in the stubbed reply, never rendered or compared to the clock
+  ["ui/src/app/components/screens/schedules.test.tsx"]=6 # display only: next_at, due_at and paused.at formatted in the schedule's zone, never compared to the clock
+  ["internal/api/run_schedule_repeat_test.go"]=14 # injected clock only: nextOccurrence and firstSlot take the instant as an argument; the start_at one is a body refused for carrying the field, never parsed
   ["ui/src/app/components/screens/new-run-flow/launch/refusal-text.test.ts"]=2
   ["ui/src/app/components/screens/new-run-flow/steps/run/run-step.test.tsx"]=1
   ["ui/src/app/components/screens/run-detail-summary-header.test.tsx"]=1
@@ -247,6 +283,10 @@ declare -A ALLOWLIST=(
   ["internal/store/auditchain_range_pg_test.go"]=1
   ["ui/e2e/desktop-replay.spec.ts"]=1
   ["ui/src/app/lib/desktop-replay-timeline.test.ts"]=1
+  # 0.11 WATERMARK: the same recorded desktop started_at and audit row time, passthrough to the replay and its
+  # watermark; neither is compared to the wall clock.
+  ["ui/e2e/desktop-watermark.spec.ts"]=1
+  ["ui/src/app/components/screens/run-detail/desktop-replay-watermark.test.tsx"]=2
   # A macOS base's created_at and edited_at: the age and edit tests pass a fixed instant in as the clock (statusNow,
   # Now, macOSBaseLimit.Now) and compare only to it; the runnerwire tests only encode and decode them.
   ["cmd/wardyn-runnerd/macos_vm_age_test.go"]=9
@@ -263,6 +303,10 @@ declare -A ALLOWLIST=(
   # compares the printed date and time to those literals; the conformance self-test passes a fixed now in as the clock.
   ["cmd/wardyn-runnerd/macos_vm_machines_test.go"]=5
   ["test/conformance/macvm/kept_test.go"]=1
+  ["pkg/client/governance_review_test.go"]=10 # passthrough only: approval, impact and live-run times decoded as given, never compared to the clock
+  ["cmd/wardyn/governance_review_test.go"]=10 # passthrough only: proposal, expiry and approval times decoded and printed as given, never compared to the clock
+  ["internal/api/run_clone_status_test.go"]=1 # the fixture's injected clock: the server reads it through cfg.Now, never the wall clock
+  ["internal/api/run_policy_as_value_test.go"]=1 # passthrough only: the epoch audit row times are offset from, shown as given
 )
 
 fail=0

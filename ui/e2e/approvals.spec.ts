@@ -81,8 +81,8 @@ function seedPending(opts: {
   const runId = opts.runId ?? anyRunId();
   const scopeJson = JSON.stringify(opts.scope).replace(/'/g, "''");
   sql(
-    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-     VALUES ('${id}', '${runId}', '${opts.kind}', '${scopeJson}'::jsonb, 'PENDING', now())`,
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+     VALUES ('${id}', '${runId}', '${opts.kind}', '${scopeJson}'::jsonb, 'PENDING', now(), 1)`,
   );
   return id;
 }
@@ -123,11 +123,11 @@ async function gotoApprovals(page: Page): Promise<void> {
 function seedReadOnlyFixtures(): void {
   const runId = anyRunId();
   const rows = [
-    `('a0000000-0000-0000-0000-000000000001','${runId}','credential','{"audience":"github.com","scopes":["repo:read"],"ttl":"15m"}'::jsonb,'PENDING',now(),NULL,'','','',''),`,
-    `('a0000000-0000-0000-0000-000000000002','${runId}','egress_domain','{"domain":"ro-pending.example.com","port":443}'::jsonb,'PENDING',now(),NULL,'','','',''),`,
-    `('a0000000-0000-0000-0000-000000000003','${runId}','credential','{"audience":"ro-approved.example"}'::jsonb,'APPROVED',now()-interval '1 hour',now()-interval '50 min','admin@wardyn','jti-ro-approved','Verified scope is minimal','run'),`,
-    `('a0000000-0000-0000-0000-000000000004','${runId}','egress_domain','{"domain":"ro-denied.example.org"}'::jsonb,'DENIED',now()-interval '2 hour',now()-interval '110 min','admin@wardyn','','Domain not on allowlist','run'),`,
-    `('a0000000-0000-0000-0000-000000000005','${runId}','tool_call','{"tool":"ro-expired.exec"}'::jsonb,'EXPIRED',now()-interval '3 hour',now()-interval '2 hour','','','','')`,
+    `('a0000000-0000-0000-0000-000000000001','${runId}','credential','{"audience":"github.com","scopes":["repo:read"],"ttl":"15m"}'::jsonb,'PENDING',now(),NULL,'','','','', 1),`,
+    `('a0000000-0000-0000-0000-000000000002','${runId}','egress_domain','{"domain":"ro-pending.example.com","port":443}'::jsonb,'PENDING',now(),NULL,'','','','', 1),`,
+    `('a0000000-0000-0000-0000-000000000003','${runId}','credential','{"audience":"ro-approved.example"}'::jsonb,'APPROVED',now()-interval '1 hour',now()-interval '50 min','admin@wardyn','jti-ro-approved','Verified scope is minimal','run', 1),`,
+    `('a0000000-0000-0000-0000-000000000004','${runId}','egress_domain','{"domain":"ro-denied.example.org"}'::jsonb,'DENIED',now()-interval '2 hour',now()-interval '110 min','admin@wardyn','','Domain not on allowlist','run', 1),`,
+    `('a0000000-0000-0000-0000-000000000005','${runId}','tool_call','{"tool":"ro-expired.exec"}'::jsonb,'EXPIRED',now()-interval '3 hour',now()-interval '2 hour','','','','', 1)`,
   ].join("\n");
   sql(
     // decision_scope (migration 0039) MUST be listed explicitly: an omitted
@@ -140,7 +140,7 @@ function seedReadOnlyFixtures(): void {
     // means the badge never shows it (approvalScopeBadge is egress_domain-only
     // by design). Row 5 (EXPIRED) stays '' on purpose, matching ExpireStale's
     // own deliberate zero-scope write — an expiry is a sweep nobody decided.
-    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope)
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope, policy_generation)
      VALUES ${rows}
      ON CONFLICT (id) DO NOTHING`,
   );
@@ -679,13 +679,13 @@ test.describe("the egress widget's held chip and the Approvals tab badge count L
     // requested_scope.mode/timing (the egress_domain wait_for_review arm).
     const heldId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b3-held.exec"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b3-held.exec"}'::jsonb,'PENDING',now(), 1)`,
     );
     const decidedId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope)
-       VALUES ('${decidedId}','${runId}','credential','{"audience":"b3-decided.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-b3','ok','run')`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope, policy_generation)
+       VALUES ('${decidedId}','${runId}','credential','{"audience":"b3-decided.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-b3','ok','run', 1)`,
     );
 
     try {
@@ -724,8 +724,8 @@ test.describe("killing a run cancels its still-PENDING approvals", () => {
     const runId = runningRunId();
     const heldId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b4-kill.exec"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b4-kill.exec"}'::jsonb,'PENDING',now(), 1)`,
     );
 
     try {
@@ -780,8 +780,8 @@ test.describe("T-68 — a seeded PENDING credential_reauth row on /approvals", (
     // so the door renders for this viewer without a second, per_user fixture.
     const reauthId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${reauthId}','${runId}','credential_reauth','{"credential_source":"shared"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${reauthId}','${runId}','credential_reauth','{"credential_source":"shared"}'::jsonb,'PENDING',now(), 0)`,
     );
 
     try {
@@ -908,6 +908,39 @@ test.describe("F-12 — LiveApprovals row gate mirrors canDecideApproval, not a 
     }
   });
 
+  test("a walls refusal keeps the row's Approve off past the next read, and Deny stays on", async ({ page }) => {
+    clearPending();
+    const runId = await memberRunningRun(page);
+    const marker = uniqueMarker("walls-strip");
+    const id = seedPending({ kind: "egress_domain", runId, scope: { host: marker, port: 443 } });
+    // The e2e install has no runner walls, so the refusal is stubbed and no read of the list marks the row.
+    await page.route(`**/api/v1/approvals/${id}/approve`, (route) =>
+      route.fulfill({
+        status: 403,
+        json: { error: `The walls of the runner this run is on block ${marker}, so no approval can admit it.`, reason: "runner_walls_host" },
+      }),
+    );
+    try {
+      await page.goto(`/runs/${runId}`);
+      const row = page.getByTestId("live-approval-row").filter({ hasText: markerRe(marker) });
+      await expect(row.getByRole("button", { name: "Approve" })).toBeEnabled();
+
+      await row.getByRole("button", { name: "Approve" }).click();
+      await expect(row.getByRole("button", { name: "Approve" })).toBeDisabled();
+      await expect(row.getByRole("button", { name: "Deny" })).toBeEnabled();
+      // Two list reads, so at least one started after the refusal.
+      for (let i = 0; i < 2; i++) await page.waitForResponse((r) => r.url().includes("/api/v1/approvals?") && r.request().method() === "GET");
+      await expect(row.getByRole("button", { name: "Approve" })).toBeDisabled();
+      // A tab switch unmounts the strip. The run page still holds the refusal, for its Approvals tab and for the strip.
+      await page.getByRole("tab", { name: /^Approvals/ }).click();
+      await expect(page.getByRole("region", { name: APPROVALS_TAB.WAITING }).getByRole("button", { name: "Approve" })).toBeDisabled();
+      await page.getByRole("tab", { name: /^Overview/ }).click();
+      await expect(row.getByRole("button", { name: "Approve" })).toBeDisabled();
+    } finally {
+      deleteApproval(id);
+    }
+  });
+
   // #3438: the Approvals page card and the run's Approvals tab close on the same refusal the strip does.
   async function refuseFromDialog(page: Page, scope: ReturnType<Page["locator"]>, marker: string, id: string): Promise<void> {
     await page.route(`**/api/v1/approvals/${id}/approve`, (route) =>
@@ -952,6 +985,32 @@ test.describe("F-12 — LiveApprovals row gate mirrors canDecideApproval, not a 
       await page.goto(`/runs/${runId}`);
       await page.getByRole("tab", { name: /^Approvals/ }).click();
       await refuseFromDialog(page, page.getByRole("region", { name: APPROVALS_TAB.WAITING }), marker, id);
+    } finally {
+      deleteApproval(id);
+    }
+  });
+
+  test("a boundary refusal turns the Approvals page card's Approve off, and Deny stays on", async ({ page }) => {
+    clearPending();
+    const runId = await memberRunningRun(page);
+    const marker = uniqueMarker("walls-card");
+    const id = seedPending({ kind: "egress_domain", runId, scope: { host: marker, port: 443 } });
+    // The e2e install has no boundary that denies a host, so the refusal is stubbed.
+    await page.route(`**/api/v1/approvals/${id}/approve`, (route) =>
+      route.fulfill({ status: 403, json: { error: `The Wardyn boundary does not allow ${marker}.`, reason: "boundary_host" } }),
+    );
+    try {
+      await page.goto("/approvals");
+      await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+      const card = page.locator("div.rounded-xl").filter({ hasText: markerRe(marker) }).filter({ has: page.getByRole("button", { name: "Approve" }) }).last();
+      await expect(card.getByRole("button", { name: "Approve" })).toBeEnabled();
+      await card.getByRole("button", { name: "Approve" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "Approve" })).toBeDisabled();
+      await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
     } finally {
       deleteApproval(id);
     }
@@ -1106,8 +1165,8 @@ test.describe("the run page: Waiting on you, History and the Overview bar", () =
     const pendingId = seedPending({ kind: "credential", runId, scope: MINT_SCOPE });
     const decidedId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope)
-       VALUES ('${decidedId}','${runId}','credential','{"audience":"history.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-hist','ok','run')`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope, policy_generation)
+       VALUES ('${decidedId}','${runId}','credential','{"audience":"history.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-hist','ok','run', 1)`,
     );
     try {
       await gotoConsole(page);

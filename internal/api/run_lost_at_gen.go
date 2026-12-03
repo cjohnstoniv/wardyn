@@ -37,12 +37,21 @@ func (s *Server) generationStopperFor(run types.AgentRun) (runner.ProxyGeneratio
 // revive (runner.ErrProxyGenerationNewer is not a failure: that revive owns the run now). gen 0, a VM, or a
 // runner that is not connected with ProxyFence stops the plain way.
 func (s *Server) stopLostSandboxAt(ctx context.Context, run types.AgentRun, gen int) error {
+	_, err := s.stopLostSandboxAtSuperseded(ctx, run, gen)
+	return err
+}
+
+// stopLostSandboxAtSuperseded is stopLostSandboxAt that also says whether its nil was a newer revive's proxy
+// left running (superseded) rather than a stop that happened: a superseded nil confirms no cut.
+func (s *Server) stopLostSandboxAtSuperseded(ctx context.Context, run types.AgentRun, gen int) (superseded bool, err error) {
 	if gen <= 0 {
-		return s.stopLostSandbox(ctx, run)
+		s.lostCuts.Store(run.ID, gen)
+		return false, s.stopLostSandbox(ctx, run)
 	}
 	gs, ok := s.generationStopperFor(run)
 	if !ok {
-		return s.stopLostSandbox(ctx, run)
+		s.lostCuts.Store(run.ID, gen)
+		return false, s.stopLostSandbox(ctx, run)
 	}
 	newer := func(err error) bool {
 		if !errors.Is(err, runner.ErrProxyGenerationNewer) {
@@ -57,28 +66,32 @@ func (s *Server) stopLostSandboxAt(ctx context.Context, run types.AgentRun, gen 
 	if end != lostEndPast {
 		_, canCut := s.cfg.Runner.(runner.ProxyStopper)
 		if !canCut && end == lostEndOpen {
-			return runner.ErrEndUnsupported
+			return false, runner.ErrEndUnsupported
 		}
-		if canCut {
-			cutErr = gs.StopProxyAt(ctx, run.SandboxRef, gen)
+		if lp, lost := s.cfg.Runner.(runner.LostProxyStopper); canCut && lost {
+			cutErr = runner.CutLostEgressAt(ctx, lp, run.SandboxRef, gen)
+		} else if canCut {
+			cutErr = runner.CutEgressAt(ctx, gs, run.SandboxRef, gen)
 		}
 		if newer(cutErr) {
-			return nil // a newer revive owns the run: no end call, no stop mark
+			return true, nil // a newer revive owns the run: no end call, no stop mark
 		}
+		s.lostCuts.Store(run.ID, gen)
 		switch end {
 		case lostEndOpen:
-			return cutErr
+			return false, cutErr
 		case lostEndReadFailed:
 			if canCut && !errors.Is(cutErr, runner.ErrEndUnsupported) {
-				return lostReadFailure(readErr, cutErr)
+				return false, lostReadFailure(readErr, cutErr)
 			}
 			// No cut can happen: the agent is ended as well, as with no reader.
 		}
 	}
-	_, err := runner.SplitAWSCacheWipe(gs.EndSandboxAt(ctx, run.SandboxRef, gen))
+	_, err = runner.SplitAWSCacheWipe(runner.EndSandboxCutAt(ctx, gs, run.SandboxRef, gen))
 	if newer(err) {
-		return nil
+		return true, nil
 	}
+	s.lostCuts.Store(run.ID, gen)
 	if leaser, ok := s.cfg.Store.(store.RunLeaser); ok && err == nil && run.LostReason == types.LostOutage && run.LostAt != nil {
 		// A failed write only leaves the run counted; the lease sweep re-asserts this stop every pass.
 		if merr := leaser.MarkRunAgentStopped(ctx, run.ID, *run.LostAt); merr != nil {
@@ -87,12 +100,12 @@ func (s *Server) stopLostSandboxAt(ctx context.Context, run types.AgentRun, gen 
 		}
 	}
 	if readErr != nil && errors.Is(err, runner.ErrEndUnsupported) {
-		return fmt.Errorf("%w (its end could not be read: %v)", err, readErr) // neither stop can happen: torn down
+		return false, fmt.Errorf("%w (its end could not be read: %v)", err, readErr) // neither stop can happen: torn down
 	}
 	if errors.Is(err, runner.ErrEndUnsupported) && cutErr != nil {
-		return cutErr // the cut failed too: containment unresolved, retried by the lease sweep
+		return false, cutErr // the cut failed too: containment unresolved, retried by the lease sweep
 	}
-	return err
+	return false, err
 }
 
 // replaceProxyHashedAt is h.ReplaceProxyHashed that names the start's generation when h honours it.

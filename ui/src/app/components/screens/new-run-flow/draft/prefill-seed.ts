@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The two router-state doors into New Run: the Runs composer and the clone
-// fallback for a run with no launch intent. Both arrive as the older wizard's
-// `{ prefill }` state, read structurally here.
+// The router-state doors into New Run: the Runs composer, the clone fallback
+// for a run with no launch intent, and the assistant's draft. Each arrives as the
+// older wizard's `{ prefill }` state, read structurally here, and each door picks
+// the named fields it takes; router state is never used whole as an intent.
 
 import type { ConfinementClass } from "../../../../lib/types/runs";
 import type { NewRunOrigin, RunIntent } from "./run-intent";
@@ -24,7 +25,15 @@ export interface PrefillState {
   workspaces?: { workspaceId: string }[];
 }
 export interface RouterPrefill {
-  prefill?: { source?: string; inlinePolicy?: boolean; state?: PrefillState };
+  prefill?: {
+    source?: string;
+    inlinePolicy?: boolean;
+    state?: PrefillState;
+    /** The assistant's draft; only its `inline_policy` is taken. */
+    document?: Pick<RunIntent, "inline_policy">;
+    /** The assistant session the draft came from; the launch names it so the run is marked as drafted with it. */
+    assistantSession?: string;
+  };
 }
 
 const workspacesOf = (s: PrefillState): Pick<RunIntent, "workspaces"> => {
@@ -73,10 +82,27 @@ function cloneIntent(s: PrefillState): RunIntent {
   return { ...common, shape: "agent_task", experience: "interactive", ...(s.agent ? { startup: { kind: "harness", tool: s.agent, ...prompt } } : {}) };
 }
 
+/** The assistant's inline policy, when the router state carries a usable one; the steps choose everything else. */
+function assistantPolicy(document: unknown): RunIntent["inline_policy"] | undefined {
+  const policy = (document as { inline_policy?: unknown } | null)?.inline_policy;
+  return policy && typeof policy === "object" && !Array.isArray(policy) ? (policy as RunIntent["inline_policy"]) : undefined;
+}
+
+/** A session id with nothing in it is no session. */
+const assistantOrigin = (session: unknown): NewRunOrigin => {
+  const id = typeof session === "string" ? session.trim() : "";
+  return id ? { kind: "assistant", assistantSession: id } : { kind: "assistant" };
+};
+
 /** The seed a router-state prefill makes, or undefined when the state holds none. */
 export function prefillSeed(state: unknown): { origin: NewRunOrigin; intent: RunIntent } | undefined {
   const prefill = (state as RouterPrefill | null)?.prefill;
   if (!prefill) return undefined;
+  if (prefill.source === "assistant" || prefill.document) {
+    // The assistant's door takes its inline policy and nothing else; with none it seeds nothing, never another door's fields.
+    const inline_policy = assistantPolicy(prefill.document);
+    return inline_policy ? { origin: assistantOrigin(prefill.assistantSession), intent: { inline_policy } } : undefined;
+  }
   const s = prefill.state ?? {};
   return prefill.source === "composer"
     ? { origin: { kind: "composer" }, intent: composerIntent(s) }

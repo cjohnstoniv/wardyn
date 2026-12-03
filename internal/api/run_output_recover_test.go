@@ -109,20 +109,25 @@ func recoveryFixture(t *testing.T, rr *recoveringRunner) (*outputFixture, *raceB
 }
 
 // gapReason is the audited reason of a run's capture-gap row.
+// gapReason waits for the capture-gap audit row: the finalize writes it after the output row, and an adopted
+// run's finalize runs on the reconcile watch's own goroutine, which WaitBackground does not track.
 func (f *outputFixture) gapReason(t *testing.T) string {
 	t.Helper()
-	for _, ev := range f.audit.eventsFor(f.run.ID, "run.output.finalize") {
-		var d map[string]any
-		if err := json.Unmarshal(ev.Data, &d); err != nil {
-			t.Fatal(err)
+	var reason string
+	waitFor(t, "a capture-gap audit row", func() bool {
+		for _, ev := range f.audit.eventsFor(f.run.ID, "run.output.finalize") {
+			var d map[string]any
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if d["capture_gap"] == true {
+				reason, _ = d["reason"].(string)
+				return true
+			}
 		}
-		if d["capture_gap"] == true {
-			reason, _ := d["reason"].(string)
-			return reason
-		}
-	}
-	t.Fatal("no capture-gap audit row")
-	return ""
+		return false
+	})
+	return reason
 }
 
 // A -> crash -> B: B adopts a run that is still running, with output from before
@@ -156,6 +161,8 @@ func TestRecoverRunOutput_LiveAdoptionResumesTheFollow(t *testing.T) {
 	if n, execs, saves := rr.recoverCount(), rr.execCount(), f.mem.saveCount(f.run.ID); n != 1 || execs != 0 || saves != 1 {
 		t.Fatalf("%d reads, %d execs, %d writes, want 1, 0, 1: the output is read once and the agent is never re-run", n, execs, saves)
 	}
+	// The watch runs on the goroutine this test started, outside WaitBackground: the teardown follows the revoke.
+	waitFor(t, "the revoke cascade and the teardown", func() bool { return brk.revocations(f.run.ID) >= 1 && rr.stopCount() >= 1 })
 	if brk.revocations(f.run.ID) != 1 || rr.stopCount() != 1 {
 		t.Fatalf("revocations %d, stops %d, want the revoke cascade and the teardown once each", brk.revocations(f.run.ID), rr.stopCount())
 	}
@@ -355,7 +362,7 @@ func TestRecoverRunOutput_NeverReplacesAFinalRowOrReadsForAnErasedRun(t *testing
 	rr := newRecoveringRunner()
 	rr.log = "must not be read\n"
 	f, _ := recoveryFixture(t, rr)
-	if err := f.mem.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: f.run.ID, Output: []byte("kept\n"), Source: "stdout"}); err != nil {
+	if _, err := f.mem.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: f.run.ID, Output: []byte("kept\n"), Source: "stdout"}); err != nil {
 		t.Fatal(err)
 	}
 	f.srv.FinishRunOutput(t.Context(), f.run.ID)
@@ -376,7 +383,7 @@ func TestRecoverRunOutput_NeverReplacesAFinalRowOrReadsForAnErasedRun(t *testing
 // TestRunOutput_UncapturedRunnerSaysSo: on a runner that cannot capture an
 // exec's output (Kubernetes under the recorder) a run keeps no tail, its end
 // neither reads the substrate nor writes a row, and a live read is refused as
-// not captured, naming the recording, never served as a complete, empty
+// not captured, naming no recording since none is kept here, never served as a complete, empty
 // capture. Ended with no recording received, it reads as a run that kept none. A runner that captures is unchanged: a run that
 // printed nothing still reads as complete and empty.
 func TestRunOutput_UncapturedRunnerSaysSo(t *testing.T) {
@@ -393,8 +400,8 @@ func TestRunOutput_UncapturedRunnerSaysSo(t *testing.T) {
 		var refusal errorBody
 		_ = json.Unmarshal(w.Body.Bytes(), &refusal)
 		if w.Code != http.StatusConflict || refusal.Reason != reasonRunOutputNotCaptured ||
-			refusal.Error != "Output isn't captured for Kubernetes runs yet. The run's recording has it." {
-			t.Fatalf("%s: %d %s, want 409 %s naming Kubernetes and the recording", when, w.Code, w.Body, reasonRunOutputNotCaptured)
+			refusal.Error != runOutputUnavailableMsg {
+			t.Fatalf("%s: %d %s, want 409 %s with no recording named: none is kept here", when, w.Code, w.Body, reasonRunOutputNotCaptured)
 		}
 	}
 	readsNotCaptured("live")

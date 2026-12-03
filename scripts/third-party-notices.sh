@@ -46,6 +46,11 @@ notices_keep_url() {
   awk -F, -v OFS=, -v committed="$1" -v errf="$2" '
     BEGIN {
       pfx = "Error discovering license URL: getting file URL in library "
+      # Go'"'"'s pseudo-version forms: vX.0.0-T-H, vX.Y.Z-pre.0.T-H and vX.Y.Z-0.T-H (T 14 digits, H a 12-hex commit).
+      pseudo = "^v[0-9]+[.](0[.]0-|[0-9]+[.][0-9]+-([^+]*[.])?0[.])"
+      for (i = 0; i < 14; i++) pseudo = pseudo "[0-9]"
+      pseudo = pseudo "-"; for (i = 0; i < 12; i++) pseudo = pseudo "[0-9a-f]"
+      pseudo = pseudo "$"
       while ((getline line < errf) > 0) if (index(line, pfx)) errs[++ne] = line
       while ((getline line < committed) > 0) {
         n = split(line, f, "|")
@@ -60,7 +65,12 @@ notices_keep_url() {
         # Keep the URL only for the version that failed: a bumped module must still show as drift.
         v = ""
         if (match(errs[i], /ModuleInfo\(ctx, "[^"]*", "[^"]*"\)/)) { split(substr(errs[i], RSTART, RLENGTH), q, "\""); v = q[4] }
-        if (v == "" || !index(url[$1], "/" v "/")) continue
+        # A pseudo-version appears in a URL only as its commit, so it is kept only for a URL of the form
+        # https://github.com/<owner>/<repo>/blob/<that commit>/...; any other version must appear as itself.
+        if (v ~ pseudo) {
+          nu = split(url[$1], up, "/")
+          if (nu < 8 || up[1] != "https:" || up[2] != "" || up[3] != "github.com" || up[6] != "blob" || up[7] != substr(v, length(v) - 11)) continue
+        } else if (v == "" || !index(url[$1], "/" v "/")) continue
         print "WARNING: notices: could not check the licence URL of " $1 " (go-licenses could not reach it); keeping the committed URL." > "/dev/stderr"
         $2 = url[$1]
         break
@@ -248,6 +258,11 @@ done < <( { cut -d, -f3 "$tmp/go.csv"; jq -r '.[][] | .license // empty' "$tmp/u
   echo "executes as a subprocess and never links. Publishing those images nonetheless"
   echo "conveys that binary; see \`deploy/images/THIRD-PARTY-GPL.md\` for the corresponding"
   echo "source offer covering it and every other GPL/LGPL package in the base images."
+  echo
+  echo "The reference Linux VM guest image (\`deploy/images/vm-linux\`, not published) copies Tetragon v1.7.1"
+  echo "unmodified when you build it: the binary under Apache-2.0, the BPF objects under the terms in Tetragon's"
+  echo "\`bpf/COPYING\`. The licence texts and the source link are in the built image at"
+  echo "\`/usr/share/doc/wardyn-sensor/tetragon/\`. Whoever publishes an image built from it conveys Tetragon."
 } > "$tmp/NOTICES.md"
 
 if [ "$mode" = "--fix" ]; then

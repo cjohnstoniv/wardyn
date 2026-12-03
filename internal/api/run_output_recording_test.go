@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -223,7 +224,7 @@ func TestRecordingOutput_PreservesIndependentFinalRowsAndOptOuts(t *testing.T) {
 	for _, source := range []string{"stdout", paneSnapshotSource} {
 		t.Run(source, func(t *testing.T) {
 			f, rs := newRecordingOutputFixture(t)
-			if err := f.mem.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: f.run.ID, Source: source, Output: []byte("independent")}); err != nil {
+			if _, err := f.mem.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: f.run.ID, Source: source, Output: []byte("independent")}); err != nil {
 				t.Fatal(err)
 			}
 			f.srv.FinishRunOutput(t.Context(), f.run.ID)
@@ -344,7 +345,7 @@ func TestRunOutput_NotCapturedNamesARecordingOnlyWhenOneCanHoldIt(t *testing.T) 
 	srv, clock, seed := runOutputServer(t, func(c *Config) { c.Runner = rr; c.RecordingStore = fs; c.RunOutputPersistOff = true })
 	id := seed(types.AgentRun{})
 	sec := ssoSession(t, secAdminSub, secAdminMail, oidc.RoleSecurityAdmin)
-	const notCaptured = "Output isn't captured for Kubernetes runs yet. The run's recording has it."
+	const notCaptured = "No command output is available here. You can open the run's recording."
 	read := func(who string, cookie *http.Cookie, reason, msg string) {
 		t.Helper()
 		if code, _, refusal := getRunOutput(t, srv, id, "", cookie); code != http.StatusConflict || refusal.Reason != reason || refusal.Error != msg {
@@ -352,7 +353,7 @@ func TestRunOutput_NotCapturedNamesARecordingOnlyWhenOneCanHoldIt(t *testing.T) 
 		}
 	}
 	read("owner, no recording", outputOwnerCookie(t), reasonRunOutputNotKept, "no output is kept for this run")
-	read("security admin, no recording", sec, reasonRunOutputNotCaptured, notCaptured)
+	read("security admin, no recording", sec, reasonRunOutputNotCaptured, runOutputUnavailableMsg)
 	// Past the retention window too: what was never kept did not expire.
 	ended := clock.Now().Add(-48 * time.Hour)
 	srv.cfg.RunOutputRetention = time.Hour
@@ -362,7 +363,32 @@ func TestRunOutput_NotCapturedNamesARecordingOnlyWhenOneCanHoldIt(t *testing.T) 
 	}
 	saveOutputCast(t, fs, id, "{\"version\": 2}\n[0.1, \"o\", \"hi\\r\\n\"]\n")
 	read("owner, recording kept", outputOwnerCookie(t), reasonRunOutputNotCaptured, notCaptured)
-	read("security admin, recording kept", sec, reasonRunOutputNotCaptured, notCaptured)
+	read("security admin, recording kept", sec, reasonRunOutputNotCaptured, runOutputUnavailableMsg)
+}
+
+// A live recorded run on a deployment that keeps recordings, read by its recording's reader before any of
+// the recording was uploaded, is not captured with no recording named: only a recording the store finds is
+// pointed at. Once its first part is kept, the same read names it.
+func TestRunOutput_LiveRunNamesARecordingOnlyOnceOneIsKept(t *testing.T) {
+	rr := newRecoveringRunner()
+	rr.execOutputUncaptured = true
+	fs, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newOutputFixture(t, func(c *Config) { c.Runner = rr; c.RecordingStore = fs })
+	read := func(when, msg string) {
+		t.Helper()
+		w := do(t, f.srv, http.MethodGet, "/api/v1/runs/"+f.run.ID.String()+"/output", adminToken, "")
+		var refusal errorBody
+		_ = json.Unmarshal(w.Body.Bytes(), &refusal)
+		if w.Code != http.StatusConflict || refusal.Reason != reasonRunOutputNotCaptured || refusal.Error != msg {
+			t.Fatalf("%s: %d %s, want 409 %s %q", when, w.Code, w.Body, reasonRunOutputNotCaptured, msg)
+		}
+	}
+	read("live, nothing uploaded", runOutputUnavailableMsg)
+	saveOutputCast(t, fs, f.run.ID, partsHeader+`[0,"o","first part\n"]`+"\n")
+	read("live, first part kept", "No command output is available here. You can open the run's recording.")
 }
 
 // TestRunOutput_UnrecordedRunPromisesNoRecording: a run that is not recorded (its level off, or no
@@ -461,5 +487,36 @@ func TestRecordingOutput_SweepKeepsAnOverBudgetReadPendingWithoutFailingThePass(
 	outage.Store(true)
 	if err := f.srv.SweepRunOutputs(t.Context()); err == nil || !pending() {
 		t.Fatalf("a failing source must stay the pass's error with its work pending: %v", err)
+	}
+}
+
+// A recording that gave no bytes over a run that holds ordinary live chunks stores the chunks, as stdout, and the
+// finalize row says so: a capture gap from the chunks, with the recording's outcome as its reason. That holds for a
+// missing recording, a header alone, and one whose masking was lost before the commit.
+func TestRecordingOutput_EmptyRecordingOverChunksIsAuditedFromChunks(t *testing.T) {
+	for _, tc := range []struct {
+		reason, cast string
+		uncovered    bool
+	}{
+		{"recording_missing", "", false},
+		{"recording_empty", partsHeader, false},
+		{"mask_uncovered", partsHeader + `[0,"o","recorded\n"]` + "\n", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f, rs := newRecordingOutputFixture(t)
+			if tc.cast != "" {
+				saveOutputCast(t, rs, f.run.ID, tc.cast)
+			}
+			f.mem.recordingGapChunks, f.mem.recordingUncovered = []byte("live stdout\n"), tc.uncovered
+			f.srv.FinishRunOutput(t.Context(), f.run.ID)
+			if r := f.finalRow(t); r.Source != "stdout" || string(r.Output) != "live stdout\n" || !r.CaptureGap || !r.Incomplete {
+				t.Fatalf("row = %+v output=%q, want the chunks as a stdout gap", r, r.Output)
+			}
+			want := `{"capture_gap":true,"from_chunks":true,"incomplete":true,"reason":"` + tc.reason + `","step":"capture"}`
+			evs := f.audit.eventsFor(f.run.ID, "run.output.finalize")
+			if len(evs) != 1 || evs[0].Outcome != "failure" || string(evs[0].Data) != want {
+				t.Fatalf("finalize rows = %+v, want one failure %s", evs, want)
+			}
+		})
 	}
 }

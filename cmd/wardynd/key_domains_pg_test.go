@@ -229,8 +229,10 @@ func TestKeyDomains_BootRefusals(t *testing.T) {
 	}
 	_ = cs
 	ps := bareStore(t, r, r.clientsOn)
+	// The erase the remedy names (DELETE .../credentials runs EraseOwner): the rows go first, then the key,
+	// since a key with a credential still under it is kept.
 	for _, owner := range []string{"alice", "alice2"} {
-		if _, err := ps.DestroyCredentialKey(t.Context(), owner); err != nil {
+		if _, err := secretstore.EraseOwner(t.Context(), ps, owner); err != nil {
 			t.Fatal(err)
 		}
 	}

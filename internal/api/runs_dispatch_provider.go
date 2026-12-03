@@ -63,6 +63,12 @@ type providerDenial struct {
 	// state is the state clause of a credential refusal, kept so providerLiveness
 	// can rebuild the sentence with another remedy. Empty for every other denial.
 	state string
+	// serviceGrant marks the refusal of a service identity's grant, whose sentence no sign-in remedy replaces;
+	// notListed is the one that answers 403 service_grant_not_listed.
+	serviceGrant bool
+	notListed    bool
+	// modelNotListed marks the refusal of a stored model pick the provider no longer lists (model_not_listed).
+	modelNotListed bool
 }
 
 // connectDenial is the one constructor of a credential refusal: its remedy is
@@ -102,7 +108,7 @@ func providerTakesNoCredential(p types.ModelProvider) bool {
 // model_credential. A human owner's sentence is untouched.
 func (s *Server) providerLiveness(ctx context.Context, p types.ModelProvider, agent, owner string, refresh bool) (awsSSOBlob, providerDenial, error) {
 	blob, d, err := s.providerLivenessByKind(ctx, p, agent, owner, refresh)
-	if d.credential && isServicePrincipal(owner) && (!providerTypedKinds[p.Kind] || p.OIDC != nil) {
+	if d.credential && !d.serviceGrant && isServicePrincipal(owner) && (!providerTypedKinds[p.Kind] || p.OIDC != nil) {
 		d.msg = fmt.Sprintf(mpRunRefusal, p.ID, d.state, mpRunRemedyService)
 	}
 	return blob, d, err
@@ -111,6 +117,9 @@ func (s *Server) providerLiveness(ctx context.Context, p types.ModelProvider, ag
 // providerLivenessByKind dispatches providerLiveness by the provider's kind.
 func (s *Server) providerLivenessByKind(ctx context.Context, p types.ModelProvider, agent, owner string, refresh bool) (awsSSOBlob, providerDenial, error) {
 	switch {
+	case providerKeyKind(p.Kind) && serviceGrantAppliesTo(p, owner):
+		d, err := s.providerServiceGrantRefusal(ctx, p, owner, refresh)
+		return awsSSOBlob{}, d, err
 	case providerKeyKind(p.Kind):
 		d, err := s.providerCredentialRefusal(ctx, owner, p)
 		return awsSSOBlob{}, d, err
@@ -251,6 +260,19 @@ type providerDispatch struct {
 	gatewayRoutes []proxy.GatewayIdentityRoute
 	// extraHeaders is ProxyConfig.LLMHeaders: {gateway host → the non-secret headers its provider sets}.
 	extraHeaders map[string]map[string]string
+	// providerModels is ProxyConfig.ProviderModels: {lane address → the models its provider lists} (provider_models.go).
+	providerModels map[string][]string
+	// inferencePaths is ProxyConfig.InferencePaths: {lane address → the model routes its provider declares}.
+	inferencePaths map[string][]types.ProviderInferencePath
+	// providerDeployments is ProxyConfig.ProviderDeployments: {lane address → its provider's deployment map and routes}.
+	providerDeployments map[string]runner.ProviderDeployments
+	// providerNames is ProxyConfig.ProviderNames: {lane address → the provider's name} for a refusal's label.
+	providerNames map[string]string
+	// prefixMITMHosts is the "host:port" of each gateway whose provider lists path_prefixes, for
+	// ProxyConfig.MITMHosts (addPathPrefixMITM).
+	prefixMITMHosts []string
+	// aliasOrigins is ProxyConfig.AliasOrigins: {alias host → its gateway's host:port} (addAliasHosts).
+	aliasOrigins map[string]string
 }
 
 // addLocalModel records a local_model lane's upstream, allowlist and bounds for
@@ -302,7 +324,7 @@ func (l providerLane) hosts(s *Server) []string {
 	case p.Kind == types.ModelProviderAzureFoundry:
 		return []string{l.azure.host}
 	}
-	return []string{l.key.host}
+	return append([]string{l.key.host}, l.key.provider.AliasHosts...) // a custom_endpoint's alias hosts share its credential
 }
 
 // resolveProviderLane is the LLM phase of every dispatch, for every kind. In
@@ -370,6 +392,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 	}
 	var prov providerDispatch
 	var lanePairs []types.RunHarness
+	var llmBase llmBaseChoice
 	if lanes[0].chosen == nil {
 		prov.detail = mpNoProviderDetail
 		if slices.ContainsFunc(lanes, func(l providerLane) bool { return l.chosen != nil }) {
@@ -382,6 +405,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		}
 		lr := laneRun(run, pairs[i])
 		llm := s.applyProviderEnv(ctx, lr, lane, policy, sandboxEnv, proxyURL)
+		llmBase.note(lane, lr.Agent, proxyURL)
 		if err := llm.bedrock.maskErr; err != nil {
 			slog.WarnContext(ctx, "wardynd: the AWS SSO credential could not be recorded for masking", slog.String("run", run.ID.String()), slog.Any("err", err))
 			s.refuseProviderDispatch(ctx, lr, lane.chosen.provider.Kind, providerDenial{msg: fmt.Sprintf(mpBRMaskFailed, lane.chosen.provider.ID)}, nil)
@@ -391,6 +415,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		if lane.chosen != nil && !s.takeProviderGatewayRoute(ctx, lr, &prov, lane.chosen.provider, llm) {
 			return nil, nil, injections, providerDispatch{}, false
 		}
+		prov.addSubscriptionLaneInferencePaths(lane)
 		if lane.chosen == nil || !providerKeyKind(lane.chosen.provider.Kind) {
 			continue
 		}
@@ -403,9 +428,14 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 				return nil, nil, injections, providerDispatch{}, false
 			}
 			injections = append(injections, grant)
-			unionAllowedDomains(policy, []string{lane.key.host})
+			// An alias host is allowlisted exactly as base_url's host is: the grant's rule carries it.
+			unionAllowedDomains(policy, append([]string{lane.key.host}, lane.key.provider.AliasHosts...))
 		}
 		prov.addLocalModel(lane.key)
+		prov.addProviderModels(lane.key)
+		prov.addInferencePaths(lane.key)
+		prov.addProviderDeployments(lane.key)
+		prov.addProviderName(lane.key)
 		if lane.key.upstream != "" {
 			if prov.upstreams == nil {
 				prov.upstreams = map[string]string{}
@@ -413,7 +443,10 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 			prov.upstreams[lane.key.vendorHost] = lane.key.upstream
 		}
 		prov.addExtraHeaders(lane.key)
+		prov.addPathPrefixMITM(lane.key)
+		prov.addAliasHosts(lane.key)
 	}
+	llmBase.apply(sandboxEnv)
 	return llms, lanePairs, injections, prov, true
 }
 
@@ -528,6 +561,9 @@ func providerLanePairs(run types.AgentRun, harnesses []types.RunHarness) []types
 // h's provider as its choice. Every per-provider check, env arm, grant and audit
 // row of that lane reads it, so each names its own harness and provider.
 func laneRun(run types.AgentRun, h types.RunHarness) types.AgentRun {
+	if h.Harness != run.Agent || h.ModelProviderID != run.ModelProviderID {
+		run.Model = "" // the run's model pick is its own agent's alone
+	}
 	run.Agent, run.ModelProviderID = h.Harness, h.ModelProviderID
 	return run
 }
@@ -550,6 +586,12 @@ func (s *Server) providerLaneForRun(ctx context.Context, run types.AgentRun, sit
 	case !p.Serves(run.Agent):
 		return providerLane{}, p.Kind, notServing
 	}
+	// The pick was checked at create against the provider then; this is the provider the env and the proxy's
+	// list are built from, which may list other models now.
+	if msg := modelPickRefusal(run.Model, p, true); msg != "" {
+		return providerLane{}, p.Kind, providerDenial{msg: msg, modelNotListed: true}
+	}
+	p = p.WithModelPick(run.Agent, run.Model) // the run's pick is its agent's model, in every arm's env (provider_models.go)
 	lane := providerLane{chosen: &chosenProvider{provider: p, owner: runIdentitySubject(ctx, run.CreatedBy)}}
 	if providerKeyKind(p.Kind) {
 		var ok bool
@@ -590,6 +632,9 @@ func (s *Server) refuseProviderDispatch(ctx context.Context, run types.AgentRun,
 	}
 	if d.credential {
 		data["reason"] = llmRefusalAuditReason
+	}
+	if d.modelNotListed {
+		data["reason"] = reasonModelNotListed
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
 		run.ID.String(), "failure", mustJSON(data)))
@@ -677,9 +722,11 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 		sandboxEnv[envAnthropicAPIKey] = "wardyn-proxy-injected"
 		if model := lane.key.model; model != "" {
 			sandboxEnv[envAnthropicModel] = model
-			// Claude Code names a model per tier; on a local model every one is
-			// the allowlisted model, so no background call asks for another.
-			if lane.chosen != nil && lane.chosen.provider.Kind == types.ModelProviderLocalModel {
+			// Claude Code names a model per tier; on a local model, or a provider that
+			// lists its models, every one is the run's model, so no background call
+			// asks for a model the proxy would refuse (fast_model, below, is the
+			// haiku tier's when set: it is on the list by validation).
+			if lane.chosen != nil && (lane.chosen.provider.Kind == types.ModelProviderLocalModel || len(lane.chosen.provider.Models) > 0) {
 				for _, k := range []string{envDefaultOpusModel, envDefaultSonnetModel, envDefaultHaikuModel} {
 					sandboxEnv[k] = model
 				}
@@ -696,7 +743,7 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 		// pinned codex is supported.
 		sandboxEnv[envCodexBaseURL] = codexBaseURL(proxyURL, lane.key.upstream)
 		sandboxEnv[envCodexAPIKey] = "wardyn-proxy-injected"
-		sandboxEnv[envOpenAIBaseURL] = proxyURL + "/wardyn/llm/openai"
+		sandboxEnv[envOpenAIBaseURL] = brokeredRoute(proxyURL, "openai")
 		sandboxEnv[envOpenAIAPIKey] = "wardyn-proxy-injected"
 		if lane.chosen != nil {
 			switch lane.chosen.provider.Kind {
@@ -720,7 +767,7 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 // empty path both need the `/v1` here, and a gateway that carries a prefix
 // must not get a second one.
 func codexBaseURL(proxyURL, gateway string) string {
-	base := proxyURL + "/wardyn/llm/openai"
+	base := brokeredRoute(proxyURL, "openai")
 	if u, err := url.Parse(gateway); gateway != "" && err == nil && strings.TrimSuffix(u.Path, "/") != "" {
 		return base
 	}

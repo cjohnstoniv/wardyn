@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { PolicyRef } from "../api/health";
+import type { RunnerOwnerKind } from "./runners";
+
 // Approval requests — human-gated credential/egress/tool decisions.
 // credential_reauth (0.7.6): the run's OWN model credential lapsed mid-run and
 // the proxy is holding its next credential exchange while the credential's
@@ -15,6 +18,20 @@
 // terminal. Answered with take-over / hand-back / decline, never approve/deny.
 // file_download: a person asked to download one file from a run whose desktop.download is review. Its scope
 // is FileDownloadScope below (name, size, hash, who asked), never the content (internal/types/file_download.go).
+// Mirrors Go's types.WallsBlock* consts: the layer an approval's walls_block_layer names, each with the reason an
+// approve it blocks answers (boundary_host, restriction_host, wall_preset_host, agent_rules_host, runner_walls_host,
+// personal_walls_host).
+export type WallsBlockLayer = "boundary" | "unit" | "preset" | "agent_rules" | "runner" | "own";
+
+// Mirrors Go's types.WallsBlockRunner: the runner whose walls deny an approval's host. owner is empty for an
+// organisation's runner.
+export interface WallsBlockRunner {
+  id: string;
+  name: string;
+  owner_kind: RunnerOwnerKind;
+  owner?: string;
+}
+
 export type ApprovalKind = "credential" | "egress_domain" | "tool_call" | "credential_reauth" | "push_content" | "human_takeover" | "file_download";
 
 // Mirrors Go's types.FileDownloadScope: the requested_scope of a file_download row.
@@ -52,6 +69,14 @@ export interface ApprovalRequest {
   decided_at?: string;
   decided_by?: string;
   minted_jti?: string;
+  // The policy the approval was raised under (internal/types/types.go ApprovalRequest). A run stamp has
+  // policy_generation, plus policy_digest when one was recorded; an MCP stamp has policy_mcp_server and
+  // policy_digest, with no generation. An exempt or unstamped row has none of the three. policy_changed is
+  // true on a PENDING row whose policy has changed.
+  policy_generation?: number;
+  policy_digest?: string;
+  policy_mcp_server?: string;
+  policy_changed?: boolean;
   reason?: string;
   // The two fields below are named `decision_*` ON THE WIRE deliberately —
   // NOT `scope`/`expires_at` — because `scope` would collide with
@@ -100,9 +125,18 @@ export interface ApprovalRequest {
   // (kind, ownership, and the egress_host grant for a member's egress_domain row). Absent when the server did not
   // compute it, then canDecideApproval's role-and-kind guess is all there is. Four-eyes is not folded in.
   decidable?: boolean;
-  // walls_block: the requesting run owner's own walls deny this PENDING egress_domain row's host, so no approver
-  // can admit it (personal_walls_host). Absent otherwise; the server never sends false.
+  // walls_block: a walls layer of the run denies this PENDING egress_domain row's host, so no approver can admit
+  // it; walls_block_layer says which. Absent otherwise; the server never sends false.
   walls_block?: boolean;
+  // walls_block_layer: the first layer, in the approve gate's order, whose deny set walls_block. Absent without
+  // walls_block.
+  walls_block_layer?: WallsBlockLayer;
+  // walls_block_policy: the policy the refusal names when walls_block_layer is "unit" or "boundary".
+  walls_block_policy?: PolicyRef;
+  // walls_block_name: the agent's display name when walls_block_layer is "agent_rules".
+  walls_block_name?: string;
+  // walls_block_runner: the runner whose walls deny the host when walls_block_layer is "runner".
+  walls_block_runner?: WallsBlockRunner;
   // deciders: who may decide this PENDING row under the unit deciders rule that governs it (owner, unit_admins,
   // group:<name>, then security). Absent when no rule governs the row.
   deciders?: string[];
@@ -322,6 +356,23 @@ export function isKubeCallRequest<T extends Pick<ApprovalRequest, "kind" | "gran
 // in normal form (no query, no dot segments). call_sha256 is HostCallKey(host, method, path); hold_seconds is how long
 // the proxy holds the open request. accepts_once, set by the server alone, says the proxy that raised it spends a
 // "once" decision on the one held request, so the row may be decided once; absent, only the run is offered.
+// exact is present on an approve_each hold only (Go: types.HostExactCall): the origin, the proxy instance that would send
+// the request, and the hashes and byte counts of what it carries, never the query or body text. Every key is always
+// written. Such a row is approved once, for that one request; it has no run choice and accepts_once does not apply.
+export interface HostExactCall {
+  scheme: string;
+  port: number;
+  instance: string;
+  query_sha256: string;
+  query_bytes: number;
+  media_type: string;
+  content_type_sha256: string;
+  content_type_bytes: number;
+  content_encoding: string;
+  body_sha256: string;
+  body_bytes: number;
+}
+
 export interface HostCallScope {
   host: string;
   method: string;
@@ -329,6 +380,7 @@ export interface HostCallScope {
   call_sha256: string;
   hold_seconds?: number;
   accepts_once?: boolean;
+  exact?: HostExactCall;
 }
 
 // Structural, like the server's isHostCallRow: a tool_call with no grant whose scope carries a call_sha256 and a

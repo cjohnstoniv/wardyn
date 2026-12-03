@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -25,6 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -111,7 +111,13 @@ func proxyConfigStagedPath() string { return proxyConfigStagedMountDir + "/" + p
 // under, and the class enforced.
 func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (runtimeClassName, runtimeHandler string, enforced types.ConfinementClass, err error) {
 	enforced = spec.ConfinementClass
+	if spec.GateAgent && (d.cfg.AgentSandbox || d.gatedStartReason() != "") {
+		return "", "", "", fmt.Errorf("k8s: %w", runner.ErrGatedStartUnsupported)
+	}
 	if spec.MachineKind.Normalize() != "" {
+		if len(spec.Containers) > 0 {
+			return "", "", "", fmt.Errorf("k8s: a VM sandbox: %w", runner.ErrExtraContainersUnsupported)
+		}
 		if err := d.refuseVMSpec(spec); err != nil {
 			return "", "", "", err
 		}
@@ -128,6 +134,12 @@ func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (
 		return "", "", "", fmt.Errorf("k8s: %w", err)
 	}
 	if err := validateDriveSet(spec.Drives); err != nil {
+		return "", "", "", err
+	}
+	if err := extraContainerNames(spec.Containers); err != nil {
+		return "", "", "", err
+	}
+	if _, err := agentResources(spec); err != nil {
 		return "", "", "", err
 	}
 	if n := len(mitmCAPEMEnv) + 1 + len(d.withRunnerTrustedCA(spec.Env)[mitmCAPEMEnv]); n >= maxEnvString {
@@ -160,13 +172,17 @@ func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 	if err != nil {
 		return err
 	}
-	placement.apply(pod, spec.RunID, componentAgent, spec.Labels)
+	placement.apply(pod, spec.RunID, componentAgent, withClassLabel(spec.Labels, spec.ConfinementClass))
 	return nil
 }
 
-// CreateSandbox provisions the run's Secret, NetworkPolicies, proxy pod, and
-// agent pod, in that order, fail-closed with full rollback on any error
-// (mirrors the docker driver's LIFO teardown-closure shape). Kept as one
+// CreateSandbox provisions, in this order: both NetworkPolicies, the run's
+// Secret, in server mode the run's Service and its empty EndpointSlice, the
+// proxy pod and, in server mode with no wait between them, the agent pod;
+// the slice is pointed at the proxy pod once it has its IP, and it returns
+// once the proxy is Ready and the agent is Running. A runner, and a server-mode
+// run with extra containers, creates the agent pod only once its proxy is Ready. Fail-closed with full rollback on
+// any error (mirrors the docker driver's LIFO teardown-closure shape). Kept as one
 // linear ordered sequence in one scope so the rollback compensations stay
 // verifiably complete — hence the funlen nolint below.
 //
@@ -176,7 +192,13 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
+	if err := d.refuseRunnerDrives(spec, ns); err != nil { // a drive kept on a runner mounts there alone
+		return runner.Sandbox{}, err
+	}
 	if err := d.netPolRefusal(ns); err != nil { // the canary's live verdict; running sandboxes are untouched
+		return runner.Sandbox{}, err
+	}
+	if err := d.checkRunInputsImage(spec); err != nil { // before anything exists
 		return runner.Sandbox{}, err
 	}
 
@@ -184,6 +206,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	runtimeClassName, runtimeHandler, enforced, err := d.createPreflight(ctx, spec)
 	if err != nil {
 		return runner.Sandbox{}, err
+	}
+	if spec.MachineKind.Normalize() != "" {
+		spec.ConfinementClass = enforced // a VM's pods are the CC3 pods, so they carry the class they run under
 	}
 	// A No network run's proxy pod reaches only Wardyn: the plan that says how is made before anything
 	// exists (a PVC included), so a refusal is returned bare, with nothing to tear down.
@@ -194,7 +219,14 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	proxyOnly := d.noNetworkProxyOnly(spec, ns)
 	d.noteNamespace(spec.RunID, ns)
 	defer d.brackets.Delete(proxyPodName(spec.RunID))
-	defer d.brackets.Delete(agentPodName(spec.RunID))
+	// A held agent pod binds only after its release, so a held sandbox returned keeps the agent's bracket:
+	// AwaitGatedStart or the held pod's teardown (heldPod.completed) ends it.
+	keepAgentBracket := false
+	defer func() {
+		if !keepAgentBracket {
+			d.brackets.Delete(agentPodName(spec.RunID))
+		}
+	}()
 	// The drives come LAST in preflight since it's the only step that
 	// writes; their PVCs outlive the run on purpose and carry no
 	// wardyn.run-id label, so rollback can never delete the person's storage.
@@ -219,6 +251,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 				slog.String("run_id", spec.RunID.String()), slog.String("create_err", err.Error()), slog.String("teardown_err", terr.Error()))
 		}
 		return runner.Sandbox{}, err
+	}
+	if spec.GateAgent { // a held start rolls back only its own objects, keeping whatever holds the agent's name
+		fail = d.gatedFail(ctx, spec.RunID, gatedHoldName(ns, spec.RunID))
 	}
 
 	// (2) BOTH NetworkPolicies, before any pod AND before the Secret.
@@ -305,43 +340,37 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if _, err := d.clientset.CoreV1().Secrets(ns).Create(ctx, sec, metav1.CreateOptions{}); err != nil {
 		return fail(fmt.Errorf("k8s: create proxy config secret: %w", err))
 	}
-	keepSvc, err := d.keepService(ctx, ns, spec, objLabels(componentProxy))
+	// The run's Service, with no selector, and its EndpointSlice, empty (server mode with WARDYN_K8S_RUN_SERVICE on;
+	// runner mode and the switch off make neither).
+	runSvc, err := d.runService(ctx, ns, spec.RunID, objLabels(componentProxy))
 	if err != nil {
 		return fail(err)
 	}
 
-	// (4) Proxy pod, then poll until it is ready and has its CNI-assigned IP.
+	// (4) Proxy pod. With no run Service (a runner, or the switch off) it then polls until the pod is ready and has its
+	// CNI-assigned IP, which the agent pins, before the agent pod exists (startProxyPod: a runner redraws a fenced IP).
+	// With the run's Service and no extra container the agent pod is created next and the wait is at (5b). A run with
+	// extra containers waits here, with its EndpointSlice naming the proxy, before its agent pod exists: an extra
+	// container's command starts with the pod, and its first dial must reach a Ready proxy.
 	proxyPod, err := d.buildProxyPod(proxyPodInputs{
 		RunID: spec.RunID, Namespace: ns, SecretName: secretName(spec.RunID),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: spec.ProxyConfig.ControlPlaneURL,
-		Azure: len(spec.ProxyConfig.AzureGates) > 0, Labels: spec.Labels, CPPin: cpPin,
+		Azure: len(spec.ProxyConfig.AzureGates) > 0, Labels: withClassLabel(spec.Labels, spec.ConfinementClass), CPPin: cpPin,
 	})
 	if err != nil {
 		return fail(err)
 	}
 	preferNode(proxyPod, warmNode)
-	createdProxy, err := d.createPod(ctx, spec.RunID, componentProxy, proxyPod)
-	if err != nil {
-		return fail(fmt.Errorf("k8s: create proxy pod: %w", err))
-	}
-
 	clock := d.newStartClock()
-	proxyIP, err := d.waitPodIP(ctx, clock, ns, proxyPodName(spec.RunID), spec.NotifyWaiting)
-	if err != nil {
-		return fail(fmt.Errorf("k8s: proxy pod never became ready: %w", err))
-	}
-	if d.runnerMode() && d.cfg.IPFenced != nil && d.cfg.IPFenced(proxyIP) {
-		// Contained before it ever opens, rather than running to its deadline.
-		return fail(fmt.Errorf("k8s: proxy pod %s: %w", proxyIP, errRelayIPFenced))
-	}
-	proxyAddr, err := d.keepAddress(ctx, ns, spec.RunID, keepSvc, proxyIP)
+	var held *heldPod
+	createdProxy, proxyIP, proxyAddr, err := d.createRunProxy(ctx, clock, ns, spec, proxyPod, runSvc)
 	if err != nil {
 		return fail(err)
 	}
 
-	// (5) Agent pod: idle main container, hostAliases pinning "wardyn-proxy" (and the
-	// sandbox proxy URL's own name, runner.ProxyHostnames) to the resolved IP (its only
-	// route there, since the agent NetworkPolicy allows no DNS at all).
+	// (5) Agent pod: idle main container, hostAliases pinning "wardyn-proxy" (and the sandbox proxy URL's own
+	// name, runner.ProxyHostnames) to proxyAddr: the run's Service when it has one, else the proxy pod's IP. That is
+	// its only route there, since the agent NetworkPolicy allows no DNS at all.
 	idleCmd := []string{"sh", "-c", runner.AgentIdleScript}
 	if spec.Interactive {
 		idleCmd = d.interactiveIdleCmd(spec)
@@ -349,6 +378,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if spec.Resources.PidsLimit > 0 {
 		slog.Warn("wardynd: k8s substrate: PidsLimit requested but not enforced (Kubernetes has no per-container pids ResourceName; the fork-bomb guard is a node-level kubelet setting, not a per-pod one); running WITHOUT a pids cap",
 			slog.Int64("pids_limit", spec.Resources.PidsLimit), slog.String("run_id", spec.RunID.String()))
+	}
+	agentRes, err := agentResources(spec) // createPreflight refused a split that fails
+	if err != nil {
+		return fail(err)
 	}
 	agentPod := &corev1.Pod{
 		// The agent is owned by the proxy pod, so deleting the proxy by any route (Destroy, the
@@ -363,7 +396,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			EnableServiceLinks:           boolPtr(false), // SECURITY: same service-topology-leak reason as the proxy pod's (buildProxyPod).
 			HostAliases:                  []corev1.HostAlias{{IP: proxyAddr, Hostnames: runner.ProxyHostnames(spec.Env)}},
 			// Default ClusterFirst would point the agent at kube-dns, which its
-			// NetworkPolicy denies. Its one nameserver is its proxy pod, whose
+			// NetworkPolicy denies. Its one nameserver is its proxy at proxyAddr, whose
 			// listener answers every query REFUSED and records it, except AAAA
 			// for its own name: a proxy-unaware lookup fails at once and leaves a run.dns.query row.
 			DNSPolicy: corev1.DNSNone,
@@ -375,9 +408,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 				// SECURITY: credential-bearing env is a secretKeyRef into the run
 				// Secret, never inlined; Exec copies this whole slice onto the
 				// ephemeral container it adds.
-				Env:             append(envVars(d.withRunnerTrustedCA(spec.Env)), secretEnvVars(spec.RunID, spec.SecretEnv)...),
+				Env:             append(envVars(runner.WithJavaIdle(d.withRunnerTrustedCA(d.proxyWaitEnv(spec)), spec.Interactive, true)), secretEnvVars(spec.RunID, spec.SecretEnv)...),
 				SecurityContext: agentSecurityContext(),
-				Resources:       resourceRequirements(spec.Resources),
+				Resources:       resourceRequirements(agentRes),
 			}},
 		},
 	}
@@ -386,10 +419,17 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	keptWork := slices.ContainsFunc(spec.Drives, func(d types.DriveMount) bool { return d.Target == scratchWorkPath })
 	scratchVols, scratchMounts := ephemeralScratchVolumes(spec.Resources.DiskMiB, keptWork)
 	addMainContainerVolumes(agentPod, scratchVols, scratchMounts)
+	addInputsVolume(agentPod, spec.InputBytes)
 	// Managed files, read-only off the Secret, in the pod's filesystem before
 	// any container starts, so there's no window where the agent runs without them.
 	managedVols, managedMounts := managedFileVolumes(spec.RunID, spec.ManagedFiles)
 	addMainContainerVolumes(agentPod, managedVols, managedMounts)
+	javaVols, javaMounts := javaStateVolume()
+	addMainContainerVolumes(agentPod, javaVols, javaMounts)
+	// The browser lockdown's image check, first, so no other container starts on an image it refuses.
+	if check := chromiumPolicyCheck(spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources)); check != nil {
+		agentPod.Spec.InitContainers = append(agentPod.Spec.InitContainers, *check)
+	}
 	secretVols, stage, secretMount, wipe := agentSecretVolumes(spec.RunID, spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources))
 	if stage != nil {
 		agentPod.Spec.Volumes = append(agentPod.Spec.Volumes, secretVols...)
@@ -404,6 +444,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	for i := range spec.Drives {
 		applyDriveToPod(agentPod, &spec.Drives[i], i, runtimeHandler)
 	}
+	shareWorkFolder(agentPod, spec, keptWork)
+	addExtraContainers(agentPod, spec, d.withRunnerTrustedCA(spec.Env))
 	if runtimeClassName != "" {
 		agentPod.Spec.RuntimeClassName = &runtimeClassName
 	}
@@ -418,21 +460,41 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := recheckDriveClaims(ctx, d.clientset, ns, spec.Drives, claims); err != nil {
 		return fail(err)
 	}
-	keepAgent(agentPod, keepSvc)
+	if d.keepRun(spec) {
+		keepAgent(agentPod, runSvc)
+	}
 	if d.cfg.AgentSandbox {
 		if err := d.createAgentSandbox(ctx, clock, agentPod); err != nil {
 			return fail(err)
 		}
+	} else if spec.GateAgent {
+		hc := heldCreate{clock: clock, ns: ns, spec: spec, pod: agentPod, claims: claims, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler}
+		if held, err = d.createHeldAgent(ctx, hc, fail); err != nil {
+			return runner.Sandbox{}, err // createHeldAgent cleaned up
+		}
+		fail = d.gatedFail(ctx, spec.RunID, held)
 	} else if _, err := d.createPod(ctx, spec.RunID, componentAgent, agentPod); err != nil {
 		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
+	}
+
+	// (5b) With the run's Service and no extra container: its EndpointSlice names the proxy pod once it has its IP; then
+	// the proxy must be Ready. Until then the agent's one address leads nowhere. A run with extras did this at (4).
+	if runSvc != nil && len(spec.Containers) == 0 {
+		if proxyIP, err = d.pointRunService(ctx, clock, ns, spec, runSvc); err != nil {
+			return fail(err)
+		}
+	}
+	if spec.GateAgent {
+		keepAgentBracket = true
+		return d.heldSandbox(spec, held, enforced, runtimeHandler, proxy.ConfigSHA256(proxyJSON), proxyIP, proxyOnly)
 	}
 
 	// (6) Wait for the main container to actually be Running before handing
 	// the sandbox out: a k8s Pod Create is purely declarative, unlike
 	// docker's ContainerStart, so a caller racing straight into
 	// Attach/ExecStream would hit "container not found" against a pod still Pending.
-	if err := d.waitContainerRunning(ctx, clock, ns, agentPodName(spec.RunID), mainContainerName, spec.NotifyWaiting); err != nil {
-		return fail(fmt.Errorf("k8s: agent pod's main container never started: %w", err))
+	if err := d.waitAgentContainers(ctx, clock, ns, spec.RunID, extraNames(spec.Containers), spec.NotifyWaiting); err != nil {
+		return fail(err)
 	}
 	if err := recheckDriveClaims(ctx, d.clientset, ns, spec.Drives, claims); err != nil {
 		return fail(err)
@@ -445,7 +507,28 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if spec.ProxyConfig.NoNetwork {
 		sb.NoNetworkProxyOnly = cmp.Or(proxyOnly, noNetworkPodEnforced)
 	}
+	sb.Where = d.agentPodWhere(ctx, ns, spec.RunID, runtimeClassName, runtimeHandler)
 	return sb, nil
+}
+
+// createRunProxy creates the run's proxy pod at CreateSandbox's step (4) and returns it, the proxy pod's IP when it was
+// waited for here, and the address the agent pins. With no run Service the pod is waited for until Ready and the agent
+// pins its IP. With the run's Service the agent pins the Service's address, and only a run with extra containers waits
+// here (pointRunService), since their commands start with the agent pod; any other run waits at step (5b).
+func (d *Driver) createRunProxy(ctx context.Context, clock *startClock, ns string, spec runner.SandboxSpec, proxyPod *corev1.Pod, runSvc *corev1.Service) (*corev1.Pod, string, string, error) {
+	if runSvc == nil {
+		created, ip, err := d.startProxyPod(ctx, clock, spec, proxyPod)
+		return created, ip, ip, err
+	}
+	created, err := d.createPod(ctx, spec.RunID, componentProxy, proxyPod)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("k8s: create proxy pod: %w", err)
+	}
+	if len(spec.Containers) == 0 {
+		return created, "", runSvc.Spec.ClusterIP, nil
+	}
+	ip, err := d.pointRunService(ctx, clock, ns, spec, runSvc)
+	return created, ip, runSvc.Spec.ClusterIP, err
 }
 
 // ownedByPod is the ownerReference list that makes a pod owned by owner, or nil when the API
@@ -455,21 +538,6 @@ func ownedByPod(owner *corev1.Pod) []metav1.OwnerReference {
 		return nil
 	}
 	return []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: owner.Name, UID: owner.UID}}
-}
-
-// addMainContainerVolumes attaches vols to pod and mounts them on the MAIN
-// container only (not an omission: exec.go copies the main container's
-// mounts onto the ephemeral container the agent actually runs in).
-func addMainContainerVolumes(pod *corev1.Pod, vols []corev1.Volume, mounts []corev1.VolumeMount) {
-	if len(vols) == 0 {
-		return
-	}
-	pod.Spec.Volumes = append(pod.Spec.Volumes, vols...)
-	for i := range pod.Spec.Containers {
-		if pod.Spec.Containers[i].Name == mainContainerName {
-			pod.Spec.Containers[i].VolumeMounts = append(pod.Spec.Containers[i].VolumeMounts, mounts...)
-		}
-	}
 }
 
 // waitContainerRunning polls podName until its named container reports
@@ -488,7 +556,9 @@ func (d *Driver) waitContainerRunning(ctx context.Context, clock *startClock, ns
 	// Last reason REPORTED, so the report fires on change, not on a tick.
 	var lastReason string
 	var pulls pullWatch
-	err := clock.poll(ctx, func(pollCtx context.Context) (bool, bool, error) {
+	b := d.podBell(ns, podName)
+	defer b.stop()
+	err := clock.poll(ctx, b, func(pollCtx context.Context) (bool, bool, error) {
 		pod, gerr := d.readPod(pollCtx, ns, podName)
 		if tolerateGetError(gerr, &lastGetErr) {
 			return false, false, nil
@@ -506,6 +576,18 @@ func (d *Driver) waitContainerRunning(ctx context.Context, clock *startClock, ns
 			lastReason = reason
 			if onWaiting != nil {
 				onWaiting(reason)
+			}
+		}
+		// RestartPolicyNever: a failed init container ends the pod before its containers start, the
+		// browser lockdown's image check (chromiumPolicyCheck) refusing the image among them. The
+		// first init container is also the first to pull the image, so a pull that cannot succeed
+		// shows on it, with the main container still PodInitializing.
+		for _, cs := range pod.Status.InitContainerStatuses {
+			if w := cs.State.Waiting; w != nil && terminalWaitingReasons[w.Reason] {
+				return false, room, fmt.Errorf("%s container stuck waiting (%s): %s: %s", containerName, w.Reason, cs.Name, w.Message)
+			}
+			if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+				return false, room, fmt.Errorf("%s init container failed (exit code %d): %s", cs.Name, t.ExitCode, strings.TrimSpace(t.Message))
 			}
 		}
 		for _, cs := range pod.Status.ContainerStatuses {
@@ -529,8 +611,8 @@ func (d *Driver) waitContainerRunning(ctx context.Context, clock *startClock, ns
 	})
 	// Only a TIMEOUT is enriched: the poll's own errors already name their
 	// cause, and a Get failure is about the apiserver, not the pod.
-	if errors.Is(err, context.DeadlineExceeded) {
-		if why := podStuckReason(lastPod); why != "" {
+	if errors.Is(err, context.DeadlineExceeded) && lastPod != nil { // a container's own Waiting reason first, as the proxy's wait reads it
+		if why := cmp.Or(waitingDetail(lastPod), podStuckReason(lastPod)); why != "" {
 			return fmt.Errorf("%w (%s)", err, why)
 		}
 	}
@@ -578,10 +660,11 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 		if name == "" {
 			return "", "", fmt.Errorf("the Wall tier (CC2) requires a RuntimeClass pinned via WARDYN_CONFINEMENT_MAP (CC2=<RuntimeClass name>); none is configured: %w", errRuntimeClassUnavailable)
 		}
-		handler, err := d.runtimeClassHandler(ctx, name)
+		rc, err := d.pinnedRuntimeClass(ctx, types.CC2, name)
 		if err != nil {
-			return "", "", fmt.Errorf("k8s: CC2 RuntimeClass %q: %w", name, err)
+			return "", "", err
 		}
+		handler := rc.Handler
 		if handler == "" {
 			return "", "", fmt.Errorf("the Wall tier (CC2) pins RuntimeClass %q, which does not exist on this cluster: %w", name, errRuntimeClassUnavailable)
 		}
@@ -594,10 +677,11 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 		if name == "" {
 			return "", "", fmt.Errorf("the Vault tier (CC3) requires a RuntimeClass pinned via WARDYN_CONFINEMENT_MAP (CC3=<RuntimeClass name>); none is configured: %w", errRuntimeClassUnavailable)
 		}
-		handler, err := d.runtimeClassHandler(ctx, name)
+		rc, err := d.pinnedRuntimeClass(ctx, types.CC3, name)
 		if err != nil {
-			return "", "", fmt.Errorf("k8s: CC3 RuntimeClass %q: %w", name, err)
+			return "", "", err
 		}
+		handler := rc.Handler
 		if handler == "" {
 			return "", "", fmt.Errorf("the Vault tier (CC3) pins RuntimeClass %q, which does not exist on this cluster: %w", name, errRuntimeClassUnavailable)
 		}
@@ -610,7 +694,30 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 	}
 }
 
-// waitPodIP polls the proxy pod until it is READY — its init container done
+// pinnedRuntimeClass reads class's pinned RuntimeClass name at create and holds it to the placement rule boot
+// applies (classPlacementRule), so a class made or changed after boot is checked too. A class that does not exist
+// is an empty one (no handler), which the caller refuses. A read that fails, or a class that breaks the rule, is
+// errRuntimeClassUnavailable: no run of it is created.
+func (d *Driver) pinnedRuntimeClass(ctx context.Context, class types.ConfinementClass, name string) (*nodev1.RuntimeClass, error) {
+	rc, err := d.clientset.NodeV1().RuntimeClasses().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return &nodev1.RuntimeClass{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("k8s: %s RuntimeClass %q: %w", class, name, err)
+	}
+	if _, err := d.classPlacementRule(class, name, rc); err != nil {
+		return nil, fmt.Errorf("k8s: %w: %w", errRuntimeClassUnavailable, err)
+	}
+	return rc, nil
+}
+
+// waitPodIP is waitPodIPThen with no onIP.
+func (d *Driver) waitPodIP(ctx context.Context, clock *startClock, ns, podName string, onWaiting func(string)) (string, error) {
+	return d.waitPodIPThen(ctx, clock, ns, podName, onWaiting, nil)
+}
+
+// waitPodIPThen polls the proxy pod until it is READY — its init container done
 // and its main container Ready — and returns its CNI-assigned PodIP. An IP
 // alone proves nothing: the CNI assigns it before any image pull, so a proxy
 // stuck in ImagePullBackOff or still staging its config already has one.
@@ -621,12 +728,17 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 // One bound, clock's: absolute across the proxy and the agent, so an
 // unplaceable proxy waits for room under the same deadlines the agent does
 // rather than failing on a deadline of its own.
-func (d *Driver) waitPodIP(ctx context.Context, clock *startClock, ns, podName string, onWaiting func(string)) (string, error) {
+//
+// onIP, when non-nil, is called with the pod on every read that shows an IP, from the first, before Ready; an error
+// from it ends the wait with that error.
+func (d *Driver) waitPodIPThen(ctx context.Context, clock *startClock, ns, podName string, onWaiting func(string), onIP func(*corev1.Pod) error) (string, error) {
 	var ip string
 	var lastPod *corev1.Pod
 	var lastGetErr error
 	var lastReason string
-	err := clock.poll(ctx, func(pollCtx context.Context) (bool, bool, error) {
+	b := d.podBell(ns, podName)
+	defer b.stop()
+	err := clock.poll(ctx, b, func(pollCtx context.Context) (bool, bool, error) {
 		pod, gerr := d.readPod(pollCtx, ns, podName)
 		if tolerateGetError(gerr, &lastGetErr) {
 			return false, false, nil
@@ -642,11 +754,22 @@ func (d *Driver) waitPodIP(ctx context.Context, clock *startClock, ns, podName s
 				onWaiting(reason)
 			}
 		}
+		if clock.fenced != nil && pod.Status.PodIP != "" && clock.fenced(pod.Status.PodIP) {
+			// On every read, not after Ready: a runner's proxy on a fenced IP never listens (the relay
+			// refuses its first renew), so it would lapse a minute later as a renew failure.
+			ip = pod.Status.PodIP
+			return false, room, errFencedDraw
+		}
 		if err := proxyStartFailure(pod); err != nil {
 			return false, room, err
 		}
 		if pod.Status.PodIP == "" {
 			return false, room, nil
+		}
+		if onIP != nil {
+			if err := onIP(pod); err != nil {
+				return false, room, err
+			}
 		}
 		for _, cs := range pod.Status.ContainerStatuses {
 			if cs.Name == proxyContainerName && cs.Ready {
@@ -772,68 +895,6 @@ func (d *Driver) runnerdPeerRules() []networkingv1.NetworkPolicyEgressRule {
 			PodSelector:       &metav1.LabelSelector{MatchLabels: maps.Clone(p.PodLabels)},
 		}},
 	}}
-}
-
-// proxyReadyRelease is the first release whose runner proxy listens only once it serves.
-const proxyReadyRelease = "0.10.0-rc.2"
-
-// warnOlderProxy says once, in runner mode, that the proxy image is a known release older than
-// proxyReadyRelease: that proxy listens while it still refuses every request, so its pod reads Ready
-// before it serves and a short run's recording upload can be refused. Its runs start as before. An
-// image whose release cannot be read (a digest pin, a development build) is not judged.
-func (d *Driver) warnOlderProxy() {
-	if !d.runnerMode() {
-		return
-	}
-	if tag := imageReleaseTag(d.cfg.ProxyImage); tag == "" || !releaseOlder(tag, proxyReadyRelease) {
-		return
-	}
-	d.olderProxyWarned.Do(func() {
-		slog.Warn("k8s: the proxy image is older than this runner; its pod reads ready before it serves, so a short run's recording can be lost",
-			slog.String("image", d.cfg.ProxyImage), slog.String("needs", proxyReadyRelease),
-			slog.String("fix", "have the organisation name this release's proxy image, or run setup with --proxy-image set to it"))
-	})
-}
-
-// releaseTagRE is a release (X.Y.Z) or a release candidate (X.Y.Z-rc.N) image tag. It is the same
-// pattern as releaseVersion in cmd/wardyn-runnerd (proxy_image.go), kept apart on purpose: change
-// one and change the other. TestReleaseTagRETable and the same table in cmd/wardyn-runnerd pin the pair.
-var releaseTagRE = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-rc\.([0-9]+))?$`)
-
-// imageReleaseTag is image's tag when it names a release, else "": a digest-only reference, an
-// untagged one or a development tag has none.
-func imageReleaseTag(image string) string {
-	ref, _, _ := strings.Cut(image, "@")
-	i := strings.LastIndex(ref, ":")
-	if i < 0 || strings.Contains(ref[i:], "/") || !releaseTagRE.MatchString(ref[i+1:]) {
-		return ""
-	}
-	return ref[i+1:]
-}
-
-// releaseOlder reports whether release tag a is older than b: a release candidate is older than
-// its release.
-func releaseOlder(a, b string) bool {
-	pa, pb := releaseParts(a), releaseParts(b)
-	for i := range pa {
-		if pa[i] != pb[i] {
-			return pa[i] < pb[i]
-		}
-	}
-	return false
-}
-
-func releaseParts(v string) [4]int {
-	m := releaseTagRE.FindStringSubmatch(v)
-	var p [4]int
-	for i := range 3 {
-		p[i], _ = strconv.Atoi(m[i+1])
-	}
-	p[3] = math.MaxInt // a release sorts after each of its candidates
-	if m[4] != "" {
-		p[3], _ = strconv.Atoi(m[4])
-	}
-	return p
 }
 
 // runnerProxyConfig adds the runner-only proxy config keys (runner mode): runnerd's own CA bundle

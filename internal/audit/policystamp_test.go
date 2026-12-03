@@ -228,3 +228,23 @@ func TestPolicyStampRecorder_StripsWriterGeneration(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyTokenOf(t *testing.T) {
+	run, other := uuid.New(), uuid.New()
+	for name, tc := range map[string]struct {
+		ctx       context.Context
+		jti       string
+		fromProxy bool
+		otherRun  bool
+	}{
+		"no token":       {context.Background(), "", false, false},
+		"this run":       {WithPolicyToken(context.Background(), run, "jti-1"), "jti-1", true, false},
+		"this run, none": {WithPolicyToken(context.Background(), run, ""), "", true, false},
+		"another run":    {WithPolicyToken(context.Background(), other, "jti-9"), "", false, true},
+	} {
+		jti, fromProxy, otherRun := PolicyTokenOf(tc.ctx, run)
+		if jti != tc.jti || fromProxy != tc.fromProxy || otherRun != tc.otherRun {
+			t.Errorf("%s: got (%q, %v, %v), want (%q, %v, %v)", name, jti, fromProxy, otherRun, tc.jti, tc.fromProxy, tc.otherRun)
+		}
+	}
+}

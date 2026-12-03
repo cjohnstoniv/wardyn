@@ -6,6 +6,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -37,13 +39,14 @@ func TestPG_ApprovalRejoinStampsOnlyTheRunsPendingRow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create run: %v", err)
 	}
+	raise := approvaltest.RaiseCtx(ctx, t, pool, runID)
 	req := types.ApprovalRequest{RunID: runID, Kind: types.ApprovalEgressDomain,
 		RequestedScope: json.RawMessage(`{"host":"pkg.example.com","mode":"wait_for_review"}`)}
-	first, err := approval.RequestApproval(ctx, st, req)
+	first, err := approval.RequestApproval(raise, st, req)
 	if err != nil || first.LastRejoinedAt != nil {
 		t.Fatalf("raise: %+v, %v (a fresh row has no rejoin)", first, err)
 	}
-	second, err := approval.RequestApproval(ctx, st, req)
+	second, err := approval.RequestApproval(raise, st, req)
 	if err != nil || second.ID != first.ID || second.LastRejoinedAt == nil {
 		t.Fatalf("dedup hit: %+v, %v; want the same row with last_rejoined_at set", second, err)
 	}
@@ -51,18 +54,31 @@ func TestPG_ApprovalRejoinStampsOnlyTheRunsPendingRow(t *testing.T) {
 	if err != nil || got.LastRejoinedAt == nil || !got.LastRejoinedAt.Equal(*second.LastRejoinedAt) {
 		t.Fatalf("read back: %+v, %v; want last_rejoined_at %v", got, err, second.LastRejoinedAt)
 	}
+	// Another run is a real second run raising under its own token: an attributed caller whose row does not
+	// match is not stamped, and gets no error.
+	other := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseOther := approvaltest.RaiseCtx(ctx, t, pool, other.ID)
 	for name, c := range map[string]struct {
+		ctx  context.Context
 		run  uuid.UUID
 		kind types.ApprovalKind
-	}{"another run": {uuid.New(), types.ApprovalEgressDomain}, "another kind": {runID, types.ApprovalToolCall}} {
-		if _, ok, err := pg.StampApprovalRejoin(ctx, first.ID, c.run, c.kind); err != nil || ok {
+	}{"another run": {raiseOther, other.ID, types.ApprovalEgressDomain}, "another kind": {raise, runID, types.ApprovalToolCall}} {
+		if _, ok, err := pg.StampApprovalRejoin(c.ctx, first.ID, c.run, c.kind); err != nil || ok {
 			t.Errorf("%s: stamped = %v, %v; want not stamped", name, ok, err)
 		}
+	}
+	// No token for the run is a different predicate: the caller cannot be attributed to any run, so the rejoin
+	// is refused as unknown and the row keeps the stamp it had.
+	if _, ok, err := pg.StampApprovalRejoin(ctx, first.ID, runID, types.ApprovalEgressDomain); !errors.Is(err, types.ErrApprovalPolicyUnknown) || ok {
+		t.Errorf("no token: stamped = %v, %v; want not stamped and ErrApprovalPolicyUnknown", ok, err)
+	}
+	if after, err := pg.GetApproval(ctx, first.ID); err != nil || after.LastRejoinedAt == nil || !after.LastRejoinedAt.Equal(*second.LastRejoinedAt) {
+		t.Errorf("after the no-token rejoin: %+v, %v; want last_rejoined_at unchanged at %v", after, err, second.LastRejoinedAt)
 	}
 	if _, err := pg.DecideApproval(ctx, first.ID, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: "u"}); err != nil {
 		t.Fatalf("decide: %v", err)
 	}
-	if _, ok, err := pg.StampApprovalRejoin(ctx, first.ID, runID, types.ApprovalEgressDomain); err != nil || ok {
+	if _, ok, err := pg.StampApprovalRejoin(raise, first.ID, runID, types.ApprovalEgressDomain); err != nil || ok {
 		t.Errorf("decided row: stamped = %v, %v; want not stamped", ok, err)
 	}
 }
@@ -82,14 +98,15 @@ func TestPG_ApprovalRejoinNeverPrecedesRequestedAt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create run: %v", err)
 	}
+	raise := approvaltest.RaiseCtx(ctx, t, pool, runID)
 	ahead := time.Now().UTC().Add(time.Hour)
-	row, err := pg.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
+	row, err := pg.CreateApproval(raise, types.ApprovalRequest{ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
 		State: types.ApprovalPending, RequestedAt: ahead,
 		RequestedScope: json.RawMessage(`{"host":"pkg.example.com","mode":"wait_for_review"}`)})
 	if err != nil {
 		t.Fatalf("raise: %v", err)
 	}
-	got, ok, err := pg.StampApprovalRejoin(ctx, row.ID, runID, types.ApprovalEgressDomain)
+	got, ok, err := pg.StampApprovalRejoin(raise, row.ID, runID, types.ApprovalEgressDomain)
 	if err != nil || !ok || got.LastRejoinedAt == nil {
 		t.Fatalf("stamp: %+v, %v, %v; want the row stamped", got, ok, err)
 	}
@@ -112,12 +129,13 @@ func TestPG_ApprovalRaiseAndRejoinShareTheDatabaseClock(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create run: %v", err)
 	}
-	row, err := pg.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
+	raise := approvaltest.RaiseCtx(ctx, t, pool, runID)
+	row, err := pg.CreateApproval(raise, types.ApprovalRequest{ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
 		State: types.ApprovalPending, RequestedScope: json.RawMessage(`{"host":"pkg.example.com","mode":"wait_for_review"}`)})
 	if err != nil {
 		t.Fatalf("raise: %v", err)
 	}
-	if _, ok, err := pg.StampApprovalRejoin(ctx, row.ID, runID, types.ApprovalEgressDomain); err != nil || !ok {
+	if _, ok, err := pg.StampApprovalRejoin(raise, row.ID, runID, types.ApprovalEgressDomain); err != nil || !ok {
 		t.Fatalf("stamp: %v, %v; want the row stamped", ok, err)
 	}
 	got, err := pg.GetApproval(ctx, row.ID)

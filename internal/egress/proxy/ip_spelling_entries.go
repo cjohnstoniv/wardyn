@@ -150,6 +150,9 @@ func (c *Config) configHosts() []configHost {
 	}
 	for i, inj := range c.Injection {
 		add(fmt.Sprintf("injection[%d].host", i), inj.Host, inj.Host, false)
+		for j, a := range injectionHosts(inj)[1:] {
+			add(fmt.Sprintf("injection[%d].alias_hosts[%d]", i, j), a, a, false)
+		}
 	}
 	list("mitm_hosts", c.MITMHosts, false)
 	keys("git_push_withheld", slices.Collect(maps.Keys(c.GitPushWithheld)), false)
@@ -185,9 +188,21 @@ func (c *Config) configHosts() []configHost {
 	keys("llm_channel_hosts", slices.Collect(maps.Keys(c.LLMChannelHosts)), false)
 	keys("llm_headers", slices.Collect(maps.Keys(c.LLMHeaders)), false)
 	for _, raw := range slices.Sorted(maps.Keys(c.LocalModels)) {
-		urlHost(fmt.Sprintf("local_models[%q]", raw), raw, true)
+		urlHost(fmt.Sprintf("local_models[%s]", localModelRef(raw)), raw, true)
 	}
 	keys("bedrock_routes", slices.Collect(maps.Keys(c.BedrockRoutes)), false)
+	for _, raw := range slices.Sorted(maps.Keys(c.ProviderModels)) {
+		urlHost(fmt.Sprintf("provider_models[%s]", localModelRef(raw)), raw, true)
+	}
+	for _, raw := range slices.Sorted(maps.Keys(c.InferencePaths)) {
+		urlHost(fmt.Sprintf("inference_paths[%s]", localModelRef(raw)), raw, true)
+	}
+	for _, raw := range slices.Sorted(maps.Keys(c.ProviderDeployments)) {
+		urlHost(fmt.Sprintf("provider_deployments[%s]", localModelRef(raw)), raw, true)
+	}
+	for _, raw := range slices.Sorted(maps.Keys(c.ProviderNames)) {
+		urlHost(fmt.Sprintf("provider_names[%s]", localModelRef(raw)), raw, true)
+	}
 	for i, rt := range c.GatewayIdentity {
 		add(fmt.Sprintf("gateway_identity[%d].host", i), rt.Host, rt.Host, false)
 	}

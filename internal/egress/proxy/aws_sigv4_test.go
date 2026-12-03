@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -203,8 +204,11 @@ type sigv4Harness struct {
 	cpStatus    atomic.Int32 // the control plane's answer; 0 is 200
 	portalCode  atomic.Int32 // the portal's answer; 0 is 200
 	lifetime    atomic.Int64 // role credential lifetime; 0 is an hour
+	portalDelay atomic.Int64 // how long the portal takes to answer; 0 is at once
 	respond     func(w http.ResponseWriter, r *http.Request)
 	log         func() string
+	// portalHold, when set, holds the portal's answer until it is closed.
+	portalHold atomic.Pointer[chan struct{}]
 	// mint answers the run's gateway identity mint (nil: 404); mints counts the asks.
 	mint  func(w http.ResponseWriter, r *http.Request)
 	mints atomic.Int32
@@ -222,6 +226,10 @@ func newSigV4HarnessWith(t *testing.T, mut func(*Options), allowed ...string) *s
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == awsSSOFederationPath {
 			h.portalCalls.Add(1)
+			time.Sleep(time.Duration(h.portalDelay.Load()))
+			if hold := h.portalHold.Load(); hold != nil {
+				<-*hold
+			}
 			q := r.URL.Query()
 			if r.Host != sigv4Portal || r.Header.Get("x-amz-sso_bearer_token") != sigv4Bearer ||
 				q.Get("account_id") != sigv4Account || q.Get("role_name") != sigv4Role {
@@ -281,7 +289,7 @@ func newSigV4HarnessWith(t *testing.T, mut func(*Options), allowed ...string) *s
 	opts := Options{
 		RunID:           uuid.New(),
 		Policy:          CompilePolicy(types.RunPolicySpec{AllowedDomains: append(sigv4HostPorts(), allowed...)}),
-		Sink:            &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)},
+		Sink:            &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
 		Injector:        &injector{byHost: map[string]*injEntry{}, base: cp.URL, token: newTokenSource("RUNTOK"), client: cp.Client()},
 		Resolver:        publicResolver{},
 		Dial:            redirectDial(upstreamAddr(upstream)),
@@ -520,6 +528,8 @@ func TestAWSSigV4_RoleCredentialsCachedAndRenewed(t *testing.T) {
 	if rec := h.send(t, req(), sigv4Bedrock); rec.Code != http.StatusOK {
 		t.Fatalf("status %d %s", rec.Code, rec.Body)
 	}
+	// The renewal runs beside the request, so wait for its portal call before counting.
+	waitUntil(t, "the renewal's portal call", func() bool { return h.portalCalls.Load() >= 2 })
 	if r, p := h.redeemed.Load(), h.portalCalls.Load(); r != 2 || p != 2 {
 		t.Fatalf("credentials inside the renewal margin were not renewed: %d resolves, %d portal calls", r, p)
 	}
@@ -913,5 +923,33 @@ func TestAWSSigV4_StreamedResponseIsFlushedPerChunk(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first event did not arrive while the upstream was still streaming: the relay buffers")
+	}
+}
+
+// The three headers a signature sets are cleared in every spelling before it is made, so a sandbox's own
+// copy never rides beside the signed one.
+func TestAWSSigV4SignClearsPunctuationSpellings(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/invoke", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"X_Amz_Date", "x.amz.date", "x_amz_security_token", "X~Amz~Security~Token", "authorization", "Authorization"} {
+		req.Header[k] = []string{"sandbox"}
+	}
+	req.Header["X-Kept"] = []string{"kept"}
+	creds := aws.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret", SessionToken: "session"}
+	if err := awsSigV4Sign(v4.NewSigner(), req, []string{"host"}, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", awsSigV4HostScope{service: "bedrock", region: "us-east-1"}, creds, time.Unix(1700000000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range req.Header {
+		switch headerfold.Fold(k) {
+		case "authorization", "xamzdate", "xamzsecuritytoken":
+			if k != "Authorization" && k != "X-Amz-Date" && k != "X-Amz-Security-Token" || slices.Contains(v, "sandbox") {
+				t.Errorf("header %q = %v survived beside the signed one", k, v)
+			}
+		}
+	}
+	if req.Header.Get("X-Kept") != "kept" || req.Header.Get("X-Amz-Date") == "" || req.Header.Get("Authorization") == "" {
+		t.Errorf("headers after signing = %v", req.Header)
 	}
 }

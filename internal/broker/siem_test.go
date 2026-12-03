@@ -6,6 +6,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -96,7 +98,7 @@ func TestMint_SIEMEmitSurvivesCallerHangupAfterCommit(t *testing.T) {
 	gid := seedGrant(db, runID, spec)
 	seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(gateCtx(runID))
 	defer cancel()
 	db.onCommit = cancel
 
@@ -108,4 +110,57 @@ func TestMint_SIEMEmitSurvivesCallerHangupAfterCommit(t *testing.T) {
 		t.Fatal("onCommit did not cancel the request ctx; the test proves nothing")
 	}
 	assertSIEMMints(t, sink, minted.Token, minted.JTI)
+}
+
+// TestMint_MCPServerMintRowsNameTheServer: a mint an MCP server's proxy asked for names the server on its
+// in-transaction success row, on that row's SIEM copy and on a refused mint's row, so no reader of the agent's
+// trail takes the server's credential for the agent's. The agent's own mints name no server.
+func TestMint_MCPServerMintRowsNameTheServer(t *testing.T) {
+	for name, key := range map[string]string{"an MCP server's proxy": "files", "the agent": ""} {
+		t.Run(name, func(t *testing.T) {
+			b, db, au, _ := newTestBroker(t)
+			sink := &recordingSink{}
+			b.WithSIEM(sink)
+			runID := uuid.New()
+			ctx := gateCtx(runID)
+			if key != "" {
+				ctx = audit.WithMCPSandbox(ctx, key)
+			}
+			spec := githubGrantSpec(t, true)
+			gid := seedGrant(db, runID, spec)
+			ok := seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
+			refused := seedGrant(db, runID, spec)
+			if key != "" { // the server's sandbox row holds both grants, and its approvals are stamped as its own
+				db.mcp[key] = []fakeMCPRow{{state: "ready", digest: "mcp-d1", jti: fakeRunJTI, grants: []uuid.UUID{gid, refused}}}
+				mcpStamped(db.approvals[ok], key)
+			}
+			if _, err := b.MintForGrant(ctx, callerFor(runID), gid); err != nil {
+				t.Fatalf("MintForGrant: %v", err)
+			}
+			// A second grant whose approval widened its scope is refused through the recorder.
+			widened, _ := json.Marshal(githubScope{Repos: []string{"acme/widgets", "acme/secrets"}, Permissions: map[string]string{"contents": "write"}})
+			widenedID := seedApproval(db, runID, refused, widened, types.ApprovalApproved)
+			if key != "" {
+				mcpStamped(db.approvals[widenedID], key)
+			}
+			if _, err := b.MintForGrant(ctx, callerFor(runID), refused); !errors.Is(err, ErrScopeMismatch) {
+				t.Fatalf("the widened mint = %v, want ErrScopeMismatch", err)
+			}
+
+			rows, denied := db.mintAudits(), au.byAction("credential.mint")
+			forwarded, _ := sink.snapshot()
+			if len(rows) != 1 || len(forwarded) != 1 || len(denied) != 1 || denied[0].Outcome != "denied" {
+				t.Fatalf("in-tx rows %+v, SIEM copies %+v, recorded %+v: want one success row, its copy and one denied row", rows, forwarded, denied)
+			}
+			for what, data := range map[string]json.RawMessage{
+				"the in-transaction success row": json.RawMessage(rows[0].data),
+				"its SIEM copy":                  forwarded[0].Data,
+				"the refused mint's row":         denied[0].Data,
+			} {
+				if got := audit.MCPSandboxOfData(data); got != key {
+					t.Errorf("%s: mcp_sandbox = %q, want %q (data %s)", what, got, key, data)
+				}
+			}
+		})
+	}
 }

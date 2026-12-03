@@ -357,6 +357,37 @@ func TestExpireLosingToAnApprovalHonoursIt(t *testing.T) {
 	}
 }
 
+// TestExpireRefusedByThePolicyGateDenies: a proxy the control plane's poll gate refuses (503 approval_policy_unknown,
+// or 404 for another subject) gets the same answer from the expire door, and the gate denies. The status decides, so
+// even a refusal body that names a state is never honoured.
+func TestExpireRefusedByThePolicyGateDenies(t *testing.T) {
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/wardyn/v1/approvals":
+					_ = json.NewEncoder(w).Encode(map[string]string{"id": "11111111-2222-3333-4444-555555555555"})
+				default: // every poll and the expire are refused by the gate
+					w.WriteHeader(code)
+					_ = json.NewEncoder(w).Encode(map[string]string{"reason": "approval_policy_unknown", "state": "APPROVED"})
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			g := &gate{base: srv.URL, poll: 10 * time.Millisecond, deadline: 50 * time.Millisecond,
+				client: &http.Client{Timeout: 2 * time.Second}, stderr: io.Discard}
+			in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"t"}}}` + "\n")
+			var out strings.Builder
+			if err := g.serve(in, &out); err != nil {
+				t.Fatalf("serve: %v", err)
+			}
+			if strings.Contains(out.String(), `\"behavior\":\"allow\"`) || !strings.Contains(out.String(), `\"behavior\":\"deny\"`) {
+				t.Fatalf("want a deny when the expire is refused, got %q", out.String())
+			}
+		})
+	}
+}
+
 func TestSummarizeCapsAndFallsBack(t *testing.T) {
 	if s := summarize("Bash", json.RawMessage(`{"command":"ls -la"}`)); s != "ls -la" {
 		t.Fatalf("bash command not extracted: %q", s)

@@ -183,6 +183,9 @@ func TestMintGitPAT_FailsClosed(t *testing.T) {
 	// session (refresh token included) would reach the sandbox.
 	const cliSignIn = cliSecretPrefix + "6f0c1d2e-0000-4000-8000-0000000c0a05-sso"
 	secrets.m[cliSignIn] = []byte(`{"access_token":"planted","refresh_token":"planted"}`)
+	// An egress list credential: only the control plane's list refresh reads it.
+	listCred := types.EgressListCredentialSecretName(uuid.MustParse("3c9b1f0e-0000-4000-8000-0000000e1c01"))
+	secrets.m[listCred] = []byte(`{"token":"planted-list-token"}`)
 
 	cases := []struct {
 		name string
@@ -206,6 +209,7 @@ func TestMintGitPAT_FailsClosed(t *testing.T) {
 		{"reserved-bedrock-api-key", gitPATSpec("bedrock-runtime.us-east-1.amazonaws.com", "bedrock-api-key", "")},
 		{"reserved-provider-key", gitPATSpec("github.com", providerKeySecret, "")},
 		{"reserved-cli-sign-in", gitPATSpec("github.com", cliSignIn, "")},
+		{"reserved-list-credential", gitPATSpec("gitlab.com", listCred, "")},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

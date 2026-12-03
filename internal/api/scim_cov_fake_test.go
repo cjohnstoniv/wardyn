@@ -50,8 +50,10 @@ type scimCovStore struct {
 	grants     []types.UserDriveGrant
 	drives     []types.UserDriveListItem
 
-	pending       []store.PendingLeaver
-	failures      []store.DeprovisionFailure
+	pending  []store.PendingLeaver
+	failures []store.DeprovisionFailure
+	// scoped is the issuer and tenant each scoped status listing was called with, by method name.
+	scoped        map[string][2]string
 	grantsDeleted int64
 	assignDeleted int64
 	poolsNarrowed int64
@@ -63,6 +65,8 @@ type scimCovStore struct {
 	failErr map[string]error
 	// skips is how many calls of a method pass before its armed failure applies.
 	skips map[string]int
+	// sweepRemovals makes PendingGroupRemovals list the pending removals; by default it lists none.
+	sweepRemovals bool
 	// casLost is how many UpdateRunStateIf calls answer "someone else moved the run".
 	casLost int
 
@@ -98,8 +102,8 @@ type scimCovCreate struct {
 }
 
 type scimCovSearch struct {
-	Issuer, Attr, Value string
-	Limit               int
+	Issuer, Tenant, Attr, Value string
+	Limit                       int
 }
 
 type scimCovOwnerWrite struct {
@@ -324,10 +328,10 @@ func (s *scimCovStore) hasAlias(id uuid.UUID, kind, v string) bool {
 		(kind == "" && slices.ContainsFunc(s.aliases[id], func(a scimCovAlias) bool { return a.value == v }))
 }
 
-func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, attr, value string, limit int) ([]store.PrincipalIdentity, error) {
+func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, tenant, attr, value string, limit int) ([]store.PrincipalIdentity, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.searches = append(s.searches, scimCovSearch{issuer, attr, value, limit})
+	s.searches = append(s.searches, scimCovSearch{issuer, tenant, attr, value, limit})
 	if err := s.enter("SearchIdentities"); err != nil {
 		return nil, err
 	}
@@ -346,7 +350,7 @@ func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, attr, value s
 		default:
 			return nil, fmt.Errorf("store: search identities: unknown attribute %q", attr)
 		}
-		if hit && i.Issuer == issuer {
+		if hit && i.Issuer == issuer && (tenant == "" || i.TenantID == "" || i.TenantID == tenant) {
 			out = append(out, *i)
 		}
 	}
@@ -406,6 +410,10 @@ func (s *scimCovStore) applyUpdate(id uuid.UUID, u store.IdentityUpdate) (store.
 				i.EmailLower = e
 			}
 		}
+	}
+	if p := strings.ToLower(strings.TrimSpace(u.PrimaryEmail)); p != "" {
+		s.addAlias(id, "email", p)
+		i.EmailLower = p
 	}
 	if u.Reactivate {
 		for _, other := range s.idents {
@@ -577,7 +585,8 @@ func (s *scimCovStore) FinishDeprovisionJob(_ context.Context, id uuid.UUID, kin
 	if err := s.enter("FinishDeprovisionJob", kind); err != nil {
 		return err
 	}
-	if j := s.findJob(id, kind, k); j != nil {
+	// Like the database: a row already finished is not written again.
+	if j := s.findJob(id, kind, k); j != nil && !j.Done {
 		if detail == nil {
 			detail = map[string]int{}
 		}
@@ -629,7 +638,7 @@ func (s *scimCovStore) PinDeprovisionEvent(_ context.Context, id uuid.UUID, kind
 
 // ---- store.LeaverStore: purge and status ----
 
-func (s *scimCovStore) MarkIdentityPurged(_ context.Context, id uuid.UUID, requireDue bool) (bool, error) {
+func (s *scimCovStore) MarkIdentityPurged(_ context.Context, id uuid.UUID, requireDue bool, issuer, tenant string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeMarks = append(s.purgeMarks, requireDue)
@@ -641,7 +650,7 @@ func (s *scimCovStore) MarkIdentityPurged(_ context.Context, id uuid.UUID, requi
 		return false, store.ErrNotFound
 	}
 	due := i.DeactivatedAt != nil && i.PurgeAfter != nil && !i.PurgeAfter.After(s.now) && s.ownSuspension(i)
-	if i.PurgedAt != nil || (requireDue && !due) {
+	if !scimCovOwns(i, issuer, tenant) || i.PurgedAt != nil || (requireDue && !due) {
 		return false, nil
 	}
 	t := s.now
@@ -659,7 +668,13 @@ func (s *scimCovStore) ownSuspension(i *store.PrincipalIdentity) bool {
 	return j != nil && j.Done && i.DeactivatedAt != nil && j.Detail["deactivated_at_us"] == int(i.DeactivatedAt.UnixMicro())
 }
 
-func (s *scimCovStore) PurgeDueIdentities(_ context.Context, _ int) ([]store.DueIdentity, error) {
+// scimCovOwns is the store's ownership predicate for the sweeper's reads and the purge mark: the issuer and,
+// when a tenant is given and the row records one, the tenant.
+func scimCovOwns(i *store.PrincipalIdentity, issuer, tenant string) bool {
+	return i.Issuer == issuer && (tenant == "" || i.TenantID == "" || i.TenantID == tenant)
+}
+
+func (s *scimCovStore) PurgeDueIdentities(_ context.Context, issuer, tenant string, _ int) ([]store.DueIdentity, error) {
 	s.mu.Lock()
 	if err := s.enter("PurgeDueIdentities"); err != nil {
 		s.mu.Unlock()
@@ -667,7 +682,7 @@ func (s *scimCovStore) PurgeDueIdentities(_ context.Context, _ int) ([]store.Due
 	}
 	var suspended, out []store.DueIdentity
 	for _, id := range s.order {
-		if i := s.idents[id]; i.PurgedAt == nil && i.DeactivatedAt != nil && i.PurgeAfter != nil && !i.PurgeAfter.After(s.now) {
+		if i := s.idents[id]; scimCovOwns(i, issuer, tenant) && i.PurgedAt == nil && i.DeactivatedAt != nil && i.PurgeAfter != nil && !i.PurgeAfter.After(s.now) {
 			d := store.DueIdentity{ID: id, Suspended: s.ownSuspension(i)}
 			if d.Suspended {
 				suspended = append(suspended, d)
@@ -686,18 +701,24 @@ func (s *scimCovStore) PurgeDueIdentities(_ context.Context, _ int) ([]store.Due
 }
 
 // PendingRefusalAudits: no fake test owes a refusal row past a request, so the sweeper finds none.
-func (s *scimCovStore) PendingRefusalAudits(context.Context, time.Duration, int) ([]store.PendingRefusalAudit, error) {
+func (s *scimCovStore) PendingRefusalAudits(context.Context, string, string, time.Duration, int) ([]store.PendingRefusalAudit, error) {
 	return nil, nil
 }
 
-func (s *scimCovStore) PendingLeavers(_ context.Context, idleFor time.Duration, limit int) ([]store.PendingLeaver, error) {
+func (s *scimCovStore) PendingLeavers(_ context.Context, issuer, tenant string, idleFor time.Duration, limit int) ([]store.PendingLeaver, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pendingArgs = append(s.pendingArgs, idleFor, time.Duration(limit))
 	if err := s.enter("PendingLeavers"); err != nil {
 		return nil, err
 	}
-	return slices.Clone(s.pending), nil
+	var out []store.PendingLeaver
+	for _, p := range s.pending {
+		if i, ok := s.idents[p.ID]; ok && scimCovOwns(i, issuer, tenant) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 func (s *scimCovStore) DeleteUserSubjectRows(_ context.Context, _ uuid.UUID, principals, emails []string) (store.UserSubjectRowsDeleted, error) {
@@ -715,12 +736,21 @@ func (s *scimCovStore) HeldEmails(context.Context, uuid.UUID, []string, []string
 	return nil, nil
 }
 
-func (s *scimCovStore) ListDeactivatedIdentities(_ context.Context, _ int) ([]store.PrincipalIdentity, error) {
+// recordScope notes the issuer and tenant a listing was scoped to; the caller holds s.mu.
+func (s *scimCovStore) recordScope(method, issuer, tenant string) {
+	if s.scoped == nil {
+		s.scoped = map[string][2]string{}
+	}
+	s.scoped[method] = [2]string{issuer, tenant}
+}
+
+func (s *scimCovStore) ListDeactivatedIdentities(_ context.Context, issuer, tenant string, _ int) ([]store.PrincipalIdentity, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.enter("ListDeactivatedIdentities"); err != nil {
 		return nil, err
 	}
+	s.recordScope("ListDeactivatedIdentities", issuer, tenant)
 	var out []store.PrincipalIdentity
 	for _, id := range s.order {
 		if i := s.idents[id]; i.DeactivatedAt != nil && i.PurgedAt == nil {
@@ -730,12 +760,13 @@ func (s *scimCovStore) ListDeactivatedIdentities(_ context.Context, _ int) ([]st
 	return out, nil
 }
 
-func (s *scimCovStore) ListDeprovisionFailures(_ context.Context, _ int) ([]store.DeprovisionFailure, error) {
+func (s *scimCovStore) ListDeprovisionFailures(_ context.Context, issuer, tenant string, _ int) ([]store.DeprovisionFailure, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.enter("ListDeprovisionFailures"); err != nil {
 		return nil, err
 	}
+	s.recordScope("ListDeprovisionFailures", issuer, tenant)
 	return slices.Clone(s.failures), nil
 }
 
@@ -756,6 +787,33 @@ func (s *scimCovStore) CreateScimGroup(_ context.Context, externalID, displayNam
 	g := &store.ScimGroup{ID: s.newID(), ExternalID: externalID, DisplayName: displayName, CreatedAt: now}
 	s.groups[g.ID] = g
 	return *g, nil
+}
+
+// CreateScimGroupWithMembers is all or nothing, as the store's transaction is: a failure of the member write
+// leaves no group.
+func (s *scimCovStore) CreateScimGroupWithMembers(_ context.Context, externalID, displayName string, identities []uuid.UUID, now time.Time) (store.ScimGroup, []uuid.UUID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.enter("CreateScimGroup"); err != nil {
+		return store.ScimGroup{}, nil, err
+	}
+	externalID = strings.TrimSpace(externalID)
+	for _, g := range s.groups {
+		if strings.EqualFold(g.ExternalID, externalID) {
+			return store.ScimGroup{}, nil, store.ErrScimGroupExists
+		}
+	}
+	if err := s.enter("AddScimGroupMembers"); err != nil {
+		return store.ScimGroup{}, nil, err
+	}
+	g := &store.ScimGroup{ID: s.newID(), ExternalID: externalID, DisplayName: displayName, CreatedAt: now}
+	s.groups[g.ID] = g
+	for _, m := range identities {
+		if _, known := s.idents[m]; known && !slices.Contains(s.members[g.ID], m) {
+			s.members[g.ID] = append(s.members[g.ID], m)
+		}
+	}
+	return *g, slices.Clone(s.members[g.ID]), nil
 }
 
 func (s *scimCovStore) addGroup(externalID, name string, members ...uuid.UUID) store.ScimGroup {
@@ -785,7 +843,7 @@ func (s *scimCovStore) GetScimGroup(_ context.Context, id uuid.UUID) (store.Scim
 	return store.ScimGroup{}, store.ErrNotFound
 }
 
-func (s *scimCovStore) SearchScimGroups(_ context.Context, attr, value string, _ int) ([]store.ScimGroup, error) {
+func (s *scimCovStore) SearchScimGroups(_ context.Context, attr, value string, limit int) ([]store.ScimGroup, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.enter("SearchScimGroups"); err != nil {
@@ -795,9 +853,14 @@ func (s *scimCovStore) SearchScimGroups(_ context.Context, attr, value string, _
 	var out []store.ScimGroup
 	for _, g := range s.groups {
 		if (attr == store.SearchExternalID && strings.ToLower(strings.TrimSpace(g.ExternalID)) == v) ||
-			(attr == store.SearchDisplayName && strings.ToLower(g.DisplayName) == v) {
+			(attr == store.SearchDisplayName && strings.EqualFold(g.DisplayName, value)) {
 			out = append(out, *g)
 		}
+	}
+	// The real store caps the rows it returns at limit, so a handler that asks for no more than it will serve is
+	// told nothing about an overflow.
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -831,6 +894,9 @@ func (s *scimCovStore) AddScimGroupMembers(_ context.Context, id uuid.UUID, iden
 	if err := s.enter("AddScimGroupMembers"); err != nil {
 		return err
 	}
+	if _, ok := s.groups[id]; !ok {
+		return store.ErrNotFound
+	}
 	for _, m := range identities {
 		if _, known := s.idents[m]; known && !slices.Contains(s.members[id], m) {
 			s.members[id] = append(s.members[id], m)
@@ -845,6 +911,12 @@ func (s *scimCovStore) StartGroupRemoval(_ context.Context, groupID, identityID 
 	if err := s.enter("StartGroupRemoval"); err != nil {
 		return err
 	}
+	s.startGroupRemoval(groupID, identityID)
+	return nil
+}
+
+// startGroupRemoval is StartGroupRemoval's work, under s.mu.
+func (s *scimCovStore) startGroupRemoval(groupID, identityID uuid.UUID) {
 	target := groupID.String()
 	wasMember := slices.Contains(s.members[groupID], identityID)
 	s.members[groupID] = slices.DeleteFunc(s.members[groupID], func(m uuid.UUID) bool { return m == identityID })
@@ -863,7 +935,6 @@ func (s *scimCovStore) StartGroupRemoval(_ context.Context, groupID, identityID 
 			s.jobs = append(s.jobs, &store.DeprovisionJob{IdentityID: identityID, Kind: store.JobKindGroupRemove, Step: step, Target: target})
 		}
 	}
-	return nil
 }
 
 func (s *scimCovStore) ResumeGroupRemoval(_ context.Context, groupID, identityID uuid.UUID) (bool, error) {
@@ -904,21 +975,73 @@ func (s *scimCovStore) DeleteScimGroup(_ context.Context, id uuid.UUID) error {
 	if _, ok := s.groups[id]; !ok {
 		return store.ErrNotFound
 	}
+	// As the store's delete: refused while anyone is still a member, of any issuer, or a removal's cut is owed.
+	if len(s.members[id]) > 0 {
+		return store.ErrGroupRemovalOwed
+	}
+	for _, j := range s.jobs {
+		if j.Kind == store.JobKindGroupRemove && j.Target == id.String() && !j.Done &&
+			(j.Step == store.GroupStepSessions || j.Step == store.GroupStepTokens) {
+			return store.ErrGroupRemovalOwed
+		}
+	}
 	delete(s.groups, id)
 	delete(s.members, id)
 	return nil
 }
 
-func (s *scimCovStore) PendingGroupRemovals(context.Context, time.Duration, int) ([]store.PendingGroupRemoval, error) {
+// PendingGroupRemovals answers nothing unless sweepRemovals is set; then it lists the pending group_remove
+// pairs of a person of the issuer and tenant the way the store does (a row with no tenant matches any, and a
+// group no longer stored lists every issuer's person unless the pair still has a sessions or tokens step
+// pending), ordered by identity id then group id, before the limit. The idle window is not modelled.
+func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant string, _ time.Duration, limit int) ([]store.PendingGroupRemoval, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return nil, s.enter("PendingGroupRemovals")
+	if err := s.enter("PendingGroupRemovals"); err != nil || !s.sweepRemovals {
+		return nil, err
+	}
+	var out []store.PendingGroupRemoval
+	for _, j := range s.jobs {
+		g, err := uuid.Parse(j.Target)
+		i, known := s.idents[j.IdentityID]
+		_, stored := s.groups[g]
+		ownPerson := i.Issuer == issuer && (tenant == "" || i.TenantID == "" || i.TenantID == tenant)
+		if j.Kind != store.JobKindGroupRemove || j.Done || err != nil || !known || slices.Contains(s.members[g], j.IdentityID) ||
+			(!ownPerson && (stored || s.owesACut(j.IdentityID, j.Target))) {
+			continue
+		}
+		if p := (store.PendingGroupRemoval{GroupID: g, IdentityID: j.IdentityID}); !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.PendingGroupRemoval) int {
+		return strings.Compare(a.IdentityID.String()+a.GroupID.String(), b.IdentityID.String()+b.GroupID.String())
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
-func (s *scimCovStore) GroupRemovalFailures(context.Context, int) ([]store.DeprovisionFailure, error) {
+// owesACut is whether the person's removal from the group target still has its sessions or tokens step pending;
+// the caller holds the lock.
+func (s *scimCovStore) owesACut(id uuid.UUID, target string) bool {
+	for _, j := range s.listJobs(id, store.JobKindGroupRemove) {
+		if !j.Done && j.Target == target && (j.Step == store.GroupStepSessions || j.Step == store.GroupStepTokens) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *scimCovStore) GroupRemovalFailures(_ context.Context, issuer, tenant string, _ int) ([]store.DeprovisionFailure, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return nil, s.enter("GroupRemovalFailures")
+	if err := s.enter("GroupRemovalFailures"); err != nil {
+		return nil, err
+	}
+	s.recordScope("GroupRemovalFailures", issuer, tenant)
+	return nil, nil
 }
 
 // ---- the ordinary store calls a suspension, a purge and the status read make ----
@@ -1124,16 +1247,46 @@ type scimCovPaged struct {
 	*scimCovStore
 	audit   []types.AuditEvent
 	filters []store.AuditFilter
+	// offsets is the Offset of every page read; afters the cursor of every keyset read.
+	offsets []int
+	afters  []int64
 	// err fails the audit read, of the one action errAction when that is set.
 	err       error
 	errAction string
 }
 
-func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.UUID, f store.AuditFilter, _ store.Page) ([]types.AuditEvent, error) {
+// QueryAuditEventsFilteredAfter is the keyset read: the rows of audit are newest first, so row i has seq
+// len(audit)-i, and a page holds the matches below the cursor (afterSeq 0 starts at the newest).
+func (p *scimCovPaged) QueryAuditEventsFilteredAfter(_ context.Context, _ *uuid.UUID, f store.AuditFilter, afterSeq int64, limit int) ([]types.AuditEvent, int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, "QueryAuditEventsFilteredAfter")
+	p.filters = append(p.filters, f)
+	p.afters = append(p.afters, afterSeq)
+	if p.err != nil && (p.errAction == "" || p.errAction == f.Action) {
+		return nil, 0, p.err
+	}
+	var out []types.AuditEvent
+	last := afterSeq
+	for i, ev := range p.audit {
+		seq := int64(len(p.audit) - i)
+		if (afterSeq > 0 && seq >= afterSeq) || !f.Matches(ev) {
+			continue
+		}
+		if limit > 0 && len(out) == limit {
+			break
+		}
+		out, last = append(out, ev), seq
+	}
+	return out, last, nil
+}
+
+func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.UUID, f store.AuditFilter, page store.Page) ([]types.AuditEvent, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, "QueryAuditEventsFilteredPage")
 	p.filters = append(p.filters, f)
+	p.offsets = append(p.offsets, page.Offset)
 	if p.err != nil && (p.errAction == "" || p.errAction == f.Action) {
 		return nil, p.err
 	}
@@ -1142,6 +1295,10 @@ func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.U
 		if f.Matches(ev) {
 			out = append(out, ev)
 		}
+	}
+	out = out[min(page.Offset, len(out)):] // the offset and the limit apply after the filter, as the store's do
+	if page.Limit > 0 && len(out) > page.Limit {
+		out = out[:page.Limit]
 	}
 	return out, nil
 }

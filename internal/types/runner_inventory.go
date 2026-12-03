@@ -81,6 +81,13 @@ type RunnerView struct {
 	// this package: whatever runnerwire.MacVMCaps carries reaches the console with no change here,
 	// except its Refusal sentence, which the runner inventory leaves out (runnerMacOSVM).
 	MacOSVM json.RawMessage `json:"macos_vm,omitempty"`
+	// NetworkPolicy is a Kubernetes runner's own NetworkPolicy verdict ("enforced", "acknowledged",
+	// "not_proven", "refused" or "unenforced") and NetworkPolicyCheckedAt the time of the check that
+	// produced it, both runner-reported and read like Capacity. They are absent for a runner that is not
+	// a Kubernetes runner, one that has sent no verdict, and one whose caps this replica cannot read;
+	// a check time later than this server's clock allows is left out and the verdict kept.
+	NetworkPolicy          string     `json:"network_policy,omitempty"`
+	NetworkPolicyCheckedAt *time.Time `json:"network_policy_checked_at,omitempty"`
 	// Kind is always RunnerKindSelfHosted: the one shape both kinds' reads share.
 	Kind RunnerKind `json:"kind"`
 	// Limits is what the runner's owner declared, which only they change; nil when not all of them are
@@ -111,6 +118,29 @@ type RunnerView struct {
 	// or incomplete incarnation on every try for about ten minutes, kept, and no longer retried. Set on a
 	// one-runner read only; absent for none.
 	ParkedExits int `json:"parked_exits,omitempty"`
+	// Labels are the operator labels, written by a security operator: the only labels run.create, the run
+	// read and the audit export read; no placement decision reads labels. AssertedLabels are what the runner proposed at
+	// registration (runner_asserted): shown, never trusted. LabelsSetBy and LabelsSetAt name the operator
+	// labels' last writer, on the administrators' routes only.
+	Labels         map[string]string `json:"labels,omitempty"`
+	AssertedLabels map[string]string `json:"asserted_labels,omitempty"`
+	LabelsSetBy    string            `json:"labels_set_by,omitempty"`
+	LabelsSetAt    *time.Time        `json:"labels_set_at,omitempty"`
+	// Drain is set while an administrator has drained the runner: it takes no new sandbox, and its running
+	// runs go on. CreatedBy is on the administrators' routes only.
+	Drain *RunnerDrain `json:"drain,omitempty"`
+}
+
+// RunnerDrain is an administrator's drain of a runner (the runner_drains table).
+type RunnerDrain struct {
+	CreatedBy string    `json:"created_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	Reason    string    `json:"reason"`
+}
+
+// RunnerDrainRequest is PUT /runners/{id}/drain: why the runner is drained, kept in its audit row.
+type RunnerDrainRequest struct {
+	Reason string `json:"reason"`
 }
 
 // MaxRunnerReason bounds the reason of an offline summary or a relay status, in bytes, and
@@ -193,6 +223,10 @@ type RunnerPoolRef struct {
 type RunnerSettingsRequest struct {
 	Enabled              *bool `json:"enabled"`
 	RequireManagedDevice *bool `json:"require_managed_device,omitempty"`
+	// MDMDeviceCAPEM and MDMDeviceCRLURL set the MDM device CA and its CRL URL; an empty string clears.
+	MDMDeviceCAPEM     *string              `json:"mdm_device_ca_pem,omitempty"`
+	MDMDeviceCRLURL    *string              `json:"mdm_device_crl_url,omitempty"`
+	MachineKindDenials *[]MachineKindDenial `json:"machine_kind_denials,omitempty"`
 }
 
 // RunnerUpdateRequest is an owner's change to their own runner (PUT /me/runners/{id}): the whole limit

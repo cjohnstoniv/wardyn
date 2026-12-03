@@ -74,20 +74,22 @@ const chooseVM = async () => {
 const changes = () => screen.getByRole("region", { name: NR_MACHINE.CHANGES_TITLE });
 
 describe("OS row: macOS offered (frames 1 and 3)", () => {
-  it("is Linux only while the organisation switch is off or the status is absent; only a loaded status says macOS is off", async () => {
-    for (const status of [null, { unreachable: true } as SetupStatus, { features: { macos_vms: false } } as SetupStatus, { features: {} } as SetupStatus]) {
-      show(AGENT, status);
-      await chooseVM();
-      expect(within(osGroup()).queryByRole("button", { name: NR_MACHINE.OS_MACOS })).toBeNull();
-      expect(screen.getByText(NR_MACHINE.OS_LINUX_HELP)).toBeInTheDocument();
-      if (status && !status.unreachable) {
-        expect(screen.getByText(NR_WINDOW.OS_LATER)).toBeInTheDocument();
-      } else {
-        // Still loading, or the first read failed (unreachable): not told macOS is off, only that Windows is not available.
-        expect(screen.queryByText(NR_WINDOW.OS_LATER)).toBeNull();
-        expect(screen.getByText(NR_WINDOW.OS_WINDOWS_LATER)).toBeInTheDocument();
-      }
-      cleanup();
+  it.each([
+    ["null", null],
+    ["unreachable", { unreachable: true } as SetupStatus],
+    ["macos_vms off", { features: { macos_vms: false } } as SetupStatus],
+    ["no features", { features: {} } as SetupStatus],
+  ])("is Linux only while the organisation switch is off or the status is absent (%s)", async (_label, status) => {
+    show(AGENT, status);
+    await chooseVM();
+    expect(within(osGroup()).queryByRole("button", { name: NR_MACHINE.OS_MACOS })).toBeNull();
+    expect(screen.getByText(NR_MACHINE.OS_LINUX_HELP)).toBeInTheDocument();
+    if (status && !status.unreachable) {
+      expect(screen.getByText(NR_WINDOW.OS_LATER)).toBeInTheDocument();
+    } else {
+      // Still loading, or the first read failed (unreachable): not told macOS is off, only that Windows is not available.
+      expect(screen.queryByText(NR_WINDOW.OS_LATER)).toBeNull();
+      expect(screen.getByText(NR_WINDOW.OS_WINDOWS_LATER)).toBeInTheDocument();
     }
   });
 

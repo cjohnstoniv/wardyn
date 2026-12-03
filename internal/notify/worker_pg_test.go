@@ -26,10 +26,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -98,6 +100,16 @@ func (r *recorder) byAction(action string) []types.AuditEvent {
 	return out
 }
 
+// recSink is an audit.Sink over the harness recorder, so a dead row's event after its commit reaches
+// the assertions that read the recorder.
+type recSink struct{ r *recorder }
+
+func (recSink) Name() string { return "test" }
+
+func (s recSink) Emit(ctx context.Context, ev types.AuditEvent) error { return s.r.Record(ctx, ev) }
+
+var _ audit.Sink = recSink{}
+
 // harness is one isolated database with notifications configured for a single webhook channel.
 type harness struct {
 	pool *pgxpool.Pool
@@ -119,7 +131,8 @@ func newHarness(t *testing.T, channelJSON string) *harness {
 }
 
 func (h *harness) worker(client *http.Client, masks *secretmask.Registry) *notify.Worker {
-	return notify.NewWorker(notify.Deps{Pool: h.pool, Config: h.cfg, Masks: masks, Client: client})
+	return notify.NewWorker(notify.Deps{Pool: h.pool, Config: h.cfg, Masks: masks, Client: client,
+		DeadAudit: notify.DeadAudit{Append: store.InsertAuditEventTx, Sink: recSink{h.rec}}})
 }
 
 func (h *harness) run(t *testing.T) uuid.UUID {
@@ -145,7 +158,7 @@ func (h *harness) raise(t *testing.T, runID uuid.UUID, scope, reason string) typ
 	if err := h.pool.QueryRow(context.Background(), `SELECT clock_timestamp()`).Scan(&requestedAt); err != nil {
 		t.Fatalf("read approval clock: %v", err)
 	}
-	a, err := store.NewPG(h.pool).CreateApproval(context.Background(), types.ApprovalRequest{
+	a, err := store.NewPG(h.pool).CreateApproval(approvaltest.RaiseCtx(context.Background(), t, h.pool, runID), types.ApprovalRequest{
 		ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain, RequestedScope: json.RawMessage(scope),
 		State: types.ApprovalPending, RequestedAt: requestedAt, Reason: reason,
 	})

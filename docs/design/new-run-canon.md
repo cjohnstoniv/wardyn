@@ -17,7 +17,7 @@ Every string the New Run flow shows lives once in this file and once in the lazy
 | Area | Rule |
 |---|---|
 | Steps | Shape, Run, Harnesses, Files, Tools and access, then Review. The eyebrow reads "Guided setup · N of 5". |
-| Start | Two paths meet at Review: Guided setup, and the YAML or JSON run document. One muted roadmap line names what is not built, with no version number. |
+| Start | Guided setup and the YAML or JSON run document meet at Review. The AI composer card opens the assistant, or says why it can't. One muted roadmap line names what is not built, with no version number. |
 | Template and Run again | Choosing one loads the saved setup and opens Review. Anything missing is a blocker that links to its step. |
 | Review | Blockers come first: local issues, unsupported document fields, template setup items, the server refusal, missing setup items, then a stale check. Launch stays shut until a check under 60 seconds old matches the draft. |
 | Name dialog | Opening it runs a fresh check. "Checked just now" shows only from that result; "Checking…" shows while it runs. A check that fails or is rate-limited leaves Launch available, since the create is the authority. |
@@ -76,6 +76,10 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `DOC_BODY` | mock | Edit or import a schema-aware run document and see what the server will allow. |
 | `DOC_YAML` | mock | YAML |
 | `DOC_JSON` | mock | JSON |
+| `AI_TITLE` | deviation (the AI composer card) | AI composer |
+| `AI_BADGE` | deviation (the AI composer card) | Assisted |
+| `AI_BODY` | deviation (the AI composer card) | Describe what the run needs. The assistant drafts it with your own model credential; you accept each part and launch it yourself. |
+| `AI_FOOT` | deviation (the AI composer card) | Start composing |
 | `TRUST_LINE` | mock | Policy and availability are checked again when you launch. |
 | `ROADMAP` | mock | On the roadmap: scheduled runs and multi-agent runs. |
 
@@ -149,6 +153,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `START_COMMAND_HELP` | mock | Run verbatim in the sandbox when it starts. The run keeps going until you end it or it reaches its lifetime limit. |
 | `PORTS_LABEL` | mock | Ports |
 | `PORTS_HELP` | mock | Each port opens from the run page through Wardyn's web app gateway. Only people who may enter this run can open it, unless you make it callable from outside. |
+| `PORTS_HELP_BACKGROUND` | deviation (a background run opens only ports callable from outside) | This run works in the background, so its ports don't open from the run page. Make a port callable from outside the run to reach it through Wardyn's gateway. |
 | `PORT_COL_NAME` | mock | Name |
 | `PORT_COL_PORT` | mock | Port |
 | `PORT_COL_PATH` | mock | Path |
@@ -249,31 +254,11 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `TAGLINE_FENCE` | mock | Weakest |
 | `TAGLINE_WALL` | mock | Stronger |
 | `TAGLINE_VAULT` | mock | Strongest |
-| `STRENGTH_ARIA(n)` | mock | Barrier strength {n} of 3 |
 | `ABOUT_ARIA(barrier)` | mock | About {barrier} |
 | `PROTECTS_HEAD` | mock | Protects against |
 | `NOT_PROTECTS_HEAD` | mock | Doesn't protect against |
 | `HOW_HEAD` | mock | How it works |
-| `FENCE_PROTECTS` | mock | The agent seeing or touching the rest of your machine — it gets its own files, processes, and network. |
-| `FENCE_NOT_PROTECTS` | mock | A kernel exploit or container escape — it shares your machine's kernel (the “holes” in the fence). |
-| `FENCE_HOW` | mock | Shared-kernel container (runc) hardened with user namespaces, seccomp, AppArmor, and capability drop. |
-| `WALL_PROTECTS` | mock | Everything Fence does, plus most kernel exploits — a software kernel (gVisor) handles the agent's system calls so it never touches your real kernel (the holes are closed). |
-| `WALL_NOT_PROTECTS` | mock | A flaw in the sandbox software itself (rare); it's still not a fully separate machine. |
 | `WALL_HOW` | mock | gVisor userspace kernel intercepts syscalls; needs a native Docker engine with its runsc runtime registered (a one-time setup step). |
-| `VAULT_PROTECTS` | mock | Everything Wall does, plus a full break-in staying trapped — its own hardware-walled VM with its own kernel; even total takeover inside stays inside. |
-| `VAULT_NOT_PROTECTS` | mock | A flaw in the virtualization layer itself — a very rare hypervisor- or CPU-level escape. |
-| `VAULT_HOW` | mock | Kata microVM — hardware-virtualized, with its own guest kernel (requires /dev/kvm). |
-| `ROW_ISOLATION` | mock | Isolated from your files, processes, and network |
-| `ROW_KERNEL` | mock | A kernel exploit can't reach your host kernel |
-| `ROW_BREAK_IN` | mock | A full break-in stays sealed inside |
-| `ROW_WHERE` | mock | Where it runs |
-| `WHERE_FENCE` | mock | Any host |
-| `WHERE_WALL` | mock | Native Docker engine + setup |
-| `WHERE_VAULT` | mock | Needs KVM hardware |
-| `STATUS_YES` | mock | Yes |
-| `STATUS_NO` | mock | No |
-| `STATUS_CAVEAT` | mock | With a caveat |
-| `CAVEAT_EXCEPT(text)` | mock | Except: {text} |
 | `BADGE_ORG_DEFAULT` | mock | Organisation default |
 | `BADGE_DEFAULT` | deviation (DS-5 §8) | Default |
 | `BADGE_EXPERIMENTAL` | mock | Experimental |
@@ -386,6 +371,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `ACCESS_EDIT` | mock | Can edit |
 | `SHARED_WITH(groups)` | mock | Shared with: {groups} |
 | `TEAM_OTHERS_SEE` | mock | Others in this group see what your runs write here. |
+| `TEAM_OTHERS_SEE_UNIT` | mock | Others in this unit, and in the units below it, see what your runs write here. |
 | `ACCESS_READ` | mock | Read-only |
 | `ACCESS_ARIA(name)` | mock | Access for {name} |
 | `LOCKED_ARIA` | mock | Why this drive is read-only |
@@ -399,13 +385,17 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `CREATE_UNSUPPORTED` | pending (W-17) | This server can't create drives. |
 | `CREATE_NO_DELETE` | pending (W-17) | This server can't delete drives, so it can't create them. |
 | `DELETE_DRIVE` | pending (W-17) | Delete drive |
+| `DELETE_DRIVE_AGAIN` | pending (W-17) | Delete again |
 | `DELETE_CONFIRM(name)` | pending (W-17) | Delete {name}? Its files are deleted and can't be recovered. |
+| `DELETE_CONFIRM_TEAM(name)` | pending (W-17) | Delete {name}? Its files are deleted and can't be recovered. Everyone in its governance unit, and in the units below it, loses the folder too. |
 | `DRIVE_DELETED(name)` | pending (W-17) | {name} deleted. |
 | `CREATE_TITLE` | mock | Create user drive |
 | `CREATE_INTRO` | mock | Wardyn assigns the mount path. You can attach the drive to this run after it is created. |
 | `DRIVE_NAME` | mock | Drive name |
 | `DRIVE_NAME_PLACEHOLDER` | mock | e.g. Investigation files |
 | `CREATE_CONFIRM` | mock | Create drive |
+| `CREATE_TEAM` | mock | Share with my governance unit |
+| `CREATE_TEAM_HINT` | mock | Everyone in your governance unit, and in the units below it, sees one shared folder. Only you can write to it until a super admin allows writing. |
 | `DRIVE_CREATED(name)` | mock | {name} created and added to this run. |
 | `COMPUTER_TITLE` | mock | Your computer |
 | `COMPUTER_BODY` | mock | Folders on your laptop, desktop or VDI. |
@@ -559,7 +549,6 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `SUB_STARTS` | mock | Starts with the run |
 | `SUB_AVAILABLE` | mock | Available inside the sandbox |
 | `SUB_COMMAND` | mock | Runs on its own; no harness |
-| `SUB_NO_CREDENTIAL` | mock | No credential |
 | `SUB_SAVED` | mock | Saved to your components |
 | `SUB_RUN_ONLY` | mock | This run only |
 | `NOTE_COMMAND` | mock | Package registry access comes from your organisation's default policy. |
@@ -567,11 +556,9 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `REPO_SUB` | pending (W-35) | Via Wardyn's git broker · this run's repositories only |
 | `STATUS_NEEDS_SETUP` | mock | Needs setup |
 | `STATUS_READY` | mock | Ready |
-| `STATUS_HELD` | mock | Held for approval |
 | `DETAILS_FOR(name)` | mock | Details for {name} |
 | `DETAIL_NETWORK` | mock | Network |
 | `DETAIL_CREDENTIAL` | mock | Credential |
-| `DETAIL_APPROVAL` | mock | Approval |
 | `DETAIL_MCP` | mock | MCP |
 | `DETAIL_IMAGE` | mock | Image |
 | `DETAIL_NOTE` | mock | Note |
@@ -681,27 +668,21 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `MCP_URL_PLACEHOLDER` | pending (W-41) | https://mcp.example.com/mcp |
 | `MCP_TOKEN` | mock | Token |
 | `MCP_NO_TOKEN` | mock | No token |
-| `MCP_LOCAL_SOON` | mock | Servers that run inside the sandbox (a local command) are Coming soon. |
+| `MCP_LOCAL_SOON` | mock | Servers that start from a command are Coming soon. |
 | `MCP_ERR_URL` | mock | Enter the server URL. |
-| `MCP_CARD_BODY_LOCAL` | mock | Connect a remote MCP server by URL, or start one in a sandbox. A remote server's token stays with the proxy. |
+| `MCP_CARD_BODY_LOCAL` | mock | Connect a remote MCP server by URL, or start one in its own sandbox. A remote server's token stays with the proxy. |
 | `MCP_TAB_LOCAL` | mock | Runs in a sandbox |
-| `MCP_WHERE_RUN` | mock | This run's sandbox |
-| `MCP_WHERE_RUN_HINT` | mock | A server Wardyn starts as a command inside this run's sandbox. It runs with the agent's access: anything the agent can read or reach, the server can too, and the agent can use the server's secrets. |
 | `MCP_WHERE_OWN` | mock | Its own sandbox |
 | `MCP_WHERE_OWN_HINT` | mock | Runs the server in a sandbox of its own, apart from the agent, with its own access. |
 | `MCP_LOCAL_NAME_PLACEHOLDER` | mock | e.g. docs-search |
-| `MCP_COMMAND_HELP` | mock | The command and its arguments, started in the sandbox and spoken to over stdio. Pin the package version, for example @1.4.2. |
+| `MCP_COMMAND_HELP` | mock | The command and its arguments, started in its own sandbox and spoken to over stdio. Pin the package version, for example @1.4.2. |
 | `MCP_ERR_COMMAND` | mock | Enter the command. |
 | `MCP_ERR_PIN` | mock | Pin the package version, for example @example/mcp-server@1.4.2. |
 | `MCP_ERR_PROGRAM(command)` | deviation (lead 2026-10-20: the server's own sentence, validateLocal) | "{command}" must be npx or the absolute path of a program in the image. |
 | `MCP_ERR_NPX_FLAG` | deviation (lead 2026-10-20: the server's own sentence, validateLocal) | npx takes only -y before the package here; name the package as its first argument. |
 | `MCP_HOSTS_PLACEHOLDER` | mock | e.g. api.example.com |
 | `MCP_HOSTS_HELP` | mock | The hosts the server reaches. Your organisation's ceiling still applies. |
-| `MCP_DELIVERY_NOTE` | mock | A request header is added by the proxy and never enters the sandbox. An environment variable or a file is placed in the sandbox. |
-| `MCP_HARNESS_RULES` | mock | Rules for this server's tools are applied by the harness, not by Wardyn's proxy. |
-| `MCP_RUNS_HERE` | mock | Runs in this run's sandbox |
-| `MCP_SANDBOX_READABLE` | mock | Any process in the sandbox can read it, the agent included. |
-| `MCP_REFUSED(harness, server)` | mock | {harness} can't apply rules for {server}'s tools, so this run would be refused. Turn {server} off for {harness}, or remove its rules for {harness}. |
+| `MCP_DELIVERY_NOTE` | mock | A request header is added by this server's own proxy. An environment variable or a file is placed in this server's sandbox, never in the agent's. |
 | `CC_INTRO` | mock | Bundle the hosts and secrets one tool needs, so you can reuse it. Saved components appear under Add tools and access next time. |
 | `CC_NAME` | mock | Name |
 | `CC_NAME_PLACEHOLDER` | mock | e.g. Billing service API |
@@ -758,8 +739,6 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `SETUP_CHOOSE_PROVIDER(name)` | mock | Choose a model provider for {name} |
 | `SETUP_SIGN_IN_TO(provider)` | pending (W-38) | Sign in to {provider} |
 | `SETUP_SIGN_IN_AGAIN` | pending (W-54) | Sign in again |
-| `SIGN_IN_INTRO` | mock | You'll sign in with your own account in a new window. Wardyn keeps a refresh grant and issues the run a short-lived credential when it starts. The sandbox never sees your sign-in. |
-| `SIGN_IN_CONFIRM` | mock | Continue to sign in |
 | `SIGNED_IN` | mock | Signed in. The credential is issued when the run starts. |
 | `TOKEN_INTRO` | mock | Paste the token once. It's stored encrypted as one of your secrets, and the proxy adds it to requests, so the sandbox never holds it. |
 | `TOKEN_LABEL` | mock | Token |
@@ -935,7 +914,6 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `POLICY_TOOLS_OF(harness, effect)` | mock | {harness}: {effect} |
 | `POLICY_IN_SANDBOX(secret, server)` | mock | In the sandbox: {secret} for {server} |
 | `POLICY_IN_SANDBOX_UNNAMED(server)` | deviation (lead wording, cleared by the overseer 2026-10-20, FEAT-1MCP-UI) | In the sandbox: a secret for {server} |
-| `POLICY_HARNESS_RULES(server)` | mock | {server}: rules applied by the harness |
 | `INNER_WALLS(sandbox, approvals)` | deviation (approved 2026-10-19, overseer, #2822) | Harness walls: {sandbox}, {approvals} |
 | `INNER_SANDBOX_OFF` | deviation (approved 2026-10-19, overseer, #2822) | harness sandbox off |
 | `INNER_SANDBOX_OWN` | deviation (approved 2026-10-19, overseer, #2822) | the harness's own sandbox |

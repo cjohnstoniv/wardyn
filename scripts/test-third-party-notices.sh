@@ -48,6 +48,7 @@ cat > "$tmp/committed.md" <<'MD'
 | Module | Licence | Source |
 | `gopkg.in/inf.v0` | BSD-3-Clause | https://github.com/go-inf/inf/blob/v0.9.1/LICENSE |
 | `gopkg.in/yaml.v3` | MIT | https://github.com/go-yaml/yaml/blob/v3.0.1/LICENSE |
+| `k8s.io/utils` | Apache-2.0 | https://github.com/kubernetes/utils/blob/be93311217bd/LICENSE |
 MD
 err_for() { printf 'W%s 16:39:52.818949    5279 report.go:108] Error discovering license URL: getting file URL in library %s: source.ModuleInfo(ctx, "%s", "%s"): fetchMeta\n' 1111 "$1" "$1" "${2:-v0.9.1}"; }
 { err_for gopkg.in/inf.v0; err_for gopkg.in/new.v1; } > "$tmp/keep.err"
@@ -82,6 +83,31 @@ got="$(keep "$tmp/nover.err" <<<"gopkg.in/inf.v0,Unknown,BSD-3-Clause")"
 err_for gopkgXin/inf.v0 > "$tmp/dot.err"
 got="$(keep "$tmp/dot.err" <<<"gopkg.in/inf.v0,Unknown,BSD-3-Clause")"
 [ "$got" = "gopkg.in/inf.v0,Unknown,BSD-3-Clause" ] || { echo "FAIL: a discovery error for gopkgXin/inf.v0 kept gopkg.in/inf.v0 (the match must be literal); got: $got"; exit 1; }
+# A pseudo-version names its commit in the URL: the commit that failed keeps the URL, another commit is drift.
+err_for k8s.io/utils v0.0.0-20251102033043-be93311217bd > "$tmp/pseudo.err"
+got="$(keep "$tmp/pseudo.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
+[ "$got" = "k8s.io/utils,https://github.com/kubernetes/utils/blob/be93311217bd/LICENSE,Apache-2.0" ] || { echo "FAIL: a pseudo-version's committed URL was not kept; got: $got"; exit 1; }
+err_for k8s.io/utils v0.0.0-20260101000000-aaaaaaaaaaaa > "$tmp/pseudo2.err"
+got="$(keep "$tmp/pseudo2.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
+[ "$got" = "k8s.io/utils,Unknown,Apache-2.0" ] || { echo "FAIL: a URL was kept for another pseudo-version commit; got: $got"; exit 1; }
+err_for k8s.io/utils v0.4.1-0.20251102033043-be93311217bd > "$tmp/pseudo3.err"
+got="$(keep "$tmp/pseudo3.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
+[ "$got" = "k8s.io/utils,https://github.com/kubernetes/utils/blob/be93311217bd/LICENSE,Apache-2.0" ] || { echo "FAIL: a dotted pseudo-version's committed URL was not kept; got: $got"; exit 1; }
+err_for k8s.io/utils v0.1.0-rc-be93311217bd > "$tmp/pseudo4.err"
+got="$(keep "$tmp/pseudo4.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
+[ "$got" = "k8s.io/utils,Unknown,Apache-2.0" ] || { echo "FAIL: a release tag ending in a commit-shaped part was taken for a pseudo-version; got: $got"; exit 1; }
+printf '| `k8s.io/vend` | MIT | https://github.com/x/vend/blob/aaaaaaaaaaaa/vendor/blob/be93311217bd/LICENSE |\n' >> "$tmp/committed.md"
+err_for k8s.io/vend v0.0.0-20251102033043-be93311217bd > "$tmp/pseudo5.err"
+got="$(keep "$tmp/pseudo5.err" <<<"k8s.io/vend,Unknown,MIT")"
+[ "$got" = "k8s.io/vend,Unknown,MIT" ] || { echo "FAIL: a pseudo-version commit matched a path folder, not the URL revision; got: $got"; exit 1; }
+# A release tag that ends in a time and a commit is not a pseudo-version: it matches as the whole tag.
+printf '| `k8s.io/tagged` | MIT | https://github.com/x/tagged/blob/be93311217bd/LICENSE |\n| `k8s.io/tagged2` | MIT | https://github.com/x/tagged2/blob/v1.2.3-rc.20260626114624-be93311217bd/LICENSE |\n' >> "$tmp/committed.md"
+err_for k8s.io/tagged v1.2.3-rc.20260626114624-be93311217bd > "$tmp/tag1.err"
+got="$(keep "$tmp/tag1.err" <<<"k8s.io/tagged,Unknown,MIT")"
+[ "$got" = "k8s.io/tagged,Unknown,MIT" ] || { echo "FAIL: a release tag ending in a time and commit kept a commit URL; got: $got"; exit 1; }
+err_for k8s.io/tagged2 v1.2.3-rc.20260626114624-be93311217bd > "$tmp/tag2.err"
+got="$(keep "$tmp/tag2.err" <<<"k8s.io/tagged2,Unknown,MIT")"
+[ "$got" = "k8s.io/tagged2,https://github.com/x/tagged2/blob/v1.2.3-rc.20260626114624-be93311217bd/LICENSE,MIT" ] || { echo "FAIL: a release tag ending in a time and commit did not keep its tag URL; got: $got"; exit 1; }
 # The darwin dedupe keys an Unknown URL by module: a darwin-only module survives next to a first-pass Unknown.
 mkdir "$tmp/d1"
 printf '%s\n' "gopkg.in/inf.v0,Unknown,BSD-3-Clause" > "$tmp/d1/go.csv"

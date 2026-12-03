@@ -61,7 +61,7 @@ O5 — partial recording plus a gap uses O1 with both recovery and gap notices a
 | Policy/persistence off or no recovery owed | Existing actual off/not-kept reason, or existing live response where supported | Existing server-selected path; never synthesize a durable recovery/gap from configuration alone |
 | Authorization, erasure, retention, unsafe live mask read, or another genuine refusal/error | Actual server refusal/error retains its precedence | O6; no client reconstruction, success region or stale Copy payload |
 
-An uncovered recovery writes no unsafe bytes and produces the gap result above. An unsafe live read can instead be refused by the masking gate; these are separate server outcomes. Keep the server's gate order. The legacy `run_output_not_captured` branch is not a fallback for failed recovery, and its “The run's recording has it.” sentence must never appear in a gap frame. The wire gap flag has no restart-cause field, so no gap frame may infer a restart.
+An uncovered recovery writes no unsafe bytes and produces the gap result above. An unsafe live read can instead be refused by the masking gate; these are separate server outcomes. Keep the server's gate order. The legacy `run_output_not_captured` branch is not a fallback for failed recovery, and its “No command output is available here. You can open the run's recording.” sentence must never appear in a gap frame. The wire gap flag has no restart-cause field, so no gap frame may infer a restart.
 
 Prototype routes to supply: `/m-o/recovered-final`, `/m-o/recovered-live`, `/m-o/recovered-truncated`, `/m-o/recovered-mask-gap`, `/m-o/gap-empty-stdout`, `/m-o/gap-partial-recording`, `/m-o/loading-saving`, `/m-o/refusals`, `/m-o/interactive`. The gap route exposes missing/malformed/uncovered fixtures separately. Driveable fixture controls switch true server-state combinations; a route cannot toggle `incomplete` off for a recording-recovered result. Freeze the real prototype URL/revision after it is created.
 
@@ -94,6 +94,8 @@ All Output copy lives in `ui/src/app/components/wardyn/copy/run-output.ts` (`RUN
 | `interactiveLink` — reused | Open the Recording tab → | Only existing refusal arms where recording navigation is appropriate; `text-info` |
 | `emptyFinal` — reused with restricted condition | This run printed nothing. | Existing direct-output empty state only when neither gap nor recording recovery applies |
 | `emptyLive` — reused with restricted condition | Nothing printed yet. | Existing direct-output live empty state only when neither gap nor recording recovery applies |
+| `RUN_OUTPUT.refresh` — **addition** | Check again for the complete output | Output tab only: a text button in the notice stack of the Output surface, under the notices and above the pane caption. Shown once the automatic rechecks of an incomplete or gap stdout row are spent and the row is still replaceable; one read per press; the Overview pane has no button. Idle: `text-xs font-medium text-info`, underline on hover. Loading (its read is in flight): the same button with `aria-busy="true"` and the existing `Loader2` spinner (`size-3 animate-spin`, current colour) before the label. Disabled (set with loading, so a second press sends nothing): the `disabled` attribute with `opacity-60`. No new colour tokens |
+| `RUN_AGENTS.agentEmpty(name)` — **addition** | No lines from {name} in this output. | Output tab: an agent filter selects no lines from non-empty combined output; a claim about the shown output only, never that the agent printed nothing |
 
 The current `captureGap` sentence is “Some of this run's output is missing: the server capturing it restarted, and the rest couldn't be recovered.” The proposed replacement above is deliberate: a gap reports unavailable output without identifying the cause. This amendment applies to all gap rows, including existing stdout/pane rows, and must be reviewed in the concrete prototype.
 
@@ -145,7 +147,13 @@ The following acceptance fixtures pin the mapping for the prototype and later im
 | recording-live-empty | 200 | recording | false | true | false | empty | sourceRecording | recordingRecovered | none | empty |
 | stdout-clean-empty | 200 | stdout | true | false | false | empty | sourceStdout | none | emptyFinal | empty |
 | stdout-live-empty | 200 | stdout | false | false | false | empty | sourceStdout | none | emptyLive | empty |
+| stdout-incomplete-empty | 200 | stdout | true | true | false | empty | sourceStdout | incomplete | none | empty |
+| stdout-filtered-empty | 200 | stdout | true | false | false | `[a] line` (filter b) | sourceStdout | none | agentEmpty | empty |
+| stdout-filtered-over-empty | 200 | stdout | true | false | false | empty (filter b) | sourceStdout | none | emptyFinal | empty |
+| pane-snapshot-empty | 200 | pane_snapshot | true | false | false | empty | sourcePane | none | none | empty |
 <!-- /output-result-fixtures -->
+
+A complete stdout row that is incomplete or a gap is read again at 8, 16, 30, 30 and 30 s after the previous read; after that the Output tab shows Refresh (`RUN_OUTPUT.refresh`) while the row is still replaceable, and the Overview pane converges within the window through the same read. The rows for `stdout-incomplete-empty`, `stdout-filtered-empty`, `stdout-filtered-over-empty` and `pane-snapshot-empty` are pinned in `output-tab.test.tsx`, which also pins the recheck window and Refresh; the recording and gap rows above stay pinned in `output-tab.recovery.test.tsx`, which keeps its live-to-final recording read unchanged.
 
 Exercise each missing/malformed/uncovered fixture independently; assert HTTP-200 frame (`run-output-text`), absence of `run-output-refusal`, absent clean-empty/recording-exists/restart claims, source-specific accessible name, warning description, stable focus and exact empty Copy payload. For partial recording with/without gap, assert incomplete true, the exact applicable warnings, actual text and exact Copy payload; polling must not move focus or reread it. Independently return each genuine off/not-kept/erased/expired/mask/auth response and verify its established refusal semantics with no successful-output region or stale Copy data; do not turn a refusal into a gap. Keep the clean-empty stdout controls above to show that suppression depends on recovery/gap, not body length alone.
 

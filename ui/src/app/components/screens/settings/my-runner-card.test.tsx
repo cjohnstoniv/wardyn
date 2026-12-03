@@ -51,6 +51,8 @@ vi.mock("../../../lib/api/runners", () => ({
   },
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+// The walls card's GET never answers here: its Retry would be a second one beside My pools' own.
+vi.mock("../../../lib/api/runner-walls", () => ({ runnerWalls: { get: () => new Promise(() => {}) }, runnerWallsAbsent: () => false }));
 
 import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";
@@ -381,7 +383,7 @@ describe("My runner card: a waiting runner and the claim", () => {
   });
 
   it("the claim field starts empty (never filled from the row), is trimmed, and a mismatch marks it", async () => {
-    claimMock.mockRejectedValueOnce(new HttpError(403, "fingerprint mismatch", "runner_claim_mismatch"));
+    claimMock.mockRejectedValueOnce(new HttpError(403, "the fingerprint does not match the one this runner registered with; compare it with what the runner printed", "runner_claim_mismatch"));
     const user = userEvent.setup();
     renderCard();
     await expand(user);

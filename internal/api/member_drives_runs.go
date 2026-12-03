@@ -38,15 +38,30 @@ func (s *Server) memberReachableDrives(ctx context.Context, out []reachableDrive
 	if _, actor := actorFromContext(ctx, ""); !ok || owner == "" || types.CanonicalUserSubject(actor) != owner {
 		return out, nil
 	}
-	drives, err := ms.ListMemberDrivesOf(ctx, owner)
+	// A kept drive's run ending and the drive's tombstone commit together (store.keptDriveHoldSQL), so the drive
+	// and whether its run has ended are read in one statement where the store can: read apart, an end that lands
+	// between the two reads offers a drive that was just marked, and the run it is given to cannot mount it.
+	var heldIDs map[uuid.UUID]bool
+	var drives []types.UserDrive
+	var err error
+	if hs, ok := s.cfg.Store.(store.HeldMemberDriveStore); ok {
+		drives, heldIDs, err = hs.ListMemberDrivesOfWithHeld(ctx, owner)
+	} else {
+		drives, err = ms.ListMemberDrivesOf(ctx, owner)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("api: list member drives: %w", err)
 	}
+	_, oneSnapshot := s.cfg.Store.(store.HeldMemberDriveStore)
 	for _, d := range drives {
-		if d.OwnerSubject != owner || d.DeleteStartedAt != nil {
+		if d.OwnerSubject != owner || d.Deleting() || d.Team {
 			continue
 		}
-		r := reachableDrive{owned: true, held: d.KeptFromRun != nil && !s.keptRunEnded(ctx, *d.KeptFromRun), winner: store.UserDriveWinner{Drive: d, Grant: types.UserDriveGrant{
+		held := heldIDs[d.ID]
+		if !oneSnapshot {
+			held = d.KeptFromRun != nil && !s.keptRunEnded(ctx, *d.KeptFromRun)
+		}
+		r := reachableDrive{owned: true, held: held, legacyHeld: d.LegacyUnsettled, winner: store.UserDriveWinner{Drive: d, Grant: types.UserDriveGrant{
 			SubjectType: types.CapabilitySubjectUser, Subject: owner, DriveID: d.ID, Enabled: true,
 		}}}
 		r.resolved, r.err = newResolvedDrive(&r.winner.Drive, &r.winner.Grant, types.CapabilitySubjectUser, []string{owner}, ceiling)
@@ -105,6 +120,7 @@ func (s *Server) memberDriveCreateState(r *http.Request) *client.MemberDriveCrea
 	default:
 		out.Reason = client.MemberDriveCreateGovernance
 	}
+	out.TeamDrivesAllowed = out.Allowed && s.memberTeamDrivesOffered(r, policy)
 	return out
 }
 
@@ -123,12 +139,60 @@ func memberDriveOwners(drives []runDrive) map[uuid.UUID]string {
 	return out
 }
 
-// sandboxCreateAdmitted is dispatch's last doors before CreateSandbox: the
-// local placement classification, then the member drives' re-read.
+// sandboxCreateAdmitted is dispatch's last doors before CreateSandbox: the local placement classification, then the
+// member drives' re-read and their write grants' re-read, then the disk drive holds.
 func (s *Server) sandboxCreateAdmitted(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, sc types.SiteConfig,
 	spec *runner.SandboxSpec, orgConfigKeys []string, llm llmTransport, p dispatchParams) bool {
 	return s.classifyLocalDispatch(ctx, run, ceiling, sc, spec, orgConfigKeys, llm, p.TrustedOutput) &&
-		s.memberDrivesStillThere(ctx, run, p.MemberDrives)
+		s.memberDrivesStillThere(ctx, run, p.MemberDrives) &&
+		s.memberDriveWritesStillGranted(ctx, run, p.MemberDrives, spec.Drives) &&
+		s.holdMacDiskDrives(ctx, run, p.Drives)
+}
+
+// driveWriteWithdrawnMsg fails a run that would mount a member drive writable after its write access was taken back.
+func driveWriteWithdrawnMsg(name string) string {
+	return fmt.Sprintf("Drive %s can no longer be written by this run: its write access was turned off after the run was launched, so the run was not started. Launch it again to mount the drive read-only, or ask for write access.", name)
+}
+
+// memberDriveWritesStillGranted re-reads, right before the sandbox is created, the write access of each member drive
+// in drives that would mount writable: its owner's own drive must still be writable, and another person's team drive
+// must still let its unit write. One taken back since the run was resolved fails the run, and is never mounted
+// read-only in its place. A drive whose access cannot be read fails it too.
+func (s *Server) memberDriveWritesStillGranted(ctx context.Context, run types.AgentRun, owners map[uuid.UUID]string, drives []types.DriveMount) bool {
+	runOwner := types.CanonicalUserSubject(run.CreatedBy)
+	for _, m := range drives {
+		owner, member := owners[m.DriveID]
+		if !member || m.ReadOnly || s.memberDriveWriteGranted(ctx, runOwner, owner, m.DriveID) {
+			continue
+		}
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+			run.ID.String(), "failure", mustJSON(map[string]any{"reason": driveRefusalReadOnly, "drive_id": m.DriveID})))
+		s.failAndRevoke(ctx, run.ID, types.RunStarting, driveWriteWithdrawnMsg(m.DriveName))
+		return false
+	}
+	return true
+}
+
+// memberDriveWriteGranted is whether a member drive may still be written by the run owner's run: the owner's own
+// drive while it is writable, another person's team drive while it is writable and its unit may write. A read that
+// fails, or a store without the read, is false.
+func (s *Server) memberDriveWriteGranted(ctx context.Context, runOwner, owner string, id uuid.UUID) bool {
+	if owner == runOwner {
+		ms, ok := s.cfg.Store.(interface {
+			GetMemberDriveOf(ctx context.Context, owner string, id uuid.UUID) (types.UserDrive, error)
+		})
+		if !ok {
+			return false
+		}
+		d, err := ms.GetMemberDriveOf(ctx, runOwner, id)
+		return err == nil && d.Writable
+	}
+	ts, ok := s.cfg.Store.(store.MemberTeamDriveStore)
+	if !ok {
+		return false
+	}
+	t, err := ts.GetMemberTeamDrive(ctx, id)
+	return err == nil && t.Drive.Writable && t.MembersCanWrite
 }
 
 // memberDrivesStillThere re-reads each member drive the run attaches, under the
@@ -147,9 +211,20 @@ func (s *Server) memberDrivesStillThere(ctx context.Context, run types.AgentRun,
 	for id, owner := range owners {
 		if ms != nil && owner == runOwner {
 			d, err := ms.GetMemberDriveOf(ctx, runOwner, id)
-			if err == nil && d.DeleteStartedAt == nil {
+			if err == nil && !d.Deleting() && !d.LegacyUnsettled && s.memberTeamDriveSwitchOn(ctx, d) {
 				continue
 			}
+			if err == nil && d.LegacyUnsettled && !d.Deleting() {
+				// A run created before the upgrade: the drive is listed but not settled, so it is refused at the
+				// re-read in the words the create gives, and is not delayed.
+				s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+					run.ID.String(), "failure", mustJSON(map[string]any{"reason": string(authz.ReasonDriveNotFound)})))
+				s.failAndRevoke(ctx, run.ID, types.RunStarting, legacyDriveHeldMsg(d))
+				return false
+			}
+		}
+		if owner != runOwner && s.memberTeamDriveStillThere(ctx, run, id) {
+			continue
 		}
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
 			run.ID.String(), "failure", mustJSON(map[string]any{"reason": string(authz.ReasonDriveNotFound)})))

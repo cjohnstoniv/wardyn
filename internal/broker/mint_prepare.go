@@ -16,6 +16,11 @@ import (
 
 var errMintChanged = errors.New("broker: grant or approval changed during credential preparation")
 
+// errLeaseEnded is a hinted mint's answer when the approval it names ended for a changed policy: the system closed
+// it, or it is a lease whose stamp is no longer current. MintForGrant raises once more and answers with the
+// replacement approval. Should it escape, it still answers 503 (it wraps types.ErrApprovalPolicyUnknown).
+var errLeaseEnded = fmt.Errorf("broker: the run lease ended for a changed policy: %w", types.ErrApprovalPolicyUnknown)
+
 func (b *Broker) mint(ctx context.Context, caller *identity.Claims, grantID, approvalHint uuid.UUID) (Minted, error) {
 	// Bound contention without pinning a connection during stored-secret reads.
 	for attempt := 0; attempt < 3; attempt++ {
@@ -46,6 +51,13 @@ func (b *Broker) prepareMint(ctx context.Context, caller *identity.Claims, grant
 	minted, err := b.mintKind(ctx, caller, before.grantSpec)
 	if err == nil {
 		if err = b.maskMinted(caller.RunID, minted); err != nil {
+			b.discardMinted(ctx, caller.RunID, grantID, minted)
+		}
+	}
+	// The sealed copy the hand-back worker presents to GitHub after a revoke is made here too, before the mint
+	// transaction, for the same reason: the key service reads on its own pool connection.
+	if err == nil && minted.Kind == types.GrantGitHubToken && b.tokenSeal != nil {
+		if minted.seal, err = b.tokenSeal.prepare(ctx, caller.RunID, minted.JTI, minted.Token, minted.ExpiresAt); err != nil {
 			b.discardMinted(ctx, caller.RunID, grantID, minted)
 		}
 	}
@@ -89,6 +101,9 @@ func (b *Broker) checkedMintRow(ctx context.Context, tx Tx, caller *identity.Cla
 	// return 0 rows and fail the mint closed) and it is stamped on the audit
 	// event, because a lease widens what ONE approval authorizes and the stream
 	// has to say which mints were the human's and which were the lease's.
+	if approvalHint != uuid.Nil && row.hasApproval && row.policyClosed {
+		return grantApprovalRow{}, false, errLeaseEnded // the system closed it for a changed policy: another raise answers
+	}
 	leased := false
 	if row.mintedJTI != "" {
 		if !leaseCoversRemint(row) {
@@ -126,6 +141,10 @@ func (b *Broker) checkedMintRow(ctx context.Context, tx Tx, caller *identity.Cla
 		if !jsonScopeEqual(row.requestedScope, row.grantSpec.Scope) {
 			b.auditRefusedMint(ctx, tx, caller, grantID, row.approvalID, row.grantSpec.Scope, "denied")
 			return grantApprovalRow{}, false, ErrScopeMismatch
+		}
+		if leaseCoversRemint(row) && !row.policyCurrent {
+			// A lease decided under a policy no longer in force has ended, minted or not.
+			return grantApprovalRow{}, false, errLeaseEnded
 		}
 	}
 

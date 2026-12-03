@@ -147,3 +147,42 @@ func TestCheckSelftestAdmitsOnlyTheLeasesUnattemptedGeneration(t *testing.T) {
 		t.Fatal("selftest admitted after the generation's Exec was attempted")
 	}
 }
+
+// Staging inputs is admitted under the lease's own unattempted generation, answers the binding's run id, and writes
+// nothing either way.
+func TestCheckStageInputs_AdmitsOnlyTheLeasesUnattemptedGeneration(t *testing.T) {
+	m, _, _, org := managerFixture(t)
+	id := createLocal(t, m, org)
+	ctx := context.Background()
+	generation := uuid.New()
+	lease := m.state.Runs[id].Lease
+	lease.ExecutionGeneration = generation
+	if err := m.Lease(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	before, err := json.Marshal(m.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.CheckStageInputs(ctx, id.String(), generation)
+	if err != nil || got != id {
+		t.Fatalf("staging before any attempt = %v, %v; want the binding's run id %v", got, err, id)
+	}
+	if after, _ := json.Marshal(m.state); !bytes.Equal(before, after) {
+		t.Fatalf("an admitted staging wrote state:\n%s\n%s", before, after)
+	}
+	for name, g := range map[string]uuid.UUID{"another generation": uuid.New(), "the nil generation": uuid.Nil} {
+		if _, err := m.CheckStageInputs(ctx, id.String(), g); err == nil {
+			t.Errorf("staging admitted under %s", name)
+		}
+	}
+	if _, err := m.CheckStageInputs(ctx, "no-such-ref", generation); err == nil {
+		t.Error("staging admitted for a ref with no binding")
+	}
+	if err := m.BeforeRefCall(ctx, runnerwire.MethodExec, id.String(), generation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CheckStageInputs(ctx, id.String(), generation); err == nil {
+		t.Error("staging admitted after the generation's Exec was attempted")
+	}
+}

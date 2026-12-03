@@ -29,6 +29,13 @@ func (c *Client) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, erro
 // sends none.
 type RunSyncRules struct {
 	Deny []string `json:"deny"`
+	// MaxPushBytes and MaxPullBytes are the run's size caps for one session (0 is none); DenyPull says the run's
+	// walls keep the sandbox's changes from coming back, and DenyPullText is the sentence that says so. The
+	// server holds all of them anyway.
+	MaxPushBytes int64  `json:"max_push_bytes,omitempty"`
+	MaxPullBytes int64  `json:"max_pull_bytes,omitempty"`
+	DenyPull     bool   `json:"deny_pull,omitempty"`
+	DenyPullText string `json:"deny_pull_text,omitempty"`
 }
 
 // GetRunSyncRules reads the run's sync rules.
@@ -106,6 +113,29 @@ func (c *Client) KillRun(ctx context.Context, id uuid.UUID) (KillRunResponse, er
 	var out KillRunResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/kill", nil, &out)
 	return out, err
+}
+
+// PauseResult is the body returned by POST /api/v1/runs/{id}/pause.
+type PauseResult struct {
+	ID     uuid.UUID `json:"id"`
+	Paused bool      `json:"paused"`
+	// Method is "freeze" (the agent frozen in place) or "stop" (the agent stopped, its files kept).
+	Method string `json:"method"`
+	// Flush is how the pause's write of the sandbox's files went: ok, timeout, failed or unsupported.
+	Flush string `json:"flush"`
+}
+
+// PauseRun pauses a run (#2992): frozen in place where the runtime can freeze it, else, or with stop, its agent
+// stopped and its files kept. Only ResumeRun resumes it.
+func (c *Client) PauseRun(ctx context.Context, id uuid.UUID, stop bool) (PauseResult, error) {
+	var out PauseResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/pause", map[string]bool{"stop": stop}, &out)
+	return out, err
+}
+
+// ResumeRun resumes a paused run.
+func (c *Client) ResumeRun(ctx context.Context, id uuid.UUID) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, nil)
 }
 
 // EditRunEgressRequest is PATCH /api/v1/runs/{id}/egress's body: allowlist entries to remove and

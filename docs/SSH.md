@@ -2,7 +2,7 @@
 
 `wardynd` can serve native SSH directly into a running sandbox's tmux session — the same one the browser terminal (run detail's "Live terminal" / `wardyn attach`) shows.
 
-- It authenticates registered **public keys only** (no passwords) and is **owner-only**: a human may SSH into a run they created.
+- It authenticates registered **public keys only** (no passwords) on its TCP port and is **owner-only**: a human may SSH into a run they created. With `WARDYN_SSH_TICKETS` on, the CLI also connects with no registered key, through a single-use ticket (see [SSH tickets](#ssh-tickets)).
 - A super admin's key reaches a run only when it has no personal owner (an operator-owned service or local run); it opens no shell in a person's run (`run_owner_only`, #1476). That admin carve-out is a bounded-stale stamp, not a live role check; see [Bounds](#bounds) for the ceiling that comes with it.
 - The gateway is off by default. It exists only when `WARDYN_SSH_LISTEN` is set — see [docs/ENV.md](ENV.md) for both variables (`WARDYN_SSH_LISTEN`, `WARDYN_SSH_ADVERTISE`). With it unset there is no listener and no new attack surface: the daemon does not even generate a host key.
 - Recording has limits: see [Recording](#recording). The [glossary](GLOSSARY.md) tells the SSH gateway apart from the other gateways, proxies and brokers in and around Wardyn.
@@ -43,6 +43,7 @@ curl -sf -X POST "$WARDYN_URL/api/v1/me/ssh-keys" \
 - The fingerprint returned (and shown in the console) is the `SHA256:…` form `ssh-keygen -lf` prints; it is **public by design** — it identifies the server/key, it authenticates no one, so showing it is not a disclosure.
 - Registration is first-come, first-served, max `20` keys per principal, and a duplicate add (`POST` of a key already registered — by you or by someone else) 409s with a deliberately generic message:
   - it does not confirm the key exists under a DIFFERENT account, only that this exact `POST` didn't take.
+- The quota is checked before the duplicate check: a caller already holding 20 keys gets the `422` quota refusal for any otherwise valid add, a duplicate included.
 
 ### Reclaiming a squatted fingerprint
 
@@ -105,10 +106,13 @@ For incident response or offboarding:
 4. End existing access with `wardyn run kill <run-id>` and verify teardown
    succeeded.
    - Include operator-owned runs reached through an admin override.
-   - Key
-     deletion prevents new authentication and new `session` or `direct-tcpip`
-     channels on an established connection; an already-open shell, transfer or
-     forward continues until it closes or the run is torn down.
+   - Key deletion refuses new authentication, and new `session` or `direct-tcpip`
+     channels, at once. An established connection is checked again at every
+     keepalive (30 seconds) and closed at the first one after its key is gone,
+     which ends its open shell, transfer or forward.
+   - While the key store cannot be read, the connection stays up until the
+     site's session budget is spent, then closes. Killing the run is still how to
+     stop the work running in it.
 5. Erase the person's stored credentials with
    `DELETE /api/v1/people/{principal}/credentials` and follow the
    [workspace and drive offboarding procedure](operations/ownership-and-offboarding.md).
@@ -145,6 +149,7 @@ ssh <run-id>@<advertise-host> -p <port>
   address off `/healthz` and execs your local `ssh(1)` against it, so there is
   no connect string to copy.
 - It refuses a plain-http, non-loopback `--url` in every mode, before it reads `/healthz`; use `https://`.
+- With SSH tickets on it connects with no key, through a ticket of its own that opens a terminal only ([SSH tickets](#ssh-tickets)). `--print`, `--config` and `--json` still print the key form below, and `--key` connects with your key.
 - `wardyn run ssh --print <run-id>` emits that command
   instead of running it (for a script or a demo) and `--config` emits the
   `ssh_config` block below — both byte-identical to what the card renders.
@@ -190,8 +195,9 @@ Host wardyn-<run-id>
   connect to, and no "try anyway" affordance that would just fail.
 - **Where a channel starts.** An interactive shell joins the run's shared terminal session, in whatever directory
   that session is in now.
-  - A command (`ssh <run-id>@<advertise-host> -p <port> <command>` or `wardyn run exec`) and an sftp session start
-    in `$HOME`, as OpenSSH does. Give paths under `/home/agent/work` in full.
+  - A command (`ssh <run-id>@<advertise-host> -p <port> <command>` or `wardyn run exec`) tries to start in `$HOME`,
+    and an sftp session starts in the sandbox account's home directory. If that directory cannot be entered, they
+    keep the image's working directory. Give paths under `/home/agent/work` in full.
 
 ### Exec, forward and editor from the CLI
 
@@ -202,24 +208,51 @@ Host wardyn-<run-id>
     - It is not part of the gateway, so it stays on when `WARDYN_SSH_LISTEN` is unset. Leaving `exec` out of `WARDYN_SSH_CHANNELS` turns it off.
     - Its per-run controls are a `data_out` rule other than `allowed` and `deny_interactive`, which each refuse it, and `deny_task_mode_exec`, which refuses it on a background-only run. Unlike SSH exec, it takes a background-only run, though that run has no SSH access.
     - Like SSH exec, its output is neither masked nor recorded.
-- `wardyn run forward <run-id> [<local-port>:]<sandbox-port>...` is `ssh -L` to the sandbox's loopback ([section 4](#4--l-port-forwarding)), bound to `127.0.0.1` here.
+- `wardyn run forward <run-id> [<local-port>:]<sandbox-port>...` is `ssh -L` to the sandbox's loopback ([section 4](#4--l-port-forwarding)), bound to `127.0.0.1` here. With the gateway off it goes through the organisation when the operator has turned on `WARDYN_ATTACH_FORWARD` ([sdk.md](sdk.md#forwarding-a-port-through-the-organisation)), and stops with one line otherwise.
+  - On the gateway path it reconnects when a forward that was up ends (`--reconnect=false` runs ssh once); see [Long forwards](operations/ssh-443-only.md#long-forwards).
 - `wardyn run editor <run-id>` writes the run's `Host` block to `~/.wardyn/ssh_config`, asks before adding `Include ~/.wardyn/ssh_config` at the top of `~/.ssh/config`, then opens VS Code Remote-SSH. Keep that `Include` outside any `Host` or `Match` block, or ssh will not find the run's host.
   - `--dir` picks the sandbox folder (default `/home/agent/work`).
   - The setting in [VS Code Remote-SSH](#5-vs-code-remote-ssh) is required.
-- All three need the gateway on and a key on your account.
-  - With the gateway off they stop with one line saying the operator has not turned SSH on.
+- `exec` and `editor` need the gateway on; `forward` needs it or `WARDYN_ATTACH_FORWARD`. All three need a key on your account when they use the gateway, unless SSH tickets are on ([SSH tickets](#ssh-tickets)).
+  - With the gateway off `exec` and `editor` stop with one line saying the operator has not turned SSH on, and `forward` does the same unless `WARDYN_ATTACH_FORWARD` is on.
   - With no registered key they stop with one line naming `wardyn ssh-key ensure`. They never create a key.
   - An advertised ProxyCommand runs only with `--advertised-proxy`, as for `wardyn run ssh`.
   - `editor` writes that ProxyCommand into `~/.wardyn/ssh_config`, so VS Code and any `ssh wardyn-<run-id>` run it on your computer on every connection until you remove the block.
 - An operator can limit the gateway to some kinds of channel with `WARDYN_SSH_CHANNELS`: any of `shell`, `exec`, `sftp` and `forward`, all four when unset. A command that needs a kind that is off stops with one line before it dials. `sftp` also covers `wardyn sync`, and `exec` also covers `POST /runs/{id}/exec` ([ENV.md](ENV.md#wardyn_ssh_channels)).
-- When `~/.wardyn/id_ed25519` (made by `wardyn ssh-key ensure`) exists, `wardyn run ssh`, `exec` and `forward` offer it with `-o IdentitiesOnly=yes` and `editor` writes it into the `Host` block; otherwise ssh offers what your agent holds. `--print` and `--config` never include it.
+- On the key path, when `~/.wardyn/id_ed25519` (made by `wardyn ssh-key ensure`) exists, `wardyn run ssh`, `exec` and `forward` offer it with `-o IdentitiesOnly=yes` and `editor` writes it into the `Host` block; otherwise ssh offers what your agent holds. `--print` and `--config` never include it.
+- With the gateway off, `wardyn run forward` through the organisation takes a forward ticket for each connection, so it holds none of the run's terminal sessions.
+- **Known limit (Windows).** On Windows the CLI quotes the `ProxyCommand` line by the Windows argument rules, and a unit test pins that quoting on every platform. It has not been run with Windows OpenSSH (`ssh.exe`). If a ticket connection does not start on Windows, run the command again with `--key`.
+
+### SSH tickets
+
+With `WARDYN_SSH_TICKETS` on (`/healthz` reports `ssh.tickets`), `wardyn run ssh`, `run exec`, `run forward`, `run editor` and `wardyn sync` reach a run with no registered key.
+
+- **One ticket per connection.** Each connection takes a single-use ticket of its own purpose that lives 30 seconds, from `POST /runs/{id}/attach/ticket` ([sdk.md](sdk.md#ssh-over-an-attach-ticket)), and reaches the run through `GET /api/v1/runs/{id}/ssh` over the HTTPS API.
+  - `--key` on each command keeps your registered key. With tickets off, nothing changes.
+- **The ticket stays out of sight.** It is never on a command line, in a URL, in `ssh_config` or in any output.
+  - `run ssh`, `exec` and `forward` mint it and start ssh with `ProxyCommand <wardyn> run ssh-proxy <run-id> --for <command> --url <server>`. The proxy sends the ticket in a header and clears it from its environment before it dials.
+  - Connection sharing is off (`ControlMaster=no`), so every connection runs the proxy.
+  - `wardyn sync` dials the door from its own SSH client, and the ticket stays in its memory.
+  - The CLI passes the ticket to ssh(1) in its child environment. That is acceptable because the ticket is single-use, lives 30 seconds and is spent before any SSH byte, so a copy read later is worthless. For this case that replaces the rule that a credential in a child's environment is a leak.
+- **Editors.** `run editor` writes a `Host` block whose `ProxyCommand` is `wardyn run ssh-proxy <run-id> --for editor`. The proxy takes a new ticket with your sign-in (`wardyn login`) for each connection VS Code opens. The block holds no ticket and no key.
+- **Host key.** The gateway's public host key comes from `/healthz` (`ssh.host_key`, checked against `host_key_fingerprint`) over TLS. The CLI pins it in `~/.wardyn/known_hosts` under `wardyn-gateway-<server host and port>`. Every ticket-path command, and the editor's proxy on each connection, rewrites that line, so a rotated key reaches VS Code on its next connection.
+- **Each ticket opens only its own channels.**
+  - `run ssh` a terminal, `exec` one command, and `forward` only the sandbox ports it names, at most 16.
+  - `editor` a terminal, commands, file transfer and `-L`.
+  - Plain `wardyn sync` only the sync, and `sync --git` or `--pull-commits` the sync and commands ([section 3](#sync-a-directory-wardyn-sync)).
+- **No advertised ProxyCommand.** The ticket path never runs the ProxyCommand the deployment advertises, so it needs no `--advertised-proxy`. With `--key` that consent is asked as before.
+- **Who gets one.** Tickets are for the run's owner, signed in directly. A support helper connects with `--key`, and the CLI says so. A portal, a device or a service gets no ticket.
+  - With tickets on, a ticket asks the `ssh_key` capability, as adding a key does: a person denied it gets `403` `capability_feature`, and the CLI prints the server's sentence and starts no ssh.
+- **How long it lasts.** A ticket connection is re-checked at keepalive cadence. It closes when the sign-in that minted it ends, when the governance profile the run was launched under later denies interactive sessions (`deny_interactive`), or when the check cannot be made. A connection opened with a registered key stays open.
+  - On a ticket connection an admin override is bounded by `WARDYN_ROLE_STAMP_TTL` and the sign-in's life, not by `WARDYN_SSH_ROLE_TTL`.
+- **For operators.** Turn on `WARDYN_SSH_TICKETS` only after every replica runs this release. With it on, SSH is reachable wherever the HTTPS API is, whatever guards `WARDYN_SSH_LISTEN`.
 
 ### Without SSH: `wardyn attach`
 
 `wardyn attach <run-id>` opens the same terminal with no key, no gateway and no ProxyCommand.
 
 - **The path.** One stderr line names it. It is `Attached on this computer (runner <name>)` when the run is on your
-  own runner here and the organisation allows local attach (`WARDYN_ATTACH_LOCAL`, off by default). Otherwise it is
+  own runner here and the organisation allows local attach (`WARDYN_ATTACH_LOCAL`, on by default). Otherwise it is
   `Attached through the organisation (<host>)`.
 - **One admission.** Both paths use the same ticket and the same checks. A refusal is shown as the server gives it,
   and the CLI never retries it the other way.
@@ -255,7 +288,7 @@ scp ./local-file <run-id>@<advertise-host>:/home/agent/  -P <port>
 ### Sync a directory (`wardyn sync`)
 
 ```sh
-wardyn ssh-key ensure                      # once
+wardyn ssh-key ensure                      # once, unless SSH tickets are on
 wardyn sync <run-id> ./project [--remote-dir /home/agent/work] [--watch] [--pull [--pull-deletes [--max-pull-deletes N]]] [--git] [--pull-commits] [--max-pull-bytes N] [--json]
 ```
 
@@ -268,12 +301,15 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 - A laptop delete or rename reaches the sandbox only for a file this sync sent and the sandbox left unchanged. A sandbox edit is kept and listed as a conflict. An empty, unreadable or ignored laptop directory deletes nothing.
 - A sandbox delete removes a laptop file only under `--pull-deletes`, if the laptop copy is unchanged. Deletes are listed first, capped by `--max-pull-deletes` (20; over it, none), and moved into `~/.local/state/wardyn/sync/<run-id>-deleted/`.
 - `--git` sends the current branch as a git bundle (no hooks, no config). The sandbox fetches it into a new hook-free repository, or into `refs/remotes/laptop/<branch>` if one exists.
+- With `WARDYN_SYNC_DENY` patterns set, `--git` reads the bundle in a repository of its own (with none set it skips this). It refuses the branch if a commit adds a path (even one later removed or renamed), or the tip holds one, that matches. The error names that path and pattern. Remove the path from history or change the pattern.
 - `--pull-commits` fetches the sandbox's later commits, as a verified bundle, into the laptop branch `wardyn/sync-<run>`, never the working tree. Both git flags run once, over an SSH exec channel, from the top of a work tree.
 - Never syncs `.git/`, `.envrc`, `.direnv/`, `.vscode/tasks.json`, `.vscode/launch.json`, `.idea/runConfigurations/`, `.idea/workspace.xml`.
 - A file changed on both sides since the last sync is not pulled: the laptop's copy wins and the path is listed. Only a runner's pass back keeps a conflict copy ([hybrid laptops](operations/hybrid-laptops.md)).
 - Paths equal under case or Unicode normalisation, and names with invisible characters, are refused. State lives in `~/.local/state/wardyn/sync/<run-id>.json`.
 - A pass pulls at most `--max-pull-bytes` (1 GiB), and never a file over 256 MiB; a refused path is listed and the pass goes on.
 - It refuses a plain-http, non-loopback server: the gateway address and host key come from `/healthz`.
+- With SSH tickets on it needs no key ([SSH tickets](#ssh-tickets)), and `--key` uses the key. Plain sync's ticket opens only the sync subsystem.
+  - `--git` and `--pull-commits` take the `ssh-sync-git` ticket, which opens exec as the editor ticket does (any command, for that one connection), because git runs in the sandbox over exec. With exec off, those two flags stop with one line.
 - The directory is a start point, not a boundary; the CLI aborts unless `RealPath(".")` is the directory it asked for.
 - The sandbox's mtime has one-second resolution, so a same-size edit inside that second is not seen.
 - Under a run's [`data_out`](POLICIES.md#data_out) of `review` or `blocked`, the gateway refuses `sftp`, `scp`, commands and `-L` forwards. The shell stays open. A client may print only "request failed" before it reads the reason on the channel; the audit row `run.data_out.deny` carries it.
@@ -285,6 +321,10 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 `wardyn run --task ... --local-folder ./project` creates the run, waits for its sandbox and syncs the folder in once. The agent starts only after that pass completes, within `WARDYN_LOCAL_FOLDER_SEED_WAIT` (10 minutes) and the run's end. A failed or missing pass fails the run with a reason naming the folder. `wardyn sync <run-id> ./project` can seed it within the wait. Audit: `run.seed.hold`, `run.seed`.
 
 Interactive runs, background-only runs, exec-less (krun) runtimes and deployments without an SSH gateway, or whose operator left `sftp` out of `WARDYN_SSH_CHANNELS` (the sync follows it), refuse `local_folder` (`local_folder_unsupported`). A Linux VM sandbox is held and synced the same way, through its guest agent ([Linux VM sandboxes](operations/linux-vm-sandboxes.md#what-a-run-gets)).
+
+On Kubernetes, while a run holds its agent, a sync is refused unless its folder is on a volume the agent's container will mount. Those are the work folder (`/home/agent/work`) of a run with a disk size (`disk_mib`), and drives. A refused sync of the held folder fails the run at once. A Kubernetes runner older than 0.11.0 still copies the folder where the agent never sees it.
+
+`rsync`, `scp` and `wardyn run exec` are not checked this way; before the agent starts, copy with `wardyn sync`.
 
 `rsync` works too, over `wardyn run ssh --config`'s `Host` block; add `--chmod=F644,D755` to pull. It applies none of the conflict, collision or size rules, so prefer `wardyn sync --pull`:
 
@@ -315,11 +355,15 @@ ssh -L 8080:127.0.0.1:3000 <run-id>@<advertise-host> -p <port>
   not reached this way.
 - Bind `127.0.0.1` (or `0.0.0.0`) for anything you want
   to reach over `-L`.
+- With the gateway off and `WARDYN_ATTACH_FORWARD` on, `wardyn run forward` reaches the same relay through the organisation, one attach ticket per connection. It keeps the gateway's bounds, so a service identity's run takes no forward, its sponsor included.
+- Each connection through a forward is one SSH channel, counted with terminals and commands against `WARDYN_SSH_MAX_SESSIONS_PER_RUN` (8 by default). A browser on a forwarded app holds several; past the limit its new connections are reset and each refusal writes an `ssh.channel.reject` row.
+- For forwards that last hours, and through a TLS listener on 443, see [Long forwards](operations/ssh-443-only.md#long-forwards).
 
 ## 5. VS Code Remote-SSH
 
 - Add the `Host` block above to `~/.ssh/config`, then Remote-SSH → Connect to
   Host → pick it.
+- With SSH tickets on, `wardyn run editor` writes a `Host` block that needs no key: its `ProxyCommand` takes a ticket for each connection ([SSH tickets](#ssh-tickets)).
 - **One setting is required first**, in VS Code's
   `settings.json`:
 
@@ -349,7 +393,7 @@ ssh -L 8080:127.0.0.1:3000 <run-id>@<advertise-host> -p <port>
 - **How they are tested**: the nightly job `ssh-editors-live` runs the real clients in a container against a live gateway (`make test-e2e-ssh-editors`, [`test/editors/`](../test/editors/)). Versions are pinned there by sha256: Mutagen 0.18.1, IntelliJ IDEA 2026.2.3.
   - JetBrains: an sftp upload of the IDE, an exec unpack, the headless `remote-dev-server.sh`, and a TLS handshake with the backend through `-L`. Gateway's GUI thin client is not run.
   - Mutagen: `sync create`, a flush each way, a byte compare.
-- **Mutagen needs one link.** It runs its agent by the relative path `.mutagen/agents/<version>/mutagen-agent`. A normal `sshd` starts commands in `$HOME`; the gateway starts them in the sandbox's working directory, so the agent is not found. Once per sandbox, before `mutagen sync create`:
+- **Mutagen finds its agent through `$HOME`.** It runs its agent by the relative path `.mutagen/agents/<version>/mutagen-agent`. Commands start in `$HOME`, as under `sshd`, so it is found. Only where `$HOME` is unset or cannot be entered do they keep the image's working directory and miss it; in such a sandbox, once, before `mutagen sync create`:
 
 ```sh
 ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
@@ -394,12 +438,15 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
 >
 > So work done over those paths leaves no session evidence — do not present Remote-SSH as the recommended developer path without saying so.
 >
-> The interactive SSH **shell** *is* recorded through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([OPERATIONS.md § Erasing a person](OPERATIONS.md#erasing-a-person)).
+> The interactive SSH **shell** *is* recorded, when the run's recording is on and the server has a recording store, through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([Erasing a person in OPERATIONS.md](OPERATIONS.md#erasing-a-person)).
 
-- Every SSH **shell** session (`ssh <run-id>@host`, no subsystem/forward) is
+- An SSH **shell** session (`ssh <run-id>@host`, no subsystem/forward) is
   recorded exactly like the browser terminal: same tmux session, same masked
-  live recorder (`internal/secretmask`), same asciicast pipeline.
-- It appears in the run page's Recording tab. Its key starts with `ssh-`, where a browser attach uses a bare session UUID.
+  live recorder (`internal/secretmask`), same asciicast pipeline. Nothing is
+  recorded when the server has no recording store, when the run's recording
+  is off ([`recording`](POLICIES.md#recording)), or for the harness sign-in
+  run, which prints a credential.
+- A recorded one appears in the run page's Recording tab. Its key starts with `ssh-`, where a browser attach uses a bare session UUID.
 - `sftp`/`-L` traffic
   is binary protocol data, not terminal output, and is never recorded (masking
   and asciicast framing both assume text; recording binary transfer bytes
@@ -433,19 +480,23 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
 ## Bounds
 
 - **Keepalive.** The gateway sends each established connection a `keepalive@openssh.com` request every 30 seconds.
-  - It closes the connection when no answer comes within the next 30, so a dead peer is dropped within 30 to 60 seconds and frees its run's attach slot.
+  - It closes the connection after 90 seconds (three intervals) with no progress from the client, or when one keepalive has gone unanswered for 5 minutes.
+  - Progress is a keepalive answer, a global request from the client (its own keepalives among them), channel data read from the client, or a channel write that completed. Bytes that never complete a message count for nothing.
+  - A write completes into window the client granted earlier and into kernel buffers. So a connection busy sending toward a slow link is not closed while the answer waits behind that data.
+  - A dead peer is dropped within 90 to 120 seconds when nothing is being sent to it. While output is still queued toward it, such as a status line or `tail -f`, it is dropped after about 5 minutes. Either close frees its run's attach slot.
   - A failure reply counts as an answer; OpenSSH, PuTTY, paramiko and `wardyn sync` all give one.
-  - A client suspended or asleep for more than 30 seconds can lose its session, where TCP alone would have kept it for minutes.
-  - The same check re-reads each connection's key, so a deleted key or revoked session closes its idle connections too.
-  - The close writes no audit row.
-- **Connections.** At most 64 connections handshake at once (each within 15 seconds), at most 16 of them from one source address, and, counted apart, 64 authenticated ones stay open.
-  - `WARDYN_SSH_MAX_HANDSHAKES_PER_SOURCE` sets the per-source bound and `WARDYN_SSH_MAX_CONNECTIONS` the authenticated one; the total of 64 handshakes is fixed. Behind a NAT, raise the per-source one.
+  - A client suspended or asleep for more than 90 seconds can lose its session, where TCP alone would have kept it for minutes.
+  - The same check re-reads each connection's key every 30 seconds whatever the traffic, so a deleted key or revoked session closes its connections too.
+  - The close writes no audit row. wardynd logs `ssh gateway: closing a connection whose client stopped making progress`, with the reason, the run, the person and the time.
+- **Connections.** At most 64 connections handshake at once (each within 15 seconds), at most 16 of them from one source address, and, counted apart, 256 authenticated ones stay open.
+  - `WARDYN_SSH_MAX_HANDSHAKES` sets the handshake total, `WARDYN_SSH_MAX_HANDSHAKES_PER_SOURCE` the per-source bound and `WARDYN_SSH_MAX_CONNECTIONS` the authenticated one. Each authenticated connection holds memory and its channels' execs for its life, so raise `WARDYN_SSH_MAX_CONNECTIONS` only as far as the replica's memory allows. Behind a NAT, raise the per-source one.
+  - Each handshake is a key exchange before any key is checked, so raising the total raises what an unauthenticated flood costs. A handshake total at or below the per-source bound lets one address hold every slot, and one at or below 8 lets refused connections hold them all for their 5 seconds.
   - Over a handshake bound a connection is closed before any byte; over the authenticated one, once it authenticates.
   - One person holds at most 8 authenticated connections, or all of `WARDYN_SSH_MAX_CONNECTIONS` without SSO, where every key is one person. `WARDYN_SSH_MAX_CONNECTIONS_PER_PRINCIPAL` sets it.
   - A connection over a person's share holds no established-connection slot and writes an `ssh.connection.reject` row. Its refusal work still counts against the handshake and per-source bounds: those slots are released when its handler returns, after that row is written. If the refusal pool admits it and it opens a channel within 5 seconds, it is told why.
   - The pool holds 8 such connections, one per person; any other is closed at once.
   - Every refusal counts in `wardyn_ssh_connections_refused_total{bound}` and logs a `connection refused at a cap` warning, at most once a minute.
-- **Auth.** Registered public keys only — no password, no keyboard-interactive.
+- **Auth.** On the TCP port, registered public keys only — no password, no keyboard-interactive. With `WARDYN_SSH_TICKETS` on, `GET /api/v1/runs/{id}/ssh` accepts the `none` method only after a redeemed single-use ticket, and serves only the channel kinds the ticket's purpose names.
 - `MaxAuthTries` is bounded per connection; an unknown key or a malformed
   username (anything that isn't a run id) is rejected and audited (`ssh.authenticate`,
   `outcome=failure`).
@@ -505,6 +556,7 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
   console session is in the user view (member mode) can register a key; it is
   stored with `capped = true` (migration `0070_ssh_key_view_capped`) and role
   `user`.
+  - A key registered with a CLI sign-in's access token is capped the same way.
   - A capped key never gains the admin override: the sign-in re-stamp
     (`RefreshSSHKeyRoles`) refreshes its `role_checked_at` but leaves its role
     `user`, the database refuses a capped row that reads `admin`.

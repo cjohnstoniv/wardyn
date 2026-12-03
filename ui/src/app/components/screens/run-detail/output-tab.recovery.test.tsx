@@ -159,7 +159,7 @@ describe("OutputTab — M-O result fixtures", () => {
       expect(text.includes(RUN_OUTPUT[key])).toBe(emptySentence === key);
     }
     expect(pre.textContent).toBe(emptySentence ? RUN_OUTPUT[emptySentence] : expected);
-    expect(text).not.toContain(RUN_OUTPUT.notCapturedDesc);
+    expect(text).not.toContain(RUN_OUTPUT.notCapturedTitle);
     expect(text).not.toMatch(/restart/i);
 
     // Copy hands over exactly the returned bytes, the empty string included.
@@ -340,7 +340,7 @@ describe("OutputTab — M-O refusals", () => {
     getMock.mockRejectedValue(refusal("run_output_not_captured", 409));
     await mount();
     expect(screen.getByText(RUN_OUTPUT.notCapturedTitle)).toBeInTheDocument();
-    expect(screen.getByText(RUN_OUTPUT.notCapturedDesc)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.interactiveLink })).toBeNull();
     expect(screen.queryByText(RUN_OUTPUT.erasedTitle)).toBeNull();
     expect(screen.queryByText(RUN_OUTPUT.captureGap)).toBeNull();
     noOutput();

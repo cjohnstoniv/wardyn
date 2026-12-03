@@ -22,18 +22,23 @@ const ServicePrincipalPrefix = "service:"
 // ServiceIdentity is a named, sponsored non-human principal (migration 0157, #1508). Its principal is
 // ServicePrincipalPrefix + Name, and its tokens are ordinary api_tokens rows.
 type ServiceIdentity struct {
-	Name         string               `json:"name"`
-	Description  string               `json:"description,omitempty"`
-	Sponsor      string               `json:"sponsor"`
-	SponsorSince time.Time            `json:"sponsor_since"`
-	UserType     string               `json:"user_type"`
-	CreatedBy    string               `json:"created_by"`
-	CreatedAt    time.Time            `json:"created_at"`
-	SuspendedAt  *time.Time           `json:"suspended_at,omitempty"`
-	SuspendedBy  string               `json:"suspended_by,omitempty"`
-	RetiredAt    *time.Time           `json:"retired_at,omitempty"`
-	RetiredBy    string               `json:"retired_by,omitempty"`
-	State        ServiceIdentityState `json:"state"`
+	Name         string    `json:"name"`
+	Description  string    `json:"description,omitempty"`
+	Sponsor      string    `json:"sponsor"`
+	SponsorSince time.Time `json:"sponsor_since"`
+	UserType     string    `json:"user_type"`
+	SponsorCap   bool      `json:"sponsor_cap"`
+	// PrewrappedPrefix is the one registry prefix ("<host>/<path>/*") under which the identity may register a
+	// prewrapped image (POST /base-images), "" for none. Only the security tier sets it, and it reads as "" once the
+	// identity's sponsor changes after it was set (the store's read rule), whichever server made the change.
+	PrewrappedPrefix string               `json:"prewrapped_prefix,omitempty"`
+	CreatedBy        string               `json:"created_by"`
+	CreatedAt        time.Time            `json:"created_at"`
+	SuspendedAt      *time.Time           `json:"suspended_at,omitempty"`
+	SuspendedBy      string               `json:"suspended_by,omitempty"`
+	RetiredAt        *time.Time           `json:"retired_at,omitempty"`
+	RetiredBy        string               `json:"retired_by,omitempty"`
+	State            ServiceIdentityState `json:"state"`
 }
 
 // Principal is the identity's principal, "service:<name>".

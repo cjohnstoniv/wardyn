@@ -6,32 +6,41 @@ package main
 import (
 	"context"
 	"log/slog"
-	"regexp"
 	"strings"
 
+	"golang.org/x/mod/semver"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
 )
 
-// releaseVersion is a release (X.Y.Z) or a release candidate (X.Y.Z-rc.N). A development build's
-// version carries +<commit>, so it never matches. It is the same pattern as releaseTagRE in
-// internal/runner/k8s (sandbox.go), kept apart on purpose: change one and change the other.
-// TestReleaseVersionTable and the same table in internal/runner/k8s pin the pair.
-var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
+// releaseVersion is a release (X.Y.Z) or a release candidate (X.Y.Z-rc.N); see runner.ReleaseVersion.
+var releaseVersion = runner.ReleaseVersion
 
 // buildVersion is this binary's version, swapped in tests.
 var buildVersion = version.String
 
 // releaseProxyRepo is where release proxy images are published.
-const releaseProxyRepo = "ghcr.io/cjohnstoniv/wardyn-proxy"
+const releaseProxyRepo = runner.ReleaseProxyRepo
 
 // releaseProxyImage is the published proxy image built from this binary's version, or "" on a
 // development build, which has no matching image.
-func releaseProxyImage() string {
-	if v := buildVersion(); releaseVersion.MatchString(v) {
-		return releaseProxyRepo + ":" + v
-	}
-	return ""
+func releaseProxyImage() string { return runner.ReleaseProxyImage(buildVersion()) }
+
+// runInputsProxyImage reports whether image is exactly this build's published proxy image (runner.RunInputsProxyImage).
+func runInputsProxyImage(image string) bool { return runner.RunInputsProxyImage(buildVersion(), image) }
+
+// traceProxyImage reports whether image is a published release proxy image that loads the trace key: exactly
+// the release repository, a release tag no older than this runner's own release, and no digest. The key is in
+// this runner's release, and a later release's proxy loads every key an earlier one did (removing one changes
+// the config-keys golden, a reviewed change). A mirror, a digest pin, a custom repository, an older release and a
+// development build of this runner never qualify, whatever the image holds.
+func traceProxyImage(image string) bool {
+	own := buildVersion()
+	tag, ok := strings.CutPrefix(image, releaseProxyRepo+":")
+	return ok && releaseVersion.MatchString(own) && releaseVersion.MatchString(tag) &&
+		semver.Compare("v"+tag, "v"+own) >= 0
 }
 
 // proxyImageGiven is whether the proxy image was named for serve outside the environment: on the command

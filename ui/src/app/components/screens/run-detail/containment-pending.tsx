@@ -26,6 +26,7 @@ import type {
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { CONTAINMENT as C, TEARDOWN as T } from "../../wardyn/copy/run-containment";
+import { MCP_CONTAINMENT } from "../../wardyn/copy/run-detail/mcp-servers";
 import { useSecurityOperator } from "../../wardyn/operator-context";
 import { RunLifetimeBanner } from "./run-lifetime-banner";
 
@@ -131,6 +132,11 @@ export function ContainmentPending({ runId, containment, onChanged, failed = fal
             {pending.bound_passed ? C.PASSED_TITLE : C.pendingTitle(absoluteTime(pending.bound_until))}
           </h3>
           <p className="mt-1 text-muted-foreground">{pending.bound_passed ? C.PASSED_BODY : C.PENDING_BODY}</p>
+          {pending.mcp_sandboxes?.map((server) => (
+            <p key={server} data-testid="run-containment-mcp" className="mt-1 text-foreground">
+              {MCP_CONTAINMENT.waitingToStop(server)}
+            </p>
+          ))}
           {pending.name_reused && (
             <p data-testid="run-containment-name-reused" className="mt-1.5">
               <span className="font-medium text-foreground">{C.NAME_REUSED}.</span>{" "}
@@ -183,7 +189,7 @@ function Machines({ tuple, since }: { tuple: NodeTuple; since: string }) {
   return (
     <div className="mt-2">
       <h5 className="font-medium text-foreground">{C.MACHINES_LABEL}</h5>
-      <ul data-testid="run-node-record-machines" className="mt-1 space-y-1 font-mono text-[11px] text-muted-foreground">
+      <ul data-testid="run-node-record-machines" className="mt-1 space-y-1 font-mono text-meta text-muted-foreground">
         {tuple.pods.map((p) => (
           <li key={p.uid}>
             <div>{C.pod(p.component, p.uid)}</div>
@@ -202,7 +208,7 @@ function Machines({ tuple, since }: { tuple: NodeTuple; since: string }) {
       {tuple.reuses && tuple.reuses.length > 0 && (
         <>
           <h5 className="mt-1.5 font-medium text-foreground">{C.REUSES_LABEL}</h5>
-          <ul data-testid="run-node-record-reuses" className="mt-1 font-mono text-[11px] text-muted-foreground">
+          <ul data-testid="run-node-record-reuses" className="mt-1 font-mono text-meta text-muted-foreground">
             {tuple.reuses.map((r) => (
               <li key={`${r.uid}/${r.machine_id}/${r.system_uuid}`}>{C.reuse(r.name, r.uid, r.machine_id, r.system_uuid)}</li>
             ))}

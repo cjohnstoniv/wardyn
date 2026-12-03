@@ -26,47 +26,60 @@ import (
 
 // auditStrictRoutes is every covered change, keyed as chi.Walk reports a route: each POST, PUT, PATCH
 // and DELETE under /policies, /governance, /approvals, /permissions, /drives/grants,
-// /wall-presets, /templates and /me/walls, less auditStrictExcluded. Wall presets, templates and a
-// person's own walls carry policy, so they are covered. TestAuditStrictCensus fails on a change under
-// those prefixes that is in neither table, and on a covered route auditStrictIntent does not wrap.
+// /wall-presets, /templates, /me/walls, /agent-rules, a runner's walls, /assistant/settings, /assistant/sessions and
+// /assistant/preview, less auditStrictExcluded. Wall presets, templates, a person's own walls, an organisation's agent
+// rules, a runner's walls and the assistant settings carry policy, so they are covered; so is every write to an
+// assistant session, which acts as its person. TestAuditStrictCensus fails on a change under those prefixes that is in
+// neither table, and on a covered route auditStrictIntent does not wrap.
 var auditStrictRoutes = map[string]bool{
 	"POST /api/v1/policies":        true,
 	"PUT /api/v1/policies/{id}":    true,
 	"DELETE /api/v1/policies/{id}": true,
 
-	"POST /api/v1/governance/units":                       true,
-	"PUT /api/v1/governance/units/{id}":                   true,
-	"DELETE /api/v1/governance/units/{id}":                true,
-	"POST /api/v1/governance/units/{id}/admins":           true,
-	"DELETE /api/v1/governance/units/{id}/admins/{admin}": true,
-	"PUT /api/v1/governance/units/{id}/deciders":          true,
-	"PUT /api/v1/governance/units/{id}/envelope":          true,
-	"DELETE /api/v1/governance/units/{id}/envelope":       true,
-	"POST /api/v1/governance/memberships":                 true,
-	"PUT /api/v1/governance/memberships/{id}":             true,
-	"DELETE /api/v1/governance/memberships/{id}":          true,
-	"POST /api/v1/governance/memberships/{id}/promote":    true,
-	"POST /api/v1/governance/changes/{id}/approve":        true,
-	"POST /api/v1/governance/changes/{id}/reject":         true,
-	"PUT /api/v1/governance/changes/{id}/note":            true,
-	"POST /api/v1/governance/requests":                    true,
-	"POST /api/v1/governance/requests/{id}/approve":       true,
-	"POST /api/v1/governance/requests/{id}/reject":        true,
-	"PUT /api/v1/governance/egress-baseline":              true,
-	"PUT /api/v1/governance/boundary":                     true,
-	"PUT /api/v1/governance/recording":                    true,
-	"POST /api/v1/governance/restrictions":                true,
-	"PUT /api/v1/governance/restrictions/{id}":            true,
-	"DELETE /api/v1/governance/restrictions/{id}":         true,
-	"PUT /api/v1/governance/approval-rules/{name}":        true,
-	"DELETE /api/v1/governance/approval-rules/{name}":     true,
-	"PUT /api/v1/governance/credential-delivery":          true,
+	"POST /api/v1/governance/units":                                  true,
+	"PUT /api/v1/governance/units/{id}":                              true,
+	"DELETE /api/v1/governance/units/{id}":                           true,
+	"POST /api/v1/governance/units/{id}/admins":                      true,
+	"DELETE /api/v1/governance/units/{id}/admins/{admin}":            true,
+	"PUT /api/v1/governance/units/{id}/deciders":                     true,
+	"PUT /api/v1/governance/units/{id}/envelope":                     true,
+	"DELETE /api/v1/governance/units/{id}/envelope":                  true,
+	"POST /api/v1/governance/memberships":                            true,
+	"PUT /api/v1/governance/memberships/{id}":                        true,
+	"DELETE /api/v1/governance/memberships/{id}":                     true,
+	"POST /api/v1/governance/memberships/{id}/promote":               true,
+	"POST /api/v1/governance/changes/{id}/approve":                   true,
+	"POST /api/v1/governance/changes/{id}/reject":                    true,
+	"PUT /api/v1/governance/changes/{id}/note":                       true,
+	"DELETE /api/v1/governance/changes/{id}/approval":                true,
+	"POST /api/v1/governance/requests":                               true,
+	"POST /api/v1/governance/requests/{id}/approve":                  true,
+	"POST /api/v1/governance/requests/{id}/reject":                   true,
+	"PUT /api/v1/governance/egress-baseline":                         true,
+	"PUT /api/v1/governance/list-sources/{name}":                     true,
+	"DELETE /api/v1/governance/list-sources/{name}":                  true,
+	"POST /api/v1/governance/list-sources/{name}/credentials":        true,
+	"PUT /api/v1/governance/list-sources/{name}/credential":          true,
+	"DELETE /api/v1/governance/list-sources/{name}/credentials/{id}": true,
+	"PUT /api/v1/governance/boundary":                                true,
+	"PUT /api/v1/governance/approval-counts":                         true,
+	"PUT /api/v1/governance/recording":                               true,
+	"POST /api/v1/governance/restrictions":                           true,
+	"PUT /api/v1/governance/restrictions/{id}":                       true,
+	"DELETE /api/v1/governance/restrictions/{id}":                    true,
+	"PUT /api/v1/governance/approval-rules/{name}":                   true,
+	"DELETE /api/v1/governance/approval-rules/{name}":                true,
+	"PUT /api/v1/governance/credential-delivery":                     true,
 
-	"POST /api/v1/approvals/{id}/approve":   true,
-	"POST /api/v1/approvals/{id}/deny":      true,
-	"POST /api/v1/approvals/{id}/take-over": true,
-	"POST /api/v1/approvals/{id}/hand-back": true,
-	"POST /api/v1/approvals/{id}/decline":   true,
+	"PUT /api/v1/governance/units/{id}/egress-candidate":    true,
+	"DELETE /api/v1/governance/units/{id}/egress-candidate": true,
+
+	"POST /api/v1/approvals/{id}/approve":     true,
+	"POST /api/v1/approvals/{id}/deny":        true,
+	"POST /api/v1/approvals/{id}/close-stale": true,
+	"POST /api/v1/approvals/{id}/take-over":   true,
+	"POST /api/v1/approvals/{id}/hand-back":   true,
+	"POST /api/v1/approvals/{id}/decline":     true,
 
 	"POST /api/v1/permissions/grants":               true,
 	"DELETE /api/v1/permissions/grants/{id}":        true,
@@ -86,6 +99,22 @@ var auditStrictRoutes = map[string]bool{
 
 	"PUT /api/v1/me/walls":    true,
 	"DELETE /api/v1/me/walls": true,
+
+	"PUT /api/v1/assistant/settings": true,
+
+	"POST /api/v1/assistant/sessions":                          true,
+	"POST /api/v1/assistant/sessions/{id}/messages":            true,
+	"POST /api/v1/assistant/sessions/{id}/edits":               true,
+	"POST /api/v1/assistant/sessions/{id}/build-files/confirm": true,
+	"DELETE /api/v1/assistant/sessions/{id}":                   true,
+
+	"PUT /api/v1/agent-rules/{harness}":    true,
+	"DELETE /api/v1/agent-rules/{harness}": true,
+
+	"PUT /api/v1/me/runners/{id}/walls":    true,
+	"DELETE /api/v1/me/runners/{id}/walls": true,
+	"PUT /api/v1/runners/{id}/walls":       true,
+	"DELETE /api/v1/runners/{id}/walls":    true,
 }
 
 // auditStrictExcluded is the POSTs under those prefixes that change nothing: each reads, works an answer
@@ -98,6 +127,13 @@ var auditStrictExcluded = map[string]bool{
 	"POST /api/v1/governance/approval-rules/dry-run": true,
 	"POST /api/v1/templates/import":                  true,
 	"POST /api/v1/templates/{id}/policy-check":       true,
+	"POST /api/v1/assistant/preview":                 true, // the records a session would send, read and shown; it starts nothing
+}
+
+// strictIntentSecretBodies are the covered routes whose body is a secret. Their intent row carries no body hash,
+// which would confirm a guessed token.
+var strictIntentSecretBodies = map[string]bool{
+	"POST /api/v1/governance/list-sources/{name}/credentials": true,
 }
 
 // strictIntentBodyCap bounds the body read to hash it. It is above every covered handler's own cap, so a
@@ -152,17 +188,20 @@ func (s *Server) recordStrictIntent(r *http.Request, rctx *chi.Context, body []b
 	if strings.HasSuffix(route, "/*") {
 		params["*"] = store.CapAuditTarget(rctx.URLParam("*"))
 	}
-	sum := sha256.Sum256(body)
 	at, actor := actorFromRequest(r)
 	path := store.CapAuditTarget(r.URL.Path)
-	ev := s.stampAuditEvent(ctx, s.auditEvent(nil, at, actor, "audit.intent.record", path, "success", mustJSON(map[string]any{
-		"method":      r.Method,
-		"path":        path,
-		"route":       route,
-		"params":      params,
-		"request_id":  store.CapAuditTarget(middleware.GetReqID(ctx)),
-		"body_sha256": hex.EncodeToString(sum[:]),
-	})))
+	data := map[string]any{
+		"method":     r.Method,
+		"path":       path,
+		"route":      route,
+		"params":     params,
+		"request_id": store.CapAuditTarget(middleware.GetReqID(ctx)),
+	}
+	if !strictIntentSecretBodies[r.Method+" "+route] {
+		sum := sha256.Sum256(body)
+		data["body_sha256"] = hex.EncodeToString(sum[:])
+	}
+	ev := s.stampAuditEvent(ctx, s.auditEvent(nil, at, actor, "audit.intent.record", path, "success", mustJSON(data)))
 	if err := s.cfg.AuditStrict.Record(ctx, ev); err != nil {
 		slog.ErrorContext(ctx, "wardynd: strict audit: the intent row could not be written; the change is refused",
 			"method", r.Method, "route", route, "err", err)

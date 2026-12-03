@@ -35,8 +35,10 @@ import { ERASED_VALUE } from "../../lib/types";
 import { isMacOSVM, isVMKind } from "../../lib/types/machine-kind";
 import { runs as runsApi } from "../../lib/api/runs";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
+import { mcpSandboxOf } from "../../lib/api/run-mcp";
 import { canonicalAuditAction, exitCodeFromAudit, gatewayCallId } from "../../lib/api/audit";
-import { isAlreadyDecided, LIST_LIMIT } from "../../lib/api/core";
+import { HttpError, isAlreadyDecided, LIST_LIMIT } from "../../lib/api/core";
+import { LAUNCH_INTENT_NOT_FOUND } from "../../lib/types/launch-intents";
 import { appURL } from "../../lib/base-path";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
 import { absoluteTime, clockTime, getErrorMessage } from "../../lib/format";
@@ -60,7 +62,7 @@ import { EmptyState, ErrorState, TableSkeleton, TruncatedNote } from "../wardyn/
 import { Refusal } from "../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../wardyn/copy/refusal";
 import { isHeld } from "../wardyn/live-approvals";
-import { ReasonDialog } from "../wardyn/reason-dialog";
+import { ReasonDialog, aboveCap } from "../wardyn/reason-dialog";
 import { useRefusedApprovals } from "../../lib/hooks/use-refused-approvals";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { usePrincipal, useSecurityOperator } from "../wardyn/operator-context";
@@ -75,6 +77,7 @@ import { NeedsYouBanner } from "../wardyn/needs-you-banner";
 import { NEEDS_YOU } from "../wardyn/copy/needs-you";
 import { RunDetailCommandBar } from "./run-detail-command-bar";
 import { LaunchWarningsNote } from "./run-detail/launch-warnings-note";
+import { CloneStatusNote } from "./run-detail/clone-status-note";
 import { RunLifetimeWithContainment } from "./run-detail/containment-pending";
 import { PolicyTab } from "./run-detail/policy-tab";
 import { WallPresetRefusalLine } from "./run-detail/wall-preset-run-lines";
@@ -104,6 +107,9 @@ import { COULDNT_END, ENDING, toastRunName } from "../wardyn/copy/run-lifetime";
 const RUN_TAB =
   "h-7 gap-1.5 text-xs text-muted-foreground data-[state=active]:border-border data-[state=active]:bg-muted data-[state=active]:text-foreground";
 
+// Run again could not read the saved setup of a run that kept one (not the 404 of a run that kept none).
+const RUN_AGAIN_UNREADABLE = "Couldn't read this run's saved setup, so Run again was not opened. Try again.";
+
 export function RunDetailScreen() {
   const { id = "" } = useParams();
   return <RunDetailPage key={id} id={id} />;
@@ -116,9 +122,9 @@ function RunDetailPage({ id }: { id: string }) {
   const principal = usePrincipal();
 
   const {
-    run, grants, egress, approvals, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
-    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver,
+    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   } = useRunDetail(id);
   const workload = useRunWorkload(run?.id);
   // Support sessions: nothing is read or drawn unless the setup answer carries support_sessions.
@@ -133,12 +139,22 @@ function RunDetailPage({ id }: { id: string }) {
   const [profileRunId, setProfileRunId] = React.useState<string | null>(null);
 
   const { copyAsync } = useCopyToClipboard(1400);
-  const { refused, wallsRefused, presetRefused, noteRefusal } = useRefusedApprovals();
+  const { refused, presetRefused, wallsHeld, noteRefusal, withWallsRefusal } = useRefusedApprovals();
   const [decide, setDecide] = React.useState<{
     id: string;
     action: "approve" | "deny";
     kind: ApprovalRequest["kind"];
   } | null>(null);
+
+  // A stable prompt: a poll that returns equal approvals must not hand the dialog a new object, so it is memoised on
+  // the values read from the row, not on the row.
+  const decideRow = approvals.find((a) => a.id === decide?.id);
+  const decideHideAlways = !!mcpSandboxOf(decideRow?.requested_scope);
+  const decideMaxScope = decideRow?.max_scope;
+  const decidePrompt = React.useMemo(
+    () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope } : null),
+    [decide, decideHideAlways, decideMaxScope],
+  );
 
   const copyLink = () => {
     if (!run) return;
@@ -181,17 +197,22 @@ function RunDetailPage({ id }: { id: string }) {
     }
   };
 
-  // The header's clone door. A run that kept its setup opens through Run again;
-  // any other run falls back to what its row and audit trail hold, and with no
-  // run.create row there is nothing honest to clone: it toasts and stays.
+  // The header's clone door. A run that kept its setup opens through Run again; a failed read of a kept
+  // setup toasts and stays. Only a run that kept none falls back to what its row and audit trail hold,
+  // and with no run.create row there is nothing honest to clone: it toasts and stays.
   const onClone = async () => {
     if (!run) return;
     try {
       await launchIntentSource.read(run.id);
       void navigate(newRunHref({ screen: "review", view: "pretty" }, { again: run.id }));
       return;
-    } catch {
-      // Kept no setup, or it could not be read: the audit trail answers below.
+    } catch (err) {
+      // Only a run that kept no setup falls back to its audit trail: that draft carries no egress overrides, so a
+      // failed read of a kept setup stays here and says so, and the next click reads it again.
+      if (!(err instanceof HttpError && err.status === 404 && err.reason === LAUNCH_INTENT_NOT_FOUND)) {
+        toast.error(RUN_AGAIN_UNREADABLE, { description: getErrorMessage(err) });
+        return;
+      }
     }
     const prefill = cloneFromAudit(run, audit);
     if (!prefill) {
@@ -203,6 +224,10 @@ function RunDetailPage({ id }: { id: string }) {
 
   const submitDecision = async (reason: string, scope: ApprovalScope, until?: string): Promise<boolean> => {
     if (!decide) return false;
+    // The cap as of the newest answer received, not the last render: a scope above it is not sent, the dialog narrows on
+    // its next render, and a second click sends the narrowed one. A click that lands before the answer has returned is
+    // covered by the server's own cap only.
+    if (decide.kind === "egress_domain" && aboveCap(scope, approvalsRef.current.find((a) => a.id === decide.id)?.max_scope)) return false;
     try {
       const args = decisionArgs(scope, until);
       if (decide.action === "approve") await approvalsApi.approve(decide.id, reason, ...args);
@@ -355,6 +380,7 @@ function RunDetailPage({ id }: { id: string }) {
           />
 
           <LaunchWarningsNote />
+          <CloneStatusNote />
           {/* RL-15 (#580, #1197 L5): one lifetime banner (lost/ended/paused/
               ending-soon — mutually exclusive server facts), self-contained per the LaunchWarningsNote pattern
               above. The Ends and wait controls live in the header's facts row (#3034). */}
@@ -414,6 +440,7 @@ function RunDetailPage({ id }: { id: string }) {
               held={held}
               outcomeReady={outcomeReady}
               killConfirmWaitOver={killConfirmWaitOver}
+              killConfirmReadFailed={killConfirmReadFailed}
               pending={pending}
               recording={recording}
               recState={recState}
@@ -423,12 +450,14 @@ function RunDetailPage({ id }: { id: string }) {
               onGoRecording={() => setTab("recording")}
               onGoOutput={() => setTab("output")}
               onGoApprovals={() => setTab("approvals")}
+              wallsHeld={wallsHeld}
+              onWallsRefusal={noteRefusal}
             />
           </TabsContent>
 
           <TabsContent value="approvals" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
             <ApprovalsTab
-              approvals={approvals.map((a) => (wallsRefused.has(a.id) || presetRefused.has(a.id) ? { ...a, walls_block: true } : a))}
+              approvals={approvals.map(withWallsRefusal)}
               presetRefused={presetRefused}
               run={run}
               viewerBlocked={viewerBlockedOnDecision(pending, securityOperator, run.created_by === principal)}
@@ -438,6 +467,7 @@ function RunDetailPage({ id }: { id: string }) {
               onTakeOver={() => setTab("overview")}
               onDecline={declineTakeover}
               refused={refused}
+              onStaleClosed={() => load(false)}
             />
           </TabsContent>
 
@@ -473,6 +503,7 @@ function RunDetailPage({ id }: { id: string }) {
               }}
               onRetry={() => setRecState("idle")}
               onGoAudit={() => setTab("audit")}
+              watermark={run.desktop_watermark}
             />
           </TabsContent>
 
@@ -496,7 +527,7 @@ function RunDetailPage({ id }: { id: string }) {
       <ProfileReview runId={profileRunId} onClose={() => setProfileRunId(null)} />
 
       <ReasonDialog
-        prompt={decide}
+        prompt={decidePrompt}
         // Always is greyed out when THIS run resolves to no onboarded
         // workspace (a read-only denormalization) — see reason-dialog.tsx's
         // own doc for why the default is false.

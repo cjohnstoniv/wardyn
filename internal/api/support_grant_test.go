@@ -603,13 +603,15 @@ func TestSupportMayEnterVerdicts(t *testing.T) {
 				rig.be.failOn("SupportGrantLive", context.DeadlineExceeded)
 			}},
 		{name: "the run's creator", who: supportOwnerSub, door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
-		{name: "run not running", arrange: runMut(func(r *types.AgentRun) { r.State = types.RunStopped }), door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
-		{name: "run lost", arrange: runMut(func(r *types.AgentRun) { r.LostAt = &lost }), door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
-		{name: "operator-owned run", arrange: runMut(func(r *types.AgentRun) { r.OperatorOwned = true }), door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
-		{name: "service run", arrange: runMut(func(r *types.AgentRun) { r.CreatedBy = types.ServicePrincipalPrefix + "bot" }), door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
-		{name: "background run", arrange: runMut(func(r *types.AgentRun) { r.Experience = types.ExperienceBackground }), door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
-		{name: "reserved task (a harness sign-in run)", arrange: runMut(func(r *types.AgentRun) { r.Task = harnessLoginTask }), door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
-		{name: "local mode", config: func(c *Config) { c.LocalMode = true }, door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
+		// The seeded helper was accepted, so on a run that cannot take a helper an entry naming no grant is told
+		// the help ended (supportHelperEnded), not the owner rule's refusal.
+		{name: "run not running", arrange: runMut(func(r *types.AgentRun) { r.State = types.RunStopped }), door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed},
+		{name: "run lost", arrange: runMut(func(r *types.AgentRun) { r.LostAt = &lost }), door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed},
+		{name: "operator-owned run", arrange: runMut(func(r *types.AgentRun) { r.OperatorOwned = true }), door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed},
+		{name: "service run", arrange: runMut(func(r *types.AgentRun) { r.CreatedBy = types.ServicePrincipalPrefix + "bot" }), door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed},
+		{name: "background run", arrange: runMut(func(r *types.AgentRun) { r.Experience = types.ExperienceBackground }), door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed},
+		{name: "reserved task (a harness sign-in run)", arrange: runMut(func(r *types.AgentRun) { r.Task = harnessLoginTask }), door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed},
+		{name: "local mode", config: func(c *Config) { c.LocalMode = true }, door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed},
 		{name: "no row for this principal", who: "someone-else", door: supportDoorTerminal, want: supportEnded, wantNil: supportNone},
 		{name: "expired", door: supportDoorTerminal, want: supportEnded, wantNil: supportEndedUnnamed, endReason: "expired",
 			arrange: func(_ *testing.T, rig *supportRig, _ store.SupportGrant) { rig.be.tick(31 * time.Minute) }},
@@ -906,11 +908,11 @@ func TestSupportTicketCarriesTheGrant(t *testing.T) {
 
 func TestSupportSwitchInSetupFeatures(t *testing.T) {
 	t.Setenv(envSupportSessions, "1")
-	if !setupFeatures(false, false).SupportSessions {
+	if !setupFeatures(false, false, false).SupportSessions {
 		t.Error("the switch on: SupportSessions is false")
 	}
 	t.Setenv(envSupportSessions, "0")
-	if setupFeatures(false, false).SupportSessions {
+	if setupFeatures(false, false, false).SupportSessions {
 		t.Error("the switch off: SupportSessions is true")
 	}
 }

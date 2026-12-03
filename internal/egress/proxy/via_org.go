@@ -56,6 +56,12 @@ const (
 	// DecisionRelayedHeader marks a decision post whose row is Relayed (egress.Request.Relayed is not
 	// serialised); the organisation trusts it only on a via_org engine's post for a VM run.
 	DecisionRelayedHeader = "Wardyn-Decision-Relayed"
+	// DecisionIDHeader and DecisionTimeHeader carry a record's identity on the single post a batch falls back
+	// to when the control plane did not read the batch: the record's UUID and its decided time (RFC 3339). The
+	// body stays the flat decision, so a control plane that does not read them stores the decision as before.
+	// A control plane that reads both stores the decision under that id, so a retry adds no row.
+	DecisionIDHeader   = "X-Wardyn-Decision-Id"
+	DecisionTimeHeader = "X-Wardyn-Decision-Time"
 )
 
 // viaOrgRouteFor is the via_org route a sandbox request is for, and the
@@ -131,14 +137,12 @@ func (p *Proxy) serveViaOrg(w http.ResponseWriter, r *http.Request, route ViaOrg
 		return
 	}
 	if r.Method != http.MethodConnect {
-		// The run's allowed_models judges a plain via_org request to a model host as serveMITMRequest
-		// judges a terminated one: the organisation forwards it on, and nothing after this would see it.
-		defaultPort := 443
-		if r.URL != nil && r.URL.Scheme == "http" {
-			defaultPort = 80
-		}
-		host, port := splitHostPort(authority, defaultPort)
-		releaseModels, modelRefused := p.allowedModelRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
+		// The run's allowed_models, and its provider's model list, judge a plain via_org request to a model
+		// host as serveMITMRequest judges a terminated one: the organisation forwards it on, and nothing
+		// after this would see it. The organisation dials the host on 443 alone (viaOrgAuthorityIs), so
+		// the request is judged as one to that port, whatever its scheme.
+		host, _ := splitHostPort(authority, 443)
+		releaseModels, modelRefused := p.modelGatesRefused(w, r, host, 443, strings.TrimPrefix(r.URL.Path, "/"))
 		defer releaseModels()
 		if modelRefused {
 			return
@@ -151,7 +155,7 @@ func (p *Proxy) serveViaOrg(w http.ResponseWriter, r *http.Request, route ViaOrg
 		return
 	}
 	host, port := splitHostPort(authority, 443)
-	p.mitmConnect(w, r, host, port, nil)
+	p.mitmConnect(w, r, host, port, nil, false)
 }
 
 // forwardViaOrg sends one sandbox request to the organisation's via_org route,
@@ -351,7 +355,7 @@ func (e *ViaOrgEngine) ServeInjected(w http.ResponseWriter, r *http.Request, hos
 		if log != nil {
 			p.sink.emit(*log)
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, host, decisionReason(log))
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
 		writeApprovalPending(w, log)
 		return
 	}
@@ -377,6 +381,8 @@ func (e *ViaOrgEngine) ServeBroker(w http.ResponseWriter, r *http.Request) {
 	if e.refuseClosed(w) {
 		return
 	}
+	r, endCall := e.srv.proxy.beginCall(r)
+	defer endCall()
 	// The control plane's listener sets no read timeout, so the request body
 	// gets the same bound a terminated tunnel's does.
 	switch {

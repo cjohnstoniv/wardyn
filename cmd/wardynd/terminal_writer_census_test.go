@@ -44,8 +44,9 @@ var terminalWriterCensus = map[string]string{
 	// and hands off, so they are one treatment.
 	"startCompletionWatcher":   "CASes, then finalizeRunTail",
 	"reclaimProbeRun":          "CASes, then finalizeRunTail",
-	"finalizeUndispatchedRuns": "reconcileFinalize -> finalizeRunTail",
+	"finalizeUndispatchedRuns": "reconcileFinalizeStranded -> finalizeRunTail",
 	"sweepRunWatchers":         "reconcileFinalize -> finalizeRunTail",
+	"endGatedStart":            "casRunStateStranded (STARTING to FAILED, held to the sweep's snapshot under the run's lock), then finalizeRunTail",
 	"reconcileWatch":           "reconcileFinalize -> finalizeRunTail",
 	"failInterruptedMacPrep":   "CASes, then finalizeRunTail",
 	// (2) The kill switch, which deliberately does NOT route through the tail.
@@ -167,7 +168,7 @@ func TestTerminalRunStateWriterCensus(t *testing.T) {
 // writesTerminalState reports whether call is a run-state write whose TARGET is
 // one of the terminal states — the three primitives every transition goes
 // through (internal/api's casRunState and casRunStateHeld, its bounded twin for a holder of the run's lock
-// (run_held_store.go), its StopKeptRunIf and StopKeptRunForcedIf
+// (run_held_store.go), casRunStateEnding (run_unstarted_end.go, the CAS failAndRevoke calls), its StopKeptRunIf and StopKeptRunForcedIf
 // siblings for a kept run's atomic-mark CAS (F04) and its forced end, and the reaper's guarded UpdateRunStateIfIdle)
 // — or a finalize helper handed a terminal state — or one of the store methods
 // that end runs themselves (RevokeRunner, AcceptRunnerExit, FailStalePromotedRun).
@@ -184,7 +185,7 @@ func writesTerminalState(call *ast.CallExpr) bool {
 		// Store methods that end runs in SQL, with the terminal state inside the
 		// statement rather than in an argument.
 		return true
-	case "casRunState", "casRunStateHeld", "StopKeptRunIf", "StopKeptRunForcedIf", "UpdateRunStateIfIdle", "reconcileFinalize", "reconcileFinalizeHint":
+	case "casRunState", "casRunStateHeld", "casRunStateEnding", "StopKeptRunIf", "StopKeptRunForcedIf", "UpdateRunStateIfIdle", "reconcileFinalize", "reconcileFinalizeHint", "reconcileFinalizeStranded", "casRunStateStranded":
 	default:
 		return false
 	}

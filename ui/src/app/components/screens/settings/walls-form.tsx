@@ -31,12 +31,26 @@ export const DIRECTIONS: { id: Direction; label: string }[] = [
   { id: "upload", label: T.UPLOAD },
   { id: "download", label: T.DOWNLOAD },
 ];
-const UNLISTED: { value: FirstUseMode | ""; label: string }[] = [
-  { value: "", label: T.UNLISTED_ORG },
+const unlistedOptions = (policyChoice: string): { value: FirstUseMode | ""; label: string }[] => [
+  { value: "", label: policyChoice },
   { value: "always_deny", label: T.UNLISTED_BLOCK },
   { value: "deny_with_review", label: T.UNLISTED_ASK },
   { value: "wait_for_review", label: T.UNLISTED_HOLD },
 ];
+
+/**
+ * A caller that speaks for the organisation, not for one person (the agent rules editor), says four of the form's
+ * sentences in its own words and may leave out the two forge capability lists. Left unset, the form is the person's.
+ */
+export interface WallsFormVoice {
+  sitesAny?: string;
+  sitesOnlyHint?: string;
+  unlistedPolicy?: string;
+  toolsNone?: string;
+  hideCapabilities?: boolean;
+  /** Record at least with No minimum chosen: the line under it, where the person's words ("Your runs") would be wrong. */
+  recordingUnset?: string;
+}
 
 export type IdleUnit = "seconds" | "minutes";
 export type WallToolEffect = "hold" | "approve_each" | "deny";
@@ -361,7 +375,7 @@ const RULE_ROW = "grid grid-cols-[minmax(0,1fr)_9rem_2rem] items-center gap-2 ma
 const EFFECT_TONE: Record<WallToolEffect, string> = { hold: "text-warning", approve_each: "text-warning", deny: "text-danger" };
 
 /** Tool rules: a tool and what to do with it: hold, approve each call, or deny. No default row: `*` is a rule like any other. */
-function ToolRules({ form, edit, serverError, problem }: { form: Form; edit: (patch: Partial<Form>) => void; serverError?: string; problem: ReturnType<typeof formProblems> }) {
+function ToolRules({ form, edit, serverError, problem, noneText = T.TOOLS_NONE }: { form: Form; edit: (patch: Partial<Form>) => void; serverError?: string; problem: ReturnType<typeof formProblems>; noneText?: string }) {
   const uid = React.useId();
   const patch = (id: number, p: Partial<ToolRow>) => edit({ tools: form.tools.map((r) => (r.id === id ? { ...r, ...p } : r)) });
   return (
@@ -370,7 +384,7 @@ function ToolRules({ form, edit, serverError, problem }: { form: Form; edit: (pa
       {serverError && <SectionError id={`${uid}-server`} text={serverError} />}
       <p className="text-xs text-muted-foreground">{T.TOOLS_HELP}</p>
       {form.tools.length === 0 ? (
-        <p className="text-xs italic text-muted-foreground">{T.TOOLS_NONE}</p>
+        <p className="text-xs italic text-muted-foreground">{noneText}</p>
       ) : (
         <div className="flex flex-col">
           <div className={cn(RULE_ROW, "border-b border-border pb-1.5 text-xs font-semibold uppercase text-muted-foreground max-[399px]:hidden")}>
@@ -434,7 +448,7 @@ function ToolRules({ form, edit, serverError, problem }: { form: Form; edit: (pa
 }
 
 /** Pushes: Refuse every push, and the paths never pushed under it. The paths stay editable, dimmed, while the switch is on. */
-function PushRules({ form, edit, serverError, problem }: { form: Form; edit: (patch: Partial<Form>) => void; serverError?: string; problem: ReturnType<typeof formProblems> }) {
+function PushRules({ form, edit, serverError, problem, withPaths = true }: { form: Form; edit: (patch: Partial<Form>) => void; serverError?: string; problem: ReturnType<typeof formProblems>; /** false: the switch and its hint only (a runner's walls refuse deny paths). */ withPaths?: boolean }) {
   const uid = React.useId();
   const patch = (id: number, path: string) => edit({ paths: form.paths.map((r) => (r.id === id ? { ...r, path, fresh: false } : r)) });
   const listed = form.paths.some((r) => r.path.trim() !== "");
@@ -449,7 +463,7 @@ function PushRules({ form, edit, serverError, problem }: { form: Form; edit: (pa
           <span className="text-xs text-muted-foreground">{T.REFUSE_PUSH_HELP}</span>
         </span>
       </label>
-      <div className="flex flex-col gap-1.5" data-testid="walls-deny-paths">
+      {withPaths && <div className="flex flex-col gap-1.5" data-testid="walls-deny-paths">
         {/* Dimmed while every push is refused; the notes below sit outside it so they stay readable. */}
         <div className={cn("flex flex-col gap-1.5", form.denyAll && "opacity-60")} data-dimmed={form.denyAll || undefined}>
           <span className="text-sm font-medium text-foreground">{T.PATHS}</span>
@@ -483,7 +497,7 @@ function PushRules({ form, edit, serverError, problem }: { form: Form; edit: (pa
         {listed && <p className="text-xs text-muted-foreground">{T.PATHS_ADO_NOTE}</p>}
         {listed && <p className="text-xs text-muted-foreground">{T.PATHS_BROKER_NOTE}</p>}
         {listed && form.denyAll && <p className="text-xs text-muted-foreground">{T.PATHS_OFF_NOTE}</p>}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -491,7 +505,7 @@ function PushRules({ form, edit, serverError, problem }: { form: Form; edit: (pa
 const RECORDING_CHOICES = RECORDING_LEVEL.LEVELS.filter((l) => l.value !== "off");
 
 /** Record at least: a floor, never a way to record less. */
-function RecordingFloor({ form, edit, serverError }: { form: Form; edit: (patch: Partial<Form>) => void; serverError?: string }) {
+function RecordingFloor({ form, edit, serverError, unset = T.RECORDING_UNSET }: { form: Form; edit: (patch: Partial<Form>) => void; serverError?: string; /** The line under the choices while No minimum is chosen. */ unset?: string }) {
   const uid = React.useId();
   const chosen = RECORDING_CHOICES.find((l) => l.value === form.recording);
   return (
@@ -510,7 +524,7 @@ function RecordingFloor({ form, edit, serverError }: { form: Form; edit: (patch:
           </label>
         ))}
       </RadioGroup>
-      <p className="text-xs text-muted-foreground">{chosen ? chosen.description : T.RECORDING_UNSET}</p>
+      <p className="text-xs text-muted-foreground">{chosen ? chosen.description : unset}</p>
     </div>
   );
 }
@@ -566,8 +580,9 @@ function IdleStop({ form, edit, serverError, problem }: { form: Form; edit: (pat
  * The controlled form. `onEdit` merges a patch into the caller's Form. `errors` puts a server sentence under the
  * section it names; the checks the form can make itself (formProblems) show under theirs and keep Save off.
  */
-export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: (patch: Partial<Form>) => void; errors?: Partial<Record<FormSection, string>> }) {
+export function WallsForm({ form, onEdit: edit, errors, voice, sections }: { form: Form; onEdit: (patch: Partial<Form>) => void; errors?: Partial<Record<FormSection, string>>; voice?: WallsFormVoice; /** The sections to draw; absent, all. A runner's walls draw five, and its Pushes section has no deny paths. */ sections?: readonly FormSection[] }) {
   const problem = formProblems(form);
+  const show = (section: FormSection) => !sections || sections.includes(section);
   // Two forms can be on the page at once (Your walls and a preset dialog): the error ids are this form's own.
   const uid = React.useId();
   const eid = (section: FormSection) => `${uid}-${section}`;
@@ -576,6 +591,7 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
   const unnamed = KIND_OPTIONS.filter((k) => !form.withheld.some((g) => g.kind === k));
   return (
     <div className="flex flex-col gap-[18px]">
+      {show("sites") && (
       <div className="flex flex-col gap-2">
         <span className={LABEL}>{T.SITES}</span>
         {errors?.sites && <SectionError id={eid("sites")} text={errors.sites} />}
@@ -598,7 +614,7 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
         >
           <label className="flex items-center gap-2 text-sm">
             <RadioGroupItem value="any" />
-            {T.SITES_ANY}
+            {voice?.sitesAny ?? T.SITES_ANY}
           </label>
           <label className="flex items-center gap-2 text-sm">
             <RadioGroupItem value="only" />
@@ -608,15 +624,19 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
         {form.only && (
           <div className="flex flex-col gap-1.5 pl-6">
             <SiteList errorId={errors?.sites ? eid("sites") : undefined} label={T.SITES_ONLY} sites={form.allowed} text={form.allowedText} onSites={(allowed) => edit({ allowed })} onText={(allowedText) => edit({ allowedText })} />
-            <p className="text-xs text-muted-foreground">{T.SITES_ONLY_HINT}</p>
+            <p className="text-xs text-muted-foreground">{voice?.sitesOnlyHint ?? T.SITES_ONLY_HINT}</p>
           </div>
         )}
       </div>
+      )}
+      {show("never") && (
       <div className="flex flex-col gap-2">
         <span className={LABEL}>{T.NEVER}</span>
         {errors?.never && <SectionError id={eid("never")} text={errors.never} />}
         <SiteList errorId={errors?.never ? eid("never") : undefined} label={T.NEVER} sites={form.denied} text={form.deniedText} onSites={(denied) => edit({ denied })} onText={(deniedText) => edit({ deniedText })} />
       </div>
+      )}
+      {show("unlisted") && (
       <div className="flex flex-col gap-2">
         <span className={LABEL}>{T.UNLISTED}</span>
         {errors?.unlisted && <SectionError id={eid("unlisted")} text={errors.unlisted} />}
@@ -625,7 +645,7 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
           <Segmented<FirstUseMode | "">
             stackOnPhone
             value={form.firstUse ?? ""}
-            options={UNLISTED}
+            options={unlistedOptions(voice?.unlistedPolicy ?? T.UNLISTED_ORG)}
             onChange={(v) => {
               setAutoFirstUse(false);
               edit({ firstUse: v || undefined });
@@ -633,6 +653,8 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
           />
         </div>
       </div>
+      )}
+      {show("barrier") && (
       <div className="flex flex-col gap-2">
         <span className={LABEL}>{T.BARRIER}</span>
         {errors?.barrier && <SectionError id={eid("barrier")} text={errors.barrier} />}
@@ -649,6 +671,8 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
           ))}
         </RadioGroup>
       </div>
+      )}
+      {show("clipboard") && (
       <div className="flex flex-col gap-2">
         <span className={LABEL}>{T.CLIPBOARD}</span>
         <p className="text-xs text-muted-foreground">{T.CLIPBOARD_HINT}</p>
@@ -662,6 +686,8 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
           ))}
         </div>
       </div>
+      )}
+      {show("credentials") && (
       <div className="flex flex-col gap-2">
         <span className={LABEL}>{T.CREDENTIALS}</span>
         {errors?.credentials && <SectionError id={eid("credentials")} text={errors.credentials} />}
@@ -691,34 +717,39 @@ export function WallsForm({ form, onEdit: edit, errors }: { form: Form; onEdit: 
           )}
         </div>
       </div>
-      <CapabilityList
-        id="walls-github"
-        title={T.GITHUB_CAPS}
-        forge="GitHub"
-        pushName={GITHUB_PUSH_NAME}
-        groups={GITHUB_GROUPS}
-        only={form.githubOnly}
-        picked={form.github}
-        onChange={(githubOnly, github) => edit({ githubOnly, github })}
-        serverError={errors?.github}
-        problem={problem.github}
-      />
-      <CapabilityList
-        id="walls-ado"
-        title={T.ADO_CAPS}
-        forge="Azure DevOps"
-        pushName={adoCapName("code_write")}
-        groups={ADO_GROUPS}
-        only={form.adoOnly}
-        picked={form.ado}
-        onChange={(adoOnly, ado) => edit({ adoOnly, ado })}
-        serverError={errors?.ado}
-        problem={problem.ado}
-      />
-      <ToolRules form={form} edit={edit} serverError={errors?.tools} problem={problem} />
-      <PushRules form={form} edit={edit} serverError={errors?.pushes} problem={problem} />
-      <RecordingFloor form={form} edit={edit} serverError={errors?.recording} />
-      <IdleStop form={form} edit={edit} serverError={errors?.idle} problem={problem.idle} />
+      )}
+      {!voice?.hideCapabilities && (
+        <>
+        {show("github") && <CapabilityList
+          id="walls-github"
+          title={T.GITHUB_CAPS}
+          forge="GitHub"
+          pushName={GITHUB_PUSH_NAME}
+          groups={GITHUB_GROUPS}
+          only={form.githubOnly}
+          picked={form.github}
+          onChange={(githubOnly, github) => edit({ githubOnly, github })}
+          serverError={errors?.github}
+          problem={problem.github}
+        />}
+        {show("ado") && <CapabilityList
+          id="walls-ado"
+          title={T.ADO_CAPS}
+          forge="Azure DevOps"
+          pushName={adoCapName("code_write")}
+          groups={ADO_GROUPS}
+          only={form.adoOnly}
+          picked={form.ado}
+          onChange={(adoOnly, ado) => edit({ adoOnly, ado })}
+          serverError={errors?.ado}
+          problem={problem.ado}
+        />}
+        </>
+      )}
+      {show("tools") && <ToolRules form={form} edit={edit} serverError={errors?.tools} problem={problem} noneText={voice?.toolsNone} />}
+      {show("pushes") && <PushRules form={form} edit={edit} serverError={errors?.pushes} problem={problem} withPaths={!sections} />}
+      {show("recording") && <RecordingFloor form={form} edit={edit} serverError={errors?.recording} unset={voice?.recordingUnset} />}
+      {show("idle") && <IdleStop form={form} edit={edit} serverError={errors?.idle} problem={problem.idle} />}
     </div>
   );
 }

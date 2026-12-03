@@ -17,6 +17,7 @@
 // pinned by the store's Postgres suite (internal/store/auditretention_pg_test.go).
 import { createHash, randomBytes } from "node:crypto";
 import type { Page, Route } from "@playwright/test";
+import { EXPORT_NONE } from "../src/app/lib/api/audit";
 import { test, expect, ADMIN_TOKEN, asRealMember, asRealSecurityAdmin, consoleAPI, gotoConsole, navTo, sql } from "./fixtures";
 
 const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
@@ -42,7 +43,7 @@ test.describe("Audit retention (security admin)", () => {
     await expect(page.getByText(/^\d+ months of partitions ready$/)).toBeVisible();
 
     const legacy = page.getByRole("row").filter({ hasText: "audit_events_legacy" });
-    await expect(legacy).toContainText(/Before \d+ \w+ \d{4}/);
+    await expect(legacy).toContainText(/Start of the log until \d+ \w+ \d{4}, \d{2}:\d{2}:\d{2}/);
     await expect(legacy).toContainText("Closed");
     // Retention is forever, so the server's own answer is "inside the period".
     await expect(legacy).toContainText("Inside the retention period");
@@ -70,6 +71,24 @@ test.describe("Audit retention (security admin)", () => {
     expect(JSON.parse(lines[lines.length - 1]).digest).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  test("an empty export answer is refused, not saved", async ({ page }) => {
+    await page.route("**/api/v1/audit/export*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/x-ndjson", body: "" }),
+    );
+    await asRealSecurityAdmin(page);
+    await openRetention(page);
+
+    let downloaded = false;
+    page.on("download", () => {
+      downloaded = true;
+    });
+    const legacy = page.getByRole("row").filter({ hasText: "audit_events_legacy" });
+    await legacy.getByRole("button", { name: /Export/ }).click();
+    await page.getByRole("menuitem", { name: "Raw archive" }).click();
+    await expect(page.getByText(EXPORT_NONE)).toBeVisible();
+    expect(downloaded).toBe(false);
+  });
+
   test("a drop: the server's real refusal shows its sentence, then the accepted drop shows its result", async ({ page }) => {
     await asRealSecurityAdmin(page);
 
@@ -79,6 +98,9 @@ test.describe("Audit retention (security admin)", () => {
     const status = await real.json();
     status.partitions[0].eligible = true;
     delete status.partitions[0].refusal;
+    // A cutoff in the middle of a day, with a fraction: the question must say exactly where it cuts.
+    status.cutover = "2026-10-03T12:34:56.789Z";
+    status.partitions[0].hi = status.cutover;
     await page.route("**/api/v1/audit/retention", (route: Route) => route.fulfill({ json: status }));
     await openRetention(page);
 
@@ -87,7 +109,7 @@ test.describe("Audit retention (security admin)", () => {
     await legacy.getByRole("button", { name: "Drop" }).click();
 
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByText(/^Drop every event before \d+ \w+ \d{4}\?$/)).toBeVisible();
+    await expect(dialog.getByText("Drop every event recorded before 3 Oct 2026, 12:34:56.789 UTC?")).toBeVisible();
     const confirm = dialog.getByRole("button", { name: "Drop partition" });
     await expect(confirm).toBeDisabled();
     await dialog.getByLabel("Digest from the archive's footer").fill("0".repeat(64));

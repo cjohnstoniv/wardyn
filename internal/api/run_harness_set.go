@@ -355,6 +355,7 @@ func providerInjectionHosts(p types.ModelProvider, harness string) []string {
 	var hosts []string
 	if lane, ok := providerKeyLaneFor(p, harness); ok {
 		hosts = append(hosts, strings.ToLower(lane.host))
+		hosts = append(hosts, lane.provider.AliasHosts...) // a custom_endpoint's alias hosts carry the same credential
 	}
 	if lane, ok := providerAzureLaneFor(p, harness); ok {
 		hosts = append(hosts, lane.host)

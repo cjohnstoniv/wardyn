@@ -54,6 +54,13 @@ const (
 	// reads through the hook in MacZshEnvPath: root's and read-only to the agent account, so only the agent
 	// process changes what it sources.
 	MacSessionEnvPath = MacSessionEnvDir + "/session-env.zsh"
+	// MacJavaRoot is the directory root makes for the Java trust store's work directory, and MacJavaDir the agent
+	// account's own directory in it (0700, the agent's). The store is in MacJavaDir/java. Not under the agent's
+	// home, which the agent can rename entries in, and not under /var, a link the root walk refuses.
+	MacJavaRoot = "/Library/Wardyn/java-trust"
+	MacJavaDir  = MacJavaRoot + "/agent"
+	// MacJavaTrustPath is the store JAVA_TOOL_OPTIONS names in a macOS guest.
+	MacJavaTrustPath = MacJavaDir + "/java/truststore.p12"
 	// MacSessionEnvStatusPath says whether those settings reached the window's GUI session: one
 	// session_env= line (SessionEnvStatus), never a value.
 	MacSessionEnvStatusPath = MacSessionEnvDir + "/session-env.status"

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -596,6 +597,30 @@ func TestAuditActionsDoc_UIOpenCloseDataFieldsMatchTheEmit(t *testing.T) {
 	}
 }
 
+// TestAuditActionsDoc_PinnedRowsListTheirEmittedFields pins fields the Data-fields cells once left out: each
+// field must still be a key its emit file passes (so the pin cannot outlive the code) and must be in the row.
+// Not a derived parity check, for the reason TestAuditActionsDoc_UIOpenCloseDataFieldsMatchTheEmit gives.
+func TestAuditActionsDoc_PinnedRowsListTheirEmittedFields(t *testing.T) {
+	root := repoRoot(t)
+	for _, pin := range []struct{ action, file, field string }{
+		{"run.exec", "internal/api/runs_dispatch_start.go", "exit_code"},
+		{"run.revive", "internal/api/run_revive.go", "pool_id"},
+		{"run.revive", "internal/api/run_revive.go", "runner_id"},
+		{"source.scan", "internal/api/source_scan.go", "suggested_egress"},
+	} {
+		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pin.file)))
+		if err != nil {
+			t.Fatalf("read %s: %v", pin.file, err)
+		}
+		if !strings.Contains(string(src), `"`+pin.field+`":`) {
+			t.Errorf("%s no longer passes %q for %s: re-anchor this pin", pin.file, pin.field, pin.action)
+		}
+		if !slices.Contains(dataFieldsCell(t, root, pin.action), pin.field) {
+			t.Errorf("%s passes data field %q but docs/AUDIT-ACTIONS.md's %s row does not list it", pin.file, pin.field, pin.action)
+		}
+	}
+}
+
 // TestAuditActionsForwardGuardCoversEveryEmitShape is the anchor under the
 // forward guard: a guard that cannot see an emit helper, or one of the six
 // packages docs/AUDIT-ACTIONS.md itself names, passes for the wrong reason.
@@ -682,6 +707,10 @@ var auditActionGrammarAllow = map[string]bool{
 	"run.policy.enforced":     true,
 	"run.policy.unconfirmed":  true,
 	"run.policy.report_stale": true,
+	// An open session's unanswered re-check row (0.10), named by the session budget design before it met this
+	// grammar: "unconfirmed" says what the window found, a state the session was in while no check answered, not
+	// an act to ask for. It is the session sibling of run.policy.unconfirmed.
+	"session.unconfirmed": true,
 	// A sandbox's DNS lookup row (0.10), named by the DNS design before it met this grammar: "query" is a
 	// noun, the lookup the run made, with no imperative to stand in for it.
 	"run.dns.query": true,
@@ -735,6 +764,19 @@ var auditActionGrammarAllow = map[string]bool{
 	// POST /people/{principal}/erasure row) before the lane that first emits it
 	// met this grammar. It ends in a noun, like authz.denied ends in a past tense.
 	"person.erasure": true,
+	// The issuer portal switch's two companion rows (0.10.2): "activate_override" is the override that rides with
+	// portal_issuers.activate, and "old_client_seen" is a status, the older database client an alarm found, not an act
+	// to ask for. Neither joins the shared verb list, which would let any action end in a past tense.
+	"portal_issuers.activate_override": true,
+	"portal_issuers.old_client_seen":   true,
+	// The drive place fence's alarm row (0.11): "old_client_seen" is a status, the older database client its sample
+	// found while drives are kept on runners, named after the issuer portal's alarm row it mirrors. It is not an act to
+	// ask for, and does not join the shared verb list.
+	"drive.place.old_client_seen": true,
+	// The model provider service grant's secret rows (0.10.2): the suffix is the secret and the act on it, one compound
+	// each, so it is an exception here and not a verb every action may end in.
+	"model_provider.service_grant.secret_write":  true,
+	"model_provider.service_grant.secret_delete": true,
 }
 
 // actionSegment is one dot-separated segment of an action name.

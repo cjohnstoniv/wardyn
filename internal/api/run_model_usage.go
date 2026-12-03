@@ -38,6 +38,9 @@ type ModelUsageModel struct {
 	Host             string           `json:"host"`
 	Model            string           `json:"model"`
 	UncountedReasons map[string]int64 `json:"uncounted_reasons"`
+	// UncountedURLTemplates is where the line's unknown_shape calls went, as url templates (at most
+	// store.MaxUncountedURLTemplates, the rest under "other"). Omitted when empty.
+	UncountedURLTemplates map[string]int64 `json:"uncounted_url_templates,omitempty"`
 	ModelUsageTokens
 }
 
@@ -104,7 +107,7 @@ func buildModelUsageView(sum store.ModelUsageSummary, tunnels int64, provider *t
 		if provider != nil && providerServesHost(*provider, g.Host) {
 			name = provider.ID
 		}
-		v.ByModel = append(v.ByModel, ModelUsageModel{Provider: name, Vendor: g.Vendor, Host: g.Host, Model: g.Model, UncountedReasons: reasons, ModelUsageTokens: t})
+		v.ByModel = append(v.ByModel, ModelUsageModel{Provider: name, Vendor: g.Vendor, Host: g.Host, Model: g.Model, UncountedReasons: reasons, UncountedURLTemplates: g.UncountedURLTemplates, ModelUsageTokens: t})
 		v.Totals.InputTokens += t.InputTokens
 		v.Totals.OutputTokens += t.OutputTokens
 		v.Totals.CacheReadTokens += t.CacheReadTokens
@@ -156,8 +159,9 @@ func providerServesHost(p types.ModelProvider, host string) bool {
 // ingestModelUsage handles a decision log that carries a model call's token counts (rule source
 // llm:usage). It is a count and not an egress decision, so it writes no egress row and does not touch the
 // idle clock. The run id is the token's, never the body's. With the opt-out on, or a store that keeps no
-// usage, the record is accepted and dropped: the proxy has nothing to retry.
-func (s *Server) ingestModelUsage(w http.ResponseWriter, r *http.Request, runID uuid.UUID, u *egress.ModelUsage) {
+// usage, the record is accepted and dropped: the proxy has nothing to retry. requestPath is the record's
+// request path, kept only as a url.template on an unknown_shape row.
+func (s *Server) ingestModelUsage(w http.ResponseWriter, r *http.Request, runID uuid.UUID, u *egress.ModelUsage, requestPath string) {
 	us, ok := s.cfg.Store.(store.ModelUsageStore)
 	if s.cfg.ModelUsageOff || !ok {
 		writeJSON(w, http.StatusAccepted, nil)
@@ -167,7 +171,7 @@ func (s *Server) ingestModelUsage(w http.ResponseWriter, r *http.Request, runID 
 		writeErrorReason(w, http.StatusBadRequest, reasonInternalDecisionLogInvalid, "invalid decision log")
 		return
 	}
-	stored, err := us.InsertModelUsage(r.Context(), runID, *u, time.Now(), "")
+	stored, err := us.InsertModelUsage(r.Context(), runID, *u, requestPath, time.Now(), "")
 	if err != nil {
 		writeErrorReason(w, http.StatusInternalServerError, reasonModelUsageWriteFailed, "could not store model usage")
 		return

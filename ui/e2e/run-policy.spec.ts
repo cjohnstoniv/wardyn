@@ -267,6 +267,43 @@ test.describe("Run detail — the Policy tab (#1425)", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
+  // An entry the proxy opens only some destinations of (here a wildcard) is Partly inspected, names what is opened,
+  // and its meaning line is shown: the mark the two tests around this one never reach.
+  test("marks a wildcard Partly inspected and names what is opened", async ({ page, request }) => {
+    const stamp = randomUUID().slice(0, 8);
+    const task = `run policy host marks partial ${stamp}`;
+    const launched = await request.post("/api/v1/runs", {
+      headers: auth,
+      data: { agent: "claude-code", repo: "acme/widgets", task },
+    });
+    expect(launched.status(), await launched.text()).toBe(201);
+    const runId = sql(`SELECT id FROM agent_runs WHERE task = '${task}' ORDER BY created_at DESC LIMIT 1`);
+    const resolved = JSON.stringify({
+      allowed_domains: ["*.e2e-corp.example", "pypi.org"],
+      first_use_approval: "deny_with_review",
+      min_confinement_class: "CC1",
+      host_marks: {
+        inspected: [],
+        partial: { "*.e2e-corp.example": ["artifacts.e2e-corp.example"] },
+        terminated: ["artifacts.e2e-corp.example"],
+        outside: [],
+      },
+    });
+    sql(
+      `SELECT audit_append(gen_random_uuid(), now(), '${runId}', 'system', 'wardynd', 'run.policy.resolve', '${runId}', 'success', '', '${resolved}'::jsonb)`,
+    );
+
+    await gotoConsole(page);
+    await navToRoute(page, `/runs/${runId}`);
+    await page.getByRole("tab", { name: POLICY_TAB.tab }).click();
+    const tab = page.getByTestId("run-policy-tab");
+    const wildcard = tab.locator("li").filter({ hasText: "*.e2e-corp.example" });
+    await expect(wildcard.getByText(SUMMARY.partlyInspected, { exact: true })).toBeVisible();
+    await expect(wildcard.getByText(SUMMARY.inspected, { exact: true })).toHaveCount(0);
+    await expect(tab.getByText(SUMMARY.opens("artifacts.e2e-corp.example"))).toBeVisible();
+    await expect(tab.getByText(SUMMARY.partlyInspectedMeaning)).toBeVisible();
+  });
+
   // Allow-all (r14): the one line, each host the proxy opens as Inspected, the Inspected meaning,
   // then the allow-all line as plain text with no chip.
   test("under allow-all lists each opened host as Inspected, then the allow-all line with no chip", async ({ page, request }) => {

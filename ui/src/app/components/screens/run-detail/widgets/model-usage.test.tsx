@@ -333,3 +333,46 @@ describe("ModelUsageWidget failures", () => {
     expect(getModelUsageMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("ModelUsageWidget routes Wardyn doesn't read", () => {
+  // The count is bold and the reason plain, so the line is read off the paragraph's whole text.
+  const line = (re: RegExp) => screen.getByText((_, el) => el?.tagName === "P" && re.test(el.textContent ?? ""));
+  const base = model({ input_tokens: 1200, output_tokens: 300, calls: 4 });
+  const A = "/wardyn/llm/anthropic/deployments/{id}/infer";
+  const B = "/wardyn/llm/openai/{id}/chat/completions";
+  const C = "/wardyn/llm/openai/deployments/{id}/{id}";
+  const D = "/wardyn/llm/other/{id}";
+  const lost = (templates: Record<string, number> | undefined, calls: number, o: Partial<ModelUsageModel> = {}) =>
+    model({ calls, uncounted_calls: calls, uncounted_reasons: { unknown_shape: calls }, uncounted_url_templates: templates, ...o });
+
+  it("names the reason and the templates, most calls first, with the rest as +N more calls", async () => {
+    // A is split across two model rows and is combined (3 + 1); D (1) is hidden, and other (1) joins it.
+    getModelUsageMock.mockResolvedValue(
+      usage([base, lost({ [A]: 3, [B]: 2, [C]: 1 }, 6), lost({ [A]: 1, [D]: 1, other: 1 }, 3, { model: "second-model" })]),
+    );
+    await mount(true);
+    expect(line(/9 calls not counted \(all went to a model route Wardyn doesn't read\)/)).toBeInTheDocument();
+    expect(screen.getByText(`Routes Wardyn doesn't read: ${A} (4), ${B} (2), ${C} (1), +2 more`)).toBeInTheDocument();
+  });
+
+  it("shows no +N more when every named template fits and nothing is in other", async () => {
+    getModelUsageMock.mockResolvedValue(usage([base, lost({ [A]: 2 }, 2)]));
+    await mount(true);
+    expect(screen.getByText(`Routes Wardyn doesn't read: ${A} (2)`)).toBeInTheDocument();
+  });
+
+  it("with only the other bucket the reason line stays alone and no route is invented", async () => {
+    getModelUsageMock.mockResolvedValue(usage([base, lost({ other: 2 }, 2)]));
+    await mount(true);
+    expect(line(/2 calls not counted/)).toBeInTheDocument();
+    expect(screen.queryByText(/Routes Wardyn doesn't read/)).toBeNull();
+    expect(screen.queryByText(/other/)).toBeNull();
+  });
+
+  it("with no templates, or other uncounted reasons only, adds no routes line and never a zero", async () => {
+    getModelUsageMock.mockResolvedValue(usage([base, model({ calls: 2, uncounted_calls: 2, uncounted_reasons: { no_usage: 2 } })]));
+    await mount(true);
+    expect(line(/2 calls not counted \(all sent no usage figures\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Routes Wardyn doesn't read/)).toBeNull();
+  });
+});

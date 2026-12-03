@@ -145,7 +145,10 @@ func podTemplateOf(t *testing.T, sb *unstructured.Unstructured) *corev1.Pod {
 }
 
 func servedSandboxes() []*metav1.APIResourceList {
-	return []*metav1.APIResourceList{{GroupVersion: agentSandboxAPIVersion, APIResources: []metav1.APIResource{{Name: "sandboxes", Namespaced: true, Kind: "Sandbox"}}}}
+	return []*metav1.APIResourceList{
+		{GroupVersion: agentSandboxAPIVersion, APIResources: []metav1.APIResource{{Name: "sandboxes", Namespaced: true, Kind: "Sandbox"}}},
+		{GroupVersion: sandboxTemplatesGVR.GroupVersion().String(), APIResources: []metav1.APIResource{{Name: "sandboxtemplates", Namespaced: true, Kind: "SandboxTemplate"}}},
+	}
 }
 
 // installAccessReactor answers every SelfSubjectAccessReview allowed, except deny ("verb resource"),
@@ -180,6 +183,7 @@ func newSandboxRig(t *testing.T, cfg Config, answer sandboxAnswer) (*Driver, *fa
 	cs := fake.NewClientset()
 	installCanaryReactor(t, cs, false)
 	installDeleteCollectionSupport(t, cs)
+	installServiceIPReactor(cs)
 	cs.Resources = servedSandboxes()
 	installAccessReactor(cs, "", nil)
 	dyn := newFakeDynamic()
@@ -1014,7 +1018,8 @@ func TestAgentSandbox_RuntimeClassAdditionsAreExpectedFromTheClass(t *testing.T)
 	}{
 		{"overhead", asRuntimeClass(asOverhead, nil, nil)},
 		{"node selector", asRuntimeClass(nil, asClassNodes, nil)},
-		{"toleration", asRuntimeClass(nil, nil, asClassTols)},
+		// A class that tolerates a taint must also pin its nodes (2090b482e9); that refusal is tested on its own.
+		{"toleration", asRuntimeClass(nil, asClassNodes, asClassTols)},
 		{"all three", asRuntimeClass(asOverhead, asClassNodes, asClassTols)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

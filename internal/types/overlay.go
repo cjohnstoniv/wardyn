@@ -49,8 +49,10 @@ type CeilingOverlay struct {
 	GitHubCapabilities      *[]ghscope.Capability  `json:"github_capabilities,omitempty"`
 	HarnessInnerWalls       *HarnessInnerWalls     `json:"harness_inner_walls,omitempty"`
 	Desktop                 *DesktopControls       `json:"desktop,omitempty"`
+	Outage                  *OutageControls        `json:"outage,omitempty"`
 	Recording               *RecordingLevel        `json:"recording,omitempty"`
 	DataOut                 *TransferRule          `json:"data_out,omitempty"`
+	LocalFolders            *LocalFolderRules      `json:"local_folders,omitempty"`
 }
 
 // ResourcesOverlay mirrors ResourceLimits with per-field presence.
@@ -70,6 +72,7 @@ type PushRulesOverlay struct {
 	DenyNewExecutables *bool     `json:"deny_new_executables,omitempty"`
 	MaxFileSizeMiB     *int      `json:"max_file_size_mib,omitempty"`
 	DenyAll            *bool     `json:"deny_all,omitempty"`
+	HoldUnattended     *string   `json:"hold_unattended,omitempty"`
 }
 
 // LimitsOverlay is CeilingOverlay's counterpart for GovernanceLimits. The

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -210,6 +211,9 @@ func runCmd(client clientFn) *cobra.Command {
 			if err := sched.apply(&body, wait); err != nil {
 				return err
 			}
+			if err := applyInputs(cmd, client, &body, dryRun); err != nil {
+				return err
+			}
 			if wait && body.Experience == sdk.ExperienceInteractive {
 				return fmt.Errorf("--wait and --experience interactive are mutually exclusive (an interactive run never finishes on its own)")
 			}
@@ -279,7 +283,7 @@ func runCmd(client clientFn) *cobra.Command {
 	cmd.Flags().BoolVar(&interactive, "interactive", false, "interactive run: come up idle for 'wardyn attach'; --task, if set, seeds the session's startup shell command at boot instead (empty --task stays idle, today's default); use a never-reap policy (auto_stop_after_sec <= 0)")
 	cmd.Flags().StringVar(&image, "image", "", "user-supplied base image (Bring Your Own Image; requires the server's image builder, mutually exclusive with devcontainer builds — enforced server-side; wraps the image only — nothing runs until inside the run's confinement tier, unlike --devcontainer-repo, which builds unconfined on the host)")
 	cmd.Flags().StringVar(&devcontainerRepo, "devcontainer-repo", "", "git repo whose .devcontainer is built into the sandbox image (requires the server's image builder — WITHOUT it the run uses the convention image and the CLI prints a warning; mutually exclusive with --image; builds/runs on the host, unconfined — trust the repo)")
-	cmd.Flags().StringVar(&devcontainerRef, "devcontainer-ref", "", "git ref (branch/tag/sha) to build for --devcontainer-repo")
+	cmd.Flags().StringVar(&devcontainerRef, "devcontainer-ref", "", "not supported yet: the image builder always builds --devcontainer-repo's default branch, and a run naming a ref is refused")
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "model provider id to run on (optional; unset uses the workspace's pinned provider, else the agent's default, else the one provider serving the agent — see GET /model-providers)")
 	cmd.Flags().StringVar(&taskMode, "task-mode", "", "how the sandbox executes --task: harness (default; runs the agent) or exec (runs the task as a plain shell command — no agent, and the operator's model access is not auto-injected; an explicit policy grant or a workspace's declared secret still applies)")
 	mode.bind(cmd.Flags())
@@ -291,13 +295,14 @@ func runCmd(client clientFn) *cobra.Command {
 	cmd.Flags().BoolVar(&wait, "wait", false, "block until the run reaches a terminal state and exit with the run's outcome (COMPLETED=0, FAILED=agent exit code, KILLED/STOPPED=2, timeout=124)")
 	cmd.Flags().DurationVar(&maxWait, "max-wait", 0, "how long the run may wait for a free slot in a pool at its run limit (at least 1s; over 7 days is cut to 7). "+
 		"With --wait and no --max-wait the request carries --timeout minus 60s for a --timeout of 2m or more, and half of --timeout for a shorter one, so a run that waits too long should end queue_timeout (exit 1) before --timeout (exit 124); that is the limit asked of the server, not a guarantee")
-	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too, and does not stop the run: it keeps running, and holds its sandbox and credentials until it ends (kill it with 'wardyn run kill'). Must be positive")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
 	sched.register(cmd)
+	addInputFlag(cmd)
 	cmd.Flags().BoolVar(&createJSON, "json", false, "emit the created run (or the --dry-run checklist) as JSON (progress goes to stderr)")
 
-	cmd.AddCommand(runListCmd(client), runGetCmd(client), runKillCmd(client),
+	cmd.AddCommand(runListCmd(client), runGetCmd(client), runKillCmd(client), runPauseCmd(client), runResumeCmd(client),
 		runGrantsCmd(client), runRecordingCmd(client), runWaitReadyCmd(client), runPolicyCmd(client),
-		runLogsCmd(client), runOutputCmd(client), runSignInCmd(client), sshCmd(client), runExecCmd(client), runForwardCmd(client), runEditorCmd(client), runSupportCmd(client))
+		runLogsCmd(client), runOutputCmd(client), runSignInCmd(client), sshCmd(client), runExecCmd(client), runForwardCmd(client), runEditorCmd(client), runSupportCmd(client), sshProxyCmd(client), forwardReadyCmd())
 	return cmd
 }
 
@@ -345,6 +350,23 @@ func waitForRun(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.U
 	deadline := time.Now().Add(timeout)
 	waitCtx, cancel := context.WithDeadlineCause(ctx, deadline, errWaitTimeout)
 	defer cancel()
+	// The run's event stream wakes the poll below at each state change, so a start or an end is read when the
+	// server announces it, not up to waitPollInterval later. The poll stays the only source of truth: a server
+	// without the stream, a refused stream or a dropped one leaves the poll's own cadence.
+	wake := make(chan struct{}, 1)
+	feedCtx, stopFeed := context.WithCancel(waitCtx)
+	feedDone := make(chan struct{})
+	go func() {
+		defer close(feedDone)
+		_ = c.RunEvents(feedCtx, runID, 0, func(sdk.RunEvent) error {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+	}()
+	defer func() { stopFeed(); <-feedDone }()
 	consecutiveErrs := 0
 	var lastState types.RunState
 	lastAhead := -1
@@ -372,41 +394,7 @@ func waitForRun(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.U
 					fmt.Fprintf(errW, "run %s finished: state %s\n  reason: %s\n", runID, run.State, sentence)
 					return &exitError{code: 1, err: fmt.Errorf("run %s FAILED: %s", runID, sentence)}
 				}
-				code := agentExitCode(waitCtx, c, runID)
-				if run.State == types.RunFailed && code == 0 {
-					// The terminal state commits just before the run.complete
-					// audit write; one retry covers that tiny window. The sleep
-					// ends at the deadline too; the read after it is then cut,
-					// and the fallback 1 below applies.
-					select {
-					case <-waitCtx.Done():
-					case <-time.After(waitPollInterval):
-					}
-					code = agentExitCode(waitCtx, c, runID)
-				}
-				fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
-				switch run.State {
-				case types.RunCompleted:
-					return nil
-				case types.RunFailed:
-					if code == 0 {
-						code = 1 // run.complete event missing/unparseable: still fail
-					}
-					// Surface WHY, not just the exit code — a dispatch/image-pull
-					// failure has no agent exit and would otherwise read as an
-					// opaque "FAILED (agent exit code 1)".
-					if reason := runFailureReason(waitCtx, c, run); reason != "" {
-						fmt.Fprintf(errW, "  reason: %s\n", reason)
-					}
-					return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
-				default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
-					// A kill the platform made (a removed pool, a lifetime end) carries its reason.
-					if sentence := types.RunEndReason(run.StatusReason).Sentence(); sentence != "" {
-						fmt.Fprintf(errW, "  reason: %s\n", sentence)
-						return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s: %s", runID, run.State, sentence)}
-					}
-					return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s", runID, run.State)}
-				}
+				return endOfRun(waitCtx, errW, c, runID, run)
 			}
 		}
 		if time.Now().After(deadline) {
@@ -418,6 +406,7 @@ func waitForRun(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.U
 				return &exitError{code: 124, err: fmt.Errorf("timed out after %s waiting for run %s (last state %s)", timeout, runID, lastState)}
 			}
 			return ctx.Err()
+		case <-wake:
 		case <-time.After(waitPollInterval):
 		}
 	}
@@ -444,8 +433,55 @@ func queueEndSentence(run types.AgentRun) string {
 	return types.RunEndReason(run.StatusReason).Sentence()
 }
 
+// endOfRun reports how a run that reached a terminal state ended and returns the exit for it: nil for a
+// COMPLETED run, the agent's own code for a FAILED one, and 2 for a lifecycle termination.
+func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, run types.AgentRun) error {
+	code, known := agentExitCode(waitCtx, c, runID)
+	if run.State == types.RunFailed && (!known || code == 0) {
+		// The terminal state commits just before the run.complete
+		// audit write; one retry covers that tiny window. The sleep
+		// ends at the deadline too; the read after it is then cut,
+		// and the fallback 1 below applies.
+		select {
+		case <-waitCtx.Done():
+		case <-time.After(waitPollInterval):
+		}
+		code, known = agentExitCode(waitCtx, c, runID)
+	}
+	if known {
+		fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
+	} else {
+		fmt.Fprintf(errW, "run %s finished: state %s, no agent exit code recorded\n", runID, run.State)
+	}
+	switch run.State {
+	case types.RunCompleted:
+		return nil
+	case types.RunFailed:
+		// Surface WHY, not just the exit code — a dispatch/image-pull
+		// failure has no agent exit and would otherwise read as an
+		// opaque "FAILED (agent exit code 1)".
+		if reason := runFailureReason(waitCtx, c, run); reason != "" {
+			fmt.Fprintf(errW, "  reason: %s\n", reason)
+		}
+		switch {
+		case !known:
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded; exiting 1)", runID)}
+		case code == 0:
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
+		}
+		return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
+	default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
+		// A kill the platform made (a removed pool, a lifetime end) carries its reason.
+		if sentence := types.RunEndReason(run.StatusReason).Sentence(); sentence != "" {
+			fmt.Fprintf(errW, "  reason: %s\n", sentence)
+			return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s: %s", runID, run.State, sentence)}
+		}
+		return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s", runID, run.State)}
+	}
+}
+
 // agentExitCode reads the agent's real exit code from the last run.complete
-// audit event. Best-effort: 0 when the event is missing or unparseable.
+// audit event. Best-effort: known is false when the event is missing or unparseable.
 //
 // action_prefix, not the whole trail: an unfiltered per-run read is CAPPED by
 // the server (internal/api/audit.go's auditPerRunDefaultLimit, 1000 events,
@@ -457,12 +493,11 @@ func queueEndSentence(run types.AgentRun) string {
 // fetch-all fallback), so one bounded request always reaches it. The Action
 // re-check below stays: it costs nothing and keeps this correct against a
 // wardynd too old to know the parameter.
-func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) int {
+func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, known bool) {
 	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"})
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	code := 0
 	for _, e := range events {
 		if e.Action != "run.complete" || len(e.Data) == 0 {
 			continue
@@ -471,10 +506,10 @@ func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) int {
 			ExitCode *int `json:"exit_code"`
 		}
 		if json.Unmarshal(e.Data, &d) == nil && d.ExitCode != nil {
-			code = *d.ExitCode
+			code, known = *d.ExitCode, true
 		}
 	}
-	return code
+	return code, known
 }
 
 // approvalScopePeek extracts the fields common to the several
@@ -723,52 +758,70 @@ func parseDecisionUntil(s string) (time.Time, error) {
 	return t, nil
 }
 
-// logTailMargin backs the server-side Since filter off the newest event time.
-// The server pages by chain seq, not time, and an event's time is stamped
-// before it waits for the chain lock (up to db.AuditChainLockTimeout, 5s), so
-// a lower-seq event can carry a later time than a higher-seq one.
-const logTailMargin = 10 * time.Second
-
-// logTail dedupes a run's audit-event stream across repeated polls for
-// runLogsCmd. Progress is tracked by event ID, never by time: the Since filter
-// is only a coarse, margin-backed server-side bound, so each poll re-returns
-// recent events and the seen set drops the ones already printed.
-// ponytail: seen grows with the run's events (UUIDs only); prune by age if a
-// follow session ever runs long enough to matter.
+// logTail follows a run's audit-event stream across repeated polls for
+// runLogsCmd. What it keeps is the set of events already printed, never a
+// position: a time filter misses an event the daemon stored late (a spooled
+// event keeps the time it was stamped with), and an offset into the trail runs
+// ahead when retention drops its oldest rows between polls and skips the next
+// event for good. Each poll instead reads the trail newest first, which only
+// ever gains rows at the front and loses them at the far end, and stops at the
+// first event it printed before: everything past that point is older and was
+// printed with it.
+// It keeps the newest logTailSeenMax printed ids: the trail is read newest first and only gains rows at the front, so the newest event printed is always among them, and a long follow stays bounded.
 type logTail struct {
-	since time.Time // newest event time emitted
 	seen  map[uuid.UUID]bool
+	order []uuid.UUID // seen's ids, oldest printed first
 }
 
-// sinceFilter is the Since value for the next poll; zero before any event.
-func (t logTail) sinceFilter() time.Time {
-	if t.since.IsZero() {
-		return t.since
-	}
-	return t.since.Add(-logTailMargin)
-}
+// logTailSeenMax is how many printed ids a follow keeps: the server's per-run page cap.
+const logTailSeenMax = 1000
 
-// filter returns the events in page that were not emitted by an earlier call,
-// plus the tail's updated state. A value receiver/return (not a pointer
-// method) so a unit test can assert the before/after state directly with no
-// I/O.
-func (t logTail) filter(page []types.AuditEvent) ([]types.AuditEvent, logTail) {
-	next := t
-	if next.seen == nil {
-		next.seen = map[uuid.UUID]bool{}
+// logFetch reads one page of a run's audit trail newest first, from offset events in.
+type logFetch func(offset int) (page []types.AuditEvent, truncated bool, err error)
+
+// poll returns the events no earlier poll returned, oldest first, and marks them. A truncated page is the
+// server's per-run cap (1000 events), not the end of the trail: it pages on until it reaches an event it has
+// seen or the end of the trail. An event that appears on two pages because rows were appended between them is
+// returned once.
+func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
+	if t.seen == nil {
+		t.seen = map[uuid.UUID]bool{}
 	}
-	var newEvents []types.AuditEvent
-	for _, e := range page {
-		if next.seen[e.ID] {
-			continue
+	var fresh []types.AuditEvent // newest first
+	got := map[uuid.UUID]bool{}
+	for offset := 0; ; {
+		page, truncated, err := fetch(offset)
+		if err != nil {
+			return nil, err
 		}
-		next.seen[e.ID] = true
-		if e.Time.After(next.since) {
-			next.since = e.Time
+		reached := false
+		for _, e := range page {
+			if t.seen[e.ID] {
+				reached = true
+				break
+			}
+			if !got[e.ID] {
+				got[e.ID] = true
+				fresh = append(fresh, e)
+			}
 		}
-		newEvents = append(newEvents, e)
+		if reached || !truncated || len(page) == 0 {
+			break
+		}
+		offset += len(page)
 	}
-	return newEvents, next
+	slices.Reverse(fresh)
+	for _, e := range fresh {
+		t.seen[e.ID] = true
+		t.order = append(t.order, e.ID)
+	}
+	if over := len(t.order) - logTailSeenMax; over > 0 {
+		for _, id := range t.order[:over] {
+			delete(t.seen, id)
+		}
+		t.order = slices.Clone(t.order[over:])
+	}
+	return fresh, nil
 }
 
 // logLine renders one audit event as a single human-readable log line.
@@ -819,6 +872,11 @@ only at the end.`,
 			if _, err := c.GetRun(cmd.Context(), id); err != nil {
 				return err
 			}
+			if follow {
+				if err := checkFollowServer(cmd.Context(), c); err != nil {
+					return err
+				}
+			}
 			var tail logTail
 			// Polls taken AFTER the run was first seen terminal. The completion
 			// watcher flips the state BEFORE finalizeRunTail writes run.complete,
@@ -827,32 +885,18 @@ only at the end.`,
 			// promises. Bounded: two extra polls, and it stops as soon as one
 			// comes back with nothing new.
 			drains := 0
-			for {
-				var f sdk.AuditFilter
-				if since := tail.sinceFilter(); !since.IsZero() {
-					f.Since = since.UTC().Format(time.RFC3339)
+			wait := interval
+			for later := false; ; later = true {
+				newEvents, err := tail.poll(func(offset int) ([]types.AuditEvent, bool, error) {
+					return c.AuditEventsPage(cmd.Context(), id, sdk.AuditFilter{Order: "desc"}, logsPage(later, offset))
+				})
+				if err != nil {
+					return err
 				}
-				// A truncated page is the server's per-run cap (1000 events), not the end of the trail:
-				// page on under the same filter (Offset += the page's length) until the end is reached.
-				// The next poll's Since moves only then; restarting from Since alone re-reads the same
-				// page whenever its events fall within logTailMargin of each other.
-				fresh := 0
-				for offset := 0; ; {
-					page, truncated, err := c.AuditEventsPage(cmd.Context(), id, f, sdk.ListOpts{Offset: offset})
-					if err != nil {
-						return err
-					}
-					var newEvents []types.AuditEvent
-					newEvents, tail = tail.filter(page)
-					for _, e := range newEvents {
-						fmt.Fprintln(cmd.OutOrStdout(), logLine(e))
-					}
-					fresh += len(newEvents)
-					if !truncated || len(page) == 0 {
-						break
-					}
-					offset += len(page)
+				for _, e := range newEvents {
+					fmt.Fprintln(cmd.OutOrStdout(), logLine(e))
 				}
+				fresh := len(newEvents)
 				if !follow {
 					return nil
 				}
@@ -866,16 +910,16 @@ only at the end.`,
 					}
 					drains++
 				}
-				select {
-				case <-cmd.Context().Done():
-					return cmd.Context().Err()
-				case <-time.After(interval):
+				// A quiet run is read less often (logsMaxInterval at most); anything new, or its end, returns to --interval.
+				wait = nextLogsWait(wait, interval, fresh, run.State.IsTerminal())
+				if err := logsSleep(cmd.Context(), wait); err != nil {
+					return err
 				}
 			}
 		},
 	}
 	cmd.Flags().BoolVarP(&follow, "follow", "f", true, "keep polling until the run reaches a terminal state (like tail -f)")
-	cmd.Flags().DurationVar(&interval, "interval", logsInterval, "poll interval while following")
+	cmd.Flags().DurationVar(&interval, "interval", logsInterval, "poll interval while following; a quiet run is read less often, up to every 10s")
 	return cmd
 }
 

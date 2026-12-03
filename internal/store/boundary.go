@@ -34,9 +34,9 @@ func (s PG) PutBoundary(ctx context.Context, b types.BoundaryWrite, by string) (
 // GetBoundaryQ is GetBoundary on q.
 func GetBoundaryQ(ctx context.Context, q Querier) (types.Boundary, error) {
 	var b types.Boundary
-	var spec, limits, contact []byte
-	err := q.QueryRow(ctx, `SELECT mode, spec, limits, contact, updated_by, updated_at, locked_knobs FROM governance_boundary WHERE singleton`).
-		Scan(&b.Mode, &spec, &limits, &contact, &b.UpdatedBy, &b.UpdatedAt, &b.LockedKnobs)
+	var spec, limits, contact, reasons, stamps []byte
+	err := q.QueryRow(ctx, `SELECT mode, spec, limits, contact, updated_by, updated_at, locked_knobs, domain_reasons, list_stamps FROM governance_boundary WHERE singleton`).
+		Scan(&b.Mode, &spec, &limits, &contact, &b.UpdatedBy, &b.UpdatedAt, &b.LockedKnobs, &reasons, &stamps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.Boundary{Mode: types.BoundaryNoLimits}, nil
 	}
@@ -54,11 +54,18 @@ func GetBoundaryQ(ctx context.Context, q Querier) (types.Boundary, error) {
 			return types.Boundary{}, fmt.Errorf("store: unmarshal boundary contact: %w", err)
 		}
 	}
+	if b.DomainReasons, err = unmarshalDomainReasons(reasons); err != nil {
+		return types.Boundary{}, err
+	}
+	if b.ListStamps, err = unmarshalListStamps(stamps); err != nil {
+		return types.Boundary{}, err
+	}
 	return b, nil
 }
 
 // PutBoundaryQ replaces the boundary on q and returns it as stored. A nil b.LockedKnobs keeps the
-// stored locks.
+// stored locks. b.DomainReasons is stored exactly as given, '{}' when nil or empty: unlike the locks, a
+// nil map does not keep the stored reasons, because the api's reason check already filled an omitted one.
 func PutBoundaryQ(ctx context.Context, q Querier, b types.BoundaryWrite, by string) (types.Boundary, error) {
 	spec, err := json.Marshal(b.Spec)
 	if err != nil {
@@ -78,17 +85,53 @@ func PutBoundaryQ(ctx context.Context, q Querier, b types.BoundaryWrite, by stri
 	if b.LockedKnobs != nil {
 		locks = nonNil(*b.LockedKnobs)
 	}
+	var reasonMap map[string]string
+	if b.DomainReasons != nil {
+		reasonMap = *b.DomainReasons
+	}
+	reasons, err := marshalDomainReasons(reasonMap)
+	if err != nil {
+		return types.Boundary{}, err
+	}
 	// seeded_at: a written boundary is never seeded afterwards (internal/db/fresh_seed.go).
 	if _, err := q.Exec(ctx, `
-		INSERT INTO governance_boundary (singleton, mode, spec, limits, contact, updated_by, updated_at, locked_knobs, seeded_at)
-		VALUES (true, $1, $2, $3, $4, $5, now(), COALESCE($6::text[], '{}'), now())
+		INSERT INTO governance_boundary (singleton, mode, spec, limits, contact, updated_by, updated_at, locked_knobs, seeded_at, domain_reasons)
+		VALUES (true, $1, $2, $3, $4, $5, now(), COALESCE($6::text[], '{}'), now(), $7)
 		ON CONFLICT (singleton) DO UPDATE
 			SET mode = EXCLUDED.mode, spec = EXCLUDED.spec, limits = EXCLUDED.limits, contact = EXCLUDED.contact,
 			    updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at,
 			    locked_knobs = COALESCE($6::text[], governance_boundary.locked_knobs),
+			    domain_reasons = EXCLUDED.domain_reasons,
 			    seeded_at = COALESCE(governance_boundary.seeded_at, now())`,
-		string(b.Mode), spec, limits, contact, by, locks); err != nil {
+		string(b.Mode), spec, limits, contact, by, locks, reasons); err != nil {
 		return types.Boundary{}, fmt.Errorf("store: put boundary: %w", err)
 	}
 	return GetBoundaryQ(ctx, q)
+}
+
+// marshalDomainReasons is the stored form of an allowlist's reasons: the map as JSON, '{}' when empty.
+func marshalDomainReasons(m map[string]string) ([]byte, error) {
+	if len(m) == 0 {
+		return []byte(`{}`), nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("store: marshal domain reasons: %w", err)
+	}
+	return b, nil
+}
+
+// unmarshalDomainReasons reads a stored reasons column; an empty map reads as nil.
+func unmarshalDomainReasons(raw []byte) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("store: unmarshal domain reasons: %w", err)
+	}
+	if len(m) == 0 {
+		return nil, nil
+	}
+	return m, nil
 }

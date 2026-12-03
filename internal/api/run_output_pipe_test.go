@@ -87,8 +87,9 @@ func TestRunOutputTail_AHeavyPrinterRunsAtBandwidthInOrder(t *testing.T) {
 	if !bytes.Equal(v.out, bytes.ReplaceAll(stream, []byte(value), []byte("<secret-hidden>"))) {
 		t.Fatalf("the tail (%d bytes) is not the whole stream, masked, in order", len(v.out))
 	}
-	// One read per 32 KiB copy was 160 reads, 8s.
-	if agent > 3*time.Second {
+	// One read per 32 KiB copy was 160 reads, 8s. The read count below is the exact check; this bound leaves room
+	// for a -race build on a loaded runner, which took 3.5s with batching.
+	if agent > 6*time.Second {
 		t.Errorf("the agent took %v to print 5 MiB", agent)
 	}
 	if n := b.readCount(); n > 80 {

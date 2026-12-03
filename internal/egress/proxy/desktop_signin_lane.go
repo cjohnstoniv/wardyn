@@ -96,7 +96,7 @@ func (p *Proxy) serveSignin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var release func()
-	r, release = p.admitSpoolHTTP(w, r, "")
+	r, release = p.admitSpoolHTTP(w, r, "", 0)
 	if r == nil {
 		return
 	}
@@ -126,7 +126,7 @@ func (p *Proxy) serveSignin(w http.ResponseWriter, r *http.Request) {
 		if log != nil {
 			p.sink.emit(*log)
 		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, host, decisionReason(log))
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
 		writeApprovalPending(w, log)
 		return
 	}

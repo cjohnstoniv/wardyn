@@ -76,7 +76,7 @@ var serviceActorType = types.ActorService
 // serviceAllowed is the whole of what a service identity's token may reach, keyed as chi reports a
 // matched route: "METHOD pattern". Anything not here, including any route added later, answers 403
 // service_scope. Absent on purpose: attach, approvals, secrets, tokens, SSH keys, invitations, runner
-// claims and every admin route. The four read routes, three reads (audit, presets, workspaces), answer only what the service
+// claims and every admin route but POST /base-images. The four read routes, three reads (audit, presets, workspaces), answer only what the service
 // may already launch with: its own runs' audit, the presets open to its type, the workspaces it may launch.
 // The workspace detail and the audit export stay off.
 var serviceAllowed = map[string]bool{
@@ -86,10 +86,13 @@ var serviceAllowed = map[string]bool{
 	"GET /api/v1/workspaces":                         true,
 	"POST /api/v1/runs":                              true,
 	"POST /api/v1/runs/preflight":                    true,
+	"POST /api/v1/run-inputs":                        true,
+	"DELETE /api/v1/run-inputs/{id}":                 true,
 	"GET /api/v1/runs":                               true,
 	"GET /api/v1/runs/{id}":                          true,
 	"GET /api/v1/runs/{id}/events":                   true,
 	"GET /api/v1/runs/{id}/output":                   true,
+	"GET /api/v1/runs/{id}/output/stream":            true,
 	"PATCH /api/v1/runs/{id}":                        true,
 	"POST /api/v1/runs/{id}/kill":                    true,
 	"GET /api/v1/me":                                 true,
@@ -111,6 +114,10 @@ var serviceAllowed = map[string]bool{
 	// no policy, secret, grant, workload or person. The answer is that text, normalised, and the caller's
 	// own body cap (maxTemplateImportBody) is the only limit, as for a person.
 	"POST /api/v1/templates/import": true,
+	// A prewrapped image under the identity's own prefix only (base_images_service.go). servicePrewrappedDoor sends a
+	// service's call to handleServiceRegisterPrewrapped ahead of the security tier's gate, so handleCreateBaseImage
+	// never serves one. GET /base-images, "Check again" and delete stay off.
+	"POST /api/v1/base-images": true,
 }
 
 // serviceScopeRefusal is the 403 body a service identity's token gets on any other route.
@@ -171,7 +178,7 @@ func (s *Server) serviceTokenAuth(w http.ResponseWriter, r *http.Request, t type
 	// sequence rides the request as an API token's does, so a queued launch, an event stream or a terminal
 	// this request opens is ordered against the sponsor's cuts by that sequence and not by two clocks.
 	ctx := oidc.WithRevocationSeq(withHumanIdentity(r.Context(), t.Principal, "", oidc.RoleUser, si.UserType, []string{}, false), t.Principal, t.RevSeq)
-	r = r.WithContext(withAPITokenID(withServiceAdmitted(ctx, si), t.ID))
+	r = r.WithContext(withServiceTokenExpiry(withAPITokenID(withServiceAdmitted(ctx, si), t.ID), t.ExpiresAt))
 	if rctx := chi.RouteContext(r.Context()); rctx == nil || !serviceAllowed[r.Method+" "+rctx.RoutePattern()] {
 		d := authz.Deny(authz.ReasonServiceScope, r.URL.Path, serviceScopeRefusal)
 		writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
@@ -179,6 +186,27 @@ func (s *Server) serviceTokenAuth(w http.ResponseWriter, r *http.Request, t type
 		return
 	}
 	next.ServeHTTP(w, r)
+}
+
+// serviceTokenExpiryCtxKey carries the expiry of the service token that authenticated the request
+// (serviceTokenAuth). Only GET /me's service block reads it, so a token's bearer learns its own expiry
+// and nothing else does.
+type serviceTokenExpiryCtxKey struct{}
+
+// withServiceTokenExpiry records exp, the service token's expiry, on ctx; nil records nothing.
+func withServiceTokenExpiry(ctx context.Context, exp *time.Time) context.Context {
+	if exp == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, serviceTokenExpiryCtxKey{}, exp.UTC())
+}
+
+// serviceTokenExpiryFromContext is the expiry withServiceTokenExpiry recorded, nil when none was.
+func serviceTokenExpiryFromContext(ctx context.Context) *time.Time {
+	if exp, ok := ctx.Value(serviceTokenExpiryCtxKey{}).(time.Time); ok {
+		return &exp
+	}
+	return nil
 }
 
 // isServicePrincipal reports whether p is spelled as a service identity's principal.

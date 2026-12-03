@@ -18,11 +18,23 @@ import (
 
 // pin is the session a new stream is opened, claimed and controlled on (Link.pinSession). A transport that
 // cannot pin (a test double) is its own one session.
-func (s *Substrate) pin() (session, error) {
-	if p, ok := s.t.(interface{ pinSession() (session, error) }); ok {
-		return p.pinSession()
+func (s *Substrate) pin(ctx context.Context) (session, error) {
+	if p, ok := s.t.(interface {
+		pinSession(context.Context) (session, error)
+	}); ok {
+		return p.pinSession(ctx)
 	}
 	return s.t, nil
+}
+
+// startOpts passes the start cutoff the caller set on ctx (runner.WithStartCutoff) to the link's writer,
+// which refuses the start CALL once the cutoff has passed. Call's error is returned unchanged, so
+// errors.Is(err, runner.ErrStartCutoff) holds for the caller.
+func startOpts(ctx context.Context) []runnerwire.CallOption {
+	if by, ok := runner.StartCutoff(ctx); ok {
+		return []runnerwire.CallOption{runnerwire.AdmitBy(by)}
+	}
+	return nil
 }
 
 // Attach opens a pty stream on the runner. Close resets the stream only.
@@ -30,12 +42,12 @@ func (s *Substrate) Attach(ctx context.Context, ref string, opts runner.AttachOp
 	if err := s.own(ref); err != nil {
 		return nil, err
 	}
-	sess, err := s.pin()
+	sess, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var res runnerwire.StreamResult
-	if err := sess.Call(ctx, runnerwire.MethodAttach, runnerwire.AttachArgs{Ref: ref, Options: opts}, &res); err != nil {
+	if err := sess.Call(ctx, runnerwire.MethodAttach, runnerwire.AttachArgs{Ref: ref, Options: opts}, &res, startOpts(ctx)...); err != nil {
 		return nil, err
 	}
 	st, err := sess.TakeStream(res.Stream)
@@ -87,27 +99,31 @@ func (s *Substrate) agentPauseCall(ctx context.Context, method, ref string, gen 
 func offersSignIns(c runnerwire.Caps, k types.MachineKind) bool {
 	linux := c.LinuxVM != nil && c.LinuxVM.SignIns
 	mac := c.MacOSVM != nil && c.MacOSVM.SignIns
-	return byKind(k, linux, mac)
+	return byKind(k, linux, mac, false) // a Windows VM has no agent to pause
 }
 
 // offersDesktop says the runner opens the display of a VM of kind k: a Linux VM's by its Linux caps, a
 // macOS VM's when its Mac's Screen Sharing can be controlled or watched (the gateway and the helper keep
-// a watcher's input from the guest). A Mac with no Screen Sharing offers none.
+// a watcher's input from the guest), a Windows VM's by its Windows caps. A Mac with no Screen Sharing
+// offers none.
 func offersDesktop(c runnerwire.Caps, k types.MachineKind) bool {
 	linux := c.LinuxVM != nil && c.LinuxVM.Desktop
 	mac := c.MacOSVM != nil && (c.MacOSVM.Desktop == runnerwire.MacVMDesktopControl || c.MacOSVM.Desktop == runnerwire.MacVMDesktopObserve)
-	return byKind(k, linux, mac)
+	win := c.WindowsVM != nil && c.WindowsVM.Desktop
+	return byKind(k, linux, mac, win)
 }
 
-// byKind picks the cap of k's kind; a ref of no known kind takes either.
-func byKind(k types.MachineKind, linux, mac bool) bool {
+// byKind picks the cap of k's kind; a ref of no known kind takes any.
+func byKind(k types.MachineKind, linux, mac, win bool) bool {
 	switch k {
 	case types.MachineLinuxVM:
 		return linux
 	case types.MachineMacOSVM:
 		return mac
+	case types.MachineWindowsVM:
+		return win
 	}
-	return linux || mac
+	return linux || mac || win
 }
 
 // DialDesktop opens a VM sandbox's display on the runner (runner.DesktopDialer). A runner whose caps do
@@ -119,12 +135,12 @@ func (s *Substrate) DialDesktop(ctx context.Context, ref string) (io.ReadWriteCl
 	if c, ok := s.Caps(); !ok || !offersDesktop(c, s.vmKind(ref)) {
 		return nil, runner.ErrDesktopUnsupported
 	}
-	sess, err := s.pin()
+	sess, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var res runnerwire.StreamResult
-	if err := sess.Call(ctx, runnerwire.MethodDialDesktop, runnerwire.DialDesktopArgs{Ref: ref}, &res); err != nil {
+	if err := sess.Call(ctx, runnerwire.MethodDialDesktop, runnerwire.DialDesktopArgs{Ref: ref}, &res, startOpts(ctx)...); err != nil {
 		return nil, err
 	}
 	st, err := sess.TakeStream(res.Stream)
@@ -144,7 +160,7 @@ func (s *Substrate) LocalAttach(ctx context.Context, ref string, req runner.Loca
 	if c, ok := s.Caps(); !ok || !c.LocalAttach {
 		return nil, fmt.Errorf("%w: upgrade the runner", runner.ErrLocalAttachUnsupported)
 	}
-	sess, err := s.pin()
+	sess, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -216,22 +232,29 @@ func (s *Substrate) ExecStream(ctx context.Context, ref string, spec runner.Exec
 	if err := s.own(ref); err != nil {
 		return nil, err
 	}
-	sess, err := s.pin()
+	sess, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var res runnerwire.ExecStreamResult
-	if err := sess.Call(ctx, runnerwire.MethodExecStream, runnerwire.ExecStreamArgs{Ref: ref, Spec: spec}, &res); err != nil {
+	if err := sess.Call(ctx, runnerwire.MethodExecStream, runnerwire.ExecStreamArgs{Ref: ref, Spec: spec}, &res, startOpts(ctx)...); err != nil {
 		return nil, err
 	}
 	ex, err := sess.TakeStream(res.Exec)
 	if err != nil {
+		if res.Stderr != 0 {
+			if stderr, err := sess.TakeStream(res.Stderr); err == nil {
+				_ = stderr.Close()
+			}
+		}
+		disposeExec(sess, res.Exec)
 		return nil, err
 	}
 	var stderr *runnerwire.Stream
 	if res.Stderr != 0 {
 		if stderr, err = sess.TakeStream(res.Stderr); err != nil {
 			_ = ex.Close()
+			disposeExec(sess, res.Exec)
 			return nil, err
 		}
 	}
@@ -265,11 +288,22 @@ func (s *Substrate) ExecStream(ctx context.Context, ref string, spec runner.Exec
 			})
 			return closeErr
 		},
+		// The hard stop: the exec stream's input ends at once, with no I/O on the shared link.
+		Abort: func() { ex.Abort(runnerwire.ResetCancelled) },
 	}
 	if stderr != nil {
 		es.Stderr = stderr
 	}
 	return es, nil
+}
+
+// disposeExec closes, at the runner, an exec whose streams could not all be taken (each one taken is closed
+// first): no ExecSession is returned, so no caller would ever send the Close that ends its command and drops its
+// result.
+func disposeExec(sess session, exec uint32) {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	_ = sess.Call(ctx, runnerwire.MethodExecClose, runnerwire.ExecWaitArgs{Stream: exec}, nil)
 }
 
 // stdin writes to the exec stream; Close half-closes it, leaving stdout readable.

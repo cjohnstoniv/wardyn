@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -112,7 +114,7 @@ func (m *githubMinter) client(ctx context.Context) (*gh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("broker: build github apps transport: %w", err)
 	}
-	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(&http.Client{Transport: atr, Timeout: m.timeout()})}
+	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(&http.Client{Transport: cappedAnswers{atr}, Timeout: m.timeout(), CheckRedirect: sameHostRedirect})}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
 	}
@@ -184,23 +186,114 @@ func (m *githubMinter) MintInstallationToken(ctx context.Context, repos []string
 // went wrong, often with an already-expired ctx — exactly when a live token
 // would otherwise linger for GitHub's full ~1h. Empty token is a no-op.
 func (m *githubMinter) Revoke(ctx context.Context, token string) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refRevokeTimeout)
+	defer cancel()
+	return m.revokeWithin(rctx, token)
+}
+
+// revokeWithin hands token back under ctx as given: ctx alone bounds the call. Empty token is a no-op.
+func (m *githubMinter) revokeWithin(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
 	}
-	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
-	if m.baseURL != "" {
-		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
-	}
-	c, err := gh.NewClient(opts...)
+	c, err := m.tokenClient(token)
 	if err != nil {
 		return fmt.Errorf("broker: build github client for revoke: %w", err)
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refRevokeTimeout)
-	defer cancel()
-	if _, err := c.Apps.RevokeInstallationToken(rctx); err != nil {
+	if _, err := c.Apps.RevokeInstallationToken(ctx); err != nil {
 		return fmt.Errorf("broker: revoke installation token: %w", err)
 	}
 	return nil
+}
+
+// errGitHubRedirect is a GitHub answer that sent a call made with the App's key or an installation token to
+// another host.
+var errGitHubRedirect = errors.New("broker: github redirected to another host, which is not followed")
+
+// sameHostRedirect is the redirect rule of every GitHub client here: follow one only within the scheme and host the
+// first request called (GitHub answers a renamed repository with one), and at most ten. The App client's transport
+// signs every request it sends with the App's key, and a token client's sets the token on each, so a redirect to
+// any other host would hand that credential to whatever host the answer names.
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+		return errGitHubRedirect
+	}
+	return nil
+}
+
+// tokenClient is a GitHub client authenticated as token, on the sameHostRedirect rule, its answers capped as the
+// App client's are.
+func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
+	sameHost := &http.Client{Transport: cappedAnswers{http.DefaultTransport}, CheckRedirect: sameHostRedirect}
+	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(sameHost), gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
+	if m.baseURL != "" {
+		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
+	}
+	return gh.NewClient(opts...)
+}
+
+// githubMaxAnswerBytes bounds the body of every answer the App client and the token clients read, so no answer
+// GitHub or anything posing as it sends can hold more than this in memory. The largest real answer these calls get
+// is a token answer, which repeats each repository the token covers as a full repository object: about 6 KiB
+// each, and a token covers at most 500, so about 3 MiB. A root listing stops at 1,000 entries of under 1 KiB, and
+// a repository, an installation, a page of 100 branches or of 100 branch rules is tens of KiB. 16 MiB is over five
+// times the largest of them. ReadFile's own cap on a contents answer's body is far below it and still applies
+// first; ReadFile reports a contents answer either cap refuses as TooLarge (readContents).
+const githubMaxAnswerBytes = 16 << 20
+
+// ErrGitHubAnswerTooLarge fails the read of an answer whose body passes githubMaxAnswerBytes.
+var ErrGitHubAnswerTooLarge = errors.New("broker: github answer is larger than any answer this client reads")
+
+// cappedAnswers is a transport whose answers fail their read with ErrGitHubAnswerTooLarge once their body passes
+// githubMaxAnswerBytes. The read stops there, and the client closes the connection rather than read the rest. An
+// answer whose Content-Length passes the cap fails before any of its body is read, so it fails even when the
+// decoder would finish a value before the cap and leave the rest unread. An answer with no length is judged by
+// what is read of it.
+type cappedAnswers struct{ base http.RoundTripper }
+
+func (t cappedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp.Body == nil {
+		return resp, err
+	}
+	if resp.ContentLength > githubMaxAnswerBytes {
+		_ = resp.Body.Close()
+		return nil, ErrGitHubAnswerTooLarge
+	}
+	resp.Body = &cappedBody{ReadCloser: resp.Body, left: githubMaxAnswerBytes}
+	return resp, nil
+}
+
+// cappedBody passes on at most left bytes of its body, and fails every read once the body has more. Each read
+// fills p unless the body ends or fails first. The SDK's JSON decoder moves its whole unread buffer on each short
+// read while a value is still open, so short reads of one large value cost time that grows with the square of its
+// size; under the race detector a value near the cap then takes longer than the read's deadline.
+type cappedBody struct {
+	io.ReadCloser
+	left int64
+	over bool
+}
+
+func (b *cappedBody) Read(p []byte) (int, error) {
+	if b.over {
+		return 0, ErrGitHubAnswerTooLarge
+	}
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	var n int
+	var err error
+	for n < len(p) && err == nil {
+		var k int
+		k, err = b.ReadCloser.Read(p[n:])
+		n += k
+	}
+	if int64(n) > b.left {
+		b.over = true
+		return int(b.left), ErrGitHubAnswerTooLarge
+	}
+	b.left -= int64(n)
+	return n, err
 }
 
 // ErrGitHubRefused marks a GitHub answer that refused the App (401, 403, 404
@@ -229,11 +322,7 @@ func (m *githubMinter) ListBranches(ctx context.Context, repo string, limit int)
 	defer func() { _ = m.Revoke(ctx, tok) }()
 	ctx, cancel := context.WithTimeout(ctx, m.timeout())
 	defer cancel()
-	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(tok), gh.WithTimeout(m.timeout())}
-	if m.baseURL != "" {
-		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
-	}
-	c, err := gh.NewClient(opts...)
+	c, err := m.tokenClient(tok)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("broker: build github client: %w", err)
 	}
@@ -363,6 +452,44 @@ func isStaleInstallation(err error) bool {
 	default:
 		return false
 	}
+}
+
+// githubErrClass names a failed GitHub call for a log line by its kind alone, one of a closed set, with GitHub's answer
+// status (0 when none came back), as listCredErrClass names a secret store's. GitHub's message and errors, and any
+// body a proxy in the way answered with, are the provider's own text and can echo what the call carried, so a log
+// line takes these two and never err itself.
+func githubErrClass(err error) (class string, status int) {
+	var (
+		ghErr    *gh.ErrorResponse
+		rateErr  *gh.RateLimitError
+		abuseErr *gh.AbuseRateLimitError
+		netErr   net.Error
+	)
+	switch {
+	case errors.As(err, &rateErr):
+		return "github_rate_limited", respStatus(rateErr.Response)
+	case errors.As(err, &abuseErr):
+		return "github_secondary_rate_limited", respStatus(abuseErr.Response)
+	case errors.As(err, &ghErr):
+		return "github_status", respStatus(ghErr.Response)
+	case errors.Is(err, errGitHubRedirect):
+		return "redirect_refused", 0
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", 0
+	case errors.Is(err, context.Canceled):
+		return "canceled", 0
+	case errors.As(err, &netErr):
+		return "transport", 0
+	}
+	return "other", 0
+}
+
+// respStatus is r's status code, 0 for no response.
+func respStatus(r *http.Response) int {
+	if r == nil {
+		return 0
+	}
+	return r.StatusCode
 }
 
 // splitRepos validates "owner/name" form (exactly two segments; a GitHub repo

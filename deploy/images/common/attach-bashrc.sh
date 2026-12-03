@@ -18,20 +18,33 @@
 # would start the agent over a half-cloned tree on a big repo or a slow proxy
 # (agent-run-lib.sh boot_seed_wait_for_prep). A failed clone still writes prep-done
 # (agent-run continues past clone failure), so the wait ends; if the idle process is
-# gone without it, say so and do not auto-start the agent. No-op for runs with no repo
-# or start folder to prepare (no marker, no WARDYN_REPOS / WARDYN_START_FOLDER).
+# gone without it, say so and do not auto-start the agent. A run with no repo or start
+# folder waits too when this shell is about to start the agent: the same prep writes
+# the agent CLI's own setup (its onboarding state, the MITM CA, the AWS SSO profile),
+# and on Kubernetes the agent container starts beside its proxy and waits for it, so a
+# first attach can arrive before any of that exists. Otherwise such a run does not wait.
 
 # Only for interactive shells (attach); skip scripts/non-interactive execs.
 case $- in *i*) ;; *) return 2>/dev/null || true ;; esac
 
 _prep_gone=
-if [ -n "${WARDYN_REPOS:-}${WARDYN_REPO_URL:-}${WARDYN_START_FOLDER:-}" ] || [ -f "$HOME/.wardyn/workdir" ]; then
+_ws=
+if [ -n "${WARDYN_REPOS:-}${WARDYN_REPO_URL:-}${WARDYN_START_FOLDER:-}" ] || [ -f "$HOME/.wardyn/workdir" ]; then _ws=1; fi
+if [ -n "$_ws" ] || { [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ ! -e "$HOME/.wardyn/agent-started" ]; }; then
   if [ ! -f "$HOME/.wardyn/prep-done" ]; then
-    printf '\033[36m⏳ Preparing workspace (cloning the repo)… one moment.\033[0m\n'
-    while [ ! -f "$HOME/.wardyn/prep-done" ] && kill -0 "${WARDYN_IDLE_PID:-1}" 2>/dev/null; do sleep 1; done
+    if [ -n "$_ws" ]; then
+      printf '\033[36m⏳ Preparing workspace (cloning the repo)… one moment.\033[0m\n'
+    else
+      printf '\033[36m⏳ Preparing the sandbox for the agent… one moment.\033[0m\n'
+    fi
+    while [ ! -f "$HOME/.wardyn/prep-done" ] && kill -0 "${WARDYN_IDLE_PID:-1}" 2>/dev/null; do sleep 0.2 2>/dev/null || sleep 1; done
     [ -f "$HOME/.wardyn/prep-done" ] || {
       _prep_gone=1
-      printf '\033[33mwardyn: workspace preparation ended without finishing; not starting the agent. Check the run for a failed clone.\033[0m\n'
+      if [ -n "$_ws" ]; then
+        printf '\033[33mwardyn: workspace preparation ended without finishing; not starting the agent. Check the run for a failed clone.\033[0m\n'
+      else
+        printf '\033[33mwardyn: workspace preparation ended without finishing; not starting the agent.\033[0m\n'
+      fi
     }
   fi
   _wd="$(cat "$HOME/.wardyn/workdir" 2>/dev/null)"
@@ -41,6 +54,81 @@ if [ -n "${WARDYN_REPOS:-}${WARDYN_REPO_URL:-}${WARDYN_START_FOLDER:-}" ] || [ -
   fi
   unset _wd
 fi
+unset _ws
+
+# Java trust store (javatrust.ShExport, the same text runner.ExecJavaTrust and install_mitm_ca carry): once this
+# start's build reports ok, add -Djavax.net.ssl.trustStore to JAVA_TOOL_OPTIONS, so a JVM started from this shell, or
+# by the CLI it starts, trusts this run's CA. It waits at most 15 s for the idle entrypoint's build.
+if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
+  case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+  *-Djavax.net.ssl.trustStore*) ;;
+  *)
+    wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+    wardyn_jrem() {
+      wardyn_jn=`date +%s 2>/dev/null` || wardyn_jn=""
+      case "$wardyn_jn" in ""|*[!0-9]*) echo 0; return 0;; esac
+      case "${wardyn_jt0:-}" in ""|*[!0-9]*) echo 0; return 0;; esac
+      wardyn_jn=`expr "$wardyn_jn" - "$wardyn_jt0" 2>/dev/null` || true
+      case "$wardyn_jn" in ""|*[!0-9]*) echo 0; return 0;; esac
+      wardyn_jn=`expr 15 - "$wardyn_jn" 2>/dev/null` || true
+      case "$wardyn_jn" in ""|0|*[!0-9]*) echo 0;; 1) echo 1;; *) echo 2;; esac
+      return 0
+    }
+    wardyn_jrd() {
+      if [ -f "$1" ] && [ ! -L "$1" ]; then
+        wardyn_jl=`expr ${#wardyn_jid} + ${#WARDYN_MITM_CA_P12} + 17` || wardyn_jl=0
+        wardyn_jr=`wardyn_jrem`
+        wardyn_jv=""
+        if [ "$wardyn_jr" != 0 ]; then
+          if command -v timeout >/dev/null 2>&1; then wardyn_jv=`timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; printf '@%s' "$?"`
+          elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=`dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; printf '@%s' "$?"`
+          fi
+        fi
+        case "$wardyn_jv" in
+        *@0) wardyn_jv="${wardyn_jv%@0}"; if [ "${#wardyn_jv}" -lt "$wardyn_jl" ]; then printf '%s' "$wardyn_jv"; fi;;
+        esac
+      fi
+      return 0
+    }
+wid="${WARDYN_JAVA_BOOT:-c}"
+case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
+if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
+    wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
+    wardyn_jt0=`date +%s 2>/dev/null` || wardyn_jt0=""
+    case "${WARDYN_JAVA_IDLE:-}" in
+    script) wardyn_jb=1;;
+    agent-run)
+      wardyn_ar=`command -v agent-run 2>/dev/null` || wardyn_ar=""
+      if [ -n "$wardyn_ar" ] && grep -q 'WARDYN_JAVA_BUILDER=1' "$wardyn_ar" 2>/dev/null \
+        && grep -q 'WARDYN_JAVA_BUILDER' /usr/local/bin/agent-run-lib.sh 2>/dev/null; then wardyn_jb=1; fi;;
+    esac
+    if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
+    while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ] && [ "`wardyn_jrem`" != 0 ]; do
+      if { [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; } && ! wardyn_jok /tmp/wardyn-java; then break; fi
+      case "`wardyn_jrd /tmp/wardyn-java/state`" in
+      "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;
+      esac
+      if sleep 0.2 2>/dev/null; then wardyn_jw=`expr "$wardyn_jw" + 1`; else sleep 1; wardyn_jw=`expr "$wardyn_jw" + 5`; fi
+    done
+    wardyn_js=""
+    if wardyn_jok /tmp/wardyn-java && [ ! -L /tmp/wardyn-java/state ] && [ ! -L /tmp/wardyn-java/truststore.p12 ]; then
+      wardyn_js="`wardyn_jrd /tmp/wardyn-java/state`"
+    elif [ -L /tmp/wardyn-java ] || [ -e /tmp/wardyn-java ]; then wardyn_jb=""
+    fi
+    case "$wardyn_js" in
+    "ok $wardyn_jid $WARDYN_MITM_CA_P12")
+      if [ -f /tmp/wardyn-java/truststore.p12 ] && [ ! -L /tmp/wardyn-java/truststore.p12 ] && [ -r /tmp/wardyn-java/truststore.p12 ]; then
+        JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS
+      elif [ -n "$wardyn_jb" ]; then
+        echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
+      fi;;
+    "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) ;;
+    *) if [ -n "$wardyn_jb" ]; then echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2; fi;;
+    esac;;
+  esac
+fi
+unset -f wardyn_jok wardyn_jrd wardyn_jrem 2>/dev/null
+unset wid wardyn_jid wardyn_jw wardyn_jb wardyn_ar wardyn_js wardyn_jt0
 
 # Per-image attach hint, when the image ships one. An image whose box is not a
 # coding agent has something to say that no generic shell greeting can (the
@@ -88,25 +176,30 @@ printf '\033[90mℹ egress 403? check the X-Wardyn-Egress header (approval-pendi
 # granting nothing they don't already have the moment they attach and type; and
 # server-launched reserved tasks are excluded control-plane-side. The full
 # invariant lives at the --boot-seed branch in each image's agent-run.
-if [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ -z "$_prep_gone" ] && [ ! -e "$HOME/.wardyn/agent-started" ]; then
+if [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ -z "$_prep_gone" ]; then
   mkdir -p "$HOME/.wardyn" 2>/dev/null
-  : > "$HOME/.wardyn/agent-started" 2>/dev/null
-  # The harnesses image carries several CLIs; dispatch names the one to start.
-  # Unset (an older dispatch, or a one-CLI image) keeps the fixed list; set but empty
-  # ("Your own tools") starts no CLI.
-  case "${WARDYN_START_HARNESS-__unset}" in
-    claude-code) _cmds="claude" ;;
-    codex-cli) _cmds="codex" ;;
-    "") _cmds="" ;;
-    *) _cmds="claude codex" ;;
-  esac
-  for _c in $_cmds; do
-    if command -v "$_c" >/dev/null 2>&1; then
-      printf '\033[36m▸ starting %s — exit it for a shell.\033[0m\n' "$_c"
-      "$_c"
-      break
-    fi
-  done
-  unset _c _cmds
+  # Two panes opened while the sandbox was still preparing can reach this line together, so the marker
+  # is created exclusively (noclobber, in a subshell so it never reaches the user's shell): only the
+  # pane that creates it starts the CLI. If the marker cannot be created at all (an unwritable
+  # ~/.wardyn), no pane starts the CLI: a pane that cannot record a first start must not start a second copy.
+  if ( set -C; : > "$HOME/.wardyn/agent-started" ) 2>/dev/null; then
+    # The harnesses image carries several CLIs; dispatch names the one to start.
+    # Unset (an older dispatch, or a one-CLI image) keeps the fixed list; set but empty
+    # ("Your own tools") starts no CLI.
+    case "${WARDYN_START_HARNESS-__unset}" in
+      claude-code) _cmds="claude" ;;
+      codex-cli) _cmds="codex" ;;
+      "") _cmds="" ;;
+      *) _cmds="claude codex" ;;
+    esac
+    for _c in $_cmds; do
+      if command -v "$_c" >/dev/null 2>&1; then
+        printf '\033[36m▸ starting %s — exit it for a shell.\033[0m\n' "$_c"
+        "$_c"
+        break
+      fi
+    done
+    unset _c _cmds
+  fi
 fi
 unset _prep_gone

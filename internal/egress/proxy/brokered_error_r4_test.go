@@ -59,7 +59,7 @@ func TestSharedGatewayAnswersInEachRoutesShape(t *testing.T) {
 			rec := httptest.NewRecorder()
 			p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, rt.prefix+"v1/x", nil))
 			v := decodeSDK(t, rt.shape, rec)
-			if rec.Code != http.StatusForbidden || !strings.HasPrefix(v.message, "wardyn: egress_denied: "+rt.vendor+" (via the configured gateway)") ||
+			if rec.Code != http.StatusForbidden || !strings.HasPrefix(v.message, "wardyn: egress_denied: the configured model gateway") ||
 				strings.Contains(rec.Body.String(), sharedGatewayHost) || rec.Header().Get("X-Wardyn-Host") != rt.vendor {
 				t.Errorf("status %d X-Wardyn-Host %q body %q", rec.Code, rec.Header().Get("X-Wardyn-Host"), rec.Body.String())
 			}
@@ -69,7 +69,7 @@ func TestSharedGatewayAnswersInEachRoutesShape(t *testing.T) {
 			rec := httptest.NewRecorder()
 			p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, rt.prefix+"v1/x", strings.NewReader("{}")))
 			v := decodeSDK(t, rt.shape, rec)
-			if rec.Code != http.StatusBadGateway || !strings.HasPrefix(v.message, "wardyn: upstream_error: "+rt.vendor+" (via the configured gateway)") ||
+			if rec.Code != http.StatusBadGateway || !strings.HasPrefix(v.message, "wardyn: upstream_error: the configured model gateway") ||
 				strings.Contains(rec.Body.String(), sharedGatewayHost) {
 				t.Errorf("status %d body %q", rec.Code, rec.Body.String())
 			}
@@ -123,7 +123,7 @@ func TestUnauditedRequestIsRefusedInTheSDKShape(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			if admitted, _ := newSpoolProxy(t).admitSpoolHTTP(rec, c.req, c.mitmHost); admitted != nil {
+			if admitted, _ := newSpoolProxy(t).admitSpoolHTTP(rec, c.req, c.mitmHost, 0); admitted != nil {
 				t.Fatal("an oversized target was admitted")
 			}
 			v := decodeSDK(t, c.shape, rec)
@@ -136,7 +136,7 @@ func TestUnauditedRequestIsRefusedInTheSDKShape(t *testing.T) {
 	t.Run("forward lane keeps its text", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		p := newSpoolProxy(t)
-		p.admitSpoolHTTP(rec, httptest.NewRequest(http.MethodGet, "http://allowed.test/"+tooLongTarget+"?q=secret", nil), "")
+		p.admitSpoolHTTP(rec, httptest.NewRequest(http.MethodGet, "http://allowed.test/"+tooLongTarget+"?q=secret", nil), "", 0)
 		if rec.Code != http.StatusRequestURITooLong || rec.Body.String() != "egress audit record too large\n" {
 			t.Errorf("status %d body %q", rec.Code, rec.Body.String())
 		}
@@ -162,7 +162,7 @@ func TestUnauditedRequestIsRefusedInTheSDKShape(t *testing.T) {
 		t.Cleanup(func() { sink.close(ctx) })
 		p := &Proxy{sink: sink, now: time.Now, runID: runID}
 		rec := httptest.NewRecorder()
-		if admitted, _ := p.admitSpoolHTTP(rec, mustLocalReq(t, http.MethodPost, routeMCPBroker+binding+"/github?q="+tooLongTarget, nil), ""); admitted != nil {
+		if admitted, _ := p.admitSpoolHTTP(rec, mustLocalReq(t, http.MethodPost, routeMCPBroker+binding+"/github?q="+tooLongTarget, nil), "", 0); admitted != nil {
 			t.Fatal("an oversized target was admitted")
 		}
 		rows, err := p.sink.local.After(ctx, 0, 2)
@@ -180,7 +180,7 @@ func TestUnauditedRequestIsRefusedInTheSDKShape(t *testing.T) {
 		p := newSpoolProxy(t)
 		p.sink.close(ctx)
 		rec := httptest.NewRecorder()
-		if admitted, _ := p.admitSpoolHTTP(rec, httptest.NewRequest(http.MethodPost, "https://"+bedrockHost+"/model/x/converse", nil), bedrockHost); admitted != nil {
+		if admitted, _ := p.admitSpoolHTTP(rec, httptest.NewRequest(http.MethodPost, "https://"+bedrockHost+"/model/x/converse", nil), bedrockHost, 0); admitted != nil {
 			t.Fatal("admitted with the spool closed")
 		}
 		if v := decodeSDK(t, shapeAWS, rec); rec.Code != http.StatusServiceUnavailable || v.typ != "ServiceUnavailableException" ||

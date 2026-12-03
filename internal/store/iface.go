@@ -97,7 +97,11 @@ type Store interface {
 	// MergeWorkspaceRequirements ADDS overlay rows atomically (jsonb ||), safe against concurrent
 	// edits the full-replace SetWorkspaceRequirements would race. ErrConflict at the key cap.
 	MergeWorkspaceRequirements(ctx context.Context, id uuid.UUID, add map[string]types.WorkspaceRequirement) (types.Workspace, error)
-	DeleteWorkspace(ctx context.Context, id uuid.UUID) error
+	// DeleteWorkspace deletes the workspace if check accepts the row as read FOR UPDATE inside the delete's own
+	// transaction, so a change that commits after the caller's read is judged, never missed. check's error comes
+	// back with the row it judged, and nothing is deleted. check must not use the store. A nil check refuses
+	// (ErrWorkspaceDeleteUnchecked). Returns the deleted row (unhydrated); ErrNotFound for an unknown id.
+	DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(cur types.Workspace) error) (types.Workspace, error)
 
 	// Source library (tier 1) — a repo/dir configured once, attached to many workspaces. Upsert
 	// dedupes on (kind, locator, ref).
@@ -246,7 +250,7 @@ type Store interface {
 	// UpdateUserTypeMetadata is UpdateUserType without the priority column.
 	UpdateUserTypeMetadata(ctx context.Context, t types.UserType) (types.UserType, error)
 	UserTypeReferences(ctx context.Context, id string) (int, error)
-	// UserTypeTokenStamps counts the unrevoked API tokens stamped with the type.
+	// UserTypeTokenStamps counts the live API and delegated tokens stamped with the type.
 	UserTypeTokenStamps(ctx context.Context, id string) (int, error)
 	DeleteUserType(ctx context.Context, id string) error
 
@@ -325,10 +329,10 @@ type Store interface {
 	// included) and returns ErrConflict when UNIQUE(name) rejects the write. DeleteUserDrive returns
 	// ErrConflict while the drive is still ALLOCATED (ON DELETE RESTRICT).
 	//
-	// refuseIfAllocated is a PRECONDITION: the write applies only while the
-	// drive has no allocations (ErrDriveAllocated otherwise) — the API's
-	// re-home guard re-asserts, inside the writing statement, the read
-	// decision that permitted the write.
+	// refuseIfAllocated is a PRECONDITION: the write applies only while no
+	// allocation's storage object would move (ErrDriveAllocated otherwise) —
+	// the API's re-home guard re-asserts, inside the writing statement, the
+	// read decision that permitted the write.
 	UpsertUserDrive(ctx context.Context, d types.UserDrive, refuseIfAllocated bool) (types.UserDrive, error)
 	GetUserDrive(ctx context.Context, id uuid.UUID) (types.UserDrive, error)
 	DeleteUserDrive(ctx context.Context, id uuid.UUID) error
@@ -508,10 +512,18 @@ type MemberDriveStore interface {
 	// MemberDriveOwnerStarting reports whether owner has a run in STARTING, or one with no sandbox
 	// recorded whose dispatcher's watcher lease is younger than leaseFresh.
 	MemberDriveOwnerStarting(ctx context.Context, owner string, leaseFresh time.Duration) (bool, error)
-	// AbortMemberDriveDelete clears only the tombstone started names.
-	AbortMemberDriveDelete(ctx context.Context, id uuid.UUID, started time.Time) error
-	// FinishMemberDriveDelete removes the row only while it carries started.
-	FinishMemberDriveDelete(ctx context.Context, id uuid.UUID, started time.Time) error
+	// BeginMemberDriveTakeover is the Mac sweep's own claim: only a mark older than a minute, never an unmarked row.
+	BeginMemberDriveTakeover(ctx context.Context, id uuid.UUID) (types.UserDrive, time.Time, error)
+	// IssueMemberDriveDelete makes the claim (started, n) outstanding before the physical call and returns the
+	// count it is now under; ErrNotFound when the pair no longer matches, and then no call is made.
+	IssueMemberDriveDelete(ctx context.Context, id uuid.UUID, started time.Time, n int) (int, error)
+	// ClearMemberDriveClaim gives up a claim nothing was issued under.
+	ClearMemberDriveClaim(ctx context.Context, id uuid.UUID, started time.Time, n int) error
+	// ClearMemberDriveIssued gives up a claim after a refusal that touched nothing, only when the claim was over
+	// an even count and issued is its own issue.
+	ClearMemberDriveIssued(ctx context.Context, id uuid.UUID, started time.Time, claimN, issued int) error
+	// FinishMemberDriveDelete removes the row only while it carries the claim (started, n).
+	FinishMemberDriveDelete(ctx context.Context, id uuid.UUID, started time.Time, n int) error
 	// ListMemberDrives returns one page of every person's drives and the total.
 	ListMemberDrives(ctx context.Context, p Page) ([]types.UserDrive, int, error)
 }
@@ -546,6 +558,13 @@ type KeptMachineStore interface {
 	DropUnstartedKeptMachine(ctx context.Context, id, runID uuid.UUID) error
 	// BeginKeptMachineDelete tombstones owner's kept machine (an empty owner means any owner).
 	BeginKeptMachineDelete(ctx context.Context, owner string, id uuid.UUID, by string) (KeptMachineDeletion, error)
+	// RepairKeptMachineExpiry sets a kept machine's deadline to the Mac's own for the stop of run runID, only
+	// while the machine is kept with no delete started or intended and that run is the one that last held it.
+	// ErrNotFound when it is not, or the deadline already is the Mac's.
+	RepairKeptMachineExpiry(ctx context.Context, id, runID uuid.UUID, expiresAt time.Time) error
+	// DeferKeptMachineExpiry moves a kept machine's deadline forward to expiresAt, only while no delete is
+	// started or intended and the deadline is earlier. ErrNotFound otherwise.
+	DeferKeptMachineExpiry(ctx context.Context, id uuid.UUID, expiresAt time.Time) error
 	// AbortKeptMachineDelete puts a machine back to kept while it carries started (never a kill's).
 	AbortKeptMachineDelete(ctx context.Context, id uuid.UUID, started time.Time) error
 	// FinishKeptMachineDelete removes the row only while it carries started.

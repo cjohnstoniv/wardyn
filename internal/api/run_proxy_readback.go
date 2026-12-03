@@ -199,12 +199,38 @@ func (s *Server) proxyStartAnswered(ctx context.Context, runID uuid.UUID, rec pr
 		s.auditReadback(ctx, runID, "run.policy.unconfirmed", "success", rec.gen, map[string]any{"reason": store.ProxyStartLegacy})
 	case types.ProxyStartEnforced:
 		s.auditReadback(ctx, runID, "run.policy.enforced", "success", rec.gen, map[string]any{"config_sha256": ch.Start.ExpectedSHA256})
+		_ = s.closeApprovalsUnderEarlierPolicy(ctx, runID, rec.gen)
 	case types.ProxyStartFailed:
 		return false, ch.Reason, &ch
 	default:
 		s.watchProxyStart(runID, rec.gen)
 	}
 	return true, "", nil
+}
+
+// closeApprovalsUnderEarlierPolicy closes the run's PENDING approvals raised under an earlier policy of its proxy once
+// generation gen is enforced, after which no abandon can make them current again, and answers how many it closed.
+// Their approval.cancel rows are written in the background (approval.ClosePolicyStaleForRun). It runs after the
+// start's commit, best effort, on a child of ctx, so it never outlives the caller: an edit's answer window or a
+// revive's claimed window still ends by its own bound, and no window of its own enters the edit's deadline census. A
+// close cut short leaves the rows pending, as before. It resumes no paused run, since an answer runs under the edit's
+// or revive's run lock: the report's handler does (approvalClosed), and the pause sweep covers a close on an answer.
+func (s *Server) closeApprovalsUnderEarlierPolicy(ctx context.Context, runID uuid.UUID, gen int) int {
+	closer, ok := s.cfg.Approvals.(approvalPolicyRunCloser)
+	if !ok || gen <= 0 {
+		return 0
+	}
+	cctx, cancel := context.WithTimeout(ctx, heldStoreCallBound)
+	defer cancel()
+	n, recorded, err := closer.ClosePolicyStaleForRun(cctx, runID, gen)
+	if recorded != nil {
+		s.goBackground(func() { <-recorded }) // the background audit write, inside the shutdown wait
+	}
+	if err != nil {
+		slog.WarnContext(cctx, "wardynd: closing approvals raised under an earlier policy failed",
+			slog.String("run_id", runID.String()), slog.Int("generation", gen), slog.Any("err", err))
+	}
+	return n
 }
 
 // recoverProxyAnswer is the outcome of an answer whose write returned an error, read back from the
@@ -470,7 +496,7 @@ func (s *Server) stopProxyOrAudit(ctx context.Context, runID uuid.UUID, ref, act
 	if !ok {
 		return errProxyAloneUnsupported
 	}
-	switch err := stopper.StopProxy(ctx, ref); {
+	switch err := runner.CutEgress(ctx, stopper, ref); {
 	case err == nil:
 		return nil
 	case errors.Is(err, runner.ErrEndUnsupported):
@@ -620,7 +646,9 @@ func (s *Server) loseUnconfirmedRun(ctx context.Context, run types.AgentRun, gen
 	case loseWriteFailed:
 		s.revokeRunBroker(ctx, run.ID)
 		run.LostAt, run.LostReason = &now, types.LostOutage
-		if err := s.stopLostSandboxAt(ctx, run, gen); err != nil {
+		err := s.stopLostSandboxAt(ctx, run, gen)
+		s.endRunMCPSandboxes(ctx, run.ID, mcpEndLost) // whether or not the stop failed
+		if err != nil {
 			return true, err
 		}
 		return true, errLostMarkUnwritten
@@ -639,6 +667,27 @@ const (
 	unconfirmedPolicyHint      = "The run's proxy did not confirm the policy it loaded, so it was stopped" + unconfirmedImageCause
 	unconfirmedStopPendingHint = "The run's proxy did not confirm the policy it loaded; stopping it is not confirmed yet and is retried" + unconfirmedImageCause
 )
+
+// gateAbortCauses is the failure hint's cause for a held start that failed at its release check (readback
+// why), when its proxy had confirmed its policy.
+var gateAbortCauses = map[string]string{
+	"gate_not_honoured":        "The runner did not hold the run's agent pod for the policy readback as Wardyn asked: it held a pod Wardyn did not ask it to hold, or did not hold one Wardyn asked it to hold, and only in that second case may the containers have started before the readback",
+	"gate_release_busy":        "The run's held agent pod was not released: the run's lock stayed busy with another operation",
+	"gate_release_unconfirmed": "The run's held agent pod was not released: Wardyn could not confirm the run was still starting with the policy its proxy confirmed",
+}
+
+// gateAbortHint is abortUnconfirmedSandbox's failure hint: a held start's own cause for its why, with the
+// stop's state; unconfirmedHint for any other why.
+func gateAbortHint(why string, stopped bool) string {
+	cause, ok := gateAbortCauses[why]
+	switch {
+	case !ok:
+		return unconfirmedHint(stopped)
+	case stopped:
+		return cause + ". The run's sandbox was stopped"
+	}
+	return cause + ". Stopping the run's sandbox is not confirmed yet and is retried"
+}
 
 // unconfirmedHint is the failure hint for a stop that was (stopped) or was not confirmed.
 func unconfirmedHint(stopped bool) string {
@@ -814,11 +863,40 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 		ctx := context.WithoutCancel(ctx)
 		s.auditReadbackFailure(ctx, ch, s.containProxyStart(ctx, claims.RunID, ch.Start.Generation))
 	}
+	// The active start's proxy says whether it pauses and recovers (#4082); the flag is written both ways, and a
+	// failed write answers 503 so the proxy reports again (the repeat changes nothing else).
+	if rec, ok := s.cfg.Store.(store.RunTokenRecoverer); ok {
+		if err := rec.SetRunProxyPauses(ctx, claims.RunID, proxyReportsPause(body.Switches) && s.recoverySupported()); err != nil {
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonProxyReportUnrecorded, loggedMsg(ctx, "record whether the run's proxy pauses", err))
+			return
+		}
+	}
 	status := http.StatusOK
 	if ch.Start.State == types.ProxyStartPending {
 		status = http.StatusAccepted
 	}
-	writeJSON(w, status, map[string]any{"state": ch.Start.State})
+	if ch.Start.State != types.ProxyStartEnforced {
+		writeJSON(w, status, map[string]any{"state": ch.Start.State})
+		return
+	}
+	// Enforced on this report or an earlier one whose flag failed to write: the idempotent close runs on every such
+	// report, after the flag and the whole answer (writeCompleteJSON), on the request's context, with no lock held.
+	writeCompleteJSON(w, status, map[string]any{"state": ch.Start.State})
+	if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
+		s.approvalClosed(ctx, claims.RunID)
+	}
+}
+
+// writeCompleteJSON is writeJSON with a Content-Length, flushed: the client reads the whole answer, and sees it end,
+// while the handler goes on with work the answer does not wait for.
+func writeCompleteJSON(w http.ResponseWriter, status int, v any) {
+	body, _ := json.Marshal(v)
+	body = append(body, '\n')
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+	_ = http.NewResponseController(w).Flush()
 }
 
 func isSHA256Hex(v string) bool {
@@ -905,7 +983,7 @@ func (s *Server) abortUnconfirmedSandbox(ctx context.Context, runID uuid.UUID, r
 	if !stopped {
 		stopErr = errProxyStopUnconfirmed.Error()
 	}
-	s.failAndRevoke(ctx, runID, types.RunStarting, unconfirmedHint(stopped))
+	s.failAndRevoke(ctx, runID, types.RunStarting, gateAbortHint(why, stopped))
 	if failed != nil {
 		c := proxyContainment{Contained: stopped}
 		if !stopped {

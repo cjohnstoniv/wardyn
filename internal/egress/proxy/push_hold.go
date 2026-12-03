@@ -29,10 +29,13 @@ package proxy
 //   - a row EXPIRED or CANCELLED without a decision is forgotten, so the
 //     next push of those commits asks afresh.
 //
-// UNATTENDED RUNS DO NOT HOLD. A non-interactive run has nobody to ask, so a
-// review match is refused at once (brokered:git:push-held-unattended) and no
-// row is raised; the control plane refuses such a raise too
-// (internal/api's admitPushContentRaise).
+// UNATTENDED RUNS DO NOT HOLD unless the policy says so. A non-interactive run
+// has nobody to ask, so a review match is refused at once
+// (brokered:git:push-held-unattended) and no row is raised; the control plane
+// refuses such a raise too (internal/api's admitPushContentRaise). With
+// push_rules.hold_unattended "hold" the push is held as on an interactive run
+// (#3926), and a hold that runs out leaves the row pending for a later push of
+// the same commits; its refusals still reach the agent in git's own terms.
 //
 // BOUNDED. At most maxPushHoldsActive pushes are parked at once, and at most
 // maxPushHoldKeys distinct pushes are remembered per run; past either, the
@@ -76,6 +79,11 @@ const (
 	maxPushHoldsActive = 16
 	// maxPushHoldKeys bounds the distinct pushes one run's sidecar remembers.
 	maxPushHoldKeys = 256
+	// maxHeldPushBytes is the largest push a hold keeps in memory, charged to the run's
+	// inspection budget, so it is forwarded the moment an admin approves it: at most
+	// maxPushHoldsActive x 1 MiB of the 64 MiB budget. A larger push gives its bytes back before
+	// the hold waits and, once approved, is pushed again (awaitPushDecision).
+	maxHeldPushBytes = 1 << 20
 )
 
 // pushHoldSecond is what one of push_rules.hold_seconds lasts. A var (not a
@@ -89,10 +97,13 @@ var pushHoldSecond = time.Second
 // forwarded push authenticates with.
 type pushTarget struct {
 	repo, actsAs string
-	// writeToGit, when set, answers a refusal the agent can act on in git's own
-	// terms, because git does not print a 403's body: paths that could not be
-	// worked out, and a match on a run with nobody to ask.
+	// writeToGit answers a refusal the agent can act on in git's own terms, because git does not print a
+	// 403's body: paths that could not be worked out, and a match on a run with nobody to ask. The Entra
+	// lane sets its own; applyPushRules sets one from the buffered push for every other lane.
 	writeToGit func(w http.ResponseWriter, msg string)
+	// dropPush, set for a push larger than maxHeldPushBytes, gives the buffered push back before
+	// the hold asks for its approval.
+	dropPush func()
 }
 
 // appPushTarget is the GitHub App lane's target.
@@ -152,6 +163,11 @@ func (rv pushReview) headline() string {
 // fix is what the person can change about the push itself.
 func (rv pushReview) fix() string {
 	return cmp.Or(tipRemedy(rv.why), "remove these paths from the push")
+}
+
+// resentHeadline answers a push approved after its bytes were given back for the hold.
+func (rv pushReview) resentHeadline() string {
+	return "an admin approved this push while it was held, but a push this large is not kept in memory during a hold"
 }
 
 func (rv pushReview) deniedHeadline() string {
@@ -287,16 +303,23 @@ func (p *Proxy) holdPush(w http.ResponseWriter, r *http.Request, rules *pushRule
 	if rv.unresolved {
 		noun = "unresolved"
 	}
-	refuse := func(src, headline, remedy string) bool {
+	refuseTo := func(toGit bool, src, headline, remedy string) bool {
 		deny(src)
-		if target.writeToGit != nil && (rv.unresolved || p.pushHolds.unattended) {
+		if target.writeToGit != nil && toGit {
 			target.writeToGit(w, refusalLine(headline, rv.why, remedy, paths))
 			return false
 		}
 		http.Error(w, pathsBody("wardyn: "+headline, paths, noun, rv.why, remedy), http.StatusForbidden)
 		return false
 	}
-	if p.pushHolds.unattended {
+	refuse := func(src, headline, remedy string) bool {
+		return refuseTo(rv.unresolved || p.pushHolds.unattended, src, headline, remedy)
+	}
+	// Approved after its bytes were given back: said where git prints it, since the push must be sent again.
+	resent := func() bool {
+		return refuseTo(true, ruleSourceGitPushHeld, rv.resentHeadline(), "push the same commits again; the approval lets them through")
+	}
+	if p.pushHolds.unattended && !rules.holdUnattended {
 		remedy := rv.fix() + ", or run the task interactively so an admin can approve it"
 		if rv.unresolved && tipRemedy(rv.why) == "" {
 			remedy = "retry the push, build it directly on the branch it updates or on the default branch, or run the task interactively so an admin can approve it"
@@ -313,7 +336,7 @@ func (p *Proxy) holdPush(w http.ResponseWriter, r *http.Request, rules *pushRule
 		return refuse(ruleSourceGitPushHeld, why, "retry the push later")
 	}
 	defer p.pushHolds.leave()
-	return p.awaitPushDecision(w, r, rules.hold, id, scope, types.NewPushPathList(paths), key, rv, refuse)
+	return p.awaitPushDecision(w, r, rules.hold, id, scope, types.NewPushPathList(paths), key, rv, refuse, target.dropPush, resent)
 }
 
 // admit files key and takes an active slot. A push already decided comes back
@@ -365,9 +388,12 @@ func (h *pushHolds) record(key string, id uuid.UUID, state approvalState) {
 }
 
 // awaitPushDecision raises (or rejoins) the push's approval and polls it until
-// it is decided or the hold runs out.
+// it is decided or the hold runs out. drop (when set) gives the buffered push
+// back before the approval is raised or rejoined, and an approval after that is
+// answered by resent: the bytes to forward are gone.
 func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold time.Duration, id uuid.UUID,
-	scope types.PushContentScope, list types.PushPathList, key string, rv pushReview, refuse func(src, headline, remedy string) bool) bool {
+	scope types.PushContentScope, list types.PushPathList, key string, rv pushReview, refuse func(src, headline, remedy string) bool,
+	drop func(), resent func() bool) bool {
 	headline := rv.headline()
 	if p.approval == nil {
 		return refuse(ruleSourceGitPushHeld, headline+", and this proxy has no way to ask for one", "retry the push")
@@ -379,6 +405,11 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), hold)
 	defer cancel()
+	// Given back before any approval I/O: raising or rejoining the approval and each poll can take as long as
+	// the control plane likes, and the buffer's charge is the run's LLM inspection room for all of it.
+	if drop != nil {
+		drop()
+	}
 	if id != uuid.Nil {
 		// A retry rejoining the held push: the console reads the row as held for this hold too.
 		if body, err := json.Marshal(struct {
@@ -418,6 +449,9 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 			switch ar.State {
 			case types.ApprovalApproved:
 				p.pushHolds.record(key, id, apApproved)
+				if drop != nil {
+					return resent()
+				}
 				return true
 			case types.ApprovalDenied:
 				p.pushHolds.record(key, id, apDenied)
@@ -430,9 +464,13 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 		}
 		select {
 		case <-ctx.Done():
+			remedy := "the request is still in the console; push the same commits again once it is approved"
+			if p.pushHolds.unattended {
+				remedy = "the request stays open in the console; once it is approved, push the same commits again"
+			}
 			return refuse(ruleSourceGitPushHeld,
 				fmt.Sprintf("%s, and nobody decided within %s", headline, hold.Round(time.Millisecond)), // a capped hold is not a whole second
-				"the request is still in the console; push the same commits again once it is approved")
+				remedy)
 		case <-tick.C:
 		}
 	}

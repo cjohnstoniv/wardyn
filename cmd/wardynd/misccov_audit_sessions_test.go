@@ -143,6 +143,26 @@ func TestMiscCovSessionRevocationsForMountsOnlyWithOIDC(t *testing.T) {
 	}
 }
 
+// Issuer portals get the durable cutoff store from the portal verifier set alone, with console sign-in off, so a
+// portal exchange can refuse a subject token issued before the person's suspension.
+func TestMiscCovPortalRevocationsWiredWithoutConsoleOIDC(t *testing.T) {
+	pool, _ := miscCovClosedPool(t)
+	if got := sessionRevocationsFor(nil, pool); got != nil {
+		t.Fatalf("control: with console sign-in off the console store was wired: %T", got)
+	}
+	got := portalRevocationsFor(&oidc.PortalIssuers{}, pool)
+	pr, ok := got.(*pgSessionRevocations)
+	if !ok || pr.pool != pool {
+		t.Fatalf("with issuer portals built and console sign-in off got %T, want a *pgSessionRevocations over the given pool", got)
+	}
+	if _, ordered := got.(oidc.RevocationOrder); !ordered {
+		t.Error("the portal store does not order cuts, so a portal grant would carry no revocation sequence")
+	}
+	if got := portalRevocationsFor(nil, pool); got != nil {
+		t.Errorf("with no portal verifier set got %T, want nil", got)
+	}
+}
+
 func TestMiscCovSessionRevocationsAppNow(t *testing.T) {
 	fixed := time.Now().UTC().Truncate(time.Second)
 	if got := (&pgSessionRevocations{now: func() time.Time { return fixed }}).appNow(); !got.Equal(fixed) {
@@ -635,7 +655,7 @@ func TestMiscCovRunAuditRetentionSweeperTicksUntilCancelled(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runAuditRetentionSweeper(ctx, rs, false, time.Millisecond)
+		runAuditRetentionSweeper(ctx, rs, 0, false, time.Millisecond)
 	}()
 	for i := 0; i < 3; i++ { // the immediate pass and two ticks
 		select {
@@ -697,10 +717,10 @@ func TestMiscCovStartAuditRetentionSurvivesAnUnreachableDatabase(t *testing.T) {
 
 			startAuditRetention(ctx, f, store.NewPG(pool), nil)
 
-			// The sweeper has made its first pass once the ensure (and, with autodrop, the drop) has failed.
+			// The sweeper has made its first pass once the ensure has failed and, with autodrop, the drop was withheld.
 			logs.await(t, "audit partition ensure failed")
 			if autodrop {
-				logs.await(t, "audit autodrop failed")
+				logs.await(t, "audit autodrop withheld")
 			}
 			rec, ok := logs.find("audit retention policy NOT recorded")
 			if !ok {
@@ -712,9 +732,6 @@ func TestMiscCovStartAuditRetentionSurvivesAnUnreachableDatabase(t *testing.T) {
 			_, warned := logs.find("WARDYN_AUDIT_RETENTION_AUTODROP is on")
 			if warned != autodrop {
 				t.Errorf("autodrop warning logged = %v, want %v", warned, autodrop)
-			}
-			if _, dropped := logs.find("audit autodrop failed"); dropped != autodrop {
-				t.Errorf("autodrop attempted = %v, want %v", dropped, autodrop)
 			}
 		})
 	}

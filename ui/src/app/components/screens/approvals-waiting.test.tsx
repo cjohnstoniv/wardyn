@@ -6,14 +6,15 @@
 // The Approvals screen's "Waiting on you" tab, the deciders lines on its cards, the basis line on decided rows,
 // the scope cap in the Approve dialog and the three refusal toasts. The api module is mocked wholesale, as
 // approvals.test.tsx does; its own reads are pinned in lib/api/approvals-decidable.test.ts.
+// Its elevation-request and image-request tests are in approvals-waiting-requests.test.tsx.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { ApprovalRequest, MeCapabilities } from "../../lib/types";
-import type { GovernanceRequest, GovernanceRequestList } from "../../lib/types/governance-requests";
-import { aheadByHours } from "../../lib/test-clock";
+import type { GovernanceRequestList } from "../../lib/types/governance-requests";
+import { setField } from "../../../test/set-field";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { SECURITY_ONLY_REASON } from "../wardyn/copy";
 
@@ -22,6 +23,8 @@ vi.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...a)
 
 let mockKnows = true;
 let mockPending: ApprovalRequest[] = [];
+// When set, the next PENDING read is held until this promise settles.
+let mockPendingGate: Promise<void> | null = null;
 let mockWaiting: ApprovalRequest[] = [];
 let mockTruncated = false;
 let mockDecided: Partial<Record<string, ApprovalRequest[]>> = {};
@@ -30,7 +33,15 @@ const waitingMock = vi.fn(async () => ({ rows: mockWaiting, truncated: mockTrunc
 const approveMock = vi.fn();
 vi.mock("../../lib/api/approvals", () => ({
   approvals: {
-    listApprovals: async (state: string) => (state === "PENDING" ? mockPending : (mockDecided[state] ?? [])),
+    listApprovals: async (state: string) => {
+      if (state !== "PENDING") return mockDecided[state] ?? [];
+      // The rows as they stood when the read was asked for; a held read answers with those once it is released.
+      const rows = mockPending;
+      const gate = mockPendingGate;
+      mockPendingGate = null;
+      if (gate) await gate;
+      return rows;
+    },
     knowsDecidableBy: () => knowsMock(),
     listDecidableByMe: () => waitingMock(),
     approve: (...a: unknown[]) => approveMock(...a),
@@ -104,6 +115,7 @@ const waitingTab = () => screen.queryByRole("tab", { name: /^Waiting on you/ /* 
 beforeEach(() => {
   mockKnows = true;
   mockPending = [];
+  mockPendingGate = null;
   mockWaiting = [];
   mockTruncated = false;
   mockDecided = {};
@@ -394,6 +406,278 @@ describe("Pending cards — who decides", () => {
     expect(within(dialog).getByRole("radio", { name: /^Always/ })).toBeDisabled();
     expect(within(dialog).getByRole("radio", { name: /^Until/ })).toBeEnabled();
   });
+
+  it("a request capped at Once opens on Once, with the rest disabled, and approves with the Once args", async () => {
+    mockKnows = false;
+    approveMock.mockReset().mockResolvedValue({});
+    mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+    renderScreen();
+    await screen.findByText("Reach p1.example.com");
+    await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    for (const name of [/^Until/, /^This run/, /^Always/]) expect(within(dialog).getByRole("radio", { name })).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("p1", "", { scope: "once", until: undefined });
+  });
+
+  describe("a cap that changes under an open Approve dialog", () => {
+    const pollOnce = () => act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    async function openFor(host: string, url = "/approvals") {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen({ url });
+      await screen.findByText(`Reach ${host}.example.com`);
+      await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      const dialog = await screen.findByRole("dialog");
+      setField(within(dialog).getByRole("textbox"), "checked it");
+      expect(within(dialog).getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+      return dialog;
+    }
+    const expectOnceKeptReason = async () => {
+      const dialog = screen.getByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect((within(dialog).getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+      await userEvent.click(within(dialog).getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    };
+
+    it("narrows to Once, keeps the reason and sends Once when the pending list brings a Once cap", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
+      await openFor("p1");
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+      await pollOnce();
+      await expectOnceKeptReason();
+      expect(approveMock).toHaveBeenCalledWith("p1", "checked it", { scope: "once", until: undefined });
+    });
+
+    it("does the same when the Waiting on you list brings the Once cap", async () => {
+      mockWaiting = [others("w1", { max_scope: "run" })];
+      await openFor("w1", "/approvals?tab=waiting");
+      mockWaiting = [others("w1", { max_scope: "once" })];
+      await pollOnce();
+      await expectOnceKeptReason();
+      expect(approveMock).toHaveBeenCalledWith("w1", "checked it", { scope: "once", until: undefined });
+    });
+
+    it("takes the tighter cap when the request is in both lists", async () => {
+      mockPending = [others("b1", { max_scope: "run" })];
+      mockWaiting = [others("b1", { max_scope: "run" })];
+      await openFor("b1");
+      mockWaiting = [others("b1", { max_scope: "once" })];
+      await pollOnce();
+      await expectOnceKeptReason();
+    });
+
+    it("sends nothing on a click in the same turn as the tighter answer; the next click sends Once", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
+      await openFor("p1");
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        // The answer has been taken and the dialog has not re-rendered yet: it still shows This run.
+        expect(screen.getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      });
+      expect(approveMock).not.toHaveBeenCalled();
+      await expectOnceKeptReason();
+      expect(approveMock).toHaveBeenCalledWith("p1", "checked it", { scope: "once", until: undefined });
+    });
+
+    it("lifts the cap, keeping Once and the reason, when a later read holds the request with no cap", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      const dialog = await screen.findByRole("dialog");
+      setField(within(dialog).getByRole("textbox"), "checked it");
+      expect(within(dialog).getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      mockPending = [egress("p1", { deciders: ["owner"] })];
+      await pollOnce();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+      expect(now.getByRole("radio", { name: /^This run/ })).toBeEnabled();
+      await userEvent.click(now.getByRole("radio", { name: /^This run/ }));
+      await userEvent.click(now.getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+      expect(approveMock).toHaveBeenCalledWith("p1", "checked it");
+    });
+
+    it("keeps the tighter cap when the other list still carries one", async () => {
+      mockPending = [others("b1", { max_scope: "once" })];
+      mockWaiting = [others("b1", { max_scope: "once" })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen();
+      await screen.findByText("Reach b1.example.com");
+      await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      const dialog = await screen.findByRole("dialog");
+      mockPending = [others("b1")];
+      await pollOnce();
+      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("keeps the old cap when the request is in neither list any more", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      const dialog = await screen.findByRole("dialog");
+      mockPending = [egress("p2", { deciders: ["owner"] })];
+      await pollOnce();
+      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("sends nothing wider than the opening cap on a click in the same turn as the request leaving both lists", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      const dialog = await screen.findByRole("dialog");
+      setField(within(dialog).getByRole("textbox"), "checked it");
+      // The cap is lifted and This run is chosen on purpose.
+      mockPending = [egress("p1", { deciders: ["owner"] }), egress("p2", { deciders: ["owner"] })];
+      await pollOnce();
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ }));
+      // Then a page without the request arrives, and the click lands in the same turn.
+      mockPending = [egress("p2", { deciders: ["owner"] })];
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(screen.getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      });
+      expect(approveMock).not.toHaveBeenCalled();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+    });
+
+    it("opens under the tighter cap when the clicked card is looser than the other list, and keeps it when both rows go", async () => {
+      mockPending = [others("b1", { max_scope: "run" })];
+      mockWaiting = [others("b1", { max_scope: "once" })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen();
+      await screen.findByText("Reach b1.example.com");
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      mockPending = [];
+      mockWaiting = [];
+      await pollOnce();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("opens under the newest answer's cap when the old Run card is clicked in the same turn it arrives, and keeps it when the row goes", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        // The Once answer has been taken and the card has not re-rendered: the dialog opens from the old Run card.
+        fireEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      });
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      mockPending = [];
+      await pollOnce();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("keeps a cap narrowed while open when the request then drops out of both lists", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" }), egress("p2", { deciders: ["owner"] })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      const dialog = await screen.findByRole("dialog");
+      setField(within(dialog).getByRole("textbox"), "checked it");
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
+      await pollOnce();
+      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      mockPending = [egress("p2", { deciders: ["owner"] })];
+      await pollOnce();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+      await userEvent.click(now.getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+      expect(approveMock).toHaveBeenCalledWith("p1", "checked it", { scope: "once", until: undefined });
+    });
+
+    it("keeps the narrowing when an older read comes back late", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"] }), egress("p2", { deciders: ["owner"] })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      // A poll goes out and is held; it carries the old rows. A decision on p1 then reads the list again.
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      mockPending = [egress("p2", { deciders: ["owner"], max_scope: "once" })];
+      await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(screen.queryByText("Reach p1.example.com")).not.toBeInTheDocument());
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByText("Reach p1.example.com")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
+  });
+
+  it("a credential request with a max_scope shows no scope menu and approves with no scope args", async () => {
+    mockKnows = false;
+    approveMock.mockReset().mockResolvedValue({});
+    mockPending = [{ ...egress("p1", { deciders: ["owner", "security"], max_scope: "once" }), kind: "credential", requested_scope: { host: "api.example.com", secret_name: "k" } } as ApprovalRequest];
+    renderScreen({ security: true });
+    await screen.findAllByRole("button", { name: /^approve$/i });
+    await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock.mock.calls[0]).toHaveLength(2);
+  });
 });
 
 describe("Pending cards — a security operator", () => {
@@ -608,261 +892,5 @@ describe("Refusal toasts", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
     expect(toastError.mock.calls[0][0]).not.toBe(DECIDERS_INBOX.TOAST_NOT_A_DECIDER);
     expect(toastError.mock.calls[0][1]).toEqual({ description: "already decided" });
-  });
-});
-
-const elevationRequest = (id: string, extra: Partial<GovernanceRequest> = {}): GovernanceRequest =>
-  ({
-    id,
-    target_kind: "governance_elevation",
-    op: "create",
-    target_key: "u1",
-    state: "pending",
-    kind: "elevation",
-    unit_id: "u1",
-    unit_name: "Payments",
-    duration: "4h",
-    proposed_by: "dana.reyes@acme.example",
-    proposed_at: aheadByHours(-0.05),
-    expires_at: aheadByHours(24),
-    diff: { before: null, after: null, changed: [] },
-    note: { reason: "Production incident", ticket: "INC-2210" },
-    mine: false,
-    decidable: true,
-    deciders: [{ kind: "unit_admin" }, { kind: "security" }],
-    ...extra,
-  }) as GovernanceRequest;
-const serveElevation = (over: Partial<GovernanceRequestList>) => {
-  mockElevation = () => Promise.resolve({ ...emptyElevation(), ...over });
-};
-const ELEVATE_TITLE = "Elevate dana.reyes@acme.example to Payments for 4 hours";
-
-describe("Approvals: elevation requests", () => {
-  it("a decidable elevation request alone opens the Waiting on you tab, with badge 1", async () => {
-    serveElevation({ requests: [elevationRequest("e1")] });
-    renderScreen();
-    const tab = await waitFor(() => {
-      const t = waitingTab();
-      expect(t).toBeInTheDocument();
-      return t!;
-    });
-    expect(tab).toHaveTextContent(/Waiting on you\s*1$/);
-    await userEvent.click(tab);
-    expect(await screen.findByText(ELEVATE_TITLE)).toBeInTheDocument();
-    expect(screen.queryByText(DECIDERS_INBOX.EMPTY_TITLE)).not.toBeInTheDocument();
-  });
-
-  it("the badge counts the decider cards and the approval cards together, cards first", async () => {
-    mockWaiting = [others("w1")];
-    serveElevation({ requests: [elevationRequest("e1")] });
-    renderScreen();
-    const tab = await waitFor(() => {
-      const t = waitingTab();
-      expect(t).toHaveTextContent(/Waiting on you\s*2$/);
-      return t!;
-    });
-    await userEvent.click(tab);
-    const title = await screen.findByText(ELEVATE_TITLE);
-    const approval = await screen.findByText("Reach w1.example.com");
-    expect(title.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("a decider whose probe missed still gets the tab and the card", async () => {
-    mockKnows = false;
-    serveElevation({ requests: [elevationRequest("e1")] });
-    renderScreen();
-    const tab = await waitFor(() => {
-      const t = waitingTab();
-      expect(t).toBeInTheDocument();
-      return t!;
-    });
-    expect(tab).toHaveTextContent(/Waiting on you\s*1$/);
-    await userEvent.click(tab);
-    expect(await screen.findByText(ELEVATE_TITLE)).toBeInTheDocument();
-  });
-
-  it("only a pending, decidable request is a decider card", async () => {
-    serveElevation({
-      requests: [
-        elevationRequest("e1", { decidable: false }),
-        elevationRequest("e2", { state: "applied" }),
-        elevationRequest("e3", { kind: "image", state: "applied" }),
-        elevationRequest("e4", { mine: true, decidable: false }),
-      ],
-    });
-    renderScreen();
-    await screen.findByRole("tab", { name: /^Pending/ });
-    await act(async () => {});
-    expect(waitingTab()).not.toBeInTheDocument();
-  });
-
-  it("a security operator gets no decider cards and no tab", async () => {
-    serveElevation({ requests: [elevationRequest("e1")] });
-    renderScreen({ security: true });
-    await screen.findByRole("tab", { name: /^Pending/ });
-    await act(async () => {});
-    expect(waitingTab()).not.toBeInTheDocument();
-    expect(screen.queryByText(ELEVATE_TITLE)).not.toBeInTheDocument();
-  });
-
-  it("Approve on a decider card approves the request, with no dialog", async () => {
-    elevationApproveMock.mockResolvedValue({});
-    serveElevation({ requests: [elevationRequest("e1")] });
-    renderScreen();
-    await userEvent.click(await waitFor(() => {
-      const t = waitingTab();
-      expect(t).toBeInTheDocument();
-      return t!;
-    }));
-    await screen.findByText(ELEVATE_TITLE);
-    await userEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    expect(elevationApproveMock).toHaveBeenCalledWith("e1");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  it("Your requests is drawn above the tabs", async () => {
-    serveElevation({ offered: [{ unit_id: "u1", unit_name: "Payments", max_elevation: "4h" }] });
-    renderScreen();
-    const title = await screen.findByText("Your requests");
-    const pending = screen.getByRole("tab", { name: /^Pending/ });
-    expect(title.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Request elevation" })).toBeInTheDocument();
-  });
-
-  it("Your requests is drawn for a security operator who may ask", async () => {
-    serveElevation({ offered: [{ unit_id: "u1", unit_name: "Payments", max_elevation: "4h" }] });
-    renderScreen({ security: true });
-    expect(await screen.findByText("Your requests")).toBeInTheDocument();
-  });
-
-  it("a 404 on the list (an older server) draws nothing", async () => {
-    mockElevation = () => Promise.resolve(null);
-    renderScreen();
-    await screen.findByRole("tab", { name: /^Pending/ });
-    await waitFor(() => expect(elevationListMock).toHaveBeenCalled());
-    await act(async () => {});
-    expect(screen.queryByText("Your requests")).not.toBeInTheDocument();
-  });
-
-  it("a failed first read draws the card's own error, and the rest of the screen still works", async () => {
-    mockElevation = () => Promise.reject(new Error("503"));
-    mockPending = [egress("p1")];
-    renderScreen();
-    expect(await screen.findByText("Your requests")).toBeInTheDocument();
-    expect(await screen.findByText("Reach p1.example.com")).toBeInTheDocument();
-  });
-
-  it("a failed poll after a good read keeps the last good list", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    serveElevation({ offered: [{ unit_id: "u1", unit_name: "Payments", max_elevation: "4h" }] });
-    renderScreen();
-    await screen.findByText("Your requests");
-    mockElevation = () => Promise.reject(new Error("503"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    expect(elevationListMock.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByRole("button", { name: "Request elevation" })).toBeInTheDocument();
-  });
-});
-
-const IMAGE_NAME = "ghcr.io/acme/build-tools";
-const IMAGE_DIGEST = "sha256:4f2a91c37be0d5a8e61c29f04b7d3a5c8e9f1a2b3c4d5e6f708192a3b4c5d6e7";
-const imageRequest = (id: string, extra: Partial<GovernanceRequest> = {}): GovernanceRequest =>
-  elevationRequest(id, {
-    target_kind: "governance_image_request",
-    kind: "image",
-    duration: undefined,
-    image: `${IMAGE_NAME}@${IMAGE_DIGEST}`,
-    deciders: [{ kind: "security" }, { kind: "group", name: "platform-leads" }],
-    ...extra,
-  });
-const IMAGE_TITLE = "Grant dana.reyes@acme.example one image, by digest";
-const openWaiting = async () => {
-  await userEvent.click(
-    await waitFor(() => {
-      const t = waitingTab();
-      expect(t).toBeInTheDocument();
-      return t!;
-    }),
-  );
-};
-
-describe("Approvals: image requests", () => {
-  it("a decidable image request alone opens Waiting on you with badge 1 and draws the image card", async () => {
-    serveElevation({ requests: [imageRequest("m1")] });
-    renderScreen();
-    await waitFor(() => expect(waitingTab()).toHaveTextContent(/Waiting on you\s*1$/));
-    await openWaiting();
-    expect(await screen.findByText(IMAGE_TITLE)).toBeInTheDocument();
-    expect(screen.getByText(IMAGE_NAME)).toBeInTheDocument();
-    expect(screen.getByText(IMAGE_DIGEST)).toBeInTheDocument();
-    expect(screen.queryByText(DECIDERS_INBOX.EMPTY_TITLE)).not.toBeInTheDocument();
-  });
-
-  it("an image and an elevation request draw both cards before the approval cards, with badge 3", async () => {
-    mockWaiting = [others("w1")];
-    serveElevation({ requests: [elevationRequest("e1"), imageRequest("m1")] });
-    renderScreen();
-    await waitFor(() => expect(waitingTab()).toHaveTextContent(/Waiting on you\s*3$/));
-    await openWaiting();
-    const elevate = await screen.findByText(ELEVATE_TITLE);
-    const image = await screen.findByText(IMAGE_TITLE);
-    const approval = await screen.findByText("Reach w1.example.com");
-    expect(elevate.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(image.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("an image and an elevation request alone give badge 2", async () => {
-    serveElevation({ requests: [elevationRequest("e1"), imageRequest("m1")] });
-    renderScreen();
-    await waitFor(() => expect(waitingTab()).toHaveTextContent(/Waiting on you\s*2$/));
-  });
-
-  it("a security operator gets no image card and no tab", async () => {
-    serveElevation({ requests: [imageRequest("m1")] });
-    renderScreen({ security: true });
-    await screen.findByRole("tab", { name: /^Pending/ });
-    await act(async () => {});
-    expect(waitingTab()).not.toBeInTheDocument();
-    expect(screen.queryByText(IMAGE_TITLE)).not.toBeInTheDocument();
-  });
-
-  it("a request that is not decidable, is the viewer's own or is decided gets no card", async () => {
-    serveElevation({
-      requests: [
-        imageRequest("m1", { decidable: false }),
-        imageRequest("m2", { mine: true, decidable: false }),
-        imageRequest("m3", { state: "applied" }),
-        imageRequest("m4", { state: "rejected" }),
-      ],
-    });
-    renderScreen();
-    await screen.findByRole("tab", { name: /^Pending/ });
-    await act(async () => {});
-    expect(waitingTab()).not.toBeInTheDocument();
-    expect(screen.queryByText(IMAGE_TITLE)).not.toBeInTheDocument();
-  });
-
-  it("Approve on the image card approves the request, with no dialog", async () => {
-    elevationApproveMock.mockResolvedValue({});
-    serveElevation({ requests: [imageRequest("m1")] });
-    renderScreen();
-    await openWaiting();
-    await screen.findByText(IMAGE_TITLE);
-    await userEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    expect(elevationApproveMock).toHaveBeenCalledWith("m1");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  it("the Decided tab draws no image row", async () => {
-    serveElevation({ requests: [imageRequest("m1"), imageRequest("m2", { state: "applied" })] });
-    renderScreen();
-    await openWaiting();
-    await screen.findByText(IMAGE_TITLE);
-    await userEvent.click(screen.getByRole("tab", { name: /^Decided/ }));
-    await act(async () => {});
-    expect(screen.queryByText(IMAGE_TITLE)).not.toBeInTheDocument();
-    expect(screen.queryByText(IMAGE_NAME)).not.toBeInTheDocument();
   });
 });

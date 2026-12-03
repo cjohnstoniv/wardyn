@@ -92,7 +92,7 @@ func grantAtKeyQ(r *http.Request, q store.Querier, g types.CapabilityGrant, forU
 }
 
 // holdGrantUpsert stores a validated grant upsert as a pending change.
-func (s *Server) holdGrantUpsert(w http.ResponseWriter, r *http.Request, g types.CapabilityGrant) {
+func (s *Server) holdGrantUpsert(w http.ResponseWriter, r *http.Request, g types.CapabilityGrant, keepDeny bool) {
 	var cur *types.CapabilityGrant
 	err := s.readGovernanceState(r, func(q store.Querier) (err error) {
 		cur, err = grantAtKeyQ(r, q, g, false)
@@ -100,6 +100,11 @@ func (s *Server) holdGrantUpsert(w http.ResponseWriter, r *http.Request, g types
 	})
 	if err != nil {
 		writeServerError(w, r, "hold capability grant", err)
+		return
+	}
+	// The held change carries this state as its base, so a deny written after the hold makes it stale.
+	if keepDeny && cur != nil && cur.Effect == types.CapabilityDeny {
+		denyHeldIf(w, store.ErrCapabilityDenyHeld)
 		return
 	}
 	after := newGrantDiffView(g)

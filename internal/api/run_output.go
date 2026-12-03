@@ -63,6 +63,8 @@ type outputRing struct {
 	expired   bool // the TTL passed: buf is released and later writes are dropped
 	last      time.Time
 	now       func() time.Time
+	total     int64         // bytes ever written: the absolute offset just past buf's last byte, within this capture
+	wake      chan struct{} // closed and replaced on every write
 }
 
 // Write never fails: the runner drains the exec through it.
@@ -84,6 +86,11 @@ func (r *outputRing) Write(p []byte) (int, error) {
 	}
 	r.buf = append(r.buf, p...)
 	r.last = r.now()
+	r.total += int64(n)
+	if r.wake != nil {
+		close(r.wake)
+	}
+	r.wake = make(chan struct{})
 	return n, nil
 }
 
@@ -104,13 +111,16 @@ type execOutputTail struct {
 	// sink is the masking writer's destination: the ring, mirrored into run_output_chunks
 	// (run_output_chunks.go).
 	sink *tailSink
+	// gen is this capture's generation (takeCaptureGen): 0 when none was taken, so its chunks and final row
+	// carry no offsets. Set before the tail is shared.
+	gen int64
 
 	dmu       sync.Mutex    // guards drains, drainErr and drainWake
 	drains    int           // copies into this tail that have begun and not ended
 	drainErr  bool          // a copy ended in an error
 	drainWake chan struct{} // closed and replaced whenever drains changes
 
-	fmu      sync.Mutex    // guards started, finished, incomplete, committed, late, fenced, recovered and gapReason
+	fmu      sync.Mutex    // guards started, finished, incomplete, committed, revision, late, fenced, recovered and gapReason
 	started  bool          // a finisher has taken the once-guard
 	done     chan struct{} // closed when that finisher returns
 	finished bool          // the tail is sealed: barrier closed, holdback flushed
@@ -120,8 +130,9 @@ type execOutputTail struct {
 	// committed: the final row is in Postgres, so a byte dropped now marks it
 	// incomplete rather than reaching the row as it is written.
 	committed bool
-	late      bool // a byte was dropped after the seal
-	fenced    bool // the run's output was erased: this tail is zeroed and dropped
+	revision  time.Time // committed: the captured_at of the row it wrote, the one row a late mark may flip
+	late      bool      // a byte was dropped after the seal
+	fenced    bool      // the run's output was erased: this tail is zeroed and dropped
 	// recovered: the bytes were read back from the substrate by a process that
 	// did not capture them live (run_output_recover.go). gapReason, when set,
 	// says the recovery found nothing it may keep, so the finisher writes a
@@ -218,7 +229,8 @@ func (s *Server) openExecOutputOn(ctx context.Context, run types.AgentRun, inter
 		return nil
 	}
 	e := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
-	e.sink = s.newTailSink(runID, &e.ring)
+	e.gen = s.takeCaptureGen(ctx, runID)
+	e.sink = s.newTailSink(runID, &e.ring, e.gen)
 	e.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: e.sink, guard: s.maskGuard(runID), capture: outputCapture{onLate: func() { s.lateRunOutput(runID, e) }}}
 	e.in = newMaskPipe(e.mw)
 	t := &s.execOutputs
@@ -355,7 +367,8 @@ type runOutputResponse struct {
 // (409); a final row, served on any replica with no manifest and no lease
 // (200); a live read of an uncovered run (503, ha-l2.0's refusal); a live
 // tail in this process (200); the live chunks another replica wrote (200); a pending row
-// with nothing to read (409, read again shortly); for recordingReader's callers
+// with nothing to read (409, read again shortly; a portal reading a terminal run is answered
+// as for no row instead: portalReadsAsNoRow); for recordingReader's callers
 // only, a run whose recording-derived output was erased (410, recording_erased);
 // an interactive run (409, which is also what a pane snapshot's non-reader
 // gets: only recordingReader's callers are served one); a run on a runner that
@@ -372,39 +385,25 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.refuseDataOutReader(w, r, run, "output", dataOutKeepsOutputMsg, s.isSecurityOperator(r.Context())) {
+	var limit int
+	row, found, ok := s.runOutputReadable(w, r, run, s.readStoredRunOutput, func() (ok bool) {
+		limit, ok = s.runOutputTailLimit(w, r)
+		return ok
+	})
+	if !ok {
 		return
 	}
-	limit := s.cfg.RunOutputTailBytes
-	if v := r.URL.Query().Get("tail"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			writeErrorReason(w, http.StatusBadRequest, reasonRunOutputTailInvalid, "tail must be a positive number of bytes")
-			return
-		}
-		limit = min(n, s.cfg.RunOutputTailBytes)
-	}
-	row, found, err := s.readStoredRunOutput(r.Context(), id)
-	switch {
-	case errors.Is(err, store.ErrRunOutputErased):
-		s.fenceRunOutput(id)
-		writeErrorReason(w, http.StatusNotFound, reasonRunOutputErased, "this run's output was erased")
-		return
-	case err != nil:
-		writeServerError(w, r, "read run output", err)
-		return
-	}
-	if s.cfg.ExecOutputTailOff {
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputOff,
-			"this deployment keeps no run output (WARDYN_EXEC_OUTPUT_TAIL=off)")
-		return
-	}
+	var err error
 	// The recording gate covers stored bytes, recovery facts and source reads,
 	// including when the configured recording backend has since been disabled.
 	_, delegated := audit.DelegationFrom(r.Context())
-	// A portal reads command output only: the recording, and what is derived from it, stay the person's own (#1423).
+	// A portal never reads the pane snapshot, nor is told whether a recording failed, left a gap or was erased. An
+	// issuer portal's own person has no console door, so their non-interactive run's command output recovered from
+	// its recording is served to their grant; a recovery that failed or left a gap is answered as if the run had no
+	// recording at all.
 	reader := s.recordingReader(r, run) && !delegated
-	if reader {
+	commandReader := reader || (delegated && portalReadsOwnCommandOutput(r, run))
+	if commandReader {
 		row, found, err = s.repairRecordingOutput(r.Context(), run, row, found)
 		if errors.Is(err, store.ErrRunOutputErased) {
 			s.fenceRunOutput(id)
@@ -416,12 +415,16 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if found && (row.Source == paneSnapshotSource || row.Source == recordingOutputSource) && !reader {
-		denial := authz.Deny(authz.ReasonNotOwner, id.String(), "")
-		if delegated {
-			denial = authz.Deny(authz.ReasonDelegationScope, id.String(), "")
+	// A withheld source answers as a run with no such row. A non-owner who is not an operator (a security admin) is
+	// audited not_owner for another person's terminal text; a portal's withheld source writes no refusal row, since
+	// its grant was refused nothing it may read.
+	if found && sourceWithheld(row, reader, commandReader) {
+		if !delegated {
+			s.recordRefusal(r.Context(), r, authz.Deny(authz.ReasonNotOwner, id.String(), "").OnRun(id))
 		}
-		s.recordRefusal(r.Context(), r, denial.OnRun(id))
+		found = false
+	}
+	if found && delegated && portalReadsAsNoRow(run, row) {
 		found = false
 	}
 	// A final row was masked before it was stored, so it needs no manifest here:
@@ -450,24 +453,48 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if (!run.State.IsTerminal() || s.tailUnsealed(id)) && s.refuseUncovered(w, r, id, "runs.output") {
 		return
 	}
-	v, kept := s.readExecOutput(id, limit, run.State.IsTerminal())
-	// No tail in this process: the replica that holds it has been writing it to run_output_chunks.
-	if !kept && s.readSharedOutput(w, r, run, limit) {
-		return
-	}
-	if kept {
-		if v.expired {
-			writeErrorReason(w, http.StatusGone, reasonRunOutputExpired,
-				"this run's output has expired: it is kept for WARDYN_EXEC_OUTPUT_TAIL_TTL after the run's last output")
-			return
-		}
-		s.writeRunOutput(w, r, id, runOutputResponse{
-			Output: string(v.out), Truncated: v.truncated, Complete: v.complete, Source: "stdout", Incomplete: v.incomplete,
-			MaskScope: s.liveMaskScope(v.uncovered),
-		})
+	if s.serveLiveOutput(w, r, id, run, limit) {
 		return
 	}
 	s.refuseNoRunOutput(w, r, run, row, found, reader)
+}
+
+// runOutputTailLimit is the byte limit of a run output read: the configured tail, or the request's smaller
+// ?tail=. ok is false once a ?tail= that is not a positive number has been answered 400.
+func (s *Server) runOutputTailLimit(w http.ResponseWriter, r *http.Request) (limit int, ok bool) {
+	limit = s.cfg.RunOutputTailBytes
+	if v := r.URL.Query().Get("tail"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeErrorReason(w, http.StatusBadRequest, reasonRunOutputTailInvalid, "tail must be a positive number of bytes")
+			return 0, false
+		}
+		limit = min(n, s.cfg.RunOutputTailBytes)
+	}
+	return limit, true
+}
+
+// serveLiveOutput answers a read from the tail this process holds, or from the chunks another replica
+// has written, and reports whether it answered; an expired tail is answered 410.
+func (s *Server) serveLiveOutput(w http.ResponseWriter, r *http.Request, id uuid.UUID, run types.AgentRun, limit int) bool {
+	v, kept := s.readExecOutput(id, limit, run.State.IsTerminal())
+	// No tail in this process: the replica that holds it has been writing it to run_output_chunks.
+	if !kept && s.readSharedOutput(w, r, run, limit) {
+		return true
+	}
+	if !kept {
+		return false
+	}
+	if v.expired {
+		writeErrorReason(w, http.StatusGone, reasonRunOutputExpired,
+			"this run's output has expired: it is kept for WARDYN_EXEC_OUTPUT_TAIL_TTL after the run's last output")
+		return true
+	}
+	s.writeRunOutput(w, r, id, runOutputResponse{
+		Output: string(v.out), Truncated: v.truncated, Complete: v.complete, Source: "stdout", Incomplete: v.incomplete,
+		MaskScope: s.liveMaskScope(v.uncovered),
+	})
+	return true
 }
 
 // auditRunOutputRead is an operator's read of another person's terminal text through a run's output: the
@@ -486,8 +513,43 @@ func (s *Server) auditRunOutputRead(r *http.Request, run types.AgentRun, source 
 		mustJSON(map[string]string{"source": source})))
 }
 
+// portalReadsOwnCommandOutput is whether a delegated request reads the command output of a non-interactive run
+// that the request's own issuer-portal person created.
+func portalReadsOwnCommandOutput(r *http.Request, run types.AgentRun) bool {
+	return !run.Interactive && types.IsPortalPersonPrincipal(run.CreatedBy) && run.CreatedBy == principalFromRequest(r)
+}
+
+// sourceWithheld is whether row's source is one this caller may not read: the pane snapshot without the recordings
+// rule, or recording-derived output to a caller who reads neither the recording nor its command output, or, for a
+// command-output reader only, a recovery that left a gap.
+func sourceWithheld(row store.RunOutput, reader, commandReader bool) bool {
+	switch row.Source {
+	case paneSnapshotSource:
+		return !reader
+	case recordingOutputSource:
+		return !commandReader || (!reader && row.CaptureGap)
+	}
+	return false
+}
+
+// portalReadsAsNoRow is whether a portal's read answers row as a run with no row: an empty capture gap, whatever
+// capture left it (a gap written before its source was kept may stand for a recording that failed or was erased),
+// and any row still pending on a terminal run. A pending row's source does not say whether it waits on a recovery
+// from the run's recording, which the deployment may since have stopped configuring, or on stdout another replica
+// has not written, so none is told apart. A tail or chunks are still served after it, so stdout that was captured
+// is never hidden.
+func portalReadsAsNoRow(run types.AgentRun, row store.RunOutput) bool {
+	if row.CapturedAt != nil {
+		return row.CaptureGap && rowOutputLen(row) == 0
+	}
+	return run.State.IsTerminal()
+}
+
 // auditRunOutputRead is the audit action of an operator reading another person's recording-derived output.
 const auditRunOutputRead = "run.output.read"
+
+// auditRunOutputRefuse is the audit action of a portal's delegated read that could serve no output.
+const auditRunOutputRefuse = "run.output.refuse"
 
 // servesFinalRow reports whether a read serves runID's stored final row. A
 // recording that yielded nothing does not hide a tail this process holds: the
@@ -505,54 +567,80 @@ func (s *Server) servesFinalRow(runID uuid.UUID, row store.RunOutput, found bool
 // the only caller told of a recording erasure.
 func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run types.AgentRun, row store.RunOutput, found, reader bool) {
 	uncaptured, captureKnown := s.execOutputCapture(r.Context(), run)
+	recordingHeld := false
+	recordingMay := func() bool {
+		var may bool
+		may, recordingHeld = s.recordingMayHoldOutput(r.Context(), run, reader)
+		return may
+	}
+	status, reason, msg := http.StatusConflict, reasonRunOutputNotKept, "no output is kept for this run"
 	switch {
 	case found:
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputNotKept,
-			"this run's output is still being captured: read it again shortly")
+		msg = "this run's output is still being captured: read it again shortly"
 	case reader && row.RecordingErased:
 		// Last, not first: the fence covers the derived copy only, and direct
 		// stdout this process or another replica still holds was served above.
-		writeErrorReason(w, http.StatusGone, reasonRecordingErased, "recordings for this run have been erased")
+		status, reason, msg = http.StatusGone, reasonRecordingErased, "recordings for this run have been erased"
 	case run.Interactive:
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputInteractive, s.interactiveNothingKept(run, reader))
-	case uncaptured && s.recordingMayHoldOutput(r.Context(), run, reader):
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputNotCaptured,
-			"Output isn't captured for Kubernetes runs yet. The run's recording has it.")
-	case uncaptured: // nothing was captured and no recording arrived, so nothing expired either
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputNotKept, "no output is kept for this run")
-	case !captureKnown:
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputNotKept,
-			"no output is kept for this run: the runner's capture capability could not be read")
-	case s.cfg.RunOutputRetention > 0 && run.EndedAt != nil:
-		switch expired, err := s.runOutputExpiredNow(r.Context(), run); {
-		case err != nil:
-			writeServerError(w, r, "read the database's clock", err)
-		case expired:
-			writeErrorReason(w, http.StatusGone, reasonRunOutputExpired,
-				"this run's output has expired: it is kept for WARDYN_RUN_OUTPUT_RETENTION_DAYS after the run ended")
-		default:
-			writeErrorReason(w, http.StatusConflict, reasonRunOutputNotKept, "no output is kept for this run")
+		reason, msg = reasonRunOutputInteractive, s.interactiveNothingKept(run, reader)
+	case uncaptured && recordingMay():
+		reason, msg = reasonRunOutputNotCaptured, runOutputUnavailableMsg
+		if recordingHeld {
+			msg = "No command output is available here. You can open the run's recording."
 		}
-	default:
-		writeErrorReason(w, http.StatusConflict, reasonRunOutputNotKept, "no output is kept for this run")
+	case uncaptured: // nothing was captured and no recording arrived, so nothing expired either
+	case !captureKnown:
+		msg = "no output is kept for this run: the runner's capture capability could not be read"
+	case s.cfg.RunOutputRetention > 0 && run.EndedAt != nil:
+		expired, err := s.runOutputExpiredNow(r.Context(), run)
+		if err != nil {
+			writeServerError(w, r, "read the database's clock", err)
+			return
+		}
+		if expired {
+			status, reason, msg = http.StatusGone, reasonRunOutputExpired,
+				"this run's output has expired: it is kept for WARDYN_RUN_OUTPUT_RETENTION_DAYS after the run ended"
+		}
 	}
+	// A portal's read that ends here (not_kept, not_captured, interactive, or the retention window's expired) is
+	// recorded with the public answer only, whatever was withheld, so the row tells the operator what the portal was
+	// told and nothing about a recording. A console read writes none.
+	if _, delegated := audit.DelegationFrom(r.Context()); delegated {
+		actorType, actor := actorFromRequest(r)
+		s.recordAudit(r.Context(), s.auditEvent(&run.ID, actorType, actor, auditRunOutputRefuse, run.ID.String(), "failure",
+			mustJSON(map[string]any{"reason": reason, "status": status})))
+	}
+	writeErrorReason(w, status, reason, msg)
 }
 
-// recordingMayHoldOutput is whether run_output_not_captured's pointer at the run's recording can
-// hold for a read of run on a runner that does not capture output. A live run's recording is still
-// to come. An ended run's is read from the store, for recordingReader's callers only: anyone else
-// is answered the same whether a recording was kept or not, so the answer never tells them which.
-// A store that cannot say keeps the pointer; only a recording known to be absent drops it, and the
-// read then answers as a run that kept no output.
-func (s *Server) recordingMayHoldOutput(ctx context.Context, run types.AgentRun, reader bool) bool {
-	if !reader || !run.State.IsTerminal() {
-		return true
+// runOutputUnavailableMsg is run_output_not_captured's sentence for a read that may not be told
+// whether the run's recording holds its output, or that has no evidence it does.
+const runOutputUnavailableMsg = "No command output is available for this run."
+
+// recordingMayHoldOutput is whether a read of run on a runner that does not capture output answers
+// run_output_not_captured (may), and whether its sentence may point at the run's recording (held). held
+// says only that a recording exists, not that it holds command output, and the sentence claims no more.
+// Anyone but recordingReader's callers is answered may and not held, whether a recording was kept or
+// not, so the answer never tells them which. For a reader, held is only a recording the store finds.
+// A live run keeps may whatever the store says, since its recording may still be to come; an ended
+// run's may drops only for a recording known to be absent, and the read then answers as a run that
+// kept no output. A store that cannot say keeps may and drops held.
+func (s *Server) recordingMayHoldOutput(ctx context.Context, run types.AgentRun, reader bool) (may, held bool) {
+	if !reader {
+		return true, false
 	}
+	live := !run.State.IsTerminal()
 	if s.cfg.RecordingStore == nil {
-		return false
+		return live, false
 	}
 	_, _, err := s.cfg.RecordingStore.StatAndTail(ctx, run.ID.String(), 0)
-	return !errors.Is(err, recording.ErrNotFound) && !errors.Is(err, recording.ErrErased)
+	switch {
+	case err == nil:
+		return true, true
+	case errors.Is(err, recording.ErrNotFound), errors.Is(err, recording.ErrErased):
+		return live, false
+	}
+	return true, false
 }
 
 // interactiveNothingKept is the 409 sentence for an interactive run with no
@@ -588,7 +676,8 @@ func (s *Server) interactiveNothingKept(run types.AgentRun, reader bool) string 
 // that is not recorded is captured whatever its runner says, since the
 // recorder wraps only a recorded run's exec, unless its runner records whatever
 // it is asked (runnerRecordsUnasked). A self-hosted runner or named executor
-// that cannot be asked now (offline, or not connected to this replica) leaves
+// whose capabilities cannot be obtained now, through this replica or the replica
+// that holds its session (offline, or no replica can reach it), leaves
 // the answer to this deployment's executor (as does an executor that holds the
 // sandbox or takes the class but cannot be asked), so a recorded run keeps the
 // recording path the deployment would use and a run that is not recorded keeps
@@ -663,6 +752,15 @@ func (s *Server) readStoredRunOutput(ctx context.Context, runID uuid.UUID) (stor
 		return store.RunOutput{}, false, nil
 	}
 	return st.GetRunOutput(ctx, runID)
+}
+
+// readStoredRunOutputMeta is readStoredRunOutput without the output's bytes when the store can leave them out; the
+// row's OutputLen is then its length.
+func (s *Server) readStoredRunOutputMeta(ctx context.Context, runID uuid.UUID) (store.RunOutput, bool, error) {
+	if rr, ok := s.cfg.Store.(store.RunOutputRowReader); ok {
+		return rr.GetRunOutputMeta(ctx, runID)
+	}
+	return s.readStoredRunOutput(ctx, runID)
 }
 
 // runOutputExpiredNow reports whether run ended longer ago than WARDYN_RUN_OUTPUT_RETENTION_DAYS, so a missing row

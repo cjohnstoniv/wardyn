@@ -142,6 +142,8 @@ type Relay struct {
 	// proxy ask until both copy directions have ended; maxOpaque is its bound.
 	opaque    atomic.Int64
 	maxOpaque int64
+	resets    *resetMemory // the SYNs just reset (resetMemory)
+	syns      *synTable    // the initial sequence number of each SYN the forwarder admitted (synTable)
 	// guestProxy is Config.GuestProxy, and proxyName and proxyPort its host and
 	// port (proxyDirect).
 	guestProxy string
@@ -169,6 +171,7 @@ func New(cfg Config) (*Relay, error) {
 		prep:  cfg.Prep,
 
 		maxOpaque: maxOpaqueTunnels,
+		resets:    newResetMemory(now),
 	}
 	if cfg.maxOpaque > 0 {
 		rl.maxOpaque = int64(cfg.maxOpaque)
@@ -215,7 +218,9 @@ func New(cfg Config) (*Relay, error) {
 	if err := s.SetSpoofing(nicID, true); err != nil {
 		return nil, errors.New(err.String())
 	}
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, inFlightBound(int(rl.maxOpaque)), rl.handleTCP).HandlePacket)
+	bound := inFlightBound(int(rl.maxOpaque))
+	rl.syns = newSynTable(bound, tcp.NewForwarder(s, 0, bound, rl.handleTCP).HandlePacket)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, rl.syns.handlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
 		id := r.ID()
 		rl.rep.refuse(refusal{Reason: "udp", Host: id.LocalAddress.String(), Port: int(id.LocalPort)})
@@ -380,9 +385,15 @@ func (rl *Relay) serveDNS(c *gonet.UDPConn) {
 func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 	id := r.ID()
 	port := id.LocalPort
+	isn := rl.syns.isn(id)
+	if rl.resets.recent(id, isn) {
+		// A retransmit of a SYN this relay just reset (resetMemory): the same answer, and nothing else.
+		rl.syns.complete(r, true)
+		return
+	}
 	if rl.prep {
 		// Base preparation has no egress: reset at the SYN, whatever the target.
-		r.Complete(true)
+		rl.syns.complete(r, true)
 		rl.rep.refuse(refusal{Reason: "prep-egress", Host: id.LocalAddress.String(), Port: int(port)})
 		return
 	}
@@ -390,7 +401,7 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 	if !named {
 		// Not an address the relay handed out, so the flow has no name to put
 		// to the proxy: reset at the SYN, nothing leaves the stack.
-		r.Complete(true)
+		rl.syns.complete(r, true)
 		rl.rep.refuse(refusal{Reason: "literal-ip", Host: id.LocalAddress.String(), Port: int(port)})
 		return
 	}
@@ -400,7 +411,7 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 		return
 	}
 	if port == 80 {
-		gc := accept(r)
+		gc := rl.accept(r)
 		if gc == nil {
 			return
 		}
@@ -416,7 +427,8 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 	// is taken before the ask and given back when this flow ends, after both
 	// copy directions in splice have finished, or on any earlier return.
 	if !rl.admit() {
-		r.Complete(true)
+		rl.resets.add(id, isn)
+		rl.syns.complete(r, true)
 		rl.rep.refuse(refusal{Flow: flow, Reason: reasonTunnelLimit, Host: name, Port: int(port)})
 		return
 	}
@@ -425,11 +437,12 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 	ok, status, err := rl.proxy.ask(name, port, flow)
 	if !ok {
 		// The proxy logged its own refusal or hold; the guest sees a reset.
-		r.Complete(true)
+		rl.resets.add(id, isn)
+		rl.syns.complete(r, true)
 		rl.log.Info("tcp_deny", "flow", flow, "host", name, "port", port, "proxy_status", status, "err", errString(err))
 		return
 	}
-	gc := accept(r)
+	gc := rl.accept(r)
 	if gc == nil {
 		return
 	}
@@ -471,7 +484,8 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 // container is. It holds an opaque-tunnel slot like any other.
 func (rl *Relay) proxyDirect(r *tcp.ForwarderRequest, flow, name string, port uint16) {
 	if !rl.admit() {
-		r.Complete(true)
+		rl.resets.add(r.ID(), rl.syns.isn(r.ID()))
+		rl.syns.complete(r, true)
 		rl.rep.refuse(refusal{Flow: flow, Reason: reasonTunnelLimit, Host: name, Port: int(port)})
 		return
 	}
@@ -480,12 +494,13 @@ func (rl *Relay) proxyDirect(r *tcp.ForwarderRequest, flow, name string, port ui
 	pc, err := rl.proxy.dial(ctx, "tcp", rl.guestProxy)
 	cancel()
 	if err != nil {
-		r.Complete(true)
+		rl.resets.add(r.ID(), rl.syns.isn(r.ID()))
+		rl.syns.complete(r, true)
 		rl.log.Info("tcp_deny", "flow", flow, "host", name, "port", port, "err", err.Error())
 		return
 	}
 	defer pc.Close()
-	gc := accept(r)
+	gc := rl.accept(r)
 	if gc == nil {
 		return
 	}
@@ -509,14 +524,14 @@ func (rl *Relay) admit() bool {
 
 // accept completes the guest's handshake and turns on TCP keepalive for the
 // guest leg.
-func accept(r *tcp.ForwarderRequest) *gonet.TCPConn {
+func (rl *Relay) accept(r *tcp.ForwarderRequest) *gonet.TCPConn {
 	var wq waiter.Queue
 	ep, err := r.CreateEndpoint(&wq)
 	if err != nil {
-		r.Complete(true)
+		rl.syns.complete(r, true)
 		return nil
 	}
-	r.Complete(false)
+	rl.syns.complete(r, false)
 	setKeepalive(ep)
 	return gonet.NewTCPConn(&wq, ep)
 }

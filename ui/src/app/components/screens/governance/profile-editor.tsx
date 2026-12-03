@@ -58,6 +58,11 @@ import {
 import { ProfileCeilingPolicy } from "./profile-ceiling-policy";
 import { ProfileRubric } from "./profile-rubric";
 import { UnitDeciders } from "./unit-deciders";
+import { UnitEgressCandidate } from "./unit-egress-candidate";
+import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "./domain-reasons";
+import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
+import { LIST_SOURCE } from "../../wardyn/copy/list-sources";
+import { bindingFor, ListBoundKnob, ListReasons } from "./list-bound-knob";
 import { DECIDERS } from "../../wardyn/copy/deciders";
 import type { GovernanceDeciders } from "../../../lib/api/deciders";
 
@@ -69,6 +74,8 @@ const numberField = (v: number | undefined): number | "" => (v ? v : "");
 // RL-14: the run-limit fields are seconds on the wire (types.RunLimits) but
 // the packet's own examples are whole days/hours/minutes, so LimitDurationRow
 // below converts between the two rather than asking an admin to type seconds.
+// The knobs a list source can keep (egresslist.Knob).
+const LIST_KNOBS = ["allowed_domains", "denied_domains"] as const;
 const SEC_PER_MINUTE = 60;
 const SEC_PER_HOUR = 3600;
 const SEC_PER_DAY = 86400;
@@ -118,7 +125,25 @@ export function ProfileEditor({
 }) {
   const [name, setName] = React.useState(profile?.name ?? "");
   // A composed profile stores `{}` as its ceiling; going standalone starts from the starter.
-  const [spec, setSpec] = React.useState(() => specText(profile && !profile.overlay ? profile.ceiling : STARTER_SPEC));
+  // A knob a list source keeps is not in the ceiling the admin edits: the list owns it, and Save sends the stored value.
+  const keptKnobs = LIST_KNOBS.filter((k) => bindingFor(profile?.list_bindings, k));
+  const keptFields = Object.fromEntries(keptKnobs.map((k) => [k, bindingFor(profile?.list_bindings, k)!.source]));
+  const keptCeiling = profile?.overlay ? profile.effective?.ceiling : profile?.ceiling;
+  const editableText = (c: RunPolicySpec): string => {
+    const rest = { ...c };
+    for (const k of keptKnobs) delete rest[k];
+    return specText(rest);
+  };
+  const withKept = (c: RunPolicySpec): RunPolicySpec => {
+    const out = { ...c };
+    for (const k of keptKnobs) {
+      const stored = keptCeiling?.[k];
+      if (stored != null) out[k] = stored;
+      else delete out[k];
+    }
+    return out;
+  };
+  const [spec, setSpec] = React.useState(() => editableText(profile && !profile.overlay ? profile.ceiling : STARTER_SPEC));
   const [format, setFormat] = React.useState<PolicySourceFormat>("yaml");
   // Composition: the base picker's value, and the two overlays as key-present-or-absent bags.
   const [base, setBase] = React.useState<string>(
@@ -130,7 +155,13 @@ export function ProfileEditor({
   }));
   const composed = base !== BASE_NONE;
   // A standalone profile saves what its source parses to NOW; one that does not parse cannot be saved.
-  const ceiling = React.useMemo(() => (composed ? null : parseSpec(spec, format)), [composed, spec, format]);
+  const ceiling = React.useMemo(() => {
+    if (composed) return null;
+    const r = parseSpec(spec, format);
+    return r.ok ? { ...r, spec: withKept(r.spec) } : r;
+    // withKept reads only the profile's kept knobs, which do not change while the editor is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composed, spec, format]);
   const baseProfile = profiles.find((p) => p.id === base);
   // A profile built on the deployment ceiling is saved under the Default unit, so it inherits Default's
   // effective ceiling. GET /policies/default answers the signed-in person's own ceiling, which their own
@@ -160,6 +191,14 @@ export function ProfileEditor({
   // the message alone — a frozen sentence would be less specific than what the
   // server already said.
   const [error, setError] = React.useState<{ title?: string; message: string } | null>(null);
+  // The written reasons for broad allowlist entries, and the entries the last refusal said need one.
+  const [reasons, setReasons] = React.useState<Record<string, string>>(() => ({ ...(profile?.domain_reasons ?? {}) }));
+  const [refused, setRefused] = React.useState<string[]>([]);
+  // The allowlist the reasons are keyed by: the overlay's for a composed profile, the ceiling's otherwise.
+  const allowlist: string[] = composed
+    ? Array.isArray(overlay.allowed_domains) ? (overlay.allowed_domains as string[]) : []
+    : ceiling?.ok ? (ceiling.spec.allowed_domains ?? []) : [];
+  const storedAllowlist: string[] = !profile ? [] : profile.overlay ? (profile.overlay.allowed_domains ?? []) : (profile.ceiling?.allowed_domains ?? []);
   // The AUTHORING daemon's disk-cap driver (§6.2) — read once, the same call
   // the /providers Storage tab makes, never a laptop's. Absent (older daemon,
   // no runner detected) reads as "can enforce": no warning, and so does every
@@ -267,6 +306,9 @@ export function ProfileEditor({
             ...(profile?.overlay ? { parent_id: null, overlay: null, overlay_limits: null } : {}),
             ...contactField,
           };
+      // The reasons are sent whole when there are any to keep or to clear; absent keeps the stored ones.
+      const toSend = reasonsToSend(allowlist, reasons);
+      if (sendsReasons(toSend, profile?.domain_reasons)) input.domain_reasons = toSend;
       const res = profile ? await api.updateProfile(profile.id, input) : await api.createProfile(input);
       onSaved(res.warnings);
     } catch (e) {
@@ -274,6 +316,7 @@ export function ProfileEditor({
         onSubmitted(e.change.diff?.notes ?? [], e.change);
         return;
       }
+      setRefused(refusedEntries(e));
       // A refusal the SERVER composed is rendered verbatim — it names the
       // failing leg, the grant, the host and the two TTLs, all of which a
       // frozen sentence would have had to drop (§7.4). SAVE_ERROR is for the
@@ -346,7 +389,7 @@ export function ProfileEditor({
               // narrowing) into the standalone policy and limits; otherwise the save would
               // send the starter ceiling and empty limits, widening the profile silently.
               if (base !== BASE_NONE && next === BASE_NONE && profile?.overlay && profile.effective) {
-                setSpec(specText(profile.effective.ceiling));
+                setSpec(editableText(profile.effective.ceiling));
                 setLimits({ ...profile.effective.limits });
                 setLimitsFolded(true);
               }
@@ -369,6 +412,7 @@ export function ProfileEditor({
               inherited={inheritedCeiling}
               disabled={disabled}
               onChange={setOverlay}
+              bound={profile?.list_bindings}
             />
           </>
         ) : (
@@ -377,6 +421,25 @@ export function ProfileEditor({
             floor the source carries), then the ceiling itself: read first,
             edited on "Edit policy". */}
         {/* The policy's own editor takes no disabled flag: the fieldset keeps it read-only while the save is in flight. */}
+        {LIST_KNOBS.map((knob) => {
+          const kept = bindingFor(profile?.list_bindings, knob);
+          const entries = knob === "allowed_domains" ? profile?.ceiling.allowed_domains : profile?.ceiling.denied_domains;
+          if (!kept) {
+            // Beside a kept knob, the other one says it is still edited here (the mock's State 24).
+            return keptKnobs.length > 0 && (
+              <div key={knob} className="mt-3 space-y-1" data-testid={`governance-ceiling-${knob}-not-kept`}>
+                <p className="text-body font-medium text-foreground">{LIST_SOURCE.KNOB[knob]}</p>
+                {entries && entries.length > 0 && (
+                  <p className="font-mono text-body text-foreground [overflow-wrap:anywhere]" data-testid={`governance-ceiling-${knob}-entries`}>
+                    {entries.join(", ")}
+                  </p>
+                )}
+                <p className="text-meta text-muted-foreground">{LIST_SOURCE.NOT_KEPT}</p>
+              </div>
+            );
+          }
+          return <ListBoundKnob key={knob} label={LIST_SOURCE.KNOB[knob]} entries={entries ?? []} binding={kept} testId={`governance-ceiling-${knob}-kept`} />;
+        })}
         <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
         <ProfileCeilingPolicy
           source={spec}
@@ -385,10 +448,27 @@ export function ProfileEditor({
           onFormatChange={setFormat}
           disabled={disabled}
           modelProviders={modelProviders}
+          keptFields={keptFields}
+          asSaved={withKept}
         />
         </fieldset>
         <p className="mt-2 text-xs text-muted-foreground">{GOV.GRADE_NOTE}</p>
           </>
+        )}
+        {bindingFor(profile?.list_bindings, "allowed_domains") ? (
+          <ListReasons entries={storedAllowlist} reasons={profile?.domain_reasons ?? {}} />
+        ) : (
+        <DomainReasons
+          owner={name.trim() || (profile?.name ?? "")}
+          placeholder={DOMAIN_REASONS.PLACEHOLDER_UNIT}
+          entries={allowlist}
+          stored={storedAllowlist}
+          storedReasons={profile?.domain_reasons ?? {}}
+          reasons={reasons}
+          refused={refused}
+          disabled={disabled}
+          onChange={setReasons}
+        />
         )}
       </section>
 
@@ -427,14 +507,14 @@ export function ProfileEditor({
         />
         <LimitRow
           label={GOV.LIMIT_INTERACTIVE_LABEL}
-          hint={`${GOV.LIMIT_INTERACTIVE_HINT} ${GOV.LIMIT_INTERACTIVE_INBOUND}`}
+          hint={`${GOV.LIMIT_INTERACTIVE_HINT} ${GOV.LIMIT_INTERACTIVE_INBOUND} ${GOV.LIMIT_INTERACTIVE_OPEN}`}
           checked={!!limits.deny_interactive}
           disabled={disabled}
           onChange={(v) => setLimits((l) => ({ ...l, deny_interactive: v }))}
         />
         <LimitRow
           label={LIMITS_CHIP.UI_APPS}
-          hint={GOV.LIMIT_UI_APPS_HINT}
+          hint={`${GOV.LIMIT_UI_APPS_HINT} ${GOV.LIMIT_UI_APPS_OPEN}`}
           checked={!!limits.deny_ui_apps}
           disabled={disabled}
           onChange={(v) => setLimits((l) => ({ ...l, deny_ui_apps: v }))}
@@ -615,6 +695,7 @@ export function ProfileEditor({
       {profile?.overlay && composed && <EffectiveView profile={profile} />}
 
       <UnitDeciders profile={profile} profiles={profiles} deciders={deciders} supported={decidersSupported} unitNames={unitNames} disabled={readOnly} onChanged={onDecidersChanged} profileSaving={saving} onDirtyChange={setDecidersDirty} />
+      <UnitEgressCandidate profile={profile} profiles={profiles} disabled={readOnly} onChanged={onDecidersChanged} />
       <section id="governance-section-contact" className="mt-6 scroll-mt-4" data-testid="governance-profile-contact">
         <h4 className="text-body font-medium text-foreground">{GOV.CONTACT_TITLE}</h4>
         <p className="mt-0.5 max-w-[62ch] text-xs text-muted-foreground">{GOV.CONTACT_LEAD}</p>
@@ -713,12 +794,13 @@ function LimitRow({
   disabled: boolean;
   onChange: (next: boolean) => void;
 }) {
+  const hintId = React.useId();
   return (
     <div className="mt-3 flex items-start gap-3 border-t border-border pt-3 first-of-type:border-t-0">
-      <Switch checked={checked} onChange={onChange} disabled={disabled} label={label} className="mt-0.5" />
+      <Switch checked={checked} onChange={onChange} disabled={disabled} label={label} className="mt-0.5" describedBy={hint ? hintId : undefined} />
       <div className="min-w-0">
         <p className="text-body font-medium text-foreground">{label}</p>
-        {hint && <p className="mt-0.5 max-w-[62ch] text-xs text-muted-foreground">{hint}</p>}
+        {hint && <p id={hintId} className="mt-0.5 max-w-[62ch] text-xs text-muted-foreground">{hint}</p>}
       </div>
     </div>
   );

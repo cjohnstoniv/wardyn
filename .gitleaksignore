@@ -177,3 +177,20 @@ c2450be019d75f32f496890ed983465c3294528b:ui/src/app/components/screens/approvals
 fbfc044a5bd06512fff0ffba8c4317d44a254285:ui/src/app/components/screens/approvals-waiting.test.tsx:generic-api-key:349
 79fdeb3a4b8ef8909e59be51fc0a20ddb364689d:ui/src/app/components/screens/governance/deny-list-strip.test.tsx:generic-api-key:59
 9ec9656a8fa108712b15e985626ac6733d83abdd:internal/rfbfilter/clientframes_test.go:generic-api-key:62
+# The portal fetch test's body-cap marker (a made-up string the test asserts is never logged) and the token-response
+# test's canned JSON (made-up token values for a stubbed endpoint). Test fixtures, never credentials.
+02e832f6c07809c9d1089001031f3cbff27a2af3:internal/auth/oidc/portal_fetch_test.go:generic-api-key:341
+da41fe4070c69541c0210cae1145a0c869448586:internal/api/provider_service_grant_review_test.go:generic-api-key:513
+
+# Synthetic key in the run move scan-hit test: the move must refuse a work folder
+# whose file the secret scan flags, so the fixture holds a key-shaped string. Not a real key.
+1590369db52e1f4abcdefecb88072f9e553a4e0d:internal/api/run_move_exec_test.go:generic-api-key:130
+
+# SHA-256 known-answer vector of types.HostExactKey in the policy-stamp e2e, not a secret
+23ac4f05682b92cd531c5910ceb62b50f3282bf0:ui/e2e/approvals-policy-stamp.spec.ts:generic-api-key:49
+
+# Export redaction tests: the known-answer key of the Collector hmac-sha256 match, a made-up 32-byte test value
+# that protects nothing. Later commits build it with strings.Repeat instead of writing it out.
+599a9841aacc8c0bb8217a5e6ad5ba967a379128:cmd/wardynd/audit_sink_redaction_test.go:generic-api-key:15
+599a9841aacc8c0bb8217a5e6ad5ba967a379128:internal/store/audit_sink_redact_pg_test.go:generic-api-key:37
+599a9841aacc8c0bb8217a5e6ad5ba967a379128:internal/audit/sinks/redact_test.go:generic-api-key:33

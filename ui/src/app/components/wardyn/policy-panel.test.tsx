@@ -288,6 +288,19 @@ describe("PolicyPanel — recording and a macOS VM run", () => {
     render(<Harness initial={VALID} instance="run" />);
     expect(screen.queryByTestId("policy-recording-macos")).toBeNull();
   });
+
+  it("describes Review pushes on unattended runs with the ceiling editor's hint only when it edits a profile ceiling", () => {
+    const group = () => screen.getByRole("group", { name: "Review pushes on unattended runs" });
+    const { unmount } = render(<Harness initial={VALID} ceiling />);
+    expect(group()).toHaveAccessibleDescription(
+      "Refuse stops policies under this one from choosing Hold for an approver's decision. Not set leaves the choice to each policy. A policy with no push rules of its own takes these rules, this choice included.",
+    );
+    unmount();
+    render(<Harness initial={VALID} />);
+    expect(group()).toHaveAccessibleDescription(
+      "On an unattended run, a push these rules hold for review is refused at once unless this is set to Hold for an approver's decision. A policy above this one can still refuse it.",
+    );
+  });
 });
 
 describe("PolicyPanel — data out", () => {

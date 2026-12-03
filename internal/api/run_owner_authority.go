@@ -16,6 +16,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -389,27 +390,38 @@ func (s *Server) capAllowedForSub(ctx context.Context, sub, userType, kind, valu
 // when it no longer exists (its walls cannot be known), when it cannot be read (a base included:
 // never a partial chain), when a composition nothing satisfies leaves it with no valid policy, and
 // when the owner no longer holds a membership placing them in it (ownerMembershipRefusal). A run
-// that captured none (an owner in the Default unit, or a super admin) passes.
+// that captured none (an owner in the Default unit, or a super admin) passes unless a recorded resource is gone or,
+// for a run launched governed, a strict resource's pin has no membership at or below it.
 func (s *Server) ownerUnit(ctx context.Context, run types.AgentRun) (*ResolvedUnit, *ownerRefusal) {
-	if run.UnitID == nil {
-		return nil, nil
+	var p *ResolvedUnit
+	if run.UnitID != nil {
+		var err error
+		p, err = s.resolveUnitByID(ctx, *run.UnitID)
+		if u, ok := isOverlayUnsatisfiable(err); ok {
+			return nil, &ownerRefusal{status: http.StatusForbidden, reason: reasonGovernanceOverlayUnsatisfiable, msg: u.Error()}
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, &ownerRefusal{status: http.StatusConflict, reason: reasonOwnerUnitGone,
+				msg: "the governance profile this run was created under no longer exists; start a new run"}
+		}
+		if err != nil {
+			return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnitUnreadable,
+				msg: loggedMsg(ctx, "resolve the owner's governance profile", err)}
+		}
 	}
-	p, err := s.resolveUnitByID(ctx, *run.UnitID)
-	if u, ok := isOverlayUnsatisfiable(err); ok {
-		return nil, &ownerRefusal{status: http.StatusForbidden, reason: reasonGovernanceOverlayUnsatisfiable, msg: u.Error()}
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, &ownerRefusal{status: http.StatusConflict, reason: reasonOwnerUnitGone,
-			msg: "the governance profile this run was created under no longer exists; start a new run"}
-	}
-	if err != nil {
-		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnitUnreadable,
-			msg: loggedMsg(ctx, "resolve the owner's governance profile", err)}
-	}
+	// A run with no unit, or in the Default unit a restriction put it in, needs no membership to be placed; its
+	// recorded resources are still read, and a governed launch's strict ones still need one.
+	placed := p
 	if restrictionDefaultUnit(p) {
-		return p, nil // the Default unit a restriction put the run in needs no membership
+		placed = nil
 	}
-	ref, err := s.ownerMembershipRefusal(ctx, run, p)
+	ref, err := s.ownerMembershipRefusal(ctx, run, placed)
+	if errors.Is(err, errRunResourcesUnreadable) {
+		// As ownerCapabilityRefusal's read of the same rows was answered: owner_unverifiable here, and the revive's
+		// unreadable owner authority in reviveCeiling.
+		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnverifiable,
+			msg: loggedMsg(ctx, "re-check the workspaces and components the run records", err)}
+	}
 	if err != nil {
 		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnitUnreadable,
 			msg: loggedMsg(ctx, "re-check the owner's unit memberships", err)}
@@ -690,6 +702,9 @@ func encodeRevivedConfig(ctx context.Context, cfg *proxy.Config) ([]byte, *reviv
 	// does the same at dispatch).
 	sidecar := *cfg
 	sidecar.Policy.DataOut, sidecar.Policy.Recording = "", ""
+	// provider_names rides only with provider_deployments, as dispatch writes it (runner.ProviderNamesFor): a proxy
+	// from before the key refuses it. The copy is changed, never the stored struct the doors read.
+	sidecar.ProviderNames = runner.ProviderNamesFor(cfg.ProviderNames, runner.ProviderDeploymentsOf(cfg.ProviderDeployments))
 	b, err := json.Marshal(&sidecar)
 	if err != nil {
 		return nil, reviveRefused(http.StatusInternalServerError, reasonReviveEncodeConfigFailed, loggedMsg(ctx, "encode proxy config", err))
@@ -734,7 +749,7 @@ func (s *Server) extendRefusal(ctx context.Context, run types.AgentRun, callerIs
 		return &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnverifiable,
 			msg: loggedMsg(ctx, "read the run's proxy config to re-check its owner's authority", err)}
 	default:
-		if cfg, err = s.loadRenderedProxyConfig(raw); err != nil {
+		if cfg, err = s.loadRenderedProxyConfig(raw, run); err != nil {
 			return &ownerRefusal{status: http.StatusConflict, reason: reasonOwnerUnverifiable,
 				msg: "the run's proxy config does not load: " + err.Error()}
 		}

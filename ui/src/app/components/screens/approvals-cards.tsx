@@ -46,12 +46,17 @@ import { PUSH } from "../wardyn/copy/push";
 import { APPROVAL_WALLS } from "../wardyn/copy/personal-walls";
 import { PolicyRemedy, personalOwn } from "../wardyn/policy-remedy";
 import { useOwnerName } from "../../lib/use-owner-name";
+import type { PolicyRef } from "../../lib/api/health";
+import { WHY_CARD } from "../../lib/why-card-copy";
 import { wallPresetApprovalSentence } from "./run-detail/wall-preset-run-lines";
 import { APPROVAL, APPROVAL_BANNER_LABEL, SECURITY_ONLY_REASON, approvalScopeBadge } from "../wardyn/copy";
-import { APPROVAL_ASKED, APPROVAL_ESCALATION } from "../wardyn/copy/approvals";
+import { APPROVAL_ASKED, APPROVAL_ESCALATION, APPROVAL_POLICY } from "../wardyn/copy/approvals";
+import { PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "../wardyn/policy-changed-banner";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { DecidedByLine, RequestedByRow, SecondPersonLine, basisSentence } from "../wardyn/decider-lines";
 import { useAgentName } from "../wardyn/use-agent-name";
+import { mcpSandboxOf } from "../../lib/api/run-mcp";
+import { MCP_ROW } from "../wardyn/copy/run-detail/mcp-servers";
 import { KIND_ICON, capabilityLabel, deriveTitle, deriveBanner, str } from "./approvals";
 
 /**
@@ -72,6 +77,7 @@ export function ApprovalCard({
   refused = false,
   presetBlocked = false,
   waiting = false,
+  onStaleClosed,
 }: {
   item: ApprovalRequest;
   /** On the Waiting on you tab: the server listed this row because the caller may decide it now. */
@@ -98,6 +104,9 @@ export function ApprovalCard({
   // The server refused this viewer's decision with capability_egress_host: the caps read cannot see it
   // (the run page passes none), so the refusal itself turns the buttons off.
   refused?: boolean;
+  // A row whose policy changed gets a Close for a viewer who could have decided it; this reads the caller's list and
+  // count again once it is closed.
+  onStaleClosed?: (id: string) => void | Promise<void>;
 }) {
   const scope = item.requested_scope ?? {};
   const KindIcon = KIND_ICON[item.kind] ?? ShieldCheck;
@@ -187,6 +196,8 @@ export function ApprovalCard({
       reauth.provider
     : "";
   const runEnded = !!run && isTerminalRunState(run.state);
+  // A hold raised by an MCP server's sandbox, not by the agent.
+  const mcpSandbox = item.kind === "egress_domain" ? mcpSandboxOf(scope) : "";
   // Only a tool or MCP call on a run with two or more agents says which one asked; plain network
   // egress has no per-harness credential, so an egress row never names an agent.
   const agentName = useAgentName();
@@ -197,16 +208,43 @@ export function ApprovalCard({
   // the owner out is not the owner's to decide, unless the viewer is the security tier.
   const ownerLeftOut = !waiting && !securityOperator && !item.requested_by && !!item.deciders && !item.deciders.includes("owner");
   const canDecide = waiting ? !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
+  // A row whose policy changed cannot be decided by anyone: the banner says so and the buttons stay drawn, off.
+  const stale = policyStale(item);
+  // Approve and Deny stay off on a stale row; Close ends it with a deny the server answers by closing it (409).
+  const closeStale = stale && canDecide ? onStaleClosed : undefined;
   // T4-c: the requester's own walls deny this host, so no approver can admit it: Approve is off before the click,
   // Deny stays, and the sentence and Why card say whose walls they are. Drawn once the run read has settled, since
   // the owner is the run's creator and "Your walls" would otherwise flash on an approver who is not the owner.
   const wallsBlocked = !!item.walls_block && !runEnded;
-  // The run's wall preset, when it is what refused: named by the run read, which a non-owner reading a personal preset
-  // gets without a name. The card then speaks of the preset and its Why card says who chose it.
-  const presetName = presetBlocked ? run?.wall_preset?.name : undefined;
-  const wallsPolicy = presetBlocked && run?.wall_preset
-    ? ({ source: "wall_preset", layer: "wall_preset", owner: run.created_by, ...(presetName && { name: presetName }) } as const)
-    : ({ source: "personal", layer: "personal", owner: run?.created_by } as const);
+  // walls_block_layer names the walls that deny the host. Without it (an older server) the card guesses as before: the
+  // run's wall preset when that is what refused, else the run owner's walls. The preset is named by the run read,
+  // which a non-owner reading a personal preset gets without a name; the card then speaks of the preset and its Why
+  // card says who chose it.
+  const wallsLayer = item.walls_block_layer;
+  const blockPolicy = item.walls_block_policy;
+  const blockRunner = item.walls_block_runner;
+  // A unit or an agent's rules the row does not name draws no sentence, as a failed run read does: whose walls they
+  // are is not known. The server names both.
+  const wallsUnnamed = (wallsLayer === "unit" && !blockPolicy?.name) || (wallsLayer === "agent_rules" && !item.walls_block_name);
+  const presetLayer = wallsLayer ? wallsLayer === "preset" : presetBlocked;
+  const presetName = presetLayer ? run?.wall_preset?.name : undefined;
+  // owner_kind decides whose runner it is: an organisation's runner lists no owner, whatever the row says.
+  const runnerOwner = blockRunner?.owner_kind === "person" ? blockRunner.owner : undefined;
+  const wallsPolicy: PolicyRef =
+    wallsLayer === "runner" ? { source: "runner_walls", layer: "runner_walls", ...(runnerOwner && { owner: runnerOwner }) }
+    : wallsLayer === "agent_rules" ? { source: "agent_rules", layer: "agent_rules", name: item.walls_block_name }
+    : wallsLayer === "unit" ? (blockPolicy ?? { source: "unit", layer: "unit" })
+    : wallsLayer === "boundary" ? (blockPolicy ?? { source: "deployment", layer: "deployment" })
+    : presetLayer && run?.wall_preset ? { source: "wall_preset", layer: "wall_preset", owner: run.created_by, ...(presetName && { name: presetName }) }
+    : { source: "personal", layer: "personal", owner: run?.created_by };
+  // The sentence's two halves around the host, for the walls that are not the run owner's.
+  const wallsSentence =
+    wallsPolicy.layer === "runner_walls" ? [APPROVAL_WALLS.RUNNER_BEFORE, APPROVAL_WALLS.AFTER]
+    : wallsPolicy.layer === "agent_rules" ? [APPROVAL_WALLS.AGENT_RULES_BEFORE(wallsPolicy.name ?? ""), APPROVAL_WALLS.AFTER]
+    : wallsPolicy.layer === "unit" ? [APPROVAL_WALLS.UNIT_BEFORE(wallsPolicy.name ?? ""), APPROVAL_WALLS.UNIT_AFTER]
+    : wallsPolicy.layer === "deployment" ? [APPROVAL_WALLS.BOUNDARY_BEFORE, APPROVAL_WALLS.AFTER]
+    : null;
+  const boundary = wallsPolicy.layer === "deployment";
 
   // S10 — an Azure DevOps escalation (or the Entra-consent chain it can
   // raise) gets ITS OWN card, not this generic one: it needs fields
@@ -221,7 +259,7 @@ export function ApprovalCard({
   // on the wire), a plain identity comparison, not the model-access door's
   // own audience predicate.
   const principal = usePrincipal();
-  const wallsOwnerName = useOwnerName(wallsPolicy.owner, wallsBlocked && !personalOwn(wallsPolicy, principal));
+  const wallsOwnerName = useOwnerName(wallsPolicy.owner, wallsBlocked && !wallsSentence && !personalOwn(wallsPolicy, principal));
   // "approve" | "deny" while that decision is in flight, else null (#458) —
   // see AdoCapabilityCard's own `busy` doc for why a single boolean isn't
   // enough to spin only the pressed button. The push card follows the same rule.
@@ -240,6 +278,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item} onClosed={closeStale}>
         <AdoCapabilityCard
           item={item}
           securityOperator={securityOperator}
@@ -259,6 +298,7 @@ export function ApprovalCard({
             setAdoBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -294,6 +334,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item} onClosed={closeStale}>
         <McpCallCard
           item={item}
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
@@ -310,6 +351,7 @@ export function ApprovalCard({
             setPushBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -344,6 +386,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item} onClosed={closeStale}>
         <KubeCallCard
           item={item}
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
@@ -360,6 +403,7 @@ export function ApprovalCard({
             setPushBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -373,6 +417,7 @@ export function ApprovalCard({
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
           run={run}
           busy={pushBusy}
+          onStaleClosed={stale && (waiting ? !runEnded : kindDecidable && !runEnded) ? onStaleClosed : undefined}
           onApprove={async (scope) => {
             setPushBusy("approve");
             if (scope) await onAdoDecide(item.id, true, [{ scope }]);
@@ -393,6 +438,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item} onClosed={closeStale}>
         <PushContentCard
           item={item}
           securityOperator={securityOperator}
@@ -410,6 +456,7 @@ export function ApprovalCard({
             setPushBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -423,6 +470,7 @@ export function ApprovalCard({
           {reauth.oidc && holdAudience.signIn ? OIDC_SIGN_IN.APPROVAL_LABEL(holdAudience.signIn) : deriveTitle(item.kind, scope)}
         </span>
         {cap && <Chip tone="warning">{cap}</Chip>}
+        {mcpSandbox && <Chip tone="neutral">{MCP_ROW.chip(mcpSandbox)}</Chip>}
         {/* notify-e4 (packet M6 S2): where this request sits on its notification
             schedule. The server sets both fields on PENDING rows only; tier 0
             (the first notice) sends neither, so either, both or no chip. */}
@@ -453,6 +501,9 @@ export function ApprovalCard({
       )}
       <DecidedByLine item={item} />
       <SecondPersonLine item={item} />
+      {mcpSandbox && <p className="mt-2 text-sm text-muted-foreground">{MCP_ROW.source(mcpSandbox)}</p>}
+      <PolicyStampLine item={item} className="mt-1" />
+      <PolicyChangedBanner item={item} className="mt-3" onClosed={closeStale} />
       {asker && (
         <p className="mt-2 flex items-center gap-2 text-sm">
           <Bot className="size-3.5 shrink-0 text-info" aria-hidden="true" />
@@ -523,10 +574,10 @@ export function ApprovalCard({
           ) : null
         ) : (
           <>
-            <Button size="sm" variant="info" onClick={() => onAct("approve")} disabled={!canDecide || wallsBlocked}>
+            <Button size="sm" variant="info" onClick={() => onAct("approve")} disabled={!canDecide || stale || wallsBlocked}>
               <Check className="size-4" /> Approve
             </Button>
-            <Button variant="outline" size="sm" onClick={() => onAct("deny")} disabled={!canDecide}>
+            <Button variant="outline" size="sm" onClick={() => onAct("deny")} disabled={!canDecide || stale}>
               <X className="size-4" /> Deny
             </Button>
             {/* ui-member-cluster review finding: this fallback is reached
@@ -547,9 +598,15 @@ export function ApprovalCard({
         </span>
       </div>
 
-      {wallsBlocked && host && run && (
+      {wallsBlocked && host && run && !wallsUnnamed && (
         <div className="mt-2.5 space-y-2" data-testid="approval-walls-block">
-          {presetName ? (
+          {wallsSentence ? (
+            <p className="text-sm text-foreground">
+              {wallsSentence[0]}
+              <span className="font-mono">{host}</span>
+              {wallsSentence[1]}
+            </p>
+          ) : presetName ? (
             <p className="text-sm text-foreground">
               {wallPresetApprovalSentence({ name: presetName, host, ownRun: personalOwn(wallsPolicy, principal), owner: wallsOwnerName }).map((part, i) => (i === 1 ? <span key={i} className="font-mono">{part}</span> : part))}
             </p>
@@ -560,7 +617,12 @@ export function ApprovalCard({
               {personalOwn(wallsPolicy, principal) ? APPROVAL_WALLS.OWN_AFTER : APPROVAL_WALLS.OTHER_AFTER}
             </p>
           )}
-          <PolicyRemedy policy={wallsPolicy} copyable />
+          <PolicyRemedy
+            policy={wallsPolicy}
+            canChange={boundary ? WHY_CARD.CAN_CHANGE_BOUNDARY : undefined}
+            ask={boundary ? WHY_CARD.ASK_BOUNDARY : undefined}
+            copyable
+          />
         </div>
       )}
 
@@ -628,8 +690,13 @@ export function DecidedRow({
           none of them did: nothing was approved, nothing was denied, and the
           run ended first. Full width (basis-full) so it reads as a sentence
           under the row rather than a fourth column. */}
+      <PolicyStampLine item={item} className="basis-full" />
       {item.state === "CANCELLED" && (
-        <p className="basis-full text-xs text-muted-foreground">{APPROVAL.CANCELLED_BODY}</p>
+        <p className="basis-full text-xs text-muted-foreground">
+          {item.reason === "policy_changed"
+            ? (item.decision_scope ? APPROVAL_POLICY.ENDED : APPROVAL_POLICY.CLOSED)
+            : APPROVAL.cancelledBody(item.reason)}
+        </p>
       )}
       {/* How the decision was made, under the row like the sentences above and below it. */}
       {basis && <p className="basis-full text-xs text-muted-foreground">{basis}</p>}

@@ -14,8 +14,8 @@ import (
 // console's directory does not hold.
 const wellKnownPrefix = "/.well-known"
 
-// gatewayJWKSRoute is the key set's path. Its address is stable through 0.11, as the
-// compatibility list in docs/operations/ai-gateway.md promises; the path keeps its
+// gatewayJWKSRoute is the key set's path. Its address is stable, and a move is announced a
+// minor release ahead, as the compatibility list in docs/operations/ai-gateway.md promises; the path keeps its
 // "experimental" name so a gateway already pointed at it keeps working.
 const gatewayJWKSRoute = wellKnownPrefix + "/wardyn-experimental/gateway-jwks.json"
 
@@ -70,8 +70,8 @@ func (s *Server) handleGatewayJWKS(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// gatewayClientCARoute is the client CA bundle's path, beside the key set and on
-// the same terms.
+// gatewayClientCARoute is the client CA bundle's path, beside the key set. Unlike
+// the key set's address, it carries no stability promise.
 const gatewayClientCARoute = wellKnownPrefix + "/wardyn-experimental/gateway-client-ca.pem"
 
 // handleGatewayClientCA serves the CA certificates a gateway that asks for a

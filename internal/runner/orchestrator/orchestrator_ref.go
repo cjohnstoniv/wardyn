@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
@@ -62,4 +63,17 @@ func (o *Orchestrator) subForRef(ctx context.Context, ref string) (substrate.Sub
 		}
 	}
 	return nil, fmt.Errorf("%w %q", errRefUntracked, ref)
+}
+
+// remoteNameOfRef extracts "runner:<id>" from a ref "runner:<id>/<local ref>".
+func remoteNameOfRef(ref string) (string, bool) {
+	rest, ok := strings.CutPrefix(ref, substrate.RemotePrefix)
+	if !ok {
+		return "", false
+	}
+	id, _, ok := strings.Cut(rest, "/")
+	if !ok || id == "" {
+		return "", false
+	}
+	return substrate.RemotePrefix + id, true
 }

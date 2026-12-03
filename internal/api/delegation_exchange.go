@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,6 +56,10 @@ const delegationAuthActor = "wardyn/delegation"
 
 func delegateActor(id uuid.UUID) string { return delegateActorPrefix + id.String() }
 
+// exchangeBeforeMintHook runs once a console exchange is authorised and just before its mint: tests only,
+// so a type can be deleted and made again between the choice and the mint.
+var exchangeBeforeMintHook atomic.Pointer[func()]
+
 // maxTokenExchangeBody bounds the form body: a subject token is a JWT of a few
 // kilobytes; nothing legitimate comes near this.
 const maxTokenExchangeBody = 64 << 10
@@ -93,6 +98,12 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	subjectToken, actorToken, ok := tokenExchangeForm(w, r)
 	if !ok {
+		return
+	}
+	// An issuer portal verifies the person's token against its own identity provider and never reaches the
+	// console's sign-in code below (delegation_portal.go).
+	if d.Issuer != "" {
+		s.portalExchange(w, r, d, subjectToken, actorToken, authorizedAt)
 		return
 	}
 	deny := func(status int, code, target, reason string) {
@@ -178,12 +189,22 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if hook := exchangeBeforeMintHook.Load(); hook != nil {
+		(*hook)()
+	}
 	raw := newBearer(delegatedTokenPrefix)
 	t, err := ds.MintDelegatedToken(r.Context(), types.DelegatedToken{
-		ID: uuid.New(), DelegateID: d.ID, Principal: sess.Sub, Email: sess.Email, UserType: sess.UserType,
+		ID: uuid.New(), DelegateID: d.ID, Principal: sess.Sub, Email: sess.Email,
+		UserType: sess.UserType, UserTypeIncarnation: sess.UserTypeIncarnation,
 		Groups: sess.Groups, GroupsTruncated: sess.GroupsTruncated,
 		CreatedAt: authorizedAt, ExpiresAt: authorizedAt.Add(delegatedTokenTTL), RevSeq: issue.Seq, Actor: actor,
 	}, raw, authorizedAt)
+	// The type the sign-in chose was deleted, or deleted and made again at its id, after it was chosen: the
+	// refusal a sign-in naming a missing type gets.
+	if errors.Is(err, store.ErrUserTypeReplaced) {
+		deny(http.StatusBadRequest, "invalid_grant", sess.Sub, oidc.DenialUserTypeUnknown)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "api: mint delegated token failed", "error", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "mint delegated token failed")
@@ -239,11 +260,24 @@ func (s *Server) authenticateDelegate(w http.ResponseWriter, r *http.Request) (t
 		return types.Delegate{}, nil, false
 	}
 	id, secret, ok := r.BasicAuth()
-	if !ok || !strings.HasPrefix(secret, delegateCredentialPrefix) {
+	issuerPortal := strings.HasPrefix(secret, store.PortalCredentialPrefix)
+	if !ok || !(strings.HasPrefix(secret, delegateCredentialPrefix) || issuerPortal) {
 		s.auditAuthFailedAs(r, delegationAuthActor, "missing_client_credential")
 		return refuse()
 	}
-	d, err := ds.GetDelegateByRaw(r.Context(), secret)
+	// Each prefix resolves only its own kind of portal: wdp_ a row with no issuer, wdi_ a row with one.
+	var d types.Delegate
+	var err error
+	if issuerPortal {
+		ps, okPS := s.cfg.Store.(store.PortalGrantStore)
+		if !okPS {
+			writeOAuthError(w, http.StatusNotImplemented, "server_error", "issuer portals require the Postgres store backend")
+			return types.Delegate{}, nil, false
+		}
+		d, err = ps.GetIssuerDelegateByRaw(r.Context(), secret)
+	} else {
+		d, err = ds.GetDelegateByRaw(r.Context(), secret)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		s.auditAuthFailedAs(r, delegationAuthActor, "invalid_client_credential")
 		return refuse()

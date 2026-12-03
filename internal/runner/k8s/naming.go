@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 const driverName = "k8s"
@@ -26,8 +27,13 @@ const driverName = "k8s"
 // a run identically on either substrate.
 const (
 	labelRun       = "wardyn.run-id"
-	labelComponent = "wardyn.component" // "agent" | "proxy" | "canary" | "imagecheck"
+	labelComponent = "wardyn.component" // "agent" | "proxy" | "canary" | "imagecheck" | "mcp" | "mcp-proxy" | "mcp-relay" | "mcp-deny"
 	labelManaged   = "wardyn.managed"   // "true"
+	// labelConfinementClass is the run's class (CC1, CC2 or CC3) on its pods, for an operator's own kube-state-metrics
+	// join by class. Informational: no selector, teardown or policy uses it.
+	labelConfinementClass = "wardyn.confinement-class"
+	// labelMCPOrdinal is the ordinal of the MCP server an object of an MCP sandbox belongs to.
+	labelMCPOrdinal = "wardyn.mcp-ordinal"
 
 	componentAgent  = "agent"
 	componentProxy  = "proxy"
@@ -35,6 +41,12 @@ const (
 	// componentImageCheck is a prewrapped image's registration check pod (imagecheck.go); its labelRun is the
 	// check attempt's ID, which the orphan sweep asks the control plane about like a run's.
 	componentImageCheck = "imagecheck"
+	// An MCP server's sandbox (mcp_sandbox.go): its pod and its host Service; its proxy pod, its Secret and its
+	// proxy Service; and the run's one relay NetworkPolicy and one deny-all NetworkPolicy over its MCP pods.
+	componentMCP      = "mcp"
+	componentMCPProxy = "mcp-proxy"
+	componentMCPRelay = "mcp-relay"
+	componentMCPDeny  = "mcp-deny"
 )
 
 // In-pod container names (static; distinct from the pod-level names below, which embed the run id
@@ -221,8 +233,10 @@ const (
 //
 // THREE SizeLimits and the container limit are not a quadruple budget: the kubelet evicts on
 // whichever binds first, and emptyDir usage also counts toward the pod's ephemeral-storage total, so
-// the three volumes together still can't exceed limits[ephemeral-storage]. Zero disk_mib adds
-// nothing, matching resourceRequirements' "absent means unbounded" shape.
+// for a one-container pod the three volumes together still can't exceed limits[ephemeral-storage].
+// Each extra container carries the same limit (extra_containers.go), so with N extras the pod's total
+// is (N+1) x disk_mib and the three volumes together can hold up to min(3, N+1) x disk_mib. Zero
+// disk_mib adds nothing, matching resourceRequirements' "absent means unbounded" shape.
 //
 // NARROWED, NOT CLOSED: everything the agent writes outside these three paths stays on the ephemeral
 // container's own unmetered writable layer. readOnlyRootFilesystem would close it and is NOT set,
@@ -292,10 +306,15 @@ func envVars(env map[string]string) []corev1.EnvVar {
 // what internal/api's validEnvVarName admits, so an illegal name fails the Secret create closed.
 func secretEnvDataKey(name string) string { return "env." + name }
 
-// secretEnvVars converts a CREDENTIAL-BEARING env map (SecretEnv) into EnvVars that carry only a
-// REFERENCE to the per-run Secret. SECURITY: a secretKeyRef resolves in the kubelet, so the value
-// never enters the Pod spec that pods/get returns. Sorted by key like envVars.
+// secretEnvVars is secretEnvVarsFrom the per-run Secret.
 func secretEnvVars(runID uuid.UUID, secretEnv map[string]string) []corev1.EnvVar {
+	return secretEnvVarsFrom(secretName(runID), secretEnv)
+}
+
+// secretEnvVarsFrom converts a CREDENTIAL-BEARING env map (SecretEnv) into EnvVars that carry only a
+// REFERENCE to the Secret named secret. SECURITY: a secretKeyRef resolves in the kubelet, so the value
+// never enters the Pod spec that pods/get returns. Sorted by key like envVars.
+func secretEnvVarsFrom(secret string, secretEnv map[string]string) []corev1.EnvVar {
 	if len(secretEnv) == 0 {
 		return nil
 	}
@@ -304,10 +323,24 @@ func secretEnvVars(runID uuid.UUID, secretEnv map[string]string) []corev1.EnvVar
 	for _, k := range keys {
 		out = append(out, corev1.EnvVar{Name: k, ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: secretName(runID)},
+				LocalObjectReference: corev1.LocalObjectReference{Name: secret},
 				Key:                  secretEnvDataKey(k),
 			},
 		}})
+	}
+	return out
+}
+
+// withClassLabel is extra with the run's class set as labelConfinementClass, replacing any value there, and with no
+// such label for a spec with no class.
+func withClassLabel(extra map[string]string, class types.ConfinementClass) map[string]string {
+	out := maps.Clone(extra)
+	if out == nil {
+		out = map[string]string{}
+	}
+	delete(out, labelConfinementClass)
+	if class.Rank() > 0 {
+		out[labelConfinementClass] = string(class)
 	}
 	return out
 }

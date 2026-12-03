@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -80,5 +81,32 @@ func TestGovernanceUnitPut_DefaultRefusesCreateAtID(t *testing.T) {
 	w := do(t, srv, http.MethodPut, "/api/v1/governance/units/"+absent.String(), adminToken, `{"name":"new","ceiling":{"min_confinement_class":"CC2"}}`)
 	if w.Code != http.StatusNotFound || errorReason(w) != reasonGovernanceUnitNotFoundByID || st.lastProfile.ID == absent {
 		t.Errorf("default: PUT to an absent id = %d %s (stored %s), want 404 %s and no row", w.Code, w.Body.String(), st.lastProfile.ID, reasonGovernanceUnitNotFoundByID)
+	}
+}
+
+// With the switch off, a store with no governance transaction answers whether the id a PUT would create at
+// was a deleted profile's: a retired id is the PUT's 404 and nothing is stored, and a store that cannot say
+// refuses the create rather than making it unchecked.
+func TestGovernanceUnitPut_CreateAtARetiredIDOnAPlainStore(t *testing.T) {
+	body := `{"name":"new","ceiling":{"min_confinement_class":"CC2"}}`
+	retired := uuid.New()
+	st := &govCrudStore{retired: map[uuid.UUID]bool{retired: true}}
+	srv, _ := govCrudServer(t, st)
+	srv.cfg.GovernanceUnitPutCreates = true
+	w := do(t, srv, http.MethodPut, "/api/v1/governance/units/"+retired.String(), adminToken, body)
+	if w.Code != http.StatusNotFound || errorReason(w) != reasonGovernanceUnitNotFoundByID || st.lastProfile.ID == retired {
+		t.Errorf("PUT at a retired id = %d %s (stored %s), want 404 %s and no row", w.Code, w.Body.String(), st.lastProfile.ID, reasonGovernanceUnitNotFoundByID)
+	}
+	free := uuid.New()
+	if w := do(t, srv, http.MethodPut, "/api/v1/governance/units/"+free.String(), adminToken, body); w.Code != http.StatusOK || st.lastProfile.ID != free {
+		t.Errorf("PUT at a free id = %d %s, want 200 and a row there", w.Code, w.Body.String())
+	}
+
+	blind := &govCrudStore{}
+	srv = New(baseTestConfig(newHarness(t), struct{ store.Store }{blind})) // no GovernanceUnitIDNamed: the read cannot be made
+	srv.cfg.GovernanceUnitPutCreates = true
+	absent := uuid.New()
+	if w := do(t, srv, http.MethodPut, "/api/v1/governance/units/"+absent.String(), adminToken, body); w.Code != http.StatusInternalServerError || blind.lastProfile.ID == absent {
+		t.Errorf("PUT create on a store that cannot read retired ids = %d %s (stored %s), want 500 and no row", w.Code, w.Body.String(), blind.lastProfile.ID)
 	}
 }

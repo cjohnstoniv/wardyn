@@ -34,6 +34,12 @@ var carriedCounters = map[string]bool{
 	"wardyn_groundtruth_observed_by_kind_total": true,
 	"wardyn_audit_delivery_resets_total":        true,
 	"wardyn_audit_spool_quarantined_total":      true,
+	// The run usage families read the run_usage_aggregates table, cumulative since the migration and never
+	// reset by a restart (wardyn_run_usage_tick_seconds is the process's own and keeps the process start).
+	"wardyn_run_cpu_usage_seconds":             true,
+	"wardyn_run_memory_working_set_peak_bytes": true,
+	"wardyn_run_usage_unmeasured_total":        true,
+	"wardyn_run_usage_partial_total":           true,
 }
 
 // The OTLP/HTTP JSON subset of ExportMetricsServiceRequest the exporter writes.
@@ -62,7 +68,7 @@ type otlpSummaryPoint struct {
 
 type otlpHistogramPoint struct {
 	Attributes        []otlpAttr `json:"attributes,omitempty"`
-	StartTimeUnixNano string     `json:"startTimeUnixNano"`
+	StartTimeUnixNano string     `json:"startTimeUnixNano,omitempty"`
 	TimeUnixNano      string     `json:"timeUnixNano"`
 	Count             string     `json:"count"`
 	Sum               float64    `json:"sum"`
@@ -292,7 +298,11 @@ func (f *promFamily) metric(now string) (otlpMetric, bool) {
 				}
 			}
 			buckets = append(buckets, otlpCount(count-prev))
-			pts = append(pts, otlpHistogramPoint{Attributes: g.attrs, StartTimeUnixNano: processStart, TimeUnixNano: now,
+			start := processStart
+			if carriedCounters[f.name] {
+				start = ""
+			}
+			pts = append(pts, otlpHistogramPoint{Attributes: g.attrs, StartTimeUnixNano: start, TimeUnixNano: now,
 				Count: otlpCount(count), Sum: g.sum, BucketCounts: buckets, ExplicitBounds: append([]float64{}, g.bounds...)})
 		}
 		m.Histogram = &otlpHistogram{AggregationTemporality: temporalityCumulative, DataPoints: pts}
@@ -330,7 +340,7 @@ func metricsResource() []otlpAttr {
 // ExportMetricsServiceRequest. Each family keeps its name, its # HELP text as
 // the description, and its labels as point attributes:
 //   - counter: a cumulative monotonic sum starting at processStart, or with no
-//     start time for the carriedCounters;
+//     start time for the carriedCounters, which also names the histograms read from the database;
 //   - gauge, and any sample with no # TYPE line: a gauge;
 //   - summary: one point per label set from <name>_sum, <name>_count and any
 //     {quantile="q"} samples;

@@ -43,6 +43,7 @@ const (
 	ReasonNoUsage            Reason = "no_usage"             // a well-formed answer with no usage object, or without both the input and output counts
 	ReasonMeterError         Reason = "meter_error"          // the parser itself panicked
 	ReasonUndecodable        Reason = "undecodable"          // the caller could not decompress the body
+	ReasonUnknownShape       Reason = "unknown_shape"        // a brokered model call whose answer is in no dialect the meter reads; its url_template is kept
 )
 
 // Hard memory bounds. A non-stream body is buffered whole; streams only ever hold one line or one frame.

@@ -8,16 +8,23 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
 // meServiceReach is GET /me's `service` block, present only for a service identity's token: the routes
-// it may call and what it may already launch with. Read-only; it grants nothing.
+// it may call, what it may already launch with and when the token itself expires. Read-only; it grants nothing.
 type meServiceReach struct {
-	Name       string             `json:"name"`
-	Sponsor    string             `json:"sponsor"`
-	Routes     []string           `json:"routes"`     // the allow-list keys, sorted
-	Presets    []meReachPreset    `json:"presets"`    // what GET /presets lists for this caller
-	Workspaces []meReachWorkspace `json:"workspaces"` // what GET /workspaces lists for this caller
+	Name           string             `json:"name"`
+	Sponsor        string             `json:"sponsor"`
+	TokenExpiresAt *time.Time         `json:"token_expires_at,omitempty"` // the calling token's own expiry
+	Routes         []string           `json:"routes"`                     // the allow-list keys, sorted
+	Presets        []meReachPreset    `json:"presets"`                    // what GET /presets lists for this caller
+	Workspaces     []meReachWorkspace `json:"workspaces"`                 // what GET /workspaces lists for this caller
+
+	// PrewrappedPrefix is the identity's bound prewrapped image prefix, "" for none: what POST /base-images accepts.
+	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
 }
 
 type meReachPreset struct {
@@ -35,8 +42,15 @@ type meReachWorkspace struct {
 // writeServiceReachError answers it as those routes would.
 func (s *Server) meServiceReach(r *http.Request) (meServiceReach, error) {
 	name, sponsor, _ := serviceIdentityFromContext(r.Context())
-	reach := meServiceReach{Name: name, Sponsor: sponsor, Routes: slices.Sorted(maps.Keys(serviceAllowed)),
-		Presets: []meReachPreset{}, Workspaces: []meReachWorkspace{}}
+	reach := meServiceReach{Name: name, Sponsor: sponsor, TokenExpiresAt: serviceTokenExpiryFromContext(r.Context()),
+		Routes: slices.Sorted(maps.Keys(serviceAllowed)), Presets: []meReachPreset{}, Workspaces: []meReachWorkspace{}}
+	if ss, ok := s.cfg.Store.(store.ServiceIdentityStore); ok {
+		si, err := ss.GetServiceIdentity(r.Context(), name)
+		if err != nil {
+			return meServiceReach{}, reachReadError{"read service identity", err}
+		}
+		reach.PrewrappedPrefix = si.PrewrappedPrefix
+	}
 	presets, err := s.cfg.Store.ListLaunchPresets(r.Context())
 	if err != nil {
 		return meServiceReach{}, reachReadError{"list presets", err}

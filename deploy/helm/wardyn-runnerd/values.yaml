@@ -33,6 +33,11 @@ sandbox:
   # Upper bound on both pods' activeDeadlineSeconds (--max-pod-lifetime).
   maxPodLifetime: 168h
 
+# labels are what this runner proposes at registration, for example {cluster: eu-1, region: west}. A security
+# operator confirms them; only confirmed labels reach audit. Kubernetes label syntax, at most 16. Read once:
+# a runner already registered keeps what it proposed. Set them only when the control plane runs 0.11 or later.
+labels: {}
+
 image:
   repository: ghcr.io/cjohnstoniv/wardyn-runnerd
   # Empty means .Chart.AppVersion. The proxy image always takes the same tag.
@@ -113,6 +118,12 @@ k8s:
   # true offers Linux VM sandboxes (machine_kind linux_vm): each is a pod under runtimeClasses.CC3, which
   # must name a microVM runtime such as Kata; runnerd offers none when that class does not resolve.
   linuxVM: false
+
+# true lets runs on this runner mount a drive an administrator keeps on it: a pre-provisioned PersistentVolumeClaim
+# (k8s_pvc_static) in one of its runs namespaces. Adds persistentvolumeclaims get to each runs-namespace Role and
+# WARDYN_RUNNERD_DRIVES=1 to serve. runnerd never creates, lists or deletes a claim.
+drives:
+  enabled: false
 
 # false: a platform team applies the ClusterRole, ClusterRoleBinding and every Role and RoleBinding itself,
 # before the image starts (see NOTES).

@@ -137,10 +137,14 @@ func (s *Server) leaseRun(ctx context.Context, leaser store.RunLeaser, run types
 		if _, done := s.leaseEnded.LoadOrStore(run.ID, struct{}{}); !done {
 			s.revokeRunBroker(ctx, run.ID)
 		}
+		var cut int64
 		if ended {
 			_, err = s.endSandbox(ctx, run)
 		} else {
-			err = s.stopLostSandbox(ctx, run)
+			cut = s.lostCutOf(ctx, run.ID, *run.LostAt) // read under the run's lock, before the stop it confirms
+			if err = s.stopLostSandbox(ctx, run); err == nil {
+				s.confirmLostCut(ctx, run.ID, cut)
+			}
 		}
 		if errors.Is(err, runner.ErrEndUnsupported) {
 			// The substrate cannot keep a sandbox, for good: tear the run down
@@ -294,6 +298,7 @@ func (s *Server) endRun(ctx context.Context, leaser store.RunLeaser, run types.A
 			// credential) on every substrate whose SandboxEnder answers it.
 			s.cancelRunApprovals(ctx, run.ID)
 			s.revokeRunBroker(ctx, run.ID)
+			s.endRunMCPSandboxes(ctx, run.ID, mcpEndEnded) // the run is kept: its MCP servers go with their secrets
 			s.leaseEnded.Store(run.ID, struct{}{})
 			outcome := "success"
 			if err != nil {
@@ -369,7 +374,7 @@ func (s *Server) endSandbox(ctx context.Context, run types.AgentRun) (wipeFailed
 	if !ok {
 		return "", runner.ErrEndUnsupported
 	}
-	return runner.SplitAWSCacheWipe(ender.EndSandbox(ctx, run.SandboxRef))
+	return runner.SplitAWSCacheWipe(runner.EndSandboxCut(ctx, ender, run.SandboxRef))
 }
 
 // noteContainmentFailure records that a kept run's stop failed with err

@@ -17,8 +17,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
-	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -29,161 +29,63 @@ import (
 // it as an append-only audit event. The action is egress.<decision> with
 // actor_type=agent (the proxy acts on behalf of the run). The run id is taken
 // from the verified token claims, NOT from the body (the body is advisory).
+// A post of the batch media type is a batch of records (handlePostDecisionBatch);
+// every answer says this door takes batches (advertiseDecisionBatch).
 func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
+	advertiseDecisionBatch(w)
 	claims, err := claimsFromContext(r)
 	if err != nil {
 		writeErrorReason(w, http.StatusUnauthorized, reasonMissingRunClaims, "missing run claims")
+		return
+	}
+	if decisionBatchPost(r) {
+		s.handlePostDecisionBatch(w, r, claims)
 		return
 	}
 	var dl egress.DecisionLog
 	// Capped generously (maxJSONBody, 1 MiB): a decision log is a host/port/path
 	// plus an optional scan summary, so nothing legitimate comes near it, and a
 	// too-tight cap here would DROP an egress audit record behind a 413.
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &dl, false); err != nil {
+	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &dl, false); err != nil || !consistentDecision(dl) {
 		s.refuseDecisionLog(w, r, claims.RunID)
 		return
 	}
-	normalizeN1Decision(&dl)
-
+	decisionRecord(&dl, s.decisionRequest(r))
 	runID := claims.RunID
-	// Relayed is not serialised: a via_org engine's post marks a relayed row with DecisionRelayedHeader.
-	// Only the engine's in-process call for a VM run is trusted with it; anyone else's copy is dropped.
-	relayedMark := r.Header.Get(proxy.DecisionRelayedHeader) == "1"
-	r.Header.Del(proxy.DecisionRelayedHeader)
-	if relayedMark && viaOrgCall(r.Context()) {
-		if run, ok := liveRunFromContext(r.Context()); ok && run.MachineKind.IsVM() {
-			dl.Request.Relayed = true
-		}
-	}
+	ctx := r.Context()
 
 	// A model call's token counts (rule source llm:usage) are a count and not an egress decision: they are
 	// stored as usage and write no egress row, so a metered call is one decision row plus one usage row.
 	// Nor are they agent activity, so they do not touch the idle clock.
 	if dl.Usage != nil {
-		s.ingestModelUsage(w, r, runID, dl.Usage)
+		s.ingestModelUsage(w, r, runID, dl.Usage, dl.Request.Path)
 		return
 	}
-
-	// A DNS query the run's sandbox asked (internal/egress/proxy/dns_audit.go) is its own row, not an
-	// egress decision, and not agent activity: a run that only asks names idles out.
-	if dl.DNS != nil {
-		fields := map[string]any{}
-		dl.DNS.AuditFields(fields)
-		data, _ := json.Marshal(fields)
-		ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, egress.DNSQueryAction, dl.DNS.Name, dl.DNS.AuditOutcome(), data)
-		ev.SourceIP = r.RemoteAddr
-		s.recordAudit(r.Context(), ev)
+	// A batch record posted alone carries its identity, and is then recorded as a batch of one record is
+	// (recordIdentifiedDecision): stored once however often it is posted, a row already stored is held and
+	// neither emitted nor counted again, and only a row that is new touches the run's clocks or hint. Any
+	// other single post stores a row each time and does all of that each time.
+	_, _, identified := decisionIdentity(r)
+	if !identified && dl.DNS == nil {
+		kind, isOver := s.decisionRunOver(ctx)
+		s.decisionTouch(ctx, runID, kind, isOver, dl)
+	}
+	primary, extra := s.decisionEvents(ctx, claims, r.RemoteAddr, dl)
+	if identified {
+		s.identifySingleDecision(r, primary, extra)
+		s.recordIdentifiedDecision(ctx, w, runID, dl, primary, extra)
+		return
+	}
+	s.decisionFault(ctx, runID, dl)
+	if !decisionDurable(dl) {
+		s.recordAudit(ctx, *primary)
 		writeJSON(w, http.StatusAccepted, nil)
 		return
 	}
-
-	// An egress decision means the agent actually did something, so it resets the
-	// idle clock the reaper reads (agent_runs.updated_at) — the seam
-	// internal/lifecycle documents. Best-effort like the attach keepalive; a nil
-	// Store (test harness) and an unknown run id are both non-events.
-	// ponytail: only runs that make egress calls stay alive — a pure-local-compute
-	// run is still wall-clocked. Runner-reported liveness is the upgrade path.
-	// Debounced: a chatty agent can emit many decisions a second, and each touch
-	// is an UPDATE on the same agent_runs row; the reaper thresholds are minutes,
-	// so one touch per touchDebounce per run loses nothing.
-	// An allowed request is activity, a refused one is not (egress.CountsAsActivity): a run that is only
-	// being refused idles out. The run's kind comes from the liveness gate's read, for the macOS boot hosts.
-	// A run that is over reaches this door only inside its tail grace (terminalGraceRoutes): its last
-	// decisions are kept on its trail and, as on the runner spool, are not activity.
-	kind, isOver := s.decisionRunOver(r.Context())
-	if s.cfg.Store != nil && s.shouldTouch(runID, kind, dl) && !isOver() {
-		_ = s.cfg.Store.TouchRun(r.Context(), runID)
-	}
-	// The same decision moves the pause's presence clock (run_pause.go).
-	if decisionIsActivity(kind, dl) && s.pause.stampDue(false, runID, s.cfg.Now()) && !isOver() {
-		s.noteAgentActive(r.Context(), runID)
-	}
-
-	// A synthetic "bypass" decision is PURELY an LLM-inspection coverage signal
-	// (an opaque CONNECT to a model host that could not be inspected). Emit only
-	// the llm.scan.bypass degradation event — not a duplicate egress.allow for
-	// the tunnel, which the real CONNECT decision already recorded.
-	if dl.Scan != nil && dl.Scan.Action == "bypass" {
-		s.recordLLMScanAudit(r.Context(), runID, claims.SPIFFEID, r.RemoteAddr, dl.Scan, dl.Request.Host)
-		writeJSON(w, http.StatusAccepted, nil)
-		return
-	}
-
-	fields := map[string]any{
-		"host":        dl.Request.Host,
-		"port":        dl.Request.Port,
-		"method":      dl.Request.Method,
-		"path":        dl.Request.Path,
-		"rule_source": dl.RuleSource,
-		"approval_id": dl.ApprovalID,
-	}
-	// Streak-summary only: an ordinary decision's data column stays as it was.
-	if dl.Repeat > 0 {
-		fields["repeat"] = dl.Repeat
-	}
-	// Cause/Via ride a dial- or tunnel-shaped failure only (egress.DecisionLog's
-	// own doc comments) — absent on every ordinary decision, same as repeat above.
-	if dl.Cause != "" {
-		fields["cause"] = dl.Cause
-	}
-	if dl.Via != "" {
-		fields["via"] = dl.Via
-	}
-	// The allow of an opaque CONNECT to a model host; counted by RunOpaqueTunnels.
-	if dl.ModelTunnel {
-		fields["model_tunnel"] = true
-	}
-	// A desktop VM's relay flow id, and the port rule's dry-run mark.
-	if dl.Flow != "" {
-		fields["flow"] = dl.Flow
-	}
-	if dl.PortRule != "" {
-		fields["port_rule"] = dl.PortRule
-	}
-	// The id the gateway's access log shares with this row; absent on a run with no gateway route.
-	if dl.GatewayCallID != "" {
-		fields["gateway_call_id"] = dl.GatewayCallID
-	}
-	// The id the gateway or its provider assigned to the attempt; absent where none was read.
-	if dl.GatewayRequestID != "" {
-		fields["gateway_request_id"] = dl.GatewayRequestID
-	}
-	// Whose refusal a deny was ("refusal", egress.Refusal); absent on an unclassified row.
-	dl.Refusal.AuditFields(fields)
-	if dl.MatchedRule != "" {
-		fields["matched_rule"] = dl.MatchedRule // the tool_rules key behind a policy:tool-* row
-	}
-	// A Bedrock data-plane refusal the proxy relayed (bedrock_dataplane_fault.go). A run that is over takes
-	// its hint on a write that leaves updated_at, which the terminal tail grace is counted from, so a post
-	// kept inside the grace cannot open it again.
-	if dl.UpstreamFault != "" {
-		fields["upstream_fault"] = dl.UpstreamFault
-		s.noteBedrockDataPlaneFault(r.Context(), runID, dl.UpstreamFault)
-	}
-	data, _ := json.Marshal(fields)
-	outcome := decisionOutcome(dl.Decision)
-	ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID,
-		"egress."+string(dl.Decision), dl.Request.Host, outcome, data)
-	ev.SourceIP = r.RemoteAddr
-	kept := s.recordAuditDurably(r.Context(), ev)
-	// wardyn_egress_denies_total is exposed as "denied by policy", and it
-	// is the only egress counter Wardyn has. Some rows arrive here as
-	// egress.Deny without being a denial by policy; isPolicyDeny (metrics.go)
-	// lists every one and says why. Counting them would page operators for
-	// policy denials that never happened and make the true deny rate unreadable
-	// off the series. Each still records its egress.deny AUDIT row unchanged —
-	// only the counter is scoped. llm_routes.go's gatewayTarget GUARD refusal
-	// has its own rule_source, so it counts here like any other guard denial.
-	if dl.Decision == egress.Deny && isPolicyDeny(dl.RuleSource) {
-		s.metrics.egressDenied()
-	}
-	s.countReauthTimeout(r.Context(), dl)
-
-	// Optional outbound content-inspection summary rides the same decision. When
-	// present it becomes a SEPARATE, content-free llm.scan.* audit event so the
-	// model-channel inspection is independently visible/queryable in the log.
-	if dl.Scan != nil {
-		s.recordLLMScanAudit(r.Context(), runID, claims.SPIFFEID, r.RemoteAddr, dl.Scan, dl.Request.Host)
+	kept := s.recordAuditDurably(ctx, *primary)
+	s.decisionAfter(ctx, dl, kept)
+	for _, ev := range extra {
+		s.recordAudit(ctx, ev)
 	}
 	answerDecisionPost(w, kept)
 }
@@ -206,18 +108,6 @@ func (s *Server) decisionRunOver(ctx context.Context) (types.MachineKind, func()
 		}
 		return over
 	}
-}
-
-// recordLLMScanAudit shares the content-free payload and finding cap with
-// runner replay; no matched bytes or reversible hashes enter either path.
-func (s *Server) recordLLMScanAudit(ctx context.Context, runID uuid.UUID, actor, sourceIP string, sc *egress.ScanSummary, host string) {
-	if sc == nil {
-		return
-	}
-	action, outcome, data := egress.ScanAudit(sc, host)
-	ev := s.auditEvent(&runID, types.ActorAgent, actor, action, host, outcome, data)
-	ev.SourceIP = sourceIP
-	s.recordAudit(ctx, ev)
 }
 
 // groundtruthBatch is the POST /api/v1/internal/groundtruth body: a batch of
@@ -648,7 +538,8 @@ func (s *Server) recordGroundtruthAudit(ctx context.Context, ev types.AuditEvent
 // refusal is a rate bound, not a security event — the 4096 rows it already
 // raised are the trail, and inventing an action here would mean a run that
 // hits the cap floods the audit log with the refusal instead, which is the same
-// mistake one wave over.
+// mistake one wave over. An MCP server's holds are not counted here; each server
+// has its own cap (maxMCPHoldsPerServer).
 const maxApprovalsPerRun = 4096
 
 // internalApprovalRequest is the proxy's POST /internal/approvals body.
@@ -679,6 +570,32 @@ type internalApprovalRequest struct {
 	// keys a previous-release control plane checks exactly, because that one ignores an unknown key here. A
 	// previous-release proxy sends none. Refused on any other raise.
 	AcceptsOnce bool `json:"accepts_once"`
+}
+
+// The two answers of the approval policy stamp (the design's UI text, read by proxies and the console).
+const (
+	approvalPolicyChangedBody = "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval."
+	approvalPolicyDryRunBody  = "This rule would skip the request because Wardyn could not verify a current policy match."
+	approvalPolicyUnknownBody = "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
+)
+
+// approvalPolicyGate is the optional ApprovalService method that names the policy the caller in ctx enforces for a
+// raise of kind on runID, with plain reads. types.ErrApprovalPolicyUnknown means it cannot be named.
+type approvalPolicyGate interface {
+	ApprovalPolicyStamp(ctx context.Context, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalPolicyStamp, error)
+}
+
+// approvalPolicyReconciler is the optional ApprovalService method that closes a PENDING row raised under a policy
+// that is no longer in force, under the raiser's own gate, and returns the row as it stands.
+type approvalPolicyReconciler interface {
+	ReconcilePolicyStale(ctx context.Context, ap types.ApprovalRequest) (types.ApprovalRequest, error)
+}
+
+// approvalPolicyRunCloser is the optional ApprovalService method that closes a run's PENDING rows raised under an
+// earlier policy of its proxy once generation gen has taken effect. recorded closes once their approval.cancel rows,
+// written in the background, are done.
+type approvalPolicyRunCloser interface {
+	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (n int, recorded <-chan struct{}, err error)
 }
 
 // approvalRejoiner is the optional ApprovalService method behind a raise's rejoin_id.
@@ -756,6 +673,9 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 		writeErrorReason(w, http.StatusBadRequest, reasonReservedScopeKey, "requested_scope may not name a lane")
 		return
 	}
+	if !s.mcpSandboxScope(w, r, &body) {
+		return
+	}
 	if body.RejoinID != nil {
 		// A rejoin creates nothing, so neither the push admission nor the per-run cap applies; only a
 		// PENDING row of this run and kind is stamped.
@@ -765,7 +685,16 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 			return
 		}
 		ap, found, err := rj.Rejoin(r.Context(), *body.RejoinID, claims.RunID, body.Kind)
-		if err != nil {
+		switch {
+		case errors.Is(err, types.ErrApprovalPolicyUnknown):
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+			return
+		case errors.Is(err, types.ErrApprovalPolicyChanged):
+			// The row was raised under an earlier policy and is closed now (the FSM wrote the cancel row): the
+			// proxy raises again.
+			writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "no pending approval to rejoin")
+			return
+		case err != nil:
 			writeServerError(w, r, "rejoin approval", err)
 			return
 		}
@@ -797,14 +726,10 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 	// error: an unbounded raise path is the thing being bounded, so "we could not
 	// tell how many this run has" must not read as "allow another one". The raise
 	// counts again under the run's cap lock in its own transaction, so two raises
-	// that both read the last free slot cannot both land.
-	n, cerr := s.cfg.Approvals.CountForRun(r.Context(), claims.RunID)
-	if cerr != nil {
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonInternalApprovalCountUnavailable, loggedMsg(r.Context(), "count approvals for run", cerr))
-		return
-	}
-	if n >= maxApprovalsPerRun {
-		writeCapReached(w, store.ErrApprovalRunCap)
+	// that both read the last free slot cannot both land. An MCP proxy's hold is
+	// held to its server's own cap instead (approvalRaiseCap).
+	capped, ok := s.approvalRaiseCap(w, r, claims.RunID)
+	if !ok {
 		return
 	}
 
@@ -814,7 +739,11 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 		Kind:           body.Kind,
 		RequestedScope: body.RequestedScope,
 	}
-	created, err := s.cfg.Approvals.Request(store.WithAdmissionCap(r.Context(), maxApprovalsPerRun), req)
+	created, err := s.cfg.Approvals.Request(capped, req)
+	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+		return
+	}
 	if err != nil {
 		writeServerError(w, r, "request approval", err)
 		return
@@ -866,9 +795,20 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 		writeServerError(w, r, "get approval", err)
 		return
 	}
-	if ap.RunID != claims.RunID {
+	visible := ap.RunID == claims.RunID
+	if visible {
+		if visible, err = s.approvalSubjectIs(r.Context(), ap, audit.MCPSandboxOf(r.Context())); err != nil {
+			writeServerError(w, r, "read the approval's subject", err)
+			return
+		}
+	}
+	if !visible {
 		// Do not confirm existence of another run's approval.
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
+		return
+	}
+	ap, ok = s.pollPolicyStamp(w, r, claims.RunID, ap)
+	if !ok {
 		return
 	}
 	// Reconcile-on-read for a mid-run credential re-auth: a PENDING row whose
@@ -887,6 +827,64 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, sandboxApprovalView(ap))
 }
 
+// pollPolicyStamp is the poll's policy steps for a bound row: the raiser's gate with plain reads, whatever the
+// row's state; a stamped row of another subject is not found; a PENDING row raised under a policy no longer in
+// force is closed under the raiser's own gate. On false it has answered. A service without the optional methods
+// answers as before.
+func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID uuid.UUID, ap types.ApprovalRequest) (types.ApprovalRequest, bool) {
+	if _, can := s.cfg.Approvals.(approvalPolicyGate); !can || types.PolicyExemptKind(ap.Kind) {
+		return ap, true
+	}
+	if !s.approvalPolicyServable(w, r, runID, ap) {
+		return ap, false
+	}
+	rec, can := s.cfg.Approvals.(approvalPolicyReconciler)
+	if !can || ap.State != types.ApprovalPending || !ap.PolicyChanged {
+		return ap, true
+	}
+	closed, err := rec.ReconcilePolicyStale(r.Context(), ap)
+	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+		return ap, false
+	}
+	if err != nil {
+		writeServerError(w, r, "close an approval raised under an earlier policy", err)
+		return ap, false
+	}
+	return closed, true
+}
+
+// approvalSubjectIs reports whether caller, an MCP server's key or "" for the run's proxy, is the subject of the
+// approval. The row's own record decides, in this order: an egress hold's mcp_sandbox label, which the server's own
+// request writes (a stamp that also names a key must agree), then its stamp's key. No other kind is labelled by
+// its scope, and a credential's scope is the grant's own, so a member shaped like the label names no subject. A
+// credential row with neither label nor stamp, raised before stamps, belongs to the server whose own sandbox holds
+// its grant, as the broker rules, and to the run's proxy only when no sandbox of the run holds it; the caller's
+// sandbox decides, never the order of the run's sandboxes. Any other row is the run's proxy's.
+func (s *Server) approvalSubjectIs(ctx context.Context, ap types.ApprovalRequest, caller string) (bool, error) {
+	label := ""
+	if ap.Kind == types.ApprovalEgressDomain { // only an MCP proxy's egress hold is labelled by its server; any other kind's scope is not ours
+		label = mcpSandboxKeyOf(ap)
+	}
+	stamped := ap.PolicyGeneration >= 1 || ap.PolicyDigest != "" || ap.PolicyMCPServer != ""
+	switch {
+	case label != "":
+		return label == caller && (!stamped || ap.PolicyMCPServer == caller), nil
+	case stamped:
+		return ap.PolicyMCPServer == caller, nil
+	case ap.Kind != types.ApprovalCredential || ap.GrantID == nil:
+		return caller == "", nil
+	}
+	rows, err := s.mcpSandboxRowsOf(ctx, ap.RunID)
+	if err != nil {
+		return false, err
+	}
+	held := slices.ContainsFunc(rows, func(row store.RunMCPSandbox) bool {
+		return (caller == "" || row.ServerKey == caller) && slices.Contains(row.GrantIDs, *ap.GrantID)
+	})
+	return held == (caller != ""), nil
+}
+
 // sandboxApproval is the approval as the sandbox reads it: only what the sidecar and
 // wardyn-toolgate consume. The stored row also names the deciding human, the note they typed and
 // a takeover's holder, which an untrusted process must not read. HandedBackAt is when a takeover was
@@ -901,12 +899,15 @@ type sandboxApproval struct {
 	Held              bool                `json:"held,omitempty"`
 	HeldUntil         *time.Time          `json:"held_until,omitempty"`
 	HandedBackAt      *time.Time          `json:"handed_back_at,omitempty"`
+	// PolicyClosed: a credential approval the system cancelled for a changed policy (a bare flag; no identity or reason).
+	PolicyClosed bool `json:"policy_closed,omitempty"`
 }
 
 func sandboxApprovalView(ap types.ApprovalRequest) sandboxApproval {
 	return sandboxApproval{ID: ap.ID, Kind: ap.Kind, State: ap.State, DecisionScope: ap.DecisionScope,
 		DecisionExpiresAt: ap.DecisionExpiresAt, ExpiresAt: ap.ExpiresAt, Held: ap.Held, HeldUntil: ap.HeldUntil,
-		HandedBackAt: ap.HandedBackAt}
+		HandedBackAt: ap.HandedBackAt,
+		PolicyClosed: ap.Kind == types.ApprovalCredential && ap.State == types.ApprovalCancelled && ap.DecidedBy == "system" && ap.Reason == "policy_changed"}
 }
 
 // handleInternalExpireApproval lets wardyn-toolgate close its OWN tool_call
@@ -949,12 +950,21 @@ func (s *Server) handleInternalExpireApproval(w http.ResponseWriter, r *http.Req
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 		return
 	}
+	// The poll's gate and subject steps, before the row moves and again before its state is answered: a caller
+	// the poll would not serve, such as a proxy outgoing after a revive, gets the poll's answer and no state, and
+	// a PENDING row is left to the sweep.
+	if !s.approvalPolicyServable(w, r, claims.RunID, ap) {
+		return
+	}
 	if err := s.cfg.Approvals.ExpireOne(r.Context(), id, claims.SPIFFEID, "client_withdrawn"); err != nil && !errors.Is(err, types.ErrApprovalAlreadyDecided) {
 		writeServerError(w, r, "expire approval", err)
 		return
 	}
 	if ap, err = s.cfg.Approvals.Get(r.Context(), id); err != nil {
 		writeServerError(w, r, "get approval", err)
+		return
+	}
+	if !s.approvalPolicyServable(w, r, claims.RunID, ap) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sandboxApprovalView(ap))

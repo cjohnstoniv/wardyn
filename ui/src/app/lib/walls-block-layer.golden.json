@@ -1,0 +1,157 @@
+[
+  {
+    "name": "a person's runner, its owner",
+    "layer": "runner",
+    "runner_owner_kind": "person",
+    "viewer_owns": true,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "This runner's walls",
+    "owner": "Ana Example",
+    "can_change": "",
+    "sentence": "This runner's walls block evil.example.com.",
+    "never": [
+      "Your walls block ",
+      "Your walls"
+    ]
+  },
+  {
+    "name": "a person's runner, someone else",
+    "layer": "runner",
+    "runner_owner_kind": "person",
+    "viewer_owns": false,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "This runner's walls",
+    "owner": "Ana Example",
+    "can_change": "Not from here. The runner's owner can.",
+    "sentence": "This runner's walls block evil.example.com.",
+    "never": [
+      "Your walls block ",
+      "Your walls"
+    ]
+  },
+  {
+    "name": "an organisation's runner, a security operator",
+    "layer": "runner",
+    "runner_owner_kind": "org",
+    "viewer_owns": false,
+    "viewer_security": true,
+    "contact_owner": "",
+    "set_by": "This runner's walls",
+    "owner": "Not listed",
+    "can_change": "",
+    "sentence": "This runner's walls block evil.example.com.",
+    "never": [
+      "Your walls block ",
+      "Your walls"
+    ]
+  },
+  {
+    "name": "an organisation's runner, anyone else",
+    "layer": "runner",
+    "runner_owner_kind": "org",
+    "viewer_owns": false,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "This runner's walls",
+    "owner": "Not listed",
+    "can_change": "",
+    "sentence": "This runner's walls block evil.example.com.",
+    "never": [
+      "Your walls block ",
+      "Your walls"
+    ]
+  },
+  {
+    "name": "a restriction with a contact owner",
+    "layer": "unit",
+    "runner_owner_kind": "",
+    "viewer_owns": false,
+    "viewer_security": false,
+    "contact_owner": "Finance team",
+    "set_by": "Finance lock walls",
+    "owner": "Finance team",
+    "can_change": "",
+    "sentence": "Finance lock blocks evil.example.com for this run's owner.",
+    "never": []
+  },
+  {
+    "name": "a restriction with no contact owner",
+    "layer": "unit",
+    "runner_owner_kind": "",
+    "viewer_owns": false,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "Finance lock walls",
+    "owner": "Not listed",
+    "can_change": "",
+    "sentence": "Finance lock blocks evil.example.com for this run's owner.",
+    "never": []
+  },
+  {
+    "name": "the boundary with a contact owner",
+    "layer": "boundary",
+    "runner_owner_kind": "",
+    "viewer_owns": false,
+    "viewer_security": false,
+    "contact_owner": "Security team",
+    "set_by": "Wardyn boundary",
+    "owner": "Security team",
+    "can_change": "A security admin can change the boundary.",
+    "sentence": "The Wardyn boundary does not allow evil.example.com.",
+    "never": []
+  },
+  {
+    "name": "the boundary with no contact owner",
+    "layer": "boundary",
+    "runner_owner_kind": "",
+    "viewer_owns": false,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "Wardyn boundary",
+    "owner": "Not listed",
+    "can_change": "A security admin can change the boundary.",
+    "sentence": "The Wardyn boundary does not allow evil.example.com.",
+    "never": []
+  },
+  {
+    "name": "an agent's rules",
+    "layer": "agent_rules",
+    "runner_owner_kind": "",
+    "viewer_owns": false,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "Your organisation's rules for Claude Code",
+    "owner": "Not listed",
+    "can_change": "A security admin can change them.",
+    "sentence": "Your organisation's rules for Claude Code block evil.example.com.",
+    "never": []
+  },
+  {
+    "name": "the run's wall preset, its owner",
+    "layer": "preset",
+    "runner_owner_kind": "",
+    "viewer_owns": true,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "Wall preset: Locked down",
+    "owner": "Ana Example",
+    "can_change": "Not on this run. Launch a new run without it.",
+    "sentence": "This run's Locked down wall preset blocks evil.example.com. Launch a new run without it.",
+    "never": []
+  },
+  {
+    "name": "the run owner's own walls, the owner",
+    "layer": "own",
+    "runner_owner_kind": "",
+    "viewer_owns": true,
+    "viewer_security": false,
+    "contact_owner": "",
+    "set_by": "Your walls",
+    "owner": "Ana Example",
+    "can_change": "You can, in Settings.",
+    "sentence": "Your walls block evil.example.com. Change them in Settings.",
+    "never": []
+  }
+]

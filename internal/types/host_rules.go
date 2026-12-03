@@ -37,6 +37,9 @@ const (
 	HostRuleDeny  HostRuleEffect = "deny"
 	// HostRuleHold holds the request until a person decides its host, method and path (HostCallScope).
 	HostRuleHold HostRuleEffect = "hold"
+	// HostRuleApproveEach holds the request until a person decides that exact request: its host, method,
+	// path, query, selected headers and body (HostExactCall).
+	HostRuleApproveEach HostRuleEffect = "approve_each"
 )
 
 // The hostile-input ceilings on host_rules: sets per policy (after composition too) and rules per set.
@@ -111,10 +114,10 @@ func validHostRule(r HostRule) error {
 		}
 	}
 	switch r.Effect {
-	case HostRuleAllow, HostRuleDeny, HostRuleHold:
+	case HostRuleAllow, HostRuleDeny, HostRuleHold, HostRuleApproveEach:
 		return nil
 	}
-	return fmt.Errorf("effect: %q (effects: allow, deny, hold)", r.Effect)
+	return fmt.Errorf("effect: %q (effects: allow, deny, hold, approve_each)", r.Effect)
 }
 
 // isHTTPToken reports whether s is an RFC 9110 token.
@@ -217,7 +220,7 @@ func isUnreserved(c byte) bool {
 type HostRuleDecision struct {
 	// Named reports whether any set names the host; false means the rules impose nothing.
 	Named bool
-	// Effect is allow, deny or hold.
+	// Effect is allow, deny, hold or approve_each.
 	Effect HostRuleEffect
 	// Set and Rule index the deciding set and rule. Rule is -1 when the set matched no rule (a deny), or
 	// when the path could not be read (Set is -1 too).
@@ -237,7 +240,7 @@ func (s HostRuleSet) names(host string) bool {
 
 // EvalHostRules decides a request to host (lowercase, no port). Each set that names the host decides by
 // its first matching rule, and a set that names the host but matches no rule denies. Across sets any deny
-// wins, then any hold, else allow. A set that does not name the host imposes nothing. rawPath is the
+// wins, then any approve_each, then any hold, else allow. A rule with an effect this build does not know denies. A set that does not name the host imposes nothing. rawPath is the
 // request's escaped path; one NormalizeRequestPath refuses is denied whenever any set names the host.
 func EvalHostRules(sets []HostRuleSet, host, method, rawPath string) HostRuleDecision {
 	if !HostRulesName(sets, host) {
@@ -258,15 +261,25 @@ func EvalHostRules(sets []HostRuleSet, host, method, rawPath string) HostRuleDec
 			continue
 		}
 		eff, j := s.decide(host, method, path)
-		if eff == HostRuleDeny {
+		switch eff {
+		case HostRuleDeny:
 			cause := ""
 			if j < 0 {
 				cause = fmt.Sprintf("rule set %d names %s but no rule in it matches %s %s", i, host, method, path)
 			}
 			return HostRuleDecision{Named: true, Effect: HostRuleDeny, Set: i, Rule: j, Cause: cause}
-		}
-		if eff == HostRuleHold && out.Effect != HostRuleHold {
-			out = HostRuleDecision{Named: true, Effect: HostRuleHold, Set: i, Rule: j}
+		case HostRuleApproveEach:
+			if out.Effect != HostRuleApproveEach {
+				out = HostRuleDecision{Named: true, Effect: HostRuleApproveEach, Set: i, Rule: j}
+			}
+		case HostRuleHold:
+			if out.Effect == HostRuleAllow {
+				out = HostRuleDecision{Named: true, Effect: HostRuleHold, Set: i, Rule: j}
+			}
+		case HostRuleAllow:
+		default: // an effect this build does not know is never an allow
+			return HostRuleDecision{Named: true, Effect: HostRuleDeny, Set: i, Rule: j,
+				Cause: fmt.Sprintf("rule set %d rule %d has an effect this build does not know", i, j)}
 		}
 	}
 	return out

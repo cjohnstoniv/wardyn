@@ -79,6 +79,57 @@ func TestAddGlobal_AValueThatComesBackIsNotSwept(t *testing.T) {
 	}
 }
 
+// A value retired twice holds two retired entries. When the older one's grace ends, the newer one still masks the
+// value, so the sweep does not count it as dropped.
+func TestSweepGlobals_AValueStillRetiredIsNotCounted(t *testing.T) {
+	r := NewRegistry()
+	const name = "wardyn-harness-anthropic-oauth"
+	t0 := time.Now()
+	r.AddGlobal(0, "", name, t0, []byte("setup-token-one"))
+	r.AddGlobal(0, "", name, t0.Add(time.Minute), []byte("setup-token-two"))   // one retired at +1m
+	r.AddGlobal(0, "", name, t0.Add(2*time.Minute), []byte("setup-token-one")) // two retired at +2m
+	r.AddGlobal(0, "", name, t0.Add(3*time.Minute), []byte("setup-token-two")) // one retired again at +3m
+	if n := r.SweepGlobals(t0.Add(90 * time.Second)); n != 0 {
+		t.Errorf("the sweep reported %d values dropped, want 0: setup-token-one's later retirement still masks it", n)
+	}
+	if got := r.Masker(uuid.Nil).Mask([]byte("setup-token-one")); bytes.Contains(got, []byte("setup-token-one")) {
+		t.Fatal("setup-token-one is not masked inside its later retirement's grace")
+	}
+	if n := r.SweepGlobals(t0.Add(4 * time.Minute)); n != 1 {
+		t.Errorf("the sweep past every grace reported %d values dropped, want 1: setup-token-one, since setup-token-two is current", n)
+	}
+}
+
+// Two retired entries of one value that end in the same sweep are one value dropped, not two.
+func TestSweepGlobals_AValueRetiredTwiceCountsOnce(t *testing.T) {
+	r := NewRegistry()
+	const name = "wardyn-harness-anthropic-oauth"
+	t0 := time.Now()
+	r.AddGlobal(0, "", name, t0, []byte("setup-token-one"))
+	r.AddGlobal(0, "", name, t0.Add(time.Minute), []byte("setup-token-two"))   // one retired at +1m
+	r.AddGlobal(0, "", name, t0.Add(2*time.Minute), []byte("setup-token-one")) // two retired at +2m
+	r.AddGlobal(0, "", name, t0.Add(3*time.Minute), []byte("setup-token-two")) // one retired again at +3m
+	if n := r.SweepGlobals(t0.Add(4 * time.Minute)); n != 1 {
+		t.Errorf("the sweep reported %d values dropped, want 1: setup-token-one once, though two of its retirements ended", n)
+	}
+}
+
+// A retired value that a committed row of another credential still holds stays masked, so the sweep that drops
+// the retired entry does not count it.
+func TestSweepGlobals_AValueARowStillHoldsIsNotCounted(t *testing.T) {
+	r := NewRegistry()
+	t0 := time.Now()
+	r.AddGlobal(0, "", "wardyn-harness-anthropic-oauth", t0, []byte("setup-token-one"))
+	r.AddGlobal(0, "", "wardyn-harness-anthropic-oauth", t0.Add(time.Minute), []byte("setup-token-two")) // one retired
+	r.ApplyGlobal(uuid.New(), "", "wardyn-other-credential", []byte("setup-token-one"), time.Time{}, time.Time{})
+	if n := r.SweepGlobals(t0.Add(2 * time.Minute)); n != 0 {
+		t.Errorf("the sweep reported %d values dropped, want 0: a committed row still holds setup-token-one", n)
+	}
+	if got := r.Masker(uuid.Nil).Mask([]byte("setup-token-one")); bytes.Contains(got, []byte("setup-token-one")) {
+		t.Fatal("setup-token-one is not masked while a committed row holds it")
+	}
+}
+
 // A dispatch that read the credential before a concurrent refresh registers
 // the stale pair after the refresh did. MergeGlobal must not retire the
 // refresh's values; the next refresh (AddGlobal) retires the stale ones.

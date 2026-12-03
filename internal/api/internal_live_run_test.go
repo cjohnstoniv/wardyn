@@ -78,6 +78,11 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 		{"recording part upload", http.MethodPut, "/api/v1/internal/recordings/" + runID.String() + "/parts/2", "cast"},
 		{"scan-result upload", http.MethodPut, "/api/v1/internal/scan-results/" + runID.String(), `{}`},
 		{"sso-token upload", http.MethodPut, "/api/v1/internal/sso-token/" + runID.String(), `{}`},
+		{"run-input manifest", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String(), ""},
+		{"otlp traces", http.MethodPost, "/api/v1/internal/otlp/v1/traces", ""},
+		{"run-input bytes", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String() + "/" + grantID.String(), ""},
+		{"guest-sensor events", http.MethodPost, "/api/v1/internal/guest-sensor", `{"events":[]}`},
+		{"guest-sensor silence", http.MethodPost, "/api/v1/internal/guest-sensor/silence", `{}`},
 		// EXEMPT from refuseTerminalRun (internalSelfGatedRoutes) and in the table
 		// anyway: renew runs its own, stricter check, and the only structural proof
 		// that the exemption is still safe is asserting the refusal is STILL 403
@@ -141,7 +146,7 @@ func TestInternalAuth_RenewRunNotFoundReasonIsPinned(t *testing.T) {
 
 // tailGraceDoors are the internalDoors rows terminalGraceRoutes lets a run that is over reach inside its grace.
 var tailGraceDoors = map[string]bool{"decisions": true, "recording upload": true, "recording part upload": true,
-	"scan-result upload": true, "sso-token upload": true}
+	"scan-result upload": true, "sso-token upload": true, "guest-sensor events": true, "guest-sensor silence": true}
 
 // TestInternalAuth_TailUploadsLandInsideTheGrace is the asserted exemption.
 // wardyn-rec, wardyn-scan and wardyn-aws-sso all PUT their artifact as the run
@@ -400,28 +405,28 @@ func TestClaimDecisionRefusalHoldsUntilTheRunsTokensLapse(t *testing.T) {
 	s := &Server{cfg: Config{Now: func() time.Time { return now }}}
 	runID, other := uuid.New(), uuid.New()
 	const denied = "authz.denied"
-	if !s.claimDecisionRefusal(runID, denied) || s.claimDecisionRefusal(runID, denied) {
+	if !s.claimDecisionRefusal(context.Background(), runID, denied) || s.claimDecisionRefusal(context.Background(), runID, denied) {
 		t.Fatal("want the run's first refusal claimed and its second not")
 	}
-	if !s.claimDecisionRefusal(other, denied) {
+	if !s.claimDecisionRefusal(context.Background(), other, denied) {
 		t.Fatal("another run's first refusal was not claimed")
 	}
-	if !s.claimDecisionRefusal(runID, runReportLostAction) || s.claimDecisionRefusal(runID, runReportLostAction) {
+	if !s.claimDecisionRefusal(context.Background(), runID, runReportLostAction) || s.claimDecisionRefusal(context.Background(), runID, runReportLostAction) {
 		t.Fatal("want the run's first lost report claimed beside its refusal, and its second not")
 	}
 	now = now.Add(identity.RunTokenLapseAfter - time.Second)
-	if s.claimDecisionRefusal(runID, denied) {
+	if s.claimDecisionRefusal(context.Background(), runID, denied) {
 		t.Fatal("a refusal before the run's tokens lapse was claimed again")
 	}
 	now = now.Add(time.Second)
-	if !s.claimDecisionRefusal(runID, denied) {
+	if !s.claimDecisionRefusal(context.Background(), runID, denied) {
 		t.Fatal("a refusal once the run's tokens have lapsed was not claimed")
 	}
 	if len(s.doorRefusals.until) != 1 {
 		t.Fatalf("held claims = %d, want the spent ones dropped", len(s.doorRefusals.until))
 	}
-	s.releaseDecisionRefusal(runID, denied)
-	if !s.claimDecisionRefusal(runID, denied) {
+	s.releaseDecisionRefusal(context.Background(), runID, denied)
+	if !s.claimDecisionRefusal(context.Background(), runID, denied) {
 		t.Fatal("a claim given back was not taken again")
 	}
 }

@@ -303,7 +303,7 @@ func (s PG) SetSourceScanResultUnfenced(ctx context.Context, id uuid.UUID, profi
 // Base images (tier 2)
 
 const baseImageCols = `id, kind, name, image, steps, created_at, updated_at,
-	check_status, check_attempt, check_deadline, check_reason, accepted_arches, checked_at`
+	check_status, check_attempt, check_deadline, check_reason, accepted_arches, checked_at, registered_by`
 
 func scanBaseImage(row pgx.Row) (types.BaseImageEntry, error) {
 	var b types.BaseImageEntry
@@ -317,7 +317,7 @@ func scanBaseImage(row pgx.Row) (types.BaseImageEntry, error) {
 		checkedAt *time.Time
 	)
 	err := row.Scan(&b.ID, &b.Kind, &b.Name, &b.Image, &stepsRaw, &b.CreatedAt, &b.UpdatedAt,
-		&status, &attempt, &deadline, &reason, &arches, &checkedAt)
+		&status, &attempt, &deadline, &reason, &arches, &checkedAt, &b.RegisteredBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.BaseImageEntry{}, ErrNotFound
 	}
@@ -403,12 +403,20 @@ func (s PG) FinishImageCheck(ctx context.Context, id uuid.UUID, image string, at
 	if arches == nil {
 		arches = []string{}
 	}
-	return s.lockedImageCheck(ctx, id, "finish", func(b types.BaseImageEntry, now time.Time) bool {
+	return s.lockedImageCheck(ctx, id, "finish", finishImageCheckEligible(image, attempt), finishImageCheckSQL, status, reason, arches)
+}
+
+// finishImageCheckEligible is FinishImageCheck's rule on the locked row: the row still has this image and this
+// attempt, is checking, and its deadline is after the database's current time.
+func finishImageCheckEligible(image string, attempt uuid.UUID) func(types.BaseImageEntry, time.Time) bool {
+	return func(b types.BaseImageEntry, now time.Time) bool {
 		return b.Image == image && b.Check != nil && b.Check.Attempt == attempt &&
 			b.Check.Status == types.BaseImageCheckChecking && b.Check.Deadline.After(now)
-	}, `UPDATE base_images SET check_status=$2, check_reason=$3, accepted_arches=$4, checked_at=clock_timestamp()
-		WHERE id=$1 RETURNING `+baseImageCols, status, reason, arches)
+	}
 }
+
+const finishImageCheckSQL = `UPDATE base_images SET check_status=$2, check_reason=$3, accepted_arches=$4, checked_at=clock_timestamp()
+		WHERE id=$1 RETURNING ` + baseImageCols
 
 // lockedImageCheck is ClaimImageCheck's and FinishImageCheck's one short transaction: lock the row, read the
 // database's time after the lock is held, decide, and only then update. No external work runs inside it.
@@ -418,7 +426,19 @@ func (s PG) lockedImageCheck(ctx context.Context, id uuid.UUID, what string, eli
 		return types.BaseImageEntry{}, fmt.Errorf("store: begin image check %s tx: %w", what, err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // best-effort on the failure path
+	out, err := lockedImageCheckQ(ctx, tx, id, what, eligible, update, args...)
+	if err != nil {
+		return out, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return types.BaseImageEntry{}, fmt.Errorf("store: commit image check %s: %w", what, err)
+	}
+	return out, nil
+}
 
+// lockedImageCheckQ is lockedImageCheck's body on tx (a pgx.Tx the caller commits): lock the row, read the clock,
+// decide, update. A refusal returns ErrConflict with the row as locked, and wrote nothing.
+func lockedImageCheckQ(ctx context.Context, tx Querier, id uuid.UUID, what string, eligible func(types.BaseImageEntry, time.Time) bool, update string, args ...any) (types.BaseImageEntry, error) {
 	b, err := scanBaseImage(tx.QueryRow(ctx, `SELECT `+baseImageCols+` FROM base_images WHERE id=$1 FOR UPDATE`, id))
 	if err != nil {
 		return types.BaseImageEntry{}, err
@@ -434,17 +454,17 @@ func (s PG) lockedImageCheck(ctx context.Context, id uuid.UUID, what string, eli
 	if err != nil {
 		return types.BaseImageEntry{}, fmt.Errorf("store: image check %s: %w", what, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return types.BaseImageEntry{}, fmt.Errorf("store: commit image check %s: %w", what, err)
-	}
 	return out, nil
 }
 
-// LiveImageCheckAttempts returns the attempt IDs of prewrapped rows still checking within their deadline: the
-// orphan sweep spares the check pods carrying one of these, and reclaims every other check pod.
+// LiveImageCheckAttempts returns the attempt IDs of prewrapped rows still checking within their deadline, and every
+// attempt a service registration's work row still names (whatever its base-image row says now): the orphan sweep
+// spares the check pods and policies carrying one of these, and reclaims every other check object. A work row's
+// attempt belongs to the service check's own fenced reaper until that reaper releases the row.
 func (s PG) LiveImageCheckAttempts(ctx context.Context) (map[uuid.UUID]bool, error) {
 	ids, err := collect(ctx, s.Pool, "list", "live image check attempts",
-		`SELECT check_attempt FROM base_images WHERE check_status='checking' AND check_deadline > clock_timestamp()`,
+		`SELECT check_attempt FROM base_images WHERE check_status='checking' AND check_deadline > clock_timestamp()
+		 UNION SELECT attempt FROM service_image_check_work`,
 		nil, func(row pgx.Row) (uuid.UUID, error) {
 			var id uuid.UUID
 			return id, row.Scan(&id)

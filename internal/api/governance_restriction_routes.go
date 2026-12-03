@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -184,7 +185,9 @@ func validWithheldScope(g types.GrantSpec) bool {
 }
 
 // restrictionEffective is a restriction's spec and limits met into the unbounded authority: what it
-// leaves a person, as the order composer.Leq compares.
+// leaves a person, as the order composer.Leq compares. That authority already confines Git pushes to the
+// branch namespace, denies first use and holds at the default limits, so a restriction's own limits on
+// those read as nothing there; restrictionAuthoredWidens compares them as written.
 func restrictionEffective(sp types.RestrictionSpec, l types.RestrictionLimits) (composer.Authority, error) {
 	top := composer.Authority{
 		Ceiling: types.RunPolicySpec{AllowAllEgress: true},
@@ -200,7 +203,8 @@ func restrictionEffective(sp types.RestrictionSpec, l types.RestrictionLimits) (
 // allowlist is within old's on the whole entry, host, port and literal (composer.AllowlistWithin over the
 // lists as written: what each leaves a person with an allowlist of their own, and the entries the open
 // reading does not seed), the contact is unchanged (a contact is who a refused person is told to ask), and
-// next covers every member old does, or everyone. Both read an allowlist as a desktop VM run does, with
+// next covers every member old does, or everyone, and next keeps each push, first-use and hold limit old
+// authored at least as tight (restrictionAuthoredWidens). Both read an allowlist as a desktop VM run does, with
 // the port rule on, so a bare entry reaches 80 and 443 only; a change that narrows a container run with
 // the rule off can be held for a second human, and that false hold is intended. A first allowlist, where
 // old named none, always waits for a second human: there is no old list to judge it within, and it is met
@@ -215,6 +219,9 @@ func restrictionAtLeastAsStrict(old types.Restriction, next types.RestrictionWri
 		return false
 	}
 	if !composer.Leq(a.Ceiling, b.Ceiling, a.Limits, b.Limits) || !sameJSON(old.Contact, next.Contact) {
+		return false
+	}
+	if len(restrictionAuthoredWidens(old.Spec, next.Spec)) > 0 {
 		return false
 	}
 	if old.Spec.AllowedDomains == nil && next.Spec.AllowedDomains != nil {
@@ -240,6 +247,131 @@ func restrictionAtLeastAsStrict(old types.Restriction, next types.RestrictionWri
 		}
 	}
 	return true
+}
+
+// The runtime meaning of an explicit zero first_use_hold_seconds and max_holds (the proxy's built-in
+// defaults; composer's normFirstUseHold and normMaxHolds). Validation keeps a present value within the
+// runtime ceilings, so no cap is applied here.
+const (
+	restrictionHoldSecondsAtZero = int(types.HoldWindowEgress / time.Second)
+	restrictionMaxHoldsAtZero    = 16
+)
+
+// restrictionAuthoredWidens names each limit old authors that next drops or loosens, compared as written
+// rather than through restrictionEffective, where push confinement, a first-use denial and the default hold
+// limits are already in place and dropping one would compare equal while freeing a member whose own unit
+// allows more. A dropped limit always widens: no default stands in for an absent one. git_push_any_branch
+// is only ever false (validation refuses true), so false to absent widens; first_use_approval widens to a
+// lower rank; first_use_hold_seconds and max_holds widen to a larger value as the runtime reads it, where 0
+// is the built-in default. restrictionAtLeastAsStrict, its locked recheck and restrictionReview all read it.
+func restrictionAuthoredWidens(old, next types.RestrictionSpec) []string {
+	var out []string
+	if falseOnlyBound(old.GitPushAnyBranch) && !falseOnlyBound(next.GitPushAnyBranch) {
+		out = append(out, "git_push_any_branch")
+	}
+	if o, n := old.FirstUseApproval, next.FirstUseApproval; o != nil && (n == nil || restrictionFirstUseRank(*n) < restrictionFirstUseRank(*o)) {
+		out = append(out, "first_use_approval")
+	}
+	if authoredLimitLoosens(old.FirstUseHoldSeconds, next.FirstUseHoldSeconds, restrictionHoldSecondsAtZero) {
+		out = append(out, "first_use_hold_seconds")
+	}
+	if authoredLimitLoosens(old.MaxHolds, next.MaxHolds, restrictionMaxHoldsAtZero) {
+		out = append(out, "max_holds")
+	}
+	return out
+}
+
+// falseOnlyBound reports whether a false-only restriction bool is set, and so turns its permission off.
+func falseOnlyBound(p *bool) bool { return p != nil && !*p }
+
+// restrictionFirstUseRank ranks a first-use mode by strictness as the meet does (always_deny highest; an
+// empty or unknown mode reads as always_deny).
+func restrictionFirstUseRank(m types.FirstUseMode) int {
+	switch m.Normalize() {
+	case types.FirstUseAlwaysDeny:
+		return 3
+	case types.FirstUseDenyWithReview:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// authoredLimitLoosens reports whether an upper limit old authors is dropped by next or raised, each
+// present value read as the runtime does (zero, or less, is atZero).
+func authoredLimitLoosens(old, next *int, atZero int) bool {
+	if old == nil {
+		return false
+	}
+	if next == nil {
+		return true
+	}
+	at := func(x int) int {
+		if x <= 0 {
+			return atZero
+		}
+		return x
+	}
+	return at(*next) > at(*old)
+}
+
+// restrictionReview is restrictionAtLeastAsStrict's sibling for a replacement it holds: every reason
+// it is not at least as strict, collected rather than stopping at the first. It never decides; the
+// hold is restrictionAtLeastAsStrict's. A spec that does not decode is not_checked.
+func restrictionReview(old types.Restriction, next types.RestrictionWrite) *changeReview {
+	a, err := restrictionEffective(next.Spec, next.Limits)
+	if err != nil {
+		return notCheckedReview()
+	}
+	b, err := restrictionEffective(old.Spec, old.Limits)
+	if err != nil {
+		return notCheckedReview()
+	}
+	var widens []composer.Widening
+	var held []string
+	if old.Spec.AllowedDomains == nil && next.Spec.AllowedDomains != nil && b.Ceiling.AllowAllEgress {
+		// A first allowlist is seeded into the open reading only where open egress reaches it, so
+		// against an old that allows all egress it widens nothing; Leq, comparing the lists as
+		// written, would name every entry. It is held as first_allowlist below.
+		a.Ceiling.AllowedDomains = b.Ceiling.AllowedDomains
+	}
+	if !composer.Leq(a.Ceiling, b.Ceiling, a.Limits, b.Limits) {
+		widens = composer.LeqWidenings(a.Ceiling, b.Ceiling)
+		if len(widens) == 0 {
+			widens = append(widens, composer.Widening{Field: wideningLimits})
+		}
+	}
+	for _, f := range restrictionAuthoredWidens(old.Spec, next.Spec) {
+		widens = addWidening(widens, f, nil)
+	}
+	if !sameJSON(old.Contact, next.Contact) {
+		held = append(held, heldContact)
+	}
+	if old.Spec.AllowedDomains == nil && next.Spec.AllowedDomains != nil {
+		held = append(held, heldFirstAllowlist)
+	}
+	if ol := old.Spec.AllowedDomains; ol != nil && (next.Spec.AllowedDomains == nil || !composer.AllowlistWithin(*next.Spec.AllowedDomains, *ol)) {
+		var outside []string
+		if next.Spec.AllowedDomains != nil {
+			for _, e := range *next.Spec.AllowedDomains {
+				if !composer.AllowlistWithin([]string{e}, *ol) && !slices.Contains(outside, e) {
+					outside = append(outside, e)
+				}
+			}
+		}
+		widens = addWidening(widens, wideningAllowedDomains, outside)
+	}
+	if slices.ContainsFunc(old.Spec.WithheldGrants, func(g types.GrantSpec) bool { return !grantWithheldBy(g, next.Spec.WithheldGrants) }) {
+		widens = addWidening(widens, wideningWithheldGrants, nil)
+	}
+	if !vcsCapsAtLeastAsStrict(old.Spec, next.Spec) {
+		widens = addWidening(widens, wideningVCS, nil)
+	}
+	if !slices.Contains(next.Members, types.RestrictionMember{SubjectType: types.CapabilitySubjectAll}) &&
+		slices.ContainsFunc(old.Members, func(m types.RestrictionMember) bool { return !slices.Contains(next.Members, m) }) {
+		widens = addWidening(widens, wideningMembers, nil)
+	}
+	return reviewFrom(widens, held, true)
 }
 
 func (s *Server) handleCreateRestriction(w http.ResponseWriter, r *http.Request) {
@@ -275,7 +407,7 @@ func (s *Server) writeRestriction(w http.ResponseWriter, r *http.Request, id uui
 		return
 	}
 	if b := body.Limits.RequiredImageSigners; b != nil {
-		if msg := s.requiredImageSignersRefusal(r.Context(), "limits.required_image_signers", *b); msg != "" {
+		if msg := s.requiredImageSignersRefusal(r.Context(), nil, "limits.required_image_signers", *b); msg != "" {
 			writeErrorReason(w, http.StatusUnprocessableEntity, reasonRestrictionInvalid, msg)
 			return
 		}
@@ -336,12 +468,14 @@ func (s *Server) writeRestriction(w http.ResponseWriter, r *http.Request, id uui
 func (s *Server) holdRestrictionWrite(w http.ResponseWriter, r *http.Request, id uuid.UUID, create bool, cur types.Restriction, body types.RestrictionWrite) {
 	if create {
 		s.proposeGovernanceChange(w, r, govProposal{kind: govKindRestriction, op: "create", key: id.String(),
-			payload: restrictionChangePayload{ID: id, Write: &body}, after: body, changed: changedPaths(nil, body)})
+			payload: restrictionChangePayload{ID: id, Write: &body}, after: body, changed: changedPaths(nil, body),
+			review: restrictionHeldReview(true, cur, body)})
 		return
 	}
 	s.proposeGovernanceChange(w, r, govProposal{kind: govKindRestriction, op: "update", key: id.String(),
 		payload: restrictionChangePayload{ID: id, Write: &body},
-		before:  restrictionState(cur), after: body, changed: changedPaths(restrictionState(cur), body), baseState: restrictionState(cur)})
+		before:  restrictionState(cur), after: body, changed: changedPaths(restrictionState(cur), body), baseState: restrictionState(cur),
+		review: restrictionHeldReview(false, cur, body)})
 }
 
 // putRestrictionQ is a direct restriction write on q, under the target lock a held change's approval
@@ -424,7 +558,7 @@ type restrictionChangePayload struct {
 // applyRestrictionChange applies a held restriction create, update or delete inside the decision
 // transaction: the target lock, the restriction as it now stands compared with what the proposal
 // reviewed (a create finds none under its id), then the write on q.
-func applyRestrictionChange(_ *Server, r *http.Request, q store.Querier, ch types.GovernanceChange) (govApplied, error) {
+func applyRestrictionChange(s *Server, r *http.Request, q store.Querier, ch types.GovernanceChange) (govApplied, error) {
 	ctx := r.Context()
 	var p restrictionChangePayload
 	if err := decodeHeldPayload(ch.Payload, &p); err != nil {
@@ -462,6 +596,11 @@ func applyRestrictionChange(_ *Server, r *http.Request, q store.Querier, ch type
 	held := *p.Write
 	if err := validateRestriction(&held); err != nil {
 		return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonRestrictionInvalid, "%s", err.Error())
+	}
+	if b := held.Limits.RequiredImageSigners; b != nil {
+		if msg := s.requiredImageSignersRefusal(ctx, q, "limits.required_image_signers", *b); msg != "" {
+			return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonRestrictionInvalid, "%s", msg)
+		}
 	}
 	saved, err := store.PutRestrictionQ(ctx, q, types.Restriction{ID: p.ID, Name: held.Name, Spec: held.Spec, Limits: held.Limits,
 		Contact: held.Contact, Members: held.Members}, ch.ProposedBy)

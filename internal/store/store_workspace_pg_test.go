@@ -52,7 +52,7 @@ func TestPG_WorkspaceCRUD_CompositionRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create workspace: %v", err)
 		}
-		t.Cleanup(func() { _ = pg.DeleteWorkspace(context.Background(), created.ID) })
+		t.Cleanup(func() { _, _ = pg.DeleteWorkspace(context.Background(), created.ID, acceptAnyWorkspace) })
 
 		got, err := pg.GetWorkspace(ctx, created.ID)
 		if err != nil {
@@ -101,7 +101,7 @@ func TestPG_WorkspaceCRUD_CompositionRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create workspace: %v", err)
 		}
-		t.Cleanup(func() { _ = pg.DeleteWorkspace(context.Background(), created.ID) })
+		t.Cleanup(func() { _, _ = pg.DeleteWorkspace(context.Background(), created.ID, acceptAnyWorkspace) })
 
 		got, err := pg.GetWorkspace(ctx, created.ID)
 		if err != nil {
@@ -168,7 +168,7 @@ func TestPG_SetWorkspaceRequirements_AntiClobber(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
-	t.Cleanup(func() { _ = pg.DeleteWorkspace(context.Background(), created.ID) })
+	t.Cleanup(func() { _, _ = pg.DeleteWorkspace(context.Background(), created.ID, acceptAnyWorkspace) })
 
 	// A different scoped writer sets approved_egress first.
 	if _, err := pg.SetWorkspaceApprovedEgress(ctx, created.ID, []string{"api.github.com"}); err != nil {

@@ -6,6 +6,8 @@ package sinks
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -35,6 +37,8 @@ type otlpLogRecord struct {
 	// omitted otherwise, and for a row with no run.
 	TraceID string `json:"traceId,omitempty"`
 	SpanID  string `json:"spanId,omitempty"`
+	// Flags is w3cSampled on a record that carries its span's ids, and absent otherwise.
+	Flags uint32 `json:"flags,omitempty"`
 }
 
 type otlpScopeLogs struct {
@@ -89,9 +93,29 @@ func correlationID(data json.RawMessage) string {
 	return d.CorrelationID
 }
 
+// runnerLabelAttrs are data.runner_labels as wardyn.runner_label.<key> attributes, sorted by key: the
+// operator labels of the run's runner, which run.create and run.queue.start record. A row without them, or
+// one past types.MaxRunnerLabels or outside label syntax, adds none.
+func runnerLabelAttrs(data json.RawMessage) []otlpAttr {
+	if !bytes.Contains(data, []byte(`"runner_labels"`)) {
+		return nil
+	}
+	var d struct {
+		RunnerLabels map[string]string `json:"runner_labels"`
+	}
+	if json.Unmarshal(data, &d) != nil || types.ValidateRunnerLabels(d.RunnerLabels) != nil {
+		return nil
+	}
+	out := make([]otlpAttr, 0, len(d.RunnerLabels))
+	for _, k := range slices.Sorted(maps.Keys(d.RunnerLabels)) {
+		out = append(out, otlpAttr{"wardyn.runner_label." + k, otlpValue{d.RunnerLabels[k]}})
+	}
+	return out
+}
+
 // logRecord turns one audit row into a LogRecord. It exports the row's
 // identity fields and outcome and nothing from the per-action data except the
-// correlation id: the webhook sink's full payload is the ceiling, not the aim.
+// correlation id and the runner's operator labels: the webhook sink's full payload is the ceiling, not the aim.
 // withTraceIDs adds the trace and span ids the row's span carries.
 func logRecord(ev types.AuditEvent, withTraceIDs bool) otlpLogRecord {
 	sev, sevText := severityForOutcome(ev.Outcome)
@@ -108,6 +132,7 @@ func logRecord(ev types.AuditEvent, withTraceIDs bool) otlpLogRecord {
 	if id := correlationID(ev.Data); id != "" {
 		attrs = append(attrs, otlpAttr{"wardyn.correlation_id", otlpValue{id}})
 	}
+	attrs = append(attrs, runnerLabelAttrs(ev.Data)...)
 	rec := otlpLogRecord{
 		TimeUnixNano:         ts,
 		ObservedTimeUnixNano: ts,
@@ -119,31 +144,21 @@ func logRecord(ev types.AuditEvent, withTraceIDs bool) otlpLogRecord {
 	if withTraceIDs {
 		if ids, ok := idsFor(ev); ok {
 			rec.TraceID, rec.SpanID = ids.trace, ids.span
+			rec.Flags = w3cSampled
 		}
 	}
 	return rec
 }
 
-// resourceAttrs is the resource both requests carry: service.name=wardynd, plus
-// service.instance.id when WARDYN_AUDIT_SOURCE is set, as the other sinks stamp it.
-func resourceAttrs() []otlpAttr {
-	attrs := []otlpAttr{{"service.name", otlpValue{"wardynd"}}}
-	if Source != "" {
-		attrs = append(attrs, otlpAttr{"service.instance.id", otlpValue{Source}})
-	}
-	return attrs
-}
-
 // encodeOTLPLogs serialises batch as one ExportLogsServiceRequest: a single
-// resource (service.name=wardynd, plus service.instance.id when
-// WARDYN_AUDIT_SOURCE is set, as the other sinks stamp it) and one scope.
-func encodeOTLPLogs(batch []types.AuditEvent, withTraceIDs bool) ([]byte, error) {
+// resource (OTLPConfig.resource) and one scope.
+func encodeOTLPLogs(batch []types.AuditEvent, withTraceIDs bool, resource []otlpAttr) ([]byte, error) {
 	records := make([]otlpLogRecord, len(batch))
 	for i := range batch {
 		records[i] = logRecord(batch[i], withTraceIDs)
 	}
 	var rl otlpResourceLogs
-	rl.Resource.Attributes = resourceAttrs()
+	rl.Resource.Attributes = resource
 	var scope otlpScopeLogs
 	scope.Scope.Name = "wardynd"
 	scope.LogRecords = records

@@ -390,7 +390,7 @@ func (s ackedSink) Deliver(ctx context.Context, rows []types.FederatedAuditEvent
 	if len(rows) == 0 {
 		return 0, nil
 	}
-	body, err := encodeAckedBatch(rows)
+	body, err := encodeAckedBatch(rows, s.a.cfg.redactor)
 	if err != nil {
 		return 0, err
 	}
@@ -403,14 +403,17 @@ func (s ackedSink) Deliver(ctx context.Context, rows []types.FederatedAuditEvent
 
 // encodeAckedBatch is the acknowledged wire format: one JSON line per row,
 // the federated event as a collector deduplicates on it (id, seq, row_hash)
-// plus the Source stamp when one is configured.
-func encodeAckedBatch(rows []types.FederatedAuditEvent) ([]byte, error) {
+// plus the Source stamp when one is configured. r redacts each row's own copy: seq sits outside the
+// AuditEvent and stays as read, and the stamp is added after, so neither can be redacted.
+func encodeAckedBatch(rows []types.FederatedAuditEvent, r *redactor) ([]byte, error) {
 	var buf bytes.Buffer
 	for i := range rows {
+		row := rows[i]
+		row.AuditEvent, _ = r.apply(row.AuditEvent)
 		b, err := json.Marshal(struct {
 			types.FederatedAuditEvent
 			Source string `json:"source,omitempty"`
-		}{rows[i], Source})
+		}{row, Source})
 		if err != nil {
 			return nil, fmt.Errorf("encode audit event at %d: %w", i, err)
 		}

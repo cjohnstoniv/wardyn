@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -196,8 +197,16 @@ func TestAuditRetention_DropAndItsRefusals(t *testing.T) {
 	t.Run("an internal failure", func(t *testing.T) {
 		srv, _ := retentionServer(t, &retentionFake{dropErr: errors.New("password=hunter2")})
 		w := doSSO(t, srv, http.MethodPost, "/api/v1/audit/retention/drop", sec, body)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "audit_retention_drop_failed") || strings.Contains(w.Body.String(), "hunter2") {
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "audit_retention_drop_failed") || strings.Contains(w.Body.String(), "hunter2") || !strings.Contains(w.Body.String(), "answer was lost") {
 			t.Errorf("%d %s, want a 500 audit_retention_drop_failed that leaks nothing", w.Code, w.Body.String())
+		}
+	})
+	t.Run("a lost commit answer is not retried", func(t *testing.T) {
+		fake := &retentionFake{dropErr: fmt.Errorf("store: commit audit-writing call: %w", errors.New("connection reset by peer"))}
+		srv, _ := retentionServer(t, fake)
+		w := doSSO(t, srv, http.MethodPost, "/api/v1/audit/retention/drop", sec, body)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "answer was lost") || fake.drops != 1 {
+			t.Errorf("%d %s after %d drop call(s), want one call and the 500 that says the outcome is unknown", w.Code, w.Body.String(), fake.drops)
 		}
 	})
 	t.Run("a malformed body", func(t *testing.T) {
@@ -303,7 +312,7 @@ func TestDropAuditPartition_RefusesTheSweeperName(t *testing.T) {
 	})
 }
 
-// /setup/status warns when the partition runway is short, and says nothing while it is healthy.
+// /setup/status warns when the partition runway is short or cannot be read, and says nothing while it is healthy.
 func TestAuditPartitionChecks(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -314,7 +323,7 @@ func TestAuditPartitionChecks(t *testing.T) {
 		{"exactly three months", &retentionFake{ahead: minPartitionsAhead}, false},
 		{"two months", &retentionFake{ahead: minPartitionsAhead - 1}, true},
 		{"none", &retentionFake{ahead: 0}, true},
-		{"unreadable", &retentionFake{aheadErr: errors.New("down")}, false},
+		{"unreadable", &retentionFake{aheadErr: errors.New("down")}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, _ := retentionServer(t, c.fake)
@@ -324,6 +333,9 @@ func TestAuditPartitionChecks(t *testing.T) {
 			}
 			if c.wantRow && (rows[0].ID != "audit_partitions" || rows[0].Status != "warn" || rows[0].Blocking) {
 				t.Errorf("row = %+v, want a non-blocking audit_partitions warning", rows[0])
+			}
+			if c.name == "unreadable" && !strings.Contains(rows[0].Detail, "could not be checked") {
+				t.Errorf("detail = %q, want it to say the runway could not be checked", rows[0].Detail)
 			}
 		})
 	}

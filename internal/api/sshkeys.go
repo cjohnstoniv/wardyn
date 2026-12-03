@@ -12,6 +12,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -65,6 +66,7 @@ func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
 // sentence (ui/src/app/lib/permissions-copy.ts DENIED.SSH_KEY_FEATURE), byte
 // for byte.
 const sshKeyFeatureRefusal = "SSH keys aren't available to you. Ask your admin."
+const sshTicketFeatureRefusal = "SSH tickets aren't available to you. Ask your admin."
 
 // handleAddSSHKey is POST /api/v1/me/ssh-keys: register a public key against
 // the caller's own principal. This endpoint is the gateway's ENTIRE trust
@@ -144,8 +146,10 @@ func (s *Server) handleAddSSHKey(w http.ResponseWriter, r *http.Request) {
 	// 0070): the mode's clamp already makes isOperator false, and the cap keeps
 	// it that way. OnLogin re-stamps every key from the human's REAL role, so
 	// without the cap this key would come back admin at the next sign-in and
-	// outlive the view that made it.
-	capped := oidc.MemberModeFromContext(r.Context())
+	// outlive the view that made it. A key registered with a CLI sign-in's access token is capped too: that token
+	// publishes the user role whatever the person's role (apitokens.go), so without the cap the person's next
+	// sign-in would raise the key past the credential that made it.
+	capped := oidc.MemberModeFromContext(r.Context()) || credentialCapsRole(r.Context())
 	role := oidc.RoleUser
 	if s.isOperator(r.Context()) && !capped {
 		role = oidc.RoleAdmin
@@ -209,6 +213,14 @@ func (s *Server) handleAddSSHKey(w http.ResponseWriter, r *http.Request) {
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principal,
 		"ssh_key.add", added.Fingerprint, "success", mustJSON(datum)))
 	writeJSON(w, http.StatusCreated, added)
+}
+
+// credentialCapsRole reports whether the request's credential holds its caller below their own role for good: a
+// CLI sign-in's access token, which publishes the user role whatever the person's role. A key it registers is
+// capped, as one registered in the user view is.
+func credentialCapsRole(ctx context.Context) bool {
+	kind, _ := ctx.Value(apiTokenKindCtxKey{}).(string)
+	return kind == types.APITokenKindCLIAccess
 }
 
 // handleDeleteSSHKey is DELETE /api/v1/me/ssh-keys/{fingerprint}: remove one

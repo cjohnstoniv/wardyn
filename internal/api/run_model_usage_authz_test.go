@@ -23,12 +23,17 @@ type usageStore struct {
 	*authzStore
 	rows    map[uuid.UUID][]egress.ModelUsage // by run id, in arrival order
 	tunnels int64
-	asked   []uuid.UUID // the run ids RunModelUsage was asked for
+	asked   []uuid.UUID          // the run ids RunModelUsage was asked for
+	paths   map[uuid.UUID]string // the request path InsertModelUsage was given, by call id
 }
 
-func (s *usageStore) InsertModelUsage(_ context.Context, runID uuid.UUID, u egress.ModelUsage, _ time.Time, _ string) (bool, error) {
+func (s *usageStore) InsertModelUsage(_ context.Context, runID uuid.UUID, u egress.ModelUsage, requestPath string, _ time.Time, _ string) (bool, error) {
 	s.authzStore.mu.Lock()
 	defer s.authzStore.mu.Unlock()
+	if s.paths == nil {
+		s.paths = map[uuid.UUID]string{}
+	}
+	s.paths[u.CallID] = requestPath
 	for _, r := range s.rows {
 		for _, old := range r {
 			if old.CallID == u.CallID {
@@ -109,7 +114,7 @@ func seedUsageRunIn(us *usageStore, createdBy, provider string, state types.RunS
 func TestRunModelUsage_OwnerReadsForeignMemberGets404(t *testing.T) {
 	srv, us, _ := newUsageHarness(t)
 	id := seedUsageRun(us, "owner-sub", "")
-	if _, err := us.InsertModelUsage(context.Background(), id, egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: "api.anthropic.com", Model: "claude-x", Input: 10, Output: 5, State: "counted"}, time.Now(), ""); err != nil {
+	if _, err := us.InsertModelUsage(context.Background(), id, egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: "api.anthropic.com", Model: "model-x", Input: 10, Output: 5, State: "counted"}, "", time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v1/runs/" + id.String() + "/model-usage"

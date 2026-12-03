@@ -36,6 +36,12 @@ type Boundary struct {
 	UpdatedAt *time.Time         `json:"updated_at,omitempty"`
 	// LockedKnobs are the knobs no unit may change, a narrowing included (docs/operations/unit-admins.md).
 	LockedKnobs []string `json:"locked_knobs,omitempty"`
+	// DomainReasons is the written reason for each wildcard or shared-host entry of spec.allowed_domains, keyed by
+	// the entry as stored there (internal/egressreason).
+	DomainReasons map[string]string `json:"domain_reasons,omitempty"`
+	// ListStamps names the list source and revision each bound knob holds. It is read from the row and set only by
+	// the store's stamp writes, never by a boundary write, so it is not part of the JSON.
+	ListStamps ListStamps `json:"-"`
 	// SaveHeldForApproval is set on the read: this caller's save would be held for a second human, not applied
 	// (WARDYN_GOVERNANCE_SECOND_HUMAN on, the caller is not the admin token and the server is not in local mode,
 	// which refuses the write instead), so the editor words its submit as a request. Never stored.
@@ -59,6 +65,8 @@ type BoundarySpec struct {
 	// DataOut is the least strict rule for content leaving any run (allowed, review or blocked): a run's own
 	// is at least this strict (docs/POLICIES.md#data_out).
 	DataOut *TransferRule `json:"data_out,omitempty"`
+	// LocalFolders are walls every run's folders from a person's computer keep; a run's own only add to them.
+	LocalFolders *LocalFolderRules `json:"local_folders,omitempty"`
 	// AzureDevOpsCapabilities caps every run's Azure DevOps capabilities in hard_limits: a capability it
 	// does not list is refused at dispatch, at each request, at each approval and at each credential
 	// resolve, whatever a provider row allows. pr reads as its parts. nil is no cap; an empty list is
@@ -87,6 +95,9 @@ type BoundaryWrite struct {
 	// LockedKnobs replaces the boundary's locks when present; absent keeps them, so a client that does
 	// not know the field never unlocks a knob.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// DomainReasons replaces the reasons of spec.allowed_domains when present ({} clears them); absent keeps the
+	// stored ones. The write's reason check is the only place an absent map is filled.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
 }
 
 // Overlay is the boundary as a composed-profile overlay over an effective policy. Eligible grants
@@ -97,7 +108,7 @@ func (b BoundarySpec) Overlay() CeilingOverlay {
 	out := CeilingOverlay{
 		AllowedDomains: b.AllowedDomains, DeniedDomains: b.DeniedDomains,
 		AllowAllEgress: b.AllowAllEgress, MinConfinementClass: b.MinConfinementClass,
-		Desktop: b.Desktop, DataOut: b.DataOut,
+		Desktop: b.Desktop, DataOut: b.DataOut, LocalFolders: b.LocalFolders,
 	}
 	if b.AllowedDomains != nil && b.AllowAllEgress == nil {
 		off := false

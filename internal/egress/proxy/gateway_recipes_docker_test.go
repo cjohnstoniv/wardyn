@@ -9,6 +9,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +30,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/contentscan"
-	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -245,6 +247,12 @@ type recipeFront struct {
 
 func recipeStartFront(t *testing.T, gatewayAddr string) *recipeFront {
 	t.Helper()
+	return recipeStartFrontWith(t, gatewayAddr, nil)
+}
+
+// recipeStartFrontWith is recipeStartFront presenting cert, so a client can tell this front from any other.
+func recipeStartFrontWith(t *testing.T, gatewayAddr string, cert *tls.Certificate) *recipeFront {
+	t.Helper()
 	f := &recipeFront{}
 	rp := &httputil.ReverseProxy{
 		FlushInterval: -1,
@@ -255,7 +263,13 @@ func recipeStartFront(t *testing.T, gatewayAddr string) *recipeFront {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", gatewayAddr, gatewayAddr
 		},
 	}
-	f.srv = httptest.NewTLSServer(rp)
+	if cert == nil {
+		f.srv = httptest.NewTLSServer(rp)
+	} else {
+		f.srv = httptest.NewUnstartedServer(rp)
+		f.srv.TLS = &tls.Config{Certificates: []tls.Certificate{*cert}}
+		f.srv.StartTLS()
+	}
 	t.Cleanup(f.srv.Close)
 	return f
 }
@@ -291,7 +305,7 @@ func recipeProxy(t *testing.T, f *recipeFront, credential string, extra map[stri
 	p := newProxy(Options{
 		RunID:           uuid.New(),
 		Policy:          CompilePolicy(types.RunPolicySpec{}),
-		Sink:            &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)},
+		Sink:            &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
 		Resolver:        fakeResolver{m: map[string][]net.IP{recipeGatewayHost: ips("10.40.1.5")}},
 		Dial:            redirectDial(f.addr()),
 		Injector:        inj,
@@ -374,6 +388,59 @@ func recipeRefusesFallbacks(t *testing.T, p *Proxy, f *recipeFront, stub recipeS
 	}
 }
 
+// recipeConnectCall is a sandbox's call through the proxy: a real CONNECT to host:port at the proxy's address,
+// a TLS handshake with cfg inside the tunnel, and one POST of the Messages body with the sandbox's headers. It
+// returns the response status.
+func recipeConnectCall(t *testing.T, proxyURL, host, port string, cfg *tls.Config) int {
+	t.Helper()
+	authority := net.JoinHostPort(host, port)
+	conn, err := net.Dial("tcp", strings.TrimPrefix(proxyURL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := io.WriteString(conn, "CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatalf("read the CONNECT answer for %s: %v", authority, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT %s: status %d, want 200", authority, resp.StatusCode)
+	}
+	tlsConn := tls.Client(&recipeBuffered{Conn: conn, r: br}, cfg)
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatalf("TLS handshake inside the tunnel to %s: %v", authority, err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://"+authority+"/v1/messages", strings.NewReader(recipeMessagesBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = recipeSandboxHeaders()
+	req.Close = true
+	if err := req.Write(tlsConn); err != nil {
+		t.Fatal(err)
+	}
+	out, err := http.ReadResponse(bufio.NewReader(tlsConn), req)
+	if err != nil {
+		t.Fatalf("read the answer from %s: %v", authority, err)
+	}
+	defer out.Body.Close()
+	_, _ = io.Copy(io.Discard, out.Body)
+	return out.StatusCode
+}
+
+// recipeBuffered reads through r, so bytes the CONNECT answer's reader already took are not lost.
+type recipeBuffered struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *recipeBuffered) Read(p []byte) (int, error) { return b.r.Read(p) }
+
 // TestGatewayRecipes_Live is the six claims the gateway recipes make, against the real gateways.
 func TestGatewayRecipes_Live(t *testing.T) {
 	recipeRequire(t)
@@ -448,6 +515,187 @@ func TestGatewayRecipes_Live(t *testing.T) {
 
 		// 4: a fallbacks list is refused.
 		recipeRefusesFallbacks(t, p, front, stub)
+
+		// A gateway that serves deployments by id on its own route, here the stub, whose catch-all records and
+		// refuses what it is sent. The provider maps dep-1 to a listed model and declares the route.
+		address := "https://" + recipeGatewayHost + "/v1"
+		deploymentProxy := func(t *testing.T) *Proxy {
+			dep, _ := recipeProxy(t, recipeStartFront(t, "127.0.0.1:"+stub.port), recipeLiteLLMKey, nil)
+			dep.providerModels = compileProviderModels(map[string][]string{address: {"claude-sonnet-5", "gpt-5"}})
+			dep.providerDeployments = compileProviderDeployments(map[string]ProviderDeploymentsConfig{address: {
+				Map:    map[string]string{"dep-1": "claude-sonnet-5"},
+				Routes: []DeploymentRouteConfig{{Path: "/v1/deployments/{id}/infer", Shape: "anthropic_messages"}},
+			}})
+			dep.providerNames = compileProviderNames(map[string]string{address: "Corp gateway"})
+			return dep
+		}
+		t.Run("deployment-route", func(t *testing.T) {
+			dep := deploymentProxy(t)
+			before := len(stub.seen(t).Requests)
+			recipeSend(t, dep, llmAnthropicPrefix+"deployments/dep-1/infer", `{"input":"hello"}`)
+			seen := stub.seen(t).Requests
+			if len(seen) != before+1 || seen[before].Path != "/v1/deployments/dep-1/infer" {
+				t.Fatalf("the stub saw %d requests after %d, want the deployment route as the new one", len(seen), before)
+			}
+			if got := seen[before].Headers["authorization"]; len(got) != 1 || got[0] != "Bearer "+recipeLiteLLMKey {
+				t.Errorf("the stub received an Authorization that is not the brokered credential")
+			}
+			rec := recipeSend(t, dep, llmAnthropicPrefix+"deployments/dep-9/infer", `{"input":"hello"}`)
+			if rec.Code != http.StatusForbidden || len(stub.seen(t).Requests) != before+1 {
+				t.Fatalf("an unmapped id: status %d, stub saw %d requests, want a 403 that never reached it", rec.Code, len(stub.seen(t).Requests))
+			}
+		})
+		t.Run("refusal-names-provider", func(t *testing.T) {
+			body := `{"model":"claude-sonnet-5","max_tokens":16,"fallbacks":["gpt-5"],"messages":[{"role":"user","content":"hello"}]}`
+			rec := recipeSend(t, deploymentProxy(t), llmAnthropicPrefix+"messages", body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("a fallbacks body got status %d, want 403: %s", rec.Code, rec.Body)
+			}
+			if !strings.Contains(rec.Body.String(), `model provider \"Corp gateway\"`) {
+				t.Errorf("the refusal does not name the provider: %s", rec.Body)
+			}
+			if got := rec.Header().Get(egressHeaderProvider); got != `name="Corp%20gateway"` {
+				t.Errorf("%s = %q, want the provider's name", egressHeaderProvider, got)
+			}
+		})
+		// The narrower in-process check: serveMITMRequest is called directly, and both ports reach one listener.
+		t.Run("alias-host-in-process", func(t *testing.T) {
+			front := recipeStartFront(t, "127.0.0.1:"+stub.port)
+			p, _ := aliasProxyWith(t, aliasRule(), nil, nil, func(o *Options) { o.Dial = redirectDial(front.addr()) })
+			lastSeen := func(t *testing.T, before int) map[string][]string {
+				t.Helper()
+				seen := stub.seen(t).Requests
+				if len(seen) != before+1 {
+					t.Fatalf("the stub saw %d requests after %d, want the alias call as the new one", len(seen), before)
+				}
+				return seen[before].Headers
+			}
+			for _, c := range []struct {
+				port int
+				want string
+			}{{443, "Bearer person-token"}, {8443, ""}} {
+				before := len(stub.seen(t).Requests)
+				sendTerminated(p, ahAlias, c.port, "/v1/messages", recipeMessagesBody, recipeSandboxHeaders())
+				h := lastSeen(t, before)
+				if got := h["authorization"]; c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || got[0] != c.want) {
+					t.Errorf("%s:%d: the stub received authorization %q, want %q", ahAlias, c.port, got, c.want)
+				}
+				for k, vs := range h {
+					if strings.HasPrefix(k, "x-portkey-") {
+						t.Errorf("%s:%d: the stub received the sandbox's %s: %q", ahAlias, c.port, k, vs)
+					}
+					for _, v := range vs {
+						if strings.Contains(v, recipeSandboxMark) || strings.Contains(v, "evil.test") {
+							t.Errorf("%s:%d: the stub received a sandbox value in %s", ahAlias, c.port, k)
+						}
+					}
+				}
+			}
+		})
+		// A second name of the gateway, through the proxy's ordinary entry point: a real CONNECT to the name on the
+		// provider's own port is terminated, and the call reaches that port's stub with the credential, without
+		// the sandbox's x-portkey-* headers. A real CONNECT to the same name on another port is an opaque tunnel
+		// to that port's own stub, where the sandbox's own Authorization arrives and no credential is added. Each
+		// port has its own stub behind its own TLS front, so the two are told apart by their /_seen, and the
+		// dialler serves only the two resolved addresses a run could ask for, so a wrong name, address or port
+		// is a failed dial.
+		t.Run("alias-host", func(t *testing.T) {
+			const aliasIP, gatewayIP = "93.184.216.11", "93.184.216.10"
+			other := recipeStartStub(t)
+			otherCert := selfSignedCert(t) // the other port's front's own certificate, unlike any other peer's
+			byDest := map[string]string{
+				net.JoinHostPort(aliasIP, "443"):  recipeStartFront(t, "127.0.0.1:"+stub.port).addr(),
+				net.JoinHostPort(aliasIP, "8443"): recipeStartFrontWith(t, "127.0.0.1:"+other.port, &otherCert).addr(),
+			}
+			var dialMu sync.Mutex
+			var dialed []string
+			certPEM, keyPEM := genTestCA(t)
+			ca, err := newCertAuthority(certPEM, keyPEM)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, _ := aliasProxyWith(t, aliasRule(), nil, nil, func(o *Options) {
+				o.CA, o.MITMLLM = ca, true
+				// Dispatch lists each alias on base_url's port as a terminated host (addAliasHosts); the other port is not.
+				o.MITMHosts = append(o.MITMHosts, net.JoinHostPort(ahAlias, "443"))
+				o.Resolver = fakeResolver{m: map[string][]net.IP{ahGW: ips(gatewayIP), ahAlias: ips(aliasIP)}}
+				o.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dialMu.Lock()
+					dialed = append(dialed, addr)
+					dialMu.Unlock()
+					to, ok := byDest[addr]
+					if !ok {
+						return nil, fmt.Errorf("no stub is served at %s", addr)
+					}
+					return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, to)
+				}
+			})
+			srv := httptest.NewServer(p)
+			t.Cleanup(srv.Close)
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(certPEM) {
+				t.Fatal("the proxy's CA did not load")
+			}
+			// The terminated port must chain to the proxy's CA. The opaque one must present exactly the other front's
+			// own certificate: a proxy that terminated it and passed the request on would present its own leaf.
+			terminated := &tls.Config{ServerName: ahAlias, RootCAs: pool}
+			opaque := &tls.Config{ServerName: ahAlias, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
+				if len(cs.PeerCertificates) == 0 || !bytes.Equal(cs.PeerCertificates[0].Raw, otherCert.Certificate[0]) {
+					subject := "no certificate"
+					if len(cs.PeerCertificates) > 0 {
+						subject = cs.PeerCertificates[0].Subject.String() + " from " + cs.PeerCertificates[0].Issuer.String()
+					}
+					return fmt.Errorf("the peer presented %s, not the other port's front's own certificate: the tunnel is not opaque", subject)
+				}
+				return nil
+			}}
+
+			beforeMain, beforeOther := len(stub.seen(t).Requests), len(other.seen(t).Requests)
+			status := recipeConnectCall(t, srv.URL, ahAlias, "443", terminated)
+			if status != http.StatusOK {
+				t.Errorf("%s:443 through the proxy: status %d, want 200 from the stub", ahAlias, status)
+			}
+			seen := stub.seen(t).Requests
+			if len(seen) != beforeMain+1 || len(other.seen(t).Requests) != beforeOther {
+				t.Fatalf("%s:443: the provider's port's stub saw %d requests after %d and the other port's stub %d after %d, want one on the first only",
+					ahAlias, len(seen), beforeMain, len(other.seen(t).Requests), beforeOther)
+			}
+			h := seen[beforeMain].Headers
+			if got := h["authorization"]; len(got) != 1 || got[0] != "Bearer person-token" {
+				t.Errorf("%s:443: the stub received authorization %q, want the brokered credential", ahAlias, got)
+			}
+			for k, vs := range h {
+				if strings.HasPrefix(k, "x-portkey-") {
+					t.Errorf("%s:443: the stub received the sandbox's %s: %q", ahAlias, k, vs)
+				}
+				for _, v := range vs {
+					if strings.Contains(v, recipeSandboxMark) || strings.Contains(v, "evil.test") {
+						t.Errorf("%s:443: the stub received a sandbox value in %s", ahAlias, k)
+					}
+				}
+			}
+
+			beforeMain, beforeOther = len(stub.seen(t).Requests), len(other.seen(t).Requests)
+			status = recipeConnectCall(t, srv.URL, ahAlias, "8443", opaque)
+			if status != http.StatusOK {
+				t.Errorf("%s:8443 through the proxy: status %d, want 200 from the other port's stub", ahAlias, status)
+			}
+			seen = other.seen(t).Requests
+			if len(seen) != beforeOther+1 || len(stub.seen(t).Requests) != beforeMain {
+				t.Fatalf("%s:8443: the other port's stub saw %d requests after %d and the first stub %d after %d, want one on the other only",
+					ahAlias, len(seen), beforeOther, len(stub.seen(t).Requests), beforeMain)
+			}
+			if got := seen[beforeOther].Headers["authorization"]; len(got) != 1 || got[0] != "Bearer "+recipeSandboxMark {
+				t.Errorf("%s:8443: the stub received authorization %q, want the sandbox's own and no credential", ahAlias, got)
+			}
+			dialMu.Lock()
+			defer dialMu.Unlock()
+			for dest := range byDest {
+				if !slices.Contains(dialed, dest) {
+					t.Errorf("the proxy dialled %q, want it to have reached %s", dialed, dest)
+				}
+			}
+		})
 	})
 
 	t.Run("portkey", func(t *testing.T) {

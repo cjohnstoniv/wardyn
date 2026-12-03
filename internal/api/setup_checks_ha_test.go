@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -92,35 +93,46 @@ func TestSetupStatus_NoHARowsWithoutHA(t *testing.T) {
 	}
 }
 
-// registered_runners_ha is a warn row while WARDYN_HA and runners are both on,
-// carries no Fix, and is absent otherwise (including when the switch cannot be read).
-// The WARDYN_HA gate is haChecks' caller; TestSetupStatus_NoHARowsWithoutHA covers it.
+// registered_runners_ha is a row while WARDYN_HA and runners are both on, carries no Fix, and is absent otherwise
+// (including when the switch cannot be read): an info row when this replica has a peer address and the internal CA
+// the peer door needs, a warn row when it lacks either. The WARDYN_HA gate is haChecks' caller; TestSetupStatus_NoHARowsWithoutHA covers it.
 func TestSetupStatus_RegisteredRunnersHARow(t *testing.T) {
-	want := SetupCheck{ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "warn",
-		Detail: "Runners connect to one server replica. A launch, terminal or revive that another replica serves finds the runner offline. Keep one replica while you use runners."}
+	warn := SetupCheck{ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "warn",
+		Detail: "A runner holds its connection to one server replica, and the others cannot reach this replica for it: that needs an address (`WARDYN_PEER_URL`) and the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`). A launch, terminal or revive that another replica serves finds the runner offline. Set both, or keep one replica while you use runners."}
+	info := SetupCheck{ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "info",
+		Detail: "A runner holds its connection to one server replica, and the others pass a launch, terminal or revive for it to that replica. The replicas' clocks must agree to within 10 seconds."}
 	for _, tc := range []struct {
 		name    string
 		runners *types.RunnerSettings
 		getErr  error
-		present bool
+		peer    *remote.PeerConfig
+		caPEM   string
+		want    *SetupCheck
 	}{
-		{"runners on", &types.RunnerSettings{Enabled: true}, nil, true},
-		{"runners off", &types.RunnerSettings{}, nil, false},
-		{"runners unset", nil, nil, false},
-		{"switch unreadable", &types.RunnerSettings{Enabled: true}, errors.New("config failed"), false},
+		{"runners on, no peer address", &types.RunnerSettings{Enabled: true}, nil, nil, "ca", &warn},
+		{"runners on, peer address", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{}, "ca", &info},
+		{"runners on, peer address, no internal CA", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{}, "", &warn},
+		{"runners on, no peer address, no internal CA", &types.RunnerSettings{Enabled: true}, nil, nil, "", &warn},
+		{"runners off", &types.RunnerSettings{}, nil, &remote.PeerConfig{}, "ca", nil},
+		{"runners unset", nil, nil, nil, "", nil},
+		{"switch unreadable", &types.RunnerSettings{Enabled: true}, errors.New("config failed"), &remote.PeerConfig{}, "ca", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeSiteConfigStore{cfg: types.SiteConfig{Runners: tc.runners}, getErr: tc.getErr}
 			srv, _ := newSiteConfigHarness(t, fake)
 			srv.cfg.MaskSync = fakeMaskSync{}
+			srv.cfg.RunnerPeer, srv.cfg.ControlPlaneCAPEM = tc.peer, tc.caPEM
 			var got *SetupCheck
 			for _, c := range srv.haChecks(context.Background()) {
-				if c.ID == want.ID {
+				if c.ID == "registered_runners_ha" {
 					got = &c
 				}
 			}
-			if (got != nil) != tc.present || (got != nil && *got != want) {
-				t.Errorf("row = %+v, want present=%v %+v", got, tc.present, want)
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Errorf("row = %+v, want %+v", got, tc.want)
+			}
+			if got != nil && (got.Fix != "" || got.Blocking) {
+				t.Errorf("row has a fix or blocks: %+v", got)
 			}
 		})
 	}

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -79,5 +81,47 @@ func TestDispatch_SensorBypassRecordedByClass(t *testing.T) {
 				t.Errorf("data = %+v, want reason %q for run %s", data, tc.want, run.ID)
 			}
 		})
+	}
+}
+
+// A VM's own kernel is outside the host sensor's sight whatever class it asked for, so the machine kind decides the
+// reason first, and a container run keeps the class reasons.
+func TestSensorBypassReason_MachineKindFirst(t *testing.T) {
+	for name, tc := range map[string]struct {
+		run  types.AgentRun
+		k8s  bool
+		want string
+	}{
+		"linux vm cc1":          {types.AgentRun{MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC1}, false, "linux-vm-host-ebpf-blind"},
+		"linux vm cc3":          {types.AgentRun{MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC3}, true, "linux-vm-host-ebpf-blind"},
+		"macos vm":              {types.AgentRun{MachineKind: types.MachineMacOSVM, ConfinementClass: types.CC3}, false, "macos-vm-host-ebpf-blind"},
+		"windows vm":            {types.AgentRun{MachineKind: types.MachineWindowsVM, ConfinementClass: types.CC3}, false, "windows-vm-host-ebpf-blind"},
+		"container cc3":         {types.AgentRun{ConfinementClass: types.CC3}, false, "cc3-kata-host-ebpf-blind"},
+		"container cc2 with k8": {types.AgentRun{ConfinementClass: types.CC2}, true, "cc2-gvisor-host-ebpf-blind"},
+		"container cc1":         {types.AgentRun{ConfinementClass: types.CC1}, true, ""},
+	} {
+		if got := sensorBypassReason(tc.run, tc.k8s); got != tc.want {
+			t.Errorf("%s: reason %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The bypass row of a VM run says whether an in-guest sensor was requested for it, and is written either way.
+func TestRecordSensorBypass_NamesTheGuestSensor(t *testing.T) {
+	for name, guest := range map[string]bool{"requested": true, "off": false} {
+		h := newHarness(t)
+		run := types.AgentRun{ID: uuid.New(), MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC1}
+		h.srv.recordSensorBypass(context.Background(), run, guest)
+		ev := lastAuditEvent(t, h.audit.snapshot(), "kernel.sensor.bypass")
+		var data struct {
+			Reason      string `json:"reason"`
+			GuestSensor string `json:"guest_sensor"`
+		}
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if data.Reason != "linux-vm-host-ebpf-blind" || data.GuestSensor != name {
+			t.Errorf("%s: data %+v", name, data)
+		}
 	}
 }

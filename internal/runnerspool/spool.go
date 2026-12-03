@@ -42,10 +42,13 @@ var ErrFull = errors.New("runner decision spool is full")
 
 // Record is one stable, replayable decision. Seq zero is an overflow summary,
 // whose durable identity is its hash; ordinary records have positive sequences.
+// V is the record's version (RecordVersion), omitted for version 1, so a version-1 record keeps the bytes and
+// the digest it had before records had versions.
 type Record struct {
 	SpoolID  uuid.UUID          `json:"spool_id"`
 	Seq      int64              `json:"seq"`
 	Hash     string             `json:"hash"`
+	V        int                `json:"v,omitempty"`
 	Decision egress.DecisionLog `json:"decision"`
 	Count    uint64             `json:"count,omitempty"`
 	DropEnd  uint64             `json:"drop_end,omitempty"`
@@ -446,6 +449,9 @@ func (s *Spool) commit(batch []*queuedAppend, errs []error) error {
 			continue
 		}
 		r := Record{SpoolID: m.SpoolID, Seq: m.Last + 1, Decision: q.decision}
+		if v := RecordVersionOf(r.Decision); v > 1 {
+			r.V = v
+		}
 		r.Hash = r.digest()
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -787,6 +793,9 @@ func (s *Spool) Produce(ctx context.Context, p Produced) (disp Disposition, fres
 		next := *prod
 		next.Seq, next.Hash = p.Seq, p.Hash
 		r := Record{SpoolID: m.SpoolID, Seq: m.Last + 1, Decision: p.Decision}
+		if v := RecordVersionOf(r.Decision); v > 1 {
+			r.V = v
+		}
 		r.Hash = r.digest()
 		b, err := json.Marshal(r)
 		if err != nil {

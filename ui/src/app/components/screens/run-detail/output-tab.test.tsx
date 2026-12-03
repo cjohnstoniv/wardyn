@@ -7,11 +7,12 @@
 // renders sandbox-controlled bytes as literal text, and stops polling once the
 // capture is complete.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpError } from "../../../lib/api/core";
 import type { RunOutput } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
-import { RUN_COCKPIT, RUN_OUTPUT } from "../../wardyn/copy";
+import { RUN_AGENTS, RUN_COCKPIT, RUN_OUTPUT } from "../../wardyn/copy";
 import { OutputTab } from "./output-tab";
 import { STATES } from "../../wardyn/states";
 
@@ -250,13 +251,13 @@ describe("OutputTab — refusals", () => {
     expect(goRecording).toHaveBeenCalledTimes(1);
   });
 
-  it("not captured (Kubernetes): says so, names the recording, links to it, does not poll", async () => {
+  it("not captured with a recording the server says is there: shows its sentence, links to the recording, does not poll", async () => {
     vi.useFakeTimers();
-    refuse("run_output_not_captured", 409);
+    getMock.mockRejectedValue(new HttpError(409, RUN_OUTPUT.notCapturedRecordingHeld, "run_output_not_captured"));
     const onGoRecording = vi.fn();
     await mount({ live: true, onGoRecording });
     expect(screen.getByText(RUN_OUTPUT.notCapturedTitle)).toBeInTheDocument();
-    expect(screen.getByText(RUN_OUTPUT.notCapturedDesc)).toBeInTheDocument();
+    expect(screen.getByText(RUN_OUTPUT.notCapturedRecordingHeld)).toBeInTheDocument();
     expect(screen.queryByText(RUN_OUTPUT.emptyFinal)).toBeNull();
     screen.getByRole("button", { name: RUN_OUTPUT.interactiveLink }).click();
     expect(onGoRecording).toHaveBeenCalled();
@@ -264,6 +265,27 @@ describe("OutputTab — refusals", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(getMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a live run whose recording is missing or not yet written", "No command output is available for this run.", true],
+    ["a reader who may not be told whether a recording exists", "No command output is available for this run.", false],
+    ["an answer with no sentence", "", false],
+  ])("not captured for %s: shows the server's sentence and offers no recording link", async (_who, message, live) => {
+    getMock.mockRejectedValue(new HttpError(409, message, "run_output_not_captured"));
+    await mount({ live });
+    expect(screen.getByText(RUN_OUTPUT.notCapturedTitle)).toBeInTheDocument();
+    if (message) expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.interactiveLink })).toBeNull();
+  });
+
+  it("not captured with an older server's sentence: shows the neutral sentence in its place and offers no recording link", async () => {
+    getMock.mockRejectedValue(new HttpError(409, RUN_OUTPUT.notCapturedLegacy, "run_output_not_captured"));
+    await mount();
+    expect(screen.getByText(RUN_OUTPUT.notCapturedTitle)).toBeInTheDocument();
+    expect(screen.getByText(RUN_OUTPUT.notCapturedNeutral)).toBeInTheDocument();
+    expect(screen.queryByText(RUN_OUTPUT.notCapturedLegacy)).toBeNull();
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.interactiveLink })).toBeNull();
   });
 
   it("503 mask_state_unavailable: its own title, not the transient load error, and the mask line", async () => {
@@ -485,5 +507,203 @@ describe("OutputTab — loading", () => {
     getMock.mockResolvedValue(out());
     await mount();
     expect(screen.queryByText(RUN_OUTPUT.loading)).toBeNull();
+  });
+});
+
+// A stored incomplete stdout row is complete on the wire; a later complete capture replaces it.
+describe("OutputTab — a final row that can be replaced", () => {
+  it("an open tab on an ended run shows the complete output once it replaces the incomplete row", async () => {
+    vi.useFakeTimers();
+    getMock
+      .mockResolvedValueOnce(out({ output: "partial", incomplete: true }))
+      .mockResolvedValue(out({ output: "partial\nthe rest", incomplete: false }));
+    await mount();
+    expect(screen.getByTestId("run-output-text").textContent).toBe("partial");
+    expect(screen.getByText(RUN_OUTPUT.incomplete)).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8000);
+    });
+    expect(screen.getByTestId("run-output-text").textContent).toBe("partial\nthe rest");
+    expect(screen.queryByText(RUN_OUTPUT.incomplete)).toBeNull();
+    const reads = getMock.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(reads);
+  });
+
+  it("a row that stays incomplete is read again a few times and then left alone", async () => {
+    vi.useFakeTimers();
+    getMock.mockResolvedValue(out({ output: "partial", incomplete: true }));
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(6);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(6);
+  });
+
+  it("(a2) after the window a Refresh button shows; one press reads once and shows the complete output", async () => {
+    vi.useFakeTimers();
+    getMock.mockResolvedValue(out({ output: "partial", incomplete: true }));
+    await mount();
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+    // 8 + 16 + 30 + 30 s: four rechecks have returned and the fifth is scheduled, so there is no Refresh yet.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(84_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(5);
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+    // The fifth read is in flight: still no Refresh, so a press cannot start a second read.
+    let settle!: (o: RunOutput) => void;
+    getMock.mockReturnValueOnce(new Promise<RunOutput>((r) => (settle = r)));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(6);
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+    await act(async () => settle(out({ output: "partial", incomplete: true })));
+    expect(screen.getByRole("button", { name: RUN_OUTPUT.refresh })).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(6);
+    const btn = screen.getByRole("button", { name: RUN_OUTPUT.refresh });
+    getMock.mockResolvedValue(out({ output: "partial\nthe rest" }));
+    await act(async () => {
+      btn.click();
+    });
+    expect(getMock).toHaveBeenCalledTimes(7);
+    expect(screen.getByTestId("run-output-text").textContent).toBe("partial\nthe rest");
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(7);
+  });
+
+  it("a Refresh press in flight shows the loading state, is disabled and sends nothing more", async () => {
+    vi.useFakeTimers();
+    getMock.mockResolvedValue(out({ output: "partial", incomplete: true }));
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    const idle = screen.getByRole("button", { name: RUN_OUTPUT.refresh });
+    expect(idle).toBeEnabled();
+    expect(idle).toHaveAttribute("aria-busy", "false");
+    let finish!: (o: RunOutput) => void;
+    getMock.mockReturnValueOnce(new Promise<RunOutput>((r) => (finish = r)));
+    await act(async () => {
+      idle.click();
+    });
+    const loading = screen.getByRole("button", { name: RUN_OUTPUT.refresh });
+    expect(loading).toBeDisabled();
+    expect(loading).toHaveAttribute("aria-busy", "true");
+    await act(async () => {
+      loading.click();
+    });
+    expect(getMock).toHaveBeenCalledTimes(7);
+    await act(async () => finish(out({ output: "partial\nthe rest" })));
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+    expect(screen.getByTestId("run-output-text").textContent).toBe("partial\nthe rest");
+  });
+
+  it("a Refresh press that still finds a replaceable row reads once and keeps the button, with no new window", async () => {
+    vi.useFakeTimers();
+    getMock.mockResolvedValue(out({ output: "partial", incomplete: true }));
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    await act(async () => {
+      screen.getByRole("button", { name: RUN_OUTPUT.refresh }).click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(7);
+    expect(screen.getByRole("button", { name: RUN_OUTPUT.refresh })).toBeEnabled();
+  });
+
+  it("(d) live stdout keeps polling at the poll interval, updates when complete, then stops", async () => {
+    vi.useFakeTimers();
+    getMock
+      .mockResolvedValueOnce(out({ complete: false, output: "one", captured_at: undefined }))
+      .mockResolvedValueOnce(out({ complete: false, output: "one\ntwo", captured_at: undefined }))
+      .mockResolvedValue(out({ output: "one\ntwo\nthree" }));
+    await mount({ live: true });
+    expect(screen.getByText(RUN_OUTPUT.live)).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(screen.getByTestId("run-output-text").textContent).toBe("one\ntwo");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(screen.getByTestId("run-output-text").textContent).toBe("one\ntwo\nthree");
+    expect(screen.getByText(RUN_OUTPUT.final)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("a complete clean row is read once", async () => {
+    vi.useFakeTimers();
+    getMock.mockResolvedValue(out());
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// "This run printed nothing" is for a complete, clean, unfiltered, direct stdout capture only.
+describe("OutputTab — empty states", () => {
+  it("(c2) a complete clean zero-byte stdout capture says the run printed nothing", async () => {
+    getMock.mockResolvedValue(out({ output: "" }));
+    await mount();
+    expect(screen.getByText(RUN_OUTPUT.emptyFinal)).toBeInTheDocument();
+  });
+
+  it("(c) a failed capture (incomplete, no bytes) shows the incomplete notice, not the run-wide sentence", async () => {
+    getMock.mockResolvedValue(out({ output: "", incomplete: true }));
+    await mount();
+    expect(screen.getByText(RUN_OUTPUT.incomplete)).toBeInTheDocument();
+    expect(screen.queryByText(RUN_OUTPUT.emptyFinal)).toBeNull();
+    expect(screen.queryByText(RUN_OUTPUT.emptyLive)).toBeNull();
+  });
+
+  it("(c3) an empty pane snapshot makes no printed-nothing claim", async () => {
+    getMock.mockResolvedValue(out({ source: "pane_snapshot", output: "" }));
+    await mount();
+    expect(screen.queryByText(RUN_OUTPUT.emptyFinal)).toBeNull();
+    expect(screen.queryByText(RUN_OUTPUT.emptyLive)).toBeNull();
+  });
+
+  it("(b) an agent filter with no lines over non-empty output names the filter, not the run", async () => {
+    const user = userEvent.setup();
+    getMock.mockResolvedValue(out({ output: "[claude-code] hello" }));
+    await mount({ agents: [{ agent: "claude-code" }, { agent: "codex-cli" }] });
+    const group = screen.getByRole("group", { name: RUN_AGENTS.filterLabel });
+    const buttons = within(group).getAllByRole("button");
+    await user.click(buttons[2]);
+    expect(screen.getByTestId("run-output-text").textContent).toBe(RUN_AGENTS.agentEmpty(buttons[2].textContent ?? ""));
+    expect(screen.queryByText(RUN_OUTPUT.emptyFinal)).toBeNull();
+  });
+
+  it("(b2) a filter over a clean, complete, zero-byte capture still says the run printed nothing", async () => {
+    const user = userEvent.setup();
+    getMock.mockResolvedValue(out({ output: "" }));
+    await mount({ agents: [{ agent: "claude-code" }, { agent: "codex-cli" }] });
+    const buttons = within(screen.getByRole("group", { name: RUN_AGENTS.filterLabel })).getAllByRole("button");
+    await user.click(buttons[2]);
+    expect(screen.getByTestId("run-output-text").textContent).toBe(RUN_OUTPUT.emptyFinal);
   });
 });

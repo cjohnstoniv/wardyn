@@ -29,6 +29,11 @@ import (
 // injection so the sandbox can't smuggle or replace brokered credentials.
 const (
 	localRoutePrefix = "/wardyn/"
+	// localAPIPrefix is the proxy's own API. Every route under it is answered by the proxy, or relayed to the
+	// control plane on localClient (forwardToControlPlaneWith), never sent upstream through the transports where a
+	// call is marked sent. So a request to it can end in no call record. A route that must send upstream does not
+	// belong under it.
+	localAPIPrefix = "/wardyn/v1/"
 
 	routeMint = "/wardyn/v1/credentials/mint"
 	// routeApprovalsCreate (POST, exact path) raises a tool_call hold from the
@@ -44,6 +49,10 @@ const (
 	// routeSSOToken carries the AWS SSO session captured by an `aws sso login`
 	// container-login run. Same brokered shape as the scan result upload.
 	routeSSOToken = "/wardyn/v1/sso-token/"
+	// routeAssistant carries a governed assistant run's turns, events and tool calls.
+	routeAssistant = "/wardyn/v1/assistant/"
+	// routeRunInputs serves a run its own inputs: {runID} is the manifest, {runID}/{inputID} the bytes.
+	routeRunInputs = "/wardyn/v1/run-inputs/"
 
 	// rule_source values emitted for the brokered routes (audit pipeline).
 	ruleSourceMint        = "brokered:mint"
@@ -66,6 +75,10 @@ const (
 	// Appended, not slotted beside its siblings: docs/AUDIT-ACTIONS.md cites
 	// each by LINE, so inserting above rots citations.
 	ruleSourceCredentialReauthTimeout = "credential:reauth-timeout"
+	// ruleSourceAssistant: a brokered call of a governed assistant run.
+	ruleSourceAssistant = "brokered:assistant"
+	// ruleSourceRunInput: a run's own input, fetched by the server's staging before the task starts.
+	ruleSourceRunInput = "brokered:run-input"
 
 	// maxBrokeredBody caps mint/approvals forward bodies. LLM bodies are
 	// unbounded (streamed) — Anthropic is the size authority there.
@@ -80,6 +93,12 @@ const (
 	maxToolCmd          = 4 << 10
 	maxToolName         = 128
 	maxToolEnvNames     = 32
+
+	// recordingFormatHeader and recordingFormatLog are internal/recording's FormatHeader and
+	// FormatLog: the header wardyn-rec sets, to "log", on a plain-log upload. Spelled here so the
+	// sidecar does not link the recording store; relay_flush_test.go sends recording's own spelling.
+	recordingFormatHeader = "X-Wardyn-Recording-Format"
+	recordingFormatLog    = "log"
 )
 
 // handleLocalRoute dispatches an origin-form /wardyn/... request to its
@@ -101,6 +120,14 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 		p.handleBrokerScanResult(w, r)
 	case r.Method == http.MethodPut && strings.HasPrefix(path, routeSSOToken):
 		p.handleBrokerSSOToken(w, r)
+	case p.servesOTLP(r):
+		p.handleBrokerOTLP(w, r)
+	case strings.HasPrefix(path, routeAssistant):
+		p.handleBrokerAssistant(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, routeRunInputs):
+		p.handleBrokerRunInput(w, r)
+	case path == routeGuestSensor:
+		p.handleGuestSensor(w, r)
 	case strings.HasPrefix(path, routeVMNetPrefix):
 		p.handleVMNetReport(w, r)
 	case strings.HasPrefix(path, llmAnthropicPrefix):
@@ -120,6 +147,20 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unknown brokered route", http.StatusNotFound)
 	}
+}
+
+// localRoutesRefused serves none of handleLocalRoute's routes: an MCP sandbox's
+// proxy wraps its forward listener with it, so the server behind it cannot raise
+// approvals or take-over requests, mint, or upload through it. Every other
+// request, CONNECT and absolute-URI forwards included, goes to next.
+func (p *Proxy) localRoutesRefused(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL != nil && r.URL.Host == "" && strings.HasPrefix(r.URL.Path, localRoutePrefix) {
+			http.Error(w, "unknown brokered route", http.StatusNotFound)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleBrokerMint forwards POST /wardyn/v1/credentials/mint to the control
@@ -460,6 +501,31 @@ func (p *Proxy) handleBrokerScanResult(w http.ResponseWriter, r *http.Request) {
 		ruleSourceScanResults, "read scan result body", maxScanResultBody)
 }
 
+// handleBrokerRunInput forwards GET /wardyn/v1/run-inputs/{runID} (the manifest) and
+// /wardyn/v1/run-inputs/{runID}/{inputID} (the bytes) to the control plane's internal route with the run token
+// injected. Both parts must parse as UUIDs, so the forwarded path cannot be traversed; the control plane refuses a
+// run id that is not the token's. A proxy of a run created without inputs (Config.RunInputs) answers 404 and never
+// reaches the control plane.
+func (p *Proxy) handleBrokerRunInput(w http.ResponseWriter, r *http.Request) {
+	if !p.runInputs {
+		http.Error(w, "unknown brokered route", http.StatusNotFound)
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, routeRunInputs)
+	parts := strings.Split(rest, "/")
+	if len(parts) > 2 {
+		http.Error(w, "invalid run input path", http.StatusNotFound)
+		return
+	}
+	for _, part := range parts {
+		if _, err := uuid.Parse(part); err != nil {
+			http.Error(w, "invalid run input path", http.StatusNotFound)
+			return
+		}
+	}
+	p.relayControlPlane(w, r, http.MethodGet, "/api/v1/internal/run-inputs/"+rest, nil, "", ruleSourceRunInput, nil)
+}
+
 // handleBrokerSSOToken forwards PUT /wardyn/v1/sso-token/{runID} to the
 // control plane's internal sso-token endpoint, the exact sibling of
 // handleBrokerScanResult. Carries the AWS SSO session wardyn-aws-sso captured
@@ -476,6 +542,16 @@ func (p *Proxy) handleBrokerSSOToken(w http.ResponseWriter, r *http.Request) {
 // transport dials it directly. SECURITY: the inbound sandbox Authorization is
 // never carried here — constructed fresh with only the run token set.
 func (p *Proxy) forwardToControlPlane(ctx context.Context, method, path string, body []byte, contentType string) (*http.Response, error) {
+	hdr := http.Header{}
+	if contentType != "" {
+		hdr.Set("Content-Type", contentType)
+	}
+	return p.forwardToControlPlaneWith(ctx, method, path, body, hdr)
+}
+
+// forwardToControlPlaneWith is forwardToControlPlane with the request's headers given whole. The
+// run token is set last, so no header in hdr can stand in for it.
+func (p *Proxy) forwardToControlPlaneWith(ctx context.Context, method, path string, body []byte, hdr http.Header) (*http.Response, error) {
 	if p.controlPlaneURL == "" {
 		return nil, fmt.Errorf("control plane url not configured")
 	}
@@ -498,18 +574,26 @@ func (p *Proxy) forwardToControlPlane(ctx context.Context, method, path string, 
 	if err != nil {
 		return nil, err
 	}
+	for k, vs := range hdr {
+		req.Header[k] = vs
+	}
 	// Inject the run token ONLY toward the control plane.
 	req.Header.Set("Authorization", "Bearer "+p.runToken.Get())
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
+	client := p.localClient
+	if hdr.Get(headerGuestSensorProxy) != "" {
+		// The proxy key goes to the control plane and nowhere else: a redirect is an answer, never followed.
+		c := *client
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &c
 	}
-	return p.localClient.Do(req)
+	return client.Do(req)
 }
 
 // reqOf builds the egress.Request every handler-side emitter records.
 // Paired with decisionLog (policy.go), which wraps it into a DecisionLog.
 func (p *Proxy) reqOf(r *http.Request, host string, port int) egress.Request {
 	return egress.Request{AuditReservation: spoolTicket(r.Context()),
+		Call:    callOf(r.Context()),
 		RunID:   p.runID,
 		Host:    host,
 		Port:    port,
@@ -586,7 +670,16 @@ func hostPortFromURL(rawURL string) (host string, port int, err error) {
 // approval id the decision row carries.
 func (p *Proxy) relayControlPlane(w http.ResponseWriter, r *http.Request, method, path string,
 	body []byte, contentType, ruleSource string, idOf func(status int, body []byte) *uuid.UUID) {
-	resp, err := p.forwardToControlPlane(r.Context(), method, path, body, contentType)
+	hdr := http.Header{}
+	if contentType != "" {
+		hdr.Set("Content-Type", contentType)
+	}
+	if ruleSource == ruleSourceRecordings && r.Header.Get(recordingFormatHeader) == recordingFormatLog {
+		// The recorder says its body is a plain log, and the server believes it over a guess
+		// from the first bytes (internal/api's recording upload). Only that value is carried.
+		hdr.Set(recordingFormatHeader, recordingFormatLog)
+	}
+	resp, err := p.forwardToControlPlaneWith(r.Context(), method, path, body, hdr)
 	if err != nil {
 		p.emitLocalDecision(r, egress.Deny, ruleSource, nil)
 		p.httpError(w, "control plane error", err, http.StatusBadGateway)
@@ -661,16 +754,14 @@ func approvalIDOn409(status int, body []byte) *uuid.UUID {
 func approvalIDAlways(_ int, body []byte) *uuid.UUID { return extractApprovalID(body) }
 
 // relay streams an upstream response back to the client verbatim, scrubbed
-// when Config.ScrubResponses is set. The streaming sibling of passThrough,
-// which writes an already-captured body.
+// when Config.ScrubResponses is set, flushing each chunk as it arrives
+// (flushRelay): a model's event stream reaches the agent as it is written,
+// not when a buffer fills. The streaming sibling of passThrough, which writes
+// an already-captured body.
 func (p *Proxy) relay(w http.ResponseWriter, resp *http.Response) {
-	w, done := p.scrubbed(w)
+	w, done := p.scrubbed(w, resp)
 	defer done()
-	dst := w.Header()
-	copyHeader(dst, resp.Header)
-	removeHopByHop(dst)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	flushRelay(w, resp)
 }
 
 // passThrough writes a forwarded control-plane response verbatim: status code

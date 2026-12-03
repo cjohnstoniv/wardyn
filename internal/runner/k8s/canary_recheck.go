@@ -197,23 +197,27 @@ func (d *Driver) startCanaryRecheck() {
 	}()
 }
 
-// Close stops the canary re-check loop and the warm pool loop, if they run, and waits for a check in flight to remove its
-// canary pod and policy. The driver's owner calls it at shutdown: wardynd through the orchestrator's
-// Close, wardyn-runnerd when its runtime closes. Calling it again does nothing more.
+// Close stops the canary re-check loop, the gated-start loop, the warm pool loop and the pod watch, if they run, and waits for a check in
+// flight to remove its canary pod and policy. The driver's owner calls it at shutdown: wardynd through the
+// orchestrator's Close, wardyn-runnerd when its runtime closes. Calling it again does nothing more.
 func (d *Driver) Close() error {
+	if d.stopGated != nil {
+		d.stopGated()
+	}
 	if d.stopRecheck != nil {
 		d.stopRecheck()
 	}
 	if d.warm.stop != nil {
 		d.warm.stop()
 	}
+	d.podWatch.close()
 	return nil
 }
 
 // OnNetPolChange sets the hook the re-check loop calls each time the live verdict health reads
 // (netPolCheck: the verdict, or the time of the check behind it) changes. wardyn-runnerd sends its caps
 // again from it, so the organisation sees a re-check's verdict mid-session. The hook runs on the loop and
-// must not block.
+// must not block. The gated-start loop calls it too, when a held start becomes possible or impossible.
 func (d *Driver) OnNetPolChange(f func()) {
 	d.netPolChanged.Store(&f)
 }

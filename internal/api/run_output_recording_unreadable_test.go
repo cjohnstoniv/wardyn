@@ -29,7 +29,7 @@ func (s endedRunOutputs) RunEndedBefore(context.Context, uuid.UUID, time.Duratio
 }
 
 // A stale pending row whose recording has a part that cannot be read stays pending while the run ended recently,
-// and becomes a capture gap, reason recording_unavailable, on a try made once the run ended longer ago than the
+// and becomes a recording gap, reason recording_unavailable, on a try made once the run ended longer ago than the
 // give-up, whether the unreadable part is the first or a later one. A try the pass's own end cut leaves it
 // pending. Catches: a recording that stays unreadable for good holding the row pending forever.
 func TestRecordingOutput_AStaleRowOnAnUnreadableRecordingSettlesToAGapAfterTheGiveUp(t *testing.T) {
@@ -78,8 +78,8 @@ func TestRecordingOutput_AStaleRowOnAnUnreadableRecordingSettlesToAGapAfterTheGi
 				}
 				return
 			}
-			if !found || r.CapturedAt == nil || !r.CaptureGap || len(fin) != 1 {
-				t.Fatalf("row %+v (found %v), %d finalize rows: want a capture gap and one finalize row", r, found, len(fin))
+			if !found || r.CapturedAt == nil || !r.CaptureGap || r.Source != recordingOutputSource || len(fin) != 1 {
+				t.Fatalf("row %+v (found %v), %d finalize rows: want a recording gap and one finalize row", r, found, len(fin))
 			}
 			var d map[string]any
 			if err := json.Unmarshal(fin[0].Data, &d); err != nil {

@@ -75,7 +75,7 @@ sandbox to an external tool over the SSH gateway.
 			return nil
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "give up after this long (exit 124). Bounds the requests too, and does not stop the run: it keeps running, and holds its sandbox and credentials until it ends. Must be positive")
+	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "give up after this long (exit 124). Bounds the requests too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
 	cmd.Flags().BoolVar(&expectGit, "expect-git", false, "also require a git work tree in the workspace (automatic when the run names a repo)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit {id, state, workspace:{vcs, path}} as JSON (progress goes to stderr)")
 	return cmd

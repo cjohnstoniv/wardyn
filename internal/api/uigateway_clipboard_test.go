@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/rfbfilter"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -98,11 +99,18 @@ const (
 
 // rfbDesktopBackend is a desktop in miniature: websockify's 101, an RFB 3.8 handshake, then one
 // ServerCutText and a Bell. It reports the upgrade request's extension offer and what the relay
-// let through as the browser's paste.
+// let through as the browser's paste. The offer is every value under any spelling of
+// Sec-WebSocket-Extensions, so one the relay let through in another spelling still shows.
 func rfbDesktopBackend(t *testing.T, extensionOffered chan<- string, pasted chan<- []byte, answerExtension bool) http.Handler {
 	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		extensionOffered <- r.Header.Get("Sec-WebSocket-Extensions")
+		var offers []string
+		for k, vs := range r.Header {
+			if headerfold.Fold(k) == headerfold.Fold("Sec-WebSocket-Extensions") {
+				offers = append(offers, vs...)
+			}
+		}
+		extensionOffered <- strings.Join(offers, ", ")
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			t.Errorf("backend hijack: %v", err)
@@ -194,6 +202,8 @@ func upgradeAppWith(t *testing.T, h *uiHarness, app string, cookie *http.Cookie)
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits")
+	req.Header["Sec_WebSocket_Extensions"] = []string{"permessage-deflate"}
+	req.Header["Sec.WebSocket.Extensions"] = []string{"permessage-deflate"}
 	req.AddCookie(cookie)
 	if err := req.Write(conn); err != nil {
 		t.Fatalf("write upgrade: %v", err)

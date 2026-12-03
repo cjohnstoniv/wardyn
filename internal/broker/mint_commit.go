@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/google/uuid"
 )
 
@@ -32,6 +34,19 @@ func (b *Broker) commitMint(ctx context.Context, caller *identity.Claims, grantI
 			b.discardMinted(ctx, caller.RunID, grantID, minted)
 		}
 	}()
+
+	if leaseCoversRemint(prepared) {
+		// Read the lease's stamp under its subject's share lock, held to commit: a policy change either commits
+		// first, and this read refuses, or waits for this mint. The subject is locked before the grant row, as
+		// CommitRunMove does. A caller of another subject stays fail-closed.
+		stamp, err := raiseStampTx(ctx, tx, caller.RunID)
+		if err != nil {
+			return Minted{}, err
+		}
+		if stamp.MCPServer != prepared.policyMCP {
+			return Minted{}, types.ErrApprovalPolicyUnknown
+		}
+	}
 
 	row, leased, err := b.checkedMintRow(ctx, tx, caller, grantID, approvalHint)
 	if errors.Is(err, ErrAlreadyMinted) && prepared.hasApproval {
@@ -96,6 +111,13 @@ func (b *Broker) commitMint(ctx context.Context, caller *identity.Claims, grantI
 	// unrecorded credential.
 	mintEv := mintEvent(caller, grantID, row.approvalID, minted.JTI, row.grantSpec.Scope, "success")
 	mintEv.Data = withSecretScope(mintEv.Data, minted)
+	// Only the workload: this row goes into the chain on the broker's own transaction, which has no sealer, so a
+	// person's name stamped here would stay in clear under full audit sealing. The run's owner is read from its id.
+	if id, ok := audit.RunIdentityFrom(ctx); ok {
+		mintEv.Data = audit.StampRunIdentity(mintEv.Data, audit.RunIdentity{Workload: id.Workload})
+	}
+	// An MCP server's proxy asked for this mint: the row, and its SIEM copy below, name the server, not the agent.
+	mintEv.Data = audit.StampMCPSandbox(ctx, mintEv.Data)
 	if leased {
 		// A lease widens what ONE human decision authorizes, so the stream must
 		// say which mints the human made and which the lease did — B2's own
@@ -107,6 +129,11 @@ func (b *Broker) commitMint(ctx context.Context, caller *identity.Claims, grantI
 	if err := insertAuditEventTx(ctx, tx, mintEv); err != nil {
 		return Minted{}, err
 	}
+	// The github_token's sealed copy commits with the mint, or neither does (the deferred rollback discards the token).
+	if _, err := b.tokenSeal.sealTx(ctx, tx, caller.RunID, minted.JTI, minted.ExpiresAt, minted.seal); err != nil {
+		return Minted{}, err
+	}
+	minted.seal = nil
 
 	if err := tx.Commit(ctx); err != nil {
 		return Minted{}, fmt.Errorf("broker: commit mint tx: %w", err)

@@ -52,7 +52,7 @@ const (
 // a write is not a read, and none of the admitted rows needs one.
 func patAPIMethodMismatch(r *http.Request) bool {
 	for h, vs := range r.Header {
-		if !armscope.MethodOverrideHeader(h) { // any case, '-' or '_'
+		if !armscope.MethodOverrideHeader(h) { // any case, ignoring punctuation
 			continue
 		}
 		for _, v := range vs {
@@ -175,6 +175,7 @@ func (p *Proxy) servePATAPI(w http.ResponseWriter, r *http.Request, host string,
 		return
 	}
 	p.forwardAPIDoor(w, r, host, port, apiDoor{allow: ruleSourcePATAPI, denied: ruleSourcePATAPIDenied, mintFailed: "mint git_pat",
+		beforeSend: p.brokerOfflineErr,
 		credential: func(ctx context.Context) (string, string, error) {
 			token, _, err := p.patToken(ctx, grant)
 			if err != nil {
@@ -193,6 +194,9 @@ type apiDoor struct {
 	// upstream is what the door's own errors call the far side; "" is "forge".
 	upstream   string
 	credential func(ctx context.Context) (header, value string, err error)
+	// beforeSend, when set, runs after the upstream vet and before the credential header is set; an error
+	// refuses the request as a failed mint does. The GitHub CLI door checks the Git broker's offline bound here.
+	beforeSend func() error
 	// sign, when set, authorises the built upstream request itself in place of a credential
 	// header (aws_sigv4.go); credential is then nil.
 	sign func(out *http.Request) error
@@ -201,11 +205,21 @@ type apiDoor struct {
 	stream bool
 	// rt, when set, is the door's own upstream (a cluster's CA bundle); nil is the egress transport.
 	rt http.RoundTripper
+	// exactRT is the door's own upstream with keep-alives off, for a request approved by its exact bytes.
+	exactRT http.RoundTripper
 	// gateway, when set, is the identity route the request goes out on (aws_sigv4_gateway.go): the
 	// run's token is attached before sign runs, and the answer always comes back scrubbed.
 	gateway *GatewayIdentityRoute
 	// approvalID, when set, is the approval a person gave this exact request (kube_api_hold.go).
 	approvalID *uuid.UUID
+}
+
+// checkBeforeSend runs beforeSend when the door sets one.
+func (d apiDoor) checkBeforeSend() error {
+	if d.beforeSend == nil {
+		return nil
+	}
+	return d.beforeSend()
 }
 
 // sendAPIDoor sends a door's request: on the door's own transport (the kube row's CA) after the outbound
@@ -218,7 +232,20 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	return d.rt.RoundTrip(out)
+	exact := isExactSend(out)
+	if exact && d.exactRT == nil {
+		_ = out.Body.Close() // gives the exact slot back
+		return nil, errExactNoTransport
+	}
+	p.stampTrace(out, false)
+	callOf(out.Context()).Sent(p.now())
+	var resp *http.Response
+	if exact {
+		resp, err = sendExactOn(d.exactRT, out)
+	} else {
+		resp, err = d.rt.RoundTrip(out)
+	}
+	return p.traceAnswer(out, resp, err), err
 }
 
 // forwardAPIDoor is the forward half the API doors share (servePATAPI,
@@ -280,6 +307,11 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		p.httpError(w, "vet "+far+" host", err, http.StatusForbidden)
 		return
 	}
+	if err := d.checkBeforeSend(); err != nil {
+		p.emitPATAPIDecision(r, host, port, egress.Deny, d.denied)
+		p.httpError(w, d.mintFailed, err, http.StatusBadGateway)
+		return
+	}
 	scheme, defaultPort := p.upstreamSchemeFor(host, port)
 	hostport := upstreamURLHost(host, port, defaultPort)
 	// The path forwarded is the path compared: the raw, still-encoded string the
@@ -321,6 +353,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		sentToken = out.Header.Get(gatewayIdentityHeader)
 	}
 	if d.sign != nil {
+		p.stampTrace(out, true) // before the signature, so it covers the header that is sent
 		if err := d.sign(out); err != nil {
 			p.emitPATAPIDecision(r, host, port, egress.Deny, d.denied)
 			p.httpError(w, d.mintFailed, err, http.StatusBadGateway)
@@ -341,7 +374,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 	allow.ApprovalID = d.approvalID
 	p.emitDialledAllow(allow, host)
 	if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {
-		p.meterUsage(r, host, port, resp, callID) // a re-signed Bedrock call, direct or at a gateway
+		p.meterUsage(r, host, port, out.URL.Path, false, resp, callID) // a re-signed Bedrock call, direct or at a gateway
 	}
 	if d.gateway != nil {
 		p.relayGatewayRoute(w, r, host, port, resp, d.denied, sentToken, callID)

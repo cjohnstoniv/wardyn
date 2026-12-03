@@ -26,9 +26,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Textarea } from "../../ui/textarea";
 import { COMPONENTS_ADMIN as T } from "../../wardyn/copy/components-admin";
 import { Field } from "../../wardyn/form-primitives";
+import { useShellSetupStatus } from "../../wardyn/model-access-context";
 import { Segmented } from "../../wardyn/segmented";
+import { NR_TOOLS } from "../../wardyn/copy/new-run/tools";
+import { McpSandboxPolicy, noMethods, policyDraftOf, policyEdit, widens } from "../new-run-flow/steps/tools/mcp-sandbox-policy";
 import {
   audienceEditable,
+  sandboxEditable,
   blankSecret,
   blankSetting,
   draftOf,
@@ -36,10 +40,12 @@ import {
   hostLines,
   newUuid,
   requestOf,
+  requestRulesRefusal,
   withStored,
   type ComponentDraft,
   type SecretDraft,
 } from "./component-editor-model";
+import { RequestRulesField } from "./request-rules-field";
 
 // A save refused for the audience: a duplicate, no provider with identity on, or a value the server won't take.
 const AUDIENCE_REFUSAL = /gateway[_ ]audience/i;
@@ -283,13 +289,21 @@ export function ComponentEditor({
   const [error, setError] = React.useState<string | null>(null);
   const savedAudience = component?.definition.mcp?.gateway_audience ?? "";
   const [audience, setAudience] = React.useState(savedAudience);
-  const audienceRefused = audienceEditable(component) && !!error && AUDIENCE_REFUSAL.test(error);
+  // A refusal about the rules is shown under the rules field, and one about the audience under that field.
+  const rulesRefusal = error ? requestRulesRefusal(error) : null;
+  const audienceRefused = audienceEditable(component) && !!error && !rulesRefusal && AUDIENCE_REFUSAL.test(error);
+  const setup = useShellSetupStatus().status;
+  const rulesOn = setup ? setup.features?.component_request_rules === true : null;
+  const storedPolicy = component?.definition.mcp?.sandbox?.policy;
+  const [policy, setPolicy] = React.useState(() => policyDraftOf(storedPolicy, hostLines(draft.hosts)));
+  // What the policy editor opened with: a save sends only the policy fields changed since.
+  const [openedPolicy] = React.useState(() => ({ draft: policy, hosts: hostLines(draft.hosts) }));
   const hostChoices = headerHostChoices(hostLines(draft.hosts));
-  const canSave = draft.name.trim() !== "" && !saving;
+  const canSave = draft.name.trim() !== "" && !saving && !widens(policy) && !(sandboxEditable(component) && noMethods(policy));
 
   // Leaving with edits that were not saved asks first; a save closes this dialog (onSaved). Row keys are random, so they are left out.
   const edited = JSON.stringify(
-    { ...draft, secrets: draft.secrets.map(({ key: _k, ...s }) => s), settings: draft.settings.map(({ key: _k, ...s }) => s), audience },
+    { ...draft, secrets: draft.secrets.map(({ key: _k, ...s }) => s), settings: draft.settings.map(({ key: _k, ...s }) => s), audience, policy },
     null,
     2,
   );
@@ -302,7 +316,7 @@ export function ComponentEditor({
     const id = component?.id ?? newUuid();
     try {
       // The version this editor opened: a row someone saved since is refused, not overwritten.
-      const saved = await api.put(id, { ...withStored(requestOf(draft), component, audience), ...(component && { expected_version: component.version }) });
+      const saved = await api.put(id, { ...withStored(requestOf(draft), component, audience, sandboxEditable(component) ? policyEdit(storedPolicy, openedPolicy, policy, hostLines(draft.hosts)) : undefined), ...(component && { expected_version: component.version }) });
       onSaved(id, component === null, saved.warnings ?? []);
     } catch (e) {
       setError(getErrorMessage(e));
@@ -350,6 +364,41 @@ export function ComponentEditor({
           />
         </Field>
 
+        <Field label={T.IMAGE} htmlFor="component-image" hint={T.IMAGE_HINT}>
+          <Input
+            id="component-image"
+            value={draft.image ?? ""}
+            maxLength={255}
+            placeholder={T.IMAGE_PLACEHOLDER}
+            onChange={(e) => setDraft({ ...draft, image: e.target.value })}
+            className="font-mono placeholder:font-sans"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </Field>
+        <RequestRulesField
+          on={rulesOn}
+          rules={draft.requestRules ?? []}
+          hadRules={(component?.definition.request_rules ?? []).length > 0}
+          hosts={hostChoices}
+          onChange={(requestRules) => setDraft({ ...draft, requestRules })}
+          idPrefix="component-rules"
+          refusal={rulesRefusal ? error : null}
+          failing={rulesRefusal}
+          disabled={saving}
+        />
+
+        {sandboxEditable(component) && (
+          <fieldset className="space-y-3">
+            <legend className="text-sm font-medium text-foreground">{T.MCP_GROUP}</legend>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium">{NR_TOOLS.DETAIL_WHERE}</p>
+              <p className="text-sm">{NR_TOOLS.MCP_WHERE_OWN}</p>
+              <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_WHERE_OWN_HINT}</p>
+            </div>
+            <McpSandboxPolicy idPrefix="component-sandbox" value={policy} onChange={setPolicy} hosts={hostLines(draft.hosts)} />
+          </fieldset>
+        )}
         {audienceEditable(component) && (
           <AudienceField value={audience} onChange={setAudience} saved={savedAudience !== ""} refusal={audienceRefused ? error : null} />
         )}
@@ -417,7 +466,7 @@ export function ComponentEditor({
           </Button>
         </fieldset>
 
-        {error && !audienceRefused && (
+        {error && !audienceRefused && !rulesRefusal && (
           <p role="alert" className="text-body text-danger">
             {error}
           </p>

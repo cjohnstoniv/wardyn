@@ -132,6 +132,9 @@ func writeTemplateStoreErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		writeTemplateNotFound(w)
 	default:
+		if writePortalRulingError(w, err) { // a UI-app caller naming a portal person of an unbound issuer
+			return
+		}
 		writeServerError(w, r, "write template", err)
 	}
 }
@@ -146,6 +149,15 @@ func (s *Server) auditTemplate(r *http.Request, action string, t types.RunTempla
 	data["scope"], data["kind"], data["revision"] = t.Owner.Scope, t.Kind, t.Revision
 	if t.Owner.Group != "" {
 		data["group_id"] = t.Owner.Group
+	}
+	_, isCopy := data["from_id"] // a copy of a saved template is not a draft
+	switch action {
+	case "template.create":
+		if !isCopy && s.stampAssistantProvenance(r, data, types.AssistantTargetTemplate, "create", provenanceNewKey) {
+			s.bindNewTemplateSession(r, data, t.ID)
+		}
+	case "template.update":
+		s.stampAssistantProvenance(r, data, types.AssistantTargetTemplate, "update", t.ID.String())
 	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		action, t.ID.String(), "success", mustJSON(data)))
@@ -275,7 +287,8 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
 // caller reads the source and writes the target, and the document passes the
 // door again for the target, so a field only one person has never reaches a
 // shared audience. Publishing to the organisation is this route, in the Admin
-// view.
+// view. A body that names expected_revision copies only that revision: a
+// template saved since is refused, so a publish never ships what nobody reviewed.
 func (s *Server) handleCopyTemplate(w http.ResponseWriter, r *http.Request) {
 	ts, c, id, ok := s.templateRoute(w, r, true)
 	if !ok {
@@ -287,6 +300,11 @@ func (s *Server) handleCopyTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	src, ok := readableTemplate(w, r, ts, c, id, 0, false)
 	if !ok {
+		return
+	}
+	// The copy below is of src, the revision compared here, so a save landing after this read is not copied either.
+	if req.ExpectedRevision != nil && *req.ExpectedRevision != src.Revision {
+		writeErrorReason(w, http.StatusConflict, reasonTemplateRevisionConflict, templateRevisionConflictMsg(src.Revision))
 		return
 	}
 	to, diag := c.targetOwner(req.Scope, req.GroupID)

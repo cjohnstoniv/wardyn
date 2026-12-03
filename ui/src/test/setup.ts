@@ -7,14 +7,24 @@
 // the DOM between tests.
 import "@testing-library/jest-dom/vitest";
 import { afterEach, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
+import { cleanup, configure } from "@testing-library/react";
 import { stopFocusWatches } from "../app/components/ui/opener-focus";
+import { queryClient } from "../app/lib/query-client";
+
+// TanStack notifies through setTimeout(0), which a test that fakes only setInterval never sees inside act().
+notifyManager.setScheduler((cb) => queueMicrotask(cb));
+
+// findBy and waitFor give up after 1 s by default, which a loaded runner passes on a slow render: 4 s, under the
+// 5 s local test budget (vitest.config.ts), so a missing element still fails with its own error, not a timeout.
+configure({ asyncUtilTimeout: 4_000 });
 
 afterEach(async () => {
   // A focus watch's settle timer must not fire after its page is gone: once the file's DOM is torn down it
   // reads `document` and throws an uncaught error that fails the whole run.
   stopFocusWatches();
   cleanup();
+  queryClient.clear();
   // cleanup() can unmount an open dialog, and Radix runs its focus restore in a setTimeout(0) after unmount,
   // which starts a new watch. Let that run, then stop it too.
   if (!vi.isFakeTimers()) await new Promise((resolve) => setTimeout(resolve, 0));

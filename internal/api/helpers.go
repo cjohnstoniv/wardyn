@@ -327,12 +327,38 @@ func (s *Server) getWorkspaceAuthorized(w http.ResponseWriter, r *http.Request, 
 	if s.ownsWorkspaceOrAdmin(r, ws) {
 		return ws, true
 	}
+	s.refuseWorkspaceWrite(w, r, ws)
+	return types.Workspace{}, false
+}
+
+// refuseWorkspaceWrite writes getWorkspaceAuthorized's refusal for a caller who may not mutate ws: the 403 an
+// operator-owned row has always answered, the byte-identical 404 for another member's.
+func (s *Server) refuseWorkspaceWrite(w http.ResponseWriter, r *http.Request, ws types.Workspace) {
 	if ws.OwnedBy == "" {
 		s.refuse(w, r, authz.Deny(authz.ReasonAdminSurface, r.URL.Path, ""))
-		return types.Workspace{}, false
+		return
 	}
 	s.denyForeignWorkspace(w, r, ws)
-	return types.Workspace{}, false
+}
+
+// The delete's two refusals, returned by workspaceDeleteCheck from inside the store's transaction.
+var (
+	errWorkspaceDeleteNotOwner = errors.New("the caller may not delete this workspace")
+	errWorkspaceDeleteInUse    = errors.New("a run holds this workspace")
+)
+
+// workspaceDeleteCheck is the delete's decision, run by the store on the row it holds FOR UPDATE. Ownership is
+// judged first, so a row that is no longer the caller's answers as foreign even while a run holds it.
+func (s *Server) workspaceDeleteCheck(r *http.Request) func(types.Workspace) error {
+	return func(cur types.Workspace) error {
+		if !s.ownsWorkspaceOrAdmin(r, cur) {
+			return errWorkspaceDeleteNotOwner
+		}
+		if cur.ActiveRunID != nil {
+			return errWorkspaceDeleteInUse
+		}
+		return nil
+	}
 }
 
 // getWorkspaceReadable loads a workspace for a member-tier READ (get, build
@@ -514,11 +540,20 @@ func (s *Server) getRunAuthorized(w http.ResponseWriter, r *http.Request, id uui
 func (s *Server) getRunAuthorizedBy(w http.ResponseWriter, r *http.Request, id uuid.UUID,
 	allow func(*http.Request, types.AgentRun) bool) (types.AgentRun, bool) {
 	run, ok := s.getRunOr404(w, r, id)
-	if !ok {
+	if !ok || !s.authorizeLoadedRun(w, r, run, allow) {
 		return types.AgentRun{}, false
 	}
+	return run, true
+}
+
+// authorizeLoadedRun is getRunAuthorizedBy's authorization of a run already loaded (an issuer portal's event
+// stream reads its own, runEventsOpeningRun): the predicate, the pin, and the not-owner refusal, byte-identical
+// to a missing run's 404. It reports whether the caller may go on.
+func (s *Server) authorizeLoadedRun(w http.ResponseWriter, r *http.Request, run types.AgentRun,
+	allow func(*http.Request, types.AgentRun) bool) bool {
 	if allow(r, run) {
-		return run, true
+		// An issuer portal's pin, after the owner predicate has passed (portal_pin.go).
+		return !s.portalRunReachable(r.Context(), run).write(s, w, r)
 	}
 	// Audited AFTER confirming the run genuinely exists — a truly-missing
 	// run (the getRunOr404 branch above) stays silent, so only a POSITIVELY
@@ -526,7 +561,7 @@ func (s *Server) getRunAuthorizedBy(w http.ResponseWriter, r *http.Request, id u
 	// is byte-identical to getRunOr404's either way, including its wire
 	// reason (AsIf, #656 slice 3) — not_owner stays the audit row's own.
 	s.refuse(w, r, authz.Deny(authz.ReasonNotOwner, run.ID.String(), "run not found").OnRun(run.ID).AsIf(authz.Reason(reasonRunNotFound)))
-	return types.AgentRun{}, false
+	return false
 }
 
 // scopedWorkspaceWrite is the shared body of the operator-owned single-column
@@ -860,4 +895,12 @@ func redactRequirementsForRead(reqs map[string]types.WorkspaceRequirement, tier 
 		out[k] = v
 	}
 	return out
+}
+
+// nonNilStrings returns s, or an empty slice for nil, so it marshals as [].
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

@@ -78,7 +78,7 @@ var runPolicySpecCoverage = map[string]policyFieldCoverage{
 	"LLMInspection": {validated: true, clamped: true,
 		why: "mode/marker/sidecar-URL shape; replaced wholesale by the operator's configured mode, or cleared when the operator configures none"},
 	"UIApps": {validated: true, clamped: true,
-		why: "name/port/path shape plus a count cap; intersected down to the ceiling's (name, port) allowlist"},
+		why: "name/port/path/kind shape plus a count cap; intersected down to the ceiling's (name, port) allowlist, keeping the ceiling's desktop kind"},
 	"Resources": {validated: true, clamped: true,
 		why: "each set field capped at the ceiling's, with the deployment's default size standing in for an unset ceiling; a negative size is refused (validateResources)"},
 	"ToolRules": {validated: true, clamped: true,
@@ -87,10 +87,14 @@ var runPolicySpecCoverage = map[string]policyFieldCoverage{
 		why: "closed levels (validateRecordingLevel), none of them keystrokes; raised to the ceiling's level (clampRecording), since a ceiling's level is a minimum. The organisation's level and lock apply at dispatch (types.RecordingChoice)"},
 	"DataOut": {validated: true, clamped: true,
 		why: "closed values (validateDataOut); the stricter of the proposal's and the ceiling's rule stands (clampDataOut), and an unset rule reads as allowed. The doors that hold content in read the sealed value at the run"},
+	"LocalFolders": {validated: true, clamped: true,
+		why: "caps 1 to 1048576 MiB and each deny pattern alone (validateLocalFolders); the walls only narrow under the ceiling's (clampLocalFolders). The folder doors read the walls stored on the run at dispatch"},
 	"HarnessInnerWalls": {validated: true, clamped: true,
 		why: "closed values, the harness's own sandbox modes refused with their own reason (validateHarnessInnerWalls); each axis the ceiling chooses stands over the proposal's (clampInnerWalls). The create door refuses a run whose walls cannot meet the choice, a looser one included (innerWallsFor)"},
 	"Desktop": {validated: true, clamped: true,
 		why: "closed values per direction (validateDesktopControls); a direction the ceiling blocks, its defaults included, is blocked in the proposal (clampDesktop)"},
+	"Outage": {validated: true, clamped: true,
+		why: "#4082: allowance_minutes 0 or 30..1440 and unattended keep or end at write; clampOutage meets it with the ceiling, so a policy only shortens the site's allowance and keeps the operator's strict and end; the effective terms are fixed at dispatch (run_outage.go)"},
 	"GitPushAnyBranch": {validated: false, clamped: true,
 		why: "forced false unless the ceiling sets it — a boolean with no shape to validate. Grade adds the item so the human is told when it is on"},
 	"AzureDevOpsCapabilities": {validated: true, clamped: false,
@@ -98,7 +102,7 @@ var runPolicySpecCoverage = map[string]policyFieldCoverage{
 	"GitHubCapabilities": {validated: false, clamped: true,
 		why: "AzureDevOpsCapabilities' twin. NOT YET validated: the catalogue check (each entry ghscope-grantable) lands in internal/api/policy.go in a later wave, after that file's in-flight edit; until then an unknown entry is stored and matches no capability. Bounded by the clamp (clampGitHubCapabilities): a member keeps only the entries the ceiling lists, and one naming none takes the ceiling's list. Nothing on GitHub reads the list as a grant, so it only narrows: pushes withheld without code_write, the GitHub CLI kept to it. A list sharing nothing with the ceiling's refuses the run (githubCapabilitiesDisjoint)"},
 	"PushRules": {validated: true, clamped: true,
-		why: "#176: deny_paths per-entry byte/charset shape (no count cap — see maxPushRulesPathBytes' own doc for why, same stance as denied_domains), max_inspect_pack_mib range-checked. It only NARROWS what a push may touch, so an operator-silent ceiling leaves a proposal's own push_rules untouched; a ceiling that sets one (PushRulesSpec.IsSet — an all-zero push_rules:{} does not count) is a FLOOR — an unset proposal inherits it wholesale, a set one gets the ceiling's deny_paths unioned in EXACT-STRING (unionPaths, not union — a git path is case-sensitive) and max_inspect_pack_mib capped. composer.Grade adds a medium-risk item when it is set (same PushRulesSpec.IsSet guard) and the run's only git grant is ssh_key (unenforceable, not unsafe). #180: require_review_paths takes deny_paths' per-entry checks and unions the same exact-string way; hold_seconds is range-checked 0..600 (the proxy's maxHoldTimeout, which also clamps it sidecar-side) and clamps to the shorter of two authored holds"},
+		why: "#176: deny_paths per-entry byte/charset shape (no count cap — see maxPushRulesPathBytes' own doc for why, same stance as denied_domains), max_inspect_pack_mib range-checked. It only NARROWS what a push may touch, so an operator-silent ceiling leaves a proposal's own push_rules untouched; a ceiling that sets one (PushRulesSpec.IsSet — an all-zero push_rules:{} does not count) is a FLOOR — an unset proposal inherits it wholesale, a set one gets the ceiling's deny_paths unioned in EXACT-STRING (unionPaths, not union — a git path is case-sensitive) and max_inspect_pack_mib capped. composer.Grade adds a medium-risk item when it is set (same PushRulesSpec.IsSet guard) and the run's only git grant is ssh_key (unenforceable, not unsafe). #180: require_review_paths takes deny_paths' per-entry checks and unions the same exact-string way; hold_seconds is range-checked 0..600 (the proxy's maxHoldTimeout, which also clamps it sidecar-side) and clamps to the shorter of two authored holds. #3926: hold_unattended takes \"\", \"hold\" or \"refuse\"; a ceiling's \"refuse\" turns a proposal's \"hold\" into \"refuse\" (clampHoldUnattended), even a ceiling with no other push rule."},
 }
 
 func TestRunPolicySpec_EveryFieldIsBoundedOrDeclaredPassThrough(t *testing.T) {

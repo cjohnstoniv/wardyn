@@ -57,12 +57,21 @@ func managedFileSecretData(files []runner.ManagedFile) map[string][]byte {
 // ReadOnly makes writes EROFS regardless of mode), and mounting the
 // DIRECTORY (not just the file) stops the agent renaming it away and
 // substituting its own. runner.ValidateManagedFiles confines the mount
-// points to runner.ManagedFileDir, runner.CodexManagedFileDir and runner.ComponentSecretDir, so one
-// never hides a directory the image needs.
+// points to its four managed-file directories, so one never hides a
+// directory the image needs. An agent that could write a directory above
+// one could still move it aside, mount and all: for
+// runner.ChromiumPolicyDir, whose parents an image may ship,
+// chromiumPolicyCheck refuses such an image, and one that ships the
+// directory itself, before the pod starts.
 //
 // An AgentOwned file (a delivered secret) is projected at agentSecretItemMode
 // and read through the pod's fsGroup (applyAgentSecretFSGroup).
 func managedFileVolumes(runID uuid.UUID, files []runner.ManagedFile) ([]corev1.Volume, []corev1.VolumeMount) {
+	return managedFileVolumesFrom(secretName(runID), files)
+}
+
+// managedFileVolumesFrom is managedFileVolumes projected from the Secret named secret.
+func managedFileVolumesFrom(secret string, files []runner.ManagedFile) ([]corev1.Volume, []corev1.VolumeMount) {
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -89,7 +98,7 @@ func managedFileVolumes(runID uuid.UUID, files []runner.ManagedFile) ([]corev1.V
 		vols = append(vols, corev1.Volume{
 			Name: name,
 			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: secretName(runID),
+				SecretName: secret,
 				Items:      items[dir],
 			}},
 		})
@@ -149,4 +158,64 @@ func applyAgentSecretFSGroup(pod *corev1.Pod, files []runner.ManagedFile) {
 
 func hasAgentSecret(files []runner.ManagedFile) bool {
 	return slices.ContainsFunc(files, func(f runner.ManagedFile) bool { return f.AgentOwned })
+}
+
+// chromiumPolicyCheckName is the init container that refuses an image whose directories above
+// runner.ChromiumPolicyDir the agent could re-point (chromiumPolicyCheck). The wardyn- prefix is
+// one no run container may take.
+const chromiumPolicyCheckName = "wardyn-check-browser-policy"
+
+// chromiumPolicyCheckScript exits 1 with one line on stderr when the image ships
+// runner.ChromiumPolicyDir, which the policy's mount would hide, or when a directory above it, from
+// / down to /etc/chromium/policies, is a link, is not a directory, cannot be searched by the
+// script's uid (the agent's, so its browser could not read the policy), is not owned by uid $2, or
+// is writable by group or others. The first directory the image does not ship ends the walk: the
+// runtime creates it and the rest, root-owned, as the mount's mount point. $1 is put before every
+// path: "" in the pod, a test's own tree in a test.
+const chromiumPolicyCheckScript = `set -f
+r=$1 u=$2
+for d in / /etc /etc/chromium /etc/chromium/policies; do
+  p=$r$d
+  [ -e "$p" ] || [ -L "$p" ] || exit 0
+  if [ -L "$p" ] || [ ! -d "$p" ]; then
+    echo "the browser lockdown refuses this image: its $d is a link or not a directory, so the agent could move the browser policy aside" >&2
+    exit 1
+  fi
+  if [ ! -x "$p" ]; then
+    echo "the browser lockdown refuses this image: the agent cannot open its $d, so the browser could not read the policy below it" >&2
+    exit 1
+  fi
+  m=$(ls -ldn "$p") || { echo "the browser lockdown refuses this image: its ls could not read $d, and the check needs the image's own sh and ls" >&2; exit 1; }
+  set -- $m
+  case "$1" in d????-??-? | d????-??-?.) [ "$3" = "$u" ] && continue ;; esac
+  echo "the browser lockdown refuses this image: its $d must be a directory owned by root that group and others cannot write, or the agent could move the browser policy aside" >&2
+  exit 1
+done
+p=$r/etc/chromium/policies/managed
+if [ -e "$p" ] || [ -L "$p" ]; then
+  echo "the browser lockdown refuses this image: it ships /etc/chromium/policies/managed, which the policy's read-only mount would hide" >&2
+  exit 1
+fi`
+
+// chromiumPolicyCheck is the init container that runs before any other container of a pod whose
+// files deliver into runner.ChromiumPolicyDir; nil for any other pod. It holds the image to the
+// Docker runner's rule for that one directory (checkManagedFileImage), nearer the Linux VM guest's
+// (rootOwnedParents): it also reads /, and accepts an image-shipped /etc/chromium/policies that is
+// owned by root. An agent that could write /etc/chromium or a directory above it could rename it
+// aside, with the read-only mount inside, and plant a policy of its own. It runs the run's image
+// as the agent's uid with no mount and no env, so it reads the image's own directories, not the
+// mount, and nothing of the run. It needs the image's sh and ls; an image without them is refused
+// too.
+func chromiumPolicyCheck(files []runner.ManagedFile, image string, res corev1.ResourceRequirements) *corev1.Container {
+	if !slices.ContainsFunc(files, func(f runner.ManagedFile) bool { return path.Dir(f.Path) == runner.ChromiumPolicyDir }) {
+		return nil
+	}
+	return &corev1.Container{
+		Name:                     chromiumPolicyCheckName,
+		Image:                    image,
+		Command:                  []string{"sh", "-c", chromiumPolicyCheckScript, chromiumPolicyCheckName, "", "0"},
+		SecurityContext:          agentSecurityContext(),
+		Resources:                res,
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
 }

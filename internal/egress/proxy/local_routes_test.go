@@ -33,7 +33,7 @@ import (
 func newLocalRouteProxy(t *testing.T, controlPlaneURL, runToken, upstreamAddr string, inj *injector, tlsCfg *tls.Config) (*Proxy, *bytes.Buffer) {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	sink := &decisionSink{out: buf, ch: make(chan egress.DecisionLog, 64)}
+	sink := &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 	p := newProxy(Options{
 		RunID:           uuid.New(),
 		Policy:          CompilePolicy(types.RunPolicySpec{}),
@@ -44,6 +44,7 @@ func newLocalRouteProxy(t *testing.T, controlPlaneURL, runToken, upstreamAddr st
 		ControlPlaneURL: controlPlaneURL,
 		RunToken:        newTokenSource(runToken),
 		TLSClientConfig: tlsCfg,
+		RunInputs:       true,
 	})
 	return p, buf
 }
@@ -781,7 +782,9 @@ func brokeredRouteFailClosedCases(runID uuid.UUID) []brokeredRouteCase {
 			`{"kind":"tool_call","payload":{"tool":"Bash","cmd":"ls"}}`, ruleSourceApprovals},
 		{"recording", "routeRecordings", http.MethodPut, routeRecordings + runID.String(), `{"version":2}`, ruleSourceRecordings},
 		{"scan-result", "routeScanResults", http.MethodPut, routeScanResults + runID.String(), `{"facts":1}`, ruleSourceScanResults},
+		{"run-input", "routeRunInputs", http.MethodGet, routeRunInputs + runID.String(), "", ruleSourceRunInput},
 		{"sso-token", "routeSSOToken", http.MethodPut, routeSSOToken + runID.String(), `{"accessToken":"x"}`, ruleSourceSSOToken},
+		{"run-input", "routeRunInputs", http.MethodGet, routeRunInputs + runID.String() + "/" + uuid.New().String(), "", ruleSourceRunInput},
 	}
 }
 

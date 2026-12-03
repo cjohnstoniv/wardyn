@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -33,8 +35,10 @@ import (
 // A lost run is kept while its lease or its ended-run grace is live: until its
 // end plus the grace, or until someone kills it when it has no end. Everything
 // that cannot be kept fails closed and is torn down as before: a headless run
-// (the completion watcher that would finish it skips kept runs), a run past
-// its end and grace, or a substrate that cannot keep a sandbox (Kubernetes).
+// (the completion watcher that would finish it skips kept runs; an outage pass
+// keeps one on the server's own Docker, run_lapse_class.go), a run past
+// its end and grace, or a substrate that cannot keep a sandbox (Kubernetes,
+// except a server-cluster run on a namespace whose NetworkPolicy check passed).
 // A proxy stop that fails any other way keeps the run with its containment
 // unresolved (containment_error) for the lease sweep to retry (#1060): a
 // teardown on the same failing daemon would lose the files and contain nothing.
@@ -59,6 +63,9 @@ func (s *Server) sweepLapsedRunTokens(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	v, computed := s.lapseVerdictNow(ctx), true // on the pass context, not the per-run one below
+	s.recordServerOutageWindow(ctx, v)
+	held := 0
 	for _, run := range runs {
 		func() {
 			ctx, cancel := context.WithTimeout(ctx, reconcileFinalizeTimeout)
@@ -67,12 +74,45 @@ func (s *Server) sweepLapsedRunTokens(ctx context.Context) error {
 			if err != nil {
 				return // no mark and no teardown: the next sweep reads the clock again
 			}
-			if s.loseRun(ctx, loser, leaser, run, types.LostOutage, types.RunFailed, runTokenLapseAfter, at) != loseNotKeepable {
+			// Its outage terms first (#4082): end it, hold it for its proxy to recover, or take the action below.
+			recovery := s.outageRecoveryFor(ctx, run, v, run.RunnerID == nil && run.Placement != types.PlacementLocal)
+			switch recovery {
+			case outageRecoveryEndStrict:
+				// The reason names no outage: a spent strict allowance ends the run whether or not one was recorded.
+				s.reconcileFinalize(ctx, run.ID, types.RunFailed, run.SandboxRef, "the run's strict outage terms end it: its network was not confirmed within its allowance")
+				return
+			case outageRecoveryEndUnattended:
+				s.reconcileFinalize(ctx, run.ID, types.RunFailed, run.SandboxRef, "control-plane outage: this policy ends unattended runs after an outage")
+				return
+			case outageRecoveryHold:
+				return // no mark, no stop and no row: the next pass decides again
+			}
+			o, serr := s.loseRunAs(ctx, loser, leaser, run, types.LostOutage, types.RunFailed, runTokenLapseAfter, at, 0, v)
+			if recovery == outageRecoveryEndStrictOnRunner && o == loseApplied && !errors.Is(serr, runner.ErrEndUnsupported) {
+				s.endStrictRunnerRun(ctx, run)
+			}
+			if o != loseNotKeepable {
+				// held counts runs kept with the cut confirmed: not a run its substrate cannot keep (it is ended), nor
+				// one whose cut failed (it stays kept, unresolved, for the lease sweep to retry).
+				if o == loseApplied && v.holdsUnattended(run) && (serr == nil || errors.Is(serr, errLostEndUnread)) {
+					held++
+				}
 				return
 			}
 			s.reconcileFinalize(ctx, run.ID, types.RunFailed, run.SandboxRef,
 				"run token lapsed: the control plane was unreachable past its renew window")
 		}()
+	}
+	// One run.lapse_sweep.hold row per episode: it opens on the first pass that keeps a server run under the
+	// outage verdict and closes on the first pass that is not outage-class, or has no lapsed run once recovered.
+	if v.outage && held > 0 && s.lapseHoldOpen.CompareAndSwap(false, true) {
+		s.recordLapseHold(ctx, v, held)
+	}
+	if computed && !v.outage {
+		s.lapseHoldOpen.Store(false)
+	}
+	if len(runs) == 0 && !s.cfg.StoreHealth.Recovering() {
+		s.lapseHoldOpen.Store(false)
 	}
 	return nil
 }
@@ -94,6 +134,10 @@ func (s *Server) keepRebootedRun(ctx context.Context, run types.AgentRun, st run
 	if !run.Interactive && run.Placement == types.PlacementLocal && run.RunnerID != nil {
 		return true
 	}
+	// A person's stop owns a run whose agent it stopped: its exit is the pause, not a reboot.
+	if s.stoppedPauseHolds(ctx, run) {
+		return true
+	}
 	// A revive already in flight owns this run — a watcher
 	// sweep that lands mid-revive (its claim cleared lost_at, but the new proxy
 	// or agent is not up yet) must leave it alone, never lose it again.
@@ -107,6 +151,10 @@ func (s *Server) keepRebootedRun(ctx context.Context, run types.AgentRun, st run
 		return true
 	}
 	defer unlock()
+	// The row above was read without the lock: a stop that landed since owns the run too.
+	if fresh, err := s.getRunHeld(ctx, run.ID); err != nil || s.stoppedPauseHolds(ctx, fresh) {
+		return true
+	}
 	// The lock must not outlive a wedged daemon: the stop below is bounded as
 	// the lapsed-token sweep's is, or a revive of this run would wait for it.
 	ctx, cancel := context.WithTimeout(ctx, keepRebootedRunTimeout)
@@ -161,7 +209,14 @@ func (s *Server) loseRun(ctx context.Context, loser store.RunLoser, leaser store
 }
 
 // loseRunStopped is loseRun, also answering, for loseApplied, the proxy stop's error: nil is a stop
-// confirmed, anything else containment still unresolved. fence, when above 0, is the policy generation
+// confirmed, anything else containment still unresolved. It applies no lapse verdict (loseRunAs).
+func (s *Server) loseRunStopped(ctx context.Context, loser store.RunLoser, leaser store.RunLeaser, run types.AgentRun, reason types.LostReason, terminal types.RunState, tokenLife time.Duration, at time.Time, fence int) (loseOutcome, error) {
+	return s.loseRunAs(ctx, loser, leaser, run, reason, terminal, tokenLife, at, fence, lapseVerdict{})
+}
+
+// loseRunAs is loseRunStopped under a lapse sweep's verdict v: a run kept in an outage whose cause is v's gets
+// that cause on its run.lost row, and an unattended run on the server's own Docker is kept as an interactive
+// one is (v.holdsUnattended). A zero v is loseRunStopped. fence, when above 0, is the policy generation
 // the caller acts for (a revive's, or a failed proxy start's): the lost mark then lands only while it is
 // still the run's newest (store.RunLoserAtGeneration), in the mark's own write, so a caller whose lock
 // was lost does not mark lost a run a newer revive took over. That miss is loseNotApplied and stops
@@ -171,15 +226,23 @@ func (s *Server) loseRun(ctx context.Context, loser store.RunLoser, leaser store
 // path, nor on a connected runner that revive refuses; a runner read as not connected at selection is not
 // refused, so it can hold one, and that stop, sent or queued for its reconnect, can stop it.
 // A mark that errors is loseWriteFailed, as unfenced: the caller's fail-closed stop still runs.
-func (s *Server) loseRunStopped(ctx context.Context, loser store.RunLoser, leaser store.RunLeaser, run types.AgentRun, reason types.LostReason, terminal types.RunState, tokenLife time.Duration, at time.Time, fence int) (loseOutcome, error) {
-	if !s.lostRunKeepable(ctx, run) {
+func (s *Server) loseRunAs(ctx context.Context, loser store.RunLoser, leaser store.RunLeaser, run types.AgentRun, reason types.LostReason, terminal types.RunState, tokenLife time.Duration, at time.Time, fence int, v lapseVerdict) (loseOutcome, error) {
+	if !s.lostRunKeepableAs(ctx, run, v.holdsUnattended(run)) {
 		return loseNotKeepable, nil
 	}
+	var cut int64
 	applied, err := s.fenced(ctx, run.ID, func() (bool, error) {
+		var applied bool
+		var err error
 		if fl, ok := loser.(store.RunLoserAtGeneration); ok && fence > 0 {
-			return fl.MarkRunLostAtGeneration(ctx, run.ID, fence, reason, at, tokenLife)
+			applied, err = fl.MarkRunLostAtGeneration(ctx, run.ID, fence, reason, at, tokenLife)
+		} else {
+			applied, err = loser.MarkRunLost(ctx, run.ID, reason, at, tokenLife)
 		}
-		return loser.MarkRunLost(ctx, run.ID, reason, at, tokenLife)
+		if applied && err == nil {
+			cut = s.lostCutOf(ctx, run.ID, at) // the generation this mark opened, read under the fence it was written in
+		}
+		return applied, err
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: marking a run lost failed",
@@ -194,7 +257,14 @@ func (s *Server) loseRunStopped(ctx context.Context, loser store.RunLoser, lease
 	s.revokeRunBroker(ctx, run.ID)
 	s.leaseEnded.Store(run.ID, struct{}{})
 	data, outcome := map[string]any{"reason": string(reason)}, "success"
-	stopErr := s.stopLostSandboxAt(ctx, run, fence)
+	if v.outage {
+		data["cause"] = lapseCauseOutage
+	} else if v.cause != "" {
+		data["cause"] = v.cause
+	}
+	superseded, stopErr := s.stopLostSandboxAtSuperseded(ctx, run, fence)
+	s.endRunMCPSandboxes(ctx, run.ID, mcpEndLost) // the mark applied, so every replica's store now refuses a create:
+	s.lostCuts.Delete(run.ID)                     // this replica's cut entry is no longer the guard
 	if err := stopErr; errors.Is(err, runner.ErrPendingOnRunner) {
 		data["containment"] = "pending_runner"
 		if errors.Is(err, errLostEndUnread) {
@@ -213,6 +283,11 @@ func (s *Server) loseRunStopped(ctx context.Context, loser store.RunLoser, lease
 		data["containment"], outcome = "unresolved", "failure"
 		s.noteContainmentFailure(ctx, leaser, run.ID, err)
 	}
+	if stopErr == nil && !superseded {
+		// The stop of this loss succeeded: its cut is confirmed. A newer revive's proxy left running stopped nothing,
+		// so the cut stays pending for the lease sweep's next confirmed stop.
+		s.confirmLostCut(ctx, run.ID, cut)
+	}
 	data["kept"] = true
 	if until, ok := s.keptUntil(run); ok {
 		data["kept_until"] = until
@@ -222,6 +297,36 @@ func (s *Server) loseRunStopped(ctx context.Context, loser store.RunLoser, lease
 	return loseApplied, stopErr
 }
 
+// lostCutOf is the generation of the pending network cut of run id's loss marked at lostAt
+// (store.RunLostCutter), 0 when the store keeps none or the read fails: the cut then stays pending
+// until the lease sweep's next confirmed stop.
+func (s *Server) lostCutOf(ctx context.Context, id uuid.UUID, lostAt time.Time) int64 {
+	cuts, ok := s.cfg.Store.(store.RunLostCutter)
+	if !ok {
+		return 0
+	}
+	gen, err := cuts.RunLostCut(ctx, id, lostAt)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: reading a lost run's network cut failed; the cut stays unconfirmed",
+			slog.String("run_id", id.String()), slog.Any("err", err))
+		return 0
+	}
+	return gen
+}
+
+// confirmLostCut records that a stop of the loss of generation gen succeeded, so the copy-out door may open
+// (keptCopyOutRefusal). gen 0 confirms nothing. A failed write leaves the cut pending for the next confirmed stop.
+func (s *Server) confirmLostCut(ctx context.Context, id uuid.UUID, gen int64) {
+	cuts, ok := s.cfg.Store.(store.RunLostCutter)
+	if !ok || gen <= 0 {
+		return
+	}
+	if _, err := cuts.ConfirmRunLostCut(ctx, id, gen); err != nil {
+		slog.WarnContext(ctx, "wardynd: confirming a lost run's network cut failed; the cut stays unconfirmed",
+			slog.String("run_id", id.String()), slog.Any("err", err))
+	}
+}
+
 // lostRunKeepable preserves local headless agents as well as interactive
 // sandboxes. Runner lifecycle evidence finalizes a kept headless agent later.
 // Whether the run is still inside its end plus the files grace is the database's answer
@@ -229,7 +334,13 @@ func (s *Server) loseRunStopped(ctx context.Context, loser store.RunLoser, lease
 // it, or a read that fails, keeps the run: not keeping it ends the run on the spot, while a kept run has its
 // proxy stopped at once (stopLostSandbox) and the lease sweep ends it once its grace has passed.
 func (s *Server) lostRunKeepable(ctx context.Context, run types.AgentRun) bool {
-	if run.State != types.RunRunning || (!run.Interactive && run.Placement != types.PlacementLocal) || run.SandboxRef == "" || runIsKept(run) {
+	return s.lostRunKeepableAs(ctx, run, false)
+}
+
+// lostRunKeepableAs is lostRunKeepable where holdUnattended also keeps a headless run that is not on a
+// registered runner: the lapse sweep's outage verdict asks it for the server's own Docker runs.
+func (s *Server) lostRunKeepableAs(ctx context.Context, run types.AgentRun, holdUnattended bool) bool {
+	if run.State != types.RunRunning || (!run.Interactive && run.Placement != types.PlacementLocal && !holdUnattended) || run.SandboxRef == "" || runIsKept(run) {
 		return false
 	}
 	rd, ok := s.cfg.Store.(store.RunEndsReader)
@@ -348,8 +459,10 @@ func (s *Server) stopLostSandbox(ctx context.Context, run types.AgentRun) error 
 	var cutErr error
 	if end != lostEndPast {
 		stopper, ok := s.cfg.Runner.(runner.ProxyStopper)
-		if ok {
-			cutErr = stopper.StopProxy(ctx, run.SandboxRef)
+		if lp, lost := s.cfg.Runner.(runner.LostProxyStopper); ok && lost {
+			cutErr = runner.CutLostEgressAt(ctx, lp, run.SandboxRef, 0)
+		} else if ok {
+			cutErr = runner.CutEgress(ctx, stopper, run.SandboxRef)
 		}
 		switch end {
 		case lostEndOpen:

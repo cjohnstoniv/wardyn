@@ -397,3 +397,69 @@ func TestReadySweep_DecidesAnEndedRunAsTheCadenceSweepDoes(t *testing.T) {
 		})
 	}
 }
+
+// ledgerReadStore answers the reserved-attempt read with err, or the context's error when it has ended, counting the
+// reads and noting whether each had a deadline (the pass's bound).
+type ledgerReadStore struct {
+	sandboxOrphanStore
+	err         error
+	reads       int
+	hadDeadline bool
+}
+
+func (s *ledgerReadStore) LiveImageCheckAttempts(ctx context.Context) (map[uuid.UUID]bool, error) {
+	s.reads++
+	_, s.hadDeadline = ctx.Deadline()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, s.err
+}
+
+// A reconnect pass whose reserved-attempt read fails, or is cancelled, reads once however many candidates it has:
+// every candidate stays (the terminal runs here would otherwise be orphans), the one error fails the pass so it is
+// tried again, and the read runs under the pass's bound.
+func TestReadySweepLedgerReadFailureReadsOnceAndKeepsEveryCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		cancel bool
+	}{
+		{name: "the read fails", err: errors.New("pg: connection reset")},
+		{name: "the read is cancelled", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+			var runs []types.AgentRun
+			for _, id := range ids {
+				runs = append(runs, types.AgentRun{ID: id, State: types.RunFailed})
+			}
+			st := &ledgerReadStore{sandboxOrphanStore: sandboxOrphanStore{runs: runs}, err: tc.err}
+			srv := New(baseTestConfig(h, st))
+			var torn []uuid.UUID
+			sw := &passSweeper{pass: func(_ int, isOrphan func(uuid.UUID) bool) (int, error) {
+				for _, id := range ids {
+					if isOrphan(id) {
+						torn = append(torn, id)
+					}
+				}
+				return len(torn), nil
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			if failed := srv.sweepRunnerOrphansOnce(ctx, uuid.New(), sw, 1); !failed {
+				t.Fatal("the pass reported success, want a failed pass the caller tries again")
+			}
+			if st.reads != 1 || !st.hadDeadline {
+				t.Fatalf("%d reserved-attempt read(s), bounded %v; want one, under the pass's bound", st.reads, st.hadDeadline)
+			}
+			if len(torn) != 0 {
+				t.Fatalf("candidates %v were called orphans on an unreadable ledger, want none", torn)
+			}
+		})
+	}
+}

@@ -4,6 +4,9 @@
 package guestagent
 
 import (
+	"cmp"
+	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +24,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 const (
@@ -53,6 +59,11 @@ type Server struct {
 	// CADir and SystemRoots are where an Init that carries the run's CA writes mitm-ca.pem and
 	// ca-bundle.pem (the system roots, then the CA). Empty CADir writes none (tests only).
 	CADir, SystemRoots string
+	// Root is the directory managed files and CADir are written under, as the guest's "/"; empty is "/" (tests
+	// set a temp directory). A write walks down from it without following a link (writePinned).
+	Root string
+	// JavaRun runs one prepared command of the Java trust builder (javatrust); nil is cmd.Run. Tests record it.
+	JavaRun func(cmd *exec.Cmd) error
 	// Mount mounts one virtiofs share; nil refuses an Init that names one.
 	Mount func(Mount) error
 	// MarkerDir holds the marker of this boot's Init and the order of its pauses (PauseFence). In a
@@ -66,6 +77,14 @@ type Server struct {
 	// SignInStore mounts the sign-in store (MountSignInStore); off makes it read-only. Nil reports
 	// no store (tests only).
 	SignInStore func(off bool) error
+
+	// RunDir is the guest's /run, a tmpfs, under which the in-guest sensor gets a tmpfs of its own; empty is /run.
+	// SensorDir is where the sensor's binaries are, empty is SensorDir the constant. MountSensorTmpfs mounts that
+	// tmpfs (MountSensorTmpfs the function; nil answers failed, start_failed) and Statfs reads its type
+	// (unix.Statfs; nil refuses it). Tests set fakes.
+	RunDir, SensorDir string
+	MountSensorTmpfs  func(dir string) error
+	Statfs            func(path string, st *unix.Statfs_t) error
 
 	// signal signals a process group; nil is kill(2) (tests hold or fail it).
 	signal func(pgid int, sig unix.Signal) error
@@ -203,6 +222,10 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 			res.SignIns = SignInsNone
 		}
 	}
+	if err := s.scrubLastInit(in); err != nil {
+		http.Error(w, "the last sandbox's files: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	for _, f := range in.Files {
 		if err := s.writeFile(f); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -213,6 +236,7 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the run's CA: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	javaTrustOpt, javaTrustOK := s.buildJavaTrust(r.Context(), in)
 	for _, m := range in.Mounts {
 		if s.Mount == nil {
 			http.Error(w, "this agent cannot mount shares", http.StatusInternalServerError)
@@ -223,14 +247,52 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.GuestSensor != nil {
+		res.GuestSensor, res.GuestSensorReason = s.startGuestSensor(in)
+	}
 	s.env = s.env[:0]
 	for _, m := range []map[string]string{in.Env, in.SecretEnv} {
 		for k, v := range m {
 			s.env = append(s.env, k+"="+v)
 		}
 	}
+	if javaTrustOK {
+		s.env = slices.DeleteFunc(s.env, func(e string) bool { return strings.HasPrefix(e, "JAVA_TOOL_OPTIONS=") })
+		s.env = append(s.env, "JAVA_TOOL_OPTIONS="+javaTrustOpt)
+	}
 	s.inited = true
 	writeJSON(w, res)
+}
+
+// buildJavaTrust runs the Java trust builder as the exec user on every Init: it removes what a previous start left in
+// the Java state directory (beside CADir, not in it) and, when the run carries a CA and the switch is on, builds this
+// run's store. It reports the JAVA_TOOL_OPTIONS value to export when the store was published for this Init, and
+// never fails the Init. The state is the guest's /tmp, which the exec user owns and root makes no path call in.
+func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
+	if s.CADir == "" {
+		return "", false
+	}
+	boot, err := javaTrustBoot()
+	if err != nil {
+		javaWarn()
+		return "", false
+	}
+	var certs []*x509.Certificate
+	if in.Env[javaTrustOffEnv] != "off" {
+		certs = javaTrustCerts(in.Env[runCAEnv])
+	}
+	env, err := javaTrustEnv(s.Home, boot, in.Env, certs, "")
+	if err != nil {
+		javaWarn()
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, javaTrustBound)
+	defer cancel()
+	script := "j=" + s.CADir + "-java\n" + javatrust.ShPrepare + javatrust.ShBuild + javaScriptTail
+	if !runJavaTrust(s.JavaRun, javaTrustCmd(ctx, s.Home, s.Cred, env, "/bin/sh", "-c", script)) || len(certs) == 0 {
+		return "", false
+	}
+	return javatrust.Merge(in.Env, in.SecretEnv, s.CADir+"-java/"+javatrust.StoreName)
 }
 
 // writeRunCA writes the run's CA (a PEM) as CADir/mitm-ca.pem and, after the system roots, as
@@ -240,21 +302,24 @@ func (s *Server) writeRunCA(pem string) error {
 	if pem == "" || s.CADir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(s.CADir, 0o755); err != nil {
+	// Both files go through one descriptor of the directory, which openCADir verified before it changed its mode.
+	fd, err := openCADir(s.anchor(), s.CADir)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(s.CADir, 0o777|os.ModeSticky); err != nil {
-		return err
-	}
+	defer func() { _ = unix.Close(fd) }()
 	ca := []byte(strings.TrimRight(pem, "\n") + "\n")
-	if err := s.writeFile(File{Path: filepath.Join(s.CADir, "mitm-ca.pem"), Mode: 0o644, Content: ca}); err != nil {
+	if err := replaceInDir(fd, s.CADir, "mitm-ca.pem", 0o644, func(f *os.File) error {
+		_, err := f.Write(ca)
+		return err
+	}); err != nil {
 		return err
 	}
 	roots := s.SystemRoots
 	if roots == "" {
 		roots = SystemRoots
 	}
-	return writeCAFull(roots, ca, filepath.Join(s.CADir, "ca-bundle.pem"))
+	return writeCAFull(roots, ca, fd, s.CADir, "ca-bundle.pem")
 }
 
 // signalAgent sends sig to the latest detached exec's process group: the harness and every process
@@ -354,7 +419,9 @@ func writeFence(dir string, f PauseFence) error {
 }
 
 // writeFile writes a managed file: created fresh (an existing one is replaced, never followed), root's
-// unless AgentOwned, with exactly its mode.
+// unless AgentOwned, with exactly its mode, through the directory's descriptors: a link, or anything but a
+// directory, among its parents refuses the write (writePinned). The image's /etc, /var and /tmp are
+// directories, so no system alias is resolved.
 func (s *Server) writeFile(f File) error {
 	if !filepath.IsAbs(f.Path) || filepath.Clean(f.Path) != f.Path {
 		return fmt.Errorf("managed file %q is not a clean absolute path", f.Path)
@@ -362,33 +429,22 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+	if err := ceilingParents(s.Root, filepath.Dir(f.Path)); err != nil {
 		return err
 	}
-	tmp := f.Path + ".wardyn-tmp"
-	_ = os.Remove(tmp)
-	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = fh.Write(f.Content)
-	if err == nil && f.AgentOwned && s.Cred != nil {
-		err = fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
-	}
-	if err == nil {
-		err = fh.Chmod(f.Mode.Perm())
-	}
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, f.Path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return writePinned(s.anchor(), f.Path, f.Mode.Perm(), func(fh *os.File) error {
+		if _, err := fh.Write(f.Content); err != nil {
+			return err
+		}
+		if f.AgentOwned && s.Cred != nil {
+			return fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
+		}
+		return nil
+	})
 }
+
+// anchor is the directory a write's walk starts at: Root, or "/".
+func (s *Server) anchor() string { return cmp.Or(s.Root, "/") }
 
 // errRestarted is the refusal of an exec after the agent restarted: its Init marker is there, but its
 // memory of the run's env is not, and an exec would run without the proxy, the CA and the secrets.

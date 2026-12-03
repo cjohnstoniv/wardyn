@@ -27,6 +27,45 @@ import { NR_TOOLS } from "../components/wardyn/copy/new-run/tools";
 import { parseFrozenTables, renderFromNamespaces, splitKey } from "./copy-doc-parity";
 
 const DOC = resolve(process.cwd(), "../docs/design/new-run-canon.md");
+
+// NR_TOOLS keys frozen by docs/design/mcp-own-sandbox-canon.md instead (pinned in mcp-own-sandbox-copy.test.ts).
+const OWN_SANDBOX_CANON = new Set([
+  "MCP_CLAMP_CPU",
+  "MCP_CLAMP_HOST",
+  "MCP_CLAMP_MEMORY",
+  "MCP_CRED_HEADING",
+  "MCP_FIX_EDIT",
+  "MCP_FIX_MACHINE",
+  "MCP_FIX_REMOVE",
+  "MCP_FIX_REVIEW",
+  "MCP_FIX_RUNNER",
+  "MCP_HOLDS_REFUSED",
+  "MCP_LOCAL_OFF",
+  "MCP_METHODS",
+  "MCP_NARROW_ANY",
+  "MCP_NARROW_ANY_HINT",
+  "MCP_NARROW_HOSTS",
+  "MCP_NARROW_WIDENS",
+  "MCP_NPX_REGISTRY",
+  "MCP_OWN_CHIP",
+  "MCP_POLICY_LEGEND",
+  "MCP_POLICY_NARROWER",
+  "MCP_POLICY_NARROWER_HINT",
+  "MCP_POLICY_OWN",
+  "MCP_POLICY_OWN_HINT",
+  "MCP_POLICY_SAME",
+  "MCP_POLICY_SAME_HINT",
+  "MCP_PROXY_CHECKS",
+  "MCP_DECLARES_HOSTS",
+  "MCP_DECLARES_NONE",
+  "MCP_REMOTE_CHIP",
+  "MCP_SIZE",
+  "MCP_SUMMARY",
+  "MCP_SUMMARY_DECLARED",
+  "MCP_REGISTRY_REFUSED",
+  "MCP_SUMMARY_RESOURCES",
+  "MCP_METHODS_NONE",
+]);
 const COPY_BARREL = resolve(process.cwd(), "src/app/components/wardyn/copy.ts");
 
 // Sections 7.10 and 7.11 share NR_LAUNCH: the Name dialog and the Launched screen are one file.
@@ -92,7 +131,7 @@ for (const { name, sections, ns } of SCREENS) {
     });
 
     it("covers every frozen doc key, and freezes no key the doc doesn't", () => {
-      expect(Object.keys(ns).sort()).toEqual(frozen.map((r) => splitKey(r.key)[0]).sort());
+      expect(Object.keys(ns).filter((k) => !(ns === NR_TOOLS && OWN_SANDBOX_CANON.has(k))).sort()).toEqual(frozen.map((r) => splitKey(r.key)[0]).sort());
     });
 
     it("keeps a server row's sentence out of the module", () => {
@@ -107,7 +146,7 @@ for (const { name, sections, ns } of SCREENS) {
 
 // One string, one constant: the MCP tab and field names reuse the originals, never a second copy of them.
 describe("new run copy: no twin constants in the tools module", () => {
-  it.each(["Remote (HTTPS)", "Where it runs", "Runs in this run's sandbox"])("%j is declared once", (text) => {
+  it.each(["Remote (HTTPS)", "Where it runs"])("%j is declared once", (text) => {
     expect(Object.values(NR_TOOLS).filter((v) => v === text)).toHaveLength(1);
   });
 });

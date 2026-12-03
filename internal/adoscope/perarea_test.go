@@ -171,11 +171,23 @@ func TestDocumentedPOSTReadsClassifyAsReads(t *testing.T) {
 		{name: "wit reporting workitemrevisions POST", req: adoReq(http.MethodPost, "/acme/proj/_apis/wit/reporting/workitemrevisions", `{}`), want: "work_read"},
 		{name: "legacy almsearch host codesearchresults POST", req: onHost("acme.almsearch.visualstudio.com", http.MethodPost, "/proj/_apis/search/codesearchresults", `{}`), want: "code_read"},
 		{name: "almsearch packagesearchresults POST", req: onHost("almsearch.dev.azure.com", http.MethodPost, "/acme/_apis/search/packagesearchresults", `{}`), want: "packaging_read"},
+		{name: "identitypicker POST", req: adoReq(http.MethodPost, "/acme/_apis/IdentityPicker/Identities", `{"query":"ada"}`), want: "identity_read"},
+		{name: "identitypicker POST, any case", req: adoReq(http.MethodPost, "/ACME/_APIS/IDENTITYPICKER/IDENTITIES/", `{}`), want: "identity_read"},
+		{name: "identitypicker POST, backslash separators", req: adoReq(http.MethodPost, `/acme\_apis\IdentityPicker\Identities`, `{}`), want: "identity_read"},
+		{name: "identitypicker POST, escaped letter", req: adoReq(http.MethodPost, "/acme/_apis/%49dentityPicker/Identities", `{}`), want: "identity_read"},
+		{name: "identitypicker POST, legacy host", req: onHost("acme.visualstudio.com", http.MethodPost, "/_apis/IdentityPicker/Identities", `{}`), want: "identity_read"},
 		// The neighbours stay writes: the read list is positional, not by name.
 		{name: "git items POST stays a write", req: adoReq(http.MethodPost, "/acme/proj/_apis/git/repositories/r1/items", `{}`), want: "code_write"},
 		{name: "graph groups POST stays security_admin", req: onHost("vssps.dev.azure.com", http.MethodPost, "/acme/_apis/graph/groups", `{}`), want: "security_admin"},
 		{name: "wit reporting other POST stays a write", req: adoReq(http.MethodPost, "/acme/proj/_apis/wit/reporting/workitemlinks", `{}`), want: "work_write"},
 		{name: "search under dev.azure.com stays a write", req: adoReq(http.MethodPost, "/acme/_apis/search/codesearchresults", `{}`), want: "unclassified_write"},
+		{name: "identitypicker project-level POST stays a write", req: adoReq(http.MethodPost, "/acme/proj/_apis/IdentityPicker/Identities", `{}`), want: "unclassified_write"},
+		{name: "identitypicker mru POST stays a write", req: adoReq(http.MethodPost, "/acme/_apis/IdentityPicker/Identities/abc/mru/common", `{}`), want: "unclassified_write"},
+		{name: "identitypicker connections POST stays a write", req: adoReq(http.MethodPost, "/acme/_apis/IdentityPicker/Identities/abc/connections", `{}`), want: "unclassified_write"},
+		{name: "identitypicker IdentitiesX POST stays a write", req: adoReq(http.MethodPost, "/acme/_apis/IdentityPicker/IdentitiesX", `{}`), want: "unclassified_write"},
+		{name: "identitypicker bare area POST stays a write", req: adoReq(http.MethodPost, "/acme/_apis/IdentityPicker", `{}`), want: "unclassified_write"},
+		{name: "IdentityPickerX POST stays a write", req: adoReq(http.MethodPost, "/acme/_apis/IdentityPickerX/Identities", `{}`), want: "unclassified_write"},
+		{name: "identities POST stays security_admin", req: adoReq(http.MethodPost, "/acme/_apis/Identities", `{}`), want: "security_admin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := Classify(tc.req)

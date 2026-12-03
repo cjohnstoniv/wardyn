@@ -19,6 +19,7 @@ import { CUSTOM_COMPONENT as T } from "../../../wardyn/copy/components";
 import {
   headerHostChoices,
   hostLines,
+  requestRulesRefusal,
   type ComponentDraft,
   type SecretDraft,
 } from "../../components/component-editor-model";
@@ -123,6 +124,19 @@ export function hostError(entry: string): string | null {
   return entry.trim() === canon ? null : T.ERR.HOST_SPELLING(entry, canon);
 }
 
+/**
+ * The sentence for the first host of a list a person may not write, or one listed twice; null when the list is fine.
+ * `judge` is the rule for one entry: Guided setup's own unless a list has its own (a policy's domain lists).
+ */
+export function hostListError(hosts: readonly string[], judge: (entry: string) => string | null = hostError): string | null {
+  for (let i = 0; i < hosts.length; i++) {
+    // Entries are read trimmed and lower-cased (the proxy lowercases them), so " A.example" and "a.example" are one host.
+    const e = judge(hosts[i]) ?? (hosts.findIndex((h) => h.trim().toLowerCase() === hosts[i].trim().toLowerCase()) < i ? T.ERR.HOST_TWICE(hosts[i].trim()) : null);
+    if (e) return e;
+  }
+  return null;
+}
+
 function deliveryTarget(s: SecretDraft, choice: string): string {
   if (s.mode === "env") return `env ${s.var.trim()}`;
   if (s.mode === "file") return `file ${s.file.trim()}`;
@@ -169,12 +183,9 @@ export function validateDraft(d: ComponentDraft, opts: { named: boolean; residen
   else if (runes(name) > MAX_NAME_RUNES || CONTROL_RE.test(name)) out.name = T.ERR.NAME_SHAPE(MAX_NAME_RUNES);
 
   const hosts = hostLines(d.hosts);
-  const hostErr = hosts.flatMap((h, i) => {
-    const e = hostError(h) ?? (hosts.indexOf(h) < i ? T.ERR.HOST_TWICE(h) : null);
-    return e ? [e] : [];
-  });
+  const hostErr = hostListError(hosts);
   if (hosts.length > MAX_HOSTS) out.hosts = T.ERR.HOSTS_COUNT(hosts.length, MAX_HOSTS);
-  else if (hostErr.length > 0) out.hosts = hostErr[0];
+  else if (hostErr) out.hosts = hostErr;
 
   if (d.secrets.length > MAX_SECRETS) out.secrets = T.ERR.SECRETS_COUNT(d.secrets.length, MAX_SECRETS);
   const choices = headerHostChoices(hosts);
@@ -224,6 +235,7 @@ export function placeServerError(message: string, d: ComponentDraft): FormErrors
     const field = SERVER_SECRET_FIELD[secret[2]] ?? "secret_name";
     if (row) return { [secretField(row, field)]: text };
   }
+  if (requestRulesRefusal(text)) return { request_rules: text };
   if (/^hosts\b/.test(text)) return { hosts: text };
   if (/^name\b/.test(text)) return { name: text };
   const config = /^config\[([^\]]+)\]/.exec(text);
@@ -241,6 +253,7 @@ export function firstErrorField(errors: FormErrors, d: ComponentDraft): string |
   const order = [
     "name",
     "hosts",
+    "request_rules",
     "secrets",
     ...d.secrets.flatMap((s) => ["secret_name", "mode", "host", "header", "format", "var", "file"].map((f) => secretField(s, f))),
     "settings",

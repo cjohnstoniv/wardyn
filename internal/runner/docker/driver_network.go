@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,8 +33,14 @@ import (
 //
 //nolint:funlen // Deliberate: one linear container-assembly sequence whose teardown-on-failure compensations must stay in one scope; low branching, just long.
 func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (runner.Sandbox, error) {
+	if len(spec.Containers) > 0 {
+		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
+	}
 	if spec.MachineKind.IsMacOSVM() {
 		return d.createMacVM(ctx, spec)
+	}
+	if spec.MachineKind == types.MachineWindowsVM {
+		return d.createWinVM(ctx, spec)
 	}
 	if spec.MachineKind.Normalize() != "" {
 		return d.createVM(ctx, spec)
@@ -46,7 +53,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 
 	// Resolve confinement runtime FIRST and fail closed before creating
 	// anything if the demanded class cannot be enforced (invariant 5).
-	runtimeName, _, err := resolveRuntime(spec.ConfinementClass, info, d.cfg.ConfinementRuntimes)
+	runtimeName, gpu, err := d.resolveAgentRuntime(spec, info)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -77,12 +84,13 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// it — without this pull, the one-line install and desktop tier reach a healthy console and then
 	// fail the FIRST RUN with an unresolvable ref. No-ops where the image is already resident; k8s is
 	// untouched, since kubelet pulls the sidecar there.
-	if err := d.ensureImage(ctx, d.proxyImage(), "", func() { spec.NotifyWaiting("image: Pulling: " + d.proxyImage()) }); err != nil {
+	proxyImg, err := d.ensureProxyImage(ctx, spec)
+	if err != nil {
 		return runner.Sandbox{}, err
 	}
 
 	// (1) Per-run internal network and (2) the wardyn-proxy sidecar on it.
-	intNetID, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, d.resolvConfMountSupported(info.ServerVersion))
+	intNetID, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, proxyImg, d.resolvConfMountSupported(info.ServerVersion), info.ServerVersion)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -100,11 +108,11 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// Exec's agent-run — uses `agent-run --idle`, which prepares the workspace then idles so the
 	// attach shell isn't empty. Every other run keeps the minimal CA-only idle script, since cloning
 	// on the shared idle PID would drop the clone out of the task's recording.
-	idleCmd := []string{"sh", "-c", runner.AgentIdleScript}
+	idleCmd := taskIdleCmd()
 	if spec.Interactive {
 		idleCmd = []string{"agent-run", "--idle"}
 	}
-	spec.Env = d.withRunnerTrustedCA(spec.Env)
+	spec.Env = d.javaTrustEnv(ctx, spec, runtimeName)
 	env := envSlice(spec.Env)
 	// SandboxSpec.SecretEnv rides plain container env HERE — the honest posture on this substrate: a
 	// docker container's config is reachable only through the daemon socket, the same
@@ -120,7 +128,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		// Split literal: the envdoc guard scans raw file bytes for the quote-delimited var name alone.
 		env = append(env, "WARDYN_RECORDING"+"=1")
 	}
-	agentLabels := withRecordLabel(d.labels(spec.RunID, componentAgent, spec.Labels), record)
+	agentLabels := withRecordLabel(d.specLabels(spec, componentAgent), record)
 	if spec.Resources.DiskMiB > 0 && spec.Resources.DiskMiBSoft {
 		agentLabels[labelDiskSoft] = "true" // read by a revive: see checkKeptVolumesUnderCap
 	}
@@ -135,6 +143,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// NetworkMode is the per-run internal network (NOT "none"): it is gatewayless, so it provides no
 	// default route. The endpoint carries the "agent" alias so the proxy can identify its segment.
 	agentHost := hardenedHostConfig(internalNetName(spec.RunID), runtimeName, spec.Resources, info)
+	gpu.apply(agentHost)
+	withInputsTmpfs(agentHost, spec.InputBytes)
 	if spec.DesktopSignins {
 		agentHost.Tmpfs[runner.SigninStorePath] = runner.SigninStoreTmpfs
 	}
@@ -256,12 +266,12 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 // config written to the proxy (startProxy), and the undo that removes both; on an error it has
 // already undone them. dnsListen has the proxy answer DNS on :53 (proxy.DNSListenEnv): only for a container
 // run whose agent resolver is mounted to point at it, since a proxy told to open the listener exits when it
-// cannot bind.
-func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec, dnsListen bool) (intNetID, proxyIP, proxySHA string, undo func(), err error) {
+// cannot bind. engineVersion is the engine's version, read once by the caller for this create.
+func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec, proxyImage string, dnsListen bool, engineVersion string) (intNetID, proxyIP, proxySHA string, undo func(), err error) {
 	// (1) Per-run internal network. Internal=true takes away its route off the host, and the isolated
 	// gateway mode leaves no address on the host's side (run_network_shape.go): together these uphold
 	// L0 even though the agent is *connected* to it.
-	intNetID, err = d.createRunNetwork(ctx, spec.RunID, d.labels(spec.RunID, componentNetwork, spec.Labels))
+	intNetID, err = d.createRunNetwork(ctx, spec.RunID, d.specLabels(spec, componentNetwork), engineVersion)
 	if err != nil {
 		return "", "", "", nil, err
 	}
@@ -288,9 +298,10 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 		proxyEnvs = withDNSListen(proxyEnvs)
 	}
 	prep, err := d.prepareProxy(ctx, spec.RunID, proxyCfg, spec.MachineKind.IsVM())
+	prep.image = proxyImage
 	var proxyID string
 	if err == nil {
-		proxyID, proxySHA, err = d.startProxy(ctx, spec.RunID, d.labels(spec.RunID, componentProxy, spec.Labels),
+		proxyID, proxySHA, err = d.startProxy(ctx, spec.RunID, d.specLabels(spec, componentProxy),
 			proxyEnvs, prep, netip.Addr{})
 	}
 	if err != nil {
@@ -335,12 +346,17 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 //
 // Both ways of picking the subnet create the same shape (runNetworkOptions), and the created network is
 // read back and checked (checkRunNetwork) before anything joins it.
-func (d *Driver) createRunNetwork(ctx context.Context, runID uuid.UUID, labels map[string]string) (string, error) {
-	isolated, err := d.runNetworkIsolation(ctx)
+func (d *Driver) createRunNetwork(ctx context.Context, runID uuid.UUID, labels map[string]string, engineVersion string) (string, error) {
+	return d.createNamedRunNetwork(ctx, internalNetName(runID), labels, engineVersion)
+}
+
+// createNamedRunNetwork is createRunNetwork under the name given: the shape, the requested subnet and the check
+// are the same for an MCP sandbox's network and the run's relay link (mcp_sandbox.go).
+func (d *Driver) createNamedRunNetwork(ctx context.Context, name string, labels map[string]string, engineVersion string) (string, error) {
+	isolated, err := d.runNetworkIsolation(engineVersion)
 	if err != nil {
 		return "", err
 	}
-	name := internalNetName(runID)
 	var id string
 	if d.cfg.RunSubnetPool.IsValid() {
 		id, err = d.createPoolRunNetwork(ctx, name, runNetworkOptions(labels, isolated))
@@ -351,8 +367,11 @@ func (d *Driver) createRunNetwork(ctx context.Context, runID uuid.UUID, labels m
 		return "", err
 	}
 	if err := d.checkRunNetwork(ctx, id, remedyDaemon); err != nil {
-		// Background, like CreateSandbox's rollback: a cancelled dispatch must not strand it.
-		_, _ = d.cli.NetworkRemove(context.Background(), id, client.NetworkRemoveOptions{})
+		// Background, like CreateSandbox's rollback: a cancelled dispatch must not strand it. Bounded as the subnet
+		// probe's removal is (probeRemoveBound).
+		rmCtx, cancel := context.WithTimeout(context.Background(), probeRemoveBound)
+		defer cancel()
+		_, _ = d.cli.NetworkRemove(rmCtx, id, client.NetworkRemoveOptions{})
 		return "", err
 	}
 	return id, nil
@@ -360,6 +379,11 @@ func (d *Driver) createRunNetwork(ctx context.Context, runID uuid.UUID, labels m
 
 // createDaemonRunNetwork creates network name as base asks, on a subnet the daemon picks.
 func (d *Driver) createDaemonRunNetwork(ctx context.Context, name string, base client.NetworkCreateOptions) (string, error) {
+	// The subnet the probe reads back is free only until another create takes it. The lock keeps this driver's own
+	// creates out of that window; a create another process makes on the daemon can still take it, and the pick is
+	// then retried below.
+	d.subnetMu.Lock()
+	defer d.subnetMu.Unlock()
 	var err error
 	for range 3 {
 		opts := base
@@ -382,6 +406,9 @@ func (d *Driver) createDaemonRunNetwork(ctx context.Context, name string, base c
 	return "", fmt.Errorf("docker: create internal network: %w", err)
 }
 
+// probeRemoveBound bounds the removal of a subnet probe network.
+const probeRemoveBound = 30 * time.Second
+
 // daemonSubnet creates network name as opts asks, with no subnet, reads back
 // the IPv4 subnet the daemon gave it and removes it again.
 func (d *Driver) daemonSubnet(ctx context.Context, name string, opts client.NetworkCreateOptions) (netip.Prefix, error) {
@@ -390,9 +417,12 @@ func (d *Driver) daemonSubnet(ctx context.Context, name string, opts client.Netw
 		return netip.Prefix{}, err
 	}
 	insp, ierr := d.cli.NetworkInspect(ctx, res.ID, client.NetworkInspectOptions{})
-	// Background, like CreateSandbox's rollback: a cancelled dispatch must not strand the probe
-	// network holding a pool subnet.
-	if _, err := d.cli.NetworkRemove(context.Background(), res.ID, client.NetworkRemoveOptions{}); err != nil {
+	// Background, like CreateSandbox's rollback: a cancelled dispatch must not strand the probe network holding a
+	// pool subnet. Bounded, because the caller holds subnetMu: a removal the daemon never answers must not hold
+	// every other start.
+	rmCtx, cancel := context.WithTimeout(context.Background(), probeRemoveBound)
+	defer cancel()
+	if _, err := d.cli.NetworkRemove(rmCtx, res.ID, client.NetworkRemoveOptions{}); err != nil {
 		return netip.Prefix{}, fmt.Errorf("remove the subnet probe: %w", err)
 	}
 	if ierr != nil {
@@ -632,6 +662,12 @@ func (d *Driver) teardown(ctx context.Context, agentRef string) (tdErr error) {
 			}
 		}
 	}()
+	// The run's MCP sandboxes and its relay link go on every return too, the link once the agent's proxy is off it.
+	defer func() {
+		if id != uuid.Nil {
+			tdErr = errors.Join(tdErr, d.removeRunMCPSandboxes(ctx, id))
+		}
+	}()
 	if _, err := d.cli.ContainerRemove(ctx, agentRef, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: remove agent: %w", err)
 	}
@@ -771,28 +807,37 @@ var _ containerListerAPI = (*client.Client)(nil)
 // after the proxy started and before the agent existed (or a rollback whose proxy removal the daemon
 // refused) leaves a proxy holding the run's config, an exec-less sandbox has no agent until its
 // first Exec, and a teardown cut short after the proxy went leaves only the hold. A crash between network-create and proxy-start leaves a network with no container to
-// key on; with Config.RunSubnetPool set, sweepRunNetworks removes it, otherwise that edge is left
-// to `docker network prune`.
+// key on; sweepRunNetworks removes it, with or without Config.RunSubnetPool.
 func (d *Driver) SweepOrphanedSandboxes(ctx context.Context, minAge time.Duration, isOrphan func(runID uuid.UUID) bool) (int, error) {
+	n, _, err := d.sweepOrphans(ctx, minAge, isOrphan, nil)
+	return n, err
+}
+
+// sweepOrphans is SweepOrphanedSandboxes with an optional hold: an orphan held(runID) names is stopped and kept
+// (holdOrphan) instead of torn down, and counted in heldN. A nil held is the plain sweep. A held run's VM residue
+// and per-run network are left alone; a hold that cannot be confirmed falls through to the teardown.
+func (d *Driver) sweepOrphans(ctx context.Context, minAge time.Duration, isOrphan, held func(runID uuid.UUID) bool) (swept, heldN int, err error) {
 	lister, ok := d.cli.(containerListerAPI)
 	if !ok {
-		return 0, nil
+		return 0, 0, nil
 	}
+	keep := func(id uuid.UUID) bool { return held != nil && held(id) }
+	sweepable := func(id uuid.UUID) bool { return isOrphan(id) && !keep(id) }
 	seeds, seedErr := d.sweepDriveSeeds(ctx, lister, minAge)
 	cutoff := time.Now().Add(-minAge)
-	vms, vmErr := d.sweepVMOrphans(ctx, lister, cutoff, isOrphan)
+	vms, vmErr := d.sweepVMOrphans(ctx, lister, cutoff, sweepable)
 	res, err := lister.ContainerList(ctx, client.ContainerListOptions{
 		All: true, // a crashed sandbox's agent may be exited, not running
 		// Values of one label key are ANDed, so the component is matched below.
 		Filters: client.Filters{}.Add("label", labelComponent),
 	})
 	if err != nil {
-		return 0, fmt.Errorf("docker: list containers for orphan sweep: %w", err)
+		return 0, 0, fmt.Errorf("docker: list containers for orphan sweep: %w", err)
 	}
 	swept, errs := seeds+vms, []error{seedErr, vmErr}
 	seen := map[uuid.UUID]bool{}
 	for _, c := range res.Items {
-		if comp := c.Labels[labelComponent]; comp != componentAgent && comp != componentProxy && comp != componentDrivePin {
+		if comp := c.Labels[labelComponent]; !slices.Contains([]string{componentAgent, componentProxy, componentDrivePin, componentMCP, componentMCPProxy}, comp) {
 			continue
 		}
 		runID, perr := parseRunID(c.Labels[labelRun])
@@ -809,18 +854,35 @@ func (d *Driver) SweepOrphanedSandboxes(ctx context.Context, minAge time.Duratio
 			continue // a live run legitimately owns it
 		}
 		seen[runID] = true
+		if keep(runID) && d.holdOrphan(ctx, runID) {
+			// A held machine keeps its agent's files, never a running MCP server: no row is left to end it.
+			if err := d.KillRunMCPSandboxes(ctx, runID); err != nil {
+				errs = append(errs, fmt.Errorf("docker: kill held run %s's MCP sandboxes: %w", runID, err))
+			}
+			heldN++
+			continue
+		}
 		if terr := d.teardown(ctx, agentContainerName(runID)); terr != nil {
 			errs = append(errs, fmt.Errorf("docker: teardown orphaned run %s: %w", runID, terr))
 			continue
 		}
 		swept++
 	}
-	if d.cfg.RunSubnetPool.IsValid() {
-		nets, nerr := d.sweepRunNetworks(ctx, cutoff, isOrphan)
-		swept += nets
-		errs = append(errs, nerr)
+	nets, nerr := d.sweepRunNetworks(ctx, cutoff, sweepable)
+	swept += nets
+	errs = append(errs, nerr)
+	return swept, heldN, errors.Join(errs...)
+}
+
+// javaTrustEnv is the spec's env with the Java trust store variables for this create: the runner's CA added and the
+// idle entrypoint named. An exec-less runtime runs the task itself as the container's main process and never the idle
+// script, so it names JavaIdleInline instead: the task's agent-run builds the store before the task starts.
+func (d *Driver) javaTrustEnv(ctx context.Context, spec runner.SandboxSpec, runtimeName string) map[string]string {
+	env := runner.WithJavaIdle(d.withRunnerTrustedCA(d.javaTrustFreshTmp(ctx, spec)), spec.Interactive, false)
+	if _, ok := env[runner.JavaIdleEnv]; ok && !runtimeSupportsExec(runtimeName) {
+		env[runner.JavaIdleEnv] = runner.JavaIdleInline
 	}
-	return swept, errors.Join(errs...)
+	return env
 }
 
 // withRunnerTrustedCA adds this runner's own roots to a sandbox's CA trust after whatever the

@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { audit, demoAuditRows, egressFromAudit, exitCodeFromAudit, runEndingFromAudit } from "./audit";
+import { audit, demoAuditRows, EXPORT_INCOMPLETE, EXPORT_NONE, egressFromAudit, exitCodeFromAudit, runEndingFromAudit } from "./audit";
 import { erasedFieldNames, type AuditEvent } from "../types";
 import { aheadByHours } from "../test-clock";
 
@@ -38,6 +38,25 @@ describe("egressFromAudit", () => {
     expect(out[0].spool_full).toBeUndefined();
     expect(out[1]).toMatchObject({ id: "f", decision: "deny", spooled_at: observed, spool_full: true });
     expect("spooled_at" in out[2] || "spool_full" in out[2]).toBe(false);
+  });
+
+  it("carries the server whose sandbox made a row, and nothing for the agent's own", () => {
+    const out = egressFromAudit([
+      ev({ id: "m", action: "egress.allow", target: "docs.example.com:443", data: { mcp_sandbox: "docs-search" } }),
+      ev({ id: "a", action: "egress.allow", target: "docs.example.com:443", data: { mcp_server: "docs-search" } }),
+    ]);
+    expect(out[0].mcp_sandbox).toBe("docs-search");
+    expect("mcp_sandbox" in out[1]).toBe(false);
+  });
+
+  it("names the server on a call its sandbox did not take, from the path the proxy records, and leaves the name off when the path has none", () => {
+    const down = (path: string) => ev({ id: path, action: "egress.deny", target: "docs.example.com:443", data: { rule_source: "brokered:mcp:relay-down", path } });
+    const out = egressFromAudit([
+      down("/wardyn/mcp/<redacted:codex-cli>/docs-search"),
+      down("/wardyn/mcp/<redacted>"),
+      ev({ id: "x", action: "egress.deny", target: "a.example.com:443", data: { rule_source: "policy", path: "/wardyn/mcp/<redacted:codex-cli>/docs-search" } }),
+    ]);
+    expect(out.map((r) => r.mcp_relay_down)).toEqual(["docs-search", "", undefined]);
   });
 
   it("does not call a row spooled without the spooled flag, or without an observed time", () => {
@@ -376,10 +395,20 @@ describe("audit retention API", () => {
   });
 
   it("exportPartition asks for the named partition and form, encoded, and returns the archive", async () => {
-    const spy = respond(200, '{"type":"manifest"}\n', "application/x-ndjson");
+    const spy = respond(200, '{"type":"manifest"}\n{"type":"footer"}\n', "application/x-ndjson");
     const blob = await audit.exportPartition("audit_events_2026_10", "raw");
-    expect(await blob.text()).toBe('{"type":"manifest"}\n');
+    expect(await blob.text()).toBe('{"type":"manifest"}\n{"type":"footer"}\n');
     expect(String(spy.mock.calls[0][0])).toMatch(/\/api\/v1\/audit\/export\?partition=audit_events_2026_10&form=raw$/);
+  });
+
+  it("an empty 200 export is refused", async () => {
+    respond(200, "", "application/x-ndjson");
+    await expect(audit.exportPartition("p", "readable")).rejects.toThrow(EXPORT_NONE);
+  });
+
+  it("an export with no footer line is refused", async () => {
+    respond(200, '{"type":"manifest"}\n{"type":"row"}\n', "application/x-ndjson");
+    await expect(audit.exportPartition("p", "readable")).rejects.toThrow(EXPORT_INCOMPLETE);
   });
 
   it("a failed export is an error, never an empty archive", async () => {
@@ -494,5 +523,23 @@ describe("runEndingFromAudit — what a KILLED run's trail proves", () => {
   it("a kill row with no readable time counts no confirm row", () => {
     const noTime = kill("success", { sandbox_stop: "confirming" }, "not a time");
     expect(evidence([noTime, confirm("success", at("10:00:40"))])).toBe("confirming");
+  });
+});
+
+describe("listAudit — the newest window sends its own limit", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends the window's limit, and the default page size without one", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response("[]", { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await audit.listAudit("run_1", { newest: true, limit: 100 });
+    const windowUrl = String(fetchMock.mock.calls[0][0]);
+    expect(windowUrl).toContain("order=desc");
+    expect(windowUrl).toContain("limit=100");
+    expect(windowUrl).not.toContain("limit=1000");
+
+    await audit.listAudit("run_1");
+    expect(String(fetchMock.mock.calls[1][0])).toContain("limit=1000");
   });
 });

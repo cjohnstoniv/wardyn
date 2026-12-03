@@ -9,6 +9,10 @@
 // instead of drifting. S-36, S-39, S-42 (labels), S-43, S-44 (idle value) and
 // S-46 are REUSED from the console's existing sources and are not repeated here.
 import type { RunPolicyCause } from "../../../lib/types";
+import { POLICY_DOCUMENT as D } from "../../wardyn/copy/policy-document";
+import { PUSH } from "../../wardyn/copy/push";
+import { RUN_COMPUTER_FOLDER } from "../../wardyn/copy/runners";
+import { POLICY_UI_APPS } from "../../wardyn/copy/ui-apps";
 
 export const POLICY_TAB = {
   // S-1
@@ -57,6 +61,25 @@ export const POLICY_TAB = {
   redacted: "Values shown as <redacted> are hidden from you. Fill them in before using this as a policy.",
 } as const;
 
+// Secrets that went in as their value although a placeholder switch was on (#3741). The board's strings, character
+// for character; asValueTruncated sits under the list when the server cut it at 50.
+export const AS_VALUE = {
+  heading: "Went in as their value",
+  lede: "Placeholders were on for this run, but these secrets were handed over as their real value. Each row says why.",
+  toRunner: "Sent to the runner",
+  asValueTruncated: "Showing the first 50.",
+} as const;
+
+// The cause token the server records, in the person's words. A row written before causes carries none, and one this
+// console does not know falls back to the row's own sentence.
+export const AS_VALUE_CAUSE: Record<string, string> = {
+  host_not_allowlisted: "This host is not an exact entry in the run's allowed hosts.",
+  host_taken: "This host already has another credential.",
+  value_multiline: "The value runs over more than one line, so it can't go in a request header.",
+  grant_unrecorded: "Wardyn could not record the grant that lets it swap the placeholder for the value.",
+  rule_invalid: "The rule that swaps the placeholder for the value could not be read.",
+};
+
 // S-14a / S-14b .. S-23: the change-group headings, one per cause. The three
 // that need a name or a date (S-14b, S-20, S-21) take it from the change.
 export const CHANGE_HEADING = {
@@ -95,6 +118,7 @@ export const HOST_RULES = {
   allow: (methods: string, where: string) => `allows ${methods} ${where}`,
   deny: (methods: string, where: string) => `refuses ${methods} ${where}`,
   hold: (methods: string, where: string) => `holds ${methods} ${where} for a person to decide`,
+  approve_each: (methods: string, where: string) => `holds ${methods} ${where} for a person to approve each request by its exact bytes`,
   anyMethod: "any method",
   within: (paths: string) => `within ${paths}`,
   anywhere: "anywhere",
@@ -107,7 +131,6 @@ export const HOST_RULES = {
   setItem: (i: number, clauses: string) => `Set ${i}: ${clauses}.`,
   moreHosts: (n: number) => `and ${n} more hosts with rules`,
   moreOne: "and 1 more host with rules",
-  meaning: "A path covers itself and every path under it. A person's answer to a held request stands for that host, method and path for this proxy; a new proxy asks again.",
   narrows: "Host rules only narrow a host: a request must also pass the rest of the network settings.",
 } as const;
 
@@ -157,13 +180,20 @@ export const SUMMARY = {
   blockedHosts: "Blocked hosts",
   otherHost: "Any other host",
   requestTypes: "Request types",
-  // The host marks (#2956, mock R13). cmd/wardyn/run_policy.go holds the same five strings.
+  // The host marks (#2956, mock R13). cmd/wardyn/run_policy.go holds the same strings.
   inspected: "Inspected",
+  partlyInspected: "Partly inspected",
   tunnelOnly: "Tunnel only",
   inspectedMeaning:
     "Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate.",
+  partlyInspectedMeaning:
+    "Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread.",
+  // An entry the record marks partly opened with no destinations listed (cmd/wardyn/run_policy.go).
+  partlyInspectedUnlistedMeaning:
+    "Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread.",
+  opens: (hosts: string) => `Opens ${hosts}`,
   tunnelOnlyMeaning:
-    "Wardyn passes this traffic through without reading it. It sees only the host name. Apps that pin their certificate work here.",
+    "Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate.",
   tunnelOnlyAllowAll: "Hosts not listed as Inspected pass through unread.",
   // S-37
   refused: "Refused",
@@ -198,6 +228,11 @@ export const SUMMARY = {
   pushHoldFor: "Hold waits",
   pushInspectPack: "Largest push inspected",
   anyBranch: "Any branch",
+  // Captions under a group: what changed a setting, said once per setting (the source is recorded per setting, not per value).
+  changedBy: (label: string, source: string) => `${label}: changed by ${source}.`,
+  allowAllEgress: "Allow-all egress",
+  holdTime: "Hold time for any other host",
+  resources: "Resources",
   ownBranch: "Only this run's own branch",
   // S-44
   cpu: "CPU",
@@ -219,6 +254,43 @@ export const SUMMARY = {
   // S-47
   none: "None",
 } as const;
+
+// The label a caption under a Summary group gives each field whose source it names ("<label>: changed by <source>."):
+// every top-level field of types.RunPolicySpec, in the Go struct's order (the order captions stack in); provenance keys
+// are top-level only. A caption names a whole field, so the labels differ field by field: one a row
+// label already names reuses it, a field that has no row of its own of that name has its own word, and a field the
+// Summary shows only under "Other settings" keeps its raw key, as that section does. Pinned against the Go struct by
+// policy-summary.captions.test.tsx.
+export const CAPTION_LABEL: Record<string, string> = {
+  allowed_domains: SUMMARY.allowedHosts,
+  denied_domains: SUMMARY.blockedHosts,
+  allow_all_egress: SUMMARY.allowAllEgress,
+  refuse_ip_literals: IP_LITERALS.label,
+  first_use_approval: SUMMARY.otherHost,
+  first_use_hold_seconds: SUMMARY.holdTime,
+  max_holds: D.HOLDS_AT_ONCE,
+  allowed_methods: SUMMARY.requestTypes,
+  host_rules: HOST_RULES.label,
+  min_confinement_class: SUMMARY.minimum,
+  eligible_grants: SUMMARY.credentials,
+  auto_stop_after_sec: SUMMARY.idle,
+  workspace_mounts: SUMMARY.folders,
+  workspace_repos: SUMMARY.repos,
+  llm_inspection: SUMMARY.traffic,
+  ui_apps: POLICY_UI_APPS.label,
+  resources: SUMMARY.resources,
+  tool_rules: SUMMARY.toolRules,
+  git_push_any_branch: SUMMARY.anyBranch,
+  push_rules: PUSH.RAIL_TITLE,
+  azure_devops_capabilities: SUMMARY.ado,
+  github_capabilities: FIELD_LABEL.github_capabilities,
+  harness_inner_walls: "harness_inner_walls",
+  desktop: "desktop",
+  outage: "outage",
+  recording: "recording",
+  data_out: "data_out",
+  local_folders: RUN_COMPUTER_FOLDER.TITLE,
+};
 
 // S-48
 export const IDENTITY_POLICY_VIEW = "View";

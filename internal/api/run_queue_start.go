@@ -182,7 +182,7 @@ func (st *queuedStart) bind(a queueAuthority) error {
 	st.auth = a
 	st.base = a.context(st.daemon)
 	choice := contextChoice{RunIn: st.launch.RunIn, OwningUnits: st.launch.OwningUnits, StrictPins: st.launch.StrictPins}
-	st.ctx = withPromotedStart(withFrozenPoolUnit(bindAuthority(st.prep, a, choice), st.launch.UnitID), st.run.ID, st.run.RunnerID, st.run.RunnerPoolExecutor, st.launch.NoLocal)
+	st.ctx = withPortalDriveModes(withPromotedStart(withFrozenPoolUnit(bindAuthority(st.prep, a, choice), st.launch.UnitID), st.run.ID, st.run.RunnerID, st.run.RunnerPoolExecutor, st.launch.NoLocal), st.launch.DriveModes)
 	r, err := http.NewRequestWithContext(st.ctx, http.MethodPost, "/api/v1/runs", nil)
 	if err != nil {
 		return err
@@ -209,6 +209,9 @@ func (s *Server) runQueuedStart(st *queuedStart) *queueEnd {
 		return &queueEnd{token: string(types.RunEndScheduledRunsOff), hint: types.RunEndScheduledRunsOff.Sentence()}
 	}
 	if end := s.queueOwnerStanding(st); end != nil {
+		return end
+	}
+	if end := queuePortalRunScope(st.run, st.auth); end != nil {
 		return end
 	}
 	if end := s.queueCurrentRole(st); end != nil {
@@ -395,6 +398,9 @@ func (s *Server) queueOwnerStanding(st *queuedStart) *queueEnd {
 // under, and the launch doors the run went through are still open to them. The owner's pool, run
 // type and barrier are the fold's.
 func (s *Server) queueGovernance(st *queuedStart, req createRunRequest) (governanceCeiling, *queueEnd) {
+	if end := s.queueRepin(st, req); end != nil {
+		return governanceCeiling{}, end
+	}
 	cur, err := s.effectiveCeiling(st.ctx)
 	if err != nil {
 		ceilingRunRefusal(err).write(s, st.cw, st.r)
@@ -421,6 +427,23 @@ func (s *Server) queueGovernance(st *queuedStart, req createRunRequest) (governa
 		return governanceCeiling{}, &queueEnd{token: ref.reason, hint: ref.msg}
 	}
 	return ceiling, nil
+}
+
+// queueRepin reads the pins of the workspaces and components the launch attaches again, as they stand now
+// (owningUnitFromRequest), and binds them on the start, so a pin set, moved or made strict while the run waited is
+// judged as a new launch would judge it: refused, or a different unit that ends the run queue_profile_changed. RunIn
+// stays the one the launch resolved to an id.
+func (s *Server) queueRepin(st *queuedStart, req createRunRequest) *queueEnd {
+	owning, strict, err := s.owningUnitFromRequest(st.ctx, req)
+	if err != nil {
+		slog.ErrorContext(st.base, queueStartFailedLogName+": read the launch's pins", slog.String("run_id", st.run.ID.String()), slog.Any("err", err))
+		return &queueEnd{hint: queueStartFailedHint}
+	}
+	st.launch.OwningUnits, st.launch.StrictPins = owning, strict
+	if err := st.bind(st.auth); err != nil {
+		return &queueEnd{hint: queueStartFailedHint}
+	}
+	return nil
 }
 
 // sameUnit reports whether ceiling resolved to the profile the launch recorded (nil for none).
@@ -530,6 +553,8 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 		return &queueEnd{hint: queueStartFailedHint}
 	}
 	imageInput := createDigestInput(req, f.carriedImage) // what this start's fold held to the digest rule, for a revive
+	// The start's own ceiling (queueGovernance) decides, not the enqueue's record.
+	governed := !ceiling.Operator
 	started, ok, err := qs.StartQueuedRun(st.ctx, run.ID, store.QueueStart{
 		SPIFFEID: id.SPIFFEID, TokenJTI: id.JTI, ConfinementClass: f.enforced, ModelProviderID: f.mpChoice.provider.ID, AutonomyLevel: f.autonomy.Level, InnerWalls: f.innerWalls,
 		EndsAt: anchor.EndsAt, WaitBudgetSec: anchor.WaitBudgetSec, RunLimits: anchor.RunLimits, UnitID: anchor.UnitID, RestrictionIDs: anchor.RestrictionIDs,
@@ -538,7 +563,9 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 		EvidenceSource: placed.EvidenceSource, RunnerPoolExecutor: placed.RunnerPoolExecutor, RunnerFallbacks: f.place.otherRunners(f.enforced, placed.RunnerID),
 		RemoteFallbacks: f.place.otherRemotes(f.enforced, placed.RunnerPoolExecutor), Reserved: f.place.reserved(f.mainDrive),
 		ImageInput:     &imageInput,
-		ImageAdmission: f.admission, // the start checked the image again; it dispatches under this verdict
+		LaunchGoverned: &governed,
+		ImageAdmission: f.admission,  // the start checked the image again; it dispatches under this verdict
+		Containers:     f.containers, // the start checked each extra's image again; it dispatches under these verdicts
 		WallPreset:     f.source.wallPreset,
 		Binding:        st.auth.Binding,
 	})
@@ -549,6 +576,9 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 	case errors.Is(err, store.ErrRunnerAtCapacity):
 		// Every runner the run could start on filled between the promotion and this start.
 		return &queueEnd{token: string(placement.ReasonRunnerAtCapacity), hint: runnerpool.RunnerAtCapacityMsg(f.place.pool.Name)}
+	case errors.Is(err, store.ErrRunnerDraining):
+		// Every runner the run could start on but the one it was promoted to was drained, and that one is gone.
+		return &queueEnd{token: string(placement.ReasonRunnerDraining), hint: "Every runner this run could start on in " + f.place.pool.Name + " was drained for maintenance before it started."}
 	case errors.Is(err, store.ErrRunTasksErased):
 		// The owner's run_tasks erasure marked the run after its promotion and this start holds the erased
 		// task: it ends with the reason that erasure gives the runs it cancels (eraseRunTasks).
@@ -616,6 +646,7 @@ func (s *Server) auditQueueStart(st *queuedStart, started, anchor types.AgentRun
 			data["slots"] = map[string]any{"used": n}
 		}
 	}
+	s.stampRunnerLabels(st.base, started, data)
 	s.recordAudit(st.base, s.auditEvent(&started.ID, types.ActorSystem, "wardynd", "run.queue.start", started.ID.String(), "success", mustJSON(data)))
 }
 

@@ -211,7 +211,26 @@ func spoolFileSize(path string) int64 {
 // after a primary-write failure still preserves the event. It returns an error
 // only when even the fallback write fails (the last-resort signal the event is lost).
 func (a *AuditSpool) Append(ev types.AuditEvent) error {
-	b, err := json.Marshal(ev)
+	return a.appendLine(ev, false)
+}
+
+// spoolLine is one line of the spool: the event, flat, and, for an event of a decision post, DecisionReplay.
+// The mark is additive: a line without it, or the line of an older binary, is a plain event. An older binary
+// that drains a marked line ignores the field and replays it through the generic read-back, as it did before
+// the mark existed.
+type spoolLine struct {
+	types.AuditEvent
+	DecisionReplay bool `json:"decision_replay,omitempty"`
+}
+
+// AppendCtx is Append for an event written under ctx: an event of a decision post (store.WithDecisionReplay)
+// keeps that on disk, so the drain looks it up by run and id within the window, not by id and time.
+func (a *AuditSpool) AppendCtx(ctx context.Context, ev types.AuditEvent) error {
+	return a.appendLine(ev, store.DecisionReplayFrom(ctx))
+}
+
+func (a *AuditSpool) appendLine(ev types.AuditEvent, decision bool) error {
+	b, err := json.Marshal(spoolLine{AuditEvent: ev, DecisionReplay: decision})
 	if err != nil {
 		return err
 	}
@@ -272,10 +291,15 @@ func (a *AuditSpool) endsUnterminated() bool {
 //     `SET LOCAL lock_timeout` (db.AuditChainLockTimeoutSQL); the event was
 //     never evaluated.
 //   - 57014 query_canceled — statement_timeout or an admin cancel: aborted.
+//   - store.ErrAuditAppendBusy — every request-path append slot stayed taken for the chain lock's whole wait
+//     bound; the event was never sent.
 //
 // Read via a `SQLState() string` method, not *pgconn.PgError, so internal/api
 // never imports the driver and any store's wrapped error classifies (errors.As).
 func auditWriteTimedOut(err error) bool {
+	if errors.Is(err, store.ErrAuditAppendBusy) {
+		return true // every append slot stayed taken: a wait, as a lock timeout is, never a judgement on the event
+	}
 	var coded interface{ SQLState() string }
 	if !errors.As(err, &coded) {
 		return false
@@ -356,8 +380,8 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			drop[i] = true
 			continue
 		}
-		var ev types.AuditEvent
-		if err := json.Unmarshal(line, &ev); err != nil {
+		var sl spoolLine
+		if err := json.Unmarshal(line, &sl); err != nil {
 			// A corrupt/partial line (e.g. a torn last write) can never be
 			// replayed; drop it with a loud log rather than wedging the drain.
 			// Counted so a corruption episode is observable on /metrics, not
@@ -368,8 +392,15 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			drop[i] = true
 			continue
 		}
-		// A line whose event already landed (a write that committed after its caller gave up) adds no row.
-		if err := rec.Record(store.WithAuditReplay(passCtx), ev); err != nil {
+		ev := sl.AuditEvent
+		// A line whose event already landed (a write that committed after its caller gave up) adds no row. A
+		// decision line is found by its run and id within the decision window, so a direct retry that stored
+		// the event under another time is found too.
+		recCtx := store.WithAuditReplay(passCtx)
+		if sl.DecisionReplay {
+			recCtx = store.WithDecisionReplay(passCtx, decisionReplayPast)
+		}
+		if err := rec.Record(recCtx, ev); err != nil {
 			replayErr = err
 			// A timeout is NOT a rejection: the store never answered, so this
 			// line has proved nothing about itself and must not earn a strike
@@ -531,7 +562,8 @@ func (a *AuditSpool) consumedBase() int64 { return a.windowBase }
 // it into whole lines, and returns those lines, the offset just past each one
 // (relative to the window start) and the window's byte length. A window that
 // does not reach EOF is cut back to its last newline, so a line is never split
-// across passes; the remainder is simply the next pass's problem.
+// across passes; the remainder is simply the next pass's problem. A line longer
+// than the window is read on only to its own newline.
 //
 // Caller must hold a.mu.
 func (a *AuditSpool) readWindow(size int64) ([][]byte, []int64, int64, error) {
@@ -551,14 +583,22 @@ func (a *AuditSpool) readWindow(size int64) ([][]byte, []int64, int64, error) {
 	}
 	if end < size {
 		i := bytes.LastIndexByte(buf, '\n')
-		if i < 0 {
-			// One line longer than the window. Take the whole remainder rather
-			// than making no progress for ever.
-			buf = make([]byte, size-a.consumed)
-			if _, err := f.ReadAt(buf, a.consumed); err != nil {
+		// One line longer than the window: read on a window at a time only until that line's own newline (or
+		// EOF, a torn tail), so the pass costs the one long line, never the whole backlog behind it.
+		for i < 0 && end < size {
+			next := min(end+spoolReadWindow, size)
+			more := make([]byte, next-end)
+			if _, err := f.ReadAt(more, end); err != nil {
 				return nil, nil, 0, err
 			}
-		} else {
+			if j := bytes.IndexByte(more, '\n'); j >= 0 {
+				more = more[:j+1]
+				i = len(buf) + j
+			}
+			buf = append(buf, more...)
+			end = next
+		}
+		if i >= 0 {
 			buf = buf[:i+1]
 		}
 	}
@@ -939,7 +979,7 @@ func (s *Server) recordAuditDurably(ctx context.Context, ev types.AuditEvent) bo
 }
 
 // stampAuditEvent fills ev's id and time when unset and stamps what the request context says about
-// who acted: the relay, the delegation, the sponsor and the proxy peer. Every API-written row takes
+// who acted: the relay, the MCP sandbox, the delegation, the sponsor and the proxy peer. Every API-written row takes
 // it, the strict intent row (audit_strict.go) included.
 func (s *Server) stampAuditEvent(ctx context.Context, ev types.AuditEvent) types.AuditEvent {
 	if ev.ID == uuid.Nil {
@@ -949,6 +989,7 @@ func (s *Server) stampAuditEvent(ctx context.Context, ev types.AuditEvent) types
 		ev.Time = s.cfg.Now().UTC()
 	}
 	ev.Data = audit.StampRelay(ctx, ev.Data)
+	ev.Data = audit.StampMCPSandbox(ctx, ev.Data) // an MCP proxy's row names its server (internal_mcp_auth.go)
 	ev.Data = audit.StampDelegation(ctx, ev.Data) // delegation is recorded as delegation (#1142)
 	ev.Data = audit.StampSponsor(ctx, ev.Data)    // a service identity's row names its sponsor (#1508)
 	ev.Data = audit.StampProxyPeer(ctx, ev.SourceIP, ev.Data)

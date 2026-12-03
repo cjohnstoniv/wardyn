@@ -82,19 +82,29 @@ var auditWriterPins = map[string]string{
 // act; the alternative — an unlisted bare Begin — is what shipped the false
 // claim in the first place.
 var declaredNonAuditTx = map[string]string{
+	"internal/store/model_usage.go:PG.RunModelUsage": "reads a run's usage groups, reasons and url templates from one READ ONLY " +
+		"repeatable-read snapshot, so the three describe one instant. Postgres refuses any write in it, audit_events included",
 	"internal/store/auditchain.go:PG.VerifyAuditChain": "the verify sweep: one READ ONLY repeatable-read snapshot, so the " +
 		"chain, the anchors, the high-water mark and the manifest are one instant. Postgres refuses any write in it, " +
 		"audit_events included, so there is no head for it to chain onto stale",
 	"internal/store/auditchain_range.go:PG.VerifyRecordingAuditRange": "the recording range check: one READ ONLY " +
 		"repeatable-read snapshot, so the predecessor row, the range and the run's desktop rows are one instant. " +
 		"Postgres refuses any write in it, audit_events included, so there is no head for it to chain onto stale",
-	"internal/store/auditpartition.go:PG.ExportAuditPartition": "reads one closed partition and its manifest from one READ ONLY " +
-		"repeatable-read snapshot, so the header can never disagree with the rows. Postgres refuses any write in it",
+	"internal/store/auditpartition.go:PG.partitionManifest": "finds one closed partition and reads its manifest from one READ ONLY " +
+		"repeatable-read snapshot, so the partition's state and its manifest are one instant. Postgres refuses any write in it",
 	"internal/store/auditretention.go:PG.AuditRetentionStatus": "reads the retention policy, the partitions and their eligibility " +
 		"from one READ ONLY repeatable-read snapshot, so the three describe one instant. Postgres refuses any write in it",
 	"internal/store/auditcheckpoint.go:PG.AuditCheckpointRange": "reads the high-water mark and the rows a new checkpoint " +
 		"covers from one READ ONLY repeatable-read snapshot, so every row at or below the mark it read is visible. " +
 		"Postgres refuses any write in it, audit_events included, so there is no head for it to chain onto stale",
+	"internal/store/store_assistant_sessions.go:PG.ReadAssistantEvents": "reads one assistant session row and its events " +
+		"from one READ ONLY repeatable-read snapshot, so the state, the letters and the page of events describe one " +
+		"instant. Postgres refuses any write in it, audit_events included, so there is no head for it to chain onto stale",
+	"internal/store/store_approval_policy.go:PG.decideApprovalTx": "opens its transaction with BeginTx pinned to READ " +
+		"COMMITTED; the site this entry declares is the savepoint it opens inside that transaction with tx.Begin, which " +
+		"is no new transaction and takes the enclosing one's isolation level. What runs in it is the decide UPDATE of " +
+		"approvals, and the only trigger on that table (the approval policy fence) takes a row lock and raises an " +
+		"error; no statement in it inserts into audit_events, so the savepoint writes no chain-linked row",
 	"internal/db/db.go:applyMigration": "runs one migration's DDL and records it in schema_migrations; it never inserts " +
 		"into audit_events, and migration DDL is not chain-linked",
 	"internal/db/advisory_lock_keyed.go:AdvisoryLockKeyed": "exists ONLY to scope SET LOCAL lock_timeout around the " +

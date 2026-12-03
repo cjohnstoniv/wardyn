@@ -32,6 +32,7 @@ type decisionSink struct {
 	local        *runnerspool.Spool
 	spoolRunID   uuid.UUID   // the local spool's run, which the summary closeLocal writes names
 	remote       *remoteSink // k8s runners: runnerd's sink, the only spool writer
+	spoolCalls   bool        // Config.Trace.SpoolCalls: the run's runner may take call records (takesTrace)
 	reservations map[uuid.UUID]spoolReservation
 	heldBytes    int64 // the sum of the reservations' bytes
 	activityDir  string
@@ -41,8 +42,15 @@ type decisionSink struct {
 	client       *http.Client
 	out          io.Writer
 
-	ch      chan egress.DecisionLog
+	ch      chan queuedDecision
 	dropped atomic.Uint64
+	// batchMax is how many records one post may carry: 0 (single posts) until an answer of the control plane
+	// says it takes batches (DecisionBatchHeader), and again 0 after an answer that does not. Never persisted.
+	batchMax atomic.Int64
+	// lastOK is when a post last landed (unix nanoseconds; the sink's start before any), and failing says a
+	// post has failed since: emit labels a decision made while the control plane could not be reached.
+	lastOK  atomic.Int64
+	failing atomic.Bool
 	// reported is the drop count already summarized. The worker owns it; close reads and advances it only
 	// once the worker has exited (wg), for the drops counted after the worker's last summary.
 	reported uint64
@@ -50,12 +58,21 @@ type decisionSink struct {
 	// layer and layerName are the policy layer a Wardyn refusal names (Proxy attribution);
 	// set once before the proxy serves.
 	layer, layerName string
+	// candidateRev is the revision of the run's candidate allowlist, "" when it has none (candidate.go).
+	candidateRev string
 
 	wg     sync.WaitGroup
 	mu     sync.Mutex
 	closed bool
 	// appending counts admitted records whose append runs without mu (emitLocal); close waits for them.
 	appending sync.WaitGroup
+
+	// spool keeps batches the control plane could not take (decisions_spool.go); nil when it is off, which is
+	// also how a runner-hosted proxy and the tests run. drainStop, drainKick and drainWG are the drain's.
+	spool     *decisionSpool
+	drainStop chan struct{}
+	drainKick chan struct{}
+	drainWG   sync.WaitGroup
 
 	// outMu serialises writes to out: a single Write over PIPE_BUF is not
 	// atomic at the OS level, so concurrent mirror() calls could interleave
@@ -67,23 +84,56 @@ type decisionSink struct {
 }
 
 func newDecisionSink(controlPlaneURL string, token *tokenSource, bufferSize int, client *http.Client, out io.Writer) *decisionSink {
+	return newRunDecisionSink(uuid.Nil, controlPlaneURL, token, bufferSize, client, out)
+}
+
+// newRunDecisionSink is newDecisionSink for the sidecar of run runID, whose spool file is named for the run.
+func newRunDecisionSink(runID uuid.UUID, controlPlaneURL string, token *tokenSource, bufferSize int, client *http.Client, out io.Writer) *decisionSink {
 	s := &decisionSink{
 		endpoint: controlPlaneEndpoint(controlPlaneURL, "/api/v1/internal/decisions"),
 		token:    token,
 		client:   client,
 		out:      out,
-		ch:       make(chan egress.DecisionLog, bufferSize),
+		ch:       make(chan queuedDecision, bufferSize),
 	}
+	s.lastOK.Store(time.Now().UnixNano())
+	s.openSpool(runID)
+	s.startSpoolDrain()
 	s.wg.Add(1)
 	go s.run()
 	return s
+}
+
+// takesTrace reports whether the sink's reader takes call-end records and span ids. The control plane's own endpoint
+// always does. A runner's sink does only once the chain agreed end to end: the organisation set spool_calls for this
+// run, and the connected runner's accept says it keeps version-2 records and that its organisation stores them. A
+// spool record is strict-decoded, so an older organisation would refuse it for good, and an older runner would drop
+// its fields. The local spool never does: only a runner from before spool versions has its proxy write it.
+func (s *decisionSink) takesTrace() bool {
+	switch {
+	case s == nil || s.local != nil:
+		return false
+	case s.remote != nil:
+		return s.spoolCalls && s.remote.trace.Load() && s.remote.readerV.Load() >= 2
+	}
+	return true
 }
 
 // emit queues a decision log without blocking. If the buffer is full the
 // record is dropped and the drop counter is incremented. The record is
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
 func (s *decisionSink) emit(log egress.DecisionLog) {
+	log.Request.Call.NoteRow(&log)
+	if !s.takesTrace() {
+		// The reader stopped taking them since the call began (a reconnect): the call record goes, and its
+		// reservation is freed by the request's release; any other row goes without its span id, as version 1.
+		if log.Decision == egress.CallEnded {
+			return
+		}
+		log.SpanID = ""
+	}
 	s.stampRefusal(&log)
+	s.stampCandidate(&log)
 	s.mirror(log)
 	if s.remote != nil {
 		s.remote.emit(log)
@@ -108,7 +158,7 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 		return
 	}
 	select {
-	case s.ch <- log:
+	case s.ch <- s.queued(log):
 	default:
 		s.dropped.Add(1)
 	}
@@ -144,15 +194,19 @@ func (s *decisionSink) run() {
 	defer ticker.Stop()
 	for {
 		select {
-		case log, ok := <-s.ch:
+		case q, ok := <-s.ch:
 			if !ok {
 				s.reportDropped(&s.reported) // drained + closed: final tail summary
 				return
 			}
+			if s.batchMax.Load() > 1 {
+				s.postBatches(q) // the control plane said it takes batches (decisions_batch.go)
+				continue
+			}
 			s.reportDropped(&s.reported) // piggyback on the next successful flush
 			// A decision the control plane REFUSED (e.g. 413 over maxJSONBody)
 			// counts as dropped too, so it isn't silently lost from the audit trail.
-			if err := s.post(log); err != nil {
+			if err := s.post(q.log); err != nil {
 				s.dropped.Add(1)
 			}
 		case <-ticker.C:
@@ -197,6 +251,18 @@ func droppedSummaryLog(n uint64) egress.DecisionLog {
 // (reportDropped) can retry; individual per-decision posts ignore the error
 // (best-effort — must never block egress).
 func (s *decisionSink) post(log egress.DecisionLog) error {
+	return s.postRecord(log, nil)
+}
+
+// recordIdentity is a batch record's id and decided time, which its single post carries in headers.
+type recordIdentity struct {
+	id uuid.UUID
+	at time.Time
+}
+
+// postRecord is post that, given the identity of a record that was queued for a batch, sends it in
+// DecisionIDHeader and DecisionTimeHeader. The body is the flat decision either way.
+func (s *decisionSink) postRecord(log egress.DecisionLog, ident *recordIdentity) error {
 	body, err := json.Marshal(log)
 	if err != nil {
 		return err
@@ -213,12 +279,18 @@ func (s *decisionSink) post(log egress.DecisionLog) error {
 	if log.Request.Relayed {
 		req.Header.Set(DecisionRelayedHeader, "1")
 	}
+	if ident != nil {
+		req.Header.Set(DecisionIDHeader, ident.id.String())
+		req.Header.Set(DecisionTimeHeader, ident.at.UTC().Format(time.RFC3339Nano))
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
+		s.failing.Store(true)
 		return err
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
+	s.noteAnswer(resp)
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("decision post: status %d", resp.StatusCode)
 	}
@@ -282,6 +354,7 @@ func (s *decisionSink) close(ctx context.Context) error {
 		// A decision emitted once the sink closed is counted (emit), and one counted after the worker's final
 		// summary would be in no summary: post one more for those, once the worker is gone, even when close
 		// has stopped waiting.
+		s.stopSpool(func() bool { return ctx.Err() != nil }) // replays what it can within the close budget; the rest is dropped and counted
 		s.reportDropped(&s.reported)
 		close(done)
 	}()

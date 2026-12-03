@@ -5,6 +5,7 @@
 // that changes the sponsor are held as one governance change of kind service_identity, the whole PATCH
 // included, and apply only when a distinct human on the security tier approves them, against the state
 // the proposal saw. A description or suspend PATCH, unsuspend and retire apply directly.
+// A PATCH that sets or changes the prewrapped image prefix is held the same way; removing it on its own applies directly.
 package api
 
 import (
@@ -26,11 +27,14 @@ type serviceIdentityDiffView struct {
 	Sponsor     string `json:"sponsor"`
 	UserType    string `json:"user_type"`
 	Suspended   bool   `json:"suspended,omitempty"`
+	SponsorCap  bool   `json:"sponsor_cap"`
+	// PrewrappedPrefix is the bound value: "" once the sponsor has changed since it was set.
+	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
 }
 
 func serviceIdentityViewOf(si types.ServiceIdentity) *serviceIdentityDiffView {
 	return &serviceIdentityDiffView{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor,
-		UserType: si.UserType, Suspended: si.SuspendedAt != nil}
+		UserType: si.UserType, Suspended: si.SuspendedAt != nil, SponsorCap: si.SponsorCap, PrewrappedPrefix: si.PrewrappedPrefix}
 }
 
 // serviceIdentityBase is the state a held sponsor change is reviewed against: the identity's creation
@@ -45,11 +49,16 @@ type serviceIdentityBase struct {
 	RetiredAt    *time.Time `json:"retired_at,omitempty"`
 	SuspendedAt  *time.Time `json:"suspended_at,omitempty"`
 	Description  string     `json:"description,omitempty"`
+	SponsorCap   bool       `json:"sponsor_cap,omitempty"`
+	// PrewrappedPrefix is the bound value, so a prefix changed after the proposal, or unbound by any writer's sponsor
+	// move, makes the held change stale. omitempty keeps the hash of an identity without one unchanged.
+	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
 }
 
 func serviceIdentityBaseOf(si types.ServiceIdentity) serviceIdentityBase {
 	b := serviceIdentityBase{Name: si.Name, CreatedAt: si.CreatedAt.UTC(), Sponsor: si.Sponsor,
-		SponsorSince: si.SponsorSince.UTC(), RetiredAt: si.RetiredAt, Description: si.Description}
+		SponsorSince: si.SponsorSince.UTC(), RetiredAt: si.RetiredAt, Description: si.Description, SponsorCap: si.SponsorCap,
+		PrewrappedPrefix: si.PrewrappedPrefix}
 	if si.SuspendedAt != nil {
 		at := si.SuspendedAt.UTC()
 		b.SuspendedAt = &at
@@ -77,14 +86,14 @@ func (s *Server) holdServiceIdentityCreate(w http.ResponseWriter, r *http.Reques
 	after := serviceIdentityViewOf(si)
 	s.proposeGovernanceChange(w, r, govProposal{
 		kind: govKindServiceIdentity, op: "create", key: si.Name,
-		payload: serviceIdentityRequest{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor, UserType: si.UserType},
+		payload: serviceIdentityRequest{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor, UserType: si.UserType, SponsorCap: si.SponsorCap},
 		after:   after, changed: changedPaths(nil, after), baseState: serviceIdentityAbsent{Name: si.Name, Absent: true},
 	})
 }
 
-// holdServiceIdentityUpdate stores a PATCH that changes the sponsor as a pending change, whole: none of
-// its description or suspend change applies before the approval. A dry run first shows the store would
-// accept it.
+// holdServiceIdentityUpdate stores a PATCH that changes the sponsor or turns the sponsor cap off as a pending
+// change, whole: none of its description, suspend or cap change applies before the approval. A dry run first
+// shows the store would accept it.
 func (s *Server) holdServiceIdentityUpdate(w http.ResponseWriter, r *http.Request, cur types.ServiceIdentity, req updateServiceIdentityRequest) {
 	var changed store.ServiceIdentityChanged
 	err := s.readGovernanceState(r, func(q store.Querier) (err error) {
@@ -102,10 +111,11 @@ func (s *Server) holdServiceIdentityUpdate(w http.ResponseWriter, r *http.Reques
 }
 
 func serviceIdentityChangeOf(req updateServiceIdentityRequest, by string) store.ServiceIdentityChange {
-	return store.ServiceIdentityChange{Description: req.Description, Sponsor: req.Sponsor, Suspended: req.Suspended, By: by}
+	return store.ServiceIdentityChange{Description: req.Description, Sponsor: req.Sponsor, Suspended: req.Suspended,
+		SponsorCap: req.SponsorCap, PrewrappedPrefix: req.PrewrappedPrefix, By: by}
 }
 
-// applyServiceIdentityChange applies a held create or sponsor change inside the decision transaction.
+// applyServiceIdentityChange applies a held create, sponsor change or cap-off inside the decision transaction.
 // A create applies only while the name is free, the sponsor bound and active and the type defined; a
 // sponsor change only while the identity is the one reviewed: not retired, not recreated, its sponsor,
 // suspension and description unchanged. Anything else is store.ErrGovernanceChangeStale.
@@ -128,12 +138,12 @@ func applyServiceIdentityChange(s *Server, r *http.Request, q store.Querier, ch 
 			return govApplied{}, writeRefusal(http.StatusBadRequest, reasonInvalidRequestBody, "invalid service identity: %v", err)
 		}
 		created, err := store.CreateServiceIdentityQ(ctx, q, types.ServiceIdentity{Name: req.Name, Description: req.Description,
-			Sponsor: req.Sponsor, UserType: req.UserType, CreatedBy: ch.ProposedBy})
+			Sponsor: req.Sponsor, UserType: req.UserType, SponsorCap: req.SponsorCap, CreatedBy: ch.ProposedBy})
 		if err != nil {
 			return govApplied{}, stale(err)
 		}
 		return govApplied{action: "service_identity.create", target: created.Principal(),
-			data: map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType}}, nil
+			data: map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType, "sponsor_cap": created.SponsorCap}}, nil
 	}
 	var req updateServiceIdentityRequest
 	if err := decodeHeldPayload(ch.Payload, &req); err != nil {

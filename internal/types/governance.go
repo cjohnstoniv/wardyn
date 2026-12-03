@@ -55,8 +55,9 @@ type GovernanceLimits struct {
 	// LocalSelfDefinedComponents permits a local run to carry a component its launcher defined.
 	// Omitted or false refuses it; runner-reported confinement is not platform attestation.
 	LocalSelfDefinedComponents bool `json:"local_self_defined_components,omitempty"`
-	// DenyTaskModeExec refuses task_mode=exec and an interactive run's shell startup command for a member under
-	// this profile, and a command sent through POST /runs/{id}/exec into a background run launched under it.
+	// DenyTaskModeExec refuses task_mode=exec, an interactive run's shell startup command and extra containers
+	// (CreateRunRequest.Containers) for a member under this profile, and a command sent through POST /runs/{id}/exec
+	// into a background run launched under it.
 	DenyTaskModeExec bool `json:"deny_task_mode_exec,omitempty"`
 	// DenyInteractive refuses an interactive run under this profile.
 	// Evaluated against POST-COERCION interactivity, since omitting the
@@ -416,6 +417,13 @@ type GovernanceUnit struct {
 	// direction) this unit fixes for every unit below it: no write to a unit below may change one, a
 	// narrowing included.
 	LockedKnobs []string `json:"locked_knobs,omitempty"`
+	// DomainReasons is the written reason for each wildcard or shared-host entry of the unit's own allowlist
+	// (ceiling.allowed_domains, or overlay.allowed_domains when composed), keyed by the entry as stored there
+	// (internal/egressreason). An entry stored before reasons existed may have none.
+	DomainReasons map[string]string `json:"domain_reasons,omitempty"`
+	// ListStamps names the list source and revision each bound knob holds. It is read from the row and set only by
+	// the store's stamp writes, never by a unit write, so it is not part of the JSON.
+	ListStamps ListStamps `json:"-"`
 }
 
 // GovernanceUnitAdmin makes a person (a user subject: sub or email) or an IdP group the admin of one

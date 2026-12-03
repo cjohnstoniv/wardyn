@@ -65,7 +65,8 @@ func runnerGrace(g *int64) *int64 {
 // proxy is persisted and runnerd's finalizer removed, or a validated lapse proves its egress
 // stopped. Without evidence the agent pod is deleted too; the answer is then a typed
 // ContainmentPendingError (agent_only, or pending_delete once both delete bounds passed) or a plain
-// error, and the manager retries each tick. Server mode is unchanged: ErrEndUnsupported.
+// error, and the manager retries each tick. Server mode is unchanged: ErrEndUnsupported. A lost server run's
+// proxy is stopped by StopLostProxyAt instead.
 func (d *Driver) StopProxy(ctx context.Context, ref string) error {
 	if !d.runnerMode() {
 		return runner.ErrEndUnsupported
@@ -378,12 +379,25 @@ func (d *Driver) awaitEvidence(ctx context.Context, runID uuid.UUID, component, 
 		if pe == nil || pe.DeleteAt == nil || d.now().Sub(*pe.DeleteAt) >= bound {
 			return false, last
 		}
+		// A poll, not the pod watch: the arms rest on the node as well as the pod (gone, or tainted out of
+		// service), which rings no pod bell, and this runs only for a stopping pod, within its stop bound.
 		select {
 		case <-ctx.Done():
 			return false, errors.Join(last, ctx.Err())
 		case <-time.After(evidencePoll):
 		}
 	}
+}
+
+// stopRecord is the run's record of component as this load shows it, when it is still the pod the stop read (uid). A
+// record a redraw closed (nil) or replaced with a newer pod's is not this stop's to write or judge: errRedrawnPod, as
+// the read contract answers it (observePod, nameList).
+func stopRecord(ev *runEvidence, component, uid string) (*podEvidence, error) {
+	p := ev.Pods[component]
+	if p == nil || p.UID != uid {
+		return nil, errRedrawnPod
+	}
+	return p, nil
 }
 
 // checkOnce is one pass of the one order: read the held object, check every arm against it and a
@@ -402,7 +416,10 @@ func (d *Driver) checkOnce(ctx context.Context, runID uuid.UUID, component, name
 		}
 		if pe := ev.Pods[component]; pe != nil && pe.Witness != nil {
 			_, err := d.mutate(runID, func(ev *runEvidence) (bool, error) {
-				p := ev.Pods[component]
+				p, err := stopRecord(ev, component, pe.UID)
+				if err != nil {
+					return false, err
+				}
 				changed := !p.FinalizerOff
 				p.FinalizerOff = true
 				return changed, nil
@@ -418,14 +435,19 @@ func (d *Driver) checkOnce(ctx context.Context, runID uuid.UUID, component, name
 	if err != nil {
 		return false, err
 	}
-	pe := ev.Pods[component]
+	pe, err := stopRecord(ev, component, string(pod.UID))
+	if err != nil {
+		return false, err
+	}
 	var post *nodeHolder
 	if pe.NodeName != "" {
 		ev, err = d.nameList(ctx, runID, component, func(_ *podEvidence, h *nodeHolder) bool { post = h; return false })
 		if err != nil {
 			return false, err
 		}
-		pe = ev.Pods[component]
+		if pe, err = stopRecord(ev, component, string(pod.UID)); err != nil {
+			return false, err
+		}
 	}
 	v := ev.evaluate(pe, pod, post)
 	if !v.ok() {
@@ -438,7 +460,11 @@ func (d *Driver) checkOnce(ctx context.Context, runID uuid.UUID, component, name
 	w := newWitness(runID, pe, pod, v, post, ev.Record, d.now().UTC())
 	unlock := d.runLock(runID)
 	saved, err := d.mutateLocked(runID, func(ev *runEvidence) (bool, error) {
-		ev.Pods[component].Witness = w
+		p, err := stopRecord(ev, component, string(pod.UID))
+		if err != nil {
+			return false, err
+		}
+		p.Witness = w
 		return true, nil
 	})
 	if err != nil {
@@ -498,7 +524,11 @@ func (d *Driver) removeFinalizer(ctx context.Context, runID uuid.UUID, component
 		}
 	}
 	_, err = d.mutate(runID, func(ev *runEvidence) (bool, error) {
-		ev.Pods[component].FinalizerOff = true
+		p, err := stopRecord(ev, component, string(pod.UID))
+		if err != nil {
+			return false, err
+		}
+		p.FinalizerOff = true
 		return true, nil
 	})
 	return err == nil, err

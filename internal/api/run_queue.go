@@ -82,12 +82,13 @@ type queuedLaunch struct {
 	Request json.RawMessage `json:"request"`
 	// UnitID is the unit the owner's run context resolved to at launch; nil for the Default unit.
 	UnitID *uuid.UUID `json:"unit_id,omitempty"`
-	// RunIn and OwningUnits are the launch's context choice (contextChoice), re-stamped on the start
-	// so its resolve selects the context the launch did, and sameUnit compares like with like.
+	// RunIn and OwningUnits are the launch's context choice (contextChoice). The start re-stamps RunIn, so its
+	// resolve selects the unit the launch named, and reads the pins again as they stand (queueRepin); sameUnit
+	// then compares the unit they give with UnitID.
 	RunIn       uuid.UUID   `json:"run_in,omitzero"`
 	OwningUnits []uuid.UUID `json:"owning_units,omitempty"`
-	// StrictPins are the choice's strict pins (contextChoice.StrictPins); a launch queued before them
-	// has none.
+	// StrictPins are the launch's strict pins, kept as its record: the start reads them again (queueRepin). A
+	// launch queued before them has none.
 	StrictPins []contextPin `json:"strict_pins,omitempty"`
 	// ProviderID is the model provider the launch chose; the start re-resolves this one, never another.
 	ProviderID string `json:"provider_id,omitempty"`
@@ -120,6 +121,11 @@ type queuedLaunch struct {
 	// NoLocal says the launch waits on the pool's remote-hosted runners and cannot run on the person's
 	// own (runPlacement.noLocal): the verdict and the start then keep it off them.
 	NoLocal bool `json:"no_local,omitempty"`
+	// DriveModes is the effective mode each portal drive of the run was admitted with, by drive id: true is
+	// read-only. The start holds the fresh resolution to it (portalDriveModeCap), so an allocation that became
+	// writable while the run waited never widens it. A launch with no entry for one of its portal drives
+	// starts that drive read-only.
+	DriveModes map[string]bool `json:"drive_modes,omitempty"`
 }
 
 // queueWaitSec is the wait a launch gets: max_wait_sec when given, cut at seven days with a warning,
@@ -261,12 +267,20 @@ type queuedCreate struct {
 	taskWarning   string
 	workspacePath string
 	intent        launchIntent // run.LaunchIntent carries its document
+	// drafted and draftedBy are the verified assistant session this launch was drafted in and how it was found
+	// (assistantProvenance), set by answer for a person's launch and zero for an automatic booking.
+	drafted   uuid.UUID
+	draftedBy string
 }
 
 // answer inserts the QUEUED run and its queue row in one transaction, audits it, makes one bounded
 // promotion attempt, and answers 201: QUEUED with the wait sentence, or PENDING if a slot was free.
 func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if name, ok := driveFillLaunchFrom(ctx); ok { // a drive fill never waits in a queue
+		driveFillNoCapacity(q.f.place, name).write(s, w, r)
+		return
+	}
 	qs, ok := s.queueStore()
 	if !ok {
 		writeServerError(w, r, "queue run", errors.New("this store cannot hold a queue"))
@@ -279,7 +293,17 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		writeServerError(w, r, "record run queue facts", err)
 		return
 	}
+	entry.Schedule = scheduleBookingFrom(ctx) // a booking's insert holds its schedule (store.RunQueueEntry.Schedule)
+	if entry.Schedule == nil {                // an automatic occurrence carries no mark of its own: the schedule's create row has it
+		q.drafted, q.draftedBy, _ = s.assistantProvenance(r, types.AssistantTargetRun, "create", provenanceNewKey)
+	}
 	q.run.State = types.RunQueued
+	// The waiting row carries the unit the launch resolved to, as the queue row does, so a portal pin and a
+	// unit scope read the waiting run in its own unit; the start stamps it again.
+	if u := q.f.ceiling.Unit; u != nil {
+		id := u.ID
+		q.run.UnitID = &id
+	}
 	// The snapshots revive, extend and the run.create row read commit with the queue row: a creator
 	// that dies after the commit leaves no promotable run without its authority.
 	entry.Components, entry.Harnesses = q.f.comps.snapshotRows(), q.f.harnesses
@@ -297,18 +321,15 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	switch {
-	case errors.Is(err, store.ErrRunQueueFull):
-		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonQueueFull, Name: pool.Name, Count: queueMaxPerOwner})
+	if lim := (*store.ConcurrentRunLimitError)(nil); errors.As(err, &lim) {
+		// The queue insert counted the person's runs under the lock on them and found them at the limit.
+		s.runQuotaDenial(r, q.f.ceiling, lim.Active).write(s, w, r)
 		return
-	case errors.Is(err, store.ErrRunnerPoolStale):
-		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonStale, Name: pool.Name})
-		return
-	case errors.Is(err, store.ErrRunCreateKeySuperseded):
-		writeRunCreateKeyInFlight(w)
-		return
-	case err != nil:
-		writeServerError(w, r, "create run", err)
+	}
+	if err != nil {
+		s.settleRefusedQueuedInsert(ctx, q.run.ID, err)
+	}
+	if writeQueuedInsertFailure(w, r, pool.Name, err) {
 		return
 	}
 	queuedRunCommitted(ctx, created.ID)
@@ -352,22 +373,50 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		s.projectStatusDetailFor(r, runs) // the 201 carries the same wait reason and place a GET does
 		s.projectQueueLimit(r, &runs[0])
 		created = runs[0]
-		sentence := runnerpool.WaitAtCapacityMsg(pool.Name, capMax)
-		switch {
-		case q.f.schedule != nil:
-			sentence = scheduledWaitMsg(q.f.schedule)
-		case created.Queue != nil && created.Queue.LimitSentence != "":
-			// The sentence the run's own read gives, so the answer and the run page never differ.
-			sentence = created.Queue.LimitSentence
-		case q.f.place.waitsForRoom || created.StatusDetail == statusDetailQueuePrefix+string(runnerpool.WaitRunnersAtCapacity):
-			// The second test is a capped pool with room whose runners are full: the promotion's token says so.
-			sentence = q.runnerLimitSentence(s, ctx)
-		}
-		warnings = append(warnings, sentence)
+		warnings = append(warnings, q.waitSentence(s, ctx, created, capMax))
 	}
 	w.Header().Set("Location", s.cfg.BasePath+"/api/v1/runs/"+created.ID.String())
 	writeJSON(w, http.StatusCreated, createRunResponse{AgentRun: created, Warnings: warnings,
 		WarningContext: s.warningContexts(ctx, q.f.ceiling, warnings), ResourcesApplied: &q.f.place.applied})
+}
+
+// writeQueuedInsertFailure answers a failed queue insert and reports whether it did: a full queue, a stale
+// pool, a revoked portal, a create key another request holds, or any other error; nil answers nothing.
+func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName string, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrRunQueueFull):
+		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonQueueFull, Name: poolName, Count: queueMaxPerOwner})
+	case errors.Is(err, store.ErrRunnerPoolStale):
+		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonStale, Name: poolName})
+	case errors.Is(err, store.ErrPortalRevoked):
+		writePortalRevoked(w)
+	case errors.Is(err, store.ErrRunInputUnavailable):
+		writeRunInputUnavailable(w)
+	case errors.Is(err, store.ErrRunCreateKeySuperseded):
+		writeRunCreateKeyInFlight(w)
+	case err != nil:
+		writeServerError(w, r, "create run", err)
+	default:
+		return false
+	}
+	return true
+}
+
+// waitSentence is the wait sentence of the 201 for the QUEUED run created: its schedule's, the run's own read's,
+// the runners' limit, or the pool's cap of capMax.
+func (q queuedCreate) waitSentence(s *Server, ctx context.Context, created types.AgentRun, capMax int) string {
+	sentence := runnerpool.WaitAtCapacityMsg(q.f.place.pool.Name, capMax)
+	switch {
+	case q.f.schedule != nil:
+		sentence = scheduledWaitMsg(q.f.schedule)
+	case created.Queue != nil && created.Queue.LimitSentence != "":
+		// The sentence the run's own read gives, so the answer and the run page never differ.
+		sentence = created.Queue.LimitSentence
+	case q.f.place.waitsForRoom || created.StatusDetail == statusDetailQueuePrefix+string(runnerpool.WaitRunnersAtCapacity):
+		// The second test is a capped pool with room whose runners are full: the promotion's token says so.
+		sentence = q.runnerLimitSentence(s, ctx)
+	}
+	return sentence
 }
 
 // waitReason is why the launch waits: it is scheduled for later, the pool is at its own cap, or (a pool
@@ -501,6 +550,7 @@ func (q queuedCreate) entry(s *Server, ctx context.Context, waitSec int) (store.
 	// The promotion holds a resume to its machine's Mac as the fold's placement did (keptPlacementPin).
 	launch.Drives, launch.DriveRunner = keptPlacementPin(mountsDrives(q.f.drives, q.f.keep), drivesBoundRunner(q.f.drives, q.f.keep), q.f.keptPin)
 	launch.Repos = append(launch.Repos, repoLocatorsOf(q.f.spec.WorkspaceRepos)...)
+	launch.DriveModes = portalDriveModes(q.f.drives)
 	if q.f.ceiling.Unit != nil {
 		id := q.f.ceiling.Unit.ID
 		launch.UnitID = &id
@@ -535,6 +585,9 @@ func (s *Server) auditQueuedCreate(ctx context.Context, q queuedCreate, created 
 	stampConfinementRaisedBy(createData, confinementRaisedBy(q.req, q.f.carriedImage, q.f.wsRefs, q.f.comps, q.f.spec, q.f.ceiling))
 	createData["end"] = q.f.end.audit(created)
 	q.intent.stamp(createData, created.LaunchIntent != nil)
+	if q.drafted != uuid.Nil {
+		stampDrafted(createData, q.drafted, q.draftedBy)
+	}
 	stampDriveAudit(createData, q.f.drives, q.f.keep != nil, created.ID)
 	stampHarnessSet(createData, q.f.harnesses, q.f.image)
 	queue := map[string]any{
@@ -547,13 +600,16 @@ func (s *Server) auditQueuedCreate(ctx context.Context, q queuedCreate, created 
 	createData["queue"] = queue
 	q.f.comps.stampRunCreate(createData)
 	maps.Copy(createData, q.f.place.auditFields(created, s.runnerNameOf(ctx, created)))
+	s.stampRunnerLabels(ctx, created, createData)
 	s.markRunCreateExempt(ctx, createDigestInput(q.req, q.f.carriedImage), createData)
 	stampImageAdmission(createData, q.f.admission)
+	s.stampRunContainers(ctx, createData, q.f.containers)
+	stampWindowsLicence(createData, q.f.windowsLaunch)
 	s.stampBreakGlass(ctx, created.ID, q.createdByType, created.CreatedBy, createData)
 	stampIdempotencyKey(ctx, createData)
 	s.recordAudit(ctx, s.auditEvent(&created.ID, q.createdByType, created.CreatedBy, "run.create",
 		created.ID.String(), "success", mustJSON(withRunUserType(ctx, created.UserType, createData))))
-	s.auditRunComponents(ctx, created.ID, q.createdByType, created.CreatedBy, q.f.comps)
+	s.auditRunCreated(ctx, created, q.createdByType, created.CreatedBy, q.f.comps)
 }
 
 // warnings are the 201's advisories for a waiting launch: the ones create would carry that do not
@@ -621,7 +677,7 @@ func (s *Server) exitQueued(ctx context.Context, runID uuid.UUID, to types.RunSt
 	if applied {
 		s.metrics.runTerminal(to)
 		s.runEvents.moved(runID, types.RunQueued, to)
-		s.dropUnstartedKeptDrive(ctx, runID)
+		s.finishQueuedKeptDrive(ctx, runID)
 	}
 	return applied, nil
 }
@@ -633,20 +689,24 @@ func (s *Server) killQueuedTail(ctx context.Context, run types.AgentRun, killerT
 	data := map[string]any{"queued": true}
 	maps.Copy(data, extra)
 	s.metrics.queueWait(queueOutcomeCancelled, s.cfg.Now().Sub(run.CreatedAt))
-	s.recordAudit(ctx, s.auditEvent(&run.ID, killerType, killer, "run.kill", run.ID.String(), "success", mustJSON(data)))
-	s.dropUnstartedKeptDrive(ctx, run.ID)
+	rctx, kev := killReceiptOf(ctx, s.auditEvent(&run.ID, killerType, killer, "run.kill", run.ID.String(), "success", mustJSON(data)))
+	s.recordAudit(rctx, kev)
+	s.finishQueuedKeptDrive(ctx, run.ID)
 	return map[string]any{}
 }
 
-// auditPoolRemovalCancels records the runs a pool's removal ended while they waited, as the system.
-func (s *Server) auditPoolRemovalCancels(ctx context.Context, ids []uuid.UUID) {
-	for _, id := range ids {
+// auditPoolRemovalCancels records the runs a pool's removal ended while they waited, as the system. Each wait is
+// the removal's own stamp less the run's queue stamp, both the database's, so the audit rows written before this
+// are not counted in it.
+func (s *Server) auditPoolRemovalCancels(ctx context.Context, cancelled []store.CancelledRun) {
+	for _, c := range cancelled {
+		id := c.ID
 		s.metrics.runTerminal(types.RunKilled)
-		s.metrics.queueWait(queueOutcomeCancelled, 0)
+		s.metrics.queueWait(queueOutcomeCancelled, max(0, c.EndedAt.Sub(c.QueuedAt)))
 		s.runEvents.moved(id, types.RunQueued, types.RunKilled)
 		s.recordAudit(ctx, s.auditEvent(&id, types.ActorSystem, "wardynd", "run.kill", id.String(), "success",
 			mustJSON(map[string]any{"queued": true, "reason": string(types.RunEndRunnerPoolRemoved)})))
-		s.dropUnstartedKeptDrive(ctx, id)
+		s.finishQueuedKeptDrive(ctx, id)
 	}
 }
 
@@ -691,6 +751,12 @@ func (s *Server) cancelQueuedRunsOf(ctx context.Context, owner, reason string) (
 		run, err := s.cfg.Store.GetRun(ctx, e.RunID)
 		if err != nil {
 			return n, err
+		}
+		// Only a run still waiting is this batch's to cancel. One that timed out, started or was cancelled since the
+		// listing keeps its own end: the kill's claim below is QUEUED to KILLED and nothing else, so a run that
+		// leaves QUEUED between this read and the claim is lost to it and counts zero.
+		if run.State != types.RunQueued {
+			continue
 		}
 		applied, _, err := s.killRunCascade(ctx, run, types.ActorSystem, "wardynd", map[string]any{"reason": reason})
 		if err != nil {

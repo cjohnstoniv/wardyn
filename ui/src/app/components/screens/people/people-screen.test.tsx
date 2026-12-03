@@ -118,7 +118,7 @@ describe("the people table", () => {
     expect(within(ana).getByText("1 session · 2 tokens · 1 SSH key")).toBeInTheDocument();
     const fresh = screen.getByText("new@example.com").closest("tr")!;
     expect(within(fresh).getByText("Never signed in")).toBeInTheDocument();
-    expect(within(fresh).getAllByText("—")).toHaveLength(2);
+    expect(within(fresh).getAllByText("—")).toHaveLength(4);
     const left = screen.getByText("left@example.com").closest("tr")!;
     expect(within(left).getByText("Deactivated")).toBeInTheDocument();
     expect(within(left).getByText("3 credentials")).toBeInTheDocument();
@@ -320,7 +320,10 @@ describe("the person drawer", () => {
     // #1477 refuses every admin-for-other mint, so the drawer offers none.
     expect(within(drawer).queryByRole("button", { name: /mint/i })).toBeNull();
     expect(within(drawer).getByText("0 running")).toBeInTheDocument();
-    expect(within(drawer).getByRole("link", { name: /View their runs/ })).toHaveAttribute("href", "/admin/runs?q=sub-ana");
+    const runsLink = within(drawer).getByRole("link", { name: new RegExp(P.RUNS_LINK) });
+    expect(runsLink).toHaveAttribute("href", "/admin/runs?q=sub-ana");
+    expect(runsLink).toHaveAttribute("title", P.RUNS_LINK_HINT);
+    expect(within(drawer).getByText(P.RUNS_LINK_HINT)).toBeInTheDocument();
     expect(within(drawer).getByRole("button", { name: "Erase" })).toBeDisabled();
   });
 

@@ -54,6 +54,8 @@ type RunOptions struct {
 	Window WindowScreen
 	// drive is DriveOpen's; nil on every run.
 	drive *driveBoot
+	// VMTimes replaces the held-time record's clocks and heartbeat (tests); nil is the real ones.
+	VMTimes *VMTimesOptions
 }
 
 // DefaultStopTimeout is the graceful stop allowance when none is given.
@@ -63,7 +65,7 @@ const DefaultStopTimeout = 30 * time.Second
 var ErrNetworkLost = errors.New("macvm: the macOS VM lost its network")
 
 // hardStopWait bounds the wait for a VM to end after a hard stop.
-const hardStopWait = 15 * time.Second
+var hardStopWait = 15 * time.Second
 
 type runner struct {
 	o       RunOptions
@@ -78,6 +80,7 @@ type runner struct {
 	mu      sync.Mutex
 	st      Status
 	machine Machine
+	vt      *vmTimesWriter
 	hostNet *os.File
 	netCh   chan *os.File
 
@@ -287,6 +290,7 @@ func (r *runner) run(ctx context.Context) error {
 		r.finish(nil, stopRequest{})
 		return fmt.Errorf("macvm: start VM: %w", err)
 	}
+	r.vt = startVMTimes(r.o)
 	readBack := ""
 	if id, err := m.MachineIdentifier(); err == nil {
 		readBack = IDHash(id)
@@ -403,6 +407,18 @@ func (r *runner) serveGuest(m Machine) (func(), error) {
 func (r *runner) finish(m Machine, req stopRequest) {
 	r.stopOnce.Do(func() {
 		defer close(r.stopped)
+		// The held time ends where the VM's end is known: confirmed for a stop seen, and not for one that never came.
+		// It is taken here, ahead of the state notification and the heartbeat writer's join, and it caps every later heartbeat.
+		var end time.Time
+		confirmed := false
+		mark := func(ok bool) {
+			if r.vt != nil {
+				end, confirmed = r.vt.end(), ok
+			}
+		}
+		if r.vt != nil {
+			defer func() { r.vt.finish(end, confirmed) }()
+		}
 		if m == nil {
 			r.setState(StateStopped, "")
 			return
@@ -429,11 +445,13 @@ func (r *runner) finish(m Machine, req stopRequest) {
 				select {
 				case <-m.Done():
 				case <-time.After(hardStopWait):
+					mark(false)
 					r.setState(StateError, "the VM did not stop")
 					return
 				}
 			}
 		}
+		mark(true)
 		r.setState(StateStopped, "")
 	})
 }

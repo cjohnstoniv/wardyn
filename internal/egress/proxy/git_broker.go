@@ -93,6 +93,20 @@ const brokerOfflineBound = 30 * time.Minute
 // errBrokerOffline is brokeredToken's answer past brokerOfflineBound.
 var errBrokerOffline = errors.New("this proxy has not renewed its run token with the organisation for 30 minutes, so it adds no Git credential until it does")
 
+// brokerOfflineErr is errBrokerOffline once a runner-side proxy has gone brokerOfflineBound without renewing its
+// run token, and nil otherwise. A refusal wakes the renewer: someone is waiting on the organisation. Called at
+// brokeredToken's top, after each of its waits, and by every caller after its own last wait before the
+// credential goes on (the upstream vet can wait on DNS), so no credential is attached past the bound.
+func (p *Proxy) brokerOfflineErr() error {
+	// The via_org engine runs inside the organisation and has no renewer, so its token source only ever ages;
+	// the bound is for a runner-side proxy that cannot reach the organisation.
+	if p.engine || p.runToken.quiet(time.Now()) < brokerOfflineBound {
+		return nil
+	}
+	p.runToken.wake()
+	return errBrokerOffline
+}
+
 // gitApprovalBudget is the operator's ceiling for ONE brokered-credential
 // acquisition: the first mint call, the approval wait, and every poll inside
 // it (WARDYN_GIT_APPROVAL_TIMEOUT, default defaultGitApprovalTimeout).
@@ -120,15 +134,21 @@ var gitApprovalPollInterval = 2 * time.Second
 // gitServices is the closed set of valid ?service= values / smart-HTTP verbs.
 var gitServices = map[string]bool{"git-upload-pack": true, "git-receive-pack": true}
 
-// gitTokEntry caches one grant's minted broker credential. token/username/
-// expiresAt are guarded by reMu, which ALSO single-flights the mint so
-// concurrent sub-requests don't stampede a double-mint (fatal for a
-// single-use approval-gated grant). Backs both broker lanes (see brokeredToken).
+// gitTokEntry caches one grant's minted broker credential. turn is a one-slot semaphore that single-flights the
+// mint so concurrent sub-requests don't stampede a double-mint (fatal for a single-use approval-gated grant). A
+// caller waits for the turn under its own budget and leaves when its request ends, which a mutex could not offer.
+// token/username/expiresAt/shutdown are guarded by mu, which is held only for a read or a write and never across
+// a mint: it is the one place a finished mint is either cached or, once shutdown has begun, handed back, so
+// shutdown and the request that minted never both claim, or both miss, the same credential. Backs both broker
+// lanes (see brokeredToken).
 type gitTokEntry struct {
-	reMu      sync.Mutex
+	turn chan struct{} // capacity 1: holding it is sending into it
+
+	mu        sync.Mutex
 	token     string
 	username  string
 	expiresAt int64 // unix ms; 0 = no expiry stated by the mint
+	shutdown  bool  // shutdown has begun handing this grant's token back; a mint that lands is handed back, not cached
 }
 
 // handleGitBroker serves /wardyn/gh/<org>/<repo>[.git]/<rest>. It is
@@ -214,6 +234,12 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		p.emitGitDecision(r, egress.Deny, ruleSourceGit)
 		p.httpError(w, "git upstream vet failed", err, http.StatusBadGateway)
+		return
+	}
+	// The vet can wait on DNS: the credential goes on only while the offline bound still holds.
+	if err := p.brokerOfflineErr(); err != nil {
+		p.emitGitDecision(r, egress.Deny, ruleSourceGit)
+		p.httpError(w, "git credential unavailable", err, http.StatusBadGateway)
 		return
 	}
 
@@ -333,7 +359,7 @@ func (p *Proxy) gitToken(ctx context.Context, grantID uuid.UUID) (string, error)
 
 // brokeredToken returns a cached (or freshly minted) broker credential for
 // grantID, re-minting only when unset or within brokerRefreshMargin of a
-// STATED expiry. reMu single-flights per grant so concurrent sub-requests
+// STATED expiry. turn single-flights per grant so concurrent sub-requests
 // don't double-mint (fatal for a single-use approval-gated grant, whose
 // second mint 409s ErrAlreadyMinted; a PENDING 409 is waited out here).
 //
@@ -345,33 +371,63 @@ func (p *Proxy) gitToken(ctx context.Context, grantID uuid.UUID) (string, error)
 // the wire, so the mask registered below covers the rendering that leaves the process.
 //
 // Past brokerOfflineBound without a run-token renewal it answers errBrokerOffline, mints nothing and
-// keeps the cache.
+// keeps the cache: checked at the top, again after the wait for the grant's turn, and again after a mint, whose
+// token is cached first so the next renewal serves it without a second mint.
+//
+// The acquisition budget (gitApprovalBudget, or the request's remaining hold time under a via_org engine when that
+// is less) is armed before the wait for the turn, so a caller queued behind another's acquisition spends its own
+// budget waiting, leaves when its ctx ends, and takes only what is left into its own mint. With no budget left a
+// cached token is still served, and a caller that would have to wait or mint is refused at once.
 func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser func(mintUsername string) string) (token, username string, err error) {
-	// The via_org engine runs inside the organisation and has no renewer, so its token source only ever ages;
-	// the bound is for a runner-side proxy that cannot reach the organisation.
-	if !p.engine && p.runToken.quiet(time.Now()) >= brokerOfflineBound {
-		// The refusal is what tells the renewer that someone is waiting on the organisation.
-		p.runToken.wake()
-		return "", "", errBrokerOffline
+	if err := p.brokerOfflineErr(); err != nil {
+		return "", "", err
 	}
 	p.gitTokMu.Lock()
 	e, ok := p.gitTokens[grantID]
 	if !ok {
-		e = &gitTokEntry{}
+		e = &gitTokEntry{turn: make(chan struct{}, 1)}
 		p.gitTokens[grantID] = e
 	}
 	p.gitTokMu.Unlock()
 
-	e.reMu.Lock()
-	defer e.reMu.Unlock()
-	if e.token != "" && (e.expiresAt == 0 ||
-		time.Now().Before(time.UnixMilli(e.expiresAt).Add(-brokerRefreshMargin))) {
-		return e.token, e.username, nil
-	}
-	// One budget for the whole acquisition below (see gitApprovalBudget), armed
-	// after the cache check so a cache hit costs nothing.
-	ctx, cancel := context.WithTimeout(ctx, gitApprovalBudget())
+	// Under a via_org engine the request's remaining hold time bounds the acquisition too: the wait for the
+	// turn, the mint and the approval wait all spend it. A sidecar request carries none.
+	budget := holdFor(ctx, gitApprovalBudget())
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	// A free turn is taken before the ctx is consulted, so a spent budget still reads the cache below.
+	select {
+	case e.turn <- struct{}{}:
+	default:
+		if budget <= 0 {
+			return "", "", fmt.Errorf("waiting for another request's Git credential: %w", context.DeadlineExceeded)
+		}
+		select {
+		case e.turn <- struct{}{}:
+		case <-ctx.Done():
+			return "", "", fmt.Errorf("waiting for another request's Git credential: %w", ctx.Err())
+		}
+	}
+	defer func() { <-e.turn }()
+	// The wait may have crossed the bound.
+	if err := p.brokerOfflineErr(); err != nil {
+		return "", "", err
+	}
+	e.mu.Lock()
+	stopped := e.shutdown
+	cachedTok, cachedUser, cachedExp := e.token, e.username, e.expiresAt
+	e.mu.Unlock()
+	if stopped {
+		return "", "", errGitHubAPIStopped
+	}
+	if cachedTok != "" && (cachedExp == 0 ||
+		time.Now().Before(time.UnixMilli(cachedExp).Add(-brokerRefreshMargin))) {
+		return cachedTok, cachedUser, nil
+	}
+	// The mint gets only what the wait left of the budget; none left refuses before asking.
+	if err := ctx.Err(); err != nil {
+		return "", "", fmt.Errorf("getting the Git credential: %w", err)
+	}
 	// Auto-mintable grants re-mint past TTL fine; approval-gated grants are
 	// single-use, so a run outliving the ~1h token TTL fails here (a pre-existing ceiling).
 	tok, user, expMs, err := p.mintGitToken(ctx, grantID)
@@ -389,7 +445,21 @@ func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser f
 	// actually goes on the wire) would leave the real one in cleartext.
 	// Residual: only verbatim bytes of those renderings are caught.
 	registerBasicAuthCredential(p.maskKey, wireUser(user), tok)
+	e.mu.Lock()
+	if e.shutdown {
+		// Shutdown passed this grant while the mint was in flight and found nothing to hand back, so the
+		// credential is handed back here, once, and never cached.
+		e.mu.Unlock()
+		p.revokeGitHubAPIToken(ctx, grantID, tok)
+		return "", "", errGitHubAPIStopped
+	}
 	e.token, e.username, e.expiresAt = tok, user, expMs
+	e.mu.Unlock()
+	// The mint, and an approval wait inside it, may have crossed the bound too; the token stays cached, and
+	// shutdown hands it back from there.
+	if err := p.brokerOfflineErr(); err != nil {
+		return "", "", err
+	}
 	return tok, user, nil
 }
 
@@ -402,7 +472,7 @@ func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser f
 // broker mints server-side with no caller able to retry, so it polls the SAME
 // approval itself here rather than 502ing the clone.
 func (p *Proxy) mintGitToken(ctx context.Context, grantID uuid.UUID) (token, username string, expMs int64, err error) {
-	tok, user, exp, status, body, err := p.callMintGit(ctx, grantID)
+	tok, user, exp, status, body, err := p.callMintGitAfterStart(ctx, grantID)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -417,6 +487,44 @@ func (p *Proxy) mintGitToken(ctx context.Context, grantID uuid.UUID) (token, use
 		return "", "", 0, fmt.Errorf("mint status 409 without approval_id")
 	}
 	return p.waitForGitApproval(ctx, grantID, *approvalID)
+}
+
+// reasonApprovalPolicyUnknown is the reason the control plane gives a 503 while the run's start is not
+// yet confirmed, so no approval can be raised. It means "not yet", not a failure.
+const reasonApprovalPolicyUnknown = "approval_policy_unknown"
+
+// callMintGitAfterStart is callMintGit that waits out the first-start window: a 503 whose body's reason
+// is approval_policy_unknown is asked again every gitApprovalPollInterval until another answer comes or
+// ctx ends. Any other answer, including any other 503, is returned as callMintGit gives it.
+func (p *Proxy) callMintGitAfterStart(ctx context.Context, grantID uuid.UUID) (token, username string, expMs int64, status int, body []byte, err error) {
+	waited := false
+	for {
+		token, username, expMs, status, body, err = p.callMintGit(ctx, grantID)
+		// An ask cut off by the budget after the window was seen reads as the window's timeout.
+		if err != nil && !(waited && ctx.Err() != nil) {
+			return
+		}
+		if err == nil && (status != http.StatusServiceUnavailable || !isPolicyUnknownBody(body)) {
+			return
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return "", "", 0, 0, nil, fmt.Errorf("timed out waiting for the run's start to be confirmed before a Git credential could be asked for: %w", ctx.Err())
+			}
+			return "", "", 0, 0, nil, ctx.Err()
+		case <-time.After(gitApprovalPollInterval):
+		}
+	}
+}
+
+// isPolicyUnknownBody reports whether a control-plane error body carries reason approval_policy_unknown.
+func isPolicyUnknownBody(body []byte) bool {
+	var eb struct {
+		Reason string `json:"reason"`
+	}
+	return json.Unmarshal(body, &eb) == nil && eb.Reason == reasonApprovalPolicyUnknown
 }
 
 // callMintGit issues ONE POST to the control-plane mint route: (token,
@@ -460,12 +568,28 @@ func (p *Proxy) callMintGit(ctx context.Context, grantID uuid.UUID) (token, user
 // handleBrokerApproval forwards) until it reaches a terminal state or
 // gitApprovalTimeout elapses, re-minting exactly once on APPROVED. A
 // transient poll error is retried, not fatal.
+//
+// An approval that ends for a changed policy is not the end of the wait: a re-mint that answers 409 with another
+// approval's id, or a CANCELLED poll answer that says the system closed it for the policy (policy_closed), moves the
+// wait to the replacement. The deadline and the start time are the original ones, so a chain of replacements never
+// waits longer than one approval would have.
 func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid.UUID) (token, username string, expMs int64, err error) {
 	timeout := holdFor(ctx, gitApprovalBudget()) // under a via_org engine, what is left of this request's hold time
+	started := time.Now()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(gitApprovalPollInterval)
 	defer ticker.Stop()
+	// remint asks for the credential again under the original deadline: a token, or the replacement to wait on.
+	remint := func() (tok, user string, exp int64, next *uuid.UUID, status int, body []byte, mErr error) {
+		mctx, mcancel := context.WithDeadline(ctx, started.Add(timeout))
+		defer mcancel()
+		tok, user, exp, status, body, mErr = p.callMintGitAfterStart(mctx, grantID)
+		if mErr == nil && status == http.StatusConflict {
+			next = replacementApprovalID(body, approvalID)
+		}
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -481,51 +605,92 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 				"approve it in the Wardyn UI and re-run", timeout, approvalID)
 		case <-ticker.C:
 		}
-		state, perr := p.pollGitApproval(ctx, approvalID)
+		poll, perr := p.pollGitApproval(ctx, approvalID)
 		if perr != nil {
 			continue // transient: keep waiting until the deadline
 		}
-		switch state {
+		switch poll.State {
 		case types.ApprovalApproved:
-			tok, user, exp, status, body, mErr := p.callMintGit(ctx, grantID)
-			if mErr != nil {
+			tok, user, exp, next, status, body, mErr := remint()
+			switch {
+			case mErr != nil:
 				return "", "", 0, mErr
-			}
-			if status != http.StatusOK {
+			case next != nil:
+				approvalID = *next // the approval ended for a changed policy under this mint: wait on its replacement
+			case status != http.StatusOK:
 				return "", "", 0, fmt.Errorf("re-mint after approval status %d: %s", status, strings.TrimSpace(string(body)))
+			default:
+				return tok, user, exp, nil
 			}
-			return tok, user, exp, nil
 		case types.ApprovalDenied:
 			return "", "", 0, fmt.Errorf("credential approval %s was denied by the operator", approvalID)
 		case types.ApprovalExpired:
 			return "", "", 0, fmt.Errorf("credential approval %s expired before a decision was made", approvalID)
 		case types.ApprovalCancelled:
-			// Terminal, like DENIED/EXPIRED — else a killed run would block the
-			// git operation for the whole timeout for no reason.
-			return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
+			// Terminal, like DENIED/EXPIRED — else a killed run would block the git operation for the whole timeout
+			// for no reason. The one exception is the system's close for a changed policy: asking again raises
+			// the replacement, and the wait moves to it.
+			if !poll.PolicyClosed {
+				return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
+			}
+			tok, user, exp, next, status, _, mErr := remint()
+			switch {
+			case mErr != nil:
+				return "", "", 0, mErr
+			case next != nil:
+				approvalID = *next
+			case status == http.StatusOK:
+				return tok, user, exp, nil
+			default:
+				return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
+			}
 		default: // still PENDING: keep polling
 		}
 	}
 }
 
+// replacementApprovalID is the replacement a 409 mint answer names: the real pending answer (code pending, no
+// denial) with a valid, nonzero approval_id other than cur, read from approval_id alone. nil for any other 409.
+func replacementApprovalID(body []byte, cur uuid.UUID) *uuid.UUID {
+	var m struct {
+		Code       string `json:"code"`
+		Denied     bool   `json:"denied"`
+		ApprovalID string `json:"approval_id"`
+	}
+	if json.Unmarshal(body, &m) != nil || m.Code != types.MintConflictPending || m.Denied {
+		return nil
+	}
+	if id, err := uuid.Parse(m.ApprovalID); err == nil && id != uuid.Nil && id != cur {
+		return &id
+	}
+	return nil
+}
+
+// gitApprovalPoll is the part of an approval poll answer the git broker reads.
+type gitApprovalPoll struct {
+	State types.ApprovalState `json:"state"`
+	// PolicyClosed is the control plane's flag for a credential approval the system cancelled for a changed policy.
+	PolicyClosed bool `json:"policy_closed"`
+}
+
 // pollGitApproval fetches one approval's current state via the same
 // control-plane route the sandbox-facing /wardyn/v1/approvals/{id} local
 // route forwards (handleBrokerApproval), run-token-authenticated.
-func (p *Proxy) pollGitApproval(ctx context.Context, id uuid.UUID) (types.ApprovalState, error) {
+func (p *Proxy) pollGitApproval(ctx context.Context, id uuid.UUID) (gitApprovalPoll, error) {
 	resp, err := p.forwardToControlPlane(ctx, http.MethodGet, "/api/v1/internal/approvals/"+id.String(), nil, "")
 	if err != nil {
-		return "", err
+		return gitApprovalPoll{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBrokeredBody))
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("poll approval status %d", resp.StatusCode)
+		return gitApprovalPoll{}, fmt.Errorf("poll approval status %d", resp.StatusCode)
 	}
-	var ar types.ApprovalRequest
+	var ar gitApprovalPoll
 	if err := json.Unmarshal(body, &ar); err != nil {
-		return "", err
+		return gitApprovalPoll{}, err
 	}
-	return ar.State, nil
+	return ar, nil
 }
 
 // parseGitBrokerPath splits /wardyn/gh/<org>/<repo>[.git]/<rest...> into the

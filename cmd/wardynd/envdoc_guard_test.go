@@ -135,10 +135,17 @@ var envDocShellOnly = map[string]bool{
 	// The harnesses image hands each agent of a background run with several its own
 	// prep mark (deploy/images/common/agent-run-set); set and read by shell only.
 	"WARDYN_TASK_PREPPED": true,
+	// The image's own agent-run sets it for --idle and --revive (deploy/images/*/agent-run), and
+	// agent-run-lib.sh reads it: Go only greps for the text, to see that an image's agent-run and library carry it.
+	"WARDYN_JAVA_BUILDER": true,
 	// The service supervisor's state-file path (deploy/images/common/agent-run-lib.sh
 	// service_state): a seam for scripts/test-service-supervisor.sh only. wardynd
 	// reads the default path over exec and never sets or reads this var.
 	"WARDYN_SERVICE_STATE_FILE": true,
+	// The repository clones' state-file path (deploy/images/common/agent-run-lib.sh
+	// _clone_state_write): a seam for scripts/test-clone-state.sh only. wardynd
+	// reads the default path and never sets or reads this var.
+	"WARDYN_CLONE_STATE_FILE": true,
 	// The store-mode and Transit compose overlays' host directory holding the
 	// Vault token (deploy/compose/docker-compose.{vault,transit}.yaml); Go reads
 	// the mounted file.
@@ -186,9 +193,8 @@ var envDocShellOnly = map[string]bool{
 	// directory, and the loopback port it publishes.
 	"WARDYN_VERSION": true, "WARDYN_HOME": true, "WARDYN_PORT": true,
 	// The desktop tier's MDM-managed directory: docker-compose.yaml bind-mounts
-	// it read-only at /etc/wardyn and wardyn-desktop.sh exports it. Go reads it
-	// only to tell the deployment for -recovery-inventory (recovery_inventory.go);
-	// it reads the POLICY FILE at the path inside that mount (WARDYN_DEFAULT_POLICY)
+	// it read-only at /etc/wardyn and wardyn-desktop.sh exports it. Go never reads
+	// it; it reads the POLICY FILE at the path inside that mount (WARDYN_DEFAULT_POLICY)
 	// as a separate var.
 	"WARDYN_MANAGED_DIR": true,
 	// The desktop-tier installer's own image override — read only by
@@ -245,8 +251,6 @@ var envDocShellOnly = map[string]bool{
 	"WARDYN_NOVNC_GEOMETRY": true, "WARDYN_REC_WRAP": true,
 	"WARDYN_SESSION_START": true, "WARDYN_SSH_AGENT_DIR": true,
 	"WARDYN_WALK_ADO_MEMBER_EMAIL": true, "WARDYN_WALK_ADO_PROXY_URL": true,
-	// The agent-run belt's wait bound (agent-run-lib.sh wait_for_proxy); no run sets it, Go never reads it.
-	"WARDYN_PROXY_WAIT_SECS": true,
 }
 
 var wardynVarLit = regexp.MustCompile(`WARDYN_[A-Z0-9_]+`)

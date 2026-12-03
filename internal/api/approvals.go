@@ -119,10 +119,16 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 			}), nil)
 			return
 		}
-		// ?run_id= given: prove ownership up front. Once proven, the fetch-all +
-		// filter-by-runID path below is exactly as scoped as the admin path — it
-		// can only ever surface THIS one, now-owned run's approvals.
-		if _, ok := s.getRunAuthorized(w, r, runID); !ok {
+		// ?run_id= given: prove ownership up front, unless view=user names another person's run. Once proven, the
+		// fetch-all + filter-by-runID path below is exactly as scoped as the admin path — it can only ever surface
+		// THIS one, now-owned run's approvals.
+		run, ok := s.getRunAuthorized(w, r, runID)
+		if !ok {
+			return
+		}
+		// view=user is the caller's own runs, with run_id as without it: another person's run lists nothing.
+		if r.URL.Query().Get("view") == "user" && !s.ownsRun(r, run) {
+			servePage(w, r, page, nil, func() ([]types.ApprovalRequest, error) { return []types.ApprovalRequest{}, nil })
 			return
 		}
 	}
@@ -296,6 +302,10 @@ func writeDecideError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, approval.ErrAlreadyDecided):
 		writeErrorReason(w, http.StatusConflict, reasonApprovalAlreadyDecided, "approval already decided")
+	case errors.Is(err, types.ErrApprovalPolicyChanged):
+		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyChanged, approvalPolicyChangedBody)
+	case errors.Is(err, types.ErrApprovalPolicyCurrent):
+		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyCurrent, approvalPolicyCurrentBody)
 	case errors.Is(err, store.ErrNotFound):
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 	default:
@@ -356,6 +366,9 @@ func (s *Server) decisionScopeForKind(w http.ResponseWriter, r *http.Request, ap
 	if scope, isHost, ok = hostCallDecisionRule(w, ap, scope); !ok { // a host rule hold is decided for the run, or once (approvals_host_call.go)
 		return scope, false
 	}
+	if !mcpSandboxDecisionRule(w, ap, scope) { // an MCP server's hold is decided for the run at most (approvals_mcp_sandbox.go)
+		return scope, false
+	}
 	if !isADO && !isMCP && !isKube && !isHost && !isFD && !decisionScopeFitsKind(w, ap.Kind, scope) {
 		return scope, false
 	}
@@ -367,7 +380,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	if !ok {
 		return
 	}
-	body, ok := decodeDecisionRequest(w, r)
+	closing := isCloseStale(r) // POST .../close-stale: every rule a deny runs, then a close, never a decision
+	body, ok := decodeDecisionFor(w, r, closing)
 	if !ok {
 		return
 	}
@@ -503,8 +517,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		return
 	}
 	// The unit deciders rule that governs this request, how this caller decides under it, and its max_scope
-	// over the scope (deciders_resolve.go).
-	dv, scope, ok := s.deciderForDecide(w, r, id, ap, &run, &haveRun, scope)
+	// over the scope (deciders_resolve.go), then a unit or group decider's own egress_host grant (approval_authority.go).
+	dv, scope, authorityHost, authorityAlert, ok := s.deciderForDecideWithAuthority(w, r, id, ap, &run, &haveRun, scope, approve)
 	if !ok {
 		return
 	}
@@ -552,22 +566,22 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	}
 	decidedByType, decidedBy := actorFromRequest(r)
 
-	// approve -> State is the translation this line performs because
-	// ApprovalDecision.State is the single source of truth DecideApproval
-	// persists (no separate bool to keep in sync).
-	state := types.ApprovalDenied
-	if approve {
-		state = types.ApprovalApproved
+	if closing { // a close is no decision: it closes or answers here, and none of a decision's steps below runs
+		s.closeStaleDecision(w, r, id, ap, haveAP, bypassSwitch)
+		return
 	}
+	// approve -> State (decisionState) is the translation this line performs because ApprovalDecision.State is the
+	// single source of truth DecideApproval persists (no separate bool to keep in sync).
 	result, err := s.cfg.Approvals.Decide(r.Context(), id, decidedByType, types.ApprovalDecision{
-		State:     state,
-		DecidedBy: decidedBy,
-		Reason:    body.Reason,
-		Scope:     scope,
-		ExpiresAt: body.ExpiresAt,
-		Policy:    policyMatchFrom(r.Context()),
-		Basis:     dv.basis,
-		Rule:      dv.ruleRef(),
+		State:              decisionState(approve),
+		DecidedBy:          decidedBy,
+		Reason:             body.Reason,
+		Scope:              scope,
+		ExpiresAt:          body.ExpiresAt,
+		Policy:             policyMatchFrom(r.Context()),
+		Basis:              dv.basis,
+		Rule:               dv.ruleRef(),
+		DecidersUnreadable: dv.unreadable,
 	})
 	if err != nil {
 		// The break-glass leaves a row even when the decision fails, because
@@ -612,6 +626,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 				"reason": "admin_token_break_glass", "switch": bypassSwitch,
 			})))
 	}
+	s.recordDeciderAuthorityAlert(r, result.RunID, id, dv, authorityHost, authorityAlert) // nothing unless an audit gap is owed one
 	// The decision is already committed. Everything below is its DURABLE ECHO —
 	// the permanent `always` grant on the workspace, the verify loop's
 	// requirement row, and the fail-silent-BUT-AUDITED rows both of them write
@@ -625,7 +640,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	// the attach/ssh/ui lanes already use: keep the request's VALUES (principal,
 	// trace ids, the ceiling memo) and drop only its cancellation.
 	wbCtx := context.WithoutCancel(r.Context())
-	if approve {
+	if approve && !isMCPSandboxRow(result) {
 		s.learnVerifyEgress(wbCtx, result, decidedByType, decidedBy)
 	}
 	// Outside the `if approve` above, which IS the approve-only guard: placing

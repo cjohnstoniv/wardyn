@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -18,6 +19,12 @@ import (
 func TestLocalDispatchMetadataClosedWorld(t *testing.T) {
 	if got := localDispatchUnclassified(); len(got) != 0 {
 		t.Fatalf("unclassified authoring metadata: %v", got)
+	}
+	// The ceiling's domain reasons are walked field by field: without the reason layer's manifest the field is reported.
+	noLayer := maps.Clone(localDispatchFields)
+	delete(noLayer, reflect.TypeFor[domainReasonLayer]())
+	if got := placement.SchemaUnclassified(reflect.TypeFor[dispatchCeiling](), "dispatchCeiling", noLayer, localDispatchOpaque); !slices.Equal(got, []string{"dispatchCeiling.reasonLayers"}) {
+		t.Fatalf("domain reason layers escaped the schema: %v", got)
 	}
 	type child struct{ secret string }
 	type parent struct{ captures []child }

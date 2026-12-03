@@ -50,6 +50,12 @@ describe("run in choices", () => {
     expect(c?.items.find((i) => i.group === "ask")).toMatchObject({ max: "4h", offer: BILLING });
   });
 
+  it("lists the elevation and the home unit for a person whose only membership is the elevation", () => {
+    const c = runInChoices([PAYMENTS, PLATFORM], listOf([request({})]), NOW);
+    expect(c?.items.map((i) => [i.group, i.name])).toEqual([["yours", "Platform"], ["elevated", "Payments"]]);
+    expect(c?.home).toMatchObject({ unitId: "u-plat", home: true });
+  });
+
   it("puts a unit whose elevation has lapsed under your units", () => {
     const c = runInChoices([PLATFORM, PAYMENTS], listOf([request({ ends_at: iso(-1) })]), NOW);
     expect(c?.items.map((i) => [i.group, i.name])).toEqual([["yours", "Platform"], ["yours", "Payments"]]);
@@ -121,8 +127,13 @@ describe("run in reconcile", () => {
 
   it("says the person is no longer in the unit when no such request is held", () => {
     expect(reconcileRunIn("Gone unit", c, listOf([]), "Platform")).toEqual({ keep: false, notice: NR_RUN_IN.NO_LONGER_IN("Gone unit", "Platform") });
-    expect(reconcileRunIn("u-pay", c, null, "Platform")).toEqual({ keep: false, notice: NR_RUN_IN.NO_LONGER_IN("u-pay", "Platform") });
+    expect(reconcileRunIn("u-pay", c, listOf([]), "Platform")).toEqual({ keep: false, notice: NR_RUN_IN.NO_LONGER_IN("u-pay", "Platform") });
     expect(NR_RUN_IN.NO_LONGER_IN("Data science", "Platform")).toBe("You're no longer in Data science, so this run goes to your home unit, Platform.");
+  });
+
+  it("keeps a unit it cannot check when the requests could not be read", () => {
+    expect(reconcileRunIn("u-pay", c, null, "Platform")).toEqual({ keep: true });
+    expect(reconcileRunIn("Gone unit", c, null, "Platform", { unitId: "Gone unit", name: "Gone unit" })).toEqual({ keep: true });
   });
 
   it("names a unit the person picked by the name it had then, and only that unit", () => {

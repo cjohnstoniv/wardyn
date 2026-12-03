@@ -62,6 +62,34 @@ export const PROVIDER_EDITOR = {
   HEADERS_HINT:
     "Sent to your gateway on every request, for a gateway that routes on a header. Stored in clear, so never a credential: that goes in the auth header.",
   HEADERS_CAP: "At most 8 headers.",
+  PREFIXES_LABEL: "More paths for the same sign-in (optional)",
+  PREFIX_PLACEHOLDER: "/deployments",
+  PREFIXES_ADD: "Add path",
+  PREFIXES_REMOVE: "Remove path",
+  PREFIXES_HINT:
+    "Paths on the base URL's own host that get each person's same token, for an app calling a second API there directly through the run's proxy. The harness still uses the base URL.",
+  PREFIXES_CAP: "At most 8 paths.",
+  ALIAS_LABEL: "Other host names",
+  ALIAS_PLACEHOLDER: "gw-apps.corp.example",
+  ALIAS_ADD: "Add host name",
+  ALIAS_REMOVE: "Remove host name",
+  ALIAS_HINT:
+    "Other names of this gateway, such as a second DNS name for the same service. Each gets the same credential as the base URL, over TLS, on its port and paths. Host names only: no wildcard, IP address, port or path.",
+  ALIAS_CAP: "At most 8 host names.",
+  ALIAS_PURGE_NOTICE: "Saving removes every person's stored credential for this provider, as a base URL change does.",
+  INFERENCE_LABEL: "Inference paths",
+  INFERENCE_PLACEHOLDER: "/inference/{deployment}/infer",
+  INFERENCE_ADD: "Add inference path",
+  INFERENCE_HINT: "Choose the usage format for each path on this provider\u2019s host. Use {name} for one path segment.",
+  INFERENCE_CAP: "At most 16 paths.",
+  INFERENCE_PATH_NAME: (n: number) => `Inference path ${n}`,
+  INFERENCE_SHAPE_NAME: (n: number) => `Usage format ${n}`,
+  INFERENCE_REMOVE: (n: number) => `Remove inference path ${n}`,
+  PREFIX_NOT_PATH: "Start with / and give a path below it, in ASCII letters, digits and - . _ ~ $ & + , = : @ / only.",
+  PREFIX_NOT_CLEAN: "Use a clean path: no empty segment, . or ..",
+  PREFIX_DUPLICATE: "This path is already listed, or one listed path is inside the other.",
+  PREFIX_IN_BASE: "This path is inside the base URL's path, or holds it: the base URL already covers it.",
+  PREFIX_BASE_ROOT: "The base URL has no path, so the brokered route already reaches every path on its host. Give it the API's own path to list others.",
   PORTKEY_SLUG_PLACEHOLDER: "@<slug>",
   PORTKEY_SLUG_HINT: "Your Portkey provider's slug, starting with @.",
   OPENROUTER_MODEL_PLACEHOLDER: "openai/…",
@@ -83,6 +111,8 @@ export const PROVIDER_EDITOR = {
   PATH: "Path",
   PATH_HINT_CLAUDE: "Where your endpoint serves the Anthropic Messages API for Claude Code, e.g. /anthropic.",
   PATH_HINT_CODEX: "Where your endpoint serves the OpenAI Responses API for Codex CLI, e.g. /v1.",
+  FAST_MODEL: "Fast model (optional)",
+  FAST_MODEL_HINT: "A second model for quick background requests. Leave empty to use the one above.",
   CANCEL: "Cancel",
   SAVE: "Save provider",
   REMOVE: "Remove",
@@ -98,6 +128,30 @@ export const PROVIDER_EDITOR = {
   ADDRESS_BODY_KEY: (n: number) =>
     `The keys ${n} people added were given for the old address, so they are deleted. Everyone who connected adds theirs again.`,
   ADDRESS_BODY_KEY_ONE: "The key 1 person added was given for the old address, so it is deleted. They add it again.",
+  // Azure Foundry: each person signs in with Microsoft. The route and resource names are shown in code type by the
+  // editor, which splits these sentences around them.
+  PROVIDES_ENTRA: "Each person signs in with Microsoft. Their runs reach Azure as them, with no shared key.",
+  ENTRA_MISSING: "Azure Foundry needs this console's Microsoft Entra sign-in, which isn't set up yet.",
+  ENDPOINT: "Endpoint",
+  ENDPOINT_HINT: "Your Azure resource's https address, with no path.",
+  ROUTE: "Route",
+  ROUTE_HINT: "One route per provider. To serve both agents, add a second provider for the same endpoint.",
+  ROUTE_INCOMPATIBLE: (harness: string, route: string) => `${harness} needs the ${route} route. Add a second provider for it.`,
+  PREREQ: (resource: string) =>
+    `People sign in through the app registration this console already uses. In Microsoft Entra, give it the delegated permission for ${resource} and grant admin consent. Until then, every sign-in is refused.`,
+  PRIVATE_TITLE: "On a private endpoint?",
+  PRIVATE_BODY:
+    "Add its host to internal_hosts in site config so Wardyn may reach a private address. upstream_proxy_no_proxy matters only if traffic goes through a corporate proxy.",
+  SAVED_WARNING_TITLE: "Saved. Check this before people sign in:",
+  DONE: "Done",
+  DEPLOYMENT: "Deployment",
+  DEPLOYMENT_HINT: "The deployment's name on this resource.",
+  FAST_DEPLOYMENT: "Fast deployment (optional)",
+  FAST_DEPLOYMENT_HINT: "A second deployment for quick background requests. Leave empty to use the one above.",
+  ADDRESS_BODY_SIGNIN: (n: number) =>
+    `The sign-ins ${n} people made were for the old address, so they are deleted. Everyone who connected signs in again.`,
+  ADDRESS_BODY_SIGNIN_ONE: "The sign-in 1 person made was for the old address, so it is deleted. They sign in again.",
+  DELETE_BODY_SIGNIN: "Runs that chose it are refused until they choose another. Everyone's sign-ins for it are deleted.",
   // How people connect to your own endpoint: paste a token (the default) or sign in at the endpoint's own
   // authority. The refusals the server sends for the sign-in block are shown as sent, never reworded here.
   OIDC: {
@@ -130,6 +184,18 @@ export const PROVIDER_EDITOR = {
     BIND_ON: "A person can connect only the account that is theirs in Wardyn. The issuer above must be the service people sign in to Wardyn with.",
     BIND_OFF:
       "Wardyn won't check that the account a person signs in with is theirs. It records the issuer and account id of each connection, so you can see which account was connected. This is no stricter than people pasting a token.",
+    // With no identity token there is no issuer or account id to record.
+    BIND_OFF_NO_ID_TOKEN:
+      "Wardyn won't check that the account a person signs in with is theirs, and with no identity token it records no issuer or account id either. This is no stricter than people pasting a token.",
+    ID_TOKEN: "Request an identity token (openid)",
+    ID_TOKEN_ON:
+      "Wardyn asks for openid and checks the identity token that comes back. Turn this off if your sign-in service won't give this client openid.",
+    ID_TOKEN_OFF:
+      "Wardyn won't ask for openid or check an identity token. Nothing about the account is compared: each sign-in is kept under the Wardyn person who made it.",
+    // The server refuses require_id_token false with the console binding (oidc.require_id_token).
+    ID_TOKEN_NEEDS_UNBOUND:
+      "Turn off \"Match the person to their console sign-in\" too. Matching needs the identity token, so Save is refused while it is on.",
+    SCOPES_HINT_NO_OPENID: "offline_access is always added, and openid is not. Add at least one scope your endpoint needs.",
     CONFIRM_TITLE: (name: string) => `Change how ${name} signs people in?`,
     CONFIRM_BODY: (n: number) =>
       `The sign-ins ${n} people made were for the old issuer, client, scopes or account matching, so they are deleted. Everyone who connected signs in again.`,
@@ -157,7 +223,7 @@ export const PROVIDER_EDITOR = {
     CLAIMS_LINK: "See everything the token says",
     CLAIMS_URL: "https://github.com/cjohnstoniv/wardyn/blob/main/docs/operations/ai-gateway.md#the-claims-a-gateway-receives",
     CHIP: "Token format 1",
-    MAY_CHANGE: "Within token format 1 claims are only added. The key address is stable through 0.11, and a format 2 is announced a minor release ahead.",
+    MAY_CHANGE: "Within token format 1 claims are only added. The key address is stable; a move, like a format 2, is announced a minor release ahead.",
     AUDIENCE: "Token audience",
     AUDIENCE_HINT: "The value your gateway looks for in each token. Use a different one for each provider.",
     ISSUER: "Issuer",
@@ -214,12 +280,14 @@ export const MODEL_PROVIDERS = {
     openai_api_key: "OpenAI API key",
     custom_endpoint: "Your own endpoint",
     local_model: "Local model server",
+    azure_foundry: "Azure Foundry",
   } satisfies Record<ModelProviderKind, string>,
   PROVIDES: {
     SSO: "Each person signs in with one click",
     TOKEN: "Each person adds their own token",
     KEY: "Each person adds their own key",
     SIGN_IN: "Each person signs in with their own account",
+    ENTRA: "Each person signs in with Microsoft",
   },
   CHIP_UNBOUND: "Not bound to sign-in",
   USED_BY: (harnesses: string[]) => `Used by ${harnesses.join(", ")}`,
@@ -250,6 +318,8 @@ export function providesLine(kind: ModelProviderKind, signsIn = false): string {
       return PROVIDER_EDITOR.PROVIDES_CLAUDE;
     case "bedrock_sso":
       return MODEL_PROVIDERS.PROVIDES.SSO;
+    case "azure_foundry":
+      return MODEL_PROVIDERS.PROVIDES.ENTRA;
     case "custom_endpoint":
     case "local_model": // with a token; the list says so for one without (LOCAL_MODEL_LIST.PROVIDES_NONE)
       return MODEL_PROVIDERS.PROVIDES.TOKEN;

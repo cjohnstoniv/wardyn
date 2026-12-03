@@ -34,11 +34,15 @@ import { PolicyRemedy } from "../../../wardyn/policy-remedy";
 import { useAdoLaunchDoor } from "../checks/use-ado-launch-door";
 import { rememberedPreset } from "../steps/tools/use-wall-presets";
 import { intentToWire } from "../draft/intent-to-wire";
-import { launchStart, startHeld, startHeldText } from "../draft/launch-start";
+import { launchStart, repeatLine, startHeld, startHeldText } from "../draft/launch-start";
+import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
+import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
 import { useDraftIdentity, useIntentChecks } from "../draft/use-intent-checks";
 import { useNewRunDispatch, useNewRunDraft } from "../new-run-route";
 import { BarrierChip } from "../review/barrier-chip";
+import { mcpRefusalFixes } from "../review/mcp-refusal-fix";
+import { RefusalFixButtons } from "../review/refusal-fix-buttons";
 import { cpuNumber, resolvedLifetime, resolvedLifetimeText } from "../review/format";
 import type { ReviewPreflight } from "../review/review-seams";
 import { AdoLaunchDialog } from "./ado-launch-dialog";
@@ -70,11 +74,15 @@ export interface NameRunDialogProps {
   onOpenChange: (open: boolean) => void;
   /** The create answered 2xx: the caller moves to the Launched screen. */
   onCreated: (created: CreateRunResult) => void;
+  /** A repeating start made its schedule: the caller moves to the Schedules screen. */
+  onScheduled?: () => void;
   /** The create in flight, held by the dialog's owner so that closing and reopening cannot start a second. */
   pending?: PendingLaunch;
+  /** Moves to a step, as a refusal's fix does (Choose another runner); a fix that goes somewhere closes the dialog first. */
+  go?: (loc: NewRunLocation) => void;
 }
 
-export function NameRunDialog({ open, onOpenChange, onCreated, pending }: NameRunDialogProps) {
+export function NameRunDialog({ open, onOpenChange, onCreated, onScheduled, pending, go }: NameRunDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -84,13 +92,13 @@ export function NameRunDialog({ open, onOpenChange, onCreated, pending }: NameRu
           (e.currentTarget as HTMLElement).querySelector<HTMLInputElement>("#name-run-title")?.focus();
         }}
       >
-        <NameRunForm onOpenChange={onOpenChange} onCreated={onCreated} pending={pending} />
+        <NameRunForm onOpenChange={onOpenChange} onCreated={onCreated} onScheduled={onScheduled} pending={pending} go={go} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function NameRunForm({ onOpenChange, onCreated, pending }: Pick<NameRunDialogProps, "onOpenChange" | "onCreated" | "pending">) {
+function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick<NameRunDialogProps, "onOpenChange" | "onCreated" | "onScheduled" | "pending" | "go">) {
   const draft = useNewRunDraft();
   const dispatch = useNewRunDispatch();
   const identity = useDraftIdentity();
@@ -129,13 +137,18 @@ function NameRunForm({ onOpenChange, onCreated, pending }: Pick<NameRunDialogPro
   // A Later start the switch, off or not known, does not keep: Launch is held, never turned into a launch now,
   // until the person chooses Run now (or the server says the switch is on).
   const held = startHeld(draft, on);
-  const startAt = start && !start.problem ? startInstant(start.choice) : null;
+  const repeat = start?.choice.repeat;
+  const startAt = start && !start.problem && !repeat ? startInstant(start.choice) : null;
+  const repeats = start && !start.problem && repeat ? repeatLine(start.choice, Date.now()) : null;
   const ownRows = useOwnTokenRows(status);
   const adoAccess = status?.unreachable ? undefined : (status?.scm_access as SCMAccessPAT | undefined);
 
   // The last refused launch was an Azure DevOps credential one: only then is a missing own token its likely cause.
   const [gitCredentialRefused, setGitCredentialRefused] = React.useState(false);
+  // The reason of the last refused launch, which picks the fix beside its sentence.
+  const [launchReason, setLaunchReason] = React.useState("");
   const refused = (e: unknown) => {
+    setLaunchReason(e instanceof HttpError ? e.reason : "");
     // The wall preset was deleted after Review loaded: it stays chosen, as an error, and Review holds Launch.
     const preset = draft.intent.wall_preset;
     if (preset && e instanceof HttpError && e.reason === WALL_PRESET_REASON.UNKNOWN) {
@@ -159,6 +172,8 @@ function NameRunForm({ onOpenChange, onCreated, pending }: Pick<NameRunDialogPro
   // The note for a launch the token refused. When the server's sentence is the note's own, it is said once.
   const adoNote = create.refusal && adoDoor.refusal ? adoLaunchNoteKind(adoAccess, adoDoor.refusal) : null;
   const refusalIsAdoNote = adoNote === "blocked" && sentence === ADO_PAT.LAUNCH_POLICY_REFUSED;
+  // An MCP server's refusal comes with the buttons that fix it, the same ones Review shows.
+  const fixes = mcpRefusalFixes(sentence ? { reason: create.refusal ? launchReason : checks.preflightReason, text: sentence } : null, pre?.access, draft.intent);
   const named = title.trim() !== "";
   const canLaunch = named && !checking && !create.creating && !checks.preflightBlock && !start?.problem && !held;
   // The visible reason a held Launch is held: the missing title, the check in flight, or the refusal.
@@ -178,7 +193,15 @@ function NameRunForm({ onOpenChange, onCreated, pending }: Pick<NameRunDialogPro
         aria-busy={create.creating}
         onSubmit={(e) => {
           e.preventDefault();
-          if (canLaunch) void create.launch(intentToWire(draft.intent, { title: title.trim(), description: description.trim(), start: start && startWire(start.choice) }).body);
+          if (!canLaunch) return;
+          const session = draft.origin.kind === "assistant" ? draft.origin.assistantSession : undefined;
+          if (start && repeat) {
+            // A repeating start is a schedule: the create request goes in it, with no start time of its own.
+            const request = intentToWire(draft.intent, { title: title.trim(), description: description.trim() }).body;
+            void create.schedule({ name: title.trim(), every: repeat, time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
+            return;
+          }
+          void create.launch(intentToWire(draft.intent, { title: title.trim(), description: description.trim(), start: start && startWire(start.choice) }).body, session);
         }}
       >
         <DialogTitle>{NR_LAUNCH.TITLE}</DialogTitle>
@@ -214,7 +237,7 @@ function NameRunForm({ onOpenChange, onCreated, pending }: Pick<NameRunDialogPro
         {/* The dialog has no start fields, so its start line and held row appear unasked: polite, never an alert. */}
         {start && (
           <p id="name-run-start" role="status" className={start.problem ? "text-sm text-danger" : "text-sm"}>
-            {start.problem ? startProblemText()[start.problem] : <strong>{NR_RUN.STARTS(whenText(startAt ?? 0, start.choice.zone))}</strong>}
+            {start.problem ? (repeat ? RUN_SCHEDULE.REPEAT_MISSING : startProblemText()[start.problem]) : <strong>{repeats ?? NR_RUN.STARTS(whenText(startAt ?? 0, start.choice.zone))}</strong>}
           </p>
         )}
         {held && (
@@ -264,6 +287,12 @@ function NameRunForm({ onOpenChange, onCreated, pending }: Pick<NameRunDialogPro
             {create.refusal && <PolicyRemedy policy={create.policy} className="mt-1" />}
           </div>
         )}
+        <RefusalFixButtons
+          fixes={fixes}
+          describedBy="name-run-sentence"
+          go={(loc) => { onOpenChange(false); go?.(loc); }}
+          edit={(apply) => { dispatch({ type: "edit", apply }); onOpenChange(false); }}
+        />
         {/* Several organisations each take their own token: say which ones an Azure DevOps credential refusal is missing one for. */}
         {create.refusal && gitCredentialRefused && !adoNote && <AdoOwnTokenNote rows={ownRows} />}
         {/* A launch the run's Azure DevOps token refused: the organisation blocks it, or the person connects again. */}
@@ -286,7 +315,7 @@ function NameRunForm({ onOpenChange, onCreated, pending }: Pick<NameRunDialogPro
           </Button>
           <Button ref={launchButton} type="submit" disabled={!canLaunch} aria-describedby={heldBy}>
             <Loader2 className={create.spinning ? "size-4 animate-spin" : "hidden"} />
-            {NR_LAUNCH.LAUNCH}
+            {repeat ? RUN_SCHEDULE.CREATE : NR_LAUNCH.LAUNCH}
           </Button>
         </DialogFooter>
       </form>

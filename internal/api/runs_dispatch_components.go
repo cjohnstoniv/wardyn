@@ -88,8 +88,9 @@ type componentConfig struct {
 // entry: there is no TLS to terminate, and the proxy sets it on the plain lane.
 //
 // A remote MCP server's header gets no interception entry either: the broker
-// sets it on the request it re-originates. A local server's header is any
-// component's.
+// sets it on the request it re-originates. A server that starts from a command
+// adds neither: its headers and its config are its own sandbox's
+// (takeMCPServerSecrets), never the agent's.
 func (c runComponents) dispatch() componentDispatch {
 	d := componentDispatch{AWSCLI: c.awsCLI(), AzureCLI: c.azureCLI(), KubectlCLI: c.kubectlCLI()}
 	keys := mcpServerKeys(c.attached)
@@ -109,8 +110,15 @@ func (c runComponents) dispatch() componentDispatch {
 			}
 			d.MCP = append(d.MCP, m)
 		case def.LocalMCP():
-			d.MCP = append(d.MCP, componentMCP{Ordinal: row, Key: keys[i], Harnesses: a.snapshot.MCPHarnesses,
-				Launch: def.MCP.Launch, EnvNames: componentEnvNames(def)})
+			m := componentMCP{Ordinal: row, Key: keys[i], Harnesses: a.snapshot.MCPHarnesses,
+				Launch: def.MCP.Launch, EnvNames: componentEnvNames(def)}
+			for _, sec := range def.Secrets {
+				if sec.Delivery.Mode == types.ComponentDeliveryHeader {
+					m.Headers = append(m.Headers, mcpHeaderSecret{Host: sec.Delivery.Host, SecretName: sec.SecretName})
+				}
+			}
+			d.MCP = append(d.MCP, m)
+			continue // its header hosts and its config are its own sandbox's, never the agent's
 		}
 		for _, sec := range def.Secrets {
 			del := sec.Delivery
@@ -236,7 +244,9 @@ func (c credentialedHost) overlaps(o credentialedHost) bool {
 func credentialHostCollision(injections []runner.InjectionGrant, patGrants map[string]proxy.PATGrant, githubAPI *proxy.GitHubAPIGrant) (grants []uuid.UUID, found bool) {
 	hosts := make([]credentialedHost, 0, len(injections)+len(patGrants)+1)
 	for _, in := range injections {
-		hosts = append(hosts, credentialedHost{grant: in.GrantID, host: in.Rule.Host})
+		for _, h := range in.Rule.Hosts() { // each of a model provider's alias hosts carries its credential too
+			hosts = append(hosts, credentialedHost{grant: in.GrantID, host: h})
+		}
 	}
 	for _, host := range slices.Sorted(maps.Keys(patGrants)) {
 		if g := patGrants[host]; g.API {

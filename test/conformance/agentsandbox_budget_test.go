@@ -32,6 +32,7 @@ var agentSandboxWorstCase = map[string]time.Duration{
 	"TestAgentSandboxKeepLiveReplaceProxy":                ASKeepReplaceLimit + ASKeepReplaceWait + ASKeepHopfakeStart + ASKillBound,
 	"TestAgentSandboxKeepAPISequence":                     ASKeepSequenceLimit + max(ASKeepSequenceStop, ASKeepSequenceHeld) + ASKeepSequenceSettle + ASKeepHopfakeStart + 2*ASKillBound,
 	"TestAgentSandboxKeepAdmissionBoundsServices":         ASKeepAdmissionLimit,
+	"TestAgentSandboxRuntimeIsReal":                       ASRuntimeLimit + ASKillBound,
 	"TestWarmPoolPlaceholderHoldsNothing":                 ASWarmReadyWait + ASWarmCleanupBound,
 	"TestWarmPoolPlaceholderClaimedAndRefilled": ASWarmReadyWait + runner.DefaultSandboxStartTimeout + warmClaimGoneWait +
 		ASWarmRefillWait + ASKillBound + ASWarmCleanupBound,
@@ -53,8 +54,8 @@ func workflowJob(wf, name string) string {
 // TestAgentSandboxCaseBudgetsFitTheJobTimeout reads ci.yml's agent-sandbox job: the cases its "ran and passed" step
 // requires, the CONFORMANCE_K8S_TIMEOUT its suite step passes, and its timeout-minutes. The measured suite time plus
 // the new cases' worst cases, with the 1.25 margin, must fit that go test timeout, and with the job's setup added, the
-// job's timeout-minutes. A go test timeout expiry is a panic that discards every verdict already produced, so a raised
-// limit or a new case reds here instead.
+// job's timeout-minutes with the move step's own -timeout (which must equal ASMoveStep) added. A go test timeout
+// expiry is a panic that discards every verdict already produced, so a raised limit or a new case reds here instead.
 func TestAgentSandboxCaseBudgetsFitTheJobTimeout(t *testing.T) {
 	b, err := os.ReadFile("../../.github/workflows/ci.yml")
 	if err != nil {
@@ -103,11 +104,18 @@ func TestAgentSandboxCaseBudgetsFitTheJobTimeout(t *testing.T) {
 	if measured != agentSandboxMeasuredCases {
 		t.Errorf("ci.yml lists %d cases without a budget here, want the %d that ran hosted: give each new case a worst case in agentSandboxWorstCase", measured, agentSandboxMeasuredCases)
 	}
+	moveStep, err := time.ParseDuration(find(`go test -tags k8s -json -timeout (\S+) -run '\^\(TestMoveState_K8sExportImport`)[1])
+	if err != nil {
+		t.Fatalf("parse the move step's -timeout: %v", err)
+	}
+	if moveStep != ASMoveStep {
+		t.Errorf("the move step's -timeout is %s, want ASMoveStep %s", moveStep, ASMoveStep)
+	}
 	if total*5/4 > timeout {
 		t.Errorf("the measured suite %s plus the new cases' worst cases come to %s, %s with the 1.25 margin, above the CONFORMANCE_K8S_TIMEOUT %s the agent-sandbox suite step passes", ASMeasuredSuite, total, total*5/4, timeout)
 	}
-	if need := (ASJobSetup + total) * 5 / 4; need > time.Duration(minutes)*time.Minute {
-		t.Errorf("the job's setup %s plus the suite's %s come to %s with the 1.25 margin, above the agent-sandbox job's timeout-minutes %d", ASJobSetup, total, need, minutes)
+	if need := (ASJobSetup+total)*5/4 + ASMoveStep; need > time.Duration(minutes)*time.Minute {
+		t.Errorf("the job's setup %s plus the suite's %s come to %s with the 1.25 margin, plus the move step's %s, above the agent-sandbox job's timeout-minutes %d", ASJobSetup, total, need-ASMoveStep, ASMoveStep, minutes)
 	}
 	if time.Duration(minutes)*time.Minute <= timeout {
 		t.Errorf("the agent-sandbox job's timeout-minutes %d does not exceed CONFORMANCE_K8S_TIMEOUT %s", minutes, timeout)

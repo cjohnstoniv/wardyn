@@ -117,20 +117,77 @@ refused "relay.servicePort empty" "relay.servicePort must be a port number" -f "
 server="$(helm template w deploy/helm/wardyn -n wardyn \
   --set auth.adminToken.secretRef.name=a --set secrets.ageKeyFromSecret=true --set serviceAccount.automount=true \
   --set k8s.enabled=true --set k8s.runsNamespace=wardyn-runs --set k8s.proxyImage=p:1 --set k8s.readNodes=true)"
-server_role="$(docs "$server" 'select(.kind == "Role" and .metadata.name == "w-wardyn-k8s-runner") | .rules')"
+server_role="$(docs "$server" 'select(.kind == "Role" and .metadata.name == "w-wardyn-k8s-runner") | .rules | del(.[] | select(.resources[0] == "services" or .apiGroups[0] == "discovery.k8s.io"))')"
+# Counted on the one Role's rules: yq's [...] collect yields [] for every other document of the render, one 0 line each.
+server_rules="$(docs "$server" 'select(.kind == "Role" and .metadata.name == "w-wardyn-k8s-runner") | .rules')"
+server_svc_rules="$(yq -o=json -I=0 '[.[] | select(.resources[0] == "services" or .apiGroups[0] == "discovery.k8s.io")] | length' <<<"$server_rules")"
 server_cluster="$(docs "$server" 'select(.kind == "ClusterRole") | .rules')"
 runs_role="$(docs "$out" 'select(.kind == "Role" and .metadata.name == "r-wardyn-runnerd-runs") | .rules')"
 cluster="$(docs "$out" 'select(.kind == "ClusterRole") | .rules')"
 [[ -n "$server_role" && -n "$server_cluster" ]] || die "the control-plane chart rendered no k8s-runner Role or ClusterRole to compare with"
+[ "$server_svc_rules" = 2 ] || die "the control-plane Role has no per-run Service rules to leave out of the comparison"
+[ "$(yq -o=json -I=0 '[.[] | select(.resources[0] == "services" or .apiGroups[0] == "discovery.k8s.io")] | length' <<<"$runs_role")" = 0 ] || die "the runs-namespace Role grants services or endpointslices"
 [ "$(yq -o=json -I=0 '.[:-1]' <<<"$runs_role")" = "$server_role" ] \
-  || die "the runs-namespace Role is not the control-plane Role rule for rule: runnerd $runs_role vs server $server_role"
+  || die "the runs-namespace Role is not the control-plane Role less its per-run Service rules, rule for rule: runnerd $runs_role vs server $server_role"
 [ "$(yq -o=json -I=0 '.[-1]' <<<"$runs_role")" = '{"apiGroups":[""],"resources":["pods"],"verbs":["patch"]}' ] \
   || die "the runs-namespace Role's one addition is not exactly pods: patch: $runs_role"
 [ "$cluster" = "$server_cluster" ] \
   || die "the ClusterRole is not the control-plane ClusterRole with k8s.readNodes: runnerd $cluster vs server $server_cluster"
 [ "$(docs "$out" 'select(.kind == "Role" and .metadata.namespace == null) | .rules')" = '[{"apiGroups":[""],"resources":["secrets"],"verbs":["create","get","delete","deletecollection"]}]' ] \
   || die "the release-namespace Role is not exactly secrets create/get/delete/deletecollection"
-ok "RBAC parity: server Role + pods: patch; server ClusterRole with readNodes; own-namespace secrets only"
+ok "RBAC parity: server Role less its per-run Service rules + pods: patch; server ClusterRole with readNodes; own-namespace secrets only"
+
+# drives.enabled: one rule, persistentvolumeclaims get, just before pods: patch; nothing else moves. Off, neither
+# the rule nor the env renders.
+grep -q persistentvolumeclaims <<<"$out" && die "the default render grants persistentvolumeclaims"
+grep -q WARDYN_RUNNERD_DRIVES <<<"$out" && die "WARDYN_RUNNERD_DRIVES is set by default"
+drv="$(render --set drives.enabled=true)"
+drv_role="$(docs "$drv" 'select(.kind == "Role" and .metadata.name == "r-wardyn-runnerd-runs") | .rules')"
+[ "$(yq -o=json -I=0 '.[:-2]' <<<"$drv_role")" = "$server_role" ] \
+  || die "with drives.enabled the runs-namespace Role is not the control-plane Role plus two rules: $drv_role"
+[ "$(yq -o=json -I=0 '.[-2]' <<<"$drv_role")" = '{"apiGroups":[""],"resources":["persistentvolumeclaims"],"verbs":["get"]}' ] \
+  || die "drives.enabled does not add exactly persistentvolumeclaims: get: $drv_role"
+[ "$(val "$drv" 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_RUNNERD_DRIVES") | .value')" = "1" ] \
+  || die "drives.enabled did not reach serve as WARDYN_RUNNERD_DRIVES=1"
+ok "drives.enabled adds exactly persistentvolumeclaims: get to each runs Role and WARDYN_RUNNERD_DRIVES=1 to serve"
+
+# One predicate (runnerd.drives) decides both the env and the Role rule, so they never disagree. Only a YAML
+# boolean is accepted, as in the control-plane chart: a quoted "false" is a non-empty string and used to turn
+# both on. A release whose values predate the block (helm upgrade --reuse-values from 0.10.6) has no drives key
+# at all; `--set drives=null` and `--set drives.enabled=null` drop the chart default the way those values do.
+drives_state() { # <label> <want: on|off> <helm args...>: env and persistentvolumeclaims rule render together or not at all
+  local label="$1" want="$2" r env pvc
+  shift 2
+  r="$(render "$@")" || die "drives $label: did not render"
+  env="$(grep -c WARDYN_RUNNERD_DRIVES <<<"$r" || true)"
+  pvc="$(grep -c persistentvolumeclaims <<<"$r" || true)"
+  if [ "$want" = on ]; then
+    [ "$env" = 1 ] && [ "$pvc" = 1 ] || die "drives $label: env lines $env and persistentvolumeclaims rules $pvc, want 1 and 1"
+  else
+    [ "$env" = 0 ] && [ "$pvc" = 0 ] || die "drives $label: env lines $env and persistentvolumeclaims rules $pvc, want 0 and 0"
+  fi
+  ok "drives $label: $want"
+}
+drives_state "enabled=false (bool)" off --set drives.enabled=false
+drives_state "enabled=true (bool)" on --set drives.enabled=true
+drives_state "block absent (0.10.6 values)" off --set drives=null
+drives_state "enabled absent" off --set drives.enabled=null
+drives_state "block empty" off --set-json 'drives={}'
+drives_state "enabled=false, rbac.create=false" off --set rbac.create=false --set drives.enabled=false
+# rbac.create=false renders no Role, so only the env can show: it must follow the same predicate.
+rb="$(render --set rbac.create=false --set drives.enabled=true)"
+grep -q persistentvolumeclaims <<<"$rb" && die "rbac.create=false still rendered the drives Role rule"
+[ "$(val "$rb" 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_RUNNERD_DRIVES") | .value')" = "1" ] \
+  || die "rbac.create=false with drives.enabled=true did not give serve WARDYN_RUNNERD_DRIVES=1"
+ok "drives.enabled=true with rbac.create=false: env only, no Role"
+refused "drives.enabled is the string false" "drives.enabled must be true or false, got false (string)" -f "$VALUES" --set-string drives.enabled=false
+refused "drives.enabled is the string true" "drives.enabled must be true or false, got true (string)" -f "$VALUES" --set-string drives.enabled=true
+refused "drives.enabled is a number" "drives.enabled must be true or false" -f "$VALUES" --set drives.enabled=1
+refused "drives.enabled is the string false, rbac.create=false" "drives.enabled must be true or false" -f "$VALUES" --set rbac.create=false --set-string drives.enabled=false
+refused "drives is not a map" "drives must be a map" -f "$VALUES" --set drives=on
+refused "drives is false, an empty non-map" "drives must be a map" -f "$VALUES" --set drives=false
+refused "drives is zero, an empty non-map" "drives must be a map" -f "$VALUES" --set drives=0
+refused "drives is an empty list, an empty non-map" "drives must be a map" -f "$VALUES" --set-json 'drives=[]'
 
 # Several runs namespaces: every one gets the same Role, a RoleBinding to runnerd's ServiceAccount and a
 # --runs-namespace flag (the default first), and the ingress rule names all of them in one In list.

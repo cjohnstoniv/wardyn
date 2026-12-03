@@ -29,14 +29,14 @@ var updateUnsetGolden = flag.Bool("update-unset-golden", false, "rewrite testdat
 
 // unsetPoolGolden is a sandbox create's network calls with WARDYN_DOCKER_RUN_SUBNET_POOL unset, as
 // they were before the pool existed: a daemon-picked probe network, then the run network asking for
-// the subnet the probe got.
+// the subnet the probe got. Each carries the run's class label, which every object of a create has since.
 var unsetPoolGolden = []string{
-	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=none internal=true driver=bridge labels=map[wardyn.component:network wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
-	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=10.88.0.0/16 internal=true driver=bridge labels=map[wardyn.component:network wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
+	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=none internal=true driver=bridge labels=map[wardyn.component:network wardyn.confinement-class:CC1 wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
+	"wardyn-int-11111111-1111-1111-1111-111111111111 ipam=10.88.0.0/16 internal=true driver=bridge labels=map[wardyn.component:network wardyn.confinement-class:CC1 wardyn.deployment:wardyn-internal wardyn.managed:true wardyn.run-id:11111111-1111-1111-1111-111111111111]",
 }
 
 // TestRunSubnetPool_UnsetIsUnchanged: with the pool unset a sandbox's network calls match the golden,
-// and neither the create nor the orphan sweep lists the daemon's networks.
+// and the create does not list the daemon's networks; the orphan sweep lists them once and leaves a young network alone.
 func TestRunSubnetPool_UnsetIsUnchanged(t *testing.T) {
 	f := newFakeDocker()
 	f.images["busybox:latest"] = true
@@ -55,11 +55,17 @@ func TestRunSubnetPool_UnsetIsUnchanged(t *testing.T) {
 	if !slices.Equal(creates, unsetPoolGolden) {
 		t.Fatalf("network creates with the pool unset:\n got %q\nwant %q", creates, unsetPoolGolden)
 	}
+	if f.networkLists != 0 {
+		t.Errorf("the create listed networks with the pool unset (%d NetworkList calls)", f.networkLists)
+	}
 	if _, err := d.SweepOrphanedSandboxes(context.Background(), time.Minute, func(uuid.UUID) bool { return true }); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if f.networkLists != 0 {
-		t.Errorf("%d NetworkList calls with the pool unset; want none", f.networkLists)
+	if f.networkLists != 1 {
+		t.Errorf("%d NetworkList calls in the sweep; want 1", f.networkLists)
+	}
+	if _, ok := f.networks[internalNetName(testSpec().RunID)]; !ok {
+		t.Error("the sweep removed a network younger than its age gate")
 	}
 }
 
@@ -100,7 +106,7 @@ func TestRunSubnetPool_UnsetSendsMainsRequests(t *testing.T) {
 	defer cli.Close()
 	d := newWithClient(newEngineClient(cli), Config{ProxyImage: "wardyn-proxy:dev"})
 	id := testSpec().RunID
-	if _, err := d.createRunNetwork(context.Background(), id, d.labels(id, "network", nil)); err != nil {
+	if _, err := d.createRunNetwork(context.Background(), id, d.labels(id, "network", nil), engineVersionOf(t, d)); err != nil {
 		t.Fatalf("createRunNetwork: %v", err)
 	}
 	const golden = "testdata/run-network-unset.golden"

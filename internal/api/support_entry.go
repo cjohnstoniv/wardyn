@@ -109,6 +109,7 @@ const (
 	supportIneligibleService    = "service"
 	supportIneligibleBackground = "background"
 	supportIneligibleReserved   = "reserved_task"
+	supportIneligibleWindowsVM  = "windows_vm"
 )
 
 // supportRunIneligible names why run cannot take a helper, or "" when it can: it must be RUNNING and not lost, a
@@ -132,6 +133,8 @@ func (s *Server) supportRunIneligible(run types.AgentRun) string {
 		return supportIneligibleBackground
 	case reservedRunTasks[run.Task]:
 		return supportIneligibleReserved
+	case run.MachineKind == types.MachineWindowsVM: // its one desktop is newest-wins: a helper would close the owner's
+		return supportIneligibleWindowsVM
 	}
 	return ""
 }
@@ -163,7 +166,14 @@ func (s *Server) supportMayEnter(ctx context.Context, run types.AgentRun, princi
 	if !ok {
 		return store.SupportGrant{}, unavailable
 	}
-	if principal == "" || run.CreatedBy == principal || s.supportRunIneligible(run) != "" {
+	if principal == "" || run.CreatedBy == principal {
+		return store.SupportGrant{}, gone
+	}
+	if s.supportRunIneligible(run) != "" {
+		if grant == uuid.Nil {
+			// A stopped run: a former helper is told the help ended, anyone else keeps the owner rule's refusal.
+			return store.SupportGrant{}, supportHelperEnded(ctx, st, run.ID, principal)
+		}
 		return store.SupportGrant{}, gone
 	}
 	// An SSH auth that governance then refuses is not presence, so sshAuth alone does not stamp last_seen_at;

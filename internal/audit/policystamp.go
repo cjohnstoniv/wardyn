@@ -51,6 +51,20 @@ func WithPolicyToken(ctx context.Context, run uuid.UUID, jti string) context.Con
 	return context.WithValue(ctx, policyTokenKey{}, policyToken{run: run, jti: jti})
 }
 
+// PolicyTokenOf reads the run token ctx carries (WithPolicyToken) for runID. fromProxy is true, with the
+// token's id in jti ("" when not known), only for a token of this run. otherRun is true for a token of any
+// other run, and then jti is "". With no token both are false.
+func PolicyTokenOf(ctx context.Context, runID uuid.UUID) (jti string, fromProxy, otherRun bool) {
+	tok, ok := ctx.Value(policyTokenKey{}).(policyToken)
+	if !ok {
+		return "", false, false
+	}
+	if tok.run != runID {
+		return "", false, true
+	}
+	return tok.jti, true, false
+}
+
 // PolicyStampFor returns the stamp of a row of runID recorded under ctx, from the run's state.
 func PolicyStampFor(ctx context.Context, runID uuid.UUID, st types.RunPolicyState) types.PolicyStamp {
 	tok, fromProxy := ctx.Value(policyTokenKey{}).(policyToken)

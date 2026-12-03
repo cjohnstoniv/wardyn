@@ -17,13 +17,20 @@ const (
 	ActionRunnerActionApply       = "runner.action.apply"
 	ActionRunnerActionRefuse      = "runner.action.refuse"
 	ActionRunnerPostureRecord     = "runner.posture.record"
+	ActionRunnerDeviceCertRecord  = "runner.device_cert.record"
 	ActionRunnerResidentErase     = "runner.resident.erase"
 	ActionCredentialDeliveryWrite = "credential.delivery.write"
 	ActionSSHSyncTransfer         = "ssh.sync.transfer"
 	ActionRunnersEnabledSet       = "runners.enabled.set"
+	ActionRunnersMDMDeviceSet     = "runners.mdm_device.set"
 	ActionRunnerInventoryHold     = "runner.inventory.hold"
 	ActionRunnerUpdate            = "runner.update"
 	ActionRunnerTrustWrite        = "runner.trust.write"
+	// ActionRunnerLabelWrite: a security operator writes a runner's operator labels.
+	ActionRunnerLabelWrite = "runner.label.write"
+	// ActionRunnerDrain and ActionRunnerUndrain: an administrator drains a runner, or undrains it.
+	ActionRunnerDrain   = "runner.drain"
+	ActionRunnerUndrain = "runner.undrain"
 	// ActionRunnerRecoveryRequest: a revive queued recover_containment for a run its runner held contained.
 	ActionRunnerRecoveryRequest = "runner.recovery.request"
 	// ActionRunnerOfflineSummary: a runner that connected again reported why it could not before.
@@ -40,4 +47,5 @@ var AuditActions = []string{
 	ActionRunnerPostureRecord, ActionRunnerResidentErase, ActionCredentialDeliveryWrite,
 	ActionSSHSyncTransfer, ActionRunnersEnabledSet, ActionRunnerInventoryHold, ActionRunnerUpdate,
 	ActionRunnerTrustWrite, ActionRunnerRecoveryRequest, ActionRunnerOfflineSummary,
+	ActionRunnerDeviceCertRecord, ActionRunnersMDMDeviceSet, ActionRunnerLabelWrite, ActionRunnerDrain, ActionRunnerUndrain,
 }

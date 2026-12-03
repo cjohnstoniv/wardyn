@@ -47,6 +47,8 @@ type GovernanceUnitRequest struct {
 	// LockedKnobs replaces the knobs the unit locks for the units below it; nil keeps the stored
 	// locks. ApplyGovernance sends an empty list when it must clear them.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// DomainReasons replaces the unit's allowlist reasons; nil keeps the stored ones. ApplyGovernance sends {} to clear.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
 }
 
 // withComposition sets the request's composition members from p. Nothing is sent when neither p nor
@@ -118,6 +120,8 @@ type GovernanceChangeDiff struct {
 	Before  json.RawMessage `json:"before,omitempty"`
 	After   json.RawMessage `json:"after,omitempty"`
 	Changed []string        `json:"changed,omitempty"`
+	// Review is what the server read of the change when it was proposed; nil reads as not checked.
+	Review *GovernanceChangeReview `json:"review,omitempty"`
 }
 
 // GovernanceChange is one governance write held for a second approver: the
@@ -136,6 +140,9 @@ type GovernanceChange struct {
 	Diff       GovernanceChangeDiff `json:"diff"`
 	DecidedBy  string               `json:"decided_by,omitempty"`
 	DecidedAt  *time.Time           `json:"decided_at,omitempty"`
+	// DraftedWithSession is the assistant session the change was drafted in, set only when the server verified
+	// it. It is informational: it changes no verdict, risk or approval count.
+	DraftedWithSession *uuid.UUID `json:"drafted_with_session,omitempty"`
 	// Reason is a rejection's optional explanation.
 	Reason string `json:"reason,omitempty"`
 	// Note is the proposer's reason and ticket for the change; absent when none was written.
@@ -143,6 +150,9 @@ type GovernanceChange struct {
 	// Approvers is who could decide the change, the proposer left out (GET
 	// /governance/changes/{id} only).
 	Approvers []GovernanceChangeApprover `json:"approvers,omitempty"`
+	// Approvals is where the change stands when more than one approval is required; nil means one person
+	// decides.
+	Approvals *GovernanceChangeApprovals `json:"approvals,omitempty"`
 	// TokensRevocationFailed is set on an approval's answer only: the change is applied, but it could
 	// not revoke every API token that may still hold the role it took away. Detail is the server's remedy.
 	TokensRevocationFailed bool `json:"tokens_revocation_failed,omitempty"`
@@ -307,6 +317,9 @@ func governanceUnitChangedFields(existing, p GovernanceUnit) []string {
 	}
 	if !slices.Equal(sortedKnobs(existing.LockedKnobs), sortedKnobs(p.LockedKnobs)) {
 		fields = append(fields, "locked_knobs")
+	}
+	if domainReasonsDiffer(existing.DomainReasons, p) {
+		fields = append(fields, "domain_reasons")
 	}
 	return fields
 }
@@ -751,6 +764,7 @@ func (c *Client) applyMembership(ctx context.Context, plan membershipPlan, a Gov
 func (c *Client) writeGovernanceUnit(ctx context.Context, p GovernanceUnit, replacing *GovernanceUnit) (GovernanceUnit, []string, *GovernanceChange, error) {
 	req := GovernanceUnitRequest{Name: p.Name, Ceiling: p.Ceiling, Limits: p.Limits, Contact: p.Contact, Mode: p.Mode}
 	req.withComposition(p, replacing)
+	req.withDomainReasons(p, replacing)
 	// The document's locks replace the stored ones; none sent keeps them, so an empty list clears.
 	if len(p.LockedKnobs) > 0 || (replacing != nil && len(replacing.LockedKnobs) > 0) {
 		knobs := append([]string{}, p.LockedKnobs...)
@@ -905,80 +919,4 @@ func (c *Client) PromoteGovernanceMembership(ctx context.Context, id uuid.UUID) 
 	var out GovernanceMembership
 	pending, err := c.doPending(ctx, http.MethodPost, "/api/v1/governance/memberships/"+id.String()+"/promote", nil, &out)
 	return out, pending, err
-}
-
-// GovernanceCheckRequest is POST /api/v1/governance/check's body: a person's
-// claims, and optionally one of their units (by id or exact name) to answer
-// Effective for instead of the home one.
-type GovernanceCheckRequest struct {
-	UserSubjects []string `json:"user_subjects,omitempty"`
-	Groups       []string `json:"groups,omitempty"`
-	UserType     string   `json:"user_type,omitempty"`
-	RunIn        string   `json:"run_in,omitempty"`
-}
-
-// GovernanceUnitLink is one unit of a path.
-type GovernanceUnitLink struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
-}
-
-// GovernanceCheckContext is one unit the person may run in; Path is the unit
-// and those above it, leaf first.
-type GovernanceCheckContext struct {
-	UnitID   uuid.UUID            `json:"unit_id"`
-	UnitName string               `json:"unit_name"`
-	Home     bool                 `json:"home"`
-	Legacy   bool                 `json:"legacy"`
-	Path     []GovernanceUnitLink `json:"path"`
-}
-
-// GovernanceDormantMembership is a legacy membership another one outranks for
-// the person: it places them nowhere.
-type GovernanceDormantMembership struct {
-	MembershipID uuid.UUID `json:"membership_id"`
-	UnitID       uuid.UUID `json:"unit_id"`
-	UnitName     string    `json:"unit_name"`
-}
-
-// GovernanceEffectiveWalls is one context's resolved walls and which layer set
-// each knob: Provenance is the leaf-level answer a run gets, PathProvenance
-// which unit on the path changed each value.
-type GovernanceEffectiveWalls struct {
-	Ceiling        types.RunPolicySpec         `json:"ceiling"`
-	Limits         GovernanceLimits            `json:"limits"`
-	Provenance     map[string]PolicyProvenance `json:"provenance"`
-	PathProvenance map[string]PolicyProvenance `json:"path_provenance"`
-}
-
-// GovernanceCheckResult is POST /api/v1/governance/check's answer: the home
-// unit (zero for the Default unit) and the tier that matched it, every context,
-// the dormant memberships, and the walls of the context asked for or the home
-// one.
-type GovernanceCheckResult struct {
-	UnitID      uuid.UUID                     `json:"unit_id,omitzero"`
-	UnitName    string                        `json:"unit_name,omitempty"`
-	MatchedTier CapabilitySubjectType         `json:"matched_tier,omitempty"`
-	Contexts    []GovernanceCheckContext      `json:"contexts"`
-	Dormant     []GovernanceDormantMembership `json:"dormant"`
-	Effective   *GovernanceEffectiveWalls     `json:"effective"`
-}
-
-// CheckGovernance answers which units a person with req's claims may run in,
-// and the walls of one. POST /api/v1/governance/check.
-func (c *Client) CheckGovernance(ctx context.Context, req GovernanceCheckRequest) (GovernanceCheckResult, error) {
-	var out GovernanceCheckResult
-	err := c.do(ctx, http.MethodPost, "/api/v1/governance/check", req, &out)
-	return out, err
-}
-
-// GovernanceDryRun reports what a drafted write would change, writing nothing.
-// body carries a target: boundary (the boundary document; also a body with no
-// target), unit (a unit write body plus its id) or membership_move ({id,
-// unit_id}). The report's shape follows the target. POST
-// /api/v1/governance/dry-run.
-func (c *Client) GovernanceDryRun(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := c.do(ctx, http.MethodPost, "/api/v1/governance/dry-run", body, &out)
-	return out, err
 }

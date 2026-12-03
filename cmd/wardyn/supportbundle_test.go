@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -280,12 +281,29 @@ func TestGatherComposeConfigFallsBackToRawFile(t *testing.T) {
 
 func TestGatherComposeConfigMissingFileReturnsNote(t *testing.T) {
 	t.Setenv("PATH", "")
-	got, note := gatherComposeConfig(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	// The path holds a word the denylist below looks for, so the test cannot depend on where the
+	// temporary directory happens to live.
+	path := filepath.Join(t.TempDir(), "attachments", "does-not-exist.yaml")
+	got, note := gatherComposeConfig(path)
 	if got != nil {
 		t.Errorf("got = %q, want nil", got)
 	}
-	if note == "" {
-		t.Error("want a non-empty note explaining why nothing was gathered")
+	_, readErr := os.ReadFile(path)
+	if readErr == nil {
+		t.Fatal("the fixture file exists")
+	}
+	const wantGuidance = "rerun this command with --compose-file <path> pointing at the correct compose file, and review the redacted bundle before sharing it"
+	want := fmt.Sprintf("compose config not gathered: %v (looked for %s; %s)", readErr, path, wantGuidance)
+	if note != want {
+		t.Fatalf("note = %q, want %q", note, want)
+	}
+	// The note must never ask for raw or expanded compose output: a hand-made copy skips the
+	// redaction. Only the guidance is scanned; the OS error and the path are the environment's.
+	lower := strings.ToLower(strings.NewReplacer(readErr.Error(), "", path, "").Replace(note))
+	for _, bad := range []string{"attach", "paste", "include the", "send the", "expanded", "docker compose -f <file> config", "yourself"} {
+		if strings.Contains(lower, bad) {
+			t.Errorf("note %q contains %q, which asks for unredacted compose output", note, bad)
+		}
 	}
 }
 

@@ -138,7 +138,7 @@ const (
 	reasonWorkspaceSeedUnreadable          = "workspace_seed_unreadable"            // the named workspace could not be read
 	reasonWorkspaceSeedSourceTargetInvalid = "workspace_seed_source_target_invalid" // a stored source's target fails the authored-target deny-list
 	reasonWorkspaceSeedNoBaseImage         = "workspace_seed_no_base_image"         // an exec run named a workspace with no base image and no --agent/--image
-	reasonWorkspaceSeedPolicyConflict      = "workspace_seed_policy_conflict"       // the seeded sources collide with the policy's own mount/repo targets
+	reasonWorkspaceSeedPolicyConflict      = "workspace_seed_policy_conflict"       // the seeded sources collide with the policy's own mount/repo targets, or a policy mount would land on files the server places itself
 	// The 0.9 New Run request contract (run_contract.go): fields the console's
 	// panels send beyond today's. The workspace refusals' sentences are
 	// workspace_refusals.go's, with a TypeScript twin.
@@ -166,6 +166,9 @@ const (
 	// The policy overlay (run_policy_overlay.go): a document's partial policy laid onto the caller's default.
 	reasonPolicyOverlayInvalid  = "policy_overlay_invalid"  // policy_overlay is not a non-empty object of carried policy keys with usable values
 	reasonPolicyOverlayConflict = "policy_overlay_conflict" // policy_overlay was sent beside policy_id or inline_policy
+	// Extra containers (run_containers.go): the request's containers, refused by their shape or the run's size.
+	reasonRunContainersInvalid    = "run_containers_invalid"     // a containers entry is malformed: name, image pin, command, ports or resources
+	reasonRunContainersOverBudget = "run_containers_over_budget" // the extra containers leave the agent less than its floor of the run's size
 	// The 0.9 run-mode contract (run_mode.go): what a person is starting. The
 	// sentences are run_mode_refusals.go's, with a TypeScript twin.
 	reasonRunModeRequired    = "run_mode_required"    // a new client's mode or background workload is unset, and is never inferred
@@ -279,8 +282,9 @@ const (
 
 	// POST /runs/{id}/revive and each run's result in POST /admin/runs/restart
 	// (#1342): the run's substrate cannot replace a proxy in place
-	// (runner.ErrReviveUnsupported; Kubernetes pins the proxy pod's IP in the
-	// agent pod). Nothing changed; stop the run and start a new one.
+	// (runner.ErrReviveUnsupported; on Kubernetes, only a server-cluster run
+	// lost in an outage and kept with its proxy stopped can be revived).
+	// Nothing changed; stop the run and start a new one.
 	reasonReviveUnsupported = "revive_unsupported"
 
 	// Policy readback (run_proxy_readback.go). POST /runs/{id}/revive: a start that must confirm its
@@ -302,6 +306,9 @@ const (
 	reasonInvalidIncludeKilledParam = "invalid_include_killed_param" // ?include_killed= is not "", "0", or "1"
 	reasonInvalidSponsoredParam     = "invalid_sponsored_param"      // ?sponsored= is not "" or "exclude"
 	reasonInvalidNoEndParam         = "invalid_no_end_param"         // ?no_end= is not "", "0", or "1"
+	reasonInvalidServiceParam       = "invalid_service_param"        // ?service= is present and not "0" or "1"
+	reasonInvalidCountsParam        = "invalid_counts_param"         // ?counts= is not "" or "skip"
+	reasonInvalidEndedAfterParam    = "invalid_ended_after_param"    // ?ended_after= is not an RFC 3339 time
 	reasonRunsSearchQueryTooLong    = "runs_search_query_too_long"   // ?q= exceeds the maximum search length
 	reasonInvalidLimitParam         = "invalid_limit_param"          // ?limit= does not parse as a non-negative integer
 	reasonInvalidOffsetParam        = "invalid_offset_param"         // ?offset= does not parse as a non-negative integer
@@ -369,6 +376,8 @@ const (
 	reasonWorkspaceOwningUnitDefault = "workspace_owning_unit_default" // the Default unit cannot be pinned: unpin the workspace with null instead
 	reasonBoundaryStale              = "boundary_stale"                // If-Match does not match the current boundary ETag
 	reasonBoundaryHost               = "boundary_host"                 // an egress approval would admit a host the Wardyn boundary does not allow
+	reasonDomainReasonRequired       = "domain_reason_required"        // a wildcard or shared-host allowlist entry of a unit or the boundary has no written reason
+	reasonDomainReasonInvalid        = "domain_reason_invalid"         // a domain_reasons value is empty, too long, or holds a line break or control character
 	reasonGrantWithheld              = "credential_withheld"           // a mint or redeem of a grant the run's profile, the Wardyn boundary or the owner's walls now withhold
 	reasonGrantWithheldUnread        = "credential_withheld_unread"    // the run, its grants, its profile or the boundary could not be read to check the mint
 	reasonBreakGlassReasonRequired   = "break_glass_reason_required"   // an admin-token break-glass run without a usable reason
@@ -419,6 +428,7 @@ const (
 	reasonGovernanceUnitRequestInvalid = "governance_unit_request_invalid" // the profile body did not decode
 	reasonGovernanceCeilingInvalid     = "governance_ceiling_invalid"      // the ceiling names a grant outside the deployment's own EligibleGrants, or one pairing twice
 	reasonGovernanceUnitNameConflict   = "governance_unit_name_conflict"   // a profile by that name already exists
+	reasonGovernanceUnitStale          = "governance_unit_stale"           // the unit was saved, or deleted, after the updated_at the PUT named as expected_updated_at
 	reasonGovernanceUnitInUse          = "governance_unit_in_use"          // the profile is still assigned; delete its assignments first
 	reasonGovernanceMembershipInvalid  = "governance_membership_invalid"   // the assignment fails validation
 	// Composed profiles (migration 0125). The first three are write refusals. The fourth is the SAME
@@ -476,6 +486,10 @@ const (
 	reasonAPITokenMemberModeMint     = "api_token_member_mode_mint"     // a member-mode session cannot mint a token that would outlive the view
 	reasonAPITokenNameInvalid        = "api_token_name_invalid"         // name exceeds the length cap or has a control character
 	reasonAPITokenTTLInvalid         = "api_token_ttl_invalid"          // ttl_seconds is negative or implausibly large
+	// An assistant token's mint, on every install (assistant_token_peers.go): a connected server may be of a release
+	// that takes the token as an ordinary API token, or the database's sessions could not be read.
+	reasonAssistantTokenPeerTooOld      = "assistant_token_peer_too_old"     // 409: a server before 0.11.0-rc.7, an unreadable server label, or an own-login session with no release
+	reasonAssistantTokenPeersUnreadable = "assistant_token_peers_unreadable" // 503: the database sessions could not be read
 
 	// CLI sign-in (cli_sign_in.go, cli_sessions.go). cli_sign_in_invalid is one answer for every refusal of the token
 	// call, and cli_session_invalid one reason and sentence for every refusal of a refresh, so neither is an oracle.
@@ -509,15 +523,16 @@ const (
 	reasonTokenMoveInvalid = "token_move_invalid" // the token is not live and admin-minted, or the service identity is unknown or retired
 
 	// /api/v1/service-identities and /api/v1/me/service-identities (#1508).
-	reasonServiceIdentityNameInvalid        = "service_identity_name_invalid"        // the name does not match ^[a-z][a-z0-9-]{2,62}$
-	reasonServiceIdentityNameTaken          = "service_identity_name_taken"          // a service identity or a principal-keyed table already holds the name
-	reasonServiceIdentitySponsorInvalid     = "service_identity_sponsor_invalid"     // the sponsor is not exactly a bound, non-deactivated person's principal
-	reasonServiceIdentityNotFound           = "service_identity_not_found"           // no service identity by that name that this caller may act on
-	reasonServiceIdentityInactive           = "service_identity_inactive"            // the service identity is suspended or retired, or its sponsor's session is not live
-	reasonServiceIdentityDescriptionInvalid = "service_identity_description_invalid" // the description exceeds 200 characters or has a control character
-	reasonServiceIdentityUserTypeUnknown    = "service_identity_user_type_unknown"   // the user type does not exist on this deployment
-	reasonServiceIdentityPatchEmpty         = "service_identity_patch_empty"         // PATCH named none of description, sponsor or suspended
-	reasonNeedsSSO                          = "needs_sso"                            // service identities need SSO: local mode has no sponsor to bind
+	reasonServiceIdentityNameInvalid             = "service_identity_name_invalid"              // the name does not match ^[a-z][a-z0-9-]{2,62}$
+	reasonServiceIdentityNameTaken               = "service_identity_name_taken"                // a service identity or a principal-keyed table already holds the name
+	reasonServiceIdentitySponsorInvalid          = "service_identity_sponsor_invalid"           // the sponsor is not exactly a bound, non-deactivated person's principal
+	reasonServiceIdentityNotFound                = "service_identity_not_found"                 // no service identity by that name that this caller may act on
+	reasonServiceIdentityInactive                = "service_identity_inactive"                  // the service identity is suspended or retired, or its sponsor's session is not live
+	reasonServiceIdentityDescriptionInvalid      = "service_identity_description_invalid"       // the description exceeds 200 characters or has a control character
+	reasonServiceIdentityUserTypeUnknown         = "service_identity_user_type_unknown"         // the user type does not exist on this deployment
+	reasonServiceIdentityPatchEmpty              = "service_identity_patch_empty"               // PATCH named none of description, sponsor or suspended
+	reasonServiceIdentityPrewrappedPrefixInvalid = "service_identity_prewrapped_prefix_invalid" // the PATCH's prewrapped_prefix is not a namespace prefix grant
+	reasonNeedsSSO                               = "needs_sso"                                  // service identities need SSO: local mode has no sponsor to bind
 
 	// /api/v1/access (role-mapping admin).
 	reasonSSONotConfigured             = "sso_not_configured"               // the route needs OIDC, and this deployment has none configured
@@ -530,6 +545,7 @@ const (
 
 	// /api/v1/permissions (capability grants + availability).
 	reasonCapabilityGrantInvalid          = "capability_grant_invalid"           // the grant fails validation
+	reasonCapabilityGrantDenyHeld         = "capability_grant_deny_held"         // keep_deny: a deny holds the grant's key, so the allow was not written
 	reasonCapabilityKindUnknown           = "capability_kind_unknown"            // the enforcement body names an unknown capability kind
 	reasonCapabilityEnforcementStale      = "capability_enforcement_stale"       // If-Match does not match the current enforcement ETag
 	reasonAvailabilityKindNotRestrictable = "availability_kind_not_restrictable" // this capability kind cannot be restricted to a list
@@ -546,6 +562,13 @@ const (
 	reasonDelegateRunInUnderInvalid  = "delegate_run_in_under_invalid" // run_in_under names no existing governance unit
 	reasonPortalUnitScope            = "portal_unit_scope"             // a pinned portal's launch resolved outside its unit
 	reasonPortalUnitUnavailable      = "portal_unit_unavailable"       // the portal's row or the units could not be read (503)
+
+	// Team drives for an issuer portal (user_drives_portal.go, run_drives_portal.go, portal_pin.go).
+	reasonPortalRunScope             = "portal_run_scope"               // the run mounted another portal's drive, so this portal cannot reach it (403)
+	reasonDrivePortalBackend         = "drive_portal_backend"           // a portal's folder needs a drive on docker_volume or k8s_pvc_static (422)
+	reasonDrivePortalSecondPlace     = "drive_portal_second_place"      // a drive with a second place cannot be a portal's folder (422)
+	reasonDrivePortalNotIssuerPortal = "drive_portal_not_issuer_portal" // the portal has no issuer of its own, so it takes no team drive (422)
+	reasonDrivePortalNotLive         = "drive_portal_not_live"          // the portal is unknown or revoked (422)
 
 	// /api/v1/setup/integrations and /api/v1/setup/onboarding.
 	reasonIntegrationInvalid              = "integration_invalid"                // the integration write fails validation
@@ -626,6 +649,9 @@ const (
 	// many runs are still asking. Shared with userDriveWriteRefusal's OWN
 	// org-switch check (user_drives.go): the identical cause, one route apart.
 	driveRefusalDrivesDisabled = "drives_disabled"
+	// driveRefusalReclaiming: a super admin's reclaim has claimed the drive's storage object, and no run attaches it
+	// until the reclaim confirms the object gone (user_drives_reclaim_fence.go).
+	driveRefusalReclaiming = "reclaiming"
 )
 
 // The drives[] carrier (run_drives.go); the sentences are drive_refusals.go's.
@@ -638,6 +664,8 @@ const (
 	reasonDriveShareBesideManaged = "drive_share_beside_managed"
 	// reasonDriveOneDisk: a macOS VM run naming a second disk drive, a kept work folder counting as one.
 	reasonDriveOneDisk = "drive_one_disk"
+	// reasonDriveInAnotherRun: a disk drive another run that has not ended holds.
+	reasonDriveInAnotherRun = "drive_in_another_run"
 )
 
 // Member drives (member_drives.go, member_drives_admin.go): a person's own
@@ -655,7 +683,7 @@ const (
 	reasonMemberDriveNameTaken         = "member_drive_name_taken"         // a drive the caller can use already has the name
 	reasonMemberDriveInUse             = "member_drive_in_use"             // a live or kept run still holds the drive
 	reasonMemberDriveBusy              = "member_drive_busy"               // another delete of the drive is in flight
-	reasonMemberDriveDeleteFailed      = "member_drive_delete_failed"      // the substrate failed; nothing was removed
+	reasonMemberDriveDeleteFailed      = "member_drive_delete_failed"      // the delete could not be confirmed (the drive may be held, or the claim given up before any call)
 	reasonMemberDriveRateLimited       = "member_drive_rate_limited"       // too many creates and deletes in a minute
 	reasonUserDriveMemberOwned         = "user_drive_member_owned"         // an admin drive route named a person's drive
 	reasonKeepWorkFolderDisabled       = "keep_work_folder_disabled"       // member drives or the keep_main_drive switch is off
@@ -710,8 +738,9 @@ const (
 	reasonNodeRecordHumanOnly   = "node_record_human_only"  // the admin token, an API token, or local mode, which cannot show who the people were
 )
 
-// A run refused at create because it sets a run proxy setting its runner's wardyn-runnerd does not
-// carry (sandboxCreateFailure, remote.ProxySettingError): the run.create failure row's reason.
+// A run refused at create, or a revive refused before its claim, because it sets a run proxy setting its
+// runner's wardyn-runnerd does not carry (sandboxCreateFailure, proxySettingRunnerRefusal,
+// remote.ProxySettingError): the run.create failure row's reason, and the revive's.
 const reasonRunnerProxySetting = "runner_proxy_setting_unsupported"
 
 // A run's gateway identity (internal_gateway_identity.go): the provider no longer matches what the run was
@@ -729,8 +758,9 @@ const (
 	reasonInvalidCutInFlightParam = "invalid_cut_in_flight_param"
 )
 
-// A run refused at create because its laptop local model is on a port the runner's person has not allowed
-// (sandboxCreateFailure, remote.LocalModelPortError): the run.create failure row's reason.
+// A run refused at create because its laptop local model is on a port the runner's person has not allowed,
+// or a revive refused before its claim for the same port (sandboxCreateFailure, proxySettingRunnerRefusal,
+// remote.LocalModelPortError): the run.create failure row's reason.
 const reasonRunnerLocalModelPort = "runner_local_model_port_not_allowed"
 
 // A request with no session and no bearer on a deployment with single sign-on and no admin token
@@ -804,7 +834,7 @@ const (
 // POST /runs/{id}/exec (run_exec.go) and strict audit (audit_strict.go).
 const (
 	reasonRunExecInvalid     = "run_exec_invalid"     // command is empty or over 128 KiB, or timeout_sec is outside 1 to 300
-	reasonRunExecUnavailable = "run_exec_unavailable" // the run cannot take a command now: no runner, not running, ended, or paused and not resumed
+	reasonRunExecUnavailable = "run_exec_unavailable" // the run cannot take a command now: no runner, not running, ended, paused and not resumed, or a Kubernetes task run whose agent has not started
 	reasonRunExecFailed      = "run_exec_failed"      // the runner could not start the command, or lost it before it ended
 	reasonRunExecOff         = "run_exec_off"         // 409: the operator left exec out of WARDYN_SSH_CHANNELS, so commands are off for the deployment
 	reasonRunExecBusy        = "run_exec_busy"        // 429: the run already holds its most SSH channels and commands at once (WARDYN_SSH_MAX_SESSIONS_PER_RUN)
@@ -813,13 +843,14 @@ const (
 
 // GET /runs/{id}/output (run_output.go).
 const (
-	reasonRunOutputTailInvalid = "run_output_tail_invalid" // ?tail= is not a positive number of bytes
-	reasonRunOutputInteractive = "run_output_interactive"  // the run is interactive and has no pane snapshot to serve
-	reasonRunOutputOff         = "run_output_off"          // WARDYN_EXEC_OUTPUT_TAIL=off
-	reasonRunOutputNotKept     = "run_output_not_kept"     // no output is kept for the run (one never captured, or one still being captured)
-	reasonRunOutputExpired     = "run_output_expired"      // the tail outlived WARDYN_EXEC_OUTPUT_TAIL_TTL, or the run ended past WARDYN_RUN_OUTPUT_RETENTION_DAYS
-	reasonRunOutputErased      = "run_output_erased"       // the run's output was erased (404)
-	reasonRunOutputNotCaptured = "run_output_not_captured" // the runner cannot capture a run's output (Kubernetes under the recorder); the recording has it
+	reasonRunOutputTailInvalid   = "run_output_tail_invalid"   // ?tail= is not a positive number of bytes
+	reasonRunOutputCursorInvalid = "run_output_cursor_invalid" // the stream's cursor is not <generation>:<offset>
+	reasonRunOutputInteractive   = "run_output_interactive"    // the run is interactive and has no pane snapshot to serve
+	reasonRunOutputOff           = "run_output_off"            // WARDYN_EXEC_OUTPUT_TAIL=off
+	reasonRunOutputNotKept       = "run_output_not_kept"       // no output is kept for the run (one never captured, or one still being captured)
+	reasonRunOutputExpired       = "run_output_expired"        // the tail outlived WARDYN_EXEC_OUTPUT_TAIL_TTL, or the run ended past WARDYN_RUN_OUTPUT_RETENTION_DAYS
+	reasonRunOutputErased        = "run_output_erased"         // the run's output was erased (404)
+	reasonRunOutputNotCaptured   = "run_output_not_captured"   // the runner cannot capture a run's output (Kubernetes under the recorder); the recording has it
 )
 
 // GET /runs/{id}/sign-in (run_sign_in.go).
@@ -836,12 +867,6 @@ const (
 	reasonComputerFolderNotRunning       = "computer_folder_not_running"       // the run is not RUNNING: a kill or another end got there first
 	reasonComputerFolderPaused           = "computer_folder_paused"            // the run is paused: resuming it for the pass would let its agent write
 	reasonComputerFolderAgentUnstoppable = "computer_folder_agent_unstoppable" // the sandbox's PID 1 is not Wardyn's idle main process, so the agent cannot be stopped first
-)
-
-// POST /runs/{id}/resume (run_pause.go).
-const (
-	reasonRunResumeNotRunning = "run_resume_not_running" // the run is not in a resumable state
-	reasonRunResumeFailed     = "run_resume_failed"      // thawForExec failed
 )
 
 // Workloads and their namespace bindings (workloads.go, workload_bindings.go).
@@ -936,4 +961,33 @@ const (
 	reasonSupportGrantNotFound = "support_grant_not_found" // 404: no such open help request on this run, or it was already answered, ended or lapsed
 	reasonSupportRequestBad    = "support_request_invalid" // 400: the doors, reason or minutes are not what the route reads
 	reasonSupportUnavailable   = "support_unavailable"     // 503: the support grant store is not available here, or could not be read
+)
+
+// Port forwarding over the organisation (attach_forward.go): GET /runs/{id}/attach/forward.
+const (
+	reasonRunForwardOff            = "run_forward_off"             // 409: the switch is off, or the operator left forward out of WARDYN_SSH_CHANNELS
+	reasonRunForwardTicketRequired = "run_forward_ticket_required" // 400: the request carries no attach ticket; every forward needs one
+	reasonRunForwardInvalid        = "run_forward_invalid"         // 400: port is not a whole number from 1 to 65535
+	reasonRunForwardPortRefused    = "run_forward_port_refused"    // 403: a macOS VM's Screen Sharing ports (5900-5909)
+	reasonRunForwardUnavailable    = "run_forward_unavailable"     // 409: the run cannot take a forward now: no runner, not running, ended, or paused and not resumed
+	reasonRunForwardBusy           = "run_forward_busy"            // 429: the run already holds its most SSH channels, commands and forwards
+	reasonRunForwardFailed         = "run_forward_failed"          // 502: the runner could not start the relay
+)
+
+const reasonGPUUnknown = "gpu_unknown" // 400: gpu is not "nvidia" or "render"
+
+// Inputs to a run by reference (run_inputs.go): POST /run-inputs, DELETE /run-inputs/{id} and the create's inputs.
+const (
+	reasonRunInputsOff        = "run_inputs_off"                   // 403 on an upload, 422 on a create or preflight naming inputs: features.run_inputs is off
+	reasonRunInputsDelegated  = "run_inputs_delegated"             // 403: a portal's delegated token cannot give a run inputs
+	reasonRunInputsUnavail    = "run_inputs_unavailable"           // 501: this store keeps no run inputs
+	reasonRunInputEmpty       = "run_input_empty"                  // 400: the upload has no bytes
+	reasonRunInputNameInvalid = "run_input_name_invalid"           // 400: the name is not 1 to 128 of letters, digits, dot, dash and underscore
+	reasonRunInputQuota       = "run_input_quota"                  // 429: the caller already holds the most unbound inputs, in number or bytes
+	reasonRunInputNotFound    = "run_input_not_found"              // 404: no such unbound input of the caller's, or no such input of the run
+	reasonRunInputInvalid     = "run_input_invalid"                // 422: more than 4 inputs, a repeated id, or over 16 MiB in all
+	reasonRunInputUnsupported = "run_input_unsupported"            // 422: inputs reach a background run's task in a container sandbox
+	reasonRunInputsSubstrate  = "run_inputs_substrate_unsupported" // 422: this server's sandboxes are neither Docker nor Kubernetes, so they cannot stage run inputs
+	reasonRunInputUnavailable = "run_input_unavailable"            // 422: an input is not the caller's, is already used by a run, or has expired
+	reasonRunInputNameDup     = "run_input_name_duplicate"         // 422: two named inputs share a name
 )

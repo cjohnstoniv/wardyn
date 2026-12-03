@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -224,6 +225,65 @@ func TestAuditUnitGovernanceValueShapes(t *testing.T) {
 		ev := ugRow(t, "governance.image_request.request", "x", "", map[string]any{"image": bad})
 		if _, has := ugData(t, unitGovernanceView(ev, in))["image"]; has {
 			t.Errorf("image %q is served", bad)
+		}
+	}
+}
+
+// egcHost is a host name of n characters in labels of 63, a dot after each.
+func egcHost(n int) string {
+	var b strings.Builder
+	for b.Len() < n {
+		if b.Len()%64 == 63 {
+			b.WriteByte('.')
+		} else {
+			b.WriteByte('a')
+		}
+	}
+	return b.String()
+}
+
+// TestAuditUnitGovernanceLongCandidateDomain: a candidate list is served when every entry is one a candidate
+// write accepts, up to the 263-character cap, and left out when any entry is not.
+func TestAuditUnitGovernanceLongCandidateDomain(t *testing.T) {
+	in := ugScope()
+	for _, c := range []struct {
+		entry string
+		serve bool
+	}{
+		{"::1", true},
+		{"-a.example", true},
+		{".a.example", true},
+		{"*." + egcHost(257) + ":443", true},
+		{egcHost(264), false},
+		{egcHost(308), false},
+		{egcHost(311), false},
+		{"*." + egcHost(270), false},
+		{"a note, not a host", false},
+	} {
+		ev := ugRow(t, auditEgressCandidateSet, "x", "", map[string]any{"allowed_domains": []string{"a.example", c.entry}})
+		got, has := ugData(t, unitGovernanceView(ev, in))["allowed_domains"].([]any)
+		if has != c.serve || (has && (len(got) != 2 || got[1] != c.entry)) {
+			t.Errorf("allowed_domains with %q (%d characters) = %v, want served %v", c.entry, len(c.entry), got, c.serve)
+		}
+	}
+}
+
+// TestUnitViewDomainTrimsAndLowerCases: unitViewDomain measures an entry as a candidate write does, after trimming
+// and lower-casing it: padding does not push an entry over the cap, and a longer entry fails with or without it.
+func TestUnitViewDomainTrimsAndLowerCases(t *testing.T) {
+	atCap := "*." + egcHost(257) + ":443" // 263 characters; with the padding below, over the 263-character cap
+	for _, c := range []struct {
+		entry string
+		want  bool
+	}{
+		{" S3.Example.COM ", true},
+		{" " + strings.ToUpper(atCap) + " ", true},
+		{" " + egcHost(264) + " ", false},
+		{egcHost(264), false},
+		{"a note, not a host", false},
+	} {
+		if got := unitViewDomain(c.entry); got != c.want {
+			t.Errorf("unitViewDomain(%q) = %v, want %v", c.entry, got, c.want)
 		}
 	}
 }

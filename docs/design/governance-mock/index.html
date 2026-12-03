@@ -937,6 +937,183 @@ td .sub{font-size:11.5px;color:var(--muted-foreground);display:block;margin-top:
   </div>
 </section>
 
+<!-- ===== STATE 21 ===== A unit's candidate egress allowlist: a dry run. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 21</span><b>Unit · candidate egress list (a dry run), set, with a clear</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Candidate egress list · Payments</h3>
+      <p class="secsub" style="max-width:70ch">A candidate list changes nothing. Allowed requests are checked against it and counted in Walls.</p>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">pkgs.example.org
+registry.npmjs.org
+*.github.com
+pypi.org:443</div>
+        <div class="hint" style="max-width:70ch">One host or <span class="mono">*.suffix</span> per line, with an optional port. Sorted and lower-cased when saved. An empty list is a valid candidate. With an empty list, every request checked against a host counts as unlisted. Brokered requests are counted separately.</div>
+      </div>
+      <div class="f">
+        <label>Revision</label>
+        <div class="ctl"><span class="mono">9f3a1c07d2be</span></div>
+        <div class="hint">The first 12 characters of the list's hash. Saving the same list keeps this revision.</div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn ghost" type="button">Clear</button>
+      <button class="btn primary" type="button">Save</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===== STATE 22 ===== Unit · allowlist entries with their written reasons, the refusal inline, and a legacy entry. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 22</span><b>Unit · allowlist entries with their written reasons, the refusal inline, and a legacy entry</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Payments</h3>
+      <p class="secsub" style="max-width:70ch">Wildcards and shared hosts need a written reason. Security admins see it on each run that uses the entry; the run&#39;s owner does not.</p>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>api.example.com</label>
+        <div class="hint">A single host needs no reason.</div>
+      </div>
+      <div class="f">
+        <label>*.pkgs.example.org</label>
+        <div class="ctl">Builds pull release assets from every mirror under this name.</div>
+        <div class="hint">Reason (required for wildcards and shared hosts)</div>
+      </div>
+      <div class="f">
+        <label>s3.amazonaws.com</label>
+        <div class="ctl"><span class="mono" style="color:var(--muted-foreground)">Say why runs in this unit need every host under this name.</span></div>
+        <div class="hint">Reason (required for wildcards and shared hosts)</div>
+        <div class="note red"><b>Add a reason before saving</b><span>These entries need a written reason (a wildcard or shared host): s3.amazonaws.com</span></div>
+      </div>
+      <div class="f">
+        <label>*.legacy.example.net</label>
+        <div class="ctl"><span class="chip neutral">No reason recorded</span></div>
+        <div class="hint">Saved before reasons were required. It keeps working; add a reason when you can.</div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn primary" type="button" disabled>Save</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===== STATE 23 ===== Wardyn boundary · the same reasons on the boundary allowlist. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 23</span><b>Wardyn boundary · the same reasons on the boundary allowlist</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Wardyn boundary</h3>
+      <p class="secsub" style="max-width:70ch">Wildcards and shared hosts need a written reason. Security admins see it on each run that uses the entry; the run&#39;s owner does not.</p>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>api.example.com</label>
+        <div class="hint">A single host needs no reason.</div>
+      </div>
+      <div class="f">
+        <label>*.pkgs.example.org</label>
+        <div class="ctl">Builds pull release assets from every mirror under this name.</div>
+        <div class="hint">Reason (required for wildcards and shared hosts)</div>
+      </div>
+      <div class="f">
+        <label>s3.amazonaws.com</label>
+        <div class="ctl"><span class="mono" style="color:var(--muted-foreground)">Say why runs need every host under this name.</span></div>
+        <div class="hint">Reason (required for wildcards and shared hosts)</div>
+        <div class="note red"><b>Add a reason before saving</b><span>These entries need a written reason (a wildcard or shared host): s3.amazonaws.com</span></div>
+      </div>
+      <div class="f">
+        <label>*.legacy.example.net</label>
+        <div class="ctl"><span class="chip neutral">No reason recorded</span></div>
+        <div class="hint">Saved before reasons were required. It keeps working; add a reason when you can.</div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn primary" type="button" disabled>Save</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===== STATE 24 ===== Unit · allowed hosts kept from a list source: read-only, its source and last update. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 24</span><b>Unit · allowed hosts kept from a list source, read-only</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Payments</h3>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">api.example.com
+pkgs.example.org
+registry.npmjs.org</div>
+        <div class="note plain"><b>Kept from the list corp-allow. Change the list, not this field.</b><span>Last updated 29 Nov 2026, 14:05 (revision 9f3a1c07d2be)</span></div>
+      </div>
+      <div class="f">
+        <label>Denied hosts</label>
+        <div class="ctl"><span class="mono">tracker.example.net</span></div>
+        <div class="hint">Not kept from a list: edited here as before.</div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn primary" type="button">Save</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===== STATE 25 ===== Wardyn boundary · allowed hosts kept from a list source. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 25</span><b>Wardyn boundary · allowed hosts kept from a list source, read-only</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Wardyn boundary</h3>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">*.corp.example.com
+github.com
+pypi.org</div>
+        <div class="note plain"><b>Kept from the list corp-boundary. Change the list, not this field.</b><span>Last updated 29 Nov 2026, 13:50 (revision 4be07d91a6c3)</span></div>
+      </div>
+      <div class="f">
+        <label>*.corp.example.com</label>
+        <div class="ctl">Every internal service runs under the company domain.</div>
+        <div class="hint">Reason, from the list</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== STATE 26 ===== Unit · the list source's last update failed; the last good list stays in force. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 26</span><b>Unit · a list source whose last update failed</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Payments</h3>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">api.example.com
+pkgs.example.org
+registry.npmjs.org</div>
+        <div class="note plain"><b>Kept from the list corp-allow. Change the list, not this field.</b><span>Last updated 29 Nov 2026, 14:05 (revision 9f3a1c07d2be)</span></div>
+        <div class="note amber"><b>Wardyn couldn&#39;t load corp-allow at 15:10. The list from 14:05 on 29 Nov 2026 is still in force.</b></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 </div>
 
 <script>

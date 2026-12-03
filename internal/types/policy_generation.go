@@ -3,7 +3,10 @@
 
 package types
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // Policy generations. Dispatch records a run's policy once (generation 1, agent_runs.policy_digest). A
 // revive rebuilds the run's proxy under the owner's current limits, so the run then enforces a new
@@ -134,4 +137,70 @@ func (s RunPolicyState) Abandon(gen int) RunPolicyState {
 	out := RunPolicyState{Generations: gens, LiveTokenIDs: s.LiveTokenIDs}
 	out.Digest = out.current().Digest
 	return out
+}
+
+// InPlaceEditMarkerPrefix starts the id an in-place egress edit records as its generation's token: it names no token.
+const InPlaceEditMarkerPrefix = "edit-"
+
+// StampAssignedUnconfirmed is the owner's choice for a bound raise on a start Wardyn cannot confirm: a runner
+// or proxy image older than 0.10.0-rc.18, whose start reads unconfirmed, or a run dispatched before starts
+// were recorded. It is choice (ii): stamp the one assigned generation; Wardyn did not confirm the proxy loaded
+// it. The stamp then proves which configuration Wardyn assigned, not what the proxy loaded. Choice (i)
+// refuses those raises, and is this constant false. It applies only to a run with fewer than two generations.
+const StampAssignedUnconfirmed = true
+
+// stampAssignedUnconfirmed is the constant as the functions read it. Only tests change it.
+var stampAssignedUnconfirmed = StampAssignedUnconfirmed
+
+// InstalledCurrent reports whether the run's current generation is in force on its proxy. cur is the state of that
+// generation's own start row, "" when it has none; anyStart is whether the run has any start row.
+func (s RunPolicyState) InstalledCurrent(cur ProxyStartState, anyStart bool) bool {
+	if cur == ProxyStartEnforced {
+		return true
+	}
+	if len(s.Generations) < 2 && (cur == ProxyStartUnconfirmed || (cur == "" && !anyStart)) {
+		return stampAssignedUnconfirmed
+	}
+	return false
+}
+
+// EnforcesCurrent reports whether the proxy presenting run token `token` enforces the run's current generation now:
+// InstalledCurrent, and the token is that generation's proxy's.
+func (s RunPolicyState) EnforcesCurrent(token string, cur ProxyStartState, anyStart bool) bool {
+	if !s.InstalledCurrent(cur, anyStart) {
+		return false
+	}
+	if len(s.Generations) < 2 {
+		return true
+	}
+	if token == "" || strings.HasPrefix(token, InPlaceEditMarkerPrefix) {
+		return false
+	}
+	// The newest generation naming the token: an advance appends the outgoing proxy's tokens to the last
+	// generation not abandoned, so one token can sit on two.
+	g := -1
+	for i := len(s.Generations) - 1; i >= 0; i-- {
+		if slices.Contains(s.Generations[i].TokenIDs, token) {
+			g = i
+			break
+		}
+	}
+	if g >= 0 {
+		if s.Generations[g].Abandoned {
+			return false
+		}
+		// The token's proxy is still the current one only if every later generation was an in-place edit,
+		// which leaves the proxy running. A revive replaced it, and its lineage is cut.
+		for _, later := range s.Generations[g+1:] {
+			if !later.Abandoned && !later.hasEditMarker() {
+				return false
+			}
+		}
+		return true
+	}
+	return slices.Contains(s.LiveTokenIDs, token)
+}
+
+func (g PolicyGeneration) hasEditMarker() bool {
+	return slices.ContainsFunc(g.TokenIDs, func(id string) bool { return strings.HasPrefix(id, InPlaceEditMarkerPrefix) })
 }

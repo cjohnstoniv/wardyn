@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -51,6 +52,14 @@ type governanceUnitRequest struct {
 	// LockedKnobs replaces the unit's locks (governance_locks.go) when present; absent or null keeps
 	// them, so a client that does not know the field never unlocks a knob.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// DomainReasons replaces the reasons of the unit's own allowlist when present ({} clears them); absent keeps the
+	// stored ones. It stays as sent until buildGovernanceUnit's reason check, the one place an absent map is filled.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
+	// ExpectedUpdatedAt is the unit's updated_at as the caller read it. A PUT naming one is refused (409
+	// governance_unit_stale) when the stored unit was saved since, so a save from an older read cannot put back what a
+	// later save changed. Absent, nothing is compared: an older client keeps today's last-write-wins PUT. The echoed
+	// updated_at below is not this: a client that GETs a unit and PUTs it back sends that one without meaning it.
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
 	// unitReadOnly takes the fields GET /governance returns that a write never sets, so a client can GET a
 	// unit, change one field and PUT the rest back. The path names the unit and the server stamps the
 	// rest, so each is ignored.
@@ -62,19 +71,23 @@ type governanceUnitRequest struct {
 	// keepsSecrets: the write is served at the member tier, so keepSecretRefs puts back what that
 	// tier's read hid before the ceiling is judged in full.
 	keepsSecrets bool
+	// materialize is set only by materializeListSource: the one build that may change a knob a list source keeps.
+	// Being unexported, no request body or held payload can set it.
+	materialize *listMaterialize
 }
 
 // unitReadOnly is the server-set fields of a unit as GET /governance shows it (governanceUnitView).
 type unitReadOnly struct {
-	ID             json.RawMessage `json:"id,omitempty"`
-	CreatedAt      json.RawMessage `json:"created_at,omitempty"`
-	UpdatedAt      json.RawMessage `json:"updated_at,omitempty"`
-	CreatedBy      json.RawMessage `json:"created_by,omitempty"`
-	Kind           json.RawMessage `json:"kind,omitempty"`
-	Depth          json.RawMessage `json:"depth,omitempty"`
-	Effective      json.RawMessage `json:"effective,omitempty"`
-	People         json.RawMessage `json:"people,omitempty"`
-	PathProvenance json.RawMessage `json:"path_provenance,omitempty"`
+	ID              json.RawMessage `json:"id,omitempty"`
+	CreatedAt       json.RawMessage `json:"created_at,omitempty"`
+	UpdatedAt       json.RawMessage `json:"updated_at,omitempty"`
+	CreatedBy       json.RawMessage `json:"created_by,omitempty"`
+	Kind            json.RawMessage `json:"kind,omitempty"`
+	Depth           json.RawMessage `json:"depth,omitempty"`
+	Effective       json.RawMessage `json:"effective,omitempty"`
+	People          json.RawMessage `json:"people,omitempty"`
+	PathProvenance  json.RawMessage `json:"path_provenance,omitempty"`
+	EgressCandidate json.RawMessage `json:"egress_candidate,omitempty"`
 }
 
 // compositionRequest is the parsed composition members. Each pair is (set, value): not set keeps the
@@ -111,6 +124,12 @@ type governanceUnitView struct {
 	// person homed in this unit (contextWalls). Absent on the unit write responses, to a caller below
 	// the security tier (a unit admin), and when the unit has no effective walls.
 	PathProvenance knobProvenance `json:"path_provenance,omitempty"`
+	// EgressCandidate is, on GET /governance only, the unit's candidate allowlist (governance_egress_candidate.go).
+	// Absent on the unit write responses and when the unit has none.
+	EgressCandidate *unitEgressCandidateView `json:"egress_candidate,omitempty"`
+	// ListBindings is, on GET /governance only, each knob a list source keeps (egress_list_sources.go), never the
+	// source's location. Absent on the unit write responses and when no source keeps a knob.
+	ListBindings []unitListBinding `json:"list_bindings,omitempty"`
 }
 
 // governanceEffective is a profile's composed content. Warnings and Error carry base-level detail
@@ -298,20 +317,22 @@ func (s *Server) writeUnit(ctx context.Context, id uuid.UUID, build func(store.Q
 // admin's write, whose transaction q is handed in, no rename that changes whose legacy row wins
 // (unitRenameShiftQ, H3), since the unit it hands a person may be outside their units. A security
 // caller's write (q nil) is judged by the exemption alone. A unit admin's exemption reads the envelopes
-// (envelopeExempt) on q, the connection this goroutine already holds, not on a second one.
+// (envelopeExempt) on q, the connection this goroutine already holds, not on a second one. A write it
+// holds comes with its review (unitWriteVerdict), a rename's shift named as one.
 func (s *Server) unitWriteApplies(ctx context.Context, q store.Querier, all []types.GovernanceUnit, assignments []types.GovernanceMembership,
-	p types.GovernanceUnit, res *ResolvedUnit) (bool, error) {
+	p types.GovernanceUnit, res *ResolvedUnit) (bool, *changeReview, error) {
 	if q != nil {
 		ctx = withUnitScopeTx(ctx, q)
 	}
-	if !s.unitWriteExempt(withGovernanceMemberships(ctx, assignments), all, p, res) {
-		return false, nil
-	}
-	if q == nil {
-		return true, nil
+	exempt, review := s.unitWriteVerdict(withGovernanceMemberships(ctx, assignments), all, p, res)
+	if !exempt || q == nil {
+		return exempt, review, nil
 	}
 	shift, err := unitRenameShiftQ(ctx, q, all, p.ID, p.Name)
-	return len(shift.activates)+len(shift.vacates) == 0, err
+	if applies := len(shift.activates)+len(shift.vacates) == 0; applies || err != nil {
+		return applies, nil, err
+	}
+	return false, s.unitWriteReview(withGovernanceMemberships(ctx, assignments), all, p, res, heldRename), nil
 }
 
 // writeGovernanceUnit is the shared body of POST and PUT: build the row under the graph lock,
@@ -335,12 +356,7 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 		writeErrorReason(w, http.StatusBadRequest, reasonGovernanceOverlayInvalid, msg)
 		return
 	}
-	// required_image_signers names must be signers the site defines: on the profile's own limits and on its overlay.
-	msg = s.requiredImageSignersRefusal(r.Context(), "limits.required_image_signers", req.Limits.RequiredImageSigners)
-	if ol := req.comp.overlayLimits; msg == "" && ol != nil && ol.RequiredImageSigners != nil {
-		msg = s.requiredImageSignersRefusal(r.Context(), "overlay_limits.required_image_signers", *ol.RequiredImageSigners)
-	}
-	if msg != "" {
+	if msg := s.unitRequiredSignersRefusal(r.Context(), nil, req); msg != "" {
 		writeErrorReason(w, http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, msg)
 		return
 	}
@@ -373,14 +389,20 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 	}
 	var effective *ResolvedUnit
 	var held *heldUnitWrite
-	putCreates := false
+	putCreates, created := false, false
 	createdBy := principalFromRequest(r)
 	heldReq := req
+	var reasonsBefore map[string]string
 	saved, err := write(r.Context(), id, func(q store.Querier) store.GovernanceUnitBuild {
 		return func(all []types.GovernanceUnit, assignments []types.GovernanceMembership) (types.GovernanceUnit, error) {
-			putCreates = unitPutCreatesAtID(id, status, all)
-			if refusal := s.unitPutCreateRefusal(putCreates); refusal != nil {
+			reasonsBefore = unitsByID(all)[id].DomainReasons
+			// A PUT naming the version it read needs the unit at that version, before anything else may create it.
+			if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, status == http.StatusOK, all, id); refusal != nil {
 				return types.GovernanceUnit{}, refusal
+			}
+			putCreates = unitPutCreatesAtID(id, status, all)
+			if err := s.unitPutCreateRefusal(r.Context(), q, putCreates, id); err != nil {
+				return types.GovernanceUnit{}, err
 			}
 			kept, err := s.keepSecretRefs(r.Context(), id, req, all)
 			if err != nil {
@@ -389,9 +411,13 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 			heldReq = kept
 			p, res, keep, err := s.buildGovernanceUnit(createdBy, s.isOperator(r.Context()), id, kept, all, b, limit)
 			err = s.checkDeciderLockWrite(r.Context(), q, err, p, all)
+			if err == nil {
+				err = ruleUnitUIAppCallers(r.Context(), q, p)
+			}
 			effective = res
 			// A unit admin's new unit is empty, so it binds nobody and applies directly (DESIGN-TREE §5.2).
 			newUnit := !slices.ContainsFunc(all, func(x types.GovernanceUnit) bool { return x.ID == id })
+			created = newUnit
 			if err != nil || mode != govQueue || (unitAdmin && newUnit) {
 				return p, err
 			}
@@ -399,9 +425,9 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 			if !unitAdmin {
 				appliesQ = nil
 			}
-			applies, err := s.unitWriteApplies(r.Context(), appliesQ, all, assignments, p, res)
+			applies, review, err := s.unitWriteApplies(r.Context(), appliesQ, all, assignments, p, res)
 			if err == nil && !applies {
-				held = &heldUnitWrite{all: all, row: p, res: res, keep: keep}
+				held = &heldUnitWrite{all: all, row: p, res: res, keep: keep, review: review}
 				return p, errHoldForApproval
 			}
 			return p, err
@@ -431,6 +457,14 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	data := s.unitWriteSuccessData(r, id, saved, effective, unitAdmin, putCreates)
+	addDomainReasonsAudit(data, reasonsBefore, saved.DomainReasons)
+	// A save applied here makes no change record, so the mark rides this row alone. A new unit is a create, drafted
+	// in a session with no id, as a held one is (holdUnitWrite).
+	op := "update"
+	if created {
+		op = "create"
+	}
+	s.stampAssistantProvenance(r, data, govKindUnit, op, saved.ID.String())
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"governance.unit.write", saved.ID.String(), "success", mustJSON(data)))
 	if mode == govBypass {
@@ -478,14 +512,27 @@ func unitPutCreatesAtID(id uuid.UUID, status int, all []types.GovernanceUnit) bo
 	return status == http.StatusOK && !slices.ContainsFunc(all, func(p types.GovernanceUnit) bool { return p.ID == id })
 }
 
-// unitPutCreateRefusal answers a PUT that would create at the id it named. A run keeps the id of the
-// profile it was created under, so a profile created at a deleted one's id would govern that profile's
-// runs: by default the PUT is a 404 and a new profile comes through POST, which mints its id. With
-// Config.GovernanceUnitPutCreates the create goes through and is logged once it has stored.
-func (s *Server) unitPutCreateRefusal(creates bool) *unitWriteError {
-	if creates && !s.cfg.GovernanceUnitPutCreates {
-		return &unitWriteError{status: http.StatusNotFound, reason: reasonGovernanceUnitNotFoundByID,
-			msg: "governance profile not found; create a profile with POST /api/v1/governance/units"}
+// unitStaleMsg and unitGoneMsg are the 409 governance_unit_stale sentences: the unit was saved, or deleted, since the
+// read the PUT names.
+const (
+	unitStaleMsg = "Someone saved this unit since you read it. Read it again, then make your change on what is there now."
+	unitGoneMsg  = "Someone deleted this unit since you read it, so nothing was saved. Create it again if it is still needed."
+)
+
+// unitStaleRefusal refuses a PUT naming the updated_at it read unless the unit, as this transaction reads it under the
+// graph lock, is stored at that version. A unit deleted since is refused too, so the compatible create at a PUT's id
+// (Config.GovernanceUnitPutCreates) never brings back a unit someone deleted after the read; a PUT naming no version
+// keeps that path. A POST is never compared: its id is new.
+func unitStaleRefusal(expected *time.Time, put bool, all []types.GovernanceUnit, id uuid.UUID) *unitWriteError {
+	if expected == nil || !put {
+		return nil
+	}
+	i := slices.IndexFunc(all, func(u types.GovernanceUnit) bool { return u.ID == id })
+	switch {
+	case i < 0:
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitGoneMsg)
+	case !all[i].UpdatedAt.Equal(*expected):
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitStaleMsg)
 	}
 	return nil
 }
@@ -614,11 +661,8 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 		if req.comp.overlaySet && overlay.WorkspaceMounts != nil {
 			// An empty host path is the author's 400 at every tier, judged before the keep step's tier
 			// refusal, as the ceiling's is at decode (finishGovernanceUnitRequest).
-			for i, m := range *overlay.WorkspaceMounts {
-				if m.Source == "" {
-					return p, nil, keep, writeRefusal(http.StatusBadRequest, reasonGovernanceOverlayInvalid,
-						"invalid overlay: workspace_mounts[%d]: mount source is empty", i)
-				}
+			if err := emptyOverlayMountSource(*overlay.WorkspaceMounts); err != nil {
+				return p, nil, keep, err
 			}
 			out, held, sets, kerr := keepMounts("overlay.workspace_mounts", *overlay.WorkspaceMounts, s.storedOverlayMounts(all, id, base), super)
 			if kerr != nil {
@@ -629,32 +673,59 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 			keep.overlay, keep.setsHostPath = &held, sets
 		}
 		p.ParentID, p.Overlay, p.OverlayLimits = base, overlay, limits
-	} else {
-		out, held, sets, kerr := keepMounts("ceiling.workspace_mounts", req.Ceiling.WorkspaceMounts, s.storedCeilingMounts(all, id), super)
-		if kerr != nil {
-			return p, nil, keep, kerr
-		}
-		req.Ceiling.WorkspaceMounts = out
-		keep.ceiling, keep.setsHostPath = held, sets
-		// A standalone row's ceiling is judged in full here, an empty one included (decode skips it).
-		if err := validateAuthoredPolicySpecHolding(req.Ceiling, s.storedCeilingGrants(all, id)); err != nil {
-			return p, nil, keep, writeRefusal(http.StatusBadRequest, specRefusalReason(err, reasonGovernanceUnitRequestInvalid), "invalid ceiling: %v", err)
-		}
-		// The structural bound (governance_grantbound.go). A profile may narrow the
-		// deployment's credential eligibility; it may never mint eligibility the
-		// deployer never provisioned. Refused at write, and re-checked at resolve
-		// time because Config.DefaultPolicy is env-borne and a redeploy that drops
-		// a pairing must not leave old profiles serving it.
-		if err := governanceGrantsWithinCeiling(req.Ceiling.EligibleGrants, s.cfg.DefaultPolicy.EligibleGrants); err != nil {
-			return p, nil, keep, writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
-		}
-		if err := ceilingDuplicatePairing(req.Ceiling.EligibleGrants); err != nil {
-			return p, nil, keep, writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
-		}
-		p.Ceiling, p.Limits = req.Ceiling, req.Limits
+	} else if err := s.buildStandaloneUnit(&p, &keep, req, all, id, super); err != nil {
+		return p, nil, keep, err
+	}
+	// The reason rule on the unit's own allowlist, against the stored row (internal/egressreason).
+	cur := unitsByID(all)[id]
+	if p.DomainReasons, err = s.checkDomainReasons(unitAllowlist(cur), cur.DomainReasons, unitAllowlist(p), req.DomainReasons); err != nil {
+		return p, nil, keep, err
+	}
+	if err := unitBoundKnobRefusal(cur, p, req.materialize); err != nil {
+		return p, nil, keep, err
 	}
 	p, res, err = s.checkLockedGraphWrite(p, all, b, limit)
 	return p, res, keep, err
+}
+
+// buildStandaloneUnit is buildGovernanceUnit's standalone row: the ceiling's mounts kept, the ceiling judged in
+// full, and the ceiling and limits set on p. keep holds what the mount guard decided.
+func (s *Server) buildStandaloneUnit(p *types.GovernanceUnit, keep *mountKeep, req governanceUnitRequest, all []types.GovernanceUnit,
+	id uuid.UUID, super bool) error {
+	out, held, sets, err := keepMounts("ceiling.workspace_mounts", req.Ceiling.WorkspaceMounts, s.storedCeilingMounts(all, id), super)
+	if err != nil {
+		return err
+	}
+	req.Ceiling.WorkspaceMounts = out
+	keep.ceiling, keep.setsHostPath = held, sets
+	// A standalone row's ceiling is judged in full here, an empty one included (decode skips it).
+	if err := validateAuthoredPolicySpecHolding(req.Ceiling, s.storedCeilingGrants(all, id)); err != nil {
+		return writeRefusal(http.StatusBadRequest, specRefusalReason(err, reasonGovernanceUnitRequestInvalid), "invalid ceiling: %v", err)
+	}
+	// The structural bound (governance_grantbound.go). A profile may narrow the
+	// deployment's credential eligibility; it may never mint eligibility the
+	// deployer never provisioned. Refused at write, and re-checked at resolve
+	// time because Config.DefaultPolicy is env-borne and a redeploy that drops
+	// a pairing must not leave old profiles serving it.
+	if err := governanceGrantsWithinCeiling(req.Ceiling.EligibleGrants, s.cfg.DefaultPolicy.EligibleGrants); err != nil {
+		return writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
+	}
+	if err := ceilingDuplicatePairing(req.Ceiling.EligibleGrants); err != nil {
+		return writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
+	}
+	p.Ceiling, p.Limits = req.Ceiling, req.Limits
+	return nil
+}
+
+// emptyOverlayMountSource refuses the first overlay workspace mount with an empty host path.
+func emptyOverlayMountSource(mounts []types.WorkspaceMount) error {
+	for i, m := range mounts {
+		if m.Source == "" {
+			return writeRefusal(http.StatusBadRequest, reasonGovernanceOverlayInvalid,
+				"invalid overlay: workspace_mounts[%d]: mount source is empty", i)
+		}
+	}
+	return nil
 }
 
 // defaultIsImpliedBase is whether a write of unit id in mode that names no base is built on the Default
@@ -922,73 +993,4 @@ func (s *Server) handleDeleteGovernanceUnit(w http.ResponseWriter, r *http.Reque
 		s.recordGovernanceBypass(r, govKindUnit, id.String(), "success", nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// defaultUnitReadonlyMsg is the refusal of a write to the Default unit.
-const defaultUnitReadonlyMsg = "The Default unit is set by WARDYN_DEFAULT_POLICY; change that and redeploy"
-
-// defaultUnitWriteRefusal is the 409 for a write to id when id is the Default unit, else nil. Its walls
-// are the deployment default, read at resolve, so no stored write could change them.
-func defaultUnitWriteRefusal(id uuid.UUID) *unitWriteError {
-	if id != store.DefaultUnitID {
-		return nil
-	}
-	return writeRefusal(http.StatusConflict, reasonGovernanceUnitDefaultReadonly, "%s", defaultUnitReadonlyMsg)
-}
-
-// refuseDefaultUnitWrite writes defaultUnitWriteRefusal and reports true when there is one.
-func refuseDefaultUnitWrite(w http.ResponseWriter, id uuid.UUID) bool {
-	if e := defaultUnitWriteRefusal(id); e != nil {
-		writeErrorReason(w, e.status, e.reason, e.msg)
-		return true
-	}
-	return false
-}
-
-// writeUnitDeleteError answers a failed profile delete (or a dry run of one) and reports true, or
-// reports false for a nil error.
-func (s *Server) writeUnitDeleteError(w http.ResponseWriter, r *http.Request, err error) bool {
-	if err == nil {
-		return false
-	}
-	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) {
-		return true
-	}
-	var children *store.ErrProfileHasChildren
-	if errors.As(err, &children) {
-		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse, fmt.Sprintf(
-			"this governance profile is the base of %s — delete or re-base them first "+
-				"(deleting it would silently widen them back to the deployment ceiling)", strings.Join(children.Names, ", ")))
-		return true
-	}
-	var pinned *store.ErrUnitPinned
-	if errors.As(err, &pinned) {
-		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse, unitPinnedMsg(pinned))
-		return true
-	}
-	if errors.Is(err, store.ErrConflict) {
-		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse,
-			"this governance profile is still assigned — delete its assignments first "+
-				"(deleting it while assigned would silently widen everyone it bounds back to the deployment ceiling)")
-		return true
-	}
-	writeServerError(w, r, "delete governance profile", err)
-	return true
-}
-
-// unitPinnedMsg is the 409 a unit delete gets while workspaces or organisation components name it as
-// their owning unit.
-func unitPinnedMsg(e *store.ErrUnitPinned) string {
-	var parts []string
-	if len(e.Workspaces) > 0 {
-		parts = append(parts, "workspace(s) "+strings.Join(e.Workspaces, ", "))
-	}
-	if len(e.Components) > 0 {
-		parts = append(parts, "component(s) "+strings.Join(e.Components, ", "))
-	}
-	names := "a workspace or component"
-	if len(parts) > 0 {
-		names = strings.Join(parts, " and ")
-	}
-	return "this governance profile is pinned by " + names + "; unpin them first"
 }

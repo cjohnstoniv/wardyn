@@ -14,6 +14,7 @@
 // them.
 import type {
   CapabilitySubjectType,
+  ChangeImpact,
   ConfinementClass,
   GovernanceChange,
   PolicyContact,
@@ -24,10 +25,12 @@ import type {
 import type { PlacementValue } from "../types/new-run-contract";
 import type { PolicyProvenance } from "../types/runs";
 import type { Boundary, BoundaryChange } from "./boundary";
+import type { ApprovalCounts, ApprovalCountsWrite } from "../types/approval-counts";
 import type { GovernanceChangeApprover } from "../types/governance-change";
 import type { GovernanceEnvelope } from "../types/governance-envelope";
 import type { RestrictionLimits, RestrictionSpec, RestrictionView } from "./restrictions";
 import type { GovernanceDeciders } from "./deciders";
+import type { UnitEgressCandidate } from "./egress-candidate";
 import { USER_TYPE_STANDARD } from "../types/user-types";
 import { asJson, asNoContent, errEnvelope, errText, HttpError, throwIfPending, unwrapList, wfetch } from "./core";
 
@@ -261,6 +264,8 @@ export interface GovernanceUnit {
   parent_id?: string;
   overlay?: CeilingOverlay;
   overlay_limits?: LimitsOverlay;
+  // The written reason for each allowlist entry that has one, keyed by the entry as written.
+  domain_reasons?: Record<string, string>;
   // The policy tree (0.10.0): kind "default" is the one Default unit (the deployment default);
   // mode "pass_through" is its parent's walls exactly; depth counts from the top (Default is 1).
   kind?: "unit" | "default";
@@ -275,6 +280,20 @@ export interface GovernanceUnit {
   path_provenance?: Record<string, PolicyProvenance>;
   // The knobs this unit locks for every unit below it, a narrowing included (0.10.0).
   locked_knobs?: string[];
+  // On GET /governance: the unit's candidate egress allowlist, checked against its runs' allowed requests and
+  // enforcing nothing; absent when it has none.
+  egress_candidate?: UnitEgressCandidate;
+  // On GET /governance: each knob a list source keeps, with the revision it holds; absent when none is kept.
+  list_bindings?: ListBinding[];
+}
+
+// unitListBinding: a knob a list source keeps. failing_since is set while the source's updates fail.
+export interface ListBinding {
+  knob: string;
+  source: string;
+  revision: string;
+  fetched_at: string;
+  failing_since?: string;
 }
 
 // types.GovernanceUnitAdmin — a person or an IdP group that governs a unit and every unit below it.
@@ -355,6 +374,10 @@ export interface GovernanceUnitInput {
   mode?: "own_walls" | "pass_through";
   // Absent keeps the stored locks on a PUT; [] clears them.
   locked_knobs?: string[];
+  // Absent keeps the stored reasons, less those of entries the list no longer holds; a map replaces them.
+  domain_reasons?: Record<string, string>;
+  // A PUT naming the updated_at it read is refused (409 governance_unit_stale) when the unit was saved since; absent, it is not compared.
+  expected_updated_at?: string;
 }
 
 // governanceUnitResponse: the saved row plus the OMISSION warnings the
@@ -431,6 +454,9 @@ export interface GovernancePreview {
   unit_id?: string;
   unit_name?: string;
   matched_tier?: CapabilitySubjectType;
+  // Set (check route only) when a previewed subject is an issuer portal's person: the answer leaves out
+  // the portal's unit pin.
+  portal_pins_not_included?: boolean;
 }
 
 // governanceCheckResponse (internal/api/governance_check.go): the preview's home fields plus every
@@ -579,16 +605,17 @@ export const governance = {
   // message opens "invalid ceiling: eligible grant " is the monotone-⊆ bound
   // refusing a profile that would MINT credential eligibility; every 4xx
   // surfaces as an HttpError carrying the server's own message.
-  async createProfile(input: GovernanceUnitInput): Promise<GovernanceUnitWrite> {
-    return writeProfile(await wfetch("/governance/units", { method: "POST", asPerson: true, body: JSON.stringify(input) }));
+  // `headers`: a save of a draft an assistant session made names that session (assistantSessionHeader).
+  async createProfile(input: GovernanceUnitInput, headers?: Record<string, string>): Promise<GovernanceUnitWrite> {
+    return writeProfile(await wfetch("/governance/units", { method: "POST", asPerson: true, body: JSON.stringify(input), ...(headers ? { headers } : {}) }));
   },
 
   // PUT /api/v1/governance/units/{id} -> 200 {profile, warnings}. Rename
   // included: ON DELETE RESTRICT makes delete-and-recreate impossible for an
   // assigned profile, so the update path has to carry the name.
-  async updateProfile(id: string, input: GovernanceUnitInput): Promise<GovernanceUnitWrite> {
+  async updateProfile(id: string, input: GovernanceUnitInput, headers?: Record<string, string>): Promise<GovernanceUnitWrite> {
     return writeProfile(
-      await wfetch(`/governance/units/${encodeURIComponent(id)}`, { method: "PUT", asPerson: true, body: JSON.stringify(input) }),
+      await wfetch(`/governance/units/${encodeURIComponent(id)}`, { method: "PUT", asPerson: true, body: JSON.stringify(input), ...(headers ? { headers } : {}) }),
     );
   },
 
@@ -684,6 +711,13 @@ export const governance = {
     return asJson<GovernanceChange>(res);
   },
 
+  // GET /api/v1/governance/changes/{id}/impact -> 200 who and what approving the change would reach. 404 when the
+  // caller cannot see the change, 409 when it is no longer pending.
+  async getChangeImpact(id: string): Promise<ChangeImpact> {
+    const res = await wfetch(`/governance/changes/${encodeURIComponent(id)}/impact`, { method: "GET" });
+    return asJson<ChangeImpact>(res);
+  },
+
   // PUT /api/v1/governance/changes/{id}/note -> 200 the change. Only its proposer, only while it is pending; the
   // note replaces the one before, and both empty clears the note.
   async noteChange(id: string, note: { reason: string; ticket: string }): Promise<GovernanceChange> {
@@ -695,13 +729,38 @@ export const governance = {
     return asJson<GovernanceChange>(res);
   },
 
-  // POST /api/v1/governance/changes/{id}/approve -> 200 the change, applied. The server judges who may
+  // POST /api/v1/governance/changes/{id}/approve -> 200 the change: applied, or still pending with its approvals
+  // block when more people must approve. The reason is optional and sent only when given. The server judges who may
   // approve (another human, with the authority to make that write): a 403 or 409 reaches the caller as an
   // HttpError whose message is its own sentence. A role-mapping change that applied but could not revoke
   // every token holding the old role adds tokens_revocation_failed and the remedy in detail.
-  async approveChange(id: string): Promise<GovernanceChange & { tokens_revocation_failed?: boolean; detail?: string }> {
-    const res = await wfetch(`/governance/changes/${encodeURIComponent(id)}/approve`, { method: "POST", asPerson: true });
+  async approveChange(id: string, reason?: string): Promise<GovernanceChange & { tokens_revocation_failed?: boolean; detail?: string }> {
+    const res = await wfetch(`/governance/changes/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      asPerson: true,
+      ...(reason ? { body: JSON.stringify({ reason }) } : {}),
+    });
     return asJson<GovernanceChange & { tokens_revocation_failed?: boolean; detail?: string }>(res);
+  },
+
+  // DELETE /api/v1/governance/changes/{id}/approval -> 200 the change, without the caller's approval. 404 when the
+  // caller has no counting approval to take back.
+  async takeBackApproval(id: string): Promise<GovernanceChange> {
+    const res = await wfetch(`/governance/changes/${encodeURIComponent(id)}/approval`, { method: "DELETE", asPerson: true });
+    return asJson<GovernanceChange>(res);
+  },
+
+  // GET /api/v1/governance/approval-counts -> 200 how many approvals each kind of change needs (security tier).
+  async getApprovalCounts(): Promise<ApprovalCounts> {
+    const res = await wfetch("/governance/approval-counts", { method: "GET" });
+    return asJson<ApprovalCounts>(res);
+  },
+
+  // PUT /api/v1/governance/approval-counts -> 200 the counts (the admin token only), or PendingChangeError when held
+  // for a second approver (every person's edit). The body replaces every row.
+  async putApprovalCounts(body: ApprovalCountsWrite): Promise<ApprovalCounts> {
+    const res = await wfetch("/governance/approval-counts", { method: "PUT", asPerson: true, body: JSON.stringify(body) });
+    return asJson<ApprovalCounts>(res);
   },
 
   // POST /api/v1/governance/changes/{id}/reject -> 200 the change, rejected. The reason is optional and is

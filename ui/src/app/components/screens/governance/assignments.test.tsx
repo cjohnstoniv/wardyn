@@ -99,6 +99,19 @@ describe("AssignmentsBlock — the add-a-grant row", () => {
 });
 
 describe("AssignmentsBlock — the resolved preview", () => {
+  it("says a portal person's preview leaves out portal pins, and says nothing for anyone else", async () => {
+    previewGovernanceMock.mockResolvedValueOnce({ portal_pins_not_included: true }).mockResolvedValue({});
+    renderBlock();
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "delegate:person:k1:abc");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_PORTAL_PINS)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText(PREVIEW.FIELD_CLAIMS));
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "nobody");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeInTheDocument();
+    expect(screen.queryByText(GOV.PREVIEW_PORTAL_PINS)).not.toBeInTheDocument();
+  });
+
   // `result` must clear when `claims` changes — otherwise the previous
   // group's resolved profile sits under new, unrun input as if it were the
   // new group's answer.

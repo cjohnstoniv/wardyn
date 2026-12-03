@@ -253,15 +253,17 @@ func TestCreateSandbox_OrderAndRef(t *testing.T) {
 	}
 	// NetworkPolicies first, then the Secret (the policies must strictly
 	// outlive the Secret so the orphan sweep can find it by their labels without
-	// holding `secrets: list`), then proxy pod, then agent pod.
-	want := []string{"networkpolicies", "networkpolicies", "secrets", "pods", "pods"}
+	// holding `secrets: list`), then the run's Service and its empty
+	// EndpointSlice (the agent pins the Service's address from its create, so
+	// both come before either pod), then proxy pod, then agent pod.
+	want := []string{"networkpolicies", "networkpolicies", "secrets", "services", "endpointslices", "pods", "pods"}
 	if !equalStrings(createOrder, want) {
 		t.Fatalf("create order = %v, want %v", createOrder, want)
 	}
 
 	// Both NetworkPolicies exist strictly before either pod: the two
-	// "networkpolicies" creates (indices 1,2) precede the two "pods" creates
-	// (indices 3,4) — already implied by the exact sequence above, asserted
+	// "networkpolicies" creates (indices 0,1) precede the two "pods" creates
+	// (indices 5,6) — already implied by the exact sequence above, asserted
 	// again explicitly since it's the security-critical invariant this test
 	// exists to prove.
 	netpolIdx, podIdx := -1, -1
@@ -317,7 +319,8 @@ func TestCreateSandbox_OrderAndRef(t *testing.T) {
 
 	// Negative control for the line above: the agent's ONE egress path does not
 	// come from a service link and must be untouched by turning them off — it is
-	// the static HostAliases entry pointing wardyn-proxy at the sidecar's pod IP.
+	// the static HostAliases entry pointing wardyn-proxy at the run's own
+	// Service's ClusterIP (server mode).
 	agentPod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), agentPodName(spec.RunID), metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("get agent pod: %v", err)
@@ -325,13 +328,13 @@ func TestCreateSandbox_OrderAndRef(t *testing.T) {
 	reachesProxy := false
 	for _, ha := range agentPod.Spec.HostAliases {
 		for _, h := range ha.Hostnames {
-			if h == proxyContainerName && ha.IP == "10.244.0.7" {
+			if h == proxyContainerName && ha.IP == "10.96.7.7" {
 				reachesProxy = true
 			}
 		}
 	}
 	if !reachesProxy {
-		t.Errorf("agent pod HostAliases = %v, want wardyn-proxy pinned to the proxy pod IP (its only egress path)", agentPod.Spec.HostAliases)
+		t.Errorf("agent pod HostAliases = %v, want wardyn-proxy pinned to the run's Service ClusterIP (its only egress path)", agentPod.Spec.HostAliases)
 	}
 }
 
@@ -757,9 +760,10 @@ func TestCreateSandbox_DriveShapesTheAgentPod(t *testing.T) {
 	}
 	// The drive is found BY NAME, not at index 0: since 0.7.5 a pod with a disk
 	// budget also carries the scratch emptyDirs (ephemeralScratchVolumes), and
-	// this case is about the drive, not about volume ordering.
-	if len(pod.Spec.Volumes) != 1+len(wantScratch) {
-		t.Fatalf("agent pod volumes = %v, want the drive plus the %d scratch volumes", pod.Spec.Volumes, len(wantScratch))
+	// this case is about the drive, not about volume ordering. Every agent pod
+	// also carries the Java trust state's emptyDir (javaStateVolume).
+	if len(pod.Spec.Volumes) != 2+len(wantScratch) || volumeFor(pod.Spec.Volumes, javaStateVolumeName) == nil {
+		t.Fatalf("agent pod volumes = %v, want the drive, the Java state volume and the %d scratch volumes", pod.Spec.Volumes, len(wantScratch))
 	}
 	dv := volumeFor(pod.Spec.Volumes, driveVolumeName)
 	if dv == nil {
@@ -813,15 +817,16 @@ func TestCreateSandbox_DriveShapesTheAgentPod(t *testing.T) {
 	if volumeFor(pod2.Spec.Volumes, driveVolumeName) != nil || mountFor(pod2.Spec.Containers[0].VolumeMounts, driveVolumeName) != nil {
 		t.Errorf("drive-less pod carries a %q volume/mount: volumes=%v mounts=%v", driveVolumeName, pod2.Spec.Volumes, pod2.Spec.Containers[0].VolumeMounts)
 	}
-	if len(pod2.Spec.Volumes) != len(wantScratch) {
-		t.Errorf("drive-less pod volumes = %v, want exactly the %d scratch volumes (its spec carries a disk budget)", pod2.Spec.Volumes, len(wantScratch))
+	if len(pod2.Spec.Volumes) != 1+len(wantScratch) || volumeFor(pod2.Spec.Volumes, javaStateVolumeName) == nil {
+		t.Errorf("drive-less pod volumes = %v, want the Java state volume and exactly the %d scratch volumes (its spec carries a disk budget)", pod2.Spec.Volumes, len(wantScratch))
 	}
 	if pod2.Spec.SecurityContext != nil {
 		t.Errorf("drive-less pod securityContext = %+v, want nil (hardening on this substrate is container-level)", pod2.Spec.SecurityContext)
 	}
 
-	// And with NEITHER a drive NOR a disk budget, the pod is byte-identical to
-	// what this substrate produced before either existed: no volumes at all.
+	// And with NEITHER a drive NOR a disk budget, the pod carries only the Java
+	// trust state's emptyDir and its mount, which every agent pod has
+	// (javaStateVolume): nothing for the drive or the scratch space.
 	spec3 := testSandboxSpec()
 	spec3.Resources.DiskMiB = 0
 	sb3, err := d.CreateSandbox(context.Background(), spec3)
@@ -832,8 +837,8 @@ func TestCreateSandbox_DriveShapesTheAgentPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get agent pod (no drive, no disk budget): %v", err)
 	}
-	if len(pod3.Spec.Volumes) != 0 || len(pod3.Spec.Containers[0].VolumeMounts) != 0 {
-		t.Errorf("a pod with no drive and no disk budget carries volumes %v / mounts %v, want none", pod3.Spec.Volumes, pod3.Spec.Containers[0].VolumeMounts)
+	if v, m := pod3.Spec.Volumes, pod3.Spec.Containers[0].VolumeMounts; len(v) != 1 || v[0].Name != javaStateVolumeName || len(m) != 1 || m[0].Name != javaStateVolumeName {
+		t.Errorf("a pod with no drive and no disk budget carries volumes %v / mounts %v, want only the Java state volume and its mount", v, m)
 	}
 }
 

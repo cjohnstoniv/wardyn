@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/hostrules"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -49,6 +51,27 @@ func rulesOf(rows []Entry) ruleSet {
 	return r
 }
 
+// otelResourceAttributes is the one variable Wardyn writes into after an organisation component may have: its value
+// mixes the component's own members with the run's wardyn.run_id.
+const otelResourceAttributes = "OTEL_RESOURCE_ATTRIBUTES"
+
+// StripOrgEnv deletes the variables an organisation component's config set from env, which a laptop-bound copy
+// may not carry. OTEL_RESOURCE_ATTRIBUTES is rebuilt from the one member Wardyn wrote, wardyn.run_id=<runID>, and
+// deleted when it holds none, or when the run is not traced (traced comes from dispatch's own state, never from the
+// value): then the whole value is the component's.
+func StripOrgEnv(env map[string]string, keys []string, runID uuid.UUID, traced bool) {
+	for _, key := range keys {
+		if key == otelResourceAttributes {
+			own := "wardyn.run_id=" + runID.String()
+			if traced && runID != uuid.Nil && slices.Contains(strings.Split(env[key], ","), own) {
+				env[key] = own
+				continue
+			}
+		}
+		delete(env, key)
+	}
+}
+
 // stripper narrows a laptop-bound copy for one RuleStrip row, keyed
 // "Struct.Field[.Path]". A strip row with no stripper refuses.
 type stripper func(p LocalPlan, s *runner.SandboxSpec)
@@ -56,17 +79,17 @@ type stripper func(p LocalPlan, s *runner.SandboxSpec)
 var strippers = map[string]stripper{
 	"SandboxSpec.Env": func(p LocalPlan, s *runner.SandboxSpec) {
 		s.Env = maps.Clone(s.Env)
-		for _, key := range p.OrgConfigKeys {
-			delete(s.Env, key)
-		}
+		StripOrgEnv(s.Env, p.OrgConfigKeys, s.RunID, s.ProxyConfig.Trace != nil)
 	},
+	// A laptop-bound proxy is never this daemon's Kubernetes proxy, so it presents no run certificate.
+	"ProxyConfig.ControlPlanePeerID": func(_ LocalPlan, s *runner.SandboxSpec) { s.ProxyConfig.ControlPlanePeerID = "" },
 	// Every interception entry needs an own admitted injection or a via_org
 	// destination; an org-only interception entry must not silently retain
 	// authority after credentials strip.
 	"ProxyConfig.MITMHosts": func(_ LocalPlan, s *runner.SandboxSpec) {
 		s.ProxyConfig.MITMHosts = slices.DeleteFunc(slices.Clone(s.ProxyConfig.MITMHosts), func(host string) bool {
 			h := hostrules.HostOf(host)
-			return !slices.ContainsFunc(s.ProxyConfig.Injection, func(in runner.InjectionGrant) bool { return h == in.Rule.Host }) &&
+			return !slices.ContainsFunc(s.ProxyConfig.Injection, func(in runner.InjectionGrant) bool { return slices.Contains(in.Rule.Hosts(), h) }) && // any name of a rule
 				!slices.ContainsFunc(s.ProxyConfig.ViaOrgRoutes, func(r proxy.ViaOrgRoute) bool { return h == r.Host })
 		})
 	},
@@ -265,6 +288,14 @@ var gates = map[string]func(LocalPlan) *Refusal{
 				}
 				continue
 			}
+			if d.Namespace != "" {
+				// An administrator's claim kept on an organisation cluster runner: verified only on that runner, in the
+				// namespace its place names, and never on a person's own runner.
+				if d.Backend != types.DriveBackendK8sPVCStatic || p.OwnerKind != types.RunnerOwnerOrg || !p.VerifiedLocalPaths[path] {
+					return refuse(ReasonPlacementCapability, path, "drive is not kept on this organisation runner")
+				}
+				continue
+			}
 			if d.Backend != types.DriveBackendHostPath {
 				return refuse(ReasonPlacementCapability, path, "organisation storage cannot be sent to a local runner")
 			}
@@ -335,6 +366,14 @@ var gates = map[string]func(LocalPlan) *Refusal{
 	"SandboxSpec.DesktopSignins": func(p LocalPlan) *Refusal {
 		if p.Spec.DesktopSignins {
 			return refuse(ReasonPlacementCapability, "SandboxSpec.DesktopSignins", "desktop sign-ins run on the organisation's own runner only")
+		}
+		return nil
+	},
+	// A GPU is handed in only by the organisation's own executor (stepGPU binds a GPU run to one), so dispatch
+	// never sets it on a local run.
+	"SandboxSpec.Resources": func(p LocalPlan) *Refusal {
+		if p.Spec.Resources.GPU != types.GPUNone {
+			return refuse(ReasonPlacementCapability, "SandboxSpec.Resources.GPU", "a GPU is given only on the organisation's own executor")
 		}
 		return nil
 	},

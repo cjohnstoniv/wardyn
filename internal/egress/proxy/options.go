@@ -100,6 +100,9 @@ type Options struct {
 	LLMUpstreams map[string]string
 	// LLMChannelHosts is Config.LLMChannelHosts, forwarded verbatim.
 	LLMChannelHosts map[string]string
+	// AliasOrigins is compileAliasOrigins(Config.Injection, Config.AliasOrigins): each alias host's rule host and port. See
+	// Proxy.aliasOrigin.
+	AliasOrigins map[string]aliasOrigin
 	// LLMUnavailableDetail is the control-plane's reason the brokered-LLM 404
 	// gives when no credential is behind the route (Config.LLMUnavailableDetail,
 	// forwarded verbatim). Empty == the generic route sentence. See llm404Detail.
@@ -118,6 +121,12 @@ type Options struct {
 	NoNetwork bool
 	// CanonicalPushRepos is Config.CanonicalPushRepos.
 	CanonicalPushRepos bool
+	// PushHoldRemovals is Config.PushHoldRemovals.
+	PushHoldRemovals bool
+	// RunInputs is Config.RunInputs.
+	RunInputs bool
+	// ExportSpans is Config.Trace.ExportSpans: serve the OTLP trace route.
+	ExportSpans bool
 	// Attribution is Config.Attribution, already re-projected by LoadConfigBytes.
 	Attribution *policyref.Ref
 

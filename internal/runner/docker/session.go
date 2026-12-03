@@ -70,6 +70,9 @@ func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptio
 	if ref == "" {
 		return nil, fmt.Errorf("docker: attach: empty sandbox ref")
 	}
+	if err := d.refuseMCPRef(ctx, ref); err != nil {
+		return nil, err
+	}
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return nil, fmt.Errorf("docker: attach: %w", err)
 	} else if v != nil {
@@ -192,6 +195,9 @@ func (d *Driver) execStream(ctx context.Context, ref, user string, spec runner.E
 	if len(spec.Argv) == 0 {
 		return nil, errors.New("docker: exec stream: empty argv")
 	}
+	if err := d.refuseMCPRef(ctx, ref); err != nil {
+		return nil, err
+	}
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return nil, fmt.Errorf("docker: exec stream: %w", err)
 	} else if v != nil {
@@ -302,7 +308,7 @@ const streamExitAfterCut = time.Second
 // reaches afterwards is not how it ended. So does an exec still running, a TTY
 // stream (no demux), or a daemon that does not answer within streamExitAfterCut.
 func (d *Driver) waitStreamExit(ctx context.Context, execID string, outEnded *atomic.Bool) (int, error) {
-	code, err := d.pollExecExit(ctx, execID)
+	code, err := d.pollExecExit(ctx, execID, pollInterval)
 	if err == nil || ctx.Err() == nil || !outEnded.Load() {
 		return code, err
 	}

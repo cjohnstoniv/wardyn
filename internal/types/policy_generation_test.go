@@ -158,3 +158,99 @@ func TestRunPolicyState_GenerationsRoundTrip(t *testing.T) {
 		t.Errorf("round trip = %+v (%v)", back, err)
 	}
 }
+
+// gens lists a test run's generations.
+func gens(specs ...PolicyGeneration) []PolicyGeneration { return specs }
+
+// g is one generation of a test run, with the tokens its proxy held.
+func g(n int, abandoned bool, toks ...string) PolicyGeneration {
+	return PolicyGeneration{Generation: n, Digest: "d", TokenIDs: toks, Abandoned: abandoned}
+}
+
+// TestInstalledAndEnforcesCurrent is the value list for the stamp's proof: the rows differ between the two
+// choices for a start Wardyn cannot confirm only where instI and instII differ. The test runs the table once
+// under each choice by setting the package variable the functions read.
+func TestInstalledAndEnforcesCurrent(t *testing.T) {
+	const (
+		enf  = ProxyStartEnforced
+		pend = ProxyStartPending
+		fail = ProxyStartFailed
+		sup  = ProxyStartSuperseded
+		unc  = ProxyStartUnconfirmed
+		none = ProxyStartState("")
+	)
+	two := gens(g(1, false, "T1"), g(2, false, "T2"))
+	edit := gens(g(1, false, "T1"), g(2, false, "T2"), g(3, false, "edit-a"))
+	for _, tc := range []struct {
+		name   string
+		gens   []PolicyGeneration
+		live   []string
+		cur    ProxyStartState
+		others bool
+		token  string
+		// instI and enfI are the results under choice (i), instII and enfII under (ii).
+		instI, instII, enfI, enfII bool
+	}{
+		{"none enforced", nil, nil, enf, false, "T1", true, true, true, true},
+		{"none pending", nil, nil, pend, false, "T1", false, false, false, false},
+		{"none failed", nil, nil, fail, false, "T1", false, false, false, false},
+		{"none superseded", nil, nil, sup, false, "T1", false, false, false, false},
+		{"none no start", nil, nil, none, false, "T1", false, true, false, true},
+		{"none unconfirmed", nil, nil, unc, false, "T1", false, true, false, true},
+		{"two enforced T2", two, nil, enf, true, "T2", true, true, true, true},
+		{"two enforced T1", two, nil, enf, true, "T1", true, true, false, false},
+		{"two pending T2", two, nil, pend, true, "T2", false, false, false, false},
+		{"two failed T2", two, nil, fail, true, "T2", false, false, false, false},
+		{"two none, other enforced", two, nil, none, true, "T2", false, false, false, false},
+		{"two none, no starts", two, nil, none, false, "T2", false, false, false, false},
+		{"two legacy revive", two, nil, unc, true, "T2", false, false, false, false},
+		{"two enforced T3 live", two, []string{"T3"}, enf, true, "T3", true, true, true, true},
+		{"two enforced T9", two, nil, enf, true, "T9", true, true, false, false},
+		{"edit enforced T2", edit, nil, enf, true, "T2", true, true, true, true},
+		{"edit pending T2", edit, nil, pend, true, "T2", false, false, false, false},
+		{"edit enforced T1", edit, nil, enf, true, "T1", true, true, false, false},
+		{"first edit T1 live", gens(g(1, false), g(2, false, "edit-a")), []string{"T1"}, enf, true, "T1", true, true, true, true},
+		{"first edit T1 not live", gens(g(1, false), g(2, false, "edit-a")), nil, enf, true, "T1", true, true, false, false},
+		{"F1 T2 on two", gens(g(1, false, "T1"), g(2, false, "T2"), g(3, false, "edit-a", "T2"), g(4, false, "T4")), nil, enf, true, "T2", true, true, false, false},
+		{"F1 T4", gens(g(1, false, "T1"), g(2, false, "T2"), g(3, false, "edit-a", "T2"), g(4, false, "T4")), nil, enf, true, "T4", true, true, true, true},
+		{"abandoned 4, T2", gens(g(1, false, "T1"), g(2, false, "T2"), g(3, false, "edit-a", "T2"), g(4, true, "T4")), nil, enf, true, "T2", true, true, true, true},
+		{"abandoned 4, T4", gens(g(1, false, "T1"), g(2, false, "T2"), g(3, false, "edit-a", "T2"), g(4, true, "T4")), nil, enf, true, "T4", true, true, false, false},
+		{"edit then revive, T1", gens(g(1, false), g(2, false, "edit-a", "T1"), g(3, false, "T3")), nil, enf, true, "T1", true, true, false, false},
+		{"edit then revive, T3", gens(g(1, false), g(2, false, "edit-a", "T1"), g(3, false, "T3")), nil, enf, true, "T3", true, true, true, true},
+		{"failed revive, T1", gens(g(1, false, "T1"), g(2, true, "T2")), nil, enf, true, "T1", true, true, true, true},
+		{"failed revive, superseded", gens(g(1, false, "T1"), g(2, true, "T2")), nil, sup, true, "T1", false, false, false, false},
+		{"empty token", two, nil, enf, true, "", true, true, false, false},
+		{"marker token", two, nil, enf, true, "edit-a", true, true, false, false},
+		{"failed edit, no start for 1", gens(g(1, false, "T1"), g(2, true, "T2")), nil, none, true, "T1", false, false, false, false},
+		{"failed revive, legacy", gens(g(1, false, "T1"), g(2, true, "T2")), nil, unc, true, "T1", false, false, false, false},
+	} {
+		for _, choice := range []struct {
+			name      string
+			assigned  bool
+			inst, enf bool
+		}{
+			{"(i)", false, tc.instI, tc.enfI},
+			{"(ii)", true, tc.instII, tc.enfII},
+		} {
+			func() {
+				old := stampAssignedUnconfirmed
+				stampAssignedUnconfirmed = choice.assigned
+				defer func() { stampAssignedUnconfirmed = old }()
+				s := RunPolicyState{Digest: "d", Generations: tc.gens, LiveTokenIDs: tc.live}
+				if got := s.InstalledCurrent(tc.cur, tc.others); got != choice.inst {
+					t.Errorf("%s %s: InstalledCurrent = %v, want %v", tc.name, choice.name, got, choice.inst)
+				}
+				if got := s.EnforcesCurrent(tc.token, tc.cur, tc.others); got != choice.enf {
+					t.Errorf("%s %s: EnforcesCurrent = %v, want %v", tc.name, choice.name, got, choice.enf)
+				}
+			}()
+		}
+	}
+}
+
+// TestStampAssignedUnconfirmedIsChoiceII pins the shipped value: the owner's recommended choice (ii).
+func TestStampAssignedUnconfirmedIsChoiceII(t *testing.T) {
+	if !StampAssignedUnconfirmed || stampAssignedUnconfirmed != StampAssignedUnconfirmed {
+		t.Fatalf("StampAssignedUnconfirmed = %v, hook = %v, want both true", StampAssignedUnconfirmed, stampAssignedUnconfirmed)
+	}
+}

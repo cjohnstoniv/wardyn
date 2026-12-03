@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/policyref"
 )
 
 // ConfinementClass declares how strongly a sandbox substrate confines an agent; policy may refuse
@@ -113,7 +115,37 @@ type PauseReason string
 const (
 	PauseWaiting PauseReason = "waiting" // parked on an open request nobody has answered
 	PauseIdle    PauseReason = "idle"    // unused past pause_idle_after_sec, CPU quiet
+
+	PauseManual   PauseReason = "manual"   // a person paused it; frozen in place; only Resume resumes it
+	PauseStopped  PauseReason = "stopped"  // a person paused it; agent stopped, sandbox, drive and harness state kept
+	PauseResuming PauseReason = "resuming" // a person's Resume is starting a stopped agent again; still stopped-kind
 )
+
+// PauseKind is how a paused run's agent is held: "" (not paused), frozen in place, or stopped.
+type PauseKind string
+
+const (
+	PauseFrozen PauseKind = "frozen"
+	PauseStop   PauseKind = "stopped"
+)
+
+// PauseReasons is the closed vocabulary of PauseReason; the store refuses any other.
+var PauseReasons = []PauseReason{PauseWaiting, PauseIdle, PauseManual, PauseStopped, PauseResuming}
+
+// Kind is how a pause of reason r holds the agent: stopped for a person's stop and its resume, else frozen.
+func (r PauseReason) Kind() PauseKind {
+	switch r {
+	case "":
+		return ""
+	case PauseStopped, PauseResuming:
+		return PauseStop
+	}
+	return PauseFrozen
+}
+
+// Automatic reports whether the pause sweep set reason r, so presence and a closed request may resume it. A
+// person's pause is resumed only by Resume.
+func (r PauseReason) Automatic() bool { return r == PauseWaiting || r == PauseIdle }
 
 // ActorType distinguishes who performed an action in the audit stream.
 type ActorType string
@@ -152,6 +184,7 @@ type AgentRun struct {
 	Description      string           `json:"description,omitempty"`
 	PolicyID         *uuid.UUID       `json:"policy_id,omitempty"`
 	ConfinementClass ConfinementClass `json:"confinement_class"`
+	Usage            *RunUsage        `json:"usage,omitempty"` // what the sandbox has used; absent until a reading is taken
 	State            RunState         `json:"state"`
 	SPIFFEID         string           `json:"spiffe_id"`     // spiffe://<trust-domain>/agent-run/<id>, or /workload/<owner>/<name>/run/<id> for a workload's run (identity.RunPath); empty while QUEUED, written when the run starts
 	RunnerTarget     string           `json:"runner_target"` // "docker"
@@ -177,6 +210,9 @@ type AgentRun struct {
 	RunnerName       string     `json:"runner_name,omitempty"`
 	RunnerOnline     *bool      `json:"runner_online,omitempty"`
 	RunnerLastSeenAt *time.Time `json:"runner_last_seen_at,omitempty"`
+	// RunnerLabels is the runner's current operator labels, projected on the run routes and never stored;
+	// the run's run.create row keeps the labels of its create. Absent when none or unreadable.
+	RunnerLabels map[string]string `json:"runner_labels,omitempty"`
 	// EvidenceSource says who can attest this run's evidence (OD-8): substrate or
 	// runner_asserted, empty for a legacy or unresolved record. Not
 	// `confinement_source`, which says who CHOSE the class.
@@ -187,6 +223,8 @@ type AgentRun struct {
 	// MachineKind is the kind of the run's sandbox: empty for a container (every run before the
 	// field), linux_vm or macos_vm. Written once at create.
 	MachineKind MachineKind `json:"machine_kind,omitempty"`
+	// GPU is the GPU the run was given at create (GPUKind); empty for none. Written once at create.
+	GPU GPUKind `json:"gpu,omitempty"`
 	// VMMachine is the virtual hardware a VM run was started with, recorded after its create; nil
 	// for a container. A macOS VM run that picked a base holds only its MacOSBase until then.
 	VMMachine *VMMachine `json:"vm_machine,omitempty"`
@@ -205,6 +243,9 @@ type AgentRun struct {
 	RunnerPoolRevision  int64               `json:"runner_pool_revision,omitempty"`
 	RunnerPoolSelection RunnerPoolSelection `json:"runner_pool_selection,omitempty"`
 	RunnerPoolExecutor  string              `json:"remote_runner_id,omitempty"`
+	// SiteID is the organisation site of the run's pool when it was placed, written once at create while
+	// sites are on; nil otherwise. A deleted site keeps its row, so the run keeps its record.
+	SiteID *uuid.UUID `json:"site_id,omitempty"`
 	// Reserved is what the run holds on its runner while it holds a sandbox there (0174): the CPU and
 	// memory it was given and its main drive, written once at insert and summed as the runner's In use.
 	Reserved RunnerAmounts `json:"-"`
@@ -220,6 +261,9 @@ type AgentRun struct {
 	// ImageAdmission is the image admission verdict for the member's image (ImageAdmissionVerdict); nil when
 	// admission was off, the run named no member image, an operator started it, or the run predates it.
 	ImageAdmission *ImageAdmissionVerdict `json:"image_admission,omitempty"`
+	// Containers are the run's extra containers (run_containers). Set on the row create returns and on the
+	// 201; a read of the run does not load them (store.RunContainers does).
+	Containers []RunExtraContainer `json:"containers,omitempty"`
 	// Interactive marks a human-driven run: sandbox comes up RUNNING, no task exec'd, no completion watcher.
 	Interactive bool `json:"interactive"`
 	// Experience is the canonical run mode chosen at launch (0.9 New Run), frozen at create and never re-derived. Empty for a run from an older client or before 0.9;
@@ -302,6 +346,9 @@ type AgentRun struct {
 	Preset          string `json:"preset,omitempty"`    // launch preset this run was expanded from; empty for an explicit-spec run
 	PresetVersion   int    `json:"preset_version,omitempty"`
 	OperatorOwned   bool   `json:"operator_owned,omitempty"` // mirrors identity.Claims.OperatorOwned so dispatch/revive re-mint read what create decided; the console reads it for the no-personal-owner entry carve-out
+	// LaunchGoverned is whether the run's launch was governed (not runUngoverned): its creator was held to a unit's
+	// ceiling and its pins. Nil on a run created before it was recorded. Never serialized.
+	LaunchGoverned *bool `json:"-"`
 	// BreakGlass marks an admin-token break-glass run (migration 0200).
 	BreakGlass bool `json:"break_glass,omitempty"`
 	// CreatedVia is the registered portal this run was launched through on the person's behalf; nil when self-launched. The owner is still the person.
@@ -309,6 +356,9 @@ type AgentRun struct {
 	// CreatedViaActor is the agent that portal named when it launched the run (the subject and issuer of the
 	// identity provider token the portal held for it); nil when it named none. It is recorded, never authorised.
 	CreatedViaActor *DelegationActor `json:"created_via_actor,omitempty"`
+	// PortalDrives marks a run that mounted a drive allocated to the portal in CreatedVia. Set at create, never
+	// changed, and not part of the wire: a run that carries it is reachable only through that portal.
+	PortalDrives bool `json:"-"`
 	// HasRecording/RecordingBytes/RecordingDurationSec are derived, never stored: projected on every single-run read,
 	// and on a list only with ?include=recording_meta. HasRecording is the only "no recording" signal. It is a pointer
 	// so a list that did not ask is silent (nil, key omitted) rather than saying false for a stored recording; a
@@ -333,10 +383,31 @@ type AgentRun struct {
 	// transaction when set. Never on the wire and never read back onto a listed run: the creator reads it by
 	// run id. On a created run it is set only when the store kept it.
 	LaunchIntent json.RawMessage `json:"-"`
+	// InputIDs are the run inputs (features.run_inputs) the create binds to the run in its insert transaction.
+	// Never stored on the row or on the wire, and nil on a run read back: agent_runs.input_count is what lasts.
+	InputIDs []uuid.UUID `json:"-"`
+	// InputCount is agent_runs.input_count as dispatch read it, once, before anything was claimed; never stored or sent.
+	InputCount int `json:"-"`
+	// InputBytes is the inputs' total size, read with InputCount (never stored or sent): it sizes the run's inputs volume.
+	InputBytes int64 `json:"-"`
+	// InputSubstrate is the local substrate the run was placed on before it was claimed, read with InputCount (never
+	// stored or sent): staging compares it with the substrate that holds the sandbox actually created.
+	InputSubstrate string `json:"-"`
 	// CapInputs are what the create decided EndsAt and LifetimeCapAt from, carried to the insert, which decides
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.
 	CapInputs *RunCapInputs `json:"-"`
+	// ConcurrentRunLimit is the creator's max_concurrent_runs when it binds the run, carried to the insert, which
+	// counts the creator's active runs under a lock on the creator and refuses at the limit, so two starts at once
+	// cannot both pass. Never stored or on the wire; 0 is no limit.
+	ConcurrentRunLimit int `json:"-"`
+
+	// Model is the model the run picked from its provider's list (ModelProvider.Models) for its own agent, frozen
+	// at create (migration 0456); empty when it picked none and the harness's model applies.
+	Model string `json:"model,omitempty"`
+	// TraceID is a traced run's W3C trace id, 32 lowercase hex digits that wardynd minted once at create
+	// (features.run_tracing); "" for an untraced run.
+	TraceID string `json:"trace_id,omitempty"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.
@@ -481,6 +552,14 @@ var (
 	// ErrDuplicatePendingApproval: a partial unique index rejected a second open PENDING approval for
 	// the same dedup key — a dedup signal (re-read the winner), not a hard failure.
 	ErrDuplicatePendingApproval = errors.New("duplicate pending approval")
+	// ErrApprovalPolicyChanged: the approval was raised under a policy that is no longer in force, so it is
+	// refused a decision. ApprovalPolicyChangedError carries the two policies and matches this with errors.Is.
+	ErrApprovalPolicyChanged = errors.New("approval raised under an earlier policy")
+	// ErrApprovalPolicyCurrent: a close asked for an approval whose policy changed found it current again (an
+	// undone revive or edit restored that policy), so it stays PENDING and can be decided.
+	ErrApprovalPolicyCurrent = errors.New("approval policy is current again")
+	// ErrApprovalPolicyUnknown: the raiser's policy cannot be named from the request, so nothing is raised.
+	ErrApprovalPolicyUnknown = errors.New("approval raiser's policy is unknown")
 )
 
 // ApprovalScope is how far a human's approve/deny decision reaches — orthogonal to FirstUseMode,
@@ -549,6 +628,17 @@ type ApprovalRequest struct {
 	// holds that rule. Both are stored with the decision and empty when no rule governed it.
 	DecisionBasis    string     `json:"decision_basis,omitempty"`
 	DecisionRuleUnit *uuid.UUID `json:"decision_rule_unit,omitempty"`
+	// PolicyGeneration is the policy generation of the run's proxy that raised this approval. A run stamp has it;
+	// an MCP stamp (PolicyMCPServer set) omits it, and an exempt or unstamped row has none of the three fields.
+	PolicyGeneration int `json:"policy_generation,omitempty"`
+	// PolicyDigest is the sha256 of the policy the approval was raised under: on a run stamp the run's policy
+	// digest, when one was recorded; on an MCP stamp the server's sandbox digest, always set beside its key.
+	PolicyDigest string `json:"policy_digest,omitempty"`
+	// PolicyMCPServer is the key of the MCP server whose proxy raised this approval, empty for the run's own proxy.
+	PolicyMCPServer string `json:"policy_mcp_server,omitempty"`
+	// PolicyChanged is true on a PENDING row whose policy is no longer the one in force, so a decision on it is
+	// refused. It is projected on read and never stored.
+	PolicyChanged bool `json:"policy_changed,omitempty"`
 	// ExpiresAt is when a PENDING request stops waiting: min(requested_at+WaitBudgetSec, EndsAt); computed on read, never stored.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Held      bool       `json:"held,omitempty"` // Held/HeldUntil project approval.Hold(this, now) at response time, never stored; both zero on a DECIDED row
@@ -571,10 +661,22 @@ type ApprovalRequest struct {
 	// response time and never stored. The console and the CLI show and copy it as it is, never through a JSON
 	// number. Nil on every other row.
 	CallText *MCPCallText `json:"call_text,omitempty"`
-	// WallsBlock is true on a PENDING egress_domain row whose host the requesting run owner's own walls deny: no
-	// approver can admit it (personal_walls_host), so the console draws Approve disabled. Projected at response time
-	// and never stored; absent when the host is not denied or the walls could not be read.
+	// WallsBlock is true on a PENDING egress_domain row whose host a walls layer of the run denies (WallsBlockLayer
+	// says which): no approver can admit it, so the console draws Approve disabled. Projected at response time and
+	// never stored; absent when no layer denies the host or a layer could not be read.
 	WallsBlock bool `json:"walls_block,omitempty"`
+	// WallsBlockLayer names the layer whose deny set WallsBlock: the first one, in the approve gate's order, that
+	// would refuse the approve, so it agrees with the refusal's reason. One of the WallsBlock* consts; empty
+	// without WallsBlock.
+	WallsBlockLayer string `json:"walls_block_layer,omitempty"`
+	// WallsBlockPolicy is the policy the refusal names when WallsBlockLayer is "unit" or "boundary": the
+	// restriction's name and contact, or the boundary's contact, re-validated by policyref.Project and stamped
+	// by policyref.Layered, so the card names the contact the refusal names. Nil otherwise.
+	WallsBlockPolicy *policyref.Ref `json:"walls_block_policy,omitempty"`
+	// WallsBlockName is the agent's display name when WallsBlockLayer is "agent_rules"; empty otherwise.
+	WallsBlockName string `json:"walls_block_name,omitempty"`
+	// WallsBlockRunner is the runner whose walls deny the host, when WallsBlockLayer is "runner".
+	WallsBlockRunner *WallsBlockRunner `json:"walls_block_runner,omitempty"`
 	// LastRejoinedAt is when a held request last re-entered the hold on this PENDING row (nil until
 	// then); approval.Hold measures a bounded hold from it when it is later than RequestedAt. Not on the wire.
 	LastRejoinedAt *time.Time `json:"-"`
@@ -587,6 +689,25 @@ type ApprovalRequest struct {
 	// to take over), and HandedBackAt is when they handed control back. Empty/nil on every other kind.
 	TakeoverHolder string     `json:"takeover_holder,omitempty"`
 	HandedBackAt   *time.Time `json:"handed_back_at,omitempty"`
+}
+
+// The layers ApprovalRequest.WallsBlockLayer names, each with the reason an approve it blocks answers.
+const (
+	WallsBlockBoundary    = "boundary"    // boundary_host: the Wardyn boundary
+	WallsBlockUnit        = "unit"        // restriction_host: a restriction on the run's owner
+	WallsBlockPreset      = "preset"      // wall_preset_host: the run's wall preset
+	WallsBlockAgentRules  = "agent_rules" // agent_rules_host: an organisation's rules for an agent the run includes
+	WallsBlockRunnerLayer = "runner"      // runner_walls_host: the walls of the runner the run is placed on
+	WallsBlockOwn         = "own"         // personal_walls_host: the run owner's own walls
+)
+
+// WallsBlockRunner names the runner whose walls deny an approval's host. Owner is the person who owns a
+// person's runner, empty for an organisation's (OwnerKind says which).
+type WallsBlockRunner struct {
+	ID        uuid.UUID       `json:"id"`
+	Name      string          `json:"name"`
+	OwnerKind RunnerOwnerKind `json:"owner_kind"`
+	Owner     string          `json:"owner,omitempty"`
 }
 
 // TakeoverScope is the requested_scope of an ApprovalHumanTakeover row: the agent's own words, shown
@@ -613,6 +734,9 @@ type ApprovalDecision struct {
 	// the decision is recorded as it is without deciders.
 	Basis string
 	Rule  *DeciderRuleRef
+	// DecidersUnreadable: the unit deciders, the unit tree or the run could not be read, and a security caller
+	// decided under the narrowest rule. Basis and Rule are then empty.
+	DecidersUnreadable bool
 }
 
 // DeciderRuleRef names the unit deciders rule a decision was made under: the unit that holds it and the kind.
@@ -764,6 +888,11 @@ type PersonSummary struct {
 	SSHKeys         int        `json:"ssh_keys"`
 	Credentials     int        `json:"credentials"`
 	ActiveRuns      int        `json:"active_runs"`
+	// Issuer and InternalAddress are set for a portal person only: the issuer the person's portal
+	// registered, and the internal address its binding fetches keys from ("" when the issuer's own
+	// address is used).
+	Issuer          string `json:"issuer,omitempty"`
+	InternalAddress string `json:"internal_address,omitempty"`
 }
 
 // PersonList is one page of GET /people. NextCursor is empty on the last page.

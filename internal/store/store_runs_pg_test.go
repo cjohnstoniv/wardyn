@@ -26,6 +26,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -152,6 +153,12 @@ func TestPG_CreateGetRun_RoundTrip(t *testing.T) {
 	r.AutoStopAfterSec = 900           // the effective idle cap persists on the run row
 	r.AgentExecID = "agent-exec-01"    // the exec id persists for restart-safe liveness
 	r.ModelProviderID = "corp-gateway" // the run's model-provider choice (#527) persists on the row
+	// The model picked from the provider's list (0456), with its insert neighbours set, so a value bound to the
+	// wrong column shows: gpu before it, the reserved columns and the insert-only columns after it.
+	r.Model, r.GPU = "big-1", types.GPUNvidia
+	r.Reserved.CPUMillis, r.Reserved.MemoryMiB, r.Reserved.DiskMiB = 1500, 2048, 4096
+	governed := true
+	r.LaunchGoverned = &governed
 	created := persistRun(t, ctx, pool, r)
 
 	// CreateRun returns the hydrated row.
@@ -197,6 +204,16 @@ func TestPG_CreateGetRun_RoundTrip(t *testing.T) {
 	}
 	if got.ModelProviderID != "corp-gateway" {
 		t.Errorf("model_provider_id = %q, want %q (run's model-provider choice, #527)", got.ModelProviderID, "corp-gateway")
+	}
+	if got.Model != "big-1" || got.GPU != types.GPUNvidia || got.LaunchGoverned == nil || !*got.LaunchGoverned {
+		t.Errorf("model = %q, gpu = %q, launch_governed = %v, want big-1, nvidia and true", got.Model, got.GPU, got.LaunchGoverned)
+	}
+	var cpu, mem, disk int64
+	if err := pool.QueryRow(ctx, `SELECT reserved_cpu_millis, reserved_memory_mib, reserved_disk_mib FROM agent_runs WHERE id = $1`, r.ID).Scan(&cpu, &mem, &disk); err != nil {
+		t.Fatalf("read reserved: %v", err)
+	}
+	if cpu != 1500 || mem != 2048 || disk != 4096 {
+		t.Errorf("reserved = %d/%d/%d, want 1500/2048/4096", cpu, mem, disk)
 	}
 	// SetRunAgentExecID scoped-writes the column post-create (the real path: the
 	// exec id is only known after Exec runs).
@@ -416,7 +433,7 @@ func TestPG_UpdateRunStateIfIdle_HoldAware(t *testing.T) {
 		r.WaitBudgetSec = 3600
 		return r
 	}())
-	ap, err := st.CreateApproval(ctx, newApproval(openHold.ID, time.Now().UTC()))
+	ap, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, openHold.ID), newApproval(openHold.ID, time.Now().UTC()))
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
 	}
@@ -456,7 +473,7 @@ func TestPG_UpdateRunStateIfIdle_HoldAware(t *testing.T) {
 		r.WaitBudgetSec = 1
 		return r
 	}())
-	if _, err := st.CreateApproval(ctx, newApproval(staleHold.ID, time.Now().UTC().Add(-time.Hour))); err != nil {
+	if _, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, staleHold.ID), newApproval(staleHold.ID, time.Now().UTC().Add(-time.Hour))); err != nil {
 		t.Fatalf("create stale approval: %v", err)
 	}
 	applied, err = st.UpdateRunStateIfIdle(ctx, staleHold.ID, types.RunRunning, types.RunStopped, notAfter)
@@ -472,7 +489,7 @@ func TestPG_UpdateRunStateIfIdle_HoldAware(t *testing.T) {
 	// set): openHoldSQL's LEAST(...) is NULL, which reads as "still open" (the
 	// deployment's own approval-expiry ceiling reaps it, not the idle reaper).
 	noBoundHold := persistRun(t, ctx, pool, newRun(types.RunRunning)) // WaitBudgetSec 0, EndsAt nil
-	if _, err := st.CreateApproval(ctx, newApproval(noBoundHold.ID, time.Now().UTC())); err != nil {
+	if _, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, noBoundHold.ID), newApproval(noBoundHold.ID, time.Now().UTC())); err != nil {
 		t.Fatalf("create no-bound approval: %v", err)
 	}
 	applied, err = st.UpdateRunStateIfIdle(ctx, noBoundHold.ID, types.RunRunning, types.RunStopped, notAfter)
@@ -493,7 +510,7 @@ func TestPG_UpdateRunStateIfIdle_HoldAware(t *testing.T) {
 		r.EndsAt = &past
 		return r
 	}())
-	if _, err := st.CreateApproval(ctx, newApproval(endedHold.ID, time.Now().UTC())); err != nil {
+	if _, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, endedHold.ID), newApproval(endedHold.ID, time.Now().UTC())); err != nil {
 		t.Fatalf("create ended-run approval: %v", err)
 	}
 	applied, err = st.UpdateRunStateIfIdle(ctx, endedHold.ID, types.RunRunning, types.RunStopped, notAfter)
@@ -512,7 +529,7 @@ func TestPG_UpdateRunStateIfIdle_HoldAware(t *testing.T) {
 		r.EndsAt = &future
 		return r
 	}())
-	if _, err := st.CreateApproval(ctx, newApproval(endOnlyHold.ID, time.Now().UTC())); err != nil {
+	if _, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, endOnlyHold.ID), newApproval(endOnlyHold.ID, time.Now().UTC())); err != nil {
 		t.Fatalf("create end-only approval: %v", err)
 	}
 	applied, err = st.UpdateRunStateIfIdle(ctx, endOnlyHold.ID, types.RunRunning, types.RunStopped, notAfter)
@@ -935,7 +952,7 @@ func TestPG_ApprovalPersistence_RoundTrip(t *testing.T) {
 		State:          types.ApprovalPending,
 		RequestedAt:    time.Now().UTC(),
 	}
-	if _, err := store.NewPG(pool).CreateApproval(ctx, ap); err != nil {
+	if _, err := store.NewPG(pool).CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, ap.RunID), ap); err != nil {
 		t.Fatalf("create approval: %v", err)
 	}
 

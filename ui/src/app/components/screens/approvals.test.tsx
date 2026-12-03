@@ -33,6 +33,8 @@ vi.mock("sonner", () => ({
 let mockPendingKind: ApprovalRequest["kind"] = "credential";
 let mockPendingEmpty = false;
 let mockCancelledRow = false;
+// The reason the cancelled archive row recorded (internal/api terminalCancelReason); absent reads as unknown.
+let mockCancelReason: string | undefined;
 let mockExpiredPushRow = false;
 // F5-F4: every listApprovals call rejects while true — simulates a transient
 // fetchAll() failure (Promise.all over the 5 states) without having to race
@@ -99,6 +101,7 @@ vi.mock("../../lib/api/approvals", () => {
               requested_at: new Date().toISOString(),
               decided_at: new Date().toISOString(),
               decided_by: "system",
+              reason: mockCancelReason,
             } satisfies ApprovalRequest,
           ]);
         }
@@ -151,6 +154,7 @@ vi.mock("../../lib/api/permissions", () => ({
 // since B4 the card above reads its STATE off that same fetch, so the tests
 // drive it from here.
 let mockRunState = "RUNNING";
+let mockRunWorkspaceIds: string[] | undefined;
 vi.mock("../../lib/api/runs", () => ({
   runs: {
     getRun: () =>
@@ -161,6 +165,7 @@ vi.mock("../../lib/api/runs", () => ({
         task: "Fix flaky auth tests",
         confinement_class: "CC2",
         state: mockRunState,
+        workspace_ids: mockRunWorkspaceIds,
       }),
   },
 }));
@@ -172,12 +177,15 @@ import { DENIED } from "../../lib/permissions-copy";
 import { HttpError } from "../../lib/api/core";
 import { STATES } from "../wardyn/states";
 import { APPROVAL, OPERATOR_ONLY_REASON, SECURITY_ONLY_REASON } from "../wardyn/copy";
+import { APPROVAL_SCOPE_LABEL } from "../wardyn/copy/approvals";
 
 // Every describe below assumes a LIVE run unless it says otherwise (B4 gates
 // the decision pair on the run's state), and no archived CANCELLED row.
 beforeEach(() => {
   mockRunState = "RUNNING";
+  mockRunWorkspaceIds = undefined;
   mockCancelledRow = false;
+  mockCancelReason = undefined;
   mockExpiredPushRow = false;
   mockFailAllLists = false;
   mockListError = null;
@@ -352,6 +360,29 @@ describe("ApprovalsScreen — role-aware decide buttons", () => {
     expect(screen.queryByText(/requires the admin role/i)).not.toBeInTheDocument();
   });
 
+  // Always needs the run's recorded workspace (approvals.go answers 400 otherwise), and this list has no run in hand:
+  // the dialog reads the run when it opens.
+  it.each([
+    ["a run with no workspace", undefined, true],
+    ["a run with a workspace", ["ws-1"], false],
+  ])("security admin, egress_domain kind: Always for %s follows its recorded workspace", async (_name, workspaceIds, disabled) => {
+    mockPendingKind = "egress_domain";
+    mockRunWorkspaceIds = workspaceIds;
+    render(
+      <OperatorProvider operator={false} securityOperator={true}>
+        <MemoryRouter>
+          <ApprovalsScreen />
+        </MemoryRouter>
+      </OperatorProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /^approve$/i }));
+    const dialog = await screen.findByRole("dialog");
+    const always = within(dialog).getByRole("radio", { name: new RegExp(`^${APPROVAL_SCOPE_LABEL.always}`) });
+    // Off until the run answers, and still off when it has no workspace; on only once it names one.
+    if (disabled) expect(always).toBeDisabled();
+    await waitFor(() => (disabled ? expect(always).toBeDisabled() : expect(always).toBeEnabled()));
+  });
+
   // The decide-gate chip's fallback text must not be hardcoded to
   // OPERATOR_ONLY_REASON: the predicate feeding it (kindDecidable =
   // canDecideApproval(useSecurityOperator(), kind)) is security-tier, not
@@ -497,6 +528,16 @@ describe("ApprovalsScreen — egress host not granted (member)", () => {
     expect(screen.getByRole("button", { name: /^deny$/i })).not.toBeDisabled();
     expect(await screen.findByTestId("approval-walls-block")).toHaveTextContent("api.example.com");
     expect(screen.queryByText(DENIED.APPROVE_CHIP)).not.toBeInTheDocument();
+  });
+
+  it("a runner_walls_host refusal says the runner's walls block the host, never the run owner's", async () => {
+    approveMock.mockRejectedValueOnce(new HttpError(403, "The walls of the runner this run is on block api.example.com, so no approval can admit it.", "runner_walls_host"));
+    renderMember();
+    await approveInDialog();
+    expect(screen.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    const note = await screen.findByTestId("approval-walls-block");
+    expect(note).toHaveTextContent("This runner's walls block api.example.com.");
+    expect(note).not.toHaveTextContent(/Your walls|for this run\./);
   });
 
   // A 403 with another reason (the Always scope is admin-only) must not read as the host being withheld.
@@ -754,16 +795,26 @@ describe("ApprovalsScreen — the run has ended", () => {
     expect(screen.queryByText(STATES.ERROR_DEFAULT)).toBeNull();
   });
 
-  it("a CANCELLED row in the Decided tab says nothing was approved and nothing denied", async () => {
+  it.each([
+    ["run_lost", APPROVAL.CANCELLED_LOST, "ended"],
+    ["run_ended", APPROVAL.CANCELLED_BODY, "lost contact"],
+    ["run_killed", APPROVAL.CANCELLED_BODY, "lost contact"],
+    [undefined, APPROVAL.CANCELLED_UNKNOWN, "ended"],
+    ["something_new", APPROVAL.CANCELLED_UNKNOWN, "ended"],
+  ])("a CANCELLED row recorded as %s says nothing was approved or denied, in its own words", async (reason, sentence, notSaid) => {
     mockCancelledRow = true;
+    mockCancelReason = reason;
     render(
       <MemoryRouter initialEntries={["/approvals?tab=decided"]}>
         <ApprovalsScreen />
       </MemoryRouter>,
     );
-    expect(await screen.findByText(APPROVAL.CANCELLED_BODY)).toBeInTheDocument();
+    const line = await screen.findByText(sentence);
+    expect(line).toHaveTextContent("Nothing was approved and nothing was denied.");
+    expect(line.textContent).not.toContain(notSaid === "ended" ? "run ended" : notSaid);
     expect(screen.getByText("by system", { exact: false })).toBeInTheDocument();
   });
+
 });
 
 // P0.3 (R3-F001/F108/F145).

@@ -7,12 +7,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"net"
+	"net/http"
 	"net/netip"
-	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adorunpat"
@@ -32,6 +30,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/subjectkey"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/storehealth"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/workspacescan"
@@ -47,6 +46,8 @@ type Config struct {
 	// SweepHealth records each sweep's ticks in the shared sweep_ticks record and reads them
 	// back for the gauges and the substrate_health setup row. Nil records and reports nothing.
 	SweepHealth *sweephealth.Tracker
+	// StoreHealth is how long the store has been healthy, for the lapse sweep's outage rule (rule M); nil turns that rule off.
+	StoreHealth *storehealth.Tracker
 	// Store is the abstract persistence seam (run/policy/grant/approval/audit CRUD + reads),
 	// used instead of *pgxpool.Pool so a future pure-Go backend can be swapped in. Defaults
 	// to a store.NewPG(Pool) adapter when wired from wardynd.
@@ -106,13 +107,17 @@ type Config struct {
 	SubjectKeys *subjectkey.Manager
 	// AuditSinkDrops, when set, reports per-sink audit-delivery drop counts for the wardyn_audit_sink_drops_total metric
 	// (cmd/wardynd wires it to the audit Fanout's DropsByName). Nil omits the metric: no SIEM sinks configured, nothing to report.
-	AuditSinkDrops       func() map[string]int64
+	AuditSinkDrops func() map[string]int64
+	// AuditSinkRedaction maps each configured audit sink to the digest of its export redaction rules, "none" with
+	// no rules, for wardyn_audit_sink_redaction_config (cmd/wardynd fills it from WARDYN_AUDIT_SINKS). Nil with no sinks.
+	AuditSinkRedaction   map[string]string
 	ForgetRunCorrelation func(runIDs []uuid.UUID) // cmd/wardynd: the audit Fanout's ForgetRuns; person erasure calls it after clearing the ids. Nil with no sinks.
 	// AuditDelivery, when set, reports each acknowledged-delivery destination's checkpoint and the head it
 	// lags behind for the wardyn_audit_delivery_* metrics (cmd/wardynd wires it to the store only when the
 	// webhook sink is configured with delivery "acknowledged"). Nil omits the series.
 	AuditDelivery func(ctx context.Context) ([]store.AuditDeliveryStatus, error)
 	OTLPPushConfig
+	OTLPTraceRelay OTLPTraceRelay // a traced run's own spans to the collector; nil unless sandbox_traces
 	// Runner launches sandboxes. Nil => headless API-only mode.
 	Runner runner.Runner
 	// RunnerOrgURL is the public organisation URL bound into runner identities.
@@ -130,13 +135,19 @@ type Config struct {
 	// RunnerHub supplies durable runner admission and lifecycle callbacks.
 	// The server always supplies OrgURL and Lookup from its own configuration.
 	RunnerHub remote.HubConfig
-	// RunnerOnline reports whether a claimed runner holds a live authenticated session with this
-	// process. Nil defaults to Server.RunnerOnline, the runner hub's own view.
-	//
-	// ponytail: process-local. Under WARDYN_HA a replica that does not hold a runner's session
-	// answers offline for a runner attached to another; the upgrade is a shared presence read.
+	// RunnerPeer, under high availability, is this replica's peer address, the peer key and the internal CA, for
+	// reaching a registered runner whose session another replica holds (WARDYN_PEER_URL). Nil serves only the
+	// runners whose sessions this replica holds.
+	RunnerPeer *remote.PeerConfig
+	// RunnerOutputSinkCheck is the period of a runner output sink's lease and stall check under high
+	// availability (remote.Options.OutputSinkCheck). Zero is the package's 10 s; tests shorten it.
+	RunnerOutputSinkCheck time.Duration
+	// RunnerOnline reports whether a claimed runner is online. Nil defaults to Server.RunnerOnline: a live
+	// session admitted to READY on this replica's hub or, under high availability, on the replica the
+	// holder view names. Work only the session's holder does reads runnerHeldHere, this replica's hub
+	// alone, and never this hook.
 	RunnerOnline func(id uuid.UUID) bool
-	// AttachLocal (WARDYN_ATTACH_LOCAL=on, off by default) allows a person's CLI on their own runner's
+	// AttachLocal (WARDYN_ATTACH_LOCAL, on by default) allows a person's CLI on their own runner's
 	// computer to attach to their run there (transport=local, attach_local.go), and tells such runners
 	// so in AUTH_OK. Off, a transport=local attach answers 409 attach_local_unavailable (flag_off).
 	AttachLocal bool
@@ -187,26 +198,36 @@ type Config struct {
 	TrustDomain string
 	// DefaultPolicy is applied to runs created without an explicit policy_id.
 	DefaultPolicy types.RunPolicySpec
-	// TrustedCAPEM is WARDYN_TRUSTED_CA_FILE's content (cmd/wardynd's
-	// loadTrustedCA), read once at boot: a PEM bundle of additional roots a
-	// corporate TLS-inspecting middlebox signs with. "" (the default) means the
-	// knob is unset. Forwarded verbatim to two other trust boundaries dispatch
-	// composes per run — the proxy sidecar (runner.ProxyConfig.TrustedCAPEM,
-	// which rides WARDYN_PROXY_CONFIG_JSON) and the sandbox's own CA trust
-	// (runner.InstallSandboxTrustedCA, appended to WARDYN_MITM_CA_PEM) — wardynd's OWN
-	// outbound TLS trusts it separately, via installTrustedCA mutating
-	// http.DefaultTransport at boot. Control-plane-authored only: never a
-	// SiteConfig field, never agent-reachable.
+	// EgressReasonPatterns mirrors WARDYN_EGRESS_REASON_PATTERNS: the deployment's hosts, beside the built-in
+	// list, whose governance allowlist entries need a written reason (internal/egressreason).
+	EgressReasonPatterns []string
+	// TrustedCAPEM is WARDYN_TRUSTED_CA_FILE's content (cmd/wardynd's loadTrustedCA), read once at boot: a PEM
+	// bundle of additional roots a corporate TLS-inspecting middlebox signs with. "" (the default) means the knob is
+	// unset. Forwarded verbatim to two other trust boundaries dispatch composes per run: the proxy sidecar
+	// (runner.ProxyConfig.TrustedCAPEM, which rides WARDYN_PROXY_CONFIG_JSON) and the sandbox's own CA trust
+	// (runner.InstallSandboxTrustedCA, appended to WARDYN_MITM_CA_PEM). wardynd's OWN outbound TLS trusts it
+	// separately, via installTrustedCA mutating http.DefaultTransport at boot. Control-plane-authored only, never agent-reachable.
 	TrustedCAPEM string
+	// ServiceGrantTransport carries a provider service grant's token request only; nil is the daemon transport.
+	ServiceGrantTransport http.RoundTripper
+	// ListSourceFetch, when set, reads a list source's file in place of the guarded fetch and the GitHub read: a
+	// test's stand-in for the network. nil (every deployment) is the guarded path.
+	ListSourceFetch func(ctx context.Context, kind, url, repo, ref, path string) ([]byte, error)
 	// EgressPortRule is WARDYN_EGRESS_PORT_RULE for container runs: "" (off, the default), "dry_run" or "on"
 	// (80/443 plus host:port entries); off leaves a bare allowlist host open on every port. Desktop VM runs always have it on.
 	EgressPortRule     string
 	ModelUsageOff      bool // WARDYN_MODEL_USAGE=off: store no model usage record, whatever a proxy sends; on by default
+	RunUsageOff        bool // WARDYN_RUN_USAGE=off: take no usage readings; the observe sweep still runs (run_usage.go); on by default
+	TraceSpans         bool // the otlp sink exports spans (traces: true); features.run_tracing needs it
+	SandboxTraces      bool // the otlp sink relays a traced run's own spans (sandbox_traces: true)
 	StartAfterReadback bool // WARDYN_START_AFTER_READBACK=on: a run goes RUNNING only once its proxy confirms its policy (run_start_after_readback.go)
 	// DesktopSignins is WARDYN_DESKTOP_SIGNINS=on: a run whose policy declares the desktop gets the
 	// person's sign-in store and the proxy's sign-in lane, and its owner may sign in to websites there
 	// (run_desktop_signin.go). Off by default.
 	DesktopSignins bool
+	// BrowserPolicy is the Chromium managed policy WARDYN_BROWSER_LOCKDOWN=on delivers into every run
+	// (run_browser_lockdown.go); nil when the lockdown is off.
+	BrowserPolicy []byte
 	// RunnerTarget records which target a run is dispatched to ("docker"|"k8s"),
 	// or "none" for a headless control plane (-runner none: runs stay PENDING).
 	// Defaults to "docker".
@@ -220,6 +241,9 @@ type Config struct {
 	// handed to every proxy as the only root it trusts for ControlPlaneURL.
 	// Empty only when ControlPlaneURL is loopback http (a local install).
 	ControlPlaneCAPEM string
+	// InternalMTLS is WARDYN_INTERNAL_MTLS: internalAuth also requires each unrelayed proxy's run
+	// certificate (internal_peer.go). nil (the default) checks the bearer alone.
+	InternalMTLS *InternalMTLS
 	// ProxyURL, when set, overrides the WARDYN_PROXY_URL injected into sandbox
 	// env. Defaults to "http://wardyn-proxy:3128" (the per-run proxy sidecar
 	// hostname set by the docker driver). Non-secret: it is a network address,
@@ -234,6 +258,12 @@ type Config struct {
 	// so a valid session cookie OR the admin bearer token authenticates a caller.
 	// The admin token still works for the CLI when OIDC is configured.
 	OIDC *oidc.Authenticator
+	// PortalIssuers verifies the subject tokens of issuer portals (internal/auth/oidc/portal_issuer.go). nil
+	// answers every issuer-portal exchange 503: the verifier set was not built.
+	PortalIssuers PortalVerifier
+	// PortalRefreshFailures counts failed portal issuer refreshes for /metrics. cmd/wardynd passes its Record
+	// method to PortalIssuersOptions.OnRefreshFailure. nil renders nothing.
+	PortalRefreshFailures *PortalRefreshFailures
 	// Directory, when set, backs GET /access/directory/search — the
 	// console's autocomplete over the identity provider for every "who" field (a
 	// governance assignment's subject, the People-step mapping value), so an
@@ -256,6 +286,11 @@ type Config struct {
 	// is unconfigured, and the revoke-sessions route only mounts when it is
 	// set (see routes.go).
 	SessionRevocations oidc.SessionRevocations
+	// PortalRevocations is the same durable cutoff store for issuer portals alone, wired by cmd/wardynd
+	// whenever PortalIssuers is, with or without console sign-in. A portal exchange and a portal grant are
+	// checked on SessionRevocations when it is set, else on this; with neither, every portal exchange is
+	// refused, since a subject token issued before the person's suspension could not be told apart.
+	PortalRevocations oidc.SessionRevocations
 	// OperatorEmails is WARDYN_OIDC_OPERATOR_EMAILS, the legacy admin allowlist.
 	// internal/api no longer reads this field directly: requireOperator/isOperator
 	// (http.go) gate on the session's derived Role instead. The list still
@@ -368,7 +403,7 @@ type Config struct {
 	// downgrade. See runs_dispatch_sso_inject.go for the default and docs/ENV.md
 	// for the operator-facing contract.
 	AWSSSOProxyInject bool
-	// AWSSigV4AtProxy is WARDYN_AWS_SIGV4_AT_PROXY (ResolveAWSSigV4AtProxy, default off): when
+	// AWSSigV4AtProxy is WARDYN_AWS_SIGV4_AT_PROXY (ResolveAWSSigV4AtProxy, default on since 0.11.0): when
 	// true, an AWS sign-in lane whose hosts the proxy can all re-sign dispatches a placeholder
 	// key pair and the proxy re-signs its requests with role credentials the sandbox never
 	// holds (runs_dispatch_aws_sigv4.go). Read at dispatch; a running sandbox keeps its lane.
@@ -584,19 +619,28 @@ type Config struct {
 	// MultiAgentTasks (WARDYN_MULTI_AGENT_TASKS, off by default in 0.10.0): a background task
 	// may run several agents, each on its tools[].task. Off, that is refused multi_agent_tasks_off.
 	MultiAgentTasks bool
-	// ScrubProxyResponses (WARDYN_PROXY_RESPONSE_SCRUB) stamps proxy.Config.ScrubResponses on every new dispatch.
+	// ScrubProxyResponses (WARDYN_PROXY_RESPONSE_SCRUB) stamps proxy.Config.ScrubResponses on every new dispatch but one on a runner too
+	// old for it whose run holds no credential the organisation knows of (scrubResponsesFor); a revive applies the same rule and never clears it (raiseRevivedScrub).
 	ScrubProxyResponses bool
+	// SandboxJavaTrust (WARDYN_SANDBOX_JAVA_TRUST, on by default) lets a run's sandbox build and use a Java trust store
+	// (runner.SetSandboxJavaTrust).
+	SandboxJavaTrust bool
 	// CanonicalPushRepos (WARDYN_PUSH_HOLD_CANONICAL_REPOS; off by default in
 	// 0.10.0) stamps proxy.Config.CanonicalPushRepos on every new dispatch.
 	CanonicalPushRepos bool
+	// PushHoldRemovals (WARDYN_PUSH_HOLD_REMOVALS; on by default since 0.11.0)
+	// stamps proxy.Config.PushHoldRemovals on each new dispatch with review paths, in
+	// its policy or a push rule set (pushHoldRemovalsFor), and on a revive of a run
+	// stored without it that has review paths.
+	PushHoldRemovals bool
 	// EnvSecretPlaceholders / FileSecretPlaceholders (WARDYN_ENV_SECRET_PLACEHOLDERS,
-	// WARDYN_FILE_SECRET_PLACEHOLDERS; off by default in 0.10.0): an env_secret
+	// WARDYN_FILE_SECRET_PLACEHOLDERS; on by default since 0.11.0): an env_secret
 	// or file_secret grant whose scope names a host gets a placeholder in the
 	// sandbox, which the run's proxy fills on requests to that host
 	// (runs_dispatch_placeholders.go). Off = the value in the sandbox, as before.
 	EnvSecretPlaceholders  bool
 	FileSecretPlaceholders bool
-	// RunnerSecretPlaceholders (WARDYN_RUNNER_SECRET_PLACEHOLDERS; off by default in 0.10.0): a
+	// RunnerSecretPlaceholders (WARDYN_RUNNER_SECRET_PLACEHOLDERS; on by default since 0.11.0): a
 	// local run's runner_resident env_secret or file_secret grant keeps its value at the organisation;
 	// the runner gets a placeholder and a via_org route, filled by its egress (placeResidentSecrets).
 	RunnerSecretPlaceholders bool
@@ -674,9 +718,11 @@ type Config struct {
 	// operator's value at boot.
 	SSHMaxSessionsPerRun int
 	SSHChannels          map[string]bool // WARDYN_SSH_CHANNELS: the kinds served; nil = all (sshChannelOn)
-	// SSHMaxConnections (WARDYN_SSH_MAX_CONNECTIONS) bounds established gateway connections, SSHMaxHandshakesPerSource (WARDYN_SSH_MAX_HANDSHAKES_PER_SOURCE)
-	// one address's handshakes and SSHMaxConnectionsPerPrincipal (WARDYN_SSH_MAX_CONNECTIONS_PER_PRINCIPAL) one person's connections; 0 is the default.
-	SSHMaxConnections, SSHMaxHandshakesPerSource, SSHMaxConnectionsPerPrincipal int
+	SSHTickets           bool            // WARDYN_SSH_TICKETS: GET /runs/{id}/ssh and the ssh-* ticket purposes (sshgateway_ticket.go); off by default
+	// SSHMaxConnections (WARDYN_SSH_MAX_CONNECTIONS) bounds established gateway connections, SSHMaxHandshakes
+	// (WARDYN_SSH_MAX_HANDSHAKES) the handshakes in progress, SSHMaxHandshakesPerSource (WARDYN_SSH_MAX_HANDSHAKES_PER_SOURCE)
+	// one address's share of them and SSHMaxConnectionsPerPrincipal (WARDYN_SSH_MAX_CONNECTIONS_PER_PRINCIPAL) one person's connections; 0 is the default.
+	SSHMaxConnections, SSHMaxHandshakes, SSHMaxHandshakesPerSource, SSHMaxConnectionsPerPrincipal int
 	// SyncDeny is WARDYN_SYNC_DENY: the organisation's ignore patterns, served
 	// on GET /runs/{id} as sync.deny for `wardyn sync` to apply above every
 	// ignore file in the synced tree. Empty adds none.
@@ -693,6 +739,11 @@ type Config struct {
 	// asks for no TTL gets this one; a mint that asks for more is clamped to it.
 	// It never touches a token already minted.
 	APITokenMaxTTL time.Duration
+	// ServiceTokenMaxTTL is WARDYN_SERVICE_TOKEN_MAX_TTL: when above zero, the longest lifetime a token
+	// minted at a service identity's door may have, of either kind, in place of APITokenMaxTTL; it may be
+	// above APITokenMaxTTL and is held to the 90-day maximum (boot refuses more). Zero, the default, leaves
+	// those tokens under APITokenMaxTTL. Exchanged and personal tokens never read it.
+	ServiceTokenMaxTTL time.Duration
 	// CLISignIn is CLI sign-in (wardyn login, cli_sign_in.go); the zero value is off.
 	CLISignIn CLISignInConfig
 	// RoleStampTTL is WARDYN_ROLE_STAMP_TTL: the oldest an API token's role and
@@ -704,6 +755,10 @@ type Config struct {
 	// second human (WARDYN_GOVERNANCE_SECOND_HUMAN) waits before it expires. Zero means the 72h
 	// default.
 	GovernanceChangeTTL time.Duration
+	// GovernanceMinApprovals is WARDYN_GOVERNANCE_MIN_APPROVALS: the fewest distinct people who must approve
+	// a held governance change (1 to 9). Zero, the default, is unset: a change needs one approval, as
+	// before. It is independent of WARDYN_GOVERNANCE_SECOND_HUMAN.
+	GovernanceMinApprovals int
 	// UIListenAddr is WARDYN_UI_SANDBOX_LISTEN: the address the UI-sandbox
 	// gateway binds (e.g. ":8081"). Empty = off = no listener, no new surface,
 	// mirroring SSHListenAddr. It MUST NOT equal the console's -listen: relayed
@@ -756,6 +811,9 @@ type Config struct {
 	// boundary as TrustedCAPEM above — never a SiteConfig field,
 	// never agent-reachable.
 	DemoVideoBaseURL string
+	// HealthzProbeTTL is how long /healthz reuses its runner, NetworkPolicy and sensor reads (healthz_cache.go).
+	// Zero (the default, and every test's) reads them on every request; cmd/wardynd sets two seconds.
+	HealthzProbeTTL time.Duration
 	// CLIArtifactBase is WARDYN_CLI_ARTIFACT_BASE, validated at boot by
 	// ValidateCLIArtifactBase: an internal mirror that holds the release's
 	// assets under <base>/v<version>/. /healthz publishes it as
@@ -768,233 +826,4 @@ type Config struct {
 	// /healthz publishes it as org_ca_fingerprints; nil (the default)
 	// publishes nothing.
 	OrgCAFingerprints []string
-}
-
-// Server is the control-plane HTTP server. It is safe for concurrent use.
-type Server struct {
-	runnerStreams   runnerStreamState
-	gatewayIdentity gatewayIdentityState
-	cfg             Config
-	router          chi.Router
-	// metrics holds the /metrics scrape counters (see metrics.go). Zero value is ready to use.
-	metrics metrics
-	// recordingChainWalk lets one recording range check (recording_chain.go) walk the audit log at a time on this replica:
-	// the walk hashes the org's whole log over the run's lifetime, so a second check is refused, not queued. Zero value is ready to use.
-	recordingChainWalk sync.Mutex
-	profileSynth       atomic.Int32 // profile syntheses running on this replica (profile.go); each holds a run's audit trail in memory
-	// sshUnbound is set by MarkSSHGatewayUnbound when the SSH gateway could not bind at boot; /healthz then omits ssh.
-	sshUnbound atomic.Bool
-	// viaOrg is the organisation's via_org egress state (via_org_streams.go); fleet is the 15-second capacity snapshot behind the /metrics capacity gauges (metrics_fleet.go).
-	viaOrg viaOrgState
-	fleet  fleetSnapshot
-	// revokedEndRetry and exitRetry space out the queue and exit sweep retries (runner_revoke.go, runner_exits.go); eventRefusals bounds each runner's workload events on this replica and keeps, until it ends, each refusal window the store reported full, so rate_limited refusals skip the store (runner_event_refuse.go).
-	revokedEndRetry revokedEndRetry
-	exitRetry       runnerExitRetry
-	eventRefusals   runnerEventRefusals
-	// inventoryHoldAudit spaces one runner's runner.inventory.hold rows (runner_state.go); privIPRefusals caches the private_ip_refusals row's audit read (setup_private_ip_refusals.go).
-	inventoryHoldAudit inventoryHoldAudit
-	privIPRefusals     privateIPRefusalCache
-	// capRowsScanned counts capability-grant rows compared inside capBatch (see capabilities.go). It is
-	// INSTRUMENTATION, read by nothing on any request path: the per-request cost of the capability seam is
-	// chosen partly by the member's own request body (spec.AllowedDomains), so "how much work did one request
-	// buy" is a claim that has to be assertable rather than asserted — capability_batch_test.go's growth law
-	// reads it. One atomic add per row already being compared. Zero value is ready to use.
-	capRowsScanned atomic.Int64
-	// siteConfigSeed is the boot-time WARDYN_SITE_CONFIG_SEED_FILE (nil when
-	// unset), kept for the /setup/status row (site_config_seed.go).
-	siteConfigSeed *SiteConfigSeed
-	// locks is the in-process fallback for the cross-replica locks (locks.go).
-	// The audit chain verify sweep, the site-config and capability-enforcement
-	// writers, the per-run operation lock and the two refresh single-flights
-	// all take theirs there. Zero value is ready to use.
-	locks lockState
-	// lastTouch debounces the decision-ingest TouchRun UPDATEs per run (see
-	// shouldTouch in internal.go). Zero value is ready to use.
-	lastTouchMu sync.Mutex
-	lastTouch   map[uuid.UUID]time.Time
-	// keepaliveEvery overrides attachKeepaliveInterval for THIS server only. It
-	// exists so a test can watch the keepalive tick without waiting 30 real
-	// seconds; nothing sets it in production and the zero value means "use the
-	// constant" (attachKeepaliveEvery). Per-server rather than a package var so
-	// two tests running side by side cannot race on it.
-	keepaliveEvery time.Duration
-	// pingEvery overrides attachPingInterval for THIS server only (the liveness
-	// probe on an otherwise-idle attach socket) — same reason and same
-	// per-server shape as keepaliveEvery above: a test drives a dead-peer holder
-	// on a millisecond clock instead of the real 30s budget.
-	pingEvery     time.Duration
-	authorityTest attachAuthorityTimings // per-server test overrides, the same shape as pingEvery
-	// localAttachSubs (localAttachSubFor) and localCovered (promotionCovered) replace a local attach's substrate and corpus proof; queueRace runs at each queueRace* point (queueRaceAt). Tests only.
-	localAttachSubs func(id uuid.UUID) localAttachSub
-	localCovered    func(runID uuid.UUID) bool
-	queueRace       func(point string)
-	macWindowHost   // this replica's open attended windows and the tests' seams for them (run_mac_window.go)
-	// pauseLimit overrides attachWriteTimeout as the bound on an unresumed output pause for THIS server only (tests).
-	pauseLimit time.Duration
-	// attachPrepare overrides attachPrepareTimeout for THIS server only (tests):
-	// the bound on one Runner.Attach.
-	attachPrepare time.Duration
-	// maskBeat overrides maskCheckEvery for THIS server only (tests): how often
-	// an in-flight consumer re-reads its run's fence.
-	maskBeat time.Duration
-	// runOutputDrainWaitOverride and runOutputRetryBaseOverride shrink the
-	// output finaliser's drain barrier and retry backoff for a test; zero uses
-	// runOutputDrainWait and runOutputRetryBase (run_output_final.go).
-	runOutputDrainWaitOverride, runOutputRetryBaseOverride time.Duration
-	// runOutputRecoverWaitOverride shrinks runOutputRecoverWait for a test.
-	runOutputRecoverWaitOverride time.Duration
-	// paneSnapshotTimeoutOverride shrinks the pane snapshot's bound for a test;
-	// zero uses paneSnapshotTimeout (run_output_snapshot.go).
-	paneSnapshotTimeoutOverride time.Duration
-	// refRuleset caches the ONE outbound GitHub call the setup checklist makes,
-	// so polling /setup/status (which the wizard does) cannot turn into a
-	// per-poll API call or a rate-limit. Zero value is ready to use.
-	// substrateProbe is this replica's cached probe of the runner's substrate,
-	// read by /metrics and /setup/status (substrate_health.go).
-	substrateProbe substrateProbeCache
-	refRulesetMu   sync.Mutex
-	refRulesetAt   time.Time
-	refRulesetRow  SetupCheck
-	refRulesetShow bool
-	// sshSessions counts concurrent SSH "session" channels (shell/exec/
-	// subsystem) per run, enforcing Config.SSHMaxSessionsPerRun (sshgateway.go);
-	// sshSyncSessions is the separate wardyn-sync count. Zero
-	// value is ready to use. Process-local like lastTouch above — the same
-	// single-replica topology every in-memory bound in this codebase already
-	// assumes (see secretmask.Registry's residual in THREAT-MODEL.md).
-	sshSessionsMu   sync.Mutex
-	sshSessions     map[uuid.UUID]int
-	sshSyncSessions map[uuid.UUID]int
-	// sshSyncOpen is the directory and open time of each live wardyn-sync
-	// channel, for GET /runs/{id}'s sync.open. Guarded by sshSessionsMu.
-	sshSyncOpen map[uuid.UUID][]*runSyncOpen
-	// builds tracks per-workspace image builds (the wizard's Build step). Zero value is ready to use.
-	builds buildTracker
-	// attachHolders tracks who currently holds each run's SHARED tmux PTY, so a
-	// second client can be admitted read-only instead of silently competing for
-	// the same terminal (see attach_holder.go). Process-local like sshSessions
-	// and lastTouch above, and correct for the same reason: replicas>1 is
-	// refused by construction (deployment.yaml). Zero value is ready to use.
-	attachHolders attachHolderRegistry
-	// creates lets a kill cancel a STARTING run's CreateSandbox, and runBuilds its image build (runs_create_cancel.go).
-	creates, runBuilds inflightCreates
-	// queue is the pool queue's in-process state: kick coalescing and the gauge snapshot (metrics_queue.go).
-	queue runQueueState
-	// replica is this server's identity when no LiveBus names one (replicaName).
-	replica         string
-	replicaOnce     sync.Once
-	leaseKeeperOnce sync.Once       // starts attachLeaseKeeper (attach_lease.go)
-	runEvents       runEventHub     // each run's lifecycle event ring (run_events.go)
-	leaseDeferred   sync.Map        // see deferRenewedLease
-	execOutputs     execOutputTails // each non-interactive run's output tail (run_output.go)
-	uiGatewayState                  // the UI gateway's process state (server_uigateway.go)
-	doorRefusals    doorRefusals    // the decision door's once-per-run refusal row (internal_live_run.go)
-	// desktopRecs are the live desktop recordings and each run's pause (uigateway_record.go).
-	desktopRecs desktopRecordings
-	sensorBeat  sensorBeatState // the sensor heartbeat read's cache (healthz_sensor_beat.go)
-	// attachIgnoredSeen holds the sub+person pairs whose sub_known person.attach row this process already
-	// wrote (people.go attachIgnored); ponytail: per process, so a restart or another replica writes it
-	// once more. A durable mark on the person row would need a migration.
-	attachIgnoredSeen sync.Map
-	// authFailedLimiter rate-bounds the auth.fail audit emit (see
-	// adminAuth/auditAuthFailed in http.go) so a scanner cannot flood the
-	// append-only log. Zero value is ready to use.
-	authFailedLimiter authFailedLimiter
-	// sshKeyLimiters rate-bounds the ssh.authenticate refusal rows that name a registered key, per key.
-	sshKeyLimiters sshKeyLimiters
-	// authFailedStreak is the open run of identical consecutive auth.fail rows
-	// the coalescer is folding (see coalesceAuthFailed, http.go). Process-local
-	// like the bounds above. Zero value is ready to use.
-	authFailedStreakMu sync.Mutex
-	authFailedStreak   *authFailedStreak
-	// identityExpiredSeen is the per-run once-guard behind run.identity.expire
-	// (claimIdentityExpired, http.go): a run whose identity has expired keeps
-	// calling /internal/* and 401ing, so the row has to be emitted once per run
-	// rather than once per request, or the audit log floods.
-	// It is CLAIMED BEFORE the run read, so a repeat refusal costs no store read
-	// either, and bounded at 4096 entries exactly like lastTouch. In memory and
-	// process-local, like lastTouch/sshSessions above: a restart may re-emit once
-	// per run, which is the acceptable end of the trade.
-	identityExpiredMu   sync.Mutex
-	identityExpiredSeen map[uuid.UUID]bool
-	// dirLimiter rate-bounds GET /access/directory/search PER PRINCIPAL — it is
-	// hit once per keystroke, and each miss is an upstream Graph call
-	// (directory_search.go). Zero value is ready to use.
-	dirLimiter principalLimiter
-	// branchLimiter rate-bounds GET /workspaces/{id}/branches per person (workspace_branches.go): each
-	// call can use a forge credential. memberDriveLimiter bounds member drive changes (member_drives.go).
-	branchLimiter, memberDriveLimiter principalLimiter
-	// backchannelLimiter bounds the logout tokens that fail to verify on POST /auth/backchannel-logout, and
-	// frontchannelLimiter the requests that cut nothing on GET /auth/frontchannel-logout (signin_denied.go).
-	backchannelLimiter, frontchannelLimiter principalLimiter
-	// preflightLimiter rate-bounds POST /runs/preflight per person
-	// (preflight.go); nil when Config.PreflightRatePerMin is 0 (off).
-	preflightLimiter     *principalLimiter
-	policyPreviewLimiter *principalLimiter
-	deviceRouteState                 // the device routes' process state (server_devices.go)
-	supportState                     // the open support grants this replica knows, for the audit window (support_grant.go)
-	cliSignInState                   // CLI sign-in's rate limiters (cli_sign_in.go)
-	scimState                        // the SCIM routes' rate limiters (scim_auth.go)
-	runLeaseState                    // the run lease sweep's process state (run_lease_server.go)
-	runEndState                      // the end loops' process state (run_end_loops.go)
-	pause                pauseClocks // the pause sweep's process-local state (run_pause.go)
-	// activity is the CPU signal's last read, for the idle detection row (run_activity.go).
-	activity activitySignal
-	// ssoRefreshMu guards ssoRefreshSpent, which the control-plane AWS SSO
-	// refresher owns (awssso_refresh.go). The refresh is single-flight per owner
-	// through a cross-replica lock (locks.go) that encloses re-read -> expiry
-	// check -> CreateToken -> Put, so two dispatches of the same principal, on
-	// this or another replica, cannot both redeem one rotating refresh token
-	// (the second re-reads inside the lock and finds it already renewed).
-	// ssoRefreshSpent records the fingerprints of refresh tokens the OIDC
-	// endpoint has already told us are gone, keyed to the TOKEN rather than the
-	// credential, so a later capture is never pre-marked dead. Process-local
-	// like sshSessions and lastTouch above — but, unlike them, a CACHE rather
-	// than the source of truth: it is write-through and read-once-memoized
-	// against store.AWSSSOSpentTokenStore (Postgres), so a restart no longer
-	// re-grades an already-spent credential `live` (#149) — the first read of a
-	// spent fingerprint after a restart costs one best-effort row read, and
-	// every read after that (in THIS process) costs nothing. Only spent marks
-	// are memoized (#2138).
-	// ponytail: ssoRefreshSpent grows one small entry per spent token per daemon
-	// lifetime — bound it only if that ever stops being negligible.
-	ssoRefreshMu    sync.Mutex
-	ssoRefreshSpent map[string]bool
-	// ssoRefreshRefused is the non-spent counterpart (awssso_refused.go): the
-	// refresh tokens AWS last refused to renew with a re-auth code, to the code
-	// and description it answered, also under ssoRefreshMu. Used only by a store
-	// with no store.AWSSSORefusedTokenStore; with one, the marks are shared there.
-	// Bounded by awsSSORefusedMax.
-	ssoRefreshRefused map[string]string
-	// ssoRenew is the background renewer's per-credential schedule (awssso_renewer.go).
-	ssoRenew awsSSORenewSchedule
-	// adoEntraTokens reuses a minted Azure DevOps access token across the
-	// per-host grants of one run (injection_ado.go), so a sidecar's boot does
-	// not rotate one person's refresh token once per host.
-	adoEntraTokens adoEntraAccessCache
-	// adoSignInEnds counts each person's disconnects and erases, so a run
-	// token created while one ran revokes itself (ado_pat_console.go).
-	adoSignInEnds adoSignInEnds
-	// adoPATs replaces the sign-in configuration's own vssps client (ADOEntraConfig.patClient) for a
-	// `minted_pat` run's creates and revokes; set by tests only. adoRunPATs holds each run's current
-	// token in memory (ado_run_pat_cache.go).
-	adoPATs    adoPATClient
-	adoRunPATs adoRunPATCache
-	// bg tracks every goroutine spawned through goBackground — work detached
-	// from a request so the answering call does not wait for it
-	// (finishHarnessLoginLaunch, killTeardownTail's supersede caller).
-	// http.Server (cmd/wardynd/boot_serve.go) only waits for in-flight
-	// HANDLERS to return; these goroutines outlive their handler by design, so
-	// Shutdown alone would let a SIGTERM cut one off mid-teardown — a run left
-	// KILLED with its sandbox still up, its credentials unrevoked and no
-	// run.kill row. See WaitBackground, which cmd/wardynd calls after
-	// httpSrv.Shutdown so an orderly stop gives this work its own bounded
-	// window to finish. Zero value is ready to use.
-	bg sync.WaitGroup
-	// bgWaitBudget overrides backgroundShutdownBudget for THIS server only,
-	// same shape as keepaliveEvery/pingEvery above: a test proving WaitBackground
-	// actually gives up at its bound needs to do so in milliseconds, not the
-	// real ~35s budget. Zero (the default) means "use backgroundShutdownBudget".
-	// See background.go; signInCaptureKillGrace is ssotoken.go's (tests set 0).
-	bgWaitBudget, signInCaptureKillGrace time.Duration
 }

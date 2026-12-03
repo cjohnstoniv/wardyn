@@ -7,10 +7,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -25,9 +27,12 @@ import (
 type upgradeEstate struct {
 	Site types.SiteConfig
 	// ClaimedPersonal counts claimed self-hosted runners a person owns. An organisation's runners
-	// (0.9.3, owner_kind org) are left out of every entry and of the grant row: they did not exist
-	// before 0.9.3, so no earlier default reached them, and nobody but an admin registers one.
+	// (0.9.3, owner_kind org) are left out of the entries before 0.11.0 and of the grant row: they did
+	// not exist before 0.9.3, so no earlier default reached them, and nobody but an admin registers one.
 	ClaimedPersonal int
+	// ClaimedRunners counts claimed self-hosted runners of either owner kind, a person's or the
+	// organisation's: both take local placement, which is what the 0.11.0 runner placeholders reach.
+	ClaimedRunners int
 	// OrgRecording is the organisation's runner-pool default recording setting; "" is preferred.
 	OrgRecording types.RecordingRequirement
 	// RecordingStoreOn: the server keeps recordings (WARDYN_RECORDING_STORE is not off).
@@ -41,6 +46,29 @@ type upgradeEstate struct {
 	// deny for everyone names custom_component or `*`, and `feature` is not enforced unless an allow
 	// for everyone covers it.
 	CustomComponentOpen bool
+	// K8sRunService: the server's own Kubernetes executor gives each run a Service (WARDYN_K8S_RUN_SERVICE).
+	K8sRunService bool
+	// IdentityNarrowingEnforced: WARDYN_IDENTITY_NARROWING is enforce.
+	IdentityNarrowingEnforced bool
+	// CLISignIn: CLI sign-in is served (cliStore); CLISignInRequireCode is WARDYN_CLI_SIGN_IN_REQUIRE_CODE.
+	CLISignIn, CLISignInRequireCode       bool
+	PushHoldRemovals, ScrubProxyResponses bool
+	// JavaTrustOff: WARDYN_SANDBOX_JAVA_TRUST is false, so no sandbox builds a Java trust store.
+	JavaTrustOff                                                            bool
+	EnvSecretPlaceholders, FileSecretPlaceholders, RunnerSecretPlaceholders bool
+	GitPATBrokerOff, RefuseGitPATBrokerOff                                  bool
+	// BedrockSigV4Lane: an enabled bedrock_sso provider whose lane dispatch would re-sign at the proxy.
+	// AWSCLISigV4Lane: the same for an organisation component row that runs the AWS CLI. Both are
+	// judged by dispatch's own awsSigV4Lane, so a lane that keeps its old path counts for neither.
+	BedrockSigV4Lane, AWSCLISigV4Lane bool
+	// UIGatewayOn: the UI-sandbox gateway is configured (uiGatewayEnabled), so relayed UI requests carry X-Forwarded-Prefix.
+	UIGatewayOn bool
+	// ModelUsageOn: the server stores model usage (WARDYN_MODEL_USAGE is not off).
+	ModelUsageOn bool
+	// RunUsageOn: runs' CPU and memory are read from outside the sandbox (WARDYN_RUN_USAGE is not off).
+	RunUsageOn bool
+	// OTLPSpans: the otlp audit sink sends spans (traces: true).
+	OTLPSpans bool
 }
 
 // defaultChange is one registry entry.
@@ -122,6 +150,140 @@ var defaultChanges = []defaultChange{
 			return e.ClaimedPersonal > 0 && !e.RecordingStoreOn
 		},
 	},
+	{
+		Release: "0.11.0-rc.4", Name: "k8s_run_service",
+		Changed: "Each run on the server's Kubernetes cluster gets its own Service: its agent reaches its proxy through a ClusterIP Service and EndpointSlice, " +
+			"and each run takes one Service address and counts against a services quota. When the chart manages its two admission policies " +
+			"(k8s.admissionPolicies.create), it renders them, which needs Kubernetes 1.30 or later.",
+		Old: "Set k8s.runService.enabled=false (WARDYN_K8S_RUN_SERVICE=off).",
+		Applies: func(e upgradeEstate) bool {
+			return e.K8sRunService
+		},
+	},
+	{
+		Release: "0.11.0-rc.7", Name: "push_hold_removals",
+		Changed: "A push that removes a file matching require_review_paths is held. An unattended run's push is refused instead, " +
+			"unless its policy sets push_rules.hold_unattended to hold. Runs with review paths need runners at 0.10.4 or later.",
+		Old: "Set WARDYN_PUSH_HOLD_REMOVALS=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.PushHoldRemovals
+		},
+	},
+	{
+		Release: "0.11.0-rc.8", Name: "identity_narrowing_enforced",
+		Changed: "Identity narrowing is enforced: a unit or group decider needs the host's egress_host grant to approve an egress host request, " +
+			"and restrictions on every user type a sign-in matches apply. While a restriction names a user type other than a person's own, " +
+			"a stale or truncated group snapshot refuses their launch or revive (groups_snapshot_stale) until they sign in again or mint a new API token.",
+		Old: "Set WARDYN_IDENTITY_NARROWING=audit to record only; start with audit to read what enforce changes first.",
+		Applies: func(e upgradeEstate) bool {
+			return e.IdentityNarrowingEnforced
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "cli_sign_in_require_code",
+		Changed: "A CLI sign-in needs its code typed: the approve page no longer shows the code wardyn login prints, so the person types it there.",
+		Old:     "Set WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.CLISignIn && e.CLISignInRequireCode
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "secret_placeholders",
+		Changed: "An env_secret or file_secret grant whose scope names a host reaches the sandbox as a placeholder, which the proxy fills only in the " +
+			"Authorization header of a request to that host. A grant that misses a placeholder limit gets the value as before.",
+		Old: "Set WARDYN_ENV_SECRET_PLACEHOLDERS=false or WARDYN_FILE_SECRET_PLACEHOLDERS=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.EnvSecretPlaceholders || e.FileSecretPlaceholders
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "runner_secret_placeholders",
+		Changed: "A runner_resident env_secret or file_secret grant whose scope names a host reaches a self-hosted runner, a person's or the organisation's, " +
+			"as a placeholder, and its requests to that host leave from the organisation's network. A grant that misses a placeholder limit is delivered to the runner as before.",
+		Old: "Set WARDYN_RUNNER_SECRET_PLACEHOLDERS=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.RunnerSecretPlaceholders && e.ClaimedRunners > 0
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "proxy_response_scrub",
+		Changed: "The run's proxy hides the exact bytes of a credential it holds when an upstream response echoes them, as <secret-hidden>; " +
+			"a runner older than 0.10 is refused most new runs until it is upgraded.",
+		Old: "Set WARDYN_PROXY_RESPONSE_SCRUB=false, for new dispatches.",
+		Applies: func(e upgradeEstate) bool {
+			return e.ScrubProxyResponses
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "git_pat_broker_off_refused",
+		Changed: "While WARDYN_GIT_PAT_BROKER is off, an operator's run whose git_pat would sit in the sandbox is refused, as a member's run already was.",
+		Old:     "Set WARDYN_GIT_PAT_BROKER_OFF_REFUSED=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.GitPATBrokerOff && e.RefuseGitPATBrokerOff
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "aws_sigv4_at_proxy",
+		Changed: "Eligible Bedrock and AWS CLI lanes are re-signed at the proxy: a bedrock_sso lane or an AWS CLI component's lane gets a placeholder key pair " +
+			"when the proxy can sign for all its AWS hosts. Some requests, such as presigned URLs, are then refused, and such runs are refused on runners older than 0.10.",
+		Old: "Set WARDYN_AWS_SIGV4_AT_PROXY=off.",
+		Applies: func(e upgradeEstate) bool {
+			return e.BedrockSigV4Lane || e.AWSCLISigV4Lane
+		},
+	},
+	{
+		Release: "0.11.0-rc.11", Name: "provider_extra_headers_bound",
+		Changed: "A model provider's extra_headers are sent only on a call to its gateway's configured host, port and scheme (or an alias host of it); " +
+			"a direct call to another port or scheme of the gateway host no longer receives them. The /wardyn/llm/ route is unchanged.",
+		Old: "Call the gateway on its configured base_url port and scheme.",
+		Applies: func(e upgradeEstate) bool {
+			return hasProviderExtraHeaders(e.Site)
+		},
+	},
+	{
+		Release: "0.11.0-rc.11", Name: "ui_forwarded_prefix",
+		Changed: "Every request the UI-sandbox gateway relays to an app carries X-Forwarded-Prefix, the path the browser used up to the app's root " +
+			"(/r/<run-id>/<app>, behind WARDYN_BASE_PATH in path mode). An app that trusts its proxy's prefix header and was also started with that path as its base path now gets the prefix twice.",
+		Old: "No setting removes the header; an app that ignores it is unchanged, and an app that reads it should keep one source of its base path.",
+		Applies: func(e upgradeEstate) bool {
+			return e.UIGatewayOn
+		},
+	},
+	{
+		Release: "0.11.0-rc.11", Name: "model_usage_unknown_shape",
+		Changed: "A model call on the brokered route or through an Azure Foundry gate to a path Wardyn does not parse is now recorded " +
+			"as an uncounted call (unknown_shape) with its route template, so a run's uncounted calls can rise where they read 0, each such call " +
+			"stores one more usage row, and on a runner whose audit spool is full such a call can be refused for lack of room for that row.",
+		Old: "No setting restores only the old coverage. WARDYN_MODEL_USAGE=off stops recording these calls, and also stops every model " +
+			"token count, on the run page, the API and wardyn_model_tokens_total.",
+		Applies: func(e upgradeEstate) bool { return e.ModelUsageOn },
+	},
+	{
+		Release: "0.11.0-rc.11", Name: "run_usage",
+		Changed: "Runs record the CPU time and peak memory their sandbox used, read from outside it every 30 seconds " +
+			"and once at teardown (Docker stats, the Kubernetes metrics API, or the runner), and the run start histogram " +
+			"gains a confinement_class label.",
+		Old:     "Set WARDYN_RUN_USAGE=off to stop the readings; the label stays.",
+		Applies: func(e upgradeEstate) bool { return e.RunUsageOn },
+	},
+	{
+		Release: "0.11.0-rc.11", Name: "otlp_spans_sampled",
+		Changed: "The otlp audit sink marks the spans it builds from audit rows, and the log records carrying their ids, as sampled (W3C trace flag 01). " +
+			"Where a Collector tail_sampling configuration has an unconditional trace_flags policy, it now keeps every trace containing a Wardyn span, " +
+			"including a caller-correlated trace whose incoming traceparent was not sampled; before, no Wardyn span carried the flag.",
+		Old: "Replace or scope the unconditional trace_flags policy, for example to the services that should keep it, and sample Wardyn's traces with a " +
+			"string_attribute policy on the sink's service_name inside an and policy with a probabilistic one. A policy added beside an unconditional " +
+			"trace_flags policy does not reduce what it keeps.",
+		Applies: func(e upgradeEstate) bool { return e.OTLPSpans },
+	},
+	{
+		Release: "0.11.0-rc.11", Name: "sandbox_java_trust",
+		Changed: "Where a sandbox's image has a keytool, JAVA_TOOL_OPTIONS gains -Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12 " +
+			"(the JDK's default trust plus the run's CAs), and a JVM prints Picked up JAVA_TOOL_OPTIONS on stderr.",
+		Old: "Set WARDYN_SANDBOX_JAVA_TRUST=false. For one image or command, name your own trust store on the java command line, " +
+			"or as -Djavax.net.ssl.trustStore in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS.",
+		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -134,6 +296,16 @@ func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool 
 		}
 	}
 	return false
+}
+
+// hasProviderExtraHeaders reports whether some enabled provider in sc sets extra_headers (only a custom_endpoint can).
+func hasProviderExtraHeaders(sc types.SiteConfig) bool {
+	if sc.ModelProviders == nil {
+		return false
+	}
+	return slices.ContainsFunc(sc.ModelProviders.Providers, func(p types.ModelProvider) bool {
+		return !p.Disabled && len(p.ExtraHeaders) > 0
+	})
 }
 
 // changedDefaults returns the entries newer than previous whose Applies holds on e.
@@ -261,7 +433,24 @@ func parseRelease(v string) ([4]int, bool) {
 // upgradeEstate reads the configuration the registry and the self_host_runner_grant row ask about.
 // Any read that fails leaves both rows out (false): nothing is guessed.
 func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgradeEstate, bool) {
-	e := upgradeEstate{Site: site, RecordingStoreOn: s.cfg.RecordingStore != nil, RunMaxAge: s.cfg.RunMaxAge, AWSSSOProxyInject: s.cfg.AWSSSOProxyInject}
+	e := upgradeEstate{Site: site, RecordingStoreOn: s.cfg.RecordingStore != nil, RunMaxAge: s.cfg.RunMaxAge, AWSSSOProxyInject: s.cfg.AWSSSOProxyInject,
+		IdentityNarrowingEnforced: identityNarrowingEnforced(),
+		CLISignIn:                 s.cliStore() != nil, CLISignInRequireCode: s.cfg.CLISignIn.RequireCode,
+		PushHoldRemovals: s.cfg.PushHoldRemovals, ScrubProxyResponses: s.cfg.ScrubProxyResponses,
+		JavaTrustOff:          !s.cfg.SandboxJavaTrust,
+		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
+		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
+		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
+		UIGatewayOn:  s.uiGatewayEnabled(),
+		ModelUsageOn: !s.cfg.ModelUsageOff,
+		RunUsageOn:   s.usageOn(),
+		OTLPSpans:    s.cfg.TraceSpans,
+	}
+	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
+	// not a boolean; it is read here only where that driver is this server's executor.
+	if slices.Contains(s.configuredExecutors(), "k8s") {
+		e.K8sRunService = cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true)
+	}
 	fail := func(what string, err error) (upgradeEstate, bool) {
 		slog.WarnContext(ctx, "wardynd: setup status: "+what, slog.Any("err", err))
 		return upgradeEstate{}, false
@@ -272,7 +461,11 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 			return fail("list runners", err)
 		}
 		for _, r := range runners {
-			if r.State == types.RunnerClaimed && r.OwnerKind != types.RunnerOwnerOrg {
+			if r.State != types.RunnerClaimed {
+				continue
+			}
+			e.ClaimedRunners++
+			if r.OwnerKind != types.RunnerOwnerOrg {
 				e.ClaimedPersonal++
 			}
 		}
@@ -316,7 +509,42 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		}
 	}
 	e.CustomComponentOpen = !componentDenied && (!enf[capFeature] || componentAllowed)
+	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
+		return fail("list organisation components", err)
+	}
 	return e, true
+}
+
+// awsSigV4Lanes reports whether an enabled bedrock_sso provider, and an organisation AWS CLI row,
+// has a lane dispatch would re-sign at the proxy. Each is judged by dispatch's awsSigV4Lane on the
+// hosts dispatch would hand it. With no host it stops at the first shared switch that is off, else at
+// no_aws_host: only then are the lanes worth judging and the component rows worth reading.
+func (s *Server) awsSigV4Lanes(ctx context.Context, site types.SiteConfig) (bedrock, cli bool, err error) {
+	if _, why := s.awsSigV4Lane(nil); why.Code != awsSigV4WhyNoAWSHost {
+		return false, false, nil
+	}
+	signs := func(hosts []string) bool { _, why := s.awsSigV4Lane(hosts); return why.Code == "" }
+	if site.ModelProviders != nil {
+		bedrock = slices.ContainsFunc(site.ModelProviders.Providers, func(p types.ModelProvider) bool {
+			return p.Kind == types.ModelProviderBedrockSSO && !p.Disabled && signs(gatewaySignedHosts(providerBedrockHosts(p), bedrockSSOGatewayOf(p)))
+		})
+	}
+	cs, ok := s.cfg.Store.(store.ComponentStore)
+	if !ok {
+		return bedrock, false, nil
+	}
+	rows, err := cs.ListComponents(ctx, "")
+	if err != nil {
+		return false, false, err
+	}
+	// The row as a run would attach it: awsCLI keeps an organisation row that runs the AWS CLI, with
+	// the hosts dispatch re-signs on.
+	cli = slices.ContainsFunc(rows, func(c types.Component) bool {
+		snap := types.RunComponent{ComponentID: &c.ID, Owner: c.Owner, SelfDefined: c.Owner != "", Definition: c.Definition}
+		row := runComponents{attached: []attachedComponent{{snapshot: snap}}}.awsCLI()
+		return row != nil && signs(row.Hosts)
+	})
+	return bedrock, cli, nil
 }
 
 // upgradeChecks is the self_host_runner_grant and defaults_changed rows, in that order, for an operator.

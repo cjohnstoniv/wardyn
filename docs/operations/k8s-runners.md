@@ -32,6 +32,7 @@
 | Control-plane URL port | The port of the organisation's control-plane URL equals `relay.servicePort` (`443` by default). A run whose URL port differs is refused. |
 | Two people | Under four-eyes, the security operator who claims is a different human from the one who minted. |
 
+- `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict, `network_policy`, the worst across the runner's runs namespaces, and its check time, `network_policy_checked_at`. The runner reports both. They are absent when the runner has sent none or this replica cannot read its caps. The console does not show them yet.
 - Runnerd records the Node each run's pods bound to. Do not reuse a Node name for another machine while any run's pods remain: see [Sandbox node lost](#sandbox-node-lost-or-partitioned).
 - Replacement nodes take fresh names. That includes names derived from a reusable address and hostnames kept across an on-premises rebuild.
 
@@ -73,12 +74,14 @@
      hardDenyCIDRs: ["10.244.0.0/16", "10.96.0.0/12"]
    ```
 
-5. Install the chart from a checkout of the release you run.
+5. Install the chart for the release you run, from the registry or from a checkout of that release.
 
    ```sh
-   helm install wardyn-runner deploy/helm/wardyn-runnerd \
+   helm install wardyn-runner oci://ghcr.io/cjohnstoniv/charts/wardyn-runnerd --version <release> \
      --namespace wardyn-runner -f values.yaml
    ```
+
+   For a checkout, use `deploy/helm/wardyn-runnerd` in place of the `oci://` reference and drop `--version`.
 
 6. Read the fingerprint the init container printed.
 
@@ -86,12 +89,14 @@
    kubectl -n wardyn-runner logs deploy/wardyn-runner --all-containers
    ```
 
-7. A second security operator, signed in as themselves (an API token cannot claim), finds the runner with `wardyn runner list --all` and claims it with `wardyn runner claim-org <runner-id> --fingerprint <fingerprint>` (`POST /api/v1/runners/{id}/claim-org`). An unclaimed runner expires after 24 hours.
+7. A second security operator, signed in as themselves (an API token cannot claim), finds the runner with `wardyn runner list --all` and claims it with `wardyn runner claim-org <runner-id> --fingerprint <fingerprint>` (`POST /api/v1/runners/{id}/claim-org`). An unclaimed runner expires after 24 hours. Then confirm its labels: `wardyn runner label <runner-id> --accept-proposed`.
 8. An admin adds the runner to an organisation pool with `wardyn runner pool add <pool> <runner>` (`PUT /api/v1/runner-pools/{pool}/runners/{runner}`). `wardyn runner pool remove`, or `DELETE` on the same path, takes it out. An organisation runner goes only into an organisation pool. It serves each runs namespace for one pool only: see [Several runs namespaces](#several-runs-namespaces).
-9. Confirm in *Admin → Runners* that the runner is Online, reports its architecture and shows the trust class "Organization cluster". Runnerd boots only on an `enforced` canary verdict, so a running pod has passed it.
+9. Confirm in *Admin → Runners* that the runner is Online, reports its architecture and shows the trust class "Organization cluster". Runnerd connects only after its boot checks, the network-policy canary among them, pass.
+   - The chart sets no readiness probe: a `Running` pod or a finished `kubectl rollout status` can still be waiting on the canary.
 10. Delete the registration Secret. The chart mounts it optional, so restarts keep working.
 
-- The chart is not published to a registry. A checkout's default `image.tag` is its own release.
+- The chart is published with each release from 0.11.0-rc.8, beside the control-plane chart and signed the same way ([verify it](../VERIFY.md#4-verify-the-helm-chart)). Its version is the release version without the `v`, and `image.tag` defaults to that same release, so `--version` pins both. Pin the same version on `helm upgrade`.
+- Helm applies the `WardynWorkload` CRD from `crds/` once and never upgrades it. On each upgrade, apply the CRD from the release you move to by hand first: see [the WardynWorkload resource](workloads.md#kubernetes-the-wardynworkload-resource).
 - The registration token already fixes `owner_kind` as organisation, so the runner is `org_cluster` from registration. The claim records who bound it and when.
 - A break-glass mint (an admin API token under four-eyes) is audited `governance.change.bypass` and never counts as the second human. Claiming it is audited `runner.claim` with `break_glass` true.
 - The init container runs `wardyn-runnerd register --substrate k8s --if-unregistered`. The Ed25519 key is generated on the volume and never leaves it.
@@ -106,6 +111,7 @@
 | `extraRunsNamespaces` | More pre-existing runs namespaces beside `runsNamespace`, which stays the default: see [Several runs namespaces](#several-runs-namespaces). Each is unique and not the release namespace, or the render fails. Fit checks read the default quota only; tighter extra quotas refuse at pod create |
 | `sandbox.arch` | `amd64` or `arm64` (required): pinned as every run pod's `kubernetes.io/arch` selector |
 | `sandbox.maxPodLifetime` | Upper bound on both pods' `activeDeadlineSeconds`; default `168h` |
+| `labels` | `{}`; labels this runner proposes, for example cluster and region; a security operator confirms them |
 | `image.repository`, `image.tag`; `proxyImage.repository` | Runnerd and proxy images. An empty `image.tag` means the chart's app version, which the proxy image also takes |
 | `persistence.size`, `persistence.storageClass` | The runner's volume: `10Gi` and the cluster's default storage class unless set |
 | `registration.existingSecret` | The Secret holding the token under `token` (required) |
@@ -119,6 +125,7 @@
 | `egress.orgCIDRs`, `egress.extra`, `egress.hardDenyCIDRs` | The organisation egress rule, extra raw egress rules, and extra CIDRs every proxy denies |
 | `k8s.*` | Sandbox placement: `sandbox.nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, labels, `runtimeClasses.CC2` and `CC3`, `imagePullSecret` |
 | `k8s.linuxVM` | `true` offers Linux VM sandboxes as pods under `runtimeClasses.CC3`, which must name a microVM runtime such as Kata: see [Linux VM sandboxes](linux-vm-sandboxes.md#on-a-kubernetes-runner) |
+| `drives.enabled` | `true` lets runs mount a drive an administrator keeps on this runner: see [Drives kept on this runner](#drives-kept-on-this-runner) |
 | `rbac.create` | `false` when a platform team applies the RBAC itself: see [RBAC order](#rbac-order) |
 | `workloads.namespaces` | Namespaces whose `WardynWorkload` resources runnerd watches (`WARDYN_RUNNERD_WORKLOAD_NAMESPACES`). Each gets a Role for `wardynworkloads` and `wardynworkloads/status`, which is patch-only. The CRD is applied by hand on an upgrade: see [the WardynWorkload resource](workloads.md#kubernetes-the-wardynworkload-resource) |
 
@@ -146,7 +153,7 @@
 | Object | Rule |
 |---|---|
 | Deployment | One replica, `Recreate`. Never raise the replicas: `serve.lock` keeps one writer |
-| RBAC, each runs namespace | The control-plane chart's sandbox Role plus `pods: patch` (for the stop-proof finalizer). No `services`, no `watch` |
+| RBAC, each runs namespace | The control-plane chart's sandbox Role plus `pods: patch` (for the stop-proof finalizer). `watch` on pods only, for the pod waits. No `services` or `endpointslices`: runner mode makes no per-run Service. |
 | RBAC, each workload namespace | `wardynworkloads` `get`, `list` and `watch`, and `wardynworkloads/status` `patch`. No Secret, nothing cluster-wide |
 | RBAC, runner namespace | `secrets: create, get, delete, deletecollection` |
 | RBAC, cluster | `runtimeclasses: get` and `nodes: list` only |
@@ -166,7 +173,7 @@
 1. Helm applies RBAC kinds before the Deployment on install and upgrade, so a default install needs nothing.
 2. With `rbac.create=false`, apply the ClusterRole, ClusterRoleBinding and every Role and RoleBinding before the image starts, and again before any upgrade that adds a verb. The Roles are one per runs namespace, one in runnerd's own namespace and one per `workloads.namespaces` entry.
 3. Render what the chart would apply: `helm template wardyn-runner deploy/helm/wardyn-runnerd -n wardyn-runner -f values.yaml --set rbac.create=true --show-only templates/rbac.yaml`.
-4. Runnerd's boot access review refuses to start while any verb is missing, and names the missing verbs.
+4. Runnerd's boot access review refuses to start while any verb is missing, and names the missing verbs. `pods: watch` is not asked: without it the pod waits poll.
 
 ## Mixed architectures
 
@@ -174,6 +181,17 @@
 - A mixed cluster installs two releases. Each takes its own release name, registration Secret (a fresh token) and runs namespace.
 - A runs namespace cannot be shared: the foreign-object check refuses one holding another runner's objects.
 - A `kubernetes.io/arch` in `k8s.sandbox.nodeSelector` of another architecture refuses boot. A node affinity that excludes the architecture is not checked: the pods stay `Pending` instead.
+
+## An isolated pool for barrier runs
+
+- Taint and label the pool's nodes, for example `isolated=true:NoSchedule` and `pool=isolated`. Put the matching toleration and node selector in the RuntimeClass's `scheduling`, and pin it with `k8s.runtimeClasses.CC3` (or `CC2`). Kubernetes adds both to pods of that class (agent and warm pool pods) only.
+- The taint is what keeps other pods off the pool. Wardyn cannot add it, so setup status warns when a pool node has none. Leave the pool's toleration and selector out of `k8s.sandbox.*`: the proxy, the canary and CC1 runs use that placement.
+- Runnerd refuses to boot when a pinned CC2 or CC3 RuntimeClass tolerates a taint but has no `scheduling.nodeSelector`, or cannot be read. It also refuses when `k8s.sandbox.tolerations` tolerates a taint the class tolerates, or a selector key disagrees. A class with no `scheduling` boots with a setup warning.
+- Each run of CC2 or CC3 reads its class again and holds it to the same rule, so a class made or changed after boot is checked too. A run whose class breaks the rule, or cannot be read, is refused before anything is created, and the runner stops offering a class that breaks it.
+- A class meant for every node needs no `scheduling`, or a selector every node carries, such as `kubernetes.io/os: linux`. Wardyn reads the RuntimeClasses when the runner starts: restart it after you create or change one.
+- `sandbox.arch` adds `kubernetes.io/arch` to every pod. A RuntimeClass that selects another architecture is refused at boot. Runner affinity and a run's own architecture are not judged at boot; a pod they exclude fails at the start-time limit.
+- The fit warning and the start-time limit judge the agent pod with the RuntimeClass's selector, tolerations and overhead. A CC3 pod that no pool node can take fails at the start limit. It is never placed elsewhere. A queued run is judged on the general nodes when it is promoted.
+- The NetworkPolicy canary runs on the general nodes. It does not prove enforcement inside a Kata guest, so check egress from a CC3 run on the pool yourself.
 
 ## Several runs namespaces
 
@@ -198,12 +216,63 @@
 - The pool's use policy decides who may use each namespace. With second-human governance on, removing the runner from a pool that carries a use policy is held for a super admin: see [Governance writes](governance-writes.md).
 - `runner_pool.runner.attach` and the run's placement record carry `runs_namespace`.
 
+## Drives kept on this runner
+
+- An administrator can keep a drive on this runner: a claim you create (`k8s_pvc_static`) in one of its runs namespaces. Runs that attach the drive then go to this runner, in that namespace, and nowhere else. runnerd never creates, lists or deletes a claim.
+- It is off by default in two places: `features.org_runner_drives.enabled` in the site config, and `drives.enabled` in this chart.
+
+1. Create the claim in the runs namespace under the name Wardyn derives. `POST /api/v1/drives/preview` prints a person's or a team folder's name, and a portal allocation's response gives its `object_name`. Use `ReadOnlyMany` or `ReadWriteMany` for several nodes. On a control plane not on Kubernetes, keep the drive first (step 4); the preview answers 422 until it has a place.
+2. Set `drives.enabled=true` and run `helm upgrade`. Each runs-namespace Role gains `persistentvolumeclaims: get`, and runnerd's boot access review requires it.
+3. Add the runner to the pool with the namespace named, even when it is the runner's default: `wardyn runner pool add <pool> <runner> --runs-namespace <namespace>`. A membership that leaves the namespace out cannot hold a place.
+4. Keep the drive there (super admin). There is no CLI command for it yet:
+   - `PUT /api/v1/drives/{id}/place` with `{"runner_id": "<runner id>", "runs_namespace": "<namespace>"}` answers `200` with the place: `{"drive_id": "…", "runner_id": "…", "runs_namespace": "…", "placed_at": "…"}`.
+   - Every place write also needs `"old_servers_stopped": true`: your statement that every control-plane replica runs this release (below).
+   - `DELETE /api/v1/drives/{id}/place` removes it and answers `204`.
+   - `GET /api/v1/drives/places` answers `{"places": [ … ]}`, one place as above for each kept drive.
+
+| Rule | Result |
+|---|---|
+| Only an organisation `k8s_pvc_static` drive with no second place, on a claimed organisation cluster runner | Otherwise `422 drive_place_refused` |
+| A runner that reports it does not mount drives in that namespace | `422 drive_place_refused`. An offline runner is checked when a run starts |
+| A run with the drive goes to this runner, in that namespace | A pool without it, a membership in another namespace, or a run that also attaches a drive kept elsewhere is refused `drive_not_in_pool` |
+| The site config switch is off | `PUT` answers `403 org_runner_drives_off`. Stored places still hold: a new run with a kept drive is refused `drive_not_in_pool`, and the drive mounts nowhere new until the switch is on again or its place is removed. `DELETE` and `GET` still work |
+| The runner is revoked, or stops listing the namespace | The place stays, and runs with the drive are refused. Move it with `PUT`, or remove it |
+| A backend change or a second place on a kept drive | `422 drive_place_refused`, also when the edit races a `PUT`. Remove the place first |
+| Deleting the drive | Removes its place, under `drive.delete` |
+
+- Allocations, the read-only rule and portal folders are unchanged: the place decides where a drive mounts, not who mounts it. A place has no read-only setting and no claim name of its own: the allocation sets the mode, and Wardyn derives the name.
+- A place names a claim, not data. Moving it with `PUT` points every allocation of the drive at the claim in the new place, with whatever that claim already holds; nothing is copied.
+- Deleting or moving a place, or turning the switch off, does not stop a dispatch retry of a run admitted before: it keeps its mount, on its runner. Stop the run to end it. A place gives no revive.
+- Place writes are a super admin's, recorded by `drive.place.write` and `drive.place.delete`. They are not held for a second person. `run.drive.mount` records each mount with the claim as `object`.
+- Every place write is refused `409 drive_place_sample_warming` until the server that answers has watched the database's sessions for two minutes. An older `wardynd` reads no place, and would mount a kept drive as if it had none.
+- The chart's `Recreate` strategy stops every older replica before a new one starts; with any other rollout, stop them first. A write is refused `409 drive_place_old_server`, which nothing overrides, while the server has seen in that time a `wardynd` before this release or one whose label cannot be read.
+- A write is refused `409 drive_place_unknown_sessions` while the server has seen a session on its own database login that names no release, such as a `psql` session. Check each one, then resend with `"confirm_sessions_digest"` set to the answer's `sessions_digest`, which the audit row records.
+- If you resend a digest and the sessions have changed, the answer is `409 drive_place_sessions_changed` with a new digest while some are still unknown; check the new set. If none is left, the write goes through. A server that has newly seen an older `wardynd` answers `drive_place_old_server` instead.
+- While any drive has a place, each server records `drive.place.old_client_seen` once each UTC day for each distinct application label it sees.
+- The fence guards place writes, not runs. An older `wardynd` that serves while a drive has a place still takes runs, and can mount that drive as if it had none.
+- Never boot one while any drive has a place, `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` included; remove every place first.
+- If `drive.place.old_client_seen` names a server, stop that process at once and check that it has ended: it can still dispatch queued and scheduled runs with no request arriving. Then stop or review the runs it started. Taking it out of its Service cuts its traffic while you stop it, and never replaces stopping it.
+- A drive whose `object_scheme` is `slug` (rows older than per-id claim names) names its claim from its name. Renaming it, which needs `?confirm=rehome` while it is allocated, points its place at the claim of the new name, so create that claim first. A drive whose scheme is `id` names its claim from its id, and a rename never changes it.
+- Wardyn decides which runs ask for a claim. It does not separate pods that share a namespace. A pod can mount only a claim in its own namespace, so each cluster's runs namespace is the boundary.
+- Inside that namespace, a pod that any runner serving the namespace creates can mount any claim there, with or without `drives.enabled`: Kubernetes checks no permission on a claim a pod names (R18).
+- Give teams that must not read each other's drives their own runs namespace in each cluster, and keep only drive claims in a runs namespace. Never register two runners that serve such teams on one namespace of one cluster.
+- runnerd checks only a claim name's drive or portal prefix. Wardyn names drive claims `wardyn-drive-<drive-id-hex>-<home>` or `wardyn-drive-<drive-slug>-<home>`, and portal claims `wardyn-portal-…`.
+- Linux VM sandboxes refuse drives. PVC drives under Kata are untested: a cluster that advertises a Kata runtime class is not a tested combination.
+
 ## Upgrade
 
 1. Read the release notes for a verb added to the Roles. Apply that RBAC first when `rbac.create` is `false`.
-2. Run `helm upgrade` with the new `image.tag`. The chart pins runnerd and the proxy to one tag.
+2. Run `helm upgrade` with `--version <release>`, or from a checkout with the new `image.tag`. The chart pins runnerd and the proxy to one tag.
 3. `Recreate` stops the old pod before the new one starts. The organisation supports runnerd N and N-1.
 4. Runs survive the restart only if runnerd is READY again and each proxy renews before its deadline: see [Self-lapse](#self-lapse-and-outages).
+5. Confirm in *Admin → Runners* that the runner is Online again, with its architecture and trust class, as in install step 9. A `Running` pod does not show that the canary passed.
+
+To drain a runner before maintenance:
+
+1. Upgrade the control plane first. A control plane older than this release does not read drains.
+2. Drain the runner: `wardyn runner drain <runner> --reason <text>`. It prints how many runs are in use on it.
+3. Wait for 0 in use, or upgrade within the proxy deadline. The drain waits for any launch placing a run there, so once it returns, In use counts every run that will start on the runner. A run survives only if runnerd is READY again before its proxy's last renew plus 60 minutes (see [Self-lapse](#self-lapse-and-outages)).
+4. Upgrade or restart runnerd, check Online, then `wardyn runner undrain <runner>`. A run lost meanwhile is contained and stays lost with reason `outage`; there is no revive on Kubernetes.
 
 - The state volume holds the runner's identity. If it is lost, mint a new token, use a fresh volume and revoke the old runner. There is no re-key.
 - Upgrade the control plane first. Runnerd N-1 keeps working against it.
@@ -236,8 +305,14 @@
 | Proxy cannot renew its run token at start | It exits about a minute after it starts; the run fails with "the run's proxy could not renew its run token with the organisation:" and its last renew error | Let the cluster reach the host and port the error names |
 | Proxy crashes, runs out of memory or lapses | Terminal: the pod stays `Failed`, runnerd contains the run and settles its decisions | Start a new run |
 | Relay lost | First-use approvals are denied; decisions buffer | Restore the relay Service |
-| New proxy pod's IP still fenced for an earlier run | The runner stops the new run before it opens; the run fails with reason `relay_ip_fenced` | Start the run again. The address frees when the earlier run's stop is confirmed: see [Sandbox node lost or partitioned](#sandbox-node-lost-or-partitioned) |
+| New proxy pod's IP still fenced for an earlier run | The runner stops that pod, proves it stopped and starts another, preferring another node, up to twice. The run fails with `relay_ip_fenced` only if every try is given a held address or a pod can't be proven stopped | Start the run again. The address frees when the earlier run's stop is confirmed: see [Sandbox node lost or partitioned](#sandbox-node-lost-or-partitioned) |
 | Revoked while online | The org ends the runner's runs `runner_revoked`; runnerd stops every proxy, tears down every sandbox and deletes the per-run and keystore Secrets | Reinstall with a fresh token if wanted |
+| An extra container never starts: an image it cannot pull, a platform it lacks, or an image that needs root | The run's start fails with the container's name and its waiting reason | Fix the image or its platform, then start a new run |
+| Something other than Wardyn removes a held run's scheduling gate | Wardyn's release, or the recovery for a lost dispatcher, finds the gate gone. The run fails and its sandbox is stopped. Its containers may have started before the readback | Start a new run; check that nothing else edits the run pod's scheduling gate |
+| The answer to Wardyn's own release is lost or comes too late | The run does not go on: it is failed from `STARTING` and its sandbox stopped. Its containers may have started, after the readback, before the stop. A release the cluster refuses outright releases nothing | Start a new run |
+| A store or runner call fails while a held run is being ended | The next stop or the sandbox sweep retries it, and the network policies stay until the pod is gone. A run whose failed write errors twice stays `STARTING` until the sweep ends it, once the 90 second lease is stale | Start a new run. A run on a person's own runner whose pod is gone is the exception in the next row |
+| A held run's dispatcher is lost during the hold | Once the lease is stale, the run is failed from `STARTING` and its sandbox torn down. On a person's own runner, a run whose pod is already gone is the exception: it runs nothing and stays `STARTING` until killed | Start a new run; kill an own-runner run that stays `STARTING` |
+| runnerd restarted while a run was held | The run fails, since the hold's record is in runnerd's memory | Start a new run |
 | Revoked while offline and never returning | Nothing releases the stop-proof finalizer or the policies | Follow [Revoked and gone](#revoked-and-gone) |
 | A stop an earlier release held | Its proxy pod stays `Failed` and deleting with the proxy never started; its policies and its Secret, with the run's secret values and managed files, stay | Upgrade the runner: it retries the stop when it reconnects. A run still held after that keeps its fence: see [A stop still held after the upgrade](#a-stop-still-held-after-the-upgrade) |
 | runnerd's node lost | The old pod stays Terminating and the volume stays attached | Force-delete the pod, or taint the node `node.kubernetes.io/out-of-service`; proxy deadlines bound egress meanwhile |
@@ -323,6 +398,8 @@ An upgraded runner retries a held stop when it reconnects, from its own reads of
 
 `scripts/k6-kind-conformance.sh` (`WARDYN_TEST_K8S=1`) is the proof.
 
+A separate run, `scripts/test-kind-kata-place.sh` (`WARDYN_TEST_K8S=1`), taints and labels one worker as an isolated pool and shows a CC3 agent pod lands there while its proxy and a CC1 run do not. It is run by hand, not in the nightly workflow.
+
 - It builds a kind cluster of one control plane and two workers on Calico, and installs this chart with its rendered Role against a fake organisation.
 - It runs [`test/k6`](../../test/k6/k6_test.go) under runnerd's own ServiceAccount token, never cluster-admin.
 - It runs on the 1.31 floor (`kindest/node:v1.31.4`) and on `kindest/node:v1.35.0`, in the nightly workflow. The table groups the cases with an operator-visible result.
@@ -342,6 +419,7 @@ An upgraded runner retries a held stop when it reconnects, from its own reads of
 | Hard deny in proxy config | `svc`, the cluster domain, the relay ClusterIP and the apiserver are in the proxy's `hard_deny` |
 | Retained-policy probe | A pod held for deletion, and one whose finalizer was stripped, make 0 connections through the retained policy on kind's Calico |
 | Node name reuse | A pod GC mark and a reused name are recorded on the tick, and `StopProxy` is refused |
+| Drives kept on the runner | A kept read-only claim mounts read-only and a write fails; a drive in another namespace and a managed drive are refused before any pod; a pod mounts a named claim without claim access |
 
 The bind and delete cases are the release gate for the unbound-pod arm.
 
@@ -367,6 +445,7 @@ The run did not cover:
 | R12 | Clusters that rewrite pod-to-ClusterIP source addresses are unsupported |
 | R14 | The ServiceAccount lists every Node and patches pods in its runs namespace |
 | R16 | Reusing a Node name for another machine while a run's pods remain is unsupported |
-| R17 | A run given an address still fenced for an earlier run fails at start; the address can be given again until that run's stop is confirmed |
+| R17 | A proxy pod given an address still fenced for an earlier run is replaced up to twice; the run fails only if every try gets one. Until that stop is confirmed, the cluster may hand the address out again. |
+| R18 | Any claim in a runs namespace can be mounted by a pod created in that namespace, by any runner that serves it; runnerd's own runs mount only Wardyn-named claims |
 
 - All residuals, with the rejected alternatives: [the design note](../design/0.9/k8s-runnerd.md#residuals).

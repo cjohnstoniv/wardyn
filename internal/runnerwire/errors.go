@@ -33,9 +33,19 @@ const (
 	CodeNarrowNotListening   Code = "narrow_not_listening"
 	CodeNarrowNotSent        Code = "narrow_not_sent"
 	CodeNarrowUncertain      Code = "narrow_uncertain"
+	CodeAgentDirNotMounted   Code = "agent_dir_not_mounted"
 	CodeTeardownConfirming   Code = "teardown_confirming"
 	CodeRefused              Code = "refused"
 	CodeInternal             Code = "internal"
+)
+
+// The held-start codes. Each is sent only when the runner's substrate itself certified the outcome, never for
+// a refusal the runner or the call layer makes without inspecting the held pod (that is CodeRefused).
+const (
+	// CodeGateNotReleased: the substrate certified that a release did not apply (runner.ErrGateNotReleased).
+	CodeGateNotReleased Code = "gate_not_released"
+	// CodeGateGone: the substrate answered that no released pod is held under the reference (runner.ErrGateGone).
+	CodeGateGone Code = "gate_gone"
 )
 
 var codeSentinels = []struct {
@@ -60,6 +70,9 @@ var codeSentinels = []struct {
 	{CodeNarrowNotListening, runner.ErrNarrowNotListening},
 	{CodeNarrowNotSent, runner.ErrNarrowNotSent},
 	{CodeNarrowUncertain, runner.ErrNarrowUncertain},
+	{CodeAgentDirNotMounted, runner.ErrAgentDirNotMounted},
+	{CodeGateNotReleased, runner.ErrGateNotReleased},
+	{CodeGateGone, runner.ErrGateGone},
 	// Last, so a chain that also holds an earlier sentinel keeps that code. An organisation older than this
 	// code reads it as internal (Err), the answer it had before.
 	{CodeTeardownConfirming, runner.ErrTeardownConfirming},

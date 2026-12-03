@@ -39,6 +39,7 @@ const (
 	GovernanceTargetRunnerTrust            = "runner_trust"
 	GovernanceTargetRunNodeRecord          = "run_node_record"
 	GovernanceTargetBoundary               = "governance_boundary"
+	GovernanceTargetEgressListSource       = "egress_list_source"
 	GovernanceTargetUnitAdmin              = "governance_unit_admin"
 	GovernanceTargetRestriction            = "governance_restriction"
 	GovernanceTargetWorkspaceOwningUnit    = "workspace_owning_unit"
@@ -49,6 +50,8 @@ const (
 	GovernanceTargetEnvelope               = "governance_envelope"
 	GovernanceTargetElevation              = "governance_elevation"
 	GovernanceTargetImageRequest           = "governance_image_request"
+	GovernanceTargetApprovalCounts         = "governance_approval_counts"
+	GovernanceTargetAgentRules             = "agent_rules"
 )
 
 // GovernanceChange is one governance write held for a second human (migration 0126). Payload is the
@@ -70,6 +73,9 @@ type GovernanceChange struct {
 	Diff       json.RawMessage `json:"diff"`
 	DecidedBy  string          `json:"decided_by,omitempty"`
 	DecidedAt  *time.Time      `json:"decided_at,omitempty"`
+	// DraftedWithSession is the assistant session the change was drafted in, set only when the server verified
+	// it. It is informational: it changes no verdict, risk or approval count.
+	DraftedWithSession *uuid.UUID `json:"drafted_with_session,omitempty"`
 	// Reason is a rejection's optional explanation.
 	Reason string `json:"reason,omitempty"`
 	// Note is the proposer's reason and ticket (migration: note_reason, note_ticket), absent when
@@ -82,4 +88,9 @@ type GovernanceChange struct {
 	DeploymentHash  string          `json:"-"`
 	ProposedByEmail string          `json:"-"`
 	DecidedByEmail  string          `json:"-"`
+	// RequiredApprovals is how many distinct people must approve, fixed when the change was proposed, and
+	// RequireSecurity whether one of them must hold the security tier. The wire carries them only inside
+	// the read model's approvals block.
+	RequiredApprovals int  `json:"-"`
+	RequireSecurity   bool `json:"-"`
 }

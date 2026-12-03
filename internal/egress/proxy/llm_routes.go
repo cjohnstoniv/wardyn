@@ -159,8 +159,9 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 			return
 		}
 	} else {
-		// A hosted provider's model is judged against the run's allowed_models (allowed_models.go).
-		release, refused := p.allowedModelRefused(w, r, host, port, rest)
+		// A hosted provider's model is judged against the run's allowed_models (allowed_models.go), then
+		// against its provider's model list (provider_models.go).
+		release, refused := p.modelGatesRefused(w, r, host, port, rest)
 		defer release()
 		if refused {
 			return
@@ -171,7 +172,7 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 		p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLM, nil)
 		extra := map[string]any{"wardyn": "no_llm_credential", "detail": llm404Detail(p.llmUnavailableDetail)}
 		if shape := p.shapeOf(r, host); shape != shapePlain {
-			dest := p.hostPortLabel(shape, host, port)
+			dest := p.destLabel(w, shape, host, port)
 			writeProviderError(w, shape, http.StatusNotFound, reasonCredentialUnavailable,
 				brokeredMessage(reasonCredentialUnavailable, dest, ruleSourceLLM, extra["detail"].(string), ""), extra)
 			return
@@ -225,7 +226,9 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 	// A rule that pins its credential to a method-and-path set withholds it from every other request
 	// on this route too (the strip still runs: ownedHeader is hdr.name either way).
 	inject, owned := &hdr, hdr.name
-	if !p.inject.allowsInjection(host, r.Method, "/"+rest, r.URL.RawQuery) {
+	// The path judged is the one forwardInspectedLLM sends: rest, re-escaped.
+	scheme, _ := p.upstreamSchemeFor(host, port)
+	if !p.inject.allowsInjection(host, port, scheme == "https", r.Method, "/"+rest, (&url.URL{Path: "/" + rest}).EscapedPath(), r.URL.RawQuery) {
 		inject = nil
 	}
 	if !ok { // a local model with no auth: the sandbox's own credential headers are still stripped
@@ -313,7 +316,7 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 			stripSandboxRequestIDs(outReq.Header)
 		}
 		applyCredential(outReq.Header, ownedHeader, hdr)
-		p.applyExtraHeaders(outReq.Header, host, ownedHeader)
+		p.applyExtraHeaders(outReq.Header, host, port, upstreamURL.Scheme == "https", ownedHeader)
 		if gatewayRoute != nil && !p.attachGatewayIdentity(w, r, outReq.Header, gatewayRoute, host, port, ruleSource, callID) {
 			return nil, false
 		}
@@ -348,7 +351,7 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		}
 		p.emitLLMAllowWithFault(r, host, port, ruleSource, scanSummary, "/"+rest, callID, resp)
 		if meteredSource(ruleSource) {
-			p.meterUsage(r, host, port, resp, callID) // each attempt meters its own answer
+			p.meterUsage(r, host, port, "/"+rest, ruleSource == ruleSourceLLM || ruleSource == ruleSourceAzure, resp, callID) // each attempt meters its own answer
 		}
 		if nsOff { // once, however many times a credential heal sends
 			p.emitLLMDecision(r, host, port, egress.Allow, ruleSourceGitNSOff, nil)
@@ -654,11 +657,11 @@ func (p *Proxy) scanBufferedBodyWith(w http.ResponseWriter, r *http.Request, hos
 		return io.MultiReader(bytes.NewReader(buffered), unread),
 			p.skipSummary("skip", "body_oversize", channel), release, false
 	}
-	// The scan slot (maxConcurrentScans) bounds extraction's live heap against
-	// the sidecar's cgroup cap. Waited through the request ctx AND a wall-clock
-	// bound (scanQueueWait); fails CLOSED on either, since an uninspectable
-	// request must not be forwarded.
-	free, err := p.scan.takeSlot(r.Context())
+	// The scan budget (scanOverhead), charged by the body's size, bounds
+	// extraction's live heap against the sidecar's cgroup cap. Waited through
+	// the request ctx AND a wall-clock bound (scanQueueWait); fails CLOSED on
+	// either, since an uninspectable request must not be forwarded.
+	free, err := p.scan.takeSlot(r.Context(), int64(len(buffered)))
 	if err != nil {
 		release()
 		emit(egress.Deny, ruleSourceLLM, nil)

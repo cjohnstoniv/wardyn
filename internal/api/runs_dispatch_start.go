@@ -97,6 +97,9 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 				return
 			}
 		}
+		if !s.stageRunInputs(ctx, run, ref, execution) {
+			return
+		}
 		argv := agentTaskArgv(run, harnesses)
 		execID, xerr := s.cfg.Runner.Exec(execution.bind(ctx), ref, argv)
 		if xerr == nil {
@@ -163,6 +166,7 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 		// where "" already means "use container Status" — the sentinel only
 		// matters for a value that gets persisted and re-read after a restart.
 		s.startCompletionWatcher(run.ID, ref, execID)
+		s.startMCPSandboxWatcher(run.ID)
 	}
 }
 
@@ -237,7 +241,7 @@ func (s *Server) prepareMacOSInteractive(ctx context.Context, run types.AgentRun
 // runMacPrepare runs the prep launcher to its exit and returns the sentence the start fails with: empty when
 // it exited 0, the launcher's own sentence when it printed one, else a plain account of how it ended.
 func (s *Server) runMacPrepare(ctx context.Context, ref string) (exit int, sentence string) {
-	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: macPrepareArgv})
+	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: macPrepareArgv, NoStdin: true})
 	if err != nil {
 		return -1, "the machine could not be prepared: " + err.Error()
 	}

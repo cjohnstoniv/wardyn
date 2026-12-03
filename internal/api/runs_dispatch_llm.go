@@ -398,6 +398,19 @@ type dispatchLLMPlan struct {
 	// llmHeaders is ProxyConfig.LLMHeaders: the chosen custom_endpoint provider's extra gateway headers
 	// by host; nil, so no key is written, unless it has some.
 	llmHeaders map[string]map[string]string
+	// providerModels is ProxyConfig.ProviderModels: each key lane's address -> the models its provider lists;
+	// nil, so no key is written, unless a chosen provider lists models (provider_models.go).
+	providerModels map[string][]string
+	// inferencePaths is ProxyConfig.InferencePaths: each key lane's address -> the model routes its provider
+	// declares; nil, so no key is written, unless a chosen provider declares some (model_provider_inference_paths.go).
+	inferencePaths map[string][]types.ProviderInferencePath
+	// providerDeployments is ProxyConfig.ProviderDeployments: each key lane's address -> its provider's deployment
+	// map and routes; nil, so no key is written, unless a chosen provider maps some (model_provider_deployments.go).
+	providerDeployments map[string]runner.ProviderDeployments
+	// providerNames is ProxyConfig.ProviderNames: each key lane's address -> its provider's name; nil when none.
+	providerNames map[string]string
+	// aliasOrigins is ProxyConfig.AliasOrigins: each provider alias host -> its gateway's host:port; nil when none.
+	aliasOrigins map[string]string
 	// localModels is ProxyConfig.LocalModels: each local_model upstream's model
 	// allowlist and request bounds, for the proxy's route gate.
 	localModels map[string]types.LocalModelSettings
@@ -482,7 +495,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	mitmForInspect := llmInspectMITMEnabled(policy)
 	var mitmCACertPEM, mitmCAKeyPEM string
 	if subscription || mitmForInspect || limited || artifactInject || llm.injectBedrockBearer || llm.injectBedrockSSO || adoInject ||
-		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts) > 0 ||
+		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts)+len(prov.prefixMITMHosts) > 0 ||
 		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || s.placeholdersWanted(run, *policy) ||
 		hostRulesNeedCA(policy) {
 		if mitmCACertPEM, mitmCAKeyPEM, ok = s.provisionDispatchMITMCA(ctx, run, sandboxEnv); !ok {
@@ -497,6 +510,9 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	// before resolveEnvSecretGrants below, so a user env_secret named
 	// SSL_CERT_FILE can never clobber the bundle this just staged.
 	runner.InstallSandboxTrustedCA(s.cfg.TrustedCAPEM, sandboxEnv)
+	// The Java trust store (WARDYN_MITM_CA_P12) comes from the PEM above: this covers a run with the per-run CA and no
+	// corporate one, where InstallSandboxTrustedCA returned early. The switch rides the env so a runner honours it too.
+	s.stageJavaTrust(sandboxEnv)
 
 	var bedrockMITMHosts []string
 	var azure azurePlan
@@ -539,7 +555,10 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 
 	// Fail CLOSED at schedule time when inspection is REQUIRED but the resolved
 	// LLM transport is OPAQUE — see enforceInspectableLLM.
-	if !s.enforceInspectableLLM(ctx, run, policy, llm) {
+	// A snapshot of this run is checked against facts its dispatch records next (recordDispatchSecretFacts), only
+	// once that check held; the two share one branch, so this function's complexity is unchanged.
+	inspectable := s.enforceInspectableLLM(ctx, run, policy, llm)
+	if !s.recordDispatchSecretFacts(ctx, run, p, llm, siteCfg, siteCfgOK, inspectable) {
 		return dispatchLLMPlan{}, false
 	}
 
@@ -558,7 +577,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	return dispatchLLMPlan{
 		llm: llm, injections: injections,
 		mitmCACertPEM: mitmCACertPEM, mitmCAKeyPEM: mitmCAKeyPEM,
-		bedrockMITMHosts:     append(bedrockMITMHosts, hostRuleMITMHosts(policy)...),
+		bedrockMITMHosts:     slices.Concat(bedrockMITMHosts, hostRuleMITMHosts(policy), prov.prefixMITMHosts),
 		azure:                azure,
 		channelHosts:         providerSubscriptionChannelHosts(llms, azure.channelHosts),
 		azureCLI:             azureCLI,
@@ -566,7 +585,9 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 		kubectlCLI:           kubectlCLI,
 		mitmLLM:              subscription || mitmForInspect || limited,
 		llmUnavailableDetail: prov.detail, llmUpstreams: prov.upstreams, llmHeaders: prov.extraHeaders, localModels: prov.localModels, localAllowlists: prov.localAllowlists,
-		gatewayRoutes: prov.gatewayRoutes, modelLimit: p.modelLimit.runnerLimit(laneBedrockRoutes(llms)),
+		gatewayRoutes: prov.gatewayRoutes, modelLimit: p.modelLimit.runnerLimit(laneBedrockRoutes(llms)), providerModels: prov.providerModels, inferencePaths: prov.inferencePaths,
+		providerDeployments: prov.providerDeployments, providerNames: runner.ProviderNamesFor(prov.providerNames, prov.providerDeployments),
+		aliasOrigins: aliasOriginsFor(prov.aliasOrigins, prov.upstreams),
 	}, true
 }
 
@@ -601,4 +622,13 @@ func (s *Server) authorLaneGrants(ctx context.Context, run types.AgentRun, llms 
 		mitmHosts = append(mitmHosts, hosts...)
 	}
 	return injections, mitmHosts, azure, sigv4, true
+}
+
+// stageJavaTrust derives the sandbox's Java trust store from its CA bundle, or, with the deployment's switch off, marks
+// the env so no store is made here or on a runner (runner.JavaTrustOffEnv).
+func (s *Server) stageJavaTrust(sandboxEnv map[string]string) {
+	if !s.cfg.SandboxJavaTrust {
+		sandboxEnv[runner.JavaTrustOffEnv] = "off"
+	}
+	runner.SetSandboxJavaTrust(sandboxEnv)
 }

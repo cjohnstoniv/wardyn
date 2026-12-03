@@ -19,11 +19,13 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/cjohnstoniv/wardyn/internal/ghscope"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/ipguard"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -52,8 +54,15 @@ type Config struct {
 	// root this sidecar trusts for control-plane calls. Required with an
 	// https ControlPlaneURL.
 	ControlPlaneCAPEM string `json:"control_plane_ca_pem,omitempty"`
+	// ControlPlanePeerID is the run's SPIFFE ID. Set, every control-plane call presents that run's
+	// X.509-SVID from the SPIRE agent as its client certificate (control_mtls.go), beside the run token;
+	// the internal CA pin is unchanged. Needs an https ControlPlaneURL.
+	ControlPlanePeerID string `json:"control_plane_peer_id,omitempty"`
 	// RunToken authenticates internal calls (Authorization: Bearer <token>).
 	RunToken string `json:"run_token"`
+	// ControlPlaneAudience is "" for a run's own proxy, or MCPSandboxAudience for an MCP sandbox's proxy,
+	// which then carries only the fields validateMCPSandboxConfig allows (mcp_sandbox_config.go).
+	ControlPlaneAudience string `json:"control_plane_audience,omitempty"`
 	// Policy is the compiled egress allowlist / method rules / first-use flag.
 	Policy types.RunPolicySpec `json:"policy"`
 	// LiveDenies are hosts a live egress edit denied; set only by WithLiveDenies, checked before every allow.
@@ -291,6 +300,32 @@ type Config struct {
 	// AllowedModels. Control-plane-authored; omitempty because an older proxy refuses a key it does
 	// not know.
 	BedrockRoutes map[string]string `json:"bedrock_routes,omitempty"`
+	// ProviderModels maps a model provider's address (an LLMUpstreams value, or a vendor's https://host
+	// when the provider sends to it) to the models that provider lists: a model call to that host and
+	// port names one of them exactly or is refused (provider_models.go), after the AllowedModels gate.
+	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty
+	// (the default) => no provider list, byte-identical to before.
+	ProviderModels map[string][]string `json:"provider_models,omitempty"`
+	// InferencePaths maps a model provider's address (an LLMUpstreams value) to the model routes its provider
+	// declares (inference_paths.go): a POST to that host and port whose path matches one is metered in its shape.
+	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default)
+	// => metering is byte-identical to before.
+	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
+	// AliasOrigins maps each alias host of a model provider (alias_hosts) to its base_url's host:port, so the
+	// alias is that provider's gateway (originHost) whether or not the provider's grant, whose rule lists the
+	// same names, reaches the run: a withheld grant leaves no alias outside the model limits its base host is
+	// held to. Control-plane-authored; omitempty because an older proxy refuses a key it does not know, and set
+	// only for a provider with alias hosts.
+	AliasOrigins map[string]string `json:"alias_origins,omitempty"`
+	// ProviderDeployments maps a model provider's address (a ProviderModels key) to its gateway's deployment ids,
+	// the listed model each serves, and the gateway's own deployment routes (provider_deployments.go). Control-
+	// plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default) => a
+	// request that names a deployment is judged as before.
+	ProviderDeployments map[string]ProviderDeploymentsConfig `json:"provider_deployments,omitempty"`
+	// ProviderNames maps a model provider's address (an LLMUpstreams value) to the provider's name as people see
+	// it: a refusal on that host and port names the provider, never the address (hostPortLabel), and carries it in
+	// X-Wardyn-Provider. No credential. Empty (the default) => a gateway is named by the vendor it fronts.
+	ProviderNames map[string]string `json:"provider_names,omitempty"`
 	// GatewayIdentity lists the routes that carry the run's signed identity
 	// (gateway_identity.go). Control-plane-authored, same trust boundary as
 	// LLMUpstreams; it holds no token and no key. Empty (the default) => off,
@@ -322,6 +357,15 @@ type Config struct {
 	// WARDYN_PUSH_HOLD_CANONICAL_REPOS at dispatch; false (the default) names
 	// the path as git spelled it.
 	CanonicalPushRepos bool `json:"canonical_push_repos,omitempty"`
+	// PushHoldRemovals has the review rules also hold a push that removes a
+	// path they claim from a branch it updates (forgeRepo.removedFromTip), on
+	// a forge the broker reads. WARDYN_PUSH_HOLD_REMOVALS at dispatch, sent
+	// only for a run with review paths; false judges only what a push
+	// introduces.
+	PushHoldRemovals bool `json:"push_hold_removals,omitempty"`
+	// RunInputs has the proxy serve the run's inputs on routeRunInputs, which the staging before the task
+	// reads. Set only for a run created with inputs; unset, the route answers 404, so a run with none has no such door.
+	RunInputs bool `json:"run_inputs,omitempty"`
 	// VM marks a run whose only client is wardyn-vmnet, the network relay of a
 	// desktop VM (vmnet_flows.go): the port rule is on whatever PortRule says,
 	// and vmnet's two-stage CONNECT and refusal reports are honoured. Set only
@@ -329,11 +373,20 @@ type Config struct {
 	// wardyn-vmnet (runner/docker prepareProxy); never by the control plane,
 	// and never for a container run or a Kubernetes VM pod.
 	VM bool `json:"vm,omitempty"`
+	// GuestSensorToken authenticates the in-guest kernel sensor of a Linux VM run to this proxy
+	// (guest_sensor.go); GuestSensorProxyKey authenticates this proxy to wardynd's guest-sensor doors and
+	// never reaches the guest. Set and cleared together, by the runner and proxy-image gates; omitempty, so a
+	// config without them is byte-for-byte what an older proxy accepts.
+	GuestSensorToken    string `json:"guest_sensor_token,omitempty"`
+	GuestSensorProxyKey string `json:"guest_sensor_proxy_key,omitempty"`
 	// PortRule is the container runs' port rule (port_rule.go): "" or "off"
 	// (today: a bare host is open on every port), "dry_run" (nothing refused,
 	// the allows the rule would refuse are marked) or "on". wardynd's
 	// WARDYN_EGRESS_PORT_RULE; any other value refuses to start.
 	PortRule string `json:"port_rule,omitempty"`
+	// EgressCandidate is the candidate allowlist of the run's unit (candidate.go): every allow is checked against it
+	// and labelled, and nothing is refused or held because of it. Unset on a run whose unit has none.
+	EgressCandidate *EgressCandidateConfig `json:"egress_candidate,omitempty"`
 	// Attribution names the policy that governs this run, for the refusals the
 	// policy decided (refusal_attribution.go). Control-plane-authored at dispatch
 	// for a run under a governance profile, or any run when the site sets
@@ -400,6 +453,13 @@ type Config struct {
 	// MCPApproveEach is set exactly when a dispatched tool rule is approve_each; see
 	// MCPApproveEachConfig. An older proxy refuses the key, so the run does not start on it.
 	MCPApproveEach *MCPApproveEachConfig `json:"mcp_approve_each,omitempty"`
+	// MCPRelayInbound is an MCP sandbox proxy's relay listener (mcp_relay_inbound.go); required with, and
+	// only with, the MCP sandbox audience.
+	MCPRelayInbound *MCPRelayInboundConfig `json:"mcp_relay_inbound,omitempty"`
+	// RelayScrubValues is an MCP sandbox proxy's list of its server's own secret values, scrubbed from
+	// every answer its relay listener sends. It never joins the scan corpus, and the LLM scan switch
+	// does not touch it. Only an MCP sandbox's proxy carries it.
+	RelayScrubValues []string `json:"relay_scrub_values,omitempty"`
 	// DisableModelUsage turns off the per-call model-token meter, which is on by
 	// default with nothing in the config. Only an admin's opt-out sets it, so a
 	// default config still loads on an older proxy, which refuses this key.
@@ -408,9 +468,42 @@ type Config struct {
 	// (policy:no-network) and no egress dial is made, while the proxy's own control-plane calls go on.
 	// An older proxy refuses the key, so such a run never starts on one.
 	NoNetwork bool `json:"no_network,omitempty"`
+	// Outage is the run's outage terms (#4082): how long the proxy keeps serving without reaching the control plane,
+	// and whether it then ends instead of pausing. Absent for the default terms: one hour, not strict.
+	Outage *OutageConfig `json:"outage,omitempty"`
+	// Trace is a traced run's trace context: the run's trace id, from which the proxy derives the run
+	// span (tracectx.RunSpanID), and whether the run may export its own spans through the proxy. Nil, and no key, for
+	// an untraced run, so an older proxy never sees it; an older proxy refuses a config that carries it.
+	Trace *TraceConfig `json:"trace,omitempty"`
 }
 
-// MCPServerConfig is one remote MCP server on the broker route.
+// TraceConfig is Config.Trace.
+type TraceConfig struct {
+	TraceID     string `json:"trace_id"`
+	ExportSpans bool   `json:"export_spans,omitempty"` // serve POST /wardyn/v1/otlp/v1/traces
+	// SpoolCalls: the run's runner may take call records on its spool. The proxy still emits them only while the
+	// runner's accept says so (takesTrace).
+	SpoolCalls bool `json:"spool_calls,omitempty"`
+}
+
+// OutageConfig is Config.Outage.
+type OutageConfig struct {
+	AllowanceS int64 `json:"allowance_s"`
+	Strict     bool  `json:"strict,omitempty"`
+}
+
+// validateRunTerms refuses outage terms outside their range and a trace id that is not 32 lowercase hex digits.
+func (c *Config) validateRunTerms() error {
+	switch {
+	case c.Outage != nil && (c.Outage.AllowanceS < 30*60 || c.Outage.AllowanceS > 24*60*60):
+		return fmt.Errorf("outage.allowance_s %d is outside 1800 to 86400", c.Outage.AllowanceS)
+	case c.Trace != nil && !tracectx.ValidTraceID(c.Trace.TraceID):
+		return errors.New("trace.trace_id is not 32 lowercase hex digits")
+	}
+	return nil
+}
+
+// MCPServerConfig is one MCP server on the broker route: remote (URL) or in its own sandbox (Relay).
 type MCPServerConfig struct {
 	// Key is the server's name in /wardyn/mcp/<token>/<key> and in its tools'
 	// names, mcp__<key>__<tool>.
@@ -423,6 +516,9 @@ type MCPServerConfig struct {
 	// Ordinal is the component's run_components ordinal (built-ins have no
 	// row), which a revive reads its row by.
 	Ordinal int `json:"ordinal"`
+	// Relay is set for a server in its own sandbox, reached on the run's relay link (mcp_relay.go); URL
+	// and GrantID are then empty.
+	Relay *MCPRelayTarget `json:"relay,omitempty"`
 }
 
 // MCPBinding is one harness's MCP token, as its digest, and the servers it may
@@ -487,6 +583,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	c := raw.Config
+	if err := c.validateRunTerms(); err != nil {
+		return nil, err
+	}
 	switch {
 	case len(raw.LegacyADOGrants) > 1:
 		return nil, fmt.Errorf("config: ado_grants carries %d grants; a sidecar holds one Azure DevOps grant", len(raw.LegacyADOGrants))
@@ -510,10 +609,8 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	if err := validResidentMints(c.ResidentMints); err != nil {
 		return nil, err
 	}
-	for _, r := range c.ViaOrgRoutes {
-		if r.GrantID == uuid.Nil || r.Host == "" {
-			return nil, fmt.Errorf("config: via_org_routes entry needs a grant_id and a host")
-		}
+	if err := validViaOrgRoutes(c.ViaOrgRoutes); err != nil {
+		return nil, err
 	}
 	if c.PushRuleBase != nil && (len(c.PushRuleSets) == 0 || c.Policy.PushRules != nil) {
 		return nil, fmt.Errorf("config: push_rule_base is carried with push_rule_sets and never with policy.push_rules")
@@ -530,6 +627,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	if err := c.validateHostRules(); err != nil {
 		return nil, err
 	}
+	if err := c.EgressCandidate.validate(); err != nil {
+		return nil, err
+	}
 	if err := types.ValidateHarnessToolRules(c.HarnessToolRules); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -539,11 +639,24 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	if err := c.checkMCPApproveEach(); err != nil {
 		return nil, err
 	}
+	if err := c.validateGuestSensor(); err != nil {
+		return nil, err
+	}
 	if err := c.applyDefaultsAndValidate(); err != nil {
 		return nil, err
 	}
 	c.Attribution = reprojectAttribution(c.Attribution)
 	return &c, nil
+}
+
+// validViaOrgRoutes refuses a via_org_routes entry without a grant id or a host.
+func validViaOrgRoutes(routes []ViaOrgRoute) error {
+	for _, r := range routes {
+		if r.GrantID == uuid.Nil || r.Host == "" {
+			return fmt.Errorf("config: via_org_routes entry needs a grant_id and a host")
+		}
+	}
+	return nil
 }
 
 // ValidUpstreamProxyURL reports whether raw is an upstream/corp proxy URL this
@@ -585,6 +698,18 @@ func UpstreamProxyURLHostRefused(raw string) bool {
 	return err == nil && up != nil && ValidConfigHost(up.host) != nil
 }
 
+// validateControlPlanePeerID: a peer ID, when set, is a SPIFFE ID and goes with an https control-plane URL,
+// the only hop on which the proxy presents it.
+func (c *Config) validateControlPlanePeerID() error {
+	if c.ControlPlanePeerID == "" {
+		return nil
+	}
+	if _, err := spiffeid.FromString(c.ControlPlanePeerID); err != nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.ControlPlaneURL)), "https://") {
+		return errors.New("config: control_plane_peer_id needs an https control-plane URL and a spiffe:// ID")
+	}
+	return nil
+}
+
 // validateSigninListen: the sign-in lane, when set, is a host:port of its own.
 func (c *Config) validateSigninListen() error {
 	if c.SigninListen == "" {
@@ -612,7 +737,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if c.RunToken == "" {
 		return fmt.Errorf("config: run_token is required")
 	}
-	if err := c.validateSigninListen(); err != nil {
+	if err := errors.Join(c.validateSigninListen(), c.validateControlPlanePeerID()); err != nil {
 		return err
 	}
 	if err := hoptls.CheckURL(c.ControlPlaneURL); err != nil {
@@ -690,7 +815,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateHardDeny(); err != nil {
 		return err
 	}
-	if err := c.validateMCP(); err != nil {
+	if err := cmp.Or(c.validateMCP(), c.validateMCPSandboxConfig()); err != nil {
 		return err
 	}
 	// Parse-check (but do not retain a compiled form) each configured LLM
@@ -706,7 +831,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders())
+	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths(), c.validateProviderDeployments(), c.validateProviderNames())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside
@@ -781,8 +906,10 @@ func (c *Config) validateTerminatedGates() error {
 	// The door serves every request on its host ahead of injection (serveAPIDoor), so a rule there
 	// would never send its credential: a host carries one credential.
 	for _, inj := range c.Injection {
-		if c.GitHubAPI != nil && patAPIHost(strings.TrimSpace(inj.Host)) == ghscope.APIHost {
-			return fmt.Errorf("config: injection rule host %q is the GitHub CLI door's host; a host carries one credential", inj.Host)
+		for _, h := range injectionHosts(inj) {
+			if c.GitHubAPI != nil && patAPIHost(strings.TrimSpace(h)) == ghscope.APIHost {
+				return fmt.Errorf("config: injection rule host %q is the GitHub CLI door's host; a host carries one credential", h)
+			}
 		}
 	}
 	if err := c.validateAzureARM(); err != nil {
@@ -792,6 +919,12 @@ func (c *Config) validateTerminatedGates() error {
 		return err
 	}
 	if err := c.validateKubeAPI(); err != nil {
+		return err
+	}
+	if err := c.validateInjectionPathPrefixes(); err != nil {
+		return err
+	}
+	if err := c.validateInjectionAliasHosts(); err != nil {
 		return err
 	}
 	return c.validateAzureGates()

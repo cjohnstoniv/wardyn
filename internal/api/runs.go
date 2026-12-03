@@ -159,10 +159,11 @@ func (s *Server) warnWorkspaceCollision(r *http.Request, runID uuid.UUID, worksp
 // mints the run identity, and (if a runner is wired) dispatches the sandbox.
 // Without a runner the run stays PENDING with a clear status message (headless
 // API-only operation is allowed for v0).
-// refuseCreatedRun answers a run insert that failed: it revokes the identity minted for the run, then
-// answers a pool refusal when the insert lost to a pool change, or a server error.
+// refuseCreatedRun answers a run insert that failed: it settles the run the insert may have stored and the
+// identity minted for it (settleRefusedInsert), then answers a pool refusal when the insert lost to a pool
+// change, or a server error.
 func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID uuid.UUID, pool types.ResolvedRunnerPool, err error) {
-	s.cfg.Identity.RevokeRun(context.WithoutCancel(r.Context()), runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+	s.settleRefusedInsert(r.Context(), runID, err, createRunInternalError)
 	// A later request took this one's Idempotency-Key over, so its run is the key's.
 	if errors.Is(err, store.ErrRunCreateKeySuperseded) {
 		writeRunCreateKeyInFlight(w)
@@ -170,6 +171,15 @@ func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID 
 	}
 	if errors.Is(err, store.ErrRunnerPoolStale) {
 		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonStale, Name: pool.Name})
+		return
+	}
+	// The portal was revoked between the drive check and the insert: as every request of a revoked portal is answered.
+	if errors.Is(err, store.ErrPortalRevoked) {
+		writePortalRevoked(w)
+		return
+	}
+	if errors.Is(err, store.ErrRunInputUnavailable) {
+		writeRunInputUnavailable(w)
 		return
 	}
 	if refusal := insertRoomRefusal(err, pool); refusal != nil {
@@ -232,14 +242,20 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if f.place.apply(&placed, enforced).write(s, w, r) || s.macWindowRecordPending(w, r, runID, req.DesktopWindow, createdByType, createdBy, true) {
 		return
 	}
+	if s.runInputsRefusal(ctx, req, types.AgentRun{CreatedBy: createdBy, ConfinementClass: enforced}, f.place).write(s, w, r) {
+		return
+	}
 	intent := launchIntentFor(asked)
 	// A run bound for a capped pool waits for a slot instead of starting: nothing is minted, renewed or
 	// delivered for it, and the start does all of that when the pool has room.
 	if f.queued {
 		now := s.cfg.Now().UTC()
 		row := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
-			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
+			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget, traceID: s.runTraceID(ctx)})
 		row.LaunchIntent = intent.doc
+		if ceiling.Unit != nil {
+			row.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns // a waiting run counts toward it, as one going does
+		}
 		queuedCreate{run: row, req: req, original: original, f: f, reqCC: reqCC, createdByType: createdByType,
 			taskWarning: taskWarning, workspacePath: workspacePath, intent: intent}.answer(s, w, r)
 		return
@@ -259,11 +275,20 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 
 	now := s.cfg.Now().UTC()
 	run := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
-		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
+		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget, traceID: s.runTraceID(ctx)})
 	run.State, run.SPIFFEID = types.RunPending, id.SPIFFEID
 	s.captureRunLimits(&run, ceiling, &f.end)
+	if ceiling.Unit != nil {
+		run.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns
+	}
 	run.LaunchIntent = intent.doc
 	created, err := s.createRun(ctx, run)
+	if lim := (*store.ConcurrentRunLimitError)(nil); errors.As(err, &lim) {
+		// The insert counted the person's runs under the lock on them and found them at the limit.
+		s.cfg.Identity.RevokeRun(context.WithoutCancel(ctx), runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+		s.runQuotaDenial(r, ceiling, lim.Active).write(s, w, r)
+		return
+	}
 	if err != nil {
 		s.refuseCreatedRun(w, r, runID, f.place.pool, err)
 		return
@@ -357,12 +382,13 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// refuse: RequiredConfinementFloor above is untouched, on purpose.
 	warnings, belowFloor := appendCredentialConfinementAdvisory(warnings, spec, enforced, f.modelCred.Kind)
 
-	createData := s.runCreateAuditData(ctx, runCreateAudit{req: req, f: f, created: created, enforced: enforced, reqCC: reqCC,
+	draftedID, draftedBy, _ := s.assistantProvenance(r, types.AssistantTargetRun, "create", provenanceNewKey)
+	createData := s.runCreateAuditData(ctx, runCreateAudit{drafted: draftedID, draftedBy: draftedBy, req: req, f: f, created: created, enforced: enforced, reqCC: reqCC,
 		jti: id.JTI, policyWarns: policyWarns, autonomy: autonomy, belowFloor: belowFloor, mpChoice: mpChoice, gw: gw, comps: comps,
 		intent: intent, runID: runID, createdByType: createdByType, createdBy: createdBy})
 	s.recordAudit(ctx, s.auditEvent(&runID, createdByType, createdBy, "run.create",
 		runID.String(), "success", mustJSON(withRunUserType(ctx, run.UserType, createData))))
-	s.auditRunComponents(ctx, runID, createdByType, createdBy, comps)
+	s.auditRunCreated(ctx, created, createdByType, createdBy, comps)
 
 	// Model-resolution fail-fast, as a warning; see noModelAccessWarning.
 	warnings = append(warnings, noModelAccessWarning(req, mpChoice)...)
@@ -448,6 +474,7 @@ type runRowInput struct {
 	enforced      types.ConfinementClass
 	workspacePath string
 	runnerTarget  string
+	traceID       string // the run's trace id, "" for an untraced run
 }
 
 // newRunRow is the run row a launch inserts, without its state, its identity and the limits it
@@ -457,8 +484,9 @@ type runRowInput struct {
 func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 	req, f, placed := in.req, in.f, in.placed
 	operatorOwned := operatorOwnedRequest(ctx)
-	service, _ := frozenRunService(req.Service)          // serviceRefusal has already held it valid
-	imageInput := createDigestInput(req, f.carriedImage) // what the digest rule was asked about, for a revive to ask again
+	governed := !f.ceiling.Operator
+	service, _ := frozenRunService(req.Service)                               // serviceRefusal has already held it valid
+	imageInput := f.windowsImageInput(createDigestInput(req, f.carriedImage)) // what the digest rule was asked about, for a revive to ask again
 	return types.AgentRun{
 		ID:               in.runID,
 		CreatedAt:        in.now,
@@ -474,13 +502,18 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		ConfinementClass: in.enforced,
 		RunnerTarget:     in.runnerTarget,
 		Interactive:      req.Interactive,
+		InputIDs:         req.Inputs,
 		MachineKind:      types.MachineKind(req.MachineKind).Normalize(),
+		GPU:              types.GPUKind(req.GPU),
+		Image:            f.windowsRef,          // a Windows VM run's registered ref, which its insert takes a seat by; "" otherwise
 		VMMachine:        macOSBaseMachine(req), // a macOS VM's picked base, until the Mac records its machine
 		Experience:       req.Experience,
 		ImageInput:       &imageInput,
 		ImageAdmission:   f.admission,
+		Containers:       f.containers,
 		Shape:            storedRunShape(req),
 		CorrelationID:    correlationID(req.CorrelationID),
+		TraceID:          in.traceID,
 		Service:          service,
 		LocalFolder:      req.LocalFolder,
 		WorkspacePath:    in.workspacePath,
@@ -497,17 +530,20 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		// instead (AgentRun.ModelProviderID's own doc explains why).
 		// provider.ID is "" when mpChoice.chosen is false.
 		ModelProviderID: f.mpChoice.provider.ID,
+		Model:           strings.TrimSpace(req.Model), // stepModelPick held it to the provider's list
 		UserType:        runCreatorUserType(ctx),
 		Preset:          req.Preset,
 		PresetVersion:   req.PresetVersion,
 		OperatorOwned:   operatorOwned,
+		LaunchGoverned:  &governed,
 		BreakGlass:      breakGlassReason(ctx) != "",
 		CreatedVia:      createdVia(ctx),
 		CreatedViaActor: createdViaActor(ctx),
+		PortalDrives:    runMountsPortalDrive(f.drives),
 		// The pool binding is the run's own admission record: dispatch routes to exactly this target.
 		Placement: placed.Placement, PlacementFilled: placed.PlacementFilled, RunnerID: placed.RunnerID, EvidenceSource: placed.EvidenceSource,
 		RunnerPoolID: placed.RunnerPoolID, RunnerPoolRevision: placed.RunnerPoolRevision,
-		RunnerPoolSelection: placed.RunnerPoolSelection, RunnerPoolExecutor: placed.RunnerPoolExecutor,
+		RunnerPoolSelection: placed.RunnerPoolSelection, RunnerPoolExecutor: placed.RunnerPoolExecutor, SiteID: placed.SiteID,
 		// What it holds on that runner: the CPU and memory it gets and its main drive (runner limits).
 		Reserved: f.place.reserved(f.mainDrive),
 	}
@@ -599,6 +635,10 @@ type runCreateAudit struct {
 	runID         uuid.UUID
 	createdByType types.ActorType
 	createdBy     string
+	// drafted is the assistant session the run was drafted in, when the server verified one: its id, empty for
+	// none, and how it was found.
+	drafted   uuid.UUID
+	draftedBy string
 }
 
 // runCreateAuditData is handleCreateRun's run.create row data: createRunAuditData, then each stamp in turn.
@@ -616,10 +656,16 @@ func (s *Server) runCreateAuditData(ctx context.Context, a runCreateAudit) map[s
 	stampHarnessSet(createData, f.harnesses, f.image)
 	a.comps.stampRunCreate(createData)
 	maps.Copy(createData, f.place.auditFields(a.created, s.runnerNameOf(ctx, a.created)))
+	s.stampRunnerLabels(ctx, a.created, createData)
 	s.markRunCreateExempt(ctx, createDigestInput(a.req, f.carriedImage), createData)
 	stampImageAdmission(createData, f.admission)
+	s.stampRunContainers(ctx, createData, f.containers)
+	stampWindowsLicence(createData, f.windowsLaunch)
 	s.stampBreakGlass(ctx, a.runID, a.createdByType, a.createdBy, createData)
 	stampIdempotencyKey(ctx, createData)
+	if a.drafted != uuid.Nil {
+		stampDrafted(createData, a.drafted, a.draftedBy)
+	}
 	return createData
 }
 
@@ -678,6 +724,9 @@ func createRunAuditData(req createRunRequest, policyID *uuid.UUID, enforced type
 	}
 	if service, _ := frozenRunService(req.Service); service != nil {
 		data["service"] = service // the spec the run keeps, defaults filled
+	}
+	if len(req.Inputs) > 0 {
+		data["inputs"] = req.Inputs // ids only: never a name, a digest or a byte
 	}
 	if req.Shape != "" {
 		// The New Run choice the run was set up from. The run row keeps it too,

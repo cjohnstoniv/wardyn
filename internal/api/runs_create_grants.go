@@ -130,6 +130,9 @@ func (s *Server) persistRunGrants(ctx context.Context, w http.ResponseWriter, r 
 	spec.EligibleGrants = ownGrants
 	for i, g := range spec.EligibleGrants {
 		grantID := uuid.New()
+		if s.skipAuthoredAliasHosts(ctx, runID, grantID, g) { // a policy grant never carries alias_hosts
+			continue
+		}
 		// A stored git token for an Azure DevOps host is read from the run
 		// owner's OWN row only (#1429): the shared, operator-namespace token is
 		// retired, and the fallback to it is what would serve it.

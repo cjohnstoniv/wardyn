@@ -31,7 +31,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 		t.Fatalf("a run with no chunks read %+v err=%v, want none found", got, err)
 	}
 	for _, p := range []string{"one ", "two ", "three"} {
-		if wrote, err := pg.AppendRunOutputChunk(ctx, run, "replica-a", []byte(p), 1<<20); err != nil || !wrote {
+		if wrote, err := pg.AppendRunOutputChunk(ctx, run, "replica-a", []byte(p), 0, 0, 1<<20); err != nil || !wrote {
 			t.Fatalf("append %q: wrote=%v err=%v", p, wrote, err)
 		}
 	}
@@ -46,7 +46,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	// Trimming keeps the fewest newest chunks that hold keep bytes.
 	run2 := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 	for _, p := range []string{"aaaa", "bbbb", "cccc", "dddd"} {
-		if _, err := pg.AppendRunOutputChunk(ctx, run2, "r", []byte(p), 6); err != nil {
+		if _, err := pg.AppendRunOutputChunk(ctx, run2, "r", []byte(p), 0, 0, 6); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -55,13 +55,13 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	}
 
 	// The final row replaces the chunks, in its own transaction, and no later chunk is written.
-	if err := pg.SaveFinalRunOutput(ctx, store.RunOutput{RunID: run, Output: []byte("one two three"), Source: "stdout"}); err != nil {
+	if _, err := pg.SaveFinalRunOutput(ctx, store.RunOutput{RunID: run, Output: []byte("one two three"), Source: "stdout"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = pg.ReadRunOutputChunks(ctx, run, 100); got.Found {
 		t.Fatalf("chunks survived the final row: %q", got.Bytes)
 	}
-	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "slow", []byte("late"), 1<<20); err != nil || wrote {
+	if wrote, err := pg.AppendRunOutputChunk(ctx, run, "slow", []byte("late"), 0, 0, 1<<20); err != nil || wrote {
 		t.Fatalf("a chunk after the final row: wrote=%v err=%v, want it dropped", wrote, err)
 	}
 	if got, _ = pg.ReadRunOutputChunks(ctx, run, 100); got.Found {
@@ -69,8 +69,8 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	}
 
 	// A row from chunks: a capture gap, incomplete, with the bytes; never over a final row.
-	if wrote, err := pg.SaveChunkedRunOutput(ctx, run2, "run", 100); err != nil || !wrote {
-		t.Fatalf("a row from chunks: wrote=%v err=%v", wrote, err)
+	if res, err := pg.SaveGapRunOutput(ctx, run2, "stdout", "", "run", 100); err != nil || res != store.GapRowFromChunks {
+		t.Fatalf("a row from chunks: %v err=%v", res, err)
 	}
 	row, found, _ := pg.GetRunOutput(ctx, run2)
 	if !found || row.CapturedAt == nil || !row.CaptureGap || !row.Incomplete || !row.Truncated || string(row.Output) != "ccccdddd" || row.MaskScope != "run" {
@@ -79,13 +79,13 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	if got, _ = pg.ReadRunOutputChunks(ctx, run2, 100); got.Found {
 		t.Fatal("chunks survived the row written from them")
 	}
-	if wrote, err := pg.SaveChunkedRunOutput(ctx, run, "run", 100); err != nil || wrote {
-		t.Fatalf("a row from chunks over nothing: wrote=%v err=%v, want false", wrote, err)
+	if res, err := pg.SaveGapRunOutput(ctx, run, "stdout", "", "run", 100); err != nil || res != store.GapRowNone {
+		t.Fatalf("a gap row over the final row: %v err=%v, want GapRowNone", res, err)
 	}
 
 	// An erasure deletes the chunks with the rows, and every writer and reader then refuses.
 	run3 := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	if _, err := pg.AppendRunOutputChunk(ctx, run3, "r", []byte("secret-ish output"), 1<<20); err != nil {
+	if _, err := pg.AppendRunOutputChunk(ctx, run3, "r", []byte("secret-ish output"), 0, 0, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 	if err := pg.EraseRunOutputs(ctx, []uuid.UUID{run3}); err != nil {
@@ -98,13 +98,13 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	if left != 0 {
 		t.Fatalf("%d chunks left after the erasure", left)
 	}
-	if _, err := pg.AppendRunOutputChunk(ctx, run3, "late", []byte("x"), 1<<20); !errors.Is(err, store.ErrRunOutputErased) {
+	if _, err := pg.AppendRunOutputChunk(ctx, run3, "late", []byte("x"), 0, 0, 1<<20); !errors.Is(err, store.ErrRunOutputErased) {
 		t.Errorf("a chunk after the erasure: %v, want ErrRunOutputErased", err)
 	}
 	if _, err := pg.ReadRunOutputChunks(ctx, run3, 10); !errors.Is(err, store.ErrRunOutputErased) {
 		t.Errorf("a read after the erasure: %v, want ErrRunOutputErased", err)
 	}
-	if _, err := pg.SaveChunkedRunOutput(ctx, run3, "", 10); !errors.Is(err, store.ErrRunOutputErased) {
+	if _, err := pg.SaveGapRunOutput(ctx, run3, "stdout", "", "", 10); !errors.Is(err, store.ErrRunOutputErased) {
 		t.Errorf("a row from chunks after the erasure: %v, want ErrRunOutputErased", err)
 	}
 }
@@ -270,6 +270,57 @@ func TestPG_ReacquireAttachLease(t *testing.T) {
 	lapse()
 	if ok, err := pg.ReacquireAttachLease(ctx, lease(a), time.Minute); err != nil || !ok || holder() != a {
 		t.Fatalf("a lapsed reservation: ok=%v err=%v holder=%s, want a's again", ok, err, holder())
+	}
+}
+
+// One statement renews every key whose holder still holds a live lease, and only those: a key that names
+// another holder, or a lapsed row, is left out and its row is not moved.
+func TestPG_RenewAttachLeases(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	var runs [4]uuid.UUID
+	for i := range runs {
+		runs[i] = persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	}
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	acquire := func(run, holder uuid.UUID, ttl time.Duration) {
+		t.Helper()
+		l := store.AttachLease{RunID: run, HolderID: holder, Replica: "A", Principal: "alice", Source: "web", Since: time.Now().UTC()}
+		if ok, err := pg.AcquireAttachLease(ctx, l, uuid.Nil, ttl); err != nil || !ok {
+			t.Fatalf("acquire: ok=%v err=%v", ok, err)
+		}
+	}
+	acquire(runs[0], a, time.Second*30)
+	acquire(runs[1], b, time.Second*30)
+	acquire(runs[2], c, time.Millisecond)
+	acquire(runs[3], d, time.Second*30)
+	time.Sleep(20 * time.Millisecond)
+	expiry := func(run uuid.UUID) time.Time {
+		t.Helper()
+		got, found, err := pg.GetAttachLease(ctx, run)
+		if err != nil || !found {
+			t.Fatalf("read the lease of %s: found=%v err=%v", run, found, err)
+		}
+		return got.ExpiresAt
+	}
+	before := [4]time.Time{expiry(runs[0]), expiry(runs[1]), expiry(runs[2]), expiry(runs[3])}
+
+	// B's key names the wrong holder and C's row has lapsed.
+	got, err := pg.RenewAttachLeases(ctx, []store.AttachLeaseKey{{RunID: runs[0], HolderID: a}, {RunID: runs[1], HolderID: a}, {RunID: runs[2], HolderID: c}, {RunID: runs[3], HolderID: d}}, time.Minute)
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	if len(got) != 2 || !got[store.AttachLeaseKey{RunID: runs[0], HolderID: a}] || !got[store.AttachLeaseKey{RunID: runs[3], HolderID: d}] {
+		t.Fatalf("renewed = %v, want exactly A's and D's keys", got)
+	}
+	for i, want := range [4]bool{true, false, false, true} {
+		if moved := expiry(runs[i]).After(before[i]); moved != want {
+			t.Errorf("run %d expiry moved = %v, want %v", i, moved, want)
+		}
+	}
+	if got, err := pg.RenewAttachLeases(ctx, nil, time.Minute); err != nil || len(got) != 0 {
+		t.Fatalf("no keys: got %v err=%v, want an empty map", got, err)
 	}
 }
 

@@ -20,6 +20,7 @@ import type { GrantSpec, PushRulesSpec, RunPolicySpec } from "../../lib/types";
 import { nonNegativeInt } from "../../lib/format";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { cn } from "../ui/utils";
 import { Chip, SectionLabel } from "./primitives";
 import { Field } from "./form-primitives";
@@ -142,6 +143,14 @@ export const PUSH_RULES_CARD = {
     `${denied} denied ${denied === 1 ? "path" : "paths"} · ${review} ${review === 1 ? "path" : "paths"} held for review`,
   DENY_ALL_STATUS: "Every push is refused by this policy.",
   DENY_ALL_WHERE: "This is push_rules.deny_all, changed in the policy document.",
+  UNATTENDED_LEGEND: "Review pushes on unattended runs",
+  UNATTENDED_NOT_SET: "Not set",
+  UNATTENDED_HOLD: "Hold for an approver's decision",
+  UNATTENDED_REFUSE: "Refuse",
+  UNATTENDED_HINT:
+    "On an unattended run, a push these rules hold for review is refused at once unless this is set to Hold for an approver's decision. A policy above this one can still refuse it.",
+  UNATTENDED_HINT_CEILING:
+    "Refuse stops policies under this one from choosing Hold for an approver's decision. Not set leaves the choice to each policy. A policy with no push rules of its own takes these rules, this choice included.",
 } as const;
 
 // The exact risk.go sentence (composer/risk.go), reused verbatim per the
@@ -401,12 +410,33 @@ function PathListRows({
   );
 }
 
+// Review pushes on unattended runs: the one rule this card sets that is not a path or a number. Not set removes the
+// key; the other rules are kept as they are.
+const UNATTENDED_CHOICES = [
+  { value: "unset", label: PUSH_RULES_CARD.UNATTENDED_NOT_SET },
+  { value: "hold", label: PUSH_RULES_CARD.UNATTENDED_HOLD },
+  { value: "refuse", label: PUSH_RULES_CARD.UNATTENDED_REFUSE },
+] as const;
+
+function withHoldUnattended(spec: RunPolicySpec, choice: string): RunPolicySpec {
+  const pr: PushRulesSpec = { ...spec.push_rules };
+  delete pr.hold_unattended;
+  if (choice === "hold" || choice === "refuse") pr.hold_unattended = choice;
+  const next = { ...spec };
+  if (Object.keys(pr).length === 0) delete next.push_rules;
+  else next.push_rules = pr;
+  return next;
+}
+
 export function PushRulesSection({
   spec,
   onSpecChange,
+  ceiling,
 }: {
   spec: RunPolicySpec;
   onSpecChange: (next: RunPolicySpec) => void;
+  /** The section edits a profile's ceiling, so its hint says what Refuse does to the policies under it. */
+  ceiling?: boolean;
 }) {
   const uid = React.useId();
   const { deny, review, maxPack, hold } = readPushRules(spec.push_rules);
@@ -511,6 +541,29 @@ export function PushRulesSection({
           />
         </Field>
       </div>
+
+      {/* Never disabled and no Locked chip: a ceiling's Refuse is a run-time clamp with a warning, not a save-time lock. */}
+      <fieldset className="mt-3.5 min-w-0 border-0 p-0" aria-describedby={`${uid}-unattended-hint`}>
+        <legend className="p-0 text-sm font-medium text-foreground" id={`${uid}-unattended-legend`}>
+          {PUSH_RULES_CARD.UNATTENDED_LEGEND}
+        </legend>
+        <RadioGroup
+          className="mt-1.5 flex flex-wrap gap-x-4 gap-y-2"
+          aria-labelledby={`${uid}-unattended-legend`}
+          value={spec.push_rules?.hold_unattended || "unset"}
+          onValueChange={(v) => onSpecChange(withHoldUnattended(spec, v))}
+        >
+          {UNATTENDED_CHOICES.map((c) => (
+            <label key={c.value} className="flex items-center gap-2 text-sm">
+              <RadioGroupItem value={c.value} />
+              {c.label}
+            </label>
+          ))}
+        </RadioGroup>
+        <p id={`${uid}-unattended-hint`} className="mt-1.5 text-xs leading-snug text-muted-foreground">
+          {ceiling ? PUSH_RULES_CARD.UNATTENDED_HINT_CEILING : PUSH_RULES_CARD.UNATTENDED_HINT}
+        </p>
+      </fieldset>
     </div>
   );
 }

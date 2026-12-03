@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -55,6 +57,82 @@ func resolveExecContainer(pod *corev1.Pod) string {
 	return mainContainerName
 }
 
+// execStreamContainer is ExecStream's target: resolveExecContainer's, except for an exec confined to one folder of
+// the agent's (agentDir). Before the agent's exec container exists, that exec runs in the pod's main container, and the
+// agent's container will mount only what the main container mounts (Exec): a folder on none of those mounts would be
+// written where the agent never looks, so the exec is refused (ErrAgentDirNotMounted). Once the agent's exec container
+// has ended, which the kubelet no longer runs anything in, the exec runs in the main container when the folder is on a
+// volume the two share. Anywhere else the main container shows its own filesystem, not the agent's, so the exec is
+// refused (ErrAgentDirUnshared).
+func execStreamContainer(pod *corev1.Pod, agentDir string) (string, error) {
+	container := resolveExecContainer(pod)
+	if container == mainContainerName && agentDir != "" && !mountedInMain(pod, agentDir) {
+		return "", runner.ErrAgentDirNotMounted
+	}
+	if container != execContainerName || agentDir == "" || !agentContainerEnded(pod) {
+		return container, nil
+	}
+	if !sharedWithMain(pod, agentDir) {
+		return "", runner.ErrAgentDirUnshared
+	}
+	return mainContainerName, nil
+}
+
+// mountedInMain reports whether dir is on one of the main container's volume mounts, which Exec copies onto the
+// agent's exec container, so what is written there before the agent starts is what the agent sees.
+func mountedInMain(pod *corev1.Pod, dir string) bool {
+	dir = path.Clean(dir)
+	if !path.IsAbs(dir) {
+		return false
+	}
+	main, ok := findContainer(pod.Spec.Containers, mainContainerName)
+	return ok && slices.ContainsFunc(main.VolumeMounts, func(m corev1.VolumeMount) bool {
+		mp := path.Clean(m.MountPath)
+		return dir == mp || strings.HasPrefix(dir, mp+"/")
+	})
+}
+
+// agentContainerEnded reports whether the agent's exec container has terminated.
+func agentContainerEnded(pod *corev1.Pod) bool {
+	for _, cs := range pod.Status.EphemeralContainerStatuses {
+		if cs.Name == execContainerName {
+			return cs.State.Terminated != nil
+		}
+	}
+	return false
+}
+
+// sharedWithMain reports whether dir, as the agent's exec container sees it, is on a volume the main container
+// mounts at the same path: the deepest of the agent container's mounts that holds dir is also the main container's.
+// A dir on none of them is the agent container's own filesystem, which no other container sees.
+func sharedWithMain(pod *corev1.Pod, dir string) bool {
+	dir = path.Clean(dir)
+	if !path.IsAbs(dir) {
+		return false
+	}
+	var deepest *corev1.VolumeMount
+	for i := range pod.Spec.EphemeralContainers {
+		ec := &pod.Spec.EphemeralContainers[i]
+		if ec.Name != execContainerName {
+			continue
+		}
+		for j := range ec.VolumeMounts {
+			m := &ec.VolumeMounts[j]
+			mp := path.Clean(m.MountPath)
+			if (dir == mp || strings.HasPrefix(dir, mp+"/")) && (deepest == nil || len(mp) > len(path.Clean(deepest.MountPath))) {
+				deepest = m
+			}
+		}
+	}
+	main, ok := findContainer(pod.Spec.Containers, mainContainerName)
+	if deepest == nil || !ok {
+		return false
+	}
+	return slices.ContainsFunc(main.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == deepest.Name && path.Clean(m.MountPath) == path.Clean(deepest.MountPath)
+	})
+}
+
 // Attach opens a new interactive exec (attachShellScript, via the exec
 // subresource — not k8s's native "attach" subresource, which targets a pod's
 // existing main process rather than starting a fresh one). Mirrors docker's
@@ -63,6 +141,9 @@ func resolveExecContainer(pod *corev1.Pod) string {
 // confinement — no new network path opens; the stream flows apiserver ->
 // kubelet -> pod.
 func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptions) (runner.Session, error) {
+	if strings.HasPrefix(ref, mcpNamePrefix) {
+		return nil, errMCPNoShell
+	}
 	if ref == "" {
 		return nil, errors.New("k8s: attach: empty sandbox ref")
 	}
@@ -80,7 +161,7 @@ func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptio
 	if err != nil {
 		return nil, err
 	}
-	stream := newK8sStream(ctx, exec, true)
+	stream := newK8sStream(ctx, exec, true, true)
 	if opts.Cols > 0 && opts.Rows > 0 {
 		_ = stream.resize(opts.Cols, opts.Rows) // seed the initial PTY size
 	}
@@ -127,6 +208,9 @@ func (s *k8sSession) Close() error { return s.stream.close() }
 // Attach uses only when spec.Env is non-empty, so the common case runs argv
 // directly with no shell dependency in the target image.
 func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	if strings.HasPrefix(ref, mcpNamePrefix) {
+		return nil, errMCPNoShell
+	}
 	if len(spec.Argv) == 0 {
 		return nil, errors.New("k8s: exec stream: empty argv")
 	}
@@ -138,18 +222,25 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 	if err != nil {
 		return nil, sandboxGoneErr(fmt.Errorf("k8s: exec stream: get pod %q: %w", ref, err))
 	}
-	container := resolveExecContainer(pod)
+	container, err := execStreamContainer(pod, spec.AgentDir)
+	if err != nil {
+		return nil, fmt.Errorf("k8s: exec stream: %w", err)
+	}
 
 	cmd := spec.Argv
 	if len(spec.Env) > 0 {
 		cmd = []string{"/bin/sh", "-c", envWrapScript(spec.Env, spec.Argv)}
 	}
 
-	exec, err := d.newExecutor(ns, ref, container, cmd, true, spec.TTY)
+	// A caller that sends no input gets an exec with no stdin, so no stdin close ever reaches the node: Kata 3.32's shim
+	// keeps one closed flag for an exec's stdin, stdout and stderr (virtcontainers/iostream.go), and after a stdin close
+	// every later stdout and stderr read fails, so the output still to come is lost.
+	stdin := spec.TTY || !spec.NoStdin
+	exec, err := d.newExecutor(ns, ref, container, cmd, stdin, spec.TTY)
 	if err != nil {
 		return nil, err
 	}
-	stream := newK8sStream(ctx, exec, spec.TTY)
+	stream := newK8sStream(ctx, exec, spec.TTY, stdin)
 	if spec.TTY && spec.Cols > 0 && spec.Rows > 0 {
 		_ = stream.resize(spec.Cols, spec.Rows)
 	}
@@ -280,9 +371,16 @@ type k8sStream struct {
 }
 
 // newK8sStream starts the background goroutine and returns immediately; the
-// exec begins connecting asynchronously.
-func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty bool) *k8sStream {
+// exec begins connecting asynchronously. With stdin false the exec gets no
+// stdin, and the stream's stdin pipe is closed at its read end: a Write fails
+// with io.ErrClosedPipe, and Close does nothing.
+func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty, stdin bool) *k8sStream {
 	stdinR, stdinW := io.Pipe()
+	var execStdin io.Reader = stdinR
+	if !stdin {
+		_ = stdinR.Close()
+		execStdin = nil
+	}
 	stdoutR, stdoutW := io.Pipe()
 	var stderrR *io.PipeReader
 	var stderrW *io.PipeWriter
@@ -302,7 +400,7 @@ func newK8sStream(ctx context.Context, exec remotecommand.Executor, tty bool) *k
 
 	go func() {
 		opts := remotecommand.StreamOptions{
-			Stdin:             stdinR,
+			Stdin:             execStdin,
 			Stdout:            readySignal{stdoutW, s.markReady},
 			Tty:               tty,
 			TerminalSizeQueue: s.sizeQ,

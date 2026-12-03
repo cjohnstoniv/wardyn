@@ -14,6 +14,7 @@ import (
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/cjohnstoniv/wardyn/internal/vmnet/vmnettest"
@@ -251,6 +252,127 @@ func TestOpaqueRefusedAskReturnsItsSlot(t *testing.T) {
 		c3.Close()
 		t.Fatal("a third tunnel was admitted at a bound of two")
 	}
+}
+
+// rawSYN is an IPv4 packet carrying one TCP SYN from src:sport to dst:dport.
+func rawSYN(src [4]byte, sport uint16, dst [4]byte, dport uint16, seq uint32) []byte {
+	b := make([]byte, header.IPv4MinimumSize+header.TCPMinimumSize)
+	ip := header.IPv4(b)
+	ip.Encode(&header.IPv4Fields{
+		TotalLength: uint16(len(b)), TTL: 64, Protocol: uint8(header.TCPProtocolNumber),
+		SrcAddr: tcpip.AddrFrom4(src), DstAddr: tcpip.AddrFrom4(dst),
+	})
+	ip.SetChecksum(^ip.CalculateChecksum())
+	t := header.TCP(b[header.IPv4MinimumSize:])
+	t.Encode(&header.TCPFields{
+		SrcPort: sport, DstPort: dport, SeqNum: seq, DataOffset: header.TCPMinimumSize,
+		Flags: header.TCPFlagSyn, WindowSize: 65535,
+	})
+	xsum := header.PseudoHeaderChecksum(header.TCPProtocolNumber, tcpip.AddrFrom4(src), tcpip.AddrFrom4(dst), header.TCPMinimumSize)
+	t.SetChecksum(^t.CalculateChecksum(xsum))
+	return b
+}
+
+// A SYN the guest sent again before the relay's reset reached it is reset again with no second ask and no
+// slot (#3932); a new connection (a new source port) is still asked.
+func TestARetransmittedSYNAfterARefusalIsResetWithoutAnAsk(t *testing.T) {
+	h := startHoldProxy(t)
+	h.denied["denied.test:2000"] = true
+	rl, g, _ := capRelay(t, h, 2)
+	d := g.Resolve(t, "denied", "test")
+	guest := [4]byte{10, 0, 2, 15}
+	asks0, _, _ := h.snapshot()
+
+	if err := g.SendRaw(0x0800, rawSYN(guest, 40000, d, 2000, 1)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the refused ask", func() bool { asks, _, _ := h.snapshot(); return asks == asks0+1 && rl.opaque.Load() == 0 })
+
+	if err := g.SendRaw(0x0800, rawSYN(guest, 40000, d, 2000, 1)); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if asks, _, _ := h.snapshot(); asks != asks0+1 || rl.opaque.Load() != 0 {
+			t.Fatalf("the retransmitted SYN asked the proxy again or held a slot: asks %d (want %d), opaque %d", asks, asks0+1, rl.opaque.Load())
+		}
+	}
+
+	if err := g.SendRaw(0x0800, rawSYN(guest, 40001, d, 2000, 1)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a new connection's ask", func() bool { asks, _, _ := h.snapshot(); return asks == asks0+2 })
+}
+
+// A new attempt on the same 4-tuple (a new initial sequence number) after a refusal is a new flow and is asked
+// again, where a retransmit of the refused SYN (the same number) is not.
+func TestANewSYNOnTheSameTupleAfterARefusalIsAskedAgain(t *testing.T) {
+	h := startHoldProxy(t)
+	h.denied["denied.test:2000"] = true
+	rl, g, _ := capRelay(t, h, 2)
+	d := g.Resolve(t, "denied", "test")
+	guest := [4]byte{10, 0, 2, 15}
+	asks0, _, _ := h.snapshot()
+	send := func(seq uint32) {
+		t.Helper()
+		if err := g.SendRaw(0x0800, rawSYN(guest, 40000, d, 2000, seq)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asked := func(n int) func() bool {
+		return func() bool { asks, _, _ := h.snapshot(); return asks == asks0+n && rl.opaque.Load() == 0 }
+	}
+
+	send(1000)
+	waitFor(t, "the refused ask", asked(1))
+	send(2000)
+	waitFor(t, "the new attempt's own ask", asked(2))
+	send(1000) // a retransmit of the first attempt, still remembered beside the second
+	send(2000)
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if !asked(2)() {
+			asks, _, _ := h.snapshot()
+			t.Fatalf("a retransmitted SYN asked the proxy again or held a slot: asks %d (want %d), opaque %d", asks, asks0+2, rl.opaque.Load())
+		}
+	}
+}
+
+// A second SYN on a tuple, with another sequence number, that arrives while the first's decision is pending is
+// ignored by the forwarder and must not become the number the relay remembers: after the reset the first SYN's
+// retransmit is still answered without an ask, and the second's number is a new attempt.
+func TestASecondSYNWhileTheFirstIsPendingDoesNotReplaceItsNumber(t *testing.T) {
+	h := startHoldProxy(t)
+	h.denied["denied.test:2000"] = true
+	h.gate = make(chan struct{})
+	rl, g, _ := capRelay(t, h, 2)
+	d := g.Resolve(t, "denied", "test")
+	guest := [4]byte{10, 0, 2, 15}
+	asks0, _, _ := h.snapshot()
+	send := func(seq uint32) {
+		t.Helper()
+		if err := g.SendRaw(0x0800, rawSYN(guest, 40000, d, 2000, seq)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	send(1000)
+	// The relay counts the opaque slot before its ask reaches the proxy, so wait for both.
+	waitFor(t, "the pending ask", func() bool { asks, _, _ := h.snapshot(); return asks == asks0+1 && rl.opaque.Load() == 1 })
+	send(2000) // the same tuple while the first is pending: the forwarder ignores it
+	time.Sleep(100 * time.Millisecond)
+	if asks, _, _ := h.snapshot(); asks != asks0+1 || rl.opaque.Load() != 1 {
+		t.Fatalf("the second SYN started a flow: asks %d (want %d), opaque %d", asks, asks0+1, rl.opaque.Load())
+	}
+	close(h.gate)
+	waitFor(t, "the refusal", func() bool { asks, _, _ := h.snapshot(); return asks == asks0+1 && rl.opaque.Load() == 0 })
+
+	send(1000) // the first attempt's retransmit: remembered under its own number
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if asks, _, _ := h.snapshot(); asks != asks0+1 || rl.opaque.Load() != 0 {
+			t.Fatalf("the first SYN's retransmit asked the proxy again or held a slot: asks %d (want %d), opaque %d", asks, asks0+1, rl.opaque.Load())
+		}
+	}
+	send(2000) // never decided, so a new attempt
+	waitFor(t, "the second number's own ask", func() bool { asks, _, _ := h.snapshot(); return asks == asks0+2 && rl.opaque.Load() == 0 })
 }
 
 // slotCountSettles waits for the relay's slot count to return to want and stay

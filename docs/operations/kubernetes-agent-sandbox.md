@@ -1,24 +1,27 @@
 > Part of the [Operations](../OPERATIONS.md) split (task pages under `docs/operations/`).
 
-# Kubernetes: the agent-sandbox backend (experimental)
+# Kubernetes: the agent-sandbox backend
 
 - An optional way to make each run's agent pod: a [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller creates it from a `Sandbox` object, not Wardyn directly.
-- Off by default. Experimental. Server mode only.
+- Off by default. Server mode only. Keep and the platform template are still experimental.
 - Turning it on trusts that controller with every run's pod. Read [what it widens](#what-turning-it-on-widens) first.
 
 ## What is claimed
 
-- Experimental, off by default. Tested in CI on kind, Kubernetes v1.30.0 (kind v0.23.0, node image pinned by digest), Calico, confinement class CC1, with agent-sandbox v1.0.9 by digest, whose API is `v1beta1` (beta). Server mode only.
-- The CI job `conformance-k8s-agent-sandbox` runs on train pull requests and pushes to main only. It is not a required check. Its cluster is its own: this page says nothing about the Kubernetes version of Wardyn's plain `conformance-k8s` job.
+- Off by default. Tested in CI on kind, Kubernetes v1.30.0 (kind v0.23.0, node image pinned by digest), Calico, with agent-sandbox v1.0.9 by digest, whose API is `v1beta1` (beta). Server mode only.
+- The CI job `conformance-k8s-agent-sandbox` runs twice, at CC1 (runc) and at CC2 (gVisor, a RuntimeClass whose handler is `runsc`), on train pull requests, pull requests into a release branch, and pushes to main only. It is not a required check. Its cluster is its own: this page says nothing about the Kubernetes version of Wardyn's plain `conformance-k8s` job.
+- CC3 is qualified under Kata 3.32 (`kata-qemu`) by the sandbox qualification, `scripts/kind-agent-sandbox-qual.sh` (the `sandbox_qual` run of `lane-check.yml`). It is run by hand, not on pull requests. It runs the same suite and the move cases on a tainted isolated node whose RuntimeClass handler is `kata-qemu`, plus `TestConformanceK8sKata`. Two Kata limits hold (see [Kata (CC3)](#kata-cc3)).
 - The job checks:
   - the plain conformance suite plus the backend's own cases, with the backend on. The job fails unless each backend case it names passes, the keep and warm-pool cases among them;
   - every decision of the two admission policies, on a real API server;
-  - each verb in the chart's Role, with `kubectl auth can-i` under a separate account.
+  - each verb in the chart's Role, with `kubectl auth can-i` under a separate account;
+  - at CC2, from inside the agent pod: gVisor's own boot log, and a kernel release that is not the node's;
+  - for every run the suite makes, the class it asked for and its pod's RuntimeClass, read back from the API server. `TestProxyHopTLSK8s` asks for CC1 on purpose and runs at CC1 on both legs;
+  - moving a kept run: export, import, writes only beneath the carried folders, and no network until revive.
 - The suite itself runs as the wardynd ServiceAccount, which is bound to cluster-admin. So the chart's Role is not proven end to end.
 - Not tested:
   - a controller rewriting a pod for real (fake clients only);
-  - RuntimeClass under real Kata;
-  - any other controller version;
+  - any other controller version.
 
 ## How a run is made
 
@@ -38,8 +41,54 @@
 3. Replace the controller image tag with the digest: `registry.k8s.io/agent-sandbox/agent-sandbox-controller@sha256:ef1a1a3076afc996e711c44b388fbb7ffb7cd6858953d7e685166b299d77bd38`.
 4. Apply it and wait for the controller to roll out.
 
-- Wardyn is tested against v1.0.9 only. Its API is beta and has changed in patch releases. Another version is unsupported.
-- Wardyn's boot refuses when the cluster does not serve `agents.x-k8s.io/v1beta1` `sandboxes`.
+- Which releases are supported, and what boot checks: [Supported versions](#supported-versions).
+
+## Supported versions
+
+| Part | Supported |
+| --- | --- |
+| agent-sandbox release | `v1.0.9` only. It is the oldest supported release; earlier releases are not supported. |
+| API Wardyn uses | `agents.x-k8s.io/v1beta1` `sandboxes`, and with a [platform template](#a-platform-template) `extensions.agents.x-k8s.io/v1beta1` `sandboxtemplates`. Both are beta. |
+| Kubernetes | `v1.30` or later; tested on `v1.30.0`. |
+
+- Support is listed by release, never as a range: this beta API has changed in patch releases.
+- A release is added only after Wardyn's CI has run this backend's suite against it, in a Wardyn release whose notes name it.
+- A new API version, such as `v1`, is taken up in a Wardyn minor release. Its notes name the controller releases it supports.
+
+### What Wardyn relies on
+
+| Part | What Wardyn writes or reads |
+| --- | --- |
+| `Sandbox` spec | Writes `spec.podTemplate` (labels, annotations, pod spec), `spec.service: false` and `spec.failedPodPolicy: Retain`. Reads the template back at keep and revive. |
+| `Sandbox` metadata | Reads `uid`, `generation` and `deletionTimestamp`, and the pod's controlling owner. |
+| `Sandbox` status | Reads the `Ready` condition. `False` with reason `InvalidConfiguration` is the controller saying it could not make the pod. |
+| The controller | Makes one pod named for the `Sandbox`, owned by it, from its template. Makes it again when it is deleted. |
+
+### When the API changes
+
+| Change | What Wardyn does |
+| --- | --- |
+| The cluster does not serve `agents.x-k8s.io/v1beta1` | Boot refuses and names the versions of that group the cluster serves, or `no version`. |
+| `agents.x-k8s.io/v1beta1` is served, but its resources cannot be read or include no `sandboxes` | Boot refuses and names the missing resource. |
+| `agents.x-k8s.io` also serves, or prefers, another version | Boot logs a warning naming the served and preferred versions, and goes on. A controller release that serves it is not supported. |
+| A platform template is set | Boot checks `extensions.agents.x-k8s.io` the same three ways, for `sandboxtemplates`. Without a template it never reads that group, so another version there raises nothing. |
+| The served schema does not know a field Wardyn writes | The `Sandbox` create is refused with the field's name, before any pod exists. The field is never dropped. |
+| The controller makes a pod other than the one asked for | The run refuses at start: [What the read-back proves](#what-the-read-back-proves). |
+| The controller reports a refused pod under another `Ready` reason | The run still refuses when no pod appears within `30s`, but without the controller's own words. |
+
+> [!IMPORTANT]
+> Boot cannot see which controller release runs. The CRDs carry no release label, and the controller's Deployment is in a namespace Wardyn holds no rights in. Another release that serves the same `v1beta1` schema boots with no warning. The table above is what is supported, not the boot check.
+
+## Kata (CC3)
+
+- A Kata node must set `disable_guest_empty_dir = true` in the `[runtime]` section of its Kata configuration. By default, Kata 3.32 makes each disk-backed emptyDir inside the VM's own storage, outside the kubelet's volume directory. The kubelet then never measures it, so `disk_mib` (an emptyDir size limit the kubelet enforces by eviction) is not enforced.
+- An exec that writes to stdin and then closes it loses the output that follows the close. Kata 3.32's shim keeps one closed flag for an exec's stdin, stdout and stderr, so every read after a stdin close fails. Wardyn's own execs that send no input (the run's file list, resource and service checks, sign-in reads and the like) start with no stdin at all, so they keep all their output. Under Kata, a process in such an exec that reads stdin waits until the exec is cut, where elsewhere it reads end of file.
+
+## Still experimental
+
+- Keep and the platform template are separate switches, and each stays experimental:
+  - keep, until its signed-in walk runs green every night and gates releases;
+  - the platform template, until CI installs its CRD and runs its cases on a real API server.
 
 ## Turn it on
 
@@ -89,12 +138,13 @@
 ### Claims and warm pools
 
 - Wardyn has its own warm pools and claim: idle placeholders that hold room on a node, and a run that removes one and prefers its node. See [Kubernetes: warm pools](kubernetes-warm-pools.md).
-- The upstream `SandboxWarmPool` and `SandboxClaim` are not used. A pod from an upstream warm pool cannot meet the gate claim:
+- A warmed pod is never handed to a run while the start check needs a held pod. The upstream `SandboxWarmPool` and `SandboxClaim` are not used, and neither are Wardyn's own placeholders handed over: a run only prefers the placeholder's node. A pod from an upstream warm pool cannot meet the gate claim, for these reasons:
   - its per-run parts are missing: env and Secret references, managed files, the proxy address and the run labels its NetworkPolicies select;
   - most of a pod's spec cannot change after create, so a claim cannot add them later;
   - it is already running when claimed, and the read-back checks a held pod;
   - the v1.0.9 `SandboxClaim` carries no scheduling gate, Secret reference or `hostAliases`;
   - its controller's ClusterRole adds NetworkPolicy write rights in every namespace.
+- No time saving from a warm pool has been measured. `wardyn_run_start_phase_seconds` ([Monitoring](monitoring.md)) counts only runs that reached RUNNING and cannot tell a warm start: see [what it saves](kubernetes-warm-pools.md#what-it-saves-and-when-it-does-not).
 
 ## What turning it on widens
 
@@ -103,7 +153,7 @@
 | 1 | The controller becomes a trusted actor. Its ClusterRole can create, delete, patch and watch pods, services and PVCs in every namespace. | It can create any pod, with any ServiceAccount. Pod Security Admission still applies. | Trust it, or leave this off. Install the core controller only. |
 | 2 | wardynd gains `patch` on `pods` in the runs namespace, to remove the gate. | Small. wardynd already creates and deletes pods and NetworkPolicies there. | The patch carries the pod's UID and resourceVersion. |
 | 3 | A second way to take a pod out of its NetworkPolicy: edit the Sandbox's template labels. The controller copies label edits onto the live pod. | The same power as `patch` on pods, but a different verb on a different resource. An existing RBAC review may not cover it. | Nobody else may write `sandboxes` in the runs namespace. Keep the admission policies on. |
-| 4 | With keep on, wardynd gains `create`, `get`, `delete` on `services` and `create`, `get`, `update`, `delete`, `deletecollection` on `endpointslices.discovery.k8s.io` in the runs namespace. | The chart's admission policy holds what wardynd creates or changes to ClusterIP Services with no selector or external IPs, named for a run, and to EndpointSlices of those Services. It does not limit deletes: wardynd can delete any Service or EndpointSlice in the runs namespace. | Keep the admission policies on. Keep other Services out of the runs namespace. |
+| 4 | wardynd holds `create`, `get`, `delete` on `services` and `create`, `get`, `update`, `deletecollection` on `endpointslices.discovery.k8s.io` in the runs namespace on every Kubernetes install with `k8s.runService.enabled` (the default), because every run then reaches its proxy through its own Service. It holds them too with `k8s.mcpOwnSandbox.enabled`, because each MCP server in its own sandbox gets Services of its own. | The chart's two admission policies hold creates, updates and deletes to a run's own selector-less ClusterIP Service, named for the run, and its EndpointSlices. | Keep the admission policies on. Keep other Services out of the runs namespace. |
 
 - Widening 1 in plain words: a pod that runs outside any NetworkPolicy is not confined. The controller can make one.
 - Wardyn's own verbs on Sandboxes are create, get, list and delete. It holds no update, patch, watch or deletecollection on them.
@@ -161,16 +211,16 @@
 
 ## Keep and revive
 
-- Experimental, off by default: `k8s.agentSandbox.keep.enabled` (`WARDYN_K8S_AGENT_SANDBOX_KEEP`). Needs the backend on.
+- Experimental, off by default: `k8s.agentSandbox.keep.enabled` (`WARDYN_K8S_AGENT_SANDBOX_KEEP`). Needs the backend on, and the per-run Service on (`k8s.runService.enabled`, `WARDYN_K8S_RUN_SERVICE`) with the Role's verbs on `services` and `endpointslices`. The chart grants them with the Service; a Role you write yourself must grant them.
 - Kubernetes has no pause button. A run is kept only when its time runs out. Extend it, then revive it from its page.
 
 | Step | What happens |
 | --- | --- |
-| A run that can be kept starts | It is interactive, with its work folder on a kept drive. It gets a Service with no selector and an EndpointSlice that points at its proxy pod, and its agent reaches the proxy at the Service's address. |
+| A run that can be kept starts | It is interactive, with its work folder on a kept drive. Every run gets a Service with no selector and an EndpointSlice that points at its proxy pod, and its agent reaches the proxy at the Service's address; a run that can be kept also has its agent owned by that Service. |
 | Its time runs out | If its agent is `claude-code` or `codex-cli`, Wardyn stops the proxy, then deletes the agent pod. The controller makes it again behind the gate, with no node and no compute. The work folder and the run's Secret stay. A run of any other agent ends as with keep off, and its `run.ended` audit row says why. |
 | Extend, then revive | A new proxy pod with a fresh run token and the current limits, then the same check before start on the held pod, then the gate comes off. The task is not run again. |
 | Restart with current limits, on a live run that can be kept | A new proxy pod. The agent keeps running and reaches it at the same address. |
-| Any other run | Built as with keep off. Its end stops it, and revive answers 409 `revive_unsupported`. |
+| Any other run | Built as with keep off. Its end stops it, and revive answers 409 `revive_unsupported`. A run lost in an outage is kept and can be revived, as with keep off: [Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause). |
 
 - Lost at keep: running programs, memory, open connections and the agent's conversation, which lives in the home folder. The work folder stays.
 - After a revive the conversation does not continue. Start the agent again from the terminal.
@@ -182,6 +232,7 @@
 - Revive checks the held pod against its `Sandbox`'s stored template. It refuses a `Sandbox` whose spec was edited, and one deleted and made again under the same name: Wardyn records the UID of the `Sandbox` it made on the run's EndpointSlice and checks it at each end, status read and revive. Anyone who can both create `sandboxes` and write `endpointslices` in the runs namespace can defeat that record, so keep those rights to wardynd.
 - The pool's keep chip and the ending-soon notice say files are kept on every interactive run of such an install. Only runs with a kept work folder and a `claude-code` or `codex-cli` agent are kept.
 - An EndpointSlice pointed anywhere else does not reach the agent. Its NetworkPolicy allows only its own proxy pod, matched after Service translation; Wardyn's conformance suite checks this on Calico.
+- A run's agent pod starts moments after its NetworkPolicy is made. That the policy holds from the pod's first packet is the CNI's property: an opt-in conformance check (`WARDYN_TEST_K8S_FIRST_PACKET=1`) measured it on Calico; check it on any other CNI before relying on it.
 - Pause in place, which freezes a running run with its memory, is Docker-only. Kubernetes has no safe way to freeze a pod without a privileged program on every node.
 
 ## Switching it off with live runs
@@ -192,9 +243,11 @@
 3. Or delete the survivors: `kubectl delete sandboxes -l wardyn.managed=true`.
 
 - A Sandbox left behind keeps the controller watching it. If its pod is ever replaced, the controller makes the replacement from the template, which carries the gate, so it stays held and never starts.
-- Switching off also removes the two admission policies with the chart. After that, a replacement stays held only because the controller copies the template; no policy checks it.
+- Switching off also removes the backend's two pod admission policies with the chart. After that, a replacement stays held only because the controller copies the template; no policy checks it.
+- The per-run Service and EndpointSlice policies stay: they render with `k8s.enabled` and either `k8s.runService.enabled` or MCP own-sandbox on (`k8s.mcpOwnSandbox.enabled`, or a `WARDYN_MCP_OWN_SANDBOX` env or extraEnv entry), unless `k8s.admissionPolicies.create` is false (unset, it follows `k8s.rbac.create`).
 
-- Turning keep off tears kept runs down at the next lease pass, about a minute later. A run started with keep on that is still running keeps using its Service, and the Service owns its agent: deleting the Service ends that run. Once those runs have ended, their Services are left and route nowhere. Delete them then with `kubectl delete services -l wardyn.managed=true,wardyn.component=proxy` in the runs namespace; each Service's EndpointSlice goes with it.
+- Turning keep off tears kept runs down at the next lease pass, about a minute later. A run started with keep on that is still running keeps using its Service, and the Service owns its agent: deleting the Service ends that run. Teardown deletes each run's Service whether keep is on or off.
+- After a rollback to an earlier release with keep off, a run started on this release leaves its Service and EndpointSlice when it ends. Once that run has ended, delete them with `kubectl delete services,endpointslices -l wardyn.run-id=<run id>` in the runs namespace. Never delete a live run's Service: its agent reaches its proxy only through it, and a kept run's agent is owned by it.
 
 - Stop and kill delete the Sandbox before the pods, so the controller does not recreate the agent pod. A failed Sandbox delete returns an error and keeps the NetworkPolicies. The orphan sweep also lists Sandboxes.
 
@@ -207,7 +260,7 @@
 | Template fields outside the list | Refused before the `Sandbox` is created. See [A platform template](#a-platform-template). |
 | Pause in place | Never offered. Wardyn never suspends a Sandbox. With keep on, a run is kept at its end and revived instead: [Keep and revive](#keep-and-revive). |
 | `linux_vm` | Refused as before. |
-| Revive, restart with current limits | With keep on, for a run that can be kept: [Keep and revive](#keep-and-revive). Otherwise 409 `revive_unsupported`, as on the plain path. |
-| Controller versions other than v1.0.9 | Unsupported. |
+| Revive, restart with current limits | With keep on, for a run that can be kept: [Keep and revive](#keep-and-revive). A run lost in an outage and kept: [Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause). Otherwise 409 `revive_unsupported`, as on the plain path. |
+| Controller versions other than v1.0.9 | Unsupported: [Supported versions](#supported-versions). |
 
 - Other limits of the Kubernetes substrate are in [Kubernetes: known gaps](kubernetes-known-gaps.md).

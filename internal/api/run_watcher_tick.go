@@ -91,6 +91,8 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 	// The lease rides this cadence too (an end is a minute late at worst); a forced end's unconfirmed stop is retried after it.
 	pass("run lease sweep", s.sweepRunLeases(ctx))
 	pass("forced stop retry", s.sweepForcedStops(ctx))
+	// An identity minted for a run whose row was refused is revoked again until a revoke succeeds.
+	pass("owed identity revoke retry", s.sweepPendingIdentityRevokes(ctx))
 	// An elevation past its end already counts for nothing; the sweep deletes its row and audits the end.
 	pass("elevation expiry", s.sweepExpiredElevations(ctx))
 	// And the pause, after the lease so a run ending this tick is
@@ -100,6 +102,8 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 	// A service's health, read from the state file its supervisor keeps. The read is
 	// never presence, so it does not hold a run past an idle wall.
 	pass("service health sweep", s.sweepServiceHealth(ctx))
+	// Each repository clone's outcome, read once from the file the launcher writes (#3159). A hint, never presence.
+	pass("clone status sweep", s.sweepCloneStatus(ctx))
 	// A sign-in whose run ended, whose window passed, or whose end failed.
 	pass("desktop sign-in sweep", s.sweepDesktopSignins(ctx))
 	// A VM's pause whose run ended with the agent still paused writes its row here.
@@ -124,5 +128,8 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 	// Support grants: lapsed, expired and run-over ones end, each end no route audited gets its one row, and
 	// this replica's audit window is re-read.
 	pass("support grant sweep", s.sweepSupportGrants(ctx))
+	// Member drive deletes left held on a Docker volume or a Kubernetes claim, retried by the leader only: the
+	// substrate is reachable from every replica, and each attempt is audited.
+	pass("held member drive delete retry", s.sweepHeldMemberDriveDeletes(ctx))
 	return first
 }

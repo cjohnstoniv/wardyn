@@ -81,6 +81,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -101,6 +102,7 @@ var driveRefusalReasons = []string{
 	driveRefusalNoAllocation, driveRefusalPaused, driveRefusalRunnerCannotMount,
 	driveRefusalBackendElsewhere, driveRefusalCeilingMoved, driveRefusalHomeMissing,
 	driveRefusalHomeUnreadable, driveRefusalShareUnreachable, driveRefusalReadOnly, driveRefusalDrivesDisabled,
+	driveRefusalReclaiming,
 }
 
 // refuseDrive is the ONE place a run is told it cannot have its drive: it
@@ -355,7 +357,7 @@ func (s *Server) driveBindFailureHere(ctx context.Context, resolved types.Resolv
 //	NARROW-ONLY means, and it matches WorkspaceSelection.ReadOnly exactly.
 func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d runDrive, at drivePlace) (*types.DriveMount, bool) {
 	resolved := d.resolved
-	if !s.driveIsMountableHere(ctx, w, resolved, at) {
+	if !s.runDriveMountableHere(ctx, w, d, at) {
 		return nil, false
 	}
 	// On a person's own runner the mount carries the drive's stored binding, read before the swap, never the
@@ -363,15 +365,29 @@ func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d run
 	// run's own, a second check beside driveBindFailureHere's.
 	// A disk drive has no second place: it carries the Mac it is kept on.
 	var bound *uuid.UUID
+	var namespace string
 	switch {
+	case d.place != nil:
+		// Kept on an organisation runner: the same claim, on that runner, in its place's namespace (run_drive_places.go).
+		bound, namespace = &d.place.RunnerID, d.place.RunsNamespace
 	case resolved.Drive.Backend == types.DriveBackendMacDisk:
 		bound = resolved.Drive.HomeRunnerID
+	case at.runner != nil && resolved.Tier == types.DriveSubjectPortal:
+		// A portal's folder has no second place: the resolve already refuses a drive that has one, and this is the second
+		// stop, so the mount is never recomputed as an ordinary host path.
+		slog.Warn("wardynd: user drive: a portal's drive resolved to a second place and mounts nothing", slog.String("drive", resolved.Drive.Name))
+		writeErrorReason(w, http.StatusForbidden, string(authz.ReasonDriveNotAllocatedToPortal), portalDriveNotAllocatedMsg)
+		return nil, false
 	case at.runner != nil:
 		bound = resolved.Drive.AltRunnerID
 		resolved = secondPlaceResolved(resolved)
 	}
 	if refusal := driveReadOnlyRefusal(d.narrow, resolved); refusal != nil {
 		refusal.drive.write(s, w)
+		return nil, false
+	}
+	if f := s.driveReclaimFailure(ctx, resolved); f != nil {
+		f.write(s, w)
 		return nil, false
 	}
 
@@ -413,6 +429,7 @@ func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d run
 		Enforcement: resolved.Enforcement,
 		Team:        resolved.Team,
 		RunnerID:    bound,
+		Namespace:   namespace,
 	}, true
 }
 

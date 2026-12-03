@@ -4,6 +4,7 @@
 package runnerwire
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -47,6 +51,7 @@ var proxySettingOfField = map[string]string{
 	// (proxy.patPushTarget), so an admin's denial of Owner/Repo.git is asked
 	// again as owner/repo: the one decision the operator turned it on for is lost.
 	"CanonicalPushRepos": ProxySettingCanonicalRepos,
+	"PushHoldRemovals":   ProxySettingPushHoldRemovals,
 	// Dropped, the proxy attaches no token and forwards the sandbox's own header
 	// to the gateway: an older remote executor must refuse the run, not run it
 	// unsigned. A person's runner never gets this far (internal/placement enforce.go).
@@ -66,6 +71,22 @@ var proxySettingOfField = map[string]string{
 	// route it somewhere the admin did not choose: an older remote executor must refuse the run.
 	"LLMHeaders": ProxySettingLLMHeaders,
 	"NoNetwork":  ProxySettingNoNetwork,
+	// Dropped, the run's proxy keeps the default outage terms: a longer allowance than the policy set, or not strict.
+	"Outage": ProxySettingOutage,
+	// Dropped, the run's proxy labels no allowed request and the unit's candidate counts miss the run.
+	"EgressCandidate": ProxySettingEgressCandidate,
+	// Dropped, the run's proxy forwards a model call naming any model to a provider that lists its models.
+	"ProviderModels": ProxySettingProviderModels,
+	// Dropped, the run's proxy does not meter the routes a provider declared, so their calls go uncounted.
+	"InferencePaths": ProxySettingInferencePaths,
+	// Dropped, the run's proxy reads a deployment id as a model name on a known route, and the run's allowed_models never sees the model the deployment serves.
+	"ProviderDeployments": ProxySettingProviderDeployments,
+	// Dropped, a provider's alias is an ordinary host once its grant is withheld, outside its gateway's model limits.
+	"AliasOrigins": ProxySettingAliasOrigins,
+	// Dropped, the run's proxy has no run-inputs route and the task starts without its inputs.
+	"RunInputs": ProxySettingRunInputs,
+	// Dropped, the run's calls get no trace context and no span id: the run's trace misses them unseen.
+	"Trace": ProxySettingTrace,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.
@@ -80,12 +101,22 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingRefuseIPLiterals: "Policy",
 	// Dropped, an older proxy forwards what the rules deny, with no row.
 	ProxySettingHostRules: "Policy",
+	// Dropped, an older proxy adds the credential on every path of a host it terminates TLS for.
+	ProxySettingInjectionPathPrefixes: "Injection",
+	// Dropped, an older proxy refuses the rule's port without prefixes, or gives the alias hosts no credential.
+	ProxySettingInjectionAliasHosts: "Injection",
 }
 
 // proxyFieldExemptions maps each post-v0.9.8 field left ungated to why a runner
 // dropping it fails closed.
 var proxyFieldExemptions = map[string]string{
 	"ActivityIgnoreHosts": "advisory: an older runner keeps counting boot-host traffic as activity",
+	"ControlPlanePeerID":  "a run's SPIFFE ID; an older runner drops the field, so its proxy presents no SVID and, with the switch on, is refused internal_peer_required: fail closed",
+	"ProviderNames":       "a refusal's label and header; dropped, the run's proxy names a gateway by the vendor it fronts, as before",
+	"GuestSensorProxyKey": "set and cleared with GuestSensorToken, by the same two gates; never sent to the guest",
+	"GuestSensorToken": "a Linux VM run only, sent only where the runner's linux_vm caps name guest_sensor (remote.Substrate drops it otherwise) " +
+		"and the effective proxy image carries io.wardyn.proxy.guest-sensor (the Docker driver drops it otherwise): an older proxy gets today's " +
+		"config bytes and the run records kernel.guest_sensor.start unsupported, never an unbootable or widened proxy",
 	"DesktopSignins": "the org sets it only when signinTarget holds, which is false for a run with a runner or a pool " +
 		"(internal/api run_desktop_signin.go signinTarget; remote.Substrate is no runner.SigninExecer either), so a " +
 		"wardyn-runnerd never receives it set; dropped, " +
@@ -234,5 +265,77 @@ func TestProxySettingsSet_HostRules(t *testing.T) {
 	pc.Policy.HostRules = []types.HostRuleSet{{Rules: []types.HostRule{{Host: "api.example.com", Effect: types.HostRuleAllow}}}}
 	if got := ProxySettingsSet(pc); !slices.Equal(got, []string{ProxySettingHostRules}) {
 		t.Errorf("a rule set names %v, want [%s]", got, ProxySettingHostRules)
+	}
+}
+
+// A revive reads its runner's caps against runner.ProxySettingsOf of the config it stored. Each run proxy
+// setting, set alone, must come back from that config as the same setting, so a setting the revive check
+// cannot see is a setting a runner that dropped it would not be refused for.
+func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
+	fixtures := map[string]runner.ProxyConfig{}
+	for field, setting := range proxySettingOfField {
+		var pc runner.ProxyConfig
+		if field == "ModelLimit" {
+			// A nil list marshals as null and reads back as no limit.
+			pc.ModelLimit = &runner.ModelLimit{Models: []string{"m"}}
+		} else {
+			v := reflect.ValueOf(&pc).Elem().FieldByName(field)
+			v.Set(nonZero(v.Type()))
+		}
+		fixtures[setting] = pc
+	}
+	fixtures[ProxySettingAWSSigV4Gateways] = runner.ProxyConfig{AWSSigV4: &proxy.AWSSigV4Config{Gateways: make([]proxy.AWSSigV4Gateway, 1)}}
+	fixtures[ProxySettingMCPSendOnce] = runner.ProxyConfig{MCPApproveEach: &proxy.MCPApproveEachConfig{SendOnce: true}}
+	fixtures[ProxySettingRefuseIPLiterals] = runner.ProxyConfig{Policy: types.RunPolicySpec{AllowAllEgress: true, RefuseIPLiterals: true}}
+	var rules runner.ProxyConfig
+	hostRules := reflect.ValueOf(&rules.Policy).Elem().FieldByName("HostRules")
+	hostRules.Set(nonZero(hostRules.Type()))
+	fixtures[ProxySettingHostRules] = rules
+	fixtures[ProxySettingInjectionPathPrefixes] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
+		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
+	fixtures[ProxySettingInjectionAliasHosts] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
+		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", AliasHosts: []string{"gw-apps.corp.example"}, Port: 443, RequireTLS: true}}}}
+	fixtures[ProxySettingLocalModelRelay] = runner.ProxyConfig{LocalModels: map[string]types.LocalModelSettings{
+		"http://host.docker.internal:11434": {Models: []string{"m"}, AllowOnLaptopRunners: true},
+	}}
+
+	want := slices.Sorted(slices.Values(append(slices.Clone(ProxySettings), ProxySettingLocalModelRelay)))
+	if got := slices.Sorted(maps.Keys(fixtures)); !slices.Equal(got, want) {
+		t.Fatalf("fixtures cover %v, want every ProxySettings entry and local_model_relay: %v", got, want)
+	}
+	for name, pc := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			raw, err := runner.BuildProxyConfig(uuid.New(), pc, 8080)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored proxy.Config
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			back := runner.ProxySettingsOf(stored)
+			if name == ProxySettingLocalModelRelay {
+				if !LocalModelRelayNeeded(back) {
+					t.Errorf("the stored config no longer needs the local model relay")
+				}
+				return
+			}
+			if !slices.Contains(ProxySettingsSet(pc), name) {
+				t.Fatalf("fixture sets %v, want it to set %s", ProxySettingsSet(pc), name)
+			}
+			if got, want := ProxySettingsSet(back), ProxySettingsSet(pc); !slices.Equal(got, want) {
+				t.Errorf("the stored config reads back %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestProxySettingsSet_Trace(t *testing.T) {
+	traced := runner.ProxyConfig{Trace: &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}}
+	if got := ProxySettingsSet(traced); !slices.Equal(got, []string{ProxySettingTrace}) {
+		t.Errorf("a traced config names %v, want [trace]", got)
+	}
+	if got := ProxySettingsSet(runner.ProxyConfig{}); len(got) != 0 {
+		t.Errorf("an unset config names %v, want none", got)
 	}
 }

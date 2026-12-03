@@ -81,6 +81,7 @@ type VMConfig struct {
 	// Virtiofs is what the probe found: the QEMU image's virtiofsd runs, so a VM can share the
 	// run's mounts. Without it a VM run that carries a mount is refused before anything is created.
 	Virtiofs bool
+	Windows  *WinVMConfig // Windows VM sandboxes beside Linux ones (winvm.go); nil is off
 }
 
 // maxSocketPath is the longest unix socket path a connect accepts (sun_path is 108 bytes).
@@ -137,6 +138,7 @@ type vmRun struct {
 	dir   string
 	// mac marks a macOS VM (macvm.go): its helper, not a QEMU container, runs it.
 	mac   bool
+	win   *winVM // a Windows VM (winvm.go): no guest agent, one desktop stream
 	agent *guestagent.Client
 	// stop ends the output followers of the VM's detached execs at teardown.
 	ctx  context.Context
@@ -185,46 +187,46 @@ func (d *Driver) vmLookup(ctx context.Context, ref string) (*vmRun, error) {
 	if v := d.macVMLookup(ref); v != nil {
 		return v, nil
 	}
-	id, isVM, err := d.linuxVMRef(ctx, ref)
-	if err != nil || !isVM {
+	id, kind, err := d.linuxVMRef(ctx, ref)
+	if err != nil || kind == "" {
 		return nil, err
 	}
 	vc := d.vmConfig()
 	if vc == nil {
 		return nil, errVMUnreachable
 	}
-	v, _ := d.vms.LoadOrStore(ref, d.newVMRun(id, vc.runDir(id)))
+	v, _ := d.vms.LoadOrStore(ref, d.vmRunOf(kind, id, vc.runDir(id)))
 	return v.(*vmRun), nil
 }
 
-// linuxVMRef says whether ref is a Linux VM, from its container: the machine-kind label createVM
-// sets, which needs no VM config, so a VM made before VM sandboxes went off is still a VM. A ref
-// found to be a container is remembered (notVMs); one the engine does not hold is not a VM.
-func (d *Driver) linuxVMRef(ctx context.Context, ref string) (uuid.UUID, bool, error) {
+// linuxVMRef says which QEMU VM kind ref is ("" for none), from its container: the machine-kind label
+// createVM or createWinVM sets, which needs no VM config, so a VM made before VM sandboxes went off is
+// still a VM. A ref found to be a container is remembered (notVMs); one the engine does not hold is not a VM.
+func (d *Driver) linuxVMRef(ctx context.Context, ref string) (uuid.UUID, types.MachineKind, error) {
 	res, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
 	if isNotFound(err) {
-		return uuid.Nil, false, nil
+		return uuid.Nil, "", nil
 	}
 	if err != nil {
-		return uuid.Nil, false, fmt.Errorf("docker: inspect %s: %w", ref, err)
+		return uuid.Nil, "", fmt.Errorf("docker: inspect %s: %w", ref, err)
 	}
 	if !isLinuxVM(res.Container.Config) {
 		d.notVMs.Store(ref, struct{}{})
 		if h := res.Container.HostConfig; h != nil && !runtimeSupportsExec(h.Runtime) {
 			d.execLess.Store(ref, h.Runtime)
 		}
-		return uuid.Nil, false, nil
+		return uuid.Nil, "", nil
 	}
 	id, err := parseRunID(res.Container.Config.Labels[labelRun])
 	if err != nil {
-		return uuid.Nil, true, err
+		return uuid.Nil, types.MachineKind(res.Container.Config.Labels[labelMachineKind]), err
 	}
-	return id, true, nil
+	return id, types.MachineKind(res.Container.Config.Labels[labelMachineKind]), nil
 }
 
-// isLinuxVM says whether a container's config is a Linux VM's QEMU container, by the label createVM sets.
+// isLinuxVM says whether a container's config is a QEMU VM's container (Linux or Windows), by the label createVM or createWinVM sets.
 func isLinuxVM(c *container.Config) bool {
-	return c != nil && c.Labels[labelMachineKind] == string(types.MachineLinuxVM)
+	return c != nil && (c.Labels[labelMachineKind] == string(types.MachineLinuxVM) || isWinVM(c))
 }
 
 // MayHoldRuns says whether a Linux VM made under c.StateDir may still exist. A VM's run directory is
@@ -319,6 +321,11 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 	if len(shares) > maxVMShares {
 		return runner.Sandbox{}, fmt.Errorf("docker: a Linux VM sandbox cannot take more than %d folders and drives; this run has %d", maxVMShares, len(shares))
 	}
+	// virtiofsd refuses the guest's root a create (qemu.VirtiofsdArgs), so the guest cannot make the
+	// mountpoint of a share inside another: make it here, in the outer share's folder.
+	if err := makeShareMountpoints(shares); err != nil {
+		return runner.Sandbox{}, err
+	}
 
 	var rollback []func()
 	fail := func(err error) (runner.Sandbox, error) {
@@ -327,13 +334,16 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 		}
 		return runner.Sandbox{}, err
 	}
-	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, false)
+	// The proxy image that will launch is the one checked for the sensor's label: with no label the run starts
+	// without the sensor, and neither secret reaches the proxy's config bytes or the guest.
+	ctx, gateReason := d.gateGuestSensor(ctx, &spec)
+	_, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, "", false, infoRes.Info.ServerVersion)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
 	rollback = append(rollback, undoNet)
 
-	base, err := d.vmImage(ctx, spec, guestID)
+	base, err := d.vmBase(ctx, spec, guestID)
 	if err != nil {
 		return fail(err)
 	}
@@ -345,10 +355,7 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 	part := func(p string) string { return filepath.Join(dir, p) }
 
 	// The run's overlay on the read-only base.
-	if err := d.runOneShot(ctx, spec.RunID, "overlay", qemu.OverlayArgs(), []mount.Mount{
-		{Type: mount.TypeBind, Source: base, Target: qemu.BaseDir, ReadOnly: true},
-		{Type: mount.TypeBind, Source: part("disk"), Target: qemu.DiskDir},
-	}); err != nil {
+	if err := d.runOneShot(ctx, spec.RunID, "overlay", vmOverlayArgs(spec), d.vmDiskMounts(spec, base, part("disk"))); err != nil {
 		return fail(err)
 	}
 
@@ -396,7 +403,8 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 		{Type: mount.TypeBind, Source: part("disk"), Target: qemu.DiskDir},
 		{Type: mount.TypeBind, Source: part("fwcfg"), Target: qemu.FWCfgDir, ReadOnly: true},
 	}
-	labels := d.labels(spec.RunID, componentAgent, spec.Labels)
+	host.Mounts = append(host.Mounts, d.vmSnapMounts(spec)...)
+	labels := d.specLabels(spec, componentAgent)
 	labels[labelMachineKind] = string(types.MachineLinuxVM)
 	if spec.Env[runner.AWSProfileRecordEnv] != "" {
 		labels[labelAWSProfile] = "1"
@@ -422,7 +430,7 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 	}
 	v := d.newVMRun(spec.RunID, dir)
 	rollback = append(rollback, func() { v.stop(); v.agent.Close() })
-	signIns, err := d.bootVM(ctx, v, name, spec, guestMounts)
+	booted, err := d.bootVM(ctx, v, name, spec, guestMounts)
 	if err != nil {
 		return fail(err)
 	}
@@ -430,8 +438,10 @@ func (d *Driver) createVM(ctx context.Context, spec runner.SandboxSpec) (runner.
 	d.vms.Store(name, v)
 	d.keepExecOutput(name, spec.ExecOutput)
 	// A hardware VM boundary: the CC3 family, as Kata and krun microVMs are.
-	return runner.Sandbox{Ref: name, Driver: driverName, EnforcedClass: types.CC3, Machine: machine, SignIns: signIns,
-		ProxyConfigSHA256: proxySHA, ProxyAddr: proxyIP}, nil
+	sb := runner.Sandbox{Ref: name, Driver: driverName, EnforcedClass: types.CC3, Machine: machine, SignIns: booted.SignIns,
+		ProxyConfigSHA256: proxySHA, ProxyAddr: proxyIP}
+	sb.GuestSensor, sb.GuestSensorReason = guestSensorOutcome(spec.ProxyConfig.GuestSensorToken != "", gateReason, booted)
+	return sb, nil
 }
 
 func (c VMConfig) user() string { return strconv.Itoa(c.UID) + ":" + strconv.Itoa(c.GID) }
@@ -646,7 +656,7 @@ func (d *Driver) startVirtiofsd(ctx context.Context, spec runner.SandboxSpec, n 
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: vmfsName(spec.RunID, n),
 		Config: &container.Config{Image: vc.QEMUImage, User: vc.user(), Cmd: qemu.VirtiofsdArgs(n, m.ReadOnly, vc.UID, vc.GID),
-			Labels: d.labels(spec.RunID, componentVMFS, spec.Labels)},
+			Labels: d.specLabels(spec, componentVMFS)},
 		HostConfig: host,
 	})
 	if err != nil {
@@ -683,7 +693,7 @@ func (d *Driver) startVMNet(ctx context.Context, spec runner.SandboxSpec, netDir
 		Name: vmnetName(spec.RunID),
 		Config: &container.Config{Image: d.proxyImage(), User: vc.user(), Entrypoint: []string{vmnetEntrypoint},
 			Cmd:    []string{"-listen", qemu.NetDir + "/" + qemu.NetSocket, "-proxy", guestProxy},
-			Labels: d.labels(spec.RunID, componentVMNet, spec.Labels)},
+			Labels: d.specLabels(spec, componentVMNet)},
 		HostConfig: host,
 	})
 	if err != nil {
@@ -714,7 +724,7 @@ func (d *Driver) removeVMSidecars(ctx context.Context, runID uuid.UUID) error {
 	for n := 0; n < maxVMShares; n++ {
 		remove(vmfsName(runID, n))
 	}
-	for _, what := range []string{"export", "image", "overlay"} {
+	for _, what := range []string{"export", "image", "overlay", vmtpmStep} {
 		remove(vmPrepName(runID, what))
 	}
 	return errors.Join(errs...)
@@ -747,14 +757,14 @@ func waitForSocket(ctx context.Context, path string, limit time.Duration) error 
 
 // bootVM waits for the guest agent, sets the guest clock through qemu-ga, checks that the running
 // VM is under KVM, then hands the guest agent the sandbox's env, managed files and mounts.
-// bootVM boots the guest and hands it its sandbox; it answers what the guest made of its sign-in store.
-func (d *Driver) bootVM(ctx context.Context, v *vmRun, ref string, spec runner.SandboxSpec, mounts []guestagent.Mount) (string, error) {
+// bootVM boots the guest and hands it its sandbox; it answers what the guest made of it: its sign-in store and its sensor.
+func (d *Driver) bootVM(ctx context.Context, v *vmRun, ref string, spec runner.SandboxSpec, mounts []guestagent.Mount) (guestagent.InitResult, error) {
 	vc := d.vmConfig()
 	ctx, cancel := context.WithTimeout(ctx, vc.BootTimeout)
 	defer cancel()
 	ctl := filepath.Join(v.dir, "ctl")
 	if err := waitForSocket(ctx, filepath.Join(ctl, qemu.AgentSocket), 30*time.Second); err != nil {
-		return "", fmt.Errorf("docker: the VM did not start: %w%s", err, d.vmLogTail(ref))
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM did not start: %w%s", err, d.vmLogTail(ref))
 	}
 	spec.NotifyWaiting("vm: booting")
 	err := v.agent.WaitReady(ctx, 20*time.Second, func() bool {
@@ -763,34 +773,37 @@ func (d *Driver) bootVM(ctx context.Context, v *vmRun, ref string, spec runner.S
 	})
 	switch {
 	case errors.Is(err, guestagent.ErrStopped):
-		return "", fmt.Errorf("docker: the VM stopped while booting%s", d.vmLogTail(ref))
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM stopped while booting%s", d.vmLogTail(ref))
 	case err != nil:
-		return "", fmt.Errorf("docker: the VM's guest agent did not answer within %s: %w%s", vc.BootTimeout, err, d.vmLogTail(ref))
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM's guest agent did not answer within %s: %w%s", vc.BootTimeout, err, d.vmLogTail(ref))
 	}
 	qgaConn, err := d.dialUnix(ctx, filepath.Join(ctl, qemu.QGASocket))
 	if err != nil {
-		return "", fmt.Errorf("docker: the VM's qemu-ga: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM's qemu-ga: %w", err)
 	}
 	qga, err := qemu.NewQGA(ctx, qgaConn)
 	if err != nil {
 		_ = qgaConn.Close()
-		return "", fmt.Errorf("docker: the VM's qemu-ga: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: the VM's qemu-ga: %w", err)
 	}
 	err = qga.SetTime(ctx, time.Now())
 	_ = qga.Close()
 	if err != nil {
-		return "", fmt.Errorf("docker: set the VM's clock: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: set the VM's clock: %w", err)
 	}
 	if err := d.vmUnderKVM(ctx, ctl); err != nil {
-		return "", err
+		return guestagent.InitResult{}, err
 	}
-	in := guestagent.Init{Env: spec.Env, SecretEnv: spec.SecretEnv, Mounts: mounts, SignInsOff: spec.DesktopSignInsOff}
+	in := guestagent.Init{Env: spec.Env, SecretEnv: spec.SecretEnv, Mounts: mounts, SignInsOff: spec.DesktopSignInsOff, Fork: spec.Snapshot != nil}
+	if t := spec.ProxyConfig.GuestSensorToken; t != "" { // set only when the proxy image gate passed
+		in.GuestSensor = &guestagent.GuestSensorInit{Token: t}
+	}
 	in.Files = vmGuestFiles(spec.ManagedFiles)
 	res, err := v.agent.Init(ctx, in)
 	if err != nil {
-		return "", fmt.Errorf("docker: hand the VM its sandbox: %w", err)
+		return guestagent.InitResult{}, fmt.Errorf("docker: hand the VM its sandbox: %w", err)
 	}
-	return res.SignIns, nil
+	return res, nil
 }
 
 // vmGuestFiles is the run's managed files for the guest, each at its resolved mode (the guest writes
@@ -892,6 +905,7 @@ func (d *Driver) EndVM(ctx context.Context, runID uuid.UUID) (bool, error) {
 // teardownVM removes what a VM run adds to a container run's teardown: its sidecars and its run
 // directory. Safe on any run id; a container run has neither.
 func (d *Driver) teardownVM(ctx context.Context, agentRef string, runID uuid.UUID) {
+	d.cancelRunSnapshots(ctx, runID) // a snapshot's copy is cancelled first, bounded, its errors ignored
 	if v, ok := d.vms.LoadAndDelete(agentRef); ok {
 		v.(*vmRun).stop()
 		v.(*vmRun).agent.Close()
@@ -904,6 +918,11 @@ func (d *Driver) teardownVM(ctx context.Context, agentRef string, runID uuid.UUI
 		return
 	}
 	d.warnVMSidecars(ctx, runID)
+	// A removal that failed can leave the VM running with its guest frozen for a cut: its pending thaw and the
+	// run directory that holds its qemu-ga socket stay until that VM reads thawed or is gone.
+	if d.settleRunThaws(ctx, vc.StateDir, runID) {
+		return
+	}
 	if err := os.RemoveAll(vc.runDir(runID)); err != nil {
 		slog.Warn("docker: remove a VM run directory", slog.String("run_id", runID.String()), slog.String("err", err.Error()))
 	}
@@ -928,7 +947,7 @@ func (d *Driver) sweepVMOrphans(ctx context.Context, lister containerListerAPI, 
 	cleaned := map[uuid.UUID]bool{}
 	macs, macErr := d.sweepMacVMOrphans(ctx, cutoff, isOrphan)
 	errs := []error{macErr}
-	for _, comp := range []string{componentVMNet, componentVMFS, componentVMPrep} {
+	for _, comp := range []string{componentVMNet, componentVMFS, componentVMPrep, componentVMTPM} {
 		res, err := lister.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", labelComponent+"="+comp)})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("docker: list VM sidecars for orphan sweep: %w", err))

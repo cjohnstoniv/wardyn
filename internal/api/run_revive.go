@@ -143,9 +143,12 @@ func (s *Server) handleReviveRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// reviveFromRequest applies the local-mode rule, then revives run. startAgent
+// reviveFromRequest refuses a Windows VM run and applies the local-mode rule, then revives run. startAgent
 // allows a run lost to a reboot, whose agent must be started again. edits are an egress edit's (run_egress_edit.go).
 func (s *Server) reviveFromRequest(r *http.Request, run types.AgentRun, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
+	if rf := windowsVMDoorRefusal(run, "revive"); rf != nil {
+		return reviveResult{}, reviveRefused(rf.status, rf.body.Reason, rf.body.Error)
+	}
 	actorType, actor := actorFromRequest(r)
 	// Local mode mints for the host operator (runIdentitySubject), not for the
 	// run's owner, so only the principal that created the run may revive it.
@@ -169,6 +172,9 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 	if !ok {
 		return nil, nil, nil, false, reviveUnsupported()
 	}
+	if run.GPU != types.GPUNone && (run.LostReason == types.LostReboot || run.LostReason == types.LostEnded) {
+		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveGPUAgentStart, "run has a GPU, so its stopped agent is not started again; start a new run")
+	}
 	if rerr := s.reviveEligible(ctx, run, startAgent); rerr != nil {
 		return nil, nil, nil, false, rerr
 	}
@@ -179,6 +185,9 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 	starter, canStart := s.cfg.Runner.(runner.SandboxStarter)
 	if rebooted && !canStart {
 		return nil, nil, nil, false, reviveUnsupported()
+	}
+	if rebooted && run.GPU != types.GPUNone {
+		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveGPUAgentStart, "run has a GPU, so its stopped agent is not started again; start a new run")
 	}
 	if rebooted && !startAgent {
 		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveBulkCannotStartAgent,
@@ -200,6 +209,9 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
 	reviver, rv, starter, rebooted, rerr := s.reviveSupported(ctx, run, startAgent)
 	if rerr != nil {
+		return reviveResult{}, rerr
+	}
+	if rerr := s.reviveDrainRefusal(ctx, run, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	if rerr := s.markReviving(run); rerr != nil {
@@ -236,7 +248,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
-	cfg, source, rerr := s.reviveSourceConfig(ctx, rv, run, actorType, actor)
+	cfg, source, rerr := s.reviveSourceConfig(ctx, rv, run, actorType, actor, keepsStoredScrub(edits))
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
@@ -247,7 +259,14 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	// The final seal, as dispatch's (run_policy_seal.go), then the ceiling's re-assertion over the
 	// layers it read, so a credential the boundary withholds goes as one the profile denies does.
 	layers := s.sealRunPolicy(ctx, run, &cfg.Policy, nil)
-	sealPerEntryRules(cfg, layers)     // the restriction's push and tool rules, in the form the config carries
+	sealPerEntryRules(cfg, layers) // the restriction's push and tool rules, in the form the config carries
+	// A restriction can add review paths to a run stored without any, so the removal hold is raised here and
+	// the runner's settings are checked again for it, before the claim. It is never lowered.
+	if raiseRevivedPushHoldRemovals(s.cfg.PushHoldRemovals, cfg) {
+		if rerr := s.reviveProxySettingRunnerRefusal(run, cfg); rerr != nil {
+			return reviveResult{}, rerr
+		}
+	}
 	reassertDenyAllPushes(cfg, layers) // before revivePATNarrowing reads it
 	re, rerr := reassertProxyCeiling(run, cfg, c, layers, edits...)
 	if rerr != nil {
@@ -262,10 +281,13 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	if rerr := s.reviveOwnerRecheck(ctx, run, cfg, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
-	if rerr := s.reviveLocalMCPRefusal(ctx, run, rebooted, actorType, actor); rerr != nil {
+	if rerr := s.reviveMCPSandboxRefusal(ctx, run, rebooted, len(edits) > 0, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	if rerr := s.reviveCapPrecheck(ctx, run, rebooted); rerr != nil {
+		return reviveResult{}, rerr
+	}
+	if rerr := s.reviveLocalContained(ctx, run); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	if rerr := s.reviveRecoverContainment(ctx, run, actorType, actor); rerr != nil {
@@ -277,7 +299,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		return reviveResult{}, rerr
 	}
 	cfg.RunToken = id.Token
-	freshJTI := id.JTI
+	s.recordRevivedSecretFacts(ctx, run, cfg, id.JTI)
 	cfgJSON, rerr := encodeRevivedConfig(ctx, cfg) // loaded as the new proxy will load it, before the claim
 	if rerr != nil {
 		return reviveResult{}, rerr
@@ -344,8 +366,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	// The old proxy's renewed token ids are read before the new proxy starts, in the same statement
 	// that makes the fresh token the only one a renewal may present: a renewal by the old proxy after
 	// it is refused, so it can mint no token this list misses, and the new one renews at once.
-	renewed := s.retireRunTokenLineage(ctx, run.ID, freshJTI)
-	gen, start, rerr := s.reviveAdvanceHeld(ctx, lockCtx, run, fate, data, actorType, actor, corpus.restoredOn(cfg.Policy), retiring, renewed, freshJTI, expected, storedJSON, source)
+	renewed := s.retireRunTokenLineage(ctx, run.ID, id.JTI)
+	gen, start, rerr := s.reviveAdvanceHeld(ctx, lockCtx, run, fate, data, actorType, actor, corpus.restoredOn(cfg.Policy), retiring, renewed, id.JTI, expected, storedJSON, source)
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
@@ -353,12 +375,12 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	proxyHash, err := s.replaceRevivedProxyHashed(replaceCtx, rv, run, cfgJSON, start) // abandons start on an error
 	endReplace()
 	if err != nil {
-		return s.reviveReplaceFailed(ctx, run, data, actorType, actor, gen, source, retiring, freshJTI, renewed, err)
+		return s.reviveReplaceFailed(ctx, run, data, actorType, actor, gen, source, retiring, id.JTI, renewed, err)
 	}
 	// The new proxy is up behind the fresh token: the retiring one is no
 	// longer needed (O2), and only NOW is it safe to revoke (F4) — every
 	// return above this point leaves the old proxy running unrevoked.
-	stored, rerr := s.storeAndSettleRevived(ctx, run, data, actorType, actor, gen, start, proxyHash, retiring, renewed, freshJTI, storedJSON)
+	stored, rerr := s.storeAndSettleRevived(ctx, run, data, actorType, actor, gen, start, proxyHash, retiring, renewed, id.JTI, storedJSON)
 	if rerr != nil {
 		return reviveResult{generation: gen, stored: stored}, rerr // the start an edit waits on for its containment
 	}
@@ -367,7 +389,16 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			return reviveResult{}, rerr
 		}
 	}
+	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, data, actorType, actor)
+	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
+}
+
+// reviveSucceeded is a successful revive's last steps, in this order: this replica's lease-ended mark and
+// lost cut cleared, the proxy release recorded, the run.revive success row, then the run's MCP servers.
+func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.RunReviver, run types.AgentRun, gen int,
+	rebooted, edit bool, data map[string]any, actorType types.ActorType, actor string) {
 	s.leaseEnded.Delete(run.ID)
+	s.lostCuts.Delete(run.ID) // only a revive that succeeded clears this replica's cut
 	if err := reviver.SetRunProxyRelease(ctx, run.ID, version.Version); err != nil {
 		// The row keeps the old release, so the proxy-window listing may name
 		// this run again: a second restart, never a missed one.
@@ -375,7 +406,10 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "success", mustJSON(data)))
-	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
+	// The run's MCP servers last, on a bound of their own: nothing of theirs changes the revive's answer.
+	mcpCtx, endMCP := reviveMCPContext(ctx, lockCtx)
+	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit)
+	endMCP()
 }
 
 // claimRevive is reviveRunProxy's claim (store.RunReviver.MarkRunRevived). A
@@ -467,6 +501,24 @@ func (s *Server) reviveCapPrecheck(ctx context.Context, run types.AgentRun, star
 // session applies it, and refuses this revive; the next revive, once the runner applied it, leases the run.
 // A run held any other way (a kill, a quarantine, a hold pending a node record) is not recovered, and the
 // revive goes on to the lease refusal it met before.
+// reviveLocalContained refuses a run a local operator contained on its runner (wardyn-runnerd contain): the runner
+// refuses recover_containment for it, so no recovery is queued. A read error answers nil; the run is still refused
+// further on, since RunHeldContainedOnRunner includes the latch and the runner drops its leases.
+func (s *Server) reviveLocalContained(ctx context.Context, run types.AgentRun) *reviveError {
+	if run.RunnerID == nil {
+		return nil
+	}
+	st, err := s.runnerExecutionStore()
+	if err != nil {
+		return nil
+	}
+	if held, err := st.RunLocallyContained(ctx, run.ID); err != nil || !held {
+		return nil
+	}
+	return reviveRefused(http.StatusConflict, reasonReviveLocalContained,
+		"A local operator contained this run on its runner. End the run and start a new one.")
+}
+
 func (s *Server) reviveRecoverContainment(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) *reviveError {
 	if run.RunnerID == nil {
 		return nil
@@ -505,7 +557,9 @@ func (s *Server) reviveRecoverContainment(ctx context.Context, run types.AgentRu
 // run's substrate says it can replace a proxy at all. source is that stored
 // config exactly as read, before any change, which a revive that leaves the
 // old proxy untouched stores back (abandonRunPolicyGeneration).
-func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver, run types.AgentRun, actorType types.ActorType, actor string) (*proxy.Config, []byte, *reviveError) {
+func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver, run types.AgentRun, actorType types.ActorType, actor string,
+	keepScrub bool,
+) (*proxy.Config, []byte, *reviveError) {
 	if err := rv.CanReplaceProxy(ctx, run.SandboxRef); err != nil {
 		if errors.Is(err, runner.ErrReviveUnsupported) {
 			return nil, nil, reviveUnsupported()
@@ -520,7 +574,7 @@ func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver,
 	case err != nil:
 		return nil, nil, reviveRefused(http.StatusServiceUnavailable, reasonReviveConfigUnreadable, loggedMsg(ctx, "read the run's proxy config", err))
 	}
-	cfg, err := s.loadRenderedProxyConfig(old)
+	cfg, err := s.loadRenderedProxyConfig(old, run)
 	if err != nil {
 		return nil, nil, reviveRefused(http.StatusConflict, reasonReviveConfigDoesNotLoad, "the run's proxy config does not load: "+err.Error())
 	}
@@ -545,7 +599,10 @@ func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver,
 	if rerr := s.reviveMCPBindings(ctx, run, cfg); rerr != nil {
 		return nil, nil, rerr
 	}
-	return cfg, old, s.reviveModelListRunnerRefusal(run, cfg)
+	if !keepScrub { // an egress edit's fallback revive keeps the stored setting (liveEgressEdit.keepStoredScrub)
+		s.raiseRevivedScrub(run, cfg, grants) // before the runner check below, which refuses a raised scrub on an old runner
+	}
+	return cfg, old, s.reviveProxySettingRunnerRefusal(run, cfg)
 }
 
 // rescopeRevivedPATGrants is scopePATGrants over the allowlist entries whose grant row still exists.
@@ -690,38 +747,32 @@ func (s *Server) stripRevivedModelInjections(ctx context.Context, run types.Agen
 	return nil
 }
 
-// reviveLocalMCPRefusal refuses a rebooted revive whose frozen components hold an MCP server
-// that runs in the sandbox while WARDYN_MCP_LOCAL_SERVERS is off. Starting the agent again
-// admits the run anew, as a queued run's admission does, so it meets the switch the same way:
-// componentDefinitionProblem's reason and sentence, never a dropped server. A revive that
-// leaves the agent running leaves its server running too, until the run ends. An erased
-// row keeps only the harnesses its MCP server was turned on for, so the server it held may
-// be a local one: with the switch off it is refused too, in the org form, since the
-// person's definition is gone.
-func (s *Server) reviveLocalMCPRefusal(ctx context.Context, run types.AgentRun, rebooted bool, actorType types.ActorType, actor string) *reviveError {
-	if !rebooted {
-		return nil
-	}
-	comps, err := s.runComponentSnapshot(ctx, run.ID)
+// errReviveLifetimeEnded is the cause a revive records when the run's cap or end passed after its claim.
+var errReviveLifetimeEnded = errors.New("api: the run reached its lifetime cap or its end during the revive")
+
+// reviveLifetimeEnded reports whether run reached its lifetime cap or its end by now, the database's clock.
+func reviveLifetimeEnded(run types.AgentRun, now time.Time) bool {
+	return pastLifetimeCap(run, now) || (run.EndsAt != nil && !now.Before(*run.EndsAt))
+}
+
+// reviveDeadlineHolds is a revive's check of the run's deadline before its agent starts: it reads the run's row as
+// it stands now, then the database's clock, so an end the owner or a re-clamp shortened after the revive read the
+// run, or a cap or end that passed during the proxy's replacement or a lease slot's wait, keeps the agent stopped.
+// A row or a clock it cannot read keeps it stopped too. The row is read before the clock, so the clock is never
+// earlier than the row. It returns that row: what starts the agent, and the lease a runner gets, use it.
+func (s *Server) reviveDeadlineHolds(ctx context.Context, runID uuid.UUID) (types.AgentRun, error) {
+	cur, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil {
-		return reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run's components", err))
+		return types.AgentRun{}, fmt.Errorf("api: read the run before starting its agent: %w", err)
 	}
-	for _, rc := range comps {
-		problem := mcpLocalOffProblem(rc.Definition)
-		erasedMCP := rc.Erased && len(rc.MCPHarnesses) > 0 && !envEnabled(envMCPLocalServers)
-		if problem == "" && !erasedMCP {
-			continue
-		}
-		snap := rc
-		if rc.Erased {
-			snap.SelfDefined = false
-		}
-		ref := componentRefused(attachedComponent{snapshot: snap}, rc.Ordinal, reasonComponentDefinitionInvalid, problem, "has a definition that is not valid here.").refusal
-		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reasonComponentDefinitionInvalid})))
-		return reviveRefused(ref.status, ref.body.Reason, ref.body.Error)
+	now, err := s.dbNow(ctx)
+	if err != nil {
+		return types.AgentRun{}, fmt.Errorf("api: read the database's clock before starting the agent: %w", err)
 	}
-	return nil
+	if reviveLifetimeEnded(cur, now) {
+		return types.AgentRun{}, errReviveLifetimeEnded
+	}
+	return cur, nil
 }
 
 // reviveEligible: a RUNNING run with a sandbox, inside its lease, that is live,
@@ -749,6 +800,8 @@ func (s *Server) reviveEligible(ctx context.Context, run types.AgentRun, startAg
 		// A task run's agent is the task, started once by dispatch: starting
 		// its container again brings back the files and no agent.
 		return reviveRefused(http.StatusConflict, reasonReviveEndedTaskRun, "run has ended and a task run's agent cannot be started again; start a new run")
+	case run.LostAt == nil && run.PausedReason.Kind() == types.PauseStop && !fromPauseResume(ctx):
+		return revivePausedRefusal()
 	case run.LostAt == nil, run.LostReason == types.LostOutage:
 	case (run.LostReason == types.LostReboot || ended) && startAgent:
 	case run.LostReason == types.LostReboot:
@@ -758,7 +811,7 @@ func (s *Server) reviveEligible(ctx context.Context, run types.AgentRun, startAg
 	default:
 		return reviveRefused(http.StatusConflict, reasonReviveUnknownLostReason, "run was lost ("+string(run.LostReason)+") and cannot be revived")
 	}
-	return nil
+	return s.reviveStrictSpent(ctx, run)
 }
 
 // markReviving takes run's reviving mark. It refuses a second revive of the
@@ -815,7 +868,7 @@ func (s *Server) reviveNeedsAgentStart(ctx context.Context, run types.AgentRun) 
 		// A claim that starts the agent leaves its stop mark on the live row until the start lands
 		// (store.RunAgentStartOwed): a revive that reads the run live after one whose start never ran
 		// starts the agent itself, or a bulk restart or edit refuses (reasonReviveBulkCannotStartAgent).
-		// Only this mark sets agent_stopped_at on a live row.
+		// Only this mark and a person's stopped pause (MarkRunPausedBy) set agent_stopped_at on a live row.
 		rd, ok := s.cfg.Store.(runAgentStoppedReader)
 		if !ok {
 			return false, nil

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -253,7 +254,7 @@ func TestPG_RunWorkspaceIDsRoundTrip(t *testing.T) {
 	if _, err := pg.ListRunsPage(ctx, store.Page{Limit: 50}); err != nil {
 		t.Fatalf("ListRunsPage: %v", err)
 	}
-	if _, err := pg.ListRunsPageByCreator(ctx, "op@example.com", store.Page{Limit: 50}); err != nil {
+	if _, err := pg.ListRunsPageByCreator(ctx, "op@example.com", store.Page{Limit: 50}, nil); err != nil {
 		t.Fatalf("ListRunsPageByCreator: %v", err)
 	}
 }
@@ -304,7 +305,7 @@ func TestPG_DecideApprovalPersistsScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create run: %v", err)
 	}
-	ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+	ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), types.ApprovalRequest{
 		ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalEgressDomain,
 		RequestedScope: []byte(`{"host":"registry.npmjs.org"}`),
 		State:          types.ApprovalPending, RequestedAt: now,

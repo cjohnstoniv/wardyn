@@ -19,8 +19,9 @@ const ReasonPolicyDigest = "policy_digest_mismatch"
 
 // Policy verdicts. A policy row (resolve or generation) is verified (its recomputed digest is its stamp), masked (it differs, and
 // the row shows the masking recorder rewrote it after the stamp was taken, so the difference is not
-// evidence of anything) or mismatch. An action row carrying a stamp is linked to the policy row in the
-// bundle that carries the same digest, or unlinked when the bundle holds none or its stamp is unknown.
+// evidence of anything) or mismatch. An action row carrying a stamp is linked to the verified policy row in
+// the bundle that carries the same digest, masked when the only policy row with that digest is masked, or
+// unlinked when the bundle holds none or its stamp is unknown.
 const (
 	PolicyVerified = "verified"
 	PolicyMasked   = "masked"
@@ -53,12 +54,14 @@ var policyRows = map[string]string{"run.policy.resolve": "", "run.policy.generat
 var maskedMarkers = []string{"<secret-hidden>", `<secret-hidden>`, `"mask_scope"`}
 
 // checkPolicies recomputes each verified policy row's digest (run.policy.resolve or run.policy.generation)
-// and links the stamped rows of the bundle to the first policy row with matching policy content (an equal digest). Only a row whose content
-// re-hashed is read: a withheld or failed row's data is whatever the bundle says, so it carries no verdict and
-// links nothing.
+// and links the stamped rows of the bundle to the first verified policy row with matching policy content (an
+// equal digest). A masked policy row links nothing: an action row whose only matching policy row is masked is
+// reported masked, never linked. Only a row whose content re-hashed is read: a withheld or failed row's data is
+// whatever the bundle says, so it carries no verdict and links nothing.
 func checkPolicies(b Bundle, rep *Report) {
 	var results []PolicyResult
-	linkable := map[string]int64{} // digest -> seq of the (verified or masked) policy row carrying it
+	linkable := map[string]int64{}     // digest -> seq of the first verified policy row carrying it
+	maskedDigests := map[string]bool{} // digests a masked policy row carries
 	n := 0
 	for ci, c := range b.Checkpoints {
 		for _, ev := range c.Events {
@@ -93,10 +96,13 @@ func checkPolicies(b Bundle, rep *Report) {
 				rep.Failures = append(rep.Failures, Failure{Checkpoint: ci, Seq: ev.Row.Seq, Reason: ReasonPolicyDigest,
 					Detail: "the policy this row records does not digest to its policy_digest (a verifier from a different Wardyn version can compute another digest)"})
 			}
-			if res.Status != PolicyMismatch {
+			switch res.Status {
+			case PolicyVerified:
 				if _, seen := linkable[stamp]; !seen {
 					linkable[stamp] = ev.Row.Seq
 				}
+			case PolicyMasked:
+				maskedDigests[stamp] = true
 			}
 			results = append(results, res)
 		}
@@ -105,6 +111,8 @@ func checkPolicies(b Bundle, rep *Report) {
 		if results[i].Status == PolicyUnlinked && results[i].Digest != types.PolicyDigestUnknown {
 			if seq, ok := linkable[results[i].Digest]; ok {
 				results[i].Status, results[i].Resolve = PolicyLinked, seq
+			} else if maskedDigests[results[i].Digest] {
+				results[i].Status = PolicyMasked
 			}
 		}
 	}

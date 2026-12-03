@@ -22,8 +22,8 @@ const (
 	// scimStatusListCap caps each list GET /scim/status returns: the card is a glance, and a
 	// backlog past this is read in Audit.
 	scimStatusListCap = 200
-	// scimStatusAuditScan is how many of the newest audit rows are read to find the token slot that
-	// last matched and the purges that listed drives.
+	// scimStatusAuditScan is how many of the newest audit rows are read for the token slot and for the
+	// purges that listed drives.
 	scimStatusAuditScan = 200
 )
 
@@ -32,8 +32,9 @@ const (
 type scimStatus struct {
 	// Configured is whether wardynd mounts the SCIM routes. When false every other field is empty.
 	Configured bool `json:"configured"`
-	// LastTokenSlot is the bearer slot of the newest SCIM write ("primary" or "next"), or "" before
-	// the first one.
+	// LastTokenSlot is the bearer slot of the newest SCIM user write or group member removal that names one
+	// ("primary" or "next") in the last 365 days, or "" before the first one. It is the latest update only: another
+	// provisioning job may use the other slot.
 	LastTokenSlot string `json:"last_token_slot"`
 	// PurgeAfterSeconds is WARDYN_SCIM_PURGE_AFTER; zero means only a DELETE purges.
 	PurgeAfterSeconds int64 `json:"purge_after_seconds"`
@@ -77,6 +78,12 @@ func (s *Server) handleSCIMStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	out.Configured = true
+	// The portal's synthetic issuer is never a SCIM issuer: whatever the setting says, this page lists no portal
+	// person (they have /admin/portal-lifecycle/status).
+	if strings.HasPrefix(s.cfg.SCIM.Issuer, types.PortalPersonPrefix) {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
 	// SweepSCIMPurge purges for any delay above zero, so one under a second reads as one second, never as 0.
 	if d := s.cfg.SCIM.PurgeAfter; d > 0 {
 		out.PurgeAfterSeconds = max(1, int64(d/time.Second))
@@ -96,7 +103,7 @@ func (s *Server) handleSCIMStatus(w http.ResponseWriter, r *http.Request) {
 		return labels[id], nil
 	}
 
-	deactivated, err := st.ListDeactivatedIdentities(ctx, scimStatusListCap)
+	deactivated, err := st.ListDeactivatedIdentities(ctx, s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, scimStatusListCap)
 	if err != nil {
 		writeServerError(w, r, "list deactivated identities", err)
 		return
@@ -108,13 +115,13 @@ func (s *Server) handleSCIMStatus(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	failures, err := st.ListDeprovisionFailures(ctx, scimStatusListCap)
+	failures, err := st.ListDeprovisionFailures(ctx, s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, scimStatusListCap)
 	if err != nil {
 		writeServerError(w, r, "list deprovision failures", err)
 		return
 	}
 	// A mover stays active, so their failed group removals are listed apart from the leavers'.
-	groupFailures, err := st.GroupRemovalFailures(ctx, scimStatusListCap)
+	groupFailures, err := st.GroupRemovalFailures(ctx, s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, scimStatusListCap)
 	if err != nil {
 		writeServerError(w, r, "list group removal failures", err)
 		return
@@ -169,23 +176,42 @@ func (s *Server) scimAuditRows(ctx context.Context, f store.AuditFilter) ([]type
 	return pager.QueryAuditEventsFilteredPage(ctx, nil, f, store.Page{Limit: scimStatusAuditScan})
 }
 
-// scimLastTokenSlot is the bearer slot of the newest scim.user.* row that names one; the sweeper's own
-// rows name no bearer.
+// scimLastTokenSlot is the bearer slot of the newest audit row that names one: a scim.user.* row or a group
+// member removal, both of which record the slot of the request that caused them. One query reads the rows
+// whose data names either bearer, newest first by audit sequence, so the scan limit applies only to rows that
+// name a bearer and the sweeper's rows (which name the sweeper) can never crowd a real update out of it, and
+// two rows with the same timestamp are told apart by the order they were written in.
+// It reads the last 30 days first and the last 365 only when they hold no such row: the newest row is in the
+// first window whenever it has one, so the answer is the same, and no read covers the whole table. Empty means no
+// row of either window names a bearer.
 func (s *Server) scimLastTokenSlot(ctx context.Context) (string, error) {
-	rows, err := s.scimAuditRows(ctx, store.AuditFilter{ActionPrefix: "scim.user."})
-	if err != nil {
-		return "", err
-	}
-	for _, ev := range rows { // newest first
-		var d struct {
-			Slot string `json:"slot"`
+	slots := string(mustJSON([]map[string]string{{"slot": scimSlotPrimary}, {"slot": scimSlotNext}}))
+	now := s.cfg.Now()
+	for _, since := range []time.Time{now.Add(-scimSlotRecent), now.Add(-scimSlotHistory)} {
+		rows, err := s.scimAuditRows(ctx, store.AuditFilter{ActionPrefix: "scim.", DataContainsAny: slots, Since: since})
+		if err != nil {
+			return "", err
 		}
-		if json.Unmarshal(ev.Data, &d) == nil && (d.Slot == scimSlotPrimary || d.Slot == scimSlotNext) {
-			return d.Slot, nil
+		for _, ev := range rows { // newest first
+			if !strings.HasPrefix(ev.Action, "scim.user.") && ev.Action != "scim.group.member_remove" {
+				continue
+			}
+			var d struct {
+				Slot string `json:"slot"`
+			}
+			if json.Unmarshal(ev.Data, &d) == nil && (d.Slot == scimSlotPrimary || d.Slot == scimSlotNext) {
+				return d.Slot, nil
+			}
 		}
 	}
 	return "", nil
 }
+
+// scimSlotRecent is the window scimLastTokenSlot reads first.
+const scimSlotRecent = 30 * 24 * time.Hour
+
+// scimSlotHistory bounds scimLastTokenSlot's second read: a bearer last used before it reads as none.
+const scimSlotHistory = 365 * 24 * time.Hour
 
 // scimDrivesToReclaim is the drives the purges listed that still need their purged person's storage
 // reclaimed, newest purge first. A purge lists a person's drives in its person.deprovision row and leaves
@@ -194,8 +220,11 @@ func (s *Server) scimLastTokenSlot(ctx context.Context) (string, error) {
 // way: DELETE /drives/member/{id}.
 func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label func(uuid.UUID) (string, error)) ([]scimStatusDrive, error) {
 	out := []scimStatusDrive{}
+	// Another issuer's or tenant's purge is left out before the scan's limit, so it neither shows here nor
+	// crowds this tenant's purges out.
 	rows, err := s.scimAuditRows(ctx, store.AuditFilter{
 		Action: "person.deprovision", DataContains: string(mustJSON(map[string]any{"kind": store.JobKindPurge})),
+		TargetIdentityIssuer: s.cfg.SCIM.Issuer, TargetIdentityTenant: s.cfg.SCIM.Tenant,
 	})
 	if err != nil || len(rows) == 0 {
 		return out, err
@@ -203,16 +232,6 @@ func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label fu
 	live, err := s.cfg.Store.ListUserDrives(ctx)
 	if err != nil {
 		return nil, err
-	}
-	var reclaims []types.AuditEvent
-	if pager, ok := s.cfg.Store.(store.Pager); ok {
-		// Not scimAuditRows: an operator wrote these, not the SCIM caller.
-		reclaims, err = pager.QueryAuditEventsFilteredPage(ctx, nil, store.AuditFilter{
-			Action: "drive.reclaim", Outcome: "success", Origin: store.AuditOriginOrganisation,
-		}, store.Page{Limit: scimStatusAuditScan})
-		if err != nil {
-			return nil, err
-		}
 	}
 	for _, ev := range rows {
 		var d struct {
@@ -248,9 +267,13 @@ func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label fu
 			return nil, err
 		}
 		subjects := nonEmptyForms(slices.Concat([]string{ident.EmailLower, ident.Principal}, forms.targets)...)
+		freed, err := s.scimReclaimedAfter(ctx, ev.Time, granted, subjects)
+		if err != nil {
+			return nil, err
+		}
 		var listed []string
 		for _, name := range granted {
-			if !scimReclaimedSince(reclaims, ev.Time, name, subjects) {
+			if !freed[name] {
 				listed = append(listed, name)
 				out = append(out, scimStatusDrive{Person: person, Drive: name, PurgedAt: ev.Time.UTC()})
 			}
@@ -279,6 +302,45 @@ func scimLiveDrives(live []types.UserDriveListItem, grantedNames, memberIDs []st
 		}
 	}
 	return granted, created
+}
+
+// scimReclaimedAfter is the drives among names that a successful drive.reclaim for a user grant under one of
+// subjects freed after since. Not scimAuditRows: an operator wrote these, not the SCIM caller. It reads only the
+// reclaims of those drives from since on, page by page until every name is freed or the rows run out, so no
+// number of other reclaims, newer or of the same drive, can push a matching one out of the read. Each page
+// continues past the previous page's last seq (store.AuditKeysetPager), an index range from the cursor, never a
+// growing OFFSET that re-walks every row before it. A store without the keyset read frees nothing, and every
+// live drive stays listed.
+func (s *Server) scimReclaimedAfter(ctx context.Context, since time.Time, names, subjects []string) (map[string]bool, error) {
+	freed := map[string]bool{}
+	pager, ok := s.cfg.Store.(store.AuditKeysetPager)
+	if !ok || len(names) == 0 {
+		return freed, nil
+	}
+	alts := make([]map[string]string, 0, len(names))
+	for _, name := range names {
+		alts = append(alts, map[string]string{"drive": name, "subject_type": "user"})
+	}
+	f := store.AuditFilter{
+		Action: "drive.reclaim", Outcome: "success", Origin: store.AuditOriginOrganisation, Since: since,
+		DataContainsAny: string(mustJSON(alts)),
+	}
+	var after int64
+	for {
+		page, last, err := pager.QueryAuditEventsFilteredAfter(ctx, nil, f, after, scimStatusAuditScan)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			if !freed[name] && scimReclaimedSince(page, since, name, subjects) {
+				freed[name] = true
+			}
+		}
+		if len(page) < scimStatusAuditScan || !slices.ContainsFunc(names, func(n string) bool { return !freed[n] }) {
+			return freed, nil
+		}
+		after = last
+	}
 }
 
 // scimReclaimedSince reports whether a successful drive.reclaim of drive for a user grant under one of the

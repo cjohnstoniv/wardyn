@@ -282,19 +282,102 @@ func TestRunPolicy_HostMarks(t *testing.T) {
 	}
 	t.Run("each host is marked, then each mark is explained, as comments above the YAML", func(t *testing.T) {
 		head, _ := run(t, func(v *sdk.RunPolicyView) {
-			v.HostMarks = &sdk.RunPolicyHostMarks{Inspected: []string{"api.anthropic.com"}}
+			v.HostMarks = &sdk.RunPolicyHostMarks{Inspected: []string{"api.anthropic.com"}, Terminated: []string{"api.anthropic.com"}}
 		})
 		for _, want := range []string{
 			"# api.anthropic.com: Inspected\n",
 			"# pypi.org: Tunnel only\n",
 			"# Inspected: Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate.\n",
-			"# Tunnel only: Wardyn passes this traffic through without reading it. It sees only the host name. Apps that pin their certificate work here.\n",
+			"# Tunnel only: Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate.\n",
 		} {
 			if !strings.Contains(head, want) {
 				t.Errorf("missing %q in:\n%s", want, head)
 			}
 		}
 	})
+	t.Run("a wildcard opened in part is Partly inspected, with what is opened, beside a tunneled sibling", func(t *testing.T) {
+		head, _ := run(t, func(v *sdk.RunPolicyView) {
+			v.Spec.AllowedDomains = []string{"*.corp.example", "build.corp.example", "artifacts.corp.example", "git.corp.example"}
+			v.HostMarks = &sdk.RunPolicyHostMarks{
+				Inspected:  []string{"artifacts.corp.example"},
+				Partial:    map[string][]string{"*.corp.example": {"artifacts.corp.example", "git.corp.example:8443"}, "git.corp.example": {"git.corp.example:8443"}},
+				Terminated: []string{"artifacts.corp.example", "git.corp.example:8443"},
+			}
+		})
+		for _, want := range []string{
+			"# *.corp.example: Partly inspected (opens artifacts.corp.example, git.corp.example:8443)\n",
+			"# build.corp.example: Tunnel only\n",
+			"# artifacts.corp.example: Inspected\n",
+			"# git.corp.example: Partly inspected (opens git.corp.example:8443)\n",
+			"# Partly inspected: Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread.\n",
+			"# Tunnel only: Wardyn passes this traffic through",
+		} {
+			if !strings.Contains(head, want) {
+				t.Errorf("missing %q in:\n%s", want, head)
+			}
+		}
+		if strings.Contains(head, "# *.corp.example: Inspected") {
+			t.Errorf("a wildcard opened in part was marked Inspected:\n%s", head)
+		}
+	})
+	t.Run("a wildcard in an older server's Inspected list is not claimed whole", func(t *testing.T) {
+		head, _ := run(t, func(v *sdk.RunPolicyView) {
+			v.Spec.AllowedDomains = []string{"*.corp.example", "artifacts.corp.example"}
+			v.HostMarks = &sdk.RunPolicyHostMarks{Inspected: []string{"*.corp.example", "artifacts.corp.example"}, Terminated: []string{"artifacts.corp.example"}}
+		})
+		for _, want := range []string{"# *.corp.example: Partly inspected\n", "# artifacts.corp.example: Inspected\n", "# Partly inspected: Wardyn opens some of the destinations this entry allows"} {
+			if !strings.Contains(head, want) {
+				t.Errorf("missing %q in:\n%s", want, head)
+			}
+		}
+		if strings.Contains(head, "# *.corp.example: Inspected") {
+			t.Errorf("a wildcard from an older envelope was marked Inspected:\n%s", head)
+		}
+		if strings.Contains(head, "# Partly inspected: Wardyn opens only the destinations listed") {
+			t.Errorf("an entry with no list of destinations points at a list:\n%s", head)
+		}
+	})
+	// A record with no partial marks an entry Inspected when the proxy opened any of it. It is read as the server reads
+	// it (scopedHostMarks): an entry with no port is opened whole only when terminated lists that host, on every port.
+	// Both sides are compared as the proxy normalises a host (lower case, no trailing dot), since an allowlist
+	// entry is stored as it was typed and terminated lists hosts normalised.
+	for _, tc := range []struct {
+		name       string
+		allowed    string
+		terminated []string
+		want       string
+		wantMeans  string
+	}{
+		{"a host with no port that a record with no partial opened on one port is Partly inspected", "pypi.org", []string{"pypi.org:8443"},
+			"# pypi.org: Partly inspected (opens pypi.org:8443)\n", "# Partly inspected: Wardyn opens only the destinations listed"},
+		{"a host with no port that a record with no partial opened on every port is Inspected", "pypi.org", []string{"pypi.org"},
+			"# pypi.org: Inspected\n", ""},
+		{"an entry in capitals is read against the proxy's lower case host", "PyPI.org", []string{"pypi.org"},
+			"# PyPI.org: Inspected\n", ""},
+		{"an entry with a trailing dot is read against the proxy's host", "pypi.org.", []string{"pypi.org"},
+			"# pypi.org.: Inspected\n", ""},
+		{"an entry in capitals opened on one port is Partly inspected, with that port", "PyPI.org", []string{"pypi.org:8443"},
+			"# PyPI.org: Partly inspected (opens pypi.org:8443)\n", "# Partly inspected: Wardyn opens only the destinations listed"},
+		{"a host with no port that terminated does not list is Partly inspected, with no list", "pypi.org", []string{"api.github.com"},
+			"# pypi.org: Partly inspected\n", "# Partly inspected: Wardyn opens some of the destinations this entry allows"},
+		{"a host and port is opened whole", "pypi.org:443", nil,
+			"# pypi.org:443: Inspected\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head, _ := run(t, func(v *sdk.RunPolicyView) {
+				v.Spec.AllowedDomains = []string{tc.allowed}
+				v.HostMarks = &sdk.RunPolicyHostMarks{Inspected: []string{tc.allowed}, Terminated: tc.terminated}
+			})
+			for _, want := range []string{tc.want, tc.wantMeans} {
+				if !strings.Contains(head, want) {
+					t.Errorf("missing %q in:\n%s", want, head)
+				}
+			}
+			if tc.wantMeans == "" && strings.Contains(head, "Partly inspected") {
+				t.Errorf("an entry opened whole is Partly inspected:\n%s", head)
+			}
+		})
+	}
 	t.Run("a host the proxy opens outside the allowlist comes after the allowlist, as Inspected", func(t *testing.T) {
 		head, _ := run(t, func(v *sdk.RunPolicyView) {
 			v.HostMarks = &sdk.RunPolicyHostMarks{Inspected: []string{}, Terminated: []string{"api.github.com"}, Outside: []string{"api.github.com"}}
@@ -353,4 +436,32 @@ func TestRunPolicy_HostMarks(t *testing.T) {
 			t.Errorf("allow-all header out of order, or lists a terminated host that is not outside:\n%s", head)
 		}
 	})
+}
+
+// A secret that went in as its value is listed after the changes, as comments, so the output stays a policy file.
+func TestRunPolicyHeaderLines_AsValue(t *testing.T) {
+	v := sdk.RunPolicyView{Source: sdk.RunPolicySource{Kind: "inline"}, Complete: true}
+	if got := strings.Join(runPolicyHeaderLines(v, ""), "\n"); strings.Contains(got, runPolicyAsValueHeader) {
+		t.Errorf("no entry, yet the heading is printed:\n%s", got)
+	}
+	v.SecretsAsValue = []sdk.RunPolicySecretAsValue{
+		{Kind: "env_secret", SecretName: "DEPLOY_TOKEN", Host: "api.example.com", Reason: "the host is not an exact entry of the run's allowlist"},
+		{Kind: "file_secret", Host: "git.example.com", Reason: "the host already carries another credential", Delivery: "runner_resident"},
+	}
+	got := strings.Join(runPolicyHeaderLines(v, ""), "\n")
+	want := "Went in as their value (no placeholder):\n" +
+		"  env_secret DEPLOY_TOKEN for api.example.com: the host is not an exact entry of the run's allowlist\n" +
+		"  file_secret (name hidden) for git.example.com, to the runner: the host already carries another credential"
+	if !strings.Contains(got, want) {
+		t.Errorf("header lines:\n%s\nwant to contain:\n%s", got, want)
+	}
+	view := recordedView()
+	view.SecretsAsValue = v.SecretsAsValue
+	out, err := execRunPolicy(t, policyViewServer(t, view, "alice", "alice"), view.RunID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "# Went in as their value (no placeholder):\n#   env_secret DEPLOY_TOKEN for api.example.com: ") {
+		t.Errorf("output:\n%s", out)
+	}
 }

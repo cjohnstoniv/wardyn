@@ -435,8 +435,10 @@ func uiCookiePolicy(raw string) api.UICookiePolicy {
 //
 // validateMemberModePosture stays OUT of this list on purpose: it needs
 // lm.enabled (local mode's RESOLVED fact, not the raw flag — local mode
-// auto-enables) and feats.authn != nil (OIDC actually configured, which a
-// failed OIDC discovery leaves nil), and neither exists this early in boot.
+// auto-enables) and feats.authn != nil (OIDC actually configured: nil only
+// when no issuer is set, or when discovery failed for an issuer never booted
+// with or for a reason other than an unanswering provider), and neither
+// exists this early in boot.
 // It is still called directly, at its own later point in run().
 func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 	if err := refuseRetiredModelEnv(os.Environ()); err != nil {
@@ -448,6 +450,7 @@ func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 	if err := refuseAWSSSOProxyInjectOff(f.awsSSOProxyInject); err != nil {
 		return err
 	}
+	warnUnknownAWSSigV4AtProxy(f.awsSigV4AtProxy)
 	if *f.preflightRatePerMin < 0 {
 		return fmt.Errorf("refusing to start: WARDYN_PREFLIGHT_RATE_PER_MIN is %d; want 0 (off) or a positive number", *f.preflightRatePerMin)
 	}
@@ -493,13 +496,17 @@ func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 	if err := validateRecordingRetentionDays(*f.recordingRetention); err != nil {
 		return err
 	}
+	if err := validateRunHistoryRetentionDays(orZero(f.runHistoryRetention)); err != nil {
+		return err
+	}
 	if err := validateOIDCSessionTTL(*f.oidcSessionTTL); err != nil {
 		return err
 	}
 	if err := f.ssoRefresh.validate(); err != nil {
 		return err
 	}
-	if err := errors.Join(f.sessionLife.validate(), f.cliSignIn.validate()); err != nil {
+	// applyLockPoolFlag validates and sets db.LockPoolMaxConns here, before the connect: db.LockerFor sizes on first use.
+	if err := errors.Join(f.sessionLife.validate(), f.cliSignIn.validate(), f.outage.validate(), applyLockPoolFlag(f.lockPoolMaxConns)); err != nil {
 		return err
 	}
 	if *f.oidcIssuer != "" {
@@ -536,6 +543,9 @@ func validateSSHSessionFlags(f *bootFlags) error {
 			return err
 		}
 	}
+	if f.sshTickets != nil && *f.sshTickets && flagValue(f.sshListen) == "" {
+		return fmt.Errorf("refusing to start: WARDYN_SSH_TICKETS needs the SSH gateway on (WARDYN_SSH_LISTEN)")
+	}
 	return nil
 }
 
@@ -559,6 +569,15 @@ func refuseRemovedEnv(environ []string) error {
 		return nil
 	}
 	return fmt.Errorf("refusing to start: %s: removed in 0.9 and no longer read, so the setting would be silently lost — rename it before starting", strings.Join(left, ", "))
+}
+
+// warnUnknownAWSSigV4AtProxy warns when WARDYN_AWS_SIGV4_AT_PROXY holds a value api.ResolveAWSSigV4AtProxy does
+// not know, which it reads as on: a mistyped off must not pass unseen.
+func warnUnknownAWSSigV4AtProxy(raw *string) {
+	if raw != nil && !api.AWSSigV4AtProxyKnown(*raw) {
+		slog.Warn("wardynd: WARDYN_AWS_SIGV4_AT_PROXY=" + strings.TrimSpace(*raw) + " is not on, true, 1, yes, off, false, 0 or no, so it is read as on: " +
+			"AWS requests are signed at the proxy. Set it to off to turn that off.")
+	}
 }
 
 // refuseAWSSSOProxyInjectOff refuses the retired WARDYN_AWS_SSO_PROXY_INJECT=off, which wrote the AWS

@@ -84,7 +84,7 @@ func Classify(req Request) (Verdict, error) {
 // are armscope's one list (MethodOverrideHeader), refused here whatever they name.
 func methodOf(req Request) (read bool, method string, err error) {
 	for k := range req.Header {
-		if armscope.MethodOverrideHeader(k) { // any case, '-' or '_'
+		if armscope.MethodOverrideHeader(k) { // any case, ignoring punctuation
 			return false, "", fmt.Errorf("ghscope: the request carries %s — the method the server acts on is not knowable", k)
 		}
 	}

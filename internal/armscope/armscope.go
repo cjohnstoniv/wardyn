@@ -13,7 +13,7 @@
 // another subscription (a move, a nested deployment, a cross-subscription
 // link) is Azure's own role check to refuse.
 //
-// The package is PURE: the standard library and adoscope's segment decoder.
+// The package is PURE: the standard library, adoscope's segment decoder and headerfold.
 //
 // FAIL-CLOSED IS THE CONTRACT: Admit refuses a request it cannot read as one
 // method on one path, and every path it does not name.
@@ -28,6 +28,7 @@ import (
 	"unicode"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // Host is the one Resource Manager host this gate judges. The sovereign-cloud
@@ -67,8 +68,8 @@ var tenantReads = []string{"subscriptions", "providers", "tenants"}
 
 // methodOverride reports whether a header name is a spelling of "act as this
 // method instead": X-HTTP-Method-Override, X-HTTP-Method, X-Method-Override,
-// X-Ms-Http-Method, X-Method, X-Original-Method, X-Forwarded-Method, in any case and with hyphens or
-// underscores (the name, so folded, contains "method"). Whether
+// X-Ms-Http-Method, X-Method, X-Original-Method, X-Forwarded-Method, in any case, ignoring
+// punctuation (the name, so folded, contains "method"). Whether
 // Resource Manager honours one is not documented, so a request that carries
 // one is refused: the method Azure would act on is not knowable.
 func methodOverride(header string) bool {
@@ -80,7 +81,7 @@ func methodOverride(header string) bool {
 // X-Original-Host, X-Rewrite-URL, X-Rewrite-URI, X-Rewrite-Path, X-Forwarded-Prefix, X-Forwarded-URL,
 // X-Forwarded-Uri, X-Forwarded-Path, X-Forwarded-Host, X-Override-URL, X-Override-URI, X-Override-Path,
 // X-HTTP-Host-Override, X-Script-Name, X-Matched-Path, X-Invoke-Path, X-Replaced-Path, X-Forwarded-Server,
-// in any case and with hyphens or underscores (the name, so folded, contains one of them), and Forwarded
+// in any case, ignoring punctuation (the name, so folded, contains one of them), and Forwarded
 // and X-Host themselves (exactly, so X-Forwarded-For and X-Hosted-By are not ones). It is a fixed set: a header outside it that a host honours is not caught. Resource Manager refuses
 // one for the same reason as methodOverride: the path Azure would act on is not knowable. It is the one
 // list: the egress proxy's host-rule gate refuses such a header, its git routes strip one, and a gateway's
@@ -106,7 +107,7 @@ func RouteOverrideHeader(header string) bool {
 
 // MethodOverrideHeader reports whether a header name is one a framework reads a method override from:
 // X-HTTP-Method-Override, X-HTTP-Method, X-Method-Override, X-Method, X-Ms-Http-Method, X-Original-Method
-// or X-Forwarded-Method, in any case and with hyphens or underscores (the name, so folded, is exactly one of
+// or X-Forwarded-Method, in any case, ignoring punctuation (the name, so folded, is exactly one of
 // them). It is a fixed set: a header outside it that a host honours is not caught. It sits beside RouteOverrideHeader and is read by the same
 // egress callers: the host-rule gate refuses one naming another method, the git routes strip one, and a
 // gateway's extra headers may not name one. Resource Manager's own check (methodOverride) is wider.
@@ -118,9 +119,7 @@ func MethodOverrideHeader(header string) bool {
 	return false
 }
 
-func normalizedHeader(header string) string {
-	return strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(header))
-}
+func normalizedHeader(header string) string { return headerfold.Fold(header) }
 
 // Subscription is id as this package compares it: a GUID in lowercase. ok is
 // false for anything else.

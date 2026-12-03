@@ -748,7 +748,7 @@ func (s *Server) wallsGitHubCLICapabilities(ctx context.Context, run types.Agent
 //     as hold, which tightens every tool the person did not name on a run whose lane lets them run.
 //   - recording: a policy that names no level reads as the organisation's, so a floor met into it would
 //     replace that default with the lower floor. It is left naming none, and the floor is applied at
-//     dispatch (wallsRecordingFloor), after the organisation's default is known. A policy that names a
+//     dispatch (wallsRecordingFloor, which also takes the rules of the run's agents), after the organisation's default is known. A policy that names a
 //     level keeps the meet's: the higher of the two.
 func (s *Server) wallsBeyondMeet(met *types.RunPolicySpec, before types.RunPolicySpec, walls types.PersonalWallsSpec) {
 	if walls.ToolRules != nil {
@@ -759,16 +759,29 @@ func (s *Server) wallsBeyondMeet(met *types.RunPolicySpec, before types.RunPolic
 	}
 }
 
-// wallsRecordingFloor is the recording level the run owner's walls and the run's wall preset ask for,
-// the higher of the two, read at dispatch; empty when neither names one. An error means the walls cannot
+// wallsRecordingFloor is the recording level the run owner's walls, the run's wall preset, the rules of
+// the run's agents (harnesses, nil to read the run's own) and the walls of the run's runner ask for, the
+// highest of them, read at dispatch; empty when none names one. An error means the walls or the rules cannot
 // be read: the caller refuses the run, as the create does.
-func (s *Server) wallsRecordingFloor(ctx context.Context, run types.AgentRun) (types.RecordingLevel, error) {
+func (s *Server) wallsRecordingFloor(ctx context.Context, run types.AgentRun, harnesses []string) (types.RecordingLevel, error) {
 	walls, err := s.personalWalls(ctx, run.CreatedBy)
 	if err != nil {
 		return "", err
 	}
+	agent, err := s.agentRulesRecordingFloor(ctx, run, harnesses)
+	if err != nil {
+		return "", err
+	}
+	onRunner, _, err := s.runnerWalls(ctx, run)
+	if err != nil {
+		return "", &runnerWallsReadError{err}
+	}
 	var floor types.RecordingLevel
-	for _, r := range []*types.RecordingLevel{walls.Recording, wallPresetRecording(run.WallPreset)} {
+	rules := []*types.RecordingLevel{walls.Recording, wallPresetRecording(run.WallPreset), onRunner.Recording}
+	if agent != "" {
+		rules = append(rules, &agent)
+	}
+	for _, r := range rules {
 		if r != nil && r.Rank() > floor.Rank() {
 			floor = *r
 		}
@@ -840,7 +853,8 @@ func wallsSealLayer(rec policyref.Provenance, walls types.PersonalWallsSpec) []s
 // decides. A host outside their allowlist follows their own choice for a site that is not listed, so it
 // is not refused here. Walls that cannot be read refuse the approve (500). ok=false: the answer is
 // written and the approval stays pending. It returns the run, read here when the gates before it had
-// not. A run launched with the No network preset is refused every approval, whatever the store keeps.
+// not. A run launched with the No network preset is refused every approval, whatever the store keeps, and
+// so is a host the rules of the run's agents or the walls of its runner deny (innerWallsAdmitApproval).
 // Otherwise a store that keeps neither walls nor stored presets has no host to deny: a built-in denies
 // none. A run that cannot be read, or a server with no run store, refuses the approve (503
 // run_unreadable): without the run its frozen preset cannot be checked, so the approval stays pending.
@@ -862,6 +876,9 @@ func (s *Server) wallsAdmitApproval(w http.ResponseWriter, r *http.Request, ap t
 		msg := "This run was launched with " + wallPresetLabel(p, owner) + ", which refuses every host, " + host + " included. Launch a new run without it."
 		prov := wallPresetProvenance(p)
 		writeErrorReasonPolicy(w, http.StatusForbidden, reasonWallPresetHost, msg, policyref.WallPreset(prov.Name, run.CreatedBy), prov)
+		return run, haveRun, false
+	}
+	if !s.innerWallsAdmitApproval(w, r, run, host) {
 		return run, haveRun, false
 	}
 	if !s.wallsDenyHosts() {
@@ -897,15 +914,12 @@ func (s *Server) wallsDenyHosts() bool {
 	return prefs || presets
 }
 
-// projectWallsBlock sets WallsBlock on every PENDING egress_domain row whose host the run owner's walls
-// or the run's wall preset deny, the verdict wallsAdmitApproval gives on an approve. The run and the
-// walls are read once each per run; a run or walls that cannot be read leave the row unmarked, and the
-// approve still refuses on its own.
+// projectWallsBlock sets WallsBlock on every PENDING egress_domain row whose host a layer of the run denies,
+// the verdict admitApprovalBounds gives on an approve, and names the layer: the first in the gate's order
+// (runWallsBlocks), so it agrees with the refusal's reason. The layers are read once per run; a run or a
+// layer that cannot be read leaves the row unmarked by it, and the approve still refuses on its own.
 func (s *Server) projectWallsBlock(ctx context.Context, rows []types.ApprovalRequest) {
-	if !s.wallsDenyHosts() {
-		return
-	}
-	denies := map[uuid.UUID][][]string{}
+	denies := map[uuid.UUID][]wallsBlockCheck{}
 	for i := range rows {
 		ap := rows[i]
 		if ap.State != types.ApprovalPending || ap.Kind != types.ApprovalEgressDomain {
@@ -913,18 +927,13 @@ func (s *Server) projectWallsBlock(ctx context.Context, rows []types.ApprovalReq
 		}
 		lists, seen := denies[ap.RunID]
 		if !seen {
-			if run, err := s.cfg.Store.GetRun(ctx, ap.RunID); err == nil {
-				if spec, err := s.personalWalls(ctx, run.CreatedBy); err == nil && spec.DeniedDomains != nil {
-					lists = append(lists, *spec.DeniedDomains)
-				}
-				if p := run.WallPreset; p != nil && p.Spec.DeniedDomains != nil {
-					lists = append(lists, *p.Spec.DeniedDomains)
-				}
-			}
+			lists = s.runWallsBlocks(ctx, ap.RunID)
 			denies[ap.RunID] = lists
 		}
-		if slices.ContainsFunc(lists, func(d []string) bool { return ceilingDenies(d, approvalHost(ap)) }) {
+		if j := slices.IndexFunc(lists, func(c wallsBlockCheck) bool { return c.denies(approvalHost(ap)) }); j >= 0 {
 			rows[i].WallsBlock = true
+			c := lists[j]
+			rows[i].WallsBlockLayer, rows[i].WallsBlockName, rows[i].WallsBlockPolicy, rows[i].WallsBlockRunner = c.layer, c.name, c.policy, c.runner
 		}
 	}
 }

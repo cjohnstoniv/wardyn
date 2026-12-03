@@ -8,14 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -61,19 +64,26 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	if duplicate {
 		return false, false, tx.Commit(ctx)
 	}
-	events, usageStored, err := runnerRowEvents(ctx, tx, runnerID, run.ID, row, s.ModelUsageOff)
+	events, usageStored, err := runnerRowEvents(ctx, tx, runnerID, run.ID, tracectx.RunSpanID(run.TraceID, run.ID), row, s.ModelUsageOff)
 	if err != nil {
 		return false, false, err
 	}
-	for i, ev := range events {
-		ev, err = prepare(ctx, ev)
+	// The run's identity comes from the stored run, never from the runner: a spooled row carries the same
+	// run_owner, run_workload and sponsor a row written under the run's own token does.
+	identity, err := runnerRunIdentity(ctx, tx, run)
+	if err != nil {
+		return false, false, err
+	}
+	for i := range events {
+		events[i].Data = audit.StampRunIdentity(events[i].Data, identity)
+	}
+	// Every event is prepared (sealed, masked) before the chain lock is asked for, so the lock is held only across
+	// the inserts and the commit. A failed prepare fails before any write.
+	for i := range events {
+		events[i], err = prepare(ctx, events[i])
 		if err != nil {
 			return false, false, err
 		}
-		if err := InsertAuditEventTx(ctx, tx, &ev); err != nil {
-			return false, false, err
-		}
-		events[i] = ev
 	}
 	hashes, err := json.Marshal(cursor.hashes)
 	if err != nil {
@@ -81,6 +91,11 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	}
 	if _, err := tx.Exec(ctx, `UPDATE runner_spool_cursors SET last_seq=$2,recent_hashes=$3,overflow_end=$4::text::numeric,overflow_hash=$5 WHERE run_id=$1`, run.ID, cursor.last, hashes, strconv.FormatUint(cursor.overflow, 10), cursor.overflowHash); err != nil {
 		return false, false, err
+	}
+	for i := range events {
+		if err := InsertAuditEventTx(ctx, tx, &events[i]); err != nil {
+			return false, false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
@@ -93,15 +108,36 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	return true, usageStored, nil
 }
 
+// runnerRunIdentity is the identity of run as its rows name it: its owner, its workload id, and for a run owned by a
+// service identity that identity's sponsor as the row stands in this transaction.
+func runnerRunIdentity(ctx context.Context, tx pgx.Tx, run types.AgentRun) (audit.RunIdentity, error) {
+	id := audit.RunIdentity{Owner: run.CreatedBy, Workload: run.SPIFFEID}
+	if !strings.HasPrefix(run.CreatedBy, types.ServicePrincipalPrefix) {
+		return id, nil
+	}
+	err := tx.QueryRow(ctx, `SELECT COALESCE(sponsor, '') FROM service_identities WHERE name = $1`, strings.TrimPrefix(run.CreatedBy, types.ServicePrincipalPrefix)).Scan(&id.Sponsor)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return audit.RunIdentity{}, err
+	}
+	return id, nil
+}
+
 func validRunnerDecision(r runnerspool.Record) bool {
 	if !r.ValidHash() || r.Decision.Request.RunID == uuid.Nil || r.Seq < 0 {
+		return false
+	}
+	// A call record is its own row (runnerDecisionEvents). A call on any other record, or a call record that also
+	// carries usage or a DNS query, would be routed as something else, so it is refused for good. This runs before
+	// the usage and decision split, so such a record is refused under either WARDYN_MODEL_USAGE setting.
+	if (r.Decision.Call != nil && r.Decision.Decision != egress.CallEnded) ||
+		(r.Decision.Decision == egress.CallEnded && (r.Decision.Usage != nil || r.Decision.DNS != nil)) {
 		return false
 	}
 	if _, err := r.Marshal(); err != nil {
 		return false
 	}
 	switch r.Decision.Decision {
-	case egress.Allow, egress.Deny, egress.Pending:
+	case egress.Allow, egress.Deny, egress.Pending, egress.CallEnded:
 	default:
 		return false
 	}
@@ -217,7 +253,11 @@ func (c *spoolReceipt) accept(r runnerspool.Record) (bool, error) {
 	return false, nil
 }
 
-func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, r runnerspool.Record) ([]types.AuditEvent, error) {
+// runnerDecisionEvents is the audit events a replayed record that is not a usage row becomes. drop is the server's
+// model-usage opt-out (WARDYN_MODEL_USAGE=off): a call record then keeps no usage and no request model. runSpan is
+// the run span's own id, "" for an untraced run: a call span is never the run span, so a row naming it gets no
+// span_id, and a call record naming it is call_invalid, as the sandbox's own spans are refused for it.
+func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, runSpan string, r runnerspool.Record, drop bool) ([]types.AuditEvent, error) {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 		return nil, err
@@ -236,6 +276,9 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 		return []types.AuditEvent{{ID: uuid.New(), Time: at, RunID: &runID, ActorType: types.ActorAgent, Actor: "runner:" + runnerID.String(),
 			Target: d.DNS.Name, Action: egress.DNSQueryAction, Outcome: d.DNS.AuditOutcome(), Data: b}}, nil
 	}
+	if d.Decision == egress.CallEnded {
+		return runnerCallEndEvents(runnerID, runID, runSpan, r, at, drop)
+	}
 	data := map[string]any{"host": d.Request.Host, "port": d.Request.Port, "method": d.Request.Method, "path": d.Request.Path, "rule_source": d.RuleSource, "approval_id": d.ApprovalID, "observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted, "spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
 	if r.Count > 0 {
 		data["count"] = r.Count
@@ -252,11 +295,17 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 	if d.UpstreamFault != "" {
 		data["upstream_fault"] = d.UpstreamFault
 	}
+	if d.Candidate != nil {
+		data["candidate_rev"], data["candidate_verdict"] = d.Candidate.Rev, d.Candidate.Verdict
+	}
 	if d.ModelTunnel {
 		data["model_tunnel"] = true
 	}
 	if d.GatewayCallID != "" {
 		data["gateway_call_id"] = d.GatewayCallID
+	}
+	if tracectx.ValidSpanID(d.SpanID) && d.SpanID != runSpan {
+		data["span_id"], data["evidence_source"] = d.SpanID, types.RunEvidenceRunnerAsserted
 	}
 	if d.GatewayRequestID != "" {
 		data["gateway_request_id"] = d.GatewayRequestID
@@ -302,4 +351,42 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 		events = append(events, ev)
 	}
 	return events, nil
+}
+
+// runnerCallEndEvents is the one egress.call.end row a replayed call record becomes: how a call the run's proxy sent
+// went, as the runner reported it (evidence runner_asserted, actor runner:<id>), never a decision. Its fields are
+// the ones the direct path writes, with the spool's own. A call record whose span id is the run span's (runSpan) is
+// call_invalid: the export would carry two spans with the run span's id.
+func runnerCallEndEvents(runnerID, runID uuid.UUID, runSpan string, r runnerspool.Record, at time.Time, drop bool) ([]types.AuditEvent, error) {
+	d := r.Decision
+	data := map[string]any{"observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted,
+		"spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
+	if d.Request.Host != "" {
+		data["host"] = d.Request.Host
+	}
+	if d.Request.Port != 0 {
+		data["port"] = d.Request.Port
+	}
+	if d.Request.Method != "" {
+		data["method"] = d.Request.Method
+	}
+	if d.RuleSource != "" {
+		data["rule_source"] = d.RuleSource
+	}
+	call := d.Call
+	if call != nil && runSpan != "" && call.SpanID == runSpan {
+		call = nil
+	}
+	if drop && call != nil {
+		c := *call
+		c.Usage, c.RequestModel = nil, ""
+		call = &c
+	}
+	call.AuditFields(data, at) // a nil or invalid record writes call_invalid: true
+	b, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	return []types.AuditEvent{{ID: uuid.New(), Time: at, RunID: &runID, ActorType: types.ActorAgent, Actor: "runner:" + runnerID.String(),
+		Target: d.Request.Host, Action: egress.CallEndAction, Outcome: call.AuditOutcome(at), Data: b}}, nil
 }

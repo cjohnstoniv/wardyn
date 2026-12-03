@@ -136,8 +136,9 @@ export function unquoteGitPath(raw: string): string {
 // same defensive re-check screens/approvals.tsx's generic ApprovalCard makes:
 // a terminal run's PENDING approvals are cancelled by the lifecycle cascade a
 // beat later, so offering Approve/Deny in that window would be a dead
-// control). No `created_by`: decidability here is role-only, never ownership.
-export type PushCardRun = Pick<AgentRun, "state">;
+// control). `interactive` says whether the held-note names an unattended run; no `created_by`:
+// decidability here is role-only, never ownership.
+export type PushCardRun = Pick<AgentRun, "state" | "interactive">;
 
 export function PushContentCard({
   item,
@@ -260,7 +261,8 @@ export function PushContentCard({
           <p className="mt-2.5 text-xs text-muted-foreground">
             {held ? PUSH.HELD_NOTE : PUSH.HELD_EXPIRED}
           </p>
-          {(securityOperator || listed) && <p className="mt-1 text-xs text-muted-foreground">{PUSH.APPROVE_NOTE}</p>}
+          {held && run?.interactive === false && <p className="mt-1 text-xs text-muted-foreground">{PUSH.HELD_UNATTENDED}</p>}
+          {held && (securityOperator || listed) && <p className="mt-1 text-xs text-muted-foreground">{PUSH.APPROVE_NOTE}</p>}
         </>
       )}
     </div>

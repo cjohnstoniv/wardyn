@@ -191,6 +191,34 @@ func TestAgentStatus_ExecGoneOnAFailedContainerIsDefinitive(t *testing.T) {
 	}
 }
 
+// A Linux VM kept while Linux VM sandboxes are off has a guest exec Docker never held. While its
+// container runs, the VM is there and its agent is unknown, not an ambiguous failure; a plain container
+// in the same state stays the ambiguous failure, and a stopped VM container is read as any container.
+func TestAgentStatus_KeptLinuxVMWithVMSupportOffIsUnknownNotAmbiguous(t *testing.T) {
+	vmLabels := wardynLabels(uuid.New(), componentAgent, map[string]string{labelMachineKind: string(types.MachineLinuxVM)})
+	f := newFakeDocker()
+	f.execGone = "guest-exec"
+	f.containers["wardyn-agent-vm"] = &createdContainer{name: "wardyn-agent-vm", cfg: &container.Config{Labels: vmLabels}, state: &container.State{Status: "running", Running: true}}
+	f.containers["wardyn-agent-plain"] = &createdContainer{name: "wardyn-agent-plain", cfg: &container.Config{}, state: &container.State{Status: "running", Running: true}}
+	f.containers["wardyn-agent-stopped-vm"] = &createdContainer{name: "wardyn-agent-stopped-vm", cfg: &container.Config{Labels: vmLabels}, state: &container.State{Status: "exited", ExitCode: 143}}
+	d := newTestDriver(f)
+	ctx := context.Background()
+
+	st, err := d.AgentStatus(ctx, "wardyn-agent-vm", "guest-exec")
+	if err != nil || st.State != "" || st.ExitCode != nil {
+		t.Fatalf("a running kept VM = %+v, %v; want an unknown agent (no state, no exit code) and no error", st, err)
+	}
+	if cst, err := d.Status(ctx, "wardyn-agent-vm"); err != nil || cst.State != types.RunRunning {
+		t.Fatalf("the VM's own status = %+v, %v; want it present and running", cst, err)
+	}
+	if _, err := d.AgentStatus(ctx, "wardyn-agent-plain", "guest-exec"); err == nil {
+		t.Fatal("a running container with no exec record answered definitively; want the ambiguous error")
+	}
+	if st, err := d.AgentStatus(ctx, "wardyn-agent-stopped-vm", "guest-exec"); err != nil || st.State != types.RunFailed {
+		t.Fatalf("a stopped kept VM = %+v, %v; want FAILED as for any stopped container", st, err)
+	}
+}
+
 // Two deployments can share one Docker daemon (concurrent CI jobs, a desktop stack beside a dev
 // one): an aged sandbox another deployment labelled is never this one's orphan, whatever this
 // one's database says. This deployment's own, and an unlabelled one from before the label, are

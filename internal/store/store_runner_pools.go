@@ -107,7 +107,15 @@ type RunnerPoolDeletion struct {
 	OrgDefaultsBefore *types.RunnerPoolDefaults
 	OrgDefaultsAfter  *types.RunnerPoolDefaults
 	// CancelledRuns are the runs that were waiting for the pool and were ended KILLED with it.
-	CancelledRuns []uuid.UUID
+	CancelledRuns []CancelledRun
+}
+
+// CancelledRun is a run a pool's removal ended while it waited: when it joined the queue, and the removal's own
+// stamp of its end (the same statement's now()), so its wait is read on one clock.
+type CancelledRun struct {
+	ID       uuid.UUID
+	QueuedAt time.Time
+	EndedAt  time.Time
 }
 
 const runnerPoolCols = `id, name, scope, COALESCE(owner, ''), state, revision, limits, created_at, updated_at, recording`
@@ -787,8 +795,36 @@ func (s PG) PutRunnerPoolUsePolicy(ctx context.Context, id uuid.UUID, revision *
 }
 
 // PutRunnerPoolUsePolicyQ is PutRunnerPoolUsePolicy's statement on q (a pgx.Tx, the pool row locked
-// here). ErrNotFound: no such live organization pool.
+// here). ErrNotFound: no such live organization pool. *ErrUserTypeSubjectUnknown: a user type
+// subject has no row. *ErrUnitSubjectUnknown: a unit subject has no row, checked under the profile
+// graph lock, so a unit read before the write and deleted since is refused.
 func PutRunnerPoolUsePolicyQ(ctx context.Context, q Querier, id uuid.UUID, revision *int64, subjects []types.RunnerPoolSubject, by string) (types.RunnerPoolUsePolicy, error) {
+	var userTypes []string
+	var units []uuid.UUID
+	for _, sub := range subjects {
+		if sub.SubjectType == types.CapabilitySubjectUserType {
+			userTypes = append(userTypes, sub.Subject)
+		}
+		if sub.SubjectType == types.RunnerPoolSubjectUnit {
+			id, err := uuid.Parse(sub.Subject)
+			if err != nil {
+				return types.RunnerPoolUsePolicy{}, &ErrUnitSubjectUnknown{ID: sub.Subject}
+			}
+			units = append(units, id)
+		}
+		if sub.SubjectType != types.CapabilitySubjectUser {
+			continue
+		}
+		if err := ruleDelegatePersonSubject(ctx, q, "runner_pool_use_policies.subjects", sub.Subject); err != nil {
+			return types.RunnerPoolUsePolicy{}, err
+		}
+	}
+	if err := lockUnitSubjects(ctx, q, units); err != nil {
+		return types.RunnerPoolUsePolicy{}, err
+	}
+	if err := lockUserTypeSubjects(ctx, q, userTypes); err != nil {
+		return types.RunnerPoolUsePolicy{}, err
+	}
 	p, err := livePoolForUpdate(ctx, q, id)
 	if err != nil || p.Scope != types.RunnerPoolOrganization {
 		return types.RunnerPoolUsePolicy{}, errOrNotFound(err)

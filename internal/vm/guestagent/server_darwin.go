@@ -4,7 +4,10 @@
 package guestagent
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +26,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // Server is the macOS guest agent's HTTP handler: the Linux server's requests (server_linux.go) on
@@ -72,6 +78,15 @@ type Server struct {
 	// RecordMCPTables records Init's Codex MCP table names for a later scrub
 	// (MacScrub.RecordMCPTables); nil records none (tests only). It never fails the Init.
 	RecordMCPTables func(env ...map[string]string) error
+	// JavaRun runs one prepared command of the Java trust builder (javatrust); nil is cmd.Run. Tests record it.
+	JavaRun func(cmd *exec.Cmd) error
+	// JavaWorkDir makes the agent account's Java trust directory (macJavaWorkDir); nil is that function.
+	JavaWorkDir func(root string, uid, gid uint32) error
+	// JavaDirCheck checks it without creating it, for an Init that only cleans (macJavaCheck); nil is that function.
+	JavaDirCheck func(root string, uid uint32) (bool, error)
+	// Root is the directory the managed files and the CA bundle are written under (MacScrub.Root's counterpart);
+	// "" is /. Tests only: a non-root test run cannot make /Users/agent.
+	Root string
 	// BootScrub is this boot's scrub, which ran before the agent served; Init answers it once.
 	BootScrub *ScrubReport
 
@@ -258,7 +273,11 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.env = initEnv(in.Env, in.SecretEnv, ca)
+	envCA := ca
+	if opt, ok := s.buildJavaTrust(r.Context(), in); ok {
+		envCA = append(slices.Clone(ca), "JAVA_TOOL_OPTIONS="+opt)
+	}
+	s.env = initEnv(in.Env, in.SecretEnv, envCA)
 	if s.RecordMCPTables != nil {
 		if err := s.RecordMCPTables(in.Env, in.SecretEnv); err != nil {
 			slog.Warn("guest agent: the run's MCP tables are not recorded for the scrub", "err", err)
@@ -277,6 +296,90 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 	}
 	s.inited = true
 	writeJSON(w, res)
+}
+
+// buildJavaTrust runs the Java trust builder as the agent account on every Init: it removes what a previous start left
+// in its directory and, when the run carries a CA and the switch is on, builds this run's store from the JDK
+// java_home names. Root only makes or checks the agent's directory, through descriptors (macJavaWorkDir, macJavaCheck),
+// and nothing in the agent's home. A path the descriptor walk refuses, or cannot make, gets no access at all: no
+// builder runs. A clean-only Init checks the existing directory the same way, without creating anything, and skips the
+// builder when there is none. It reports the JAVA_TOOL_OPTIONS value to export when the store was published for this
+// Init, and never fails the Init.
+func (s *Server) buildJavaTrust(ctx context.Context, in Init) (string, bool) {
+	boot, err := javaTrustBoot()
+	if err != nil {
+		javaWarn()
+		return "", false
+	}
+	var certs []*x509.Certificate
+	if in.Env[javaTrustOffEnv] != "off" {
+		for _, f := range in.Files {
+			if f.Path == MacCABundlePath {
+				certs = javaTrustCerts(string(f.Content))
+			}
+		}
+	}
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	if s.Cred != nil {
+		uid, gid = s.Cred.Uid, s.Cred.Gid
+	}
+	if len(certs) > 0 {
+		mk := s.JavaWorkDir
+		if mk == nil {
+			mk = macJavaWorkDir
+		}
+		if err := mk(MacJavaRoot, uid, gid); err != nil {
+			slog.Warn("guest agent: the Java trust directory could not be prepared; JVM clients trust only the JDK's roots")
+			return "", false
+		}
+	} else {
+		check := s.JavaDirCheck
+		if check == nil {
+			check = macJavaCheck
+		}
+		present, err := check(MacJavaRoot, uid)
+		if err != nil {
+			slog.Warn("guest agent: the Java trust directory is not safe to clean; it is left alone")
+			return "", false
+		}
+		if !present {
+			return "", false
+		}
+	}
+	keytool := ""
+	if len(certs) > 0 {
+		// Never /usr/bin/keytool: on macOS it is a stub that prompts to install Java. A machine with no JDK is
+		// normal: the probe's failure is not reported, and the builder then only cleans.
+		env0, err := javaTrustEnv(s.Home, boot, in.Env, nil, "")
+		if err != nil {
+			javaWarn()
+			return "", false
+		}
+		jctx, cancel := context.WithTimeout(ctx, javaHomeBound)
+		cmd := javaTrustCmd(jctx, s.Home, s.Cred, env0, "/usr/libexec/java_home")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if runJavaQuiet(s.JavaRun, cmd) == nil {
+			if h := strings.TrimSpace(out.String()); h != "" {
+				keytool = h + "/bin/keytool"
+			}
+		}
+		cancel()
+		if keytool == "" {
+			certs = nil
+		}
+	}
+	env, err := javaTrustEnv(s.Home, boot, in.Env, certs, keytool)
+	if err != nil {
+		javaWarn()
+		return "", false
+	}
+	bctx, cancel := context.WithTimeout(ctx, javaTrustBound)
+	defer cancel()
+	if !runJavaTrust(s.JavaRun, javaTrustCmd(bctx, s.Home, s.Cred, env, "/bin/sh", "-c", macJavaScript())) || len(certs) == 0 {
+		return "", false
+	}
+	return javatrust.Merge(in.Env, in.SecretEnv, MacJavaTrustPath)
 }
 
 // errStopping refuses an Init or an exec after the stop scrub.
@@ -311,14 +414,34 @@ func (s *Server) handleScrub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, rep)
 }
 
+// path is p under the server's Root.
+func (s *Server) path(p string) string { return filepath.Join(cmp.Or(s.Root, "/"), p) }
+
 // buildCA writes MacCAFullPath from the system roots and the CA Init has just written.
 func (s *Server) buildCA(files []File) error {
 	for _, f := range files {
 		if f.Path == MacCABundlePath {
-			return writeCAFull(MacSystemRoots, f.Content, MacCAFullPath)
+			b, err := caFullBundle(s.path(MacSystemRoots), f.Content)
+			if err != nil {
+				return err
+			}
+			return s.writePinned(MacCAFullPath, 0o644, func(fh *os.File) error {
+				_, err := fh.Write(b)
+				return err
+			})
 		}
 	}
 	return nil
+}
+
+// writePinned writes the guest path p, root's, with mode perm, through descriptors: no link on p's parents
+// redirects it (writePinned, pinnedDir). Under Root the walk starts at Root; otherwise at "/", with a leading
+// /etc, /var or /tmp spelled through /private.
+func (s *Server) writePinned(p string, perm os.FileMode, fill func(*os.File) error) error {
+	if s.Root != "" {
+		return writePinned(s.Root, p, perm, fill)
+	}
+	return writePinned("/", resolveSystemLinks(p), perm, fill)
 }
 
 // initDesktop sets the run's VNC password (pw, from Init), adds the agent account to Screen Sharing's access list
@@ -467,32 +590,15 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
-		return err
-	}
-	tmp := f.Path + ".wardyn-tmp"
-	_ = os.Remove(tmp)
-	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = fh.Write(f.Content)
-	if err == nil && f.AgentOwned && s.Cred != nil {
-		err = fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
-	}
-	if err == nil {
-		err = fh.Chmod(f.Mode.Perm())
-	}
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, f.Path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return s.writePinned(f.Path, f.Mode.Perm(), func(fh *os.File) error {
+		if _, err := fh.Write(f.Content); err != nil {
+			return err
+		}
+		if f.AgentOwned && s.Cred != nil {
+			return fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
+		}
+		return nil
+	})
 }
 
 func (s *Server) command(er ExecRequest) (*exec.Cmd, error) {

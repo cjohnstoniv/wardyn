@@ -13,7 +13,7 @@ export const DECIDERS_INBOX = {
   UNIT_ADMINS: "admins of this unit",
   GROUP: (name: string) => `the ${name} group`,
   SECURITY: "a security admin",
-  SECOND_PERSON: "A second person decides: never someone who started or wrote the run, security admins too.",
+  SECOND_PERSON: "A second person decides. It is never the person who started or wrote the run, or the sponsor of a service identity that started it, even when that person is a security admin.",
   SCOPE_CAP: (label: string) => `This unit's rule allows nothing wider than ${label}.`,
   HELP: "A profile is a governance unit.",
   REQUESTED_BY: (who: string, run: string) => ({ before: "Requested by ", who, middle: " · run ", run }),

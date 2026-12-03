@@ -30,6 +30,8 @@ const (
 	egressHeaderStatus = "X-Wardyn-Egress"
 	egressHeaderHost   = "X-Wardyn-Host"
 	egressHeaderReason = "X-Wardyn-Egress-Reason"
+	// egressHeaderProvider names the model provider a refusal is for: name="<percent-encoded name>" (setProviderHeader).
+	egressHeaderProvider = "X-Wardyn-Provider"
 )
 
 // setEgressRefusalHeadersWithReason annotates a deny/pending 403 with the

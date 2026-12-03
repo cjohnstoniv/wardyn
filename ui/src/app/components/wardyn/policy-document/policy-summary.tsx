@@ -22,9 +22,16 @@ import { asFirstUseMode } from "../../../lib/types";
 import type { ConfinementClass, HostRuleSet, RunPolicyHostMarks, RunPolicySpec, ToolRule } from "../../../lib/types";
 import type { PolicyPreviewPending } from "../../../lib/types/policy-preview";
 import { hostRuleLines } from "../../screens/new-run-flow/review/host-rules-lines";
-import { HOST_RULES, IP_LITERALS, POLICY_TAB, SUMMARY } from "../../screens/run-detail/policy-tab-copy";
+import { CAPTION_LABEL, HOST_RULES, IP_LITERALS, POLICY_TAB, SUMMARY } from "../../screens/run-detail/policy-tab-copy";
+import { HiddenChip } from "./hidden-chip";
 import { pushesLines, toolRulesTail } from "./policy-facts";
 import { WALL_PRESETS } from "../copy/wall-presets";
+import { LOCAL_FOLDERS } from "../copy/local-folders";
+import { RECORDING_LEVEL } from "../copy/recording-level";
+import { RUN_COMPUTER_FOLDER } from "../copy/runners";
+import { fmtBytes } from "../../../lib/format";
+import type { LocalFolderWallLayer } from "../../../lib/types/runs-folder";
+import { WHY_CARD } from "../../../lib/why-card-copy";
 
 export const REDACTED = "<redacted>";
 
@@ -43,6 +50,8 @@ export interface PolicyFacts {
   requestedClass?: ConfinementClass;
   /** Model providers whose gateway checks the run's prompts itself (run page only). */
   inspectionLeftTo?: string[];
+  /** The layer that set each local_folders wall, by wall name (run page only: the run's sync.wall_layers). */
+  localFolderLayers?: Record<string, LocalFolderWallLayer>;
 }
 
 type ChipSpec = { label: string; tone: "neutral" | "warning" | "info"; title?: string };
@@ -60,16 +69,19 @@ type Value = {
   /** A chip pushed to the right edge of the value's line (a host's Inspected / Tunnel only). */
   end?: ChipSpec;
 };
-type Row = { label: string; raw?: boolean; values: Value[] };
+type Row = { label: string; raw?: boolean; values: Value[]; /** The spec fields the row is built from: where a field's source caption lands. */ fields?: string[] };
 type Meaning = { chip?: ChipSpec; text: string };
 type Group = { heading: string; intro?: string; rows: Row[]; items?: string[]; ado?: string[]; meanings?: Meaning[] };
 
 /**
- * What the run page adds to the summary for a wall preset: a chip on each row whose spec fields the preset decided
- * (the policy view's provenance, layer wall_preset), and whether pushes cannot be stopped on this install.
+ * What the run page adds to the summary: for each spec field whose last recorded layer has a source phrase (the
+ * runner's walls, a wall preset, an agent's rules) one caption, "<field label>: changed by <source>.", under the group
+ * holding the field's last row; and whether pushes cannot be stopped on this install. Provenance records the last layer
+ * to change a whole field, not which value it changed, so no value carries a source.
  */
 export interface PolicyPresetNotes {
-  chip?: { label: string; fields: ReadonlySet<string> };
+  /** Field (a provenance key) to the phrase naming its source, e.g. "this runner's walls". */
+  sources?: ReadonlyMap<string, string>;
   pushesUnstoppable?: boolean;
 }
 
@@ -81,7 +93,13 @@ const asBool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
 const asStrings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined);
 const asBags = (v: unknown) => (Array.isArray(v) && v.every(isBag) ? (v as Bag[]) : undefined);
 const asBag = (v: unknown) => (isBag(v) ? v : undefined);
-const isEffect = (v: unknown) => v === "allow" || v === "deny" || v === "hold";
+// The Host rules meaning lines, one per effect shown (mock v9 rows 26 and 34, the once-or-run wording of the build notes).
+const HOST_RULE_PATH_MEANING = "A path covers itself and every path under it.";
+const HOST_RULE_HOLD_MEANING =
+  "For a Hold rule, a person can decide once or for the run. A run decision applies to that host, method and path in this proxy instance.";
+const HOST_RULE_APPROVE_EACH_MEANING =
+  "For an Approve each rule: Each approval permits at most one matching request. Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.";
+const isEffect = (v: unknown) => v === "allow" || v === "deny" || v === "hold" || v === "approve_each";
 const asHostRuleSets = (v: unknown): HostRuleSet[] | undefined =>
   Array.isArray(v) &&
   v.every(
@@ -109,6 +127,85 @@ const mono = (t: string, extra?: Partial<Value>): Value => ({ text: t, mono: tru
 
 const hostChip = (inspected: boolean): ChipSpec =>
   inspected ? { label: SUMMARY.inspected, tone: "info" } : { label: SUMMARY.tunnelOnly, tone: "neutral" };
+const partlyChip: ChipSpec = { label: SUMMARY.partlyInspected, tone: "info" };
+
+// A wall's layer in the why card's Set by words (policy-remedy.tsx setByLabel), so a chip and a refusal card never
+// name one layer two ways.
+const wallLayerLabel = (l: LocalFolderWallLayer): string =>
+  l.layer === "boundary" || l.layer === "deployment"
+    ? WHY_CARD.BOUNDARY
+    : l.layer === "unit"
+      ? l.name ? WHY_CARD.TEAM(l.name) : WHY_CARD.TEAM_FALLBACK
+      : WHY_CARD.RUN_POLICY;
+
+// The local_folders walls, one line per wall. A wall's chips name the layer that set it, and are drawn where the
+// layer changes from the line before: walls one layer set share its chips, and two layers each show theirs. Unlike a
+// provenance source (one per field, so a caption under the group), the server records this layer per wall
+// (sync.wall_layers), so a chip on its own wall says what it means.
+function localFolderLines(w: Bag, layers: Record<string, LocalFolderWallLayer> | undefined): Value[] {
+  const out: Value[] = [];
+  let shown: string | undefined;
+  const wall = (name: string, line: string) => {
+    const l = layers?.[name];
+    const key = l && `${wallLayerLabel(l)}\n${l.locked === true}`;
+    if (!l || key === shown) return out.push(text(line));
+    shown = key;
+    const chips: ChipSpec[] = [{ label: wallLayerLabel(l), tone: "info" }];
+    if (l.locked) chips.push({ label: RECORDING_LEVEL.LOCKED, tone: "neutral" });
+    return out.push(text(line, { chips }));
+  };
+  const mib = (v: unknown) => {
+    const n = asNumber(v);
+    return n && n > 0 ? fmtBytes(n * 1024 * 1024) : undefined;
+  };
+  if (asBool(w.deny_remote)) wall("deny_remote", LOCAL_FOLDERS.DENY_REMOTE);
+  if (asBool(w.deny_pull)) wall("deny_pull", LOCAL_FOLDERS.DENY_PULL);
+  const push = mib(w.max_push_mib);
+  if (push) wall("max_push_mib", LOCAL_FOLDERS.MAX_PUSH(push));
+  const pull = mib(w.max_pull_mib);
+  if (pull) wall("max_pull_mib", LOCAL_FOLDERS.MAX_PULL(pull));
+  const deny = asStrings(w.deny);
+  if (deny && deny.length > 0) out.push(text(LOCAL_FOLDERS.DENY), mono(deny.join(", ")));
+  return out;
+}
+
+// A host as the server normalises it (domainmatch.Classify, which reads an allowlist entry and a terminated host
+// alike): lower case, no surrounding space or trailing dots, an IPv6 literal in its canonical form.
+function normalHost(h: string): string {
+  const t = h.trim().toLowerCase().replace(/\.+$/, "");
+  if (!t.includes(":")) return t;
+  try {
+    return new URL(`http://[${t}]`).hostname.slice(1, -1);
+  } catch {
+    return t;
+  }
+}
+
+// A host, and its port when it names a valid one (0 for none): "host", "host:443" or "[v6]:443".
+function hostAndPort(s: string): { host: string; port: number } {
+  const t = s.trim().toLowerCase().replace(/\.+$/, "");
+  const m = /^\[(.*)\]:(\d+)$/.exec(t) ?? /^([^:]+):(\d+)$/.exec(t);
+  const port = m ? Number(m[2]) : 0;
+  return m && port >= 1 && port <= 65535 ? { host: normalHost(m[1]), port } : { host: normalHost(t), port: 0 };
+}
+
+// How the server reads an Inspected entry of a record with no `partial` (scopedHostMarks), without wildcard
+// matching: a host and port is opened whole, and so is a host with no port that `terminated` lists with no port;
+// else it is opened in part, on the `terminated` entries of that host (none for a wildcard, whose hosts cannot be
+// told from here). Both sides are normalised as the server does. cmd/wardyn/run_policy.go reads it the same way.
+function legacyOpened(entry: string, terminated: readonly string[] | undefined): { whole: boolean; sub: string[] } {
+  if (entry.trim().startsWith("*")) return { whole: false, sub: [] };
+  const want = hostAndPort(entry);
+  if (want.port !== 0) return { whole: true, sub: [] };
+  const sub: string[] = [];
+  for (const t of terminated ?? []) {
+    const got = hostAndPort(t);
+    if (got.host !== want.host) continue;
+    if (got.port === 0) return { whole: true, sub: [] };
+    sub.push(t);
+  }
+  return { whole: false, sub };
+}
 
 export function cpuText(millis?: number): string {
   return millis ? SUMMARY.cpuValue(String(Number((millis / 1000).toFixed(2)))) : SUMMARY.standardLimit;
@@ -179,14 +276,16 @@ function summarize(
     return out;
   };
   const groups: Group[] = [];
-  const add = (heading: string, rows: Row[]) => rows.length > 0 && groups.push({ heading, rows });
-  // A row built from spec fields the wall preset decided carries the preset's chip on its first value.
-  const row = (label: string, values: Value[], ...fields: string[]): Row => {
-    const chip = notes?.chip;
-    if (!chip || values.length === 0 || !fields.some((f) => chip.fields.has(f))) return { label, values };
-    const first: Value = { ...values[0], chips: [...(values[0].chips ?? []), { label: chip.label, tone: "info" }] };
-    return { label, values: [first, ...values.slice(1)] };
+  const add = (heading: string, rows: Row[]) => {
+    if (rows.length === 0) return false;
+    // A raw "Other settings" row only repeats a key a named row may also read (github_capabilities, in Pushes), so it
+    // never takes the caption from that row.
+    for (const r of rows) for (const f of r.fields ?? []) if (heading !== D.OTHER_SETTINGS || !drives.has(f)) drives.set(f, heading);
+    return groups.push({ heading, rows });
   };
+  // A row names the spec fields it is built from, so a field's source caption lands in the group of its last row.
+  const row = (label: string, values: Value[], ...fields: string[]): Row => ({ label, values, fields });
+  const drives = new Map<string, string>();
   const entries = (items: string[], field: string): Value[] => [
     ...items.map((h) => mono(h, { mark: marks?.of(field, h) })),
     ...(marks?.removed(field) ?? []).filter((h) => !items.includes(h)).map((h) => mono(h, { mark: "removed" })),
@@ -213,13 +312,31 @@ function summarize(
     if (hostMarks) meanings.push({ text: SUMMARY.tunnelOnlyAllowAll });
   } else if (allowed || outside.length > 0) {
     const inspected = new Set(hostMarks?.inspected);
-    const hosts = entries(allowed ?? [], "allowed_domains").map((v) =>
-      hostMarks && v.text && v.mark !== "removed" ? { ...v, end: hostChip(inspected.has(v.text)) } : v,
-    );
+    const partial = hostMarks?.partial ?? {};
+    let partlyListed = false;
+    let partlyUnlisted = false;
+    // An entry opened only in part is followed by a quieter line naming the destinations that are opened.
+    const hosts = entries(allowed ?? [], "allowed_domains").flatMap((v): Value[] => {
+      if (!hostMarks || !v.text || v.mark === "removed") return [v];
+      const subset = Object.prototype.hasOwnProperty.call(partial, v.text) ? partial[v.text] : undefined;
+      // A record with no `partial` (an older server, or a current one with no partly-opened entry) lists an entry as
+      // inspected when the proxy opened any of it: read it by what `terminated` shows (legacyOpened).
+      const legacy = hostMarks.partial === undefined && inspected.has(v.text) ? legacyOpened(v.text, hostMarks.terminated) : undefined;
+      if (subset || (legacy && !legacy.whole)) {
+        const list = subset ?? legacy?.sub ?? [];
+        if (list.length > 0) partlyListed = true;
+        else partlyUnlisted = true;
+        const opened = list.length > 0 ? [text(SUMMARY.opens(list.join(", ")), { note: true })] : [];
+        return [{ ...v, end: partlyChip }, ...opened];
+      }
+      return [{ ...v, end: hostChip(inspected.has(v.text)) }];
+    });
     network.push(row(SUMMARY.allowedHosts, hosts.length + outside.length > 0 ? [...hosts, ...outside] : [text(SUMMARY.none)], "allow_all_egress", "allowed_domains"));
     if (hosts.concat(outside).some((v) => v.end?.label === SUMMARY.inspected)) {
       meanings.push({ chip: hostChip(true), text: SUMMARY.inspectedMeaning });
     }
+    if (partlyListed) meanings.push({ chip: partlyChip, text: SUMMARY.partlyInspectedMeaning });
+    if (partlyUnlisted) meanings.push({ chip: partlyChip, text: SUMMARY.partlyInspectedUnlistedMeaning });
     if (hosts.some((v) => v.end?.label === SUMMARY.tunnelOnly)) {
       meanings.push({ chip: hostChip(false), text: SUMMARY.tunnelOnlyMeaning });
     }
@@ -263,7 +380,14 @@ function summarize(
   ];
   if (hostRuleValues.length > 0) {
     network.push(row(HOST_RULES.label, hostRuleValues, "host_rules"));
-    meanings.push({ text: HOST_RULES.meaning }, { text: HOST_RULES.narrows });
+    // A struck-through (removed) line keeps its meaning too, so the effects come from the current and the removed sets.
+    const has = (effect: string) => [...(hostRules ?? []), ...removedSets].some((s) => s.rules.some((r) => r.effect === effect));
+    meanings.push(
+      { text: HOST_RULE_PATH_MEANING },
+      ...(has("hold") ? [{ text: HOST_RULE_HOLD_MEANING }] : []),
+      ...(has("approve_each") ? [{ text: HOST_RULE_APPROVE_EACH_MEANING }] : []),
+      { text: HOST_RULES.narrows },
+    );
   }
   // The wire still accepts the legacy boolean here.
   const firstUse = take("first_use_approval", (v) => (typeof v === "string" || typeof v === "boolean" ? v : undefined));
@@ -280,9 +404,9 @@ function summarize(
     );
   }
   const holds = take("max_holds", asNumber);
-  if (holds) network.push(row(D.HOLDS_AT_ONCE, [text(String(holds))]));
+  if (holds) network.push(row(D.HOLDS_AT_ONCE, [text(String(holds))], "max_holds"));
   const methods = take("allowed_methods", asStrings);
-  if (methods) network.push(row(SUMMARY.requestTypes, [text(methods.length > 0 ? methods.join(", ") : SUMMARY.allMethods)]));
+  if (methods) network.push(row(SUMMARY.requestTypes, [text(methods.length > 0 ? methods.join(", ") : SUMMARY.allMethods)], "allowed_methods"));
   const inspection = take("llm_inspection", asBag);
   if (inspection) {
     const on = typeof inspection.mode === "string" && inspection.mode !== "" && inspection.mode !== "off";
@@ -294,6 +418,7 @@ function summarize(
         leftTo
           ? [text(SUMMARY.onExcept(leftTo)), text(SUMMARY.leftTo(leftTo, inspection.detect_secrets === true), { note: true })]
           : [text(on ? SUMMARY.on : SUMMARY.off)],
+        "llm_inspection",
       ),
     );
   }
@@ -315,6 +440,7 @@ function summarize(
   // The real one-line summary; capabilities it does not know are still listed.
   if (ado && ado.length > 0) {
     groups.push(adoAccessSummary(ado).parts.length > 0 ? { heading: SUMMARY.ado, rows: [], ado } : { heading: SUMMARY.ado, rows: [], items: ado });
+    drives.set("azure_devops_capabilities", SUMMARY.ado);
   }
 
   const files: Row[] = [];
@@ -334,9 +460,13 @@ function summarize(
             mark: marks?.of("workspace_mounts", target),
           });
         }),
+        "workspace_mounts",
       ),
     );
   }
+  const localFolders = take("local_folders", asBag);
+  const folderLines = localFolders ? localFolderLines(localFolders, facts?.localFolderLayers) : [];
+  if (folderLines.length > 0) files.push(row(RUN_COMPUTER_FOLDER.TITLE, folderLines, "local_folders"));
   const repos = take("workspace_repos", asBags);
   if (repos && repos.length > 0) {
     files.push(
@@ -350,6 +480,7 @@ function summarize(
             mark: marks?.of("workspace_repos", ref ? `${repo}@${ref}` : repo),
           });
         }),
+        "workspace_repos",
       ),
     );
   }
@@ -373,9 +504,9 @@ function summarize(
   const maxFile = asNumber(push?.max_file_size_mib);
   const holdFor = asNumber(push?.hold_seconds);
   const inspect = asNumber(push?.max_inspect_pack_mib);
-  if (maxFile) tools.push(row(SUMMARY.pushMaxFile, [text(SUMMARY.mibValue(maxFile))]));
-  if (holdFor) tools.push(row(SUMMARY.pushHoldFor, [text(SUMMARY.secondsValue(holdFor))]));
-  if (inspect) tools.push(row(SUMMARY.pushInspectPack, [text(SUMMARY.mibValue(inspect))]));
+  if (maxFile) tools.push(row(SUMMARY.pushMaxFile, [text(SUMMARY.mibValue(maxFile))], "push_rules"));
+  if (holdFor) tools.push(row(SUMMARY.pushHoldFor, [text(SUMMARY.secondsValue(holdFor))], "push_rules"));
+  if (inspect) tools.push(row(SUMMARY.pushInspectPack, [text(SUMMARY.mibValue(inspect))], "push_rules"));
   const anyBranch = take("git_push_any_branch", asBool);
   // Every push refused, or no write access, outranks where a push could go.
   // The server says when pushes cannot be stopped on this install (broker off, no code_write): that outranks both.
@@ -394,6 +525,7 @@ function summarize(
           const name = String(a.name ?? "");
           return mono(POLICY_UI_APPS.value(name, Number(a.port), asString(a.path) ?? "/"), { mark: marks?.of("ui_apps", name) });
         }),
+        "ui_apps",
       ),
     ]);
   }
@@ -404,24 +536,33 @@ function summarize(
   const memory = asNumber(res.memory_mib);
   const pids = asNumber(res.pids_limit);
   const disk = asNumber(res.disk_mib);
-  if (cpu) limits.push(row(SUMMARY.cpu, [text(cpuText(cpu))]));
-  if (memory) limits.push(row(SUMMARY.memory, [text(mibText(memory))]));
-  if (pids) limits.push(row(SUMMARY.processes, [text(String(pids))]));
-  if (disk) limits.push(row(SUMMARY.disk, [text(mibText(disk))]));
+  // Provenance records the whole `resources` field, so the four sizes share one caption.
+  if (cpu) limits.push(row(SUMMARY.cpu, [text(cpuText(cpu))], "resources"));
+  if (memory) limits.push(row(SUMMARY.memory, [text(mibText(memory))], "resources"));
+  if (pids) limits.push(row(SUMMARY.processes, [text(String(pids))], "resources"));
+  if (disk) limits.push(row(SUMMARY.disk, [text(mibText(disk))], "resources"));
   const stop = take("auto_stop_after_sec", asNumber);
-  if (stop && stop > 0) limits.push(row(SUMMARY.idle, [text(D.STOPS_AFTER(Math.max(1, Math.round(stop / 60))))]));
+  if (stop && stop > 0) limits.push(row(SUMMARY.idle, [text(D.STOPS_AFTER(Math.max(1, Math.round(stop / 60))))], "auto_stop_after_sec"));
   add(SUMMARY.limits, limits);
 
   add(
     D.OTHER_SETTINGS,
     Object.keys(raw)
       .filter((k) => !known.has(k))
-      .map((k) => ({ label: k, raw: true, values: [mono(JSON.stringify(raw[k]))] })),
+      .map((k): Row => ({ label: k, raw: true, values: [mono(JSON.stringify(raw[k]))], fields: [k] })),
   );
 
   // Launch-only checks are one titled list, never shown as an enforced result.
   if (pending && pending.length > 0) {
     groups.push({ heading: D.CHECKED_AT_LAUNCH, intro: D.PENDING, rows: [], items: pending.map((k) => PENDING_NAME[k] ?? k) });
+  }
+  // One caption per field whose last layer has a source phrase, under the group holding the field's last row, after
+  // the group's own meanings, in the order of CAPTION_LABEL (the spec's field order). A field with no row gets none.
+  const order = Object.keys(CAPTION_LABEL);
+  const rank = (f: string) => (order.includes(f) ? order.indexOf(f) : order.length);
+  for (const [field, source] of [...(notes?.sources ?? [])].sort((x, y) => rank(x[0]) - rank(y[0]))) {
+    const group = groups.find((g) => g.heading === drives.get(field));
+    if (group) group.meanings = [...(group.meanings ?? []), { text: SUMMARY.changedBy(CAPTION_LABEL[field] ?? field, source) }];
   }
   return groups;
 }
@@ -431,15 +572,6 @@ function MarkChip({ mark }: { mark: PolicyMark }) {
     <Chip tone="info">{POLICY_TAB.chipAdded}</Chip>
   ) : (
     <Chip tone="neutral">{POLICY_TAB.chipRemoved}</Chip>
-  );
-}
-
-// A value the reader may not see. Focusable, so the reason is reachable without a pointer.
-function HiddenChip({ tip = POLICY_TAB.hiddenTip }: { tip?: string }) {
-  return (
-    <span title={tip} tabIndex={0} role="note" aria-label={`${POLICY_TAB.hidden}. ${tip}`}>
-      <Chip tone="neutral">{POLICY_TAB.hidden}</Chip>
-    </span>
   );
 }
 

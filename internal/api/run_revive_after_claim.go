@@ -18,6 +18,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// leaseOwner is this server's name in agent_runs.watcher_owner: watcherOwner, unless a test gave the server its own.
+func (s *Server) leaseOwner() string {
+	if s.owner != "" {
+		return s.owner
+	}
+	return watcherOwner
+}
+
 // reviveAdvanceHeld is reviveRunProxy's generation advance after the claim, and the check that its run lock is still held. It returns the generation
 // and proxy start the replace acts under, or the revive's refusal.
 func (s *Server) reviveAdvanceHeld(ctx, lockCtx context.Context, run types.AgentRun, fate *store.RunLostFate, data map[string]any, actorType types.ActorType, actor string,
@@ -90,19 +98,31 @@ func (s *Server) reviveStartAgent(ctx, runnerCtx context.Context, starter runner
 	// keepRebootedRun's busy check is the load-bearing guard; this only
 	// narrows the window it has to cover.
 	if wl, ok := s.cfg.Store.(store.RunWatcherLeaser); ok {
-		if err := wl.HeartbeatRunWatcher(ctx, run.ID, watcherOwner); err != nil {
+		if err := wl.HeartbeatRunWatcher(ctx, run.ID, s.leaseOwner()); err != nil {
 			slog.WarnContext(ctx, "wardynd: heartbeating a revived run's watcher lease before starting its agent failed",
 				slog.String("run_id", run.ID.String()), slog.Any("err", err))
 		}
 	}
 	// Only now, behind the new proxy. A failed start is lost (reboot) again,
 	// which stops the new proxy with the agent.
-	if err := s.startRevivedAgent(runnerCtx, starter, run); err != nil {
+	// The deadline as it stands now, not as the revive first read it; the row it returns is what starts.
+	fresh, err := s.reviveDeadlineHolds(ctx, run.ID)
+	if err == nil {
+		err = s.startRevivedAgent(runnerCtx, starter, fresh)
+	}
+	if err != nil {
 		data["error"] = auditStepReviveStart
+		if errors.Is(err, errReviveLifetimeEnded) {
+			return s.reviveFailedAfterClaim(ctx, run, gen, data, actorType, actor, reasonReviveMaxAge,
+				"the run reached its maximum age or its end while it was revived, so its agent was not started", err)
+		}
 		return s.reviveFailedAfterClaim(ctx, run, gen, data, actorType, actor, reasonReviveAgentStartFailedLost,
 			"the run's agent could not be started, so the run is stopped and lost until revived", err)
 	}
 	data["agent_started"] = true
+	// The agent started again, so its launcher clones again (#3159): forget the first start's outcome, and the sweep
+	// reads this start's.
+	s.clearRunCloneStatus(ctx, run.ID)
 	if c, ok := s.cfg.Store.(store.RunAgentStartOwed); ok && !owedAt.IsZero() {
 		// The agent runs, so the clear takes a bound of its own and one retry: the claim's bound may have run out.
 		cctx, cancelClear := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
@@ -226,7 +246,9 @@ func (s *Server) reloseRun(ctx context.Context, run types.AgentRun, fence int) (
 // relostUnwritten, with the stop's error when the stop is not confirmed.
 func (s *Server) containUnwrittenLoss(ctx context.Context, run types.AgentRun, fence int) (reloseFate, error) {
 	s.revokeRunBroker(ctx, run.ID)
-	if err := s.stopLostSandboxAt(ctx, run, fence); err != nil {
+	err := s.stopLostSandboxAt(ctx, run, fence)
+	s.endRunMCPSandboxes(ctx, run.ID, mcpEndLost) // whether or not the stop failed: the run is contained either way
+	if err != nil {
 		slog.WarnContext(ctx, "wardynd: stopping a run's proxy after its lost mark could not be written failed",
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
 		return relostUnwritten, err

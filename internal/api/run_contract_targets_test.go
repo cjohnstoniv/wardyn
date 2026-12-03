@@ -150,23 +150,32 @@ func TestTargetOverlapRefusalAgreesWithPairwise(t *testing.T) {
 }
 
 // TestTargetOverlapRefusalLargeListIsFast pins the cost of a long target list
-// (a policy may carry many mounts). The pairwise check needs seconds for it and
-// this one a few milliseconds, so the bound leaves two orders of magnitude.
+// (a policy may carry many mounts). It times a list and one four times as long
+// in the same process: linear growth costs about 4x, the pairwise check 16x.
+// The best of several runs is compared against a 10x bound, so runner load
+// shifts both sides and does not trip it, and only a quadratic regression does.
 func TestTargetOverlapRefusalLargeListIsFast(t *testing.T) {
-	const n = 19000
-	var targets []runTarget
-	for i := 0; i < n; i++ {
-		targets = append(targets, folders(fmt.Sprint(i), fmt.Sprintf("/home/agent/%d", i))...)
+	const n = 4750
+	timeList := func(size int) time.Duration {
+		var targets []runTarget
+		for i := 0; i < size; i++ {
+			targets = append(targets, folders(fmt.Sprint(i), fmt.Sprintf("/home/agent/%d", i))...)
+		}
+		targets = append(targets, folders("last", "/home/agent/7/inner")...)
+		best := time.Duration(1<<63 - 1)
+		for run := 0; run < 5; run++ {
+			start := time.Now()
+			got := targetOverlapRefusal(targets)
+			best = min(best, time.Since(start))
+			if got == nil || got.body.Reason != reasonWorkspaceTargetOverlap {
+				t.Fatalf("%d targets: refusal = %+v, want %s", size, got, reasonWorkspaceTargetOverlap)
+			}
+		}
+		return best
 	}
-	targets = append(targets, folders("last", "/home/agent/7/inner")...)
-	start := time.Now()
-	got := targetOverlapRefusal(targets)
-	elapsed := time.Since(start)
-	if got == nil || got.body.Reason != reasonWorkspaceTargetOverlap {
-		t.Fatalf("refusal = %+v, want %s", got, reasonWorkspaceTargetOverlap)
-	}
-	if elapsed > time.Second {
-		t.Fatalf("%d targets took %v", n, elapsed)
+	small, large := timeList(n), timeList(4*n)
+	if large > 10*small {
+		t.Fatalf("%d targets took %v but %d took %v: grows faster than linearly", 4*n, large, n, small)
 	}
 }
 
@@ -199,7 +208,8 @@ func TestWorkspaceSelectionsShape(t *testing.T) {
 		{"malformed id", sels(client.WorkspaceSelection{WorkspaceID: "A"}), reasonWorkspaceSelectionInvalid},
 		{"listed twice", sels(client.WorkspaceSelection{WorkspaceID: a}, client.WorkspaceSelection{WorkspaceID: a}), reasonWorkspaceSelectionInvalid},
 		// r1 H2: another spelling of a valid id would miss the options keyed by it.
-		{"upper-case id", sels(client.WorkspaceSelection{WorkspaceID: strings.ToUpper(a), Repos: repos()}), reasonWorkspaceSelectionInvalid},
+		// A fixed id with letters: a random one can be all digits, and then upper case changes nothing.
+		{"upper-case id", sels(client.WorkspaceSelection{WorkspaceID: strings.ToUpper("6f9619ff-8b86-4d01-b42d-00c04fc964ff"), Repos: repos()}), reasonWorkspaceSelectionInvalid},
 		{"braced id", sels(client.WorkspaceSelection{WorkspaceID: "{" + a + "}", Repos: repos()}), reasonWorkspaceSelectionInvalid},
 		{"urn id", sels(client.WorkspaceSelection{WorkspaceID: "urn:uuid:" + a, Repos: repos()}), reasonWorkspaceSelectionInvalid},
 		{"too many", sels(many...), reasonWorkspaceSelectionInvalid},
@@ -245,9 +255,21 @@ func TestRunRefShape(t *testing.T) {
 // shared-carrier lists allow, nested targets carried by 32 workspaces each,
 // every set distinct and sharing one carrier, placed deepest first so each
 // encloses all placed before it. The 1 MiB request body bounds the chain near
-// 1,000 targets; at that depth the check must stay well under a second.
+// 1,000 targets.
+//
+// On this chain targetOverlapRefusal walks each path through a tree and, at the
+// target's own node, merges its 32 carriers with those of every target already
+// placed below it (none is disjoint, since all share one carrier): depth² cheap
+// steps. targetOverlapRefusalPairwise, the oracle above, compares every two
+// targets' paths and carrier lists: depth² costly steps. The bound is relative to
+// one oracle run on the same chain, so a busy runner and the CI legs' race and
+// atomic-coverage instrumentation slow both sides alike: a wall-clock bound alone
+// failed at 5.3 s and 5.7 s on hosted CI. Measured outside CI, the check takes 0.03
+// of the oracle's time plain, 0.07 with -race and 0.22 with -race and atomic
+// coverage; a check that degrades to a pairwise scan takes about 1. The bound is
+// 0.5. The absolute ceiling is only a backstop.
 func TestTargetOverlapSharedChainIsBounded(t *testing.T) {
-	const depth = 1000
+	const depth, maxShare = 1000, 0.5
 	var targets []runTarget
 	for d := depth; d > 0; d-- {
 		set := make([]string, 0, 32)
@@ -258,12 +280,25 @@ func TestTargetOverlapSharedChainIsBounded(t *testing.T) {
 		targets = append(targets, shared(set[0], set, "acme/web", "/home/agent"+strings.Repeat("/c", d)))
 	}
 	start := time.Now()
-	if got := targetOverlapRefusal(targets); got != nil {
-		t.Fatalf("refused: %+v", got.body)
+	if got := targetOverlapRefusalPairwise(targets); got != nil {
+		t.Fatalf("the oracle refused: %+v", got.body)
 	}
-	elapsed := time.Since(start)
-	t.Logf("a chain of %d shared targets took %v", depth, elapsed)
-	if elapsed > raceSlowdown*time.Second {
-		t.Fatalf("a chain of %d shared targets took %v", depth, elapsed)
+	oracle := max(time.Since(start), time.Microsecond)
+	// The best of three runs of the check: a load spike can only slow a run.
+	best := time.Hour
+	for range 3 {
+		start = time.Now()
+		if got := targetOverlapRefusal(targets); got != nil {
+			t.Fatalf("refused: %+v", got.body)
+		}
+		best = min(best, time.Since(start))
+	}
+	share := float64(best) / float64(oracle)
+	t.Logf("a chain of %d shared targets took %v at best, %.2f of the pairwise oracle's %v", depth, best, share, oracle)
+	if share > maxShare {
+		t.Errorf("a chain of %d shared targets took %.2f of the pairwise oracle's time, want at most %.1f", depth, share, maxShare)
+	}
+	if best > 30*raceSlowdown*time.Second {
+		t.Errorf("a chain of %d shared targets took %v", depth, best)
 	}
 }

@@ -180,7 +180,7 @@ func (s *Server) readSignInPane(ctx context.Context, run types.AgentRun) (out []
 	}
 	readCtx, cancel := context.WithTimeout(ctx, s.paneSnapshotBound())
 	defer cancel()
-	sess, err := s.cfg.Runner.ExecStream(readCtx, run.SandboxRef, runner.ExecSpec{Argv: signInReadArgv})
+	sess, err := s.cfg.Runner.ExecStream(readCtx, run.SandboxRef, runner.ExecSpec{Argv: signInReadArgv, NoStdin: true})
 	if sess != nil && sess.Close != nil {
 		defer func() { _ = sess.Close() }() // tears down only this exec, never the sandbox
 	}

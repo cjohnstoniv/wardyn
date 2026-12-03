@@ -16,6 +16,7 @@ package main
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -128,8 +130,10 @@ func hold(proxy, raw, seconds string) {
 	fmt.Printf("ended after %s: status %d\n", time.Since(start).Round(time.Millisecond), r.StatusCode)
 }
 
-// h2watch prints "proto P" once connected, "ok N" per answered GET, then "cut after D: ERR" when the
-// connection fails and "redial: RESULT" for one new connection from the same address.
+// h2watch prints "agentprobe: attempt ADDR" before it dials, then "proto P" once connected, "ok N" per answered GET, then "cut after D: ERR" when the
+// connection fails and "redial: RESULT" for one new connection from the same address. A connection the peer
+// closes or resets before any protocol line ends with "agentprobe: refused-after-connect ERR" and exit 3; a
+// failed dial or any other handshake error is "agentprobe: dial: ERR" and exit 2.
 func h2watch(addr, sni, seconds string) {
 	secs, err := strconv.Atoi(seconds)
 	if err != nil {
@@ -137,10 +141,27 @@ func h2watch(addr, sni, seconds string) {
 	}
 	// The probe judges the relay's admission, not the organisation's certificate.
 	cfg := &tls.Config{ServerName: sni, NextProtos: []string{"h2", "http/1.1"}, InsecureSkipVerify: true} //nolint:gosec // see above
-	tc, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, cfg)
+	// One time bound covers the connect and the handshake: the relay looks the caller up for up to 10 s
+	// before it answers, so a shorter bound would turn a slow answer into a false failure.
+	fmt.Println("agentprobe: attempt", addr)
+	deadline := time.Now().Add(15 * time.Second)
+	raw, err := (&net.Dialer{Deadline: deadline}).Dial("tcp", addr)
 	if err != nil {
 		fail("dial: " + err.Error())
 	}
+	_ = raw.SetDeadline(deadline)
+	tc := tls.Client(raw, cfg)
+	if err := tc.Handshake(); err != nil {
+		_ = raw.Close()
+		// The peer accepted the connection and then closed or reset it before any protocol line: the relay's
+		// refusal. Any other handshake error, a timeout included, is not that answer.
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
+			fmt.Println("agentprobe: refused-after-connect", err)
+			os.Exit(3)
+		}
+		fail("dial: " + err.Error())
+	}
+	_ = raw.SetDeadline(time.Time{})
 	proto := tc.ConnectionState().NegotiatedProtocol
 	fmt.Println("proto", proto)
 	var rt func(*http.Request) (*http.Response, error)

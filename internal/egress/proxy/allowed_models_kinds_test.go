@@ -116,7 +116,7 @@ func TestAllowedModels_BedrockGatewayRoute(t *testing.T) {
 		{http.MethodGet, "/health", false},
 	} {
 		rec := httptest.NewRecorder()
-		release, refused := p.allowedModelRefused(rec, httptest.NewRequest(tc.method, "https://"+gw+tc.path, strings.NewReader(`{}`)), gw, 443, tc.path)
+		release, refused := p.allowedModelRefused(rec, httptest.NewRequest(tc.method, "https://"+gw+tc.path, strings.NewReader(`{}`)), gw, 443, tc.path, deployment{})
 		release()
 		if refused != tc.refused || (refused && rec.Code != http.StatusForbidden) {
 			t.Errorf("%s %s: refused = %v (%d %q), want %v", tc.method, tc.path, refused, rec.Code, rec.Body.String(), tc.refused)

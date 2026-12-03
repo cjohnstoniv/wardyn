@@ -17,6 +17,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -52,6 +53,16 @@ func (e runnerExecution) selftest() runnerExecution {
 		return runnerExecution{}
 	}
 	e.operation = runnerwire.MethodSelftest
+	return e
+}
+
+// stageInputs is e's run-input staging: it rides the task's issued Exec generation without spending it, and carries
+// an operation of its own, so it authorizes the staging call only and never the task's Exec.
+func (e runnerExecution) stageInputs() runnerExecution {
+	if e.operation != runnerwire.MethodExec {
+		return runnerExecution{}
+	}
+	e.operation = runnerwire.MethodStageInputs
 	return e
 }
 
@@ -137,6 +148,19 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 		return runnerExecution{}, err
 	}
 	defer unlock()
+	if operation == runnerwire.MethodStart {
+		// A Start is sent only on the run's deadline as it stands after the slot and lock waits, on the
+		// database's clock (reviveDeadlineHolds): an end shortened since the revive read the run, or a cap or end
+		// that passed while this waited, starts nothing, and the lease below carries the current end.
+		fresh, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return s.reviveDeadlineHolds(ctx, run.ID) })
+		if err != nil {
+			return runnerExecution{}, err
+		}
+		if fresh.RunnerID == nil || *fresh.RunnerID != *run.RunnerID {
+			return runnerExecution{}, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
+		}
+		run = fresh
+	}
 	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
 	if err != nil {
 		return runnerExecution{}, err
@@ -161,7 +185,9 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 // The stamp and the end are judged on this server's clock, not the database's, though the database stamps
 // both: the runner counts them from the time this server sent in the session's hello
 // (runnerwire.AuthenticateRunner, srvclock.Clock), and only the server holding that session sends its lease,
-// so this clock is the one that predicts the runner's answer.
+// so this clock is the one that predicts the runner's answer. A replica whose runner's session another replica
+// holds judges neither: its clock may differ from the holder's by more than leaseSkew, so it checks only the
+// stored state here and the holder judges the stamp and the end on its own clock (peerHolderAnswer).
 func (s *Server) leaseSendable(ctx context.Context, st store.PG, run types.AgentRun) (time.Time, error) {
 	switch held, err := st.RunHeldContainedOnRunner(ctx, run.ID); {
 	case err != nil:
@@ -173,25 +199,93 @@ func (s *Server) leaseSendable(ctx context.Context, st store.PG, run types.Agent
 	if err != nil {
 		return time.Time{}, err
 	}
-	now := s.cfg.Now()
-	switch {
-	case now.Sub(renewed) >= identity.RunTokenLapseAfter-leaseSkew:
-		return time.Time{}, errRunnerLeaseLapsed
-	case run.EndsAt != nil && !run.EndsAt.After(now.Add(leaseSkew)):
-		return time.Time{}, errRunnerLeaseEnded
-	case !s.runnerEndpoint(*run.RunnerID).link.Online():
-		return time.Time{}, errRunnerNotReady
+	link := s.runnerEndpoint(*run.RunnerID).link
+	if s.runnerPeering() != nil && !link.HeldHere() && link.Online() {
+		return renewed, nil // held by another replica: sendRunnerLease asks it
+	}
+	if err := s.leaseInTime(run, renewed); err != nil {
+		return time.Time{}, err
+	}
+	if !link.HeldHere() && !link.Online() {
+		return time.Time{}, errRunnerNotReady // held nowhere
 	}
 	return renewed, nil
 }
 
-// sendRunnerLease sends the run's lease: its token stamp, the one the organisation's lapsed-token sweep
-// reads, and its stored end (zero for none). A LEASE is processed before any later call on the session.
-func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
-	l := runnerwire.Lease{RunID: run.ID, ExecutionGeneration: generation, TokenRenewedAt: renewed}
-	if run.EndsAt != nil {
-		l.EndsAt = *run.EndsAt
+// leaseInTime is nil when the runner would accept a lease with the stamp renewed and the run's end now, on this
+// server's clock, else why not. Only the replica that sends the lease, the session's holder, asks.
+func (s *Server) leaseInTime(run types.AgentRun, renewed time.Time) error {
+	now := s.cfg.Now()
+	end := leaseEnd(run)
+	switch {
+	case now.Sub(renewed) >= identity.RunTokenLapseAfter-leaseSkew:
+		return errRunnerLeaseLapsed
+	case end != nil && !end.After(now.Add(leaseSkew)):
+		return errRunnerLeaseEnded
 	}
+	return nil
+}
+
+// leaseEnd is the deadline a run's lease carries: the earlier of its stored end and its lifetime cap, nil
+// for neither. A run with no end can still have a cap, and the runner lapses a run at its lease's end.
+func leaseEnd(run types.AgentRun) *time.Time {
+	switch {
+	case run.EndsAt == nil:
+		return run.LifetimeCapAt
+	case run.LifetimeCapAt != nil && run.LifetimeCapAt.Before(*run.EndsAt):
+		return run.LifetimeCapAt
+	}
+	return run.EndsAt
+}
+
+// sendRunnerLease sends the run's lease: its token stamp, the one the organisation's lapsed-token sweep
+// reads, and its end or its lifetime cap, whichever is first (leaseEnd; zero for neither). A LEASE is processed
+// before any later call on the session.
+func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
+	if p := s.runnerPeering(); p != nil && !s.runnerHeldHere(*run.RunnerID) {
+		// Only the holder sends a lease: it reads the stamp and judges it on its own clock (peerLease).
+		ctx, cancel := context.WithTimeout(ctx, leaseSendTimeout)
+		defer cancel()
+		return holderLeaseErr(p.trans.CallHolder(ctx, *run.RunnerID, remote.PeerMethodLease, peerLeaseArgs{RunID: run.ID, Generation: generation}, nil))
+	}
+	if s.runnerPeering() != nil {
+		// The session may have come here after leaseSendable left the judging to another replica.
+		if err := s.leaseInTime(run, renewed); err != nil {
+			return err
+		}
+	}
+	return s.sendRunnerLeaseHere(ctx, run, generation, renewed)
+}
+
+// holderLeaseErr maps the holder's refusal of a lease back to this package's sentinel, which reaches the caller as
+// a reply message, so a caller here can tell a lapsed or contained run from a failed call.
+func holderLeaseErr(err error) error {
+	var we *runnerwire.Error
+	if !errors.As(err, &we) {
+		return err
+	}
+	for _, sentinel := range []error{errRunnerContained, errRunnerLeaseLapsed, errRunnerLeaseEnded, errRunnerNotReady} {
+		if we.Message == sentinel.Error() {
+			return sentinel
+		}
+	}
+	return err
+}
+
+// sendRunnerLeaseHere sends the run's lease on this replica's session for its runner, never through another.
+func (s *Server) sendRunnerLeaseHere(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
+	l := runnerwire.Lease{RunID: run.ID, ExecutionGeneration: generation, TokenRenewedAt: renewed}
+	if end := leaseEnd(run); end != nil {
+		l.EndsAt = *end
+	}
+	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
+	if err != nil {
+		return err
+	}
+	if !terms.IsDefault() {
+		l.OutageAllowanceS, l.OutageStrict = terms.AllowanceSec, terms.Strict
+	}
+	l.ProxyPauses = terms.ProxyPauses // sent for default terms too: a pausing proxy recovers under them
 	payload, err := runnerwire.Marshal(l)
 	if err != nil {
 		return err
@@ -472,7 +566,7 @@ func (s *Server) dispatchedGeneration(ctx context.Context, runnerID uuid.UUID, m
 	if !ok || e.runnerID != runnerID || e.operation != method {
 		return uuid.Nil, errRunnerExecutionUnbound
 	}
-	if method == runnerwire.MethodSelftest {
+	if method == runnerwire.MethodSelftest || method == runnerwire.MethodStageInputs {
 		method = runnerwire.MethodExec
 	}
 	st, err := s.runnerExecutionStore()

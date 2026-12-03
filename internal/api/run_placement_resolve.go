@@ -68,6 +68,9 @@ type runPlacement struct {
 	// noLocal: the run waits on the pool's remote-hosted runners and the local-eligibility step refuses
 	// it on the person's own (stepLocalEligibility records it on a launch that waits).
 	noLocal bool
+	// sitePref is what the site step made of the run's drives' site (runnerpool.SitePreference), empty
+	// when it did not run; run.create records it.
+	sitePref runnerpool.SitePreference
 	// mountRunner is the one runner the run's workspace folders are bound to (boundMountsRunner), nil for
 	// none; a launch that waits keeps it for the queue's verdict.
 	mountRunner *uuid.UUID
@@ -94,6 +97,8 @@ type placementInput struct {
 	// it; driveRunner is the one runner every drive is bound to (drivesBoundRunner), nil for none.
 	drives      bool
 	driveRunner *uuid.UUID
+	// driveIDs are the run's drives (driveIDsOf): the site step reads where they are homed.
+	driveIDs []uuid.UUID
 	// mountRunner is the one runner the run's workspace folders are bound to (boundMountsRunner), nil for
 	// none: the run goes to that runner or nowhere.
 	mountRunner *uuid.UUID
@@ -112,7 +117,7 @@ func (s *Server) poolsPlaceRuns() bool {
 	return ok && s.cfg.Runner != nil
 }
 
-func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (runPlacement, *runRefusal) {
+func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ runPlacement, refusal *runRefusal) {
 	f := in
 	// A deployment with no runner wired is headless: runs are recorded and never placed, so there is no
 	// target to choose. A pool named there is refused rather than ignored.
@@ -128,10 +133,13 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (runPl
 		return runPlacement{limits: limits, applied: applied}, refusal
 	}
 	ps := s.cfg.Store.(store.RunnerPoolStore)
-	rows, org, pool, refusal := s.resolveRunPool(ctx, ps, f.req.RunnerPoolID)
+	rows, org, pool, sitePref, refusal := s.resolveRunPool(ctx, ps, f)
 	if refusal != nil {
 		return runPlacement{}, refusal
 	}
+	// A pool chosen as the drives' site's default is refused as that pool chosen as the person's default
+	// would be, and the sentence says why it was chosen; it never falls through to another pool.
+	defer func() { refusal = siteDefaultRefusal(pool, refusal) }()
 	row, _ := catalogueRow(rows, pool.ID)
 	targets, refusal := s.poolTargets(ctx, f.req, ps, row)
 	if refusal != nil {
@@ -156,6 +164,7 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (runPl
 		return runPlacement{}, refusal
 	}
 	demand.holdRunnerCapacity = !capped && !f.promoted
+	demand.orgBarrier = org.Barrier
 	if demand.requireRecording, refusal = s.poolRecordingDemand(org, row.Pool); refusal != nil {
 		return runPlacement{}, refusal
 	}
@@ -194,29 +203,39 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (runPl
 	remoteOffered := decision.Filled && decision.Placement == types.PlacementLocal && len(offers[types.PlacementRemote].Targets) > 0
 	return runPlacement{pooled: true, pool: pool, row: row.Pool, placement: decision.Placement, filled: decision.Filled, remoteOffered: remoteOffered,
 		eligible: picked, targets: chosen.targets, orgBarrier: org.Barrier, choices: choices, limits: chosen.limits, applied: chosen.applied,
-		waitsForRoom: waits, runnersFull: (capped || waits) && len(picked) > 0 && !slices.ContainsFunc(picked, func(t poolTarget) bool { return !t.full })}, nil
+		waitsForRoom: waits, runnersFull: (capped || waits) && len(picked) > 0 && !slices.ContainsFunc(picked, func(t poolTarget) bool { return !t.full }), sitePref: sitePref}, nil
 }
 
 // resolveRunPool picks the run's pool from the caller's catalogue: the pool the request names, else the
-// person's default, else the organisation's (runnerpool.Resolve). It answers the catalogue and the
-// organisation's defaults too, which the rest of placement reads.
-func (s *Server) resolveRunPool(ctx context.Context, ps store.RunnerPoolStore, named string) ([]store.RunnerPoolCatalogueRow, types.RunnerPoolDefaults, types.ResolvedRunnerPool, *runRefusal) {
+// default pool of the site the run's drives are at (siteStep), else the person's default, else the
+// organisation's (runnerpool.ResolveSite). It answers the catalogue, the organisation's defaults and what
+// the site step made of the run too, which the rest of placement reads. The site config is read once here,
+// for the site step and the pool's site; a read that fails refuses the run.
+func (s *Server) resolveRunPool(ctx context.Context, ps store.RunnerPoolStore, in placementInput) ([]store.RunnerPoolCatalogueRow, types.RunnerPoolDefaults, types.ResolvedRunnerPool, runnerpool.SitePreference, *runRefusal) {
 	rows, refusal := s.permittedPools(ctx, ps, true)
 	if refusal != nil {
-		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, refusal
+		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, "", refusal
 	}
 	personal, refusal := s.personalPoolDefaults(ctx)
 	if refusal != nil {
-		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, refusal
+		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, "", refusal
 	}
 	org, err := ps.GetRunnerPoolOrgDefaults(ctx)
 	if err != nil {
-		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, runServerError("read runner pool defaults", err)
+		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, "", runServerError("read runner pool defaults", err)
+	}
+	sc, err := s.cfg.Store.GetSiteConfig(ctx)
+	if err != nil {
+		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, "", runServerError("read site config", err)
+	}
+	site, err := s.siteStep(ctx, in, sc)
+	if err != nil {
+		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, "", runServerError("read the run's site", err)
 	}
 	// The request's placement no longer chooses a pool: it narrows the pool's runners to one kind
 	// (kindTargets), after the pool is resolved.
-	var choice runnerpool.Choice
-	if named != "" {
+	choice := site.choice
+	if named := in.req.RunnerPoolID; named != "" {
 		id, _ := uuid.Parse(named) // the contract step already refused a malformed id
 		choice.PoolID = &id
 	}
@@ -224,11 +243,18 @@ func (s *Server) resolveRunPool(ctx context.Context, ps store.RunnerPoolStore, n
 	for i, row := range rows {
 		permitted[i] = row.Pool
 	}
-	pool, ref := runnerpool.Resolve(permitted, choice, personal, org)
+	pool, pref, ref := runnerpool.ResolveSite(permitted, choice, personal, org)
 	if ref != nil {
-		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, poolRefusal(ref)
+		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, "", poolRefusal(ref)
 	}
-	return rows, org, pool, nil
+	if pref == "" {
+		pref = site.pref
+	}
+	// A pinned run records its pool's site too: only the site step is skipped for a pin.
+	if pool, err = s.poolSiteOf(ctx, sc, pool); err != nil {
+		return nil, types.RunnerPoolDefaults{}, types.ResolvedRunnerPool{}, "", runServerError("read the run's site", err)
+	}
+	return rows, org, pool, pref, nil
 }
 
 // probeFailure is the first probe error among the run's candidates: a configured executor whose facts
@@ -297,7 +323,8 @@ func (s *Server) offerKinds(ctx context.Context, f placementInput, pool types.Ru
 // kindTargets splits the pool's candidates by kind and keeps the kinds this run may use: the one its
 // request asks for (a pin asks for local), then none its owner's profile denies, since deny_placements
 // holds each kind, not the pool. A run whose drives are all bound to one of the person's own runners in
-// the pool keeps that runner alone of their own. Any other run with drives keeps only the remote-hosted
+// the pool keeps that runner alone of their own. A run whose drives are kept on an organisation runner keeps that
+// runner alone and never the remote-hosted kind (placedDriveKinds). Any other run with drives keeps only the remote-hosted
 // kind when the pool has it, as no other drive mounts on a person's own runner (a pin naming that runner is refused, not dropped); with none it stays on the person's own runners for
 // the drive step to refuse. A waiting run the local-eligibility step refused on the person's own runners
 // (noLocal) keeps only the remote-hosted kind the same way. A macOS VM run never keeps the remote-hosted
@@ -334,6 +361,13 @@ func (s *Server) kindTargets(ctx context.Context, f placementInput, pool types.R
 	if len(kinds) == 0 {
 		return nil, s.placementDeniedRefusal(ctx, refused, f.ceiling)
 	}
+	// A run whose drives are kept on an organisation runner goes to that runner alone (run_drive_places.go).
+	if placed, refusal, ok := s.placedDriveKinds(ctx, f, pool, targets, kinds); ok {
+		return placed, refusal
+	}
+	if f.mountRunner == nil {
+		keepGPUExecutors(f, kinds)
+	}
 	// A run whose workspace folders are bound to one of the person's runners runs on that runner alone.
 	if f.mountRunner != nil {
 		return boundFolderTargets(f, kinds)
@@ -357,6 +391,28 @@ func (s *Server) kindTargets(ctx context.Context, f placementInput, pool types.R
 		delete(kinds, types.PlacementLocal)
 	}
 	return kinds, nil
+}
+
+// keepGPUExecutors narrows a GPU run's kinds to the pool's own executors that hand its kind to some class, before
+// the kind preference and the room selection read them: a free runner of the person's, or an executor with room
+// and no GPU, never takes the run's place, and a GPU executor that is full leaves the run waiting for it (stepGPU
+// then holds the one class the run is enforced at). A run placed on the person's own runner, a pool with no such
+// executor, or a request that asks for no GPU is left as it is; stepGPU refuses those.
+func keepGPUExecutors(f placementInput, kinds map[types.Placement][]poolTarget) {
+	kind := types.GPUKind(f.req.GPU)
+	if kind == types.GPUNone || !kind.Valid() || f.req.Placement == types.PlacementLocal {
+		return
+	}
+	var keep []poolTarget
+	for _, t := range kinds[types.PlacementRemote] {
+		if t.runnerID == nil && slices.ContainsFunc(slices.Collect(maps.Values(t.facts.GPU)), func(ks []types.GPUKind) bool { return slices.Contains(ks, kind) }) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) > 0 {
+		kinds[types.PlacementRemote] = keep
+		delete(kinds, types.PlacementLocal)
+	}
 }
 
 // targetsOn is the targets that are runner, none when runner is nil.
@@ -712,6 +768,7 @@ func (p runPlacement) apply(run *types.AgentRun, enforced types.ConfinementClass
 	run.Placement, run.PlacementFilled, run.EvidenceSource = p.placement, p.filled, placement.EvidenceFor(p.placement)
 	run.RunnerID, run.RunnerPoolExecutor = b.runnerID, b.executor
 	run.RunnerPoolID, run.RunnerPoolRevision, run.RunnerPoolSelection = &id, p.pool.Revision, p.pool.Selection
+	run.SiteID = p.pool.SiteID
 	return nil
 }
 
@@ -743,6 +800,12 @@ func (p runPlacement) auditFields(run types.AgentRun, runnerName string) map[str
 			"runner_pool_id": p.pool.ID, "runner_pool_name": p.pool.Name, "runner_pool_revision": run.RunnerPoolRevision,
 			"runner_pool_selection": run.RunnerPoolSelection, "reserved": run.Reserved,
 		})
+		if p.pool.SiteID != nil {
+			data["site_id"], data["site_name"] = p.pool.SiteID, p.pool.SiteName
+		}
+		if p.sitePref != "" {
+			data["site_preference"] = p.sitePref
+		}
 	}
 	if run.RunnerID != nil {
 		data["runner_id"] = run.RunnerID
@@ -781,6 +844,8 @@ func targetRefusal(reason placement.Reason, pool string, scope types.RunnerPoolS
 		return runError(reason.Status(), string(reason), runnerpool.RunnerLimitsUnsetMsg(pool))
 	case placement.ReasonRunnerRecordingOff:
 		return runError(reason.Status(), string(reason), runnerpool.RunnerRecordingOffMsg(pool))
+	case placement.ReasonRunnerDraining:
+		return runError(reason.Status(), string(reason), "Every runner in "+pool+" that could take this run is drained for maintenance. Choose another pool, or launch it again once a runner is undrained.")
 	}
 	return runError(reason.Status(), string(reason), "This run cannot be placed in "+pool+".")
 }
@@ -791,10 +856,15 @@ type placementDemand struct {
 	reqCC    types.ConfinementClass
 	reqCCOK  bool // false: the request's class did not parse, and the confinement step answers it
 	baseline composer.Baseline
+	// orgBarrier is the organisation's default barrier (runner_pool_org_defaults): the class an untouched launch
+	// gets is chosen with it, so a class the run never asked for is not held to a candidate's runtime.
+	orgBarrier types.ConfinementClass
 	// cpu, mem and disk are what the run reserves on its runner; 0 is not known yet.
 	cpu, mem, disk int64
 	// holdRunnerCapacity refuses a runner with no room for the run now (fitRefusal).
 	holdRunnerCapacity bool
+	// inputs: the run names inputs, which a target takes only when it stages them (TargetFacts.StagesInputs).
+	inputs bool
 	// requireRecording refuses a target that does not record a run on its organisation's word: the
 	// organisation or the pool requires recording.
 	requireRecording bool
@@ -807,7 +877,8 @@ type placementDemand struct {
 // union: a pool's strongest barrier and its largest machine are not summed into a target that does not
 // exist. A candidate whose facts are unknown is refused as offline, never read as zero or as everything.
 // A runner refused only for being at its max_runs could take the run once one of its runs ends, so that
-// is the answer whenever one candidate was refused for it alone.
+// is the answer whenever one candidate was refused for it alone. A drained runner's reason is the pool's
+// answer only when every refusing runner is drained.
 func eligibleTargets(targets []poolTarget, d placementDemand) ([]poolTarget, placement.Reason) {
 	var out []poolTarget
 	var first placement.Reason
@@ -817,7 +888,10 @@ func eligibleTargets(targets []poolTarget, d placementDemand) ([]poolTarget, pla
 			out = append(out, d.withFit(t))
 			continue
 		}
-		if reason == placement.ReasonRunnerAtCapacity {
+		// At capacity can clear on its own; any reason but the drain says more than the drain, which an
+		// undrain of that one runner would not fix. So a pool answers runner_draining only when every
+		// refusing runner is drained.
+		if reason == placement.ReasonRunnerAtCapacity || first == placement.ReasonRunnerDraining {
 			first = reason
 		}
 		first = cmp.Or(first, reason)
@@ -826,6 +900,9 @@ func eligibleTargets(targets []poolTarget, d placementDemand) ([]poolTarget, pla
 }
 
 func (d placementDemand) refusal(t poolTarget) placement.Reason {
+	if t.draining {
+		return placement.ReasonRunnerDraining
+	}
 	if t.offline {
 		return placement.ReasonRunnerOffline
 	}
@@ -834,13 +911,20 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 	if !t.servesRunsNamespace() {
 		return placement.ReasonRunnerOffline
 	}
+	var enforced types.ConfinementClass
 	if d.reqCCOK {
-		// No org default here: it is chosen only from the candidate's own classes, so it never changes
-		// whether the resulting class is enforced.
-		enforced, _, err := enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, "", d.baseline)
+		// The organisation's default is chosen only from the candidate's own classes, so it never changes whether
+		// the resulting class is enforced; it does change which class a defaulted launch gets, which the
+		// exec requirement below is judged on.
+		var err error
+		enforced, _, err = enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, d.orgBarrier, d.baseline)
 		if err != nil || (enforced != "" && !slices.Contains(t.facts.Classes, enforced)) {
 			return placement.ReasonPlacementCapability
 		}
+	}
+	// Inputs need a target that stages them, at a class whose runtime has an exec to stage through.
+	if d.inputs && (!t.facts.StagesInputs || slices.Contains(t.facts.ExecLessClasses, enforced)) {
+		return placement.ReasonPlacementCapability
 	}
 	if d.requireRecording && !t.facts.Records {
 		return placement.ReasonRunnerRecordingOff

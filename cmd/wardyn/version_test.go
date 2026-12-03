@@ -59,6 +59,9 @@ func TestShippedVersionStringsAgree(t *testing.T) {
 	}{
 		{"../../deploy/helm/wardyn/Chart.yaml", `(?m)^version:\s*(\S+)`},
 		{"../../deploy/helm/wardyn/Chart.yaml", `(?m)^appVersion:\s*"?([^"\s]+)"?`},
+		// The runner chart is published beside it from 0.11.0-rc.8 and the release workflow refuses a tag it does not match.
+		{"../../deploy/helm/wardyn-runnerd/Chart.yaml", `(?m)^version:\s*(\S+)`},
+		{"../../deploy/helm/wardyn-runnerd/Chart.yaml", `(?m)^appVersion:\s*"?([^"\s]+)"?`},
 		{"../../ui/package.json", `(?m)^\s*"version":\s*"([^"]+)"`},
 		// The pinned one-line install URL, in both places RELEASING.md step 1b
 		// names it. This is the command README's hero block and the installer's

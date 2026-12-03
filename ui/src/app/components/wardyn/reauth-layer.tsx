@@ -227,8 +227,8 @@ export function ReauthLayer({ onResumed }: { onResumed: (me: Me) => void }) {
     // before the lapse), whoever signs in is treated as someone else — the
     // same person losing a draft in that rare case is the accepted cost.
     if (!principalResolved || me.principal !== principal) {
-      // New Run's query names the previous person's template or run: never replay it.
-      const page = location.pathname === "/runs/new" ? location.pathname : location.pathname + location.search;
+      // Someone else's page loads with no query: a search, a filter or New Run's template names the previous person's work.
+      const page = location.pathname;
       // The page is about to be replaced: nothing of it is sent as, or to, the account that just signed in.
       setSignedOutHold(true);
       reauth.reloadAs(roleCanReach(location.pathname, me.role) ? page : "/runs");

@@ -71,6 +71,11 @@ export DISABLE_AUTOUPDATER="${DISABLE_AUTOUPDATER:-1}"
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-1}"
 export CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="${CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL:-1}"
 
+# Only an idle entrypoint builds the Java trust store (install_mitm_ca); an inherited value never counts. Each
+# agent-run sets it again, for --idle and --revive only, right after sourcing this file. A task that is its container's
+# main process (an exec-less runtime, WARDYN_JAVA_IDLE=inline) has no idle entrypoint, so its install_mitm_ca builds.
+unset WARDYN_JAVA_BUILDER
+
 # ── TLS-MITM CA install ───────────────────────────────────────────────────────
 # When the run opts into intercept_tls, dispatch delivers the per-run CA PUBLIC
 # cert in WARDYN_MITM_CA_PEM and points NODE_EXTRA_CA_CERTS at the bare CA
@@ -92,8 +97,51 @@ export CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="${CLAUDE_CODE_DISAB
 # mounted file for tests that run the script on a shared host; no run sets them.
 install_mitm_ca() {
     local corp="${WARDYN_TRUSTED_CA_PATH:-/etc/wardyn-trusted-ca.pem}"
-    [[ -n "${WARDYN_MITM_CA_PEM:-}" || -s "$corp" ]] || return 0
     local dir="${WARDYN_MITM_CA_DIR:-/tmp/wardyn}" sys="" c
+    # The Java trust store (javatrust): only an idle entrypoint (agent-run --idle or --revive sets
+    # WARDYN_JAVA_BUILDER, or a main-process task, WARDYN_JAVA_IDLE=inline) prepares $j and builds; any other task's
+    # agent-run only exports. The helper variables are local so none leaks into agent-run, which sources this file
+    # under set -u.
+    local j="${dir}-java" jown="" jok="" id="" wid="" o="" k="" st="" h="" src="" f="" s="" p="" i=""
+    local wardyn_jid="" wardyn_jw="" wardyn_jb="" wardyn_ar="" wardyn_js="" wardyn_jt0=""
+    if [[ "${WARDYN_JAVA_BUILDER:-}" == 1 || "${WARDYN_JAVA_IDLE:-}" == inline ]]; then
+    jown=""; jok=""
+    wid="${WARDYN_JAVA_BOOT:-c}"
+    case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
+    if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
+    id="$wid"
+    wardyn_rmstage() {
+      if [ -L "$1" ]; then rm -f "$1" 2>/dev/null
+      elif [ -d "$1" ] && [ -O "$1" ]; then
+        rm -f "$1/src.out" "$1/src.fps" "$1/t.p12" "$1/merge.out" "$1/list.out" "$1/dst.fps" 2>/dev/null
+        rmdir "$1" 2>/dev/null || true
+      fi
+      return 0
+    }
+    if [ -n "$id" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdir "$j" 2>/dev/null && chmod 0755 "$j" 2>/dev/null; fi
+    if [ -L "$j" ]; then jok=""
+    elif [ -d "$j" ] && { [ -O "$j" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; then jok=1
+    fi
+    if [ -n "${WARDYN_JAVA_NOSTATE:-}" ]; then jok=""; fi
+    if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
+      echo "wardyn: the Java trust directory is a link or not this user's, so this sandbox has no Java trust store; JVM clients trust only the JDK's own roots" >&2
+    fi
+    if [ -z "$id" ]; then
+      if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then echo "wardyn: this sandbox's start identity is malformed, so it has no Java trust store; JVM clients trust only the JDK's own roots" >&2; fi
+    elif [ -n "$jok" ] && mkdir "$j/.lock.$id" 2>/dev/null; then
+      jown=1
+      rm -f "$j/state" "$j/.state" "$j/truststore.p12" 2>/dev/null
+      for o in "$j"/.lock.*; do
+        if [ "$o" = "$j/.lock.$id" ]; then continue; fi
+        if [ -L "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
+      done
+      for o in "$j"/.build.*; do wardyn_rmstage "$o"; done
+      if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+        { printf 'pending %s %s\n' "$id" "$WARDYN_MITM_CA_P12" > "$j/.state"; } 2>/dev/null && mv -f "$j/.state" "$j/state" 2>/dev/null
+      fi
+    fi
+    fi
+    [[ -n "${WARDYN_MITM_CA_PEM:-}" || -s "$corp" ]] || return 0
     mkdir -p "$dir" 2>/dev/null || true
     chmod 1777 "$dir" 2>/dev/null || true
     # Each file goes to a temp file in the same directory and is renamed into place,
@@ -115,6 +163,125 @@ install_mitm_ca() {
     if command -v update-ca-certificates >/dev/null 2>&1; then
         cp "$dir/mitm-ca.pem" /usr/local/share/ca-certificates/wardyn-mitm.crt 2>/dev/null \
             && update-ca-certificates >/dev/null 2>&1 || true
+    fi
+    wardyn_kt() {
+      o="$1"; shift
+      ( unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS CLASSPATH; exec "$k" "$@" ) > "$o" 2>&1 < /dev/null &
+      p=$!; i=0
+      while kill -0 "$p" 2>/dev/null; do
+        if [ "$i" -ge 75 ]; then kill -9 "$p" 2>/dev/null; break; fi
+        if sleep 0.2 2>/dev/null; then i=`expr "$i" + 1`; else sleep 1; i=`expr "$i" + 5`; fi
+      done
+      wait "$p"
+    }
+    wardyn_fpset() {
+      awk '/^Certificate fingerprints:/ { f = 1; next }
+           f && /^[ \t]*SHA256: / { v = $0; sub(/^[ \t]*SHA256: */, "", v); sub(/[ \t]*$/, "", v)
+                                    if (length(v) == 95 && v ~ /^[0-9A-F][0-9A-F](:[0-9A-F][0-9A-F])*$/) print v; f = 0; next }
+           /^$/ { f = 0 }' "$1"
+    }
+    wardyn_fps() {
+      [ -s "$1" ] || return 1
+      for f in $WARDYN_MITM_CA_SHA256; do grep -Fx "$f" "$2" >/dev/null 2>&1 || return 1; done
+      grep -Fxv -f "$2" "$1" >/dev/null 2>&1; [ "$?" = 1 ] || return 1
+      return 0
+    }
+    wardyn_noentry() { grep -E 'PrivateKeyEntry|SecretKeyEntry' "$1" >/dev/null 2>&1; [ "$?" = 1 ]; }
+    if [ -n "${jown:-}" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -d "$j" ]; then
+      k="${WARDYN_KEYTOOL:-}"
+      if [ -z "$k" ]; then
+        if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/keytool" ]; then k="$JAVA_HOME/bin/keytool"; fi
+        [ -n "$k" ] || k=`command -v keytool 2>/dev/null` || k=""
+      fi
+      st=none
+      if [ -n "$k" ] && [ -x "$k" ]; then
+        st=failed
+        h=`readlink -f "$k" 2>/dev/null` || h="$k"; h="${h%/bin/keytool}"; if [ -d "$h/jre/lib/security" ]; then h="$h/jre"; fi
+        src=""; for f in "$h/lib/security/jssecacerts" "$h/lib/security/cacerts"; do if [ -f "$f" ]; then src="$f"; break; fi; done
+        s=`mktemp -d "$j/.build.XXXXXX" 2>/dev/null` || s=""
+        if [ -n "$src" ] && [ -n "$s" ] && [ -n "${WARDYN_MITM_CA_SHA256:-}" ] \
+          && wardyn_kt "$s/src.out" -list -v -keystore "$src" -storepass changeit -J-Duser.language=en -J-Duser.country=US \
+          && wardyn_fpset "$s/src.out" > "$s/src.fps" \
+          && { printf '%s' "$WARDYN_MITM_CA_P12" | base64 -d > "$s/t.p12" 2>/dev/null || printf '%s' "$WARDYN_MITM_CA_P12" | base64 -D > "$s/t.p12" 2>/dev/null; } \
+          && wardyn_kt "$s/merge.out" -importkeystore -noprompt -srckeystore "$src" -srcstorepass changeit -destkeystore "$s/t.p12" -deststoretype PKCS12 -deststorepass changeit \
+               -J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -J-Dkeystore.pkcs12.macAlgorithm=NONE \
+          && wardyn_kt "$s/list.out" -list -v -keystore "$s/t.p12" -storetype PKCS12 -storepass wardyn-unused -J-Duser.language=en -J-Duser.country=US \
+          && wardyn_noentry "$s/list.out" \
+          && wardyn_fpset "$s/list.out" > "$s/dst.fps" \
+          && wardyn_fps "$s/src.fps" "$s/dst.fps" \
+          && chmod 0644 "$s/t.p12" && mv -f "$s/t.p12" "$j/truststore.p12"; then st=ok; fi
+        if [ -n "$s" ]; then wardyn_rmstage "$s"; fi
+        if [ "$st" != ok ]; then echo "wardyn: could not build the Java trust store; JVM clients in this sandbox trust only the JDK's own roots" >&2; fi
+      fi
+      { printf '%s %s %s\n' "$st" "$id" "$WARDYN_MITM_CA_P12" > "$j/.state"; } 2>/dev/null && mv -f "$j/.state" "$j/state" 2>/dev/null
+    fi
+    if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
+      case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+      *-Djavax.net.ssl.trustStore*) ;;
+      *)
+        wardyn_jok() { [ ! -L "$1" ] && [ -d "$1" ] && { [ -O "$1" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; }
+        wardyn_jrem() {
+          wardyn_jn=`date +%s 2>/dev/null` || wardyn_jn=""
+          case "$wardyn_jn" in ""|*[!0-9]*) echo 0; return 0;; esac
+          case "${wardyn_jt0:-}" in ""|*[!0-9]*) echo 0; return 0;; esac
+          wardyn_jn=`expr "$wardyn_jn" - "$wardyn_jt0" 2>/dev/null` || true
+          case "$wardyn_jn" in ""|*[!0-9]*) echo 0; return 0;; esac
+          wardyn_jn=`expr 15 - "$wardyn_jn" 2>/dev/null` || true
+          case "$wardyn_jn" in ""|0|*[!0-9]*) echo 0;; 1) echo 1;; *) echo 2;; esac
+          return 0
+        }
+        wardyn_jrd() {
+          if [ -f "$1" ] && [ ! -L "$1" ]; then
+            wardyn_jl=`expr ${#wardyn_jid} + ${#WARDYN_MITM_CA_P12} + 17` || wardyn_jl=0
+            wardyn_jr=`wardyn_jrem`
+            wardyn_jv=""
+            if [ "$wardyn_jr" != 0 ]; then
+              if command -v timeout >/dev/null 2>&1; then wardyn_jv=`timeout "$wardyn_jr" head -c "$wardyn_jl" "$1" 2>/dev/null; printf '@%s' "$?"`
+              elif dd if=/dev/null of=/dev/null iflag=nonblock 2>/dev/null; then wardyn_jv=`dd if="$1" iflag=nonblock bs="$wardyn_jl" count=1 2>/dev/null; printf '@%s' "$?"`
+              fi
+            fi
+            case "$wardyn_jv" in
+            *@0) wardyn_jv="${wardyn_jv%@0}"; if [ "${#wardyn_jv}" -lt "$wardyn_jl" ]; then printf '%s' "$wardyn_jv"; fi;;
+            esac
+          fi
+          return 0
+        }
+    wid="${WARDYN_JAVA_BOOT:-c}"
+    case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
+    if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
+        wardyn_jid="$wid"; wardyn_jw=0; wardyn_jb=""
+        wardyn_jt0=`date +%s 2>/dev/null` || wardyn_jt0=""
+        case "${WARDYN_JAVA_IDLE:-}" in
+        script) wardyn_jb=1;;
+        agent-run)
+          wardyn_ar=`command -v agent-run 2>/dev/null` || wardyn_ar=""
+          if [ -n "$wardyn_ar" ] && grep -q 'WARDYN_JAVA_BUILDER=1' "$wardyn_ar" 2>/dev/null \
+            && grep -q 'WARDYN_JAVA_BUILDER' /usr/local/bin/agent-run-lib.sh 2>/dev/null; then wardyn_jb=1; fi;;
+        esac
+        if [ -z "$wardyn_jid" ]; then wardyn_jb=""; fi
+        while [ -n "$wardyn_jb" ] && [ "$wardyn_jw" -lt 75 ] && [ "`wardyn_jrem`" != 0 ]; do
+          if { [ -L $j ] || [ -e $j ]; } && ! wardyn_jok $j; then break; fi
+          case "`wardyn_jrd $j/state`" in
+          "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) break;;
+          esac
+          if sleep 0.2 2>/dev/null; then wardyn_jw=`expr "$wardyn_jw" + 1`; else sleep 1; wardyn_jw=`expr "$wardyn_jw" + 5`; fi
+        done
+        wardyn_js=""
+        if wardyn_jok $j && [ ! -L $j/state ] && [ ! -L $j/truststore.p12 ]; then
+          wardyn_js="`wardyn_jrd $j/state`"
+        elif [ -L $j ] || [ -e $j ]; then wardyn_jb=""
+        fi
+        case "$wardyn_js" in
+        "ok $wardyn_jid $WARDYN_MITM_CA_P12")
+          if [ -f $j/truststore.p12 ] && [ ! -L $j/truststore.p12 ] && [ -r $j/truststore.p12 ]; then
+            JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=$j/truststore.p12"; export JAVA_TOOL_OPTIONS
+          elif [ -n "$wardyn_jb" ]; then
+            echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
+          fi;;
+        "ok $wardyn_jid "*|"failed $wardyn_jid "*|"none $wardyn_jid "*) ;;
+        *) if [ -n "$wardyn_jb" ]; then echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2; fi;;
+        esac;;
+      esac
     fi
 }
 
@@ -559,27 +726,53 @@ ado_lane_hint() {
     echo "agent-run: cloning ${1}: this run was not given an Azure DevOps credential (${WARDYN_ADO_LANE_DECLINED}); the run's Credentials panel and 'wardyn run get ${WARDYN_RUN_ID:-<run-id>}' say why" >&2
 }
 
+# Clone outcomes for wardynd (#3159). dispatch_repo_clones writes {"v":1,"done":false,"repos":[]} when it starts, so
+# wardynd can tell a clone still running from an image that writes nothing. Each clone_one result is noted, and at
+# its end dispatch_repo_clones writes them once, as one line of JSON, to a file wardynd reads over the exec channel
+# (internal/api/run_clone_status.go), as it reads the service supervisor's. v1, at the end:
+#   {"v":1,"done":true,"repos":[{"dest":"<path>","outcome":"ok|present|skipped|failed","cause":"|not_a_checkout|cannot_create|clone_failed|ref_failed"}]}
+# The stderr lines stay as they are. WARDYN_CLONE_STATE_FILE is the test's seam only.
+_clone_results=()
+_clone_note() {  # $1=dest $2=outcome $3=cause
+    local d="${1//\\/\\\\}"; d="${d//\"/\\\"}"
+    _clone_results+=("{\"dest\":\"${d}\",\"outcome\":\"$2\",\"cause\":\"$3\"}")
+}
+_clone_state_write() {  # $1=true|false (done)
+    local f="${WARDYN_CLONE_STATE_FILE:-/home/agent/.wardyn/clones.json}" IFS=,
+    mkdir -p "${f%/*}" 2>/dev/null || return 0
+    if [[ "$1" == true ]]; then
+        printf '{"v":1,"done":true,"repos":[%s]}\n' "${_clone_results[*]}" > "$f.tmp" 2>/dev/null || return 0
+    else
+        printf '{"v":1,"done":false,"repos":[]}\n' > "$f.tmp" 2>/dev/null || return 0
+    fi
+    mv -f "$f.tmp" "$f" 2>/dev/null || :
+}
+
 clone_one() {  # $1=url  $2=dest  $3=slug  $4=ref (optional: branch/tag/sha; "" = the remote's default branch)
     local url="$1" dest="$2" slug="$3" ref="${4:-}"
     [[ -n "$url" && -n "$dest" ]] || return 0
-    [[ -e "${dest}/.git" ]] && return 0   # never clobber a populated/bind-mounted repo
+    [[ -e "${dest}/.git" ]] && { _clone_note "$dest" present ""; return 0; }   # never clobber a populated/bind-mounted repo
     # Anything else already at dest (a host folder through a writable mount)
     # is never deleted or cloned over: the clone is skipped instead.
     if [[ -e "$dest" && ( ! -d "$dest" || -n "$(ls -A -- "$dest" 2>/dev/null)" ) ]]; then
         echo "agent-run: clone SKIPPED for ${dest} — it already holds files that are not a checkout of ${slug:-$url}; they are left as they are; continuing" >&2
+        _clone_note "$dest" skipped not_a_checkout
         return 0
     fi
     if ! mkdir -p -- "$dest" 2>/dev/null; then
         echo "agent-run: clone SKIPPED for ${dest} — the folder cannot be created (a read-only mount?); continuing" >&2
+        _clone_note "$dest" skipped cannot_create
         return 0
     fi
     echo "agent-run: cloning ${slug:-$url}${ref:+ @ ${ref}} into ${dest} (shallow, via wardyn-proxy)" >&2
     if [[ -z "$ref" ]]; then
         if git clone --depth 1 -- "$url" "$dest"; then
             echo "agent-run: clone OK (${dest})" >&2
+            _clone_note "$dest" ok ""
             name_run_branch "$dest"
         else
             echo "agent-run: clone FAILED for ${dest} — the egress policy or credential broker may have blocked it (a governance signal); continuing" >&2
+            _clone_note "$dest" failed clone_failed
             ado_lane_hint "${slug:-$url}" "$url"
         fi
         return 0
@@ -590,6 +783,7 @@ clone_one() {  # $1=url  $2=dest  $3=slug  $4=ref (optional: branch/tag/sha; "" 
     # GitHub and the git-broker both support fetching by full sha.
     if git clone --depth 1 --branch "$ref" -- "$url" "$dest" 2>/dev/null; then
         echo "agent-run: clone OK (${dest} @ ${ref})" >&2
+        _clone_note "$dest" ok ""
         name_run_branch "$dest"
         return 0
     fi
@@ -601,12 +795,14 @@ clone_one() {  # $1=url  $2=dest  $3=slug  $4=ref (optional: branch/tag/sha; "" 
         && git -C "$dest" fetch --depth 1 origin "$ref" \
         && git -C "$dest" checkout FETCH_HEAD; then
         echo "agent-run: clone OK (${dest} @ ${ref}, via fetch)" >&2
+        _clone_note "$dest" ok ""
         name_run_branch "$dest"
     else
         # Leave dest as the attempt found it (empty): a bare .git left here would read as a
         # populated checkout to the next start, which then never retries.
         find "$dest" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
         echo "agent-run: clone FAILED for ${dest} @ ${ref} — the ref may not exist, or the egress policy/credential broker may have blocked it (a governance signal); continuing" >&2
+        _clone_note "$dest" failed ref_failed
         ado_lane_hint "${slug:-$url}" "$url"
     fi
 }
@@ -630,6 +826,8 @@ repo_record_fields() {
 # `workdir` itself, only uses it to compute clone destinations.
 dispatch_repo_clones() {
     local rec r_url r_dest r_slug r_ref
+    _clone_results=()
+    _clone_state_write false
     if [[ -n "${WARDYN_REPOS:-}" ]]; then
         while IFS= read -r rec; do
             repo_record_fields "$rec" r_url r_dest r_slug r_ref
@@ -648,6 +846,7 @@ dispatch_repo_clones() {
             clone_one "$WARDYN_REPO_URL" "${workdir}/${reponame}" "${WARDYN_REPO_SLUG:-}"
         fi
     fi
+    _clone_state_write true
 }
 
 # resolve_workdir — the ONE place a start path's working directory is chosen.
@@ -948,6 +1147,143 @@ booted_before() {
 # An image that does continue its harness writes agent-started back itself.
 revive_markers() {
     rm -f "${HOME:-/home/agent}/.wardyn/prep-done" "${HOME:-/home/agent}/.wardyn/agent-started"
+    # The clones run again too: the first start's final outcome is replaced by the in-progress marker at once (#3159).
+    _clone_results=(); _clone_state_write false
+}
+
+# harness_dir — this run's harness directory on the work drive,
+# ~/work/.wardyn/harness/run-<WARDYN_RUN_ID> (run-local for a hand-run
+# container). Each run keeps its own, so a work drive reused by a later run
+# never resumes an earlier run's conversation, and a move, which keeps the run
+# id, finds its own.
+harness_dir() {
+    local id="${WARDYN_RUN_ID:-}"
+    [[ "$id" =~ ^[0-9a-fA-F-]{36}$ ]] || id="local"
+    printf '%s\n' "$HOME/work/.wardyn/harness/run-$id"
+}
+
+# HARNESS_ID_RE is the conversation id shape both harnesses use, a UUID: it
+# starts with a hex digit, so an id never reads as an option to the CLI.
+HARNESS_ID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
+# harness_plain_dirs PATH... — refuse a planted path (a symlink, or a
+# non-directory where a directory belongs) with one line, as booted_before
+# refuses one.
+harness_plain_dirs() {
+    local p
+    for p in "$@"; do
+        if [[ -L "$p" || ( -e "$p" && ! -d "$p" ) ]]; then
+            echo "agent-run: not using the harness state: $p is not a plain directory" >&2
+            return 1
+        fi
+    done
+}
+
+# link_harness_state <agent> — keep the harness's conversation transcripts on the
+# run's work drive, so a stopped pause, a revive or a move carries the
+# conversation: Claude Code's projects/ and Codex's sessions/ become symlinks into
+# this run's harness_dir. Only the transcripts move: the rest of the config
+# directory, where an in-sandbox login keeps its credential, stays where it is.
+# Runs after prepare_claude_config_dir and materialize_managed_claude_config
+# (whose copy could otherwise meet the link), on boot and on revive.
+link_harness_state() {
+    local src dst hd
+    hd="$(harness_dir)"
+    case "${1:-}" in
+        claude-code) src="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; dst="$hd/claude/projects" ;;
+        codex-cli) src="${CODEX_HOME:-$HOME/.codex}/sessions"; dst="$hd/codex/sessions" ;;
+        *) return 0 ;;
+    esac
+    harness_plain_dirs "$HOME/work/.wardyn" "$HOME/work/.wardyn/harness" "$hd" "${dst%/*}" "$dst" || return 1
+    mkdir -p "$dst" || return 1
+    if [[ -d "$src" && ! -L "$src" ]]; then
+        cp -a "$src/." "$dst/" && rm -rf "$src" || return 1
+    fi
+    if [[ ! -L "$src" ]]; then
+        mkdir -p "${src%/*}" && ln -s "$dst" "$src"
+    fi
+}
+
+# harness_session_record <agent> — write this run's session.json (mode 0600)
+# naming the harness's newest conversation among this run's own transcripts, the
+# directory it was started in and the run, and print it:
+# {"harness","run_id","conversation_id","project_path"}, or one with an empty
+# conversation_id when the run has no transcript. The record is written to a
+# temp file and renamed over the old one; it is printed only once the rename
+# landed, and a failure prints nothing and returns 1. Ids and a path, never a
+# credential.
+harness_session_record() {
+    local h="${1:-}" hd f="" id="" pp line tmp run
+    hd="$(harness_dir)"; run="${hd##*/run-}"
+    case "$h" in
+        claude-code) f="$(ls -t "$hd"/claude/projects/*/*.jsonl 2>/dev/null | head -n 1)"; id="${f##*/}"; id="${id%.jsonl}" ;;
+        codex-cli) f="$(ls -t "$hd"/codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 1)"
+            id="$(printf '%s' "${f##*/}" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$' || true)"; id="${id%.jsonl}" ;;
+        *) return 0 ;;
+    esac
+    [[ "$id" =~ $HARNESS_ID_RE ]] || id=""
+    harness_plain_dirs "$HOME/work/.wardyn" "$HOME/work/.wardyn/harness" "$hd" || return 1
+    if [[ -z "$id" ]]; then
+        line="{\"harness\":\"$h\",\"run_id\":\"$run\",\"conversation_id\":\"\"}"
+    else
+        pp="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
+        [[ -n "$pp" && "$pp" != *[[:cntrl:]]* ]] || pp="$HOME/work"
+        pp="${pp//\\/\\\\}"; pp="${pp//\"/\\\"}"
+        line="{\"harness\":\"$h\",\"run_id\":\"$run\",\"conversation_id\":\"$id\",\"project_path\":\"$pp\"}"
+    fi
+    mkdir -p "$hd" || return 1
+    # The rename must land on the file itself: a directory, symlink or other non-file at session.json would take the
+    # temp file inside it or follow it, so it is refused before, and the result checked after.
+    if [[ -L "$hd/session.json" || ( -e "$hd/session.json" && ! -f "$hd/session.json" ) ]]; then
+        echo "agent-run: could not record the harness session: session.json is not a regular file" >&2
+        return 1
+    fi
+    tmp="$(umask 077; mktemp "$hd/.session.json.XXXXXX" 2>/dev/null)" || return 1
+    if ! { printf '%s\n' "$line" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$hd/session.json"; } ||
+        [[ -e "$tmp" || -L "$hd/session.json" || ! -f "$hd/session.json" ]]; then
+        rm -f "$tmp"
+        echo "agent-run: could not record the harness session" >&2
+        return 1
+    fi
+    printf '%s\n' "$line"
+}
+
+# harness_session_line — this run's session.json, only when it names this run.
+harness_session_line() {
+    local hd f line
+    hd="$(harness_dir)"; f="$hd/session.json"
+    [[ -f "$f" && ! -L "$f" ]] || return 0
+    line="$(head -c 8192 "$f")"
+    [[ "$line" == *"\"run_id\":\"${hd##*/run-}\""* ]] && printf '%s\n' "$line"
+    return 0
+}
+
+# harness_session_id <agent> — the conversation id this run's record names for
+# this harness, or nothing.
+harness_session_id() {
+    local line id
+    line="$(harness_session_line)"
+    [[ "$line" == *"\"harness\":\"${1:-}\""* ]] || return 0
+    id="$(printf '%s' "$line" | sed -n 's/.*"conversation_id":"\([0-9a-fA-F-]*\)".*/\1/p')"
+    [[ "$id" =~ $HARNESS_ID_RE ]] && printf '%s\n' "$id"
+    return 0
+}
+
+# harness_session_path — the project_path this run's record names, only when it
+# is a directory under ~/work reached through no symlink; Claude Code keys a
+# conversation by its directory, so a moved run resumes from the same path.
+harness_session_path() {
+    local p q
+    p="$(harness_session_line | sed -n 's/.*"project_path":"\([^"\\]*\)".*/\1/p')"
+    [[ "$p" == "$HOME/work" || "$p" == "$HOME/work/"* ]] || return 0
+    [[ "$p" != *"/../"* && "$p" != *"/.." && "$p" != *"/./"* && "$p" != *"/." && "$p" != *"//"* && -d "$p" ]] || return 0
+    q="$p"
+    while [[ "$q" != "$HOME/work" ]]; do
+        [[ -L "$q" ]] && return 0
+        q="${q%/*}"
+    done
+    printf '%s\n' "$p"
+    return 0
 }
 
 # DRAFT (M2 canon pending) — the only two lines a human reads in a boot pane
@@ -992,8 +1328,38 @@ boot_seed_wait_for_prep() {
     # in a TERM-aware wait loop as PID 1, same pid); WARDYN_IDLE_PID is the exact one
     # start_wardyn_session handed over.
     local idle_pid="${WARDYN_IDLE_PID:-1}"
-    while [[ ! -f "$HOME/.wardyn/prep-done" ]] && kill -0 "$idle_pid" 2>/dev/null; do sleep 1; done
+    while [[ ! -f "$HOME/.wardyn/prep-done" ]] && kill -0 "$idle_pid" 2>/dev/null; do sleep 0.2 2>/dev/null || sleep 1; done
     [[ -f "$HOME/.wardyn/prep-done" ]] || printf '%s\n' "$BOOT_SEED_PREP_GONE" >&2
+    boot_seed_wait_for_release
+}
+
+# A held boot seed. While WARDYN_START_AFTER_READBACK is on, the server sends an
+# interactive run's seed as WARDYN_HELD_SEED, not WARDYN_INTERACTIVE_SEED, so an
+# image from before the hold starts nothing at boot. held_seed_adopt makes it this
+# image's seed. Each agent-run calls it on the line after sourcing this file, and
+# the server checks for that exact line before it releases the seed.
+BOOT_SEED_HELD='Waiting for the network policy to be confirmed; the agent starts here then.'
+BOOT_SEED_HOLD_GONE='wardyn: the network policy was not confirmed before the sandbox stopped, so the agent was not started.'
+
+held_seed_adopt() {
+    if [[ -n "${WARDYN_HELD_SEED:-}" && -z "${WARDYN_INTERACTIVE_SEED:-}" ]]; then
+        export WARDYN_INTERACTIVE_SEED="$WARDYN_HELD_SEED"
+    fi
+}
+
+# boot_seed_wait_for_release: hold a held seed's boot pane until the server writes
+# ~/.wardyn/seed-release, after the run's proxy confirmed its policy. Bounded by
+# the idle process, as boot_seed_wait_for_prep is. If that process ends first,
+# the seed never starts: the pane drops to a shell.
+boot_seed_wait_for_release() {
+    [[ -n "${WARDYN_HELD_SEED:-}" ]] || return 0
+    [[ -f "$HOME/.wardyn/seed-release" ]] && return 0
+    printf '%s\n' "$BOOT_SEED_HELD" >&2
+    local idle_pid="${WARDYN_IDLE_PID:-1}"
+    while [[ ! -f "$HOME/.wardyn/seed-release" ]] && kill -0 "$idle_pid" 2>/dev/null; do sleep 0.2 2>/dev/null || sleep 1; done
+    [[ -f "$HOME/.wardyn/seed-release" ]] && return 0
+    printf '%s\n' "$BOOT_SEED_HOLD_GONE" >&2
+    exec bash
 }
 
 # recover_git_helper_secret — the OTHER cost of creating the session first.

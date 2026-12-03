@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/google/uuid"
@@ -28,6 +29,8 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 	var revokeErr, approvalsErr error
 	heldCall(ctx, heldRevokeBound, func(ctx context.Context) { revokeErr = s.revokeRunCascade(ctx, runID) })
 	heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { approvalsErr = s.cancelRunApprovals(ctx, runID) })
+	heldCall(ctx, mcpSandboxEndTimeout, func(ctx context.Context) { s.endRunMCPSandboxes(ctx, runID, mcpEndCompleted) })
+	s.lostCuts.Delete(runID)
 	errs := []error{revokeErr, approvalsErr}
 	if !finishAfterStop {
 		heldCall(ctx, killCascadeTimeout, func(ctx context.Context) {
@@ -61,6 +64,12 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 	}
 	tctx, cancel := teardownCtxWithin(ctx, budget)
 	defer cancel()
+	// The usage read goes before the lock and hold checks below, so a slow read can only make them say no; the lines
+	// from lockLost to StopSandbox stay adjacent. Its write waits for the stop decision (settleRunUsage).
+	var endUsage *runner.SandboxUsage
+	if stops && s.usageOn() {
+		endUsage = s.teardownUsageSample(tctx, ref)
+	}
 	teardownOK := false
 	lost := stops && lockLost(tctx) // asked once: a lock lost between two asks would skip the stop silently
 	if lost {
@@ -89,6 +98,9 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 		} else {
 			teardownOK = true
 		}
+	}
+	if endUsage != nil && !lost {
+		s.settleRunUsage(ctx, runID, ref, *endUsage)
 	}
 	if finishAfterStop {
 		settleAfterTeardown(ctx, func(sctx context.Context) { s.FinishRunOutput(sctx, runID) })
@@ -206,10 +218,16 @@ func withinHold(ctx context.Context, d time.Duration) (context.Context, context.
 // binding is snapshotted first, in the same transaction, so its retirement
 // can still bind the runner's kill and retire_run results to it.
 func (s *Server) clearSandboxRef(ctx context.Context, runID uuid.UUID) error {
+	var err error
 	if st, ok := s.cfg.Store.(store.PG); ok {
-		return st.ClearSandboxRefRetaining(ctx, runID)
+		err = st.ClearSandboxRefRetaining(ctx, runID)
+	} else {
+		err = s.cfg.Store.SetSandboxRef(ctx, runID, "")
 	}
-	return s.cfg.Store.SetSandboxRef(ctx, runID, "")
+	if err == nil {
+		s.reclaimRunImageAfterTeardown(ctx, runID)
+	}
+	return err
 }
 
 // recordRunnerOutputWatermark records, before a runner run's create, whether
@@ -245,8 +263,9 @@ func (s *Server) produceRunnerRetirements(ctx context.Context) error {
 	}
 	var errs []error
 	for _, c := range candidates {
-		// An offline runner answers nothing; its runs wait for it to connect.
-		if !s.runnerEndpoint(c.RunnerID).link.Online() {
+		// Only the replica holding the runner's session steps its retirements (every replica runs this pass);
+		// an offline runner answers nothing, and its runs wait for it to connect.
+		if !s.runnerEndpoint(c.RunnerID).link.HeldHere() {
 			continue
 		}
 		if _, err := st.AdvanceRunnerRetirement(ctx, c.RunID, s.cfg.RunnerAuditPrepare); err != nil && !errors.Is(err, store.ErrNotFound) {

@@ -20,7 +20,6 @@ const ACTION_VERB: Record<string, string> = {
   // Not "completed": the same action records a run that ended in failure, whose row
   // carries a red failure badge.
   "run.complete": "the run ended",
-  "run.kill": "killed the run",
   "run.revoke": "revoked the run's identity",
   "run.autostop": "auto-stopped the idle run",
   "run.reconcile": "reconciled run state",
@@ -90,6 +89,7 @@ const ACTION_VERB: Record<string, string> = {
   // pending H11-P2: recommended text until the owner answers; the packet names no label for wardyn sync's own row.
   "ssh.sync.transfer": "a wardyn sync session against the run's sandbox",
   "ssh.forward": "an ssh port forward into the run's sandbox",
+  "run.port.forward": "a port forward into the run's sandbox through the organisation",
   "kernel.process.exec": "observed a process exec",
   "kernel.network.connect": "observed a network connect",
   "kernel.file.write": "observed a write to a sensitive path",
@@ -177,6 +177,27 @@ const isSkippedBuild = (e: AuditEvent): boolean => e.action === "run.build" && e
 const AUDIT_RECORDING_NOT_SAVED = "could not save the terminal recording";
 export const isFailedRecordingWrite = (e: AuditEvent): boolean => e.action === "session.recording.write" && e.outcome === "failure";
 
+// What a run.kill row recorded, by the fields the server writes on it: `outcome` ("failure" when any teardown or
+// revocation step failed, internal/api/runs_lifecycle.go), `data.sandbox_stop` ("queued" or "confirming", same
+// function) and `data.queued` (a run that never started, killQueuedTail in internal/api/run_queue.go). A row that
+// carries none of them is the completed kill; a row with no recognised outcome is an older row, which says only that
+// a kill was asked for.
+interface KillWords {
+  chip: string;
+  sentence: string;
+}
+export function killWords(e: AuditEvent): KillWords {
+  const asked = { chip: "Kill requested", sentence: "asked to kill the run" };
+  if (e.outcome === "failure") return { chip: "Kill failed", sentence: "tried to kill the run, but part of the operation failed" };
+  if (e.outcome !== "success") return asked;
+  if (e.data?.queued === true) return { chip: "Cancelled", sentence: "cancelled the run before it started" };
+  const stop = e.data?.sandbox_stop;
+  if (stop === undefined) return { chip: "Killed", sentence: "killed the run" };
+  if (stop === "queued" || stop === "confirming") return { chip: "Stop pending", sentence: "requested a stop and is waiting for confirmation" };
+  // Any other value (the sweep's "runner_revoked") is not a confirmed stop.
+  return asked;
+}
+
 function capitalize(s: string): string {
   return s.length ? s[0].toUpperCase() + s.slice(1) : s;
 }
@@ -250,7 +271,7 @@ function describeParts(e: AuditEvent): AuditParts {
     return { lead: AUDIT.REUSED_IMAGE, sep: " — ", object: e.target ?? "" };
   }
   if (isFailedRecordingWrite(e)) return { lead: capitalize(AUDIT_RECORDING_NOT_SAVED), sep: " — ", object: e.target ?? "" };
-  const verb = ACTION_VERB[e.action];
+  const verb = e.action === "run.kill" ? killWords(e).sentence : ACTION_VERB[e.action];
   return { lead: verb ? capitalize(verb) : e.action, sep: " — ", object: e.target ?? "" };
 }
 

@@ -26,6 +26,9 @@ type runnerRuntime struct {
 	hooks runnerwire.RunnerHooks
 	run   func(context.Context) error
 	close func() error
+	// onLatch, when set, takes the connection's RequireFresh once the client exists: the offline manager calls it
+	// when wardyn-runnerd contain latches a run while connected (offline.Manager.SetOnLatch).
+	onLatch func(func())
 }
 
 type runnerHooksBuilder func(context.Context, runneridentity.Identity, string, serveOptions) (runnerRuntime, error)
@@ -156,42 +159,35 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 			return err
 		}
 		defer unlock()
-		// A pinned image (the flag, whose default is the environment) outranks everything. Otherwise
-		// the organisation's answer at each connect wins; until the first connect, the image it named
-		// at registration, else this binary's release image, else an unmarked image an earlier setup left.
-		opts.proxyImagePinned = proxyImagePinned(opts.proxyImage, identity.ProxyImage, proxyImageGiven(cfg), os.Getenv)
-		if !opts.proxyImagePinned {
-			opts.proxyImage = mirrorProxyImage(opts.proxyImageMirror, cmp.Or(identity.ProxyImage, releaseProxyImage(), opts.proxyImage))
-		} else {
-			warnPinnedProxyImageSkew(opts.proxyImage, buildVersion())
-		}
-		if err := trustedCAAtStartup(cmd.Context(), &opts, stateDir); err != nil {
-			return err
-		}
-		// The org-only roots stay in this function: opts goes to the runtime that builds the sandboxes' trust.
-		orgCA, orgCAs, err := loadOrgCA(opts.orgCAFile)
-		if err != nil {
-			return err
-		}
-		if orgCA != "" {
-			slog.InfoContext(cmd.Context(), "organisation-only CA trust configured", "file", opts.orgCAFile, "cert_count", orgCAs)
-		}
-		if err := proxy.ValidUpstreamProxyURL(opts.upstreamProxy); err != nil {
-			return fmt.Errorf("--upstream-proxy / WARDYN_UPSTREAM_PROXY / runnerd.json upstream_proxy (%s): %w (the URL is not repeated here: it may hold a credential)", cfg.field("upstream_proxy").Source, err)
-		}
-		opts.orgURL = org
-		if build == nil {
-			return errors.New("runner execution and durable offline handlers are unavailable")
-		}
 		opts.offline = newOfflineLog(stateDir, urlSecrets(opts.upstreamProxy))
 		// The status file from here, so a refusal at start is on record in it before serve exits.
 		status := newStatusWriter(stateDir)
 		defer status.stopped()
 		opts.offline.reportTo(status)
+		// From here a refusal is this serve's to record: the lock is held, so status.json is no other serve's.
+		refuse := func(err error) error { opts.offline.startFailed(err); return err }
+		opts.settleProxyImage(identity.ProxyImage, cfg)
+		if err := trustedCAAtStartup(cmd.Context(), &opts, stateDir); err != nil {
+			return refuse(err)
+		}
+		// The org-only roots stay in this function: opts goes to the runtime that builds the sandboxes' trust.
+		orgCA, orgCAs, err := loadOrgCA(opts.orgCAFile)
+		if err != nil {
+			return refuse(err)
+		}
+		if orgCA != "" {
+			slog.InfoContext(cmd.Context(), "organisation-only CA trust configured", "file", opts.orgCAFile, "cert_count", orgCAs)
+		}
+		if err := proxy.ValidUpstreamProxyURL(opts.upstreamProxy); err != nil {
+			return refuse(fmt.Errorf("--upstream-proxy / WARDYN_UPSTREAM_PROXY / runnerd.json upstream_proxy (%s): %w (the URL is not repeated here: it may hold a credential)", cfg.field("upstream_proxy").Source, err))
+		}
+		opts.orgURL = org
+		if build == nil {
+			return refuse(errors.New("runner execution and durable offline handlers are unavailable"))
+		}
 		runtime, err := build(cmd.Context(), identity, stateDir, opts)
 		if err != nil {
-			opts.offline.startFailed(err)
-			return err
+			return refuse(err)
 		}
 		runtime.hooks.ConnectFailed = opts.offline.connectFailed
 		if runtime.close != nil {
@@ -207,6 +203,9 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 		client, err := runnerwire.NewClient(runnerwire.ClientConfig{OrgURL: org, RunnerID: identity.RunnerID.String(), PrivateKey: identity.PrivateKey, Hooks: runtime.hooks, HTTPClient: httpClient, LinkChanged: status.linkChanged})
 		if err != nil {
 			return err
+		}
+		if runtime.onLatch != nil {
+			runtime.onLatch(client.RequireFresh)
 		}
 		slog.InfoContext(cmd.Context(), "runner's connection to the organisation", "route", runnerwire.OrgRoute(org, identity.RunnerID.String()))
 		return runRunnerServices(cmd.Context(), client.Run, runtime.run)
@@ -239,6 +238,19 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 	cmd.Flags().StringVar(&opts.arch, "arch", os.Getenv(archEnv), "k8s, required: the sandbox node architecture, amd64 or arm64, pinned as every run pod's kubernetes.io/arch node selector")
 	cmd.Flags().DurationVar(&opts.maxPodLifetime, "max-pod-lifetime", 0, "k8s: the most any run pod may live (activeDeadlineSeconds), e.g. 24h")
 	return cmd
+}
+
+// settleProxyImage decides serve's proxy image. A pinned image (the flag, whose default is the
+// environment) outranks everything. Otherwise the organisation's answer at each connect wins; until the
+// first connect, the image it named at registration (identityImage), else this binary's release image,
+// else an unmarked image an earlier setup left.
+func (o *serveOptions) settleProxyImage(identityImage string, cfg runnerConfig) {
+	o.proxyImagePinned = proxyImagePinned(o.proxyImage, identityImage, proxyImageGiven(cfg), os.Getenv)
+	if !o.proxyImagePinned {
+		o.proxyImage = mirrorProxyImage(o.proxyImageMirror, cmp.Or(identityImage, releaseProxyImage(), o.proxyImage))
+	} else {
+		warnPinnedProxyImageSkew(o.proxyImage, buildVersion())
+	}
 }
 
 // serveConfig resolves every setting for serve: the flags the command line gave, the managed preferences,

@@ -85,6 +85,7 @@ func newSvcEnv(t *testing.T) svcEnv {
 	e.h.srv.cfg.SessionRevocations = e.rev
 	e.ids = &recordingIdentity{Provider: e.h.srv.cfg.Identity}
 	e.h.srv.cfg.Identity = e.ids
+	e.h.srv.router = e.h.srv.routes() // POST /sessions/revoke is mounted only with a revocation store
 	for _, sub := range []string{svcSponsor, svcSponsor2} {
 		e.bind(t, sub, "https://idp.example", "", "")
 	}
@@ -328,6 +329,9 @@ func TestServiceIdentity_AllowListRouteWalk(t *testing.T) {
 			if scoped {
 				t.Errorf("%s is on the allow-list and answered service_scope", key)
 			}
+			if key == "POST /api/v1/base-images" && (w.Code != http.StatusForbidden || respReason(w) != "service_image_prefix") {
+				t.Errorf("%s with no prefix answered %d %s, want 403 service_image_prefix", key, w.Code, strings.TrimSpace(w.Body.String()))
+			}
 		} else if !scoped {
 			t.Errorf("%s is off the allow-list and answered %d %s, want 403 service_scope", key, w.Code, strings.TrimSpace(w.Body.String()))
 		}
@@ -339,13 +343,14 @@ func TestServiceIdentity_AllowListRouteWalk(t *testing.T) {
 	wantAllowed := []string{
 		"DELETE /api/v1/model-providers/{id}/credential", "GET /api/v1/audit", "GET /api/v1/me", "GET /api/v1/presets",
 		"GET /api/v1/presets/{name}", "GET /api/v1/runs", "GET /api/v1/runs/{id}",
-		"GET /api/v1/runs/{id}/events", "GET /api/v1/runs/{id}/output", "GET /api/v1/setup/status", "GET /api/v1/workspaces",
+		"GET /api/v1/runs/{id}/events", "GET /api/v1/runs/{id}/output", "GET /api/v1/runs/{id}/output/stream", "GET /api/v1/setup/status", "GET /api/v1/workspaces",
 		"PATCH /api/v1/runs/{id}", "POST /api/v1/runs", "POST /api/v1/runs/preflight", "POST /api/v1/runs/{id}/kill",
 		"PUT /api/v1/model-providers/{id}/credential",
 	}
 	wantAllowed = append(wantAllowed, "DELETE /api/v1/workloads/{name}", "GET /api/v1/workloads", "GET /api/v1/workloads/{name}",
 		"POST /api/v1/workloads/{name}/restart", "POST /api/v1/workloads/{name}/preview", "PUT /api/v1/workloads/{name}", "POST /api/v1/templates/import",
-		"PUT /api/v1/workloads/{name}/policy-pin", "DELETE /api/v1/workloads/{name}/policy-pin")
+		"PUT /api/v1/workloads/{name}/policy-pin", "DELETE /api/v1/workloads/{name}/policy-pin",
+		"POST /api/v1/run-inputs", "DELETE /api/v1/run-inputs/{id}", "POST /api/v1/base-images")
 	slices.Sort(wantAllowed)
 	if got := slices.Sorted(maps.Keys(serviceAllowed)); !slices.Equal(got, wantAllowed) {
 		t.Errorf("the service allow-list = %v, want exactly %v", got, wantAllowed)

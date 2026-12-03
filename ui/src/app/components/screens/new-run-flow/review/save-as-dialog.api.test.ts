@@ -35,4 +35,13 @@ describe("saveTemplate", () => {
     vi.stubGlobal("fetch", reply(502, "<html>"));
     await expect(saveTemplate(request)).rejects.toMatchObject({ status: 502, message: "Conflict", reason: "", diagnostics: [] });
   });
+
+  it("sends the assistant session header only when it is given", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ id: "t1" }), { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await saveTemplate(request, undefined, { "X-Wardyn-Assistant-Session": "s-1" });
+    await saveTemplate(request);
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get("X-Wardyn-Assistant-Session")).toBe("s-1");
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).has("X-Wardyn-Assistant-Session")).toBe(false);
+  });
 });

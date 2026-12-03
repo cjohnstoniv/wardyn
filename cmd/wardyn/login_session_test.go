@@ -515,7 +515,7 @@ func TestLoginLoopbackSignsInAndWhoamiPrintsNoSecret(t *testing.T) {
 	}
 	id, si := f.onlySignIn(t)
 	host := strings.TrimPrefix(f.srv.URL, "http://")
-	want := fmt.Sprintf("Opening %s/cli/sign-in?id=%s in your browser.\nCheck that the page shows this code: KQ7M-2XJD\nSigned in to %s as %s on %s\n",
+	want := fmt.Sprintf("Opening %s/cli/sign-in?id=%s in your browser.\nYour code: KQ7M-2XJD. Check that the page shows it, or type it there if the page asks for it.\nSigned in to %s as %s on %s\n",
 		f.srv.URL, id, host, fakeEmail, machineName())
 	if out != want {
 		t.Errorf("login printed\n%q\nwant\n%q", out, want)
@@ -999,7 +999,9 @@ func TestLoginVersionNotice(t *testing.T) {
 		{"0.10.0", "0.10.0+abc1234", ""},
 		{"0.10.0", "0.10.2", fmt.Sprintf(copyNoticeServerNewer, "0.10.0", "https://o", "0.10.2")},
 		{"0.10.2", "0.9.6", fmt.Sprintf(copyNoticeServerOlder, "0.10.2", "https://o", "0.9.6")},
-		{"0.10.0", "dev", fmt.Sprintf(copyNoticeServerNewer, "0.10.0", "https://o", "dev")},
+		{"0.10.0", "dev", ""},
+		{"0.10.0", "0.10.1-rc.2", ""},
+		{"0.10.0-rc.3", "0.10.0", ""},
 	} {
 		if got := noticeLine(tc.cli, "https://o", tc.server); got != tc.want {
 			t.Errorf("noticeLine(%q, %q) = %q, want %q", tc.cli, tc.server, got, tc.want)

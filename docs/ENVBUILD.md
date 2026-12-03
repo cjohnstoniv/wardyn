@@ -10,13 +10,13 @@ The server must be started with an image builder wired (`-tags docker` +
 
 ```sh
 wardyn run --agent claude-code --task "…" \
-  --devcontainer-repo https://github.com/org/env-repo --devcontainer-ref main
+  --devcontainer-repo https://github.com/org/env-repo
 ```
 
 The equivalent API body (POST `/api/v1/runs`):
 
 ```json
-{"agent":"claude-code","devcontainer_repo":"https://github.com/org/env-repo","devcontainer_ref":"main"}
+{"agent":"claude-code","devcontainer_repo":"https://github.com/org/env-repo"}
 ```
 
 - **Unlike `--repo`, `--devcontainer-repo` takes a full clone URL verbatim — it does NOT expand a bare `<org>/<repo>` slug.**
@@ -63,9 +63,25 @@ no envbuilder stage at all.
   - (confinement bypass; finalizeImage's fetch-fresh pull has no re-validation step to catch the swap).
 - No serialization is needed — each build's destination is unambiguous by construction — so this preserves full build concurrency.
 
+## Reusing a per-run build
+
+A run that names an image (`--image`) has no workspace to keep its image on. It reuses the image an earlier run of the same creator built from the same inputs:
+
+| Build | Keyed to | Reused when |
+|---|---|---|
+| Image wrap | the base image's ID (inspected every run), the wrap recipe and every file in the runner-tools directory | the same creator wraps a base with the same ID again |
+
+- The image is tagged `wardyn-byoi/reuse:<key>` and labelled with its key. Wardyn reuses it only while the server that built it keeps running. After a restart the first run for each base wraps again, and an image found under a reuse tag that this server did not build is built over, not used.
+- Reuse is per creator, the run's `created_by`. Runs started with the admin token share one creator, and so do the runs of one service identity; another creator's run builds its own copy.
+- A wrap still inspects its base and refuses an ONBUILD trigger on every run. When image admission is on, it still checks the base when the run is created.
+- A devcontainer repository build (`--devcontainer-repo`) is not reused: it builds on every run, under the run's own tag.
+- Wardyn removes a reuse image once it is more than a week old and no run has been started on it for a week. It checks when the server starts and every six hours, and each pass that removes one writes an `image.reuse.reclaim` audit row ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
+- It keeps the image while a run started on it has not ended or keeps its sandbox, while a workspace names it, and while a run launch is about to use it. Docker refuses to remove an image a container still uses.
+- It removes only images that runs in this server's database recorded. An image another Wardyn server on the same Docker host built is left, and so is one whose run failed before recording it; remove those with `docker image rm`. A run whose tag is gone builds again.
+
 ## The build record
 
-Each workspace image build records what it built from and the image it produced. Per-run builds (`--image`, `--devcontainer-repo`) write only the `run.build` audit row.
+Each workspace image build records what it built from and the image it produced. Per-run builds (`--image`, `--devcontainer-repo`) write only the `run.build` audit row. A run started with `--image` reuses its build as [Reusing a per-run build](#reusing-a-per-run-build) says.
 
 - A record is current only while the workspace row still names the same image and cache key, and the image's local ID still matches (`imageBuildView`).
 - A pre-0.9 image, or one whose tag moved, reads as unrecorded. Nothing is back-filled.
@@ -189,7 +205,7 @@ A generated recipe is deterministic, not a lock: the base tag, the `:1` feature 
 | Variable | Meaning |
 |---|---|
 | ENVBUILDER_GIT_URL | repository URL to clone (git path only; omitted for the local-context path, which builds from a bind-mounted folder) |
-| ENVBUILDER_GIT_REF | branch/tag/SHA to check out (optional, default: main) |
+| ENVBUILDER_GIT_REF | not supported by the pinned builder; a build that names a ref is refused |
 | ENVBUILDER_DEVCONTAINER_PATH | path to devcontainer.json inside the repo (optional, default: .devcontainer/devcontainer.json) |
 | ENVBUILDER_WORKSPACE_FOLDER | build-context folder (local-context path: the bind-mounted generated files) |
 | ENVBUILDER_CACHE_REPO | OCI registry ref to push the built image to (required; delivery is via this push) |

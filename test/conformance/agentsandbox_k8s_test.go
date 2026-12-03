@@ -5,7 +5,7 @@
 
 package conformance_test
 
-// agentsandbox_k8s_test.go holds the experimental agent-sandbox backend's own cases. They run only under
+// agentsandbox_k8s_test.go holds the agent-sandbox backend's own cases. They run only under
 // WARDYN_TEST_K8S=1 and WARDYN_TEST_K8S_AGENT_SANDBOX=1 (ci.yml's conformance-k8s-agent-sandbox job), on a
 // cluster with agent-sandbox installed and the chart's two admission policies applied. The same switch
 // makes every k8s suite in this package build its substrate with the backend (k8sSuiteConfig), so
@@ -84,10 +84,15 @@ var asSandboxes = schema.GroupVersionResource{Group: "agents.x-k8s.io", Version:
 // agentSandboxOn is WARDYN_TEST_K8S_AGENT_SANDBOX=1.
 func agentSandboxOn() bool { return os.Getenv("WARDYN_TEST_K8S_AGENT_SANDBOX") == "1" }
 
-// k8sSuiteConfig is cfg with the suite-wide backend switch applied; every k8s.New in this package goes
-// through it, so the switch changes the driver and nothing else.
+// k8sSuiteConfig is cfg with the suite-wide switches applied; every k8s.New in this package goes
+// through it, so the two switches change the driver and nothing else: WARDYN_TEST_K8S_AGENT_SANDBOX=1 turns
+// the backend on, and WARDYN_TEST_REQUIRE_CLASS (CC2 or CC3) with WARDYN_TEST_K8S_RUNTIMECLASS pins that one
+// class to its RuntimeClass, unless the caller already set its own ConfinementRuntimes.
 func k8sSuiteConfig(cfg k8s.Config) k8s.Config {
 	cfg.AgentSandbox = agentSandboxOn()
+	if cfg.ConfinementRuntimes == nil {
+		cfg.ConfinementRuntimes = suiteRuntimes()
+	}
 	return cfg
 }
 
@@ -213,6 +218,7 @@ func (e *asEnv) startRun(ctx context.Context, t *testing.T, r runner.Runner, run
 	}
 	sb, err := r.CreateSandbox(ctx, spec)
 	if err == nil {
+		checkClass(t, e.cs, e.ns, suiteRuntimes(), spec, sb)
 		t.Cleanup(func() {
 			stopCtx, stop := context.WithTimeout(context.Background(), conformance.ASKillBound)
 			defer stop()

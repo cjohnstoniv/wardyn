@@ -247,6 +247,14 @@ func (s *Server) tailFor(runID uuid.UUID) *execOutputTail {
 	return s.execOutputs.m[runID]
 }
 
+// tailForRead is tailFor for a read of its bytes: the memory TTL is applied first, as readExecOutput applies it.
+func (s *Server) tailForRead(runID uuid.UUID) *execOutputTail {
+	s.execOutputs.mu.Lock()
+	defer s.execOutputs.mu.Unlock()
+	s.pruneExecOutputsLocked()
+	return s.execOutputs.m[runID]
+}
+
 func (s *Server) outputDrainWait() time.Duration {
 	if s.runOutputDrainWaitOverride > 0 {
 		return s.runOutputDrainWaitOverride
@@ -269,13 +277,17 @@ func (s *Server) FinishRunOutput(ctx context.Context, runID uuid.UUID) {
 }
 
 // finishRunOutputDetached runs the contract on a tracked goroutine, so the
-// caller (the kill) never waits for the drain barrier or the write.
-func (s *Server) finishRunOutputDetached(ctx context.Context, runID uuid.UUID) {
+// caller (the kill) never waits for the drain barrier or the write. seenRef is
+// the sandbox ref the kill saw: the kill clears the stored ref while this runs,
+// and the contract decides from the run as the kill found it, so a killed run's
+// capture-gap row never depends on which of the two lands first.
+func (s *Server) finishRunOutputDetached(ctx context.Context, runID uuid.UUID, seenRef string) {
 	ctx = context.WithoutCancel(ctx)
 	s.goBackground(func() {
 		ctx, cancel := context.WithTimeout(ctx, killCascadeTimeout)
 		defer cancel()
-		s.FinishRunOutput(ctx, runID)
+		s.prepareRunOutputSeen(ctx, runID, false, seenRef)
+		s.finishRunOutput(ctx, runID)
 	})
 }
 
@@ -289,6 +301,13 @@ func (s *Server) finishRunOutputDetached(ctx context.Context, runID uuid.UUID) {
 // interactive run then keeps a snapshot of its pane (run_output_snapshot.go). Any
 // other interactive run keeps nothing here.
 func (s *Server) prepareRunOutput(ctx context.Context, runID uuid.UUID, graceful bool) {
+	s.prepareRunOutputSeen(ctx, runID, graceful, "")
+}
+
+// prepareRunOutputSeen is prepareRunOutput for a caller that saw the run's sandbox ref before clearing it (the
+// kill): an empty stored ref is read as seenRef, so the outcome does not depend on whether the clear landed
+// before this read.
+func (s *Server) prepareRunOutputSeen(ctx context.Context, runID uuid.UUID, graceful bool, seenRef string) {
 	st := s.runOutputStore()
 	if st == nil || s.cfg.ExecOutputTailOff || s.cfg.Store == nil {
 		return
@@ -300,6 +319,9 @@ func (s *Server) prepareRunOutput(ctx context.Context, runID uuid.UUID, graceful
 	run, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil {
 		return
+	}
+	if run.SandboxRef == "" {
+		run.SandboxRef = seenRef
 	}
 	switch {
 	case run.Interactive:
@@ -318,31 +340,45 @@ func (s *Server) prepareRunOutput(ctx context.Context, runID uuid.UUID, graceful
 
 // writeGapRow resolves runID's pending row (or writes the row) as a capture
 // gap with no bytes, never over a final row, and audits it. Chunks a gone
-// replica left are written into the row instead. A failed read of them writes
-// no gap, which would delete them unread: the chunks stay, with a pending row
-// (made here when there was none) that the stale-pending sweep tries again.
+// replica left are written into the row instead, in the same store
+// transaction (store.RunOutputStore.SaveGapRunOutput). A failed write keeps a
+// pending row (made here when there was none) and the chunks, for the
+// stale-pending sweep to try again.
 func (s *Server) writeGapRow(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason string) {
-	switch s.saveRowFromChunks(ctx, runID, reason) {
-	case chunksDone:
-		return
-	case chunksFailed:
-		switch err := st.InsertPendingRunOutput(ctx, runID); {
-		case errors.Is(err, store.ErrRunOutputErased):
-			s.fenceRunOutput(runID)
-		case err != nil:
-			slog.WarnContext(ctx, "wardynd: could not keep a run's output pending after a failed read of its live chunks",
-				slog.String("run_id", runID.String()), slog.Any("err", err))
-		}
-		return
+	s.writeSourceGapRow(ctx, st, runID, reason, "stdout")
+}
+
+// writeSourceGapRow is writeGapRow for a gap that source left: a recovery from the recording settles as a
+// recording gap, so a read answers it as the run's other recording gaps are answered.
+func (s *Server) writeSourceGapRow(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason, source string) {
+	s.writeGapRowFor(ctx, st, runID, reason, source, false)
+}
+
+// writeGapRowFor is writeSourceGapRow for a tail's own finaliser: own says the seal reported the tail's own recovered
+// chunks covered, so they may become the row.
+func (s *Server) writeGapRowFor(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason, source string, own bool) {
+	mine := "" // a recovery's chunks become a row only through its own covered seal
+	if own {
+		mine = s.replicaName() // this tail's covered seal vouches for its own chunks, never another recovery's
 	}
-	wrote, err := st.SaveGapRunOutput(ctx, runID)
+	res, err := st.SaveGapRunOutput(ctx, runID, source, mine, s.liveMaskScope(false), s.cfg.RunOutputTailBytes)
 	switch {
 	case errors.Is(err, store.ErrRunOutputErased):
 		s.fenceRunOutput(runID)
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: could not write a run's capture-gap row",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
-	case wrote:
+		// Any chunks stay: a pending row (made here when there was none) has the sweep try again.
+		switch err := st.InsertPendingRunOutput(ctx, runID); {
+		case errors.Is(err, store.ErrRunOutputErased):
+			s.fenceRunOutput(runID)
+		case err != nil:
+			slog.WarnContext(ctx, "wardynd: could not keep a run's output pending after a failed gap write",
+				slog.String("run_id", runID.String()), slog.Any("err", err))
+		}
+	case res == store.GapRowFromChunks:
+		s.auditOutputFinalize(ctx, runID, map[string]any{"capture_gap": true, "incomplete": true, "reason": reason, "from_chunks": true})
+	case res == store.GapRowEmpty:
 		s.auditOutputFinalize(ctx, runID, map[string]any{"capture_gap": true, "reason": reason})
 	}
 }
@@ -393,8 +429,9 @@ func (s *Server) finishRunOutput(ctx context.Context, runID uuid.UUID) {
 	}
 	if gap != "" {
 		s.releaseRunOutput(runID, e)
+		own := e.mirrored() && !uncovered // the seal's verdict on this tail's own chunks
 		if st != nil {
-			s.writeGapRow(ctx, st, runID, gap)
+			s.writeGapRowFor(ctx, st, runID, gap, "stdout", own)
 		}
 		return
 	}
@@ -417,6 +454,14 @@ func (s *Server) finishRunOutput(ctx context.Context, runID uuid.UUID) {
 		RunID: runID, Output: out, Truncated: truncated, Incomplete: incomplete,
 		Source: "stdout", MaskScope: s.liveMaskScope(uncovered),
 	}
+	// The ring only drops its front, so out is the consecutive suffix [total-len(out), total) of this capture.
+	// The store keeps the pair only while e.gen is still the run's current generation.
+	if e.gen > 0 {
+		e.mw.mu.Lock()
+		total := e.ring.total
+		e.mw.mu.Unlock()
+		row.CaptureGen, row.TotalBytes = &e.gen, &total
+	}
 	s.persistFinalOutput(ctx, e, st, row, reasons)
 }
 
@@ -425,6 +470,7 @@ type persistOutcome int
 const (
 	persistFailed persistOutcome = iota
 	persistDone
+	persistKept // the run's row was already final, so this write stored nothing and reports nothing
 	persistStop // erased or fenced: nothing more to write, ever
 )
 
@@ -442,7 +488,7 @@ func (s *Server) persistFinalOutput(ctx context.Context, e *execOutputTail, st s
 				s.auditOutputFinalize(ctx, row.RunID, reasons)
 			}
 			return
-		case persistStop:
+		case persistKept, persistStop:
 			return
 		}
 		if attempt < runOutputSyncAttempts {
@@ -490,18 +536,25 @@ func (s *Server) tryPersistOutput(ctx context.Context, e *execOutputTail, st sto
 	}
 	wrote := row.Incomplete
 	e.fmu.Unlock()
-	err := st.SaveFinalRunOutput(ctx, *row)
+	wctx, rep := store.WithReplacedIncomplete(ctx)
+	stored, err := st.SaveFinalRunOutput(wctx, *row)
 	switch {
 	case err == nil:
 		e.fmu.Lock()
-		e.committed = true
-		lateSince := e.late && !wrote
+		e.committed, e.revision = true, rep.CapturedAt
+		lateSince := stored && e.late && !wrote
 		e.fmu.Unlock()
 		s.releaseRunOutput(row.RunID, e)
+		if as := s.repairAudits(); rep.Replaced && as != nil {
+			s.deliverRepairAudit(ctx, as, rep.Owed) // owed since the commit: a sweep sends what this does not
+		}
 		if lateSince {
 			// Owed whatever becomes of ctx, which may be a request's that is ending: the daemon's retries settle it.
-			id := row.RunID
-			s.goBackground(func() { s.markLateIncompleteOwed(id) })
+			id, rev := row.RunID, rep.CapturedAt
+			s.goBackground(func() { s.markLateIncompleteOwed(id, rev) })
+		}
+		if !stored {
+			return persistKept
 		}
 		return persistDone
 	case errors.Is(err, store.ErrRunOutputErased):
@@ -578,7 +631,7 @@ func (s *Server) EraseRunOutputs(ctx context.Context, runIDs []uuid.UUID) error 
 // never blocks on Postgres.
 func (s *Server) lateRunOutput(runID uuid.UUID, e *execOutputTail) {
 	e.fmu.Lock()
-	committed, fenced := e.committed, e.fenced
+	committed, fenced, rev := e.committed, e.fenced, e.revision
 	if !committed && !fenced {
 		e.late = true
 	}
@@ -586,7 +639,7 @@ func (s *Server) lateRunOutput(runID uuid.UUID, e *execOutputTail) {
 	if !committed || fenced {
 		return
 	}
-	s.goBackground(func() { s.markLateIncompleteOwed(runID) })
+	s.goBackground(func() { s.markLateIncompleteOwed(runID, rev) })
 }
 
 // lateMarkAttemptWait bounds one try of the incomplete mark a committed row owes.
@@ -596,12 +649,13 @@ const lateMarkAttemptWait = 10 * time.Second
 // commit. Each try runs on the daemon's context, bounded by lateMarkAttemptWait, with the final write's
 // backoff (outputRetryBase doubling to runOutputRetryMax) between tries, until the mark lands or the output is erased: one failed write must not leave a
 // capture that lost bytes labelled complete, and nothing else re-reads a committed row for this. Only the
-// daemon's shutdown ends it early. Run it on a tracked goroutine.
-func (s *Server) markLateIncompleteOwed(runID uuid.UUID) {
+// daemon's shutdown ends it early. rev is the committed row's captured_at: only that row takes the mark. Run it on a
+// tracked goroutine.
+func (s *Server) markLateIncompleteOwed(runID uuid.UUID, rev time.Time) {
 	base := s.cfg.BaseCtx
 	for backoff := s.outputRetryBase(); ; backoff = min(backoff*2, runOutputRetryMax) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(base), lateMarkAttemptWait)
-		settled := s.markLateIncomplete(ctx, runID)
+		settled := s.markLateIncomplete(ctx, runID, rev)
 		cancel()
 		if settled {
 			return
@@ -614,15 +668,16 @@ func (s *Server) markLateIncompleteOwed(runID uuid.UUID) {
 	}
 }
 
-// markLateIncomplete flips the committed row to incomplete and audits it. It reports whether the mark is
-// settled: written, nothing committed to mark, no store, or the output erased (the tail is fenced). false
-// is a failed write, which markLateIncompleteOwed tries again.
-func (s *Server) markLateIncomplete(ctx context.Context, runID uuid.UUID) bool {
+// markLateIncomplete flips the committed row written at rev to incomplete and audits it. It reports whether the
+// mark is settled: written, no row of that revision to mark (a later capture replaced it, and its own bytes are
+// whole), no store, or the output erased (the tail is fenced). false is a failed write, which
+// markLateIncompleteOwed tries again.
+func (s *Server) markLateIncomplete(ctx context.Context, runID uuid.UUID, rev time.Time) bool {
 	st := s.runOutputStore()
 	if st == nil {
 		return true
 	}
-	marked, err := st.MarkRunOutputIncomplete(ctx, runID)
+	marked, err := st.MarkRunOutputIncomplete(ctx, runID, rev)
 	switch {
 	case errors.Is(err, store.ErrRunOutputErased):
 		s.fenceRunOutput(runID)
@@ -632,16 +687,23 @@ func (s *Server) markLateIncomplete(ctx context.Context, runID uuid.UUID) bool {
 		return false
 	case marked:
 		s.auditOutputFinalize(ctx, runID, map[string]any{"incomplete": true, "late_write": true})
+	default:
+		slog.DebugContext(ctx, "wardynd: a late incomplete mark found its capture's row replaced, dropped",
+			slog.String("run_id", runID.String()))
 	}
 	return true
 }
 
-// auditOutputFinalize records a capture that was not clean: its flags, never
-// its content.
+// auditOutputFinalize records a capture that was not clean, or a complete one that replaced an incomplete
+// row (outcome success): its flags, never its content.
 func (s *Server) auditOutputFinalize(ctx context.Context, runID uuid.UUID, data map[string]any) {
 	data = withFinalizeStep(data)
+	outcome := "failure"
+	if data["replaced_incomplete"] == true {
+		outcome = "success" // a repair: the stored row is now the complete one
+	}
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.output.finalize",
-		runID.String(), "failure", mustJSON(data)))
+		runID.String(), outcome, mustJSON(data)))
 }
 
 // finalizeSteps is the capture step and plain reason behind each flag of a run.output.finalize row,
@@ -652,6 +714,7 @@ var finalizeSteps = []struct{ flag, step, reason string }{
 	{"capture_gap", "capture", "no output could be captured for the run"},
 	{"drain", "drain", "a driver's output copy did not end inside the drain barrier"},
 	{"dropped", "buffer", "part of the output was dropped before it was stored"},
+	{"replaced_incomplete", "replace", "a complete capture replaced the incomplete row an earlier finaliser of the run wrote"},
 }
 
 // withFinalizeStep adds the failing step and its reason beside the flags (additive; a copy).
@@ -677,6 +740,8 @@ func withFinalizeStep(data map[string]any) map[string]any {
 // claim went stale to capture-gap rows (when persistence is on, the only time
 // pending rows are written). A tail this process still holds is the
 // finisher's own, and is left alone.
+// Every pass, persistence on or off, sends the audit events replacements of
+// incomplete rows still owe (settleRepairAudits).
 func (s *Server) SweepRunOutputs(ctx context.Context) error {
 	st, _ := s.cfg.Store.(store.RunOutputStore)
 	if st == nil {
@@ -696,8 +761,15 @@ func (s *Server) SweepRunOutputs(ctx context.Context) error {
 		if err := s.deleteEndedRunOutputChunks(ctx, retention); err != nil && firstErr == nil {
 			firstErr = err
 		}
+		if err := s.sweepAssistantSessions(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	if err := s.sweepAgentCasts(ctx); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	// Owed before a restart that turned persistence off, an event is still owed.
+	if err := s.settleRepairAudits(ctx); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	if s.cfg.RunOutputPersistOff {

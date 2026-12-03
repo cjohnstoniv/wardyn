@@ -36,8 +36,17 @@ const (
 	// PurposeProviderSignIn names a read for a custom endpoint provider's own sign-in: its client secret at the
 	// callback, and a person's stored sign-in to redeem or revoke it.
 	PurposeProviderSignIn Purpose = "provider-signin"
-	PurposeBranchList     Purpose = "branch-list"
-	PurposeStatus         Purpose = "status"
+	// PurposeServiceGrant names the mint's read of a provider service grant's client secret record.
+	PurposeServiceGrant Purpose = "service-grant"
+	PurposeBranchList   Purpose = "branch-list"
+	// PurposeBuildFiles names the read of the person's own Azure DevOps credential for a repository draft's root files.
+	PurposeBuildFiles Purpose = "build-files"
+	PurposeStatus     Purpose = "status"
+	// PurposeEgressListRefresh names the read of a list source's Azure DevOps credential version for a fetch: the
+	// refresh, a source write's fetch and a held approval's fetch.
+	PurposeEgressListRefresh Purpose = "egress-list-refresh"
+	// PurposeEgressListMask names the mask reconcile's read of a version this process has not masked yet.
+	PurposeEgressListMask Purpose = "egress-list-mask"
 
 	// PurposeRunnerResident names a dispatch read of a runner_resident value,
 	// handed to the run's runner. Its site records the secret.read itself
@@ -62,10 +71,10 @@ type Row struct {
 // auditTextMax bounds each row-sourced field of an audit event.
 const auditTextMax = 512
 
-// auditText makes text a database writer controls safe for an audit sink:
+// AuditText makes text a database writer controls safe for an audit sink:
 // every non-printing rune (control, format, line separator) becomes '?', and
 // the result is cut to auditTextMax bytes.
-func auditText(s string) string {
+func AuditText(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsPrint(r) {
 			return r
@@ -80,17 +89,17 @@ func auditText(s string) string {
 
 // AuditData is the row as a secret.read records it: store, and once the store
 // found the row, row_owner and (when the row has one) ref. The owner and ref
-// are the row's own text, so they are passed through auditText.
+// are the row's own text, so they are passed through AuditText.
 func (r Row) AuditData() map[string]string {
 	d := map[string]string{}
 	if r.Store != "" {
 		d["store"] = r.Store
 	}
 	if r.Found {
-		d["row_owner"] = auditText(r.Owner)
+		d["row_owner"] = AuditText(r.Owner)
 	}
 	if r.Ref != "" {
-		d["ref"] = auditText(r.Ref)
+		d["ref"] = AuditText(r.Ref)
 	}
 	return d
 }
@@ -117,8 +126,10 @@ func WithPurpose(ctx context.Context, p Purpose) context.Context {
 
 // SiteAudited marks ctx for a call site that records its own, richer
 // secret.read (the injection sinks, with grant_id and jti): Audited stays
-// silent for every Get under it, so each read is recorded once. The returned
-// Row is filled by those Gets, so the site's event can name the store and ref.
+// silent for every Get under it, so each read is recorded once by the site.
+// The list-credential mask pass is the one site that records less: it reads
+// under this mark and records the first read of a run of failed reads and the
+// next usable one, not the failures between. The returned Row is filled by those Gets, so the site's event can name the store and ref.
 func SiteAudited(ctx context.Context) (context.Context, *Row) {
 	r := &Row{}
 	return context.WithValue(ctx, markKey{}, mark{site: true, row: r}), r
@@ -219,6 +230,9 @@ func (a *audited) Revision(ctx context.Context, name string) (string, error) {
 	}
 	return r.Revision(ctx, name)
 }
+
+// RevisionRowOwner forwards the wrapped store's RevisionRow owner, or answers ok=false when it keeps none.
+func (a *audited) RevisionRowOwner() (string, bool) { return RevisionRowOf(a.inner) }
 
 // Generation and AdvanceGeneration forward the wrapped store's erase generation
 // (Generational), or answer ErrNoGeneration. Not audited: neither reads a value.
@@ -368,11 +382,11 @@ func RecordRead(ctx context.Context, rec audit.Recorder, p Purpose, owner string
 		outcome = "failure"
 	}
 	data := row.AuditData()
-	data["purpose"], data["owner"] = string(p), auditText(owner)
+	data["purpose"], data["owner"] = string(p), AuditText(owner)
 	raw, _ := json.Marshal(data)
 	ev := types.AuditEvent{
 		ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: "wardynd",
-		Action: "secret.read", Target: auditText(row.Name), Outcome: outcome, Data: raw,
+		Action: "secret.read", Target: AuditText(row.Name), Outcome: outcome, Data: raw,
 	}
 	if rerr := rec.Record(ctx, ev); rerr != nil {
 		audit.LogWriteFailure(ctx, ev, rerr)

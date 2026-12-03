@@ -99,7 +99,8 @@ func (s *Server) setupModelProviderState(ctx context.Context, sc types.SiteConfi
 		checks = append(checks, providerAccessCheck(p, a, len(defaultFor[a.Provider]) > 0))
 	}
 	checks = append(checks, s.awsSigV4FallbackChecks(sc, mp)...)
-	return mp, access, append(checks, s.awsSigV4RefusedRunnerChecks(ctx, sc, mp)...)
+	checks = append(checks, s.awsSigV4RefusedRunnerChecks(ctx, sc, mp)...)
+	return mp, access, append(checks, s.scrubRefusedRunnerChecks(ctx)...)
 }
 
 // awsSigV4FallbackChecks warn, with WARDYN_AWS_SIGV4_AT_PROXY on, of each AWS sign-in provider in mp
@@ -135,8 +136,45 @@ func (s *Server) awsSigV4RefusedRunnerChecks(ctx context.Context, sc types.SiteC
 		_, why := s.awsSigV4Lane(providerBedrockHosts(p))
 		return why.Code == ""
 	})
+	if !resigned {
+		return nil
+	}
+	var checks []SetupCheck
+	for _, r := range s.connectedRunnersWithout(ctx, runnerwire.ProxySettingAWSSigV4) {
+		name := cmp.Or(r.Name, r.ID.String())
+		checks = append(checks, SetupCheck{ID: "aws_sigv4_refused:" + r.ID.String(), Label: "AWS signing at the proxy: " + name, Status: "warn",
+			Detail: "Runs on " + name + " are REFUSED while WARDYN_AWS_SIGV4_AT_PROXY is on: its wardyn-runnerd is too old to sign AWS requests at its proxy.",
+			Fix:    "Upgrade wardyn-runnerd on that computer to 0.10 or later."})
+	}
+	return checks
+}
+
+// scrubRefusedRunnerChecks warn, with WARDYN_PROXY_RESPONSE_SCRUB on, of each claimed runner connected to this
+// replica whose caps do not name scrub_responses: the remote substrate refuses there every run whose proxy holds a
+// credential the organisation knows of, which is most runs, since a model credential counts, and starts the rest
+// without the scrub (scrubResponsesFor). One row per runner, advisory and operator-only, as
+// awsSigV4RefusedRunnerChecks.
+func (s *Server) scrubRefusedRunnerChecks(ctx context.Context) []SetupCheck {
+	if !s.cfg.ScrubProxyResponses {
+		return nil
+	}
+	var checks []SetupCheck
+	for _, r := range s.connectedRunnersWithout(ctx, runnerwire.ProxySettingScrubResponses) {
+		name := cmp.Or(r.Name, r.ID.String())
+		checks = append(checks, SetupCheck{ID: "scrub_refused:" + r.ID.String(), Label: "Response scrub: " + name, Status: "warn",
+			Detail: "Runs with a credential the organisation adds, which is most runs since a model credential counts, are REFUSED on " + name +
+				" while WARDYN_PROXY_RESPONSE_SCRUB is on: its wardyn-runnerd is too old to scrub responses at its proxy. Other runs start there unscrubbed.",
+			Fix: "Upgrade wardyn-runnerd on that computer to 0.10 or later. Setting WARDYN_PROXY_RESPONSE_SCRUB=false helps only new runs and" +
+				" revives of runs stored without the scrub; a run already stored with it is still refused there until the upgrade."})
+	}
+	return checks
+}
+
+// connectedRunnersWithout is each claimed runner connected to this replica whose caps do not name the run proxy
+// setting. A runner not connected here is left out, and so is every runner when the store cannot be read.
+func (s *Server) connectedRunnersWithout(ctx context.Context, setting string) []types.Runner {
 	rs, ok := s.cfg.Store.(store.RunnerStore)
-	if !resigned || !ok {
+	if !ok {
 		return nil
 	}
 	runners, err := rs.ListRunners(ctx)
@@ -144,21 +182,18 @@ func (s *Server) awsSigV4RefusedRunnerChecks(ctx context.Context, sc types.SiteC
 		slog.WarnContext(ctx, "wardynd: setup status: list runners", slog.Any("err", err))
 		return nil
 	}
-	var checks []SetupCheck
+	var out []types.Runner
 	for _, r := range runners {
 		if r.State != types.RunnerClaimed {
 			continue
 		}
 		caps, connected := s.runnerLastCaps(r.ID)
-		if !connected || slices.Contains(caps.ProxySettings, runnerwire.ProxySettingAWSSigV4) {
+		if !connected || slices.Contains(caps.ProxySettings, setting) {
 			continue
 		}
-		name := cmp.Or(r.Name, r.ID.String())
-		checks = append(checks, SetupCheck{ID: "aws_sigv4_refused:" + r.ID.String(), Label: "AWS signing at the proxy: " + name, Status: "warn",
-			Detail: "Runs on " + name + " are REFUSED while WARDYN_AWS_SIGV4_AT_PROXY is on: its wardyn-runnerd is too old to sign AWS requests at its proxy.",
-			Fix:    "Upgrade wardyn-runnerd on that computer to 0.10 or later."})
+		out = append(out, r)
 	}
-	return checks
+	return out
 }
 
 // The checklist copy for the per-provider rows.
@@ -302,7 +337,9 @@ func (s *Server) providerAccessFor(ctx context.Context, p types.ModelProvider, o
 	case types.ModelProviderAzureFoundry:
 		s.gradeProviderAzureFoundry(ctx, &row, p, owner)
 	case types.ModelProviderCustomEndpoint:
-		if p.OIDC != nil {
+		if serviceGrantAppliesTo(p, owner) && serviceGrantListed(p.OIDC.ServiceGrant, owner) {
+			s.gradeProviderServiceGrant(ctx, &row, p)
+		} else if p.OIDC != nil {
 			s.gradeProviderEndpointOIDC(ctx, &row, p, owner)
 		} else {
 			s.gradeProviderKey(ctx, &row, p, owner)

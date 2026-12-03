@@ -164,7 +164,7 @@ export interface ToolRule {
 // sets, one per layer: every set that names a host must allow a request on it, by first match inside
 // that set. Empty methods or paths match all. "hold" waits for a person to decide the request's host,
 // method and path (a host_call approval).
-export type HostRuleEffect = "allow" | "deny" | "hold";
+export type HostRuleEffect = "allow" | "deny" | "hold" | "approve_each";
 
 export interface HostRule {
   host: string;
@@ -269,6 +269,8 @@ export interface PushRulesSpec {
   max_file_size_mib?: number;
   // Refuses every push to every remote: content, ref updates and deletes. false/absent = off.
   deny_all?: boolean;
+  // "hold": an unattended run's review push waits for an approver; "refuse" (or absent) refuses it. A ceiling's "refuse" forbids "hold".
+  hold_unattended?: "" | "hold" | "refuse";
 }
 
 // pushRulesIsSet is gone with the New Run rail that was its only caller (it
@@ -357,11 +359,14 @@ export interface RunPolicySpec {
   // RunPolicySpec.Desktop, #2967). Omitted, or an omitted direction, is the default:
   // paste in and upload allowed, copy out and download blocked.
   desktop?: DesktopControls;
+  outage?: OutageControls;
   // How much of a run is recorded (mirrors Go's RunPolicySpec.Recording). Absent chooses nothing:
   // the organisation's level applies. A ceiling's level is a minimum. Keystrokes are never recorded.
   recording?: RecordingLevel;
   // The run's rule for content leaving it (mirrors Go's RunPolicySpec.DataOut). Absent is allowed.
   data_out?: "allowed" | "review" | "blocked";
+  // The walls for folders from a person's computer (mirrors Go's RunPolicySpec.LocalFolders). Absent is none.
+  local_folders?: LocalFolderRules;
 }
 
 // review (download only): each download waits for a person's yes on that file (Go's types.TransferReview).
@@ -373,6 +378,23 @@ export interface DesktopControls {
   copy_out?: TransferRule;
   upload?: TransferRule;
   download?: TransferRule;
+}
+
+export interface OutageControls {
+  allowance_minutes?: number;
+  strict?: boolean;
+  unattended?: "" | "keep" | "end";
+}
+
+// Mirrors Go's types.LocalFolderRules. They only narrow: a deny stays set, a cap only shrinks, patterns only add.
+export interface LocalFolderRules {
+  deny_remote?: boolean;
+  deny_pull?: boolean;
+  // The most MiB one sync session sends in (push) or brings back (pull); absent or 0 is no cap.
+  max_push_mib?: number;
+  max_pull_mib?: number;
+  // Ignore patterns added to the deployment's WARDYN_SYNC_DENY.
+  deny?: string[];
 }
 
 /** Go: types.RecordingLevel. */

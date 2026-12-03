@@ -44,7 +44,7 @@
 
 - Claude coding policies: `api.anthropic.com` + npm/Go registry egress (GitHub arrives via the brokered `github_token` grant — contents read, approval-gated — not the allowlist); `first_use_approval: "deny_with_review"`.
 - The model credential is the run's model provider's, not a policy grant.
-- The shipped `github_token` grant carries `"repos": []`, a template. Before a `--repo` clone can work, list the repository in the grant's own `scope.repos`, as [`remote-workspace.yaml`](remote-workspace.yaml) and [`sandbox-claude.yaml`](sandbox-claude.yaml) do ([the details](../../docs/POLICIES.md)).
+- The shipped `github_token` grant is in `claude-llm.json` only, and carries `"repos": []`, a template; `claude-llm-inspected.json` has no repository grant. Before a `--repo` clone can work, list the repository in the grant's own `scope.repos`, as [`remote-workspace.yaml`](remote-workspace.yaml) and [`sandbox-claude.yaml`](sandbox-claude.yaml) do ([the details](../../docs/POLICIES.md)).
 - Both [`scripts/up.sh`](../../scripts/up.sh)'s `pick_policy` and host mode pick it when a real model path is configured.
 - The `-inspected` variant is the LLM-egress-inspection example: it adds `llm_inspection` (`mode: "alert"`, `detect_secrets: true`, `on_scanner_error: "pass"`) so prompt traffic to the model provider is scanned and alerts are logged without blocking.
 

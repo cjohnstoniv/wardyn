@@ -30,10 +30,13 @@ func (d *Driver) BatchSample() bool { return true }
 type podMetricsList struct {
 	Items []struct {
 		Metadata struct {
-			Name string `json:"name"`
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
 		} `json:"metadata"`
 		Timestamp  time.Time `json:"timestamp"`
+		Window     string    `json:"window"` // a duration string such as "15s"; SampleCPU ignores it
 		Containers []struct {
+			Name  string            `json:"name"`
 			Usage map[string]string `json:"usage"`
 		} `json:"containers"`
 	} `json:"items"`

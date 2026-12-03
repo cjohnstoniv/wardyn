@@ -13,6 +13,7 @@
 - A governance profile is the same object as a governance unit: the API calls it a unit (`/governance/units`), and a policy record's `source`, `cause` and `layer` say `unit`.
 - `GET /api/v1/runs/{id}/policy` and `wardyn run policy <run-id>` return the resolved policy, under `spec` as a `RunPolicySpec` document, where it started from, what changed and why, and whether a saved policy has since been edited (see [OPERATIONS.md](OPERATIONS.md#the-policy-a-run-got) and [sdk.md](sdk.md)).
 - The CLI prints YAML behind `#` comment lines, so `wardyn run policy <id> > p.yaml` is a policy file.
+- The run page's Policy tab lists each host-scoped secret that went in as its value, and why, under "Went in as their value"; a member sees the name as Hidden. The run page itself lists a repository whose clone was skipped, failed or went unreported, as the sandbox reported it.
 - Reuse is scoped: the document always strict-decodes as a policy, and it passes `validatePolicySpec` for a super admin.
 - For them `wardyn run --policy-file p.yaml` runs it again as is, as long as the run's allowlist, with what launch added, still fits the per-policy domain cap.
 - For anyone else, mount sources read `<redacted>` (and, below the security admin tier, grant secret names are dropped): it is a starting point, with those values to fill in.
@@ -48,7 +49,7 @@
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
-| `allowed_domains` | `[]string` | `[]` (deny all) | L2 egress allowlist of exact hosts or `*.` wildcards, empty meaning nothing is reachable under default-deny, shape-checked and capped at 256 entries at write time; details in [`allowed_domains`](#allowed_domains). |
+| `allowed_domains` | `[]string` | `[]` (deny all) | L2 egress allowlist of exact hosts or `*.` wildcards, empty adding no hosts of its own under default-deny, shape-checked and capped at 256 entries at write time; details in [`allowed_domains`](#allowed_domains). |
 | `denied_domains` | `[]string` | `[]` | Always wins over `allowed_domains`, in both egress modes. Same entry-shape validation. **Dispatch appends its own** (four GitHub HTTPS hosts plus the forge's SSH endpoint) for any run carrying a `github_token` grant with repos — see the note below the table. |
 | `allow_all_egress` | `bool` | `false` | Switches egress from allowlist-only to deny-list-only, so any non-denied **public** host is allowed; the private-IP guard, the credential-injection rule and the GitHub-host denies still hold. See [`allow_all_egress`](#allow_all_egress). |
 | `refuse_ip_literals` | `bool` | `false` | Under `allow_all_egress`, refuses every IP-address host (`policy:ip-literal`). It only narrows. See [IP literals](#brokered-github-the-denies-you-did-not-write). |
@@ -65,9 +66,11 @@
 | `ui_apps` | `[]UIApp` | `[]` | In-sandbox loopback HTTP apps the UI gateway may relay to a browser. Operator-authored, never agent-chosen, and never a command string. |
 | `tool_rules` | `[]ToolRule` | `[]` | Per-tool effects for an autonomous run's tool calls: `allow`, `hold` or `deny`. A `hold` or `deny` rule routes a background Claude Code run through the tool gate. Operator-authored, evaluated proxy-side. |
 | `desktop` | `DesktopControls` | omitted = paste in and upload allowed, copy out and download blocked | The desktop's clipboard and file-transfer rules by direction. See [below](#desktop--desktopcontrols). |
+| `outage` | `OutageControls` | omitted = the site's allowance (one hour unless an admin raised it), not strict, unattended runs kept | How long a run's network keeps serving while Wardyn cannot be reached, and what happens then. A policy can only shorten the site's allowance. See [below](#outage--outagecontrols). |
 | `harness_inner_walls` | `HarnessInnerWalls` | omitted = what the harness and lane give | The harness's own walls inside Wardyn's: its `sandbox_mode` and where its `approvals` happen. Only adds walls; a looser choice refuses the run. See [below](#harness_inner_walls--harnessinnerwalls). |
 | `recording` | `string` | omitted = the organisation's level (`terminal` unless it sets one) | How much of the run is recorded: `off`, `terminal` or `screen_actions` (a desktop's screen and an action log). A ceiling's level is a minimum. `WARDYN_RECORDING_STORE=off` still records nothing. Keystrokes are never recorded at any level. See [below](#recording). |
 | `data_out` | `string` | omitted = allowed | Content leaving the run: `allowed`, `review` or `blocked`. See [below](#data_out). |
+| `local_folders` | `LocalFolderRules` | omitted = no walls | Walls for folders from a person's computer: `deny_remote`, `deny_pull`, `max_push_mib`, `max_pull_mib`, `deny`. See [below](#local_folders). |
 | `git_push_any_branch` | `bool` | `false` | Turns OFF branch-namespace confinement (default **ON**) for this run's brokered pushes on every brokered lane; operator-authored, never agent-settable. See [`git_push_any_branch`](#git_push_any_branch). |
 | `push_rules` | `PushRulesSpec` | omitted = **no content rules** | Content rules for brokered git pushes on every broker lane and the Azure DevOps REST door ([details](#push_rules--pushrulesspec)). With `deny_all`, a run holding an `ssh_key`, or a `git_pat` while the git token broker is off, is refused at start. |
 | `azure_devops_capabilities` | `[]string` | omitted = the provider row's `default_profile` | This run's Azure DevOps capabilities on the per-person (Entra) lane, chosen only within the row's `capability_ceiling`; unknown or unpermitted choices are refused. See [`azure_devops_capabilities`](#azure_devops_capabilities). |
@@ -89,7 +92,7 @@
 - Denying any Azure DevOps host, such as `dev.azure.com`, withdraws the person's Azure DevOps credential lane: its credentials and the hosts it added; hosts your policy allows itself stay reachable without the credential.
 - After a revive, a host your policy lists with exactly the same host:port spelling as one of these hosts also loses plain egress for that person's runs. This happens only if the Wardyn boundary's allowlist applied to the run at its start or at the revive. A bare host or a wildcard is not affected.
 - To wall off plain Azure DevOps egress, deny `dev.azure.com`, `*.dev.azure.com` and `*.visualstudio.com`.
-- Empty under default-deny: no egress.
+- Empty under default-deny: no hosts of its own.
 - Each entry must be a shape the proxy's matcher can match.
 - Writes reject a mid-label wildcard, a URL, a bad `:port`, a non-ASCII spelling or an IP address in a non-standard spelling (`134744072`, `010.0.0.1`).
 - Type internationalised hosts as punycode (`xn--…`).
@@ -100,6 +103,14 @@
 - It matters most on `denied_domains`: it denies nothing.
 - Capped at **256 entries**, a hostile-input ceiling; more is a write-time `400`.
 
+**A written reason for broad entries.** On a unit's own allowlist (`ceiling.allowed_domains`, or `overlay.allowed_domains` when composed) and on the Wardyn boundary's (`spec.allowed_domains`), some entries need a reason in `domain_reasons`, a map keyed by the entry as written.
+- A wildcard needs one, with or without a port: it allows every host under a name.
+- So does a shared host, where one tenant's allow lets runs reach any tenant's content on it. The built-in list is `s3.amazonaws.com`, `storage.googleapis.com`, `raw.githubusercontent.com` and `gist.githubusercontent.com`; [`WARDYN_EGRESS_REASON_PATTERNS`](ENV.md#wardyn_egress_reason_patterns) adds more.
+- A save that adds such an entry without a reason is refused with `400` `domain_reason_required`, naming every entry. A reason is 1 to 300 characters on one line; anything else is `400` `domain_reason_invalid`.
+- Existing entries keep working until their reason is added: an entry saved before it needed a reason is shown as "No reason recorded". A kept entry's reason may change but not be removed.
+- A save that leaves `domain_reasons` out keeps the stored reasons; `{}` clears those that may go. A held change is checked again when it is approved.
+- Reasons are shown to security admins only, never to the run's owner. A run keeps the reasons it started with: later edits do not change what its record and its walls show.
+
 ### `allow_all_egress`
 
 - Switches egress from allowlist-only to deny-list-only: any non-denied **public** host is allowed.
@@ -108,6 +119,26 @@
 - Credential injection still requires an exact `allowed_domains` entry — allow-all never widens where a secret may go.
 - `first_use_approval` is inert under it.
 - It does **not** re-open the GitHub hosts a brokered run loses — the four HTTPS names plus that forge's SSH endpoint — a deny beats allow-all too.
+
+### Candidate allowlist (dry run)
+
+- Try an allowlist under the unit's current egress mode before enforcing it.
+- A security admin, or a unit admin for a unit in their scope, sets it on the unit: `PUT /governance/units/{id}/egress-candidate` with `{"allowed_domains": [...]}`, and `DELETE` on the same route clears it. A write whose stored list changes while it is prepared is tried again, three attempts in all, and is then refused `409` `governance_change_stale` with nothing written; send it again.
+- It changes nothing: no run's egress, no refusal, no hold and no approval is changed by it.
+- It applies to the runs whose unit is that unit, whatever the unit's egress mode. Units below it do not inherit it.
+- The entries are the shapes `allowed_domains` takes, and they match as they would once enforced: exact host, `*.suffix`, and a `:port` qualifier. An entry is at most 263 characters.
+- An empty list is valid: it allows nothing, so every host-checked request reads `would_deny`.
+- Every allowed request of such a run records `candidate_rev` and one `candidate_verdict`; the proxy's start-up row for its upstream hop is configuration, not a request, and records neither.
+
+| Verdict | Meaning |
+|---|---|
+| `listed` | the host check allowed the request and the candidate matches it |
+| `would_deny` | the host check allowed it and the candidate does not match it: once the list is enforced it is refused, or held for first-use review where that is on |
+| `brokered` | a Wardyn broker allowed it on a route the host allowlist does not decide (model, git, MCP and credential brokers), so enforcing the list would not refuse it |
+
+- Walls shows, per unit, the count of each verdict for the unit's **current** candidate. Rows checked against an older revision are not counted.
+- An older row stays explainable: `candidate_rev` names the list it was checked against, and the `governance.egress_candidate.set` and `…clear` rows record each revision's list.
+- It needs the proxy image and, on a runner, the wardyn-runnerd from this release. A pinned previous proxy or an older runner refuses the runs of a unit that has a candidate, and clearing the candidate undoes that. Runs of every other unit are unchanged.
 
 ### `allowed_methods`
 
@@ -142,6 +173,7 @@
 - **Under a governance ceiling that sets no positive maximum of its own, the composer clamp leaves this field exactly as authored**.
   - So a run there is never idle-reaped whether the field is absent, `0`, or negative: the reaper skips every policy value `<= 0`, which makes those three the same run.
 - A ceiling that wants member runs reaped states a positive maximum, which the clamp then binds them to.
+- An outage does not count as idleness: no run is idle-stopped while the database recovers, or while its registered runner cannot reach the server, and its idle time starts again after each ([Run lifetime](operations/run-lifetime.md#the-clocks-that-end-or-freeze-a-run)).
 
 ### `git_push_any_branch`
 
@@ -279,7 +311,7 @@
 | `git_pat_narrowing_ssh_conflict` | the same policy holds an `ssh_key` for the same forge (`github.com` and `ssh.github.com` are one forge): SSH is a second push path the broker cannot see. Also refused when the policy is written |
 | `git_pat_narrowing_unsupported_host` | the host is served by a lane that does not read the axes. That is an Azure DevOps host, one the run's Azure DevOps gate covers, or the host of a forge the run is GitHub-brokered for |
 | `git_pat_api_forge_disabled` | the grant sets `api` for `bitbucket_server` and `WARDYN_GIT_PAT_API_BITBUCKET_SERVER` is off. Also refused (`400`) when the policy or a governance profile is written |
-| `git_pat_broker_off_resident` | 0.10.0: `WARDYN_GIT_PAT_BROKER` is `off`, so the PAT would be minted into the sandbox, and the run is not an operator's (or `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` is set). Narrowed or not; a `runner_resident` grant and a host another lane serves are not refused |
+| `git_pat_broker_off_resident` | 0.10.0: `WARDYN_GIT_PAT_BROKER` is `off`, so the PAT would be minted into the sandbox, and the run is not an operator's (or `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` is on). Narrowed or not; a `runner_resident` grant and a host another lane serves are not refused |
 | `push_deny_all_resident_pat` | the run's `push_rules` set `deny_all` and `WARDYN_GIT_PAT_BROKER` is `off`, so a `git_pat` (`runner_resident` included) would sit in the sandbox, unseen by any broker. Refused at Review, dispatch and revive, operator's runs too; not when withheld because its forge is GitHub-brokered |
 | `push_deny_all_ssh_key` | the run's `push_rules` set `deny_all` and it holds an `ssh_key`, a push path the broker cannot see. An `ssh_key` withheld because its forge is GitHub-brokered is not refused |
 
@@ -533,6 +565,8 @@ What the check does and does not settle:
 |---|---|
 | `always_deny` | Hard-deny the unknown domain and log it. No approval is ever raised. |
 | `deny_with_review` | Raise a pending approval **and** deny the in-flight request. Once approved, a retry passes. The connection is never held; a stalled control plane delays the request by at most 5 s. |
+| | While an approval is pending, a retry waits for a rate-limited status check. A request that joins a check already in progress can still see the earlier pending state; retry again after that response. |
+| | With the control plane responding, starting a new check waits at most about a quarter second. Waiting and the check share the existing timeout. |
 | `wait_for_review` | Raise a pending approval and **hold the connection** until it is decided or the hold deadline passes (`first_use_hold_seconds`, default 30s; at most `max_holds` concurrent holds, default 16). |
 | | Approved in time, the same in-flight request completes; on deadline it fails closed (403) with the approval still pending. |
 
@@ -612,6 +646,25 @@ What the check does and does not settle:
 - Unit and boundary locks do not apply to your walls, and your walls do not change unit limits or door switches. They have no GPU knob.
 - To narrow one run only, set `overrides.egress.allow_all_egress: false` beside `overrides.hosts.add_allowed` ([NEW-RUN.md](NEW-RUN.md#step-5-tools-and-access), [sdk.md](sdk.md#narrowing-one-run)).
 
+### Walls for a runner
+
+- A registered runner can have walls of its own, which bind every run placed on it. They only narrow, like your walls, and take five of the same knobs:
+  - `denied_domains`: sites no run on the runner may reach;
+  - `desktop`: desktop directions blocked;
+  - `withheld_grants`: credentials no run on the runner is given;
+  - `push_rules.deny_all`: every push refused;
+  - `recording`: a floor for the recording level.
+- A write that names any other walls knob is refused `422` `runner_walls_unenforced`, naming it. A wider value is refused `400` `walls_invalid`.
+- Who writes them, and where:
+  - a person's runner: its owner, in the User view's Settings under **My runner**, or through `/api/v1/me/runners/{id}/walls`. Anyone else gets `404`;
+  - an organisation's runner: an admin or a security admin, in the Admin view's **Runners**, or through `/api/v1/runners/{id}/walls`. That route refuses a person's runner with the same `404`.
+- A write names the version it replaces, and a stale one is refused `409` `runner_walls_conflict`. Writes and deletes are audited as `runner.walls.set` and `runner.walls.delete`, with the knob names only, never the lists.
+- At dispatch, at revive and at the credential mint door they are applied after the run owner's walls and before the run's wall preset. Dispatch also raises the recording level to their floor.
+- An egress approval for a host they deny is refused for every approver, `403` `runner_walls_host`.
+- If they cannot be read, the run is sealed to no egress and no credential, dispatch is refused, a mint is `503` and an approval is `500`.
+- Walls for a runner bind runs on a registered runner; a run on a remote-hosted pool runner has none.
+- A queued run takes the walls of the runner it starts on, which may not be the one it was queued for.
+
 ## Wall presets
 
 - A wall preset is a named set of walls, in the same knobs as [Your walls](#your-walls), that you pick for one run. It only narrows, like your walls.
@@ -643,6 +696,58 @@ What the check does and does not settle:
 | `wardyn walls presets delete <name\|id> [--mine \| --group G \| --org]` | Deletes a preset you may change. Runs already launched with it keep it |
 
 - The file is the one `wardyn walls set` reads, and `push_rules.deny_all: true` is read like any other knob. A preset that names no limit is refused (`422` `wall_preset_invalid`).
+
+## Agent rules
+
+- Agent rules are an organisation's limits for one agent harness (`claude-code`, `codex-cli` or any catalogue harness). They are the same narrow-only walls a person sets for themselves ([Your walls](#your-walls)), plus an optional requirement on the harness's own sandbox and approvals.
+- Every run that includes the harness is narrowed by them, the same way a person's walls narrow it: they only ever remove what the run could do. A super admin's own run is bound too.
+- They bind the whole sandbox, wherever it is placed: the server's Docker, an organisation cluster runner or a person's own laptop. A sandbox's network cannot tell which process sent a request, so anyone sharing the desktop with the agent is bound too.
+- A run launched without the harness ("Your own tools") is not bound. That is the one-click sandbox without the agent.
+- The run's effective policy names the layer: each value the rules decided has the provenance layer `agent_rules`, named by the harness id, and the `run.create` row's `policy_source.agent_rules` lists what each harness's rules narrowed.
+
+| Knob | Effect on each run that includes the harness |
+|---|---|
+| `allowed_domains`, `denied_domains` | The run reaches only the listed sites, and never the denied ones. The agent's model host and the run's own setup stay reachable under an allowlist, as for your walls |
+| `allow_all_egress` | `false` only. Turns open egress off |
+| `first_use_approval`, `min_confinement_class` | The stricter of the run's and the rule's stands |
+| `desktop` | Each named direction is blocked |
+| `withheld_grants` | The run is not given a grant of that `kind`, or of that `kind` and `scope` |
+| `tool_rules`, `push_rules` | Added to the run's: a hold or deny for a tool, paths added to the push deny list, or every push refused |
+| `recording` | A floor: the run is recorded at least at that level, read at dispatch |
+| `auto_stop_after_sec` | A cap on the idle seconds before the sandbox stops. The shorter stands |
+| `inner_walls` | The harness's own walls: see below |
+
+- `github_capabilities` and `azure_devops_capabilities` are refused (`422` `agent_rules_invalid`) for now, because Wardyn would not enforce them on every run. Use `push_rules`, `withheld_grants` or a restriction.
+- Every value only narrows. `allow_all_egress: true`, an `inner_walls` sandbox of `off` or approvals of `none`, and rules that name nothing are refused as `agent_rules_invalid`. A harness the catalogue does not have is `agent_rules_harness_unknown`.
+- `inner_walls` sets `sandbox_mode` (`workspace-write` or `read-only`) and `approvals` (`harness` or `wardyn`) for the agent's own walls.
+  - The stricter sandbox mode wins over the policy's. Approvals must match the policy's when both set them, or the run is refused `agent_rules_conflict`.
+  - An inner-walls rule binds every catalogue agent in the run.
+  - A rule looser than the agent's lane refuses the run: `approvals: harness` on a hold-lane run, or `sandbox_mode: workspace-write` on a read-only launch. It never launches the agent looser.
+- Rules that cannot be read refuse the run, and a stored rule the walls rules now refuse refuses it too (`agent_rules_invalid`). At a credential mint, rules that cannot be read answer a retryable `503`.
+
+**When a change reaches a run.**
+
+- Denies, blocked desktop directions, withheld credentials and a refusal of every push reach a running run at its next dispatch or revive.
+- The recording floor is read when a run is dispatched, so it also reaches a run that is still queued or starting. Once a run is recorded its level does not change.
+- Tool rules, `push_rules.deny_paths`, `auto_stop_after_sec`, `first_use_approval`, `min_confinement_class`, `inner_walls` and the allowlist reach only runs created after the change.
+- A queued run is resolved again when it starts, from its stored request, with the rules in force then. A change made while it waited binds it, and a rule it can no longer meet ends the start with the refusal.
+
+**Runs the rules bind.**
+
+- A workspace record or verify session runs the agent, so the rules for `claude-code` narrow its policy as they narrow a run's. A rule it cannot meet refuses the launch before it is claimed:
+  - `422` `agent_rules_conflict` for a confinement floor the runner cannot give, or inner walls the session cannot launch with.
+  - `422` `agent_rules_invalid` for a stored rule that no longer passes.
+  - `403` `governance_overlay_unsatisfiable` when a rule's allowlist has nothing in common with the confined session's.
+- A harness login is a run of the vendor CLI. The rules for that agent bind it through the seal, the recording floor and the mint only: no create step narrows its allowlist or tool rules.
+- A source scan and a workspace step that is not an interactive session start no agent. They carry the step's default agent name but are not bound, so a withheld credential cannot fail their clone.
+
+**Routes**, on the security tier (`admin` or `security_admin`). Writes and deletes are audited and covered by strict audit; `GET /agent-rules` is not audited:
+
+- `GET /agent-rules` lists the rules, sorted by harness.
+- `PUT /agent-rules/{harness}` writes them. The body is `spec`, `inner_walls` and `version`: `0` creates, any other value must be the stored version, or the write is `409` `agent_rules_version_conflict`.
+- `DELETE /agent-rules/{harness}?version=<n>` removes them at that version.
+
+With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, every PUT and DELETE is held for a second security admin (`202` `pending_change`). The break-glass admin token writes directly and leaves an `admin_token_break_glass` audit row, as for every other held governance write.
 
 ## `deny_kept_machines`
 
@@ -736,7 +841,7 @@ A run Wardyn starts itself (a harness sign-in capture, a source scan, a workspac
 - `first_use_approval` decides *whether* an unknown host gets escalated to a human at all; scope decides *how far the human's answer reaches* once given.
 - Omit the field and you get `run` — today's original behavior, unchanged.
 - Only an `egress_domain` approval may carry any scope. A `credential` approval may carry `run`, the per-run credential lease ([member runs](operations/member-runs.md#decision-scopes-the-clamp-and-the-first-run)); without it, it mints exactly once by construction. A `tool_call` is bounded by the composer clamp.
-- Any other scope is refused at write time (`decide()`, [`internal/api/approvals.go`](../internal/api/approvals.go)). Some requests set their own: an MCP call, a kubectl change and a download take only `once`, and an Azure DevOps access request `once` or `run`. A host request takes `run`, and also `once` when its row carries `accepts_once` ([host rule hold](#a-host-rule-hold-effect-hold)).
+- Any other scope is refused at write time (`decide()`, [`internal/api/approvals.go`](../internal/api/approvals.go)). Some requests set their own: an MCP call, a kubectl change, an exact request (`approve_each`) and a download take only `once`, and an Azure DevOps access request `once` or `run`. A host request takes `run`, and also `once` when its row carries `accepts_once` ([host rule hold](#a-host-rule-hold-effect-hold)).
 - [Delegation](operations/delegation.md) puts each scope in a tier of consent: `always` is standing, `run` and `until` last a session, and `once` is one-time. It also says who may give each and when a running run loses it.
 - A person accepted as a helper in a run decides none of its holds raised from their request on, whatever the kind and even once help has ended (`support_helper_decision`). They are never the second human on a hold raised earlier.
 
@@ -790,6 +895,7 @@ A run Wardyn starts itself (a harness sign-in capture, a source scan, a workspac
 **"One connection" means a different thing on HTTPS and on plain HTTP.**
 
 - On HTTPS, `once` releases one CONNECT tunnel — and a single tunnel can carry many requests before the agent closes it, so one grant can cover far more traffic than "once" suggests.
+- To control each request inside a tunnel, name the host in a [`host_rules`](#host_rules--hostruleset) rule. The proxy then opens the TLS and judges every request, and [`effect: approve_each`](#an-exact-request-hold-effect-approve_each) asks a person about one request at a time.
 - On plain HTTP the proxy re-evaluates on every request, so a keep-alive connection burns one `once` grant per request there.
 - The copy is literally accurate for HTTPS, except that the retry it names comes only in the cases listed below; for HTTP it undersells rather than oversells.
 - Either way the grant is spent on the approved verdict itself — after the method check, but ahead of IP vetting and the dial.
@@ -836,6 +942,72 @@ A run Wardyn starts itself (a harness sign-in capture, a source scan, a workspac
 - But `approved-egress` and `denied-egress` are also two independent full-replace PUTs with no cross-list guard between them, so an operator can still hand-place the same host on both by editing each list directly.
 - If that happens, the proxy's own evaluation order — not the egress API — decides it: denied domains are checked, and win, before allowed ones are ever consulted.
 
+### An approval is bound to the policy it was raised under
+
+A policy-bound approval records the assigned run generation or sealed MCP policy; Wardyn checks that stamp at decision. The stamp shows which configuration Wardyn assigned. It is not proof that the proxy enforced it, and not a record of the rules a person saw.
+
+- **What names the policy.** A run's proxy is named by the run's policy generation: a number that rises on every revive and every in-place egress edit, and is never reused. An MCP server's proxy is named by its own sandbox's sealed policy.
+- Wardyn reads which proxy is asking from the token it presented, never from the request body.
+- **A changed policy refuses the decision.** Approve and deny both answer `409` with reason `approval_policy_changed`: "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval." A person, the admin token and an approval rule are refused alike.
+- Wardyn then closes the approval as `CANCELLED` with reason `policy_changed` and writes an `approval.cancel` row when the audit store takes it. The agent's next attempt asks again.
+- The database rejects the same decision from any writer, a wardynd from before this release included, with SQLSTATE `WA001`. An older writer's rejected update closes nothing and writes no `approval.cancel` row: the approval stays pending.
+- **A stale approval still shows as pending.** `GET /approvals` sets `policy_changed` on it, and the console turns Approve and Deny off.
+- The console offers Close on it instead, to a person who could have decided it. Close posts `POST /approvals/{id}/close-stale`, which runs a deny's checks, the four-eyes rule included, and closes the approval as above only while it is still stale. It never denies it.
+- An approval that is current again by then, because a revive or edit was undone, stays pending and the close answers `409` with reason `approval_policy_current`. The console reads the list again and the approval shows its Approve and Deny buttons.
+- A server from before this release has no such route and answers `404`. The console then leaves the approval as it is and never sends a deny instead.
+- This release's server closes it when an authorised person decides it.
+- It also closes it when a current proxy for the same run or MCP server, acting for the same subject, polls, rejoins or retries a credential for it and passes the policy check below.
+- **A run's new policy closes its stale approvals.** When the run's proxy confirms the generation a revive or an in-place egress edit started, the server closes every pending approval of that run that the run's proxy raised under an earlier policy.
+- Each closes as above. Its one `approval.cancel` row is written just after, in the background. A proxy still holding the request reads the close at its next poll.
+- The close waits for that confirmation: a revive or edit undone before it makes those approvals current again.
+- It leaves an MCP server's approvals and the three exempt kinds alone. An approval raised before the stamp is closed if a decision would close it and the run's proxy is its subject.
+- Nothing sweeps at boot.
+- If none of that happens, as for a run whose proxy cannot confirm its policy, the approval may expire, be closed from the console, or be cancelled when the run ends.
+- **A proxy Wardyn cannot place raises nothing.** When a proxy has not shown it enforces the run's current policy, its policy-bound raise, rejoin or poll, or a mint that waits on an approval, answers `503` with reason `approval_policy_unknown`. The message reads: "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
+- The tool-call approval deadline goes through the same check. At the deadline the tool gate asks the control plane to expire the approval, which runs the poll's checks first.
+- A proxy that fails the policy check gets `503` `approval_policy_unknown`. An authenticated request whose verified subject differs from the approval's gets the approval-not-found answer, `404`. Neither is told the approval's state, and the tool gate treats either as not approved.
+- A refusal at the first check leaves the row as it was. The check runs again before the state is answered, and a refusal there withholds the state even if the approval was already expired.
+- So an approval decided under an earlier policy is not honoured at its deadline by such a proxy.
+- That covers the seconds after a revive, an in-place edit or the first start, until the new proxy confirms its policy, and a proxy a revive has replaced.
+- An MCP server's proxy is tested on its own: its sandbox must be ready, on its current token, with one sealed policy.
+- A grant that needs no approval mints without this check.
+- A host rule hold whose raise gets this `503` is refused, with `policy:host-rule:approval-refused`. A proxy reads a `503` on a poll as still pending, so a request already waiting is not dropped.
+- **Three kinds bypass this fence:** `credential_reauth`, `human_takeover` and `file_download`. They carry no stamp and are never refused for a changed policy, though their own rules may still refuse them.
+- **A run whose start Wardyn cannot confirm.** A runner or proxy image older than `0.10.0-rc.18` cannot confirm its start, and a run dispatched before starts were recorded has none. For such a run that has only ever had one policy, an approval is stamped with the one policy Wardyn assigned; Wardyn did not confirm the proxy loaded it.
+- The console card then reads "Assigned policy generation N". The stamp proves which configuration Wardyn assigned, not what the proxy loaded.
+- After a revive the run has a second policy. A raise is stamped only when that current policy's start is confirmed and the proxy's token belongs to it. A current start that is confirmed, with a valid token lineage, passes.
+- If the gate cannot confirm the current policy, every bound raise is refused with `503` while the current generation remains unconfirmed. This happens after a revive on a runner or image that cannot confirm starts.
+- A start from such a runner or image can stay unconfirmed throughout. The gate is checked on each request, so a later confirmation with a valid token lineage passes. A new run on an upgraded runner or image does not have this limit.
+
+**Three kinds of approval end when the policy changes.** A `git_pat` run lease, a standing Azure DevOps capability approved for the run, and an unspent Azure DevOps `once` stop allowing anything once their stamp is no longer current. Wardyn closes each when it next meets it, since nothing sweeps, and the next use asks again. Other approvals keep the limits under "What the stamp does not cover".
+
+- **A git_pat lease.** A `run`-scope approval of a `git_pat` grant is a lease: the grant mints again under it for the rest of the run, while its stamp is current. A lease whose stamp is no longer current has ended, minted or not. That includes a lease approved before the upgrade, which has no stamp.
+- Wardyn closes it as `CANCELLED`, decided by the system, with reason `policy_changed`. Its `approval.cancel` row commits in the same transaction. A copy goes to the SIEM after the commit when one is configured; that delivery is best effort, and only the audit row is assured.
+- A mint that meets an ended lease asks once more. A pending replacement, found or newly raised, answers `409` with its id. A current approved row can mint at once. A deny or a cancel keeps its own refusal.
+- The proxy's git route and the sandbox's git helper follow a `409` id and keep waiting within the deadline they started with. A plain `503` from the batch cleanup below ends that helper invocation, and the helper is run again.
+- If the lease ends a second time under the same retry, the answer is `503` `approval_policy_unknown`.
+- Closing a lease stops further mints on it. It does not revoke a `git_pat` value already issued. That value stays valid at the forge until the forge's own expiry, revocation or rotation, and Wardyn's emission window does not limit it. This says nothing of other credential kinds, such as GitHub installation tokens.
+- **Stale history.** A grant can hold many stale requests and ended leases. A raise ends them newest first, ahead of the first current, refused or live approval, 64 at a time. Each gets its own `approval.cancel` row.
+- When more remain, the raise ends 64, commits, and answers `503` `approval_policy_unknown`: ask again. Each further ask continues. When the last batch ends, normal processing resumes and the raise answers as in the lease bullets above.
+- **Azure DevOps capabilities.** A `run` capability, and a `once` capability not yet spent, count only while their stamp is current for the caller's own subject. A request that finds one stale ends it with an `approval.cancel` row that carries the run's policy stamp, committed with the end. It then asks again.
+- If the end cannot be recorded, the answer is `503` `approval_policy_unknown` and nothing is honoured. With no policy gate at all, only the capabilities the run was dispatched with stand.
+- A `once` capability is spent only past the same check. If another request spent it first, or it is stale, this request is a new attempt.
+- **The proxy.** Each live egress edit the proxy takes ends its standing Azure DevOps capabilities. An answer that would otherwise be usable, or an admission rejected for a stale epoch, is refused if an edit came after the ask that produced it.
+- That refusal reads "Wardyn refused this Azure DevOps request: the run's policy changed while it was being approved. Retry to ask again under the new policy."
+- A control-plane `403`, or a hold that ends in a denial or a timeout, keeps its own refusal, edit or not.
+- A request is decided only on its own ask's answer. A sign-in or consent request only waits, and the request then asks again for its own capability. A replacement escalation, raised because the one waited on was spent, is redeemed as itself.
+- **A run whose start Wardyn cannot confirm.** The fallback above applies only to a run that has had a single policy generation. There, a lease or capability carries the generation Wardyn assigned, and Wardyn did not confirm that the proxy loaded it. After a later generation with an unconfirmed start, the bound operation is refused.
+
+What the stamp does not cover:
+
+- It names the proxy's policy generation or the MCP server's sandbox policy. It does not name everything in force. Walls and withholding apply at once, with no generation, and are checked again at use.
+- An ordinary egress `once` yes (not an Azure DevOps one) decided under one policy and not yet spent can be spent by the same proxy after an in-place edit. That is safe because an edit only adds denies, and the proxy reads the destination's deny again when the approval releases the request ([A host rule hold](#a-host-rule-hold-effect-hold)).
+- An `egress_domain` `run` or `until` yes that the same proxy already holds keeps applying after an in-place edit, for the same reason. The proxy's cache revalidates it when it is next used and due, and the control plane returns a decided approval unchanged once the gate and subject checks pass, whatever its stamp.
+- An `until` deadline and the current deny rules still apply to it. The edit clears only the proxy's local standing Azure DevOps capability cache.
+- An approved credential that is not a `git_pat` run lease, and has not yet minted, can mint once after a revive or an in-place edit. The mint is spent once, and it checks again only the run's live withholding. Nothing else of the new policy is checked then.
+- With replicas of two versions running together, or after a break-glass downgrade, a proxy can act on an approval decided under a newer policy than the one it enforces. [High availability](operations/high-availability.md) (B7) gives the cases.
+- A proxy reads a `503` during a start as "not yet". A brokered git credential waits the seconds out. A proxy from before this release fails that git operation with `502`, as it fails any refused credential.
+
 ### A host rule hold: `effect: hold`
 
 A `host_rules` rule with `effect: hold` makes the proxy hold a matching request until a person decides it.
@@ -843,7 +1015,7 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 - The proxy raises a `tool_call` approval for the request's host, method and path. The path is in the normal form host rules match, without its query, and the body is not part of it. The approval's `requested_scope` is `{"host", "method", "path", "call_sha256", "hold_seconds"}`, and `"accepts_once": true` when the proxy can keep a `once` decision.
 - The open request waits up to 90 seconds. If nobody decides in time, it is answered with the approval-pending `403` (`X-Wardyn-Egress: approval-pending`), and the approval stays pending. Send the request again once it is approved.
 - An approval for the run lets every request with that host, method and path through for the rest of the run, whatever query or body it carries. A decline for the run refuses them all. The answer lives in the run's proxy, so a new proxy asks again.
-- A decision `once` answers only the request waiting, or the next one sent if none waits. The next request with that host, method and path asks again.
+- An approval decided `once` is spent by one waiting request, or by the next one sent if none waits; any other waiting request asks again. A decline decided `once` refuses every request already waiting on that approval. The next request with that host, method and path asks again.
 - On a host a `via_org` route serves, the answer lives in the organisation's engine for the run instead. The call is asked about again once that engine is let go, which happens:
   - when it has had nothing open for 10 minutes;
   - when the run is kept, its runner goes offline, or two reads of the run fail in a row;
@@ -853,6 +1025,17 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 - The approval names no port or scheme. It covers that host, method and path on any port, over HTTP or HTTPS.
 - A hold never outranks a deny. Each request is judged afresh: if any rule set denies it, or names the host and matches nothing, it is refused, approved or not. An approval answers only the hold.
 - Every other set must still allow the request. A plain-HTTP request to a host the policy does not allow is refused without asking anyone.
+- A request that waited is judged against the run's denies again at these points:
+  - a domain's first-use approval, when the approval releases it;
+  - a host rule hold, when its approval releases it;
+  - a forward a lane already held and let through, at the outbound gate before it is sent;
+  - an `approve_each` forward, at the outbound gate again on its second look.
+- Some holds are first waited on at that outbound gate itself. They are checked when their approval releases them there.
+- A live egress edit that denies the host while the request waits stops it at the next of those points, with `403` and `rule_source` `policy:denied`. A `once` yes the request had claimed stays spent.
+- A deny that lands after a request's last check does not stop it. The window runs from that check to the connection.
+- This covers host rule holds, `approve_each` holds and a domain's first-use approval, on proxies and engines built with this release. It does not cover the kubectl write, MCP `approve_each`, push, Azure DevOps and credential holds.
+- On a run started before this upgrade, a request already waiting for a person when a live egress edit denies its host can still be sent once approved. Sidecar proxies started after the upgrade re-check the deny. Revive or restart older runs if you need that at once.
+- With more than one wardynd replica, a request already waiting at the organisation's engine on another replica can still be sent once approved, until that replica sees the edit (normally within seconds).
 - On the lanes the run-wide [`allowed_methods`](#allowed_methods) covers, a method it refuses is refused without asking anyone. The git routes `/wardyn/gh/` and `/wardyn/git/` ignore `allowed_methods`, so a held request there is asked about whatever its method.
 - It fails closed. If the control plane refuses or cannot take the request for an approval, or the proxy cannot read the answer, the request is not sent.
 - At most 16 held requests wait at once, and a retry of a waiting call counts.
@@ -869,6 +1052,80 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 - The run's owner or a security operator decides it, as for a kubectl write. A unit's `egress_domain` deciders rule governs it, and an approval rule never decides one.
 - `WARDYN_EGRESS_SECOND_HUMAN` or `WARDYN_CAPABILITY_SECOND_HUMAN` makes it four-eyes. Either one is enough, and then someone other than the run's own people decides it.
 - The decision rows are `policy:host-rule:approval-wait`, `-approval-denied`, `-approval-closed`, `-approval-refused` and `-approval-busy`. A request an approval lets through also gets an allow row, `policy:host-rule:approval-approved`, naming the approval.
+
+### An exact request hold: `effect: approve_each`
+
+A `host_rules` rule with `effect: approve_each` makes the proxy hold a matching request until a person approves that exact request. A `hold` answers for a host, method and path. `approve_each` answers for one request, once.
+
+- The proxy holds the request at its last step before the send, after every route has rebuilt it. What a person approves is what the host receives.
+- Across rule sets, any deny wins, then any `approve_each`, then any `hold`, else allow. An effect the proxy does not know denies. An MCP server's own sandbox policy turns an `approve_each` rule into a deny, as it does a `hold`.
+- A proxy or control plane from before this release refuses a policy that holds an `approve_each` rule. Upgrade both before you write one.
+
+What a person approves:
+
+| Bound | How |
+|---|---|
+| Origin | The scheme (`http` or `https`), the host and the effective port: the one written, else 443 for `https` and 80 for `http`. |
+| Request line | The method and the path in normal form. |
+| Query | Its size and the SHA-256 of the raw query. An empty query is size 0. |
+| Body | Its size and the SHA-256 of the exact bytes sent. No body is the empty body. |
+| Content-Type | The SHA-256 of the raw value, at most 1 MiB, and its `type/subtype`, lowercase, as text. A valid media type may carry parameters such as a charset or boundary. Their raw bytes are hashed with the value and never shown. |
+| Content-Encoding | The value, when it is a short list of lowercase coding names such as `gzip` or `gzip, br`. |
+| Proxy instance | A random id each proxy, and each organisation relay engine, makes when it starts. |
+
+- No other header is bound. The agent can change them between the approval and the send. A request with a path override header is still refused, as under any host rule, and so is one with a method override that names another method than the request line. An override naming the same method is allowed.
+- The console card shows the origin, method and path, the query and body sizes with the start of each SHA-256 and a copy button, the media type, the encoding and the proxy instance. It never shows the query or body text.
+- The card says: "Wardyn hides the query and body. Approval lets this proxy send at most one matching request. Other headers are outside this approval and may differ."
+- **A person approves a request they cannot read: Wardyn guarantees it is this one request, once, not what it says.** A person who needs to know what it says has to get that from the agent's owner and compare the hashes.
+- A different query, body, Content-Type value, encoding, scheme, port or proxy instance is another request and asks again, as does the same bytes after a `once` was spent.
+
+How it is decided:
+
+- Approve is `once` only. Send no `decision_scope`, or `"once"`. Any other scope is `400` `decision_scope_invalid_for_kind`: "A request approved by its exact bytes is approved once: send no decision_scope, or "once"".
+- The proxy spends an approved request on the one request that claims it, and never keeps it for the run.
+- A deny holds for the run on those bytes in that proxy instance. A replaced proxy or another engine can ask again. An approval rule never decides one.
+- Who may decide, and the four-eyes switches, are as for [`hold`](#a-host-rule-hold-effect-hold).
+- The request waits up to 90 seconds and is then answered with the approval-pending `403`, as a hold is. Send the same request again.
+- A request whose bytes change on each try, such as one with a fresh nonce, never matches an earlier approval. A person's yes reaches it only if it comes while that request waits.
+
+At most one delivery:
+
+- An approved request reaches the host at most once. The proxy sends the buffer a person approved, on a connection used for that request alone, with no replay and no HTTP/2 fallback.
+- This is not a promise that nothing below the proxy tries again. Go's HTTP/2 library may retry a request whose connection proved unusable before the request began. Nothing reached the host in that case.
+- After an error before or after a byte was written, the proxy does not send it again. The approval is spent, and the agent's next attempt asks again.
+- An exact request is never sent over HTTP/2 unless the host negotiated it. A TLS host the proxy already knows speaks HTTP/2 without negotiating it is refused before anyone is asked. One the proxy learns of after approval is refused then, nothing is sent and the approval is spent.
+
+Refused before anyone is asked, with `rule_source` `policy:host-rule:exact-refused`:
+
+- a raw query over 1 MiB, or a body over 1 MiB. Each is limited on its own, not the request as a whole. A declared `Content-Length` over the limit is refused before the body is read;
+- a raw Content-Type over 1 MiB, one that is repeated or empty, or one that is not a valid `type/subtype` media type;
+- a Content-Encoding that is repeated, empty, over 64 bytes or not a short list of lowercase coding names;
+- a trailer;
+- a body that cannot be read;
+- a TLS host the proxy already knows speaks HTTP/2 without negotiating it.
+
+Refused after approval, with the same `rule_source`, nothing sent and the approval spent:
+
+- an approved body that was already read or released when the request reaches its last check;
+- a TLS host the proxy has learned since approval speaks HTTP/2 without negotiating it.
+
+A size refusal reads: "Wardyn did not send this request: a request that needs a person's yes for its exact bytes must have a query and a body of at most 1 MiB each."
+
+Slots and memory:
+
+- Each held exact request takes a slot before its body is read, and keeps it through the wait of at most 90 seconds and the send.
+- A run's proxy has 8 slots. An organisation relay engine has 4. A wardynd process has 16 across all its engines, so one run's engine holds at most 4 of them.
+- A request past any of the three is refused at once with `policy:host-rule:approval-busy`.
+- At most 1 MiB times 16 of admitted bodies is held in one process, plus Go's allocation overhead.
+
+What `approve_each` does not cover or costs:
+
+- It does not cover the three requests the proxy sends for itself: handing a GitHub token back, the AWS portal's role credentials and the push check's reads of the forge.
+- A route's work before the send runs before a person decides: minting a credential, scans and queuing the body. On a request matching `approve_each`, three things follow.
+- One request on a grant that needs approval can need two approvals: one for the credential and one for the exact request.
+- A declined or unsent request can leave a minted single-use credential unused, with a `credential.mint` row and no send.
+- A query or body over 1 MiB on a request matching `approve_each` is refused without asking. That includes a push pack and a large model request.
+- An approved request is judged against the run's denies again at the outbound gate on its second look, as the hold section lists.
 
 ## `eligible_grants[]` — `GrantSpec`
 
@@ -966,6 +1223,7 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
   - a ceiling saved before this release that requires approval on an `api_key` leaves that key out of runs, so edit the ceiling;
   - a recording proposal is clamped to your ceiling, so a ceiling grant that requires approval makes saving the recording refuse its `api_key` until the ceiling or the grant is fixed.
 - `shared` in the scope is set by Wardyn for an organisation component's secret and never authored: every policy door refuses it.
+- `alias_hosts` in the scope is set by Wardyn for a model provider's grant (Settings → Model providers) and never authored: every policy door refuses it.
 - Referencing a reserved platform secret (`wardyn-signing-key`, `wardyn-session-key`) is refused.
 
 ### `git_pat`
@@ -996,8 +1254,8 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 - The stored PAT **value** is handed to the git credential helper (GitLab has no injectable seam), so it is resident for the git operation (only with `WARDYN_GIT_PAT_BROKER=off` — the default broker keeps it never-resident).
 - `username` defaults by convention (GitLab `oauth2`).
 - Azure DevOps is not served by this kind: its rows take no shared token, and a stored git token for an Azure DevOps host is read from the run owner's own row only.
-- With `requires_approval: true`, approving with `decision_scope=run` (`wardyn approval approve <id> --scope run`) takes a **per-run lease** — one decision, re-mintable for the rest of the run, instead of one approval per git operation;
-  - every other scope and every pre-v0.6 decision stays single-use, and the lease dies with the run (see [`docs/OPERATIONS.md`](OPERATIONS.md)).
+- With `requires_approval: true`, approving with `decision_scope=run` (`wardyn approval approve <id> --scope run`) takes a **per-run lease** — one decision, re-mintable for the rest of the run while its stamp is current, instead of one approval per git operation;
+  - every other scope and every pre-v0.6 decision stays single-use, and the lease dies with the run (see [`docs/OPERATIONS.md`](OPERATIONS.md)). A policy change ends it too (see "An approval is bound to the policy it was raised under").
 - A GitHub `host` (`github.com` or a `*.github.com` host) may not be combined with a `github_token` grant — refused at write, withheld at dispatch, refused at mint (see "The `ssh_key` and `git_pat` lanes are closed too"); every other host is unaffected.
 
 ### `ssh_key`
@@ -1010,12 +1268,12 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 ### `env_secret`
 
 - `name` and `secret_name` are required.
-- The optional `host` names the one bare host the value is sent to. It is read only when the operator turns on `WARDYN_ENV_SECRET_PLACEHOLDERS` (off by default in 0.10.0):
+- The optional `host` names the one bare host the value is sent to. It is read only while `WARDYN_ENV_SECRET_PLACEHOLDERS` is on (on by default since 0.11.0):
   - the variable then holds a placeholder (`wardyn-placeholder:<id>`), and the run's proxy intercepts `host` and replaces the placeholder with the value in the request's `Authorization` header;
   - the value goes into the sandbox as before when `host` is not an exact `allowed_domains` entry, already carries another credential, or the value spans lines (`run.secret_placeholder.resolve` says which);
   - only `Authorization` is filled: a placeholder in another header, inside Basic auth's base64, a URL or a body reaches `host` unchanged, and a plain-HTTP request to `host` is refused.
-  - Without `WARDYN_PROXY_RESPONSE_SCRUB`, a host that echoes the request header back returns the value to the sandbox.
-- On a runner, `WARDYN_RUNNER_SECRET_PLACEHOLDERS` (off by default in 0.10.0) does the same for a `runner_resident` grant with a `host`:
+  - With `WARDYN_PROXY_RESPONSE_SCRUB` off, a host that echoes the request header back returns the value to the sandbox.
+- On a runner, `WARDYN_RUNNER_SECRET_PLACEHOLDERS` (on by default since 0.11.0) does the same for a `runner_resident` grant with a `host`:
   - the runner gets the placeholder and a `via_org` route instead of the value, and the organisation's egress fills it, so requests to `host` leave from the organisation's network;
   - the same limits apply, and a grant that misses them is delivered `runner_resident` as before.
 - Puts the stored secret's **value** into the sandbox environment under `name`, resolved at dispatch —
@@ -1057,6 +1315,7 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 
 - A run names stored components by `components[].id`. It carries at most 8.
 - A definition holds `hosts` (up to 32), `secrets` (up to 8) and plain `config` variables (up to 32 keys). It may carry a `description`: one plain line of up to 500 characters that New Run shows on the component's card.
+- A definition may carry an `image`: the image a run must use to attach the component. A reference with a tag or a digest asks for that image, and one without asks for any tag or digest of its repository. A run whose image does not meet it is refused `component_image_unmet`. The requirement never changes the run's image.
 - Each secret names one stored secret and one delivery:
 
 | `delivery.mode` | What the secret does | The grant it becomes |
@@ -1077,6 +1336,24 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 - A component may not name a host that serves a model on this deployment, or a host a deny list blocks.
 - A variable or config key may not be `WARDYN_*`, a name that decides how programs start or reach the network (`PATH`, `HTTPS_PROXY`, …), or start with `LD_`, `GIT_CONFIG_` or `CLAUDE_CODE_` ([`internal/types/component.go#reservedComponentEnvNames`](../internal/types/component.go)).
 - Wardyn does not revoke a delivered secret. Rotate it at its issuer after a suspected leak.
+
+**Request rules.** A definition may carry `request_rules`: rules for what a run may send to the component's own hosts, in the [`host_rules`](#host_rules--hostruleset) grammar.
+
+```json
+{ "hosts": ["api.example.com"], "request_rules": [
+  {"host": "api.example.com", "methods": ["GET"], "paths": ["/v1"], "effect": "allow"},
+  {"host": "api.example.com", "methods": ["POST"], "paths": ["/v1/charges"], "effect": "hold"}
+] }
+```
+
+- They are off until an admin turns on `features.component_request_rules.enabled` ([custom-components.md](operations/custom-components.md)).
+- At most 64 rules. Each rule's `host` is one of the component's `hosts` named exactly, bare or as `:443`. A host named only by a `*.` entry or on another port is refused at save.
+- The proxy opens and judges every request to a rule host. HTTPS to it goes through port 443 only.
+- A run that attaches the component carries its rules as one host rule set of their own, beside the policy's sets. Across sets any deny wins, so the rules only narrow: they can refuse or hold what the policy allows, never allow what it refuses.
+- A `hold` waits for a person as any [host rule hold](#a-host-rule-hold-effect-hold) does; while nobody decides, the request is not sent.
+- A remote MCP server's host may carry rules. The MCP broker's requests to it are judged by them too.
+- A template keeps a component's `request_rules` as written. A run from it meets the same checks at create.
+- A run carries at most 16 host rule sets: its policy's, those other layers add, and one per component with rules. A run past that is refused `component_request_rules_limit` at create; nothing is trimmed.
 
 ## `workspace_mounts[]` — `WorkspaceMount`
 
@@ -1133,6 +1410,7 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 | `path` | `string` | `/` | Landing path after the gateway's ticket handoff. Must be an absolute same-origin path — a scheme, a host, a `//` prefix or a `..` is rejected, since that redirect would otherwise leave the UI origin. |
 | `inbound` | `bool` | `false` | Makes the port a service port: the run's owner and its `callers` reach it through the gateway on any run, a background run included. Declaring it needs the restricted `feature` value `inbound`. See [Inbound](UI-SANDBOXES.md#inbound-let-named-callers-reach-a-port). |
 | `callers` | `[]string` | `[]` | Who besides the owner may call an `inbound` app: `user:<sub or email>`, `group:<name>` or `service:<name>`, lower-case, each once, at most 32. Refused without `inbound`; `all` is not a caller. Fixed at create. |
+| `kind` | `string` | none | `desktop` marks a desktop app: whatever its name, the relay filters its clipboard, records it and closes it under `deny_interactive`. A helper needs the web apps and desktop doors. `novnc` is one without it. Other values are refused. |
 
 ## `desktop` — `DesktopControls`
 
@@ -1146,9 +1424,11 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
   asked decides it.
 - An approval releases those bytes once; a file changed since is refused. `allowed` < `review` < `blocked`, so a layer
   below can only make it stricter.
-- The clipboard rules bind the relay of the app named `novnc` only. A member may declare the same desktop server
-  under another app name, so a ceiling that blocks copy out should also pin `ui_apps` to the desktop app. An SSH
-  port forward to the desktop's VNC port is outside the relay.
+- The clipboard rules bind the relay of every desktop app: the app named `novnc`, and any app declared with
+  `kind: desktop`. A desktop declared under another name without the kind relays unfiltered, so declare the kind on
+  it, or on the ceiling's entry for it: a policy under that ceiling keeps the kind.
+- An SSH port forward to the desktop's VNC port is outside the relay. A ceiling that blocks copy out should list its
+  `ui_apps`: a policy under a ceiling with no list may declare any app.
 - The desktop page comes from the sandbox, so these rules stop ordinary copy and paste; they are not a boundary against
   a run built to get data out.
 
@@ -1158,6 +1438,41 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 | `copy_out` | `string` | `blocked` | The desktop's clipboard sent to the browser (RFB `ServerCutText`). |
 | `upload` | `string` | `allowed` | Files sent from the Files panel into `~/Transfers`. |
 | `download` | `string` | `blocked` | Files fetched from `~/Transfers` through the Files panel. `review` holds each file for a person's yes (below). |
+
+## `outage` — `OutageControls`
+
+- How long a run's network keeps serving while Wardyn cannot be reached (#4082), and what happens when that time runs out.
+- The site sets the allowance with `outage_allowance_minutes` in the site config: 0 is the default of 60 minutes, else 60
+  to 1440. A policy can only shorten it.
+- A run's terms are fixed when it is dispatched. A later change to the site or the policy does not change a running run.
+- A member's policy under a ceiling that sets `outage` never gets a longer allowance than the ceiling's, and keeps the
+  ceiling's `strict` and `end`.
+- A run's network pauses at its allowance, unless the terms are strict, and comes back by itself within about two and
+  a half minutes of Wardyn checking the run again.
+- A strict run's network stops at its allowance. If its allowance has run out when its token lapses, about 65 minutes
+  after its last renew, the run is ended then. That holds whether or not Wardyn recorded an outage, and with every
+  identity provider, SPIRE included.
+- A strict run with a longer allowance is held while a recorded outage covers it, and ended when its allowance runs
+  out. With no recorded outage, or under SPIRE, it is marked lost when its token lapses, or torn down where it cannot
+  be kept, as any run is.
+- On a runner, a strict run that is ended is marked lost, its proxy is stopped and its sandbox is ended there. A strict
+  run lost to an outage cannot be revived once its allowance has run out.
+- An unattended server run under `unattended: end` is ended after an outage, with every identity provider.
+- A token is recovered only if it expired less than 24 hours ago. A run already lost to an outage comes back only when
+  its owner revives it.
+- Until a run's proxy has reported that it can pause, which it does once it starts, the run is treated as before: its
+  network stops when its token lapses. On a runner this lasts until the run's first renew lease, about 9 to 15 minutes
+  after its start.
+- A runner agent older than this release ignores the lease's pause flag and stops a pausing proxy at the usual 65
+  minutes, so upgrade runner agents with the server.
+- Raising the site's outage allowance, or a policy that shortens the outage allowance or sets `strict`, makes runs fail
+  at start on a run proxy older than this release. An operator who pins the proxy image upgrades it first.
+
+| Field | Type | Default | What it does |
+|---|---|---|---|
+| `allowance_minutes` | `int` | `0` = the site's | 30 to 1440. Never longer than the site's allowance: a longer value has no effect. |
+| `strict` | `bool` | `false` | `true` stops the run's network at the allowance and ends the run. `false` pauses its network instead, and it comes back by itself when Wardyn checks the run again. |
+| `unattended` | `string` | `keep` | `keep` or `end`. `end` ends an unattended run after a long outage, so its pipeline can start a fresh one. |
 
 
 ## `data_out`
@@ -1179,6 +1494,7 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 | Recording replay | super admins only | super admins only |
 | Web apps other than the desktop | off | off |
 | A computer folder that syncs back | off | off |
+| A run's own OpenTelemetry spans (`sandbox_traces`) | off | off |
 | Git push | keeps its own `push_rules` | every push refused |
 | Drives, member drives and kept machines | as their own switches say | denied, when walls, a restriction or the boundary set `blocked` |
 
@@ -1194,10 +1510,35 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 - The upgrade sets `blocked` on each other existing run with no policy record left that is older than the newest record retention removed, plus a day. A run still queued, pending or starting with no sandbox is left alone. The desktop's socket and its Files panel refuse a run whose policy records were removed with 503 `desktop_rules_unreadable`.
 - Network egress is outside this rule. An agent can still send content to any host in `allowed_domains`, through MCP tool calls and the model lane. Narrow those with `allowed_domains`, `denied_domains` and tool rules.
 - Paths left open: the SSH shell, `GET /runs/{id}/attach` and watching the desktop show a person what is on screen, and the run's file list and event stream carry names, sizes and events, not file contents. Turn off interactive access (`deny_interactive`) and background desktop watching (`deny_background_desktop_watch`) to close them.
-- The desktop app (`novnc`) is exempt because it is a display. Its server runs in the sandbox, so anything that server answers over plain HTTP also leaves. `deny_interactive` closes the desktop app.
+- The desktop app (`novnc`) is exempt because it is a display. Its server runs in the sandbox, so anything that server answers over plain HTTP also leaves. `deny_interactive` closes the desktop app. An app declared with `kind: desktop` under another name is not exempt: under `review` or `blocked` it is refused like any other web app.
 - With `review` or `blocked`, `wardyn sync` still carries file names, sizes and symlink targets out of the run, and an agent chooses them; file contents do not leave. A sftp-server the run's image replaces can hide more in those replies. Turn off interactive access and use a stock image if that matters.
 - Audit: each refusal on a path above writes `run.data_out.deny` with the `path` and the `rule`. A web app's refusals write it; a refused call to an `inbound` app with an API token writes it only within the audit rate limit shared with failed authentication.
 - A refused Files panel download keeps its `desktop.file.transfer` row. A 503 `data_out_unreadable` writes no row; it is logged.
+
+## `local_folders`
+
+Walls for folders from a person's computer (#2990): `wardyn sync` folders and computer folders a runner syncs.
+
+- The walls only narrow. A run's policy, a unit's walls and the boundary can each add one; none can take one away. `local_folders` is lockable, so a unit below a lock cannot set it.
+- Each wall names the layer that set it, so two walls of one run can name two layers: the boundary, a unit by name, or the run's own policy.
+- The walls are kept on the run when it starts, so audit retention removing its policy records does not change them. A wall change reaches runs started after it.
+
+| Wall | Type | Default | What it closes |
+|---|---|---|---|
+| `deny_remote` | bool | `false` | When `true`: A computer folder, and a `wardyn sync` folder unless the run is placed on the person's own computer (`--placement local`) and every runner it can land on is theirs. The sync channel checks the runner again |
+| `deny_pull` | bool | `false` | When `true`: A computer folder that syncs back, the pass back and the bring-back (403 `local_folder_walled`), and `wardyn sync --pull`, refused before it connects. Every sync session and computer-folder pass starts read-closed |
+| `max_push_mib` | int | `0`, no cap | 1 to 1048576 MiB sent in, in one session or pass. The server ends a sync session at the limit with exit status 3 |
+| `max_pull_mib` | int | `0`, no cap | 1 to 1048576 MiB brought back, in one session or pass. The server ends a sync session at the limit with exit status 3 |
+| `deny` | []string | none | Patterns `wardyn sync` and the runner skip, added to the deployment's `WARDYN_SYNC_DENY` |
+
+- `deny_remote` closes Wardyn's folder doors: `wardyn sync` and folders from your computer. It does not stop `sftp`, `scp` or a command that copies files into a remote run; use `data_out` and the run's SSH access for those.
+- `deny_pull` closes the sync doors back to your computer. Plain `sftp`, commands and port forwards are [`data_out`](#data_out)'s.
+- The size limits count each sync session on its own: a new `wardyn sync` session, or a new pass of a folder from your computer, starts again at zero.
+- `deny` is applied by `wardyn sync` and the runner, as `WARDYN_SYNC_DENY` is: `wardyn sync` and the runner skip a matching path. The server only relays sftp bytes and cannot stop a modified client.
+- At most 64 patterns count together with the deployment's. A policy write is not refused for passing 64 with `WARDYN_SYNC_DENY`; a run whose patterns pass 64 with it has its sync refused instead.
+- Walls that cannot be read refuse the bring-back (503 `local_folder_walls_unreadable`) and the sync channel (a sentence and exit status 1), and keep the run's sandbox for a later pass back. A run with no walls kept has none.
+- Audit: `run.local_folder.deny`, with the `wall`, its `layer`, the unit `name` and `locked`, is written by the sync channel (its `deny_pull` guard, `deny_remote` and its size limits), a computer-folder pass's size limits, and the bring-back under `deny_pull`.
+- A refusal at create, preflight or preview answers 422 `local_folder_walled` and writes no audit row.
 
 ## `tool_rules` — `[]ToolRule`
 
@@ -1234,9 +1575,10 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 
 **It narrows; it never widens.**
 
-- A rule never makes a supervised run autonomous: a run on the gated lane keeps its hold default. A routed run keeps the policy's own `*` rule and is never looser than the ungated run it replaces.
-- The worst a mistaken rule can do is ask a human more often, or refuse a call the agent wanted.
-- That holds across the member seam too: a member's `inline_policy` may narrow the operator's rules, never widen them.
+- Routing a run to the gated lane never loosens it: a routed run keeps the policy's own `*` rule and is never looser than the ungated run it replaces.
+- An explicit `allow` runs that tool without asking, so a rule that allows too much removes the human decision for that tool.
+- Tools no rule names on a supervised run keep their hold default unless the policy sets a different default.
+- A member's `inline_policy` may narrow the operator's rules, never widen them: a member's rules cannot weaken the operator's ceiling.
 - The composer clamp raises any weaker effect to the operator's (`allow` < `hold` < `deny`) and carries the operator's own rules into the run.
 - So a tool the operator denies stays denied in a run whose policy never mentioned it.
 
@@ -1264,6 +1606,7 @@ Strictness runs `allow`, `hold`, `approve_each`, `deny`, and every layer keeps t
 - An interactive Claude Code run has no gate. Its managed settings carry the rule as `allow` for a remote server turned on for Claude Code, where the proxy asks, and as `deny` otherwise.
 
 An `approve_each` call can carry an operation key, the `_meta` member `wardyn.dev/operation-key`: 1 to 128 ASCII letters, digits or `. _ : / -`, such as the run's correlation ID joined to a step name. The key may not start with `call:`, which is reserved for the keys Wardyn makes. A call with a key is sent at most once in 24 hours.
+- An approved call, with a key or without, goes to its server at most once. If the connection fails after the call went out, Wardyn does not send it again, and a keyed call's send then reads as unanswered. Even the usually safe retries (a reused connection, a refused HTTP/2 stream, a GOAWAY) are refused on purpose.
 - Wardyn records the send before it sends the call and keeps the record on the server, so a revive or a new proxy keeps it.
 - The run proxy checks the server's host against the run's policy, resolves its address and reads its credential before the record, so a call refused there leaves no record. One refused after the record (its body scan or its gateway identity) leaves the record standing for 24 hours.
 - A key's namespace is the run's owner, within the run's correlation ID, else within the run.
@@ -1272,6 +1615,7 @@ An `approve_each` call can carry an operation key, the `_meta` member `wardyn.de
 - For 24 hours after the send, a later call with that key is not asked about or sent. The same call is told the request it was sent under, when, and whether the server's answer was recorded. Another call with that key is refused.
 - After those 24 hours, a call with that key is a new call: it needs an approval again, and its send replaces the record.
 - A call whose send cannot be recorded is not sent.
+- An approved call goes to its server at most once, even where a retry is usually safe. For a keyed call, Wardyn tries to record an answer once response headers arrive. If the connection fails before then, or that record cannot be updated, the send stays unanswered. A response cut short after its headers can still be marked answered.
 - The key is never sent to the MCP server and is not part of what a person approves. A key on a call no `approve_each` rule covers is not read: that call is sent as it is, key included.
 - An approved call that has not been sent has no deadline of its own: its approval holds until the run ends or its proxy is replaced, whichever comes first.
 - An operation key needs this release's run proxy. In a run with no `correlation_id`, an older proxy or runner drops it; a run with one does not start on either. A remote runner older than this release is refused such a run at create (`runner_proxy_setting_unsupported`); upgrade its wardyn-runnerd.
@@ -1314,12 +1658,12 @@ Rules for what a run may send to one host: which methods, on which paths. `host_
 | `methods` | `[]string` | `[]` (all) | Uppercase HTTP methods the rule matches. |
 | `paths` | `[]string` | `[]` (all) | Paths the rule matches, each with the paths below it: `/repos` matches `/repos` and `/repos/a`, not `/reposx`. Written in normal form (below), with no query or fragment. |
 
-`effect` is `allow`, `deny` or `hold`. A hold waits for a person to decide the request: see [A host rule hold](#a-host-rule-hold-effect-hold).
+`effect` is `allow`, `deny`, `hold` or `approve_each`. A hold waits for a person to decide the request: see [A host rule hold](#a-host-rule-hold-effect-hold). `approve_each` waits for a person to approve that exact request, once: see [An exact request hold](#an-exact-request-hold-effect-approve_each).
 
 How a request to a host is decided:
 
 - Each set that names the host decides by its first matching rule. A set that names the host and matches no rule denies.
-- Across sets, any deny wins. Otherwise any hold asks a person ([A host rule hold](#a-host-rule-hold-effect-hold)). Otherwise the request is allowed. A set that does not name the host has no say.
+- Across sets, any deny wins. Otherwise any `approve_each` holds the request for a person to approve its exact bytes ([An exact request hold](#an-exact-request-hold-effect-approve_each)). Otherwise any hold asks a person ([A host rule hold](#a-host-rule-hold-effect-hold)). Otherwise the request is allowed. A set that does not name the host has no say.
 - [`allowed_methods`](#allowed_methods) still applies on top, on the lanes it covers. `/wardyn/gh/` and `/wardyn/git/` ignore it.
 - A refusal is `403` with `rule_source` `policy:host-rule`, and the decision row names the set and rule that refused.
 - A request with a method override naming another method, or with a path, prefix or host override header, is refused. So is a request that declares one of these as a trailer, whatever its value.
@@ -1417,8 +1761,8 @@ Residual: a rule constrains requests addressed to its host name, not every route
 | The push cannot be read from its own bytes | `415` | `brokered:git:push-uninspectable` | Push from a complete clone (`git fetch --unshallow`) so the pack carries every object it deltifies against. |
 | A ref is set to a commit the request does not carry (for example a branch created at a commit the forge already has) | `415` | `brokered:git:push-uninspectable` | Leave the named refs out of the push, or point them at commits it carries. A complete clone (`git fetch --unshallow`) does not help, and one new commit need not fix every ref. |
 | The sidecar was busy inspecting other requests for longer than it waits | `503` | `brokered:git:push-uninspectable` | Retry the push. Inspection takes the sidecar's one inspection slot, shared with LLM request scanning, because a small compressed push can inflate to over a hundred MiB inside a sidecar capped at 256 MiB. |
-| A path matched `require_review_paths`, and an admin denied the push, nobody decided within `hold_seconds`, the request closed undecided, or it could not be asked | `403`; on the Azure DevOps Entra lane, a push whose paths could not be worked out is instead a rejected ref whose reason git prints | `brokered:git:push-held` | Wait for the decision and push the same commits again, or take those paths out of the push. |
-| A path matched `require_review_paths` on an **unattended** run | `403`; on the Azure DevOps Entra lane, a rejected ref whose reason git prints | `brokered:git:push-held-unattended` | Take those paths out of the push, or run the task interactively. No approval is raised. |
+| A path matched `require_review_paths`, and an admin denied the push, nobody decided within `hold_seconds`, the request closed undecided, or it could not be asked; or an admin approved a push over 1 MiB | `403`. A push whose paths could not be worked out, or an approved one over 1 MiB, is a rejected ref whose reason git prints. A client that did not ask for git's push report gets `403` | `brokered:git:push-held` | Wait for the decision and push the same commits again, or take those paths out of the push. |
+| A path matched `require_review_paths` on an **unattended** run | A rejected ref whose reason git prints; `403` for a client that did not ask for git's push report | `brokered:git:push-held-unattended` | Take those paths out of the push, run the task interactively, or set `push_rules.hold_unattended: hold` so the push waits for an approver. Without it no approval is raised. |
 
 - `415` `brokered:git:push-uninspectable`: A body in a non-identity `Content-Encoding`, a malformed pack, a `deny_paths` list too long to evaluate, and a `deny_paths` entry the broker cannot read (one that bypassed write-time validation) land here too.
 
@@ -1518,12 +1862,15 @@ So an entry a pattern matches is judged one of two ways:
   - A run that checks out an older commit, or never pulls after a workflow changed on the default branch, can push a branch whose workflows are the older ones.
   - That includes one the default branch has since fixed.
   - The rule is that a push does not *change* a denied path relative to the commit it builds on — not that every branch carries the newest version of it.
-- **Removals are invisible.** These rules judge what a push *introduces*.
+- **Removals are invisible.** These rules judge what a push *introduces*. Unless `WARDYN_PUSH_HOLD_REMOVALS` is set to `false`, a review path also holds a removal (below).
 
 **What the person pushing sees.**
 
-- git renders a receive-pack `403` as `error: RPC failed; HTTP 403` without the response body, so the paths are read from the run's decision stream and the sidecar's structured log rather than from the terminal.
-- A sideband report-status would render, and is deliberately not used: it would mean claiming `unpack ok` for a pack the broker never forwarded.
+- A refusal at a review path on an unattended run, and a push whose paths could not be worked out, are answered in git's own terms.
+  - git prints `! [remote rejected] <ref> (<reason>)`, and the reason names the paths and what to do.
+  - The answer says the pack was not unpacked; it never claims `unpack ok` for a pack the broker did not forward.
+  - A client that did not ask for git's push report gets a `403` instead.
+- git renders every other receive-pack `403` as `error: RPC failed; HTTP 403` without the response body, so those paths are read from the run's decision stream and the sidecar's structured log rather than from the terminal.
 
 **Pattern language.**
 
@@ -1540,18 +1887,33 @@ So an entry a pattern matches is judged one of two ways:
 
 - A path a review pattern matches — same pattern language, same forge comparison, a directory the push does not carry matched when a pattern could match beneath it — does not refuse the push.
 - The broker holds the request open and raises a `push_content` approval for an admin, then forwards the buffered bytes unchanged if it is approved.
+  - A held push over 1 MiB is not kept. After approval, retry the same push. If Git asks you to resend a large push, send it once more.
 - A deny match always wins: a path both lists match is refused and nothing is asked.
 
 - **Admins decide, members do not** — not even on their own run.
   - A member approving their own run's workflow-file edit is the exfiltration the rule exists to stop, so the member gate answers them the same `404` any other non-egress kind gets.
   - A decision carries no `decision_scope` (`400` if one is sent): an approval covers exactly the commits it names.
-- **An unattended run does not hold.**
-  - A run with a task and nobody driving it (not `interactive`) has nobody to ask, so a review match is refused at once (`brokered:git:push-held-unattended`) and no approval is raised.
+- **An unattended run does not hold by default.**
+  - A run with a task and nobody driving it (not `interactive`) has nobody at the keyboard, so a review match is refused at once (`brokered:git:push-held-unattended`) and no approval is raised.
+  - Git prints the refusal as a remote rejection that names the paths and how to land them.
   - The control plane refuses such a raise as well.
-  - **It cannot be approved later.** A real match on an unattended run stays refused, on every lane and on macOS VM runs too. To land it, remove those paths from the push or run the task interactively so an admin can approve it.
-- **A push that removes a file at a review path is not held, on any forge.** That means deleting it, renaming it out, or replacing a directory or parent at or above the pattern with a file.
-  - These rules judge what a push introduces, so the push goes through. A `**` pattern does hold a push that replaces the directory itself with a file.
-  - The forge's own branch policy is what protects that file.
+  - **It can wait, if the policy says so.** `push_rules.hold_unattended` takes three values:
+    - not set: the push is refused, as above, unless the policy inherits `hold` from its ceiling. It inherits the ceiling's value only when the policy sets no `push_rules` and the ceiling sets a push rule other than `hold_unattended` and `hold_seconds`; a policy with push rules of its own keeps its own value;
+    - `hold`: a review match raises a `push_content` approval and the push waits for an approver's decision, up to `hold_seconds` (at most 600 s), as on an interactive run;
+    - `refuse`: the push is refused, as above.
+  - An organisation or a unit can refuse it in its ceiling, and then no policy below can hold. A policy whose ceiling says nothing may hold.
+  - A hold that runs out stays pending until the request expires or the run ends. The push is refused; after approval, retry it as above.
+  - The control plane admits the raise only when the run's effective policy says `hold`; otherwise it is refused `403` `push_content_unattended`.
+  - The macOS VM refusal of holding tool rules is unchanged.
+  - Without the knob, land such a push by removing those paths from it or by running the task interactively so an approver can decide it.
+- **A push that removes a file at a review path is held, on GitHub and Azure DevOps.** That means deleting it, renaming it out, or replacing a directory or parent at or above the pattern with a file. `WARDYN_PUSH_HOLD_REMOVALS` is on by default since 0.11.0; set it to `false` and a removal passes on every forge.
+  - An attended run waits for an approver. An unattended run is refused, unless its `push_rules.hold_unattended` is `hold`, and then it waits as an attended one does (above).
+  - With the switch off, these rules judge only what a push introduces, so the forge's own branch policy is what protects the file. A `**` pattern still holds a push that replaces the directory itself with a file.
+  - On any other forge a removal passes, whatever the switch says.
+  - A GitHub force-push that rewinds the branch and removes a review-path file is held. A branch the push creates has no tip to compare with, so nothing is removed from it.
+  - A `git_pat` remote the broker cannot read is held, or refused on an unattended run, as a push whose paths could not be worked out. That is an Azure DevOps remote not spelled `<project>/_git/<repository>`, such as a `_git/_full/` form, or any Azure DevOps Server remote.
+  - On such a remote every push that moves an existing branch (a ref under `refs/heads/`) is held, whatever it changes, or refused when the run is unattended and its `hold_unattended` is not `hold`.
+  - The server sends the setting only to a run with review paths, in its policy or a push rule set. A revive of a run stored without it sends it too, including a run dispatched before 0.11.0. The organisation refuses such a run on a runner older than 0.10.4 (`runner_proxy_setting_unsupported`), and no other run is affected.
 - **On Azure DevOps a review pattern holds only a push that touches a matching path.**
   - What the pack does not carry is compared through the Git REST API, so a new branch that touches no matching path goes through, on an unattended run too.
   - When the comparison cannot be made, the push is still held or refused. Git prints the refusal as a remote rejection. It says the paths could not be worked out on this lane, and why, rather than that the push touches them. The listed paths are what could not be cleared. The audit row is the same `brokered:git:push-held-unattended` or `brokered:git:push-held`.
@@ -1624,6 +1986,7 @@ So an entry a pattern matches is judged one of two ways:
 | `deny_all` | `bool` | `false` | Refuses every push to every remote before it is read: content, ref updates and deletes, and Azure DevOps REST repository writes. Reads pass. A meet ORs it and a ceiling's `true` is kept. Read-only and Sealed set it. |
 | `require_review_paths` | `[]string` | `[]` | Path patterns whose match **holds** a push for an admin's `push_content` decision instead of refusing it — see **Held for review** above. |
 | `hold_seconds` | `int` | `0` | How long a held push waits for its decision before it is refused. `0`/absent means **120**. Bounded at write time to **0..600**, the proxy's own hold ceiling, which also clamps a stored value past it. |
+| `hold_unattended` | `string` | `""` | What a `require_review_paths` match does on an **unattended** run: `hold` waits for an approver, up to `hold_seconds`; `refuse`, or absent from the effective rules after inheritance (above), refuses at once. In a ceiling, `refuse` forbids `hold` below it. |
 
 - `max_inspect_pack_mib`: `0`/absent means **32 MiB**, deliberately below the maximum an operator may author so that raising the ceiling — the stated remedy for a `413` — is available. Bounded at write time to **0..64**.
 - `deny_all`:
@@ -1665,9 +2028,9 @@ So an entry a pattern matches is judged one of two ways:
 - Bounded at write time to **0..32**, the most a pack can carry.
 - A file whose size the pack does not carry is cleared against the forge like a matched entry (see the refusals above)
   - and refused, as "size not carried by the pack", when it cannot be shown unchanged;
-  - on a lane that cannot read the forge (every host but github.com), that is every file the push did not itself change,
+  - on a connection whose code host cannot be read (every host but github.com and Azure DevOps), a file the push does not carry is refused when Wardyn cannot establish its size;
   - so the push is refused whatever the sizes;
-  - set it to `0` on that lane, or push through a GitHub lane.
+  - use a supported connection or change the size rule: set it to `0` on that lane, or push through a GitHub or Azure DevOps lane.
 - A complete clone does not help: git never sends objects the remote already holds.
 - A file past `max_inspect_pack_mib`, or past `internal/gitpack`'s own compiled-in ceilings, is refused as too large before this rule sees it.
 - A deny, like a `deny_paths` match (`403`, `brokered:git:push-rules`).

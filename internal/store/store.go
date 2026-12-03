@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -39,8 +40,25 @@ func (s PG) Ping(ctx context.Context) error {
 // runReservedCols and runInsertOnlyCols column, in order (TestCreateRunBindsEveryInsertColumn).
 var createRunSQL = `
 		INSERT INTO agent_runs (` + runInsertCols + `, ` + runReservedCols + `, ` + runInsertOnlyCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69)
 		RETURNING ` + runCols
+
+// createPortalRunSQL is createRunSQL for a run that mounts a portal's drive (types.AgentRun.PortalDrives): the
+// created_via value is the portal read through its own row, locked FOR SHARE, only while it is not revoked. A revoked
+// portal yields NULL, which agent_runs_portal_drive_fence refuses (runInsertErr). One statement, so no revoke can slip
+// between the check and the row: a revoke is an UPDATE of that row and waits for the share lock, and an insert that
+// waited reads the row again once the revoke has committed. The lock must stay FOR SHARE: FOR KEY SHARE does not
+// conflict with that UPDATE. $34 is created_via's own placeholder.
+var createPortalRunSQL = strings.Replace(createRunSQL, ",$34,", ",(SELECT id FROM delegates WHERE id = $34 AND revoked_at IS NULL FOR SHARE),", 1)
+
+// runInsertFor is the insert for r: plain, which is createRunSQL, or its portal-fenced form when r mounts a portal's
+// drive. Every writer passes createRunSQL itself, so a census of the writers still finds them.
+func runInsertFor(r types.AgentRun, plain string) string {
+	if r.PortalDrives {
+		return createPortalRunSQL
+	}
+	return plain
+}
 
 // runnerPoolFence is the value of the runner_pool_id column in createRunSQL: the pool read through its
 // own row, locked FOR SHARE, only when it is still active at the revision the run was admitted against.
@@ -49,11 +67,19 @@ var createRunSQL = `
 // admission and the row. $43 and $44 are the pool id and revision columns' own placeholders.
 const runnerPoolFence = `(SELECT id FROM runner_pools WHERE id = $43 AND revision = $44 AND state = 'active' FOR SHARE)`
 
-// runInsertErr names a pool-fence failure (ErrRunnerPoolStale, store_runner_pools.go); any other error passes through unchanged.
+// runInsertErr names a pool-fence failure (ErrRunnerPoolStale, store_runner_pools.go), a portal-fence failure
+// (ErrPortalRevoked) and a Windows licence fence failure (windowsInsertErr); any other error passes through unchanged.
 func runInsertErr(err error) error {
 	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "23514" && pe.ConstraintName == "agent_runs_runner_pool_binding" {
-		return ErrRunnerPoolStale
+	if errors.As(err, &pe) && pe.Code == "23514" {
+		switch cn := pe.ConstraintName; {
+		case cn == "agent_runs_runner_pool_binding":
+			return ErrRunnerPoolStale
+		case cn == "agent_runs_portal_drive_fence":
+			return ErrPortalRevoked
+		case strings.HasPrefix(cn, "windows_"):
+			return windowsInsertErr(cn)
+		}
 	}
 	return err
 }
@@ -63,7 +89,7 @@ func runInsertErr(err error) error {
 // carries a LaunchIntent is inserted with it in one transaction (store_launch_intents.go); the returned
 // run carries it only when it was kept.
 func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, error) {
-	if holdsRunnerSlot(r) {
+	if holdsRunnerSlot(r) || r.ConcurrentRunLimit > 0 {
 		return s.CreateRunUnderCap(ctx, r, 0)
 	}
 	args, err := s.createRunArgs(r)
@@ -86,17 +112,25 @@ func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, er
 			args[2] = anchor.Translate(r.UpdatedAt)
 		}
 		stampRunTimes(anchor, r, args)
-		if out, e = scanRun(q.QueryRow(ctx, createRunSQL, args...)); e != nil {
+		if out, e = scanRun(q.QueryRow(ctx, runInsertFor(r, createRunSQL), args...)); e != nil {
 			return e
 		}
-		if e = bindRunCreateKey(ctx, q, out.ID); e != nil || !keep {
+		if e = bindRunCreateKey(ctx, q, out.ID); e != nil {
 			return e
+		}
+		if e = insertRunChildren(ctx, q, out.ID, r, r.Containers); e != nil {
+			return e
+		}
+		out.Containers = r.Containers
+		if !keep {
+			return nil
 		}
 		out, e = insertLaunchIntent(ctx, q, out, r.LaunchIntent)
 		return e
 	}
-	// A run with an Idempotency-Key takes the transaction path too, so the key binds with the insert.
-	if r.LaunchIntent != nil || hasRunCreateKey(ctx) {
+	// A run with an Idempotency-Key or extra containers takes the transaction path too, so the key and the
+	// containers bind with the insert.
+	if r.LaunchIntent != nil || len(r.Containers) > 0 || len(r.InputIDs) > 0 || hasRunCreateKey(ctx) {
 		err = s.createRunWithIntent(ctx, write)
 	} else {
 		err = s.guarded(ctx, write)
@@ -115,9 +149,10 @@ var ErrRunCapReached = errors.New("store: deployment run cap reached")
 // not kept in a counter, so a crashed path cannot drift it. A run bound to a
 // runner of either kind is also held to that runner's limits (Runs at once, its
 // totals and its per-run limit, what it reserves counted) under its row lock, cap
-// or none (RunnerAtCapacityError).
+// or none (RunnerAtCapacityError). A run that carries its creator's ConcurrentRunLimit is counted against it in
+// the same transaction, under a lock on the creator (admitCreatorRun), cap or none.
 func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) (types.AgentRun, error) {
-	if limit <= 0 && !holdsRunnerSlot(r) {
+	if limit <= 0 && !holdsRunnerSlot(r) && r.ConcurrentRunLimit <= 0 {
 		return s.CreateRun(ctx, r)
 	}
 	args, err := s.createRunArgs(r)
@@ -145,6 +180,13 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 	if err != nil {
 		return types.AgentRun{}, err
 	}
+	// The creator's lock comes before every other: only an insert takes it, so no writer holding a later lock
+	// waits for it.
+	if r.ConcurrentRunLimit > 0 {
+		if err := admitCreatorRun(ctx, tx, r.CreatedBy, r.ConcurrentRunLimit); err != nil {
+			return types.AgentRun{}, err
+		}
+	}
 	// Every writer that adds a slot-holder takes the pool row, then the deployment cap's advisory lock,
 	// then runner rows: the insert's pool fence would take the pool row FOR SHARE after the advisory lock,
 	// the other way round from a promotion or a revive, so it is taken here first. (The launch intent's
@@ -164,7 +206,7 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 		}
 	}
 	if holdsRunnerSlot(r) {
-		if err := admitOnRunner(ctx, tx, runnerKeyOf(r.RunnerID, r.RunnerPoolExecutor), r.Reserved, uuid.Nil); err != nil {
+		if err := admitNewOnRunner(ctx, tx, runnerKeyOf(r.RunnerID, r.RunnerPoolExecutor), r.Reserved); err != nil {
 			return types.AgentRun{}, err
 		}
 	}
@@ -178,13 +220,17 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 		args[2] = anchor.Translate(r.UpdatedAt)
 	}
 	stampRunTimes(anchor, r, args)
-	created, err := scanRun(tx.QueryRow(ctx, createRunSQL, args...))
+	created, err := scanRun(tx.QueryRow(ctx, runInsertFor(r, createRunSQL), args...))
 	if err != nil {
 		return types.AgentRun{}, runInsertErr(err)
 	}
 	if err := bindRunCreateKey(ctx, tx, created.ID); err != nil {
 		return types.AgentRun{}, err
 	}
+	if err := insertRunChildren(ctx, tx, created.ID, r, r.Containers); err != nil {
+		return types.AgentRun{}, err
+	}
+	created.Containers = r.Containers
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err
@@ -283,9 +329,9 @@ func (s PG) createRunArgs(r types.AgentRun) ([]any, error) {
 		r.Preset, r.PresetVersion, r.OperatorOwned, r.CreatedVia, r.DiskMiB,
 		string(r.Placement), r.PlacementFilled, r.RunnerID, string(r.EvidenceSource), string(r.Experience),
 		r.LifetimeCapAt, string(r.LifetimeCapSource), r.RunnerPoolID, r.RunnerPoolRevision, string(r.RunnerPoolSelection), r.RunnerPoolExecutor, r.HumanAuthor, walls,
-		string(r.MachineKind.Normalize()), r.BreakGlass, restrictionIDsParam(r.RestrictionIDs), serviceJSON, string(r.Shape), r.ImageInput, r.CorrelationID, viaActor,
+		string(r.MachineKind.Normalize()), r.BreakGlass, restrictionIDsParam(r.RestrictionIDs), serviceJSON, string(r.Shape), r.ImageInput, r.CorrelationID, viaActor, r.SiteID, string(r.GPU), r.Model, r.TraceID,
 		r.Reserved.CPUMillis, r.Reserved.MemoryMiB, r.Reserved.DiskMiB,
-		localFolder, vmMachine, wallPreset, imageAdmission,
+		localFolder, vmMachine, wallPreset, imageAdmission, r.PortalDrives, r.LaunchGoverned,
 	}, nil
 }
 
@@ -314,18 +360,49 @@ func (s PG) ListRuns(ctx context.Context) ([]types.AgentRun, error) {
 // ponytail: no new index — agent_runs_created_by_idx already covers the
 // selective column and the state filter is cheap over one member's rows.
 func (s PG) CountActiveRunsBy(ctx context.Context, createdBy string) (int, error) {
+	return countActiveRunsBy(ctx, s.Pool, createdBy)
+}
+
+// countActiveRunsBy is CountActiveRunsBy on q, so the insert can count inside its transaction.
+func countActiveRunsBy(ctx context.Context, q queryRower, createdBy string) (int, error) {
 	states := make([]string, 0, len(types.NonTerminalRunStates))
 	for _, st := range types.NonTerminalRunStates {
 		states = append(states, string(st))
 	}
 	var n int
-	if err := s.Pool.QueryRow(ctx,
+	if err := q.QueryRow(ctx,
 		`SELECT count(*) FROM agent_runs WHERE created_by = $1 AND state = ANY($2)`,
 		createdBy, states,
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count active runs: %w", err)
 	}
 	return n, nil
+}
+
+// ConcurrentRunLimitError is the insert's refusal of a run whose creator already has Active runs going, at or
+// over their Limit.
+type ConcurrentRunLimitError struct{ Limit, Active int }
+
+func (e *ConcurrentRunLimitError) Error() string {
+	return fmt.Sprintf("store: the creator has %d runs going, at their limit of %d", e.Active, e.Limit)
+}
+
+// admitCreatorRun takes a transaction-scoped advisory lock on createdBy, then counts their active runs and
+// refuses at limit. Every insert that carries a limit takes the lock before it counts, so two at once count one
+// after the other: under read committed the second's count, a statement begun once the first committed and
+// released the lock, sees the first's row.
+func admitCreatorRun(ctx context.Context, tx pgx.Tx, createdBy string, limit int) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wardyn.creator_runs:' || $1, 0))`, createdBy); err != nil {
+		return fmt.Errorf("store: lock the creator's runs: %w", err)
+	}
+	n, err := countActiveRunsBy(ctx, tx, createdBy)
+	if err != nil {
+		return err
+	}
+	if n >= limit {
+		return &ConcurrentRunLimitError{Limit: limit, Active: n}
+	}
+	return nil
 }
 
 // openHoldSQL is TRUE when agent_runs (the outer query's row) has a PENDING
@@ -370,8 +447,8 @@ func (s PG) SetSandboxRef(ctx context.Context, id uuid.UUID, ref string) error {
 // SetRunImage scoped-writes ONLY the resolved-image provenance column, once
 // the image resolves after the row is inserted.
 func (s PG) SetRunImage(ctx context.Context, id uuid.UUID, image string) error {
-	return s.execRun(ctx, "set run image",
-		`UPDATE agent_runs SET image=$1, updated_at=now() WHERE id=$2`, image, id)
+	return windowsFenceErr(s.execRun(ctx, "set run image",
+		`UPDATE agent_runs SET image=$1, updated_at=now() WHERE id=$2`, image, id))
 }
 
 // SetRunImageArches scoped-writes ONLY the architectures the run's prewrapped image was checked on, once
@@ -461,7 +538,7 @@ func (s PG) TouchRun(ctx context.Context, id uuid.UUID) error {
 // so a column appended to runInsertCols reaches both lists at once.
 const runInsertCols = `id, created_at, updated_at, created_by, agent, repo, task, policy_id, confinement_class, state, spiffe_id, runner_target, sandbox_ref, interactive, workspace_path, workspace_id, source_id, image, auto_stop_after_sec, agent_exec_id, title, description, workspace_ids, autonomy_level, ` +
 	`ends_at, wait_budget_sec, run_limits, unit_id, model_provider_id, user_type, preset, preset_version, operator_owned, created_via, disk_mib, placement, placement_filled, runner_id, ` +
-	`evidence_source, experience, lifetime_cap_at, lifetime_cap_source, runner_pool_id, runner_pool_revision, runner_pool_selection, runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor`
+	`evidence_source, experience, lifetime_cap_at, lifetime_cap_source, runner_pool_id, runner_pool_revision, runner_pool_selection, runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor, site_id, gpu, model, trace_id`
 
 // runReservedCols are what a run holds on its runner (0174, types.AgentRun.Reserved): written at
 // insert and summed by runnerUsageSQL, never read back into a run.
@@ -473,20 +550,23 @@ const runReservedCols = `reserved_cpu_millis, reserved_memory_mib, reserved_disk
 // wall_preset (0248, types.AgentRun.WallPreset) and image_admission (types.AgentRun.ImageAdmission) are in
 // runCols too, and a queued start rewrites both. proxy_addr (0275) is read through COALESCE AS proxy_addr,
 // so a CTE that RETURNs runCols (promoteQueuedRun's moved) still has the column its SELECT names. data_out
-// (0292, types.AgentRun.DataOut) is written only by RaiseRunDataOut.
-const runInsertOnlyCols = `local_folder, vm_machine, wall_preset, image_admission`
+// (0292, types.AgentRun.DataOut) is written only by RaiseRunDataOut. portal_drives (0297, types.AgentRun.PortalDrives) is in
+// runCols too and never changes after the insert.
+const runInsertOnlyCols = `local_folder, vm_machine, wall_preset, image_admission, portal_drives, launch_governed`
 
 const runCols = runInsertCols + `, failure_hint, status_detail, lost_at, lost_reason, containment_error, containment_error_at, ended_at, paused_at, paused_reason, active_at, end_tightened_at, admitted_at, not_recorded, vm_machine, recording_level, image_arches, service_status, wall_preset, policy_digest, image_admission, ` +
-	`COALESCE(proxy_addr, '') AS proxy_addr, data_out`
+	`COALESCE(proxy_addr, '') AS proxy_addr, data_out, portal_drives, launch_governed, ` +
+	`usage_cpu_seconds, usage_peak_memory_bytes, usage_source, usage_sampled_at, usage_final, usage_overflow`
 
 // scanRun is the ONE reader for runCols. A new column is appended to
 // runInsertCols/runCols and to the end of this Scan — appending is the one edit
 // that can't silently transpose two same-typed columns past the compiler.
 func scanRun(row pgx.Row) (types.AgentRun, error) {
 	var r types.AgentRun
-	var cc, state, autonomyLevel, lostReason, pausedReason, placement, evidenceSource, experience, capSource, poolSelection, notRecorded, machineKind, recordingLevel, shape string
+	var cc, state, autonomyLevel, lostReason, pausedReason, placement, evidenceSource, experience, capSource, poolSelection, notRecorded, machineKind, recordingLevel, shape, gpu string
 	var limitsRaw, wallsRaw, vmMachineRaw, serviceRaw, serviceStatusRaw, wallPresetRaw, imageAdmissionRaw, viaActorRaw []byte
 	var containmentErr, dataOut *string
+	var usage runUsageCols
 	err := row.Scan(
 		&r.ID, &r.CreatedAt, &r.UpdatedAt, &r.CreatedBy, &r.Agent, &r.Repo, &r.Task,
 		&r.PolicyID, &cc, &state,
@@ -495,10 +575,11 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 		&r.EndsAt, &r.WaitBudgetSec, &limitsRaw, &r.UnitID, &r.ModelProviderID, &r.UserType,
 		&r.Preset, &r.PresetVersion, &r.OperatorOwned, &r.CreatedVia, &r.DiskMiB,
 		&placement, &r.PlacementFilled, &r.RunnerID, &evidenceSource, &experience, &r.LifetimeCapAt, &capSource,
-		&r.RunnerPoolID, &r.RunnerPoolRevision, &poolSelection, &r.RunnerPoolExecutor, &r.HumanAuthor, &wallsRaw, &machineKind, &r.BreakGlass, &r.RestrictionIDs, &serviceRaw, &shape, &r.ImageInput, &r.CorrelationID, &viaActorRaw,
+		&r.RunnerPoolID, &r.RunnerPoolRevision, &poolSelection, &r.RunnerPoolExecutor, &r.HumanAuthor, &wallsRaw, &machineKind, &r.BreakGlass, &r.RestrictionIDs, &serviceRaw, &shape, &r.ImageInput, &r.CorrelationID, &viaActorRaw, &r.SiteID, &gpu, &r.Model, &r.TraceID,
 		&r.FailureHint, &r.StatusDetail, &r.LostAt, &lostReason, &containmentErr, &r.ContainmentErrorAt, &r.EndedAt,
 		&r.PausedAt, &pausedReason, &r.ActiveAt, &r.EndTightenedAt, &r.AdmittedAt, &notRecorded, &vmMachineRaw, &recordingLevel, &r.ImageArches, &serviceStatusRaw,
-		&wallPresetRaw, &r.PolicyDigest, &imageAdmissionRaw, &r.ProxyAddr, &dataOut,
+		&wallPresetRaw, &r.PolicyDigest, &imageAdmissionRaw, &r.ProxyAddr, &dataOut, &r.PortalDrives, &r.LaunchGoverned,
+		&usage.cpu, &usage.peak, &usage.source, &usage.sampledAt, &usage.final, &usage.overflow,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.AgentRun{}, ErrNotFound
@@ -507,6 +588,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 		return types.AgentRun{}, fmt.Errorf("store: scan run: %w", err)
 	}
 	r.ConfinementClass = types.ConfinementClass(cc)
+	r.Usage = usage.runUsage()
 	r.State = types.RunState(state)
 	r.AutonomyLevel = types.AutonomyLevel(autonomyLevel)
 	r.LostReason = types.LostReason(lostReason)
@@ -543,6 +625,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 	if r.WallPreset, err = scanRunWallPreset(wallPresetRaw); err != nil {
 		return types.AgentRun{}, err
 	}
+	r.GPU = types.GPUKind(gpu)
 	if err := scanRunMachine(&r, machineKind, vmMachineRaw); err != nil {
 		return types.AgentRun{}, err
 	}
@@ -578,7 +661,15 @@ func (s PG) CreatePolicy(ctx context.Context, p types.RunPolicy) (types.RunPolic
 		INSERT INTO run_policies (id, name, created_at, updated_at, spec)
 		VALUES ($1,$2,$3,$4,$5)
 		RETURNING id, name, created_at, updated_at, spec`
-	out, err := scanPolicy(s.Pool.QueryRow(ctx, q, p.ID, p.Name, p.CreatedAt, p.UpdatedAt, specJSON))
+	var out types.RunPolicy
+	err = s.inTx(ctx, func(tx Querier) error {
+		if err := ruleUIAppCallersQ(ctx, tx, specJSON); err != nil {
+			return err
+		}
+		var serr error
+		out, serr = scanPolicy(tx.QueryRow(ctx, q, p.ID, p.Name, p.CreatedAt, p.UpdatedAt, specJSON))
+		return serr
+	})
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -691,17 +782,22 @@ func (s PG) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.
 	if err != nil {
 		return types.ApprovalRequest{}, err
 	}
+	// The store names the policy the raiser enforces, under the subject's lock; a caller's stamp is never kept.
+	stamp, err := raiseStampTx(ctx, tx, a.RunID, a.Kind)
+	if err != nil {
+		return types.ApprovalRequest{}, err
+	}
 	// A zero RequestedAt (pgx sends Go's zero time as 0001-01-01, never NULL) means the database's
 	// clock, so the raise and its rejoin stamp share one; an explicit time is stored as given.
 	// INSERT omits decision_scope/decision_expires_at: their SQL DEFAULTs already
 	// mean "no decision"; RETURNING names them so the caller sees those defaults.
 	const q = `
 		INSERT INTO approvals (` + approvalInsertCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,COALESCE(NULLIF($7::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),$8,$9,$10,$11)
+		VALUES ($1,$2,$3,$4,$5,$6,COALESCE(NULLIF($7::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),$8,$9,$10,$11,$12,$13,$14)
 		RETURNING ` + approvalCols
 	out, err := scanApproval(tx.QueryRow(ctx, q,
 		a.ID, a.RunID, a.GrantID, string(a.Kind), scopeJSON, string(a.State), a.RequestedAt,
-		a.DecidedAt, a.DecidedBy, a.MintedJTI, a.Reason,
+		a.DecidedAt, a.DecidedBy, a.MintedJTI, a.Reason, stamp.Generation, stamp.Digest, stamp.MCPServer,
 	))
 	if err != nil {
 		// A partial unique index rejecting the insert means a concurrent raise
@@ -747,12 +843,26 @@ func (s PG) ListApprovals(ctx context.Context, stateFilter types.ApprovalState) 
 // state — the per-run DoS bound behind handleInternalRequestApproval
 // (maxApprovalsPerRun), since a sandbox picks the hosts it asks about and could
 // otherwise raise rows without limit. Counted in the database rather than List
-// + filter in Go, which would read every approval row in the deployment.
+// + filter in Go, which would read every approval row in the deployment. Its MCP
+// servers' holds are left out: each server is counted on its own
+// (CountMCPSandboxApprovals).
 func (s PG) CountApprovalsForRun(ctx context.Context, runID uuid.UUID) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE run_id = $1`, runID).Scan(&n)
+	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE run_id = $1 AND NOT `+mcpSandboxApprovalSQL, runID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("store: count approvals for run: %w", err)
+	}
+	return n, nil
+}
+
+// CountMCPSandboxApprovals returns how many egress holds the run's MCP server key has raised, in any state:
+// that server's own cap.
+func (s PG) CountMCPSandboxApprovals(ctx context.Context, runID uuid.UUID, key string) (int, error) {
+	var n int
+	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE run_id = $1 AND `+mcpSandboxApprovalSQL+
+		` AND requested_scope ->> 'mcp_sandbox' = $2`, runID, key).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("store: count an MCP server's approvals: %w", err)
 	}
 	return n, nil
 }
@@ -761,7 +871,8 @@ func (s PG) CountApprovalsForRun(ctx context.Context, runID uuid.UUID) (int, err
 // Returns ErrAlreadyDecided if the approval is not PENDING (fail-closed), via a
 // single UPDATE with WHERE state='PENDING' to prevent TOCTOU races. SET is kept
 // separate from RETURNING: updating only RETURNING would echo an un-updated row
-// back as a green result over a silent no-op.
+// back as a green result over a silent no-op. The transaction, under the subject's policy
+// lock, is decideApprovalTx (store_approval_policy.go).
 func (s PG) DecideApproval(ctx context.Context, id uuid.UUID, decision types.ApprovalDecision) (types.ApprovalRequest, error) {
 	// The boot-heal newer-action guard compares this with a DB-stamped revert.
 	// Freeze the decision before the UPDATE can wait on its row lock.
@@ -770,41 +881,32 @@ func (s PG) DecideApproval(ctx context.Context, id uuid.UUID, decision types.App
 	if err != nil {
 		return types.ApprovalRequest{}, err
 	}
-	const q = `
+	var ruleUnit *uuid.UUID
+	if decision.Rule != nil {
+		ruleUnit = &decision.Rule.Unit
+	}
+	return s.decideApprovalTx(ctx, id, []any{
+		string(decision.State), anchor.Translate(decidedAt), decision.DecidedBy, decision.Reason,
+		string(decision.Scope), decision.ExpiresAt, id, decision.Basis, ruleUnit,
+	})
+}
+
+// decideApprovalSQL is DecideApproval's UPDATE. A person's decision on a PENDING row past its expiry is refused like a
+// decided one; only the system actor (the sweeper's EXPIRED, the run-end cascade's CANCELLED) still lands there.
+const decideApprovalSQL = `
 		UPDATE approvals
 		SET state=$1, decided_at=$2, decided_by=$3, reason=$4, decision_scope=$5, decision_expires_at=$6,
 		    decision_basis=NULLIF($8, ''), decision_rule_unit=$9
 		WHERE id=$7 AND state='PENDING'
 		  AND (($1 IN ('EXPIRED', 'CANCELLED') AND $3 = 'system') OR COALESCE(` + approvalExpiresAtSQL + ` > $2, true))
 		RETURNING ` + approvalCols
-	var ruleUnit *uuid.UUID
-	if decision.Rule != nil {
-		ruleUnit = &decision.Rule.Unit
-	}
-	a, err := scanApproval(s.Pool.QueryRow(ctx, q,
-		string(decision.State), anchor.Translate(decidedAt), decision.DecidedBy, decision.Reason,
-		string(decision.Scope), decision.ExpiresAt, id, decision.Basis, ruleUnit,
-	))
-	if errors.Is(err, ErrNotFound) {
-		// Distinguish "not PENDING or past its expires_at" from "doesn't exist" by checking existence.
-		// A person's decision on a PENDING row past its expiry is refused like a decided one; only the system actor (the sweeper's EXPIRED, the run-end cascade's CANCELLED) still lands there.
-		var exists bool
-		if qerr := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM approvals WHERE id=$1)`, id).Scan(&exists); qerr != nil {
-			return types.ApprovalRequest{}, fmt.Errorf("store: decide approval existence check: %w", qerr)
-		}
-		if exists {
-			return types.ApprovalRequest{}, ErrAlreadyDecided
-		}
-		return types.ApprovalRequest{}, ErrNotFound
-	}
-	return a, err
-}
 
 // approvalInsertCols / approvalCols are THE approvals column lists, in
 // scanApproval's order. Same shape as agent_runs: the read list adds the
 // columns a raise does not set (see CreateApproval).
-const approvalInsertCols = `id, run_id, grant_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason`
-const approvalCols = approvalInsertCols + `, decision_scope, decision_expires_at, ` + approvalExpiresAtSQL + `, last_rejoined_at, takeover_holder, handed_back_at, COALESCE(decision_basis, ''), decision_rule_unit`
+const approvalInsertCols = `id, run_id, grant_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, policy_generation, policy_digest, policy_mcp_server`
+const approvalCols = approvalInsertCols + `, decision_scope, decision_expires_at, ` + approvalExpiresAtSQL + `, last_rejoined_at, takeover_holder, handed_back_at, COALESCE(decision_basis, ''), decision_rule_unit, ` +
+	`approval_policy_current(approvals.run_id, approvals.kind, approvals.policy_generation, approvals.policy_digest, approvals.policy_mcp_server)`
 
 // approvalExpiresAtSQL computes a request's expiry from its run's CURRENT end
 // and wait: min(requested_at + wait_budget_sec, ends_at); NULL when the run has
@@ -821,10 +923,12 @@ func scanApproval(row pgx.Row) (types.ApprovalRequest, error) {
 	var a types.ApprovalRequest
 	var kind, state, decisionScope string
 	var scopeRaw []byte
+	var current bool
 	err := row.Scan(
 		&a.ID, &a.RunID, &a.GrantID, &kind, &scopeRaw, &state, &a.RequestedAt,
-		&a.DecidedAt, &a.DecidedBy, &a.MintedJTI, &a.Reason, &decisionScope, &a.DecisionExpiresAt, &a.ExpiresAt,
-		&a.LastRejoinedAt, &a.TakeoverHolder, &a.HandedBackAt, &a.DecisionBasis, &a.DecisionRuleUnit,
+		&a.DecidedAt, &a.DecidedBy, &a.MintedJTI, &a.Reason, &a.PolicyGeneration, &a.PolicyDigest, &a.PolicyMCPServer,
+		&decisionScope, &a.DecisionExpiresAt, &a.ExpiresAt,
+		&a.LastRejoinedAt, &a.TakeoverHolder, &a.HandedBackAt, &a.DecisionBasis, &a.DecisionRuleUnit, &current,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.ApprovalRequest{}, ErrNotFound
@@ -836,6 +940,7 @@ func scanApproval(row pgx.Row) (types.ApprovalRequest, error) {
 	a.State = types.ApprovalState(state)
 	a.RequestedScope = json.RawMessage(scopeRaw)
 	a.DecisionScope = types.ApprovalScope(decisionScope)
+	a.PolicyChanged = a.State == types.ApprovalPending && !current
 	return a, nil
 }
 
@@ -881,64 +986,4 @@ func scanAuditEvent(row pgx.Row) (types.AuditEvent, error) {
 	}
 	ev.DeviceID = FederatedDeviceID(ev)
 	return ev, nil
-}
-
-// SiteConfig
-
-// GetSiteConfig returns the operator-wide site config, or a ZERO-VALUE
-// SiteConfig (not an error) when no row has been written yet — first boot has
-// no config, and "unconfigured" is a valid, common state rather than a
-// failure the caller must special-case.
-func (s PG) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
-	return GetSiteConfigQ(ctx, s.Pool)
-}
-
-// GetSiteConfigQ is GetSiteConfig on q.
-func GetSiteConfigQ(ctx context.Context, q Querier) (types.SiteConfig, error) {
-	var raw []byte
-	err := q.QueryRow(ctx, `SELECT config FROM site_config WHERE singleton`).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return types.SiteConfig{}, nil
-	}
-	if err != nil {
-		return types.SiteConfig{}, fmt.Errorf("store: get site config: %w", err)
-	}
-	var cfg types.SiteConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return types.SiteConfig{}, fmt.Errorf("store: unmarshal site config: %w", err)
-	}
-	return cfg, nil
-}
-
-// PutSiteConfig upserts the single operator-wide site config row. The
-// `singleton` primary key (CHECKed true) makes a second row impossible at the
-// schema level. A write replaces every key types.SiteConfig declares (no
-// partial merge; the API validates the full document first) but keeps any key
-// it doesn't, which only a newer wardynd could have written (declaredJSONKeys).
-func (s PG) PutSiteConfig(ctx context.Context, cfg types.SiteConfig) (types.SiteConfig, error) {
-	return PutSiteConfigQ(ctx, s.Pool, cfg)
-}
-
-// PutSiteConfigQ is PutSiteConfig on q. A held governance change applies
-// through it inside the decision transaction.
-func PutSiteConfigQ(ctx context.Context, q Querier, cfg types.SiteConfig) (types.SiteConfig, error) {
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return types.SiteConfig{}, fmt.Errorf("store: marshal site config: %w", err)
-	}
-	const stmt = `
-		INSERT INTO site_config (singleton, config, updated_at)
-		VALUES (true, $1, now())
-		ON CONFLICT (singleton) DO UPDATE
-			SET config = (site_config.config - $2::text[]) || EXCLUDED.config, updated_at = now()
-		RETURNING config`
-	var out []byte
-	if err := q.QueryRow(ctx, stmt, raw, declaredJSONKeys(cfg)).Scan(&out); err != nil {
-		return types.SiteConfig{}, fmt.Errorf("store: put site config: %w", err)
-	}
-	var saved types.SiteConfig
-	if err := json.Unmarshal(out, &saved); err != nil {
-		return types.SiteConfig{}, fmt.Errorf("store: unmarshal saved site config: %w", err)
-	}
-	return saved, nil
 }

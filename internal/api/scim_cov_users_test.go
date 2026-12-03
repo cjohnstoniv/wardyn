@@ -128,8 +128,8 @@ func TestSCIMCovListUsers(t *testing.T) {
 	if list.TotalResults != 1 || len(list.Resources) != 1 || list.Resources[0].ID != pat.ID.String() || list.Resources[0].UserName != "Pat" {
 		t.Errorf("list = %+v, want only the identity under this deployment's issuer", list)
 	}
-	if got := st.searches; len(got) != 1 || got[0] != (scimCovSearch{Issuer: scimCovIssuer, Attr: store.SearchEmail, Value: "PAT@corp.example", Limit: scimListLimit}) {
-		t.Errorf("the store was asked %+v, want one search of the configured issuer, capped at %d", got, scimListLimit)
+	if got := st.searches; len(got) != 1 || got[0] != (scimCovSearch{Issuer: scimCovIssuer, Tenant: scimCovTenant, Attr: store.SearchEmail, Value: "PAT@corp.example", Limit: scimListLimit}) {
+		t.Errorf("the store was asked %+v, want one search of the configured issuer and tenant, capped at %d", got, scimListLimit)
 	}
 
 	empty := e.scim(http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(`userName eq "nobody"`), "")
@@ -640,6 +640,42 @@ func TestSCIMCovPutReplacesTheProjectionAndSuspends(t *testing.T) {
 	}
 	if len(st.updates) != updates || len(st.plans) != plans {
 		t.Errorf("a refused PUT wrote: updates %d->%d plans %d->%d", updates, len(st.updates), plans, len(st.plans))
+	}
+}
+
+// An email rename answers the new address as the primary, and so does the next read; the old address is still an
+// alias a removal finds. A PUT's primary address wins whichever position it holds.
+func TestSCIMCovEmailRenameAnswersTheNewPrimary(t *testing.T) {
+	st := newSCIMCovStore()
+	pat := st.addIdentity(scimCovBound(), "pat@corp.example")
+	e := newSCIMCovEnv(t, st)
+	path := "/scim/v2/Users/" + pat.ID.String()
+	primaryOf := func(method, body string) string {
+		t.Helper()
+		w := e.scim(method, path, body)
+		u := scimCovDecode[scimCovUser](t, w)
+		if w.Code != http.StatusOK || len(u.Emails) != 1 || !u.Emails[0].Primary {
+			t.Fatalf("%s = %d %s, want 200 with one primary email", method, w.Code, w.Body.String())
+		}
+		return u.Emails[0].Value
+	}
+	rename := scimCovPatch(scimCovReplace(`emails[type eq "work"].value`, `"Pat.New@corp.example"`))
+	if got := primaryOf(http.MethodPatch, rename); got != "pat.new@corp.example" {
+		t.Errorf("PATCH reply email = %q, want the renamed address", got)
+	}
+	if got := primaryOf(http.MethodGet, ""); got != "pat.new@corp.example" {
+		t.Errorf("GET email after the rename = %q, want the renamed address", got)
+	}
+	if !st.hasAlias(pat.ID, "email", "pat@corp.example") {
+		t.Error("the old address is no longer an alias a removal finds")
+	}
+	if rows := e.auditRows("scim.user.write"); len(rows) != 1 || e.auditData(rows[0])["op"] != "projection" {
+		t.Errorf("rows = %+v, want one projection row", rows)
+	}
+	put := fmt.Sprintf(`{%s,"externalId":%q,"userName":"Pat","emails":[{"value":"other@corp.example","type":"other"},{"value":"pat.put@corp.example","type":"work","primary":true}]}`,
+		scimCovUserSchema, scimCovOID)
+	if got := primaryOf(http.MethodPut, put); got != "pat.put@corp.example" {
+		t.Errorf("PUT reply email = %q, want the address marked primary", got)
 	}
 }
 

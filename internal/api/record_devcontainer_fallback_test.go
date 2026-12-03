@@ -40,7 +40,7 @@ func TestLaunchRecordRun_RepoDevcontainerFallbackCaveat(t *testing.T) {
 			ws := types.Workspace{
 				ID:      uuid.New(),
 				Status:  types.WorkspaceScanned,
-				Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets", Ref: "main"}},
+				Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets"}},
 				Profile: mustJSON(profile),
 			}
 			fake := newRecordLLMModeStore(ws)

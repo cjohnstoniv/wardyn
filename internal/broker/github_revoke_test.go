@@ -47,7 +47,7 @@ func TestMint_CommitFailure_RevokesDiscardedGitHubToken(t *testing.T) {
 	gid := seedGrant(db, runID, spec)
 	seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
 
-	if _, err := b.MintForGrant(context.Background(), callerFor(runID), gid); err == nil {
+	if _, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid); err == nil {
 		t.Fatal("mint must fail when the tx cannot commit")
 	}
 	if gh.Calls != 1 {
@@ -71,7 +71,7 @@ func TestMint_Success_NeverRevokes(t *testing.T) {
 	gid := seedGrant(db, runID, spec)
 	seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
 
-	minted, err := b.MintForGrant(context.Background(), callerFor(runID), gid)
+	minted, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
 	if err != nil {
 		t.Fatalf("MintForGrant: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestMint_CommitFailure_RevokeErrorDoesNotMaskCallerError(t *testing.T) {
 	gid := seedGrant(db, runID, spec)
 	seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
 
-	_, err := b.MintForGrant(context.Background(), callerFor(runID), gid)
+	_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
 	if err == nil || !strings.Contains(err.Error(), "connection reset by peer") {
 		t.Fatalf("caller error = %v, want the commit failure (a failed revoke must not replace it)", err)
 	}
@@ -120,7 +120,7 @@ func TestMint_CommitFailure_NonGitHubKind_NoRevokeCall(t *testing.T) {
 	gid := seedGrant(db, runID, spec)
 	seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
 
-	if _, err := b.MintForGrant(context.Background(), callerFor(runID), gid); err == nil {
+	if _, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid); err == nil {
 		t.Fatal("mint must fail when the tx cannot commit")
 	}
 	if gh.Revoked != 0 {
@@ -372,11 +372,11 @@ func TestMint_CallerHangsUp_UndeliveredTokenStillRevoked(t *testing.T) {
 			} else {
 				db.commitErr = errors.New("pgx: connection reset by peer")
 			}
-			ctx, cancel := context.WithCancel(context.Background())
+			runID := uuid.New()
+			ctx, cancel := context.WithCancel(gateCtx(runID))
 			defer cancel()
 			gh := &FakeGitHubMinter{Token: "ghs_hung_up_caller"}
 			b := New(db, nil, &fakeAudit{}, nil, cancelOnMint{gh, cancel}).WithMaskRegistry(reg)
-			runID := uuid.New()
 			spec := githubGrantSpec(t, true)
 			gid := seedGrant(db, runID, spec)
 			seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)

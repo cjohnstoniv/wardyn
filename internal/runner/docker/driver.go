@@ -48,6 +48,11 @@ type Config struct {
 	// /usr/local/bin/wardyn-proxy inside the sidecar (v0 dev convenience). The
 	// sidecar's entrypoint is then forced to run it.
 	ProxyBinaryHostPath string
+	// RunInputsProxyOK says whether an effective proxy image is known to serve a run's inputs
+	// (SandboxSpec.ProxyConfig.RunInputs). CreateSandbox reads the image once, refuses a run with inputs when this is
+	// false for it (or nil, on a runner: RunnerID set), and starts the sidecar on that same string. Set only by
+	// wardyn-runnerd; this server's own driver leaves it nil and trusts its configured image.
+	RunInputsProxyOK func(image string) bool
 	// ProxyCmd, when set, overrides the proxy sidecar container command. Empty in
 	// production (the wardyn-proxy image's own long-running entrypoint runs). Used
 	// by the conformance gate to keep a bare placeholder proxy image (e.g. busybox,
@@ -149,6 +154,8 @@ type Config struct {
 	// 28), so runs stop using up the daemon's default address pools. Unset, the daemon picks the subnet.
 	RunSubnetPool netip.Prefix
 	RunSubnetBits int
+	// GPU (WARDYN_DOCKER_GPU) is the GPU kinds the operator turned on; nil = off.
+	GPU []types.GPUKind
 }
 
 // RecordingMountTarget is where RecordingMount appears inside the agent
@@ -173,9 +180,14 @@ const (
 // (the exec/container really is gone) and is never retried, so a
 // kill/teardown still unblocks Wait immediately.
 const (
-	pollInterval       = 200 * time.Millisecond
+	pollInterval = 200 * time.Millisecond
+	// pollIntervalIdle is the agent Wait's cadence once its exec has run for waitFastFor (pollExecExit).
+	pollIntervalIdle   = 2 * time.Second
 	waitMaxProbeErrors = 300
 )
+
+// waitFastFor is how long the agent's Wait probes at pollInterval before it slows to pollIntervalIdle.
+var waitFastFor = 5 * time.Second
 
 func (c *Config) withDefaults() {
 	if c.InternalNetwork == "" {
@@ -200,7 +212,8 @@ type Driver struct {
 	// proxyReadyWait. Tests shorten it.
 	proxyReady time.Duration
 
-	// subnetMu serialises this driver's run network creates from RunSubnetPool (createPoolRunNetwork).
+	// subnetMu serialises this driver's run network creates: from RunSubnetPool (createPoolRunNetwork) and from the
+	// daemon's own pools (createDaemonRunNetwork).
 	subnetMu sync.Mutex
 
 	// mu guards agentExecs, pending, mainProc, and creating — the driver's
@@ -254,6 +267,10 @@ type Driver struct {
 	execLess sync.Map // ref -> runtime name: a container whose runtime has no exec (runtimeSupportsExec); ExecStream refuses it
 	macDisks sync.Map // run id -> runner.MacOSVMDisk: each macOS VM run's disk report (macvm_disk.go)
 	vmDial   func(ctx context.Context, path string) (net.Conn, error)
+	// heldOrphans holds the run ids whose row-less sandbox this process held cleanly (orphan_hold.go).
+	heldOrphans sync.Map
+	// mcpStarts holds each created MCP proxy's config, by container name, until StartMCPSandbox writes it.
+	mcpStarts sync.Map
 }
 
 // pendingAgent is the fully-built agent-container config CreateSandbox defers
@@ -339,6 +356,11 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		return substrate.ClassSupport{}, fmt.Errorf("docker: info: %w", err)
 	}
 	c := capabilitiesForWith(infoRes.Info, d.cfg.ConfinementRuntimes, d.cfg.Record)
+	// A registered runner runs no MCP sandbox (CreateMCPSandbox), so it advertises none.
+	var mcpKinds []types.MachineKind
+	if !d.runnerMode() {
+		mcpKinds = []types.MachineKind{types.MachineContainer}
+	}
 	return substrate.ClassSupport{
 		Classes:          c.ConfinementClasses,
 		Resolved:         c.Resolved,
@@ -358,7 +380,9 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// when it can't (warn-and-run-uncapped, or create-refused); see capabilitiesForWith.
 		EphemeralDiskEnforcement: c.EphemeralDiskEnforcement,
 		// Per-class Freeze/Thaw support — see capabilitiesForWith.
-		Freeze: c.Freeze,
+		Freeze:          c.Freeze,
+		GPU:             d.gpuByClass(infoRes.Info),
+		MCPSandboxKinds: mcpKinds, // mcp_sandbox.go
 	}, nil
 }
 
@@ -439,6 +463,9 @@ func (d *Driver) proxyImage() string {
 	}
 	return d.cfg.ProxyImage
 }
+
+// ProxyImage is the sidecar image the next run starts on (proxyImage), for a runner's caps.
+func (d *Driver) ProxyImage() string { return d.proxyImage() }
 
 // SetProxyImage makes image the sidecar image for every run started or revived from now on, as the
 // organisation names it at each connect. Sidecars already running keep theirs.

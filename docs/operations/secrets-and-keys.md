@@ -164,7 +164,7 @@ Two statements about FIPS 140-3, kept apart:
 > [!IMPORTANT]
 > **Wardyn itself is not certified.** No part of Wardyn holds a FIPS 140-3 certification, and nothing here claims one, or that a deployment running this image is compliant. Only the Go module is validated; the rest of wardynd is ordinary code around it.
 
-- The `-fips` build turns Go's FIPS mode on by default (`GODEBUG=fips140=on`); set `GODEBUG=fips140=only` (the chart's `env.GODEBUG`) to make a non-approved algorithm fail instead of run.
+- The `-fips` build turns Go's FIPS mode on by default (`GODEBUG=fips140=on`); set `GODEBUG=fips140=only` (the chart's `env.GODEBUG`) to make a non-approved algorithm fail instead of run, with the three exceptions listed below.
 - Under `only` the age key cannot be used: the `local` key's id is taken over the age key's public recipient, which is X25519, and `only` forbids X25519.
 - wardynd then refuses to start with a `WARDYN_AGE_KEY` (or an ephemeral one) and names a key service.
 - Run the image with non-age custody instead: Vault Transit (`WARDYN_KEK=transit`), Azure Key Vault or AWS KMS, alone or under store mode (`WARDYN_SECRET_STORE=vaultkv`, below).
@@ -178,7 +178,9 @@ Exercised under `GODEBUG=fips140=only` on a kind cluster, with Transit custody a
 - the SSH gateway's handshake: it negotiates `ecdh-sha2-nistp256`, an `ssh-ed25519` host key, `aes128-ctr` and `hmac-sha2-256-etm@openssh.com`, and an unauthenticated client then gets the normal `Permission denied (publickey)`.
 
 > [!NOTE]
-> That is not a coverage claim. These were not run under `only`, so nothing is claimed for them: SSO and OIDC sign-in, the built-in TLS listener, Azure Key Vault, AWS KMS, store mode and session recording. The one path found to need an unapproved primitive is age's X25519, above.
+> That is not a coverage claim. These were not run under `only`, so nothing is claimed for them: SSO and OIDC sign-in, the built-in TLS listener, Azure Key Vault, AWS KMS, store mode and session recording. The one path that exercise found refused is age's X25519, above.
+
+Three names are still derived with SHA-1 under `only`: a kept work folder's drive id, the name of a macOS base job's Docker objects, and the AWS CLI's SSO cache file name. Wardyn switches the `only` check off for each of those calls alone (`crypto/fips140.WithoutEnforcement`), because the names must stay the ones earlier releases and the AWS CLI use. SHA-1 names these things and protects nothing, and it runs outside the validated module.
 
 `wardynd -rotate-age-key <key-file>` is the supported rotation: a **maintenance mode, not a server start**.
 
@@ -282,7 +284,7 @@ fi
 
 ## The AI gateway identity key
 
-The key that signs the short-lived token an AI gateway verifies to learn which person, run and runner a model call belongs to. The token format is `1`, and the key set's address is stable through 0.11.
+The key that signs the short-lived token an AI gateway verifies to learn which person, run and runner a model call belongs to. The token format is `1`. The key set's address is stable; a move is announced a minor release ahead.
 
 An admin turns identity on per model provider, by setting `gateway_identity` with an `audience`. On an install that has never turned it on, the key row does not exist and everything below stays off. A run started with identity off sends what it always did.
 
@@ -417,12 +419,13 @@ To find the row, read the audit log for action `secret.rekey` with target `wardy
 > [!CAUTION]
 > This move is the one step at which the age key vouches for the boot keys, which is why it needs `-rewrap-adopt-boot-keys`. A boot start refuses a pre-envelope boot key once the platform key is set; those convert only on the boot before it. Run it from a host you trust, not after a suspected leak of the age key.
 
-- After a leak, replace the boot keys instead: delete their rows and restart, which mints new ones — console sessions end and SSH clients see a new host key.
+- After a leak, replace the signing, session, UI session and SSH host keys (`wardyn-signing-key`, `wardyn-session-key`, `wardyn-ui-session-key`, `wardyn-ssh-host-key`): delete those rows and restart, which mints new ones. Console sessions end and SSH clients see a new host key.
+- Do not replace the data keys that way. `wardyn-run-config-key` seals each kept run's stored proxy config, and `wardyn-audit-pending-key` seals audit rows still waiting in the spool. A new key opens neither, so a kept run can no longer be revived and those rows cannot be written. Let the kept runs end and the spool drain first, or accept that loss.
 - Keep the platform key as carefully as the age key, and apart from it: both are needed to read everything.
 
 | Scenario | What happens |
 | --- | --- |
-| Losing the platform key | Loses the boot keys — a restart then refuses; delete their rows to mint new ones |
+| Losing the platform key | Loses the boot keys — a restart then refuses. Deleting their rows mints new ones and loses what the data keys sealed (above) |
 | Store mode | There is no local key at all and the file is refused; the boot keys live under `platform/` in the organisation's store (two Vault roles, below) |
 | `WARDYN_KEK=transit` (next section) | The boot keys are wrapped by Transit like every other row, and the file only reads the rows still under it |
 
@@ -943,7 +946,7 @@ With `WARDYN_SECRET_STORE=vaultkv`, every stored credential's value lives in you
                                        principal in base32hex, lowercase, unpadded
 ```
 
-- Each value is `{"value": "<base64>"}` with `custom_metadata` `wardyn-owner`, `wardyn-name`, `wardyn-kind` and `wardyn-format`, and `max_versions` `WARDYN_VAULT_KV_MAX_VERSIONS` (default 1, so a replaced value does not linger).
+- Each value is `{"value": "<base64>", "wardyn-write": "<id>"}`, the id a random name for the write that made it, with `custom_metadata` `wardyn-owner`, `wardyn-name`, `wardyn-kind` and `wardyn-format`, and `max_versions` `WARDYN_VAULT_KV_MAX_VERSIONS` (default 1, so a replaced value does not linger).
 - A read derives the path from the row's owner and name, and refuses a row that points anywhere else.
 - It then refuses a value whose metadata names another row: a pointer moved by a database writer reads nothing.
 - Removing a credential is `DELETE metadata/<path>`, every version at once.
@@ -1034,8 +1037,11 @@ Set `WARDYN_VAULT_ROLE=wardyn-credentials` and `WARDYN_VAULT_ROLE_PLATFORM=wardy
 **When Vault is unavailable.** A sealed, throttled or unreachable Vault (a 429, a 5xx, a timeout; each call retried three times first) is *transient*.
 
 - The credential sink answers the proxy 503, "Wardyn couldn't reach the service that holds this run's credential" — distinct from a missing credential's 424.
-- A run already using the credential keeps injecting the last value it read, for up to 15 minutes past that value's lease (a stored key's is ten minutes after it was read). Never past the credential's own expiry; `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens the 15 minutes. It asks again every 30 s.
-- A 401 or 403, a value that is gone, or a binding that does not match is *definitive*: revoking Wardyn's Vault role bites at once. (A 401 or 403 makes wardynd log in again, or re-read its token file, at most once every 30 s.)
+- A run already using the credential keeps injecting the last value it read, for up to 15 minutes past that value's lease (a stored key's is ten minutes after it was read). Never past the credential's own expiry; `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens the 15 minutes. The next eligible request retries, at most once every 30 s; an idle run does not ask.
+- A 401 or 403, a value that is gone, or a binding that does not match is *definitive*.
+  - The proxy drops its cached value when it receives that answer to a refresh, not before. A value it holds keeps being injected until its next refresh.
+  - Revoking Wardyn's permission to fetch the credential acts this way. A provider revoking its own credential is a separate event, which Wardyn learns only through such an answer.
+  - A 401 or 403 makes wardynd log in again, or re-read its token file, at most once every 30 s.
 
 > [!WARNING]
 > **Do not restart wardynd during a Vault outage**, since its boot keys are in Vault and it will wait for Vault rather than boot.
@@ -1063,7 +1069,8 @@ Set `WARDYN_VAULT_ROLE=wardyn-credentials` and `WARDYN_VAULT_ROLE_PLATFORM=wardy
 - It reads metadata only, deletes nothing, and exits non-zero when it finds either.
 - A crash between the two writes of a Put or a Delete is what produces one; neither leaks a value to anyone.
 - So can a shutdown or a burst of saves.
-- A save's clean-up of a value it replaced, or of its own value whose row was not written, is cut if it is still running when shutdown's wait ends. It is skipped while clean-ups already run on a quarter of the database pool's connections (rounded down, at least one). Either way the value is kept, and `wardynd -reconcile` lists it.
+- A save's clean-up of a value it replaced, or of its own value whose row was not written, is cut if it is still running when shutdown's wait ends. It is skipped while clean-ups already run on a quarter of the database pool's connections (rounded down, at least one).
+- A clean-up cut short may leave a value behind. `wardynd -reconcile` lists remaining values that no row uses.
 - Beside a serving wardynd, one run can list a value without a pointer that a save has since put back. Before you remove a listed value, run `wardynd -reconcile` again and act only on a value both runs list.
 
 **Erasure horizon.** A removed credential is gone from Vault at once (all versions); what survives is your Vault storage's own snapshots and backups, under your retention. **Backup** in store mode is the Postgres dump plus your Vault's own backup — the dump alone holds pointers, not values.

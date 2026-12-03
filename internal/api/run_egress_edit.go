@@ -133,6 +133,10 @@ type egressEditResult struct {
 type liveEgressEdit struct {
 	remove []string
 	deny   []string
+	// keepStoredScrub is set on an edit's fallback revive only: that revive keeps the run's stored response scrub
+	// setting instead of applying dispatch's rule (raiseRevivedScrub). A runner that cannot narrow in place may predate
+	// the scrub, and refusing a narrowing is worse than leaving the run as unscrubbed as it already was.
+	keepStoredScrub bool
 }
 
 // egressEditMark is the key an edit holds in s.reviving for its whole request, readback included, so
@@ -155,7 +159,7 @@ func (s *Server) handleEditRunEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
-	if !ok {
+	if !ok || windowsVMDoorRefusal(run, "egress edit").write(s, w, r) { // before an in-place narrow, which never revives
 		return
 	}
 	var req egressEditRequest
@@ -297,6 +301,9 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	if rerr := s.egressEditSupported(r.Context(), run); rerr != nil {
 		return egressEditResult{}, rerr
 	}
+	if run.PausedReason.Kind() == types.PauseStop { // ahead of the in-place narrow, which never reaches reviveEligible
+		return egressEditResult{}, revivePausedRefusal()
+	}
 	if _, busy := s.reviving.LoadOrStore(egressEditMark(run.ID), struct{}{}); busy {
 		return egressEditResult{}, reviveRefused(http.StatusConflict, reasonEgressEditInProgress,
 			"an egress edit of this run is already in progress; try again when it answers")
@@ -305,7 +312,9 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	res, rerr, inPlace := s.narrowRunEgress(r, run, edit)
 	defer func() { out.inPlace = inPlace }()
 	if inPlace == nil {
-		res, rerr = s.reviveFromRequest(r, run, false, edit)
+		fallback := edit
+		fallback.keepStoredScrub = true // a narrowing is never refused for the scrub (liveEgressEdit.keepStoredScrub)
+		res, rerr = s.reviveFromRequest(r, run, false, fallback)
 	}
 	// A revive that put the run back to lost words its own stop from a lost mark that may only have
 	// logged a failed stop; an edit answers from the stop's confirmation instead.

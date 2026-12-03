@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/approval"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
@@ -38,19 +42,178 @@ import (
 type adoCapStore struct {
 	*adoTestStore
 	approvals *fakeApprovals
+
+	// gate is the raise gate the store reads its policy from (RunApprovalsUnderPolicy); nil when the fixture has none.
+	gate *adoGateApprovals
+	// policy is the run's stored policy state (the run's own audit rows are stamped from it); it is guarded by
+	// approvals.mu with the rows below. A fixture that gates the approvals sets generation 1.
+	policy types.RunPolicyState
+	// ended records each EndPolicyStaleEscalation call. endNoop answers ended=false, endErr an error, spendErr the
+	// spend's.
+	ended    []adoEndCall
+	endNoop  bool
+	endErr   error
+	spendErr error
 }
 
-func (s *adoCapStore) SpendApprovalOnce(_ context.Context, id uuid.UUID, jti string) (bool, error) {
+// adoEndCall is one EndPolicyStaleEscalation call the store received.
+type adoEndCall struct {
+	id, runID uuid.UUID
+	ev        types.AuditEvent
+}
+
+// adoCapTokenJTI is the id of the run token the fixture's proxy presents.
+const adoCapTokenJTI = "run-token-1"
+
+func (s *adoCapStore) RunPolicyState(context.Context, uuid.UUID) (types.RunPolicyState, bool, error) {
 	s.approvals.mu.Lock()
 	defer s.approvals.mu.Unlock()
+	return s.policy, true, nil
+}
+
+// RunApprovalsUnderPolicy models the store's one read: the run's tool_call and credential_reauth rows and the gate's
+// policy as of the same instant (both under approvals.mu), or the gate's refusal.
+func (s *adoCapStore) RunApprovalsUnderPolicy(_ context.Context, runID uuid.UUID) ([]types.ApprovalRequest, types.ApprovalPolicyStamp, error) {
+	s.approvals.mu.Lock()
+	defer s.approvals.mu.Unlock()
+	stamp, err := s.gate.current()
+	if err != nil {
+		return nil, types.ApprovalPolicyStamp{}, err
+	}
+	var rows []types.ApprovalRequest
+	for _, ap := range s.approvals.byID {
+		if ap.RunID == runID && (ap.Kind == types.ApprovalToolCall || ap.Kind == types.ApprovalCredentialReauth) {
+			rows = append(rows, ap)
+		}
+	}
+	return rows, stamp, nil
+}
+
+func (s *adoCapStore) SpendApprovalOnce(_ context.Context, id, runID uuid.UUID, jti string) (bool, error) {
+	s.approvals.mu.Lock()
+	defer s.approvals.mu.Unlock()
+	if s.spendErr != nil {
+		return false, s.spendErr
+	}
 	ap, ok := s.approvals.byID[id]
-	if !ok || ap.MintedJTI != "" || ap.State != types.ApprovalApproved || ap.DecisionScope != types.ScopeOnce ||
+	if !ok || ap.RunID != runID || ap.MintedJTI != "" || ap.State != types.ApprovalApproved || ap.DecisionScope != types.ScopeOnce ||
 		ap.Kind != types.ApprovalToolCall || ap.GrantID == nil {
 		return false, nil
 	}
 	ap.MintedJTI = jti
 	s.approvals.byID[id] = ap
 	return true, nil
+}
+
+// EndPolicyStaleEscalation models the store's end: an APPROVED `run`, or unspent `once`, row of runID goes to
+// CANCELLED by the system as policy_changed. Whether the row is stale is the caller's test (adoCurrent); the gate
+// and the SQL currency test are pinned in internal/store.
+func (s *adoCapStore) EndPolicyStaleEscalation(_ context.Context, id, runID uuid.UUID, ev types.AuditEvent) (bool, error) {
+	s.approvals.mu.Lock()
+	defer s.approvals.mu.Unlock()
+	s.ended = append(s.ended, adoEndCall{id: id, runID: runID, ev: ev})
+	if s.endErr != nil {
+		return false, s.endErr
+	}
+	ap, ok := s.approvals.byID[id]
+	if s.endNoop || !ok || ap.RunID != runID || ap.State != types.ApprovalApproved ||
+		(ap.DecisionScope != types.ScopeRun && !(ap.DecisionScope == types.ScopeOnce && ap.MintedJTI == "")) {
+		return false, nil
+	}
+	ap.State, ap.DecidedBy, ap.Reason = types.ApprovalCancelled, "system", "policy_changed"
+	s.approvals.byID[id] = ap
+	return true, nil
+}
+
+func (s *adoCapStore) endCalls() []adoEndCall {
+	s.approvals.mu.Lock()
+	defer s.approvals.mu.Unlock()
+	return slices.Clone(s.ended)
+}
+
+// adoGateApprovals is the fake approval service with the raise gate the Azure DevOps arm reads
+// (approvalPolicyGate): it names the policy the caller enforces, and stamps each raised row with it before the
+// fake stores it, as the real raise does under raiseStampTx. A test moves the gate to stale the rows raised before.
+// Generation 0 is unstamped, so the gate is never zero.
+type adoGateApprovals struct {
+	*fakeApprovals
+	gmu     sync.Mutex
+	stamp   types.ApprovalPolicyStamp
+	gateErr error
+}
+
+func (g *adoGateApprovals) ApprovalPolicyStamp(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+	return g.current()
+}
+
+// current is the gate's answer: its policy, or the refusal a raiser the store cannot tie to the policy gets.
+func (g *adoGateApprovals) current() (types.ApprovalPolicyStamp, error) {
+	g.gmu.Lock()
+	defer g.gmu.Unlock()
+	return g.stamp, g.gateErr
+}
+
+// Request refuses as the real raise does when the gate cannot name the caller (ErrApprovalPolicyUnknown, nothing
+// joined or inserted), and otherwise stamps the row. A PENDING row of the same scope raised under another stamp is
+// closed first: the stamp is part of the dedup, so the raise would not join it.
+func (g *adoGateApprovals) Request(ctx context.Context, req types.ApprovalRequest) (types.ApprovalRequest, error) {
+	st, err := g.current()
+	if err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("approval: request: %w", err)
+	}
+	req.PolicyGeneration, req.PolicyDigest, req.PolicyMCPServer = st.Generation, st.Digest, st.MCPServer
+	g.fakeApprovals.mu.Lock()
+	for id, ap := range g.fakeApprovals.byID {
+		if ap.State == types.ApprovalPending && ap.RunID == req.RunID && ap.Kind == req.Kind &&
+			string(ap.RequestedScope) == string(req.RequestedScope) && (ap.PolicyGeneration != st.Generation || ap.PolicyMCPServer != st.MCPServer) {
+			ap.State, ap.DecidedBy, ap.Reason = types.ApprovalCancelled, "system", "policy_changed"
+			g.fakeApprovals.byID[id] = ap
+		}
+	}
+	g.fakeApprovals.mu.Unlock()
+	return g.fakeApprovals.Request(ctx, req)
+}
+
+// move makes the gate name another policy.
+func (g *adoGateApprovals) move(st types.ApprovalPolicyStamp) {
+	g.gmu.Lock()
+	defer g.gmu.Unlock()
+	g.stamp = st
+}
+
+var (
+	adoGate1 = types.ApprovalPolicyStamp{Generation: 1, Digest: "sha256:d1"}
+	adoGate2 = types.ApprovalPolicyStamp{Generation: 2, Digest: "sha256:d2"}
+)
+
+// gateADOApprovals gates the fixture's approval service at generation 1 and gives the store the run's stored policy
+// at generation 1, as the proxy's token sees it. The run-end audit preparation records each row it is given
+// (as received: after the stamp) and returns it with "prepared": true.
+func gateADOApprovals(srv *Server, st *adoCapStore, fa *fakeApprovals, prepared *adoPrepared) *adoGateApprovals {
+	g := &adoGateApprovals{fakeApprovals: fa, stamp: adoGate1}
+	srv.cfg.Approvals = g
+	st.gate = g
+	st.policy = types.RunPolicyState{Digest: adoGate1.Digest, Generations: []types.PolicyGeneration{
+		{Generation: 1, Digest: adoGate1.Digest, TokenIDs: []string{adoCapTokenJTI}}}}
+	srv.cfg.RunnerAuditPrepare = prepared.prepare
+	return g
+}
+
+// adoPrepared is the audit preparation double of the gated fixtures.
+type adoPrepared struct {
+	mu   sync.Mutex
+	seen []types.AuditEvent
+}
+
+func (p *adoPrepared) prepare(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+	p.mu.Lock()
+	p.seen = append(p.seen, ev)
+	p.mu.Unlock()
+	m := map[string]any{}
+	_ = json.Unmarshal(ev.Data, &m)
+	m["prepared"] = true
+	ev.Data, _ = json.Marshal(m)
+	return ev, nil
 }
 
 func (s *adoCapStore) ResolveReauthApproval(_ context.Context, id uuid.UUID, d types.ApprovalDecision, _ types.AuditEvent) (types.ApprovalRequest, error) {
@@ -69,6 +232,9 @@ type adoCapFixture struct {
 	*adoResolveFixture
 	approvals *fakeApprovals
 	jti       atomic.Int64
+	gate      *adoGateApprovals
+	store     *adoCapStore
+	prepared  *adoPrepared
 }
 
 // newADOCapFixture is a dispatched run on the read+code_write profile, under a
@@ -78,9 +244,11 @@ func newADOCapFixture(t *testing.T) *adoCapFixture {
 	t.Helper()
 	rf := newADOResolveFixture(t)
 	fa := newFakeApprovals()
-	rf.srv.cfg.Approvals = fa
-	rf.srv.cfg.Store = &adoCapStore{adoTestStore: rf.st, approvals: fa}
-	return &adoCapFixture{adoResolveFixture: rf, approvals: fa}
+	st := &adoCapStore{adoTestStore: rf.st, approvals: fa}
+	prepared := &adoPrepared{}
+	rf.srv.cfg.Store = st
+	return &adoCapFixture{adoResolveFixture: rf, approvals: fa, store: st, prepared: prepared,
+		gate: gateADOApprovals(rf.srv, st, fa, prepared)}
 }
 
 // ask is one capability resolve as the proxy makes it.
@@ -92,6 +260,7 @@ func (f *adoCapFixture) ask(t *testing.T, c adoscope.Capability, mode types.Firs
 	}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/internal/injection/"+f.grantID.String()+"?"+q.Encode(), nil)
+	r = r.WithContext(audit.WithPolicyToken(r.Context(), f.runID, adoCapTokenJTI)) // the proxy's run token, as the door sets it
 	f.srv.resolveADOInjection(w, r,
 		&identity.Claims{RunID: f.runID, Sub: f.subject, SPIFFEID: "spiffe://wardyn.local/run"},
 		broker.Minted{JTI: "jti-" + strconv.FormatInt(f.jti.Add(1), 10),
@@ -702,5 +871,272 @@ func TestADOCapability_RefClassIsOutsideRunNamespace(t *testing.T) {
 	got, ok := adoEscalationScope(types.ApprovalRequest{Kind: types.ApprovalToolCall, GrantID: &grantID, RequestedScope: stored})
 	if !ok || got.RefClass != "protected" {
 		t.Errorf("a stored legacy row reads back as %+v, %v", got, ok)
+	}
+}
+
+// movePolicy is an in-place edit of the run's policy: the gate names generation 2, and the run's stored state holds
+// both generations, with the proxy's token assigned to the second.
+func (f *adoCapFixture) movePolicy() {
+	f.gate.move(adoGate2)
+	f.approvals.mu.Lock()
+	defer f.approvals.mu.Unlock()
+	f.store.policy = types.RunPolicyState{Digest: adoGate2.Digest, Generations: []types.PolicyGeneration{
+		{Generation: 1, Digest: adoGate1.Digest, TokenIDs: []string{"run-token-0"}},
+		{Generation: 2, Digest: adoGate2.Digest, TokenIDs: []string{adoCapTokenJTI}},
+	}}
+}
+
+// approvedFor raises pr and has a person approve it with scope.
+func (f *adoCapFixture) approvedFor(t *testing.T, scope types.ApprovalScope) uuid.UUID {
+	t.Helper()
+	a := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState)
+	f.decide(t, a, types.ApprovalApproved, scope)
+	return a
+}
+
+func eventData(t *testing.T, ev types.AuditEvent) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(ev.Data, &m); err != nil {
+		t.Fatalf("decode the event's data %s: %v", ev.Data, err)
+	}
+	return m
+}
+
+// F4-P4: a row an earlier policy approved stops standing, and the end the resolve makes is a masked, sealed audit row
+// under the run token's own generation, committed with the end.
+func TestADOCapability_StaleRunApprovalIsEndedAndAsksAgain(t *testing.T) {
+	f := newADOCapFixture(t)
+	a := f.approvedFor(t, types.ScopeRun)
+	if caps := granted(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, a, prPath)); !strings.Contains(strings.Join(caps, ","), "pr") {
+		t.Fatalf("standing set %v lacks the run-approved capability under the policy it was raised under", caps)
+	}
+	if n := len(f.store.endCalls()); n != 0 {
+		t.Fatalf("a current row was ended: %d calls", n)
+	}
+	before := f.row(a)
+
+	f.movePolicy()
+	b := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState)
+	if b == a {
+		t.Fatal("the stale approval was pointed at again")
+	}
+	calls := f.store.endCalls()
+	if len(calls) != 1 || calls[0].id != a || calls[0].runID != f.runID {
+		t.Fatalf("end calls = %+v, want one for approval %s of the run", calls, a)
+	}
+	ev := calls[0].ev
+	data := eventData(t, ev)
+	if ev.Action != "approval.cancel" || ev.Target != a.String() || data["policy_generation"] != float64(2) ||
+		data["policy_digest"] != adoGate2.Digest || data["prepared"] != true {
+		t.Fatalf("end event = %s target %s data %v, want approval.cancel for %s stamped generation 2 and prepared", ev.Action, ev.Target, data, a)
+	}
+	if by, _ := data["by_kind"].(map[string]any); by[approval.TallyKey(before)] != float64(1) {
+		t.Errorf("by_kind = %v, want {%s: 1}", data["by_kind"], approval.TallyKey(before))
+	}
+	if seen := f.prepared.seen; len(seen) != 1 || eventData(t, seen[0])["policy_generation"] != float64(2) || eventData(t, seen[0])["prepared"] != nil {
+		t.Errorf("the preparation saw %v, want one event already stamped generation 2", seen)
+	}
+	if got := f.row(a); got.State != types.ApprovalCancelled || got.DecidedBy != "system" || got.Reason != "policy_changed" {
+		t.Errorf("the stale approval is %s/%s/%s, want CANCELLED/system/policy_changed", got.State, got.DecidedBy, got.Reason)
+	}
+	if f.row(b).PolicyGeneration != 2 {
+		t.Errorf("the new request is stamped generation %d, want 2", f.row(b).PolicyGeneration)
+	}
+	// A row raised under the new policy stands.
+	f.decide(t, b, types.ApprovalApproved, types.ScopeRun)
+	granted(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, b, prPath))
+	if n := len(f.store.endCalls()); n != 1 {
+		t.Errorf("a current row was ended: %d calls", n)
+	}
+}
+
+// A `once` approval raised under an earlier policy is ended, named or not, and is never spent.
+func TestADOCapability_StaleOnceIsEndedAndNeverSpent(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		f := newADOCapFixture(t)
+		a := f.approvedFor(t, types.ScopeOnce)
+		f.movePolicy()
+		named2 := uuid.Nil
+		if named {
+			named2 = a
+		}
+		b := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, named2, prPath), adoCapabilityPendingState)
+		if b == a || f.row(a).MintedJTI != "" || f.row(a).State != types.ApprovalCancelled {
+			t.Fatalf("named=%v: new %s old %s state %s minted %q, want a new request and the old one ended unspent",
+				named, b, a, f.row(a).State, f.row(a).MintedJTI)
+		}
+		if n := len(f.store.endCalls()); n != 1 {
+			t.Fatalf("named=%v: %d end calls, want 1", named, n)
+		}
+	}
+}
+
+// A stale approval the resolve cannot end honours nothing and raises nothing: 503 approval_policy_unknown.
+func TestADOCapability_StaleEndFailureAnswers503(t *testing.T) {
+	for name, c := range map[string]struct {
+		set       func(*adoCapFixture)
+		wantCalls int
+	}{
+		"the row was no longer open": {func(f *adoCapFixture) { f.store.endNoop = true }, 1},
+		"the store failed":           {func(f *adoCapFixture) { f.store.endErr = errors.New("db down") }, 1},
+		"no audit preparation":       {func(f *adoCapFixture) { f.srv.cfg.RunnerAuditPrepare = nil }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newADOCapFixture(t)
+			a := f.approvedFor(t, types.ScopeRun)
+			f.movePolicy()
+			c.set(f)
+			w := f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath)
+			if w.Code != http.StatusServiceUnavailable || policyStampReason(t, w) != reasonApprovalPolicyUnknown {
+				t.Fatalf("status %d body %s, want 503 %s", w.Code, w.Body.String(), reasonApprovalPolicyUnknown)
+			}
+			if n := len(f.store.endCalls()); n != c.wantCalls {
+				t.Errorf("end calls = %d, want %d", n, c.wantCalls)
+			}
+			if len(f.approvals.requested) != 1 || f.row(a).State != types.ApprovalApproved {
+				t.Errorf("rows = %d, the approval %s: nothing may be raised or changed", len(f.approvals.requested), f.row(a).State)
+			}
+		})
+	}
+}
+
+// With no raise gate at all, no approval counts and nothing is ended: the dispatch capabilities still stand, and
+// what needs an approval asks one.
+func TestADOCapability_NoGateHonoursOnlyTheDispatchCapabilities(t *testing.T) {
+	f := newADOCapFixture(t)
+	a := f.approvedFor(t, types.ScopeRun)
+	f.srv.cfg.Approvals = f.approvals // a service without approvalPolicyGate
+	granted(t, f.ask(t, adoscope.CapCodeWrite, types.FirstUseWaitForReview, uuid.Nil, prPath))
+	if b := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState); b == a {
+		t.Fatal("an approval with no gate to check it stood")
+	}
+	if n := len(f.store.endCalls()); n != 0 {
+		t.Errorf("end calls = %d, want 0 with no gate", n)
+	}
+}
+
+// A present gate that refuses the caller: the dispatch capabilities still stand, and whatever needs an approval, new,
+// named pending, unnamed pending or approved, answers 503 approval_policy_unknown and joins, raises and ends nothing.
+func TestADOCapability_GateRefusalAnswers503ForWhatNeedsAnApproval(t *testing.T) {
+	for name, c := range map[string]struct {
+		seed  func(*adoCapFixture) uuid.UUID // the row the refused asks meet, uuid.Nil for none
+		named bool
+	}{
+		"a new escalation": {func(*adoCapFixture) uuid.UUID { return uuid.Nil }, false},
+		"an approved one":  {func(f *adoCapFixture) uuid.UUID { return f.approvedFor(t, types.ScopeRun) }, true},
+		"a pending one": {func(f *adoCapFixture) uuid.UUID {
+			return pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState)
+		}, false},
+		"a named pending one": {func(f *adoCapFixture) uuid.UUID {
+			return pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState)
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newADOCapFixture(t)
+			id := c.seed(f)
+			if !c.named {
+				id = uuid.Nil
+			}
+			rows := len(f.approvals.requested)
+			f.gate.gateErr = types.ErrApprovalPolicyUnknown
+
+			granted(t, f.ask(t, adoscope.CapCodeWrite, types.FirstUseWaitForReview, uuid.Nil, prPath))
+			w := f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, id, prPath)
+			if w.Code != http.StatusServiceUnavailable || policyStampReason(t, w) != reasonApprovalPolicyUnknown {
+				t.Fatalf("status %d body %s, want 503 %s", w.Code, w.Body.String(), reasonApprovalPolicyUnknown)
+			}
+			if n := len(f.store.endCalls()); n != 0 || len(f.approvals.requested) != rows {
+				t.Errorf("end calls = %d, rows %d -> %d: a refused gate ends and raises nothing", n, rows, len(f.approvals.requested))
+			}
+		})
+	}
+}
+
+// A request raised under an earlier policy is not waited on, named or not: the caller asks again under the policy in
+// force, and the old request is closed.
+func TestADOCapability_StalePendingRequestIsNotWaitedOn(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		f := newADOCapFixture(t)
+		a := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState)
+		f.movePolicy()
+		id := uuid.Nil
+		if named {
+			id = a
+		}
+		b := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, id, prPath), adoCapabilityPendingState)
+		if b == a || f.row(b).PolicyGeneration != 2 || f.row(a).State != types.ApprovalCancelled {
+			t.Fatalf("named=%v: new %s old %s (%s), want a request stamped generation 2 and the old one closed", named, b, a, f.row(a).State)
+		}
+	}
+}
+
+// End before abandon: a resolve that ended the stale approval, then the abandon of generation 2 that makes generation 1
+// current again, must not bring the approval back. Its row is CANCELLED, and neither standing nor a spend honours it.
+func TestADOCapability_EndBeforeAbandonRestoresNoStanding(t *testing.T) {
+	for _, scope := range []types.ApprovalScope{types.ScopeRun, types.ScopeOnce} {
+		f := newADOCapFixture(t)
+		a := f.approvedFor(t, scope)
+		f.movePolicy()
+		pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState) // ends a
+		if f.row(a).State != types.ApprovalCancelled {
+			t.Fatalf("scope %s: the stale approval is %s, want CANCELLED", scope, f.row(a).State)
+		}
+		f.gate.move(adoGate1) // the abandon: generation 1 is current again
+		f.approvals.mu.Lock()
+		f.store.policy = types.RunPolicyState{Digest: adoGate1.Digest, Generations: []types.PolicyGeneration{
+			{Generation: 1, Digest: adoGate1.Digest, TokenIDs: []string{adoCapTokenJTI}}}}
+		f.approvals.mu.Unlock()
+		for _, named := range []uuid.UUID{uuid.Nil, a} {
+			if w := f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, named, prPath); w.Code == http.StatusOK {
+				t.Fatalf("scope %s named %s: status 200 %s, want the ended approval not to stand again", scope, named, w.Body.String())
+			}
+		}
+		if f.row(a).State != types.ApprovalCancelled || f.row(a).MintedJTI != "" {
+			t.Errorf("scope %s: the ended approval is %s minted %q after the abandon", scope, f.row(a).State, f.row(a).MintedJTI)
+		}
+	}
+}
+
+// A spend the store refuses for the policy answers 503 approval_policy_unknown, not the unspendable body.
+func TestADOCapability_SpendRefusedForPolicyAnswers503(t *testing.T) {
+	f := newADOCapFixture(t)
+	a := f.approvedFor(t, types.ScopeOnce)
+	f.store.spendErr = fmt.Errorf("store: %w", types.ErrApprovalPolicyUnknown)
+	w := f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, a, prPath)
+	if w.Code != http.StatusServiceUnavailable || policyStampReason(t, w) != reasonApprovalPolicyUnknown {
+		t.Fatalf("status %d body %s, want 503 %s", w.Code, w.Body.String(), reasonApprovalPolicyUnknown)
+	}
+}
+
+// F4-P4 stampCurrent: columns are the gate's stamp, then the row's generation, digest and key.
+func TestStampCurrentValueTable(t *testing.T) {
+	run2 := types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}
+	run1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	mcp := types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"}
+	for _, c := range []struct {
+		name  string
+		gate  types.ApprovalPolicyStamp
+		gen   int
+		dig   string
+		key   string
+		equal bool
+	}{
+		{"run: same generation", run2, 2, "d2", "", true},
+		{"run: same generation, another digest (evidence, not compared)", run2, 2, "dX", "", true},
+		{"run: earlier generation", run2, 1, "d1", "", false},
+		{"run: unstamped row", run2, 0, "", "", false},
+		{"run: an MCP server's row", run1, 0, "m1", "files", false},
+		{"mcp: same key and digest", mcp, 0, "m1", "files", true},
+		{"mcp: another digest", mcp, 0, "m0", "files", false},
+		{"mcp: the run's row", mcp, 1, "d1", "", false},
+		{"mcp: another key", mcp, 0, "m1", "other", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ap := types.ApprovalRequest{PolicyGeneration: c.gen, PolicyDigest: c.dig, PolicyMCPServer: c.key}
+			if got := stampCurrent(ap, c.gate); got != c.equal {
+				t.Fatalf("stampCurrent(%+v, %+v) = %v, want %v", ap, c.gate, got, c.equal)
+			}
+		})
 	}
 }

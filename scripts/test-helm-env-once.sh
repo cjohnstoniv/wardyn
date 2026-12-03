@@ -11,6 +11,9 @@
 #     extraEnv, a key-service setting plus extraEnv, env plus extraEnv, extraEnv twice, k8s runner names in env and
 #     extraEnv, and the metrics listener in extraEnv;
 #   - the all-on render repeats no name, and an unrelated extraEnv entry adds exactly itself to the default env;
+#   - the probes' scheme is HTTPS exactly when WARDYN_TLS_CERT and WARDYN_TLS_KEY are both set by a value or a valueFrom;
+#   - the last extraEnv entry of WARDYN_TLS_CERT or WARDYN_TLS_KEY is refused when its valueFrom is optional; an earlier
+#     entry of the name, which the pod never gets, is not;
 #   - when BASE is a git rev, the default and all-on renders are byte-identical to that commit's chart.
 # `make helm-lint` runs it. Needs helm and yq (mikefarah v4).
 set -euo pipefail
@@ -98,6 +101,124 @@ render "${BASAL[@]}" --set 'extraEnv[0].name=WARDYN_ENV_ONCE_PROBE' --set 'extra
 [[ "$(names "$TMP/probe.out")" == "$(names "$TMP/default.out")"$'\n'WARDYN_ENV_ONCE_PROBE ]] \
   || die "an unrelated extraEnv entry changed the rest of the default env, or did not render last"
 ok "an unrelated extraEnv entry adds only itself"
+
+# High availability: WARDYN_PEER_URL is built from a variable of the chart's own, WARDYN_POD_IP_PEER, which must be
+# declared before the URL: Kubernetes expands $(VAR) only from an earlier entry. A POD_IP an operator sets in env or
+# extraEnv renders elsewhere in the list and must not be what the URL waits on. An explicit WARDYN_PEER_URL wins.
+HA=("${BASAL[@]}" --set ha.enabled=true --set replicas=2 --set env.WARDYN_RECORDING_STORE=pg --set k8s.enabled=true
+  --set k8s.proxyImage=example/wardyn-proxy:test --set serviceAccount.automount=true --set k8s.runtimeClasses.CC2=gvisor
+  --set k8s.allowRunsInReleaseNamespace=true)
+peer_declared_first() { # <label> <render file>: every $(VAR) in WARDYN_PEER_URL is one earlier entry, with a value or a source
+  local label="$1" f="$2" url ref at ref_at n
+  url="$(value "$f" WARDYN_PEER_URL)"
+  [[ "$url" =~ ^https://\$\(([A-Z0-9_]+)\):[0-9]+$ ]] || die "$label: WARDYN_PEER_URL is $url, want https://\$(VAR):<port>"
+  ref="${BASH_REMATCH[1]}"
+  at="$(names "$f" | grep -nx WARDYN_PEER_URL | cut -d: -f1)"
+  n="$(names "$f" | grep -cx "$ref" || true)"
+  [[ "$n" == 1 ]] || die "$label: $ref renders $n times, want once"
+  ref_at="$(names "$f" | grep -nx "$ref" | cut -d: -f1)"
+  (( ref_at < at )) || die "$label: WARDYN_PEER_URL is entry $at but $ref, which it expands, is entry $ref_at: Kubernetes expands only an earlier entry"
+  [[ "$(y "select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"$ref\") | (.value // .valueFrom.fieldRef.fieldPath)" "$f")" != "" ]] \
+    || die "$label: $ref has neither a value nor a source"
+  ok "$label: WARDYN_PEER_URL ($at) expands $ref declared at $ref_at"
+}
+render "${HA[@]}" >"$TMP/ha.out"
+peer_declared_first "ha default" "$TMP/ha.out"
+[[ "$(y 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_POD_IP_PEER") | .valueFrom.fieldRef.fieldPath' "$TMP/ha.out")" == status.podIP ]] \
+  || die "ha default: WARDYN_POD_IP_PEER is not the downward API's status.podIP"
+render "${HA[@]}" --set-string env.POD_IP=10.9.9.9 >"$TMP/ha-env.out"
+peer_declared_first "ha with env POD_IP" "$TMP/ha-env.out"
+once "ha with env POD_IP: the operator's entry is kept" "$TMP/ha-env.out" POD_IP 10.9.9.9
+render "${HA[@]}" --set 'extraEnv[0].name=POD_IP' --set-string 'extraEnv[0].value=10.9.9.9' >"$TMP/ha-extra.out"
+peer_declared_first "ha with extraEnv POD_IP" "$TMP/ha-extra.out"
+once "ha with extraEnv POD_IP: the operator's entry is kept" "$TMP/ha-extra.out" POD_IP 10.9.9.9
+render "${HA[@]}" --set-string env.WARDYN_PEER_URL=https://peer.example:9443 >"$TMP/ha-url-env.out"
+once "ha with env WARDYN_PEER_URL: the explicit URL" "$TMP/ha-url-env.out" WARDYN_PEER_URL https://peer.example:9443
+render "${HA[@]}" --set 'extraEnv[0].name=WARDYN_PEER_URL' --set-string 'extraEnv[0].value=https://peer.example:9443' >"$TMP/ha-url-extra.out"
+once "ha with extraEnv WARDYN_PEER_URL: the explicit URL" "$TMP/ha-url-extra.out" WARDYN_PEER_URL https://peer.example:9443
+for f in ha-url-env ha-url-extra; do
+  [[ -z "$(names "$TMP/$f.out" | grep -x WARDYN_POD_IP_PEER || true)" ]] || die "$f: an explicit WARDYN_PEER_URL still renders WARDYN_POD_IP_PEER"
+done
+# WARDYN_POD_IP_PEER is the chart's own name while the chart generates the URL: an operator entry of it would render
+# after the URL, so it is refused with a pointer to WARDYN_PEER_URL; with an explicit URL the chart generates nothing and
+# the operator's entry is kept, once.
+for src in "env:--set-string env.WARDYN_POD_IP_PEER=10.9.9.9" "extraEnv:--set extraEnv[0].name=WARDYN_POD_IP_PEER --set-string extraEnv[0].value=10.9.9.9"; do
+  label="${src%%:*}"; read -r -a extra <<<"${src#*:}"
+  if render "${HA[@]}" "${extra[@]}" >/dev/null 2>"$TMP/pip.err"; then die "ha with $label WARDYN_POD_IP_PEER and a generated URL renders"; fi
+  grep -q "WARDYN_POD_IP_PEER is the chart's own variable" "$TMP/pip.err" && grep -q "set WARDYN_PEER_URL yourself" "$TMP/pip.err" \
+    || die "ha with $label WARDYN_POD_IP_PEER: refused for another reason: $(cat "$TMP/pip.err")"
+  ok "ha with $label WARDYN_POD_IP_PEER and a generated URL: refused"
+  render "${HA[@]}" "${extra[@]}" --set-string env.WARDYN_PEER_URL=https://peer.example:9443 >"$TMP/pip.out" \
+    || die "ha with $label WARDYN_POD_IP_PEER and an explicit WARDYN_PEER_URL does not render"
+  once "ha with $label WARDYN_POD_IP_PEER and an explicit URL: the URL" "$TMP/pip.out" WARDYN_PEER_URL https://peer.example:9443
+  once "ha with $label WARDYN_POD_IP_PEER and an explicit URL: the operator's entry" "$TMP/pip.out" WARDYN_POD_IP_PEER 10.9.9.9
+done
+render "${BASAL[@]}" >"$TMP/solo.out"
+[[ -z "$(names "$TMP/solo.out" | grep -xE 'WARDYN_PEER_URL|WARDYN_POD_IP_PEER' || true)" ]] || die "the default render, without ha.enabled, carries a peer variable"
+ok "no peer variable without ha.enabled"
+
+# The probes follow the public listener: HTTPS when env or extraEnv sets both WARDYN_TLS_CERT and WARDYN_TLS_KEY by a
+# non-empty value or a valueFrom, the default scheme otherwise (one alone, emptied, name only, behind a terminating
+# ingress, or neither).
+probe_schemes() { # <render file>: the liveness, readiness and startup scheme, "-" where none is set
+  y 'select(.kind == "Deployment") | .spec.template.spec.containers[0] | [.livenessProbe.httpGet.scheme // "-", .readinessProbe.httpGet.scheme // "-", .startupProbe.httpGet.scheme // "-"] | join(" ")' "$1"
+}
+tls_cert=(--set-string env.WARDYN_TLS_CERT=/certs/tls.crt)
+tls_key=(--set-string env.WARDYN_TLS_KEY=/certs/tls.key)
+for c in "default:none:- - -" "both in env:both:HTTPS HTTPS HTTPS" "cert only:cert:- - -" "key only:key:- - -" \
+         "terminated ingress:term:- - -" "cert in extraEnv:extra:HTTPS HTTPS HTTPS" "key emptied by extraEnv:empty:- - -" \
+         "key name only in extraEnv:nameonly:- - -" "key from a secret in extraEnv:secret:HTTPS HTTPS HTTPS"; do
+  IFS=: read -r label which want <<<"$c"
+  args=("${BASAL[@]}")
+  case "$which" in
+    none) ;;
+    both) args+=("${tls_cert[@]}" "${tls_key[@]}") ;;
+    cert) args+=("${tls_cert[@]}") ;;
+    key) args+=("${tls_key[@]}") ;;
+    term) args+=(--set-string env.WARDYN_TLS_TERMINATED=true) ;;
+    extra) args+=("${tls_key[@]}" --set 'extraEnv[0].name=WARDYN_TLS_CERT' --set 'extraEnv[0].value=/certs/tls.crt') ;;
+    empty) args+=("${tls_cert[@]}" "${tls_key[@]}" --set 'extraEnv[0].name=WARDYN_TLS_KEY' --set-string 'extraEnv[0].value=') ;;
+    nameonly) args+=("${tls_cert[@]}" "${tls_key[@]}" --set 'extraEnv[0].name=WARDYN_TLS_KEY') ;;
+    secret) args+=("${tls_cert[@]}" --set 'extraEnv[0].name=WARDYN_TLS_KEY' --set 'extraEnv[0].valueFrom.secretKeyRef.name=wardyn-tls' --set 'extraEnv[0].valueFrom.secretKeyRef.key=key-path') ;;
+  esac
+  render "${args[@]}" >"$TMP/probe.out"
+  [[ "$(probe_schemes "$TMP/probe.out")" == "$want" ]] || die "probe schemes ($label) are $(probe_schemes "$TMP/probe.out"), want $want"
+  ok "probe schemes, $label: $want"
+done
+
+# An optional reference on the entry that wins for a TLS name is refused: a missing key leaves the variable empty in the
+# pod while the probes render HTTPS. An earlier entry the last one replaces never reaches the pod, so it is not checked.
+for ref in secretKeyRef configMapKeyRef; do
+  opt() { # <index> [name]
+    printf '%s\n' --set "extraEnv[$1].name=${2:-WARDYN_TLS_KEY}" --set "extraEnv[$1].valueFrom.$ref.name=wardyn-tls" \
+      --set "extraEnv[$1].valueFrom.$ref.key=key-path" --set "extraEnv[$1].valueFrom.$ref.optional=true"
+  }
+  req() { printf '%s\n' --set "extraEnv[$1].name=WARDYN_TLS_KEY" --set "extraEnv[$1].valueFrom.$ref.name=wardyn-tls" \
+      --set "extraEnv[$1].valueFrom.$ref.key=key-path"; }
+  lit() { printf '%s\n' --set "extraEnv[$1].name=WARDYN_TLS_KEY" --set "extraEnv[$1].value=/certs/tls.key"; }
+  for c in "optional alone:opt 0" "required then optional:req 0 opt 1" "literal then optional:lit 0 opt 1"; do
+    label=${c%%:*}; read -r -a steps <<<"${c#*:}"
+    args=("${BASAL[@]}" "${tls_cert[@]}")
+    for ((j = 0; j < ${#steps[@]}; j += 2)); do
+      mapfile -t part < <("${steps[j]}" "${steps[j + 1]}")
+      args+=("${part[@]}")
+    done
+    if render "${args[@]}" >/dev/null 2>"$TMP/opt.err"; then die "an optional $ref on the winning WARDYN_TLS_KEY entry ($label) renders"; fi
+    grep -q "takes its value from an optional reference" "$TMP/opt.err" \
+      || die "the optional $ref refusal ($label) does not name the reason: $(cat "$TMP/opt.err")"
+    ok "optional $ref refused, $label"
+  done
+  for c in "optional then required:WARDYN_TLS_KEY:req:HTTPS HTTPS HTTPS" "optional then literal:WARDYN_TLS_KEY:lit:HTTPS HTTPS HTTPS" \
+           "optional other name:WARDYN_EXAMPLE_OPTIONAL::- - -"; do
+    IFS=: read -r label name later want <<<"$c"
+    args=("${BASAL[@]}" "${tls_cert[@]}")
+    mapfile -t part < <(opt 0 "$name"); args+=("${part[@]}")
+    if [[ -n "$later" ]]; then mapfile -t part < <("$later" 1); args+=("${part[@]}"); fi
+    render "${args[@]}" >"$TMP/probe.out" || die "$ref, $label: a replaced or unrelated optional entry no longer renders"
+    [[ "$(probe_schemes "$TMP/probe.out")" == "$want" ]] || die "probe schemes ($ref, $label) are $(probe_schemes "$TMP/probe.out"), want $want"
+    ok "optional $ref, $label: $want"
+  done
+done
 
 # Byte-identity to the commit before this change, when the caller names one.
 if [[ -n "${BASE:-}" ]]; then

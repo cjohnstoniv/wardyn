@@ -121,10 +121,20 @@ func (s *Store) putExternal(ctx context.Context, name string, value []byte) erro
 		return err
 	}
 	loc, err := s.ext.Put(ctx, s.owner, name, prev, value, false)
-	if err != nil {
+	// A partial save (the value served from loc, an earlier version still
+	// enabled) still writes the row, so value_rev moves past every holder of
+	// the old revision; the error is returned after the commit.
+	partial := err != nil && loc != "" && errors.Is(err, secretstore.ErrRowNotWritten)
+	if err != nil && !partial {
 		return fmt.Errorf("pg secretstore: put %s to %s: %w", ref, s.ext.Name(), err)
 	}
-	_, err = tx.Exec(ctx, `
+	partialErr := err
+	// The vault serves loc from here on: the row write and its commit must land whatever the caller's
+	// deadline does, or value_rev stays behind the served value and an old revision could delete it.
+	// Detached, with the store's own bound (the pattern of :248).
+	wctx, wcancel := s.bounded(context.WithoutCancel(ctx))
+	defer wcancel()
+	_, err = tx.Exec(wctx, `
 		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at)
 		VALUES ($1, $2, $3, $4, ''::bytea, ''::bytea, $5)
 		ON CONFLICT (owned_by, name) DO UPDATE
@@ -133,13 +143,16 @@ func (s *Store) putExternal(ctx context.Context, name string, value []byte) erro
 	)
 	commitFailed := false
 	if err == nil {
-		err = tx.Commit(ctx)
+		err = tx.Commit(wctx)
 		commitFailed = err != nil
 	}
 	newObject := secretstore.RefObject(loc) != secretstore.RefObject(prev)
 	if err == nil {
 		if prev != "" && newObject {
 			s.afterPut(ctx, name, func(ctx context.Context) { s.removeOld(ctx, name, prev) })
+		}
+		if partial {
+			return fmt.Errorf("pg secretstore: put %s: the row names the new value and its revision moved, but %s: %w", ref, s.ext.Name(), partialErr)
 		}
 		return nil
 	}
@@ -312,7 +325,7 @@ func CloseAfterCleanUps(pool interface{ Close() }, bound time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 	if err := waitForCleanUps(ctx, pool); err != nil {
-		slog.Warn("pg secretstore: closing the pool with a Put or its clean-up still running; a clean-up still running was cut, and the value a cut or failed clean-up was removing stays (`wardynd -reconcile` lists it if no row points to it)",
+		slog.Warn("pg secretstore: closing the pool with a Put or its clean-up still running; a clean-up still running was cut and may have left a value behind (`wardynd -reconcile` lists remaining values that no row uses)",
 			slog.Duration("bound", bound))
 	}
 	pool.Close()

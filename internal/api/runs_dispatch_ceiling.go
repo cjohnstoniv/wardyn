@@ -123,6 +123,10 @@ type dispatchCeiling struct {
 	// modelLimit is the assigned profile's effective allowed_models list and the profile that set it
 	// (run_allowed_models.go); the zero value, no limit, for an operator and a member with no profile.
 	modelLimit allowedModelsLimit
+	// reasonLayers are the governance layers' stored domain reasons, for run.policy.resolve (dispatchDomainReasons).
+	reasonLayers []domainReasonLayer
+	// listRevisions are the list-source stamps of the layers, for run.policy.resolve (listRevisionsOf).
+	listRevisions []dispatchListRevision
 }
 
 // ceilingForDispatch is the ONE translation from a resolved ceiling into the
@@ -150,7 +154,8 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 	standing := adoStandingFor(c)
 	if c.Unit == nil {
 		return dispatchCeiling{resolved: true, adoEntra: ado, bedrock: bedrock, adoStanding: standing,
-			recording: c.Spec.Recording, recordingBound: !c.Operator}
+			recording: c.Spec.Recording, recordingBound: !c.Operator, reasonLayers: domainReasonLayersOf(c),
+			listRevisions: listRevisionsOf(c)}
 	}
 	return dispatchCeiling{
 		resolved: true, deny: c.Spec.DeniedDomains, profile: c.Unit.Name, denyPlacements: c.Limits.DenyPlacements,
@@ -159,7 +164,7 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 		maxMemoryMiB: memberBound(c.Limits.MaxMemoryMiB, c.memberSize().MemoryMiB), adoEntra: ado, bedrock: bedrock, adoStanding: standing,
 		agentGuardrailLocks: c.Limits.AutonomyRubric != nil && c.Limits.AutonomyRubric.AgentGuardrailLocks,
 		recording:           c.Spec.Recording, recordingBound: !c.Operator,
-		modelLimit: modelLimitOf(c),
+		modelLimit: modelLimitOf(c), reasonLayers: domainReasonLayersOf(c), listRevisions: listRevisionsOf(c),
 	}
 }
 
@@ -185,10 +190,14 @@ type effectivePolicyDatum struct {
 	DiskMiBDefaultSource types.LimitSource `json:"disk_mib_default_source,omitempty"`
 	// Provenance is which layer set each value as create resolved it (layer,
 	// leaf name, locked), never a contact. Absent for a lane with no create resolution.
-	Provenance knobProvenance `json:"provenance,omitempty"`
+	Provenance        knobProvenance                        `json:"provenance,omitempty"`
+	LocalFolderLayers map[string]types.LocalFolderWallLayer `json:"local_folder_layers,omitempty"`
 	// HostMarks is which allowed hosts the run's proxy opens (run_host_marks.go). Nil on an envelope
 	// recorded before it existed, which means unknown.
 	HostMarks *hostMarks `json:"host_marks,omitempty"`
+	dispatchEgressCandidateField
+	dispatchDomainReasonsField
+	dispatchListRevisionsField
 }
 
 // applyEphemeralDisk is where the org and profile maximums bind a run's ephemeral scratch size at
@@ -475,8 +484,7 @@ func (w withholding) credentialWithheld(g types.GrantSpec) bool {
 
 // grantHosts is the hosts a grant's credential is delivered to: the git broker's re-origination set
 // for a GitHub installation token, the scope's host for a PAT, an SSH key or a header injection,
-// with the hosts a re-signed AWS session signs. A grant with no host of its own (a cloud or a
-// resident secret) has none.
+// with the hosts a re-signed AWS session signs and a model provider's alias hosts. A grant with no host of its own has none.
 func grantHosts(g types.GrantSpec) []string {
 	switch g.Kind {
 	case types.GrantGitHubToken:
@@ -493,9 +501,10 @@ func grantHosts(g types.GrantSpec) []string {
 		var sc struct {
 			Host        string   `json:"host"`
 			SignedHosts []string `json:"signed_hosts"`
+			AliasHosts  []string `json:"alias_hosts"`
 		}
 		if json.Unmarshal(g.Scope, &sc) == nil && sc.Host != "" {
-			return append([]string{sc.Host}, sc.SignedHosts...)
+			return append(append([]string{sc.Host}, sc.SignedHosts...), sc.AliasHosts...)
 		}
 	}
 	return nil
@@ -629,7 +638,7 @@ func (s *Server) reassertCeilingDenies(ctx context.Context, run types.AgentRun,
 		adoLane := adoLaneWithheld(w, nil, injectionRules(*injections)...)
 		kept := (*injections)[:0:0] // :0:0 — never alias the caller's array
 		for _, in := range *injections {
-			if w.withheld(in.Rule.Host) || adoLane && isADOLaneRule(in.Rule) {
+			if slices.ContainsFunc(in.Rule.Hosts(), w.withheld) || adoLane && isADOLaneRule(in.Rule) { // any name withheld: all of it
 				droppedInjection = append(droppedInjection, in.Rule.Host)
 				continue
 			}
@@ -710,6 +719,7 @@ func (s *Server) reassertCeilingDenies(ctx context.Context, run types.AgentRun,
 		if presetLayer {
 			data["wall_preset"] = true
 		}
+		agentRulesReassertFlag(data, layers)
 		data["withheld_grants"] = nonNilStrings(droppedGrant)
 	}
 	if note := ceilingReassertNote(c.profile, unboundOnly, boundaryLayer, len(added)+len(droppedInjection)+len(droppedLane) > 0); note != "" {
@@ -987,12 +997,4 @@ func narrowCeilingBedrockLane(w withholding, llm *llmTransport, mitmHosts *[]str
 		*injections = kept
 	}
 	return []string{bedrockCeilingLane}, droppedInjection
-}
-
-// nonNilStrings returns s, or an empty slice for nil, so it marshals as [].
-func nonNilStrings(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
 }

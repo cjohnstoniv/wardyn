@@ -159,15 +159,31 @@ func TestRelay_EndToEndOverLoopback(t *testing.T) {
 	}
 }
 
-// getRunCounter counts the run reads one request makes.
+// getRunCounter counts the run reads one request makes, and the grant reads: all of them (grants), and those
+// a via_org request's own grant check makes (viaOrgGrants, viaOrgGrant's read, which a run's via_org state holds).
+// While fail is set a run read answers an error.
 type getRunCounter struct {
 	store.PG
-	n atomic.Int32
+	n            atomic.Int32
+	grants       atomic.Int32
+	viaOrgGrants atomic.Int32
+	fail         atomic.Bool
 }
 
 func (c *getRunCounter) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
 	c.n.Add(1)
+	if c.fail.Load() {
+		return types.AgentRun{}, errors.New("injected run read failure")
+	}
 	return c.PG.GetRun(ctx, id)
+}
+
+func (c *getRunCounter) ListGrantsByRun(ctx context.Context, id uuid.UUID) ([]types.CredentialGrant, error) {
+	c.grants.Add(1)
+	if inStack("viaOrgGrant") {
+		c.viaOrgGrants.Add(1)
+	}
+	return c.PG.ListGrantsByRun(ctx, id)
 }
 
 // bindingFixture is a Server on the admission fixture's database (runner R
@@ -331,7 +347,6 @@ func TestEveryInternalRouteIsClassifiedForRelay(t *testing.T) {
 }
 
 func checkInternalRoutesClassified(t *testing.T, recordings recording.Store) {
-	srv := New(Config{AdminToken: adminToken, Secrets: getErrStore{getErr: secretstore.ErrNotFound}, RecordingStore: recordings})
 	registered := map[string]bool{}
 	walk := func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		if strings.Contains(route, "/internal/") {
@@ -339,8 +354,13 @@ func checkInternalRoutesClassified(t *testing.T, recordings recording.Store) {
 		}
 		return nil
 	}
-	if err := chi.Walk(srv.router, walk); err != nil {
-		t.Fatal(err)
+	// The runner peer door is mounted only under HA with the internal listener, so both shapes are walked.
+	for _, shape := range []func(*Config){func(*Config) {}, peerDoorMount} {
+		cfg := Config{AdminToken: adminToken, Secrets: getErrStore{getErr: secretstore.ErrNotFound}, RecordingStore: recordings}
+		shape(&cfg)
+		if err := chi.Walk(New(cfg).router, walk); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for route := range registered {
 		if _, ok := relayedInternalRoutes[route]; !ok {

@@ -6,6 +6,8 @@ package api
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -122,8 +124,58 @@ func (s *Server) queueCeiling(ctx context.Context) (governanceCeiling, error) {
 // promoted (store.QueueAdmit), and the promotion counts each runner again under its lock. A hold key's
 // later runs are judged by the runners as its first run of the judging read them, and cost no store
 // read, so one person's many runs that each wait for their own runner do not spend the judging's time.
+// runners and members are the rows keptRunnerWithdrawn reads, by runner and by pool: facts of no hold key,
+// so every run of the judging shares them.
 type queueJudging struct {
-	keys map[string]*queueRunnerFacts
+	keys    map[string]*queueRunnerFacts
+	runners map[uuid.UUID]queueRunnerRow
+	members map[uuid.UUID]queuePoolMemberRows
+}
+
+type queueRunnerRow struct {
+	runner types.Runner
+	err    error
+}
+
+type queuePoolMemberRows struct {
+	members []types.RunnerPoolMember
+	err     error
+}
+
+// queueKeptRunner is GetRunner for keptRunnerWithdrawn, read once per judging for each runner; outside a
+// judging every read goes to the store.
+func queueKeptRunner(ctx context.Context, rs store.RunnerStore, id uuid.UUID) (types.Runner, error) {
+	j, ok := ctx.Value(queueJudgingKey{}).(*queueJudging)
+	if !ok {
+		return rs.GetRunner(ctx, id)
+	}
+	got, read := j.runners[id]
+	if !read {
+		got.runner, got.err = rs.GetRunner(ctx, id)
+		if j.runners == nil {
+			j.runners = map[uuid.UUID]queueRunnerRow{}
+		}
+		j.runners[id] = got
+	}
+	return got.runner, got.err
+}
+
+// queuePoolMembers is ListRunnerPoolMembers for keptRunnerWithdrawn, read once per judging for each pool. The
+// rows are shared by the judging's runs and only read.
+func queuePoolMembers(ctx context.Context, ps store.RunnerPoolStore, poolID uuid.UUID) ([]types.RunnerPoolMember, error) {
+	j, ok := ctx.Value(queueJudgingKey{}).(*queueJudging)
+	if !ok {
+		return ps.ListRunnerPoolMembers(ctx, poolID)
+	}
+	got, read := j.members[poolID]
+	if !read {
+		got.members, got.err = ps.ListRunnerPoolMembers(ctx, poolID)
+		if j.members == nil {
+			j.members = map[uuid.UUID]queuePoolMemberRows{}
+		}
+		j.members[poolID] = got
+	}
+	return got.members, got.err
 }
 
 type queueJudgingKey struct{}

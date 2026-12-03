@@ -74,7 +74,7 @@ func TestProxyHopTLSK8s(t *testing.T) {
 		return runner.SandboxSpec{
 			RunID:            uuid.New(),
 			Image:            agentImage,
-			ConfinementClass: types.CC1,
+			ConfinementClass: types.CC1, // CC1 on purpose: the class check's control (an explicit CC1 request where a stronger class is advertised).
 			Labels:           map[string]string{"wardyn.conformance": "true"},
 			Resources:        runner.Resources{CPUMillis: 250, MemoryMiB: 128},
 			ProxyConfig: runner.ProxyConfig{
@@ -91,10 +91,12 @@ func TestProxyHopTLSK8s(t *testing.T) {
 	t.Run("pinned CA resolves over TLS", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
-		sb, err := sub.CreateSandbox(ctx, spec(string(ca.CertPEM)))
+		pinned := spec(string(ca.CertPEM))
+		sb, err := sub.CreateSandbox(ctx, pinned)
 		if err != nil {
 			t.Fatalf("CreateSandbox: %v", err)
 		}
+		checkClass(t, cs, ns, suiteRuntimes(), pinned, sb)
 		t.Cleanup(func() { _ = sub.KillSandbox(context.Background(), sb.Ref) })
 		want := "hopfake: resolve grant=" + grant.String() + " tls=true"
 		logs := waitForHopfakeLog(t, cs, ns, host, want, 90*time.Second)
@@ -112,6 +114,7 @@ func TestProxyHopTLSK8s(t *testing.T) {
 		sb, err := sub.CreateSandbox(ctx, wrong)
 		if err == nil {
 			t.Cleanup(func() { _ = sub.KillSandbox(context.Background(), sb.Ref) })
+			checkClass(t, cs, ns, suiteRuntimes(), wrong, sb)
 		}
 		// The proxy's startup resolve is the one TLS call, and the MAIN container must die there, not
 		// the stage-proxy-config init container, an image pull or a scheduling stall. The pod has no

@@ -7,6 +7,7 @@ package docker
 
 import (
 	"context"
+	"crypto/fips140"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -27,7 +28,7 @@ import (
 // (-stdio) instead of a socket, and answers the attach connection's descriptor. It attaches before the
 // start, so nothing is buffered on the connection that the helper would miss.
 func (d *Driver) startMacVMNet(ctx context.Context, spec runner.SandboxSpec, proxyIP string) (*os.File, error) {
-	labels := d.labels(spec.RunID, componentVMNet, spec.Labels)
+	labels := d.specLabels(spec, componentVMNet)
 	labels[labelMachineKind] = string(types.MachineMacOSVM)
 	guestProxy, err := guestProxyAddr(spec.Env)
 	if err != nil {
@@ -44,7 +45,10 @@ const componentMacPrep = "macos-prep"
 
 // macPrepID names the Docker objects of the stage-2 network of the job holding ledger entry entryID.
 func macPrepID(entryID string) uuid.UUID {
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("wardyn-macos-prep:"+entryID))
+	var id uuid.UUID
+	// A name, not a protection: the same name in every mode, so a sweep after a restart into fips140=only still finds a crash's leftovers.
+	fips140.WithoutEnforcement(func() { id = uuid.NewSHA1(uuid.NameSpaceOID, []byte("wardyn-macos-prep:"+entryID)) })
+	return id
 }
 
 // StartMacPrepNet brings up the stage-2 network of a prepare or a tools update (design 3.6): an internal
@@ -70,7 +74,11 @@ func (d *Driver) StartMacPrepNet(ctx context.Context, entryID string) (*os.File,
 		undo()
 		return nil, nil, err
 	}
-	netID, err := d.createRunNetwork(ctx, id, labels)
+	version, err := d.engineVersion(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	netID, err := d.createRunNetwork(ctx, id, labels, version)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -114,7 +114,7 @@ func testManagedFiles(t *testing.T, r runner.Runner, opts Options) {
 		spec.ManagedFiles = managedFilesFixture()
 	})
 
-	sess, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", managedFileProbeScript}})
+	sess, err := r.ExecStream(ctx, sb.Ref, runner.ExecSpec{Argv: []string{"sh", "-c", managedFileProbeScript}, NoStdin: true})
 	if errors.Is(err, runner.ErrExecStreamUnsupported) {
 		t.Skipf("ExecStream not implemented (driver %q): %v", r.Name(), err)
 	}

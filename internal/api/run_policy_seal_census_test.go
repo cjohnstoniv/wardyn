@@ -34,7 +34,11 @@ import (
 // Calls resolve by name, so a method sharing a widening function's name counts
 // as one (the safe error), and a function passed as a value is not seen as a
 // call: a path that wants that shape has to be listed by hand, which is the
-// point of making it fail first.
+// point of making it fail first. A call qualified by a name the file imports
+// (uuid.New, errors.New) is the imported package's function and never one
+// declared here, so it is no edge (importQualified), unless the function or
+// the package declares that name too: a receiver, parameter or local that
+// shadows an import keeps its method calls' edges.
 
 // lateAddCensus is every late host addition in the package, as
 // "file function" and how many it holds. A new one is only listed once it runs
@@ -57,12 +61,14 @@ var lateAddCensus = map[string]int{
 	"run_overrides_apply.go applyRunEgressOverrides":            3, // the person's allow_all_egress edit at resolve, before the clamp and the seal; the third records a false narrowing the census reads only as a variable
 	"run_overrides_apply.go applyRunHostOverrides":              1,
 	"run_overrides_apply.go boundOverrideAdds":                  1,
+	"run_mcp_policy.go mcpSamePolicy":                           2, // a server's hosts into its MCP sandbox's policy, and the brokered-host denies; that policy's own finish seals it (mcpPolicyFinish)
+	"run_mcp_policy.go mcpOwnPolicy":                            1, // the own spec's private-literal drop, a narrowing, as boundRunUserSpecDrops' own
 	"run_policy_provenance.go canonicalKnobs":                   1,
 	"runs_autonomy.go autonomyPostureSpec":                      2,
 	"runs_autonomy.go unionADOEntraLane":                        1,
 	"runs_cli_github.go confineBrokerEgress":                    1,
 	"runs_create_requirements.go applyWorkspaceRequirementsFor": 1,
-	"runs_dispatch.go dispatchRun":                              1,
+	"runs_dispatch.go planArtifactRedirection":                  1,
 	"runs_dispatch_ado_inject.go authorADOEntraInjection":       2,
 	"runs_dispatch_cli_aws.go authorAWSCLI":                     1,
 	"runs_dispatch_cli_azure.go authorAzureCLI":                 1,
@@ -73,6 +79,7 @@ var lateAddCensus = map[string]int{
 	"workspace_egress.go unionWorkspaceEgress":                  3,
 	"workspace_egress_github.go unionDirectGitHubEgress":        1,
 	"workload_policy_pin.go launchPolicyDigest":                 1, // the pin's digest form of a copy of the fold's spec; it returns a digest, never a policy
+	"egress_list_commit.go unitMaterializePayload":              1, // a unit's stored ceiling rewritten to its list source's entries, for the governance write; no run's policy
 }
 
 // unionHelpers are the allowlist and denylist unions; their bodies, and the seal's own, are not sites.
@@ -94,6 +101,144 @@ var clonedSites = []string{"canonicalKnobs", "boundarySealEgress"}
 var sealedPaths = map[string]struct{ reassert, sealed string }{
 	"dispatchRun":    {"reassertCeilingDenies", "policy"},
 	"reviveRunProxy": {"reassertProxyCeiling", "cfg"},
+}
+
+// sealedHandovers are the functions a sealed path hands its sealed value to after the seal that only pass it
+// on: the census resolves the parameter that receives it from the argument's position in the call and the
+// function's declaration, and walks on from the calls in the function's body handed that parameter, not from
+// every call in it. A handover with a site of its own, a parameter it cannot resolve or one it hands to no call
+// fails, and every entry must be handed a sealed value (TestEveryLateHostAdditionIsSealed).
+// completeSpecKeepFinal (dispatchRun's last spec steps, moved out for the lint limits) hands policy to the mask
+// manifest only. Its MCP sandbox step is handed the sandbox spec, as dispatchRun handed it before the move: each
+// server's policy is its own fresh value (mcpSamePolicy clones the run's lists, mcpOwnPolicy starts from the
+// server's authored spec), sealed by mcpPolicyFinish against the run's layers, and the agent's proxy config
+// gains only relay targets (setMCPRelay), never a host.
+var sealedHandovers = []string{"completeSpecKeepFinal"}
+
+// mentionsIdent reports whether e holds the identifier name, as callMentions reads an argument.
+func mentionsIdent(e ast.Expr, name string) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Name == name {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// paramAt is the name of fn's parameter at argument position i, or "" when it has none (an unnamed or blank
+// parameter, or past the last one that is not variadic).
+func paramAt(fn *ast.FuncDecl, i int) string {
+	pos := 0
+	for _, field := range fn.Type.Params.List {
+		n := max(len(field.Names), 1)
+		_, variadic := field.Type.(*ast.Ellipsis)
+		if i < pos+n || variadic {
+			if len(field.Names) == 0 {
+				return ""
+			}
+			name := field.Names[min(i-pos, n-1)].Name
+			if name == "_" {
+				return ""
+			}
+			return name
+		}
+		pos += n
+	}
+	return ""
+}
+
+// importNames are the names f calls its imports by: the import's own name, else its path's last element. A package
+// whose name differs from that element keeps its calls as edges, the safe error.
+func importNames(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, imp := range f.Imports {
+		path := strings.Trim(imp.Path.Value, "\"`")
+		name := path[strings.LastIndex(path, "/")+1:]
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		out[name] = true
+	}
+	return out
+}
+
+// importQualified reports whether call is pkg.F for a name pkg the file imports and declared does not hold: the
+// imported package's F, never this package's (uuid.New is not the server's New). A name the enclosing function or
+// the package declares shadows the import there, so a call on it keeps its edge.
+func importQualified(call *ast.CallExpr, pkgs, declared map[string]bool) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	x, ok := sel.X.(*ast.Ident)
+	return ok && pkgs[x.Name] && !declared[x.Name]
+}
+
+// packageNames are the names the files declare at package level: functions, variables, constants and types.
+func packageNames(files map[string]*ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					out[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					switch s := s.(type) {
+					case *ast.ValueSpec:
+						for _, id := range s.Names {
+							out[id.Name] = true
+						}
+					case *ast.TypeSpec:
+						out[s.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// declaredIn is top plus every name fn declares anywhere: its receiver, type parameters, parameters and results,
+// and each name a :=, a var, const or type statement, a range clause or a function literal's fields bind. One scope
+// for the whole function keeps more edges than Go's nested scopes would, the safe error.
+func declaredIn(fn *ast.FuncDecl, top map[string]bool) map[string]bool {
+	out := maps.Clone(top)
+	bind := func(es ...ast.Expr) {
+		for _, e := range es {
+			if id, ok := e.(*ast.Ident); ok {
+				out[id.Name] = true
+			}
+		}
+	}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Field:
+			for _, id := range n.Names {
+				out[id.Name] = true
+			}
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				out[id.Name] = true
+			}
+		case *ast.TypeSpec:
+			out[n.Name.Name] = true
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				bind(n.Lhs...)
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				bind(n.Key, n.Value)
+			}
+		}
+		return true
+	})
+	return out
 }
 
 // proxySinks are the calls that hand a policy to a proxy or a runner.
@@ -208,6 +353,7 @@ func keepsHosts(call *ast.CallExpr) bool {
 type sealCensus struct {
 	adds       []lateAdd
 	violations []string
+	handovers  map[string]bool // the sealedHandovers a sealed path handed its sealed value
 }
 
 type callSite struct {
@@ -216,7 +362,7 @@ type callSite struct {
 }
 
 func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
-	var c sealCensus
+	c := sealCensus{handovers: map[string]bool{}}
 	fail := func(file string, pos token.Pos, format string, args ...any) {
 		c.violations = append(c.violations, fmt.Sprintf("%s:%d: %s", file, fset.Position(pos).Line, fmt.Sprintf(format, args...)))
 	}
@@ -224,9 +370,11 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 	declFile := map[*ast.FuncDecl]string{}
 	calls := map[string]map[string]bool{}
 	callers := map[string][]callSite{}
+	top := packageNames(files)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		f := files[name]
 		c.adds = append(c.adds, lateAddsIn(fset, name, f)...)
+		pkgs := importNames(f)
 		for _, d := range f.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -244,11 +392,12 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 				return true
 			})
 			// A detached flow (a go statement, goBackground) carries another run, not this policy.
+			declared := declaredIn(fn, top)
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				if _, ok := n.(*ast.GoStmt); ok {
 					return false
 				}
-				if call, ok := n.(*ast.CallExpr); ok {
+				if call, ok := n.(*ast.CallExpr); ok && !importQualified(call, pkgs, declared) {
 					if calleeName(call) == "goBackground" {
 						return false
 					}
@@ -326,8 +475,51 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			// Only a call handed the sealed value can change it.
 			if call, ok := n.(*ast.CallExpr); ok && call.Pos() > seal && handsOver(call, sealed) {
-				if chain := widenChain(calleeName(call)); chain != nil {
-					fail(file, call.Pos(), "%s can add a host after the seal: %s", path, strings.Join(chain, " -> "))
+				callee, via := calleeName(call), []string{calleeName(call)}
+				if slices.Contains(sealedHandovers, callee) {
+					c.handovers[callee] = true
+					if len(decls[callee]) != 1 {
+						fail(file, call.Pos(), "sealed handover %s: %d declarations, want 1", callee, len(decls[callee]))
+						return true
+					}
+					decl := decls[callee][0]
+					if widens[callee] {
+						fail(file, call.Pos(), "%s can add a host after the seal: sealed handover %s holds a site itself", path, callee)
+						return true
+					}
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && mentionsIdent(sel.X, sealed) {
+						fail(file, call.Pos(), "sealed handover %s is handed %s as its receiver; the census follows only a parameter", callee, sealed)
+						return true
+					}
+					via = nil
+					for i, arg := range call.Args {
+						if !mentionsIdent(arg, sealed) {
+							continue
+						}
+						param := paramAt(decl, i)
+						if param == "" {
+							fail(file, call.Pos(), "sealed handover %s: argument %d holds %s and names no parameter", callee, i, sealed)
+							return true
+						}
+						handed := false
+						ast.Inspect(decl.Body, func(m ast.Node) bool {
+							if inner, ok := m.(*ast.CallExpr); ok && handsOver(inner, param) {
+								via, handed = append(via, calleeName(inner)), true
+							}
+							return true
+						})
+						if !handed {
+							fail(file, call.Pos(), "sealed handover %s hands its parameter %s to no call; the census cannot follow it", callee, param)
+						}
+					}
+				}
+				for _, next := range via {
+					if chain := widenChain(next); chain != nil {
+						if next != callee {
+							chain = append([]string{callee}, chain...)
+						}
+						fail(file, call.Pos(), "%s can add a host after the seal: %s", path, strings.Join(chain, " -> "))
+					}
 				}
 			}
 			return true
@@ -435,6 +627,11 @@ func TestEveryLateHostAdditionIsSealed(t *testing.T) {
 	for _, v := range c.violations {
 		t.Error(v)
 	}
+	for _, h := range sealedHandovers {
+		if !c.handovers[h] {
+			t.Errorf("sealedHandovers lists %s, which no sealed path hands its sealed value after the seal: drop the entry", h)
+		}
+	}
 	got := censusOf(c.adds)
 	if !maps.Equal(got, lateAddCensus) {
 		var lines []string
@@ -516,6 +713,32 @@ func (s *Server) reviveRunProxy(cfg *proxy.Config) { s.sealRunPolicy(); reassert
 func (c *config) widen() { c.Policy.AllowedDomains = append(c.Policy.AllowedDomains, "x") }`},
 		{"a call handed the policy that reaches a union after the seal", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.widenLate(&policy) }
 func (s *Server) widenLate(p *types.RunPolicySpec) { p.AllowedDomains = append(p.AllowedDomains, "x") }`},
+		{"a sealed handover whose renamed parameter reaches a union", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(nil, policy) }
+func (s *Server) completeSpecKeepFinal(ctx context.Context, sealed types.RunPolicySpec) { s.mask(ctx); s.widenLate(&sealed) }
+func (s *Server) widenLate(p *types.RunPolicySpec) { p.AllowedDomains = append(p.AllowedDomains, "x") }`},
+		{"a sealed handover that hands the policy to a widening callee", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(policy) }
+func (s *Server) completeSpecKeepFinal(policy types.RunPolicySpec) { s.mask(policy); s.widenLate(&policy) }
+func (s *Server) widenLate(p *types.RunPolicySpec) { unionAllowedDomains(p, []string{"evil.example"}) }`},
+		{"a sealed handover that hands its parameter to no call", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(policy) }
+func (s *Server) completeSpecKeepFinal(p types.RunPolicySpec) { kept = p }`},
+		{"a sealed handover with a site of its own", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(&policy) }
+func (s *Server) completeSpecKeepFinal(p *types.RunPolicySpec) { p.AllowedDomains = append(p.AllowedDomains, "x"); s.read(p) }`},
+		{"a method named like an imported function still reaches a union", `import "github.com/google/uuid"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
+func (s *Server) audit(p types.RunPolicySpec) { _ = uuid.New(); s.cfg.New(p) }
+func New(p types.RunPolicySpec) { unionAllowedDomains(&p, nil) }`},
+		{"a parameter named like an import still reaches a union", `import "github.com/cjohnstoniv/wardyn/internal/store"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy, nil) }
+func (s *Server) audit(p types.RunPolicySpec, store *widener) { store.widen(&p) }
+func (w *widener) widen(p *types.RunPolicySpec) { unionAllowedDomains(p, nil) }`},
+		{"a receiver named like an import still reaches a union", `import "github.com/cjohnstoniv/wardyn/internal/store"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.w.audit(policy) }
+func (store *widener) audit(p types.RunPolicySpec) { store.widen(&p) }
+func (w *widener) widen(p *types.RunPolicySpec) { unionAllowedDomains(p, nil) }`},
+		{"a local named like an import still reaches a union", `import "github.com/cjohnstoniv/wardyn/internal/types"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
+func (s *Server) audit(p types.RunPolicySpec) { if types := s.w; types != nil { types.widen(&p) } }
+func (w *widener) widen(p *types.RunPolicySpec) { unionAllowedDomains(p, nil) }`},
 		{"a re-assertion before the seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies(); s.sealRunPolicy() }`},
 		{"no seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies() }`},
 		{"no re-assertion", `func (s *Server) dispatchRun() { s.sealRunPolicy() }`},
@@ -535,6 +758,24 @@ func (s *Server) widenLate(p *types.RunPolicySpec) { p.AllowedDomains = append(p
 			}
 		})
 	}
+	t.Run("a call qualified by an import is no edge into a same-named function here", func(t *testing.T) {
+		const src = `package api
+import "github.com/google/uuid"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
+func (s *Server) reviveRunProxy() { s.sealRunPolicy(); reassertProxyCeiling() }
+func (s *Server) audit(p types.RunPolicySpec) { _ = uuid.New() }
+func (s *Server) other(uuid *Server) { uuid.audit(types.RunPolicySpec{}) }
+func New(p types.RunPolicySpec) { unionAllowedDomains(&p, nil) }
+`
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "planted.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := runSealCensus(fset, map[string]*ast.File{"planted.go": f}); len(c.violations) != 0 {
+			t.Errorf("violations = %v, want none", c.violations)
+		}
+	})
 }
 
 // dispatchRunCallers is every function that calls dispatchRun, as "file function", and how many
@@ -601,7 +842,8 @@ func (s *Server) finishCreateRunLaunchTwin() { s.dispatchRun(nil, nil, nil, nil)
 // "file function" and how many it builds: the Wardyn boundary, a restriction and the run owner's own
 // walls, each with its fail-closed layer for a read that failed, and the walls' own layer, which the
 // owner's walls and the run's wall preset (read from the run, so it has no failed read) both build. A new layer is listed only once the
-// withholding, the mint door's pre-read and the run.ceiling.reassert row read it as they read these.
+// withholding, the mint door's pre-read and the run.ceiling.reassert row read it as they read these: the agent
+// rules' (agentRulesSealLayers, with its fail-closed layer for a read that failed) are read by all three.
 // A restriction's own layer is built by restrictionSealLayer, which restrictionSealLayers alone calls
 // beside building the fail-closed one: the same restriction layer, not a new one.
 var sealLayerCensus = map[string]int{
@@ -611,6 +853,8 @@ var sealLayerCensus = map[string]int{
 	"personal_walls.go personalWallsSealLayer":         1,
 	"personal_walls.go wallPresetSealLayer":            1,
 	"personal_walls.go wallsSealLayer":                 1,
+	"run_agent_rules.go agentRulesSealLayers":          1,
+	"runner_walls.go runnerWallsSealLayer":             1,
 }
 
 // sealLayersIn is each sealLayer literal in f's functions, as "file function": a typed one, or an
@@ -654,5 +898,92 @@ func TestEverySealLayerIsListed(t *testing.T) {
 	}
 	if !maps.Equal(got, sealLayerCensus) {
 		t.Errorf("seal layers = %v, want sealLayerCensus %v", got, sealLayerCensus)
+	}
+}
+
+// moveImportViolations is the move's import census over files: every call of ImportSandbox or ImportSandboxOn
+// outside createMoveDestination, and every ProxyConfig the destination's spec could carry (a ProxyConfig set in
+// createMoveDestination or in moveSandboxSpec, the builder whose spec it imports). A moved run's policy comes only
+// from the sealed revive that starts it after commit.
+func moveImportViolations(fset *token.FileSet, files map[string]*ast.File) []string {
+	var out []string
+	builders := []string{"createMoveDestination", "moveSandboxSpec"}
+	for name, f := range files {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.CallExpr:
+					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ImportSandbox" || sel.Sel.Name == "ImportSandboxOn") &&
+						fn.Name.Name != "createMoveDestination" {
+						out = append(out, fmt.Sprintf("%s %s calls %s", name, fn.Name.Name, sel.Sel.Name))
+					}
+				case *ast.KeyValueExpr:
+					if id, ok := n.Key.(*ast.Ident); ok && id.Name == "ProxyConfig" && slices.Contains(builders, fn.Name.Name) {
+						out = append(out, fmt.Sprintf("%s %s sets ProxyConfig at %s", name, fn.Name.Name, fset.Position(n.Pos())))
+					}
+				case *ast.AssignStmt:
+					for _, lhs := range n.Lhs {
+						if isField(lhs, "ProxyConfig") && slices.Contains(builders, fn.Name.Name) {
+							out = append(out, fmt.Sprintf("%s %s sets ProxyConfig at %s", name, fn.Name.Name, fset.Position(n.Pos())))
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestMoveImportHandsNoPolicy: createMoveDestination is the only caller of the import, and the spec it imports
+// carries no proxy config.
+func TestMoveImportHandsNoPolicy(t *testing.T) {
+	fset, files := parsePackageSources(t, ".")
+	if got := moveImportViolations(fset, files); len(got) != 0 {
+		t.Errorf("the move's import hands a policy or has another caller: %v", got)
+	}
+	var calls int
+	for _, d := range files["run_move_dest.go"].Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Name.Name == "createMoveDestination" {
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ImportSandbox" || sel.Sel.Name == "ImportSandboxOn") {
+						calls++
+					}
+				}
+				return true
+			})
+		}
+	}
+	if calls == 0 {
+		t.Error("createMoveDestination no longer imports: the census reads nothing")
+	}
+}
+
+// TestMoveImportHandsNoPolicy_Planted: a second importer and a proxy config in the destination's spec are each seen.
+func TestMoveImportHandsNoPolicy_Planted(t *testing.T) {
+	for name, src := range map[string]string{
+		"second caller": `package api
+func (s *Server) importTwin() { s.cfg.Runner.(runner.StateImporter).ImportSandbox(nil, spec, set, 0, nil) }`,
+		"proxy config in the builder": `package api
+func moveSandboxSpec() runner.SandboxSpec { return runner.SandboxSpec{ProxyConfig: cfg} }`,
+		"proxy config assigned": `package api
+func (s *Server) createMoveDestination() { b.spec.ProxyConfig = cfg }`,
+	} {
+		fset, files := parsePackageSources(t, ".")
+		delete(files, "run_move_dest.go")
+		f, err := parser.ParseFile(fset, "planted.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["planted.go"] = f
+		if got := moveImportViolations(fset, files); len(got) != 1 || !strings.HasPrefix(got[0], "planted.go") {
+			t.Errorf("%s went unseen: %v", name, got)
+		}
 	}
 }

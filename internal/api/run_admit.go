@@ -39,7 +39,7 @@ func runStartKey(id uuid.UUID) db.LockKey { return db.NewLockKey(db.RunStartLock
 // release, called right after the write. A writer holding the run's operation lock on ctx nests on that hold's
 // connection. A lock that cannot be taken is logged and the write goes on without it; the release is then a no-op.
 func (s *Server) FenceRunStarts(ctx context.Context, id uuid.UUID) func() {
-	_, release, err := s.locker().Lock(ctx, runStartKey(id), runStartFenceWait)
+	_, release, err := db.LockQueued(ctx, s.locker(), runStartKey(id), runStartFenceWait)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: could not fence the run's command starts; writing its end without the fence",
 			slog.String("run_id", id.String()), slog.Any("err", err))
@@ -65,7 +65,7 @@ func (s *Server) fenceRunsStarts(ctx context.Context, runs []types.AgentRun) fun
 	slices.SortFunc(keys, func(a, b db.LockKey) int { return cmp.Compare(a.Obj, b.Obj) })
 	var releases []func()
 	for _, k := range slices.Compact(keys) {
-		hctx, release, err := s.locker().Lock(ctx, k, runStartFenceWait)
+		hctx, release, err := db.LockQueued(ctx, s.locker(), k, runStartFenceWait)
 		if err != nil {
 			slog.WarnContext(ctx, "wardynd: could not fence a run's command starts; writing its end without the fence",
 				slog.String("lock", k.String()), slog.Any("err", err))
@@ -103,7 +103,8 @@ func (e startUnfenced) Unwrap() error { return e.err }
 
 // startCut reports whether err is one of the start fence's own refusals, which a door may show as they read.
 func startCut(err error) bool {
-	return errors.As(err, new(startUnfenced)) || errors.Is(err, errStartTooSlow) || errors.Is(err, errStartLockLost)
+	return errors.As(err, new(startUnfenced)) || errors.Is(err, errStartTooSlow) || errors.Is(err, errStartLockLost) ||
+		errors.Is(err, errStartReadFailed)
 }
 
 // startRefused is a start refused at its last read, in the door's words for a run that cannot take a command. It is
@@ -113,6 +114,10 @@ type startRefused string
 func (e startRefused) Error() string        { return string(e) }
 func (e startRefused) Is(target error) bool { return target == runner.ErrSandboxGone }
 
+// errStartReadFailed is a start whose last read of the run failed: not a refusal (the run may be fine), so no door
+// reads it as the run gone.
+var errStartReadFailed = errors.New("the run could not be read before its start")
+
 // thawRefusal is a command door's answer to its thaw (thawForExec): "" for none, the lock's words when the run's
 // operation lock could not be taken (another operation holds the run), else the paused run's.
 func thawRefusal(err error) string {
@@ -121,6 +126,8 @@ func thawRefusal(err error) string {
 		return ""
 	case db.LockRefused(err):
 		return lockUnavailableMsg
+	case errors.Is(err, errRunPausedByPerson):
+		return errRunPausedByPerson.Error()
 	}
 	return "run is paused and could not be resumed; try again"
 }
@@ -188,13 +195,25 @@ func (s *Server) lockStart(ctx context.Context, id uuid.UUID) (startHold, error)
 		return startHold{}, startUnfenced{err}
 	}
 	until := time.Now().Add(runStartFenceWait)
+	by, cutoff := runner.StartCutoff(ctx) // a start with a cutoff waits for its turn and its lock until then
+	if cutoff && by.Before(until) {
+		until = by
+	}
 	gctx, stop := context.WithDeadline(ctx, until)
 	leave, err := s.locks.starts.enter(gctx, id)
 	stop()
 	if err != nil {
 		return refuse(fmt.Errorf("%w: waiting for the run's earlier command starts: %w", db.ErrLockBusy, err))
 	}
-	hctx, release, err := s.locker().Lock(ctx, runStartKey(id), max(time.Until(until), time.Second))
+	wait := max(time.Until(until), time.Second)
+	if cutoff {
+		wait = time.Until(until)
+	}
+	if wait <= 0 {
+		leave()
+		return refuse(fmt.Errorf("%w: the start's cutoff passed", db.ErrLockBusy))
+	}
+	hctx, release, err := s.locker().Lock(ctx, runStartKey(id), wait)
 	if err != nil {
 		leave()
 		return refuse(err)
@@ -212,6 +231,9 @@ func startRead[T, U any](s *Server, h startHold, read func(context.Context) (T, 
 	return read(ctx)
 }
 
+// startAfterFunc arms a start's budget timer (startAdmitted): time.AfterFunc, which a test replaces to hold it.
+var startAfterFunc = time.AfterFunc
+
 // startAdmitted runs start, one command start under h, and lets the fence go beside the started command, never
 // while it runs. start runs on a context of ctx's that is cut at budget, which also lets the fence go, or when h's
 // lock is lost. A value start returns after either, or once a check on the lock's own connection
@@ -225,7 +247,7 @@ func startAdmitted[T any](s *Server, ctx context.Context, h startHold, budget ti
 		return zero, errStartLockLost
 	}
 	sctx, cut := context.WithCancelCause(ctx)
-	slow := time.AfterFunc(budget, func() { cut(errStartTooSlow); h.release() })
+	slow := startAfterFunc(budget, func() { cut(errStartTooSlow); h.release() })
 	unwatch := context.AfterFunc(h.ctx, func() {
 		if errors.Is(context.Cause(h.ctx), db.ErrLockLost) {
 			cut(errStartLockLost)
@@ -258,17 +280,42 @@ func (s *Server) execAdmitted(ctx context.Context, h startHold, ref string, spec
 }
 
 // startFresh runs start on run id as it stands under its start lock: the last read (liveRunForExec, in words)
-// refuses a run that cannot take a command now (startRefused), and the start is startAdmitted's.
+// refuses a run that cannot take a command now (startRefused; a read that fails is errStartReadFailed, never a
+// refusal), and the start is startAdmitted's.
+//
+// A start cutoff on ctx (runner.WithStartCutoff), zero for most callers, bounds the lock's wait and the start by
+// a time: after the last read the budget is the smaller of its own and the time left, and with none left the
+// start is refused (errStartTooSlow) without calling start, since a budget timer that already fired runs on
+// another goroutine. ctx itself gets no deadline: the started command lives on it.
 func startFresh[T any](s *Server, ctx context.Context, id uuid.UUID, words liveRunWords, budget time.Duration, start func(context.Context, types.AgentRun) (T, error), end func(T)) (T, error) {
 	var zero T
 	h, err := s.lockStart(ctx, id)
 	if err != nil {
 		return zero, err
 	}
-	run, msg := startRead(s, h, func(ctx context.Context) (types.AgentRun, string) { return s.liveRunForExec(ctx, id, words) })
+	var readErr error
+	run, msg := startRead(s, h, func(ctx context.Context) (types.AgentRun, string) {
+		run, msg, err := s.liveRunRead(ctx, id, words)
+		readErr = err
+		return run, msg
+	})
+	if readErr != nil {
+		h.release()
+		// The cause stays in the server's log: a client (an SSH exec's stderr, an SFTP reply) must not read store text.
+		slog.ErrorContext(ctx, "wardynd: a start's last run read failed", "run_id", id, "err", readErr)
+		return zero, errStartReadFailed
+	}
 	if msg != "" {
 		h.release()
 		return zero, startRefused(msg)
+	}
+	if by, ok := runner.StartCutoff(ctx); ok {
+		left := time.Until(by)
+		if left <= 0 {
+			h.release()
+			return zero, errStartTooSlow
+		}
+		budget = min(budget, left)
 	}
 	return startAdmitted(s, ctx, h, budget, func(ctx context.Context) (T, error) { return start(ctx, run) }, end)
 }

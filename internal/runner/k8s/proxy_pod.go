@@ -6,6 +6,8 @@
 package k8s
 
 import (
+	"cmp"
+
 	"github.com/google/uuid"
 
 	corev1 "k8s.io/api/core/v1"
@@ -20,6 +22,8 @@ import (
 // replaced on a kept run fills it from the stored proxy config, since no SandboxSpec exists by then.
 type proxyPodInputs struct {
 	RunID           uuid.UUID
+	Name            string // the pod's name; "" is the run's proxy pod (proxyPodName)
+	Component       string // its labelComponent; "" is componentProxy
 	Namespace       string
 	SecretName      string // the Secret whose proxyConfigSecretKey the init container stages
 	Deadline        *int64 // the pod's ActiveDeadlineSeconds
@@ -31,8 +35,10 @@ type proxyPodInputs struct {
 
 // buildProxyPod is the run's proxy pod, not yet created.
 func (d *Driver) buildProxyPod(in proxyPodInputs) (*corev1.Pod, error) {
+	name := cmp.Or(in.Name, proxyPodName(in.RunID))
+	component := cmp.Or(in.Component, componentProxy)
 	proxyPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: proxyPodName(in.RunID), Namespace: in.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: in.Namespace},
 		Spec: corev1.PodSpec{
 			ActiveDeadlineSeconds:        in.Deadline,
 			AutomountServiceAccountToken: boolPtr(false),
@@ -114,15 +120,31 @@ func (d *Driver) buildProxyPod(in proxyPodInputs) (*corev1.Pod, error) {
 			corev1.EnvVar{Name: kv[0], Value: kv[1]})
 	}
 	withLiveDenyDir(proxyPod, d.runnerMode())
+	withSPIFFEMount(proxyPod, d.cfg.SPIFFE)
 	if d.cfg.ImagePullSecret != "" {
 		proxyPod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
-	d.placement.apply(proxyPod, in.RunID, componentProxy, in.Labels)
-	if err := d.runnerPodSpec(proxyPod, componentProxy, in.ControlPlaneURL); err != nil {
+	d.placement.apply(proxyPod, in.RunID, component, in.Labels)
+	if err := d.runnerPodSpec(proxyPod, component, in.ControlPlaneURL); err != nil {
 		return nil, err
 	}
 	if in.CPPin != nil { // a No network run on a server: Wardyn's one address, with no DNS rule to find it
 		proxyPod.Spec.HostAliases = append(proxyPod.Spec.HostAliases, *in.CPPin)
 	}
 	return proxyPod, nil
+}
+
+// withSPIFFEMount runs the proxy pod as the SPIRE proxy account and mounts the Workload API socket read-only into the
+// proxy container. The token automount stays off: the account exists to be attested, not to call the API server.
+func withSPIFFEMount(pod *corev1.Pod, m SPIFFEMount) {
+	if !m.enabled() {
+		return
+	}
+	pod.Spec.ServiceAccountName = m.ProxyServiceAccount
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+		Name:         spiffeVolumeName,
+		VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: m.CSIDriver, ReadOnly: boolPtr(true)}},
+	})
+	c := &pod.Spec.Containers[0]
+	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: spiffeVolumeName, MountPath: spiffeWorkloadAPIDir, ReadOnly: true})
 }

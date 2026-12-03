@@ -29,7 +29,17 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 )
+
+// agentHTTP2Config is the guest agent's HTTP/2 receive windows. An exec's input is its request body, which the
+// agent reads only as fast as the exec's process reads its stdin, so each stream holds at most its own window and
+// the connection's has room for every stream at once: an exec whose input goes unread never stalls another's.
+func agentHTTP2Config() *http.HTTP2Config {
+	const streams, perStream = 250, 256 << 10
+	return &http.HTTP2Config{MaxConcurrentStreams: streams, MaxReceiveBufferPerStream: perStream,
+		MaxReceiveBufferPerConnection: streams * perStream}
+}
 
 // PortName is the virtio-serial port the agent serves; in the guest it is /dev/virtio-ports/PortName.
 const PortName = "org.wardyn.agent.0"
@@ -68,7 +78,33 @@ type Init struct {
 	// it in the guest's System keychain, for TLS only, before Init answers (MacKeychain). The
 	// operator's CAs are not in it. A Linux guest ignores it.
 	RunCA string `json:"run_ca,omitempty"`
+	// Fork says a Linux guest's disk is another run's snapshot. Every Init first removes the files the last
+	// Init on the disk wrote, by the record it kept; a fork's Init is refused when that record is missing.
+	Fork bool `json:"fork,omitempty"`
+	// GuestSensor starts the in-guest kernel sensor before Init answers. The token is held in root-only memory and a 0400 file on a tmpfs the guest agent mounts at SensorRunDir; no exec ever sees it.
+	GuestSensor *GuestSensorInit `json:"guest_sensor,omitempty"`
 }
+
+// GuestSensorInit is the in-guest sensor's start: the token that authenticates it to the run's proxy.
+type GuestSensorInit struct {
+	Token string `json:"token"`
+}
+
+// String and GoString print the token redacted, so a print of the pointer inside an Init never carries it.
+func (GuestSensorInit) String() string   { return "{Token:[redacted]}" }
+func (GuestSensorInit) GoString() string { return "guestagent.GuestSensorInit{Token:[redacted]}" }
+
+// In-guest kernel sensor states, as InitResult.GuestSensor answers them. SensorDir holds the sensor's binaries,
+// 0700 root; SensorRunDir is its tmpfs, where the token and the raw export live. A guest image without the sensor
+// answers GuestSensorAbsent.
+const (
+	GuestSensorReady  = "ready"
+	GuestSensorAbsent = "absent"
+	GuestSensorFailed = "failed"
+
+	SensorDir    = "/usr/local/lib/wardyn-sensor"
+	SensorRunDir = "/run/wardyn-sensor"
+)
 
 // initPrint is Init without its String method, so printing it does not recurse.
 type initPrint Init
@@ -78,6 +114,9 @@ func (in Init) redacted() initPrint {
 	p := initPrint(in)
 	if p.DesktopPassword != "" {
 		p.DesktopPassword = "[redacted]"
+	}
+	if p.GuestSensor != nil {
+		p.GuestSensor = &GuestSensorInit{Token: "[redacted]"}
 	}
 	if len(p.SecretEnv) > 0 {
 		p.SecretEnv = make(map[string]string, len(in.SecretEnv))
@@ -100,6 +139,11 @@ func (in Init) LogValue() slog.Value { return slog.StringValue(in.String()) }
 // SignInsMemory, SignInsNone, or empty from an agent that has no store (an older one answers {}).
 type InitResult struct {
 	SignIns string `json:"sign_ins,omitempty"`
+	// GuestSensor is what became of the in-guest kernel sensor (GuestSensorReady, GuestSensorAbsent or
+	// GuestSensorFailed) and GuestSensorReason why it is not ready; both absent when no sensor was asked for, and
+	// from an agent that predates them. "ready" is this agent's own report.
+	GuestSensor       string `json:"guest_sensor,omitempty"`
+	GuestSensorReason string `json:"guest_sensor_reason,omitempty"`
 	// DesktopPasswordSet is a macOS guest's answer to Init.DesktopPassword: true once Screen Sharing
 	// holds it, false when it could not be set (or none was sent, or the run has no desktop), and
 	// absent from a Linux guest or an agent that predates it. The helper's shim then fails to log in

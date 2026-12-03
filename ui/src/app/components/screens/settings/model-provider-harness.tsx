@@ -10,7 +10,9 @@ import { PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
 import { Checkbox } from "../../ui/checkbox";
 import { Input } from "../../ui/input";
 import { Field } from "../../wardyn/form-primitives";
+import { modelListKind } from "./model-provider-models-draft";
 import {
+  AZURE_FAST_HARNESS,
   incompatibleReason,
   isBedrock,
   isEndpoint,
@@ -47,13 +49,18 @@ export function HarnessBlock({
   // Model is required on a Bedrock provider (mp400ModelNeed) — E3's colfoot:
   // "Model is required for Bedrock, so that harness's settings are open until
   // it is filled" (QB-2), the same rule already applied to an endpoint's Path.
-  const needsModel = bedrock && row.ticked && !row.model.trim();
+  // So is a harness's default once the provider lists its models (modelListProblems): the row opens on it.
   const local = isLocal(draft.kind);
+  const listed = modelListKind(draft.kind) && !local && draft.modelRows.some((r) => r.id.trim());
+  const needsModel = (bedrock || listed) && row.ticked && !row.model.trim();
+  // An endpoint's fast model off the list holds Save (modelListProblems), so the row opens on its field.
+  const fast = row.fastModel?.trim();
+  const fastOff = endpoint && listed && row.ticked && !!fast && !draft.modelRows.some((r) => r.id.trim() === fast);
   // A local model's Model is a pick from the list, so it is always shown.
-  const [open, setOpen] = React.useState(needsPath || needsModel || local);
+  const [open, setOpen] = React.useState(needsPath || needsModel || fastOff || local);
   React.useEffect(() => {
-    if (needsPath || needsModel) setOpen(true);
-  }, [needsPath, needsModel]);
+    if (needsPath || needsModel || fastOff) setOpen(true);
+  }, [needsPath, needsModel, fastOff]);
   const expanded = row.ticked && open;
   const base = `mp-h-${harness.id}`;
   const pathHint = harness.id === "codex-cli" ? PROVIDER_EDITOR.PATH_HINT_CODEX : PROVIDER_EDITOR.PATH_HINT_CLAUDE;
@@ -138,6 +145,16 @@ export function HarnessBlock({
                 placeholder="/"
                 value={row.path}
                 onChange={(e) => onChange({ path: e.target.value })}
+              />
+            </Field>
+          )}
+          {endpoint && harness.id === AZURE_FAST_HARNESS && (
+            <Field label={PROVIDER_EDITOR.FAST_MODEL} htmlFor={`${base}-fast-model`} hint={PROVIDER_EDITOR.FAST_MODEL_HINT}>
+              <Input
+                id={`${base}-fast-model`}
+                className="font-mono"
+                value={row.fastModel ?? ""}
+                onChange={(e) => onChange({ fastModel: e.target.value })}
               />
             </Field>
           )}
