@@ -40,7 +40,7 @@ func TestRunAgentConfigStatus_RequestOnceSettleOnce_PG(t *testing.T) {
 	r.SandboxRef = "ctr-agent-config"
 	run := persistRun(t, ctx, pool, r)
 
-	if _, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, nil); err != nil || ok {
+	if _, _, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, nil); err != nil || ok {
 		t.Fatalf("settle with no row: ok %v, err %v; want false, nil", ok, err)
 	}
 	if err := s.RequestAgentConfigStatus(ctx, run.ID, []string{"/home/agent/drive"}); err != nil {
@@ -60,12 +60,16 @@ func TestRunAgentConfigStatus_RequestOnceSettleOnce_PG(t *testing.T) {
 	if err := s.NoteAgentConfigRead(ctx, run.ID, store.AgentConfigReadMissing); err != nil {
 		t.Fatalf("NoteAgentConfigRead: %v", err)
 	}
+	// An unreachable read keeps the missing one: it says nothing about the file.
+	if err := s.NoteAgentConfigRead(ctx, run.ID, store.AgentConfigReadUnreachable); err != nil {
+		t.Fatalf("NoteAgentConfigRead: %v", err)
+	}
 	drives := json.RawMessage(`[{"path":"/home/agent/drive","outcome":"loaded","installed":1,"kept":0,"skipped":0,"failed":0}]`)
-	requested, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, drives)
-	if err != nil || !ok || !slices.Equal(requested, []string{"/home/agent/drive"}) {
+	requested, at, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, drives)
+	if err != nil || !ok || !slices.Equal(requested, []string{"/home/agent/drive"}) || at.IsZero() {
 		t.Fatalf("first settle: requested %v, ok %v, err %v; want the first request's paths, true", requested, ok, err)
 	}
-	if _, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateNotReported, nil); err != nil || ok {
+	if _, _, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateNotReported, nil); err != nil || ok {
 		t.Fatalf("second settle: ok %v, err %v; want false, nil", ok, err)
 	}
 	if err := s.NoteAgentConfigRead(ctx, run.ID, store.AgentConfigReadUnreachable); err != nil {
@@ -90,7 +94,7 @@ func TestRunAgentConfigStatus_RequestOnceSettleOnce_PG(t *testing.T) {
 		t.Errorf("GetAgentConfigStatus of a run with no row: err %v, want ErrNotFound", err)
 	}
 	if lastRead != store.AgentConfigReadMissing {
-		t.Errorf("last_read %q, want the note made while requested, unchanged by the note after the settle", lastRead)
+		t.Errorf("last_read %q, want the missing note made while requested, unchanged by the unreachable notes", lastRead)
 	}
 	if slices.Contains(agentConfigStatusRunIDs(t, s), run.ID) {
 		t.Error("a settled run is still listed")
@@ -148,7 +152,10 @@ func TestRunAgentConfigStatus_SettleEnded_PG(t *testing.T) {
 		}
 		return run
 	}
-	live, ended, lostEnded, settled := mk(types.RunRunning), mk(types.RunRunning), mk(types.RunRunning), mk(types.RunRunning)
+	live, ended, lostEnded, settled, bare := mk(types.RunRunning), mk(types.RunRunning), mk(types.RunRunning), mk(types.RunRunning), mk(types.RunRunning)
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET sandbox_ref = '', state = 'COMPLETED', ended_at = now() WHERE id = $1`, bare.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.NoteAgentConfigRead(ctx, ended.ID, store.AgentConfigReadInvalid); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +165,7 @@ func TestRunAgentConfigStatus_SettleEnded_PG(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET lost_at = now(), lost_reason = 'ended' WHERE id = $1`, lostEnded.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := s.SettleAgentConfigStatus(ctx, settled.ID, store.AgentConfigStateReported, nil); err != nil || !ok {
+	if _, _, ok, err := s.SettleAgentConfigStatus(ctx, settled.ID, store.AgentConfigStateReported, nil); err != nil || !ok {
 		t.Fatalf("settle: ok %v, err %v", ok, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE id = $1`, settled.ID); err != nil {
@@ -167,7 +174,7 @@ func TestRunAgentConfigStatus_SettleEnded_PG(t *testing.T) {
 	mine := func(got []store.EndedAgentConfig) []uuid.UUID {
 		var out []uuid.UUID
 		for _, e := range got {
-			if slices.Contains([]uuid.UUID{live.ID, ended.ID, lostEnded.ID, settled.ID}, e.RunID) {
+			if slices.Contains([]uuid.UUID{live.ID, ended.ID, lostEnded.ID, settled.ID, bare.ID}, e.RunID) {
 				if !slices.Equal(e.Requested, []string{"/home/agent/drive"}) {
 					t.Errorf("run %s: requested %v", e.RunID, e.Requested)
 				}
@@ -184,20 +191,36 @@ func TestRunAgentConfigStatus_SettleEnded_PG(t *testing.T) {
 		slices.SortFunc(out, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
 		return out
 	}
-	got, err := s.SettleEndedAgentConfigStatus(ctx)
-	if err != nil {
-		t.Fatalf("SettleEndedAgentConfigStatus: %v", err)
+	// A pass settles only the ended runs it read (live is never settled, read or not) and one with no sandbox;
+	// an ended run read by no pass settles once it ended longer ago than the bound.
+	settle := func(read []uuid.UUID) []uuid.UUID {
+		got, err := s.SettleEndedAgentConfigStatus(ctx, read, 30*time.Minute)
+		if err != nil {
+			t.Fatalf("SettleEndedAgentConfigStatus: %v", err)
+		}
+		for _, e := range got {
+			if e.SettledAt.IsZero() {
+				t.Errorf("run %s: no settle time", e.RunID)
+			}
+		}
+		return mine(got)
 	}
-	want := []uuid.UUID{ended.ID, lostEnded.ID}
-	slices.SortFunc(want, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
-	if ids := mine(got); !slices.Equal(ids, want) {
-		t.Errorf("settled %v, want only the two ended runs %v", ids, want)
+	if ids := settle([]uuid.UUID{ended.ID, live.ID}); !slices.Equal(ids, agentConfigSortedIDs(ended.ID, bare.ID)) {
+		t.Errorf("settled %v, want the ended run read and the one with no sandbox %v", ids, agentConfigSortedIDs(ended.ID, bare.ID))
 	}
-	again, err := s.SettleEndedAgentConfigStatus(ctx)
-	if err != nil || len(mine(again)) != 0 {
-		t.Errorf("second sweep: %v (err %v), want none of these runs", mine(again), err)
+	if ids := settle(nil); len(ids) != 0 {
+		t.Errorf("settled %v with nothing read, want none: the lost run ended just now", ids)
 	}
-	if _, ok, _ := s.SettleAgentConfigStatus(ctx, live.ID, store.AgentConfigStateNotReported, nil); !ok {
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET lost_at = now() - interval '31 minutes' WHERE id = $1`, lostEnded.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ids := settle(nil); !slices.Equal(ids, []uuid.UUID{lostEnded.ID}) {
+		t.Errorf("settled %v, want the run ended past the bound %v", ids, lostEnded.ID)
+	}
+	if ids := settle([]uuid.UUID{ended.ID, lostEnded.ID, bare.ID}); len(ids) != 0 {
+		t.Errorf("second sweep: %v, want none of these runs", ids)
+	}
+	if _, _, ok, _ := s.SettleAgentConfigStatus(ctx, live.ID, store.AgentConfigStateNotReported, nil); !ok {
 		t.Error("the live run's row was settled by the ended sweep")
 	}
 }
@@ -234,11 +257,12 @@ func TestRunAgentConfigStatus_EndReadAndAudit_PG(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	ended, err := s.ListEndedAgentConfigStatusRuns(ctx, 1000)
+	ended, err := s.ListEndedAgentConfigStatusRuns(ctx, time.Time{}, uuid.Nil, 1000)
 	if err != nil || !slices.ContainsFunc(ended, func(e store.AgentConfigStatusRun) bool { return e.Run.ID == run.ID }) {
 		t.Fatalf("ended runs %d, err %v; want the ended run listed", len(ended), err)
 	}
-	if _, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, json.RawMessage(`[]`)); err != nil || !ok {
+	_, at, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, json.RawMessage(`[]`))
+	if err != nil || !ok {
 		t.Fatalf("settle: ok %v, err %v", ok, err)
 	}
 	unaudited := func(age time.Duration) bool {
@@ -251,7 +275,35 @@ func TestRunAgentConfigStatus_EndReadAndAudit_PG(t *testing.T) {
 	if unaudited(time.Hour) || !unaudited(0) {
 		t.Fatal("a row settled just now: want it unaudited at age 0 and not at an hour")
 	}
+	// The event is written at the settle's stored time, as a replay: the replay of a row whose mark failed reads the
+	// same time back and adds no second row.
+	ev := types.AuditEvent{ID: uuid.New(), Time: at.UTC(), ActorType: types.ActorSystem, Actor: "wardynd", Action: "run.agent_config.load", Outcome: "success"}
+	first := ev
+	if err := store.InsertAuditEvent(store.WithAuditReplay(ctx), pool, &first); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListUnauditedAgentConfigStatus(ctx, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(rows, func(u store.UnauditedAgentConfig) bool { return u.RunID == run.ID }); i < 0 || !rows[i].SettledAt.Equal(at) {
+		t.Fatalf("unaudited row's settle time: want %s listed", at)
+	} else {
+		replay := ev
+		replay.Time = rows[i].SettledAt.UTC()
+		if err := store.InsertAuditEvent(store.WithAuditReplay(ctx), pool, &replay); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := auditRowsWithID(t, pool, ev.ID); n != 1 {
+		t.Errorf("the event written and replayed left %d rows, want 1", n)
+	}
 	if err := s.MarkAgentConfigAudited(ctx, run.ID); err != nil || unaudited(0) {
 		t.Errorf("after the mark: err %v, still unaudited %v", err, unaudited(0))
 	}
+}
+
+func agentConfigSortedIDs(ids ...uuid.UUID) []uuid.UUID {
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+	return ids
 }
