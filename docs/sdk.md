@@ -349,6 +349,7 @@ From a shell, `wardyn run output <run-id>` prints the same bytes (below).
 
 - `cpu_seconds` is the cumulative CPU time of every container or pod of the run, rounded to a millisecond.
 - `peak_memory_bytes` is the highest complete working-set reading, a floor: a spike between two readings is missed.
+- `memory_unmeasured` is true, with no `peak_memory_bytes`, for a run that ended before its first complete reading.
 - `source` is `cgroup` (Docker's counters), `metrics_api` (Kubernetes, CPU integrated from its rate), `runner` (a remote runner's own report) or `reserved` (what a macOS VM run held, not what it used).
 - `sampled_at` is the time of the newest reading. `final` is true when a reading was taken at teardown; otherwise the figures are measured until `sampled_at`.
 - `partial` is true when the run had more than 64 instances and the rest were not counted. It is absent otherwise.

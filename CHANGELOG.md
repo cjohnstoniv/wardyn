@@ -17,6 +17,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- A run that ended before its first complete usage reading no longer shows a measured peak memory of 0. Its `usage` reads `memory_unmeasured: true` with no `peak_memory_bytes`, and `wardyn_run_memory_working_set_peak_bytes` leaves it out.
 - A model call to a provider's `alias_hosts` name is attributed to that provider in a run's and a unit's model usage, as a call to its `base_url` host is. It was named by the alias host.
 - A Bedrock model call that AWS answers with a 5xx now leaves a run hint that says Amazon Bedrock failed the call, not that it refused it. A 4xx still reads as a refusal.
 

@@ -30,13 +30,14 @@ type runUsageCols struct {
 	overflow  int64
 }
 
-// runUsage is the API's RunUsage, nil until a reading was written. Partial is a run that hit the instance cap.
+// runUsage is the API's RunUsage, nil until a reading was written. Partial is a run that hit the instance cap;
+// MemoryUnmeasured a run with a zero peak, which no complete reading raised (runusage.ApplyRead).
 func (c runUsageCols) runUsage() *types.RunUsage {
 	if c.source == nil || c.cpu == nil || c.peak == nil || c.sampledAt == nil {
 		return nil
 	}
 	return &types.RunUsage{CPUSeconds: *c.cpu, PeakMemoryBytes: *c.peak, Source: *c.source, SampledAt: *c.sampledAt,
-		Final: c.final, Partial: c.overflow > 0}
+		Final: c.final, Partial: c.overflow > 0, MemoryUnmeasured: *c.peak == 0}
 }
 
 // RunUsageTarget is a live run's id and the sandbox_ref its usage is read by.
@@ -197,14 +198,17 @@ func (s PG) ObserveRunUsage(ctx context.Context, id uuid.UUID) (bool, error) {
 }
 
 // addRunUsageObservation adds one run to the aggregates: its CPU and peak to the histograms of its source, or one
-// unmeasured run when it has no reading, and one partial run when it hit the instance cap.
+// unmeasured run when it has no reading, and one partial run when it hit the instance cap. A zero peak is no
+// measurement (RunUsage.MemoryUnmeasured), so such a run adds its CPU and nothing to the memory histogram.
 func addRunUsageObservation(ctx context.Context, q Querier, class string, c runUsageCols) error {
 	if c.source != nil && c.cpu != nil && c.peak != nil && finiteWithin(*c.cpu, runusage.MaxRunCPUSeconds) {
 		if err := upsertUsageHistogram(ctx, q, types.RunUsageMetricCPU, class, *c.source, *c.cpu, types.RunUsageCPUBuckets); err != nil {
 			return err
 		}
-		if err := upsertUsageHistogram(ctx, q, types.RunUsageMetricMemory, class, *c.source, float64(*c.peak), types.RunUsageMemoryBuckets); err != nil {
-			return err
+		if *c.peak > 0 {
+			if err := upsertUsageHistogram(ctx, q, types.RunUsageMetricMemory, class, *c.source, float64(*c.peak), types.RunUsageMemoryBuckets); err != nil {
+				return err
+			}
 		}
 	} else if err := upsertUsageCounter(ctx, q, types.RunUsageMetricUnmeasured, class); err != nil {
 		return err
