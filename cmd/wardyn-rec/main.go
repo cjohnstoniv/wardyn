@@ -129,6 +129,9 @@ func run(args []string) error {
 		return fmt.Errorf("create cast dir: %w", err)
 	}
 
+	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
+	copyOut := takeStdoutAsk()
+
 	// Determine recording mode and output path.
 	if path, err := exec.LookPath(*asciinemaBin); err == nil {
 		// asciinema path: exec replaces this process, so we must capture the
@@ -139,19 +142,19 @@ func run(args []string) error {
 		if err := removeStaleRecording(cast); err != nil {
 			return err
 		}
-		copyOut := stdoutAsked()
 		if *outDir == "" && *uploadURL == "" && !copyOut {
 			// No delivery and no copy: original fast-path — exec asciinema directly.
 			return execAsciinema(path, cast, agentArgv)
 		}
-		var upload func() error
-		if *uploadURL != "" {
-			upload = startTailUploader(cast, *uploadURL, *runToken).finish
-		}
-		// In copy mode asciinema's own stdout is the null device, so nothing it writes can double the copy.
+		// In copy mode asciinema's own stdout is the null device, so nothing it writes can double the copy. The copy
+		// writes its marker line before the uploader starts, so no other line of this process can land ahead of it.
 		recStdout, finishCopy := io.Writer(os.Stdout), func() {}
 		if copyOut {
 			recStdout, finishCopy = nil, startStdoutCopy(cast, os.Stdout)
+		}
+		var upload func() error
+		if *uploadURL != "" {
+			upload = startTailUploader(cast, *uploadURL, *runToken).finish
 		}
 		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
 		finishCopy() // before the upload, so the last lines are not held behind it
@@ -164,7 +167,7 @@ func run(args []string) error {
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	log := logFile(*castDir, *runID)
-	if stdoutAsked() {
+	if copyOut {
 		fmt.Println(types.RecorderStdoutLine) // recordToLog copies the agent's output to stdout itself
 	}
 	exitCode, err := recordToLog(log, agentArgv)

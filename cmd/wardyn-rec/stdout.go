@@ -18,8 +18,13 @@ import (
 // stdoutPoll is how long the copy waits at the end of the cast before reading it again. A var so tests can shorten it.
 var stdoutPoll = 200 * time.Millisecond
 
-// stdoutAsked is whether the launcher asked for the recorded output on stdout (types.RecorderStdoutEnv).
-func stdoutAsked() bool { return os.Getenv(types.RecorderStdoutEnv) == "1" }
+// takeStdoutAsk reports whether the launcher asked for the recorded output on stdout (types.RecorderStdoutEnv), and
+// removes the request from this process's environment: the agent and any wardyn-rec it starts must not inherit it.
+func takeStdoutAsk() bool {
+	asked := os.Getenv(types.RecorderStdoutEnv) == "1"
+	_ = os.Unsetenv(types.RecorderStdoutEnv)
+	return asked
+}
 
 // startStdoutCopy writes types.RecorderStdoutLine to w, then copies cast's output payloads to w as asciinema appends
 // them, with the decoder the control plane runs on the uploaded cast (recording.CopyOutput), so the two read alike.

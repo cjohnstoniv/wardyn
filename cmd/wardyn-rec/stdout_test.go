@@ -212,3 +212,64 @@ func TestRun_StdoutAskedNoDeliveryStillCopies(t *testing.T) {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
 }
+
+// stubAsciinemaNested is the copy stub that also reports what its environment holds and runs a nested wardyn-rec,
+// as an agent that starts one would: both inherit what the recorder passed on.
+const stubAsciinemaNested = stubAsciinemaCopy + `printf '%s' "${WARDYN_REC_STDOUT-unset}" > "$ENV_OUT"
+WARDYN_REC_TEST_ARGS="$NESTED_ARGS" "$NESTED_EXE" -test.run='^TestRecHelper$' > "$NESTED_OUT"
+`
+
+// The request is read once and not passed on: the agent sees no WARDYN_REC_STDOUT, so a wardyn-rec it starts prints no
+// second marker and copies nothing of its own to the stdout it shares with this one.
+func TestRun_StdoutAskIsNotInherited(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "asciinema")
+	if err := os.WriteFile(stub, []byte(stubAsciinemaNested), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	envOut, nestedOut := filepath.Join(dir, "env"), filepath.Join(dir, "nested")
+	nested := strings.Join([]string{"-cast-dir", t.TempDir(), "-run", "run-2", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"--", "sh", "-c", "printf 'hi\\n'"}, "\x1f")
+	c, pipe, stderr := startRec(t, []string{
+		types.RecorderStdoutEnv + "=1", "ENV_OUT=" + envOut, "NESTED_OUT=" + nestedOut, "NESTED_EXE=" + exe, "NESTED_ARGS=" + nested,
+	}, "-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", stub, "-out-dir", t.TempDir(), "--", "sh", "-c", "true")
+	out, err := io.ReadAll(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishRec(t, c, stderr)
+	if got, want := string(out), marker+"first\r\nsecond\r\n"; got != want {
+		t.Fatalf("stdout = %q, want one marker and the copy %q", got, want)
+	}
+	if got, _ := os.ReadFile(envOut); string(got) != "unset" {
+		t.Fatalf("the agent's environment held WARDYN_REC_STDOUT = %q, want it unset", got)
+	}
+	if got, _ := os.ReadFile(nestedOut); string(got) != "hi\n" {
+		t.Fatalf("a nested wardyn-rec printed %q, want its agent's output and no marker", got)
+	}
+}
+
+// Nothing else this process writes lands ahead of the marker, even with an upload that cannot succeed and stdout and
+// stderr on one stream, as a container log has them.
+func TestRun_StdoutMarkerComesFirst(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeCopyStub(t),
+		"-upload-url", "http://127.0.0.1:1/rec", "--", "sh", "-c", "true"}
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"), types.RecorderStdoutEnv+"=1")
+	var both lockedBuffer
+	c.Stdout, c.Stderr = &both, &both
+	if err := c.Run(); err != nil && !strings.Contains(both.String(), "wardyn-rec:") {
+		t.Fatalf("child: %v\n%s", err, both.String())
+	}
+	if got := both.String(); !strings.HasPrefix(got, marker) {
+		t.Fatalf("output = %q, want it to open with the marker", got)
+	}
+}
