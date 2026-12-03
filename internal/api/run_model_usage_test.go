@@ -281,6 +281,10 @@ func TestProviderServesHost(t *testing.T) {
 		{types.ModelProvider{Kind: types.ModelProviderBedrockSSO, Bedrock: &types.BedrockSettings{BaseURL: "https://bedrock.corp.example"}}, "bedrock.corp.example", true},
 		{types.ModelProvider{Kind: types.ModelProviderAzureFoundry, Azure: &types.AzureSettings{Endpoint: "https://r.services.ai.azure.com"}}, "r.services.ai.azure.com", true},
 		{types.ModelProvider{Kind: types.ModelProviderOpenAIAPIKey}, "api.anthropic.com", false},
+		// An alias host's calls are metered under the alias name: they are the provider's that lists it.
+		{types.ModelProvider{Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.example", AliasHosts: []string{"gw-alt.example"}}, "gw-alt.example", true},
+		{types.ModelProvider{Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.example", AliasHosts: []string{"gw-alt.example"}}, "GW-Alt.example.", true},
+		{types.ModelProvider{Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.example", AliasHosts: []string{"gw-alt.example"}}, "other.example", false},
 	} {
 		if got := providerServesHost(tc.p, tc.host); got != tc.want {
 			t.Errorf("%s %q: %v, want %v", tc.p.Kind, tc.host, got, tc.want)
@@ -306,6 +310,25 @@ func TestRunModelUsage_UnknownShapeTemplates(t *testing.T) {
 	}
 	if n := strings.Count(string(b), "uncounted_url_templates"); n != 1 {
 		t.Errorf("uncounted_url_templates appears %d times in %s, want once (the empty map is omitted)", n, b)
+	}
+}
+
+// A call to an alias host is metered under the alias name; its line names the provider that lists the alias,
+// as a call to base_url's host does, and keeps the host it was called on.
+func TestRunModelUsage_AliasHostNamesItsProvider(t *testing.T) {
+	p := types.ModelProvider{ID: "corp-gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example/v1",
+		AliasHosts: []string{"gw-alt.corp.example"}}
+	v := buildModelUsageView(store.ModelUsageSummary{Groups: []store.ModelUsageGroup{
+		{Vendor: "openai", Host: "gw.corp.example", Model: "gpt-x", Calls: 1},
+		{Vendor: "openai", Host: "gw-alt.corp.example", Model: "gpt-x", Calls: 1},
+	}}, 0, &p)
+	if len(v.ByModel) != 2 {
+		t.Fatalf("by_model: %+v", v.ByModel)
+	}
+	for i, host := range []string{"gw.corp.example", "gw-alt.corp.example"} {
+		if l := v.ByModel[i]; l.Provider != "corp-gw" || l.Host != host {
+			t.Errorf("line %d: provider %q host %q, want corp-gw on %s", i, l.Provider, l.Host, host)
+		}
 	}
 }
 
