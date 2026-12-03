@@ -95,47 +95,74 @@ func traceDropRows(rec *seamRecorder) []types.AuditEvent {
 	return slices.DeleteFunc(slices.Clone(rec.rows), func(ev types.AuditEvent) bool { return ev.Action != "run.trace.drop" })
 }
 
-// A traced run on a connected runner whose caps do not name trace is dispatched without its trace, with one
-// run.trace.drop row naming the cause; any other run keeps its trace id and writes no row.
-func TestDispatchTraceID(t *testing.T) {
+// A traced run on a connected runner whose caps do not name trace is dispatched without call tracing, with the cause;
+// any other run carries its trace. Choosing writes nothing: the row waits for the claim (runTraceStart).
+func TestDispatchTraceDrop(t *testing.T) {
 	rec := &seamRecorder{}
 	srv := New(Config{Audit: rec, AdminToken: adminToken})
 	current := connectCapsRunner(t, srv, capsAt("0.11.0-rc.12", runnerwire.ProxySettingTrace))
 	older := connectCapsRunner(t, srv, capsAt("0.11.0-rc.10", runnerwire.ProxySettingTrace))
 	capable := connectCapsRunner(t, srv, capsNaming())
 	absent := uuid.New()
-	ctx := context.Background()
-	for id, cause := range map[uuid.UUID]string{current: "proxy_image", older: "runner_version"} {
-		rec.mu.Lock()
-		rec.rows = nil
-		rec.mu.Unlock()
+	for id, cause := range map[uuid.UUID]string{current: traceDropProxyImage, older: traceDropRunnerVersion} {
 		run := tracedRun()
 		run.RunnerID = &id
-		if got := srv.dispatchTraceID(ctx, run); got != "" {
-			t.Errorf("%s: dispatch trace id = %q, want none", cause, got)
-		}
-		rows := traceDropRows(rec)
-		if len(rows) != 1 || rows[0].Outcome != "success" {
-			t.Fatalf("%s: run.trace.drop rows = %+v, want one success row", cause, rows)
-		}
-		var data struct{ Cause, Note string }
-		if err := json.Unmarshal(rows[0].Data, &data); err != nil || data.Cause != cause || data.Note == "" {
-			t.Errorf("row data = %s (%v), want cause %s and a note", rows[0].Data, err, cause)
+		if got := srv.dispatchTraceDrop(run); got != cause {
+			t.Errorf("drop cause = %q, want %q", got, cause)
 		}
 	}
-	rec.mu.Lock()
-	rec.rows = nil
-	rec.mu.Unlock()
 	untraced := types.AgentRun{ID: uuid.New(), RunnerID: &current}
 	keeps := []types.AgentRun{tracedRun(), tracedRun(), tracedRun(), untraced}
 	keeps[0].RunnerID, keeps[1].RunnerID = &capable, &absent
 	for _, run := range keeps {
-		if got := srv.dispatchTraceID(ctx, run); got != run.TraceID {
-			t.Errorf("run on %v: dispatch trace id = %q, want %q", run.RunnerID, got, run.TraceID)
+		if got := srv.dispatchTraceDrop(run); got != "" {
+			t.Errorf("run on %v (trace %q): drop cause = %q, want none", run.RunnerID, run.TraceID, got)
 		}
 	}
 	if rows := traceDropRows(rec); len(rows) != 0 {
-		t.Errorf("a run that keeps its trace wrote %d run.trace.drop rows", len(rows))
+		t.Errorf("choosing wrote %d run.trace.drop rows", len(rows))
+	}
+}
+
+// A dropped run keeps its trace id, so it gets run.trace.start and then one run.trace.drop row naming the cause, and
+// its proxy and sandbox get no trace context; a run that carries its trace gets the start row alone.
+func TestRunTraceStartRecordsTheDrop(t *testing.T) {
+	for _, cause := range []string{traceDropProxyImage, traceDropRunnerVersion, ""} {
+		rec := &seamRecorder{}
+		srv := New(Config{Audit: rec, AdminToken: adminToken})
+		run := tracedRun()
+		run.TraceDropCause = cause
+		srv.runTraceStart(context.Background(), run)
+		rec.mu.Lock()
+		rows := slices.Clone(rec.rows)
+		rec.mu.Unlock()
+		want := []string{"run.trace.start"}
+		if cause != "" {
+			want = append(want, "run.trace.drop")
+		}
+		var got []string
+		for _, ev := range rows {
+			got = append(got, ev.Action)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("cause %q: rows %v, want %v", cause, got, want)
+		}
+		if cause == "" {
+			if proxyTrace(run, true, true) == nil || srv.applyRunTraceEnv(run, "", false, map[string]string{}) == nil {
+				t.Error("a run that carries its trace lost its trace context")
+			}
+			continue
+		}
+		var data struct{ Cause, Note string }
+		if err := json.Unmarshal(rows[1].Data, &data); err != nil || rows[1].Outcome != "success" || data.Cause != cause ||
+			strings.Contains(data.Note, "proxy image cannot carry trace") != (cause == traceDropProxyImage) {
+			t.Errorf("drop row %s %s (%v), want success with cause %s and its note", rows[1].Outcome, rows[1].Data, err, cause)
+		}
+		env := map[string]string{}
+		if proxyTrace(run, true, true) != nil || srv.applyRunTraceEnv(run, "http://proxy", true, env) != nil || len(env) != 0 ||
+			srv.runTraceExport(run, types.RunPolicySpec{}) {
+			t.Errorf("cause %q: a dropped run kept trace context (env %v)", cause, env)
+		}
 	}
 }
 
@@ -168,11 +195,12 @@ func TestMoveProxySettingSentence(t *testing.T) {
 	}
 }
 
-// Dispatch stores no trace in the proxy config of a traced run whose connected runner cannot carry it, and the run's
-// own trace id in one whose runner names trace.
+// Dispatch stores no trace in the proxy config of a traced run whose connected runner cannot carry it, so its proxy
+// exports no traced calls, and writes its run.trace.start and run.trace.drop rows; a runner naming trace gets the run's
+// own trace id and the start row alone.
 func TestDispatch_TraceDroppedOnARunnerThatCannotCarryIt(t *testing.T) {
 	for _, carries := range []bool{false, true} {
-		srv, ls, _, run := localDispatchFixture(t, types.PlacementLocal)
+		srv, ls, audit, run := localDispatchFixture(t, types.PlacementLocal)
 		lacking := []string{runnerwire.ProxySettingTrace}
 		if carries {
 			lacking = nil
@@ -200,6 +228,21 @@ func TestDispatch_TraceDroppedOnARunnerThatCannotCarryIt(t *testing.T) {
 			t.Errorf("a runner that cannot carry trace got trace %+v", cfg.Trace)
 		case carries && (cfg.Trace == nil || cfg.Trace.TraceID != run.TraceID):
 			t.Errorf("a runner naming trace got trace %+v, want trace id %s", cfg.Trace, run.TraceID)
+		}
+		var starts, drops int
+		for _, ev := range audit.snapshot() {
+			if ev.RunID == nil || *ev.RunID != run.ID {
+				continue
+			}
+			switch ev.Action {
+			case "run.trace.start":
+				starts++
+			case "run.trace.drop":
+				drops++
+			}
+		}
+		if wantDrops := map[bool]int{false: 1, true: 0}[carries]; starts != 1 || drops != wantDrops {
+			t.Errorf("carries %v: %d run.trace.start and %d run.trace.drop rows, want 1 and %d", carries, starts, drops, wantDrops)
 		}
 	}
 }

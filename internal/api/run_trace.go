@@ -47,12 +47,24 @@ func (s *Server) runTraceID(ctx context.Context) string {
 // untraced run. Dispatch writes it once the run's masking manifest is complete, so the run is covered and the sinks
 // stamp its correlation id (data.correlation_id) beside the trace id (data.trace_id): a W3C traceparent there links
 // the run span to the caller's span. The stored row carries no data, so a person's erasure of the id reaches it.
+//
+// A run that dispatch starts without call tracing (TraceDropCause) gets its run.trace.drop row right after: a span in
+// its trace, written once the run is claimed.
 func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun) {
 	if run.TraceID == "" {
 		return
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.start", run.ID.String(), "success", json.RawMessage("{}")))
+	if run.TraceDropCause != "" {
+		note := (&remote.ProxySettingError{Setting: runnerwire.ProxySettingTrace, ProxyImage: run.TraceDropCause == traceDropProxyImage}).Error()
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.drop", run.ID.String(), "success",
+			mustJSON(map[string]any{"cause": run.TraceDropCause, "note": note})))
+	}
 }
+
+// runCarriesTrace reports whether run's proxy and sandbox get its trace context: a traced run that dispatch did not
+// start without call tracing (TraceDropCause).
+func runCarriesTrace(run types.AgentRun) bool { return run.TraceID != "" && run.TraceDropCause == "" }
 
 // auditRunCreated writes the rows that follow a run's run.create row: its components.
 func (s *Server) auditRunCreated(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, comps runComponents) {
@@ -63,7 +75,7 @@ func (s *Server) auditRunCreated(ctx context.Context, run types.AgentRun, actorT
 // (sandbox_traces) and the run's data_out rule lets content leave. The env's exporter variables and the proxy's
 // export_spans both follow it, so an app is never pointed at a relay that would refuse it.
 func (s *Server) runTraceExport(run types.AgentRun, policy types.RunPolicySpec) bool {
-	return run.TraceID != "" && s.cfg.SandboxTraces && policy.DataOut.DataOut() == types.TransferAllowed
+	return runCarriesTrace(run) && s.cfg.SandboxTraces && policy.DataOut.DataOut() == types.TransferAllowed
 }
 
 // applyRunTraceEnv gives a traced run's sandbox its trace context: TRACEPARENT names the run span
@@ -71,7 +83,7 @@ func (s *Server) runTraceExport(run types.AgentRun, policy types.RunPolicySpec) 
 // It returns the names whose value is now wholly Wardyn's, OTEL_RESOURCE_ATTRIBUTES not among them: a component
 // may have set one before, and no longer owns it, so a local strip of the component's config must not take it out.
 func (s *Server) applyRunTraceEnv(run types.AgentRun, proxyURL string, export bool, env map[string]string) (wholly []string) {
-	if run.TraceID == "" {
+	if !runCarriesTrace(run) {
 		return nil
 	}
 	env["TRACEPARENT"] = tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID))
@@ -108,7 +120,7 @@ func resourceAttrsWithRun(existing string, runID uuid.UUID) string {
 // proxyTrace is the run proxy's trace key: nil, so no key is written, for an untraced run. spoolCalls lets a run
 // placed on a runner write call records to the runner's spool (runSpoolCalls).
 func proxyTrace(run types.AgentRun, export, spoolCalls bool) *proxy.TraceConfig {
-	if run.TraceID == "" {
+	if !runCarriesTrace(run) {
 		return nil
 	}
 	return &proxy.TraceConfig{TraceID: run.TraceID, ExportSpans: export, SpoolCalls: spoolCalls}
@@ -151,22 +163,24 @@ func (s *Server) traceDropWarning(run types.AgentRun) []string {
 	return nil
 }
 
-// dispatchTraceID is the trace id run's dispatch carries: run.TraceID, or "" when its connected runner cannot carry it
+// Causes of a run started without call tracing (TraceDropCause), as its run.trace.drop row names them.
+const (
+	traceDropProxyImage    = "proxy_image"
+	traceDropRunnerVersion = "runner_version"
+)
+
+// dispatchTraceDrop is run's TraceDropCause: "" when it carries its trace, else why its connected runner cannot
 // (runnerTraceRefusal). Tracing is observability, not a control, so such a run starts without call tracing rather than
-// failing: its proxy and sandbox get no trace context, its stored config has none for a revive or move to carry, and a
-// run.trace.drop row, a span in its trace, names the cause. The row keeps its trace id (agent_runs.trace_id is written
-// at insert only), so Wardyn's own rows still make the trace. A runner not connected here keeps the trace, and its
-// create judges the caps it is sent on.
-func (s *Server) dispatchTraceID(ctx context.Context, run types.AgentRun) string {
-	e := s.runnerTraceRefusal(run)
-	if e == nil {
-		return run.TraceID
+// failing: its proxy and sandbox get no trace context (runCarriesTrace), its stored config has none for a revive or
+// move to carry, and runTraceStart writes a run.trace.drop row naming the cause. A runner not connected here keeps the
+// trace, and its create judges the caps it is sent on.
+func (s *Server) dispatchTraceDrop(run types.AgentRun) string {
+	switch e := s.runnerTraceRefusal(run); {
+	case e == nil:
+		return ""
+	case e.ProxyImage:
+		return traceDropProxyImage
+	default:
+		return traceDropRunnerVersion
 	}
-	cause := "runner_version"
-	if e.ProxyImage {
-		cause = "proxy_image"
-	}
-	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.drop", run.ID.String(), "success",
-		mustJSON(map[string]any{"cause": cause, "note": e.Error()})))
-	return ""
 }
