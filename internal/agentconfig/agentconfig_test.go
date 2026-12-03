@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -661,4 +662,74 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("timed out")
+}
+
+// A drive holding only a folder is past the deadline too: the walk checks the clock at each entry, not only after
+// a file's bytes.
+func TestLayerDeadlineAtAFolder(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	if err := os.MkdirAll(d+"/.claude/skills/empty", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start, calls := time.Now(), 0
+	now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return start
+		}
+		return start.Add(2 * deadline)
+	}
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Outcome != OutcomeRefused || got.Reason != ReasonDeadline {
+		t.Errorf("drive = %+v, want refused %s\n%s", got, ReasonDeadline, out)
+	}
+}
+
+// The stage is private to the agent while it holds a drive's files.
+func TestLayerStageIsPrivate(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/ok/SKILL.md", "ok")
+	var modes []os.FileMode
+	publish = func(string) error {
+		stages, _ := filepath.Glob(h + "/.wardyn/agent-config.*")
+		for _, s := range stages {
+			if fi, err := os.Stat(s); err == nil {
+				modes = append(modes, fi.Mode().Perm())
+			}
+		}
+		return nil
+	}
+	run(t, Options{Home: h, Drives: d})
+	if len(modes) == 0 {
+		t.Fatal("no stage seen while installing")
+	}
+	for _, m := range modes {
+		if m != 0o700 {
+			t.Errorf("stage mode = %o, want 700", m)
+		}
+	}
+}
+
+// A folder the install would make on another filesystem than the home is refused.
+func TestLayerFolderOnAnotherFilesystem(t *testing.T) {
+	h := newHome(t)
+	hm, err := openHome(Options{Home: h, Out: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hm.close()
+	fd, err := hm.folder(".claude/skills")
+	if err != nil {
+		t.Fatalf("same filesystem: %v", err)
+	}
+	_ = unix.Close(fd)
+	hm.dev++
+	if fd, err = hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's filesystem") {
+		_ = unix.Close(fd)
+		t.Errorf("folder on another filesystem: err = %v, want the filesystem refusal", err)
+	}
 }
