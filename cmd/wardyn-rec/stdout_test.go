@@ -412,3 +412,20 @@ func TestRun_StdoutMarkerComesFirst(t *testing.T) {
 		t.Fatalf("output = %q, want it to open with the marker", got)
 	}
 }
+
+// Output a process the agent left running writes after the agent exits is in the log when recordToLog returns, so a
+// copy that ends with the closing line holds it.
+func TestRecordToLog_LogOnlyWaitsForALeftRunningProcess(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "r.log")
+	code, err := recordToLog(log, []string{"sh", "-c", "(sleep 1; echo late) & echo now"}, nil, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("recordToLog = %d, %v", code, err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); got != "now\nlate\n" {
+		t.Fatalf("log = %q, want the left-running process's line too", got)
+	}
+}

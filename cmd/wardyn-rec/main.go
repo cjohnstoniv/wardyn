@@ -389,10 +389,13 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	return 0, nil
 }
 
-// teeToLog is w and the log together, or the log alone when w is nil.
+// teeToLog is w and the log together, or the log alone when w is nil. The log alone is wrapped so it is not an
+// *os.File: exec then gives the agent a pipe and Wait reads it to EOF, so output from a process the agent left
+// running is in the log before the copy's closing line. The two wrappers compare equal, so stdout and stderr share
+// one pipe and one writer.
 func teeToLog(w io.Writer, log *os.File) io.Writer {
 	if w == nil {
-		return log
+		return struct{ io.Writer }{log}
 	}
 	return io.MultiWriter(w, log)
 }
