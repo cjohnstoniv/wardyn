@@ -57,6 +57,8 @@ type Options struct {
 	GitHubAPI *GitHubAPIGrant
 	// AzureARM backs the Azure CLI door (azure_arm_door.go). Nil == off.
 	AzureARM *AzureARMGrant
+	// AzureLoginTenant opens the Azure CLI door's Entra half alone, for this tenant (ADOGrantConfig.CLITenantID). "" == off.
+	AzureLoginTenant string
 	// AWSSigV4 backs AWS SigV4 re-signing (aws_sigv4.go). Nil == off.
 	AWSSigV4 *AWSSigV4Config
 	// KubeAPI backs the kubectl door (kube_api_door.go). Nil == off.

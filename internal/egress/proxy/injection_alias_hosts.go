@@ -154,8 +154,10 @@ func (c *Config) aliasNameOwners() map[string]string {
 	if c.GitHubAPI != nil {
 		add(ghscope.APIHost, "the GitHub CLI door's host")
 	}
-	if c.AzureARM != nil {
+	if c.AzureARM != nil || c.ADOGrant.CLITenant() != "" {
 		add(AzureLoginHost, "the Azure CLI sign-in host")
+	}
+	if c.AzureARM != nil {
 		add(armscope.Host, "the Azure CLI door's host")
 	}
 	if g := c.KubeAPI; g != nil {

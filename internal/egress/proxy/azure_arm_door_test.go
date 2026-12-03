@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -335,5 +336,149 @@ func TestAzureARM_ConfigValidation(t *testing.T) {
 		if err := c.validateAzureARM(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// loginOnlyProxy is a proxy whose run signs the Azure CLI in for Azure DevOps (no Azure CLI grant): the Entra half of
+// the door, opened by the key alone, with pol as its policy and a decision log.
+func loginOnlyProxy(t *testing.T, pol types.RunPolicySpec) (*Proxy, *bytes.Buffer) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	return newProxy(Options{
+		RunID:            uuid.New(),
+		Policy:           CompilePolicy(pol),
+		Sink:             &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
+		Resolver:         publicResolver{},
+		RunToken:         newTokenSource("RUNTOK"),
+		TLSClientConfig:  testInsecureTLSConfig,
+		AzureLoginTenant: armTenant,
+	}), buf
+}
+
+// A run whose Azure DevOps grant signs the CLI in gets the Entra half of the door alone: admitted by the key with no
+// allowlist entry, answering the row tenant's document and refusing everything else, with no Resource Manager host.
+func TestAzureLoginDoor_ADOCLISignInAlone(t *testing.T) {
+	ctx := context.Background()
+	p, _ := loginOnlyProxy(t, types.RunPolicySpec{AllowedDomains: []string{"dev.azure.com:443"}})
+	dec, target, log := p.evaluate(ctx, AzureLoginHost, 443, http.MethodConnect, "")
+	if dec != egress.Allow || target != "" || log == nil || log.RuleSource != ruleSourceAzureARMDiscovery {
+		t.Fatalf("CONNECT on 443 = %v %q %+v, want allow, %s, no target", dec, target, log, ruleSourceAzureARMDiscovery)
+	}
+	if dec, _, _ := p.evaluate(ctx, AzureLoginHost, 8443, http.MethodConnect, ""); dec == egress.Allow {
+		t.Error("CONNECT on 8443 was allowed")
+	}
+	if dec, _, _ := p.evaluate(ctx, AzureLoginHost, 443, http.MethodGet, "/"); dec == egress.Allow {
+		t.Error("a plain GET was allowed")
+	}
+	if p.isAzureARMHost(armscope.Host) {
+		t.Error("the Resource Manager host is a door host on an Entra-only door")
+	}
+	// An Azure CLI grant's proxy with no Entra entry is not admitted by the key: that lane keeps its entry.
+	armOnly := newARMHarness(t, false, armscope.Host+":443")
+	if dec, _, _ := armOnly.p.evaluate(ctx, AzureLoginHost, 443, http.MethodConnect, ""); dec == egress.Allow {
+		t.Error("an Azure CLI grant's proxy admitted the Entra host without its entry")
+	}
+
+	serve := func(method, target string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		p.serveMITMRequest(rec, armRequest(t, method, target, AzureLoginHost), AzureLoginHost, 443)
+		return rec
+	}
+	rec := serve(http.MethodGet, "/"+armTenant+"/v2.0/.well-known/openid-configuration")
+	var doc map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); rec.Code != http.StatusOK || err != nil || doc["token_endpoint"] != "https://"+AzureLoginHost+"/"+armTenant+"/oauth2/v2.0/token" {
+		t.Fatalf("the row tenant's document: status %d body %s (%v)", rec.Code, rec.Body, err)
+	}
+	for _, tc := range []struct{ method, target string }{
+		{http.MethodPost, "/" + armTenant + "/oauth2/v2.0/token"},
+		{http.MethodPost, "/" + armTenant + "/oauth2/v2.0/devicecode"},
+		{http.MethodGet, "/common/discovery/instance?api-version=1.1&authorization_endpoint=x"},
+		{http.MethodGet, "/common/v2.0/.well-known/openid-configuration"},
+		{http.MethodGet, "/" + armOther + "/v2.0/.well-known/openid-configuration"},
+		{http.MethodPost, "/" + armTenant + "/v2.0/.well-known/openid-configuration"},
+		{http.MethodGet, "/" + armTenant + "/oauth2/v2.0/authorize?client_id=x"},
+	} {
+		rec := serve(tc.method, tc.target)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"error":"access_denied"`) {
+			t.Errorf("%s %s: status %d body %s, want 403 access_denied", tc.method, tc.target, rec.Code, rec.Body)
+		}
+	}
+	plain := httptest.NewRecorder()
+	p.servePlain(plain, mustProxyReq(t, http.MethodPost, "https://"+AzureLoginHost+"/"+armTenant+"/oauth2/v2.0/token"))
+	if plain.Code != http.StatusForbidden {
+		t.Errorf("plain lane token request: status %d, want 403", plain.Code)
+	}
+}
+
+// evaluate and the config's own view of the hosts it terminates outside the allowlist agree on the Entra host, whatever
+// the policy: an explicit deny, the port rule or a method restriction refuses both alike.
+func TestAzureLoginDoor_EvaluateAndViewAgree(t *testing.T) {
+	ctx := context.Background()
+	dev := []string{"dev.azure.com:443"}
+	for _, tc := range []struct {
+		name   string
+		pol    types.RunPolicySpec
+		want   bool
+		source string
+	}{
+		{"an allowed discovery", types.RunPolicySpec{AllowedDomains: dev}, true, ruleSourceAzureARMDiscovery},
+		{"an explicit deny", types.RunPolicySpec{AllowedDomains: dev, DeniedDomains: []string{AzureLoginHost}}, false, "policy:denied"},
+		{"a disallowed CONNECT", types.RunPolicySpec{AllowedDomains: dev, AllowedMethods: []string{"GET"}}, false, "policy:method"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{MITMCACertPEM: "cert", MITMCAKeyPEM: "key", Policy: tc.pol,
+				ADOGrant: &ADOGrantConfig{Organization: "contoso", Hosts: []string{"dev.azure.com"}, CLITenantID: armTenant}}
+			p, _ := loginOnlyProxy(t, tc.pol)
+			dec, _, log := p.evaluate(ctx, AzureLoginHost, 443, http.MethodConnect, "")
+			listed := slices.Contains(cfg.TerminatedOutside(tc.pol.AllowedDomains), AzureLoginHost+":443")
+			if allowed := dec == egress.Allow; allowed != tc.want || listed != tc.want {
+				t.Fatalf("evaluate allows %v, the view lists %v, want both %v", allowed, listed, tc.want)
+			}
+			if log == nil || log.RuleSource != tc.source {
+				t.Errorf("rule source %+v, want %s", log, tc.source)
+			}
+			cfg.ADOGrant.CLITenantID = ""
+			if slices.Contains(cfg.TerminatedOutside(tc.pol.AllowedDomains), AzureLoginHost+":443") {
+				t.Error("the same config without the key lists the Entra host")
+			}
+		})
+	}
+}
+
+// An Azure DevOps grant's CLI sign-in the Entra door could not honour is refused at boot.
+func TestADOCLISignIn_ConfigValidation(t *testing.T) {
+	good := func() *Config {
+		return &Config{MITMCACertPEM: "cert", MITMCAKeyPEM: "key",
+			ADOGrant: &ADOGrantConfig{Organization: "contoso", Hosts: []string{"dev.azure.com"}, CLITenantID: armTenant}}
+	}
+	if err := good().validateAzureARM(); err != nil {
+		t.Fatalf("a well-formed sign-in = %v", err)
+	}
+	rule := func(host string, aliases ...string) InjectionConfig {
+		return InjectionConfig{GrantID: uuid.New(), InjectionRule: egress.InjectionRule{
+			Host: host, Header: "Authorization", SecretName: "k", Format: "Bearer %s", RequireTLS: true, Port: 443, AliasHosts: aliases}}
+	}
+	for name, mutate := range map[string]func(*Config){
+		"a tenant with a slash":     func(c *Config) { c.ADOGrant.CLITenantID = "a/b" },
+		"beside an Azure CLI grant": func(c *Config) { c.AzureARM = &AzureARMGrant{TenantID: armTenant, Subscriptions: []string{armSub}} },
+		"a credential on Entra":     func(c *Config) { c.Injection = []InjectionConfig{rule(AzureLoginHost)} },
+		"an alias of Entra":         func(c *Config) { c.Injection = []InjectionConfig{rule("gw.corp.example", AzureLoginHost)} },
+	} {
+		c := good()
+		mutate(c)
+		if err := c.validateAzureARM(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	certPEM, keyPEM := genTestCA(t)
+	cfg, err := LoadConfigBytes(baseConfigJSON(t, map[string]any{
+		"mitm_ca_cert_pem": string(certPEM), "mitm_ca_key_pem": string(keyPEM),
+		"ado_grants": []any{map[string]any{"organization": "acme", "capabilities": []string{"code_read"}, "hosts": []string{"dev.azure.com"}, "cli_tenant_id": armTenant}},
+	}))
+	if err != nil {
+		t.Fatalf("a legacy single-entry ado_grants list: %v", err)
+	}
+	if got := cfg.ADOGrant.CLITenant(); got != armTenant {
+		t.Fatalf("a legacy single-entry ado_grants list carries tenant %q, want %s", got, armTenant)
 	}
 }

@@ -351,6 +351,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		AzureGates:           cfg.AzureGates,
 		GitHubAPI:            cfg.GitHubAPI,
 		AzureARM:             cfg.AzureARM,
+		AzureLoginTenant:     cfg.ADOGrant.CLITenant(),
 		AWSSigV4:             cfg.AWSSigV4,
 		KubeAPI:              cfg.KubeAPI,
 		ControlPlaneURL:      cfg.ControlPlaneURL,
