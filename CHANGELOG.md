@@ -17,11 +17,17 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   now streams on `GET /runs/{id}/output/stream` while it runs. `GET /runs/{id}/output` serves it as `source` `stdout`,
   `complete` once the capture is final, where it read `source` `recording`, always incomplete, after the run ended.
   The run's owner, its sponsor and an admin read it, as they read a Docker run's output; the replay keeps its own rule.
-  The output also sits in the agent container's log on its node until the pod is deleted, as an unrecorded run's does.
+  The output also sits unmasked in the agent container's log on its node until the pod is deleted, as an unrecorded
+  run's does. Anyone with `pods/log` on the namespace can read it, not only `pods/exec`, and a cluster log collector
+  may ship it off the node and keep it after the pod is deleted. Before this change a recorded run's terminal output
+  was in neither place.
   Reaches: Kubernetes deployments with session recording on, and self-hosted Kubernetes runners once they run this
   release. An agent image older than this release keeps no output
-  on such a run: it reads empty and `incomplete`, and its recording still replays. Use agent images from this release;
-  no setting restores the old source.
+  on such a run: it reads empty and `incomplete`, and its recording still replays. Two kinds of image keep an older
+  `wardyn-rec`: one pinned in `WARDYN_AGENT_IMAGES`, and a registered pre-wrapped image built `FROM` an older
+  agent-base, which carries its own `wardyn-rec` until it is rebuilt. A run started before the upgrade whose recording
+  recovery is still pending gets an output gap after it, because the server reads the runner's current capability.
+  Use agent images from this release; no setting restores the old source.
 
 ### Added
 
