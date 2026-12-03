@@ -602,7 +602,7 @@ func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver,
 	if !keepScrub { // an egress edit's fallback revive keeps the stored setting (liveEgressEdit.keepStoredScrub)
 		s.raiseRevivedScrub(run, cfg, grants) // before the runner check below, which refuses a raised scrub on an old runner
 	}
-	return cfg, old, s.reviveProxySettingRunnerRefusal(run, cfg)
+	return cfg, old, s.reviveProxySettingRunnerRefusal(run, s.reviveADOSignIn(run, cfg))
 }
 
 // rescopeRevivedPATGrants is scopePATGrants over the allowlist entries whose grant row still exists.
