@@ -23,7 +23,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   governance profile or the Wardyn boundary withholds it, a `via_org` run, and a run whose runner or proxy image is
   not known to support it. A server proxy image gets no sign-in unless it is provably the release's, which a mirrored
   or digest-pinned one never is (wardynd carries no release digests); a runner's mirror named by its release digest
-  is. A runner names the new `ado_cli_tenant` proxy setting.
+  is. A run that reached the real `login.microsoftonline.com` through first-use approval now needs the host listed in
+  its policy. A runner names the new `ado_cli_tenant` proxy setting.
 - **Java sandboxes use the run's proxy in forked JVMs**. Where `JAVA_TOOL_OPTIONS` gains the Java trust store, it also
   gains the run's proxy properties (`-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and
   `-Dhttp.nonProxyHosts`), so a JVM that Maven or Gradle forks uses the proxy. For the old behaviour: name a proxy
