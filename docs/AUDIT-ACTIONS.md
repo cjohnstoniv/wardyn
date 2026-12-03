@@ -300,6 +300,7 @@ the same test checks every row of those tables.
 | file_secret delivery | a run carrying a `file_secret` grant on a runner that cannot deliver a file into the sandbox, or whose capabilities could not be read — `reason` `managed_files_unsupported`, decided before any value is read |
 | Proxy config store | a run whose proxy config could not be stored again once its `file_secret` files joined the spec (`error` names the step, `Store proxy config`; the log keeps the store's failure). |
 | data_out rule store | a run whose `data_out` rule could not be stored on it (`error` `Store data_out rule`). |
+| Agent config request store | a run that asked for agent config whose request could not be stored (`error` `Store agent config request`). |
 | Folder walls store | a run whose `local_folders` walls could not be stored on it (`error` `Store local folder walls`). |
 | Launch intent | **0.9, launch intent:** the success family, a queued launch included, says whether the run kept the setup it was launched with: `launch_intent` is `kept` or `not_kept`. When not kept, `launch_intent_reason` is `whole_inline_policy`, `document_refused` or `erasure_in_progress`, and for `document_refused` `launch_intent_refusals` lists the door's reason codes, never paths or values |
 

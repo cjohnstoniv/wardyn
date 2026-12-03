@@ -75,13 +75,34 @@ func agentConfigStateFile(run types.AgentRun) string {
 	return agentConfigStatePath
 }
 
-// requestAgentConfigStatus records the drives dispatch named in agentConfigDirsEnv, so the sweep reads what the
-// launcher made of them. dirs are container paths; the row keeps them as the launcher is handed them, the guest's on
-// a macOS VM. A run that asked for none gets no row; a store failure is logged and never fails dispatch.
-func (s *Server) requestAgentConfigStatus(ctx context.Context, run types.AgentRun, dirs string) {
+// keepPreCreateRows stores the run's proxy config (keepFinalRunProxyConfig) and then its agent config request
+// (keepAgentConfigRequest) before its sandbox is created. false means the run has been failed.
+func (s *Server) keepPreCreateRows(ctx context.Context, run types.AgentRun, pc runner.ProxyConfig, dirs string, stopLease func()) bool {
+	return s.keepFinalRunProxyConfig(ctx, run, pc, stopLease) && s.keepAgentConfigRequest(ctx, run, dirs, stopLease)
+}
+
+// keepAgentConfigRequest records, before the sandbox is created, the drives dispatch named in agentConfigDirsEnv, so
+// the sweep reads what the launcher made of them and the run's load is audited. dirs are container paths; the row
+// keeps them as the launcher is handed them, the guest's on a macOS VM. A run that asked for none gets no row. A row
+// that cannot be stored fails the run, as an unstored proxy config does: no sandbox starts whose load nothing would
+// ever audit.
+func (s *Server) keepAgentConfigRequest(ctx context.Context, run types.AgentRun, dirs string, stopLease func()) bool {
+	err := s.requestAgentConfigStatus(ctx, run, dirs)
+	if err == nil {
+		return true
+	}
+	stopLease()
+	s.failAndRevoke(ctx, run.ID, types.RunStarting, "the run's agent config request could not be stored")
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+		run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepAgentConfigRequest, err, slog.String("run_id", run.ID.String()))})))
+	return false
+}
+
+// requestAgentConfigStatus writes keepAgentConfigRequest's row; nil when the run asked for none.
+func (s *Server) requestAgentConfigStatus(ctx context.Context, run types.AgentRun, dirs string) error {
 	st, ok := s.cfg.Store.(store.RunAgentConfigStatusStore)
 	if dirs == "" || !ok {
-		return
+		return nil
 	}
 	var requested []string
 	for d := range strings.SplitSeq(dirs, ",") {
@@ -90,9 +111,7 @@ func (s *Server) requestAgentConfigStatus(ctx context.Context, run types.AgentRu
 		}
 		requested = append(requested, d)
 	}
-	if err := st.RequestAgentConfigStatus(ctx, run.ID, requested); err != nil {
-		slog.WarnContext(ctx, "wardynd: recording a run's agent config request failed", slog.String("run_id", run.ID.String()), slog.Any("err", err))
-	}
+	return st.RequestAgentConfigStatus(ctx, run.ID, requested)
 }
 
 // decodeAgentConfigState reads the file strictly: one JSON object of exactly the known keys and nothing after it,
@@ -432,9 +451,45 @@ func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfig
 		mem.update(run.ID, func(e *cloneSweepRun) { e.attempts++ })
 	}
 	if err := st.NoteAgentConfigRead(ctx, run.ID, seen); err != nil {
+		// Not finished: settled now, the row would carry an older reason, or none.
 		slog.WarnContext(ctx, "wardynd: noting a run's agent config read failed", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return false
 	}
 	return true
+}
+
+// agentConfigTeardownRead bounds the read readAgentConfigBeforeTeardown makes.
+const agentConfigTeardownRead = 3 * time.Second
+
+// readAgentConfigBeforeTeardown reads a run's state file once more just before finalizeRunEffects stops its sandbox,
+// so a run that wrote its file and ended before any pass read it is still reported: the stop clears the run's
+// sandbox ref, and the sweep then settles the row with what was read before. Only a row still requested is read,
+// within agentConfigTeardownRead (a third of what is left of ctx, if less), so a stuck runner cannot hold the stop.
+// What it finds is settled or noted as a pass's read is (readAgentConfigRun).
+func (s *Server) readAgentConfigBeforeTeardown(ctx context.Context, runID uuid.UUID, ref string) {
+	st, ok := s.cfg.Store.(store.RunAgentConfigStatusStore)
+	if !ok || s.cfg.Runner == nil {
+		return
+	}
+	bound := agentConfigTeardownRead
+	if dl, ok := ctx.Deadline(); ok {
+		bound = min(bound, time.Until(dl)/3)
+	}
+	if bound <= 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	row, err := st.GetAgentConfigStatus(rctx, runID)
+	if err != nil || row.State != store.AgentConfigStateRequested {
+		return
+	}
+	run, err := s.cfg.Store.GetRun(rctx, runID)
+	if err != nil {
+		return
+	}
+	run.SandboxRef = ref
+	s.readAgentConfigRun(rctx, st, s.agentConfigSweepMemory(), store.AgentConfigStatusRun{Run: run, Requested: row.Requested})
 }
 
 // settleAgentConfig writes the run's reported outcome and audits it when this call was the one that wrote it, and

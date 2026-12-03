@@ -683,11 +683,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// it runs on the failure path too (runStatusDetailWriter has the contract).
 	// The proxy config is stored before any proxy holds it (#1176): a revive
 	// rebuilds the proxy from this row alone.
-	if err := s.keepRunProxyConfig(ctx, run.ID, spec.ProxyConfig); err != nil {
-		stopCreateLease()
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "the run's proxy config could not be stored")
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepProxyConfig, err, slog.String("run_id", run.ID.String()))})))
+	// So is the run's agent config request, so its load is audited whatever the sandbox does (keepAgentConfigRequest).
+	if !s.keepPreCreateRows(ctx, run, spec.ProxyConfig, spec.Env[agentConfigDirsEnv], stopCreateLease) {
 		return
 	}
 	onWaiting, endStartWait := s.runStatusDetailWriter(ctx, run.ID)
@@ -716,7 +713,6 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	createEnd := s.cfg.Now()
 	created = true
 	s.keptMachineUp(ctx, run, kept, sb)
-	s.requestAgentConfigStatus(ctx, run, spec.Env[agentConfigDirsEnv])
 
 	// Drives attached — a no-op for the runs (most of them) that carry none.
 	// See auditDriveMount.
