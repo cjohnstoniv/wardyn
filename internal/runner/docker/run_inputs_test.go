@@ -268,6 +268,8 @@ func TestReplaceProxyHashedAt_ADOCLISignInChecksImageBeforeRemoval(t *testing.T)
 	}
 	pc := adoCLISpec().ProxyConfig
 	pc.RunToken = "fresh"
+	// The proxy refuses an ado_grant config without the run's CA at load, before the image check this test is about.
+	pc.MITMCACertPEM, pc.MITMCAKeyPEM = inspectionRunCA(t)
 	cfg, err := runner.BuildProxyConfig(testSpec().RunID, pc, runner.ProxyListenPort)
 	if err != nil {
 		t.Fatal(err)
