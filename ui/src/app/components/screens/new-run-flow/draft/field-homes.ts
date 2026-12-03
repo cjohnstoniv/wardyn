@@ -7,6 +7,7 @@
 // Keys are the template field registry's request names and every policy name
 // as `inline_policy.<name>`; a registry row without a home fails its test.
 
+import { DRIVE_AGENT_CONFIG_OFF } from "../../../wardyn/copy/agent-config";
 import { KEPT_MACHINE_REASON, type KeptMachineReason } from "../../../../lib/kept-machine-refusals";
 import type { ComponentGateReason, ImageAdmissionReason, NewRunReason, PlacementReason, WorkspaceDoorReason } from "../../../../lib/new-run-refusals";
 import type { RunModeReason } from "../../../../lib/run-mode-refusals";
@@ -155,7 +156,8 @@ export const HOME_OF_REFUSAL_FIELD: Record<string, FieldHome> = {
 export const NO_NETWORK_NEEDS_EGRESS = "no_network_needs_egress";
 
 /** A refusal's step: its field's, when the console knows that field, else its reason's. */
-export const homeOfRefusal = (reason: string, field = ""): FieldHome => HOME_OF_REFUSAL_FIELD[field] ?? (reason === NO_NETWORK_NEEDS_EGRESS ? "tools" : homeOfReason(reason));
+export const homeOfRefusal = (reason: string, field = ""): FieldHome =>
+  HOME_OF_REFUSAL_FIELD[field] ?? (reason === NO_NETWORK_NEEDS_EGRESS ? "tools" : reason === DRIVE_AGENT_CONFIG_OFF ? "files" : homeOfReason(reason));
 
 /** A document path's home: the longest known subpath, else its top-level field (or `inline_policy.<name>`). */
 export function homeOfPath(path: string): FieldHome | undefined {
