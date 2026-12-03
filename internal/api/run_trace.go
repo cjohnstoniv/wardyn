@@ -189,10 +189,21 @@ func (s *Server) applyRunTraceEnv(run types.AgentRun, proxyURL string, export bo
 	if !export || proxyURL == "" {
 		return wholly
 	}
-	env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = strings.TrimSuffix(proxyURL, "/") + runTraceOTLPRoute
-	env["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] = "http/protobuf"
-	env["OTEL_EXPORTER_OTLP_TRACES_COMPRESSION"] = "none"
-	return append(wholly, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION")
+	for _, kv := range runTraceExporterEnv(proxyURL) {
+		env[kv[0]] = kv[1]
+		wholly = append(wholly, kv[0])
+	}
+	return wholly
+}
+
+// runTraceExporterEnv is the OTLP trace exporter variables, name and value, that applyRunTraceEnv writes for a run
+// whose proxy is at proxyURL.
+func runTraceExporterEnv(proxyURL string) [3][2]string {
+	return [3][2]string{
+		{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", strings.TrimSuffix(proxyURL, "/") + runTraceOTLPRoute},
+		{"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf"},
+		{"OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "none"},
+	}
 }
 
 // withoutKeys is keys without the names in drop.
@@ -252,11 +263,14 @@ func (s *Server) runnerTraceRefusal(run types.AgentRun) *remote.ProxySettingErro
 	return remote.NewProxySettingError(caps, runnerwire.ProxySettingTrace)
 }
 
-// traceDropWarning is the create response's note for a traced run whose runner cannot carry its trace now. It is
-// conditional: the run is judged when it starts, on the caps of the runner session that takes it (withTraceDrop).
+// traceDropWarning is the create response's note for a traced run whose connected runner cannot carry its trace now.
+// Dispatch decides again before the claim (dispatchTraceDrop), and a runner not connected then is decided at create on
+// the session that takes it (withTraceDrop), so the run keeps its trace only if its runner can carry it by then. Once
+// it starts without call tracing it stays untraced; a later run on a runner that can carry trace is traced.
 func (s *Server) traceDropWarning(run types.AgentRun) []string {
 	if e := s.runnerTraceRefusal(run); e != nil {
-		return []string{"This run starts without call tracing unless its runner can carry it by the time the run starts, because " + e.Error() + "."}
+		return []string{"This run starts without call tracing because " + e.Error() + ". It keeps its trace only if its runner " +
+			"can carry trace when the run is dispatched; later runs on a runner that can are traced."}
 	}
 	return nil
 }

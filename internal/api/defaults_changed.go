@@ -305,7 +305,7 @@ var defaultChanges = []defaultChange{
 		Release: "0.11.0-rc.12", Name: "run_trace_drop",
 		Changed: "With features.run_tracing on, a run placed on a runner that cannot carry its trace starts without call tracing " +
 			"instead of failing with runner_proxy_setting_unsupported; a run.trace.drop row names the cause.",
-		Old: "None: such a run used to fail. To trace it, upgrade the runner, or name its proxy image " +
+		Old: "None: such a run used to fail. To trace later runs, upgrade the runner, or name its proxy image " +
 			"ghcr.io/cjohnstoniv/wardyn-proxy by tag, or a mirror's copy by the release digest once the runner runs 0.11.0-rc.12 or later.",
 		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
 	},
@@ -313,8 +313,8 @@ var defaultChanges = []defaultChange{
 		Release: "0.11.0-rc.12", Name: "run_trace_proxy_image",
 		Changed: "A runner carries trace only when its caps also name the proxy image it proved trace on, and an 0.11.0-rc.11 runner names none. " +
 			"With features.run_tracing on, a traced run placed on it starts without call tracing, with a run.trace.drop row whose cause is runner_version; " +
-			"a revive or move of a traced run onto it is refused, and the POST /runs warning is conditional on the runner the run starts on.",
-		Old: "None: such a run used to carry its trace. Upgrade the runner to 0.11.0-rc.12 to trace runs on it again.",
+			"a revive or move of a traced run onto it is refused. Such a run stays untraced, and the POST /runs warning says so unless the runner can carry trace when the run is dispatched.",
+		Old: "None: such a run used to carry its trace. Upgrade the runner to 0.11.0-rc.12, and later runs on it are traced.",
 		Applies: func(e upgradeEstate) bool {
 			return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRC11Runners > 0
 		},
