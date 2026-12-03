@@ -51,6 +51,7 @@
 | **v0.11.0-rc.10** | rc.10: security defaults turned on for 0.11.0, and a hosted qualification job for the agent-sandbox runtime. | **Shipped (pre-alpha)** — `v0.11.0-rc.10`, 2026-12-01 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.11** | rc.11: deployment ids and extra host names for model gateways, a Java trust store with the run's CA, OTLP service names and resource attributes, run traces and usage, and Kata qualified at CC3. | **Shipped (pre-alpha)** — `v0.11.0-rc.11`, 2026-12-02 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.12** | rc.12: agent config from attached drives, a signed-in Azure CLI for Azure DevOps runs, tracing tied to a proven proxy image, proxied forked JVMs, and kept command output on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.12`, 2026-12-03 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0** | Extra containers, pausing, GPU runs, scheduled runs, Windows VM sandboxes (not yet tried with real Windows) and MCP servers in their own sandbox. Sites, team drives, runner labels, drains and walls, an AI assistant, run tracing and security defaults on. | **Shipped (pre-alpha)** — `v0.11.0`, 2026-12-03 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
