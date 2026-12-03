@@ -472,7 +472,7 @@ func (e *ProxySettingError) Error() string {
 		}
 		return "this runner's proxy image cannot carry " + e.Setting + ": Wardyn cannot prove the image is the runner's release proxy image " +
 			"(name " + runner.ReleaseProxyRepo + " by tag, or upgrade its wardyn-runnerd to " + ProxyDigestRelease +
-			" or later to name a mirror's copy by the release digest)"
+			" or later to name a mirror's copy by digest)"
 	}
 	return "this runner's wardyn-runnerd is too old for " + e.Setting + "; upgrade it"
 }
