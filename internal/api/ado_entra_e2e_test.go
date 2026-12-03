@@ -155,6 +155,130 @@ func TestADOEntraLane_EndToEnd(t *testing.T) {
 	assertADOPlainLaneRefused(t, listen, seen)
 }
 
+// TestADOEntraLane_AzureCLISignIn_EndToEnd is the runtime proof of the Azure CLI's sign-in on the same lane: the
+// real sidecar, started from the configuration dispatch authors with the sign-in decided, answers the tenant's
+// sign-in document on the Entra host with no allowlist entry and no connection to it, refuses every other request
+// there, and carries the person's credential on connectionData where the sandbox holds only the placeholder.
+func TestADOEntraLane_AzureCLISignIn_EndToEnd(t *testing.T) {
+	const bearer = "entra-bearer-for-contoso"
+	fake := adofake.New()
+	t.Cleanup(fake.Close)
+	fake.RegisterToken(bearer, adofake.ScopeProjectRead)
+	fake.AddProject("contoso", "", "proj")
+
+	upstreamCA := newTestUpstreamCA(t, "dev.azure.com")
+	upstream, seen := countingUpstream(t, fake.URL())
+	corp := newTLSTerminatingCorpProxy(t, upstreamCA.leaf, upstream)
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/internal/injection/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(types.ResolvedInjection{
+			Header: "Authorization", Value: "Bearer " + bearer, ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+			Organisation: "contoso", Capabilities: []string{"project_read"},
+		})
+	}))
+	t.Cleanup(cp.Close)
+
+	caCert, caKey, err := generateRunCA(time.Now())
+	if err != nil {
+		t.Fatalf("generateRunCA: %v", err)
+	}
+	st := &adoTestStore{}
+	s, _ := newADODispatchServer(st)
+	s.cfg.ProxyImage = "ghcr.io/cjohnstoniv/wardyn-proxy:0.11.0-rc.12"
+	policy := types.RunPolicySpec{}
+	runID := uuid.New()
+	run := types.AgentRun{ID: runID}
+	ado := adoTestRun(t)
+	env := map[string]string{}
+	lane, ok := s.authorADOEntraLane(context.Background(), run, ado, true,
+		adoEntraUngraded(), adoStandingBound{}, dispatchLLMPlan{mitmCACertPEM: string(caCert), mitmCAKeyPEM: string(caKey)}, &policy, env, nil)
+	if !ok || lane.gate == nil {
+		t.Fatalf("dispatch: ok=%v gate=%+v", ok, lane.gate)
+	}
+	s.signInADOAzureCLI(context.Background(), run, ado, &lane, nil, policy, withholding{}, env)
+
+	// 1. The key is the door's only allowance.
+	if lane.gate.CLITenantID != adoTestTenant {
+		t.Fatalf("CLITenantID = %q, want %q", lane.gate.CLITenantID, adoTestTenant)
+	}
+	if ceilingDenies(policy.AllowedDomains, proxy.AzureLoginHost) {
+		t.Errorf("an allowlist entry covers %s: %v", proxy.AzureLoginHost, policy.AllowedDomains)
+	}
+
+	listen := startADOLaneSidecar(t, runID, lane, policy, string(caCert), string(caKey), cp.URL, corp, upstreamCA.caPEM)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caCert)
+	proxyURL, _ := url.Parse("http://" + listen)
+	sandbox := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	}}
+	send := func(method, target string, header http.Header) (int, string) {
+		t.Helper()
+		var resp *http.Response
+		var err error
+		for i := 0; i < 50; i++ {
+			req, _ := http.NewRequest(method, target, nil)
+			for k, v := range header {
+				req.Header[k] = v
+			}
+			if resp, err = sandbox.Do(req); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, target, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, string(b)
+	}
+
+	// 2. The tenant's sign-in document.
+	login := "https://login.microsoftonline.com/"
+	code, body := send(http.MethodGet, login+adoTestTenant+"/v2.0/.well-known/openid-configuration", nil)
+	if code != http.StatusOK || !strings.Contains(body, `"issuer":"`+login+adoTestTenant+`/v2.0"`) {
+		t.Errorf("the sign-in document: status %d body %s", code, body)
+	}
+	// 3. Every token request, other discovery and another tenant's document.
+	for name, target := range map[string][2]string{
+		"token":          {http.MethodPost, login + adoTestTenant + "/oauth2/v2.0/token"},
+		"instance":       {http.MethodGet, login + "common/discovery/instance?api-version=1.1"},
+		"another tenant": {http.MethodGet, login + "99999999-0000-0000-0000-000000000000/v2.0/.well-known/openid-configuration"},
+	} {
+		if code, body := send(target[0], target[1], nil); code != http.StatusForbidden || !strings.Contains(body, `"error":"access_denied"`) {
+			t.Errorf("%s: status %d body %s, want the door's 403", name, code, body)
+		}
+	}
+	// 4. connectionData with the cache's placeholder carries the person's credential.
+	if code, body := send(http.MethodGet, "https://dev.azure.com/contoso/_apis/connectionData",
+		http.Header{"Authorization": {"Bearer " + azureCLITokenSentinel}}); code != http.StatusOK {
+		t.Fatalf("connectionData: status %d body %s", code, body)
+	}
+	reqs := fake.Requests()
+	if last := reqs[len(reqs)-1]; last.Token != bearer || !last.Authorized || strings.Contains(last.Headers.Get("Authorization"), azureCLITokenSentinel) {
+		t.Errorf("upstream saw %+v, want the person's bearer and no placeholder", last)
+	}
+	// 5. Nothing went upstream for Entra.
+	if n := seen.Load(); n != 1 {
+		t.Errorf("upstream saw %d requests, want connectionData alone", n)
+	}
+	// 6. No credential in the sandbox's environment or files.
+	for k, v := range env {
+		if strings.Contains(v, bearer) {
+			t.Errorf("env %s holds the person's bearer", k)
+		}
+	}
+	for path, body := range azCLIFiles(t, env) {
+		if strings.Contains(body, bearer) {
+			t.Errorf("%s holds the person's bearer", path)
+		}
+	}
+}
+
 // startADOLaneSidecar boots the REAL proxy sidecar from the configuration
 // dispatch authors for lane — runner.BuildProxyConfig, proxy.LoadConfigBytes,
 // proxy.NewServer — with its upstream leg routed through corp, and returns its

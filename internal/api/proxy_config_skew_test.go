@@ -104,6 +104,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	unattended.Unattended = true
 	adoGrant := base
 	adoGrant.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Capabilities: []adoscope.Capability{adoscope.CapCodeRead}, Hosts: []string{"dev.azure.com"}}
+	adoCLI := base
+	adoCLI.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Capabilities: []adoscope.Capability{adoscope.CapCodeRead}, Hosts: []string{"dev.azure.com"},
+		CLITenantID: "11111111-2222-3333-4444-555555555555"}
 	attributed := base
 	attributed.Attribution = &policyref.Ref{Source: policyref.SourceUnit, Name: "Team A"}
 	adoCaps := base
@@ -157,6 +160,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"review hold on an unattended run", reviewHold, ""},
 		{"unattended", unattended, ""},
 		{"azure devops grant", adoGrant, ""},
+		{"an azure devops grant that signs the azure cli in", adoCLI, "ado_grant.cli_tenant_id"},
 		{"a governed run's attribution", attributed, ""},
 		{"azure devops capabilities chosen by the policy", adoCaps, ""},
 		{"github capabilities chosen by the policy", ghCaps, ""},
