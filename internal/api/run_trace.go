@@ -183,8 +183,8 @@ func (s *Server) runnerTraceRefusal(run types.AgentRun) *remote.ProxySettingErro
 // it starts without call tracing it stays untraced; a later run on a runner that can carry trace is traced.
 func (s *Server) traceDropWarning(run types.AgentRun) []string {
 	if e := s.runnerTraceRefusal(run); e != nil {
-		return []string{"This run starts without call tracing because " + e.Error() + ". It keeps its trace only if its runner " +
-			"can carry trace when the run is dispatched; later runs on a runner that can are traced."}
+		return []string{"Unless its runner can carry trace when the run is dispatched, this run starts without call tracing and " +
+			"stays untraced, because " + e.Error() + ". Later runs on a runner that can carry trace are traced."}
 	}
 	return nil
 }
