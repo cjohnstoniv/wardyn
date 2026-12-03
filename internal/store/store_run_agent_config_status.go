@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -45,6 +46,15 @@ type EndedAgentConfig struct {
 	LastRead  string
 }
 
+// UnauditedAgentConfig is a settled row whose run.agent_config.load is not yet recorded: what that row records.
+type UnauditedAgentConfig struct {
+	RunID     uuid.UUID
+	State     string
+	Requested []string
+	Drives    json.RawMessage
+	LastRead  string
+}
+
 // AgentConfigStatus is a run's row as GET /runs/{id} reads it. Drives is the launcher's outcome per drive, a JSON
 // array; the api package owns its shape.
 type AgentConfigStatus struct {
@@ -63,6 +73,9 @@ type RunAgentConfigStatusStore interface {
 	GetAgentConfigStatus(ctx context.Context, runID uuid.UUID) (AgentConfigStatus, error)
 	SettleAgentConfigStatus(ctx context.Context, runID uuid.UUID, state string, drives json.RawMessage) ([]string, bool, error)
 	SettleEndedAgentConfigStatus(ctx context.Context) ([]EndedAgentConfig, error)
+	ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]AgentConfigStatusRun, error)
+	MarkAgentConfigAudited(ctx context.Context, runID uuid.UUID) error
+	ListUnauditedAgentConfigStatus(ctx context.Context, settledBefore time.Duration, limit int) ([]UnauditedAgentConfig, error)
 }
 
 var _ RunAgentConfigStatusStore = PG{}
@@ -169,5 +182,51 @@ func (s PG) SettleEndedAgentConfigStatus(ctx context.Context) ([]EndedAgentConfi
 			return EndedAgentConfig{}, err
 		}
 		return e, json.Unmarshal(raw, &e.Requested)
+	})
+}
+
+// ListEndedAgentConfigStatusRuns is at most limit runs that have ended (runEndTimeR) with a sandbox and a row still
+// requested: the one last read SettleEndedAgentConfigStatus follows, for a run that wrote its file and ended between
+// two passes.
+func (s PG) ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]AgentConfigStatusRun, error) {
+	q := `SELECT ` + runCols + `, (SELECT a.requested FROM run_agent_config_status a WHERE a.run_id = r.id) FROM agent_runs r
+		WHERE (` + runEndTimeR + `) IS NOT NULL AND r.sandbox_ref <> ''
+		  AND EXISTS (SELECT 1 FROM run_agent_config_status a WHERE a.run_id = r.id AND a.state = 'requested')
+		ORDER BY r.created_at, r.id LIMIT $1`
+	return collect(ctx, s.Pool, "list", "ended agent config status runs", q, []any{limit}, func(row pgx.Row) (AgentConfigStatusRun, error) {
+		var raw []byte
+		run, err := scanRun(withExtra{Row: row, extra: []any{&raw}})
+		if err != nil {
+			return AgentConfigStatusRun{}, err
+		}
+		out := AgentConfigStatusRun{Run: run}
+		return out, json.Unmarshal(raw, &out.Requested)
+	})
+}
+
+// MarkAgentConfigAudited records that runID's settled row has its run.agent_config.load.
+func (s PG) MarkAgentConfigAudited(ctx context.Context, runID uuid.UUID) error {
+	if _, err := s.Pool.Exec(ctx, `UPDATE run_agent_config_status SET audited = true
+		WHERE run_id = $1 AND state <> 'requested'`, runID); err != nil {
+		return fmt.Errorf("store: mark agent config audited: %w", err)
+	}
+	return nil
+}
+
+// ListUnauditedAgentConfigStatus is at most limit settled rows, settled more than settledBefore ago, whose
+// run.agent_config.load was never marked recorded: a settle whose audit failed, or whose process stopped between
+// the two. The age keeps a pass from recording again a row another pass is still recording.
+func (s PG) ListUnauditedAgentConfigStatus(ctx context.Context, settledBefore time.Duration, limit int) ([]UnauditedAgentConfig, error) {
+	q := `SELECT run_id, state, requested, drives, last_read FROM run_agent_config_status
+		WHERE state <> 'requested' AND NOT audited AND observed_at < now() - make_interval(secs => $1)
+		ORDER BY observed_at, run_id LIMIT $2`
+	return collect(ctx, s.Pool, "list", "unaudited agent config status", q, []any{settledBefore.Seconds(), limit}, func(row pgx.Row) (UnauditedAgentConfig, error) {
+		var u UnauditedAgentConfig
+		var requested, drives []byte
+		if err := row.Scan(&u.RunID, &u.State, &requested, &drives, &u.LastRead); err != nil {
+			return UnauditedAgentConfig{}, err
+		}
+		u.Drives = drives
+		return u, json.Unmarshal(requested, &u.Requested)
 	})
 }

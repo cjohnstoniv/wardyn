@@ -199,18 +199,21 @@ pass "C8c the migrator rationale names every ownership-requiring migration on th
 #
 # R2-0008 / R2-0079: an app role that does not get new tables through ALTER
 # DEFAULT PRIVILEGES needs each table a release's migrations create granted by
-# hand, and the CHANGELOG's split-role bullet is that list. Twice it missed
+# hand, and the CHANGELOG's split-role bullets are that list. Twice it missed
 # tables, and wardynd then failed at boot or on the first write. Derived: every
-# table a migration numbered UNRELEASED_FROM or later creates is named in the
-# newest CHANGELOG section that carries a "Split-role installs" bullet. It is the
-# first migration the last FINAL release does not ship: an upgrade from that
-# release needs every grant since, whichever release candidates came between.
-# When a final release is cut, set it to the first migration after that release
-# (RELEASING.md, step 1); the next release's tables then go in a new bullet.
-UNRELEASED_FROM=0464 # v0.11.0-rc.11, the last release, ships migrations up to 0463
+# table a migration numbered UNRELEASED_FROM or later creates is named in a
+# "Split-role installs" bullet of a CHANGELOG section since the last FINAL
+# release: [Unreleased] and every release candidate above that release's own
+# section (or the file's end, once older sections move to docs/releases). An
+# upgrade from the last final release runs every migration since, whichever
+# release candidates came between, so one candidate's bullet never stands in for
+# the others. UNRELEASED_FROM is the first migration that final release does not
+# ship; move it only when a final release is cut (RELEASING.md, step 1), never at
+# a release candidate.
+UNRELEASED_FROM=0302 # v0.10.6, the last final release, ships migrations up to 0301
 split_note="$(awk '
-  /^## \[/ { if (found) exit }
-  /^- Split-role installs/ { found = 1; on = 1; print; next }
+  /^## \[/ && !/^## \[Unreleased\]/ && !/-rc\.[0-9]+\]/ { exit }
+  /^- Split-role installs/ { on = 1; print; next }
   on && (/^- / || /^#/ || /^$/) { on = 0 }
   on { print }
 ' "${ROOT}/CHANGELOG.md")"
@@ -230,10 +233,10 @@ for f in "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql; do
     checked=$((checked + 1))
     new_tables="${new_tables} ${tbl}"
     grep -qF "\`${tbl}\`" <<<"${split_note}" \
-      || fail "migration ${num} creates table ${tbl}, and the newest CHANGELOG \"Split-role installs\" bullet does not grant it: a split-role install that follows the note cannot use the table (C8h). Name it there with its grant; after a release cut, start a new bullet and move UNRELEASED_FROM"
+      || fail "migration ${num} creates table ${tbl}, and no CHANGELOG \"Split-role installs\" bullet since the last final release grants it: a split-role install that upgrades from that release by the notes cannot use the table (C8h). Name it in the bullet of the release that adds it"
   done <<< "$(grep -ioE 'CREATE TABLE (IF NOT EXISTS )?([%0-9$a-z_]+\.)?[a-z_]+' "${f}" | awk '{t = $NF; sub(/.*\./, "", t); print tolower(t)}' | sort -u || true)"
 done
-pass "C8h the split-role upgrade note grants all ${checked} tables created since migration ${UNRELEASED_FROM}"
+pass "C8h the split-role upgrade notes since the last final release grant all ${checked} tables created since migration ${UNRELEASED_FROM}"
 
 # ── C8h (verbs): the note grants every VERB the code uses on a table it names ─
 #

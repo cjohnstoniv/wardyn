@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -215,5 +216,42 @@ func TestRunAgentConfigStatus_DeletedWithRun_PG(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_agent_config_status WHERE run_id = $1`, run.ID).Scan(&n); err != nil || n != 0 {
 		t.Errorf("rows after the run was deleted: %d (err %v), want 0", n, err)
+	}
+}
+
+// An ended run with a requested row is listed for its last read; a settled row is unaudited until marked, listed only
+// once older than the age asked for, and never once marked.
+func TestRunAgentConfigStatus_EndReadAndAudit_PG(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	s := store.NewPG(pool)
+	r := newRun(types.RunRunning)
+	r.SandboxRef = "ctr-agent-config-end"
+	run := persistRun(t, ctx, pool, r)
+	if err := s.RequestAgentConfigStatus(ctx, run.ID, []string{"/home/agent/drive"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := s.ListEndedAgentConfigStatusRuns(ctx, 1000)
+	if err != nil || !slices.ContainsFunc(ended, func(e store.AgentConfigStatusRun) bool { return e.Run.ID == run.ID }) {
+		t.Fatalf("ended runs %d, err %v; want the ended run listed", len(ended), err)
+	}
+	if _, ok, err := s.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, json.RawMessage(`[]`)); err != nil || !ok {
+		t.Fatalf("settle: ok %v, err %v", ok, err)
+	}
+	unaudited := func(age time.Duration) bool {
+		rows, err := s.ListUnauditedAgentConfigStatus(ctx, age, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(rows, func(u store.UnauditedAgentConfig) bool { return u.RunID == run.ID })
+	}
+	if unaudited(time.Hour) || !unaudited(0) {
+		t.Fatal("a row settled just now: want it unaudited at age 0 and not at an hour")
+	}
+	if err := s.MarkAgentConfigAudited(ctx, run.ID); err != nil || unaudited(0) {
+		t.Errorf("after the mark: err %v, still unaudited %v", err, unaudited(0))
 	}
 }

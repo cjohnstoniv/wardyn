@@ -41,6 +41,7 @@ type agentConfigRow struct {
 	requested []string
 	drives    json.RawMessage
 	lastRead  string
+	audited   bool
 }
 
 func (s *agentConfigStatusStore) RequestAgentConfigStatus(_ context.Context, id uuid.UUID, requested []string) error {
@@ -103,6 +104,41 @@ func (s *agentConfigStatusStore) SettleEndedAgentConfigStatus(context.Context) (
 		if s.ended[id] && row.state == store.AgentConfigStateRequested {
 			row.state, row.drives = store.AgentConfigStateNotReported, json.RawMessage(`[]`)
 			out = append(out, store.EndedAgentConfig{RunID: id, Requested: row.requested, LastRead: row.lastRead})
+		}
+	}
+	return out, nil
+}
+
+func (s *agentConfigStatusStore) ListEndedAgentConfigStatusRuns(_ context.Context, limit int) ([]store.AgentConfigStatusRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.AgentConfigStatusRun
+	for id, r := range s.runs {
+		if row, ok := s.rows[id]; ok && row.state == store.AgentConfigStateRequested && s.ended[id] && r.SandboxRef != "" {
+			out = append(out, store.AgentConfigStatusRun{Run: r, Requested: row.requested})
+		}
+	}
+	slices.SortFunc(out, func(a, b store.AgentConfigStatusRun) int { return a.Run.CreatedAt.Compare(b.Run.CreatedAt) })
+	return out[:min(len(out), limit)], nil
+}
+
+func (s *agentConfigStatusStore) MarkAgentConfigAudited(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if row, ok := s.rows[id]; ok && row.state != store.AgentConfigStateRequested {
+		row.audited = true
+	}
+	return nil
+}
+
+// ListUnauditedAgentConfigStatus ignores settledBefore: the tests sweep a settled row again only on purpose.
+func (s *agentConfigStatusStore) ListUnauditedAgentConfigStatus(_ context.Context, _ time.Duration, limit int) ([]store.UnauditedAgentConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.UnauditedAgentConfig
+	for id, row := range s.rows {
+		if row.state != store.AgentConfigStateRequested && !row.audited && len(out) < limit {
+			out = append(out, store.UnauditedAgentConfig{RunID: id, State: row.state, Requested: row.requested, Drives: row.drives, LastRead: row.lastRead})
 		}
 	}
 	return out, nil
@@ -203,32 +239,59 @@ func agentConfigDriveText(path, outcome, reason string, installed int) string {
 	if reason != "" {
 		r = fmt.Sprintf(`"reason":%q,`, reason)
 	}
-	return fmt.Sprintf(`{"path":%q,"outcome":%q,%s"installed":%d,"kept":0,"skipped":1,"failed":0}`, path, outcome, r, installed)
+	skipped := 1
+	if outcome == agentconfig.OutcomeNone {
+		skipped = 0
+	}
+	return fmt.Sprintf(`{"path":%q,"outcome":%q,%s"installed":%d,"kept":0,"skipped":%d,"failed":0}`, path, outcome, r, installed, skipped)
 }
 
 func TestDecodeAgentConfigState_Strict(t *testing.T) {
 	asked := []string{"/home/agent/drive", "/home/agent/drives/team"}
 	ok := agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 2)
+	team := agentConfigDriveText("/home/agent/drives/team", agentconfig.OutcomeRefused, agentconfig.ReasonLink, 0)
+	// counts is the team drive with outcome and its counts: installed, kept, skipped, failed.
+	counts := func(outcome string, n ...int) string {
+		r := ""
+		if outcome == agentconfig.OutcomeRefused {
+			r = `"reason":"link",`
+		}
+		return fmt.Sprintf(`{"path":"/home/agent/drives/team","outcome":%q,%s"installed":%d,"kept":%d,"skipped":%d,"failed":%d}`, outcome, r, n[0], n[1], n[2], n[3])
+	}
 	cases := map[string]struct {
 		text string
 		ok   bool
 	}{
-		"valid":               {agentConfigFileText("ctr-d", ok, agentConfigDriveText("/home/agent/drives/team", agentconfig.OutcomeRefused, agentconfig.ReasonLink, 0)), true},
-		"no drives":           {agentConfigFileText("ctr-d"), true},
-		"unknown field":       {strings.Replace(agentConfigFileText("ctr-d"), `"drives"`, `"extra":1,"drives"`, 1), false},
-		"unknown drive field": {agentConfigFileText("ctr-d", strings.Replace(ok, `"kept"`, `"other":1,"kept"`, 1)), false},
-		"version 1":           {`{"v":1,"drives":[]}`, false},
-		"another run's file":  {agentConfigFileText("ctr-old"), false},
-		"no run":              {strings.Replace(agentConfigFileText("ctr-d"), agentConfigRunID("ctr-d").String(), "", 1), false},
-		"trailing data":       {agentConfigFileText("ctr-d", ok) + `{}`, false},
-		"not asked for":       {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drives/other", agentconfig.OutcomeLoaded, "", 1)), false},
-		"repeated":            {agentConfigFileText("ctr-d", ok, ok), false},
-		"unknown outcome":     {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", "great", "", 1)), false},
-		"refused, no reason":  {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeRefused, "", 0)), false},
-		"reason not refused":  {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, agentconfig.ReasonLink, 0)), false},
-		"unknown reason":      {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeRefused, "why", 0)), false},
-		"count too high":      {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 8193)), false},
-		"count negative":      {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", -1)), false},
+		"valid":                    {agentConfigFileText("ctr-d", ok, team), true},
+		"no drives":                {agentConfigFileText("ctr-d"), false},
+		"a drive left out":         {agentConfigFileText("ctr-d", ok), false},
+		"unknown field":            {strings.Replace(agentConfigFileText("ctr-d", ok, team), `"drives"`, `"extra":1,"drives"`, 1), false},
+		"unknown drive field":      {agentConfigFileText("ctr-d", strings.Replace(ok, `"kept"`, `"other":1,"kept"`, 1), team), false},
+		"version 1":                {`{"v":1,"drives":[]}`, false},
+		"another run's file":       {agentConfigFileText("ctr-old", ok, team), false},
+		"no run":                   {strings.Replace(agentConfigFileText("ctr-d", ok, team), agentConfigRunID("ctr-d").String(), "", 1), false},
+		"trailing data":            {agentConfigFileText("ctr-d", ok, team) + `{}`, false},
+		"not asked for":            {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drives/other", agentconfig.OutcomeLoaded, "", 1), team), false},
+		"repeated":                 {agentConfigFileText("ctr-d", ok, ok), false},
+		"unknown outcome":          {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", "great", "", 1), team), false},
+		"refused, no reason":       {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeRefused, "", 0), team), false},
+		"reason not refused":       {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, agentconfig.ReasonLink, 0), team), false},
+		"unknown reason":           {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeRefused, "why", 0), team), false},
+		"count too high":           {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 8193), team), false},
+		"count negative":           {agentConfigFileText("ctr-d", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", -1), team), false},
+		"loaded":                   {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeLoaded, 0, 1, 0, 0)), true},
+		"loaded with a failure":    {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeLoaded, 1, 0, 0, 1)), false},
+		"loaded with nothing":      {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeLoaded, 0, 0, 0, 0)), false},
+		"partial after an install": {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomePartial, 1, 0, 0, 0)), true},
+		"partial with a failure":   {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomePartial, 0, 0, 2, 1)), true},
+		"partial with neither":     {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomePartial, 0, 1, 1, 0)), false},
+		"refused after skips":      {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeRefused, 0, 0, 3, 0)), true},
+		"refused with an install":  {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeRefused, 1, 0, 0, 0)), false},
+		// The installer refuses a drive whose every entry has a name it cannot read, counting each one failed.
+		"refused, every name unreadable": {agentConfigFileText("ctr-d", ok, `{"path":"/home/agent/drives/team","outcome":"refused","reason":"unreadable","installed":0,"kept":0,"skipped":0,"failed":3}`), true},
+		"none":                           {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 0, 0, 0, 0)), true},
+		"none with an install":           {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 1, 0, 0, 0)), false},
+		"none with a skipped entry":      {agentConfigFileText("ctr-d", ok, counts(agentconfig.OutcomeNone, 0, 0, 1, 0)), false},
 	}
 	for name, c := range cases {
 		_, err := decodeAgentConfigState([]byte(c.text), agentConfigRunID("ctr-d"), asked)
@@ -326,6 +389,8 @@ func TestAgentConfigStatus_BadFileNotReportedAtEnd(t *testing.T) {
 		"another run's": {agentConfigFileText("ctr-old", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 1)), store.AgentConfigReadInvalid},
 		"not asked for": {agentConfigFileText("ctr-b", agentConfigDriveText("/home/agent/drives/other", agentconfig.OutcomeLoaded, "", 1)), store.AgentConfigReadInvalid},
 		"oversize":      {agentConfigFileText("ctr-b") + strings.Repeat(" ", agentConfigStateMaxBytes), store.AgentConfigReadUnreachable},
+		// The installer writes every drive it was asked for, so a report that leaves one out is not its report.
+		"a drive left out": {agentConfigFileText("ctr-b"), store.AgentConfigReadInvalid},
 	}
 	for name, c := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -364,12 +429,13 @@ func TestAgentConfigStatus_LongCloneThenLoaded(t *testing.T) {
 }
 
 // A run whose file is never there (an older image, a launcher that never reached the step, or a home other than
-// /home/agent, the path read) ends not_reported with reason missing; one that ended before any read, not_read.
+// /home/agent, the path read) is read once more at its end and ends not_reported with reason missing; one with no
+// sandbox to read, not_read.
 func TestAgentConfigStatus_EndedRun(t *testing.T) {
 	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane("", 1)(runner.ExecSpec{}) })
 	read := f.addRun(t, "ctr-e", time.Minute, "", "/home/agent/drive")
 	f.sweep(t)
-	unread := f.addRun(t, "ctr-u", time.Minute, "", "/home/agent/drive")
+	unread := f.addRun(t, "", time.Minute, "", "/home/agent/drive")
 	f.st.ended[read.ID], f.st.ended[unread.ID] = true, true
 	f.sweep(t)
 	f.sweep(t)
@@ -379,8 +445,73 @@ func TestAgentConfigStatus_EndedRun(t *testing.T) {
 			t.Errorf("row %s %+v, want not_reported with reason %s and the asked-for path", ev.Outcome, d, reason)
 		}
 	}
+	if len(f.rn.execs) != 2 {
+		t.Errorf("reads: %d, want 2: one while running, one at the end, none once settled", len(f.rn.execs))
+	}
+}
+
+// A short run that writes its file and ends before any pass reads it is still reported: the pass reads an ended
+// run once before it settles not_reported.
+func TestAgentConfigStatus_ShortRunReportedAtEnd(t *testing.T) {
+	file := agentConfigFileText("ctr-q", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 3))
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane(file, 0)(runner.ExecSpec{}) })
+	run := f.addRun(t, "ctr-q", time.Minute, "", "/home/agent/drive")
+	f.st.ended[run.ID] = true
+	f.sweep(t)
+	ev, d := f.onlyLoad(t, run.ID)
+	if ev.Outcome != "success" || d.State != store.AgentConfigStateReported || len(d.Drives) != 1 || d.Drives[0].Installed != 3 {
+		t.Errorf("row %s %+v, want the short run's report", ev.Outcome, d)
+	}
 	if len(f.rn.execs) != 1 {
-		t.Errorf("reads: %d, want 1: an ended run is not read", len(f.rn.execs))
+		t.Errorf("reads: %d, want 1", len(f.rn.execs))
+	}
+}
+
+// flakyAgentConfigAudit refuses the next fail rows, then records into next.
+type flakyAgentConfigAudit struct {
+	mu   sync.Mutex
+	fail int
+	next interface {
+		Record(context.Context, types.AuditEvent) error
+	}
+}
+
+func (a *flakyAgentConfigAudit) Record(ctx context.Context, ev types.AuditEvent) error {
+	a.mu.Lock()
+	failing := a.fail > 0
+	if failing {
+		a.fail--
+	}
+	a.mu.Unlock()
+	if failing {
+		return fmt.Errorf("audit store down")
+	}
+	return a.next.Record(ctx, ev)
+}
+
+// A settle whose audit row is refused is recorded by a later pass, under the run's one event id, and only once.
+func TestAgentConfigStatus_AuditReplayedAfterAFailure(t *testing.T) {
+	file := agentConfigFileText("ctr-r", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 1))
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane(file, 0)(runner.ExecSpec{}) })
+	run := f.addRun(t, "ctr-r", time.Minute, "", "/home/agent/drive")
+	ended := f.addRun(t, "", time.Minute, "", "/home/agent/drive")
+	f.st.ended[ended.ID] = true
+	f.srv.cfg.Audit = &flakyAgentConfigAudit{fail: 2, next: f.h.audit}
+	f.sweep(t)
+	if n := len(f.loads(run.ID)) + len(f.loads(ended.ID)); n != 0 || f.st.state(run.ID) != store.AgentConfigStateReported || f.st.state(ended.ID) != store.AgentConfigStateNotReported {
+		t.Fatalf("rows %d, states %q %q; want both settled with no row", n, f.st.state(run.ID), f.st.state(ended.ID))
+	}
+	f.sweep(t)
+	ev, d := f.onlyLoad(t, run.ID)
+	if ev.ID != agentConfigLoadEventID(run.ID) || ev.Outcome != "success" || d.State != store.AgentConfigStateReported || len(d.Drives) != 1 {
+		t.Errorf("replayed row %s %s %+v, want the reported row under the run's event id", ev.ID, ev.Outcome, d)
+	}
+	if ev, d := f.onlyLoad(t, ended.ID); d.State != store.AgentConfigStateNotReported || d.Reason != agentConfigNotRead || ev.ID != agentConfigLoadEventID(ended.ID) {
+		t.Errorf("replayed row %s %+v, want not_reported not_read", ev.ID, d)
+	}
+	f.sweep(t)
+	if n := len(f.loads(run.ID)) + len(f.loads(ended.ID)); n != 2 {
+		t.Errorf("rows after a third pass: %d, want 2", n)
 	}
 }
 
@@ -410,8 +541,8 @@ func TestAgentConfigStatus_NoAskNoRow(t *testing.T) {
 }
 
 // GET /runs/{id}'s agent_config_load, one entry per asked-for drive in the run's order: pending until the file is
-// read; then the installer's outcome and counts, or not_reported for a drive the report left out; and at a run's end
-// with no report, not_reported with what the last read found.
+// read; then the installer's outcome and counts for every drive (a report that leaves one out is invalid); and at a
+// run's end with no report, not_reported with what the last read found.
 func TestRunAgentConfigLoad_States(t *testing.T) {
 	ans := &switchable{code: 1} // run_clone_status_test.go
 	f := newAgentConfigFixture(t, ans.answer)
@@ -426,19 +557,20 @@ func TestRunAgentConfigLoad_States(t *testing.T) {
 		t.Errorf("before a report: %+v, want %+v", got, pending)
 	}
 	ans.set(agentConfigFileText("ctr-s", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 4),
+		agentConfigDriveText("/home/agent/drives/team", agentconfig.OutcomeNone, "", 0),
 		agentConfigDriveText("/home/agent/drives/old", agentconfig.OutcomeRefused, agentconfig.ReasonLink, 0)), 0)
 	f.now = f.now.Add(agentConfigReadWait) // the wait after the missing read
 	f.sweep(t)
 	want := []client.RunAgentConfigLoad{
 		{Path: "/home/agent/drive", State: "loaded", Installed: 4, Skipped: 1},
-		{Path: "/home/agent/drives/team", State: "not_reported"},
+		{Path: "/home/agent/drives/team", State: "none"},
 		{Path: "/home/agent/drives/old", State: "refused", Reason: "link", Skipped: 1},
 	}
 	if got := f.srv.runAgentConfigLoad(ctx, run.ID); !slices.Equal(got, want) {
 		t.Errorf("after the report: %+v, want %+v", got, want)
 	}
 
-	ended := f.addRun(t, "ctr-x", time.Minute, types.MachineMacOSVM, "/home/agent/drive")
+	ended := f.addRun(t, "", time.Minute, types.MachineMacOSVM, "/home/agent/drive") // no sandbox, so no end read
 	f.st.ended[ended.ID] = true
 	f.sweep(t)
 	if got := f.srv.runAgentConfigLoad(ctx, ended.ID); !slices.Equal(got, []client.RunAgentConfigLoad{{Path: "/Users/agent/drive", State: "not_reported", Reason: "not_read"}}) {
@@ -469,6 +601,15 @@ func (s agentConfigRunStore) SettleAgentConfigStatus(ctx context.Context, id uui
 }
 func (s agentConfigRunStore) SettleEndedAgentConfigStatus(ctx context.Context) ([]store.EndedAgentConfig, error) {
 	return s.ac.SettleEndedAgentConfigStatus(ctx)
+}
+func (s agentConfigRunStore) ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]store.AgentConfigStatusRun, error) {
+	return s.ac.ListEndedAgentConfigStatusRuns(ctx, limit)
+}
+func (s agentConfigRunStore) MarkAgentConfigAudited(ctx context.Context, id uuid.UUID) error {
+	return s.ac.MarkAgentConfigAudited(ctx, id)
+}
+func (s agentConfigRunStore) ListUnauditedAgentConfigStatus(ctx context.Context, after time.Duration, limit int) ([]store.UnauditedAgentConfig, error) {
+	return s.ac.ListUnauditedAgentConfigStatus(ctx, after, limit)
 }
 
 // GET /runs/{id} serves agent_config_load to the run's owner for a run that asked, and has no such key otherwise.

@@ -17,14 +17,14 @@ import (
 type RunAgentConfigLoad struct {
 	Path string `json:"path"`
 	// State is pending (not read yet), the installer's outcome (loaded, partial, refused or none: the drive holds no
-	// agent config), or not_reported (the run ended with no report, or the report left this drive out).
+	// agent config), or not_reported (the run ended with no report that decodes; one that leaves a drive out does not).
 	State string `json:"state"`
 	// Reason is why: on refused the installer's reason (path, link, limit, deadline, changed, unreadable or stage); on
 	// not_reported what the last read found (missing, invalid, unreachable, or not_read when the run ended first).
 	Reason string `json:"reason,omitempty"`
 	// Installed entries were put in place; Kept were already there; Skipped lost to a same-named entry of the image,
-	// the repository or an earlier drive, or have front matter whose name the installer cannot read for certain;
-	// Failed were validated and not installed.
+	// the repository or an earlier drive; Failed were validated and not installed, entries whose name the installer
+	// cannot read for certain included.
 	Installed int `json:"installed"`
 	Kept      int `json:"kept"`
 	Skipped   int `json:"skipped"`
