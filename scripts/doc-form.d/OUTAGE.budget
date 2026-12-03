@@ -1,1 +1,1 @@
-docs/operations/control-plane-outage.md=1080 share=4 # 1080 measured: what keeps running in a control-plane outage, what waits, what not to do, revoking, the restore step and the sandbox removal cases
+docs/operations/control-plane-outage.md=1116 share=4 # 1116 measured (+36: the outage allowance, kept Kubernetes runs, a known issuer and leased credentials, for 0.11); earlier: 1080 measured: what keeps running in a control-plane outage, what waits, what not to do, revoking, the restore step and the sandbox removal cases

@@ -12,17 +12,16 @@
 
 | Activity | While Wardyn is unreachable | Where |
 |---|---|---|
-| Allowed network on the server's own Docker or Kubernetes | Keeps working with the rules the run's proxy holds. When Wardyn is back, a run with no renew for 65 minutes is marked lost and its network is cut | [`run_lost.go`](../../internal/api/run_lost.go) `sweepLapsedRunTokens` |
-| Allowed network on a registered runner | Keeps working until the run's last lease from Wardyn runs out, at most 65 minutes after the run's last renew. The runner then stops the run's proxy and keeps its agent and files | [`manager.go`](../../internal/runner/offline/manager.go) `CheckLapses` |
+| Allowed network | Keeps working for the run's outage allowance, 60 minutes by default, then pauses until Wardyn checks the run again. A strict run stops instead ([`outage`](../POLICIES.md#outage--outagecontrols)) | [`self_lapse.go`](../../internal/egress/proxy/self_lapse.go) |
+| Allowed network on a registered runner | As above. An older runner agent stops the proxy 65 minutes after the last renew and keeps the agent. A full decision spool can refuse requests sooner ([runner offline](../runner-offline.md)) | [`manager.go`](../../internal/runner/offline/manager.go) `leaseTokenLeft` |
 | A Docker runner that restarts | Each run keeps its network until the lapse time the runner saved from that run's last lease | [`manager.go`](../../internal/runner/offline/manager.go) |
-| Credentials Wardyn adds to requests | The proxy serves the last value it got, at most 15 minutes past its lease and never past the credential's own expiry. `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens that | [`inject.go`](../../internal/egress/proxy/inject.go) `staleCredentialMax` |
+| Credentials Wardyn adds to requests | A static credential is served as it is. A leased one is served with the last value the proxy got, at most 15 minutes past its lease and never past the credential's own expiry. `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens that | [`inject.go`](../../internal/egress/proxy/inject.go) `staleCredentialMax` |
 | Git credentials from the broker | Refused, cached ones too, once the proxy has gone 30 minutes without renewing its token | [`git_broker.go`](../../internal/egress/proxy/git_broker.go) `brokerOfflineBound` |
 | Hosts granted by an approval | Served for up to 2 minutes after the last answered re-check, then dropped. No new approval can be decided | [`approvals.go`](../../internal/egress/proxy/approvals.go) `maxApprovalStaleness` |
 | Open terminals, desktops and SSH | Each checks its person's access every 30 seconds. A check with no answer ends the session once the session budget runs out: 30 seconds by default, at most 120 | [`attach_authority.go`](../../internal/api/attach_authority.go) |
 | Idle stop | No run is idle-stopped while its registered runner cannot reach the server, or for 25 minutes after the database is back. A run's end and maximum age still apply | [`lifecycle.go`](../../internal/lifecycle/lifecycle.go) |
-| Audit rows | Written to the fallback spool, and sent to Postgres once it answers. On Kubernetes the spool is on the pod's `/tmp` unless `persistence.enabled` is set, so a rescheduled pod loses it | [`auditspool.go`](../../internal/api/auditspool.go) |
+| Audit rows | Written to `wardynd`'s fallback spool, and sent to Postgres once it answers. On Kubernetes the spool is on the pod's `/tmp` unless `persistence.enabled` is set, so a rescheduled pod loses it | [`auditspool.go`](../../internal/api/auditspool.go) |
 
-- A Kubernetes runner's proxy also closes for good an hour after its last renew ([`self_lapse.go`](../../internal/egress/proxy/self_lapse.go) `lapseGate`).
 - The 25 minutes are `WARDYN_LAPSE_RECOVERY_GRACE` ([ENV](../ENV.md#wardyn_lapse_recovery_grace)).
 
 ## What waits until Wardyn is back
@@ -32,7 +31,7 @@
 
 ## What not to do
 
-- Do not restart `wardynd` while the identity provider is down. With sign-in set up, `wardynd` reads the provider's settings at start, and exits if it cannot read them within its 30-second start budget ([`boot_deps.go`](../../cmd/wardynd/boot_deps.go)).
+- Do not restart `wardynd` while the identity provider is down. With sign-in set up, `wardynd` reads the provider's settings at start. If a known issuer's provider does not answer, sign-in stays closed until it does. Any other failure, or a new issuer, makes it exit within its 30-second start budget ([`boot_deps.go`](../../cmd/wardynd/boot_deps.go), [`oidc_pending.go`](../../cmd/wardynd/oidc_pending.go)).
 - Do not clear `WARDYN_OIDC_ISSUER` to make it start. People then cannot sign in through the identity provider, and the route that revokes their sessions is not mounted ([`session_revocations.go`](../../cmd/wardynd/session_revocations.go) `sessionRevocationsFor`).
 - On a server reached only on loopback with no admin token, clearing it also turns on local mode, which takes every request as the local operator ([`boot_local_mode.go`](../../cmd/wardynd/boot_local_mode.go)).
 - On Kubernetes, do not redeploy or reschedule `wardynd` while the database is down. Without `persistence.enabled`, the audit rows waiting in its fallback spool go with the pod ([`auditspool.go`](../../internal/api/auditspool.go)).
@@ -48,7 +47,7 @@ With the database down, nothing can be revoked in Wardyn: every revocation is a 
 
 | Until then, they keep | Until |
 |---|---|
-| A credential already in their run's proxy | At most 15 minutes past its lease; a Git credential, 30 minutes without a renew |
+| A credential already in their run's proxy | A leased one, at most 15 minutes past its lease; a Git credential, 30 minutes without a renew; a static one, until it is rotated at its source |
 | A GitHub installation token already handed out | It expires, at most an hour after it was minted |
 | An operator-managed personal access token or SSH key | It is rotated at the forge |
 | An environment or file secret, or a cloud credential, in their sandbox | It is rotated at its source, or the cloud credential expires |
@@ -71,7 +70,7 @@ With the database down, nothing can be revoked in Wardyn: every revocation is a 
 
 | Case | What happens | Where |
 |---|---|---|
-| A run on the server's own Kubernetes, lost to a long outage | Ended and torn down when Wardyn is back | [`run_lost.go`](../../internal/api/run_lost.go) |
+| A run on the server's own Kubernetes, lost to a long outage, on a namespace whose NetworkPolicy check is not proven | Ended and torn down when Wardyn is back. On a proven namespace it is kept, and its owner can copy work out ([Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause)) | [`run_lost.go`](../../internal/api/run_lost.go) |
 | A headless run on an organisation runner, lost to a long outage | Ended, as before | [`run_lost.go`](../../internal/api/run_lost.go) |
 | A server run lost outside the three cases Wardyn reads as an outage | Ended, as before ([the three cases](run-lifetime.md#after-a-control-plane-outage)) | [`run_lost.go`](../../internal/api/run_lost.go) |
 | A sandbox with no run row, after a restore or a lossy failover | Removed by the orphan sweep, except on the server's own Docker while the hold lasts | [`reconcile.go`](../../internal/api/reconcile.go) |
