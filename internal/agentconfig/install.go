@@ -92,10 +92,17 @@ func (h *home) rel(p, def string) string {
 }
 
 // folder opens rel under the home, making each missing folder (0700), following no link, and holds it to the
-// home's filesystem: a drive, or any other mount, is never installed into.
+// home's filesystem: a drive, or any other mount, is never installed into. Each folder on the way, the home
+// included, is checked before anything is made in it, so nothing is written under one on another filesystem.
 func (h *home) folder(rel string) (int, error) {
 	fd := h.fd
 	for _, n := range strings.Split(rel, "/") {
+		if !h.onHome(fd) {
+			if fd != h.fd {
+				_ = unix.Close(fd)
+			}
+			return -1, fmt.Errorf("~/%s is not on the home's filesystem", rel)
+		}
 		next, err := unix.Openat(fd, n, dirFlags, 0)
 		if errors.Is(err, unix.ENOENT) {
 			if err = unix.Mkdirat(fd, n, 0o700); err == nil || errors.Is(err, unix.EEXIST) {
@@ -110,12 +117,17 @@ func (h *home) folder(rel string) (int, error) {
 		}
 		fd = next
 	}
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != h.dev {
+	if !h.onHome(fd) {
 		_ = unix.Close(fd)
 		return -1, fmt.Errorf("~/%s is not on the home's filesystem", rel)
 	}
 	return fd, nil
+}
+
+// onHome reports whether the folder fd is on the home's filesystem.
+func (h *home) onHome(fd int) bool {
+	var st unix.Stat_t
+	return unix.Fstat(fd, &st) == nil && uint64(st.Dev) == h.dev
 }
 
 // drive takes what the drive r names gives, counting into r as it goes.

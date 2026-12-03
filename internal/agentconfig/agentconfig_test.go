@@ -735,6 +735,23 @@ func TestLayerFolderOnAnotherFilesystem(t *testing.T) {
 	}
 }
 
+// A parent found on another filesystem is refused before anything is made in it: no folder of the destination
+// is left behind.
+func TestLayerFolderUnderAnotherFilesystemMakesNothing(t *testing.T) {
+	h := newHome(t)
+	hm, err := openHome(Options{Home: h, Out: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hm.close()
+	hm.dev++
+	if fd, err := hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's filesystem") {
+		_ = unix.Close(fd)
+		t.Errorf("parent on another filesystem: err = %v, want the filesystem refusal", err)
+	}
+	gone(t, h+"/.claude")
+}
+
 // nameProbes are front matters that hold a name in a way a strict YAML read can lose. readable is whether the
 // block parses and gives name; the rest cannot be read as YAML, so only a line scan finds the name.
 var nameProbes = []struct {
