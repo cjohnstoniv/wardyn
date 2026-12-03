@@ -688,3 +688,58 @@ func TestCreateRun_NoStartRowWhenUntraced_PG(t *testing.T) {
 		t.Errorf("run.create at %d, %d run.trace.start rows, want a create and none", create, starts)
 	}
 }
+
+// startRowStore is bootReconcileStore that answers whether its run already has a run.trace.start row.
+type startRowStore struct {
+	*bootReconcileStore
+	started bool
+}
+
+func (s *startRowStore) HasRunAuditEvent(_ context.Context, runID uuid.UUID, f store.AuditFilter) (bool, error) {
+	return s.started && runID == s.run.ID && f == (store.AuditFilter{Action: "run.trace.start"}), nil
+}
+
+// A traced run left in STARTING by a wardynd that stopped mid-dispatch is ended by the undispatched reaper. It gets
+// its root there, with no caller link, unless its masking completed before the stop and the root is already written.
+func TestTraceRoot_StrandedStartingRunEndedByReconcile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		started bool
+		want    int
+	}{
+		{"no root before the stop", false, 1},
+		{"root written before the stop", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			run := execRun(t, "")
+			run.State, run.SandboxRef, run.TraceID = types.RunStarting, "", tracectx.NewTraceID()
+			run.CreatedAt = time.Now().UTC().Add(-undispatchedGrace - time.Minute)
+			fake := &startRowStore{bootReconcileStore: &bootReconcileStore{run: run}, started: tc.started}
+			cfg := baseTestConfig(h, fake)
+			cfg.Runner = &fakeRunner{}
+			cfg.Broker = h.broker
+			cfg.TraceSpans = true
+			srv := testServer(t, cfg)
+
+			if err := srv.finalizeUndispatchedRuns(context.Background()); err != nil {
+				t.Fatalf("finalizeUndispatchedRuns: %v", err)
+			}
+			if to, ok := fake.finalTransition(); !ok || to != types.RunFailed {
+				t.Fatalf("the stranded run's end = %q (%v), want FAILED", to, ok)
+			}
+			roots := 0
+			for _, ev := range h.audit.snapshot() {
+				if ev.RunID != nil && *ev.RunID == run.ID && ev.Action == "run.trace.start" {
+					roots++
+					if strings.Contains(string(ev.Data), "correlation_id") {
+						t.Errorf("the stranded run's root carries %s, want no caller link", ev.Data)
+					}
+				}
+			}
+			if roots != tc.want {
+				t.Errorf("the stranded run has %d run.trace.start rows, want %d; events: %s", roots, tc.want, auditDump(h.audit.snapshot(), run.ID))
+			}
+		})
+	}
+}

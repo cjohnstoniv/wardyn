@@ -16,6 +16,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -61,7 +62,9 @@ func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun) {
 // Every traced run gets exactly one root, so no span of its trace names a parent the collector never gets. A run
 // that ends before its masking is complete gets the root where it ends, before the sinks hold its masking, so that
 // root carries no caller link. The two owners never overlap: a run that left QUEUED or PENDING for an end was never
-// claimed for dispatch (runTraceRootUndispatched), and a run dispatch claimed is dispatch's (endDispatchTraceRoot).
+// claimed for dispatch (runTraceRootUndispatched), and a run dispatch claimed is dispatch's (endDispatchTraceRoot),
+// unless wardynd stopped mid-dispatch: then the reconcile pass that ends it from STARTING writes any root still missing
+// (runTraceRootStranded).
 
 // traceRootMark is a dispatch's record of its run's root: claimed once claimDispatch has won the run, written once
 // runTraceStart has written the root.
@@ -111,6 +114,29 @@ func (s *Server) runTraceRootUndispatched(runID uuid.UUID, from, to types.RunSta
 		return
 	}
 	s.runTraceStart(ctx, run)
+}
+
+// runTraceRootStranded writes the root of a traced run that a reconcile pass ended from STARTING (cur is the run as
+// read before that end). Its dispatch claimed it, then wardynd stopped before the dispatch's own end could write the
+// root (endDispatchTraceRoot), so nothing else ever will. A run whose masking completed before the stop already has
+// its run.trace.start row and gets none. A store that cannot answer, or a probe that fails, still writes: a repeated
+// root is the same run span (tracectx.RunSpanID), a missing one leaves the trace without its root. A ctx that carries
+// a dispatch's mark belongs to that dispatch, which settles the root itself.
+func (s *Server) runTraceRootStranded(ctx context.Context, cur types.AgentRun) {
+	if !s.cfg.TraceSpans || cur.TraceID == "" || cur.State != types.RunStarting || traceRootOf(ctx) != nil {
+		return
+	}
+	if m, ok := s.cfg.Store.(store.RunAuditMatcher); ok {
+		found, err := m.HasRunAuditEvent(ctx, cur.ID, store.AuditFilter{Action: "run.trace.start"})
+		if err == nil && found {
+			return
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "api: a stranded run's trace root could not be looked up, so it is written",
+				slog.String("run_id", cur.ID.String()), slog.Any("err", err))
+		}
+	}
+	s.runTraceStart(ctx, cur)
 }
 
 // auditRunCreated writes the rows that follow a run's run.create row: its components.

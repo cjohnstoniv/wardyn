@@ -132,6 +132,7 @@ func (s *Server) endGatedStart(ctx context.Context, runID uuid.UUID, ref, execID
 	if err != nil || !applied {
 		return gatedEndBusy
 	}
+	s.runTraceRootStranded(lctx, cur)
 	// The failure hint and the tail, as reconcileFinalizeWith writes them for a FAILED end.
 	reason := gatedStartInterrupted(gateState)
 	if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {
