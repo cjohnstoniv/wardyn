@@ -154,14 +154,14 @@ func TestBedrockDataPlaneFault_OtherRefusalNamesStatusAndClass(t *testing.T) {
 	f := newFaultRun(t, 1)
 	f.post("400 ValidationException")
 	f.end(types.RunFailed)
-	if h := f.hint(); !strings.Contains(h, "HTTP 400 ValidationException") {
+	if h := f.hint(); !strings.Contains(h, "HTTP 400 ValidationException") || !strings.HasPrefix(h, bedrockRefusalHintLead) {
 		t.Fatalf("hint = %q, want the status and class named", h)
 	}
 
 	g := newFaultRun(t, 0)
 	g.post("500")
-	if h := g.st.FailureHint(); !strings.Contains(h, "HTTP 500)") {
-		t.Fatalf("stored hint = %q, want the bare status named", h)
+	if h := g.st.FailureHint(); !strings.Contains(h, "HTTP 500)") || !strings.HasPrefix(h, bedrockFaultHintLead) {
+		t.Fatalf("stored hint = %q, want the bare status named as an AWS fault, not a refusal", h)
 	}
 	g.post("recovered")
 	if h := g.st.FailureHint(); h != "" {
