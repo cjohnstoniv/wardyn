@@ -109,6 +109,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{},
 			off: upgradeEstate{JavaTrustOff: true},
 		},
+		"sandbox_java_proxy": {
+			on:  upgradeEstate{},
+			off: upgradeEstate{JavaTrustOff: true},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]

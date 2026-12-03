@@ -129,8 +129,9 @@ const ExecCAWait = `if [ "${SSL_CERT_FILE:-}" = /tmp/wardyn/ca-bundle.pem ] && {
 fi
 ` + ExecJavaTrust
 
-// ExecJavaTrust is the part of ExecCAWait that adds -Djavax.net.ssl.trustStore to JAVA_TOOL_OPTIONS (javatrust.ShExport):
-// the same text install_mitm_ca and attach-bashrc.sh carry, so every Wardyn shell exports the one store the same way.
+// ExecJavaTrust is the part of ExecCAWait that adds -Djavax.net.ssl.trustStore, with the run's proxy properties, to
+// JAVA_TOOL_OPTIONS (javatrust.ShExport): the same text install_mitm_ca and attach-bashrc.sh carry, so every Wardyn
+// shell exports the one store the same way.
 // With an idle builder advertised in WARDYN_JAVA_IDLE it waits, at most 15 s, for this start's build; it never waits
 // for the CA files, and with no advertisement it never waits at all.
 const ExecJavaTrust = javatrust.ShExport
