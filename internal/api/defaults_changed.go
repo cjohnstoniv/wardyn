@@ -313,7 +313,7 @@ var defaultChanges = []defaultChange{
 		Release: "0.11.0-rc.12", Name: "run_trace_proxy_image",
 		Changed: "A runner carries trace only when its caps also name the proxy image it proved trace on, and an 0.11.0-rc.11 runner names none. " +
 			"With features.run_tracing on, a traced run placed on it starts without call tracing, with a run.trace.drop row whose cause is runner_version; " +
-			"a revive or move of a traced run onto it is refused. Such a run stays untraced, and the POST /runs warning says so unless the runner can carry trace when the run is dispatched.",
+			"a revive or move of a traced run onto it is refused. Such a run stays untraced; the POST /runs warning names the cause and says the run stays untraced unless its runner can carry trace when the run is dispatched.",
 		Old: "None: such a run used to carry its trace. Upgrade the runner to 0.11.0-rc.12, and later runs on it are traced.",
 		Applies: func(e upgradeEstate) bool {
 			return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRC11Runners > 0
