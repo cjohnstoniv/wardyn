@@ -169,6 +169,83 @@ func TestStdoutCopy_ABlockedStdoutIsBounded(t *testing.T) {
 	}
 }
 
+// On the plain-log path a stdout nobody reads holds back neither the start of the copy, nor the agent's recording to the
+// log, nor the copy's end: the log gets the whole output and the closing line is not written.
+func TestLogCopy_ABlockedStdoutIsBounded(t *testing.T) {
+	shortPoll(t)
+	oldMarker, oldJoin := stdoutMarkerWait, stdoutJoinWait
+	stdoutMarkerWait, stdoutJoinWait = 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { stdoutMarkerWait, stdoutJoinWait = oldMarker, oldJoin })
+	log := filepath.Join(t.TempDir(), "run.log")
+	w := &blockedWriter{release: make(chan struct{})}
+	t.Cleanup(func() { close(w.release) })
+	start := time.Now()
+	finish := startLogCopy(log, w)
+	code, err := recordToLog(log, []string{"sh", "-c", "head -c 200000 /dev/zero; printf done"}, nil, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("recordToLog = %d, %v", code, err)
+	}
+	finish()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("a blocked stdout held the recording for %v", took)
+	}
+	if b, err := os.ReadFile(log); err != nil || len(b) != 200004 || !strings.HasSuffix(string(b), "done") {
+		t.Fatalf("log holds %d bytes (err %v), want the whole 200004", len(b), err)
+	}
+	if got := w.String(); got != "" {
+		t.Fatalf("a blocked stdout was written %q", got)
+	}
+}
+
+// The whole recorder on the plain-log path, with a stdout pipe nobody reads and more output than the pipe holds: it
+// still records, delivers the whole log and exits, and the copy it left on stdout has no closing line.
+func TestRun_StdoutAskedLogFallbackBlockedStdout(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir := t.TempDir()
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"-out-dir", outDir, "--", "sh", "-c", "head -c 300000 /dev/zero; printf done"}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"), types.RecorderStdoutEnv+"=1")
+	var stderr lockedBuffer
+	c.Stdout, c.Stderr = w, &stderr
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- c.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("wardyn-rec child: %v (stderr %q)", err, stderr.String())
+		}
+	case <-time.After(stdoutMarkerWait + stdoutJoinWait + 20*time.Second):
+		_ = c.Process.Kill()
+		t.Fatalf("a stdout nobody reads held the recorder past its bounds (stderr %q)", stderr.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.log")); err != nil || len(b) != 300004 {
+		t.Fatalf("delivered log holds %d bytes (err %v), want the whole 300004", len(b), err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.HasPrefix(got, marker) || strings.Contains(got, types.RecorderStdoutEndLine) {
+		t.Fatalf("stdout holds %d bytes, want the marker first and no closing line", len(got))
+	}
+	if !strings.Contains(stderr.String(), "its copy is incomplete") {
+		t.Fatalf("stderr = %q, want the copy reported incomplete", stderr.String())
+	}
+}
+
 // startRec runs wardyn-rec's run() in a child process (see TestRecHelper) with stdout piped and stderr kept apart.
 func startRec(t *testing.T, env []string, args ...string) (*exec.Cmd, io.Reader, *bytes.Buffer) {
 	t.Helper()
