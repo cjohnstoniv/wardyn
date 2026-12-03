@@ -4,10 +4,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -116,16 +118,22 @@ func (s *agentConfigStatusStore) SettleEndedAgentConfigStatus(_ context.Context,
 	return out, nil
 }
 
-func (s *agentConfigStatusStore) ListEndedAgentConfigStatusRuns(_ context.Context, limit int) ([]store.AgentConfigStatusRun, error) {
+func (s *agentConfigStatusStore) ListEndedAgentConfigStatusRuns(_ context.Context, afterCreated time.Time, afterID uuid.UUID, limit int) ([]store.AgentConfigStatusRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	order := func(c time.Time, id uuid.UUID, d time.Time, other uuid.UUID) int {
+		return cmp.Or(c.Compare(d), slices.Compare(id[:], other[:]))
+	}
 	var out []store.AgentConfigStatusRun
 	for id, r := range s.runs {
-		if row, ok := s.rows[id]; ok && row.state == store.AgentConfigStateRequested && s.ended[id] && r.SandboxRef != "" {
+		if row, ok := s.rows[id]; ok && row.state == store.AgentConfigStateRequested && s.ended[id] && r.SandboxRef != "" &&
+			order(r.CreatedAt, id, afterCreated, afterID) > 0 {
 			out = append(out, store.AgentConfigStatusRun{Run: r, Requested: row.requested})
 		}
 	}
-	slices.SortFunc(out, func(a, b store.AgentConfigStatusRun) int { return a.Run.CreatedAt.Compare(b.Run.CreatedAt) })
+	slices.SortFunc(out, func(a, b store.AgentConfigStatusRun) int {
+		return order(a.Run.CreatedAt, a.Run.ID, b.Run.CreatedAt, b.Run.ID)
+	})
 	return out[:min(len(out), limit)], nil
 }
 
@@ -626,6 +634,74 @@ func TestAgentConfigStatus_UnreachableEndReadKeepsTheReason(t *testing.T) {
 	}
 }
 
+// Ended rows this replica may not read never crowd out one it may: past more of them than agentConfigEndReads, the
+// run with no runner (the leader's to read) still gets its end read and settles, and the others stay requested.
+func TestAgentConfigStatus_EndReadCapCountsReadableRuns(t *testing.T) {
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane("", 1)(runner.ExecSpec{}) })
+	f.srv.cfg.RunnerOnline = func(uuid.UUID) bool { return false }
+	rid := uuid.New()
+	var elsewhere []uuid.UUID
+	for i := range agentConfigEndReads + 4 {
+		run := f.addRun(t, fmt.Sprintf("ctr-far-%d", i), time.Hour, "", "/home/agent/drive")
+		run.RunnerID = &rid
+		f.st.runs[run.ID] = run
+		f.st.ended[run.ID] = true
+		elsewhere = append(elsewhere, run.ID)
+	}
+	mine := f.addRun(t, "ctr-near", time.Minute, "", "/home/agent/drive")
+	f.st.ended[mine.ID] = true
+	f.sweep(t)
+	if refs := f.rn.readRefs(); !slices.Equal(refs, []string{"ctr-near"}) {
+		t.Errorf("reads %v, want the one run this replica may read", refs)
+	}
+	if _, d := f.onlyLoad(t, mine.ID); d.State != store.AgentConfigStateNotReported || d.Reason != store.AgentConfigReadMissing {
+		t.Errorf("row %+v, want not_reported missing after its end read", d)
+	}
+	for _, id := range elsewhere {
+		if f.st.state(id) != store.AgentConfigStateRequested || len(f.loads(id)) != 0 {
+			t.Fatalf("run %s: state %q; want still requested, no row", id, f.st.state(id))
+		}
+	}
+}
+
+// A read the pass's budget or the lease cuts short is not a read: the run is not returned as read, so its end does not
+// settle it, and nothing is noted.
+func TestAgentConfigStatus_CutShortReadIsNotARead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) {
+		cancel()
+		return &runner.ExecSession{Stdout: pr, Close: func() error { return nil }}, nil
+	})
+	run := f.addRun(t, "ctr-c", time.Minute, "", "/home/agent/drive")
+	runs, err := f.st.ListAgentConfigStatusRuns(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.srv.readAgentConfigRuns(ctx, ctx, f.st, f.srv.agentConfigSweepMemory(), runs); len(got) != 0 {
+		t.Errorf("read %v, want none: the read was cut short", got)
+	}
+	if len(f.rn.execs) != 1 || f.st.rows[run.ID].lastRead != "" {
+		t.Errorf("reads %d, last read %q; want one started, nothing noted", len(f.rn.execs), f.st.rows[run.ID].lastRead)
+	}
+}
+
+// GET /runs/{id} shows a drive a stored report lacks as not_reported, never pending.
+func TestRunAgentConfigLoad_DriveMissingFromReport(t *testing.T) {
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane("", 1)(runner.ExecSpec{}) })
+	run := f.addRun(t, "ctr-g", time.Minute, "", "/home/agent/drive,/home/agent/drives/team")
+	ctx := context.Background()
+	drives := mustJSON([]agentconfig.Drive{{Path: "/home/agent/drive", Outcome: agentconfig.OutcomeNone}})
+	if _, _, ok, _ := f.st.SettleAgentConfigStatus(ctx, run.ID, store.AgentConfigStateReported, drives); !ok {
+		t.Fatal("settle")
+	}
+	want := []client.RunAgentConfigLoad{{Path: "/home/agent/drive", State: "none"}, {Path: "/home/agent/drives/team", State: "not_reported"}}
+	if got := f.srv.runAgentConfigLoad(ctx, run.ID); !slices.Equal(got, want) {
+		t.Errorf("load %+v, want %+v", got, want)
+	}
+}
+
 // A macOS VM run reads the guest's file, and its paths are the guest's: asked for, in the file and on the row.
 func TestAgentConfigStatus_MacOSReadsGuestPath(t *testing.T) {
 	file := agentConfigFileText("vm-1", agentConfigDriveText("/Users/agent/drive", agentconfig.OutcomeLoaded, "", 1))
@@ -713,8 +789,8 @@ func (s agentConfigRunStore) SettleAgentConfigStatus(ctx context.Context, id uui
 func (s agentConfigRunStore) SettleEndedAgentConfigStatus(ctx context.Context, read []uuid.UUID, after time.Duration) ([]store.EndedAgentConfig, error) {
 	return s.ac.SettleEndedAgentConfigStatus(ctx, read, after)
 }
-func (s agentConfigRunStore) ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]store.AgentConfigStatusRun, error) {
-	return s.ac.ListEndedAgentConfigStatusRuns(ctx, limit)
+func (s agentConfigRunStore) ListEndedAgentConfigStatusRuns(ctx context.Context, after time.Time, afterID uuid.UUID, limit int) ([]store.AgentConfigStatusRun, error) {
+	return s.ac.ListEndedAgentConfigStatusRuns(ctx, after, afterID, limit)
 }
 func (s agentConfigRunStore) MarkAgentConfigAudited(ctx context.Context, id uuid.UUID) error {
 	return s.ac.MarkAgentConfigAudited(ctx, id)

@@ -257,7 +257,7 @@ func TestRunAgentConfigStatus_EndReadAndAudit_PG(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	ended, err := s.ListEndedAgentConfigStatusRuns(ctx, 1000)
+	ended, err := s.ListEndedAgentConfigStatusRuns(ctx, time.Time{}, uuid.Nil, 1000)
 	if err != nil || !slices.ContainsFunc(ended, func(e store.AgentConfigStatusRun) bool { return e.Run.ID == run.ID }) {
 		t.Fatalf("ended runs %d, err %v; want the ended run listed", len(ended), err)
 	}

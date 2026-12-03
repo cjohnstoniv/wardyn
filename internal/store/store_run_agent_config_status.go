@@ -76,7 +76,7 @@ type RunAgentConfigStatusStore interface {
 	GetAgentConfigStatus(ctx context.Context, runID uuid.UUID) (AgentConfigStatus, error)
 	SettleAgentConfigStatus(ctx context.Context, runID uuid.UUID, state string, drives json.RawMessage) ([]string, time.Time, bool, error)
 	SettleEndedAgentConfigStatus(ctx context.Context, read []uuid.UUID, endedBefore time.Duration) ([]EndedAgentConfig, error)
-	ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]AgentConfigStatusRun, error)
+	ListEndedAgentConfigStatusRuns(ctx context.Context, afterCreated time.Time, afterID uuid.UUID, limit int) ([]AgentConfigStatusRun, error)
 	MarkAgentConfigAudited(ctx context.Context, runID uuid.UUID) error
 	ListUnauditedAgentConfigStatus(ctx context.Context, settledBefore time.Duration, limit int) ([]UnauditedAgentConfig, error)
 }
@@ -198,15 +198,15 @@ func (s PG) SettleEndedAgentConfigStatus(ctx context.Context, read []uuid.UUID, 
 	})
 }
 
-// ListEndedAgentConfigStatusRuns is at most limit runs that have ended (runEndTimeR) with a sandbox and a row still
-// requested: the one last read SettleEndedAgentConfigStatus follows, for a run that wrote its file and ended between
-// two passes.
-func (s PG) ListEndedAgentConfigStatusRuns(ctx context.Context, limit int) ([]AgentConfigStatusRun, error) {
+// ListEndedAgentConfigStatusRuns is one page of at most limit runs that have ended (runEndTimeR) with a sandbox and a
+// row still requested, ordered by (created_at, id) and after (afterCreated, afterID) (zero values for the first page):
+// the one last read SettleEndedAgentConfigStatus follows, for a run that wrote its file and ended between two passes.
+func (s PG) ListEndedAgentConfigStatusRuns(ctx context.Context, afterCreated time.Time, afterID uuid.UUID, limit int) ([]AgentConfigStatusRun, error) {
 	q := `SELECT ` + runCols + `, (SELECT a.requested FROM run_agent_config_status a WHERE a.run_id = r.id) FROM agent_runs r
-		WHERE (` + runEndTimeR + `) IS NOT NULL AND r.sandbox_ref <> ''
+		WHERE (` + runEndTimeR + `) IS NOT NULL AND r.sandbox_ref <> '' AND (r.created_at, r.id) > ($1, $2)
 		  AND EXISTS (SELECT 1 FROM run_agent_config_status a WHERE a.run_id = r.id AND a.state = 'requested')
-		ORDER BY r.created_at, r.id LIMIT $1`
-	return collect(ctx, s.Pool, "list", "ended agent config status runs", q, []any{limit}, func(row pgx.Row) (AgentConfigStatusRun, error) {
+		ORDER BY r.created_at, r.id LIMIT $3`
+	return collect(ctx, s.Pool, "list", "ended agent config status runs", q, []any{afterCreated, afterID, limit}, func(row pgx.Row) (AgentConfigStatusRun, error) {
 		var raw []byte
 		run, err := scanRun(withExtra{Row: row, extra: []any{&raw}})
 		if err != nil {

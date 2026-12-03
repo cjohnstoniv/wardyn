@@ -49,9 +49,11 @@ const (
 	agentConfigReadWait    = time.Minute
 	agentConfigReadMaxWait = 8 * time.Minute
 
-	// agentConfigEndReads bounds the runs a pass reads once more at their end, and agentConfigReplays the settled rows
-	// it records run.agent_config.load for again, each settled more than agentConfigReplayAfter ago.
+	// agentConfigEndReads bounds the runs a pass reads once more at their end, counted among those this replica may
+	// read, which it finds agentConfigEndPage ended rows at a time; agentConfigReplays bounds the settled rows it
+	// records run.agent_config.load for again, each settled more than agentConfigReplayAfter ago.
 	agentConfigEndReads    = 2 * cloneProbeWorkers
+	agentConfigEndPage     = 256
 	agentConfigReplays     = 100
 	agentConfigReplayAfter = 2 * time.Minute
 
@@ -217,8 +219,9 @@ type agentConfigRead struct {
 
 // sweepAgentConfigStatus is the run watcher's agent config pass. First, on the sweep leader, a settled row whose
 // run.agent_config.load was never recorded is recorded again. Then each run that ended with its row still requested
-// is read once more, so a short run that wrote its file and ended between two passes is still reported, and the
-// ended rows this replica may settle are settled not_reported, with what their latest read found as the reason.
+// and that this replica may read (agentConfigReadable) is read once more, up to agentConfigEndReads of them, so a
+// short run that wrote its file and ended between two passes is still reported, and the ended rows this replica may
+// settle are settled not_reported, with what their latest read found as the reason.
 // Last, each running run with a requested row is read for the launcher's state file once its wait
 // (agentConfigReadDue) is over. Reads go on sweepCloneStatus's terms: a run with a runner by the replica that holds
 // that runner's session, one with none by the sweep leader alone, the least recently checked first, all within one
@@ -228,10 +231,10 @@ type agentConfigRead struct {
 //
 //	run                                                    settled by          reason
 //	read at its end by this pass, file decodes             this replica        reported
-//	read at its end by this pass, or tried and failed      this replica        its latest read
+//	read at its end by this pass, answer not a report      this replica        its latest read
 //	no sandbox, so no replica can read it                  any replica         its latest read, else not_read
-//	readable only elsewhere, or not read for the cap or    stays requested     -
-//	  the budget
+//	readable only elsewhere, past the cap, or its read     stays requested     -
+//	  cut short by the budget or the lease
 //	ended more than agentConfigEndedSettle ago             any replica         its latest read, else not_read
 //
 // Every settle is write-once, and its audit row has an id derived from the run and the settle's stored time,
@@ -241,19 +244,31 @@ func (s *Server) sweepAgentConfigStatus(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := s.replayAgentConfigLoads(ctx, st); err != nil {
-		return err
+	lctx, end, leader := s.beginLeaderSweep(ctx)
+	if !leader {
+		sweephealth.NotOwner(ctx)
+	} else {
+		defer end()
+		if err := s.replayAgentConfigLoads(lctx, st); err != nil {
+			return err
+		}
 	}
 	mem := s.agentConfigSweepMemory()
 	rctx, cancel := context.WithTimeout(ctx, cloneSweepBudget)
 	defer cancel()
+	var led context.Context // a run with no runner is read on the leader alone, under its lease
+	if leader {
+		lrctx, lcancel := context.WithTimeout(lctx, cloneSweepBudget)
+		defer lcancel()
+		led = lrctx
+	}
 	var read []uuid.UUID
 	if s.cfg.Runner != nil {
-		ended, err := st.ListEndedAgentConfigStatusRuns(ctx, agentConfigEndReads)
+		ended, err := s.agentConfigEndReadRuns(ctx, st, leader)
 		if err != nil {
 			return err
 		}
-		read = s.readAgentConfigRuns(rctx, st, mem, ended)
+		read = s.readAgentConfigRuns(rctx, led, st, mem, ended)
 	}
 	settled, err := st.SettleEndedAgentConfigStatus(ctx, read, agentConfigEndedSettle)
 	if err != nil {
@@ -279,32 +294,61 @@ func (s *Server) sweepAgentConfigStatus(ctx context.Context) error {
 		}
 	}
 	mem.keepOnly(listed)
-	s.readAgentConfigRuns(rctx, st, mem, due)
+	s.readAgentConfigRuns(rctx, led, st, mem, due)
 	return nil
 }
 
-// readAgentConfigRuns reads each of runs once under ctx, on sweepCloneStatus's terms, and returns when every read has,
-// with the runs it read or tried to read: not those this replica may not read, nor those the budget left unread.
-func (s *Server) readAgentConfigRuns(ctx context.Context, st store.RunAgentConfigStatusStore, mem *cloneSweepState, runs []store.AgentConfigStatusRun) []uuid.UUID {
-	var reads, led []agentConfigRead
-	for _, r := range runs {
-		switch {
-		case r.Run.RunnerID == nil:
-			led = append(led, agentConfigRead{ctx: ctx, run: r})
-		case s.runnerOnline(*r.Run.RunnerID):
-			reads = append(reads, agentConfigRead{ctx: ctx, run: r})
-		}
+// agentConfigReadable is whether this replica may read run, on sweepCloneStatus's terms: a run with a runner when
+// this replica holds that runner's session, one with none when it is the sweep leader.
+func (s *Server) agentConfigReadable(run types.AgentRun, leader bool) bool {
+	if run.RunnerID == nil {
+		return leader
 	}
-	if len(led) > 0 {
-		if lctx, end, ok := s.beginLeaderSweep(ctx); ok {
-			defer end()
-			for _, rd := range led {
-				rd.ctx = lctx
-				reads = append(reads, rd)
-			}
-		} else {
-			sweephealth.NotOwner(ctx)
+	return s.runnerOnline(*run.RunnerID)
+}
+
+// agentConfigEndReadRuns is the ended runs with a requested row that this pass reads once more: the first
+// agentConfigEndReads of them, oldest first, that this replica may read. It pages through the ended rows, so rows no
+// replica here may read (their runner online elsewhere or nowhere) never crowd out one it may; those settle at
+// agentConfigEndedSettle, which also bounds how many there are.
+func (s *Server) agentConfigEndReadRuns(ctx context.Context, st store.RunAgentConfigStatusStore, leader bool) ([]store.AgentConfigStatusRun, error) {
+	var out []store.AgentConfigStatusRun
+	var afterCreated time.Time
+	var afterID uuid.UUID
+	for len(out) < agentConfigEndReads && ctx.Err() == nil {
+		page, err := st.ListEndedAgentConfigStatusRuns(ctx, afterCreated, afterID, agentConfigEndPage)
+		if err != nil {
+			return nil, err
 		}
+		for _, r := range page {
+			if len(out) < agentConfigEndReads && s.agentConfigReadable(r.Run, leader) {
+				out = append(out, r)
+			}
+		}
+		if len(page) < agentConfigEndPage {
+			break
+		}
+		last := page[len(page)-1].Run
+		afterCreated, afterID = last.CreatedAt, last.ID
+	}
+	return out, nil
+}
+
+// readAgentConfigRuns reads each of runs this replica may read once, a run with no runner under led (nil when this
+// replica is not the sweep leader) and any other under ctx, on sweepCloneStatus's terms. It returns when every read
+// has, with the runs whose read finished: a file read, or an answer that the file is missing or that the sandbox
+// cannot be reached. Not those this replica may not read, nor those the budget or the lease cut short.
+func (s *Server) readAgentConfigRuns(ctx, led context.Context, st store.RunAgentConfigStatusStore, mem *cloneSweepState, runs []store.AgentConfigStatusRun) []uuid.UUID {
+	var reads []agentConfigRead
+	for _, r := range runs {
+		if !s.agentConfigReadable(r.Run, led != nil) {
+			continue
+		}
+		rd := agentConfigRead{ctx: ctx, run: r}
+		if r.Run.RunnerID == nil {
+			rd.ctx = led
+		}
+		reads = append(reads, rd)
 	}
 	slices.SortStableFunc(reads, func(a, b agentConfigRead) int {
 		if c := mem.lastChecked(a.run.Run.ID).Compare(mem.lastChecked(b.run.Run.ID)); c != 0 {
@@ -314,8 +358,8 @@ func (s *Server) readAgentConfigRuns(ctx context.Context, st store.RunAgentConfi
 	})
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, cloneProbeWorkers)
-	defer wg.Wait()
-	var tried []uuid.UUID
+	var mu sync.Mutex
+	var finished []uuid.UUID
 	for _, rd := range reads {
 		select {
 		case slots <- struct{}{}:
@@ -327,7 +371,6 @@ func (s *Server) readAgentConfigRuns(ctx context.Context, st store.RunAgentConfi
 			continue
 		}
 		mem.pick(rd.run.Run.ID, s.cfg.Now())
-		tried = append(tried, rd.run.Run.ID)
 		wg.Go(func() {
 			defer func() { <-slots }()
 			defer func() {
@@ -336,10 +379,15 @@ func (s *Server) readAgentConfigRuns(ctx context.Context, st store.RunAgentConfi
 						slog.String("run_id", rd.run.Run.ID.String()), slog.Any("panic", r))
 				}
 			}()
-			s.readAgentConfigRun(rd.ctx, st, mem, rd.run)
+			if s.readAgentConfigRun(rd.ctx, st, mem, rd.run) {
+				mu.Lock()
+				finished = append(finished, rd.run.Run.ID)
+				mu.Unlock()
+			}
 		})
 	}
-	return tried
+	wg.Wait()
+	return finished
 }
 
 // agentConfigReadDue is when a run is next read: at once after no missing or invalid read, then agentConfigReadWait
@@ -358,19 +406,23 @@ func agentConfigReadDue(e cloneSweepRun) time.Time {
 // readAgentConfigRun reads one run's state file and settles its row reported when the file decodes. Short of that it
 // notes what the read found (missing, invalid or unreachable), the reason the run's end settles it with, though an
 // unreachable read never replaces a missing or invalid one (NoteAgentConfigRead); a missing or invalid read also
-// counts toward the run's wait (agentConfigReadDue), and an unreachable one is read again next tick. It never calls TouchRun: a probe must not keep a run alive past an idle wall.
-func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfigStatusStore, mem *cloneSweepState, ar store.AgentConfigStatusRun) {
+// counts toward the run's wait (agentConfigReadDue), and an unreachable one is read again next tick. It never calls
+// TouchRun: a probe must not keep a run alive past an idle wall. It reports whether the read finished: false when ctx
+// (the pass's budget or the leader's lease) ended it, which notes nothing, or when a report's settle failed.
+func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfigStatusStore, mem *cloneSweepState, ar store.AgentConfigStatusRun) bool {
 	run := ar.Run
 	pctx, cancel := context.WithTimeout(ctx, cloneProbeTimeout)
 	raw, probe := s.readAgentConfigState(pctx, run.SandboxRef, agentConfigStateFile(run))
 	cancel()
+	if probe == cloneProbeUnreachable && ctx.Err() != nil {
+		return false
+	}
 	seen := store.AgentConfigReadUnreachable
 	switch probe {
 	case cloneProbeRead:
 		f, err := decodeAgentConfigState(raw, run.ID, ar.Requested)
 		if err == nil {
-			s.settleAgentConfig(ctx, st, mem, run.ID, f.Drives)
-			return
+			return s.settleAgentConfig(ctx, st, mem, run.ID, f.Drives)
 		}
 		seen = store.AgentConfigReadInvalid
 	case cloneProbeMissing:
@@ -382,27 +434,29 @@ func (s *Server) readAgentConfigRun(ctx context.Context, st store.RunAgentConfig
 	if err := st.NoteAgentConfigRead(ctx, run.ID, seen); err != nil {
 		slog.WarnContext(ctx, "wardynd: noting a run's agent config read failed", slog.String("run_id", run.ID.String()), slog.Any("err", err))
 	}
+	return true
 }
 
-// settleAgentConfig writes the run's reported outcome and audits it when this call was the one that wrote it. A store
-// failure is logged; the next tick reads again.
-func (s *Server) settleAgentConfig(ctx context.Context, st store.RunAgentConfigStatusStore, mem *cloneSweepState, runID uuid.UUID, drives []agentconfig.Drive) {
+// settleAgentConfig writes the run's reported outcome and audits it when this call was the one that wrote it, and
+// reports whether the store took the settle. A store failure is logged; the next tick reads again.
+func (s *Server) settleAgentConfig(ctx context.Context, st store.RunAgentConfigStatusStore, mem *cloneSweepState, runID uuid.UUID, drives []agentconfig.Drive) bool {
 	if drives == nil {
 		drives = []agentconfig.Drive{}
 	}
 	raw, err := json.Marshal(drives)
 	if err != nil {
-		return
+		return false
 	}
 	requested, at, ok, err := st.SettleAgentConfigStatus(ctx, runID, store.AgentConfigStateReported, raw)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: storing a run's agent config status failed", slog.String("run_id", runID.String()), slog.Any("err", err))
-		return
+		return false
 	}
 	mem.drop(runID)
 	if ok {
 		s.recordAgentConfigLoad(ctx, st, runID, at, store.AgentConfigStateReported, requested, drives, "")
 	}
+	return true
 }
 
 // recordAgentConfigLoad writes the settled row's run.agent_config.load, at the settle's stored time at, and marks the
@@ -416,17 +470,11 @@ func (s *Server) recordAgentConfigLoad(ctx context.Context, st store.RunAgentCon
 	}
 }
 
-// replayAgentConfigLoads records run.agent_config.load again, on the sweep leader alone, for each settled row that
-// was never marked audited: an audit write that failed, or a process that stopped between the settle and its audit.
-// The event's id is the run's and its time the settle's stored time, and every write is a replay, so a row written
-// twice (the audit landed, its mark did not) is refused the second time and stays one event.
+// replayAgentConfigLoads records run.agent_config.load again, called on the sweep leader alone, for each settled row
+// that was never marked audited: an audit write that failed, or a process that stopped between the settle and its
+// audit. The event's id is the run's and its time the settle's stored time, and every write is a replay, so a row
+// written twice (the audit landed, its mark did not) is refused the second time and stays one event.
 func (s *Server) replayAgentConfigLoads(ctx context.Context, st store.RunAgentConfigStatusStore) error {
-	ctx, end, leader := s.beginLeaderSweep(ctx)
-	if !leader {
-		sweephealth.NotOwner(ctx)
-		return nil
-	}
-	defer end()
 	rows, err := st.ListUnauditedAgentConfigStatus(ctx, agentConfigReplayAfter, agentConfigReplays)
 	if err != nil {
 		return err
@@ -511,7 +559,8 @@ func (s *Server) runAgentConfigLoad(ctx context.Context, runID uuid.UUID) []clie
 		switch row.State {
 		case store.AgentConfigStateNotReported:
 			e.State, e.Reason = store.AgentConfigStateNotReported, cmp.Or(row.LastRead, agentConfigNotRead)
-		case store.AgentConfigStateReported: // the decoder settles only a report with every asked-for drive
+		case store.AgentConfigStateReported:
+			e.State = store.AgentConfigStateNotReported // a drive the stored report lacks is not_reported, never pending
 			if i := slices.IndexFunc(drives, func(d agentconfig.Drive) bool { return d.Path == path }); i >= 0 {
 				d := drives[i]
 				e = client.RunAgentConfigLoad{Path: path, State: d.Outcome, Reason: d.Reason, Installed: d.Installed, Kept: d.Kept, Skipped: d.Skipped, Failed: d.Failed}
