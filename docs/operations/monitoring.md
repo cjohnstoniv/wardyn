@@ -122,8 +122,8 @@ processors:
 - Wardyn makes each traced run's trace id; `GET /runs/{id}` returns it as `trace_id`. When the run's `correlation_id`
   is a W3C `traceparent`, the run's root span links to that span; the run does not join that trace.
 - The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
-- The root span starts at dispatch, once the run's masking is complete, not at create. A run that fails before then
-  has no root span; its other spans still name it as their parent.
+- The root span starts at dispatch, once the run's masking is complete, not at create. A run that ends before then
+  gets its root span when it ends, with no caller link.
 - The rows written at create (`run.create`, `run.ceiling.reassert`, `run.upstream_proxy.resolve`) carry no
   `correlation_id`: they are labelled `mask_scope: globals_only` ([`correlation_id`](../sdk.md#scheduled-runs)).
 - Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with

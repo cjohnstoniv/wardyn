@@ -677,6 +677,7 @@ func (s *Server) exitQueued(ctx context.Context, runID uuid.UUID, to types.RunSt
 	if applied {
 		s.metrics.runTerminal(to)
 		s.runEvents.moved(runID, types.RunQueued, to)
+		s.runTraceRootUndispatched(runID, types.RunQueued, to)
 		s.finishQueuedKeptDrive(ctx, runID)
 	}
 	return applied, nil
@@ -704,6 +705,7 @@ func (s *Server) auditPoolRemovalCancels(ctx context.Context, cancelled []store.
 		s.metrics.runTerminal(types.RunKilled)
 		s.metrics.queueWait(queueOutcomeCancelled, max(0, c.EndedAt.Sub(c.QueuedAt)))
 		s.runEvents.moved(id, types.RunQueued, types.RunKilled)
+		s.runTraceRootUndispatched(id, types.RunQueued, types.RunKilled)
 		s.recordAudit(ctx, s.auditEvent(&id, types.ActorSystem, "wardynd", "run.kill", id.String(), "success",
 			mustJSON(map[string]any{"queued": true, "reason": string(types.RunEndRunnerPoolRemoved)})))
 		s.finishQueuedKeptDrive(ctx, id)

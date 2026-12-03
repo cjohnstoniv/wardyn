@@ -583,6 +583,73 @@ func TestDispatch_TraceStartAfterTheManifest_PG(t *testing.T) {
 	}
 }
 
+// A traced run that ends before its masking is complete still gets one root, without the caller's link: a queued
+// run cancelled before it starts, and a run whose dispatch is refused before its masking manifest begins.
+func TestTraceRoot_RunEndedBeforeMasking_PG(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	queue := newQueueEnv(t)
+	queue.srv.cfg.TraceSpans = true
+	if _, err := queue.pg.PutSiteConfig(context.Background(), types.SiteConfig{
+		Runners: &types.RunnerSettings{Enabled: true}, FeatureSwitches: traceSite(true).FeatureSwitches}); err != nil {
+		t.Fatal(err)
+	}
+	pool := queue.cappedPool("Night", 5)
+	w := queue.admin(http.MethodPost, "/api/v1/runs", endBody("background", `"runner_pool_id":"`+pool.ID.String()+`"`+scheduleAt(time.Hour)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("queued create = %d %s", w.Code, w.Body)
+	}
+	id := runIDOf(t, w)
+	if w := queue.admin(http.MethodPost, "/api/v1/runs/"+id.String()+"/kill", ""); w.Code != http.StatusAccepted {
+		t.Fatalf("kill of the queued run = %d %s", w.Code, w.Body)
+	}
+	if _, starts, _, data := traceRows(queue.govEnv, id); starts != 1 || data != "{}" {
+		t.Errorf("the cancelled queued run has %d run.trace.start rows (%s), want one with {}; events: %s",
+			starts, data, auditDump(queue.h.audit.snapshot(), id))
+	}
+
+	const tp = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	l, srv, probe, audit, run := maskedDispatch(t, "") // no owner: the masking manifest cannot begin
+	ctx := context.Background()
+	run.TraceID = tracectx.NewTraceID()
+	if _, err := l.pool.Exec(ctx, `UPDATE agent_runs SET correlation_id = $1, trace_id = $2 WHERE id = $3`, tp, run.TraceID, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	sink := &eventSink{}
+	fan := sinks.NewFanout(sink)
+	fan.EnrichRuns(func(ctx context.Context, id uuid.UUID) (string, bool, error) {
+		return store.RunCorrelationID(ctx, l.pool, id)
+	}, nil, srv.cfg.MaskManifests.Held)
+	srv.cfg.Audit = sinkTee{recRecorder: audit, fan: fan}
+	dispatchOf(srv, run, types.RunPolicySpec{})
+	if probe.sawCreate {
+		t.Fatal("a sandbox was created for a run whose masking manifest could not begin")
+	}
+	stored := 0
+	for _, ev := range audit.snapshot() {
+		if ev.RunID != nil && *ev.RunID == run.ID && ev.Action == "run.trace.start" {
+			stored++
+		}
+	}
+	if stored != 1 {
+		t.Errorf("the refused run has %d stored run.trace.start rows, want one; events: %s", stored, auditDump(audit.snapshot(), run.ID))
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	sent := 0
+	for _, ev := range sink.evs {
+		if ev.Action != "run.trace.start" {
+			continue
+		}
+		sent++
+		if strings.Contains(string(ev.Data), "correlation_id") {
+			t.Errorf("the refused run's root carries %s, want no caller link before its masking is complete", ev.Data)
+		}
+	}
+	if sent != 1 {
+		t.Errorf("the sinks got %d run.trace.start rows for the refused run, want one", sent)
+	}
+}
+
 // Two runs created with the same traceparent correlation id get two different trace ids, and neither is the caller's.
 func TestCreateRun_TwoRunsOneCallerTrace_PG(t *testing.T) {
 	e := traceEnv(t, true)

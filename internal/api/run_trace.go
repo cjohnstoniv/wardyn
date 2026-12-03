@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -50,7 +52,65 @@ func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun) {
 	if run.TraceID == "" {
 		return
 	}
+	if m := traceRootOf(ctx); m != nil {
+		m.written.Store(true)
+	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.start", run.ID.String(), "success", json.RawMessage("{}")))
+}
+
+// Every traced run gets exactly one root, so no span of its trace names a parent the collector never gets. A run
+// that ends before its masking is complete gets the root where it ends, before the sinks hold its masking, so that
+// root carries no caller link. The two owners never overlap: a run that left QUEUED or PENDING for an end was never
+// claimed for dispatch (runTraceRootUndispatched), and a run dispatch claimed is dispatch's (endDispatchTraceRoot).
+
+// traceRootMark is a dispatch's record of its run's root: claimed once claimDispatch has won the run, written once
+// runTraceStart has written the root.
+type traceRootMark struct{ claimed, written atomic.Bool }
+
+type traceRootKey struct{}
+
+// withTraceRoot is ctx carrying a new mark for one dispatch, and the mark.
+func withTraceRoot(ctx context.Context) (context.Context, *traceRootMark) {
+	m := &traceRootMark{}
+	return context.WithValue(ctx, traceRootKey{}, m), m
+}
+
+func traceRootOf(ctx context.Context) *traceRootMark {
+	m, _ := ctx.Value(traceRootKey{}).(*traceRootMark)
+	return m
+}
+
+// endDispatchTraceRoot is dispatchRun's last step: a run the dispatch claimed whose root runTraceStart never wrote,
+// because the dispatch failed or was killed before the run's masking was complete, gets it here.
+func (s *Server) endDispatchTraceRoot(ctx context.Context, run types.AgentRun, m *traceRootMark) {
+	if m.claimed.Load() && !m.written.Load() {
+		s.runTraceStart(ctx, run)
+	}
+}
+
+// runTraceRootTimeout bounds the read and the write of an undispatched run's root.
+const runTraceRootTimeout = 10 * time.Second
+
+// runTraceRootUndispatched writes the root of a traced run that ended from QUEUED or PENDING: no dispatch claimed it,
+// so nothing else ever will. Every writer of such an end calls it once its own transition won. With tracing off on
+// this server it reads nothing.
+func (s *Server) runTraceRootUndispatched(runID uuid.UUID, from, to types.RunState) {
+	if !s.cfg.TraceSpans || s.cfg.Store == nil || !to.IsTerminal() || from != types.RunQueued && from != types.RunPending {
+		return
+	}
+	base := s.cfg.BaseCtx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(base, runTraceRootTimeout)
+	defer cancel()
+	run, err := s.cfg.Store.GetRun(ctx, runID)
+	if err != nil {
+		slog.WarnContext(ctx, "api: a run that ended before dispatch could not be read, so its trace has no root",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+		return
+	}
+	s.runTraceStart(ctx, run)
 }
 
 // auditRunCreated writes the rows that follow a run's run.create row: its components.

@@ -260,6 +260,7 @@ func (s *Server) runStateMoved(runID uuid.UUID, from, to types.RunState, applied
 	}
 	if applied {
 		s.runEvents.moved(runID, from, to)
+		s.runTraceRootUndispatched(runID, from, to)
 		// A run that held a slot in its pool has freed it: a waiting run may start.
 		if to.IsTerminal() && !from.IsTerminal() && from != types.RunQueued {
 			s.kickQueue()
