@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -33,6 +34,9 @@ type upgradeEstate struct {
 	// ClaimedRunners counts claimed self-hosted runners of either owner kind, a person's or the
 	// organisation's: both take local placement, which is what the 0.11.0 runner placeholders reach.
 	ClaimedRunners int
+	// ClaimedRC11Runners counts claimed runners whose last reported version is an 0.11.0-rc.11 release: their
+	// caps name trace with no proven proxy image, so they no longer carry it. A runner never seen has no version.
+	ClaimedRC11Runners int
 	// OrgRecording is the organisation's runner-pool default recording setting; "" is preferred.
 	OrgRecording types.RecordingRequirement
 	// RecordingStoreOn: the server keeps recordings (WARDYN_RECORDING_STORE is not off).
@@ -305,8 +309,10 @@ var defaultChanges = []defaultChange{
 		Changed: "A runner carries trace only when its caps also name the proxy image it proved trace on, and an 0.11.0-rc.11 runner names none. " +
 			"With features.run_tracing on, a traced run placed on it starts without call tracing, with a run.trace.drop row whose cause is runner_version; " +
 			"a revive or move of a traced run onto it is refused, and the POST /runs warning is conditional on the runner the run starts on.",
-		Old:     "Upgrade the runner to 0.11.0-rc.12 to trace runs on it again.",
-		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
+		Old: "None: such a run used to carry its trace. Upgrade the runner to 0.11.0-rc.12 to trace runs on it again.",
+		Applies: func(e upgradeEstate) bool {
+			return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRC11Runners > 0
+		},
 	},
 }
 
@@ -489,6 +495,9 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 				continue
 			}
 			e.ClaimedRunners++
+			if runner.ReleaseAtLeast(r.Version, "0.11.0-rc.11") && !runner.ReleaseAtLeast(r.Version, "0.11.0-rc.12") {
+				e.ClaimedRC11Runners++
+			}
 			if r.OwnerKind != types.RunnerOwnerOrg {
 				e.ClaimedPersonal++
 			}

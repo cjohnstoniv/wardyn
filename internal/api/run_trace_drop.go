@@ -81,7 +81,8 @@ func (s *Server) dropStoredRunTrace(ctx context.Context, run types.AgentRun) err
 
 // dropRunTraceEnv takes out of env what applyRunTraceEnv put there for run: its run span's TRACEPARENT, the OTLP trace
 // exporter variables when they point at the run's proxy, and the wardyn.run_id member of OTEL_RESOURCE_ATTRIBUTES (the
-// variable goes when nothing else is left in it). A component's own exporter values stay.
+// variable goes when nothing else is left in it). With export off, a component's own exporter values stay; with export
+// on, applyRunTraceEnv replaced them with the proxy's, so they go too.
 func dropRunTraceEnv(run types.AgentRun, env map[string]string) {
 	if env["TRACEPARENT"] == tracectx.Traceparent(run.TraceID, tracectx.RunSpanID(run.TraceID, run.ID)) {
 		delete(env, "TRACEPARENT")

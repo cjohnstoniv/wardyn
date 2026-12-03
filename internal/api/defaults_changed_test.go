@@ -118,8 +118,8 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			off: upgradeEstate{Site: traceSite(true)},
 		},
 		"run_trace_proxy_image": {
-			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
-			off: upgradeEstate{Site: traceSite(true)},
+			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1, ClaimedRC11Runners: 1},
+			off: upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
 		},
 	}
 	for _, d := range defaultChanges {
