@@ -238,8 +238,8 @@ type entry struct {
 	name   string
 	staged string
 	names  []string
-	// unnamed is set when the entry has front matter whose name cannot be read: it is not installed.
-	unnamed bool
+	// unreadable says why the entry cannot be taken (its front-matter name cannot be read); it is not installed.
+	unreadable string
 }
 
 // walk counts one drive's read against the bounds.
@@ -286,7 +286,11 @@ func (w *walk) collect(root, stage int) ([]entry, error) {
 			}
 			e := entry{p: p, name: n, staged: fmt.Sprint(len(out))}
 			if err = w.copy(dir, n, p.from+"/"+n, stage, e.staged, 0); err == nil {
-				if e.names, e.unnamed, err = nm.of(stage, e.staged, n, p.shape); err == nil {
+				var bad bool
+				if e.names, bad, err = nm.of(stage, e.staged, n, p.shape); err == nil {
+					if bad {
+						e.unreadable = "its name cannot be read"
+					}
 					out = append(out, e)
 				}
 			}

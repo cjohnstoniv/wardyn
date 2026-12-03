@@ -227,8 +227,8 @@ func TestLayerPrecedence(t *testing.T) {
 	if len(st.Drives) != 2 {
 		t.Fatalf("drives = %+v", st.Drives)
 	}
-	if got := st.Drives[0]; got.Installed != 2 || got.Skipped != 14 || got.Outcome != OutcomeLoaded {
-		t.Errorf("first drive = %+v, want 2 installed (new, ok) and 14 skipped\n%s", got, out)
+	if got := st.Drives[0]; got.Installed != 2 || got.Skipped != 12 || got.Failed != 2 || got.Outcome != OutcomePartial {
+		t.Errorf("first drive = %+v, want partial: 2 installed (new, ok), 12 skipped and 2 unreadable\n%s", got, out)
 	}
 	if got := st.Drives[1]; got.Installed != 1 || got.Skipped != 1 {
 		t.Errorf("second drive = %+v, want two installed and ok skipped (in place from the first)\n%s", got, out)
@@ -823,9 +823,10 @@ var nameProbes = []struct {
 	{"a second document", "---\ndescription: d\n...\nname: deploy\n---\nbody\n", "deploy", false},
 }
 
-// A staged entry whose block cannot be read for its name is skipped, not installed by its file or folder name;
-// one that reads is installed under its own name.
-func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
+// A staged entry whose block cannot be read for its name is not installed by its file or folder name, and is
+// counted as not installed: a drive of only that entry is refused as unreadable. One that reads is installed
+// under its own name.
+func TestLayerDriveRefusesAnUnreadableName(t *testing.T) {
 	shapes := map[string]string{"an agent": ".claude/agents/probe.md", "an agent in a folder": ".claude/agents/grp/probe.md", "a skill": ".claude/skills/probe/SKILL.md"}
 	for _, p := range nameProbes {
 		for shape, rel := range shapes {
@@ -835,11 +836,11 @@ func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
 				put(t, d+"/"+rel, p.body)
 				st, out := run(t, Options{Home: h, Drives: d})
 				got := onlyDrive(t, st)
-				want, said := Drive{Installed: 1}, false
+				want, said := Drive{Outcome: OutcomeLoaded, Installed: 1}, false
 				if !p.readable {
-					want, said = Drive{Skipped: 1}, true
+					want, said = Drive{Outcome: OutcomeRefused, Reason: ReasonUnreadable, Failed: 1}, true
 				}
-				if got.Outcome != OutcomeLoaded || got.Installed != want.Installed || got.Skipped != want.Skipped || got.Failed != 0 {
+				if got.Outcome != want.Outcome || got.Reason != want.Reason || got.Installed != want.Installed || got.Skipped != 0 || got.Failed != want.Failed {
 					t.Fatalf("drive = %+v, want %+v\n%s", got, want, out)
 				}
 				if strings.Contains(out, "its name cannot be read") != said {
@@ -853,16 +854,16 @@ func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
 		body string
 		want Drive
 	}{
-		"a block unclosed past the bound":  {long, Drive{Skipped: 1}},
-		"a file unclosed inside the bound": {"---\nname: deploy\n# never closed\n", Drive{Skipped: 1}},
-		"a blank line after the open":      {"---\n\nname: deploy\n---\n", Drive{Skipped: 1}},
-		"an open followed by text":         {"---x\nname: deploy\n---\n", Drive{Skipped: 1}},
+		"a block unclosed past the bound":  {long, Drive{Failed: 1}},
+		"a file unclosed inside the bound": {"---\nname: deploy\n# never closed\n", Drive{Failed: 1}},
+		"a blank line after the open":      {"---\n\nname: deploy\n---\n", Drive{Failed: 1}},
+		"an open followed by text":         {"---x\nname: deploy\n---\n", Drive{Failed: 1}},
 		"an empty block":                   {"---\n---\n", Drive{Installed: 1}},
 		"a block of only a comment":        {"---\n# c\n---\n", Drive{Installed: 1}},
-		"a block that is a scalar":         {"---\ndeploy\n---\n", Drive{Skipped: 1}},
-		"an alias as a key":                {"---\nx: &k name\n*k : deploy\n---\n", Drive{Skipped: 1}},
-		"a merge key":                      {"---\nx: &a {name: deploy}\n<<: *a\n---\n", Drive{Skipped: 1}},
-		"more keys than the bound":         {"---\n" + strings.Repeat("k: 1\n", maxKeys+1) + "---\n", Drive{Skipped: 1}},
+		"a block that is a scalar":         {"---\ndeploy\n---\n", Drive{Failed: 1}},
+		"an alias as a key":                {"---\nx: &k name\n*k : deploy\n---\n", Drive{Failed: 1}},
+		"a merge key":                      {"---\nx: &a {name: deploy}\n<<: *a\n---\n", Drive{Failed: 1}},
+		"more keys than the bound":         {"---\n" + strings.Repeat("k: 1\n", maxKeys+1) + "---\n", Drive{Failed: 1}},
 		"keys at the bound":                {"---\n" + manyKeys(maxKeys) + "---\n", Drive{Installed: 1}},
 		"a rule that is not front matter":  {"text\n---\nname: [x\n---\n", Drive{Installed: 1}},
 		"front matter with no name":        {"---\ndescription: d\n---\n", Drive{Installed: 1}},
@@ -873,10 +874,24 @@ func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
 			d := filepath.Join(h, "drive")
 			put(t, d+"/.claude/agents/probe.md", c.body)
 			st, out := run(t, Options{Home: h, Drives: d})
-			if got := onlyDrive(t, st); got.Installed != c.want.Installed || got.Skipped != c.want.Skipped || got.Failed != 0 {
+			if got := onlyDrive(t, st); got.Installed != c.want.Installed || got.Skipped != 0 || got.Failed != c.want.Failed {
 				t.Errorf("drive = %+v, want %+v\n%s", got, c.want, out)
 			}
 		})
+	}
+}
+
+// A drive whose entries are an unreadable one and one already in place is partial, not loaded: the unreadable
+// entry is counted as not installed, never as already there.
+func TestLayerUnreadableBesideExistingIsPartial(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, h+"/.claude/agents/held.md", "---\nname: held\n---\n")
+	put(t, d+"/.claude/agents/held.md", "---\nname: held\n---\n")
+	put(t, d+"/.claude/agents/probe.md", "---\nname: [x\n---\n")
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Outcome != OutcomePartial || got.Reason != "" || got.Skipped != 1 || got.Failed != 1 || got.Installed+got.Kept != 0 {
+		t.Errorf("drive = %+v, want partial with one skipped and one not installed\n%s", got, out)
 	}
 }
 

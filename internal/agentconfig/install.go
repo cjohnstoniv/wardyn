@@ -177,7 +177,8 @@ func (h *home) refuse(r *Drive, err error) {
 }
 
 // install renames each staged entry into place, in order, never replacing anything. An entry the repository or
-// what is in place already names is skipped; one that cannot be installed is reported and the rest go on.
+// what is in place already names is skipped; one that cannot be read or installed is reported, counted as not
+// installed, and the rest go on. A drive none of whose entries can be read is refused as unreadable.
 func (h *home) install(r *Drive, stage int, es []entry) {
 	repo, repoErr := h.repoNames()
 	have := map[space]map[string]bool{}
@@ -188,11 +189,13 @@ func (h *home) install(r *Drive, stage int, es []entry) {
 		}
 	}()
 	var took []string
+	unread := 0
 	for _, e := range es {
 		what := fmt.Sprintf("%q from %q", e.p.from+"/"+e.name, r.Path)
-		if e.unnamed {
-			r.Skipped++
-			say(h.o.Out, "%s not taken: its name cannot be read", what)
+		if e.unreadable != "" {
+			r.Failed++
+			unread++
+			say(h.o.Out, "%s not taken: %s", what, e.unreadable)
 			continue
 		}
 		root, ok := h.roots[e.p.root]
@@ -248,9 +251,13 @@ func (h *home) install(r *Drive, stage int, es []entry) {
 			names[n] = true
 		}
 	}
-	r.Outcome = OutcomeLoaded
-	if r.Failed > 0 {
+	switch {
+	case unread == len(es):
+		r.Outcome, r.Reason = OutcomeRefused, ReasonUnreadable
+	case r.Failed > 0:
 		r.Outcome = OutcomePartial
+	default:
+		r.Outcome = OutcomeLoaded
 	}
 	if len(took) > 0 {
 		say(h.o.Out, "from %q: took %s", r.Path, strings.Join(took, " "))
