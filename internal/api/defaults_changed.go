@@ -300,6 +300,14 @@ var defaultChanges = []defaultChange{
 			"ghcr.io/cjohnstoniv/wardyn-proxy by tag, or a mirror's copy by the release digest once the runner runs 0.11.0-rc.12 or later.",
 		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
 	},
+	{
+		Release: "0.11.0-rc.12", Name: "run_trace_proxy_image",
+		Changed: "A runner carries trace only when its caps also name the proxy image it proved trace on, and an 0.11.0-rc.11 runner names none. " +
+			"With features.run_tracing on, a traced run placed on it starts without call tracing, with a run.trace.drop row whose cause is runner_version; " +
+			"a revive or move of a traced run onto it is refused, and the POST /runs warning is conditional on the runner the run starts on.",
+		Old:     "Upgrade the runner to 0.11.0-rc.12 to trace runs on it again.",
+		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
