@@ -207,7 +207,7 @@ pass "C8c the migrator rationale names every ownership-requiring migration on th
 # release needs every grant since, whichever release candidates came between.
 # When a final release is cut, set it to the first migration after that release
 # (RELEASING.md, step 1); the next release's tables then go in a new bullet.
-UNRELEASED_FROM=0457 # v0.11.0-rc.10, the last release, ships migrations up to 0456
+UNRELEASED_FROM=0464 # v0.11.0-rc.11, the last release, ships migrations up to 0463
 split_note="$(awk '
   /^## \[/ { if (found) exit }
   /^- Split-role installs/ { found = 1; on = 1; print; next }
