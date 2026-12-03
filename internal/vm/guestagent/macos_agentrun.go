@@ -303,7 +303,11 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 	_ = a.git("", "config", "--global", "--add", "safe.directory", "*")
 	a.gitBrokerRoutes()
 	a.clones(workdir)
-	return a.resolveWorkdir(workdir)
+	start, err := a.resolveWorkdir(workdir)
+	if err == nil {
+		a.layerAgentConfig(home, start)
+	}
+	return start, err
 }
 
 func cmpOr(a, b string) string {
