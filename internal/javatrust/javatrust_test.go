@@ -235,6 +235,79 @@ func TestMerge(t *testing.T) {
 	}
 }
 
+func TestProxyOptions(t *testing.T) {
+	const want = "-Dhttp.proxyHost=wardyn-proxy -Dhttp.proxyPort=3128 -Dhttps.proxyHost=wardyn-proxy -Dhttps.proxyPort=3128 " +
+		"-Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy"
+	for _, c := range []struct{ url, want string }{
+		{"http://wardyn-proxy:3128", want},
+		{"http://wardyn-proxy:3128//", want},
+		{"wardyn-proxy", want},
+		{"https://proxy.example", strings.ReplaceAll(want, "wardyn-proxy -D", "proxy.example -D")},
+		{"http://10.0.0.7:8080", "-Dhttp.proxyHost=10.0.0.7 -Dhttp.proxyPort=8080 -Dhttps.proxyHost=10.0.0.7 -Dhttps.proxyPort=8080 " +
+			"-Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy"},
+		{"", ""},
+		{"http://wardyn-proxy:", ""},
+		{"http://:3128", ""},
+		{"http://u:p@wardyn-proxy:3128", ""},
+		{"http://wardyn-proxy:3128/x", ""},
+		{"http://[::1]:3128", ""},
+		{"http://wardyn proxy:3128", ""},
+	} {
+		if got := ProxyOptions(c.url); got != c.want {
+			t.Errorf("ProxyOptions(%q) = %q, want %q", c.url, got, c.want)
+		}
+	}
+}
+
+// Merge and ShExport put the run's proxy beside the trust store, the same way, and leave it out when the user's
+// options already name a proxy property.
+func TestProxyBesideTheTrustStore(t *testing.T) {
+	const proxy = "http://wardyn-proxy:3128"
+	opts := ProxyOptions(proxy)
+	for _, c := range []struct {
+		name  string
+		env   map[string]string
+		proxy bool
+	}{
+		{"no options", map[string]string{}, true},
+		{"the user's options", map[string]string{"JAVA_TOOL_OPTIONS": `-Dx="a b"`}, true},
+		{"no proxy url", map[string]string{"WARDYN_PROXY_URL": ""}, false},
+		{"an unusable proxy url", map[string]string{"WARDYN_PROXY_URL": "http://u:p@h:1"}, false},
+		{"the user's proxy host", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=corp"}, false},
+		{"the user's proxy port", map[string]string{"JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=1"}, false},
+		{"the user's direct hosts", map[string]string{"_JAVA_OPTIONS": "-Dhttp.nonProxyHosts=x"}, false},
+	} {
+		env := map[string]string{"WARDYN_PROXY_URL": proxy}
+		for k, v := range c.env {
+			env[k] = v
+		}
+		const p = "/tmp/wardyn-java/truststore.p12"
+		want := strings.TrimPrefix(env["JAVA_TOOL_OPTIONS"]+" "+Option(p), " ")
+		if c.proxy {
+			want += " " + opts
+		}
+		if got, ok := Merge(env, nil, p); !ok || got != want {
+			t.Errorf("Merge, %s: got %q ok=%v, want %q", c.name, got, ok, want)
+		}
+		for _, sh := range shells {
+			var j string
+			out, errOut, _ := exportRun(t, sh, "ok r1.c QUJD", func(e map[string]string, jj string) {
+				j = jj
+				for k, v := range env {
+					e[k] = v
+				}
+			})
+			if want := strings.ReplaceAll(want, p, filepath.Join(j, StoreName)); out != want || errOut != "" {
+				t.Errorf("ShExport in %s, %s: out %q err %q, want %q", sh, c.name, out, errOut, want)
+			}
+		}
+	}
+	// A secret-sourced option still leaves everything alone.
+	if got, ok := Merge(map[string]string{"WARDYN_PROXY_URL": proxy}, map[string]string{"JAVA_TOOL_OPTIONS": "x"}, "/s"); ok || got != "" {
+		t.Errorf("a secret option: got %q ok=%v", got, ok)
+	}
+}
+
 func TestFingerprints(t *testing.T) {
 	certs := testCerts(t, 2)
 	fps := strings.Split(Fingerprints(certs), " ")
