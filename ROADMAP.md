@@ -50,7 +50,7 @@
 | **v0.11.0-rc.9** | rc.9: extra containers held until the proxy confirms the run's policy, runner labels, runner drains and drives kept on organisation Kubernetes runners. | **Shipped (pre-alpha)** — `v0.11.0-rc.9`, 2026-11-30 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.10** | rc.10: security defaults turned on for 0.11.0, and a hosted qualification job for the agent-sandbox runtime. | **Shipped (pre-alpha)** — `v0.11.0-rc.10`, 2026-12-01 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.11** | rc.11: deployment ids and extra host names for model gateways, a Java trust store with the run's CA, OTLP service names and resource attributes, run traces and usage, and Kata qualified at CC3. | **Shipped (pre-alpha)** — `v0.11.0-rc.11`, 2026-12-02 (see [CHANGELOG.md](CHANGELOG.md)) |
-| **v0.11.0-rc.12** | rc.12: agent config from attached drives, the Azure CLI signed in for Azure DevOps runs, call tracing tied to a proven proxy image (a mirror named by release digest), forked JVMs using the run's proxy, and recorded command output kept on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.12`, 2026-12-03 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0-rc.12** | rc.12: agent config from attached drives, a signed-in Azure CLI for Azure DevOps runs, tracing tied to a proven proxy image, proxied forked JVMs, and kept command output on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.12`, 2026-12-03 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
