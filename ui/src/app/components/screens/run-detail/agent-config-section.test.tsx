@@ -7,7 +7,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { AGENT_CONFIG, AGENT_CONFIG_REFUSED_REASON } from "../../wardyn/copy/agent-config";
-import type { RunAgentConfigLoad, RunDetail } from "../../../lib/types/runs";
+import type { RunDetail } from "../../../lib/types/runs";
+import type { RunAgentConfigLoad } from "../../../lib/types/run-agent-config-load";
 import { HttpError } from "../../../lib/api/core";
 import { agentConfigWords, AgentConfigSection } from "./agent-config-section";
 import { RUN_WIDGETS, type WidgetContext } from "./widget-registry";

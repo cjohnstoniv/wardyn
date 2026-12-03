@@ -594,7 +594,7 @@ describe("source parity — Go DTOs vs their TS mirrors (T-69)", () => {
     // #1991: the create door now says whether a run may keep its work folder, and what binds a new drive's size.
     ["me_drives.go", "MemberDriveCreate", "api/me-drives.ts", "MemberDriveCreate"],
     // GET /runs/{id}'s agent_config_load entries.
-    ["run_agent_config_load.go", "RunAgentConfigLoad", "types/runs.ts", "RunAgentConfigLoad"],
+    ["run_agent_config_load.go", "RunAgentConfigLoad", "types/run-agent-config-load.ts", "RunAgentConfigLoad"],
   ])("pkg/client/%s %s: full parity with the TS %s mirror", (goFile, goName, tsFile, tsName) => {
     const goTags = goJSONTags(readFileSync(join(root, "pkg/client", goFile), "utf8"), goName);
     expect(goTags.length).toBeGreaterThanOrEqual(2);

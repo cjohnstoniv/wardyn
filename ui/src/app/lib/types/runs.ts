@@ -12,6 +12,7 @@ import type { PolicyRef } from "../api/health";
 import type { RunPolicyWallPreset } from "./run-policy-wall-preset";
 import type { RunPolicyReadback } from "./policy-readback";
 import type { PolicyContact } from "./site";
+import type { RunAgentConfigLoad } from "./run-agent-config-load";
 import type { RunWallPreset } from "./wall-presets";
 import type { Experience, RunOverrides } from "./new-run-contract";
 import type { HarnessInnerWalls, RecordingLevel, RunPolicySpec } from "./policy";
@@ -640,22 +641,6 @@ export interface RunDetail extends AgentRun {
   // Each drive the run asked agent config of, in its drive order, and what the sandbox reported (GET /runs/{id} only);
   // absent for a run that asked for none. See RunAgentConfigLoad.
   agent_config_load?: RunAgentConfigLoad[];
-}
-
-// One entry of GET /runs/{id}'s agent_config_load (pkg/client.RunAgentConfigLoad). path is the drive's path in the
-// sandbox, the same as its RunAttachment's target. The counts are the sandbox's own report, never proof of an install.
-export interface RunAgentConfigLoad {
-  path: string;
-  // pending until the report is read; then the installer's outcome; not_reported when the run ended with no report or
-  // the report left this drive out.
-  state: "pending" | "loaded" | "partial" | "refused" | "none" | "not_reported";
-  // On refused: path, link, limit, deadline, changed, unreadable or stage. On not_reported: missing, invalid,
-  // unreachable or not_read.
-  reason?: string;
-  installed: number;
-  kept: number;
-  skipped: number;
-  failed: number;
 }
 
 // GET /runs/{id}'s macos (runMacOSView, internal/api/run_macos_view.go): whether the Mac's Screen Sharing

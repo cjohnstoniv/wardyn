@@ -10,7 +10,7 @@
 
 import { Layers } from "lucide-react";
 import { AGENT_CONFIG, AGENT_CONFIG_REFUSED_REASON } from "../../wardyn/copy/agent-config";
-import type { RunAgentConfigLoad } from "../../../lib/types/runs";
+import type { RunAgentConfigLoad } from "../../../lib/types/run-agent-config-load";
 
 type Tone = "neutral" | "success" | "warning" | "danger";
 

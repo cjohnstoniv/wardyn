@@ -16,7 +16,7 @@ import { AlertTriangle, FileDiff } from "lucide-react";
 import { runs as runsApi } from "../../../../lib/api/runs";
 import { HttpError } from "../../../../lib/api/core";
 import type { RunFileStat, RunFilesResult } from "../../../../lib/types";
-import type { RunAgentConfigLoad } from "../../../../lib/types/runs";
+import type { RunAgentConfigLoad } from "../../../../lib/types/run-agent-config-load";
 import { AgentConfigSection } from "../agent-config-section";
 import { usePoll } from "../../../../lib/use-poll";
 import { RUN_COCKPIT } from "../../../wardyn/copy";
