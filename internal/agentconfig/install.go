@@ -492,7 +492,7 @@ func (nm namer) nested(at int, rel string, depth int) (out []string, bad bool, e
 // following no link, never blocking, and read at most frontMatterMax bytes (inPlaceFrontMax when not strict);
 // a missing file, anything but a plain file, or a file that does not start with --- (after one BOM), is no name.
 // Any other failure to open or read it is unreadable, never no name, as is (not strict) a block that runs past
-// the bound with no name found in it.
+// the bound, whatever names were found before it: the rest of the block may hold another.
 //
 // The block is found two ways (see fences): by whole --- lines, and the way Claude Code finds it, which takes
 // any whitespace after the opening --- and closes at the first --- anywhere. Strict, for a staged entry: the file
@@ -557,7 +557,7 @@ func frontNames(at int, rel string, strict bool) (names []string, unreadable boo
 		}
 		names = append(names, got...)
 	}
-	return names, cut && len(names) == 0
+	return names, cut
 }
 
 // notFile reports whether an open's err means there is no plain file to read: nothing there, a link, or a
@@ -737,7 +737,8 @@ func randHex() string {
 
 // sweep removes what an earlier start left in ~/.wardyn and is older than staleStage: a stage, or a state file
 // it was writing. Only those names, as newStage and writeState make them, and of that kind are removed; anything
-// else is left. It counts against the run's bounds and deadline, and stops at the first it cannot remove whole.
+// else is left. It counts against the run's bounds and deadline; one it cannot remove whole is left, and the
+// sweep goes on to the next while the bounds allow.
 func (h *home) sweep() {
 	w := &walk{until: h.until}
 	names, err := w.list(h.wardyn, ".wardyn")
@@ -751,9 +752,10 @@ func (h *home) sweep() {
 			uint32(st.Mode)&unix.S_IFMT != kind || now().Sub(time.Unix(st.Mtim.Unix())) <= staleStage {
 			continue
 		}
-		if err := w.count(); err != nil || h.removeAllAt(h.wardyn, n, w, 0) != nil {
+		if err := w.count(); err != nil {
 			return
 		}
+		_ = h.removeAllAt(h.wardyn, n, w, 0)
 	}
 }
 
