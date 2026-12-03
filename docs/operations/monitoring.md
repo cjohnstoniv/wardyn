@@ -235,6 +235,7 @@ Each run records the CPU time and the peak memory its sandbox used, on the run (
 - **Gaps:**
   - Readings are taken every 30 seconds, or slower when a tick runs long (`wardyn_run_usage_tick_seconds`), and once at teardown when the sandbox is stopped normally.
   - A spike between readings is missed, so read the peak as a floor.
+  - A run that ended before its first complete reading has no peak: it reads `usage.memory_unmeasured`, and the memory histogram leaves it out.
   - CPU between the last reading and the end is missed when no teardown reading was taken: a lost lock, a failed read, or a stop outside the normal end.
   - A run with more than 64 container or pod instances counts the first 64 and reads `usage.partial`.
 - **Kata (CC3) on Docker:** the figures are what the runtime reports to the engine; whether they include the VM monitor is not verified.

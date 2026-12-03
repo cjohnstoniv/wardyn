@@ -6,6 +6,7 @@ package api
 import (
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,10 +130,16 @@ func fitsTotals(tot ModelUsageTokens, g store.ModelUsageGroup) bool {
 		g.Reasoning <= math.MaxInt64-tot.ReasoningTokens
 }
 
-// providerServesHost reports whether host is an address p's calls go to: its base URL, its Bedrock or
-// Azure address, or the vendor's own host for a kind that has no address of its own.
+// providerServesHost reports whether host is an address p's calls go to: its base URL, one of its alias hosts
+// (the run proxy meters an alias call under the name the app called), its Bedrock or Azure address, or the
+// vendor's own host for a kind that has no address of its own.
 func providerServesHost(p types.ModelProvider, host string) bool {
 	host = strings.ToLower(host)
+	if h := types.NormalizeProviderAliasHost(host); h != "" && slices.ContainsFunc(p.AliasHosts, func(a string) bool {
+		return types.NormalizeProviderAliasHost(a) == h
+	}) {
+		return true
+	}
 	addrs := []string{gatewayHost(p.BaseURL)}
 	if p.Bedrock != nil {
 		addrs = append(addrs, gatewayHost(p.Bedrock.BaseURL))

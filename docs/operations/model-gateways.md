@@ -144,7 +144,7 @@ A provider can list the models it serves (`models`, Settings → Model providers
 | On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run's credential stops at its next refresh |
 
 - Each name gets `base_url`'s credential, the same one, under the same rule: only over TLS, only on `base_url`'s port, and only on `base_url`'s path and `path_prefixes` when the provider lists any. With alias names, `base_url`'s host is held to TLS on its port too.
-- Each name is added to the run's allowlist and terminated with the run's CA on `base_url`'s port. It is treated as `base_url`'s host: inspected, checked against `allowed_models`, the provider's `models` and `deployments`, and metered.
+- Each name is added to the run's allowlist and terminated with the run's CA on `base_url`'s port. It is treated as `base_url`'s host: inspected, checked against `allowed_models`, the provider's `models` and `deployments`, and metered under the provider, with the name as the call's host.
 - Each name gets the provider's `extra_headers` on `base_url`'s port and scheme only. The sandbox's gateway routing headers are stripped on every port. A refusal names the provider and never shows the name.
 - `alias_hosts` is set only here. A policy `api_key` grant that sets it is refused, so no policy can extend a credential to another host this way.
 - A connection to a name on another port is an ordinary tunnel with no credential, as it is for `base_url`'s host.
