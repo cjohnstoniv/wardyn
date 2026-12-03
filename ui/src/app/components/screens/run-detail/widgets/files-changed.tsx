@@ -16,6 +16,8 @@ import { AlertTriangle, FileDiff } from "lucide-react";
 import { runs as runsApi } from "../../../../lib/api/runs";
 import { HttpError } from "../../../../lib/api/core";
 import type { RunFileStat, RunFilesResult } from "../../../../lib/types";
+import type { RunAgentConfigLoad } from "../../../../lib/types/runs";
+import { AgentConfigSection } from "../agent-config-section";
 import { usePoll } from "../../../../lib/use-poll";
 import { RUN_COCKPIT } from "../../../wardyn/copy";
 import { WidgetCard } from "../../../wardyn/primitives";
@@ -32,7 +34,7 @@ type FilesState =
   | { kind: "error" }
   | { kind: "ready"; data: RunFilesResult };
 
-export function FilesChangedWidget({ runId, live }: { runId: string; live: boolean }) {
+export function FilesChangedWidget({ runId, live, agentConfig }: { runId: string; live: boolean; agentConfig?: readonly RunAgentConfigLoad[] }) {
   const [state, setState] = React.useState<FilesState>({ kind: "loading" });
 
   const load = React.useCallback(
@@ -82,6 +84,7 @@ export function FilesChangedWidget({ runId, live }: { runId: string; live: boole
       bodyClassName="p-0"
     >
       {renderBody(state, live)}
+      <AgentConfigSection load={agentConfig} />
     </WidgetCard>
   );
 }

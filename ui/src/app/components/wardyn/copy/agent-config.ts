@@ -49,11 +49,42 @@ export const AGENT_CONFIG = {
   SAVE_LEAD: "Runs from this template load agent config from",
   SAVE_TAIL: "People who use it see this on Review before they launch.",
 
+  /** The run page: what the sandbox reported for each drive that asked (Option A, counts as reported). */
+  RUN_TITLE: "Agent config from drives",
+  RUN_COUNT: (n: number) => (n === 1 ? "1 drive" : `${n} drives`),
+  RUN_WAITING_CHIP: "Waiting",
+  RUN_WAITING: "Waiting for the sandbox to say what it installed.",
+  RUN_LOADED_CHIP: "Loaded",
+  RUN_PARTIAL_CHIP: "Partial",
+  RUN_REFUSED_CHIP: "Not loaded",
+  RUN_NONE_CHIP: "None",
+  RUN_NONE: "This drive holds no agent config.",
+  RUN_NOT_REPORTED_CHIP: "Not reported",
+  RUN_NOT_REPORTED: "Wardyn got no outcome, so it may or may not have loaded. Older images do not report.",
+  /** "Agent config: 4 installed, 1 already there." */
+  RUN_LOADED: (installed: number, already: number) => `Agent config: ${installed} installed${already > 0 ? `, ${already} already there` : ""}.`,
+  /** "Agent config: 2 installed, 1 could not be installed. What was installed stays." */
+  RUN_PARTIAL: (installed: number, already: number, failed: number) =>
+    `Agent config: ${installed} installed${already > 0 ? `, ${already} already there` : ""}, ${failed} could not be installed. What was installed stays.`,
+  RUN_REFUSED: (reason: string | undefined) => (reason ? `Nothing from this drive was installed: ${reason}.` : "Nothing from this drive was installed."),
+  RUN_NOTE: "What the sandbox reported when it started. A move or a restart installs again, and is not shown here.",
+
   /** Settings > Workspace providers > Storage. */
   SWITCH: "Let runs load agent config from drives",
   SWITCH_HINT:
     "A run loads a drive's skills, agents, commands and CLAUDE.md or AGENTS.md only when its launch marks that drive. Off refuses those launches. Queued and scheduled runs check again when they start; a run already started keeps what it loaded.",
 } as const;
+
+/** After "Nothing from this drive was installed:", by the installer's refusal reason. */
+export const AGENT_CONFIG_REFUSED_REASON: Record<string, string> = {
+  path: "its path is not one Wardyn mounts",
+  link: "it holds a link or special file",
+  limit: "it is over the limit of 8192 files, 16 folders deep or 128 MiB",
+  deadline: "reading the run's drives took over 60 seconds",
+  changed: "a file changed while it was being read",
+  unreadable: "a file in it could not be read",
+  stage: "the sandbox could not prepare the copy",
+};
 
 /** The server's reason when the organisation's switch is off and a launch marks a drive (internal/api/reasons_agent_config.go). */
 export const DRIVE_AGENT_CONFIG_OFF = "drive_agent_config_off";

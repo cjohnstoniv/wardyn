@@ -206,7 +206,7 @@ export const RUN_WIDGETS: Record<WidgetId, WidgetDef> = {
   files: {
     label: "Files changed",
     Icon: FileDiff,
-    component: (ctx) => React.createElement(FilesChangedWidget, { runId: ctx.run.id, live: !ctx.finished }),
+    component: (ctx) => React.createElement(FilesChangedWidget, { runId: ctx.run.id, live: !ctx.finished, agentConfig: ctx.run.agent_config_load }),
     defaultLayout: { w: 4, h: 4, minW: 3, minH: 2 },
     presets: {
       live: { x: 8, y: 4, w: 4, h: 4 },
@@ -214,7 +214,8 @@ export const RUN_WIDGETS: Record<WidgetId, WidgetDef> = {
     },
     // #3038: a finished run's sandbox is gone, so unless the strip read real files the tile would be a box around one
     // sentence the Files tile already says. A live run keeps it: files appear there as the agent works.
-    available: (ctx) => !ctx.finished || (ctx.evidence?.files ?? 0) > 0,
+    // A run that asked for agent config keeps the tile, which says what the sandbox reported for each drive.
+    available: (ctx) => !ctx.finished || (ctx.evidence?.files ?? 0) > 0 || (ctx.run.agent_config_load?.length ?? 0) > 0,
   },
   sandbox: {
     label: "Sandbox",
