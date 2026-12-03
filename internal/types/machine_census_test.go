@@ -89,6 +89,8 @@ var kindTestCensus = map[string]censusSite{
 	"api/desktop_files.go:desktopRun":                                     {1, kindUnreachable, "the desktop door refuses a Windows run first"},
 	"api/guest_sensor.go:guestSensorAssigned":                             {1, kindNonMac, "only a linux_vm run is assigned the in-guest sensor; a Windows run is assigned none, so it gets no token"},
 	"api/guest_sensor.go:guestSensorSecrets":                              {1, kindNonMac, "only a linux_vm run has a sensor to authenticate; for a Windows run the doors answer guest_sensor_not_enabled"},
+	"api/run_agent_config_status.go:agentConfigStateFile":                 {1, kindNonMac, "the state file in the sandbox home; a Windows run has no agent, so nothing writes it and a drive that asked reads not_reported at the end"},
+	"api/run_agent_config_status.go:requestAgentConfigStatus":             {1, kindNonMac, "the drive targets as the sandbox sees them; only a macOS run maps them into the guest"},
 	"api/run_agent_cast.go:recordMacOSAgent":                              {1, kindNonMac, "the macOS agent-output cast; a Windows run has no agent and records nothing"},
 	"api/run_agent_cast.go:agentOutputRecorded":                           {1, kindNonMac, "the macOS agent-output cast; nothing is owed for a Windows run"},
 	"api/run_agent_cast.go:unoweAgentCast":                                {1, kindNonMac, "the macOS agent-output cast; nothing is owed for a Windows run"},
@@ -342,7 +344,7 @@ func TestMachineKindTestCensus(t *testing.T) {
 		sel, ok := n.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "MachineLinuxVM" || sel.Sel.Name == "MachineMacOSVM")
 	})
-	censusCompare(t, "kind test", got, kindTestCensus, 103)
+	censusCompare(t, "kind test", got, kindTestCensus, 105)
 }
 
 // Every Docker driver VM lookup is classified for the Windows VM's vmRun.
