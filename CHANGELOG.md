@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Defaults changed by this upgrade
 
+- With `features.run_tracing` on, a run placed on a runner that cannot carry its trace now starts without call tracing instead of failing with `runner_proxy_setting_unsupported`. Its proxy and sandbox get no trace context. A `run.trace.drop` row, a span in the run's trace, names the cause, and the create's response says so. A revive or move of a traced run onto such a runner is still refused.
 - **An Azure DevOps run has the Azure CLI signed in.** A run on an Azure DevOps Services `entra` row gets an
   `~/.azure` profile with one tenant-level account in the row's tenant, and a token cache whose Azure DevOps token
   is an inert placeholder. The proxy answers the tenant's public sign-in document on `login.microsoftonline.com`
@@ -20,15 +21,19 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   succeeds, and `az rest --resource 499b84ac-1321-427f-aa17-267ca6975798` calls to the run's organisation are
   authorised as the person. Unchanged: a run whose policy allows or denies `login.microsoftonline.com`, one whose
   governance profile or the Wardyn boundary withholds it, a `via_org` run, and a run whose runner or proxy image is
-  not known to support it. A mirrored or digest-pinned server proxy image gets no sign-in. A runner names the new
-  `ado_cli_tenant` proxy setting.
+  not known to support it. A server proxy image gets no sign-in unless it is provably the release's, which a mirrored
+  or digest-pinned one never is (wardynd carries no release digests); a runner's mirror named by its release digest
+  is. A runner names the new `ado_cli_tenant` proxy setting.
 
 ### Added
 
+- A runner's proxy image can come from a mirror and still take traced runs and run inputs, when it is named by the runner's release digest (`--proxy-image registry.example/wardyn-proxy@sha256:<digest>`). Each released standalone `wardyn-runnerd` and the macOS package carry that digest list, and the engine checks a pulled image against it. See [A proxy image mirror](docs/runner-registration.md#a-proxy-image-mirror).
+- A mirror named by tag alone, the Kubernetes runner image and the organisation's own proxy image still need `ghcr.io/cjohnstoniv/wardyn-proxy` by tag. A runner that cannot prove its image logs the digest reference to pin at startup.
 - A control-plane outage page says what keeps running while Wardyn's database or servers are down and for how long, what waits, what not to do, how to cut a person's access, what to do after restoring the database, and when an outage can still remove a sandbox.
 
 ### Fixed
 
+- A current runner whose proxy image Wardyn cannot prove is refused `run_inputs`, or a traced run's revive or move, with a hint that names the proxy image. It used to say that the runner's wardyn-runnerd was too old.
 - A Bedrock model call that AWS answers with a 5xx now leaves a run hint that says Amazon Bedrock failed the call, not that it refused it. A 4xx still reads as a refusal.
 
 ## [0.11.0-rc.11] — 2026-12-02

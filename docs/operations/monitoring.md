@@ -133,14 +133,13 @@ processors:
 - Wardyn sets these names after a component's config and before secret grants: a component's value is replaced, a
   grant naming one is skipped, and Wardyn keeps a component's own `OTEL_RESOURCE_ATTRIBUTES` members except
   `wardyn.`-prefixed ones.
-- A runner runs a traced run only when it is this release's wardyn-runnerd or later, and its proxy image is
-  `ghcr.io/cjohnstoniv/wardyn-proxy` at the runner's own release or a later one. The image must be named by tag,
-  not digest. It may be the image the organisation names or a pinned one.
-- A proxy image mirror, a digest pin, a custom image and an older release take no traced runs. The run is then
-  refused when it is created, revived or moved there, with `too old for trace`, even when the runner itself is
-  current.
-- To run traced runs there, turn the switch off, upgrade the runner, or change its image (`--proxy-image`, or remove
-  the pin and the mirror).
+- A runner carries a run's trace only when it is this release's wardyn-runnerd or later and Wardyn can prove its
+  proxy image is a release image at the runner's release or later. Proof is `ghcr.io/cjohnstoniv/wardyn-proxy` by
+  tag, or a copy named by the runner's release digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
+- Otherwise the run starts without call tracing: no trace context and no call spans. A `run.trace.drop` row, a span
+  in the run's trace, names the cause (`proxy_image` or `runner_version`), and the create's response says so.
+- A revive or move of a traced run onto such a runner is refused, and the hint names the cause: `this runner's proxy
+  image cannot carry trace` or `too old for trace`.
 - Runs on runners get the trace, the run span and these variables; see [Call spans](#call-spans) for when they get call spans.
 - wardynd decodes each export from the sandbox and sends its own copy on. It refuses the whole export when a span is not in the run's trace.
 - It also refuses an export that breaks a limit: 2048 spans, 128 attributes, events or links per item, 16 KiB per string, values nested 4 deep, no byte values. An export whose `service.name` or scope name starts with `wardyn`, or whose `service.name` is the receiving replica's `otlp` sink `service_name` in any case, is refused too.

@@ -28,7 +28,7 @@ From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CL
 
 - The image needs `/bin/sh`, `curl` and `sha256sum`.
 - The sandbox gets a memory volume of the inputs' size plus 1 MiB at `/run/wardyn-inputs`: tmpfs with `noexec` on Docker, an in-memory `emptyDir` on Kubernetes.
-- A registered runner takes the run only if it advertises `stage_inputs` and its proxy image is exactly this release's own. Others are not offered it.
+- A registered runner takes the run only if it advertises `stage_inputs` and its proxy image is provably its release's own: `ghcr.io/cjohnstoniv/wardyn-proxy` at that release, or a copy named by its digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)). Others are not offered it.
 - A BYOI image is staged after its selftest. A failed staging ends the run `FAILED` before the task, and its sentence names the step.
 - A run with inputs cannot be moved: `409` `run_move_inputs`.
 
