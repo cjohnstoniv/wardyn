@@ -329,6 +329,12 @@ const (
 	// trace context and writes no span id, and the run's trace silently misses the run's calls. A runner names it only
 	// when its run proxies' image knows the key: a proxy image older than the key refuses the whole config.
 	ProxySettingTrace = "trace"
+	// ProxySettingADOCLITenant is ado_grant.cli_tenant_id, a field inside ado_grant: a runner that predates it
+	// decodes the grant without it, and its proxy has no Entra door for the Azure CLI's cached sign-in. A runner
+	// names it only when its run proxies' image knows the key, by trace's rule, and its driver re-checks the image
+	// it starts; the org signs the CLI in only on a runner that names it, and refuses a create that sets it on one
+	// that does not.
+	ProxySettingADOCLITenant = "ado_cli_tenant"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -364,6 +370,7 @@ var ProxySettings = []string{
 	ProxySettingAliasOrigins,
 	ProxySettingRunInputs,
 	ProxySettingTrace,
+	ProxySettingADOCLITenant,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -388,7 +395,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.AliasHosts) != 0 }),
 		len(pc.AliasOrigins) != 0,
 		pc.RunInputs,
-		pc.Trace != nil} {
+		pc.Trace != nil,
+		pc.ADOGrant.CLITenant() != ""} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}
