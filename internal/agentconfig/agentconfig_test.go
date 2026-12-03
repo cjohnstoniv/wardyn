@@ -953,7 +953,7 @@ func TestLayerInPlaceAndRepoNamesSurviveTheirSpelling(t *testing.T) {
 	}
 }
 
-// The names of nested agents in place count against the one bound of the folder's walk, not one bound per folder.
+// The names of nested agents in place count against the drive's one bound, not one bound per folder.
 func TestLayerNestedAgentsShareOneBound(t *testing.T) {
 	reset(t)
 	h := newHome(t)
@@ -972,6 +972,57 @@ func TestLayerNestedAgentsShareOneBound(t *testing.T) {
 	maxEntries = 100
 	if st, out = run(t, Options{Home: h, Drives: d}); onlyDrive(t, st).Installed != 1 {
 		t.Errorf("drive = %+v, want it installed within the bound\n%s", st.Drives, out)
+	}
+}
+
+// What the drive gives and what is in place share the drive's one bound: each fits it alone, not together.
+func TestLayerDriveAndInPlaceShareOneBound(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, h+"/.claude/agents/g1/a.md", "x")
+	put(t, h+"/.claude/agents/g1/b.md", "x")
+	put(t, d+"/.claude/agents/new.md", "---\nname: fresh\n---\n")
+	maxEntries = 3
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Failed != 1 || got.Installed != 0 || !strings.Contains(out, "what is in place cannot be read") {
+		t.Errorf("drive = %+v, want the bound reached over the drive and what is in place\n%s", got, out)
+	}
+}
+
+// An agent in place that cannot be read in full, a folder past the depth bound, a file that cannot be read or a
+// block that runs past the read bound with no name in it, keeps the drive's agents out: they are not installed on a partial list of the names they would compete with.
+func TestLayerIncompleteInPlaceAgentsInstallNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, h string){
+		"a folder past the depth bound": func(t *testing.T, h string) {
+			maxDepth = 2
+			put(t, h+"/.claude/agents/g/h/i/x.md", "---\nname: fresh\n---\n")
+		},
+		"a file that cannot be read": func(t *testing.T, h string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a mode-000 file")
+			}
+			put(t, h+"/.claude/agents/g/x.md", "---\nname: fresh\n---\n")
+			_ = os.Chmod(h+"/.claude/agents/g/x.md", 0)
+		},
+		"a block past the read bound with no name": func(t *testing.T, h string) {
+			put(t, h+"/.claude/agents/x.md", "---\ndescription: d\n"+strings.Repeat("# x\n", 300000))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			reset(t)
+			h := newHome(t)
+			d := filepath.Join(h, "drive")
+			setup(t, h)
+			put(t, d+"/.claude/agents/new.md", "---\nname: fresh\n---\n")
+			put(t, d+"/.claude/commands/c.md", "c")
+			st, out := run(t, Options{Home: h, Drives: d})
+			if got := onlyDrive(t, st); got.Outcome != OutcomePartial || got.Failed != 1 || got.Installed != 1 || !strings.Contains(out, "cannot be read in full") {
+				t.Errorf("drive = %+v, want the agent not installed and the command installed\n%s", got, out)
+			}
+			gone(t, h+"/.claude/agents/new.md")
+		})
 	}
 }
 

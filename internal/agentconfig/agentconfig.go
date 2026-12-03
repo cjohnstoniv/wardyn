@@ -264,7 +264,7 @@ func (w *walk) count() error {
 // collect copies into the stage every entry the picks take from the drive opened at root, and names each.
 func (w *walk) collect(root, stage int) ([]entry, error) {
 	var out []entry
-	nm := namer{w: &walk{until: w.until}, strict: true}
+	nm := namer{w: w, strict: true}
 	for _, p := range picks {
 		dir, err := openPath(root, p.from)
 		if errors.Is(err, unix.ENOENT) {

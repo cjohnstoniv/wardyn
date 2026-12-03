@@ -154,7 +154,10 @@ func (h *home) drive(r *Drive) {
 		return
 	}
 	defer func() { _ = unix.Close(stage); _ = h.removeAllAt(h.wardyn, name, &walk{until: now().Add(giveUp)}, 0) }()
-	es, err := (&walk{until: h.until}).collect(root, stage)
+	// One walk bounds everything read for this drive: the drive itself, the names of what it gives, and the
+	// names already in place and in the repository it is compared with.
+	w := &walk{until: h.until}
+	es, err := w.collect(root, stage)
 	if err != nil {
 		h.refuse(r, err)
 		return
@@ -163,7 +166,7 @@ func (h *home) drive(r *Drive) {
 		r.Outcome = OutcomeNone
 		return
 	}
-	h.install(r, stage, es)
+	h.install(r, stage, es, w)
 }
 
 // refuse records and says why a drive gave nothing.
@@ -179,8 +182,8 @@ func (h *home) refuse(r *Drive, err error) {
 // install renames each staged entry into place, in order, never replacing anything. An entry the repository or
 // what is in place already names is skipped; one that cannot be read or installed is reported, counted as not
 // installed, and the rest go on. A drive none of whose entries can be read is refused as unreadable.
-func (h *home) install(r *Drive, stage int, es []entry) {
-	repo, repoErr := h.repoNames()
+func (h *home) install(r *Drive, stage int, es []entry, w *walk) {
+	repo, repoErr := h.repoNames(w)
 	have := map[space]map[string]bool{}
 	dirs := map[string]int{}
 	defer func() {
@@ -214,7 +217,7 @@ func (h *home) install(r *Drive, stage int, es []entry) {
 			say(h.o.Out, "%s not taken: the repository has its own %q", what, n)
 			continue
 		}
-		names, err := h.inPlace(have, e.p.space)
+		names, err := h.inPlace(have, e.p.space, w)
 		if err != nil {
 			r.Failed++
 			say(h.o.Out, "%s not installed: what is in place cannot be read: %v", what, err)
@@ -287,8 +290,8 @@ func (h *home) dir(dirs map[string]int, rel string) (int, error) {
 	return fd, err
 }
 
-// inPlace is the names already in place in s, read once per drive; what this drive installs joins them.
-func (h *home) inPlace(have map[space]map[string]bool, s space) (map[string]bool, error) {
+// inPlace is the names already in place in s, read once per drive within w; what this drive installs joins them.
+func (h *home) inPlace(have map[space]map[string]bool, s space, w *walk) (map[string]bool, error) {
 	if names, ok := have[s]; ok {
 		return names, nil
 	}
@@ -296,13 +299,13 @@ func (h *home) inPlace(have map[space]map[string]bool, s space) (map[string]bool
 	var err error
 	switch s {
 	case claudeS:
-		if err = h.namesUnder(h.fd, h.roots["claude"]+"/skills", skills, names); err == nil {
-			err = h.namesUnder(h.fd, h.roots["claude"]+"/commands", commands, names)
+		if err = h.namesUnder(w, h.fd, h.roots["claude"]+"/skills", skills, names); err == nil {
+			err = h.namesUnder(w, h.fd, h.roots["claude"]+"/commands", commands, names)
 		}
 	case claudeA:
-		err = h.namesUnder(h.fd, h.roots["claude"]+"/agents", agents, names)
+		err = h.namesUnder(w, h.fd, h.roots["claude"]+"/agents", agents, names)
 	case codexS:
-		err = h.namesUnder(h.fd, ".agents/skills", skills, names)
+		err = h.namesUnder(w, h.fd, ".agents/skills", skills, names)
 	}
 	if err != nil {
 		return nil, err
@@ -313,8 +316,8 @@ func (h *home) inPlace(have map[space]map[string]bool, s space) (map[string]bool
 
 // repoNames is the names the repository defines in each space repoFolders lists: in the start folder and each
 // folder above it up to ~/work, or the start folder alone when it is not under ~/work. Each folder is opened
-// from the home by handle, following no link.
-func (h *home) repoNames() (map[space]map[string]bool, error) {
+// from the home by handle, following no link, and read within w.
+func (h *home) repoNames(w *walk) (map[space]map[string]bool, error) {
 	out := map[space]map[string]bool{}
 	for s := range repoFolders {
 		out[s] = map[string]bool{}
@@ -351,7 +354,7 @@ func (h *home) repoNames() (map[space]map[string]bool, error) {
 		}
 		for s, folders := range repoFolders {
 			for _, f := range folders {
-				if err := h.namesUnder(fd, f.rel, f.shape, out[s]); err != nil {
+				if err := h.namesUnder(w, fd, f.rel, f.shape, out[s]); err != nil {
 					return nil, err
 				}
 			}
@@ -360,10 +363,11 @@ func (h *home) repoNames() (map[space]map[string]bool, error) {
 	return out, nil
 }
 
-// namesUnder adds to set the names of the entries of the folder rel under at; a missing folder adds none. These
-// are entries already in place, so a name is read leniently (see frontNames) and one that cannot be read is
-// still guarded by what can.
-func (h *home) namesUnder(at int, rel string, s shape, set map[string]bool) error {
+// namesUnder adds to set the names of the entries of the folder rel under at, within w; a missing folder adds
+// none. These are entries already in place, so a name is read leniently (see frontNames) and one that does not
+// parse is still guarded by what can be scanned. An entry whose names cannot be read in full is an error, so
+// nothing is installed in the space on a partial list of what it would compete with.
+func (h *home) namesUnder(w *walk, at int, rel string, s shape, set map[string]bool) error {
 	fd, err := openPath(at, rel)
 	if errors.Is(err, unix.ENOENT) {
 		return nil
@@ -372,7 +376,6 @@ func (h *home) namesUnder(at int, rel string, s shape, set map[string]bool) erro
 		return fmt.Errorf("%q: %v", rel, err)
 	}
 	defer unix.Close(fd)
-	w := &walk{until: h.until}
 	list, err := w.list(fd, rel)
 	if err != nil {
 		return err
@@ -381,9 +384,12 @@ func (h *home) namesUnder(at int, rel string, s shape, set map[string]bool) erro
 		if err := w.count(); err != nil {
 			return err
 		}
-		names, _, err := (namer{w: w}).of(fd, n, n, s)
+		names, bad, err := (namer{w: w}).of(fd, n, n, s)
 		if err != nil {
 			return err
+		}
+		if bad {
+			return fmt.Errorf("the names of %q cannot be read in full", rel+"/"+n)
 		}
 		for _, name := range names {
 			set[name] = true
@@ -400,10 +406,14 @@ type namer struct {
 }
 
 // of is the names the entry held in at under disk, whose own name is name, is known by in its space. bad is true
-// (strict only) when the entry has front matter whose name cannot be read.
+// when its names cannot be read in full: a look or read that failed, a nested folder past maxDepth, or (strict)
+// front matter whose name cannot be read.
 func (nm namer) of(at int, disk, name string, s shape) (names []string, bad bool, err error) {
 	var st unix.Stat_t
-	isDir := unix.Fstatat(at, disk, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR
+	if s != oneFile && unix.Fstatat(at, disk, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return nil, true, nil
+	}
+	isDir := st.Mode&unix.S_IFMT == unix.S_IFDIR
 	stem := strings.TrimSuffix(name, ".md")
 	switch {
 	case s == oneFile:
@@ -431,7 +441,8 @@ func (nm namer) of(at int, disk, name string, s shape) (names []string, bad bool
 }
 
 // nested is the names of the agent files below the folder rel under at, each by its front-matter name else its
-// name less .md, to maxDepth folders; every name read counts against the walk's one bound and deadline.
+// name less .md, to maxDepth folders; every name read counts against the walk's one bound and deadline. A name
+// that cannot be looked at, or a folder past maxDepth, makes the list incomplete: bad.
 func (nm namer) nested(at int, rel string, depth int) (out []string, bad bool, err error) {
 	fd, err := openPath(at, rel)
 	if err != nil {
@@ -448,17 +459,20 @@ func (nm namer) nested(at int, rel string, depth int) (out []string, bad bool, e
 		}
 		var st unix.Stat_t
 		if unix.Fstatat(fd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			bad = true
 			continue
 		}
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFDIR:
-			if depth < maxDepth {
-				sub, unreadable, err := nm.nested(fd, n, depth+1)
-				if err != nil {
-					return nil, false, err
-				}
-				out, bad = append(out, sub...), bad || unreadable
+			if depth >= maxDepth {
+				bad = true
+				continue
 			}
+			sub, unreadable, err := nm.nested(fd, n, depth+1)
+			if err != nil {
+				return nil, false, err
+			}
+			out, bad = append(out, sub...), bad || unreadable
 		case unix.S_IFREG:
 			if !strings.HasSuffix(n, ".md") {
 				continue
@@ -476,7 +490,9 @@ func (nm namer) nested(at int, rel string, depth int) (out []string, bad bool, e
 
 // frontNames is the names the YAML front matter that opens the file rel under at gives it. The file is opened
 // following no link, never blocking, and read at most frontMatterMax bytes (inPlaceFrontMax when not strict);
-// anything but a plain file, or a file that does not start with --- (after one BOM), is no name.
+// a missing file, anything but a plain file, or a file that does not start with --- (after one BOM), is no name.
+// Any other failure to open or read it is unreadable, never no name, as is (not strict) a block that runs past
+// the bound with no name found in it.
 //
 // The block is found two ways (see fences): by whole --- lines, and the way Claude Code finds it, which takes
 // any whitespace after the opening --- and closes at the first --- anywhere. Strict, for a staged entry: the file
@@ -488,26 +504,35 @@ func frontNames(at int, rel string, strict bool) (names []string, unreadable boo
 	if i := strings.LastIndex(rel, "/"); i >= 0 {
 		fd, err := openPath(at, rel[:i])
 		if err != nil {
-			return nil, false
+			return nil, !notFile(err)
 		}
 		defer unix.Close(fd)
 		dir, leaf = fd, rel[i+1:]
 	}
 	fd, err := unix.Openat(dir, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, false
+		return nil, !notFile(err)
 	}
 	f := os.NewFile(uintptr(fd), leaf)
 	defer f.Close()
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || unix.SetNonblock(fd, false) != nil {
+	if unix.Fstat(fd, &st) != nil {
+		return nil, true
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return nil, false
+	}
+	if unix.SetNonblock(fd, false) != nil {
+		return nil, true
 	}
 	limit := int64(inPlaceFrontMax)
 	if strict {
 		limit = frontMatterMax
 	}
-	b, _ := io.ReadAll(io.LimitReader(f, limit))
+	b, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, true
+	}
 	text := strings.TrimPrefix(string(b), "\ufeff")
 	if !strings.HasPrefix(text, "---") {
 		return nil, false
@@ -520,17 +545,25 @@ func frontNames(at int, rel string, strict bool) (names []string, unreadable boo
 		names, ok := yamlName(text[line.from:line.to])
 		return names, !ok
 	}
+	cut := false
 	for i, blk := range []block{line, claude} {
 		if !blk.found || i == 1 && blk == line {
 			continue
 		}
+		cut = cut || !blk.closed
 		got, ok := yamlName(text[blk.from:blk.to])
 		if !ok {
 			got = scanNames(strings.Split(text[blk.from:blk.to], "\n"))
 		}
 		names = append(names, got...)
 	}
-	return names, false
+	return names, cut && len(names) == 0
+}
+
+// notFile reports whether an open's err means there is no plain file to read: nothing there, a link, or a
+// socket. Any other error is a failed read.
+func notFile(err error) bool {
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ENXIO)
 }
 
 // block is where a front-matter block lies in a file's text: text[from:to]. closed is false for a block that
