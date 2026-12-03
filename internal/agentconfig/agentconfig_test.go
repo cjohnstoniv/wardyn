@@ -102,9 +102,9 @@ func run(t *testing.T, o Options) (State, string) {
 
 // reset puts the bounds and seams back after a test changes them.
 func reset(t *testing.T) {
-	e, d, b, dl, l, p, n, g, ly := maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp, layered
+	e, d, b, dl, l, p, n, g, ly, m := maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp, layered, mountOf
 	t.Cleanup(func() {
-		maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp, layered = e, d, b, dl, l, p, n, g, ly
+		maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp, layered, mountOf = e, d, b, dl, l, p, n, g, ly, m
 	})
 }
 
@@ -763,7 +763,7 @@ func TestLayerStageIsPrivate(t *testing.T) {
 	}
 }
 
-// A folder the install would make on another filesystem than the home is refused.
+// A folder the install would make on another mount than the home is refused.
 func TestLayerFolderOnAnotherFilesystem(t *testing.T) {
 	h := newHome(t)
 	hm, err := openHome(Options{Home: h, Out: io.Discard})
@@ -773,18 +773,18 @@ func TestLayerFolderOnAnotherFilesystem(t *testing.T) {
 	defer hm.close()
 	fd, err := hm.folder(".claude/skills")
 	if err != nil {
-		t.Fatalf("same filesystem: %v", err)
+		t.Fatalf("same mount: %v", err)
 	}
 	_ = unix.Close(fd)
-	hm.dev++
-	if fd, err = hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's filesystem") {
+	hm.mnt.dev++
+	if fd, err = hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's mount") {
 		_ = unix.Close(fd)
-		t.Errorf("folder on another filesystem: err = %v, want the filesystem refusal", err)
+		t.Errorf("folder on another mount: err = %v, want the mount refusal", err)
 	}
 }
 
-// A parent found on another filesystem is refused before anything is made in it: no folder of the destination
-// is left behind.
+// A parent found on another mount is refused before anything is made in it: no folder of the destination is left
+// behind.
 func TestLayerFolderUnderAnotherFilesystemMakesNothing(t *testing.T) {
 	h := newHome(t)
 	hm, err := openHome(Options{Home: h, Out: io.Discard})
@@ -792,12 +792,130 @@ func TestLayerFolderUnderAnotherFilesystemMakesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hm.close()
-	hm.dev++
-	if fd, err := hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's filesystem") {
+	hm.mnt.dev++
+	if fd, err := hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's mount") {
 		_ = unix.Close(fd)
-		t.Errorf("parent on another filesystem: err = %v, want the filesystem refusal", err)
+		t.Errorf("parent on another mount: err = %v, want the mount refusal", err)
 	}
 	gone(t, h+"/.claude")
+}
+
+// foreign makes each folder at paths look as if it were on another mount than the home: another device, or with
+// alias the home's own device under another mount ID, as a bind mount of a folder of the home's filesystem is.
+func foreign(t *testing.T, alias bool, paths ...string) {
+	t.Helper()
+	reset(t)
+	inos := map[uint64]bool{}
+	for _, p := range paths {
+		var st unix.Stat_t
+		if err := unix.Lstat(p, &st); err != nil {
+			t.Fatal(err)
+		}
+		inos[uint64(st.Ino)] = true
+	}
+	real := mountOf
+	mountOf = func(fd int) (mount, error) {
+		m, err := real(fd)
+		var st unix.Stat_t
+		if err == nil && unix.Fstat(fd, &st) == nil && inos[uint64(st.Ino)] {
+			if alias {
+				m.id += "-bind"
+			} else {
+				m.dev++
+			}
+		}
+		return m, err
+	}
+}
+
+// A destination whose parent is on another mount is refused before anything is made under it, with the folder
+// the entry goes in still missing; the drive's other entries are installed. With ~/.wardyn on another mount, no
+// stage and no state file is made, and nothing is installed.
+func TestLayerForeignParentWithAMissingChildMakesNothing(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	put(t, d+"/.claude/agents/a.md", "a")
+	put(t, d+"/.agents/skills/c/SKILL.md", "c")
+	if err := os.Mkdir(h+"/.claude", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreign(t, false, h+"/.claude")
+	before := treeSum(t, h+"/.claude")
+	st, out := run(t, Options{Home: h, Drives: d})
+	gone(t, h+"/.claude/skills")
+	gone(t, h+"/.claude/agents")
+	if treeSum(t, h+"/.claude") != before {
+		t.Error("something was made under the parent on another mount")
+	}
+	if dr := onlyDrive(t, st); dr.Outcome != OutcomePartial || dr.Installed != 1 || dr.Failed != 2 {
+		t.Errorf("drive = %+v, want partial, 1 installed, 2 not\n%s", dr, out)
+	}
+	if !strings.Contains(out, `~/.claude/skills is not on the home's mount`) {
+		t.Errorf("the refusal is not said:\n%s", out)
+	}
+	if body(t, h+"/.agents/skills/c/SKILL.md") != "c" {
+		t.Error("the entry under the home's own mount was not installed")
+	}
+
+	h = newHome(t)
+	d = filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	if err := os.Mkdir(h+"/.wardyn", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreign(t, false, h+"/.wardyn")
+	st, out = run(t, Options{Home: h, Drives: d})
+	if len(st.Drives) != 0 || !strings.Contains(out, `~/.wardyn is not on the home's mount`) {
+		t.Errorf("~/.wardyn on another mount: drives = %+v\n%s", st.Drives, out)
+	}
+	if names, _ := os.ReadDir(h + "/.wardyn"); len(names) != 0 {
+		t.Errorf("~/.wardyn on another mount holds %v", names)
+	}
+	gone(t, h+"/.claude")
+}
+
+// A folder on the home's own device that is another mount, as a bind mount of a folder of the home's
+// filesystem is, is refused like a drive: nothing is installed in it.
+func TestLayerSameDeviceAliasIsRefused(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	put(t, d+"/.claude/commands/c.md", "c")
+	if err := os.MkdirAll(h+"/.claude/skills", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreign(t, true, h+"/.claude/skills")
+	st, out := run(t, Options{Home: h, Drives: d})
+	gone(t, h+"/.claude/skills/s")
+	if dr := onlyDrive(t, st); dr.Outcome != OutcomePartial || dr.Installed != 1 || dr.Failed != 1 {
+		t.Errorf("drive = %+v, want partial, 1 installed, 1 not\n%s", dr, out)
+	}
+	if !strings.Contains(out, `~/.claude/skills is not on the home's mount`) {
+		t.Errorf("the refusal is not said:\n%s", out)
+	}
+	if body(t, h+"/.claude/commands/c.md") != "c" {
+		t.Error("the entry beside the alias was not installed")
+	}
+}
+
+// The sweep never removes anything from an old stage that is another mount.
+func TestLayerSweepNeverEntersAnotherMount(t *testing.T) {
+	h := newHome(t)
+	stage := h + "/.wardyn/agent-config.0123456789abcdef"
+	put(t, stage+"/0/x", "x")
+	old := time.Now().Add(-2 * staleStage)
+	ts := []unix.Timespec{unix.NsecToTimespec(old.UnixNano()), unix.NsecToTimespec(old.UnixNano())}
+	if err := unix.UtimesNanoAt(unix.AT_FDCWD, stage, ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		t.Fatal(err)
+	}
+	foreign(t, true, stage)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/CLAUDE.md", "m")
+	run(t, Options{Home: h, Drives: d})
+	if body(t, stage+"/0/x") != "x" {
+		t.Error("the sweep removed what is on another mount")
+	}
 }
 
 // nameProbes are front matters that hold a name in a way a strict YAML read can lose. readable is whether the

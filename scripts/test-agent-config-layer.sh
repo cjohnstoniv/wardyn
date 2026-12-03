@@ -4,10 +4,14 @@
 #
 # layer_agent_config (deploy/images/common/agent-run-lib.sh) under agent-run's own `set -euo pipefail`: it does
 # nothing when no drive asks, says so and goes on when the image has no wardyn-agent-config, and never fails the
-# start whatever the helper does. What the helper itself takes is internal/agentconfig's tests.
+# start whatever the helper does. Then through the real launchers: agent-run-set --tasks takes the drives once
+# for all its agents, and agent-base's agent-run-stub takes them for an exec task that names no repository or
+# starting folder. What the helper itself takes is internal/agentconfig's tests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LIB="${LIB:-$PWD/deploy/images/common/agent-run-lib.sh}"
+SET="$PWD/deploy/images/common/agent-run-set"
+STUB="$PWD/deploy/images/common/agent-run-stub"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 fail=0
@@ -37,5 +41,55 @@ grep -qx 'rc=0' "$tmp/nohelper.out" && grep -q 'has no wardyn-agent-config' "$tm
 layer fails "$tmp/bin:/usr/bin:/bin" "/home/agent/drive,/home/agent/drives/team"
 grep -qx 'rc=0' "$tmp/fails.out" && ok "a failing helper never fails the start" || bad "a failing helper failed the start"
 grep -qF "stub start=$tmp/home/work/repo dirs=/home/agent/drive,/home/agent/drives/team" "$tmp/fails.log" && ok "the helper gets the start folder and the drives" || bad "the helper's start folder or drives are wrong"
+
+# The real launchers, with the paths an image installs them at pointed into $tmp. The helper records each call.
+cat >"$tmp/bin/wardyn-agent-config" <<STUB
+#!/bin/sh
+echo "start=\$1" >>"$tmp/calls"
+STUB
+cat >"$tmp/lib.sh" <<LIBSH
+. "$LIB"
+# The image's network and trust prep, which needs a sandbox; not what this checks.
+wait_for_proxy() { :; }
+install_mitm_ca() { :; }
+configure_git_broker_insteadof() { :; }
+configure_git_pat_broker_insteadof() { :; }
+LIBSH
+launch_env=(env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" WARDYN_TASK_MODE=exec WARDYN_SERVICE=0)
+
+# --tasks: each agent's launcher does its prep, layer_agent_config included, before marking it done
+# (maybe_exec_task_mode), as the harness images' agent-run do.
+for h in a b; do
+    mkdir -p "$tmp/harness/$h"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\n. "%s"\nworkdir="$HOME/work"\nlayer_agent_config\nmaybe_exec_task_mode "$1"\n' \
+        "$tmp/lib.sh" >"$tmp/harness/$h/agent-run"
+    chmod +x "$tmp/harness/$h/agent-run"
+done
+sed "s|^harness_dir=/usr/local/lib/wardyn/harness\$|harness_dir=$tmp/harness|" "$SET" >"$tmp/agent-run-set"
+rm -f "$tmp/calls"
+rc=0
+"${launch_env[@]}" WARDYN_HARNESSES="a b" WARDYN_START_HARNESS="" WARDYN_AGENT_CONFIG_DIRS=/home/agent/drive \
+    bash "$tmp/agent-run-set" --tasks a "echo task-a" b "echo task-b" >"$tmp/tasks.out" 2>&1 || rc=$?
+[[ $rc == 0 ]] && grep -q 'task-a' "$tmp/tasks.out" && grep -q 'task-b' "$tmp/tasks.out" \
+    && [[ "$(cat "$tmp/calls" 2>/dev/null)" == "start=$tmp/home/work" ]] \
+    && grep -q '^\[b\] agent-run: agent config: an earlier agent of this run took' "$tmp/tasks.out" \
+    && ok "--tasks: the drives are taken once, by the first agent" \
+    || { bad "--tasks: the drives were not taken exactly once (rc=$rc)"; cat "$tmp/tasks.out" "$tmp/calls" 2>/dev/null; }
+
+# agent-base's launcher: an exec task with a drive flagged and no repository or starting folder.
+sed "s|^source /usr/local/bin/agent-run-lib.sh\$|source $tmp/lib.sh|" "$STUB" >"$tmp/agent-run-stub"
+grep -q "^source $tmp/lib.sh\$" "$tmp/agent-run-stub" || bad "agent-run-stub no longer sources the lib from /usr/local/bin"
+stub() {
+    rm -f "$tmp/calls"
+    (cd "$tmp" && "${launch_env[@]}" "$@" bash "$tmp/agent-run-stub" 'echo "task in $PWD"') >"$tmp/stub.out" 2>&1
+}
+rc=0; stub WARDYN_AGENT_CONFIG_DIRS=/home/agent/drive || rc=$?
+[[ $rc == 0 ]] && [[ "$(cat "$tmp/calls" 2>/dev/null)" == "start=$tmp/home/work" ]] && grep -qx "task in $tmp" "$tmp/stub.out" \
+    && ok "agent-base exec task, a drive flagged, no repo or start folder: the drives are taken and the task runs where it was put" \
+    || { bad "agent-base exec task with a drive flagged: the drives were not taken (rc=$rc)"; cat "$tmp/stub.out"; }
+rc=0; stub || rc=$?
+[[ $rc == 0 && ! -e "$tmp/calls" ]] && grep -qx "task in $tmp" "$tmp/stub.out" \
+    && ok "agent-base exec task, no drive flagged: the helper is not run" \
+    || { bad "agent-base exec task with no drive flagged: the helper ran, or the task failed (rc=$rc)"; cat "$tmp/stub.out"; }
 
 exit "$fail"

@@ -947,6 +947,13 @@ repo_scan_ok() {
 # process. Call after resolve_workdir; it never fails the run.
 layer_agent_config() {
     [[ -n "${WARDYN_AGENT_CONFIG_DIRS:-}" ]] || return 0
+    # Several agents in one run (agent-run-set --tasks) share the home, and each agent's prep starts after the
+    # one before it marked its own done. The first takes the drives' config for every harness; a later one
+    # leaves it, so the start's one state file says what was installed, not what a second pass found in place.
+    if [[ -n "${WARDYN_TASK_PREPPED:-}" ]] && compgen -G "${WARDYN_TASK_PREPPED%/*}/*" >/dev/null; then
+        echo "agent-run: agent config: an earlier agent of this run took the drives' config" >&2
+        return 0
+    fi
     if ! command -v wardyn-agent-config >/dev/null 2>&1; then
         echo "agent-run: agent config: this image has no wardyn-agent-config, so nothing is taken from the drives" >&2
         return 0

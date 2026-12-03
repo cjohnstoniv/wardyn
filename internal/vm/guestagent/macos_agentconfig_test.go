@@ -6,10 +6,13 @@
 package guestagent
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/agentconfig"
 )
 
 // A drive the run names in WARDYN_AGENT_CONFIG_DIRS gives its skill before the task starts, under the
@@ -54,5 +57,42 @@ func TestAgentRunAgentConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(bare.home + "/.wardyn/agent-config.json"); !os.IsNotExist(err) {
 		t.Errorf("a run that names no drive wrote a state file: %v", err)
+	}
+}
+
+// --prepare for a shell run with both harnesses prepares each in turn, and takes the drives' agent config once,
+// after both: the start's one state file says what it installed, never what a second pass found already there.
+func TestAgentRunPrepareTwoHarnessesLayersOnce(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_HARNESSES": "claude-code codex-cli", "WARDYN_START_HARNESS": "", "WARDYN_RUN_ID": "run1"})
+	drive := filepath.Join(r.home, "drive")
+	r.a.Env["WARDYN_AGENT_CONFIG_DIRS"] = drive
+	for path, body := range map[string]string{
+		drive + "/.claude/skills/hello/SKILL.md": "claude hello",
+		drive + "/.agents/skills/hi/SKILL.md":    "codex hi",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := r.a.Main([]string{"--prepare"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, r.stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(r.home, ".codex")); err != nil {
+		t.Errorf("codex-cli was not prepared: %v", err)
+	}
+	if n := strings.Count(r.stderr.String(), " already there, "); n != 1 {
+		t.Errorf("the drive was taken %d times, want once:\n%s", n, r.stderr.String())
+	}
+	b, err := os.ReadFile(filepath.Join(r.home, ".wardyn", agentconfig.StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st agentconfig.State
+	if err := json.Unmarshal(b, &st); err != nil || st.Run != "run1" || len(st.Drives) != 1 || st.Drives[0].Installed != 2 ||
+		st.Drives[0].Outcome != agentconfig.OutcomeLoaded {
+		t.Errorf("state file = %s (%v), want run1's drive loaded with 2 installed", b, err)
 	}
 }

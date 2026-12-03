@@ -34,20 +34,30 @@ const frontMatterMax = 64 << 10
 // so the entry's names are unreadable, whatever names it showed before the bound.
 const inPlaceFrontMax = 1 << 20
 
+// mount is which mount a folder is on: its device, and the platform's name for the mount itself (fdMount), which a
+// bind mount of a folder on the same device does not share.
+type mount struct {
+	dev uint64
+	id  string
+}
+
+// mountOf is the mount the folder fd is on; a test makes a folder look as if it were on another.
+var mountOf = fdMount
+
 // home is the agent's home and ~/.wardyn, opened. Every other folder is opened from these by handle. roots maps
 // claude, codex and agents to the folder under the home each installs into; a root the run's env points
 // anywhere else is absent, and nothing is installed there.
 type home struct {
 	o      Options
 	fd     int
-	dev    uint64
+	mnt    mount
 	wardyn int
 	until  time.Time
 	roots  map[string]string
 }
 
 // openHome opens the home, the one path trusted as given, and ~/.wardyn in it, which must be a plain folder on the
-// home's filesystem.
+// home's mount.
 func openHome(o Options) (*home, error) {
 	if !filepath.IsAbs(o.Home) || filepath.Clean(o.Home) != o.Home {
 		return nil, fmt.Errorf("HOME %q is not a clean absolute path", o.Home)
@@ -56,12 +66,12 @@ func openHome(o Options) (*home, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the home cannot be opened: %v", err)
 	}
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	m, err := mountOf(fd)
+	if err != nil {
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("the home cannot be read: %v", err)
+		return nil, fmt.Errorf("the home's mount cannot be told: %v", err)
 	}
-	h := &home{o: o, fd: fd, dev: uint64(st.Dev), wardyn: -1, until: now().Add(deadline)}
+	h := &home{o: o, fd: fd, mnt: m, wardyn: -1, until: now().Add(deadline)}
 	if h.wardyn, err = h.folder(".wardyn"); err != nil {
 		h.close()
 		return nil, err
@@ -93,8 +103,9 @@ func (h *home) rel(p, def string) string {
 }
 
 // folder opens rel under the home, making each missing folder (0700), following no link, and holds it to the
-// home's filesystem: a drive, or any other mount, is never installed into. Each folder on the way, the home
-// included, is checked before anything is made in it, so nothing is written under one on another filesystem.
+// home's mount: a drive, or any other mount, a bind mount of the home's own device included, is never installed
+// into. Each folder on the way, the home included, is checked before anything is made in it, so nothing is
+// written under one on another mount.
 func (h *home) folder(rel string) (int, error) {
 	fd := h.fd
 	for _, n := range strings.Split(rel, "/") {
@@ -102,7 +113,7 @@ func (h *home) folder(rel string) (int, error) {
 			if fd != h.fd {
 				_ = unix.Close(fd)
 			}
-			return -1, fmt.Errorf("~/%s is not on the home's filesystem", rel)
+			return -1, fmt.Errorf("~/%s is not on the home's mount", rel)
 		}
 		next, err := unix.Openat(fd, n, dirFlags, 0)
 		if errors.Is(err, unix.ENOENT) {
@@ -120,15 +131,15 @@ func (h *home) folder(rel string) (int, error) {
 	}
 	if !h.onHome(fd) {
 		_ = unix.Close(fd)
-		return -1, fmt.Errorf("~/%s is not on the home's filesystem", rel)
+		return -1, fmt.Errorf("~/%s is not on the home's mount", rel)
 	}
 	return fd, nil
 }
 
-// onHome reports whether the folder fd is on the home's filesystem.
+// onHome reports whether the folder fd is on the home's mount. One whose mount cannot be told is not.
 func (h *home) onHome(fd int) bool {
-	var st unix.Stat_t
-	return unix.Fstat(fd, &st) == nil && uint64(st.Dev) == h.dev
+	m, err := mountOf(fd)
+	return err == nil && m == h.mnt
 }
 
 // drive takes what the drive r names gives, counting into r as it goes.
@@ -722,6 +733,10 @@ func (h *home) newStage() (string, int, error) {
 			return "", -1, err
 		}
 		fd, err := unix.Openat(h.wardyn, name, dirFlags, 0)
+		if err == nil && !h.onHome(fd) {
+			_ = unix.Close(fd)
+			fd, err = -1, errors.New("it is not on the home's mount")
+		}
 		if err != nil {
 			_ = h.removeAllAt(h.wardyn, name, &walk{until: now().Add(giveUp)}, 0)
 		}
@@ -801,7 +816,7 @@ func (h *home) writeState(st State) {
 }
 
 // removeAllAt removes name under at and everything in it, following no link and never into a folder on another
-// filesystem than the home. w bounds it: every name counts, and past the bound, the deadline or maxDepth folders
+// mount than the home. w bounds it: every name counts, and past the bound, the deadline or maxDepth folders
 // below name it stops with an error and leaves the rest for a later start.
 func (h *home) removeAllAt(at int, name string, w *walk, depth int) error {
 	err := unix.Unlinkat(at, name, 0)
@@ -817,7 +832,7 @@ func (h *home) removeAllAt(at int, name string, w *walk, depth int) error {
 	}
 	if !h.onHome(fd) {
 		_ = unix.Close(fd)
-		return fmt.Errorf("%q is not on the home's filesystem", name)
+		return fmt.Errorf("%q is not on the home's mount", name)
 	}
 	names, err := w.list(fd, name)
 	for _, n := range names {

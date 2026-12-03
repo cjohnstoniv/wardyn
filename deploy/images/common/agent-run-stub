@@ -107,6 +107,11 @@ if [[ "${WARDYN_TASK_MODE:-}" == "exec" ]] \
     resolve_workdir
     layer_agent_config
     cd "$workdir"
+elif [[ "${WARDYN_TASK_MODE:-}" == "exec" && -n "${WARDYN_AGENT_CONFIG_DIRS:-}" ]]; then
+    # Neither, but a drive's agent config is asked for: it is taken with ~/work as the start folder, and the
+    # command still runs where the launcher put it.
+    : "${HOME:=/home/agent}"; export HOME
+    layer_agent_config
 fi
 maybe_exec_task_mode "${1:-}"
 cat >&2 <<'MSG'
