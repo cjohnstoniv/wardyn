@@ -25,8 +25,11 @@ import (
 // another start's at the same time.
 const staleStage = time.Hour
 
-// frontMatterMax bounds the read of a skill's or agent's front matter for its name.
+// frontMatterMax bounds the read of a staged skill's or agent's front matter for its name.
 const frontMatterMax = 64 << 10
+
+// inPlaceFrontMax bounds the same read for an entry already in place, whose name is guarded as far as it reads.
+const inPlaceFrontMax = 1 << 20
 
 // home is the agent's home and ~/.wardyn, opened. Every other folder is opened from these by handle. roots maps
 // claude, codex and agents to the folder under the home each installs into; a root the run's env points
@@ -170,6 +173,11 @@ func (h *home) install(r *Drive, stage int, es []entry) {
 	var took []string
 	for _, e := range es {
 		what := fmt.Sprintf("%q from %q", e.p.from+"/"+e.name, r.Path)
+		if e.unnamed {
+			r.Skipped++
+			say(h.o.Out, "%s not taken: its name cannot be read", what)
+			continue
+		}
 		root, ok := h.roots[e.p.root]
 		if !ok {
 			r.Failed++
@@ -328,7 +336,9 @@ func (h *home) repoNames() (map[space]map[string]bool, error) {
 	return out, nil
 }
 
-// namesUnder adds to set the names of the entries of the folder rel under at; a missing folder adds none.
+// namesUnder adds to set the names of the entries of the folder rel under at; a missing folder adds none. These
+// are entries already in place, so a name is read leniently (see frontNames) and one that cannot be read is
+// still guarded by what can.
 func (h *home) namesUnder(at int, rel string, s shape, set map[string]bool) error {
 	fd, err := openPath(at, rel)
 	if errors.Is(err, unix.ENOENT) {
@@ -338,62 +348,80 @@ func (h *home) namesUnder(at int, rel string, s shape, set map[string]bool) erro
 		return fmt.Errorf("%q: %v", rel, err)
 	}
 	defer unix.Close(fd)
-	list, err := (&walk{until: h.until}).list(fd, rel)
+	w := &walk{until: h.until}
+	list, err := w.list(fd, rel)
 	if err != nil {
 		return err
 	}
 	for _, n := range list {
-		for _, name := range namesOf(fd, n, n, s) {
+		if err := w.count(); err != nil {
+			return err
+		}
+		names, _, err := (namer{w: w}).of(fd, n, n, s)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
 			set[name] = true
 		}
 	}
 	return nil
 }
 
-// entryNames is the names a staged entry is known by.
-func entryNames(stage int, staged, name string, s shape) []string {
-	return namesOf(stage, staged, name, s)
+// namer names entries. strict is for a staged entry, which is only installed when its name can be read; an
+// entry already in place is named as well as it can be. w carries the one bound and deadline of the walk.
+type namer struct {
+	w      *walk
+	strict bool
 }
 
-// namesOf is the names the entry held in at under disk, whose own name is name, is known by in its space.
-func namesOf(at int, disk, name string, s shape) []string {
+// of is the names the entry held in at under disk, whose own name is name, is known by in its space. bad is true
+// (strict only) when the entry has front matter whose name cannot be read.
+func (nm namer) of(at int, disk, name string, s shape) (names []string, bad bool, err error) {
 	var st unix.Stat_t
 	isDir := unix.Fstatat(at, disk, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR
 	stem := strings.TrimSuffix(name, ".md")
 	switch {
 	case s == oneFile:
-		return nil
+		return nil, false, nil
 	case s == skills && isDir:
-		if fm := frontName(at, disk+"/SKILL.md"); fm != "" && fm != name {
-			return []string{name, fm}
+		fm, unreadable := frontNames(at, disk+"/SKILL.md", nm.strict)
+		names = []string{name}
+		for _, n := range fm {
+			if n != name {
+				names = append(names, n)
+			}
 		}
-		return []string{name}
+		return names, unreadable, nil
 	case s == agents && !isDir:
-		if fm := frontName(at, disk); fm != "" {
-			return []string{fm}
+		if fm, unreadable := frontNames(at, disk, nm.strict); unreadable || len(fm) > 0 {
+			return fm, unreadable, nil
 		}
 	case s == agents:
-		return append([]string{name}, nestedAgents(at, disk, 1)...)
+		nested, unreadable, err := nm.nested(at, disk, 1)
+		return append([]string{name}, nested...), unreadable, err
 	case isDir:
-		return []string{name}
+		return []string{name}, false, nil
 	}
-	return []string{stem}
+	return []string{stem}, false, nil
 }
 
-// nestedAgents is the names of the agent files below the folder rel under at, each by its front-matter name else
-// its name less .md, to maxDepth folders and maxEntries names; a folder that cannot be read adds none.
-func nestedAgents(at int, rel string, depth int) []string {
+// nested is the names of the agent files below the folder rel under at, each by its front-matter name else its
+// name less .md, to maxDepth folders; every name read counts against the walk's one bound and deadline.
+func (nm namer) nested(at int, rel string, depth int) (out []string, bad bool, err error) {
 	fd, err := openPath(at, rel)
 	if err != nil {
-		return nil
+		return nil, false, fmt.Errorf("%q: %v", rel, err)
 	}
 	defer unix.Close(fd)
-	list, err := (&walk{}).list(fd, rel)
+	list, err := nm.w.list(fd, rel)
 	if err != nil {
-		return nil
+		return nil, false, err
 	}
-	var out []string
 	for _, n := range list {
+		if err := nm.w.count(); err != nil {
+			return nil, false, err
+		}
 		var st unix.Stat_t
 		if unix.Fstatat(fd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
 			continue
@@ -401,49 +429,63 @@ func nestedAgents(at int, rel string, depth int) []string {
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFDIR:
 			if depth < maxDepth {
-				out = append(out, nestedAgents(fd, n, depth+1)...)
+				sub, unreadable, err := nm.nested(fd, n, depth+1)
+				if err != nil {
+					return nil, false, err
+				}
+				out, bad = append(out, sub...), bad || unreadable
 			}
 		case unix.S_IFREG:
 			if !strings.HasSuffix(n, ".md") {
 				continue
 			}
-			if fm := frontName(fd, n); fm != "" {
-				out = append(out, fm)
-			} else {
-				out = append(out, strings.TrimSuffix(n, ".md"))
+			fm, unreadable := frontNames(fd, n, nm.strict)
+			bad = bad || unreadable
+			if len(fm) == 0 {
+				fm = []string{strings.TrimSuffix(n, ".md")}
 			}
+			out = append(out, fm...)
 		}
 	}
-	return out
+	return out, bad, nil
 }
 
-// frontName is the name: of the YAML front matter that opens the file rel under at, "" for none. The file is
-// opened following no link, never blocking, and read at most frontMatterMax bytes; anything but a plain file,
-// a block that does not close inside the bound or one that does not parse as YAML is none.
-func frontName(at int, rel string) string {
+// frontNames is the names the YAML front matter that opens the file rel under at gives it. The file is opened
+// following no link, never blocking, and read at most frontMatterMax bytes (inPlaceFrontMax when not strict);
+// anything but a plain file, a file that does not open with a front-matter block, or a block with no name is no
+// name. A block that parses gives its name: a string as written, any other scalar (a date, a number) by its
+// literal text. A block that does not parse as YAML, whose name is not a scalar, or that does not close inside
+// the bound cannot be read: strict says so (unreadable), so a staged entry is not installed by guesswork;
+// otherwise every name: line of the block is taken, so the entries already in place are still named.
+func frontNames(at int, rel string, strict bool) (names []string, unreadable bool) {
 	dir, leaf := at, rel
 	if i := strings.LastIndex(rel, "/"); i >= 0 {
 		fd, err := openPath(at, rel[:i])
 		if err != nil {
-			return ""
+			return nil, false
 		}
 		defer unix.Close(fd)
 		dir, leaf = fd, rel[i+1:]
 	}
 	fd, err := unix.Openat(dir, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return ""
+		return nil, false
 	}
 	f := os.NewFile(uintptr(fd), leaf)
 	defer f.Close()
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || unix.SetNonblock(fd, false) != nil {
-		return ""
+		return nil, false
 	}
-	b, _ := io.ReadAll(io.LimitReader(f, frontMatterMax))
-	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	limit := int64(inPlaceFrontMax)
+	if strict {
+		limit = frontMatterMax
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, limit))
+	text := strings.TrimPrefix(string(b), "\ufeff")
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	if strings.TrimRight(lines[0], " \t") != "---" {
-		return ""
+		return nil, false
 	}
 	end := -1
 	for i, l := range lines[1:] {
@@ -452,22 +494,61 @@ func frontName(at int, rel string) string {
 			break
 		}
 	}
+	if end < 0 && int64(len(b)) < limit {
+		return nil, false // the whole file was read and it holds no block
+	}
 	if end < 0 {
-		return ""
+		end = len(lines) // the block runs past the bound: its name may be in what was read
+	} else if name, ok := yamlName(strings.Join(lines[1:end], "\n")); ok {
+		return name, false
 	}
+	if strict {
+		return nil, true
+	}
+	return scanNames(lines[1:end]), false
+}
+
+// yamlName is the name of a front-matter block that parses as YAML: ok is false when it does not parse or its
+// name is not a scalar, and no names when it has none.
+func yamlName(block string) (names []string, ok bool) {
 	var fm struct {
-		Name any `yaml:"name"`
+		Name yaml.Node `yaml:"name"`
 	}
-	if yaml.Unmarshal([]byte(strings.Join(lines[1:end], "\n")), &fm) != nil {
-		return ""
+	if yaml.Unmarshal([]byte(block), &fm) != nil {
+		return nil, false
 	}
-	switch v := fm.Name.(type) {
-	case string:
-		return strings.TrimSpace(v)
-	case int, int64, uint64, float64, bool:
-		return fmt.Sprint(v)
+	switch n := fm.Name; {
+	case n.Kind == 0, n.Kind == yaml.ScalarNode && (n.Tag == "!!null" || strings.TrimSpace(n.Value) == ""):
+		return nil, true
+	case n.Kind != yaml.ScalarNode:
+		return nil, false
+	default:
+		return []string{strings.TrimSpace(n.Value)}, true
 	}
-	return ""
+}
+
+// scanNames is the value of every line of a block that reads name: (a quoted key or indentation allowed): the
+// fallback for a block that is not valid YAML. A value is its text up to a comment, quotes removed.
+func scanNames(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		k, v, ok := strings.Cut(strings.TrimLeft(l, " \t"), ":")
+		if !ok || strings.Trim(strings.TrimRight(k, " \t"), `"'`) != "name" {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if v != "" && (v[0] == '"' || v[0] == '\'') {
+			if i := strings.IndexByte(v[1:], v[0]); i >= 0 {
+				v = v[1 : i+1]
+			}
+		} else if i := strings.Index(v, " #"); i >= 0 {
+			v = v[:i]
+		}
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func firstIn(names []string, set map[string]bool) string {

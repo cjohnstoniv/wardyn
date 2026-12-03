@@ -214,7 +214,7 @@ func TestLayerPrecedence(t *testing.T) {
 	// An agent in a folder of the image holds its front-matter name too.
 	put(t, h+"/.claude/agents/grp/y.md", "---\nname: stored\n---\n")
 	put(t, d+"/.claude/agents/z.md", "---\nname: stored\n---\n")
-	// What is not a name: text of another field and a block that is not YAML.
+	// A block that cannot be read for its name is not installed: text of another field that is not YAML, and a block that is not YAML.
 	put(t, d+"/.claude/agents/cont.md", "---\ndescription: a\n  name: checker\n---\n")
 	put(t, d+"/.claude/agents/bad.md", "---\nname: [checker\n---\n")
 	put(t, d+"/.claude/skills/ok/SKILL.md", "first")
@@ -225,8 +225,8 @@ func TestLayerPrecedence(t *testing.T) {
 	if len(st.Drives) != 2 {
 		t.Fatalf("drives = %+v", st.Drives)
 	}
-	if got := st.Drives[0]; got.Installed != 4 || got.Skipped != 12 || got.Outcome != OutcomeLoaded {
-		t.Errorf("first drive = %+v, want 4 installed (new, ok, cont, bad) and 12 skipped\n%s", got, out)
+	if got := st.Drives[0]; got.Installed != 2 || got.Skipped != 14 || got.Outcome != OutcomeLoaded {
+		t.Errorf("first drive = %+v, want 2 installed (new, ok) and 14 skipped\n%s", got, out)
 	}
 	if got := st.Drives[1]; got.Installed != 1 || got.Skipped != 1 {
 		t.Errorf("second drive = %+v, want two installed and ok skipped (in place from the first)\n%s", got, out)
@@ -237,8 +237,6 @@ func TestLayerPrecedence(t *testing.T) {
 		"/.claude/skills/ok/SKILL.md":  "first",
 		"/.claude/skills/two/SKILL.md": "two",
 		"/.claude/agents/new.md":       "---\nname: fresh\n---\n",
-		"/.claude/agents/cont.md":      "---\ndescription: a\n  name: checker\n---\n",
-		"/.claude/agents/bad.md":       "---\nname: [checker\n---\n",
 	} {
 		if b := body(t, h+path); b != want {
 			t.Errorf("%s = %q, want %q", path, b, want)
@@ -246,10 +244,11 @@ func TestLayerPrecedence(t *testing.T) {
 	}
 	for _, p := range []string{"/.claude/skills/go", "/.claude/skills/other", "/.claude/skills/repo", "/.claude/commands/top.md", "/.claude/agents/r2.md",
 		"/.claude/agents/spaced.md", "/.claude/agents/quoted.md", "/.claude/agents/late.md", "/.claude/agents/indented.md",
-		"/.claude/agents/sub", "/.claude/agents/z.md"} {
+		"/.claude/agents/sub", "/.claude/agents/z.md", "/.claude/agents/cont.md", "/.claude/agents/bad.md"} {
 		gone(t, h+p)
 	}
-	if !strings.Contains(out, `the repository has its own "repo"`) || !strings.Contains(out, `"go" is already in place`) {
+	if !strings.Contains(out, `the repository has its own "repo"`) || !strings.Contains(out, `"go" is already in place`) ||
+		strings.Count(out, "its name cannot be read") != 2 {
 		t.Errorf("output does not name the winners:\n%s", out)
 	}
 }
@@ -731,5 +730,152 @@ func TestLayerFolderOnAnotherFilesystem(t *testing.T) {
 	if fd, err = hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's filesystem") {
 		_ = unix.Close(fd)
 		t.Errorf("folder on another filesystem: err = %v, want the filesystem refusal", err)
+	}
+}
+
+// nameProbes are front matters that hold a name in a way a strict YAML read can lose. readable is whether the
+// block parses and gives name; the rest cannot be read as YAML, so only a line scan finds the name.
+var nameProbes = []struct {
+	label    string
+	body     string
+	name     string
+	readable bool
+}{
+	{"a second name key", "---\nname: deploy\nname: other\n---\n", "deploy", false},
+	{"an unclosed flow list", "---\nname: deploy\nallowed-tools: [Bash\n---\n", "deploy", false},
+	{"a glob", "---\nname: deploy\npaths: **/*.{ts,tsx}\n---\n", "deploy", false},
+	{"a colon in a description", "---\nname: deploy\ndescription: use when: asked\n---\n", "deploy", false},
+	{"a leading BOM", "\ufeff---\nname: deploy\n---\n", "deploy", true},
+	{"70000 bytes before the name", "---\ndescription: " + strings.Repeat("x", 70000) + "\nname: deploy\n---\n", "deploy", false},
+	{"a date as the name", "---\nname: 2024-01-01\n---\n", "2024-01-01", true},
+	{"a number as the name", "---\nname: 42\n---\n", "42", true},
+	{"a list as the name", "---\nname: [deploy]\n---\n", "[deploy]", false},
+}
+
+// A staged entry whose block cannot be read for its name is skipped, not installed by its file or folder name;
+// one that reads is installed under its own name.
+func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
+	shapes := map[string]string{"an agent": ".claude/agents/probe.md", "an agent in a folder": ".claude/agents/grp/probe.md", "a skill": ".claude/skills/probe/SKILL.md"}
+	for _, p := range nameProbes {
+		for shape, rel := range shapes {
+			t.Run(p.label+" in "+shape, func(t *testing.T) {
+				h := newHome(t)
+				d := filepath.Join(h, "drive")
+				put(t, d+"/"+rel, p.body)
+				st, out := run(t, Options{Home: h, Drives: d})
+				got := onlyDrive(t, st)
+				want, said := Drive{Installed: 1}, false
+				if !p.readable {
+					want, said = Drive{Skipped: 1}, true
+				}
+				if got.Outcome != OutcomeLoaded || got.Installed != want.Installed || got.Skipped != want.Skipped || got.Failed != 0 {
+					t.Fatalf("drive = %+v, want %+v\n%s", got, want, out)
+				}
+				if strings.Contains(out, "its name cannot be read") != said {
+					t.Errorf("output = %q, want the reason said: %v", out, said)
+				}
+			})
+		}
+	}
+	long := "---\nname: deploy\n" + strings.Repeat("# x\n", 20000) // 80000 bytes, never closed
+	for name, c := range map[string]struct {
+		body string
+		want Drive
+	}{
+		"a block unclosed past the bound":  {long, Drive{Skipped: 1}},
+		"a file unclosed inside the bound": {"---\nname: deploy\n# never closed\n", Drive{Installed: 1}},
+		"a rule that is not front matter":  {"text\n---\nname: [x\n---\n", Drive{Installed: 1}},
+		"front matter with no name":        {"---\ndescription: d\n---\n", Drive{Installed: 1}},
+		"an empty name":                    {"---\nname:\n---\n", Drive{Installed: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHome(t)
+			d := filepath.Join(h, "drive")
+			put(t, d+"/.claude/agents/probe.md", c.body)
+			st, out := run(t, Options{Home: h, Drives: d})
+			if got := onlyDrive(t, st); got.Installed != c.want.Installed || got.Skipped != c.want.Skipped || got.Failed != 0 {
+				t.Errorf("drive = %+v, want %+v\n%s", got, c.want, out)
+			}
+		})
+	}
+}
+
+// An entry already in place, or the repository's, holds its name whatever the spelling: a block that does not
+// parse is scanned line by line, a BOM is dropped and a date or number is its text. The drive entry carries the
+// same name, quoted, and loses to it.
+func TestLayerInPlaceAndRepoNamesSurviveTheirSpelling(t *testing.T) {
+	cases := nameProbes
+	cases = append(cases, struct {
+		label    string
+		body     string
+		name     string
+		readable bool
+	}{"a block unclosed past the in-place bound", "---\nname: deploy\n" + strings.Repeat("# x\n", 300000), "deploy", false})
+	for _, p := range cases {
+		t.Run(p.label, func(t *testing.T) {
+			h := newHome(t)
+			d := filepath.Join(h, "drive")
+			put(t, h+"/.claude/agents/held.md", p.body)
+			put(t, h+"/.claude/skills/held/SKILL.md", p.body)
+			put(t, h+"/work/.claude/skills/held/SKILL.md", p.body)
+			same := fmt.Sprintf("---\nname: %q\n---\n", p.name)
+			put(t, d+"/.claude/agents/a.md", same)
+			put(t, d+"/.claude/skills/b/SKILL.md", same)
+			put(t, d+"/.claude/commands/c.md", "c")
+			st, out := run(t, Options{Home: h, Drives: d})
+			if got := onlyDrive(t, st); got.Installed != 1 || got.Skipped != 2 {
+				t.Fatalf("drive = %+v, want the agent and the skill skipped\n%s", got, out)
+			}
+			if !strings.Contains(out, `the repository has its own "`+p.name+`"`) || !strings.Contains(out, `"`+p.name+`" is already in place`) {
+				t.Errorf("output does not name %q as the winner:\n%s", p.name, out)
+			}
+		})
+	}
+}
+
+// The names of nested agents in place count against the one bound of the folder's walk, not one bound per folder.
+func TestLayerNestedAgentsShareOneBound(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	for _, g := range []string{"g1", "g2"} {
+		for _, f := range []string{"a.md", "b.md"} {
+			put(t, h+"/.claude/agents/"+g+"/"+f, "x")
+		}
+	}
+	put(t, d+"/.claude/agents/new.md", "---\nname: fresh\n---\n")
+	maxEntries = 5
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Failed != 1 || got.Installed != 0 || !strings.Contains(out, "what is in place cannot be read") {
+		t.Errorf("drive = %+v, want the bound reached over both folders\n%s", got, out)
+	}
+	maxEntries = 100
+	if st, out = run(t, Options{Home: h, Drives: d}); onlyDrive(t, st).Installed != 1 {
+		t.Errorf("drive = %+v, want it installed within the bound\n%s", st.Drives, out)
+	}
+}
+
+// A panic in the walk is said, recorded as a refused drive, and does not leave Run.
+func TestRunTurnsAPanicIntoARefusal(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	looked = func(string) { panic("boom") }
+	var out syncBuf
+	Run(Options{Home: h, Drives: d, Out: &out})
+	if !strings.Contains(out.String(), "internal error stopped it: boom") {
+		t.Errorf("output = %q", out.String())
+	}
+	var st State
+	if err := json.Unmarshal([]byte(body(t, h+"/.wardyn/"+StateFile)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyDrive(t, st); got.Path != d || got.Outcome != OutcomeRefused || got.Reason != ReasonUnreadable {
+		t.Errorf("drive = %+v, want refused %s", got, ReasonUnreadable)
+	}
+	gone(t, h+"/.claude")
+	if ents, _ := os.ReadDir(h + "/.wardyn"); len(ents) != 1 {
+		t.Errorf("~/.wardyn holds %v, want only the state file", ents)
 	}
 }
