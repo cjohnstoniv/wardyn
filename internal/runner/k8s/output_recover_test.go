@@ -8,6 +8,8 @@ package k8s
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // RecoverOutput reads the exec container's log from its first byte: a finished
@@ -25,12 +28,13 @@ import (
 // gone is ErrSandboxGone, and a pod that never got the exec container has no
 // output to read and no log read is made.
 func TestRecoverOutput(t *testing.T) {
-	withExec := func(st corev1.ContainerState) func(*corev1.Pod) {
+	withExecCmd := func(st corev1.ContainerState, command ...string) func(*corev1.Pod) {
 		return func(p *corev1.Pod) {
-			p.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: execContainerName}}}
+			p.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: execContainerName, Command: command}}}
 			p.Status.EphemeralContainerStatuses = []corev1.ContainerStatus{{Name: execContainerName, State: st}}
 		}
 	}
+	withExec := func(st corev1.ContainerState) func(*corev1.Pod) { return withExecCmd(st) }
 	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	terminated := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
 	neverStarts := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}
@@ -38,6 +42,7 @@ func TestRecoverOutput(t *testing.T) {
 		name       string
 		shape      func(*corev1.Pod)
 		deletePod  bool
+		logBody    string // the exec container's log; "all of it\n" when empty
 		wantOut    string
 		wantErr    error
 		wantFollow *bool
@@ -47,6 +52,8 @@ func TestRecoverOutput(t *testing.T) {
 		{name: "a container that never starts has no log", shape: withExec(neverStarts)},
 		{name: "a pod with no exec container has no output", shape: func(*corev1.Pod) {}},
 		{name: "a pod that is gone", deletePod: true, wantErr: runner.ErrSandboxGone},
+		{name: "a recorded exec's log drops the recorder's line", shape: withExecCmd(terminated, "wardyn-rec", "--", "agent-run"), logBody: types.RecorderStdoutLine + "\nall of it\n", wantOut: "all of it\n", wantFollow: new(false)},
+		{name: "a recorded exec without the recorder's line is incomplete", shape: withExecCmd(terminated, "wardyn-rec", "--", "agent-run"), wantOut: "all of it\n", wantErr: errRecorderNoStdout, wantFollow: new(false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs := newTestDriver(t, Config{})
@@ -72,7 +79,11 @@ func TestRecoverOutput(t *testing.T) {
 					return false, nil, nil
 				}
 				opts = append(opts, a.(clienttesting.GenericAction).GetValue().(*corev1.PodLogOptions))
-				return true, &runtime.Unknown{Raw: []byte("all of it\n")}, nil
+				body := tc.logBody
+				if body == "" {
+					body = "all of it\n"
+				}
+				return true, &runtime.Unknown{Raw: []byte(body)}, nil
 			})
 			out := &lockedBuffer{}
 			err := d.RecoverOutput(t.Context(), ref, out)
@@ -108,5 +119,64 @@ func TestRecoverOutput_WaitIsBoundedByTheContext(t *testing.T) {
 	defer cancel()
 	if err := d.RecoverOutput(ctx, ref, &lockedBuffer{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("RecoverOutput = %v, want the context's deadline", err)
+	}
+}
+
+// TestCopyExecLog: a recorded exec's log opens with the recorder's line, which is dropped; one that does not is copied
+// whole and answered errRecorderNoStdout; an unrecorded exec's log is copied as it is.
+func TestCopyExecLog(t *testing.T) {
+	marker := types.RecorderStdoutLine + "\n"
+	readErr := errors.New("connection reset")
+	for _, tc := range []struct {
+		name     string
+		log      io.Reader
+		recorded bool
+		wantOut  string
+		wantErr  error
+	}{
+		{"unrecorded is copied as it is", strings.NewReader("a\nb\n"), false, "a\nb\n", nil},
+		{"recorded drops the recorder's line", strings.NewReader(marker + "a\r\n"), true, "a\r\n", nil},
+		{"recorded without the line is copied and incomplete", strings.NewReader("a\n"), true, "a\n", errRecorderNoStdout},
+		{"recorded and empty is incomplete", strings.NewReader(""), true, "", errRecorderNoStdout},
+		{"recorded line without its newline is copied and incomplete", strings.NewReader(types.RecorderStdoutLine), true, types.RecorderStdoutLine, errRecorderNoStdout},
+		{"recorded long first line is copied whole and incomplete", strings.NewReader(strings.Repeat("x", 5000) + "\n"), true, strings.Repeat("x", 5000) + "\n", errRecorderNoStdout},
+		{"recorded line then a read error is that error", io.MultiReader(strings.NewReader(marker+"a\n"), &failingReader{readErr}), true, "a\n", readErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			err := copyExecLog(&out, tc.log, tc.recorded)
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("copyExecLog = %v, want %v", err, tc.wantErr)
+			}
+			if out.String() != tc.wantOut {
+				t.Errorf("copied %q, want %q", out.String(), tc.wantOut)
+			}
+		})
+	}
+}
+
+// failingReader fails every read with err.
+type failingReader struct{ err error }
+
+func (f *failingReader) Read([]byte) (int, error) { return 0, f.err }
+
+func TestExecRecorded(t *testing.T) {
+	pod := func(command ...string) *corev1.Pod {
+		return &corev1.Pod{Spec: corev1.PodSpec{EphemeralContainers: []corev1.EphemeralContainer{
+			{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: execContainerName, Command: command}},
+		}}}
+	}
+	for name, tc := range map[string]struct {
+		pod  *corev1.Pod
+		want bool
+	}{
+		"under the recorder":     {pod("wardyn-rec", "-cast-dir", "/tmp", "--", "agent-run"), true},
+		"not under the recorder": {pod("agent-run", "task"), false},
+		"no command":             {pod(), false},
+		"no exec container":      {&corev1.Pod{}, false},
+	} {
+		if got := execRecorded(tc.pod); got != tc.want {
+			t.Errorf("%s: execRecorded = %v, want %v", name, got, tc.want)
+		}
 	}
 }

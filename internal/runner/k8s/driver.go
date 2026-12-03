@@ -569,11 +569,9 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Record=false substrate never advertises an upload it won't perform.
 		SessionRecording: d.cfg.Record,
 		RecordPerRun:     true, // the pod's labelRecord, within Config.Record (recordsPod)
-		// Under the recorder the exec's container log is empty: wardyn-rec runs
-		// asciinema, which writes nothing to a stdout that is not a TTY, so
-		// followExecOutput would copy nothing and the run would read as a
-		// complete, empty capture. The output is in the run's recording.
-		ExecOutputUncaptured: d.cfg.Record,
+		// ExecOutputUncaptured stays false under the recorder: Exec asks wardyn-rec to copy what it records to the exec's
+		// stdout, its container log (types.RecorderStdoutEnv), and copyExecLog reads it. An image whose wardyn-rec makes
+		// no copy leaves an incomplete capture (errRecorderNoStdout), never a complete, empty one.
 		// This substrate binds a member's drive: ensureDrivePVC creates/adopts
 		// the claim and applyDriveToPod attaches it. True only while that path
 		// exists — TestCreateSandbox_MountsAUserDrive pins the two together,

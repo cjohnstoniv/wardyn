@@ -181,18 +181,18 @@ func mustCreateRuntimeClass(t *testing.T, cs kubernetes.Interface, name, handler
 	}
 }
 
-// TestClasses_ExecOutputUncapturedUnderTheRecorder: under the recorder the
-// exec's container log is empty, so the substrate says it cannot capture an
-// exec's output; with recordings off it captures the log and says nothing.
-func TestClasses_ExecOutputUncapturedUnderTheRecorder(t *testing.T) {
+// TestClasses_ExecOutputCapturedUnderTheRecorder: under the recorder the exec
+// asks wardyn-rec to copy what it records to the container log, so the substrate
+// captures the exec's output with recordings on or off.
+func TestClasses_ExecOutputCapturedUnderTheRecorder(t *testing.T) {
 	for _, record := range []bool{true, false} {
 		d, _ := newTestDriver(t, Config{Record: record})
 		cls, err := d.Classes(context.Background())
 		if err != nil {
 			t.Fatalf("Record=%v: Classes: %v", record, err)
 		}
-		if cls.ExecOutputUncaptured != record {
-			t.Errorf("Record=%v: ExecOutputUncaptured = %v, want %v", record, cls.ExecOutputUncaptured, record)
+		if cls.ExecOutputUncaptured {
+			t.Errorf("Record=%v: ExecOutputUncaptured = true, want false", record)
 		}
 	}
 }

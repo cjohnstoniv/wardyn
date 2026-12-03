@@ -62,8 +62,8 @@ func TestExec_Success(t *testing.T) {
 	if !equalStrings(ec.Command, wantCmd) {
 		t.Errorf("ephemeral container command = %v, want %v (recorder-wrapped, masked-upload URL)", ec.Command, wantCmd)
 	}
-	if len(ec.Env) != 1 || ec.Env[0].Name != "HOME" {
-		t.Errorf("ephemeral container env = %v, want the main container's env copied verbatim", ec.Env)
+	if len(ec.Env) != 2 || ec.Env[0].Name != "HOME" || ec.Env[1].Name != types.RecorderStdoutEnv || ec.Env[1].Value != "1" {
+		t.Errorf("ephemeral container env = %v, want the main container's env, then %s=1", ec.Env, types.RecorderStdoutEnv)
 	}
 	if ec.SecurityContext == nil || ec.SecurityContext.RunAsNonRoot == nil || !*ec.SecurityContext.RunAsNonRoot {
 		t.Errorf("ephemeral container SecurityContext = %+v, want the full restricted set", ec.SecurityContext)
@@ -73,6 +73,23 @@ func TestExec_Success(t *testing.T) {
 	}
 	if len(ec.Resources.Limits) != 0 || len(ec.Resources.Requests) != 0 {
 		t.Errorf("ephemeral container Resources = %+v, want zero-value (apiserver rejects it on ephemeral containers)", ec.Resources)
+	}
+}
+
+// TestExec_UnrecordedAsksNoStdout: without the recorder there is nothing to ask, so the env is the main container's.
+func TestExec_UnrecordedAsksNoStdout(t *testing.T) {
+	d, cs := newTestDriver(t, Config{Record: false})
+	ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", map[string]string{"HOME": "/home/agent"})
+	if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "do the task"}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	pod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), ref, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get pod: %v", err)
+	}
+	env := pod.Spec.EphemeralContainers[0].Env
+	if len(env) != 1 || env[0].Name != "HOME" {
+		t.Errorf("ephemeral container env = %v, want the main container's alone", env)
 	}
 }
 
