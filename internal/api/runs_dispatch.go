@@ -715,6 +715,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	createEnd := s.cfg.Now()
 	created = true
 	s.keptMachineUp(ctx, run, kept, sb)
+	s.requestAgentConfigStatus(ctx, run, spec.Env[agentConfigDirsEnv])
 
 	// Drives attached — a no-op for the runs (most of them) that carry none.
 	// See auditDriveMount.
