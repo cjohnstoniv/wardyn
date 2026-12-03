@@ -117,7 +117,7 @@ func TestExec_ReportsTheLogFollowAsADrain(t *testing.T) {
 }
 
 // TestExec_RecordedLogDropsTheRecorderLine: under the recorder the log opens with wardyn-rec's line, which never reaches
-// the tail; a log that does not open with it is copied and the drain ends errRecorderNoStdout, so it reads incomplete.
+// the tail; a log that does not open with it is not copied and the drain ends errRecorderNoStdout, and one that does not close with the recorder's last line ends errRecorderCutShort, so each reads incomplete.
 func TestExec_RecordedLogDropsTheRecorderLine(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -125,8 +125,9 @@ func TestExec_RecordedLogDropsTheRecorderLine(t *testing.T) {
 		wantOut string
 		wantErr error
 	}{
-		{"the recorder copies its output", types.RecorderStdoutLine + "\nok\r\n", "ok\r\n", nil},
-		{"the recorder makes no copy", "ok\n", "ok\n", errRecorderNoStdout},
+		{"the recorder copies its output", types.RecorderStdoutLine + "\nok\r\n" + types.RecorderStdoutEndLine + "\n", "ok\r\n", nil},
+		{"the recorder's copy stops early", types.RecorderStdoutLine + "\nok\r\n", "ok\r\n", errRecorderCutShort},
+		{"the recorder makes no copy", "ok\n", "", errRecorderNoStdout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs := newTestDriver(t, Config{Record: true})

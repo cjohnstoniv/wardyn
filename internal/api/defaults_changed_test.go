@@ -118,8 +118,8 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			off: upgradeEstate{Site: traceSite(true)},
 		},
 		"k8s_recorded_output_stdout": {
-			on:  upgradeEstate{K8sExecutor: true, RecordingStoreOn: true},
-			off: upgradeEstate{K8sExecutor: true},
+			on:  upgradeEstate{K8sRunners: 1, ClaimedRunners: 1, RecordingStoreOn: true},
+			off: upgradeEstate{K8sRunners: 1, ClaimedRunners: 1},
 		},
 	}
 	for _, d := range defaultChanges {
@@ -148,6 +148,35 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			if d.Name == name && d.Applies(e) {
 				t.Errorf("%s: applies without its prerequisite: %+v", name, e)
 			}
+		}
+	}
+}
+
+// The recorded-output change reaches an estate that records and runs Kubernetes either as the server's own executor or
+// on a claimed Kubernetes runner; recording alone, or a claimed runner that is not Kubernetes, does not reach it.
+func TestDefaultChanges_RecordedOutputStdoutReachesEitherKubernetes(t *testing.T) {
+	for name, c := range map[string]struct {
+		e    upgradeEstate
+		want bool
+	}{
+		"the server's executor and recording":        {upgradeEstate{K8sExecutor: true, RecordingStoreOn: true}, true},
+		"a claimed Kubernetes runner and recording":  {upgradeEstate{K8sRunners: 1, ClaimedRunners: 1, RecordingStoreOn: true}, true},
+		"the server's executor, recording off":       {upgradeEstate{K8sExecutor: true}, false},
+		"a claimed Kubernetes runner, recording off": {upgradeEstate{K8sRunners: 1, ClaimedRunners: 1}, false},
+		"a claimed runner that is not Kubernetes":    {upgradeEstate{ClaimedRunners: 1, RecordingStoreOn: true}, false},
+		"recording alone":                            {upgradeEstate{RecordingStoreOn: true}, false},
+	} {
+		found := false
+		for _, d := range defaultChanges {
+			if d.Name == "k8s_recorded_output_stdout" {
+				found = true
+				if got := d.Applies(c.e); got != c.want {
+					t.Errorf("%s: applies = %v, want %v", name, got, c.want)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("no k8s_recorded_output_stdout entry")
 		}
 	}
 }

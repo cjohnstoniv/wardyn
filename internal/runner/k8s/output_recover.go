@@ -7,6 +7,7 @@ package k8s
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -84,11 +85,18 @@ func execContainerTerminated(pod *corev1.Pod) bool {
 	return false
 }
 
-// errRecorderNoStdout is a recorded exec whose log did not open with types.RecorderStdoutLine: the image's wardyn-rec
-// predates copying the recorded terminal output to stdout, and asciinema writes none to a stdout that is not a
-// terminal. The capture's drain ends in it, so the capture is incomplete rather than a complete, empty one; the run's
-// recording still holds the terminal.
-var errRecorderNoStdout = errors.New("k8s: the agent image's wardyn-rec does not copy the recorded output to the container log")
+// errRecorderNoStdout is a recorded exec whose log did not open with types.RecorderStdoutLine. Either the agent image's
+// wardyn-rec predates copying the recorded terminal output to stdout (asciinema writes none to a stdout that is not a
+// terminal), or an older server started the exec without asking for the copy (a recovery pending across the upgrade),
+// or the log lost its first line to rotation. The capture's drain ends in it, so the capture is incomplete rather than a
+// complete, empty one; the run's recording still holds the terminal.
+var errRecorderNoStdout = errors.New("k8s: the recorded exec's log did not open with wardyn-rec's output line: the agent image's " +
+	"wardyn-rec does not copy the recorded output to the container log, or an older server started it (a recovery pending across the upgrade), or the log was rotated")
+
+// errRecorderCutShort is a recorded exec whose log opened with types.RecorderStdoutLine but did not end with
+// types.RecorderStdoutEndLine: the recorder's copy stopped before the end of the cast (it did not decode, or the recorder
+// or its output was cut off). What the log held is in the capture, which is incomplete.
+var errRecorderCutShort = errors.New("k8s: the recorded exec's log did not end with wardyn-rec's closing line: the recorder's copy of the output stopped early")
 
 // execRecorded is whether pod's agent exec runs under the recorder: its command is recordCmd's. Read from the pod, so
 // a process that adopts the run decides as the one that started it did, whatever its own Config.Record.
@@ -101,34 +109,16 @@ func execRecorded(pod *corev1.Pod) bool {
 	return false
 }
 
-// noStdoutWarning is the log line for a recorded exec whose log did not open with the recorder's line. It blames the
-// agent image only where the exec asked for the copy: an exec an older server started never did, and the log of one
-// that did can have lost its first line to rotation.
-func noStdoutWarning(pod *corev1.Pod) string {
-	if !execAskedForCopy(pod) {
-		return "wardynd: exec output tail: this recorded exec was started without asking wardyn-rec to copy its output to the container log (an older server started it), so this run keeps none"
-	}
-	return "wardynd: exec output tail: the recorded exec's log did not open with wardyn-rec's output line: the agent image's wardyn-rec may not copy the recorded output to the container log, or the log was rotated; this run keeps none, so use an agent image from this release"
-}
-
-// execAskedForCopy is whether pod's agent exec container carries types.RecorderStdoutEnv=1.
-func execAskedForCopy(pod *corev1.Pod) bool {
-	for _, ec := range pod.Spec.EphemeralContainers {
-		if ec.Name != execContainerName {
-			continue
-		}
-		for _, e := range ec.Env {
-			if e.Name == types.RecorderStdoutEnv && e.Value == "1" {
-				return true
-			}
-		}
-	}
-	return false
-}
+// noStdoutWarning is the log line for a recorded exec this server started whose log did not open with the recorder's
+// line: the agent image's wardyn-rec may not copy the output, or the log lost its first line to rotation.
+const noStdoutWarning = "wardynd: exec output tail: the recorded exec's log did not open with wardyn-rec's output line: the agent image's wardyn-rec may not copy the recorded output to the container log, or the log was rotated; this run keeps none, so use an agent image from this release"
 
 // copyExecLog copies the agent exec container's log into w. A recorded exec's log opens with wardyn-rec's
-// types.RecorderStdoutLine, which is not output and is dropped; a recorded log that does not is copied whole and
-// answered errRecorderNoStdout.
+// types.RecorderStdoutLine and ends with types.RecorderStdoutEndLine, neither of which is output and both of which are
+// dropped. A recorded log that does not open with the first is not copied at all and is answered errRecorderNoStdout:
+// without the recorder's word that the bytes are the terminal's, they may be its diagnostics, so the capture is empty and
+// incomplete, as docs/operations/streaming-output.md says. A log that opened with it and ends without the second is
+// answered errRecorderCutShort, with what it held copied.
 func copyExecLog(w io.Writer, log io.Reader, recorded bool) error {
 	if !recorded {
 		_, err := io.Copy(w, log)
@@ -136,20 +126,55 @@ func copyExecLog(w io.Writer, log io.Reader, recorded bool) error {
 	}
 	br := bufio.NewReader(log)
 	first, err := br.ReadSlice('\n')
-	if err == nil && string(first) == types.RecorderStdoutLine+"\n" {
-		_, err = io.Copy(w, br)
-		return err
-	}
-	if len(first) > 0 {
-		if _, werr := w.Write(first); werr != nil {
-			return werr
-		}
-	}
 	if err != nil && !errors.Is(err, bufio.ErrBufferFull) && !errors.Is(err, io.EOF) {
 		return err
 	}
-	if _, err := io.Copy(w, br); err != nil {
+	if err != nil || string(first) != types.RecorderStdoutLine+"\n" {
+		return errRecorderNoStdout
+	}
+	end := &endHolder{w: w, end: []byte(types.RecorderStdoutEndLine + "\n")}
+	if _, err := io.Copy(end, br); err != nil {
 		return err
 	}
-	return errRecorderNoStdout
+	return end.finish()
+}
+
+// endHolder passes what is written to w except a trailing types.RecorderStdoutEndLine: it holds back only the tail of a
+// write that could still become that line, so output is delayed by at most the few bytes that start it.
+type endHolder struct {
+	w    io.Writer
+	end  []byte
+	held []byte
+}
+
+func (h *endHolder) Write(p []byte) (int, error) {
+	buf := append(h.held, p...)
+	keep := 0
+	for k := min(len(h.end), len(buf)); k > 0; k-- {
+		if bytes.HasSuffix(buf, h.end[:k]) {
+			keep = k
+			break
+		}
+	}
+	if out := buf[:len(buf)-keep]; len(out) > 0 {
+		if _, err := h.w.Write(out); err != nil {
+			return 0, err
+		}
+	}
+	h.held = append([]byte(nil), buf[len(buf)-keep:]...)
+	return len(p), nil
+}
+
+// finish is nil when the copy ended with the closing line, which it drops; otherwise what it held back is output, and the
+// copy was cut short.
+func (h *endHolder) finish() error {
+	if bytes.Equal(h.held, h.end) {
+		return nil
+	}
+	if len(h.held) > 0 {
+		if _, err := h.w.Write(h.held); err != nil {
+			return err
+		}
+	}
+	return errRecorderCutShort
 }

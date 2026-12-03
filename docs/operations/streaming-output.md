@@ -15,6 +15,7 @@ The stream carries the masked stdout of a run that keeps its output, the same by
 
 - A recorded task run on a Kubernetes runner of 0.11.0-rc.12 or later streams like any other run. Its session recorder copies what it records to the agent container's log, which is the run's stdout.
 - The agent runs on a terminal under the recorder, so lines carry the colours and `\r` redraws a terminal shows, as a Docker run's do.
+- A copy that stops early, because the recorded cast did not decode or the recorder was cut off, ends without its closing line: what streamed stands, and `end` says `complete` false.
 - An agent image older than 0.11.0-rc.12 makes no copy. Nothing streams, `end` says `complete` false, and `GET /runs/{id}/output` answers empty and `incomplete`. The run's recording still replays.
 
 It refuses a run that `GET /runs/{id}/output` refuses, with the same answer, and adds these:

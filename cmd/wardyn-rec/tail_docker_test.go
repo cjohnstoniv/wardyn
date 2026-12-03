@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,8 +227,10 @@ func stdoutCopyInContainer(t *testing.T) {
 		t.Fatalf("no asciinema in %s: %v", tailAgentImage, err)
 	}
 	gate := filepath.Join(t.TempDir(), "gate")
+	// The agent waits up to 60 s for the gate, longer than the 30 s the test waits for the first payload, so a copy held
+	// until the agent exits fails on that wait and never reaches the gate.
 	agent := `printf 'first-payload\n'
-n=0; while [ ! -f '` + gate + `' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
+n=0; while [ ! -f '` + gate + `' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done
 [ -f '` + gate + `' ] && echo released`
 	c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1"},
 		"-cast-dir", t.TempDir(), "-run", "run-real-stdout", "--", "sh", "-c", agent)
@@ -259,10 +262,15 @@ n=0; while [ ! -f '` + gate + `' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1));
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for range lines { // drain, so the child can exit
+	var rest []string
+	for l := range lines { // drain, so the child can exit
+		rest = append(rest, l)
 	}
 	if err := c.Wait(); err != nil {
 		t.Fatalf("wardyn-rec: %v (stderr %q)", err, stderr.String())
+	}
+	if !slices.Contains(rest, "released") {
+		t.Fatalf("the agent never saw the gate (its output after it: %q, stderr %q)", rest, stderr.String())
 	}
 	fmt.Println(stdoutLiveMarker, got)
 }
