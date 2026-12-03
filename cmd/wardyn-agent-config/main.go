@@ -26,6 +26,7 @@ func main() {
 		Claude: os.Getenv("CLAUDE_CONFIG_DIR"),
 		Codex:  os.Getenv("CODEX_HOME"),
 		Start:  start,
+		Run:    os.Getenv("WARDYN_RUN_ID"),
 		Out:    os.Stderr,
 	})
 }

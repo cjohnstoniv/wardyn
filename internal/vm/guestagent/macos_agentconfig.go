@@ -12,6 +12,6 @@ import "github.com/cjohnstoniv/wardyn/internal/agentconfig"
 func (a *AgentRun) layerAgentConfig(home, start string) {
 	if dirs := a.Env["WARDYN_AGENT_CONFIG_DIRS"]; dirs != "" {
 		agentconfig.Run(agentconfig.Options{Home: home, Drives: dirs, Claude: a.Env["CLAUDE_CONFIG_DIR"],
-			Codex: a.Env["CODEX_HOME"], Start: start, Out: a.Stderr})
+			Codex: a.Env["CODEX_HOME"], Start: start, Run: a.Env["WARDYN_RUN_ID"], Out: a.Stderr})
 	}
 }

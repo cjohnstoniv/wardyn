@@ -16,16 +16,22 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
 )
 
 // staleStage is how old a stage an earlier start left must be before a start removes it: a younger one may be
 // another start's at the same time.
 const staleStage = time.Hour
 
-// frontMatterMax bounds the read of a skill's or agent's front matter for its name.
-const frontMatterMax = 4096
+// frontMatterMax bounds the read of a staged skill's or agent's front matter for its name.
+const frontMatterMax = 64 << 10
+
+// inPlaceFrontMax bounds the same read for an entry already in place, whose name is guarded as far as it reads.
+const inPlaceFrontMax = 1 << 20
 
 // home is the agent's home and ~/.wardyn, opened. Every other folder is opened from these by handle. roots maps
 // claude, codex and agents to the folder under the home each installs into; a root the run's env points
@@ -112,47 +118,50 @@ func (h *home) folder(rel string) (int, error) {
 	return fd, nil
 }
 
-// drive takes what one drive gives.
-func (h *home) drive(raw string) Drive {
-	r := Drive{Path: raw}
+// drive takes what the drive r names gives, counting into r as it goes.
+func (h *home) drive(r *Drive) {
+	raw := r.Path
 	rel, ok := drivePath(h.o.Home, raw)
 	if !ok {
-		return h.refuse(r, refused(ReasonPath, "%q is not a path a drive is mounted at", raw))
+		h.refuse(r, refused(ReasonPath, "%q is not a path a drive is mounted at", raw))
+		return
 	}
 	root, err := openPath(h.fd, rel)
 	if errors.Is(err, unix.ENOENT) {
-		return h.refuse(r, refused(ReasonPath, "%q is not mounted", raw))
+		h.refuse(r, refused(ReasonPath, "%q is not mounted", raw))
+		return
 	}
 	if err != nil {
-		return h.refuse(r, folderErr(rel, err))
+		h.refuse(r, folderErr(rel, err))
+		return
 	}
 	defer unix.Close(root)
 	name, stage, err := h.newStage()
 	if err != nil {
-		return h.refuse(r, refused(ReasonStage, "the stage cannot be made: %v", err))
+		h.refuse(r, refused(ReasonStage, "the stage cannot be made: %v", err))
+		return
 	}
 	defer func() { _ = unix.Close(stage); _ = removeAllAt(h.wardyn, name) }()
 	es, err := (&walk{until: h.until}).collect(root, stage)
 	if err != nil {
-		return h.refuse(r, err)
+		h.refuse(r, err)
+		return
 	}
 	if len(es) == 0 {
 		r.Outcome = OutcomeNone
-		return r
+		return
 	}
-	h.install(&r, stage, es)
-	return r
+	h.install(r, stage, es)
 }
 
 // refuse records and says why a drive gave nothing.
-func (h *home) refuse(r Drive, err error) Drive {
+func (h *home) refuse(r *Drive, err error) {
 	var rf *refusal
 	if !errors.As(err, &rf) {
 		rf = &refusal{ReasonUnreadable, err.Error()}
 	}
 	say(h.o.Out, "nothing taken from %q: %s", r.Path, rf.msg)
 	r.Outcome, r.Reason = OutcomeRefused, rf.reason
-	return r
 }
 
 // install renames each staged entry into place, in order, never replacing anything. An entry the repository or
@@ -169,6 +178,11 @@ func (h *home) install(r *Drive, stage int, es []entry) {
 	var took []string
 	for _, e := range es {
 		what := fmt.Sprintf("%q from %q", e.p.from+"/"+e.name, r.Path)
+		if e.unnamed {
+			r.Skipped++
+			say(h.o.Out, "%s not taken: its name cannot be read", what)
+			continue
+		}
 		root, ok := h.roots[e.p.root]
 		if !ok {
 			r.Failed++
@@ -327,7 +341,9 @@ func (h *home) repoNames() (map[space]map[string]bool, error) {
 	return out, nil
 }
 
-// namesUnder adds to set the names of the entries of the folder rel under at; a missing folder adds none.
+// namesUnder adds to set the names of the entries of the folder rel under at; a missing folder adds none. These
+// are entries already in place, so a name is read leniently (see frontNames) and one that cannot be read is
+// still guarded by what can.
 func (h *home) namesUnder(at int, rel string, s shape, set map[string]bool) error {
 	fd, err := openPath(at, rel)
 	if errors.Is(err, unix.ENOENT) {
@@ -337,82 +353,299 @@ func (h *home) namesUnder(at int, rel string, s shape, set map[string]bool) erro
 		return fmt.Errorf("%q: %v", rel, err)
 	}
 	defer unix.Close(fd)
-	list, err := (&walk{until: h.until}).list(fd, rel)
+	w := &walk{until: h.until}
+	list, err := w.list(fd, rel)
 	if err != nil {
 		return err
 	}
 	for _, n := range list {
-		for _, name := range namesOf(fd, n, n, s) {
+		if err := w.count(); err != nil {
+			return err
+		}
+		names, _, err := (namer{w: w}).of(fd, n, n, s)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
 			set[name] = true
 		}
 	}
 	return nil
 }
 
-// entryNames is the names a staged entry is known by.
-func entryNames(stage int, staged, name string, s shape) []string {
-	return namesOf(stage, staged, name, s)
+// namer names entries. strict is for a staged entry, which is only installed when its name can be read; an
+// entry already in place is named as well as it can be. w carries the one bound and deadline of the walk.
+type namer struct {
+	w      *walk
+	strict bool
 }
 
-// namesOf is the names the entry held in at under disk, whose own name is name, is known by in its space.
-func namesOf(at int, disk, name string, s shape) []string {
+// of is the names the entry held in at under disk, whose own name is name, is known by in its space. bad is true
+// (strict only) when the entry has front matter whose name cannot be read.
+func (nm namer) of(at int, disk, name string, s shape) (names []string, bad bool, err error) {
 	var st unix.Stat_t
 	isDir := unix.Fstatat(at, disk, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR
 	stem := strings.TrimSuffix(name, ".md")
 	switch {
 	case s == oneFile:
-		return nil
+		return nil, false, nil
 	case s == skills && isDir:
-		if fm := frontName(at, disk+"/SKILL.md"); fm != "" && fm != name {
-			return []string{name, fm}
+		fm, unreadable := frontNames(at, disk+"/SKILL.md", nm.strict)
+		names = []string{name}
+		for _, n := range fm {
+			if n != name {
+				names = append(names, n)
+			}
 		}
-		return []string{name}
+		return names, unreadable, nil
 	case s == agents && !isDir:
-		if fm := frontName(at, disk); fm != "" {
-			return []string{fm}
+		if fm, unreadable := frontNames(at, disk, nm.strict); unreadable || len(fm) > 0 {
+			return fm, unreadable, nil
 		}
+	case s == agents:
+		nested, unreadable, err := nm.nested(at, disk, 1)
+		return append([]string{name}, nested...), unreadable, err
 	case isDir:
-		return []string{name}
+		return []string{name}, false, nil
 	}
-	return []string{stem}
+	return []string{stem}, false, nil
 }
 
-// frontName is the name: of the front matter that opens the file rel under at, "" for none. The file is opened
-// following no link, never blocking, and read at most frontMatterMax bytes; anything but a plain file is none.
-func frontName(at int, rel string) string {
+// nested is the names of the agent files below the folder rel under at, each by its front-matter name else its
+// name less .md, to maxDepth folders; every name read counts against the walk's one bound and deadline.
+func (nm namer) nested(at int, rel string, depth int) (out []string, bad bool, err error) {
+	fd, err := openPath(at, rel)
+	if err != nil {
+		return nil, false, fmt.Errorf("%q: %v", rel, err)
+	}
+	defer unix.Close(fd)
+	list, err := nm.w.list(fd, rel)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, n := range list {
+		if err := nm.w.count(); err != nil {
+			return nil, false, err
+		}
+		var st unix.Stat_t
+		if unix.Fstatat(fd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			continue
+		}
+		switch st.Mode & unix.S_IFMT {
+		case unix.S_IFDIR:
+			if depth < maxDepth {
+				sub, unreadable, err := nm.nested(fd, n, depth+1)
+				if err != nil {
+					return nil, false, err
+				}
+				out, bad = append(out, sub...), bad || unreadable
+			}
+		case unix.S_IFREG:
+			if !strings.HasSuffix(n, ".md") {
+				continue
+			}
+			fm, unreadable := frontNames(fd, n, nm.strict)
+			bad = bad || unreadable
+			if len(fm) == 0 {
+				fm = []string{strings.TrimSuffix(n, ".md")}
+			}
+			out = append(out, fm...)
+		}
+	}
+	return out, bad, nil
+}
+
+// frontNames is the names the YAML front matter that opens the file rel under at gives it. The file is opened
+// following no link, never blocking, and read at most frontMatterMax bytes (inPlaceFrontMax when not strict);
+// anything but a plain file, or a file that does not start with --- (after one BOM), is no name.
+//
+// The block is found two ways (see fences): by whole --- lines, and the way Claude Code finds it, which takes
+// any whitespace after the opening --- and closes at the first --- anywhere. Strict, for a staged entry: the file
+// is named only when both find the same block and it reads (yamlName); any other file that starts with --- is
+// unreadable, so it is not installed by guesswork. Otherwise, for an entry already in place: every block either
+// way finds gives its names, from YAML when it reads and else from its name: lines, so the entry stays guarded.
+func frontNames(at int, rel string, strict bool) (names []string, unreadable bool) {
 	dir, leaf := at, rel
 	if i := strings.LastIndex(rel, "/"); i >= 0 {
 		fd, err := openPath(at, rel[:i])
 		if err != nil {
-			return ""
+			return nil, false
 		}
 		defer unix.Close(fd)
 		dir, leaf = fd, rel[i+1:]
 	}
 	fd, err := unix.Openat(dir, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return ""
+		return nil, false
 	}
 	f := os.NewFile(uintptr(fd), leaf)
 	defer f.Close()
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || unix.SetNonblock(fd, false) != nil {
-		return ""
+		return nil, false
 	}
-	b, _ := io.ReadAll(io.LimitReader(f, frontMatterMax))
-	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
-	if strings.TrimSpace(lines[0]) != "---" {
-		return ""
+	limit := int64(inPlaceFrontMax)
+	if strict {
+		limit = frontMatterMax
 	}
-	for _, l := range lines[1:] {
-		if strings.TrimSpace(l) == "---" {
+	b, _ := io.ReadAll(io.LimitReader(f, limit))
+	text := strings.TrimPrefix(string(b), "\ufeff")
+	if !strings.HasPrefix(text, "---") {
+		return nil, false
+	}
+	line, claude := fences(text, int64(len(b)) == limit)
+	if strict {
+		if !line.closed || !claude.closed || line != claude {
+			return nil, true
+		}
+		names, ok := yamlName(text[line.from:line.to])
+		return names, !ok
+	}
+	for i, blk := range []block{line, claude} {
+		if !blk.found || i == 1 && blk == line {
+			continue
+		}
+		got, ok := yamlName(text[blk.from:blk.to])
+		if !ok {
+			got = scanNames(strings.Split(text[blk.from:blk.to], "\n"))
+		}
+		names = append(names, got...)
+	}
+	return names, false
+}
+
+// block is where a front-matter block lies in a file's text: text[from:to]. closed is false for a block that
+// runs to the end of a truncated read, whose close may lie past it.
+type block struct {
+	from, to      int
+	found, closed bool
+}
+
+// fences finds the block that opens text, which starts with ---, two ways. line: the first line is --- and the
+// block closes at the next line that is ---, each allowing trailing spaces, tabs and one CR. claude: the way
+// Claude Code reads it (/^---\s*\n([\s\S]*?)---\s*\n?/, JavaScript's whitespace): the opening --- is followed by
+// whitespace up to its last line break, and the block closes at the first --- after that, even inside a line.
+// truncated says text is a bound's worth of a longer file: a block with no close then runs to its end.
+func fences(text string, truncated bool) (line, claude block) {
+	if nl := strings.IndexByte(text, '\n'); nl >= 0 && blankTail(text[3:nl]) {
+		line = block{from: nl + 1, to: len(text), found: truncated}
+		for i := nl + 1; i < len(text); {
+			end := strings.IndexByte(text[i:], '\n')
+			if end < 0 {
+				end = len(text) - i
+			}
+			if l := text[i : i+end]; strings.HasPrefix(l, "---") && blankTail(l[3:]) {
+				line = block{from: nl + 1, to: i, found: true, closed: true}
+				break
+			}
+			i += end + 1
+		}
+	}
+	lastNL := -1
+	for i := 3; i < len(text); {
+		r, n := utf8.DecodeRuneInString(text[i:])
+		if !jsSpace(r) {
 			break
 		}
-		if v, ok := strings.CutPrefix(l, "name:"); ok {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
+		if r == '\n' {
+			lastNL = i
+		}
+		i += n
+	}
+	if lastNL >= 0 {
+		claude = block{from: lastNL + 1, to: len(text), found: truncated}
+		if k := strings.Index(text[lastNL+1:], "---"); k >= 0 {
+			claude = block{from: lastNL + 1, to: lastNL + 1 + k, found: true, closed: true}
 		}
 	}
-	return ""
+	return line, claude
+}
+
+// blankTail reports whether s, what follows --- on a line, is spaces and tabs with at most one CR at the end.
+func blankTail(s string) bool {
+	return strings.Trim(strings.TrimSuffix(s, "\r"), " \t") == ""
+}
+
+// jsSpace is JavaScript's \s: Go's white space less U+0085, plus U+FEFF.
+func jsSpace(r rune) bool {
+	return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r)
+}
+
+// maxKeys bounds the keys of a front-matter block that is read for its name.
+const maxKeys = 256
+
+// yamlName is the name a front-matter block gives as YAML: ok is false when it cannot be read, and no names when
+// it has none. It is decoded into nodes, never a struct, so repeated keys cost no more than distinct ones, and
+// a block longer than frontMatterMax is not decoded at all. It reads as one document holding a mapping (or
+// nothing) of at most maxKeys keys, each a plain scalar that is not a merge, with at most one key name, whose
+// value is a scalar. The name is the scalar's text as written (a number or a date is not re-formatted); an
+// empty or null name is no name.
+func yamlName(text string) (names []string, ok bool) {
+	if len(text) > frontMatterMax {
+		return nil, false
+	}
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	var doc, more yaml.Node
+	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+		return nil, true
+	} else if err != nil || !errors.Is(dec.Decode(&more), io.EOF) {
+		return nil, false
+	}
+	top := &doc
+	if top.Kind == yaml.DocumentNode && len(top.Content) == 1 {
+		top = top.Content[0]
+	}
+	switch {
+	case top.Kind == 0, top.Kind == yaml.DocumentNode && len(top.Content) == 0, top.Kind == yaml.ScalarNode && top.Tag == "!!null":
+		return nil, true
+	case top.Kind != yaml.MappingNode, len(top.Content) > 2*maxKeys:
+		return nil, false
+	}
+	var name *yaml.Node
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		switch k := top.Content[i]; {
+		case k.Kind != yaml.ScalarNode, k.Tag == "!!merge":
+			return nil, false
+		case k.Value != "name":
+		case name != nil:
+			return nil, false
+		default:
+			name = top.Content[i+1]
+		}
+	}
+	switch {
+	case name == nil:
+		return nil, true
+	case name.Kind != yaml.ScalarNode:
+		return nil, false
+	case name.Tag == "!!null" || strings.TrimSpace(name.Value) == "":
+		return nil, true
+	}
+	return []string{strings.TrimSpace(name.Value)}, true
+}
+
+// scanNames is the value of every line of a block that reads name: (a quoted key or indentation allowed): the
+// fallback for a block that is not valid YAML. A value is its text up to a comment, quotes removed.
+func scanNames(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		k, v, ok := strings.Cut(strings.TrimLeft(l, " \t"), ":")
+		if !ok || strings.Trim(strings.TrimRight(k, " \t"), `"'`) != "name" {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if v != "" && (v[0] == '"' || v[0] == '\'') {
+			if i := strings.IndexByte(v[1:], v[0]); i >= 0 {
+				v = v[1 : i+1]
+			}
+		} else if i := strings.Index(v, " #"); i >= 0 {
+			v = v[:i]
+		}
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func firstIn(names []string, set map[string]bool) string {

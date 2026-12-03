@@ -58,6 +58,7 @@ type Options struct {
 	Claude string    // CLAUDE_CONFIG_DIR; "" is ~/.claude
 	Codex  string    // CODEX_HOME; "" is ~/.codex
 	Start  string    // the folder the task starts in
+	Run    string    // WARDYN_RUN_ID: the run's id, written into the state file so the server reads only its own
 	Out    io.Writer // where the outcome is said
 }
 
@@ -126,7 +127,16 @@ func refused(reason, format string, a ...any) error {
 // deadline has passed; the next start sweeps its stage.
 func Run(o Options) {
 	done := make(chan struct{})
-	go func() { defer close(done); Layer(o) }()
+	go func() {
+		var st State
+		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				stopped(o, &st, p)
+			}
+		}()
+		layer(o, &st)
+	}()
 	select {
 	case <-done:
 	case <-time.After(deadline + giveUp):
@@ -134,25 +144,63 @@ func Run(o Options) {
 	}
 }
 
+// stopped says that a panic ended Layer and records what st, Layer's outcome so far, holds: a drive done keeps
+// its outcome, the drive it was installing is partial with what it installed (refused when it installed
+// nothing), and a drive not reached is refused. A launcher that runs this in its own process goes on without
+// the rest of the config; what the drives gave before the panic stays in place.
+func stopped(o Options, st *State, p any) {
+	say(o.Out, "nothing more is taken: an internal error stopped it: %v", p)
+	st.V, st.Run = StateVersion, o.Run
+	for i, d := range strings.Split(o.Drives, ",") {
+		if i >= len(st.Drives) {
+			st.Drives = append(st.Drives, Drive{Path: d})
+		}
+		switch r := &st.Drives[i]; {
+		case r.Outcome != "":
+		case r.Installed > 0:
+			r.Outcome = OutcomePartial
+		default:
+			r.Outcome, r.Reason = OutcomeRefused, ReasonUnreadable
+		}
+	}
+	defer func() { _ = recover() }()
+	if h, err := openHome(o); err == nil {
+		defer h.close()
+		h.writeState(*st)
+	}
+}
+
 // Layer installs the agent config of each drive o names, in order, and returns what each gave. It never fails
 // the run: every problem is said on o.Out and recorded in the state file.
 func Layer(o Options) State {
-	st := State{V: 1}
+	var st State
+	layer(o, &st)
+	return st
+}
+
+// layer is Layer, keeping its outcome in st as it goes, so a panic's recover in Run can record it. An earlier
+// start's state file is removed before anything else, so the file is only ever this start's.
+func layer(o Options, st *State) {
+	st.V, st.Run = StateVersion, o.Run
 	if o.Drives == "" {
-		return st
+		return
 	}
 	h, err := openHome(o)
 	if err != nil {
 		say(o.Out, "nothing taken from the drives: %v", err)
-		return st
+		return
 	}
 	defer h.close()
+	if err := unix.Unlinkat(h.wardyn, StateFile, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		say(o.Out, "nothing taken from the drives: the earlier outcome in ~/.wardyn cannot be removed: %v", err)
+		return
+	}
 	h.sweep()
 	for _, d := range strings.Split(o.Drives, ",") {
-		st.Drives = append(st.Drives, h.drive(d))
+		st.Drives = append(st.Drives, Drive{Path: d})
+		h.drive(&st.Drives[len(st.Drives)-1])
 	}
-	h.writeState(st)
-	return st
+	h.writeState(*st)
 }
 
 // say writes one agent-run line. Drive paths and names are quoted with %q, so a control character in one
@@ -190,6 +238,8 @@ type entry struct {
 	name   string
 	staged string
 	names  []string
+	// unnamed is set when the entry has front matter whose name cannot be read: it is not installed.
+	unnamed bool
 }
 
 // walk counts one drive's read against the bounds.
@@ -213,6 +263,7 @@ func (w *walk) count() error {
 // collect copies into the stage every entry the picks take from the drive opened at root, and names each.
 func (w *walk) collect(root, stage int) ([]entry, error) {
 	var out []entry
+	nm := namer{w: &walk{until: w.until}, strict: true}
 	for _, p := range picks {
 		dir, err := openPath(root, p.from)
 		if errors.Is(err, unix.ENOENT) {
@@ -235,8 +286,9 @@ func (w *walk) collect(root, stage int) ([]entry, error) {
 			}
 			e := entry{p: p, name: n, staged: fmt.Sprint(len(out))}
 			if err = w.copy(dir, n, p.from+"/"+n, stage, e.staged, 0); err == nil {
-				e.names = entryNames(stage, e.staged, n, p.shape)
-				out = append(out, e)
+				if e.names, e.unnamed, err = nm.of(stage, e.staged, n, p.shape); err == nil {
+					out = append(out, e)
+				}
 			}
 		}
 		_ = unix.Close(dir)
