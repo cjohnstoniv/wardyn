@@ -207,13 +207,7 @@ func (s *Substrate) Advertised() (runner.TargetFacts, bool) {
 	// A capacity the runner did not report (either size zero or absent) is unknown, never zero: placement
 	// then holds no candidate to it.
 	advertised := c.CPUMillisMax > 0 && c.MemoryMiBMax > 0
-	inputsWithheld := ""
-	if c.StageInputs && !slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs) {
-		if e := NewProxySettingError(c, runnerwire.ProxySettingRunInputs); e.ProxyImage {
-			inputsWithheld = e.Error()
-		}
-	}
-	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), InputsWithheld: inputsWithheld, CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
+	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), InputsWithheld: InputsWithheld(c), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
 		EphemeralDiskEnforcement: c.Support.EphemeralDiskEnforcement, KeepsEnded: !c.EndsUnkept, UserDrives: c.Support.UserDrives,
 		Records: c.Support.SessionRecording && c.Support.RecordPerRun, RecordsUnasked: c.Support.SessionRecording && !c.Support.RecordPerRun,
 		RunsNamespaces: slices.Clone(c.RunsNamespaces), StagesInputs: c.StageInputs && slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs), ExecLessClasses: runner.ExecLessOf(c.Support.Resolved)}, true

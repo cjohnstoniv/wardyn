@@ -72,13 +72,24 @@ func (s *Server) runInputsPlaceable(ctx context.Context, run *types.AgentRun) bo
 		run.InputSubstrate = name // the screen's answer, carried to staging
 		return true
 	}
-	s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "runner", -1, "", runInputsNoStagerSentence)
+	s.failRunInputStage(context.WithoutCancel(ctx), *run, "", types.RunPending, "runner", -1, "", s.runInputsNoStager(*run))
 	return false
 }
 
 // runInputsNoStagerSentence is what a run says when its target cannot stage inputs, though placement admitted it: the
 // target changed between the two.
 const runInputsNoStagerSentence = "This run's sandbox cannot take run inputs: they need a Docker or Kubernetes sandbox, or a runner that supports them"
+
+// runInputsNoStager is runInputsNoStagerSentence, plus why the run's runner withholds inputs for its proxy image where
+// its facts say so (TargetFacts.InputsWithheld), the same hint a placement refusal carries (withInputsHint).
+func (s *Server) runInputsNoStager(run types.AgentRun) string {
+	if run.RunnerID != nil {
+		if facts, known := s.runnerFacts(*run.RunnerID); known && facts.InputsWithheld != "" && !facts.StagesInputs {
+			return runInputsNoStagerSentence + ". Inputs are withheld on this run's runner: " + facts.InputsWithheld
+		}
+	}
+	return runInputsNoStagerSentence
+}
 
 // failRunInputStage is the one way staging ends a run: an audit row naming the step, the sandbox stopped, the run FAILED.
 // A run on a runner names it in the row, so a compromised runner maps to the runs it staged inputs for. class is the
@@ -116,7 +127,7 @@ func (s *Server) stageRunInputs(ctx context.Context, run types.AgentRun, ref str
 		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "count", -1, "", "the run's inputs could not be read")
 	}
 	if !s.stagesOnItsSubstrate(ctx, run, ref) {
-		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "runner", -1, "", runInputsNoStagerSentence)
+		return s.failRunInputStage(ctx, run, ref, types.RunRunning, "runner", -1, "", s.runInputsNoStager(run))
 	}
 	rows, err := ris.ListRunInputs(ctx, run.ID)
 	if err != nil || len(rows) < n {

@@ -178,35 +178,42 @@ func TestAdvertised_StagesInputsNeedsBothBits(t *testing.T) {
 	}
 }
 
-// A runner that stages inputs but does not name run_inputs withholds them for its proxy image: its facts say why, with
-// the digest remedy only from 0.11.0-rc.12. A runner that names run_inputs, or cannot stage, or is too old, says nothing.
+// A runner whose proxy image is not its release's withholds run inputs, and its facts say why, with the digest remedy
+// only from 0.11.0-rc.12. The caps are built as wardyn-runnerd builds them (production_caps.go, runtime_extras.go): an
+// unproven image drops run_inputs, trace and ado_cli_tenant from the settings and clears stage_inputs, so neither bit
+// is set; a proven one names them all and sets stage_inputs. A runner that names run_inputs, predates it, or names no
+// proxy settings at all (a folders-only runner) says nothing.
 func TestAdvertisedInputsWithheldNamesTheProxyImage(t *testing.T) {
-	others := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingRunInputs })
+	unproven := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool {
+		return s == runnerwire.ProxySettingRunInputs || s == runnerwire.ProxySettingTrace || s == runnerwire.ProxySettingADOCLITenant
+	})
+	proven := func(version string) runnerwire.Caps {
+		return runnerwire.Caps{Version: version, StageInputs: true, ProxySettings: slices.Clone(runnerwire.ProxySettings), TraceProxyImage: runner.ReleaseProxyImage(version)}
+	}
 	for _, c := range []struct {
-		name, version        string
-		stage, names         bool
+		name                 string
+		caps                 runnerwire.Caps
 		withheld, digestHint bool
 	}{
-		{name: "rc.12 runner", version: "0.11.0-rc.12", stage: true, withheld: true, digestHint: true},
-		{name: "rc.11 runner", version: "0.11.0-rc.11", stage: true, withheld: true},
-		{name: "names run_inputs", version: "0.11.0-rc.12", stage: true, names: true},
-		{name: "cannot stage", version: "0.11.0-rc.12"},
-		{name: "before the setting", version: "0.11.0-rc.10", stage: true},
+		{name: "rc.12 runner, unproven image", caps: runnerwire.Caps{Version: "0.11.0-rc.12", ProxySettings: unproven}, withheld: true, digestHint: true},
+		{name: "rc.11 runner, unproven image", caps: runnerwire.Caps{Version: "0.11.0-rc.11", ProxySettings: unproven}, withheld: true},
+		{name: "rc.12 runner, proven image", caps: proven("0.11.0-rc.12")},
+		{name: "rc.11 runner, proven image", caps: proven("0.11.0-rc.11")},
+		{name: "before the setting", caps: runnerwire.Caps{Version: "0.11.0-rc.10", ProxySettings: unproven}},
+		{name: "names no proxy settings", caps: runnerwire.Caps{Version: "0.11.0-rc.12"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig := runnertest.NewRig(t, rid)
-			caps := runnerwire.Caps{Version: c.version, StageInputs: c.stage, ProxySettings: slices.Clone(others),
-				Support: substrate.ClassSupport{Classes: []types.ConfinementClass{types.CC1}}}
-			if c.names {
-				caps.ProxySettings = slices.Clone(runnerwire.ProxySettings)
-			}
+			caps := c.caps
+			caps.Support = substrate.ClassSupport{Classes: []types.ConfinementClass{types.CC1}}
 			data, _ := json.Marshal(caps)
 			rig.Sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
 			f, ok := rig.Sub.Advertised()
-			if !ok || (f.InputsWithheld != "") != c.withheld ||
+			if !ok || (f.InputsWithheld != "") != c.withheld || f.StagesInputs != caps.StageInputs ||
 				strings.Contains(f.InputsWithheld, "by the release digest)") != c.digestHint ||
-				(c.withheld && !strings.Contains(f.InputsWithheld, "proxy image cannot carry "+runnerwire.ProxySettingRunInputs)) {
-				t.Fatalf("Advertised = %q, %v; want withheld %v with digest remedy %v", f.InputsWithheld, ok, c.withheld, c.digestHint)
+				(c.withheld && !strings.Contains(f.InputsWithheld, "proxy image cannot carry "+runnerwire.ProxySettingRunInputs)) ||
+				f.InputsWithheld != remote.InputsWithheld(caps) {
+				t.Fatalf("Advertised = %q (stages %v), %v; want withheld %v with digest remedy %v", f.InputsWithheld, f.StagesInputs, ok, c.withheld, c.digestHint)
 			}
 		})
 	}

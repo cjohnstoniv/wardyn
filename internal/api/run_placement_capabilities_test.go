@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -619,9 +620,14 @@ func TestIntersectCapabilities_NetworkPolicyCheck(t *testing.T) {
 }
 
 // A run with inputs refused because the only runner withholds them for its proxy image says so in the refusal; a run
-// without inputs, a runner that withholds nothing, and any other reason keep the generic sentence.
+// without inputs, a runner that withholds nothing, and any other reason keep the generic sentence. The withholding
+// runner's caps are an 0.11.0-rc.12 wardyn-runnerd's on an unproven proxy image, as it builds them: run_inputs, trace
+// and ado_cli_tenant dropped from its settings and stage_inputs unset (production_caps.go, runtime_extras.go).
 func TestPlacementRefusalNamesAnInputsProxyImage(t *testing.T) {
-	withheld := poolTarget{id: "r1", facts: runner.TargetFacts{InputsWithheld: "this runner's proxy image cannot carry run_inputs: Wardyn cannot prove it"}}
+	unproven := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool {
+		return s == runnerwire.ProxySettingRunInputs || s == runnerwire.ProxySettingTrace || s == runnerwire.ProxySettingADOCLITenant
+	})
+	withheld := poolTarget{id: "r1", facts: runner.TargetFacts{InputsWithheld: remote.InputsWithheld(runnerwire.Caps{Version: "0.11.0-rc.12", ProxySettings: unproven})}}
 	plain := poolTarget{id: "r2"}
 	for _, c := range []struct {
 		name   string
