@@ -12,7 +12,7 @@ import (
 // A zero peak is no measurement: it is served as memory_unmeasured with no peak_memory_bytes, and a measured peak
 // is served as it is, with no flag. Both decode back to the same figures.
 func TestRunUsageJSON_UnmeasuredMemory(t *testing.T) {
-	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	at := time.Now().UTC().Truncate(time.Second)
 	for _, tc := range []struct {
 		name       string
 		in         RunUsage
