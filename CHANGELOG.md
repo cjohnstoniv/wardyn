@@ -20,8 +20,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   succeeds, and `az rest --resource 499b84ac-1321-427f-aa17-267ca6975798` calls to the run's organisation are
   authorised as the person. Unchanged: a run whose policy allows or denies `login.microsoftonline.com`, one whose
   governance profile or the Wardyn boundary withholds it, a `via_org` run, and a run whose runner or proxy image is
-  not known to support it. A mirrored or digest-pinned server proxy image gets no sign-in. A runner names the new
-  `ado_cli_tenant` proxy setting.
+  not known to support it. A mirrored or digest-pinned server proxy image gets no sign-in. A run that reached the
+  real `login.microsoftonline.com` through first-use approval now needs the host listed in its policy. A runner
+  names the new `ado_cli_tenant` proxy setting.
 
 ### Added
 
