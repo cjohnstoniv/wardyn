@@ -350,10 +350,10 @@ func (s *Server) moveProxySettingMissing(ctx context.Context, run types.AgentRun
 	return missingProxySetting(spec.ProxyConfig, c), nil
 }
 
-// missingProxySetting names the first setting pc sets that caps c does not carry; "" when there is none.
+// missingProxySetting names the first setting pc sets that caps c does not carry (Caps.Carries); "" when there is none.
 func missingProxySetting(pc runner.ProxyConfig, c runnerwire.Caps) string {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
-		if !slices.Contains(c.ProxySettings, setting) {
+		if !c.Carries(setting) {
 			return setting
 		}
 	}

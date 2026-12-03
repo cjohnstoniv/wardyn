@@ -117,6 +117,7 @@ var Table = []Entry{
 	{Struct: StructSandboxSpec, Field: "DesktopSignins", Class: ClassExempt, Rule: RuleRefuse, Reason: ReasonPlacementCapability, Variant: "a boolean, no credential: it mounts the person's sign-in store, a tmpfs. Sign-ins run on the organisation's own Docker runner only (signinTarget gives a runner or pool run none), so a set one is refused"},
 	{Struct: StructSandboxSpec, Field: "DesktopSignInsOff", Class: ClassExempt, Rule: RuleExempt, Variant: "a boolean, no credential: the admin's Not allowed for a VM desktop's sign-ins, which only narrows the run"},
 	{Struct: StructSandboxSpec, Field: "DesktopViewOnly", Class: ClassExempt, Rule: RuleExempt, Variant: "a boolean, no credential: dispatch sets it from the run's stored mode; only a macOS VM reads it"},
+	{Struct: StructSandboxSpec, Field: "TraceProxyImage", Class: ClassExempt, Rule: RuleExempt, Variant: "an image name, no credential: the remote substrate sets it from the caps of the session a traced create is sent on, and the runner starts the sidecar on it only when it proves trace"},
 	{Struct: StructSandboxSpec, Field: "Record", Class: ClassExempt, Rule: RuleExempt, Variant: "organisation's per-run recording choice"},
 	{Struct: StructSandboxSpec, Field: "MachineKind", Class: ClassExempt, Rule: RuleExempt, Variant: "the sandbox kind; a runner that cannot start it refuses the create"},
 	{Struct: StructSandboxSpec, Field: "MacOSBase", Class: ClassExempt, Rule: RuleExempt, Variant: "a macOS VM's base, a name; a Mac without it ready refuses the create"},

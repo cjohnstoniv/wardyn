@@ -24,11 +24,16 @@ func tracedStoredConfig() proxy.Config {
 	return proxy.Config{Trace: &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c", ExportSpans: true}}
 }
 
-// capsNaming is the caps of a runner that names every run proxy setting but those in lacking.
+// capsNaming is the caps of a runner that names every run proxy setting but those in lacking, with the proxy image it
+// proved trace on whenever it names trace.
 func capsNaming(lacking ...string) runnerwire.Caps {
-	return runnerwire.Caps{ProxySettings: slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool {
+	c := runnerwire.Caps{ProxySettings: slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool {
 		return slices.Contains(lacking, s)
 	})}
+	if !slices.Contains(lacking, runnerwire.ProxySettingTrace) {
+		c.TraceProxyImage = "ghcr.io/cjohnstoniv/wardyn-proxy:0.11.0-rc.12"
+	}
+	return c
 }
 
 // A traced run's revive is refused, before its claim and with the create's reason, on a connected runner whose caps

@@ -13,6 +13,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // SetProxyImage moves every sidecar started after it, which is how a runner follows the organisation's
@@ -86,4 +89,66 @@ func TestStartProxy_VMPathStartsTheImageItChecked(t *testing.T) {
 			t.Fatalf("start = %v with container image %q and %d containers, want errADOCLIProxyImage and none", err, image, len(f.containers))
 		}
 	})
+}
+
+// A traced create names the proxy image its runner proved trace on (SandboxSpec.TraceProxyImage). A SetProxyImage after
+// the caps were sent does not move that run's sidecar: it starts on the proven image. A named image that does not prove
+// trace is refused before anything starts, never started traced; an untraced run still follows SetProxyImage.
+func TestCreateSandbox_TracedRunStartsTheProvenImage(t *testing.T) {
+	const proven, moved = "ghcr.io/wardyn/wardyn-proxy:0.11.0", "ghcr.io/acme/wardyn-proxy:9.9.9"
+	traced := func() runner.SandboxSpec {
+		spec := testSpec()
+		spec.ProxyConfig.Trace = &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}
+		spec.TraceProxyImage = proven
+		return spec
+	}
+	for _, c := range []struct {
+		name      string
+		spec      runner.SandboxSpec
+		proves    func(string) bool
+		wantErr   error
+		wantImage string
+	}{
+		{"proven image", traced(), func(img string) bool { return img == proven }, nil, proven},
+		{"unproven image", traced(), func(string) bool { return false }, errTraceProxyImage, ""},
+		{"untraced run", testSpec(), func(string) bool { return false }, nil, moved},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeDocker()
+			f.images["busybox:latest"] = true
+			d := newTestDriver(f)
+			d.cfg.ADOCLIProxyOK = c.proves
+			d.SetProxyImage(moved) // the organisation's image moves after the caps naming the proven one were sent
+			_, err := d.CreateSandbox(context.Background(), c.spec)
+			image := ""
+			if p := f.containers[proxyContainerName(c.spec.RunID)]; p != nil {
+				image = p.cfg.Image
+			}
+			if !errors.Is(err, c.wantErr) || image != c.wantImage {
+				t.Fatalf("create = %v with the proxy on %q, want %v and %q", err, image, c.wantErr, c.wantImage)
+			}
+		})
+	}
+}
+
+// pinTracedProxyImage pins only a traced create that names an image, and a traced config needs the trace check.
+func TestPinTracedProxyImage(t *testing.T) {
+	d := newTestDriver(newFakeDocker())
+	d.SetProxyImage("ghcr.io/acme/wardyn-proxy:9.9.9")
+	spec := testSpec()
+	spec.TraceProxyImage = "ghcr.io/wardyn/wardyn-proxy:0.11.0"
+	if got := d.proxyImageFor(pinTracedProxyImage(context.Background(), spec)); got != "ghcr.io/acme/wardyn-proxy:9.9.9" {
+		t.Errorf("an untraced create naming an image read %q, want the driver's own", got)
+	}
+	spec.ProxyConfig.Trace = &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}
+	if got := d.proxyImageFor(pinTracedProxyImage(context.Background(), spec)); got != spec.TraceProxyImage {
+		t.Errorf("a traced create read %q, want %q", got, spec.TraceProxyImage)
+	}
+	cfg, err := runner.BuildProxyConfig(spec.RunID, spec.ProxyConfig, runner.ProxyListenPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proxyConfigNeeds(cfg).trace || proxyConfigNeeds(renderedTestConfig(t, "tok")).trace || proxyConfigNeeds([]byte(`{"trace":null}`)).trace {
+		t.Error("proxyConfigNeeds does not read the trace key")
+	}
 }

@@ -63,10 +63,14 @@ func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun) {
 				e.DigestPin = remote.ProxyDigestPin(caps.Version)
 			}
 		}
-		note := e.Error()
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.drop", run.ID.String(), "success",
-			mustJSON(map[string]any{"cause": run.TraceDropCause, "note": note})))
+		s.recordTraceDrop(ctx, run, e)
 	}
+}
+
+// recordTraceDrop writes run's run.trace.drop row: e is why its runner cannot carry the trace, and names the cause.
+func (s *Server) recordTraceDrop(ctx context.Context, run types.AgentRun, e *remote.ProxySettingError) {
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.drop", run.ID.String(), "success",
+		mustJSON(map[string]any{"cause": traceDropCause(e), "note": e.Error()})))
 }
 
 // runCarriesTrace reports whether run's proxy and sandbox get its trace context: a traced run that dispatch did not
@@ -156,16 +160,17 @@ func (s *Server) runnerTraceRefusal(run types.AgentRun) *remote.ProxySettingErro
 		return nil
 	}
 	caps, connected := s.runnerLastCaps(*run.RunnerID)
-	if !connected || slices.Contains(caps.ProxySettings, runnerwire.ProxySettingTrace) {
+	if !connected || caps.Carries(runnerwire.ProxySettingTrace) {
 		return nil
 	}
 	return remote.NewProxySettingError(caps, runnerwire.ProxySettingTrace)
 }
 
-// traceDropWarning is the create response's note for a traced run its runner will start without call tracing.
+// traceDropWarning is the create response's note for a traced run whose runner cannot carry its trace now. It is
+// conditional: the run is judged when it starts, on the caps of the runner session that takes it (withTraceDrop).
 func (s *Server) traceDropWarning(run types.AgentRun) []string {
 	if e := s.runnerTraceRefusal(run); e != nil {
-		return []string{"This run starts without call tracing, because " + e.Error() + "."}
+		return []string{"This run starts without call tracing unless its runner can carry it by the time the run starts, because " + e.Error() + "."}
 	}
 	return nil
 }
@@ -182,12 +187,16 @@ const (
 // move to carry, and runTraceStart writes a run.trace.drop row naming the cause. A runner not connected here keeps the
 // trace, and its create judges the caps it is sent on.
 func (s *Server) dispatchTraceDrop(run types.AgentRun) string {
-	switch e := s.runnerTraceRefusal(run); {
-	case e == nil:
-		return ""
-	case e.ProxyImage:
-		return traceDropProxyImage
-	default:
-		return traceDropRunnerVersion
+	if e := s.runnerTraceRefusal(run); e != nil {
+		return traceDropCause(e)
 	}
+	return ""
+}
+
+// traceDropCause is the TraceDropCause of e, a runner's refusal of trace.
+func traceDropCause(e *remote.ProxySettingError) string {
+	if e.ProxyImage {
+		return traceDropProxyImage
+	}
+	return traceDropRunnerVersion
 }

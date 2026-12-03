@@ -353,7 +353,7 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 	if spec.ProxyConfig.GuestSensorToken != "" {
 		guestSensorDropped = dropUnofferedGuestSensor(c, &spec)
 	}
-	if err := CheckProxySettings(c, spec.ProxyConfig); err != nil {
+	if err := holdTrace(ctx, c, &spec); err != nil { // then CheckProxySettings
 		return runner.Sandbox{}, err
 	}
 	if err := checkInputBytes(c, spec); err != nil {
@@ -491,20 +491,21 @@ var proxyImageGated = map[string]string{
 	runnerwire.ProxySettingADOCLITenant: "0.11.0-rc.12",
 }
 
-// NewProxySettingError is the refusal of setting on a runner whose caps c do not name it. A runner at or after the
-// release that introduced an image-gated setting, and that names other settings, withholds it for its proxy image.
+// NewProxySettingError is the refusal of setting on a runner whose caps c do not carry it (Caps.Carries). A runner at or
+// after the release that introduced an image-gated setting, and that names other settings, withholds it for its proxy
+// image; one that names it and still does not carry it (trace with no proven image, an rc.11 runner) is too old.
 func NewProxySettingError(c runnerwire.Caps, setting string) *ProxySettingError {
 	first, gated := proxyImageGated[setting]
-	image := gated && len(c.ProxySettings) > 0 && runner.ReleaseAtLeast(c.Version, first)
+	image := gated && len(c.ProxySettings) > 0 && runner.ReleaseAtLeast(c.Version, first) && !slices.Contains(c.ProxySettings, setting)
 	return &ProxySettingError{Setting: setting, ProxyImage: image, DigestPin: image && ProxyDigestPin(c.Version)}
 }
 
-// CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not name, or a laptop
+// CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not carry, or a laptop
 // local model on a port c does not allow. An unset setting is never checked. A create (the spec) and a revive
 // (runner.ProxySettingsOf of its stored config) both run it, and so does the org before a revive's claim.
 func CheckProxySettings(c runnerwire.Caps, pc runner.ProxyConfig) error {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
-		if !slices.Contains(c.ProxySettings, setting) {
+		if !c.Carries(setting) {
 			return NewProxySettingError(c, setting)
 		}
 	}

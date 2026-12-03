@@ -105,6 +105,9 @@ func proxySettingsOf(name string) []string {
 	return []string{name}
 }
 
+// testTraceImage is the proxy image a test runner's caps say it proved trace on.
+const testTraceImage = runnertest.TraceProxyImage
+
 // oldCapsJSON is a 0.9.x runner's caps event as it sends it: no proxy_settings key.
 const oldCapsJSON = `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"0.9.8","byoi_selftest":true,"retire":true,"resident":true}`
 
@@ -298,7 +301,8 @@ func TestCreateSandboxRefusesOutageTermsOnARunnerWithoutThem(t *testing.T) {
 	}
 }
 
-// capsWithoutSetting publishes the caps of a runner of the given version that names every proxy setting but setting.
+// capsWithoutSetting publishes the caps of a runner of the given version that names every proxy setting but setting,
+// with the proxy image it proved trace on whenever it names trace.
 func capsWithoutSetting(t *testing.T, rig *runnertest.Rig, setting, version string) {
 	t.Helper()
 	older := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == setting })
@@ -306,7 +310,11 @@ func capsWithoutSetting(t *testing.T, rig *runnertest.Rig, setting, version stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"`+version+`","proxy_settings":`+string(named)+`}`)
+	image := ""
+	if setting != runnerwire.ProxySettingTrace {
+		image = `,"trace_proxy_image":"` + testTraceImage + `"`
+	}
+	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"`+version+`","proxy_settings":`+string(named)+image+`}`)
 }
 
 func TestCreateSandboxRefusesTraceOnARunnerWithoutIt(t *testing.T) {

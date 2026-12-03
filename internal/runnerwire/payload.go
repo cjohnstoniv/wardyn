@@ -231,6 +231,9 @@ type Caps struct {
 	// proxy (0.10 on). An older runner rebuilds the proxy config without them, so the org refuses a
 	// create that sets one the runner does not name; absent reads as none.
 	ProxySettings []string `json:"proxy_settings,omitempty"`
+	// TraceProxyImage is the proxy image the runner proved trace on, sent with trace in ProxySettings (0.11.0-rc.12 on);
+	// a traced create names it back (runner.SandboxSpec.TraceProxyImage). Without it a runner carries no trace (Carries).
+	TraceProxyImage string `json:"trace_proxy_image,omitempty"`
 	// RunsNamespaces are the Kubernetes namespaces a k8s runner places run pods in, the first being
 	// its default. The org sends a create naming a namespace only to a runner that lists it, and a
 	// pool member pinned to a namespace is eligible only on such a runner. Absent (an older runner,
