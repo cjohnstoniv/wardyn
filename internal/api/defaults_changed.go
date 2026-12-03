@@ -51,6 +51,9 @@ type upgradeEstate struct {
 	// K8sRunners counts claimed self-hosted runners that report a Kubernetes substrate (runnerwire.Caps.EndsUnkept) to
 	// this process; a runner that has not connected here reports none, so it is not counted.
 	K8sRunners int
+	// UnreportedRunners counts claimed self-hosted runners this process holds no caps for (offline, or connected to
+	// another replica), so whether they run on Kubernetes is unknown here.
+	UnreportedRunners int
 	// K8sRunService: the server's own Kubernetes executor gives each run a Service (WARDYN_K8S_RUN_SERVICE).
 	K8sRunService bool
 	// IdentityNarrowingEnforced: WARDYN_IDENTITY_NARROWING is enforce.
@@ -83,7 +86,14 @@ type defaultChange struct {
 	Changed string // what changed, one sentence
 	Old     string // what to set to get the old behaviour
 	Applies func(upgradeEstate) bool
+	// MayApply, asked only where Applies is false, is the sentence the entry is shown with, ahead of Changed, when this
+	// server cannot tell whether the entry applies; "" leaves the entry out. Nil for an entry that is always known.
+	MayApply func(upgradeEstate) string
 }
+
+// k8sUnreportedRunnerNote opens the recorded-output entry when only a runner that has not reported here may run on Kubernetes.
+const k8sUnreportedRunnerNote = "At least one claimed runner has not reported to this server (it may be offline, or connected to another replica), " +
+	"so whether it runs on Kubernetes is unknown here; if this runner runs on Kubernetes, the following applies to it."
 
 const customComponentDenyBody = `{"subject_type": "all", "capability": "feature", "value": "custom_component", "effect": "deny"}`
 
@@ -303,6 +313,12 @@ var defaultChanges = []defaultChange{
 		Applies: func(e upgradeEstate) bool {
 			return (e.K8sExecutor || e.K8sRunners > 0) && e.RecordingStoreOn
 		},
+		MayApply: func(e upgradeEstate) string {
+			if e.UnreportedRunners > 0 && e.RecordingStoreOn {
+				return k8sUnreportedRunnerNote
+			}
+			return ""
+		},
 	},
 }
 
@@ -332,8 +348,16 @@ func hasProviderExtraHeaders(sc types.SiteConfig) bool {
 func changedDefaults(registry []defaultChange, previous string, e upgradeEstate) []defaultChange {
 	var out []defaultChange
 	for _, d := range registry {
-		if releaseNewer(d.Release, previous) && d.Applies(e) {
+		if !releaseNewer(d.Release, previous) {
+			continue
+		}
+		if d.Applies(e) {
 			out = append(out, d)
+		} else if d.MayApply != nil {
+			if note := d.MayApply(e); note != "" {
+				d.Changed = note + " " + d.Changed // d is a copy: the registry keeps its own text
+				out = append(out, d)
+			}
 		}
 	}
 	return out
@@ -486,7 +510,9 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 				continue
 			}
 			e.ClaimedRunners++
-			if caps, ok := s.runnerLastCaps(r.ID); ok && caps.EndsUnkept {
+			if caps, ok := s.runnerLastCaps(r.ID); !ok {
+				e.UnreportedRunners++
+			} else if caps.EndsUnkept {
 				e.K8sRunners++
 			}
 			if r.OwnerKind != types.RunnerOwnerOrg {
