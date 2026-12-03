@@ -618,16 +618,19 @@ func TestLayerSweepsOldStages(t *testing.T) {
 	}
 }
 
-// An old stage holding more than the bound is left whole, and the drive is still taken.
+// An old stage holding more than the bound is left whole, an old stage after it is still swept, and the drive is
+// still taken.
 func TestLayerSweepLeavesAnOversizedStage(t *testing.T) {
 	reset(t)
 	h := newHome(t)
-	stage := h + "/.wardyn/agent-config.0123456789abcdef"
+	stage, later := h+"/.wardyn/agent-config.0123456789abcdef", h+"/.wardyn/agent-config.fedcba9876543210"
 	for i := range 6 {
 		put(t, fmt.Sprintf("%s/0/f%d", stage, i), "x")
 	}
+	put(t, later+"/x", "x")
 	old := time.Now().Add(-2 * staleStage)
 	_ = os.Chtimes(stage, old, old)
+	_ = os.Chtimes(later, old, old)
 	d := filepath.Join(h, "drive")
 	put(t, d+"/.claude/CLAUDE.md", "m")
 	maxEntries = 4
@@ -638,6 +641,7 @@ func TestLayerSweepLeavesAnOversizedStage(t *testing.T) {
 	if ents, _ := os.ReadDir(stage + "/0"); len(ents) != 6 {
 		t.Errorf("the oversized stage holds %d of its 6 files, want it left whole", len(ents))
 	}
+	gone(t, later)
 }
 
 func TestLayerNothingAsked(t *testing.T) {
@@ -922,16 +926,10 @@ func TestLayerUnreadableBesideExistingIsPartial(t *testing.T) {
 
 // An entry already in place, or the repository's, holds its name whatever the spelling: a block that does not
 // parse is scanned line by line, a BOM is dropped and a date or number is its text. The drive entry carries the
-// same name, quoted, and loses to it.
+// same name, quoted, and loses to it. (A block cut at the in-place bound is not read in full, whatever names it
+// shows: TestLayerIncompleteInPlaceAgentsInstallNothing.)
 func TestLayerInPlaceAndRepoNamesSurviveTheirSpelling(t *testing.T) {
-	cases := nameProbes
-	cases = append(cases, struct {
-		label    string
-		body     string
-		name     string
-		readable bool
-	}{"a block unclosed past the in-place bound", "---\nname: deploy\n" + strings.Repeat("# x\n", 300000), "deploy", false})
-	for _, p := range cases {
+	for _, p := range nameProbes {
 		t.Run(p.label, func(t *testing.T) {
 			h := newHome(t)
 			d := filepath.Join(h, "drive")
@@ -990,8 +988,9 @@ func TestLayerDriveAndInPlaceShareOneBound(t *testing.T) {
 	}
 }
 
-// An agent in place that cannot be read in full, a folder past the depth bound, a file that cannot be read or a
-// block that runs past the read bound with no name in it, keeps the drive's agents out: they are not installed on a partial list of the names they would compete with.
+// An agent in place that cannot be read in full (a folder past the depth bound, a file that cannot be read, or a
+// block that runs past the read bound, with or without a name before it) keeps the drive's agents out: they are not
+// installed on a partial list of the names they would compete with.
 func TestLayerIncompleteInPlaceAgentsInstallNothing(t *testing.T) {
 	cases := map[string]func(t *testing.T, h string){
 		"a folder past the depth bound": func(t *testing.T, h string) {
@@ -1007,6 +1006,9 @@ func TestLayerIncompleteInPlaceAgentsInstallNothing(t *testing.T) {
 		},
 		"a block past the read bound with no name": func(t *testing.T, h string) {
 			put(t, h+"/.claude/agents/x.md", "---\ndescription: d\n"+strings.Repeat("# x\n", 300000))
+		},
+		"a block past the read bound with a name before the bound": func(t *testing.T, h string) {
+			put(t, h+"/.claude/agents/existing.md", "---\nmeta:\n  name: decoy\n"+strings.Repeat("# x\n", 300000)+"name: fresh\n---\n")
 		},
 	}
 	for name, setup := range cases {
