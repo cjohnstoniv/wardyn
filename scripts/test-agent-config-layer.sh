@@ -76,6 +76,31 @@ rc=0
     && ok "--tasks: the drives are taken once, by the first agent" \
     || { bad "--tasks: the drives were not taken exactly once (rc=$rc)"; cat "$tmp/tasks.out" "$tmp/calls" 2>/dev/null; }
 
+# --tasks: the first agent's launcher writes its result, then exits before its prep mark. The next agent must
+# not install again: the start's state file keeps the first pass's counts, not a second pass's zero.
+cat >"$tmp/bin/wardyn-agent-config" <<STUB
+#!/bin/sh
+echo "start=\$1" >>"$tmp/calls"
+mkdir -p "\$HOME/.wardyn"
+if [ -e "\$HOME/.wardyn/agent-config.json" ]; then n=0; else n=2; fi
+echo "{\"installed\":\$n}" >"\$HOME/.wardyn/agent-config.json"
+STUB
+printf '#!/usr/bin/env bash\nset -euo pipefail\n. "%s"\nworkdir="$HOME/work"\nlayer_agent_config\nexit 0\n' \
+    "$tmp/lib.sh" >"$tmp/harness/a/agent-run"
+rm -f "$tmp/calls" "$tmp/home/.wardyn/agent-config.json"
+rc=0
+"${launch_env[@]}" WARDYN_HARNESSES="a b" WARDYN_START_HARNESS="" WARDYN_AGENT_CONFIG_DIRS=/home/agent/drive \
+    bash "$tmp/agent-run-set" --tasks a "echo task-a" b "echo task-b" >"$tmp/early.out" 2>&1 || rc=$?
+[[ $rc == 0 ]] && grep -q 'task-b' "$tmp/early.out" \
+    && [[ "$(cat "$tmp/calls" 2>/dev/null)" == "start=$tmp/home/work" ]] \
+    && [[ "$(cat "$tmp/home/.wardyn/agent-config.json" 2>/dev/null)" == '{"installed":2}' ]] \
+    && ok "--tasks: a first agent that exits before its prep mark still keeps the next from installing again" \
+    || { bad "--tasks: after the first agent exited early the drives were taken again (rc=$rc)"; cat "$tmp/early.out" "$tmp/calls" "$tmp/home/.wardyn/agent-config.json" 2>/dev/null; }
+cat >"$tmp/bin/wardyn-agent-config" <<STUB
+#!/bin/sh
+echo "start=\$1" >>"$tmp/calls"
+STUB
+
 # agent-base's launcher: an exec task with a drive flagged and no repository or starting folder.
 sed "s|^source /usr/local/bin/agent-run-lib.sh\$|source $tmp/lib.sh|" "$STUB" >"$tmp/agent-run-stub"
 grep -q "^source $tmp/lib.sh\$" "$tmp/agent-run-stub" || bad "agent-run-stub no longer sources the lib from /usr/local/bin"
