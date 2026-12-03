@@ -1,0 +1,214 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// stubAsciinemaCopy is a stand-in for asciinema that writes a valid cast and something on its own stdout. Its second
+// half waits for the file named by RELEASE, so a test can look at the copy while the recorder is still running.
+const stubAsciinemaCopy = `#!/bin/sh
+# rec -q -c <cmd> <cast>
+cast=$5
+printf '%s\n' '{"version": 2, "width": 80, "height": 24}' '[0.1, "o", "first\r\n"]' > "$cast"
+if [ -n "$RELEASE" ]; then while [ ! -e "$RELEASE" ]; do sleep 0.05; done; fi
+printf '%s\n' '[0.2, "i", "typed"]' '[0.3, "o", "second\r\n"]' >> "$cast"
+echo "the stub's own stdout"
+`
+
+const (
+	castHeader = `{"version": 2, "width": 80, "height": 24}` + "\n"
+	marker     = types.RecorderStdoutLine + "\n"
+)
+
+// lockedBuffer is a bytes.Buffer that the copy goroutine and the test can use at once.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func shortPoll(t *testing.T) {
+	t.Helper()
+	old := stdoutPoll
+	stdoutPoll = 10 * time.Millisecond
+	t.Cleanup(func() { stdoutPoll = old })
+}
+
+func appendFile(t *testing.T, path, s string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStdoutCopy_FollowsTheCastLive(t *testing.T) {
+	shortPoll(t)
+	cast := filepath.Join(t.TempDir(), "run.cast")
+	var out lockedBuffer
+	finish := startStdoutCopy(cast, &out) // the cast does not exist yet
+	appendFile(t, cast, castHeader+`[0.1, "o", "first\r\n"]`+"\n")
+	waitFor(t, "the first event", func() bool { return out.String() == marker+"first\r\n" })
+	appendFile(t, cast, `[0.2, "i", "typed"]`+"\n"+`[0.3, "o", "second\r\n"]`+"\n")
+	finish()
+	if got, want := out.String(), marker+"first\r\nsecond\r\n"; got != want {
+		t.Fatalf("copy = %q, want %q", got, want)
+	}
+}
+
+func TestStdoutCopy_ReadsToTheEndAfterStop(t *testing.T) {
+	shortPoll(t)
+	cast := filepath.Join(t.TempDir(), "run.cast")
+	appendFile(t, cast, castHeader+`[0.1, "o", "a"]`+"\n"+`[0.2, "o", "b\r\n"]`+"\n"+`[0.3, "o", "c"]`+"\n")
+	var out lockedBuffer
+	startStdoutCopy(cast, &out)()
+	if got, want := out.String(), marker+"ab\r\nc"; got != want {
+		t.Fatalf("copy = %q, want %q", got, want)
+	}
+}
+
+// startRec runs wardyn-rec's run() in a child process (see TestRecHelper) with stdout piped and stderr kept apart.
+func startRec(t *testing.T, env []string, args ...string) (*exec.Cmd, io.Reader, *bytes.Buffer) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f")), env...)
+	stderr := &bytes.Buffer{}
+	c.Stderr = stderr
+	pipe, err := c.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Process.Kill() })
+	return c, pipe, stderr
+}
+
+func writeCopyStub(t *testing.T) string {
+	t.Helper()
+	stub := filepath.Join(t.TempDir(), "asciinema")
+	if err := os.WriteFile(stub, []byte(stubAsciinemaCopy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return stub
+}
+
+func finishRec(t *testing.T, c *exec.Cmd, stderr *bytes.Buffer) {
+	t.Helper()
+	if err := c.Wait(); err != nil {
+		t.Fatalf("wardyn-rec child: %v (stderr %q)", err, stderr.String())
+	}
+}
+
+func TestRun_StdoutAskedIsLive(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1", "RELEASE=" + release},
+		"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeCopyStub(t),
+		"-out-dir", t.TempDir(), "--", "sh", "-c", "true")
+	br := bufio.NewReader(pipe)
+	want := marker + "first\r\n"
+	got := make([]byte, len(want))
+	// The stub is still waiting for release, so this read can only be satisfied by the live copy.
+	if _, err := io.ReadFull(br, got); err != nil || string(got) != want {
+		t.Fatalf("before release: got %q (err %v), want %q; stderr %q", got, err, want, stderr.String())
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rest) != "second\r\n" {
+		t.Fatalf("after release: got %q, want %q", rest, "second\r\n")
+	}
+	finishRec(t, c, stderr)
+}
+
+func TestRun_StdoutNotAskedIsUnchanged(t *testing.T) {
+	c, pipe, stderr := startRec(t, nil,
+		"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeCopyStub(t),
+		"-out-dir", t.TempDir(), "--", "sh", "-c", "true")
+	out, err := io.ReadAll(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishRec(t, c, stderr)
+	if got := string(out); strings.Contains(got, types.RecorderStdoutLine) || strings.Contains(got, "first") ||
+		!strings.Contains(got, "the stub's own stdout\n") {
+		t.Fatalf("stdout = %q, want the stub's own line and no copy", got)
+	}
+}
+
+func TestRun_StdoutAskedLogFallback(t *testing.T) {
+	c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1"},
+		"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"--", "sh", "-c", "printf 'hello\\n'")
+	out, err := io.ReadAll(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishRec(t, c, stderr)
+	if got, want := string(out), marker+"hello\n"; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+}
+
+func TestRun_StdoutAskedNoDeliveryStillCopies(t *testing.T) {
+	c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1"},
+		"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeCopyStub(t),
+		"--", "sh", "-c", "true")
+	out, err := io.ReadAll(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishRec(t, c, stderr)
+	if got, want := string(out), marker+"first\r\nsecond\r\n"; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+}
