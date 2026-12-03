@@ -569,6 +569,19 @@ func TestNarrowOracle_DenyOfEntraAppliesInPlace(t *testing.T) {
 	if _, rerr := narrowOracle(context.Background(), run, raw, cfg, liveEgressEdit{deny: []string{"dev.azure.com"}}); rerr == nil {
 		t.Error("a deny that withdraws the lane was accepted in place")
 	}
+	// A deny the proxy applies to the door's endpoint narrows in place, whatever its spelling.
+	for _, deny := range []string{adoCLIEntraHost + ":443", "*.microsoftonline.com"} {
+		if _, rerr := narrowOracle(context.Background(), run, raw, cfg, liveEgressEdit{deny: []string{deny}}); rerr != nil {
+			t.Errorf("the deny %q of the door's endpoint was refused: %+v", deny, rerr)
+		}
+	}
+	// A deny of the Entra host on another port clears the key host-wide, but the running proxy would still open the
+	// door on 443, so the edit cannot narrow in place.
+	for _, deny := range []string{adoCLIEntraHost + ":8443", "*.microsoftonline.com:8443"} {
+		if _, rerr := narrowOracle(context.Background(), run, raw, cfg, liveEgressEdit{deny: []string{deny}}); rerr == nil {
+			t.Errorf("the deny %q on another port was accepted in place while the running proxy keeps the key", deny)
+		}
+	}
 }
 
 // The key is cleared inside the loader, before both runner checks: a connected runner that lacks the setting gets
