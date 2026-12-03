@@ -203,6 +203,19 @@ func TestLayerPrecedence(t *testing.T) {
 	put(t, d+"/.claude/commands/top.md", "drive top")
 	put(t, d+"/.claude/agents/r2.md", "---\nname: \"checker\"\n---\n")
 	put(t, d+"/.claude/agents/new.md", "---\nname: fresh\n---\n")
+	// Other spellings of the same name are the same name: a space before the colon, a quoted key, a name past the
+	// first 5000 bytes, an indented block, and an agent in a folder.
+	put(t, d+"/.claude/agents/spaced.md", "---\nname : checker\n---\n")
+	put(t, d+"/.claude/agents/quoted.md", "---\n\"name\": checker\n---\n")
+	put(t, d+"/.claude/agents/late.md", "---\ndescription: "+strings.Repeat("x", 5000)+"\nname: checker\n---\n")
+	put(t, d+"/.claude/agents/indented.md", "---\n  name: checker\n---\n")
+	put(t, d+"/.claude/agents/sub/deeper/x.md", "---\nname: checker\n---\n")
+	// An agent in a folder of the image holds its front-matter name too.
+	put(t, h+"/.claude/agents/grp/y.md", "---\nname: stored\n---\n")
+	put(t, d+"/.claude/agents/z.md", "---\nname: stored\n---\n")
+	// What is not a name: text of another field and a block that is not YAML.
+	put(t, d+"/.claude/agents/cont.md", "---\ndescription: a\n  name: checker\n---\n")
+	put(t, d+"/.claude/agents/bad.md", "---\nname: [checker\n---\n")
 	put(t, d+"/.claude/skills/ok/SKILL.md", "first")
 	put(t, team+"/.claude/skills/ok/SKILL.md", "second")
 	put(t, team+"/.claude/skills/two/SKILL.md", "two")
@@ -211,8 +224,8 @@ func TestLayerPrecedence(t *testing.T) {
 	if len(st.Drives) != 2 {
 		t.Fatalf("drives = %+v", st.Drives)
 	}
-	if got := st.Drives[0]; got.Installed != 2 || got.Skipped != 6 || got.Outcome != OutcomeLoaded {
-		t.Errorf("first drive = %+v, want 2 installed (new, ok) and 6 skipped\n%s", got, out)
+	if got := st.Drives[0]; got.Installed != 4 || got.Skipped != 12 || got.Outcome != OutcomeLoaded {
+		t.Errorf("first drive = %+v, want 4 installed (new, ok, cont, bad) and 12 skipped\n%s", got, out)
 	}
 	if got := st.Drives[1]; got.Installed != 1 || got.Skipped != 1 {
 		t.Errorf("second drive = %+v, want two installed and ok skipped (in place from the first)\n%s", got, out)
@@ -223,12 +236,16 @@ func TestLayerPrecedence(t *testing.T) {
 		"/.claude/skills/ok/SKILL.md":  "first",
 		"/.claude/skills/two/SKILL.md": "two",
 		"/.claude/agents/new.md":       "---\nname: fresh\n---\n",
+		"/.claude/agents/cont.md":      "---\ndescription: a\n  name: checker\n---\n",
+		"/.claude/agents/bad.md":       "---\nname: [checker\n---\n",
 	} {
 		if b := body(t, h+path); b != want {
 			t.Errorf("%s = %q, want %q", path, b, want)
 		}
 	}
-	for _, p := range []string{"/.claude/skills/go", "/.claude/skills/other", "/.claude/skills/repo", "/.claude/commands/top.md", "/.claude/agents/r2.md"} {
+	for _, p := range []string{"/.claude/skills/go", "/.claude/skills/other", "/.claude/skills/repo", "/.claude/commands/top.md", "/.claude/agents/r2.md",
+		"/.claude/agents/spaced.md", "/.claude/agents/quoted.md", "/.claude/agents/late.md", "/.claude/agents/indented.md",
+		"/.claude/agents/sub", "/.claude/agents/z.md"} {
 		gone(t, h+p)
 	}
 	if !strings.Contains(out, `the repository has its own "repo"`) || !strings.Contains(out, `"go" is already in place`) {

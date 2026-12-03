@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
 )
 
 // staleStage is how old a stage an earlier start left must be before a start removes it: a younger one may be
@@ -25,7 +26,7 @@ import (
 const staleStage = time.Hour
 
 // frontMatterMax bounds the read of a skill's or agent's front matter for its name.
-const frontMatterMax = 4096
+const frontMatterMax = 64 << 10
 
 // home is the agent's home and ~/.wardyn, opened. Every other folder is opened from these by handle. roots maps
 // claude, codex and agents to the folder under the home each installs into; a root the run's env points
@@ -371,14 +372,54 @@ func namesOf(at int, disk, name string, s shape) []string {
 		if fm := frontName(at, disk); fm != "" {
 			return []string{fm}
 		}
+	case s == agents:
+		return append([]string{name}, nestedAgents(at, disk, 1)...)
 	case isDir:
 		return []string{name}
 	}
 	return []string{stem}
 }
 
-// frontName is the name: of the front matter that opens the file rel under at, "" for none. The file is opened
-// following no link, never blocking, and read at most frontMatterMax bytes; anything but a plain file is none.
+// nestedAgents is the names of the agent files below the folder rel under at, each by its front-matter name else
+// its name less .md, to maxDepth folders and maxEntries names; a folder that cannot be read adds none.
+func nestedAgents(at int, rel string, depth int) []string {
+	fd, err := openPath(at, rel)
+	if err != nil {
+		return nil
+	}
+	defer unix.Close(fd)
+	list, err := (&walk{}).list(fd, rel)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, n := range list {
+		var st unix.Stat_t
+		if unix.Fstatat(fd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			continue
+		}
+		switch st.Mode & unix.S_IFMT {
+		case unix.S_IFDIR:
+			if depth < maxDepth {
+				out = append(out, nestedAgents(fd, n, depth+1)...)
+			}
+		case unix.S_IFREG:
+			if !strings.HasSuffix(n, ".md") {
+				continue
+			}
+			if fm := frontName(fd, n); fm != "" {
+				out = append(out, fm)
+			} else {
+				out = append(out, strings.TrimSuffix(n, ".md"))
+			}
+		}
+	}
+	return out
+}
+
+// frontName is the name: of the YAML front matter that opens the file rel under at, "" for none. The file is
+// opened following no link, never blocking, and read at most frontMatterMax bytes; anything but a plain file,
+// a block that does not close inside the bound or one that does not parse as YAML is none.
 func frontName(at int, rel string) string {
 	dir, leaf := at, rel
 	if i := strings.LastIndex(rel, "/"); i >= 0 {
@@ -401,16 +442,30 @@ func frontName(at int, rel string) string {
 	}
 	b, _ := io.ReadAll(io.LimitReader(f, frontMatterMax))
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
-	if strings.TrimSpace(lines[0]) != "---" {
+	if strings.TrimRight(lines[0], " \t") != "---" {
 		return ""
 	}
-	for _, l := range lines[1:] {
-		if strings.TrimSpace(l) == "---" {
+	end := -1
+	for i, l := range lines[1:] {
+		if strings.TrimRight(l, " \t") == "---" {
+			end = i + 1
 			break
 		}
-		if v, ok := strings.CutPrefix(l, "name:"); ok {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
-		}
+	}
+	if end < 0 {
+		return ""
+	}
+	var fm struct {
+		Name any `yaml:"name"`
+	}
+	if yaml.Unmarshal([]byte(strings.Join(lines[1:end], "\n")), &fm) != nil {
+		return ""
+	}
+	switch v := fm.Name.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case int, int64, uint64, float64, bool:
+		return fmt.Sprint(v)
 	}
 	return ""
 }
