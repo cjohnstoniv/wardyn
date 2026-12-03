@@ -65,7 +65,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A current runner whose proxy image Wardyn cannot prove is refused `run_inputs`, or a traced run's revive or move, with a hint that names the proxy image. It used to say that the runner's wardyn-runnerd was too old.
 - `GET /runs/{id}/output/stream` follows a recorded task run on a Kubernetes runner. It answered `409 run_output_not_captured` while the run ran and after it ended.
 - A Bedrock model call that AWS answers with a 5xx now leaves a run hint that says Amazon Bedrock failed the call, not that it refused it. A 4xx still reads as a refusal.
-- A traced run's root span now links to the caller's span when the run's `correlation_id` is a W3C `traceparent`. Its `run.trace.start` row is now written at dispatch, once the run's masking is complete, so the root span starts there; a run that fails before dispatch has none.
+- A traced run's root span now links to the caller's span when the run's `correlation_id` is a W3C `traceparent`. Its `run.trace.start` row is now written at dispatch, once the run's masking is complete, so the root span starts there. A run that ends before then gets its root span when it ends, with no link to the caller's span.
 - A JVM in a sandbox now uses the run's proxy even when Maven or Gradle forks it, such as a Surefire test fork. With the Java trust store, `JAVA_TOOL_OPTIONS` also gets the proxy properties `MAVEN_OPTS` and `GRADLE_OPTS` carry, unless your Java options already name one.
 
 ## [0.11.0-rc.11] — 2026-12-02

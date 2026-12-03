@@ -62,6 +62,8 @@ func runUnattended(p dispatchParams, policy types.RunPolicySpec) bool {
 //
 //nolint:funlen // Deliberate: one linear provision → CAS → compensate sequence whose phase ORDER is the security contract (see above). Each phase already lives in its own helper; splitting the sequence would hide the ordering behind a call graph and make it unauditable in one scope. Low branching — passes gocyclo/gocognit, just long.
 func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, p dispatchParams) {
+	ctx, root := withTraceRoot(ctx)
+	defer s.endDispatchTraceRoot(context.WithoutCancel(ctx), run, root)
 	if !s.dispatchStartable(ctx, &run, ceiling, p) {
 		return
 	}

@@ -15,6 +15,9 @@ import (
 func (s *Server) claimDispatch(ctx context.Context, run types.AgentRun) bool {
 	claimed, cerr := s.casRunState(ctx, run.ID, types.RunPending, types.RunStarting)
 	if cerr == nil && claimed {
+		if m := traceRootOf(ctx); m != nil {
+			m.claimed.Store(true)
+		}
 		return true
 	}
 	data := map[string]any{"note": "run left PENDING by a concurrent kill/stop before dispatch; dispatch aborted"}

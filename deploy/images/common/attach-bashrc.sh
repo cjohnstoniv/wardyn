@@ -126,8 +126,19 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
           wardyn_jp="${WARDYN_PROXY_URL:-}"; wardyn_jp="${wardyn_jp#https://}"; wardyn_jp="${wardyn_jp#http://}"
           while [ "${wardyn_jp%/}" != "$wardyn_jp" ]; do wardyn_jp="${wardyn_jp%/}"; done
           wardyn_jh="$wardyn_jp"; wardyn_jq=3128
-          case "$wardyn_jp" in *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";; esac
-          case "$wardyn_jh" in ""|*[!0-9A-Za-z._-]*) wardyn_jq="";; esac
+          case "$wardyn_jp" in
+          \[*\]) ;;
+          \[*\]:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+          \[*) ;;
+          *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+          esac
+          case "$wardyn_jh" in
+          \[*\])
+            wardyn_jz="${wardyn_jh#?}"; wardyn_jz="${wardyn_jz%?}"
+            case "$wardyn_jz" in *:*) ;; *) wardyn_jq="";; esac
+            case "$wardyn_jz" in *[!0-9A-Fa-f:.]*) wardyn_jq="";; esac;;
+          ""|*[!0-9A-Za-z._-]*) wardyn_jq="";;
+          esac
           case "$wardyn_jq" in
           ""|*[!0-9]*) ;;
           *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy";;
