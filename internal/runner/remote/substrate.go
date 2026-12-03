@@ -207,7 +207,7 @@ func (s *Substrate) Advertised() (runner.TargetFacts, bool) {
 	// A capacity the runner did not report (either size zero or absent) is unknown, never zero: placement
 	// then holds no candidate to it.
 	advertised := c.CPUMillisMax > 0 && c.MemoryMiBMax > 0
-	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
+	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), InputsWithheld: InputsWithheld(c), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
 		EphemeralDiskEnforcement: c.Support.EphemeralDiskEnforcement, KeepsEnded: !c.EndsUnkept, UserDrives: c.Support.UserDrives,
 		Records: c.Support.SessionRecording && c.Support.RecordPerRun, RecordsUnasked: c.Support.SessionRecording && !c.Support.RecordPerRun,
 		RunsNamespaces: slices.Clone(c.RunsNamespaces), StagesInputs: c.StageInputs && slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs), ExecLessClasses: runner.ExecLessOf(c.Support.Resolved)}, true
@@ -347,7 +347,7 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 	if spec.ProxyConfig.GuestSensorToken != "" {
 		guestSensorDropped = dropUnofferedGuestSensor(c, &spec)
 	}
-	if err := CheckProxySettings(c, spec.ProxyConfig); err != nil {
+	if err := holdTrace(ctx, c, &spec); err != nil { // then CheckProxySettings
 		return runner.Sandbox{}, err
 	}
 	if err := checkInputBytes(c, spec); err != nil {
@@ -449,14 +449,30 @@ type ProxySettingError struct {
 	// ProxyImage: the runner's release names Setting, and this runner withholds it because its proxy image is not
 	// provably a release image that loads the key (proxyImageGated), so upgrading wardyn-runnerd does not help.
 	ProxyImage bool
+	// DigestPin: the runner's wardyn-runnerd carries release digests (ProxyDigestRelease or later), so naming a mirror's copy by
+	// the release digest is a remedy it accepts. Meaningful only with ProxyImage.
+	DigestPin bool
 }
+
+// ProxyDigestRelease is the first release whose standalone and macOS wardyn-runnerd carries the release proxy digests, so
+// accepts a mirror's copy named by digest. An earlier runner refuses any digest.
+const ProxyDigestRelease = "0.11.0-rc.12"
+
+// ProxyDigestPin reports whether a runner at version carries release digests (ProxyDigestRelease or later).
+func ProxyDigestPin(version string) bool { return runner.ReleaseAtLeast(version, ProxyDigestRelease) }
 
 func (e *ProxySettingError) Error() string {
 	if e.ProxyImage {
-		// Only a released standalone or macOS wardyn-runnerd carries release digests, so the digest pin is offered for those alone.
-		return "this runner's proxy image cannot carry " + e.Setting + ": its wardyn-runnerd is current, but Wardyn cannot prove the image " +
-			"is the runner's release proxy image (name " + runner.ReleaseProxyRepo + " by tag, or, on a released standalone or macOS runner, " +
-			"a mirror's copy by the release digest)"
+		// Only a released standalone or macOS wardyn-runnerd at ProxyDigestRelease or later carries release digests, so the
+		// digest pin is offered for those alone; an earlier runner is told to upgrade, or to name the release image by tag.
+		if e.DigestPin {
+			return "this runner's proxy image cannot carry " + e.Setting + ": its wardyn-runnerd is current, but Wardyn cannot prove the image " +
+				"is the runner's release proxy image (name " + runner.ReleaseProxyRepo + " by tag, or, on a released standalone or macOS runner, " +
+				"a mirror's copy by the release digest)"
+		}
+		return "this runner's proxy image cannot carry " + e.Setting + ": Wardyn cannot prove the image is the runner's release proxy image " +
+			"(name " + runner.ReleaseProxyRepo + " by tag, or upgrade its wardyn-runnerd to " + ProxyDigestRelease +
+			" or later to name a mirror's copy by the release digest)"
 	}
 	return "this runner's wardyn-runnerd is too old for " + e.Setting + "; upgrade it"
 }
@@ -469,19 +485,21 @@ var proxyImageGated = map[string]string{
 	runnerwire.ProxySettingADOCLITenant: "0.11.0-rc.12",
 }
 
-// NewProxySettingError is the refusal of setting on a runner whose caps c do not name it. A runner at or after the
-// release that introduced an image-gated setting, and that names other settings, withholds it for its proxy image.
+// NewProxySettingError is the refusal of setting on a runner whose caps c do not carry it (Caps.Carries). A runner at or
+// after the release that introduced an image-gated setting, and that names other settings, withholds it for its proxy
+// image; one that names it and still does not carry it (trace with no proven image, an rc.11 runner) is too old.
 func NewProxySettingError(c runnerwire.Caps, setting string) *ProxySettingError {
 	first, gated := proxyImageGated[setting]
-	return &ProxySettingError{Setting: setting, ProxyImage: gated && len(c.ProxySettings) > 0 && runner.ReleaseAtLeast(c.Version, first)}
+	image := gated && len(c.ProxySettings) > 0 && runner.ReleaseAtLeast(c.Version, first) && !slices.Contains(c.ProxySettings, setting)
+	return &ProxySettingError{Setting: setting, ProxyImage: image, DigestPin: image && ProxyDigestPin(c.Version)}
 }
 
-// CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not name, or a laptop
+// CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not carry, or a laptop
 // local model on a port c does not allow. An unset setting is never checked. A create (the spec) and a revive
 // (runner.ProxySettingsOf of its stored config) both run it, and so does the org before a revive's claim.
 func CheckProxySettings(c runnerwire.Caps, pc runner.ProxyConfig) error {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
-		if !slices.Contains(c.ProxySettings, setting) {
+		if !c.Carries(setting) {
 			return NewProxySettingError(c, setting)
 		}
 	}

@@ -139,7 +139,7 @@ processors:
   `wardyn.`-prefixed ones.
 - A runner carries a run's trace only when it is this release's wardyn-runnerd or later and Wardyn can prove its
   proxy image is a release image at the runner's release or later. Proof is `ghcr.io/cjohnstoniv/wardyn-proxy` by
-  tag, or a copy named by the runner's release digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
+  tag, or, on a runner at 0.11.0-rc.12 or later, a copy named by the runner's release digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
 - Otherwise the run starts without call tracing: no trace context and no call spans. A `run.trace.drop` row, a span
   in the run's trace, names the cause (`proxy_image` or `runner_version`). A `POST /runs` response also warns; other launch paths write
   the row alone.

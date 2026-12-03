@@ -122,6 +122,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{K8sRunners: 1, ClaimedRunners: 1, RecordingStoreOn: true},
 			off: upgradeEstate{K8sRunners: 1, ClaimedRunners: 1},
 		},
+		"run_trace_proxy_image": {
+			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
+			off: upgradeEstate{Site: traceSite(true)},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]

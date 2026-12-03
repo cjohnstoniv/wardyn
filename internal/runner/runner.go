@@ -62,9 +62,8 @@ type Capabilities struct {
 // SandboxSpec is everything a driver needs to create one governed sandbox.
 type SandboxSpec struct {
 	RunID uuid.UUID
-	// RunnerID, when set, routes the create to the substrate of that registered
-	// runner (named "runner:<id>"); empty means the cluster. It is a routing
-	// carrier for the orchestrator, not something a substrate reads.
+	// RunnerID, when set, routes the create to the substrate of that registered runner (named "runner:<id>"); empty
+	// means the cluster. It is a routing carrier for the orchestrator, not something a substrate reads.
 	RunnerID string
 	// RunnerMaxRuns is that runner's max_runs when the create was sent: the runner refuses a create past
 	// it, a backstop to the control plane's own count. 0 sets no bound.
@@ -85,8 +84,7 @@ type SandboxSpec struct {
 	// holding pods/get); docker passes them as container env, readable only
 	// through the daemon socket — the same trust boundary as the run token.
 	SecretEnv map[string]string
-	// ProxyConfig wires the L0 path: the sandbox's only egress is the
-	// wardyn-proxy sidecar identified here.
+	// ProxyConfig wires the L0 path: the sandbox's only egress is the wardyn-proxy sidecar identified here.
 	ProxyConfig ProxyConfig
 	Resources   Resources         // hard caps (cgroups / ResourceQuota)
 	Labels      map[string]string // attached for attestation selectors and audit
@@ -164,6 +162,8 @@ type SandboxSpec struct {
 	// the base allows. Only dispatch sets it, from the run's stored mode (types.AgentRun.BackgroundOnly),
 	// never from a request or a run token. Every other sandbox ignores it.
 	DesktopViewOnly bool `json:"desktop_view_only,omitempty"`
+	// TraceProxyImage is the proxy image a traced run's sidecar starts on: the one the session it is sent on proved trace on.
+	TraceProxyImage string `json:"trace_proxy_image,omitempty"` // see trace_hold.go
 }
 
 // RecordWithin is whether this run is recorded on a substrate whose own setting is ceiling.

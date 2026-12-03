@@ -18,10 +18,10 @@ import (
 // files under this one's id, so they are never read.
 const vmImageCacheFormat = "v2"
 
-// vmImages makes a Linux VM run's images present: the QEMU and proxy images, each checked as any helper image
-// is (ensureImage), then the guest image (guestImage). It returns the guest image's inspected id.
+// vmImages makes a Linux VM run's images present: the QEMU and proxy images (ctx's pin, else the driver's), each checked
+// as any helper image is (ensureImage), then the guest image (guestImage). It returns the guest image's inspected id.
 func (d *Driver) vmImages(ctx context.Context, spec runner.SandboxSpec, qemuImage string) (string, error) {
-	for _, img := range []string{qemuImage, d.proxyImage()} {
+	for _, img := range []string{qemuImage, d.proxyImageFor(ctx)} {
 		if err := d.ensureImage(ctx, img, "", func() { spec.NotifyWaiting("image: Pulling: " + img) }); err != nil {
 			return "", err
 		}

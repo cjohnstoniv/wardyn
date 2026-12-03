@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Defaults changed by this upgrade
 
 - With `features.run_tracing` on, a run placed on a runner that cannot carry its trace now starts without call tracing instead of failing with `runner_proxy_setting_unsupported`. Its proxy and sandbox get no trace context. A `run.trace.drop` row, a span in the run's trace, names the cause, and a `POST /runs` response warns. A revive or move of a traced run onto such a runner is still refused.
+- **An 0.11.0-rc.11 runner no longer carries traced runs.** A runner now carries trace only when its caps also name the proxy image it proved trace on (`trace_proxy_image`), and an 0.11.0-rc.11 runner names trace without one. With `features.run_tracing` on, a traced run placed on it now starts without call tracing, with a `run.trace.drop` row whose cause is `runner_version`. A revive or move of a traced run onto it is refused. The `POST /runs` warning is now conditional: the run starts without call tracing unless its runner can carry it by the time the run starts. To trace runs on it again, upgrade the runner to 0.11.0-rc.12.
 - **An Azure DevOps run has the Azure CLI signed in.** A run on an Azure DevOps Services `entra` row gets an
   `~/.azure` profile with one tenant-level account in the row's tenant, and a token cache whose Azure DevOps token
   is an inert placeholder. The proxy answers the tenant's public sign-in document on `login.microsoftonline.com`

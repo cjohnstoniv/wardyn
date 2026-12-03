@@ -758,7 +758,7 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	}
 	// A config with needs (proxyImageNeeds) fixes its image here, before anything is removed, and starts on that exact
 	// string: an image the runner followed to since cannot cost the running proxy.
-	fixed, err := d.fixProxyImage(proxyConfigNeeds(cfgJSON))
+	fixed, err := d.fixProxyImage(ctx, proxyConfigNeeds(cfgJSON))
 	if err != nil {
 		return "", err
 	}

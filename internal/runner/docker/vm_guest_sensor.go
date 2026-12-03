@@ -82,7 +82,7 @@ func (d *Driver) proxyImagePair(ctx context.Context, fixed string) (image, launc
 // them. It returns the reason to report when it cleared them, and ctx pinned to the image it inspected, by id. The
 // image was ensured present (vmImages) before this inspect, and a later ensure of the name only checks presence.
 func (d *Driver) gateGuestSensor(ctx context.Context, spec *runner.SandboxSpec) (context.Context, string) {
-	pin := pinnedProxyImage{Ref: d.proxyImage()}
+	pin := pinnedProxyImage{Ref: d.proxyImageFor(ctx)} // a traced create's proven image (pinTracedProxyImage)
 	if spec.ProxyConfig.GuestSensorToken == "" {
 		return withPinnedProxyImage(ctx, pin), ""
 	}
