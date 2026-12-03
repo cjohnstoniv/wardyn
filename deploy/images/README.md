@@ -49,6 +49,8 @@ agent-run --idle          # mode 3: interactive runs only — see step 3
   - In an agent-start run, Claude Code resumes a stopped pause's conversation (`claude --resume <id>`), else continues (`claude --continue`); codex-cli resumes (`codex resume <id>`) or starts fresh.
   - An image without it re-runs `--idle` as on the first boot, so a seeded run starts its seed over.
 
+- An image's `agent-run` calls `layer_agent_config` ([`common/agent-run-lib.sh`](common/agent-run-lib.sh)) after `resolve_workdir`. It runs `wardyn-agent-config`, which installs the agent config of the drives named in `WARDYN_AGENT_CONFIG_DIRS` under what the image and the repository provide. An image without the binary says so and runs without it.
+
 - When the control plane sets `WARDYN_TASK_MODE=exec` (BYOA/CI lane — see [`docs/CI.md`](../../docs/CI.md)), `agent-run` runs the task as a plain shell command (`/bin/sh -c "<task>"`) instead of the agent harness: same MITM-CA/clone/ brokered-credential wiring, no model call. A login shell would reset `PATH`, so it is never used.
 - The selftest relaxes accordingly (the harness binary becomes optional; `git` gates only when repo wiring is present).
 

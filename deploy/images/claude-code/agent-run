@@ -514,6 +514,7 @@ if [[ "${1:-}" == "--idle" || "${1:-}" == "--revive" ]]; then
     configure_git_broker_insteadof; configure_git_pat_broker_insteadof  # route granted GitHub repos through the git-broker
     dispatch_repo_clones
     resolve_workdir  # prefer the cloned repo dir as the attach landing dir
+    layer_agent_config
     wipe_ssh_grants
     trap - EXIT
     # Attach-readiness markers: ~/.bashrc waits for prep-done then cd's into workdir,
@@ -726,6 +727,7 @@ trap - EXIT
 # Prefer a cloned/discovered repo workspace if one exists below ~/work; falls
 # back to ~/work when no .git is found (see resolve_workdir in agent-run-lib.sh).
 resolve_workdir
+layer_agent_config
 
 cd "$workdir"
 

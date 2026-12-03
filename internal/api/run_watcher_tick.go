@@ -104,6 +104,8 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 	pass("service health sweep", s.sweepServiceHealth(ctx))
 	// Each repository clone's outcome, read once from the file the launcher writes (#3159). A hint, never presence.
 	pass("clone status sweep", s.sweepCloneStatus(ctx))
+	// What each run's launcher installed from the drives it asked agent config of, read once (run_agent_config_status.go).
+	pass("agent config status sweep", s.sweepAgentConfigStatus(ctx))
 	// A sign-in whose run ended, whose window passed, or whose end failed.
 	pass("desktop sign-in sweep", s.sweepDesktopSignins(ctx))
 	// A VM's pause whose run ended with the agent still paused writes its row here.

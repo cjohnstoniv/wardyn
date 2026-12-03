@@ -1349,6 +1349,7 @@ ADMIN pre-authorized** —
   - The installer (`internal/agentconfig`) opens every name from its folder's handle without following links. It refuses links, special files, any read error, and more than 8192 entries, 16 deep, 128 MiB or 60 seconds. It installs into the home's own harness folders without replacing anything, and never reads credentials or settings.
   - A shared template or preset with the flag lets every writer of that drive change what its runs load, after the template was written.
   - The organisation switch `no_agent_config` is read at create and at the queue's start, not on move or revive. It is not containment.
+  - What `run.agent_config.load` says was installed is the sandbox's own report. The agent's user writes `~/.wardyn/agent-config.json` in its own home and can rewrite it before the server reads it. The server decodes it strictly and keeps only paths the run asked for, but cannot prove an install. A run whose file never decodes is recorded `not_reported` at its end, with the last read's reason.
 - **Read-only is TOP-LEVEL on a runtime that does not declare `rro`.**
   - A bind's `ro` reaches SUBMOUNTS only where the runtime declares the OCI recursive read-only
     mount option, and the daemon refuses the create outright for one that does not.

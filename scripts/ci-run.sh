@@ -197,7 +197,7 @@ else
   # The agent image has no default CMD (the driver always supplies argv), so
   # docker create needs a dummy command; the container is never started.
   tools_ctr="$(docker create "${AGENT_IMAGE}" true)" || die "docker create ${AGENT_IMAGE} (build it or unset WARDYN_CI_SKIP_BUILD)"
-  for tool in agent-run agent-run-lib.sh wardyn-rec wardyn-git-helper wardyn-scan; do
+  for tool in agent-run agent-run-lib.sh wardyn-rec wardyn-git-helper wardyn-scan wardyn-agent-config; do
     docker cp -q "${tools_ctr}:/usr/local/bin/${tool}" "${TOOLS_DIR}/" 2>/dev/null \
       || warn "tool ${tool} not present in ${AGENT_IMAGE} (continuing)"
   done

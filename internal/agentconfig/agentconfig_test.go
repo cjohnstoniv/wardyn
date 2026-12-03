@@ -1,0 +1,647 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build unix
+
+package agentconfig
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// syncBuf is an Out the tests read while a late Layer may still write.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func put(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func body(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "<" + err.Error() + ">"
+	}
+	return string(b)
+}
+
+func gone(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s exists, want it absent", path)
+	}
+}
+
+// newHome is a home with a work folder; the drive folders are made by the test.
+func newHome(t *testing.T) string {
+	t.Helper()
+	h := filepath.Join(t.TempDir(), "agent")
+	if err := os.MkdirAll(filepath.Join(h, "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// treeSum is a digest of every path, kind and content under dir, links included, followed by nothing.
+func treeSum(t *testing.T, dir string) string {
+	t.Helper()
+	h := sha256.New()
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s %v\n", strings.TrimPrefix(p, dir), d.Type())
+		if d.Type().IsRegular() {
+			b, _ := os.ReadFile(p)
+			h.Write(b)
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			l, _ := os.Readlink(p)
+			fmt.Fprintln(h, l)
+		}
+		return nil
+	})
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func run(t *testing.T, o Options) (State, string) {
+	t.Helper()
+	var out syncBuf
+	o.Out = &out
+	st := Layer(o)
+	return st, out.String()
+}
+
+// reset puts the bounds and seams back after a test changes them.
+func reset(t *testing.T) {
+	e, d, b, dl, l, p, n, g := maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp
+	t.Cleanup(func() {
+		maxEntries, maxDepth, maxBytes, deadline, looked, publish, now, giveUp = e, d, b, dl, l, p, n, g
+	})
+}
+
+func onlyDrive(t *testing.T, st State) Drive {
+	t.Helper()
+	if len(st.Drives) != 1 {
+		t.Fatalf("drives = %+v, want one", st.Drives)
+	}
+	return st.Drives[0]
+}
+
+func TestLayerTakesTheAllowlist(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/CLAUDE.md", "memory")
+	put(t, d+"/.claude/skills/mine/SKILL.md", "---\nname: mine\n---\nmine")
+	put(t, d+"/.claude/skills/mine/run.sh", "#!/bin/sh\n")
+	_ = os.Chmod(d+"/.claude/skills/mine/run.sh", 0o755)
+	put(t, d+"/.claude/agents/rev.md", "agent")
+	put(t, d+"/.claude/commands/go.md", "cmd")
+	put(t, d+"/.claude/settings.json", "{}")
+	put(t, d+"/.claude/plugins/x/plugin.json", "{}")
+	put(t, d+"/.claude/.credentials.json", "drive-cred")
+	put(t, d+"/.codex/AGENTS.md", "codex")
+	put(t, d+"/.codex/auth.json", "codex-cred")
+	put(t, d+"/.agents/skills/cx/SKILL.md", "cx")
+	put(t, h+"/.claude/.credentials.json", "cred")
+	before := treeSum(t, d)
+
+	st, out := run(t, Options{Home: h, Drives: d})
+	got := onlyDrive(t, st)
+	if got.Outcome != OutcomeLoaded || got.Installed != 6 || got.Failed+got.Kept+got.Skipped != 0 {
+		t.Fatalf("drive = %+v, want loaded with 6 installed\n%s", got, out)
+	}
+	for path, want := range map[string]string{
+		"/.claude/CLAUDE.md":            "memory",
+		"/.claude/skills/mine/SKILL.md": "---\nname: mine\n---\nmine",
+		"/.claude/agents/rev.md":        "agent",
+		"/.claude/commands/go.md":       "cmd",
+		"/.codex/AGENTS.md":             "codex",
+		"/.agents/skills/cx/SKILL.md":   "cx",
+		"/.claude/.credentials.json":    "cred",
+	} {
+		if b := body(t, h+path); b != want {
+			t.Errorf("%s = %q, want %q", path, b, want)
+		}
+	}
+	if fi, err := os.Stat(h + "/.claude/skills/mine/run.sh"); err != nil || fi.Mode().Perm()&0o100 == 0 {
+		t.Errorf("run.sh lost its exec bit: %v %v", fi, err)
+	}
+	gone(t, h+"/.claude/settings.json")
+	gone(t, h+"/.claude/plugins")
+	gone(t, h+"/.codex/auth.json")
+	if treeSum(t, d) != before {
+		t.Error("the drive changed")
+	}
+	ents, _ := os.ReadDir(h + "/.wardyn")
+	if len(ents) != 1 || ents[0].Name() != StateFile {
+		t.Errorf("~/.wardyn holds %v, want only the state file", ents)
+	}
+	if !strings.Contains(out, `took ".claude/CLAUDE.md" ".claude/skills/mine"`) {
+		t.Errorf("output does not say what was taken:\n%s", out)
+	}
+	// The state file is the server's contract: exactly these keys.
+	var f struct {
+		V      int `json:"v"`
+		Drives []struct {
+			Path      string `json:"path"`
+			Outcome   string `json:"outcome"`
+			Reason    string `json:"reason"`
+			Installed int    `json:"installed"`
+			Kept      int    `json:"kept"`
+			Skipped   int    `json:"skipped"`
+			Failed    int    `json:"failed"`
+		} `json:"drives"`
+	}
+	dec := json.NewDecoder(strings.NewReader(body(t, h+"/.wardyn/"+StateFile)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil || f.V != 1 || len(f.Drives) != 1 || f.Drives[0].Installed != 6 || f.Drives[0].Path != d {
+		t.Errorf("state file = %+v, %v", f, err)
+	}
+}
+
+func TestLayerPrecedence(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	team := filepath.Join(h, "shared", "team")
+	put(t, h+"/.claude/skills/img/SKILL.md", "---\nname: imgname\n---\n")
+	put(t, h+"/.claude/commands/go.md", "image go")
+	put(t, h+"/.claude/agents/a.md", "---\nname: reviewer\n---\n")
+	put(t, h+"/work/repo/.claude/skills/repo/SKILL.md", "repo")
+	put(t, h+"/work/.claude/commands/top.md", "above the start folder")
+	put(t, h+"/work/repo/src/x", "")
+	put(t, d+"/.claude/skills/img/SKILL.md", "drive img")
+	put(t, d+"/.claude/skills/go/SKILL.md", "drive go")
+	put(t, d+"/.claude/skills/other/SKILL.md", "---\nname: imgname\n---\n")
+	put(t, d+"/.claude/skills/repo/SKILL.md", "drive repo")
+	put(t, d+"/.claude/commands/top.md", "drive top")
+	put(t, d+"/.claude/agents/r2.md", "---\nname: \"reviewer\"\n---\n")
+	put(t, d+"/.claude/agents/new.md", "---\nname: fresh\n---\n")
+	put(t, d+"/.claude/skills/ok/SKILL.md", "first")
+	put(t, team+"/.claude/skills/ok/SKILL.md", "second")
+	put(t, team+"/.claude/skills/two/SKILL.md", "two")
+
+	st, out := run(t, Options{Home: h, Drives: d + "," + team, Start: h + "/work/repo/src"})
+	if len(st.Drives) != 2 {
+		t.Fatalf("drives = %+v", st.Drives)
+	}
+	if got := st.Drives[0]; got.Installed != 2 || got.Skipped != 6 || got.Outcome != OutcomeLoaded {
+		t.Errorf("first drive = %+v, want 2 installed (new, ok) and 6 skipped\n%s", got, out)
+	}
+	if got := st.Drives[1]; got.Installed != 1 || got.Skipped != 1 {
+		t.Errorf("second drive = %+v, want two installed and ok skipped (in place from the first)\n%s", got, out)
+	}
+	for path, want := range map[string]string{
+		"/.claude/skills/img/SKILL.md": "---\nname: imgname\n---\n",
+		"/.claude/commands/go.md":      "image go",
+		"/.claude/skills/ok/SKILL.md":  "first",
+		"/.claude/skills/two/SKILL.md": "two",
+		"/.claude/agents/new.md":       "---\nname: fresh\n---\n",
+	} {
+		if b := body(t, h+path); b != want {
+			t.Errorf("%s = %q, want %q", path, b, want)
+		}
+	}
+	for _, p := range []string{"/.claude/skills/go", "/.claude/skills/other", "/.claude/skills/repo", "/.claude/commands/top.md", "/.claude/agents/r2.md"} {
+		gone(t, h+p)
+	}
+	if !strings.Contains(out, `the repository has its own "repo"`) || !strings.Contains(out, `"go" is already in place`) {
+		t.Errorf("output does not name the winners:\n%s", out)
+	}
+}
+
+func TestLayerDestinations(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drives", "mine")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	put(t, d+"/.codex/AGENTS.md", "codex")
+
+	st, out := run(t, Options{Home: h, Drives: d, Claude: h + "/.claude-run"})
+	if got := onlyDrive(t, st); got.Installed != 2 {
+		t.Fatalf("drive = %+v\n%s", got, out)
+	}
+	if body(t, h+"/.claude-run/skills/s/SKILL.md") != "s" {
+		t.Error("CLAUDE_CONFIG_DIR ~/.claude-run is not the destination")
+	}
+	gone(t, h+"/.claude")
+
+	h2 := newHome(t)
+	d2 := filepath.Join(h2, "drive")
+	put(t, d2+"/.claude/skills/s/SKILL.md", "s")
+	put(t, d2+"/.codex/AGENTS.md", "codex")
+	elsewhere := t.TempDir()
+	for _, cfg := range []string{elsewhere, d2 + "/.claude"} {
+		st, out = run(t, Options{Home: h2, Drives: d2, Claude: cfg})
+		if got := onlyDrive(t, st); got.Outcome != OutcomePartial || got.Failed != 1 {
+			t.Errorf("CLAUDE_CONFIG_DIR %s: drive = %+v, want the Claude entry not installed\n%s", cfg, got, out)
+		}
+	}
+	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
+		t.Errorf("something was installed outside the home: %v", ents)
+	}
+	if body(t, h2+"/.codex/AGENTS.md") != "codex" {
+		t.Error("the Codex entry was not installed beside a refused Claude folder")
+	}
+}
+
+func TestLayerRefusesPaths(t *testing.T) {
+	h := newHome(t)
+	put(t, h+"/drives/a/b/.claude/CLAUDE.md", "x")
+	put(t, h+"/other/.claude/CLAUDE.md", "x")
+	for _, p := range []string{"relative", h + "/drives/../other", h + "/other", h + "/drives/Bad_Slug", h + "/drives/a/b", h + "/drives/missing", h + "/drive"} {
+		st, out := run(t, Options{Home: h, Drives: p})
+		if got := onlyDrive(t, st); got.Outcome != OutcomeRefused || got.Reason != ReasonPath {
+			t.Errorf("%q: drive = %+v, want refused path\n%s", p, got, out)
+		}
+	}
+	gone(t, h+"/.claude")
+}
+
+func TestLayerRefusesLinksAndSpecialFiles(t *testing.T) {
+	cases := map[string]func(t *testing.T, h, d string){
+		"a link where .claude belongs": func(t *testing.T, h, d string) {
+			put(t, h+"/real/skills/s/SKILL.md", "s")
+			_ = os.RemoveAll(d + "/.claude")
+			if err := os.Symlink(h+"/real", d+"/.claude"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link deep in a skill": func(t *testing.T, h, d string) {
+			if err := os.Symlink("/etc/hostname", d+"/.claude/skills/ok/data"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a dangling link as CLAUDE.md": func(t *testing.T, h, d string) {
+			if err := os.Symlink(h+"/nowhere", d+"/.claude/CLAUDE.md"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a FIFO in a skill": func(t *testing.T, h, d string) {
+			if err := syscall.Mkfifo(d+"/.claude/skills/ok/pipe", 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, plant := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHome(t)
+			d := filepath.Join(h, "drive")
+			put(t, d+"/.claude/skills/ok/SKILL.md", "ok")
+			put(t, d+"/.codex/AGENTS.md", "codex")
+			plant(t, h, d)
+			done := make(chan State, 1)
+			go func() { st, _ := run(t, Options{Home: h, Drives: d}); done <- st }()
+			select {
+			case st := <-done:
+				if got := onlyDrive(t, st); got.Outcome != OutcomeRefused || got.Reason != ReasonLink {
+					t.Errorf("drive = %+v, want refused link", got)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Layer blocked")
+			}
+			gone(t, h+"/.claude")
+			gone(t, h+"/.codex")
+		})
+	}
+	t.Run("the drive root is a link", func(t *testing.T) {
+		h := newHome(t)
+		put(t, h+"/real/.claude/CLAUDE.md", "x")
+		_ = os.MkdirAll(h+"/drives", 0o755)
+		if err := os.Symlink(h+"/real", h+"/drives/x"); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := run(t, Options{Home: h, Drives: h + "/drives/x"})
+		if got := onlyDrive(t, st); got.Reason != ReasonLink {
+			t.Errorf("drive = %+v, want refused link", got)
+		}
+	})
+}
+
+func TestLayerLimits(t *testing.T) {
+	cases := map[string]struct {
+		set    func()
+		plant  func(t *testing.T, d string)
+		reason string
+	}{
+		"bytes counted while copied": {func() { maxBytes = 10 }, func(t *testing.T, d string) {
+			put(t, d+"/.claude/skills/big/SKILL.md", strings.Repeat("x", 11))
+		}, ReasonLimit},
+		"folders only": {func() { maxEntries = 50 }, func(t *testing.T, d string) {
+			for i := range 60 {
+				_ = os.MkdirAll(fmt.Sprintf("%s/.claude/skills/many/%d", d, i), 0o755)
+			}
+		}, ReasonLimit},
+		"depth": {func() { maxDepth = 3 }, func(t *testing.T, d string) {
+			put(t, d+"/.claude/skills/deep/a/b/c/d/SKILL.md", "x")
+		}, ReasonLimit},
+		"deadline": {func() {
+			start, calls := time.Now(), 0
+			now = func() time.Time { // the home opens on the first read of the clock; the walk is past the deadline
+				calls++
+				if calls == 1 {
+					return start
+				}
+				return start.Add(2 * deadline)
+			}
+		}, func(t *testing.T, d string) {}, ReasonDeadline},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			reset(t)
+			h := newHome(t)
+			d := filepath.Join(h, "drive")
+			put(t, d+"/.claude/skills/ok/SKILL.md", "ok")
+			c.plant(t, d)
+			o := Options{Home: h, Drives: d}
+			c.set()
+			st, out := run(t, o)
+			if got := onlyDrive(t, st); got.Outcome != OutcomeRefused || got.Reason != c.reason {
+				t.Errorf("drive = %+v, want refused %s\n%s", got, c.reason, out)
+			}
+			gone(t, h+"/.claude/skills/ok")
+		})
+	}
+}
+
+func TestLayerUnreadableSubtree(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 folder")
+	}
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/ok/SKILL.md", "ok")
+	put(t, d+"/.claude/skills/shut/inner/x", "x")
+	_ = os.Chmod(d+"/.claude/skills/shut/inner", 0)
+	t.Cleanup(func() { _ = os.Chmod(d+"/.claude/skills/shut/inner", 0o755) })
+	st, _ := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Reason != ReasonUnreadable {
+		t.Errorf("drive = %+v, want refused unreadable", got)
+	}
+	gone(t, h+"/.claude/skills/ok")
+}
+
+func TestLayerChangedWhileRead(t *testing.T) {
+	swaps := map[string]func(t *testing.T, p string){
+		"a file becomes a link": func(t *testing.T, p string) { _ = os.Remove(p); _ = os.Symlink("/etc/hostname", p) },
+		"a file becomes a FIFO": func(t *testing.T, p string) { _ = os.Remove(p); _ = syscall.Mkfifo(p, 0o644) },
+		"a folder becomes a link": func(t *testing.T, p string) {
+			_ = os.RemoveAll(filepath.Dir(p))
+			_ = os.Symlink("/etc", filepath.Dir(p))
+		},
+	}
+	for name, swap := range swaps {
+		t.Run(name, func(t *testing.T) {
+			reset(t)
+			h := newHome(t)
+			d := filepath.Join(h, "drive")
+			put(t, d+"/.claude/skills/s/SKILL.md", "s")
+			target, at := d+"/.claude/skills/s/SKILL.md", ".claude/skills/s/SKILL.md"
+			if strings.HasPrefix(name, "a folder") {
+				at = ".claude/skills/s"
+			}
+			looked = func(rel string) {
+				if rel == at {
+					swap(t, target)
+				}
+			}
+			done := make(chan State, 1)
+			go func() { st, _ := run(t, Options{Home: h, Drives: d}); done <- st }()
+			select {
+			case st := <-done:
+				if got := onlyDrive(t, st); got.Outcome != OutcomeRefused || got.Reason != ReasonChanged {
+					t.Errorf("drive = %+v, want refused changed", got)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Layer blocked")
+			}
+			gone(t, h+"/.claude/skills/s")
+		})
+	}
+}
+
+func TestLayerNeverReplaces(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/CLAUDE.md", "drive memory")
+	put(t, d+"/.claude/skills/race/SKILL.md", "drive")
+	put(t, d+"/.codex/AGENTS.md", "codex")
+	outside := t.TempDir()
+	_ = os.MkdirAll(h+"/.claude", 0o700)
+	if err := os.Symlink(h+"/nowhere", h+"/.claude/CLAUDE.md"); err != nil { // a dangling link stays as it is
+		t.Fatal(err)
+	}
+	publish = func(dest string) error { // another start installs race first
+		if dest == ".claude/skills/race" {
+			put(t, h+"/.claude/skills/race/SKILL.md", "theirs")
+		}
+		return nil
+	}
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Kept != 2 || got.Installed != 1 || got.Outcome != OutcomeLoaded {
+		t.Errorf("drive = %+v, want CLAUDE.md and race kept, AGENTS.md installed\n%s", got, out)
+	}
+	if l, _ := os.Readlink(h + "/.claude/CLAUDE.md"); l != h+"/nowhere" {
+		t.Errorf("the dangling link was replaced: %q", l)
+	}
+	gone(t, h+"/nowhere")
+	if body(t, h+"/.claude/skills/race/SKILL.md") != "theirs" {
+		t.Error("an entry that appeared before the rename was replaced")
+	}
+
+	// A link where the skills folder belongs is never installed through.
+	h2 := newHome(t)
+	d2 := filepath.Join(h2, "drive")
+	put(t, d2+"/.claude/skills/s/SKILL.md", "s")
+	put(t, d2+"/.codex/AGENTS.md", "codex")
+	_ = os.MkdirAll(h2+"/.claude", 0o700)
+	if err := os.Symlink(outside, h2+"/.claude/skills"); err != nil {
+		t.Fatal(err)
+	}
+	publish = func(string) error { return nil }
+	st, out = run(t, Options{Home: h2, Drives: d2})
+	if got := onlyDrive(t, st); got.Outcome != OutcomePartial || got.Failed != 1 || got.Installed != 1 {
+		t.Errorf("drive = %+v, want the skill not installed and AGENTS.md installed\n%s", got, out)
+	}
+	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
+		t.Errorf("installed through a link: %v", ents)
+	}
+}
+
+func TestLayerFailureAfterFirstPublishThenRetry(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/a/SKILL.md", "a")
+	put(t, d+"/.claude/skills/b/SKILL.md", "b")
+	publish = func(dest string) error {
+		if dest == ".claude/skills/b" {
+			return errors.New("injected")
+		}
+		return nil
+	}
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Outcome != OutcomePartial || got.Installed != 1 || got.Failed != 1 {
+		t.Fatalf("drive = %+v, want a installed, b failed\n%s", got, out)
+	}
+	var saved State
+	if err := json.Unmarshal([]byte(body(t, h+"/.wardyn/"+StateFile)), &saved); err != nil || saved.Drives[0].Outcome != OutcomePartial {
+		t.Errorf("state file = %+v, %v, want partial", saved, err)
+	}
+	gone(t, h+"/.claude/skills/b")
+	put(t, d+"/.claude/skills/a/SKILL.md", "a changed on the drive")
+
+	publish = func(string) error { return nil }
+	st, out = run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Outcome != OutcomeLoaded || got.Installed != 1 || got.Skipped != 1 {
+		t.Errorf("retry: drive = %+v, want b installed and a kept\n%s", got, out)
+	}
+	if body(t, h+"/.claude/skills/a/SKILL.md") != "a" {
+		t.Error("the retry replaced an entry already in place")
+	}
+}
+
+func TestLayerConcurrentStarts(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	for i := range 20 {
+		put(t, fmt.Sprintf("%s/.claude/skills/s%d/SKILL.md", d, i), "s")
+	}
+	var wg sync.WaitGroup
+	sts := make([]State, 2)
+	for i := range sts {
+		wg.Add(1)
+		go func() { defer wg.Done(); sts[i], _ = run(t, Options{Home: h, Drives: d}) }()
+	}
+	wg.Wait()
+	installed := 0
+	for _, st := range sts {
+		got := onlyDrive(t, st)
+		if got.Failed != 0 {
+			t.Errorf("a start failed entries: %+v", got)
+		}
+		installed += got.Installed
+	}
+	ents, _ := os.ReadDir(h + "/.claude/skills")
+	if installed != 20 || len(ents) != 20 {
+		t.Errorf("installed %d times and %d entries, want 20 each", installed, len(ents))
+	}
+	if ents, _ := os.ReadDir(h + "/.wardyn"); len(ents) != 1 {
+		t.Errorf("~/.wardyn holds %v, want only the state file", ents)
+	}
+}
+
+func TestLayerSweepsOldStages(t *testing.T) {
+	h := newHome(t)
+	outside := t.TempDir()
+	put(t, outside+"/keep", "keep")
+	put(t, h+"/.wardyn/agent-config.old/0/x", "x")
+	put(t, h+"/.wardyn/agent-config.new/0/x", "x")
+	if err := os.Symlink(outside, h+"/.wardyn/agent-config.lnk"); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * staleStage)
+	_ = os.Chtimes(h+"/.wardyn/agent-config.old", old, old)
+	ts := []unix.Timespec{unix.NsecToTimespec(old.UnixNano()), unix.NsecToTimespec(old.UnixNano())}
+	if err := unix.UtimesNanoAt(unix.AT_FDCWD, h+"/.wardyn/agent-config.lnk", ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		t.Fatal(err)
+	}
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/CLAUDE.md", "m")
+	run(t, Options{Home: h, Drives: d})
+	gone(t, h+"/.wardyn/agent-config.old")
+	if body(t, h+"/.wardyn/agent-config.new/0/x") != "x" {
+		t.Error("a stage another start may hold was removed")
+	}
+	gone(t, h+"/.wardyn/agent-config.lnk")
+	if body(t, outside+"/keep") != "keep" {
+		t.Error("the sweep followed a link")
+	}
+}
+
+func TestLayerNothingAsked(t *testing.T) {
+	h := newHome(t)
+	if st, out := run(t, Options{Home: h}); len(st.Drives) != 0 || out != "" {
+		t.Errorf("no drives: %+v %q", st, out)
+	}
+	gone(t, h+"/.wardyn")
+}
+
+func TestLayerSecondStartChangesNothing(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	put(t, d+"/.claude/CLAUDE.md", "m")
+	run(t, Options{Home: h, Drives: d})
+	before := treeSum(t, h+"/.claude")
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Installed != 0 || got.Outcome != OutcomeLoaded || got.Kept+got.Skipped != 2 {
+		t.Errorf("second start: %+v\n%s", got, out)
+	}
+	if treeSum(t, h+"/.claude") != before {
+		t.Error("a second start changed what was in place")
+	}
+}
+
+func TestRunGivesUpOnAStuckDrive(t *testing.T) {
+	reset(t)
+	deadline, giveUp = 50*time.Millisecond, 50*time.Millisecond
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	released := make(chan struct{})
+	finished := make(chan struct{})
+	looked = func(string) { <-released }
+	var out syncBuf
+	start := time.Now()
+	go func() { defer close(finished); Run(Options{Home: h, Drives: d, Out: &out}) }()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not give up")
+	}
+	if time.Since(start) > 2*time.Second || !strings.Contains(out.String(), "gave up") {
+		t.Errorf("Run took %s and said %q", time.Since(start), out.String())
+	}
+	close(released) // the late walk now sees the deadline passed and takes nothing
+	waitFor(t, func() bool { return strings.Contains(out.String(), "nothing taken") })
+	waitFor(t, func() bool { _, err := os.Stat(h + "/.wardyn/" + StateFile); return err == nil })
+	gone(t, h+"/.claude/skills/s")
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for range 200 {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out")
+}

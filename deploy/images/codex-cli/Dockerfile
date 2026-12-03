@@ -84,7 +84,8 @@ COPY . .
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-rec ./cmd/wardyn-rec \
  && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-git-helper ./cmd/wardyn-git-helper \
- && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-scan ./cmd/wardyn-scan
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-scan ./cmd/wardyn-scan \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-agent-config ./cmd/wardyn-agent-config
 
 # ── Stage 2: agent runtime ────────────────────────────────────────────────────
 FROM node:24-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea
@@ -404,6 +405,8 @@ COPY --from=builder /out/wardyn-rec        /usr/local/bin/wardyn-rec
 COPY --from=builder /out/wardyn-git-helper /usr/local/bin/wardyn-git-helper
 # wardyn-scan: in-sandbox workspace scanner run by a governed scan run.
 COPY --from=builder /out/wardyn-scan       /usr/local/bin/wardyn-scan
+# wardyn-agent-config: installs a run's agent config from its drives (agent-run's layer_agent_config).
+COPY --from=builder /out/wardyn-agent-config /usr/local/bin/wardyn-agent-config
 
 # agent-run launcher.
 # agent-run-lib.sh: functions shared with every other agent image's agent-run.
