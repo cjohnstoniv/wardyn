@@ -16,6 +16,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // drainSpyBuffer is an ExecOutput that also implements runner.OutputDrainer.
@@ -109,6 +111,48 @@ func TestExec_ReportsTheLogFollowAsADrain(t *testing.T) {
 			defer mu.Unlock()
 			if reads != tc.wantReads {
 				t.Errorf("%d log reads, want %d", reads, tc.wantReads)
+			}
+		})
+	}
+}
+
+// TestExec_RecordedLogDropsTheRecorderLine: under the recorder the log opens with wardyn-rec's line, which never reaches
+// the tail; a log that does not open with it is not copied and the drain ends errRecorderNoStdout, and one that does not close with the recorder's last line ends errRecorderCutShort, so each reads incomplete.
+func TestExec_RecordedLogDropsTheRecorderLine(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		log     string
+		wantOut string
+		wantErr error
+	}{
+		{"the recorder copies its output", types.RecorderStdoutLine + "\nok\r\n" + types.RecorderStdoutEndLine + "\n", "ok\r\n", nil},
+		{"the recorder's copy stops early", types.RecorderStdoutLine + "\nok\r\n", "ok\r\n", errRecorderCutShort},
+		{"the recorder makes no copy", "ok\n", "", errRecorderNoStdout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, Config{Record: true})
+			ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+			setPodStatus(t, cs, testNamespace, ref, func(st *corev1.PodStatus) {
+				st.EphemeralContainerStatuses = []corev1.ContainerStatus{{
+					Name: execContainerName, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				}}
+			})
+			cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				if a.GetSubresource() != "log" {
+					return false, nil, nil
+				}
+				return true, &runtime.Unknown{Raw: []byte(tc.log)}, nil
+			})
+			out := &drainSpyBuffer{}
+			d.execOutputs.Store(ref, out)
+			if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			if err := out.waitEnded(t); !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("drain ended with %v, want %v", err, tc.wantErr)
+			}
+			if out.String() != tc.wantOut {
+				t.Errorf("tail holds %q, want %q", out.String(), tc.wantOut)
 			}
 		})
 	}

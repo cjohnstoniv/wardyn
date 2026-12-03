@@ -70,6 +70,11 @@ type Config struct {
 	// the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by wardyn-runnerd; this
 	// server's own driver leaves it nil and trusts its configured image.
 	RunInputsProxyOK func(image string) bool
+	// ADOCLIProxyOK says whether the proxy image is known to load the Azure CLI sign-in's key
+	// (ado_grant.cli_tenant_id). CreateSandbox and a proxy replace refuse a run that sets it when this is false for
+	// ProxyImage, the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by
+	// wardyn-runnerd; this server's own driver leaves it nil and trusts its configured image.
+	ADOCLIProxyOK func(image string) bool
 	// ImagePullSecret optionally names a pre-existing Secret (imagePullSecrets)
 	// threaded onto every pod this substrate creates.
 	ImagePullSecret string
@@ -569,11 +574,9 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Record=false substrate never advertises an upload it won't perform.
 		SessionRecording: d.cfg.Record,
 		RecordPerRun:     true, // the pod's labelRecord, within Config.Record (recordsPod)
-		// Under the recorder the exec's container log is empty: wardyn-rec runs
-		// asciinema, which writes nothing to a stdout that is not a TTY, so
-		// followExecOutput would copy nothing and the run would read as a
-		// complete, empty capture. The output is in the run's recording.
-		ExecOutputUncaptured: d.cfg.Record,
+		// ExecOutputUncaptured stays false under the recorder: Exec asks wardyn-rec to copy what it records to the exec's
+		// stdout, its container log (types.RecorderStdoutEnv), and copyExecLog reads it. An image whose wardyn-rec makes
+		// no copy leaves an incomplete capture (errRecorderNoStdout), never a complete, empty one.
 		// This substrate binds a member's drive: ensureDrivePVC creates/adopts
 		// the claim and applyDriveToPod attaches it. True only while that path
 		// exists — TestCreateSandbox_MountsAUserDrive pins the two together,

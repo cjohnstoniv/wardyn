@@ -79,7 +79,7 @@ func newProxy(opts Options) *Proxy {
 		llmUpstreams[vendor] = llmUpstream{host: host, port: port, prefix: strings.TrimSuffix(u.Path, "/"), tls: u.Scheme == "https"}
 		gatewayVendor[hostKey(host)] = vendor
 	}
-	mitm := buildMITMTables(opts.MITMHosts, patGrants, opts.GitHubAPI, opts.AzureARM, opts.AWSSigV4, opts.KubeAPI)
+	mitm := buildMITMTables(opts.MITMHosts, patGrants, opts.GitHubAPI, opts.AzureARM, opts.AzureLoginTenant, opts.AWSSigV4, opts.KubeAPI)
 	p := &Proxy{
 		runID:                opts.RunID,
 		policy:               opts.Policy,
@@ -383,6 +383,10 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 	// Under push_rules.deny_all, a code host no door serves (push_deny_all_forge.go).
 	if log := p.pushDenyAllForgeDeny(req, host, gate.verdict); log != nil {
 		return egress.Deny, "", log
+	}
+	// The Entra host of an Azure DevOps run's Azure CLI sign-in: admitted by its door's key, never dialled.
+	if log := p.azureLoginDoorAdmit(req, gate); log != nil {
+		return egress.Allow, "", log
 	}
 	verdict, portDryRun := gate.verdict, gate.portDryRun
 	// approvalID records whether (and via which approval) this request's verdict

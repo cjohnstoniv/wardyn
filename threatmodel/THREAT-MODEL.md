@@ -1,6 +1,6 @@
 # Wardyn Published Threat Model
 
-**Version:** v2 (tracks the shipped codebase; last reviewed at v0.11.0-rc.11). Published alongside the codebase.
+**Version:** v2 (tracks the shipped codebase; last reviewed at v0.11.0-rc.12). Published alongside the codebase.
 
 This document states what Wardyn defends, what it does not, and for each load-bearing control the bypass class that defeats it. Report a claim the code does not support under [SECURITY.md](../SECURITY.md).
 
@@ -1317,9 +1317,9 @@ ADMIN pre-authorized** —
 - Two kinds: a **share** the platform already mounts (a host path on Docker, an admin-provisioned
   claim on Kubernetes) and a **managed** object Wardyn creates per person (a Docker named volume,
   a dynamic PVC).
-- **The request carries drive ids and a flag, never a path.**
-  - `CreateRunRequest.Drives` is a list of `DriveAttachment{DriveID, ReadOnly}` (`pkg/client`), each id from the caller's own catalogue (`GET /me/drives`).
-  - The older single `Drive` is still `DriveSelection{Enabled, ReadOnly}`: no name, no directory, no size, no source.
+- **The request carries drive ids and flags, never a path.**
+  - `CreateRunRequest.Drives` is a list of `DriveAttachment{DriveID, ReadOnly, AgentConfig}` (`pkg/client`), each id from the caller's own catalogue (`GET /me/drives`).
+  - The older single `Drive` is still `DriveSelection{Enabled, ReadOnly, AgentConfig}`: no name, no directory, no size, no source.
   - Neither names a path. The server derives each mount path from the drive it resolved.
   - Each `drives[]` id is authorized through the caller's own grant on THAT drive (`authorizeRequestDrives`, `reachableDrives`, [`internal/api/run_drives.go`](../internal/api/run_drives.go)).
     - An id the caller's grants do not reach is refused `drive_not_found` in the same bytes whether it is another person's drive or names nothing.
@@ -1343,6 +1343,13 @@ ADMIN pre-authorized** —
     ([`internal/types/governance.go`](../internal/types/governance.go)) refuses the mount for every
     member under that profile as an audited `403` (`userDriveDoorRefusal` — `authz.denied`, reason
     `governance_unit`, target `runs.drive`, no new `reason` enum value).
+- **Agent config from a drive is per attachment, visible, audited, and copied, never mounted.**
+  - `agent_config` makes the harness load a drive's skills, commands, agents and memory files. Whoever may attach the drive may set it, a preset, template, portal or service included. It is checked after the drive's own authorization, so the portal's uniform denial is unchanged.
+  - Its instruction sources are the drive's writers (agents of runs that mount it writable included) and the author of the preset or template. The preview's `attachments[].agent_config`, the launch intent, `run.create` and `run.agent_config.load` show which drives loaded. A loaded entry runs under the same walls, tool gate and managed settings.
+  - The installer (`internal/agentconfig`) opens every name from its folder's handle without following links. It refuses links, special files, any read error, and more than 8192 entries, 16 deep, 128 MiB or 60 seconds. It installs into the home's own harness folders without replacing anything, and never reads credentials or settings.
+  - A shared template or preset with the flag lets every writer of that drive change what its runs load, after the template was written.
+  - The organisation switch `no_agent_config` is read at create and at the queue's start, not on move or revive. It is not containment.
+  - What `run.agent_config.load` says was installed is the sandbox's own report. The agent's user writes `~/.wardyn/agent-config.json` in its own home and can rewrite it before the server reads it. The server decodes it strictly and keeps only paths the run asked for, but cannot prove an install. A run whose file never decodes is recorded `not_reported` at its end, with the last read's reason.
 - **Read-only is TOP-LEVEL on a runtime that does not declare `rro`.**
   - A bind's `ro` reaches SUBMOUNTS only where the runtime declares the OCI recursive read-only
     mount option, and the daemon refuses the create outright for one that does not.
@@ -3211,6 +3218,7 @@ These risks are **not closed by v1 Wardyn**.
     - The sign-in is stored sealed in the person's namespace as `wardyn-cli-<component id>-entra`, a name the secrets API, the broker and the injection sink reserve. Each resolve re-checks the run's owner, that the run still carries the component, and that the live row pins the same subscriptions, access and tenant.
     - The door judges method and path, never the query or the body: a path under one of the component's subscriptions, or one of three tenant-level reads; `read` admits GET and HEAD only. A segment holding `;`, `?`, `#` or `%` is refused, and so is a method-override header.
     - Only `login.microsoftonline.com` is terminated, to answer the tenant's public OpenID document; Entra's other hosts stay governed by the run's policy alone. A long-running operation whose polling address is another host is refused there, so a write can read as failed while it runs.
+    - An Azure DevOps Services run gets the same profile and cache shape with an Azure DevOps placeholder, and that door's `login.microsoftonline.com` half alone, admitted by its grant key with no allowlist entry. A placement, ceiling or layer that withholds the grant or the host drops the key. It is never set via_org, or behind a proxy image not known to load it; a runner's driver re-checks the image it starts [0.11].
     - The sign-in starts at `GET /api/v1/components-entra/signin?component=<id>`, a navigable link, so a cross-site page can start a capture for the signed-in person, bound to that person. No console door starts it.
     - **Under a ceiling that denies Resource Manager [0.9.3].** When the owner's governance ceiling denies `management.azure.com`, dispatch withholds the door with its credential and takes back the allowlist entries the lane opened (`closeWithheld`, [`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)).
       - A revive under such a ceiling is refused `409` `revive_ceiling_denies_azure_cli` and leaves the proxy as it was (`azureCLIReviveRefusal`). The door is exact-host, unlike the GitHub door's family rule (#64 (o)).

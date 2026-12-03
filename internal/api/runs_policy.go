@@ -330,6 +330,8 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		KeptCopyOut bool `json:"kept_copy_out,omitempty"`
 		// DesktopWatermark is who is viewing and whether the organisation requires the watermark; a desktop run only.
 		DesktopWatermark *desktopWatermarkView `json:"desktop_watermark,omitempty"`
+		// AgentConfigLoad is each drive the run asked agent config of and what the sandbox reported (run_agent_config_status.go).
+		AgentConfigLoad []client.RunAgentConfigLoad `json:"agent_config_load,omitempty"`
 	}{
 		AgentRun: run, UIApps: apps, UserTypeName: s.runUserTypeName(r, run.UserType),
 		ModelProviderName: providerName, ModelProviderDeleted: providerDeleted,
@@ -352,6 +354,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		Machine:          s.runMachineOf(r.Context(), run),
 		KeptCopyOut:      s.keptCopyOutOpen(r.Context(), run, principalFromRequest(r)),
 		DesktopWatermark: s.runDesktopWatermark(r, run),
+		AgentConfigLoad:  s.runAgentConfigLoad(r.Context(), run.ID),
 	})
 }
 

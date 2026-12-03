@@ -5,6 +5,7 @@
 - High availability is supported on Kubernetes with the control plane's own Kubernetes runner: [turn it on](../OPERATIONS.md#turning-it-on).
 - **With registered runners, set `WARDYN_PEER_URL`**: a replica that does not hold a runner's session passes calls for it to the one that does ([doors](#what-b1-routes)). Without it, or without the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`), keep one replica ([what that means](#running-one-replica)). Keep one replica too if you rely on a Mac or local window's exclusive input ([why](#what-b1-routes)).
 - This page lists every known blocker for a second replica, its state, and what to do until it is closed.
+- When the database or every server is down: [Control-plane outage](control-plane-outage.md).
 
 ## Blockers
 
@@ -66,6 +67,7 @@
 | A standby that has every committed write: synchronous replication | A failover to a standby that lost its last commits is a restore to an earlier point. Runs started since then have no row, and the orphan sweep removes their sandboxes |
 
 - The orphan sweep runs on the server's own Docker and Kubernetes and on every connected runner ([`reconcile.go`](../../internal/api/reconcile.go) `sweepOrphanedSandboxes`).
+- After a restore or such a failover, follow [After restoring the database](control-plane-outage.md#after-restoring-the-database).
 - On a failover the advisory locks can overlap briefly (B9).
 - Setups that meet these needs: a managed Postgres with a synchronous standby and automatic failover, or CloudNativePG or Patroni with at least one synchronous replica.
 - The project's own tests do not yet fail a database over to a standby. One Postgres with no standby suits an evaluation: its outage is an outage of Wardyn.

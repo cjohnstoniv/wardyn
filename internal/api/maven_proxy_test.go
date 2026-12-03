@@ -18,6 +18,13 @@ func TestMavenProxyOpts(t *testing.T) {
 	if p := mavenProxyOpts("https://proxy.example"); p == "" || !strings.Contains(p, "proxyHost=proxy.example") || !strings.Contains(p, "proxyPort=3128") {
 		t.Errorf("default-port/https parse = %q", p)
 	}
+	// A bracketed IPv6 address keeps its brackets; a malformed bracket gives nothing.
+	if p := mavenProxyOpts("http://[fd00::7]:8080"); !strings.Contains(p, "-Dhttp.proxyHost=[fd00::7] -Dhttp.proxyPort=8080 ") {
+		t.Errorf("bracketed IPv6 parse = %q", p)
+	}
+	if p := mavenProxyOpts("http://[fd00::7:8080"); p != "" {
+		t.Errorf("a malformed bracket should yield empty opts, got %q", p)
+	}
 	// Unparseable → empty (no bogus MAVEN_OPTS).
 	if p := mavenProxyOpts(""); p != "" {
 		t.Errorf("empty proxyURL should yield empty opts, got %q", p)

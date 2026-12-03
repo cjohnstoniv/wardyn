@@ -31,7 +31,7 @@ import { useLoaded } from "../shape/use-loaded";
 import { AddDialog, type AddDialogProps, type DialogOpen } from "./add-dialog";
 import { AttachCard } from "./attach-card";
 import { clearLocalFolder, ComputerFolderCard, setLocalFolder, useComputerFoldersAllowed } from "./computer-folder";
-import { fileItems, folderSources, legacyIdOf, removeItem, startIn, type FileItem, type ItemSources } from "./file-items";
+import { fileItems, folderSources, LEGACY_KEY, legacyIdOf, removeItem, startIn, type FileItem, type ItemSources } from "./file-items";
 import { useDriveCatalogue } from "./file-sources";
 import { readMainDrive, repoRows, useFilesPreflight } from "./files-seams";
 import { FilesSummary, summaryText } from "./files-summary";
@@ -90,7 +90,7 @@ export function FilesStep({ go, createUserDrive }: NewRunScreenProps & Pick<AddD
   // Nothing is sent while a step's local issues are open; the size has no issue here, as an untouched prefill is not a request.
   const wire = React.useMemo(() => intentToWire(intent), [intent]);
   const open = [...EARLIER, "files" as const].some((step) => stepIssues(step, intent).some((i) => i.code !== FILES_CHOICE));
-  const pre = useFilesPreflight(open ? null : wire.body);
+  const { result: pre, agentConfigOff } = useFilesPreflight(open ? null : wire.body);
   const view = readMainDrive(pre, intent.experience);
   const size = useMainDriveSize(view);
   const life = lifecycleOf(intent, view);
@@ -140,6 +140,17 @@ export function FilesStep({ go, createUserDrive }: NewRunScreenProps & Pick<AddD
     setSubText(intent.start_folder?.subpath ?? "");
   }
   const sub = cleanSubfolder(subText);
+
+  // Review's Change: open the first marked drive's Edit, once, when the catalogue has named the drive.
+  const openEdit = draft.guided.openEditDrive;
+  const catalogueRead = drives.catalogue !== null || !!drives.reason;
+  React.useEffect(() => {
+    if (openEdit === undefined || !catalogueRead) return;
+    const item = items.find((i) => (openEdit === "" ? i.key === LEGACY_KEY : i.driveId === openEdit));
+    if (item) setDialog({ mode: "edit", item });
+    dispatch({ type: "guided", patch: { openEditDrive: undefined } });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- reads the items as they are when the step opens
+  }, [openEdit, catalogueRead]);
 
   const onSave: AddDialogProps["onSave"] = (apply, saved, mode) => {
     edit((i) => {
@@ -315,6 +326,7 @@ export function FilesStep({ go, createUserDrive }: NewRunScreenProps & Pick<AddD
         computerAllowed={computerFolders.allowed}
         computerLookupFailed={computerFolders.failed ? computerFolders.retry : undefined}
         driveReason={drives.reason}
+        agentConfigOff={agentConfigOff}
         operator={operator}
         onSave={onSave}
         foldersAdded={foldersAdded}

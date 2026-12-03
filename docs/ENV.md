@@ -703,7 +703,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Recording store seam — `pg` (Postgres-backed, visible to every replica), `fs` (legacy per-pod on-disk store) or `off` (no recording, no replay) (flag `-recording-store`).
 - Recording is **on** with the default `pg`: every PTY asciicast is persisted into the control-plane database, and `WARDYN_RECORDING_RETENTION_DAYS` defaults to keep-forever.
 - **The off switch is `WARDYN_RECORDING_STORE=off`** (what the Helm chart ships when `persistence.enabled=false`).
-- Turning a store on moves the output of runs on this deployment's Kubernetes runner from `source` `stdout` to `recording`, since the session recorder leaves no stdout to keep; a laptop run on Docker keeps `stdout` (OPERATIONS.md "Run output").
+- Turning a store on keeps every run's output as `source` `stdout`: on Kubernetes the session recorder copies what it records to the container's log (OPERATIONS.md "Run output").
 - An EMPTY env value keeps the compiled default here as everywhere (0.7), so the pre-0.7.1 recipe `fs` + `WARDYN_RECORDING_DIR=""` disables nothing — it kept `./data/recordings` and crash-looped the stock chart on its read-only root FS.
 
 ### `WARDYN_RECORDING_RETENTION_DAYS`
@@ -749,7 +749,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_EXEC_OUTPUT_TAIL`
 
 - Keep the last `WARDYN_RUN_OUTPUT_TAIL_BYTES` of every non-interactive run's combined stdout/stderr, in wardynd's memory while the run lives and, with `WARDYN_RUN_OUTPUT_PERSIST` on, in Postgres once it ends (the managed-harness sign-in run keeps none.
-- On Kubernetes with recordings on there is no direct stdout to keep: once such a run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, the available recording is recovered into a masked tail marked `source` `recording` and always `incomplete`. An issuer portal's grant also reads that tail of its own person's non-interactive run.
+- On Kubernetes with recordings on, the session recorder copies the run's terminal output to the container's log, which is kept as any run's stdout.
+- A runner that reports no stdout instead has the recording recovered once the run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, into a masked tail marked `source` `recording` and always `incomplete`. An issuer portal's grant also reads that tail of its own person's non-interactive run.
 - Or a `capture_gap` when the recording is missing, invalid or cannot be proven masked, and only the run's owner or an operator is served it.
 - A read while the run is live, with persistence off, or by a caller who may see the run but is neither, answers `409` (`run_output_not_captured`)).
 - With persistence off, the owner or an operator reading an ended run whose recording never arrived gets `409` (`run_output_not_kept`).
@@ -2455,6 +2456,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - It is PKCS12 with no password, and holds the JDK's own default trust (`jssecacerts` if the image has one, else `cacerts`) plus every certificate in `mitm-ca.pem` (this run's CA, `WARDYN_TRUSTED_CA_FILE` and a runner's own bundle).
 - It holds trusted certificates only: a JDK store with a key entry gets no Wardyn store.
 - `agent-run`, `wardyn exec` and SSH commands and attach shells then add `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12` to `JAVA_TOOL_OPTIONS`, after any value the image or the run set; a JVM prints `Picked up JAVA_TOOL_OPTIONS` on stderr.
+- Beside it they add the run's proxy: `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and `-Dhttp.nonProxyHosts`, the values `MAVEN_OPTS` and `GRADLE_OPTS` carry.
+- So a JVM that Maven or Gradle forks, such as a test fork, also uses the proxy. Java ignores `HTTPS_PROXY`.
+- If `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` already names a proxy property, Wardyn adds none of its own.
 - To turn this off for the whole deployment, set `WARDYN_SANDBOX_JAVA_TRUST=false` on the server: no sandbox builds a store and `JAVA_TOOL_OPTIONS` is left as the image and the run set it, on every substrate.
 - The setting is read when a run starts; runs already started, moved or revived keep the value they started with.
 - To use your own trust store, name it anywhere: on the `java` command line, or as any `-Djavax.net.ssl.trustStore...` option in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.
@@ -2467,6 +2471,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A launcher of your own that replaces `agent-run` without sourcing `agent-run-lib.sh` gets the file but not the variable; add the lines `ExecJavaTrust` in [`internal/runner/sandbox.go`](../internal/runner/sandbox.go) holds.
 - On a laptop runner whose own bundle rides only the mounted file (over 64 KiB with the organisation's), the Java store lacks that bundle.
 - A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` (a vendored `certifi`, a client that sets its own bundle) trusts only what that bundle holds, and the run's CA is not in it.
+- If an SDK replaces the CA bundle when it is imported, clients that use the replacement can report a certificate verification error. For a credential-injected host, the run's egress audit shows `builtin:tunnel-failed` with a cause beginning `client tls handshake (sandbox to wardyn-proxy)`.
 - For such a library, point it at `/tmp/wardyn/ca-bundle.pem` (the system roots plus the CA), or add `/tmp/wardyn/mitm-ca.pem` to the bundle it uses.
 - Deno's `DENO_CERT` is not set for you.
 - Per-toolchain table: [deploy/images/README.md](../deploy/images/README.md).
@@ -2973,6 +2978,7 @@ Other changes:
 | Variable | Type | Default | Notes |
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
+| `WARDYN_REC_STDOUT` | 1 | (unset) | set by the Kubernetes runner on a recorded task exec: wardyn-rec writes the line "wardyn-rec: terminal output follows" and then the terminal output it records to its stdout, the container's log. Not operator configuration |
 
 ## `internal/envbuild` (devcontainer builder, invoked by `wardynd`)
 
@@ -3001,6 +3007,7 @@ Other changes:
 | `WARDYN_INPUTS_DIR` | string | (unset) | a run created with [run inputs](operations/run-inputs.md) gets the folder the server staged them in, in the run's memory volume, `/run/wardyn-inputs/<run id>`. Wardyn sets it; user env cannot |
 | `WARDYN_START_FOLDER` | string | (unset) | the run's `start_folder`: a folder inside one attachment, or `image_default` for the image's own directory. `agent-run` fails rather than start elsewhere |
 | `WARDYN_USER_DRIVE` | string (`<target>:ro\|rw`) | (unset) | the run's USER DRIVE, present ONLY when one is mounted: the in-container target and the mode. An ANNOUNCEMENT, never the mechanism: the mount is made by the runner (`applyUserDriveEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)). [Details](#wardyn_user_drive) |
+| `WARDYN_AGENT_CONFIG_DIRS` | string (CSV) | (unset) | the in-sandbox paths of the drives a run takes agent config from, in drive order. `wardyn-agent-config` (`agent-run`'s `layer_agent_config`; the macOS guest in process) installs their `.claude`, `.codex` and `.agents/skills` entries under what is in place. Set at create ([`internal/api/run_agent_config.go`](../internal/api/run_agent_config.go)) |
 | `WARDYN_SSH_GRANTS` 🔒 | string (JSON) | (unset) | brokered SSH grants |
 | `WARDYN_MITM_CA_PEM` | string (PEM bundle) | (unset) | CA certificate(s) the sandbox trusts: the per-run TLS-MITM CA when active, with the operator's `WARDYN_TRUSTED_CA_FILE` bundle appended when configured (`runner.InstallSandboxTrustedCA`, [`internal/runner/trusted_ca.go`](../internal/runner/trusted_ca.go)). [Details](#wardyn_mitm_ca_pem) |
 | `WARDYN_MITM_CA_P12` | string (base64) | (unset) | the run's CA certificates as a password-less PKCS #12, public certificates only, for the JDK trust store ([details](#wardyn_mitm_ca_pem)). Also the store's bundle identity. Set by the runner or VM guest, never by an operator |
@@ -3047,7 +3054,7 @@ Other changes:
 | `WARDYN_ARTIFACT_CONFIG_B64` 🔒 | base64 | (unset) | artifact config blob |
 | `WARDYN_CLAUDE_MANAGED_B64` 🔒 | base64 | (unset) | managed Claude credential blob |
 | `WARDYN_AWS_SSO_CONFIG_B64` | base64 | (unset) | captured AWS SSO session as a synthetic `~/.aws`, materialized by `agent-run`. Always a placeholder in plain env with no token; the sign-in token stays at the proxy. The resident form that made it a secret was removed in 0.10.0 |
-| `WARDYN_AZURE_CLI_CONFIG_B64` | base64 | (unset) | an Azure CLI component's generated `~/.azure`, materialized by `agent-run`: the profile listing its subscriptions and a token cache whose access token is an inert placeholder. It carries no credential (`authorAzureCLI`, [`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)) |
+| `WARDYN_AZURE_CLI_CONFIG_B64` | base64 | (unset) | the `~/.azure` an Azure CLI component or an Azure DevOps Services run gets, materialized by `agent-run` on Linux and macOS: a profile (its subscriptions, else one tenant-level account) and a token cache of inert placeholders. No credential ([`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)) |
 | `WARDYN_KUBECTL_CONFIG_B64` | base64 | (unset) | a kubectl component's generated `~/.kube/config`, materialized by `agent-run`: the API server, the run's own CA and an inert token. It carries no credential (`authorKubectlCLI`, [`internal/api/cli_kubectl.go`](../internal/api/cli_kubectl.go)) |
 | `WARDYN_AWS_SSO_ACCOUNT_ID` | string | (unset) | the AWS account a sign-in in the **container-login** sandbox may capture, seeded from the agent roster row's `sso_account_id`. Set together with the role below, or not at all. [Details](#wardyn_aws_sso_account_id) |
 | `WARDYN_AWS_SSO_ROLE_NAME` | string | (unset) | the IAM role the same sign-in may capture, seeded from the roster row's `sso_role_name` and verified in the pinned account. Set together with the account above. [Details](#wardyn_aws_sso_role_name) |

@@ -412,7 +412,8 @@ func (s *Server) leaseDeliverCreate(ctx, createCtx context.Context, run types.Ag
 	if u := unstartedEndOf(createCtx); u != nil {
 		u.asked.Store(true) // the runner is asked from here: a failure no longer says nothing was created
 	}
-	sb, err := s.createSandboxAtTarget(createCtx, run, spec)
+	// A traced run is judged on the caps of the session that takes its create (withTraceDrop).
+	sb, err := s.createSandboxAtTarget(s.withTraceDrop(createCtx, run), run, spec)
 	return execution, sb, false, err
 }
 

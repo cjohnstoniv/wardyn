@@ -100,22 +100,30 @@ copy is permanent.
 
 - **Which source a run's output comes from.**
   - The runner that served the run decides, never this deployment's own runner.
-  - A run on a runner that keeps a tail (Docker, on a laptop or on this deployment) reads `source: "stdout"`.
-  - A recorded run on a Kubernetes runner under the session recorder, this deployment's or an organisation's, reads
-    `source: "recording"`.
+  - A run on a runner that keeps a tail reads `source: "stdout"`: Docker, on a laptop or on this deployment, and from
+    0.11.0-rc.12 Kubernetes, recorded or not.
+  - A recorded run on a Kubernetes runner older than 0.11.0-rc.12, this deployment's or an organisation's, reads
+    `source: "recording"`: that runner keeps no stdout under the session recorder.
   - A run not recorded (`not_recorded` set) reads its tail, unless a runner older than per-run recording
     records anyway.
   - When the run's own runner's capabilities cannot be obtained, through this replica or the replica that holds its session
     (offline, or no replica can reach it), this deployment's runner
-    answers: a recorded run keeps the recording path, and a run that is not recorded keeps its tail.
+    answers, as it does for its own runs.
   - A pooled run asks the substrate its pool named.
   - With several substrates and no pool, the substrate the run's class lands on answers, and once the sandbox exists
     the substrate that holds it.
-  - So turning on a recording store (`WARDYN_RECORDING_STORE`) moves the output of runs on this deployment's
-    Kubernetes runner from `stdout` to `recording`; a laptop run on Docker keeps `stdout`.
+  - From 0.11.0-rc.12, turning on a recording store (`WARDYN_RECORDING_STORE`) no longer moves this deployment's
+    Kubernetes runs' output to `recording`.
 - **Recording-on Kubernetes output.**
   - **The Helm chart's default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
-  - The session recorder writes no task stdout to the container log.
+  - The session recorder copies what it records to the agent container's log, as its stdout. The runner asks with `WARDYN_REC_STDOUT=1`; the copy opens with the line `wardyn-rec: terminal output follows`, which Wardyn drops.
+  - That output is masked, streamed and kept as a Docker run's is, for the same readers. The run's recording replay keeps its own rule (the owner or an operator).
+  - The copy sits unmasked in the container's log on its node until the pod is deleted, as an unrecorded run's output does. The unmasked cast is already in the pod beside it.
+  - Anyone with `pods/log` on the namespace can read the copy, not only `pods/exec`. A cluster log collector may ship it off the node and keep it after the pod is deleted. Before 0.11.0-rc.12 a recorded run's terminal output was in neither place.
+  - An agent image older than 0.11.0-rc.12 makes no copy: its recorded run keeps empty, `incomplete` output.
+  - Two kinds of image keep an older `wardyn-rec`: one pinned in `WARDYN_AGENT_IMAGES`, and a registered pre-wrapped image built `FROM` an older agent-base, which carries its own `wardyn-rec` until it is rebuilt.
+  - A run started before the upgrade whose recording recovery is still pending gets an output gap after it, because the server reads the runner's current capability.
+  - The bullets below apply to a runner that reports no stdout.
   - With output persistence and recording enabled, terminal noninteractive runs recover the available asciicast output
     payloads into a masked tail with `source: "recording"`.
   - Numbered parts are joined in order; input events and attach-session casts are excluded.
@@ -4647,6 +4655,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0461` (`0461_agent_runs_trace_id`) adds `agent_runs.trace_id` (`0001`'s table), text, not null, default `''`: a traced run's trace id, minted once at create while `features.run_tracing` is on. Every existing run gets `''`, which is an untraced run. No row is rewritten and no grant changes.
 - `0462` (`0462_agent_runs_token_recovery_seal`) adds `agent_runs.token_recovery_seal` (`0001`'s table), bytea, nullable: the run token recovery's last answer, sealed under a key only the asking proxy holds, so a proxy whose answer was lost can take the same token back. Every existing run gets `NULL`. No row is rewritten and no grant changes.
 - `0463` (`0463_service_prewrapped_prefix`) adds `prewrapped_prefix` and `prewrapped_prefix_since` to `service_identities` (`0157`'s table), text, not null, default `''`, and nullable, and `registered_by` to `base_images` (`0031`'s table), text, not null, default `''`: the registry prefix a security admin gave a service identity for prewrapped images, and the service identity that registered an image. It also creates `service_image_check_work`, one row for each image check a service identity's registration started. No row is rewritten. The migration grants `SELECT, INSERT, UPDATE, DELETE` on the new table to every role granted `UPDATE` on `base_images`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand. A downgrade stops reading the columns and the table.
+- `0464` (`0464_run_agent_config_status`) creates `run_agent_config_status`, one row per run that asked for agent config, deleted with the run; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without the grant, every run that asks for agent config fails at dispatch: "the run's agent config request could not be stored".
 - `0436` (`0436_user_type_incarnation`) adds `user_types.incarnation` (`0071`'s table), not null with a fresh `gen_random_uuid()` default, so every existing row gets its own value as the column is added: it marks one making of a type, which an edit never changes, so a token exchange can tell a type deleted and made again at the same id from the one it chose. No grant changes.
 - `0441` (`0441_retired_governance_units`) creates `retired_governance_units` (`unit_id` primary key, `retired_at`): a unit delete records the id there in its own transaction, under the profile graph lock, and no unit is made at a recorded id again, so a run, a saved schedule's request or a pool use policy that still names a deleted unit is never governed by a new one. Ids of units deleted before it are still refused while something names them. Every role that was granted `DELETE` on the governance profiles table, other than its owner, gets `SELECT` and `INSERT` on the new table. Additive and idempotent.
 - `0443` (`0443_runner_session_holders`) creates `runner_session_holders`, the replica that holds each registered runner's session (deleted with the runner in `runners`, `0139`'s table), `runner_peer_replicas`, each server process's replica and internal address, and `run_output_repair_audits`, the audit events owed for complete output rows that replaced incomplete ones; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` on all three to every role granted `UPDATE` on `runner_inventories`, other than its owner.
@@ -5422,6 +5431,7 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 | profile `deny_member_drives` | A governance profile refuses creation for its people. A person can still delete a drive they have |
 | `keep_main_drive` | Lets a run keep its work folder as its person's drive (`keep_work_folder` on the run). Off by default |
 | `team_drives` | Lets a person make a team drive shared with their governance unit and the units below it. Needs `storage.user_drive.team_drives` and Docker. Off by default |
+| `no_agent_config` | Stops every run taking agent config from a drive (`agent_config`), refused `422` `drive_agent_config_off`. Read at create and at a queued start, not on move or revive. Off by default |
 
 **What differs by substrate.**
 

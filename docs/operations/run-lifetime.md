@@ -113,6 +113,7 @@ When the database or the server is unreachable, a run's proxy cannot renew its t
 - [`WARDYN_ORPHAN_SWEEP_HOLD`](../ENV.md#wardyn_orphan_sweep_hold) (off by default, at most 24 hours) keeps a server Docker sandbox that has no run row, for example after a database restore, instead of deleting it.
 - A held sandbox has its proxy and agent stopped, and only its files are kept. It costs disk until the hold ends.
 - It has no record, so it cannot be ended or opened from the console, and is copied out only with host access.
+- What to do during an outage, and after a database restore: [Control-plane outage](control-plane-outage.md).
 
 The server records outage windows on the database's clock, from its own observations only, and keeps them for 30 days:
 

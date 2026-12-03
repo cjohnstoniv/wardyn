@@ -202,6 +202,27 @@ func TestReplaceProxy_RunInputsImageCheckedBeforeAnyWrite(t *testing.T) {
 	}
 }
 
+// A replacement of a run whose config signs the Azure CLI in is refused before any write when the image this runner's
+// sidecars start on is not one known to load that key: no Secret, no endpoint change, no pod delete.
+func TestReplaceProxy_ADOCLIImageCheckedBeforeAnyWrite(t *testing.T) {
+	ok := true
+	d, cs, dyn := keepRig(t, Config{AgentSandboxKeep: true, ADOCLIProxyOK: func(string) bool { return ok }})
+	sb, err := d.CreateSandbox(context.Background(), keptSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	k := &keepDriver{Driver: d}
+	ok = false // the runner followed its organisation to an image that cannot load the key
+	order := writesInOrder(cs, dyn)
+	signsIn := []byte(`{"control_plane_url":"http://wardynd:8080","ado_grant":{"organization":"acme","hosts":["dev.azure.com"],"cli_tenant_id":"11111111-2222-3333-4444-555555555555"}}`)
+	if err := k.ReplaceProxy(context.Background(), sb.Ref, signsIn); !errors.Is(err, errADOCLIProxyImage) {
+		t.Fatalf("ReplaceProxy = %v, want errADOCLIProxyImage", err)
+	}
+	if len(*order) != 0 {
+		t.Errorf("writes = %v, want none: the working proxy was touched", *order)
+	}
+}
+
 // A server run that is not kept has its own Service like every server run, and is still no run a replace may touch: it
 // answers revive_unsupported and nothing is written, so its proxy pod, and with it the agent, stays.
 func TestReplaceProxyRefusesANotKeptRunWithItsService(t *testing.T) {

@@ -46,10 +46,13 @@ func TestRunnerRuntimeAdvertisesEveryProxySetting(t *testing.T) {
 	}
 	// Extras that read no image name neither run_inputs nor trace.
 	bare := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64"}).ProxySettings
-	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace} {
+	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace, runnerwire.ProxySettingADOCLITenant} {
 		if slices.Contains(bare, s) {
 			t.Fatalf("extras with no proxy image advertise %s", s)
 		}
+	}
+	if img := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64"}).TraceProxyImage; img != "" {
+		t.Fatalf("extras that offer no trace name a trace proxy image %q", img)
 	}
 	// The Docker runtime relays a laptop local model (#2957), and says so; the org sends one to no
 	// runner that does not.
@@ -214,6 +217,10 @@ func TestCaps_OneImageReadPerSend(t *testing.T) {
 		if !slices.Contains(caps.ProxySettings, s) {
 			t.Errorf("%s missing from caps built on one read of the release image: %v", s, caps.ProxySettings)
 		}
+	}
+	// The image trace is named on is that same read, which a traced create names back.
+	if caps.TraceProxyImage != releaseProxyImage() {
+		t.Errorf("caps say trace was proven on %q, want the one image read, %q", caps.TraceProxyImage, releaseProxyImage())
 	}
 }
 

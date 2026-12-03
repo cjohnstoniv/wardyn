@@ -190,7 +190,11 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 		if err := probeFailure(kinds); err != nil {
 			return runPlacement{}, runError(http.StatusServiceUnavailable, reasonRunnerCapabilitiesUnavailable, loggedMsg(ctx, "runner capabilities unavailable", err))
 		}
-		return runPlacement{}, targetRefusal(decision.Refusal, row.Pool.Name, pool.Scope)
+		var all []poolTarget
+		for _, kind := range kindOrder {
+			all = append(all, offered[kind].targets...)
+		}
+		return runPlacement{}, withInputsHint(targetRefusal(decision.Refusal, row.Pool.Name, pool.Scope), decision.Refusal, demand, all)
 	}
 	var choices []client.RunnerPoolChoice
 	if f.dryDoor {
@@ -484,7 +488,7 @@ func (s *Server) offerKind(ctx context.Context, f placementInput, pool types.Run
 			case why == placement.ReasonRunnerAtCapacity:
 				return kindOffer{targets: targets, reason: why, limits: limits, applied: applied}, nil
 			case why != "":
-				return kindOffer{}, targetRefusal(why, pool.Name, pool.Scope)
+				return kindOffer{}, withInputsHint(targetRefusal(why, pool.Name, pool.Scope), why, demand, targets[i:i+1])
 			}
 		}
 	}
@@ -848,6 +852,22 @@ func targetRefusal(reason placement.Reason, pool string, scope types.RunnerPoolS
 		return runError(reason.Status(), string(reason), "Every runner in "+pool+" that could take this run is drained for maintenance. Choose another pool, or launch it again once a runner is undrained.")
 	}
 	return runError(reason.Status(), string(reason), "This run cannot be placed in "+pool+".")
+}
+
+// withInputsHint adds to a placement_capability refusal of a run with inputs why a runner in targets that stages them
+// withholds them: its proxy image is not provably its release's (TargetFacts.InputsWithheld), the cause the generic
+// sentence does not name. The runner itself is not named.
+func withInputsHint(ref *runRefusal, reason placement.Reason, d placementDemand, targets []poolTarget) *runRefusal {
+	if reason != placement.ReasonPlacementCapability || !d.inputs {
+		return ref
+	}
+	for _, t := range targets {
+		if t.facts.InputsWithheld != "" && !t.facts.StagesInputs {
+			ref.body.Error += " Inputs are withheld on a runner here: " + t.facts.InputsWithheld + "."
+			return ref
+		}
+	}
+	return ref
 }
 
 // placementDemand is what the run asks of its target, held against each candidate's own facts.

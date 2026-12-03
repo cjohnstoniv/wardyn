@@ -122,6 +122,10 @@ processors:
 - Wardyn makes each traced run's trace id; `GET /runs/{id}` returns it as `trace_id`. When the run's `correlation_id`
   is a W3C `traceparent`, the run's root span links to that span; the run does not join that trace.
 - The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
+- The root span starts at dispatch, once the run's masking is complete, not at create. A run that ends before then
+  gets its root span when it ends, with no caller link.
+- The rows written at create (`run.create`, `run.ceiling.reassert`, `run.upstream_proxy.resolve`) carry no
+  `correlation_id`: they are labelled `mask_scope: globals_only` ([`correlation_id`](../sdk.md#scheduled-runs)).
 - Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
   `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
   propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start
@@ -133,14 +137,14 @@ processors:
 - Wardyn sets these names after a component's config and before secret grants: a component's value is replaced, a
   grant naming one is skipped, and Wardyn keeps a component's own `OTEL_RESOURCE_ATTRIBUTES` members except
   `wardyn.`-prefixed ones.
-- A runner runs a traced run only when it is this release's wardyn-runnerd or later, and its proxy image is
-  `ghcr.io/cjohnstoniv/wardyn-proxy` at the runner's own release or a later one. The image must be named by tag,
-  not digest. It may be the image the organisation names or a pinned one.
-- A proxy image mirror, a digest pin, a custom image and an older release take no traced runs. The run is then
-  refused when it is created, revived or moved there, with `too old for trace`, even when the runner itself is
-  current.
-- To run traced runs there, turn the switch off, upgrade the runner, or change its image (`--proxy-image`, or remove
-  the pin and the mirror).
+- A runner carries a run's trace only when it is this release's wardyn-runnerd or later and Wardyn can prove its
+  proxy image is a release image at the runner's release or later. Proof is `ghcr.io/cjohnstoniv/wardyn-proxy` by
+  tag, or, on a runner at 0.11.0-rc.12 or later, a copy named by the runner's release digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
+- Otherwise the run starts without call tracing: no trace context and no call spans. A `run.trace.drop` row, a span
+  in the run's trace, names the cause (`proxy_image` or `runner_version`). A `POST /runs` response also warns; other launch paths write
+  the row alone.
+- A revive or move of a traced run onto such a runner is refused, and the hint names the cause: `this runner's proxy
+  image cannot carry trace` or `too old for trace`.
 - Runs on runners get the trace, the run span and these variables; see [Call spans](#call-spans) for when they get call spans.
 - wardynd decodes each export from the sandbox and sends its own copy on. It refuses the whole export when a span is not in the run's trace.
 - It also refuses an export that breaks a limit: 2048 spans, 128 attributes, events or links per item, 16 KiB per string, values nested 4 deep, no byte values. An export whose `service.name` or scope name starts with `wardyn`, or whose `service.name` is the receiving replica's `otlp` sink `service_name` in any case, is refused too.
@@ -235,6 +239,7 @@ Each run records the CPU time and the peak memory its sandbox used, on the run (
 - **Gaps:**
   - Readings are taken every 30 seconds, or slower when a tick runs long (`wardyn_run_usage_tick_seconds`), and once at teardown when the sandbox is stopped normally.
   - A spike between readings is missed, so read the peak as a floor.
+  - A run that ended before its first complete reading has no peak: it reads `usage.memory_unmeasured`, and the memory histogram leaves it out.
   - CPU between the last reading and the end is missed when no teardown reading was taken: a lost lock, a failed read, or a stop outside the normal end.
   - A run with more than 64 container or pod instances counts the first 64 and reads `usage.partial`.
 - **Kata (CC3) on Docker:** the figures are what the runtime reports to the engine; whether they include the VM monitor is not verified.

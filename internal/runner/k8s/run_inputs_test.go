@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
@@ -130,6 +131,64 @@ func TestCreateSandbox_RunInputsRechecksImageAndUsesIt(t *testing.T) {
 	t.Run("a run without inputs is never refused by it", func(t *testing.T) {
 		d, cs := newTestDriver(t, Config{RunInputsProxyOK: func(string) bool { return false }})
 		installProxyIPReactor(t, cs, "10.244.0.23")
+		installAgentRunningReactor(t, cs)
+		if _, err := d.CreateSandbox(context.Background(), testSandboxSpec()); err != nil {
+			t.Fatalf("CreateSandbox: %v", err)
+		}
+	})
+}
+
+func adoCLISpec() runner.SandboxSpec {
+	spec := testSandboxSpec()
+	spec.ProxyConfig.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "11111111-2222-3333-4444-555555555555"}
+	return spec
+}
+
+// A run whose Azure CLI is signed in for Azure DevOps has the one proxy image checked as a run with inputs does: refused
+// before anything exists when the predicate fails for it, and started on that image when it passes.
+func TestCreateSandbox_ADOCLISignInChecksImage(t *testing.T) {
+	t.Run("the predicate false refuses before any pod", func(t *testing.T) {
+		d, cs := newTestDriver(t, Config{ADOCLIProxyOK: func(string) bool { return false }})
+		cs.ClearActions()
+		if _, err := d.CreateSandbox(context.Background(), adoCLISpec()); !errors.Is(err, errADOCLIProxyImage) {
+			t.Fatalf("create = %v, want errADOCLIProxyImage", err)
+		}
+		for _, a := range cs.Actions() {
+			if a.GetVerb() == "create" {
+				t.Errorf("the refused create made %s %s", a.GetVerb(), a.GetResource().Resource)
+			}
+		}
+	})
+	t.Run("a runner with no predicate refuses", func(t *testing.T) {
+		d, _ := newTestDriver(t, runnerModeConfig(Config{}))
+		if _, err := d.CreateSandbox(context.Background(), adoCLISpec()); !errors.Is(err, errADOCLIProxyImage) {
+			t.Fatalf("create = %v, want errADOCLIProxyImage", err)
+		}
+	})
+	t.Run("the predicate true starts the sidecar on the checked image", func(t *testing.T) {
+		var checked []string
+		d, cs := newTestDriver(t, Config{ProxyImage: "ghcr.io/example/wardyn-proxy:1.2.3",
+			ADOCLIProxyOK: func(img string) bool { checked = append(checked, img); return true }})
+		installProxyIPReactor(t, cs, "10.244.0.24")
+		installAgentRunningReactor(t, cs)
+		spec := adoCLISpec()
+		if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
+			t.Fatalf("CreateSandbox: %v", err)
+		}
+		proxyPod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), proxyPodName(spec.RunID), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := containerByName(proxyPod.Spec.Containers, proxyContainerName).Image; got != "ghcr.io/example/wardyn-proxy:1.2.3" {
+			t.Errorf("the proxy ran %q", got)
+		}
+		if len(checked) == 0 || checked[0] != "ghcr.io/example/wardyn-proxy:1.2.3" {
+			t.Errorf("the predicate saw %q, want the proxy image", checked)
+		}
+	})
+	t.Run("a run that signs nothing in is never refused by it", func(t *testing.T) {
+		d, cs := newTestDriver(t, Config{ADOCLIProxyOK: func(string) bool { return false }})
+		installProxyIPReactor(t, cs, "10.244.0.25")
 		installAgentRunningReactor(t, cs)
 		if _, err := d.CreateSandbox(context.Background(), testSandboxSpec()); err != nil {
 			t.Fatalf("CreateSandbox: %v", err)

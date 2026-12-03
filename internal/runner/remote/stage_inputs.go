@@ -15,6 +15,19 @@ import (
 // StageInputsUnsupportedMsg is what a create or a staging says to a runner that does not advertise Caps.StageInputs.
 const StageInputsUnsupportedMsg = "this runner does not support run inputs; upgrade it"
 
+// InputsWithheld is why a runner with caps c withholds run inputs for its proxy image, or "". Such a runner reports
+// neither stage_inputs nor run_inputs: wardyn-runnerd names both only while its proxy image is its own release's
+// (runInputsProxyImage), so the cause is inferred as NewProxySettingError infers it, from a release that names
+// run_inputs naming other settings but not it. Its dispatcher always serves the staging call (Dispatcher.StagesInputs
+// holds on every wardyn-runnerd that reports proxy settings), so no other cause hides behind the proxy image; a runner
+// that names no proxy settings, or predates run_inputs, is never told.
+func InputsWithheld(c runnerwire.Caps) string {
+	if e := NewProxySettingError(c, runnerwire.ProxySettingRunInputs); e.ProxyImage {
+		return e.Error()
+	}
+	return ""
+}
+
 // checkInputBytes refuses a spec that asks for a run-inputs volume on a runner that does not advertise StageInputs:
 // an older runner would drop the field and start the run without the volume.
 func checkInputBytes(c runnerwire.Caps, spec runner.SandboxSpec) error {

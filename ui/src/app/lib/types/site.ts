@@ -682,6 +682,8 @@ export interface UserDriveProvider {
   // Lets an admin mark a drive a team drive: one folder shared by the groups it
   // is allocated to. Absent = off, and every drive resolves per person.
   team_drives?: boolean;
+  // Stops runs taking agent config from a drive. Absent = allowed.
+  no_agent_config?: boolean;
 }
 
 // types.MemberDrivePolicy. `max_per_person` is 1..20 when enabled. `size_mib` is

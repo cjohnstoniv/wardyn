@@ -316,6 +316,9 @@ type UserDriveProvider struct {
 	// the groups it is allocated to (#1988). false = off, and every drive
 	// resolves per person.
 	TeamDrives bool `json:"team_drives,omitempty"`
+	// NoAgentConfig stops runs taking agent config from a drive (a drive or drives[] entry's agent_config).
+	// Negative-sense like Disabled, so the zero value allows it.
+	NoAgentConfig bool `json:"no_agent_config,omitempty"`
 }
 
 // MemberDrivePolicy turns member drive creation on for the organisation (off by

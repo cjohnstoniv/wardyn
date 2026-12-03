@@ -82,9 +82,14 @@ func uploadTimeout(n int) time.Duration {
 	return uploadClientTimeout + time.Duration(n)*time.Second/uploadMinBytesPerSec
 }
 
+// errReported is a failure run has already written to stderr, so main exits without printing it again.
+var errReported = errors.New("reported")
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -129,6 +134,15 @@ func run(args []string) error {
 		return fmt.Errorf("create cast dir: %w", err)
 	}
 
+	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
+	copyOut := takeStdoutAsk()
+	if copyOut {
+		// A stdout whose reader has gone makes a write fail with EPIPE instead of killing wardyn-rec with SIGPIPE, so a
+		// lost log consumer ends only the copy, never the task, its recording or the delivery. Notify, not Ignore: a
+		// caught signal is reset to its default when the agent starts, so the agent's own SIGPIPE behaviour is unchanged.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	}
+
 	// Determine recording mode and output path.
 	if path, err := exec.LookPath(*asciinemaBin); err == nil {
 		// asciinema path: exec replaces this process, so we must capture the
@@ -139,33 +153,59 @@ func run(args []string) error {
 		if err := removeStaleRecording(cast); err != nil {
 			return err
 		}
-		if *outDir == "" && *uploadURL == "" {
-			// No delivery: original fast-path — exec asciinema directly.
+		if *outDir == "" && *uploadURL == "" && !copyOut {
+			// No delivery and no copy: original fast-path — exec asciinema directly.
 			return execAsciinema(path, cast, agentArgv)
+		}
+		// In copy mode asciinema's own stdout is the null device, so nothing it writes can double the copy. The copy
+		// writes its marker line before the uploader starts (startStdoutCopy waits for it, within a bound), so no other
+		// line of this process can land ahead of it.
+		recStdout, finishCopy := io.Writer(os.Stdout), func() {}
+		if copyOut {
+			recStdout, finishCopy = nil, startStdoutCopy(cast, os.Stdout)
 		}
 		var upload func() error
 		if *uploadURL != "" {
 			upload = startTailUploader(cast, *uploadURL, *runToken).finish
 		}
-		exitCode, err := runAsciinema(path, cast, agentArgv)
+		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
 		if err != nil {
-			return err
+			// Reported here, ahead of the closing line finishCopy writes, so that line is the last thing in the log.
+			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+			finishCopy()
+			return errReported
 		}
-		return deliverAndExit(cast, *outDir, upload, exitCode)
+		// Delivery first, so its diagnostics land ahead of the closing line; the copy has been streaming the output
+		// all along and only its last lines wait for delivery. finishCopy's join is bounded.
+		return deliverThenExit(cast, *outDir, upload, exitCode, finishCopy)
 	}
 
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	log := logFile(*castDir, *runID)
-	exitCode, err := recordToLog(log, agentArgv)
+	agentOut, agentErr, finishCopy := io.Writer(os.Stdout), io.Writer(os.Stderr), func() {}
+	if copyOut {
+		// In copy mode the agent writes only to the log and the copy's own goroutine moves the log to stdout
+		// (startLogCopy), so a stdout nobody reads holds back neither the recording nor its delivery. A previous call's
+		// log is removed first, so the copy cannot start reading it before recordToLog empties it.
+		if err := os.Remove(log); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale recording file: %w", err)
+		}
+		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout)
+	}
+	exitCode, err := recordToLog(log, agentArgv, agentOut, agentErr)
 	if err != nil {
-		return err
+		// Reported here, ahead of the closing line finishCopy writes, as on the asciinema path.
+		fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+		finishCopy()
+		return errReported
 	}
 	var upload func() error
 	if *uploadURL != "" {
 		upload = func() error { return retryFinal(func() error { return uploadLog(log, *uploadURL, *runToken) }) }
 	}
-	return deliverAndExit(log, *outDir, upload, exitCode)
+	// Delivery first, so its diagnostics land ahead of the closing line; finishCopy's join is bounded.
+	return deliverThenExit(log, *outDir, upload, exitCode, finishCopy)
 }
 
 // deliverAndExit runs best-effort delivery of the finished recording, then
@@ -177,9 +217,16 @@ func run(args []string) error {
 // no-op when neither -out-dir nor -upload-url is set, so this is safe to call
 // unconditionally (os.Exit only for a non-zero agent exit).
 func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) error {
+	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
+}
+
+// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit: the closing line of the
+// stdout copy is the last thing the process writes, so the diagnostics of delivery cannot follow it.
+func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, closeCopy func()) error {
 	if derr := deliver(srcPath, outDir, upload); derr != nil {
 		fmt.Fprintln(os.Stderr, "wardyn-rec: recording delivery failed (non-fatal):", derr)
 	}
+	closeCopy()
 	if exitCode != 0 {
 		os.Exit(exitCode)
 	}
@@ -219,7 +266,9 @@ func execAsciinema(asciinemaPath, cast string, agentArgv []string) error {
 // the cast file after it exits. The returned int is the AGENT's exit code (0
 // on success); the caller must run delivery before propagating it via
 // os.Exit, so a non-zero agent exit is reported here rather than exited
-// directly. A non-nil error means asciinema itself could not be run.
+// directly. A non-nil error means asciinema itself could not be run. stdout is
+// asciinema's own stdout: os.Stdout, or nil (the null device) while wardyn-rec
+// copies the recording there itself.
 //
 // EXIT-CODE FIDELITY: `asciinema rec -c "<cmd>"` exits 0 on a SUCCESSFUL
 // RECORDING regardless of <cmd>'s own exit status — so asciinema's exit code
@@ -228,11 +277,11 @@ func execAsciinema(asciinemaPath, cast string, agentArgv []string) error {
 // into a reported success. buildAsciinemaArgv therefore appends a shell trailer
 // that writes the agent's real $? to a sidecar exit file; we read it back here
 // and prefer it over asciinema's (masked) code.
-func runAsciinema(asciinemaPath, cast string, agentArgv []string) (int, error) {
+func runAsciinema(asciinemaPath, cast string, agentArgv []string, stdout io.Writer) (int, error) {
 	argv := buildAsciinemaArgv(asciinemaPath, cast, agentArgv)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 	// A termination aimed at wardyn-rec reaches asciinema too, so the recorder ends and the cast is
 	// delivered below; without this wardyn-rec dies first and nothing is flushed.
@@ -322,10 +371,11 @@ func buildAsciinemaArgv(asciinemaPath, cast string, agentArgv []string) []string
 }
 
 // recordToLog runs the agent argv directly, tee-ing combined output to a log
-// file and the caller's stdout/stderr. Used when asciinema is unavailable.
+// file and to stdout/stderr; a nil stdout or stderr is not tee'd, and the agent
+// writes that stream to the log alone. Used when asciinema is unavailable.
 // The returned int is the agent's exit code (0 on success); see runAsciinema
 // for why a non-zero exit is returned rather than exited directly here.
-func recordToLog(logPath string, agentArgv []string) (int, error) {
+func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (int, error) {
 	f, err := os.Create(logPath)
 	if err != nil {
 		return 0, fmt.Errorf("create log: %w", err)
@@ -334,8 +384,7 @@ func recordToLog(logPath string, agentArgv []string) (int, error) {
 
 	cmd := exec.Command(agentArgv[0], agentArgv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = io.MultiWriter(os.Stdout, f)
-	cmd.Stderr = io.MultiWriter(os.Stderr, f)
+	cmd.Stdout, cmd.Stderr = teeToLog(stdout, f), teeToLog(stderr, f)
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -344,6 +393,17 @@ func recordToLog(logPath string, agentArgv []string) (int, error) {
 		return 0, fmt.Errorf("run agent: %w", err)
 	}
 	return 0, nil
+}
+
+// teeToLog is w and the log together, or the log alone when w is nil. The log alone is wrapped so it is not an
+// *os.File: exec then gives the agent a pipe and Wait reads it to EOF, so output from a process the agent left
+// running is in the log before the copy's closing line. The two wrappers compare equal, so stdout and stderr share
+// one pipe and one writer.
+func teeToLog(w io.Writer, log *os.File) io.Writer {
+	if w == nil {
+		return struct{ io.Writer }{log}
+	}
+	return io.MultiWriter(w, log)
 }
 
 // deliver copies/uploads the finished recording file. Both modes may be active;

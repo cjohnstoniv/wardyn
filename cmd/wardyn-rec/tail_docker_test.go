@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // tailInContainerEnv switches TestTailUpload_RealAsciinema to its in-container
@@ -180,4 +183,94 @@ n=0; while [ ! -f '` + stored + `' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)
 		t.Fatalf("parts %d, attempts %v; want at least 6 parts, parts 3 and 5 each sent twice", parts, attempts)
 	}
 	fmt.Println(tailJoinedMarker, parts, "parts,", len(file), "bytes")
+}
+
+// stdoutInContainerEnv switches TestStdoutCopy_RealAsciinema to its in-container half.
+const stdoutInContainerEnv = "WARDYN_REC_STDOUT_IN_CONTAINER"
+
+// stdoutLiveMarker is printed by the in-container half once the marker and the first payload arrived while the agent
+// still ran, so a -test.run that matches nothing (exit 0, no test run) cannot pass.
+const stdoutLiveMarker = "stdout-copy-live:"
+
+// TestStdoutCopy_RealAsciinema records with the real asciinema, with no terminal and WARDYN_REC_STDOUT=1, as a
+// Kubernetes ephemeral container does: the marker line and the agent's first output must reach wardyn-rec's stdout
+// while the agent still runs. The agent does not exit until the test has read both.
+func TestStdoutCopy_RealAsciinema(t *testing.T) {
+	if os.Getenv(stdoutInContainerEnv) == "1" {
+		stdoutCopyInContainer(t)
+		return
+	}
+	if os.Getenv("WARDYN_TEST_DOCKER") != "1" {
+		t.Skip("WARDYN_TEST_DOCKER=1 not set; skipping the real-asciinema stdout copy")
+	}
+	bin := filepath.Join(t.TempDir(), "wardyn-rec.test")
+	build := exec.Command("go", "test", "-c", "-tags", "docker", "-o", bin, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the test binary: %v\n%s", err, out)
+	}
+	out, err := exec.Command("docker", "run", "--rm", "--network", "none",
+		"-v", bin+":/tmp/wardyn-rec.test:ro", "-e", stdoutInContainerEnv+"=1",
+		"--entrypoint", "/tmp/wardyn-rec.test", tailAgentImage,
+		"-test.run", "^TestStdoutCopy_RealAsciinema$", "-test.v", "-test.count=1").CombinedOutput()
+	t.Logf("in-container run:\n%s", out)
+	if err != nil {
+		t.Fatalf("in-container run: %v", err)
+	}
+	if !strings.Contains(string(out), stdoutLiveMarker) {
+		t.Fatal("the in-container half never reached its live-copy check")
+	}
+}
+
+func stdoutCopyInContainer(t *testing.T) {
+	if _, err := exec.LookPath("asciinema"); err != nil {
+		t.Fatalf("no asciinema in %s: %v", tailAgentImage, err)
+	}
+	gate := filepath.Join(t.TempDir(), "gate")
+	// The agent waits up to 60 s for the gate, longer than the 30 s the test waits for the first payload, so a copy held
+	// until the agent exits fails on that wait and never reaches the gate.
+	agent := `printf 'first-payload\n'
+n=0; while [ ! -f '` + gate + `' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done
+[ -f '` + gate + `' ] && echo released`
+	c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1"},
+		"-cast-dir", t.TempDir(), "-run", "run-real-stdout", "--", "sh", "-c", agent)
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(pipe)
+		for sc.Scan() {
+			lines <- strings.TrimRight(sc.Text(), "\r")
+		}
+		close(lines)
+	}()
+	var got []string
+	timeout := time.After(30 * time.Second)
+	for !strings.Contains(strings.Join(got, "\n"), "first-payload") {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatalf("stdout ended before the first payload: %q (stderr %q)", got, stderr.String())
+			}
+			got = append(got, l)
+		case <-timeout:
+			t.Fatalf("no first payload on stdout in 30s: %q (stderr %q)", got, stderr.String())
+		}
+	}
+	if got[0] != types.RecorderStdoutLine {
+		t.Fatalf("first line = %q, want the marker %q", got[0], types.RecorderStdoutLine)
+	}
+	// Everything above arrived with the agent still waiting on the gate.
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rest []string
+	for l := range lines { // drain, so the child can exit
+		rest = append(rest, l)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatalf("wardyn-rec: %v (stderr %q)", err, stderr.String())
+	}
+	if !slices.Contains(rest, "released") {
+		t.Fatalf("the agent never saw the gate (its output after it: %q, stderr %q)", rest, stderr.String())
+	}
+	fmt.Println(stdoutLiveMarker, got)
 }

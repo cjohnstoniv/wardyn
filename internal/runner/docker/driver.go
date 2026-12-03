@@ -53,6 +53,10 @@ type Config struct {
 	// false for it (or nil, on a runner: RunnerID set), and starts the sidecar on that same string. Set only by
 	// wardyn-runnerd; this server's own driver leaves it nil and trusts its configured image.
 	RunInputsProxyOK func(image string) bool
+	// ADOCLIProxyOK says whether an effective proxy image is known to load the Azure CLI sign-in's key
+	// (ado_grant.cli_tenant_id), under RunInputsProxyOK's rules: read once, checked, and started on. Set only by
+	// wardyn-runnerd; this server's own driver leaves it nil and trusts its configured image.
+	ADOCLIProxyOK func(image string) bool
 	// ProxyCmd, when set, overrides the proxy sidecar container command. Empty in
 	// production (the wardyn-proxy image's own long-running entrypoint runs). Used
 	// by the conformance gate to keep a bare placeholder proxy image (e.g. busybox,

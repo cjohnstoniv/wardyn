@@ -62,6 +62,8 @@ func runUnattended(p dispatchParams, policy types.RunPolicySpec) bool {
 //
 //nolint:funlen // Deliberate: one linear provision → CAS → compensate sequence whose phase ORDER is the security contract (see above). Each phase already lives in its own helper; splitting the sequence would hide the ordering behind a call graph and make it unauditable in one scope. Low branching — passes gocyclo/gocognit, just long.
 func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, p dispatchParams) {
+	ctx, root := withTraceRoot(ctx)
+	defer s.endDispatchTraceRoot(context.WithoutCancel(ctx), run, root)
 	if !s.dispatchStartable(ctx, &run, ceiling, p) {
 		return
 	}
@@ -334,6 +336,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
 	plan.withdrawSigV4(signsBedrock, llm)
 	azureARM := plan.azureCLI.closeWithheld(&policy, injections) // the door, decided once; one the ceiling withheld takes its hosts with it
+	s.signInADOAzureCLI(ctx, run, adoRun, &ado, azureARM, policy, withholding{deny: ceiling.deny, layers: layers}, sandboxEnv)
 	kubeAPI := plan.kubectlCLI.closeWithheld(&policy, injections)
 
 	// Host bind mounts (policy WorkspaceMounts + the host-mode Bedrock ~/.aws
@@ -501,12 +504,10 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// Every git_pat grant id of the run, which the proxy refuses at the
 			// raw mint relay (empty with the broker off).
 			BrokeredPATGrantIDs: brokeredPATIDs,
-			// The per-person Azure DevOps REST gate's grant (runs_dispatch_ado_inject.go).
-			// Nil for every run not on that lane, which leaves the gate off.
-			ADOGrant:  ado.gate,
+			// The per-person Azure DevOps REST gate's grant (runs_dispatch_ado_inject.go): nil for every run not on that lane, which leaves the gate off.
+			ADOGrant:  ado.proxyGate(injections),
 			GitHubAPI: p.Components.GitHubAPI,
-			// The Azure CLI door's grant (runs_dispatch_cli_azure.go): nil without
-			// the row, and nil when a later phase withheld its credential.
+			// The Azure CLI door's grant (runs_dispatch_cli_azure.go): nil without the row, and nil when a later phase withheld its credential.
 			AzureARM: azureARM,
 			// The re-signed AWS lane's grant (runs_dispatch_aws_sigv4.go): nil while
 			// WARDYN_AWS_SIGV4_AT_PROXY is off and on every lane it does not re-sign.
@@ -682,11 +683,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// it runs on the failure path too (runStatusDetailWriter has the contract).
 	// The proxy config is stored before any proxy holds it (#1176): a revive
 	// rebuilds the proxy from this row alone.
-	if err := s.keepRunProxyConfig(ctx, run.ID, spec.ProxyConfig); err != nil {
-		stopCreateLease()
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "the run's proxy config could not be stored")
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepProxyConfig, err, slog.String("run_id", run.ID.String()))})))
+	// So is the run's agent config request, so its load is audited whatever the sandbox does (keepAgentConfigRequest).
+	if !s.keepPreCreateRows(ctx, run, spec.ProxyConfig, spec.Env[agentConfigDirsEnv], stopCreateLease) {
 		return
 	}
 	onWaiting, endStartWait := s.runStatusDetailWriter(ctx, run.ID)

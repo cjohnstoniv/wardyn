@@ -123,7 +123,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.SiteRecording]():                strings.Fields("Level Locked"),
 	reflect.TypeFor[types.SiteSessions]():                 strings.Fields("UnconfirmedBudgetSec"), // a duration in seconds, no credential
 	reflect.TypeFor[types.StorageProviders]():             strings.Fields("Ephemeral UserDrive"),
-	reflect.TypeFor[types.UserDriveProvider]():            strings.Fields("Disabled MaxSizeMiB MemberCreate TeamDrives"),
+	reflect.TypeFor[types.UserDriveProvider]():            strings.Fields("Disabled MaxSizeMiB MemberCreate NoAgentConfig TeamDrives"),
 	reflect.TypeFor[types.WithheldScmHost]():              strings.Fields("Host ProviderID ProviderKind"),
 	reflect.TypeFor[types.WorkspaceProviders]():           strings.Fields("Git Storage GitPatBrokerEnabled"),
 

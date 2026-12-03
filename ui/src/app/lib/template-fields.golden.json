@@ -134,11 +134,13 @@
     ],
     "DriveAttachment": [
       "drive_id",
-      "read_only"
+      "read_only",
+      "agent_config"
     ],
     "DriveSelection": [
       "enabled",
-      "read_only"
+      "read_only",
+      "agent_config"
     ],
     "GitPATOverride": [
       "host",

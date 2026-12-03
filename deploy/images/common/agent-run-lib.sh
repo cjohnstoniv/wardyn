@@ -274,7 +274,32 @@ install_mitm_ca() {
         case "$wardyn_js" in
         "ok $wardyn_jid $WARDYN_MITM_CA_P12")
           if [ -f $j/truststore.p12 ] && [ ! -L $j/truststore.p12 ] && [ -r $j/truststore.p12 ]; then
-            JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=$j/truststore.p12"; export JAVA_TOOL_OPTIONS
+            wardyn_jx=""
+            case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+            *-Dhttp.proxy*|*-Dhttps.proxy*|*-Dhttp.nonProxyHosts*) ;;
+            *)
+              wardyn_jp="${WARDYN_PROXY_URL:-}"; wardyn_jp="${wardyn_jp#https://}"; wardyn_jp="${wardyn_jp#http://}"
+              while [ "${wardyn_jp%/}" != "$wardyn_jp" ]; do wardyn_jp="${wardyn_jp%/}"; done
+              wardyn_jh="$wardyn_jp"; wardyn_jq=3128
+              case "$wardyn_jp" in
+              \[*\]) ;;
+              \[*\]:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+              \[*) ;;
+              *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+              esac
+              case "$wardyn_jh" in
+              \[*\])
+                wardyn_jz="${wardyn_jh#?}"; wardyn_jz="${wardyn_jz%?}"
+                case "$wardyn_jz" in *:*) ;; *) wardyn_jq="";; esac
+                case "$wardyn_jz" in *[!0-9A-Fa-f:.]*) wardyn_jq="";; esac;;
+              ""|*[!0-9A-Za-z._-]*) wardyn_jq="";;
+              esac
+              case "$wardyn_jq" in
+              ""|*[!0-9]*) ;;
+              *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy";;
+              esac;;
+            esac
+            JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=$j/truststore.p12$wardyn_jx"; export JAVA_TOOL_OPTIONS
           elif [ -n "$wardyn_jb" ]; then
             echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
           fi;;
@@ -912,6 +937,32 @@ repo_scan_ok() {
     [[ -z "${WARDYN_REPOS:-}" && -z "${WARDYN_REPO_URL:-}" ]] && return 0
     [[ -d "$workdir" ]] || return 1
     find "$workdir" -maxdepth 2 -mindepth 1 -type d -name ".git" 2>/dev/null | grep . >/dev/null
+}
+
+# ── Agent config from drives ─────────────────────────────────────────────────
+# WARDYN_AGENT_CONFIG_DIRS (internal/api/run_agent_config.go) names the drives this run takes agent config
+# from. wardyn-agent-config (cmd/wardyn-agent-config, internal/agentconfig) installs their skills, agents,
+# commands and memory files under what the image and the repository provide, says on stderr what it took and
+# skipped, and writes ~/.wardyn/agent-config.json for the server. The macOS guest runs the same installer in
+# process. Call after resolve_workdir; it never fails the run.
+layer_agent_config() {
+    [[ -n "${WARDYN_AGENT_CONFIG_DIRS:-}" ]] || return 0
+    # Several agents in one run (agent-run-set --tasks) share the home and the supervisor's fresh marks folder.
+    # The first to run the installer marks it there (.agent-config) as soon as the installer returns, before
+    # the rest of its prep, so a later agent leaves the drives' config even when the first exited before its
+    # prep mark: the start's one state file says what was installed, not what a second pass found in place.
+    local mark=""
+    [[ -z "${WARDYN_TASK_PREPPED:-}" ]] || mark="${WARDYN_TASK_PREPPED%/*}/.agent-config"
+    if [[ -n "$mark" && -e "$mark" ]]; then
+        echo "agent-run: agent config: an earlier agent of this run took the drives' config" >&2
+        return 0
+    fi
+    if ! command -v wardyn-agent-config >/dev/null 2>&1; then
+        echo "agent-run: agent config: this image has no wardyn-agent-config, so nothing is taken from the drives" >&2
+        return 0
+    fi
+    wardyn-agent-config "${workdir:-$HOME/work}" || true
+    [[ -z "$mark" ]] || : >"$mark" || true
 }
 
 # ── service supervisor (WARDYN_SERVICE=1) ─────────────────────────────────────

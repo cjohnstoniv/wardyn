@@ -38,6 +38,8 @@ type runDrive struct {
 	portal bool
 	// place is the organisation runner the drive is kept on (run_drive_places.go), nil for none.
 	place *types.DriveRunnerPlace
+	// agentConfig marks a drive whose agent config the run takes (run_agent_config.go).
+	agentConfig bool
 }
 
 // shownTarget is the path a person is told the drive is at: the guest's on a
@@ -105,7 +107,7 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 		if refusal := s.legacyDrivePlaceRefusal(r.Context(), resolved.Drive); refusal != nil {
 			return nil, refusal
 		}
-		return []runDrive{{resolved: *resolved, target: runner.DriveTargetFor(*resolved, true), narrow: req.Drive.ReadOnly, legacy: true, macOS: macOS}}, nil
+		return []runDrive{{resolved: *resolved, target: runner.DriveTargetFor(*resolved, true), narrow: req.Drive.ReadOnly, legacy: true, macOS: macOS, agentConfig: req.Drive.AgentConfig}}, nil
 	}
 	if refusal := s.driveDoorsRefusal(r, ceiling); refusal != nil {
 		return nil, refusal
@@ -156,7 +158,7 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 		if viaPortal {
 			narrow = portalDriveModeCap(r.Context(), a.DriveID, narrow)
 		}
-		out = append(out, runDrive{resolved: *d.resolved, target: d.target(), narrow: narrow, legacy: d.legacy, id: a.DriveID, macOS: macOS, portal: viaPortal, place: d.place})
+		out = append(out, runDrive{resolved: *d.resolved, target: d.target(), narrow: narrow, legacy: d.legacy, id: a.DriveID, macOS: macOS, portal: viaPortal, place: d.place, agentConfig: a.AgentConfig})
 	}
 	if refusal := s.macDiskHeldRefusal(r.Context(), out); refusal != nil {
 		return nil, refusal
@@ -273,7 +275,7 @@ func (s *Server) driveMountsAt(w http.ResponseWriter, r *http.Request, drives []
 func driveTargets(drives []runDrive) []runTarget {
 	out := make([]runTarget, 0, len(drives))
 	for _, d := range drives {
-		t := runTarget{kind: attachmentDrive, owner: attachmentDrive, name: runDriveName, target: d.target, readOnly: d.readOnly()}
+		t := runTarget{kind: attachmentDrive, owner: attachmentDrive, name: runDriveName, target: d.target, readOnly: d.readOnly(), agentConfig: d.agentConfig}
 		if d.id != "" {
 			t.owner, t.name, t.driveID = startFolderDriveOwner(d.id), d.resolved.Drive.Name, d.id
 		}
@@ -304,6 +306,7 @@ func stampDriveAudit(data map[string]any, drives []runDrive, keep bool, runID uu
 	if out != nil {
 		data["drives"] = out
 	}
+	stampAgentConfigAudit(data, drives)
 }
 
 // driveStartFolderKnown reports whether start_folder.drive_id names one of the

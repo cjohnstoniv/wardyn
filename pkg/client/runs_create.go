@@ -383,6 +383,10 @@ type DriveSelection struct {
 	// The same direction WorkspaceSelection.ReadOnly enforces, and for the same
 	// reason: a run-level option may only ever narrow what an admin granted.
 	ReadOnly *bool `json:"read_only,omitempty"`
+	// AgentConfig asks for the drive's agent config (.claude, .codex, .agents/skills) to be installed under what
+	// the image and the repository provide when the run starts. A preset or template may set it. 422
+	// drive_agent_config_off while the organisation's storage.user_drive.no_agent_config is on.
+	AgentConfig bool `json:"agent_config,omitempty"`
 }
 
 // DriveAttachment is one entry of CreateRunRequest.Drives.
@@ -392,6 +396,8 @@ type DriveAttachment struct {
 	// ReadOnly narrows only, as DriveSelection.ReadOnly does: false against a
 	// read-only drive is 422.
 	ReadOnly *bool `json:"read_only,omitempty"`
+	// AgentConfig is DriveSelection.AgentConfig for this drive.
+	AgentConfig bool `json:"agent_config,omitempty"`
 }
 
 // WorkspaceSelection is one per-run option set for an attached workspace. See
@@ -463,6 +469,8 @@ type RunAttachment struct {
 	Name     string `json:"name"`
 	Target   string `json:"target"`
 	ReadOnly bool   `json:"read_only"`
+	// AgentConfig marks a drive whose agent config the run installs when it starts (its attachment's agent_config).
+	AgentConfig bool `json:"agent_config,omitempty"`
 	// StartsHere marks the attachment that holds the run's starting folder.
 	StartsHere bool `json:"starts_here"`
 }

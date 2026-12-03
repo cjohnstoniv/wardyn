@@ -16,6 +16,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/agentpolicy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -307,7 +308,7 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 			if err != nil {
 				return runner.Capabilities{}, nil, err
 			}
-			return tooOld("The destination runner's wardyn-runnerd is too old for " + setting + "; upgrade it.")
+			return tooOld(moveProxySettingSentence(c, setting))
 		}
 		pc, err := s.runnerStreamCapabilities(ctx, *d.RunnerID)
 		if err != nil {
@@ -349,14 +350,23 @@ func (s *Server) moveProxySettingMissing(ctx context.Context, run types.AgentRun
 	return missingProxySetting(spec.ProxyConfig, c), nil
 }
 
-// missingProxySetting names the first setting pc sets that caps c does not carry; "" when there is none.
+// missingProxySetting names the first setting pc sets that caps c does not carry (Caps.Carries); "" when there is none.
 func missingProxySetting(pc runner.ProxyConfig, c runnerwire.Caps) string {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
-		if !slices.Contains(c.ProxySettings, setting) {
+		if !c.Carries(setting) {
 			return setting
 		}
 	}
 	return ""
+}
+
+// moveProxySettingSentence is the refusal of a move onto a runner whose caps c do not carry setting: its
+// wardyn-runnerd's version, or, for an image-gated setting on a current runner, its proxy image.
+func moveProxySettingSentence(c runnerwire.Caps, setting string) string {
+	if e := remote.NewProxySettingError(c, setting); e.ProxyImage {
+		return "The destination runner cannot take this run, because " + e.Error() + "."
+	}
+	return "The destination runner's wardyn-runnerd is too old for " + setting + "; upgrade it."
 }
 
 // moveStoredSpec is the run's stored proxy config as a spec, the input a local revive classifies.

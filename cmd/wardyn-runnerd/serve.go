@@ -251,6 +251,7 @@ func (o *serveOptions) settleProxyImage(identityImage string, cfg runnerConfig) 
 	} else {
 		warnPinnedProxyImageSkew(o.proxyImage, buildVersion())
 	}
+	warnUnprovenProxyImage(o.proxyImage)
 }
 
 // serveConfig resolves every setting for serve: the flags the command line gave, the managed preferences,

@@ -115,6 +115,7 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	if !applied {
 		return // someone else won the transition
 	}
+	s.runTraceRootStranded(ctx, cur)
 	if hint == "" {
 		hint = reason
 	}

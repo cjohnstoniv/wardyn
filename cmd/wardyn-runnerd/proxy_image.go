@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"strings"
 
-	"golang.org/x/mod/semver"
-
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -28,19 +26,35 @@ const releaseProxyRepo = runner.ReleaseProxyRepo
 // development build, which has no matching image.
 func releaseProxyImage() string { return runner.ReleaseProxyImage(buildVersion()) }
 
-// runInputsProxyImage reports whether image is exactly this build's published proxy image (runner.RunInputsProxyImage).
+// runInputsProxyImage reports whether image is provably this build's own release proxy image (runner.RunInputsProxyImage).
 func runInputsProxyImage(image string) bool { return runner.RunInputsProxyImage(buildVersion(), image) }
 
-// traceProxyImage reports whether image is a published release proxy image that loads the trace key: exactly
-// the release repository, a release tag no older than this runner's own release, and no digest. The key is in
-// this runner's release, and a later release's proxy loads every key an earlier one did (removing one changes
-// the config-keys golden, a reviewed change). A mirror, a digest pin, a custom repository, an older release and a
+// traceProxyImage reports whether image is provably a release proxy image that loads the trace key and every other key
+// of this runner's release (ado_grant.cli_tenant_id; the driver predicate ADOCLIProxyOK): a release no older than this
+// runner's own (runner.ProxyImageLoads), shown by the release repository's tag or by a digest the release workflow
+// stamped into this binary. A mirror or custom repository by tag alone, another digest, an older release and a
 // development build of this runner never qualify, whatever the image holds.
 func traceProxyImage(image string) bool {
-	own := buildVersion()
-	tag, ok := strings.CutPrefix(image, releaseProxyRepo+":")
-	return ok && releaseVersion.MatchString(own) && releaseVersion.MatchString(tag) &&
-		semver.Compare("v"+tag, "v"+own) >= 0
+	return runner.ProxyImageLoads(buildVersion(), image, buildVersion())
+}
+
+// releaseDigests is this binary's release proxy image digests (runner.ReleaseProxyDigests), swapped in tests.
+var releaseDigests = runner.ReleaseProxyDigests
+
+// warnUnprovenProxyImage says, at startup, when this runner cannot prove image is a release proxy image
+// (runner.ProxyImageRelease), so it offers no traced runs and no run inputs, and names the pin that would prove it:
+// the image's repository at this release's index digest. A binary the release workflow did not stamp says nothing.
+func warnUnprovenProxyImage(image string) {
+	digests, own := releaseDigests(), buildVersion()
+	if image == "" || len(digests) == 0 || runner.ProxyImageRelease(own, digests, image) != "" {
+		return
+	}
+	repo, _, _ := strings.Cut(image, "@")
+	if i := strings.LastIndex(repo, ":"); i >= 0 && !strings.Contains(repo[i:], "/") {
+		repo = repo[:i]
+	}
+	slog.WarnContext(context.Background(), "this runner offers no traced runs and no run inputs: its proxy image is not provably this release's",
+		"image", image, "fix", "pin the mirror's copy of release "+own+" by digest: --proxy-image "+repo+"@"+digests[0])
 }
 
 // proxyImageGiven is whether the proxy image was named for serve outside the environment: on the command

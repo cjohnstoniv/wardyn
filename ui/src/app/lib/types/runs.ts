@@ -12,6 +12,7 @@ import type { PolicyRef } from "../api/health";
 import type { RunPolicyWallPreset } from "./run-policy-wall-preset";
 import type { RunPolicyReadback } from "./policy-readback";
 import type { PolicyContact } from "./site";
+import type { RunAgentConfigLoad } from "./run-agent-config-load";
 import type { RunWallPreset } from "./wall-presets";
 import type { Experience, RunOverrides } from "./new-run-contract";
 import type { HarnessInnerWalls, RecordingLevel, RunPolicySpec } from "./policy";
@@ -125,11 +126,13 @@ export interface ExtraContainer {
 // What a run's sandbox has used, read from outside it (internal/types/run_usage.go).
 export interface RunUsage {
   cpu_seconds: number;
-  peak_memory_bytes: number;
+  /** Absent when memory_unmeasured: no complete reading had any working set, so there is no peak to show. */
+  peak_memory_bytes?: number;
   source: string;
   sampled_at: string;
   final: boolean;
   partial?: boolean;
+  memory_unmeasured?: boolean;
 }
 
 export interface AgentRun {
@@ -635,6 +638,9 @@ export interface RunDetail extends AgentRun {
   machine?: RunMachine; // the kept machine the run keeps or resumed (GET /runs/{id} only); absent for a run that keeps none
   kept_copy_out?: boolean; // whether this caller may copy work out of this kept run now (GET /runs/{id} only)
   desktop_watermark?: { who: string; run: string; required: boolean }; // who is viewing and whether the organisation requires the watermark (GET /runs/{id}, desktop runs only)
+  // Each drive the run asked agent config of, in its drive order, and what the sandbox reported (GET /runs/{id} only);
+  // absent for a run that asked for none. See RunAgentConfigLoad.
+  agent_config_load?: RunAgentConfigLoad[];
 }
 
 // GET /runs/{id}'s macos (runMacOSView, internal/api/run_macos_view.go): whether the Mac's Screen Sharing

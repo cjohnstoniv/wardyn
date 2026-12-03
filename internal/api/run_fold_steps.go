@@ -111,11 +111,11 @@ func (s *Server) stepDrive(f *runFold, rec *foldRecorder) bool {
 			return false
 		}
 	}
-	// keep_work_folder's doors, at every door. A promoted run's start replays them over the drive
-	// its create already made, which is not counted again.
+	// The agent_config switch, then keep_work_folder's doors, at every door, after the drives' own authorization. A
+	// promoted run's start replays them as its owner, over the drive its create already made, not counted again.
 	macOS := types.MachineKind(f.req.MachineKind).IsMacOSVM()
-	var refusal *runRefusal
-	if f.req.KeepWorkFolder {
+	refusal := s.agentConfigRefusal(f.r, f.drives)
+	if refusal == nil && f.req.KeepWorkFolder {
 		f.keep, refusal = s.keepWorkFolderGates(f.r, f.spec, f.promoted, macOS)
 		if refusal == nil {
 			refusal = keptDriveMixRefusal(f.drives, f.keep.row)

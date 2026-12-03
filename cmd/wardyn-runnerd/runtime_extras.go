@@ -13,15 +13,18 @@ import (
 
 // proxySettings are the run proxy settings the caps name: every one this build carries, and the
 // local model relay where the substrate serves it. run_inputs is named only while the proxy image the next sidecar
-// starts on is this build's own, and trace only while that image loads the trace key. The caller reads the image
-// once (effectiveProxyImage) and passes it, so run_inputs, stage_inputs and trace come from one snapshot of it.
+// starts on is this build's own, and trace and ado_cli_tenant only while that image loads this release's keys
+// (traceProxyImage). The caller reads the image once (effectiveProxyImage) and passes it, so run_inputs, stage_inputs
+// and trace come from one snapshot of it.
 func (e runtimeExtras) proxySettings(image string) []string {
 	list := slices.Clone(runnerwire.ProxySettings)
 	if !runInputsProxyImage(image) {
 		list = slices.DeleteFunc(list, func(s string) bool { return s == runnerwire.ProxySettingRunInputs })
 	}
 	if !traceProxyImage(image) {
-		list = slices.DeleteFunc(list, func(s string) bool { return s == runnerwire.ProxySettingTrace })
+		list = slices.DeleteFunc(list, func(s string) bool {
+			return s == runnerwire.ProxySettingTrace || s == runnerwire.ProxySettingADOCLITenant
+		})
 	}
 	if e.localModelRelay {
 		list = append(list, runnerwire.ProxySettingLocalModelRelay)

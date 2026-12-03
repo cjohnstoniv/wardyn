@@ -258,3 +258,15 @@ func TestUploadLog_DeclaresItsFormat(t *testing.T) {
 		t.Errorf("format headers = %q, want the log declared and the cast not", got)
 	}
 }
+
+// The closing line of the stdout copy comes after delivery, failed or not, so delivery's diagnostics cannot follow it.
+func TestDeliverThenExit_ClosesTheCopyAfterDelivery(t *testing.T) {
+	for _, derr := range []error{nil, fmt.Errorf("refused")} {
+		var order []string
+		err := deliverThenExit("unused", "", func() error { order = append(order, "deliver"); return derr }, 0,
+			func() { order = append(order, "close") })
+		if err != nil || strings.Join(order, ",") != "deliver,close" {
+			t.Errorf("delivery error %v: err = %v, order = %v, want deliver then close", derr, err, order)
+		}
+	}
+}

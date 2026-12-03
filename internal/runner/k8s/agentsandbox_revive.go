@@ -132,13 +132,16 @@ func (d *Driver) replaceInputs(ctx context.Context, ns string, runID uuid.UUID, 
 		AzureGates      []json.RawMessage `json:"azure_gates"`
 		NoNetwork       bool              `json:"no_network"`
 		RunInputs       bool              `json:"run_inputs"`
+		ADOGrant        struct {
+			CLITenantID string `json:"cli_tenant_id"`
+		} `json:"ado_grant"`
 	}
 	if err := json.Unmarshal(cfgJSON, &c); err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, fmt.Errorf("k8s: keep: read the proxy config: %w", err)
 	}
-	// A config that serves run inputs is refused here, before the Secret is written or the pod touched, when the image
+	// A config that serves run inputs or signs the Azure CLI in is refused here, before the Secret is written or the pod touched, when the image
 	// the replacement would start on is not one known to serve them.
-	if err := d.checkRunInputsImage(runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{RunInputs: c.RunInputs}}); err != nil {
+	if err := cmp.Or(d.checkRunInputsImage(runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{RunInputs: c.RunInputs}}), d.checkADOCLIImage(c.ADOGrant.CLITenantID != "")); err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, err
 	}
 	spec := runner.SandboxSpec{RunID: runID, ProxyConfig: runner.ProxyConfig{ControlPlaneURL: c.ControlPlaneURL, NoNetwork: c.NoNetwork}}

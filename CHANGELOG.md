@@ -11,6 +11,67 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.12] — 2026-12-03
+
+### Defaults changed by this upgrade
+
+- With `features.run_tracing` on, a run placed on a runner that cannot carry its trace now starts without call tracing instead of failing with `runner_proxy_setting_unsupported`. Its proxy and sandbox get no trace context. A `run.trace.drop` row, a span in the run's trace, names the cause, and a `POST /runs` response warns. A revive or move of a traced run onto such a runner is still refused.
+- **An 0.11.0-rc.11 runner no longer carries traced runs.** A runner now carries trace only when its caps also name the proxy image it proved trace on (`trace_proxy_image`), and an 0.11.0-rc.11 runner names trace without one. With `features.run_tracing` on, a traced run placed on it now starts without call tracing, with a `run.trace.drop` row whose cause is `runner_version`. A revive or move of a traced run onto it is refused. Such a run stays untraced. The `POST /runs` warning names the cause and says the run stays untraced unless its runner can carry trace when the run is dispatched. Upgrade the runner to 0.11.0-rc.12, and later runs on it are traced.
+- **An Azure DevOps run has the Azure CLI signed in.** A run on an Azure DevOps Services `entra` row gets an
+  `~/.azure` profile with one tenant-level account in the row's tenant, and a token cache whose Azure DevOps token
+  is an inert placeholder. The proxy answers the tenant's public sign-in document on `login.microsoftonline.com`
+  and refuses every token request there, with no allowlist entry and no connection to Microsoft. `az account show`
+  succeeds, and `az rest --resource 499b84ac-1321-427f-aa17-267ca6975798` calls to the run's organisation are
+  authorised as the person. Unchanged: a run whose policy allows or denies `login.microsoftonline.com`, one whose
+  governance profile or the Wardyn boundary withholds it, a `via_org` run, and a run whose runner or proxy image is
+  not known to support it. A server proxy image gets no sign-in unless it is provably the release's, which a mirrored
+  or digest-pinned one never is (wardynd carries no release digests); a runner's mirror named by its release digest
+  is. A run that reached the real `login.microsoftonline.com` through first-use approval now needs the host listed in
+  its policy. A runner names the new `ado_cli_tenant` proxy setting.
+- **Java sandboxes use the run's proxy in forked JVMs**. Where `JAVA_TOOL_OPTIONS` gains the Java trust store, it also
+  gains the run's proxy properties (`-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and
+  `-Dhttp.nonProxyHosts`), so a JVM that Maven or Gradle forks uses the proxy. For the old behaviour: name a proxy
+  property in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, and Wardyn adds none.
+  `WARDYN_SANDBOX_JAVA_TRUST=false` drops the proxy properties with the trust store.
+- **Recorded Kubernetes runs keep their command output as `stdout`**. A recorded task run on a Kubernetes runner
+  now streams on `GET /runs/{id}/output/stream` while it runs. `GET /runs/{id}/output` serves it as `source` `stdout`,
+  `complete` once the capture is final, where it read `source` `recording`, always incomplete, after the run ended.
+  The run's owner, its sponsor and an admin read it, as they read a Docker run's output; the replay keeps its own rule.
+  The output also sits unmasked in the agent container's log on its node until the pod is deleted, as an unrecorded
+  run's does. Anyone with `pods/log` on the namespace can read it, not only `pods/exec`, and a cluster log collector
+  may ship it off the node and keep it after the pod is deleted. Before this change a recorded run's terminal output
+  was in neither place.
+  Reaches: Kubernetes deployments with session recording on, and self-hosted Kubernetes runners once they run this
+  release. An agent image older than this release keeps no output
+  on such a run: it reads empty and `incomplete`, and its recording still replays. Two kinds of image keep an older
+  `wardyn-rec`: one pinned in `WARDYN_AGENT_IMAGES`, and a registered pre-wrapped image built `FROM` an older
+  agent-base, which carries its own `wardyn-rec` until it is rebuilt. A run started before the upgrade whose recording
+  recovery is still pending gets an output gap after it, because the server reads the runner's current capability.
+  Use agent images from this release; no setting restores the old source.
+
+### Added
+
+- A run can take a person's or team's agent config from a drive it attaches.
+  - Set `agent_config: true` on the drive, directly or in a preset or template. Its Claude Code skills, commands, agents and `CLAUDE.md`, and Codex's `AGENTS.md` and skills, are installed when the run starts.
+  - What the image and the repository provide wins, and nothing is written to the drive. The preview's attachments show which drives load.
+  - `storage.user_drive.no_agent_config` turns it off.
+  - `run.agent_config.load` records, once per run, what the run asked for and what the sandbox reported it installed from each drive. `GET /runs/{id}` shows the same per drive in `agent_config_load`.
+  - On Kubernetes the report is read only while the agent container runs, so a run that ends before a read is `not_reported` with reason `unreachable`.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0464_run_agent_config_status` grants `SELECT, INSERT, UPDATE, DELETE` on `run_agent_config_status` to every role granted `UPDATE` on `agent_runs`, other than its owner; without it every run that asks for agent config fails at dispatch ("the run's agent config request could not be stored"), and the run watcher's agent config pass fails on every tick.
+- A runner's proxy image can come from a mirror and still take traced runs and run inputs, when it is named by the runner's release digest (`--proxy-image registry.example/wardyn-proxy@sha256:<digest>`). Each released standalone `wardyn-runnerd` and the macOS package carry that digest list, and the engine checks a pulled image against it. See [A proxy image mirror](docs/runner-registration.md#a-proxy-image-mirror).
+- A mirror named by tag alone, the Kubernetes runner image and the organisation's own proxy image still need `ghcr.io/cjohnstoniv/wardyn-proxy` by tag. A runner that cannot prove its image logs the digest reference to pin at startup.
+- A control-plane outage page says what keeps running while Wardyn's database or servers are down and for how long, what waits, what not to do, how to cut a person's access, what to do after restoring the database, and when an outage can still remove a sandbox.
+
+### Fixed
+
+- A run that ended before its first complete usage reading no longer shows a measured peak memory of 0. Its `usage` reads `memory_unmeasured: true` with no `peak_memory_bytes`, and `wardyn_run_memory_working_set_peak_bytes` leaves it out.
+- A model call to a provider's `alias_hosts` name is attributed to that provider in a run's and a unit's model usage, as a call to its `base_url` host is. It was named by the alias host. A run's model usage also names the lines of a provider that another harness of the run was granted.
+- A current runner whose proxy image Wardyn cannot prove is refused `run_inputs`, or a traced run's revive or move, with a hint that names the proxy image. It used to say that the runner's wardyn-runnerd was too old.
+- `GET /runs/{id}/output/stream` follows a recorded task run on a Kubernetes runner. It answered `409 run_output_not_captured` while the run ran and after it ended.
+- A Bedrock model call that AWS answers with a 5xx now leaves a run hint that says Amazon Bedrock failed the call, not that it refused it. A 4xx still reads as a refusal.
+- A traced run's root span now links to the caller's span when the run's `correlation_id` is a W3C `traceparent`. Its `run.trace.start` row is now written at dispatch, once the run's masking is complete, so the root span starts there. A run that ends before then gets its root span when it ends, with no link to the caller's span.
+- A JVM in a sandbox now uses the run's proxy even when Maven or Gradle forks it, such as a Surefire test fork. With the Java trust store, `JAVA_TOOL_OPTIONS` also gets the proxy properties `MAVEN_OPTS` and `GRADLE_OPTS` carry, unless your Java options already name one.
+
 ## [0.11.0-rc.11] — 2026-12-02
 
 ### Defaults changed by this upgrade
