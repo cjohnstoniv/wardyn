@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -321,13 +322,80 @@ func TestRunModelUsage_AliasHostNamesItsProvider(t *testing.T) {
 	v := buildModelUsageView(store.ModelUsageSummary{Groups: []store.ModelUsageGroup{
 		{Vendor: "openai", Host: "gw.corp.example", Model: "gpt-x", Calls: 1},
 		{Vendor: "openai", Host: "gw-alt.corp.example", Model: "gpt-x", Calls: 1},
-	}}, 0, &p)
+	}}, 0, []types.ModelProvider{p})
 	if len(v.ByModel) != 2 {
 		t.Fatalf("by_model: %+v", v.ByModel)
 	}
 	for i, host := range []string{"gw.corp.example", "gw-alt.corp.example"} {
 		if l := v.ByModel[i]; l.Provider != "corp-gw" || l.Host != host {
 			t.Errorf("line %d: provider %q host %q, want corp-gw on %s", i, l.Provider, l.Host, host)
+		}
+	}
+}
+
+// harnessUsageStore is a usageStore that also keeps run harness rows (store.RunHarnessStore).
+type harnessUsageStore struct {
+	*usageStore
+	harnesses map[uuid.UUID][]types.RunHarness
+}
+
+func (s *harnessUsageStore) PutRunHarnesses(_ context.Context, runID uuid.UUID, hs []types.RunHarness) error {
+	s.harnesses[runID] = hs
+	return nil
+}
+
+func (s *harnessUsageStore) ListRunHarnesses(_ context.Context, runID uuid.UUID) ([]types.RunHarness, error) {
+	return s.harnesses[runID], nil
+}
+
+// A run whose second harness was granted a provider of its own: GET model-usage names that provider's base URL
+// and alias lines by it, the run's own provider's line by that one, and a host no granted provider serves by the
+// host, even when another provider of the site serves it.
+func TestRunModelUsage_SecondHarnessProviderNamesItsLines(t *testing.T) {
+	us := &usageStore{authzStore: newAuthzStore(), rows: map[uuid.UUID][]egress.ModelUsage{}}
+	hs := &harnessUsageStore{usageStore: us, harnesses: map[uuid.UUID][]types.RunHarness{}}
+	h := newHarness(t)
+	cfg := baseTestConfig(h, hs)
+	cfg.OIDC = &oidc.Authenticator{}
+	srv := New(cfg)
+	us.authzStore.siteCfg = types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{
+		{ID: "claude-key", Kind: types.ModelProviderAnthropicAPIKey},
+		{ID: "corp-gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example/v1", AliasHosts: []string{"gw-alt.corp.example"}},
+		{ID: "other-gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://other.corp.example/v1"},
+	}}}
+	id := seedUsageRun(us, "owner-sub", "claude-key")
+	us.authzStore.mu.Lock()
+	run := us.authzStore.runs[id]
+	run.Agent = types.AssistantHarness
+	us.authzStore.runs[id] = run
+	us.authzStore.mu.Unlock()
+	hs.harnesses[id] = []types.RunHarness{
+		{Harness: types.AssistantHarness, ModelProviderID: "claude-key", Starts: true},
+		{Harness: "codex", ModelProviderID: "corp-gw"},
+	}
+	for _, host := range []string{"api.anthropic.com", "gw.corp.example", "gw-alt.corp.example", "other.corp.example"} {
+		us.rows[id] = append(us.rows[id], egress.ModelUsage{CallID: uuid.New(), Vendor: "openai", Host: host, Model: "m", Input: 1, State: "counted"})
+	}
+	owner := ssoSession(t, "owner-sub", "owner@corp.example", oidc.RoleUser)
+	w := doSSO(t, srv, http.MethodGet, "/api/v1/runs/"+id.String()+"/model-usage", owner, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code %d: %s", w.Code, w.Body.String())
+	}
+	var v ModelUsageView
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{
+		{"claude-key", "api.anthropic.com"}, {"corp-gw", "gw.corp.example"}, {"corp-gw", "gw-alt.corp.example"},
+		{"other.corp.example", "other.corp.example"},
+	}
+	if len(v.ByModel) != len(want) {
+		t.Fatalf("by_model: %+v", v.ByModel)
+	}
+	for i, wl := range want {
+		if l := v.ByModel[i]; l.Provider != wl[0] || l.Host != wl[1] || l.InputTokens != 1 || l.Calls != 1 {
+			t.Errorf("line %d: provider %q host %q (%d tokens, %d calls), want %s on %s with one call", i, l.Provider, l.Host,
+				l.InputTokens, l.Calls, wl[0], wl[1])
 		}
 	}
 }

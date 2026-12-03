@@ -81,16 +81,36 @@ func (s *Server) handleRunModelUsage(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusInternalServerError, reasonModelUsageReadFailed, "could not read model usage")
 		return
 	}
-	var provider *types.ModelProvider
+	var providers []types.ModelProvider
 	if site, ok := s.siteConfigSnapshot(r.Context()); ok {
-		if p, found := modelProviderByID(site.ModelProviders, run.ModelProviderID); found {
-			provider = &p
+		pairs, err := s.runHarnessPairs(r.Context(), run)
+		if err != nil {
+			writeErrorReason(w, http.StatusInternalServerError, reasonModelUsageReadFailed, "could not read model usage")
+			return
 		}
+		providers = runUsageProviders(site.ModelProviders, pairs)
 	}
-	writeJSON(w, http.StatusOK, buildModelUsageView(sum, tunnels, provider))
+	writeJSON(w, http.StatusOK, buildModelUsageView(sum, tunnels, providers))
 }
 
-func buildModelUsageView(sum store.ModelUsageSummary, tunnels int64, provider *types.ModelProvider) ModelUsageView {
+// runUsageProviders is the providers a run's harnesses were granted, each once, the run's own first: a usage line
+// is named by the first of them whose address its host is. A run launched without a harness set has its own alone.
+func runUsageProviders(site *types.ModelProviders, pairs []types.RunHarness) []types.ModelProvider {
+	var out []types.ModelProvider
+	for _, h := range pairs {
+		if h.ModelProviderID == "" || slices.ContainsFunc(out, func(p types.ModelProvider) bool { return p.ID == h.ModelProviderID }) {
+			continue
+		}
+		if p, found := modelProviderByID(site, h.ModelProviderID); found {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// buildModelUsageView is the view of sum, each line named by the first of providers whose address its host is, or
+// by its host when none is.
+func buildModelUsageView(sum store.ModelUsageSummary, tunnels int64, providers []types.ModelProvider) ModelUsageView {
 	v := ModelUsageView{ByModel: []ModelUsageModel{}, OpaqueTunnels: tunnels, UpdatedAt: sum.UpdatedAt}
 	for _, g := range sum.Groups {
 		if !fitsTotals(v.Totals, g) {
@@ -104,11 +124,7 @@ func buildModelUsageView(sum store.ModelUsageSummary, tunnels int64, provider *t
 		if reasons == nil {
 			reasons = map[string]int64{}
 		}
-		name := g.Host
-		if provider != nil && providerServesHost(*provider, g.Host) {
-			name = provider.ID
-		}
-		v.ByModel = append(v.ByModel, ModelUsageModel{Provider: name, Vendor: g.Vendor, Host: g.Host, Model: g.Model, UncountedReasons: reasons, UncountedURLTemplates: g.UncountedURLTemplates, ModelUsageTokens: t})
+		v.ByModel = append(v.ByModel, ModelUsageModel{Provider: g.Host, Vendor: g.Vendor, Host: g.Host, Model: g.Model, UncountedReasons: reasons, UncountedURLTemplates: g.UncountedURLTemplates, ModelUsageTokens: t})
 		v.Totals.InputTokens += t.InputTokens
 		v.Totals.OutputTokens += t.OutputTokens
 		v.Totals.CacheReadTokens += t.CacheReadTokens
@@ -118,6 +134,7 @@ func buildModelUsageView(sum store.ModelUsageSummary, tunnels int64, provider *t
 		v.Totals.UncountedCalls += t.UncountedCalls
 		v.Totals.PartialCalls += t.PartialCalls
 	}
+	nameUsageProviders(&v, providers)
 	return v
 }
 
