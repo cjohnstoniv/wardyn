@@ -429,3 +429,37 @@ func TestRecordToLog_LogOnlyWaitsForALeftRunningProcess(t *testing.T) {
 		t.Fatalf("log = %q, want the left-running process's line too", got)
 	}
 }
+
+// A stdout whose reader is gone before the recorder writes ends only the copy: the task runs, wardyn-rec exits with the
+// task's status, and the recording is delivered whole.
+func TestRun_StdoutAskedClosedStdoutEndsOnlyTheCopy(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir, ran := t.TempDir(), filepath.Join(t.TempDir(), "ran")
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"-out-dir", outDir, "--", "sh", "-c", "printf done; : >" + ran}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"), types.RecorderStdoutEnv+"=1")
+	var stderr lockedBuffer
+	c.Stdout, c.Stderr = w, &stderr
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	if err := c.Wait(); err != nil {
+		t.Fatalf("wardyn-rec child with a closed stdout: %v (stderr %q)", err, stderr.String())
+	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatalf("the task did not run: %v (stderr %q)", err, stderr.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.log")); err != nil || string(b) != "done" {
+		t.Fatalf("delivered log = %q (err %v), want the task's output", b, err)
+	}
+}

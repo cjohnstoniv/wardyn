@@ -136,6 +136,12 @@ func run(args []string) error {
 
 	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
 	copyOut := takeStdoutAsk()
+	if copyOut {
+		// A stdout whose reader has gone makes a write fail with EPIPE instead of killing wardyn-rec with SIGPIPE, so a
+		// lost log consumer ends only the copy, never the task, its recording or the delivery. Notify, not Ignore: a
+		// caught signal is reset to its default when the agent starts, so the agent's own SIGPIPE behaviour is unchanged.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	}
 
 	// Determine recording mode and output path.
 	if path, err := exec.LookPath(*asciinemaBin); err == nil {
