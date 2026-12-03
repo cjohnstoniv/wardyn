@@ -122,6 +122,11 @@ const RecorderStdoutEnv = "WARDYN_REC_STDOUT"
 // wardyn-rec that makes no copy.
 const RecorderStdoutLine = "wardyn-rec: terminal output follows"
 
+// RecorderStdoutEndLine is the last line wardyn-rec writes to stdout, after the copy, and only when the copy read the
+// recorded cast to its end without error. A reader drops it; a log that opened with RecorderStdoutLine but does not end
+// with this line was cut short (a cast that did not decode, or a recorder that stopped), so its output is incomplete.
+const RecorderStdoutEndLine = "wardyn-rec: terminal output ends"
+
 // ImageContractTools are the runner tools an image must carry in /usr/local/bin for the runner to exec,
 // record, verify and broker git into it: the wrap COPYs them in (envbuild's requiredTools), and a prewrapped
 // image's registration check looks for them.

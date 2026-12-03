@@ -32,6 +32,7 @@ echo "the stub's own stdout"
 const (
 	castHeader = `{"version": 2, "width": 80, "height": 24}` + "\n"
 	marker     = types.RecorderStdoutLine + "\n"
+	endMarker  = types.RecorderStdoutEndLine + "\n"
 )
 
 // lockedBuffer is a bytes.Buffer that the copy goroutine and the test can use at once.
@@ -91,7 +92,7 @@ func TestStdoutCopy_FollowsTheCastLive(t *testing.T) {
 	waitFor(t, "the first event", func() bool { return out.String() == marker+"first\r\n" })
 	appendFile(t, cast, `[0.2, "i", "typed"]`+"\n"+`[0.3, "o", "second\r\n"]`+"\n")
 	finish()
-	if got, want := out.String(), marker+"first\r\nsecond\r\n"; got != want {
+	if got, want := out.String(), marker+"first\r\nsecond\r\n"+endMarker; got != want {
 		t.Fatalf("copy = %q, want %q", got, want)
 	}
 }
@@ -102,8 +103,69 @@ func TestStdoutCopy_ReadsToTheEndAfterStop(t *testing.T) {
 	appendFile(t, cast, castHeader+`[0.1, "o", "a"]`+"\n"+`[0.2, "o", "b\r\n"]`+"\n"+`[0.3, "o", "c"]`+"\n")
 	var out lockedBuffer
 	startStdoutCopy(cast, &out)()
-	if got, want := out.String(), marker+"ab\r\nc"; got != want {
+	if got, want := out.String(), marker+"ab\r\nc"+endMarker; got != want {
 		t.Fatalf("copy = %q, want %q", got, want)
+	}
+}
+
+// A cast that stops decoding, or ends in the middle of an event, ends the copy without the closing line, so a reader
+// takes the output as incomplete; a cast read to its end gets the closing line.
+func TestStdoutCopy_ClosingLineOnlyAfterTheWholeCast(t *testing.T) {
+	shortPoll(t)
+	for _, c := range []struct {
+		name, cast, want string
+	}{
+		{"whole", castHeader + `[0.1, "o", "a"]` + "\n", marker + "a" + endMarker},
+		{"no events", castHeader, marker + endMarker},
+		{"ends inside an event", castHeader + `[0.1, "o", "a"]` + "\n" + `[0.2, "o", "b`, marker + "a"},
+		{"an event that does not decode", castHeader + `[0.1, "o", "a"]` + "\n" + "not json\n" + `[0.3, "o", "c"]` + "\n", marker + "a"},
+		{"no header", "", marker},
+		{"a header that is not a cast", "{}\n", marker},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cast := filepath.Join(t.TempDir(), "run.cast")
+			if c.cast != "" {
+				appendFile(t, cast, c.cast)
+			}
+			var out lockedBuffer
+			startStdoutCopy(cast, &out)()
+			if got := out.String(); got != c.want {
+				t.Fatalf("copy = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// blockedWriter takes nothing until release is closed.
+type blockedWriter struct {
+	release chan struct{}
+	lockedBuffer
+}
+
+func (b *blockedWriter) Write(p []byte) (int, error) {
+	<-b.release
+	return b.lockedBuffer.Write(p)
+}
+
+// A stdout nobody reads holds back neither the start of the recording nor its end: startStdoutCopy and finish both
+// return within their bounds, and the closing line is not written by then.
+func TestStdoutCopy_ABlockedStdoutIsBounded(t *testing.T) {
+	shortPoll(t)
+	oldMarker, oldJoin := stdoutMarkerWait, stdoutJoinWait
+	stdoutMarkerWait, stdoutJoinWait = 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { stdoutMarkerWait, stdoutJoinWait = oldMarker, oldJoin })
+	cast := filepath.Join(t.TempDir(), "run.cast")
+	appendFile(t, cast, castHeader+`[0.1, "o", "a"]`+"\n")
+	w := &blockedWriter{release: make(chan struct{})}
+	t.Cleanup(func() { close(w.release) })
+	start := time.Now()
+	finish := startStdoutCopy(cast, w)
+	finish()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("a blocked stdout held the copy for %v", took)
+	}
+	if got := w.String(); got != "" {
+		t.Fatalf("a blocked stdout was written %q", got)
 	}
 }
 
@@ -164,8 +226,8 @@ func TestRun_StdoutAskedIsLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(rest) != "second\r\n" {
-		t.Fatalf("after release: got %q, want %q", rest, "second\r\n")
+	if want := "second\r\n" + endMarker; string(rest) != want {
+		t.Fatalf("after release: got %q, want %q", rest, want)
 	}
 	finishRec(t, c, stderr)
 }
@@ -194,7 +256,7 @@ func TestRun_StdoutAskedLogFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	finishRec(t, c, stderr)
-	if got, want := string(out), marker+"hello\n"; got != want {
+	if got, want := string(out), marker+"hello\n"+endMarker; got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
 }
@@ -208,7 +270,7 @@ func TestRun_StdoutAskedNoDeliveryStillCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	finishRec(t, c, stderr)
-	if got, want := string(out), marker+"first\r\nsecond\r\n"; got != want {
+	if got, want := string(out), marker+"first\r\nsecond\r\n"+endMarker; got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
 }
@@ -242,7 +304,7 @@ func TestRun_StdoutAskIsNotInherited(t *testing.T) {
 		t.Fatal(err)
 	}
 	finishRec(t, c, stderr)
-	if got, want := string(out), marker+"first\r\nsecond\r\n"; got != want {
+	if got, want := string(out), marker+"first\r\nsecond\r\n"+endMarker; got != want {
 		t.Fatalf("stdout = %q, want one marker and the copy %q", got, want)
 	}
 	if got, _ := os.ReadFile(envOut); string(got) != "unset" {

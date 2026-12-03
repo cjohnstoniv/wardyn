@@ -190,8 +190,11 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 		}
 		defer rc.Close()
 		err = copyExecLog(w, rc, execRecorded(pod))
-		if errors.Is(err, errRecorderNoStdout) {
-			slog.Warn(noStdoutWarning(pod), slog.String("ref", ref))
+		switch {
+		case errors.Is(err, errRecorderNoStdout):
+			slog.Warn(noStdoutWarning, slog.String("ref", ref))
+		case errors.Is(err, errRecorderCutShort):
+			slog.Warn("wardynd: exec output tail: "+err.Error(), slog.String("ref", ref))
 		}
 		return err
 	}

@@ -147,7 +147,8 @@ func run(args []string) error {
 			return execAsciinema(path, cast, agentArgv)
 		}
 		// In copy mode asciinema's own stdout is the null device, so nothing it writes can double the copy. The copy
-		// writes its marker line before the uploader starts, so no other line of this process can land ahead of it.
+		// writes its marker line before the uploader starts (startStdoutCopy waits for it, within a bound), so no other
+		// line of this process can land ahead of it.
 		recStdout, finishCopy := io.Writer(os.Stdout), func() {}
 		if copyOut {
 			recStdout, finishCopy = nil, startStdoutCopy(cast, os.Stdout)
@@ -173,6 +174,9 @@ func run(args []string) error {
 	exitCode, err := recordToLog(log, agentArgv)
 	if err != nil {
 		return err
+	}
+	if copyOut {
+		fmt.Println(types.RecorderStdoutEndLine) // the whole of the agent's output was copied above
 	}
 	var upload func() error
 	if *uploadURL != "" {
