@@ -8,13 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -23,8 +21,9 @@ import (
 // the runner's caps before the claim; the remote substrate calls this, before it sends, when the session the create is
 // pinned to cannot carry the trace after all (why, that session's refusal), so the run starts without call tracing
 // instead of failing, on the caps of the session that takes it. It takes the trace out of the spec the substrate
-// sends and out of the run's stored proxy config and sandbox spec, so a revive or move carries none, and writes the
-// run.trace.drop row after the run.trace.start row dispatch already wrote. A run that carries no trace gets none.
+// sends and out of the run's stored proxy config, so a revive carries none; the stored sandbox spec is written once,
+// before the create, so a move strips its env instead (dropUntracedSpecEnv). It writes the run.trace.drop row after
+// the run.trace.start row dispatch already wrote. A run that carries no trace gets none.
 func (s *Server) withTraceDrop(ctx context.Context, run types.AgentRun) context.Context {
 	if !runCarriesTrace(run) {
 		return ctx
@@ -44,39 +43,56 @@ func (s *Server) withTraceDrop(ctx context.Context, run types.AgentRun) context.
 	})
 }
 
-// dropStoredRunTrace takes the trace key out of run's stored proxy config, and its trace context out of its stored
-// sandbox spec's env (dropRunTraceEnv). A deployment that keeps neither has nothing to change. The proxy config is
-// what a revive rebuilds the proxy from, so failing to rewrite it ends the create; the sandbox spec is kept as
-// keepRunSandboxSpec keeps it, with a warning when it cannot be.
+// dropStoredRunTrace takes the trace key out of run's stored proxy config, which a revive rebuilds the proxy from and
+// a move reads to strip the recorded env (dropUntracedSpecEnv), so failing to rewrite it ends the create. A
+// deployment that keeps none has nothing to change.
 func (s *Server) dropStoredRunTrace(ctx context.Context, run types.AgentRun) error {
 	raw, err := s.loadRunProxyConfig(ctx, run.ID)
 	switch {
 	case errors.Is(err, errRunProxyConfigNotKept):
+		return nil
 	case err != nil:
 		return fmt.Errorf("read the run's proxy config: %w", err)
-	default:
-		var cfg map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return fmt.Errorf("decode the run's proxy config: %w", err)
-		}
-		delete(cfg, "trace")
-		if raw, err = json.Marshal(cfg); err != nil {
-			return fmt.Errorf("encode the run's proxy config: %w", err)
-		}
-		if err := s.storeRunProxyConfig(ctx, run.ID, raw); err != nil {
-			return fmt.Errorf("store the run's proxy config: %w", err)
-		}
 	}
-	rec, err := s.loadRunSandboxSpec(ctx, run.ID)
-	if err == nil {
-		dropRunTraceEnv(run, rec.Env)
-		err = s.storeRunSandboxSpec(ctx, run.ID, rec)
+	cfg, err := decodeProxyConfigKeys(raw)
+	if err != nil {
+		return err
 	}
-	if err != nil && !errors.Is(err, errRunSandboxSpecNotKept) && !errors.Is(err, store.ErrNotFound) {
-		slog.WarnContext(ctx, "wardynd: the run's stored sandbox spec still carries its trace context",
-			slog.String("run_id", run.ID.String()), slog.String("err", err.Error()))
+	delete(cfg, "trace")
+	if raw, err = json.Marshal(cfg); err != nil {
+		return fmt.Errorf("encode the run's proxy config: %w", err)
+	}
+	if err := s.storeRunProxyConfig(ctx, run.ID, raw); err != nil {
+		return fmt.Errorf("store the run's proxy config: %w", err)
 	}
 	return nil
+}
+
+// dropUntracedSpecEnv takes run's trace context out of env, its stored sandbox spec's, when its stored proxy config has
+// no trace key: a run whose create dropped the trace, or one never traced. Every reuse of the recorded env reads it
+// through this. A config that cannot be read is an error, so the caller refuses rather than sending the env.
+func (s *Server) dropUntracedSpecEnv(ctx context.Context, run types.AgentRun, env map[string]string) error {
+	raw, err := s.loadRunProxyConfig(ctx, run.ID)
+	if err != nil {
+		return fmt.Errorf("read the run's proxy config: %w", err)
+	}
+	cfg, err := decodeProxyConfigKeys(raw)
+	if err != nil {
+		return err
+	}
+	if _, traced := cfg["trace"]; !traced {
+		dropRunTraceEnv(run, env)
+	}
+	return nil
+}
+
+// decodeProxyConfigKeys is a stored proxy config's top-level keys.
+func decodeProxyConfigKeys(raw []byte) (map[string]json.RawMessage, error) {
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("decode the run's proxy config: %w", err)
+	}
+	return cfg, nil
 }
 
 // dropRunTraceEnv takes out of env what applyRunTraceEnv put there for run: its run span's TRACEPARENT, the OTLP trace

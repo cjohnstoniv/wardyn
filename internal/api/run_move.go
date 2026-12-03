@@ -183,6 +183,10 @@ func (s *Server) admitMove(ctx context.Context, ms store.RunMoveStore, req moveR
 	case err != nil:
 		return nil, nil, err
 	}
+	// The destination's spec and plan reuse this env (moveSandboxSpec, moveDestinationPlan).
+	if err := s.dropUntracedSpecEnv(ctx, run, rec.Env); err != nil {
+		return nil, nil, err
+	}
 	if reason, layer := rec.moveRefusal(); reason != "" {
 		return nil, refuseMoveAt(reason, layer, "The run holds a value in its sandbox that a move cannot carry ("+layer+")."), nil
 	}
