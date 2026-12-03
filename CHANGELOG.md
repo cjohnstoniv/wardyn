@@ -34,7 +34,9 @@ names; some, such as pause (0.11.0-rc.6) and extra containers (0.11.0-rc.4), hav
 changed are listed below. Take a database backup first: going back to a release without list
 sources means restoring the pre-upgrade dump, as for any forward-only migration (0.11.0-rc.8). There is no rolling
 upgrade across 0.11.0-rc.4, so stop every older replica before the first new one starts (0.11.0-rc.4). Upgrade the
-organisation before its devices (0.11.0-rc.4) and wardynd before runners (0.11.0-rc.11). On a split-role install, the
+organisation before its devices (0.11.0-rc.4). Upgrade in stages: if a run uses review paths, first bring every runner
+older than 0.10.4 to 0.10.4 or later (or set `WARDYN_PUSH_HOLD_REMOVALS=false` for now, 0.11.0-rc.7), then upgrade
+wardynd to 0.11.0, then its runners (0.11.0-rc.11). On a split-role install, the
 "Split-role installs" bullets of the 0.11.0-rc.9, 0.11.0-rc.11 and 0.11.0-rc.12 sections of that changelog name the
 grant for every table the 0.11 migrations add.
 
@@ -64,8 +66,8 @@ Each entry names the candidate that first shipped it; its section of the
   Interactive runs there rely on the agent image's own wait for its proxy, which Wardyn's images have had since 0.10.0.
   An image built before that, or a custom one without that wait in `agent-run`, may find its first requests refused;
   nothing leaves the sandbox.
-- **Audit rows are hashed with a per-row salt (hash format 2)** (rc.4). An older `wardyn audit verify` reports every
-  new row as altered and exits 1: update the CLI before you verify a new export. An older replica that keeps running
+- **Audit rows are hashed with a per-row salt (hash format 2)** (rc.4). An older `wardyn audit verify` cannot check a
+  new row (it exits 1, 3 or 0 depending on the export, 0.11.0-rc.6): verify a new export with the 0.11.0-rc.4 CLI or later. An older replica that keeps running
   reports a chain break at the first format 2 row, so stop every older replica before the first new one starts.
 - **With the image builder on, reusable custom-image wraps are removed** (rc.4): a `wardyn-byoi/reuse:<key>` wrap more
   than a week old that no run has been started on for a week. Each pass that removes one writes an
@@ -74,10 +76,6 @@ Each entry names the candidate that first shipped it; its section of the
   detail). An MCP server that starts from a command runs only in a sandbox of its own, with `WARDYN_MCP_OWN_SANDBOX` on
   and your organisation's Local MCP servers setting On. Its sandbox gets none of the run's files. End any run that uses
   one before you upgrade: a revive afterwards does not restart it.
-- **A service identity with `sponsor_cap` is refused until its sponsor signs in again** (rc.6) when sign-in requires a
-  verified email (`WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED`) or limits sign-in to listed email domains: the refusal is
-  `service_sponsor_unresolved` (cause `sign_in_refused`). Each such sponsor must sign in once after the upgrade,
-  because earlier sign-ins kept no record.
 - **A push that removes a file matching `require_review_paths` is held** (rc.7), like one that changes it
   (`WARDYN_PUSH_HOLD_REMOVALS`), and refused on an unattended run unless its policy sets `push_rules.hold_unattended`
   to `hold`. On a `git_pat` remote the broker cannot read, every push that moves an existing branch is held. Any run
@@ -87,8 +85,9 @@ Each entry names the candidate that first shipped it; its section of the
 - **A held unit or boundary change that was waiting at upgrade and adds a wildcard or shared-host entry is refused
   when approved** (rc.7, `domain_reason_required`). Propose it again with a reason.
 - **A live run whose recorded workspace or organisation component has been deleted can no longer be extended,
-  resumed, renewed, revived, restarted or moved** (rc.7): `409` `unit_membership_gone` (`component_gone` for a
-  component), and `403` `move_destination_refused` for a move. Start a new run without that workspace.
+  resumed, revived, restarted or moved** (rc.7): `409` `unit_membership_gone` (`component_gone` for a component), and
+  `403` `move_destination_refused` for a move. Its service lease is not renewed either: a denied `run.end.set` row, and
+  the run ends at its lease. Start a new run without that workspace.
 - **Runs that use a strict workspace or an organisation component pinned to a unit are held to a membership in that
   resource's unit or one under it** (rc.7), whatever unit the run is in, at extension, lease renewal, resume, revive,
   admin restart and a move to another runner. A run launched outside governance is exempt. Before upgrading, find the
