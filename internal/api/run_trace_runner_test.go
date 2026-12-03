@@ -166,6 +166,35 @@ func TestRunTraceStartRecordsTheDrop(t *testing.T) {
 	}
 }
 
+// The run.trace.drop note offers the release-digest remedy only when the run's runner is known to be at 0.11.0-rc.12
+// or later; an rc.11 runner, which refuses any digest, and a runner gone from this server get the upgrade hint.
+func TestRunTraceStartDropNoteDigestRemedy(t *testing.T) {
+	rec := &seamRecorder{}
+	srv := New(Config{Audit: rec, AdminToken: adminToken})
+	rc12 := connectCapsRunner(t, srv, capsAt("0.11.0-rc.12", runnerwire.ProxySettingTrace))
+	rc11 := connectCapsRunner(t, srv, capsAt("0.11.0-rc.11", runnerwire.ProxySettingTrace))
+	gone := uuid.New()
+	for _, c := range []struct {
+		id     uuid.UUID
+		digest bool
+	}{{rc12, true}, {rc11, false}, {gone, false}} {
+		run := tracedRun()
+		run.RunnerID, run.TraceDropCause = &c.id, traceDropProxyImage
+		srv.runTraceStart(context.Background(), run)
+	}
+	rows := traceDropRows(rec)
+	if len(rows) != 3 {
+		t.Fatalf("%d run.trace.drop rows, want 3", len(rows))
+	}
+	for i, digest := range []bool{true, false, false} {
+		var data struct{ Note string }
+		if err := json.Unmarshal(rows[i].Data, &data); err != nil || strings.Contains(data.Note, "by the release digest)") != digest ||
+			strings.Contains(data.Note, "upgrade its wardyn-runnerd to 0.11.0-rc.12") == digest {
+			t.Errorf("row %d note %q (%v), want the digest remedy %v", i, data.Note, err, digest)
+		}
+	}
+}
+
 // The create response warns about a traced run its runner will start without call tracing, naming the cause.
 func TestTraceDropWarning(t *testing.T) {
 	srv := New(Config{Audit: &seamRecorder{}, AdminToken: adminToken})
@@ -176,6 +205,15 @@ func TestTraceDropWarning(t *testing.T) {
 	w := srv.traceDropWarning(run)
 	if len(w) != 1 || !strings.Contains(w[0], "starts without call tracing") || !strings.Contains(w[0], "proxy image cannot carry trace") {
 		t.Errorf("warning = %q, want one naming the proxy image", w)
+	}
+	if !strings.Contains(w[0], "by the release digest)") {
+		t.Errorf("a current runner's warning %q lost its release digest remedy", w)
+	}
+	rc11 := connectCapsRunner(t, srv, capsAt("0.11.0-rc.11", runnerwire.ProxySettingTrace))
+	run.RunnerID = &rc11
+	if w := srv.traceDropWarning(run); len(w) != 1 || !strings.Contains(w[0], "proxy image cannot carry trace") ||
+		strings.Contains(w[0], "by the release digest)") || !strings.Contains(w[0], "upgrade its wardyn-runnerd to 0.11.0-rc.12") {
+		t.Errorf("an rc.11 runner's warning = %q, want the upgrade hint and no digest remedy", w)
 	}
 	run.RunnerID = &capable
 	if w := srv.traceDropWarning(run); w != nil {
@@ -188,6 +226,10 @@ func TestMoveProxySettingSentence(t *testing.T) {
 	want := "The destination runner cannot take this run, because this runner's proxy image cannot carry trace"
 	if got := moveProxySettingSentence(capsAt("0.11.0-rc.12", runnerwire.ProxySettingTrace), runnerwire.ProxySettingTrace); !strings.HasPrefix(got, want) {
 		t.Errorf("current runner: %q, want it to start %q", got, want)
+	}
+	if got := moveProxySettingSentence(capsAt("0.11.0-rc.11", runnerwire.ProxySettingTrace), runnerwire.ProxySettingTrace); !strings.HasPrefix(got, want) ||
+		strings.Contains(got, "by the release digest)") || !strings.Contains(got, "upgrade its wardyn-runnerd to 0.11.0-rc.12") {
+		t.Errorf("rc.11 runner: %q, want the upgrade hint and no digest remedy", got)
 	}
 	want = "The destination runner's wardyn-runnerd is too old for trace; upgrade it."
 	if got := moveProxySettingSentence(capsAt("0.11.0-rc.10", runnerwire.ProxySettingTrace), runnerwire.ProxySettingTrace); got != want {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -172,6 +173,40 @@ func TestAdvertised_StagesInputsNeedsBothBits(t *testing.T) {
 			f, ok := rig.Sub.Advertised()
 			if !ok || f.StagesInputs != tc.want {
 				t.Fatalf("Advertised = %+v, %v; want StagesInputs %v", f, ok, tc.want)
+			}
+		})
+	}
+}
+
+// A runner that stages inputs but does not name run_inputs withholds them for its proxy image: its facts say why, with
+// the digest remedy only from 0.11.0-rc.12. A runner that names run_inputs, or cannot stage, or is too old, says nothing.
+func TestAdvertisedInputsWithheldNamesTheProxyImage(t *testing.T) {
+	others := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingRunInputs })
+	for _, c := range []struct {
+		name, version        string
+		stage, names         bool
+		withheld, digestHint bool
+	}{
+		{name: "rc.12 runner", version: "0.11.0-rc.12", stage: true, withheld: true, digestHint: true},
+		{name: "rc.11 runner", version: "0.11.0-rc.11", stage: true, withheld: true},
+		{name: "names run_inputs", version: "0.11.0-rc.12", stage: true, names: true},
+		{name: "cannot stage", version: "0.11.0-rc.12"},
+		{name: "before the setting", version: "0.11.0-rc.10", stage: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := runnertest.NewRig(t, rid)
+			caps := runnerwire.Caps{Version: c.version, StageInputs: c.stage, ProxySettings: slices.Clone(others),
+				Support: substrate.ClassSupport{Classes: []types.ConfinementClass{types.CC1}}}
+			if c.names {
+				caps.ProxySettings = slices.Clone(runnerwire.ProxySettings)
+			}
+			data, _ := json.Marshal(caps)
+			rig.Sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+			f, ok := rig.Sub.Advertised()
+			if !ok || (f.InputsWithheld != "") != c.withheld ||
+				strings.Contains(f.InputsWithheld, "by the release digest)") != c.digestHint ||
+				(c.withheld && !strings.Contains(f.InputsWithheld, "proxy image cannot carry "+runnerwire.ProxySettingRunInputs)) {
+				t.Fatalf("Advertised = %q, %v; want withheld %v with digest remedy %v", f.InputsWithheld, ok, c.withheld, c.digestHint)
 			}
 		})
 	}

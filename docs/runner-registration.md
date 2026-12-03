@@ -440,6 +440,7 @@ A runner offers traced runs and run inputs only on a proxy image it can prove is
 
 - The digest may be the multi-platform index's or one linux platform's manifest.
 - A runner carries only its own release's digests: move the pin when you upgrade the runner.
+- A runner before 0.11.0-rc.12 carries no digests and refuses a digest pin: upgrade it first, or name the image by tag.
 - At startup, a runner that cannot prove its image logs `its proxy image is not provably this release's`, with the reference to pin.
 - The Kubernetes runner image, the organisation's own proxy image and a runner built from source carry no digests: they need `ghcr.io/cjohnstoniv/wardyn-proxy` by tag.
 

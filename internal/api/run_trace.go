@@ -56,7 +56,14 @@ func (s *Server) runTraceStart(ctx context.Context, run types.AgentRun) {
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.start", run.ID.String(), "success", json.RawMessage("{}")))
 	if run.TraceDropCause != "" {
-		note := (&remote.ProxySettingError{Setting: runnerwire.ProxySettingTrace, ProxyImage: run.TraceDropCause == traceDropProxyImage}).Error()
+		e := &remote.ProxySettingError{Setting: runnerwire.ProxySettingTrace, ProxyImage: run.TraceDropCause == traceDropProxyImage}
+		if run.RunnerID != nil && e.ProxyImage {
+			// The digest remedy only for a runner known to carry release digests; one gone from this server gets none.
+			if caps, ok := s.runnerLastCaps(*run.RunnerID); ok {
+				e.DigestPin = remote.ProxyDigestPin(caps.Version)
+			}
+		}
+		note := e.Error()
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.trace.drop", run.ID.String(), "success",
 			mustJSON(map[string]any{"cause": run.TraceDropCause, "note": note})))
 	}

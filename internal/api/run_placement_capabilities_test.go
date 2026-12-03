@@ -617,3 +617,34 @@ func TestIntersectCapabilities_NetworkPolicyCheck(t *testing.T) {
 		t.Errorf("check %+v, want none", got.NetworkPolicyCheck)
 	}
 }
+
+// A run with inputs refused because the only runner withholds them for its proxy image says so in the refusal; a run
+// without inputs, a runner that withholds nothing, and any other reason keep the generic sentence.
+func TestPlacementRefusalNamesAnInputsProxyImage(t *testing.T) {
+	withheld := poolTarget{id: "r1", facts: runner.TargetFacts{InputsWithheld: "this runner's proxy image cannot carry run_inputs: Wardyn cannot prove it"}}
+	plain := poolTarget{id: "r2"}
+	for _, c := range []struct {
+		name   string
+		inputs bool
+		target poolTarget
+		hint   bool
+	}{
+		{"inputs on a runner that withholds them", true, withheld, true},
+		{"no inputs", false, withheld, false},
+		{"a runner that withholds nothing", true, plain, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := placementDemand{inputs: c.inputs}
+			_, reason := eligibleTargets([]poolTarget{c.target}, d)
+			base := targetRefusal(reason, "pool", types.RunnerPoolOrganization)
+			got := withInputsHint(base, reason, d, []poolTarget{c.target})
+			if has := strings.Contains(got.body.Error, "Inputs are withheld on a runner here: this runner's proxy image cannot carry run_inputs"); has != c.hint {
+				t.Errorf("reason %q: %q, want the proxy image hint %v", reason, got.body.Error, c.hint)
+			}
+		})
+	}
+	other := targetRefusal(placement.ReasonRunnerAtCapacity, "pool", types.RunnerPoolOrganization)
+	if got := withInputsHint(other, placement.ReasonRunnerAtCapacity, placementDemand{inputs: true}, []poolTarget{withheld}); strings.Contains(got.body.Error, "withheld") {
+		t.Errorf("a capacity refusal got the inputs hint: %q", got.body.Error)
+	}
+}

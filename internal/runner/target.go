@@ -37,6 +37,9 @@ type TargetFacts struct {
 	// A registered runner says so in Caps.StageInputs; an executor of this deployment is true, and the checks that
 	// govern its eligibility stay with the server (run_inputs.go).
 	StagesInputs bool
+	// InputsWithheld: why a registered runner that stages inputs does not take them, as a sentence about its proxy image
+	// (remote.ProxySettingError); empty when it takes them, cannot stage them, or withholds them for its version.
+	InputsWithheld string
 	// ExecLessClasses: the classes whose runtime runs the task as the container's only process (krun), where nothing can
 	// be staged beside it (ExecLessOf). A run with inputs is not placed on a target at one of them.
 	ExecLessClasses []types.ConfinementClass

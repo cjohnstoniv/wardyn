@@ -297,7 +297,7 @@ var defaultChanges = []defaultChange{
 		Changed: "With features.run_tracing on, a run placed on a runner that cannot carry its trace starts without call tracing " +
 			"instead of failing with runner_proxy_setting_unsupported; a run.trace.drop row names the cause.",
 		Old: "None: such a run used to fail. To trace it, upgrade the runner, or name its proxy image " +
-			"ghcr.io/cjohnstoniv/wardyn-proxy by tag or a mirror's copy by the release digest.",
+			"ghcr.io/cjohnstoniv/wardyn-proxy by tag, or a mirror's copy by the release digest once the runner runs 0.11.0-rc.12 or later.",
 		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
 	},
 }

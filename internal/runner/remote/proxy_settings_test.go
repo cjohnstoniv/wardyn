@@ -621,16 +621,19 @@ func TestCreateSandboxRefusesSendOnceOnARunnerWithoutIt(t *testing.T) {
 }
 
 // TestProxySettingError_NamesTheProxyImage pins the refusal's cause: a runner whose release names an image-gated
-// setting, and that names other settings, withholds it for its proxy image; any other runner is too old.
+// setting, and that names other settings, withholds it for its proxy image; any other runner is too old. The
+// release-digest remedy is offered only to a runner at 0.11.0-rc.12 or later, which carries release digests.
 func TestProxySettingError_NamesTheProxyImage(t *testing.T) {
 	for _, c := range []struct {
 		setting, version string
 		none, image      bool
+		digest           bool
 	}{
-		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", image: true},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", image: true, digest: true},
 		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.11", image: true},
-		{setting: runnerwire.ProxySettingRunInputs, version: "0.11.0", image: true},
-		{setting: runnerwire.ProxySettingADOCLITenant, version: "0.11.0-rc.12", image: true},
+		{setting: runnerwire.ProxySettingRunInputs, version: "0.11.0-rc.11", image: true},
+		{setting: runnerwire.ProxySettingRunInputs, version: "0.11.0", image: true, digest: true},
+		{setting: runnerwire.ProxySettingADOCLITenant, version: "0.11.0-rc.12", image: true, digest: true},
 		{setting: runnerwire.ProxySettingADOCLITenant, version: "0.11.0-rc.11"},
 		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.10"},
 		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12+abc123"},
@@ -655,6 +658,13 @@ func TestProxySettingError_NamesTheProxyImage(t *testing.T) {
 		}
 		if got := strings.Contains(err.Error(), "proxy image cannot carry "+c.setting); got != c.image || got == strings.Contains(err.Error(), "too old") {
 			t.Errorf("%s at %s: %q, want the proxy image named exactly when ProxyImage %v", c.setting, c.version, err, c.image)
+		}
+		if c.image {
+			offered := strings.Contains(err.Error(), "on a released standalone or macOS runner, a mirror's copy by the release digest")
+			upgrade := strings.Contains(err.Error(), "upgrade its wardyn-runnerd to "+remote.ProxyDigestRelease)
+			if pe.DigestPin != c.digest || offered != c.digest || upgrade == c.digest || strings.Contains(err.Error(), "wardyn-runnerd is current") != c.digest {
+				t.Errorf("%s at %s: %q (DigestPin %v), want the digest remedy exactly when %v, and an upgrade hint otherwise", c.setting, c.version, err, pe.DigestPin, c.digest)
+			}
 		}
 	}
 }
