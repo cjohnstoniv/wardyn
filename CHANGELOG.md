@@ -11,12 +11,25 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **Recorded Kubernetes runs keep their command output as `stdout`**. A recorded task run on a Kubernetes runner
+  now streams on `GET /runs/{id}/output/stream` while it runs. `GET /runs/{id}/output` serves it as `source` `stdout`,
+  `complete` once the capture is final, where it read `source` `recording`, always incomplete, after the run ended.
+  The run's owner, its sponsor and an admin read it, as they read a Docker run's output; the replay keeps its own rule.
+  The output also sits in the agent container's log on its node until the pod is deleted, as an unrecorded run's does.
+  Reaches: Kubernetes deployments with session recording on, and self-hosted Kubernetes runners once they run this
+  release. An agent image older than this release keeps no output
+  on such a run: it reads empty and `incomplete`, and its recording still replays. Use agent images from this release;
+  no setting restores the old source.
+
 ### Added
 
 - A control-plane outage page says what keeps running while Wardyn's database or servers are down and for how long, what waits, what not to do, how to cut a person's access, what to do after restoring the database, and when an outage can still remove a sandbox.
 
 ### Fixed
 
+- `GET /runs/{id}/output/stream` follows a recorded task run on a Kubernetes runner. It answered `409 run_output_not_captured` while the run ran and after it ended.
 - A Bedrock model call that AWS answers with a 5xx now leaves a run hint that says Amazon Bedrock failed the call, not that it refused it. A 4xx still reads as a refusal.
 
 ## [0.11.0-rc.11] — 2026-12-02

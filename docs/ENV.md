@@ -703,7 +703,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Recording store seam — `pg` (Postgres-backed, visible to every replica), `fs` (legacy per-pod on-disk store) or `off` (no recording, no replay) (flag `-recording-store`).
 - Recording is **on** with the default `pg`: every PTY asciicast is persisted into the control-plane database, and `WARDYN_RECORDING_RETENTION_DAYS` defaults to keep-forever.
 - **The off switch is `WARDYN_RECORDING_STORE=off`** (what the Helm chart ships when `persistence.enabled=false`).
-- Turning a store on moves the output of runs on this deployment's Kubernetes runner from `source` `stdout` to `recording`, since the session recorder leaves no stdout to keep; a laptop run on Docker keeps `stdout` (OPERATIONS.md "Run output").
+- Turning a store on keeps every run's output as `source` `stdout`: on Kubernetes the session recorder copies what it records to the container's log (OPERATIONS.md "Run output").
 - An EMPTY env value keeps the compiled default here as everywhere (0.7), so the pre-0.7.1 recipe `fs` + `WARDYN_RECORDING_DIR=""` disables nothing — it kept `./data/recordings` and crash-looped the stock chart on its read-only root FS.
 
 ### `WARDYN_RECORDING_RETENTION_DAYS`
@@ -749,7 +749,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_EXEC_OUTPUT_TAIL`
 
 - Keep the last `WARDYN_RUN_OUTPUT_TAIL_BYTES` of every non-interactive run's combined stdout/stderr, in wardynd's memory while the run lives and, with `WARDYN_RUN_OUTPUT_PERSIST` on, in Postgres once it ends (the managed-harness sign-in run keeps none.
-- On Kubernetes with recordings on there is no direct stdout to keep: once such a run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, the available recording is recovered into a masked tail marked `source` `recording` and always `incomplete`. An issuer portal's grant also reads that tail of its own person's non-interactive run.
+- On Kubernetes with recordings on, the session recorder copies the run's terminal output to the container's log, which is kept as any run's stdout.
+- A runner that reports no stdout instead has the recording recovered once the run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, into a masked tail marked `source` `recording` and always `incomplete`. An issuer portal's grant also reads that tail of its own person's non-interactive run.
 - Or a `capture_gap` when the recording is missing, invalid or cannot be proven masked, and only the run's owner or an operator is served it.
 - A read while the run is live, with persistence off, or by a caller who may see the run but is neither, answers `409` (`run_output_not_captured`)).
 - With persistence off, the owner or an operator reading an ended run whose recording never arrived gets `409` (`run_output_not_kept`).
@@ -2974,6 +2975,7 @@ Other changes:
 | Variable | Type | Default | Notes |
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
+| `WARDYN_REC_STDOUT` | 1 | (unset) | set by the Kubernetes runner on a recorded task exec: wardyn-rec writes the line "wardyn-rec: terminal output follows" and then the terminal output it records to its stdout, the container's log. Not operator configuration |
 
 ## `internal/envbuild` (devcontainer builder, invoked by `wardynd`)
 

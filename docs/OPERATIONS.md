@@ -100,22 +100,27 @@ copy is permanent.
 
 - **Which source a run's output comes from.**
   - The runner that served the run decides, never this deployment's own runner.
-  - A run on a runner that keeps a tail (Docker, on a laptop or on this deployment) reads `source: "stdout"`.
-  - A recorded run on a Kubernetes runner under the session recorder, this deployment's or an organisation's, reads
-    `source: "recording"`.
+  - A run on a runner that keeps a tail reads `source: "stdout"`: Docker, on a laptop or on this deployment, and from
+    0.11.0-rc.12 Kubernetes, recorded or not.
+  - A recorded run on a Kubernetes runner older than 0.11.0-rc.12, this deployment's or an organisation's, reads
+    `source: "recording"`: that runner keeps no stdout under the session recorder.
   - A run not recorded (`not_recorded` set) reads its tail, unless a runner older than per-run recording
     records anyway.
   - When the run's own runner's capabilities cannot be obtained, through this replica or the replica that holds its session
     (offline, or no replica can reach it), this deployment's runner
-    answers: a recorded run keeps the recording path, and a run that is not recorded keeps its tail.
+    answers, as it does for its own runs.
   - A pooled run asks the substrate its pool named.
   - With several substrates and no pool, the substrate the run's class lands on answers, and once the sandbox exists
     the substrate that holds it.
-  - So turning on a recording store (`WARDYN_RECORDING_STORE`) moves the output of runs on this deployment's
-    Kubernetes runner from `stdout` to `recording`; a laptop run on Docker keeps `stdout`.
+  - From 0.11.0-rc.12, turning on a recording store (`WARDYN_RECORDING_STORE`) no longer moves this deployment's
+    Kubernetes runs' output to `recording`.
 - **Recording-on Kubernetes output.**
   - **The Helm chart's default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
-  - The session recorder writes no task stdout to the container log.
+  - The session recorder copies what it records to the agent container's log, as its stdout. The runner asks with `WARDYN_REC_STDOUT=1`; the copy opens with the line `wardyn-rec: terminal output follows`, which Wardyn drops.
+  - That output is masked, streamed and kept as a Docker run's is, for the same readers. The run's recording replay keeps its own rule (the owner or an operator).
+  - The copy sits unmasked in the container's log on its node until the pod is deleted, as an unrecorded run's output does. The unmasked cast is already in the pod beside it.
+  - An agent image older than 0.11.0-rc.12 makes no copy: its recorded run keeps empty, `incomplete` output.
+  - The bullets below apply to a runner that reports no stdout.
   - With output persistence and recording enabled, terminal noninteractive runs recover the available asciicast output
     payloads into a masked tail with `source: "recording"`.
   - Numbered parts are joined in order; input events and attach-session casts are excluded.
