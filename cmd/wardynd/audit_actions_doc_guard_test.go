@@ -683,6 +683,9 @@ func TestAuditActionsForwardGuardCoversEveryEmitShape(t *testing.T) {
 // is for the forward guard: an action deliberately outside docs/AUDIT-ACTIONS.md's
 // "Grammar" section, each with the reason it is not renamed.
 var auditActionGrammarAllow = map[string]bool{
+	// A run's drive agent-config row (0.11 rc.12), named by the agent-config design, its console and its SDK field
+	// (agent_config_load) before it met this grammar: it records what the sandbox reported loading, not an act of Wardyn's.
+	"run.agent_config.load": true,
 	// A service's health row (0.10 rc.8), named by the service-lifecycle plan before it met this grammar:
 	// it records the health the sandbox reported, a noun with no imperative to stand in for it.
 	"run.service.health": true,

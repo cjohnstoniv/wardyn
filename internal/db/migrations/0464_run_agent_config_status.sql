@@ -7,6 +7,7 @@
 -- decodes read: an older image, a launcher that never reached the step, or a home other than the one read).
 -- requested holds the drive paths asked for, drives the launcher's outcome per drive, and last_read what the latest
 -- read of a requested row found ('' none yet, missing, invalid or unreachable), kept as a not_reported row's reason.
+-- audited is set once a settled row's run.agent_config.load is durably recorded; until then the sweep records it again.
 -- The file is the sandbox's own word, written by the agent's user in its home: a hint bounded by decoding, never proof.
 --
 -- Grants as 0422: every role but the owner that holds UPDATE on agent_runs gets SELECT, INSERT, UPDATE, DELETE.
@@ -17,7 +18,8 @@ CREATE TABLE IF NOT EXISTS run_agent_config_status (
     requested   JSONB       NOT NULL DEFAULT '[]',
     drives      JSONB       NOT NULL DEFAULT '[]',
     last_read   TEXT        NOT NULL DEFAULT '' CHECK (last_read IN ('', 'missing', 'invalid', 'unreachable')),
-    observed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    audited     BOOLEAN     NOT NULL DEFAULT false
 );
 
 DO $mig$
