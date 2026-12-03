@@ -292,6 +292,14 @@ var defaultChanges = []defaultChange{
 			"WARDYN_SANDBOX_JAVA_TRUST=false drops the proxy properties with the trust store.",
 		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
 	},
+	{
+		Release: "0.11.0-rc.12", Name: "run_trace_drop",
+		Changed: "With features.run_tracing on, a run placed on a runner that cannot carry its trace starts without call tracing " +
+			"instead of failing with runner_proxy_setting_unsupported; a run.trace.drop row names the cause.",
+		Old: "None: such a run used to fail. To trace it, upgrade the runner, or name its proxy image " +
+			"ghcr.io/cjohnstoniv/wardyn-proxy by tag or a mirror's copy by the release digest.",
+		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {

@@ -113,6 +113,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{},
 			off: upgradeEstate{JavaTrustOff: true},
 		},
+		"run_trace_drop": {
+			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
+			off: upgradeEstate{Site: traceSite(true)},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
