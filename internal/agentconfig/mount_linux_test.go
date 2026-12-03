@@ -9,9 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The mount a folder is on is the same from statx and from /proc/self/mountinfo, a folder below the home is on
-// the home's mount, and /proc, another mount, is told apart.
-func TestFdMountAgreesWithMountinfo(t *testing.T) {
+// The mount a folder is on is the same from statx and from /proc/self/fdinfo, a folder below the home is on the
+// home's mount, and /proc, another mount, is told apart by both.
+func TestFdMountAgreesWithFdinfo(t *testing.T) {
 	h := newHome(t)
 	open := func(p string) int {
 		fd, err := unix.Open(p, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -21,7 +21,7 @@ func TestFdMountAgreesWithMountinfo(t *testing.T) {
 		t.Cleanup(func() { _ = unix.Close(fd) })
 		return fd
 	}
-	home, work := open(h), open(h+"/work")
+	home, work, proc := open(h), open(h+"/work"), open("/proc")
 	hm, err := fdMount(home)
 	if err != nil {
 		t.Fatal(err)
@@ -29,19 +29,35 @@ func TestFdMountAgreesWithMountinfo(t *testing.T) {
 	if wm, err := fdMount(work); err != nil || wm != hm {
 		t.Errorf("work = %+v, %v; home = %+v", wm, err, hm)
 	}
-	id, err := mountInfoID(home)
-	if err != nil || id != hm.id {
-		t.Errorf("mountinfo id = %q, %v; statx id = %q", id, err, hm.id)
+	if fm, err := fdinfoMount(home); err != nil || fm != hm {
+		t.Errorf("fdinfo mount = %+v, %v; statx mount = %+v", fm, err, hm)
 	}
-	if pm, err := fdMount(open("/proc")); err != nil || pm.id == hm.id {
+	pm, err := fdMount(proc)
+	if err != nil || pm.id == hm.id {
 		t.Errorf("/proc's mount = %+v, %v; the home's is %+v", pm, err, hm)
+	}
+	if fp, err := fdinfoMount(proc); err != nil || fp != pm || fp.id == hm.id {
+		t.Errorf("/proc's fdinfo mount = %+v, %v; statx = %+v, home = %+v", fp, err, pm, hm)
 	}
 }
 
-func TestUnescapeMount(t *testing.T) {
-	for in, want := range map[string]string{`/a\040b`: "/a b", `/a\134b`: `/a\b`, `/a\`: `/a\`, `/a\09`: `/a\09`, "/": "/"} {
-		if got := unescapeMount(in); got != want {
-			t.Errorf("unescapeMount(%q) = %q, want %q", in, got, want)
+// A missing or malformed mnt_id in fdinfo is an error, never a mount.
+func TestFdinfoMntID(t *testing.T) {
+	ok := "pos:\t0\nflags:\t02200000\nmnt_id:\t31\nino:\t1234\n"
+	if id, err := fdinfoMntID(ok); err != nil || id != "31" {
+		t.Errorf("fdinfoMntID(present) = %q, %v; want 31", id, err)
+	}
+	for name, in := range map[string]string{
+		"missing":  "pos:\t0\nflags:\t02200000\nino:\t1234\n",
+		"empty":    "",
+		"blank":    "mnt_id:\t\n",
+		"negative": "mnt_id:\t-1\n",
+		"text":     "mnt_id:\tabc\n",
+		"two":      "mnt_id:\t3 4\n",
+		"indented": " mnt_id:\t31\n",
+	} {
+		if id, err := fdinfoMntID(in); err == nil {
+			t.Errorf("fdinfoMntID(%s) = %q, nil; want an error", name, id)
 		}
 	}
 }
