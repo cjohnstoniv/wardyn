@@ -180,7 +180,8 @@ type endHolder struct {
 	// lineStart is where the diagnostic line held last starts in held: 0 until the closing line is held whole.
 	lineStart int
 	// failed is whether a write to w failed.
-	failed bool
+	failed  bool
+	overCap bool // the last byte held passed maxHeldDiagnostics
 }
 
 // Write holds back what could be the closing line and its diagnostics and passes the rest.
@@ -249,22 +250,39 @@ func (h *endHolder) fits() bool {
 	if at := k - h.lineStart; at < len(h.prefix) && c != h.prefix[at] {
 		return false
 	}
-	if k+1-h.lineStart > maxDiagnosticLine || k+1-len(h.end) > maxHeldDiagnostics {
+	if k+1-h.lineStart > maxDiagnosticLine {
 		return false
 	}
 	if c == '\n' {
 		h.lineStart = k + 1
+	}
+	if k+1-len(h.end) > maxHeldDiagnostics {
+		h.overCap = true
+		return false
 	}
 	return true
 }
 
 // reject writes what is held that cannot be the closing line and its diagnostics, and takes the rest of it as new input:
 // the line that did not fit, whose bytes could begin a closing line, or after a partial closing line its bytes after the
-// first. Another possible closing line that began in what is written would have ended at the line that did not fit too.
+// first. Another possible closing line that began in what is written would have ended at the line that did not fit too,
+// except past the cap, which counts from the first closing line held: then the copy goes on holding from the next closing
+// line already held, if there is one, whose diagnostics so far all fit.
 func (h *endHolder) reject() error {
 	from := h.lineStart
 	if from == 0 {
 		from = 1
+	}
+	if h.overCap {
+		h.overCap = false
+		if i := bytes.Index(h.held[1:from], h.end); i >= 0 {
+			keep := 1 + i
+			if err := h.out(h.held[:keep]); err != nil {
+				return err
+			}
+			h.held, h.lineStart = h.held[keep:], h.lineStart-keep
+			return nil
+		}
 	}
 	rest := append([]byte(nil), h.held[from:]...)
 	held := h.held[:from]
