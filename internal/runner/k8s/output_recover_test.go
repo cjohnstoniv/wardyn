@@ -180,3 +180,17 @@ func TestExecRecorded(t *testing.T) {
 		}
 	}
 }
+
+// The warning for a recorded exec with no recorder line blames the image only where the exec asked for the copy.
+func TestNoStdoutWarning_BlamesTheImageOnlyWhenAsked(t *testing.T) {
+	pod := func(env ...corev1.EnvVar) *corev1.Pod {
+		return &corev1.Pod{Spec: corev1.PodSpec{EphemeralContainers: []corev1.EphemeralContainer{
+			{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: execContainerName, Command: []string{"wardyn-rec"}, Env: env}},
+		}}}
+	}
+	asked := noStdoutWarning(pod(corev1.EnvVar{Name: types.RecorderStdoutEnv, Value: "1"}))
+	notAsked := noStdoutWarning(pod(corev1.EnvVar{Name: "OTHER", Value: "1"}))
+	if !strings.Contains(asked, "agent image") || strings.Contains(notAsked, "agent image") || !strings.Contains(notAsked, "older server") {
+		t.Fatalf("asked = %q, not asked = %q", asked, notAsked)
+	}
+}

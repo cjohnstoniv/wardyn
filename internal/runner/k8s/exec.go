@@ -191,7 +191,7 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 		defer rc.Close()
 		err = copyExecLog(w, rc, execRecorded(pod))
 		if errors.Is(err, errRecorderNoStdout) {
-			slog.Warn("wardynd: exec output tail: the agent image's wardyn-rec does not copy the recorded output to the container log, so this run keeps none; use an agent image from this release", slog.String("ref", ref))
+			slog.Warn(noStdoutWarning(pod), slog.String("ref", ref))
 		}
 		return err
 	}

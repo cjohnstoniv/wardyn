@@ -101,6 +101,31 @@ func execRecorded(pod *corev1.Pod) bool {
 	return false
 }
 
+// noStdoutWarning is the log line for a recorded exec whose log did not open with the recorder's line. It blames the
+// agent image only where the exec asked for the copy: an exec an older server started never did, and the log of one
+// that did can have lost its first line to rotation.
+func noStdoutWarning(pod *corev1.Pod) string {
+	if !execAskedForCopy(pod) {
+		return "wardynd: exec output tail: this recorded exec was started without asking wardyn-rec to copy its output to the container log (an older server started it), so this run keeps none"
+	}
+	return "wardynd: exec output tail: the recorded exec's log did not open with wardyn-rec's output line: the agent image's wardyn-rec may not copy the recorded output to the container log, or the log was rotated; this run keeps none, so use an agent image from this release"
+}
+
+// execAskedForCopy is whether pod's agent exec container carries types.RecorderStdoutEnv=1.
+func execAskedForCopy(pod *corev1.Pod) bool {
+	for _, ec := range pod.Spec.EphemeralContainers {
+		if ec.Name != execContainerName {
+			continue
+		}
+		for _, e := range ec.Env {
+			if e.Name == types.RecorderStdoutEnv && e.Value == "1" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // copyExecLog copies the agent exec container's log into w. A recorded exec's log opens with wardyn-rec's
 // types.RecorderStdoutLine, which is not output and is dropped; a recorded log that does not is copied whole and
 // answered errRecorderNoStdout.
