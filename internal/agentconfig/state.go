@@ -12,7 +12,7 @@ const StateFile = "agent-config.json"
 // The outcomes and refusal reasons State records. internal/api/run_agent_config_status.go decodes exactly these.
 const (
 	OutcomeLoaded  = "loaded"  // every entry is in place: installed, already there, or a same-named one wins
-	OutcomePartial = "partial" // some entry was validated and not installed
+	OutcomePartial = "partial" // some entry was not installed, or its name could not be read
 	OutcomeRefused = "refused" // nothing was taken; Reason says why
 	OutcomeNone    = "none"    // the drive has no agent config
 
@@ -25,17 +25,23 @@ const (
 	ReasonStage      = "stage"      // the stage in ~/.wardyn could not be made or written
 )
 
-// State is StateFile, version 1: one entry per drive, in the run's order.
+// StateVersion is the version of StateFile this writes and internal/api decodes.
+const StateVersion = 2
+
+// State is StateFile, version StateVersion: the run it was written for (WARDYN_RUN_ID; empty when the sandbox
+// has none) and one entry per drive, in the run's order.
 type State struct {
 	V      int     `json:"v"`
+	Run    string  `json:"run"`
 	Drives []Drive `json:"drives"`
 }
 
 // Drive is what one drive gave. Installed entries were renamed into place; Kept ones were already there at the
 // rename (another start at the same time, or a memory file an earlier start installed) and were not replaced;
 // Skipped ones lost to a same-named entry in the repository or already in place (the image's, an earlier
-// drive's or an earlier start's); Failed ones were validated and not installed (the destination was refused,
-// the deadline passed, or the rename failed).
+// drive's or an earlier start's); Failed ones were not installed (the entry's name could not be read, the
+// destination was refused, the deadline passed, or the rename failed). A drive whose every entry could not be
+// read is refused as unreadable, with those entries counted as Failed.
 type Drive struct {
 	Path      string `json:"path"`
 	Outcome   string `json:"outcome"`

@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -133,7 +134,7 @@ func TestLayerTakesTheAllowlist(t *testing.T) {
 	put(t, h+"/.claude/.credentials.json", "cred")
 	before := treeSum(t, d)
 
-	st, out := run(t, Options{Home: h, Drives: d})
+	st, out := run(t, Options{Home: h, Drives: d, Run: "run-1"})
 	got := onlyDrive(t, st)
 	if got.Outcome != OutcomeLoaded || got.Installed != 6 || got.Failed+got.Kept+got.Skipped != 0 {
 		t.Fatalf("drive = %+v, want loaded with 6 installed\n%s", got, out)
@@ -169,7 +170,8 @@ func TestLayerTakesTheAllowlist(t *testing.T) {
 	}
 	// The state file is the server's contract: exactly these keys.
 	var f struct {
-		V      int `json:"v"`
+		V      int    `json:"v"`
+		Run    string `json:"run"`
 		Drives []struct {
 			Path      string `json:"path"`
 			Outcome   string `json:"outcome"`
@@ -182,7 +184,7 @@ func TestLayerTakesTheAllowlist(t *testing.T) {
 	}
 	dec := json.NewDecoder(strings.NewReader(body(t, h+"/.wardyn/"+StateFile)))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil || f.V != 1 || len(f.Drives) != 1 || f.Drives[0].Installed != 6 || f.Drives[0].Path != d {
+	if err := dec.Decode(&f); err != nil || f.V != StateVersion || f.Run != "run-1" || len(f.Drives) != 1 || f.Drives[0].Installed != 6 || f.Drives[0].Path != d {
 		t.Errorf("state file = %+v, %v", f, err)
 	}
 }
@@ -225,8 +227,8 @@ func TestLayerPrecedence(t *testing.T) {
 	if len(st.Drives) != 2 {
 		t.Fatalf("drives = %+v", st.Drives)
 	}
-	if got := st.Drives[0]; got.Installed != 2 || got.Skipped != 14 || got.Outcome != OutcomeLoaded {
-		t.Errorf("first drive = %+v, want 2 installed (new, ok) and 14 skipped\n%s", got, out)
+	if got := st.Drives[0]; got.Installed != 2 || got.Skipped != 12 || got.Failed != 2 || got.Outcome != OutcomePartial {
+		t.Errorf("first drive = %+v, want partial: 2 installed (new, ok), 12 skipped and 2 unreadable\n%s", got, out)
 	}
 	if got := st.Drives[1]; got.Installed != 1 || got.Skipped != 1 {
 		t.Errorf("second drive = %+v, want two installed and ok skipped (in place from the first)\n%s", got, out)
@@ -578,27 +580,63 @@ func TestLayerSweepsOldStages(t *testing.T) {
 	h := newHome(t)
 	outside := t.TempDir()
 	put(t, outside+"/keep", "keep")
-	put(t, h+"/.wardyn/agent-config.old/0/x", "x")
-	put(t, h+"/.wardyn/agent-config.new/0/x", "x")
-	if err := os.Symlink(outside, h+"/.wardyn/agent-config.lnk"); err != nil {
+	w := h + "/.wardyn/"
+	oldStage, newStage, lnk := w+"agent-config.0123456789abcdef", w+"agent-config.fedcba9876543210", w+"agent-config.00000000000000aa"
+	put(t, oldStage+"/0/x", "x")
+	put(t, newStage+"/0/x", "x")
+	put(t, w+StateFile+".0123456789abcdef", "{}")
+	// Old entries the installer never makes: a similar name, a state file's name with other text, a file by a
+	// stage's name and a link by one. Each is left as it is.
+	put(t, w+"agent-config.old/0/x", "x")
+	put(t, w+StateFile+".keep", "{}")
+	put(t, w+"agent-config.00000000000000bb", "file")
+	if err := os.Symlink(outside, lnk); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-2 * staleStage)
-	_ = os.Chtimes(h+"/.wardyn/agent-config.old", old, old)
 	ts := []unix.Timespec{unix.NsecToTimespec(old.UnixNano()), unix.NsecToTimespec(old.UnixNano())}
-	if err := unix.UtimesNanoAt(unix.AT_FDCWD, h+"/.wardyn/agent-config.lnk", ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{oldStage, w + StateFile + ".0123456789abcdef", w + "agent-config.old", w + StateFile + ".keep", w + "agent-config.00000000000000bb", lnk} {
+		if err := unix.UtimesNanoAt(unix.AT_FDCWD, p, ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			t.Fatal(err)
+		}
 	}
 	d := filepath.Join(h, "drive")
 	put(t, d+"/.claude/CLAUDE.md", "m")
 	run(t, Options{Home: h, Drives: d})
-	gone(t, h+"/.wardyn/agent-config.old")
-	if body(t, h+"/.wardyn/agent-config.new/0/x") != "x" {
+	gone(t, oldStage)
+	gone(t, w+StateFile+".0123456789abcdef")
+	if body(t, newStage+"/0/x") != "x" {
 		t.Error("a stage another start may hold was removed")
 	}
-	gone(t, h+"/.wardyn/agent-config.lnk")
-	if body(t, outside+"/keep") != "keep" {
-		t.Error("the sweep followed a link")
+	for _, p := range []string{w + "agent-config.old/0/x", w + StateFile + ".keep", w + "agent-config.00000000000000bb"} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("the sweep removed %s, which the installer never makes", p)
+		}
+	}
+	if _, err := os.Lstat(lnk); err != nil || body(t, outside+"/keep") != "keep" {
+		t.Errorf("the sweep removed or followed a link by a stage's name: %v", err)
+	}
+}
+
+// An old stage holding more than the bound is left whole, and the drive is still taken.
+func TestLayerSweepLeavesAnOversizedStage(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	stage := h + "/.wardyn/agent-config.0123456789abcdef"
+	for i := range 6 {
+		put(t, fmt.Sprintf("%s/0/f%d", stage, i), "x")
+	}
+	old := time.Now().Add(-2 * staleStage)
+	_ = os.Chtimes(stage, old, old)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/CLAUDE.md", "m")
+	maxEntries = 4
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Outcome != OutcomeLoaded || got.Installed != 1 {
+		t.Errorf("drive = %+v, want CLAUDE.md installed\n%s", got, out)
+	}
+	if ents, _ := os.ReadDir(stage + "/0"); len(ents) != 6 {
+		t.Errorf("the oversized stage holds %d of its 6 files, want it left whole", len(ents))
 	}
 }
 
@@ -733,6 +771,23 @@ func TestLayerFolderOnAnotherFilesystem(t *testing.T) {
 	}
 }
 
+// A parent found on another filesystem is refused before anything is made in it: no folder of the destination
+// is left behind.
+func TestLayerFolderUnderAnotherFilesystemMakesNothing(t *testing.T) {
+	h := newHome(t)
+	hm, err := openHome(Options{Home: h, Out: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hm.close()
+	hm.dev++
+	if fd, err := hm.folder(".claude/skills"); err == nil || !strings.Contains(err.Error(), "not on the home's filesystem") {
+		_ = unix.Close(fd)
+		t.Errorf("parent on another filesystem: err = %v, want the filesystem refusal", err)
+	}
+	gone(t, h+"/.claude")
+}
+
 // nameProbes are front matters that hold a name in a way a strict YAML read can lose. readable is whether the
 // block parses and gives name; the rest cannot be read as YAML, so only a line scan finds the name.
 var nameProbes = []struct {
@@ -750,11 +805,28 @@ var nameProbes = []struct {
 	{"a date as the name", "---\nname: 2024-01-01\n---\n", "2024-01-01", true},
 	{"a number as the name", "---\nname: 42\n---\n", "42", true},
 	{"a list as the name", "---\nname: [deploy]\n---\n", "[deploy]", false},
+	{"a float in exponent form as the name", "---\nname: 1e3\n---\n", "1e3", true},
+	{"a hex number as the name", "---\nname: 0x10\n---\n", "0x10", true},
+	{"a bool as the name", "---\nname: True\n---\n", "True", true},
+	// Claude Code's fence takes any whitespace after the opening --- and closes at the first --- anywhere, so
+	// these blocks name deploy for it while a whole-line fence finds another block or none.
+	{"an indented close", "---\nname: deploy\ndescription: d\n ---\nbody\n", "deploy", false},
+	{"a close inside a line", "---\nname: deploy\ndescription: d ---\nbody\n", "deploy", false},
+	{"a close followed by text", "---\nname: deploy\ndescription: d\n---x\nbody\n", "deploy", false},
+	{"an open followed by NBSP", "---\u00a0\nname: deploy\ndescription: d\n---\nbody\n", "deploy", false},
+	{"an open followed by a form feed", "---\f\nname: deploy\ndescription: d\n---\nbody\n", "deploy", false},
+	{"an open followed by a vertical tab", "---\v\nname: deploy\ndescription: d\n---\nbody\n", "deploy", false},
+	{"an open followed by CR CR LF", "---\r\r\nname: deploy\r\ndescription: d\r\n---\r\nbody\n", "deploy", false},
+	{"an open followed by a BOM", "---\ufeff\nname: deploy\ndescription: d\n---\nbody\n", "deploy", false},
+	{"a close followed by NBSP", "---\nname: deploy\ndescription: d\n---\u00a0\nbody\n", "deploy", false},
+	{"a --- inside a quoted value", "---\ndescription: \"abc\nname: deploy\nfoo: --- more\"\n---\nbody\n", "deploy", false},
+	{"a second document", "---\ndescription: d\n...\nname: deploy\n---\nbody\n", "deploy", false},
 }
 
-// A staged entry whose block cannot be read for its name is skipped, not installed by its file or folder name;
-// one that reads is installed under its own name.
-func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
+// A staged entry whose block cannot be read for its name is not installed by its file or folder name, and is
+// counted as not installed: a drive of only that entry is refused as unreadable. One that reads is installed
+// under its own name.
+func TestLayerDriveRefusesAnUnreadableName(t *testing.T) {
 	shapes := map[string]string{"an agent": ".claude/agents/probe.md", "an agent in a folder": ".claude/agents/grp/probe.md", "a skill": ".claude/skills/probe/SKILL.md"}
 	for _, p := range nameProbes {
 		for shape, rel := range shapes {
@@ -764,11 +836,11 @@ func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
 				put(t, d+"/"+rel, p.body)
 				st, out := run(t, Options{Home: h, Drives: d})
 				got := onlyDrive(t, st)
-				want, said := Drive{Installed: 1}, false
+				want, said := Drive{Outcome: OutcomeLoaded, Installed: 1}, false
 				if !p.readable {
-					want, said = Drive{Skipped: 1}, true
+					want, said = Drive{Outcome: OutcomeRefused, Reason: ReasonUnreadable, Failed: 1}, true
 				}
-				if got.Outcome != OutcomeLoaded || got.Installed != want.Installed || got.Skipped != want.Skipped || got.Failed != 0 {
+				if got.Outcome != want.Outcome || got.Reason != want.Reason || got.Installed != want.Installed || got.Skipped != 0 || got.Failed != want.Failed {
 					t.Fatalf("drive = %+v, want %+v\n%s", got, want, out)
 				}
 				if strings.Contains(out, "its name cannot be read") != said {
@@ -782,8 +854,17 @@ func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
 		body string
 		want Drive
 	}{
-		"a block unclosed past the bound":  {long, Drive{Skipped: 1}},
-		"a file unclosed inside the bound": {"---\nname: deploy\n# never closed\n", Drive{Installed: 1}},
+		"a block unclosed past the bound":  {long, Drive{Failed: 1}},
+		"a file unclosed inside the bound": {"---\nname: deploy\n# never closed\n", Drive{Failed: 1}},
+		"a blank line after the open":      {"---\n\nname: deploy\n---\n", Drive{Failed: 1}},
+		"an open followed by text":         {"---x\nname: deploy\n---\n", Drive{Failed: 1}},
+		"an empty block":                   {"---\n---\n", Drive{Installed: 1}},
+		"a block of only a comment":        {"---\n# c\n---\n", Drive{Installed: 1}},
+		"a block that is a scalar":         {"---\ndeploy\n---\n", Drive{Failed: 1}},
+		"an alias as a key":                {"---\nx: &k name\n*k : deploy\n---\n", Drive{Failed: 1}},
+		"a merge key":                      {"---\nx: &a {name: deploy}\n<<: *a\n---\n", Drive{Failed: 1}},
+		"more keys than the bound":         {"---\n" + strings.Repeat("k: 1\n", maxKeys+1) + "---\n", Drive{Failed: 1}},
+		"keys at the bound":                {"---\n" + manyKeys(maxKeys) + "---\n", Drive{Installed: 1}},
 		"a rule that is not front matter":  {"text\n---\nname: [x\n---\n", Drive{Installed: 1}},
 		"front matter with no name":        {"---\ndescription: d\n---\n", Drive{Installed: 1}},
 		"an empty name":                    {"---\nname:\n---\n", Drive{Installed: 1}},
@@ -793,10 +874,49 @@ func TestLayerDriveSkipsAnUnreadableName(t *testing.T) {
 			d := filepath.Join(h, "drive")
 			put(t, d+"/.claude/agents/probe.md", c.body)
 			st, out := run(t, Options{Home: h, Drives: d})
-			if got := onlyDrive(t, st); got.Installed != c.want.Installed || got.Skipped != c.want.Skipped || got.Failed != 0 {
+			if got := onlyDrive(t, st); got.Installed != c.want.Installed || got.Skipped != 0 || got.Failed != c.want.Failed {
 				t.Errorf("drive = %+v, want %+v\n%s", got, c.want, out)
 			}
 		})
+	}
+}
+
+// A CLAUDE.md or AGENTS.md that is a folder is not taken, and a later drive's plain file is installed in its place.
+func TestLayerMemoryFileMustBeAFile(t *testing.T) {
+	for _, rel := range []string{".claude/CLAUDE.md", ".codex/AGENTS.md"} {
+		t.Run(rel, func(t *testing.T) {
+			h := newHome(t)
+			d, team := filepath.Join(h, "drive"), filepath.Join(h, "shared", "team")
+			put(t, d+"/"+rel+"/x", "folder")
+			put(t, team+"/"+rel, "file")
+			st, out := run(t, Options{Home: h, Drives: d + "," + team})
+			if len(st.Drives) != 2 {
+				t.Fatalf("drives = %+v", st.Drives)
+			}
+			if got := st.Drives[0]; got.Outcome != OutcomeRefused || got.Reason != ReasonUnreadable || got.Failed != 1 || got.Installed != 0 {
+				t.Errorf("first drive = %+v, want the folder refused as unreadable\n%s", got, out)
+			}
+			if got := st.Drives[1]; got.Outcome != OutcomeLoaded || got.Installed != 1 {
+				t.Errorf("second drive = %+v, want its file installed\n%s", got, out)
+			}
+			if b := body(t, h+"/"+rel); b != "file" || !strings.Contains(out, "it is a folder, not a plain file") {
+				t.Errorf("~/%s = %q, want the second drive's file, with the folder's reason said\n%s", rel, b, out)
+			}
+		})
+	}
+}
+
+// A drive whose entries are an unreadable one and one already in place is partial, not loaded: the unreadable
+// entry is counted as not installed, never as already there.
+func TestLayerUnreadableBesideExistingIsPartial(t *testing.T) {
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, h+"/.claude/agents/held.md", "---\nname: held\n---\n")
+	put(t, d+"/.claude/agents/held.md", "---\nname: held\n---\n")
+	put(t, d+"/.claude/agents/probe.md", "---\nname: [x\n---\n")
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Outcome != OutcomePartial || got.Reason != "" || got.Skipped != 1 || got.Failed != 1 || got.Installed+got.Kept != 0 {
+		t.Errorf("drive = %+v, want partial with one skipped and one not installed\n%s", got, out)
 	}
 }
 
@@ -833,7 +953,7 @@ func TestLayerInPlaceAndRepoNamesSurviveTheirSpelling(t *testing.T) {
 	}
 }
 
-// The names of nested agents in place count against the one bound of the folder's walk, not one bound per folder.
+// The names of nested agents in place count against the drive's one bound, not one bound per folder.
 func TestLayerNestedAgentsShareOneBound(t *testing.T) {
 	reset(t)
 	h := newHome(t)
@@ -852,6 +972,57 @@ func TestLayerNestedAgentsShareOneBound(t *testing.T) {
 	maxEntries = 100
 	if st, out = run(t, Options{Home: h, Drives: d}); onlyDrive(t, st).Installed != 1 {
 		t.Errorf("drive = %+v, want it installed within the bound\n%s", st.Drives, out)
+	}
+}
+
+// What the drive gives and what is in place share the drive's one bound: each fits it alone, not together.
+func TestLayerDriveAndInPlaceShareOneBound(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, h+"/.claude/agents/g1/a.md", "x")
+	put(t, h+"/.claude/agents/g1/b.md", "x")
+	put(t, d+"/.claude/agents/new.md", "---\nname: fresh\n---\n")
+	maxEntries = 3
+	st, out := run(t, Options{Home: h, Drives: d})
+	if got := onlyDrive(t, st); got.Failed != 1 || got.Installed != 0 || !strings.Contains(out, "what is in place cannot be read") {
+		t.Errorf("drive = %+v, want the bound reached over the drive and what is in place\n%s", got, out)
+	}
+}
+
+// An agent in place that cannot be read in full, a folder past the depth bound, a file that cannot be read or a
+// block that runs past the read bound with no name in it, keeps the drive's agents out: they are not installed on a partial list of the names they would compete with.
+func TestLayerIncompleteInPlaceAgentsInstallNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, h string){
+		"a folder past the depth bound": func(t *testing.T, h string) {
+			maxDepth = 2
+			put(t, h+"/.claude/agents/g/h/i/x.md", "---\nname: fresh\n---\n")
+		},
+		"a file that cannot be read": func(t *testing.T, h string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a mode-000 file")
+			}
+			put(t, h+"/.claude/agents/g/x.md", "---\nname: fresh\n---\n")
+			_ = os.Chmod(h+"/.claude/agents/g/x.md", 0)
+		},
+		"a block past the read bound with no name": func(t *testing.T, h string) {
+			put(t, h+"/.claude/agents/x.md", "---\ndescription: d\n"+strings.Repeat("# x\n", 300000))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			reset(t)
+			h := newHome(t)
+			d := filepath.Join(h, "drive")
+			setup(t, h)
+			put(t, d+"/.claude/agents/new.md", "---\nname: fresh\n---\n")
+			put(t, d+"/.claude/commands/c.md", "c")
+			st, out := run(t, Options{Home: h, Drives: d})
+			if got := onlyDrive(t, st); got.Outcome != OutcomePartial || got.Failed != 1 || got.Installed != 1 || !strings.Contains(out, "cannot be read in full") {
+				t.Errorf("drive = %+v, want the agent not installed and the command installed\n%s", got, out)
+			}
+			gone(t, h+"/.claude/agents/new.md")
+		})
 	}
 }
 
@@ -877,5 +1048,137 @@ func TestRunTurnsAPanicIntoARefusal(t *testing.T) {
 	gone(t, h+"/.claude")
 	if ents, _ := os.ReadDir(h + "/.wardyn"); len(ents) != 1 {
 		t.Errorf("~/.wardyn holds %v, want only the state file", ents)
+	}
+}
+
+// A panic after the first install records the drive as partial with what it installed, not as refused with none.
+func TestRunPanicAfterAnInstallIsPartial(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/a/SKILL.md", "a")
+	put(t, d+"/.claude/skills/b/SKILL.md", "b")
+	calls := 0
+	publish = func(string) error {
+		if calls++; calls == 2 {
+			panic("boom")
+		}
+		return nil
+	}
+	var out syncBuf
+	Run(Options{Home: h, Drives: d + "," + h + "/drives/other", Out: &out, Run: "run-1"})
+	var st State
+	if err := json.Unmarshal([]byte(body(t, h+"/.wardyn/"+StateFile)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Drives) != 2 || st.Run != "run-1" || st.V != StateVersion {
+		t.Fatalf("state = %+v, want both drives of run-1\n%s", st, out.String())
+	}
+	if got := st.Drives[0]; got.Path != d || got.Outcome != OutcomePartial || got.Installed != 1 {
+		t.Errorf("drive = %+v, want partial with 1 installed", got)
+	}
+	if got := st.Drives[1]; got.Outcome != OutcomeRefused || got.Reason != ReasonUnreadable || got.Installed != 0 {
+		t.Errorf("drive not reached = %+v, want refused", got)
+	}
+	if body(t, h+"/.claude/skills/a/SKILL.md") != "a" {
+		t.Error("the entry installed before the panic is gone")
+	}
+}
+
+// An earlier start's state file is removed, following no link, before anything is read, and the new one names
+// this run.
+func TestLayerRemovesAnEarlierStateFileFirst(t *testing.T) {
+	reset(t)
+	h := newHome(t)
+	d := filepath.Join(h, "drive")
+	put(t, d+"/.claude/skills/s/SKILL.md", "s")
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	put(t, outside, `{"v":2,"run":"run-0","drives":[]}`)
+	if err := os.MkdirAll(h+"/.wardyn", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, h+"/.wardyn/"+StateFile); err != nil {
+		t.Fatal(err)
+	}
+	present := true
+	looked = func(string) {
+		_, err := os.Lstat(h + "/.wardyn/" + StateFile)
+		present = present && err == nil
+	}
+	st, out := run(t, Options{Home: h, Drives: d, Run: "run-1"})
+	if present || onlyDrive(t, st).Installed != 1 {
+		t.Fatalf("state file present while the drive was read: %v; drive = %+v\n%s", present, st.Drives, out)
+	}
+	if body(t, outside) != `{"v":2,"run":"run-0","drives":[]}` {
+		t.Error("the link's target changed")
+	}
+	var saved State
+	if err := json.Unmarshal([]byte(body(t, h+"/.wardyn/"+StateFile)), &saved); err != nil || saved.Run != "run-1" {
+		t.Errorf("state file = %+v, %v, want run-1's", saved, err)
+	}
+}
+
+func manyKeys(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "k%d: 1\n", i)
+	}
+	return b.String()
+}
+
+// Reading a name costs memory in proportion to the bound, whatever the keys: a closed block of repeated or
+// distinct keys at the strict bound, which is decoded and has more keys than maxKeys, and the same at the
+// in-place bound, where a block past frontMatterMax is scanned, not decoded.
+func TestFrontNamesCostIsBounded(t *testing.T) {
+	fill := func(unit func(i int) string, size int) string {
+		var b strings.Builder
+		b.WriteString("---\n")
+		for i := 0; b.Len() < size-32; i++ {
+			b.WriteString(unit(i))
+		}
+		b.WriteString("---\n")
+		return b.String()
+	}
+	repeated := func(int) string { return "a: 1\n" }
+	names := func(int) string { return "name: x\n" }
+	distinct := func(i int) string { return fmt.Sprintf("k%d: 1\n", i) }
+	dir := t.TempDir()
+	at, err := unix.Open(dir, dirFlags, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(at)
+	for _, c := range []struct {
+		label  string
+		unit   func(int) string
+		size   int
+		strict bool
+		max    uint64
+	}{
+		{"repeated keys, strict", repeated, frontMatterMax, true, 16 << 20},
+		{"repeated name keys, strict", names, frontMatterMax, true, 16 << 20},
+		{"distinct keys, strict", distinct, frontMatterMax, true, 16 << 20},
+		{"repeated keys, in place", repeated, inPlaceFrontMax, false, 48 << 20},
+		{"repeated name keys, in place", names, inPlaceFrontMax, false, 48 << 20},
+		{"distinct keys, in place", distinct, inPlaceFrontMax, false, 48 << 20},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			put(t, dir+"/f.md", fill(c.unit, c.size))
+			var m0, m1 runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&m0)
+			start := time.Now()
+			got, unreadable := frontNames(at, "f.md", c.strict)
+			took := time.Since(start)
+			runtime.ReadMemStats(&m1)
+			alloc := m1.TotalAlloc - m0.TotalAlloc
+			t.Logf("names=%d unreadable=%v alloc=%dKiB took=%s", len(got), unreadable, alloc>>10, took)
+			if alloc > c.max {
+				t.Errorf("allocated %d bytes, want at most %d", alloc, c.max)
+			}
+			if c.strict != unreadable {
+				t.Errorf("unreadable = %v, want %v (more keys than the bound)", unreadable, c.strict)
+			}
+		})
 	}
 }
