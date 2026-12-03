@@ -10,7 +10,7 @@
 # the desktop's sign-in store (keychain and browser profiles) is a tmpfs that must stay in memory.
 # The in-guest kernel sensor is optional in the contract: an image without it records "absent".
 # Bump with deploy/compose/docker-compose.yaml's tetragon pin, and refresh third_party/tetragon/ from the same tag.
-FROM quay.io/cilium/tetragon:v1.7.1@sha256:afc9458ba4bc3f2795da3df6b03d88ce50e175ac3903027de8036e2046b84a02 AS tetragon
+FROM quay.io/cilium/tetragon:v1.8.0@sha256:5ed9088a1582131d71b06c98e0d549a37a71ae63ab13aabefc7a47553c822a9d AS tetragon
 FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d AS builder
 WORKDIR /build
 ENV GOTOOLCHAIN=local
@@ -22,7 +22,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /out/wardyn-guest-agent ./cmd/wardyn-guest-agent
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /out/wardyn-tetragon-ingest ./cmd/wardyn-tetragon-ingest
 
-FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # No console login (the serial console is the runner's log). The NIC is addressed as the network relay
 # expects (10-wardyn-link.network, wardyn-resolv.service).
 RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update; \
