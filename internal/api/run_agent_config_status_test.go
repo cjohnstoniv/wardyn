@@ -32,7 +32,8 @@ var _ store.RunAgentConfigStatusStore = (*agentConfigStatusStore)(nil)
 
 // agentConfigStatusStore is the agent-config-status surface over maps, with Postgres's write-once settle. The
 // embedded Store is nil on purpose: a pass that called any other store method would panic and fail its test.
-// longEnded marks a run that ended more than the settle bound ago; markFail fails the next marks.
+// longEnded marks a run that ended more than the settle bound ago; markFail and noteFail fail the next marks and
+// notes.
 type agentConfigStatusStore struct {
 	store.Store
 	mu        sync.Mutex
@@ -41,6 +42,17 @@ type agentConfigStatusStore struct {
 	longEnded map[uuid.UUID]bool
 	rows      map[uuid.UUID]*agentConfigRow
 	markFail  int
+	noteFail  int
+}
+
+// GetRun is the run as addRun stored it: the teardown read reads its machine kind.
+func (s *agentConfigStatusStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r, ok := s.runs[id]; ok {
+		return r, nil
+	}
+	return types.AgentRun{}, store.ErrNotFound
 }
 
 type agentConfigRow struct {
@@ -77,6 +89,10 @@ func (s *agentConfigStatusStore) ListAgentConfigStatusRuns(context.Context) ([]s
 func (s *agentConfigStatusStore) NoteAgentConfigRead(_ context.Context, id uuid.UUID, lastRead string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.noteFail > 0 {
+		s.noteFail--
+		return errors.New("store down")
+	}
 	if row, ok := s.rows[id]; ok && row.state == store.AgentConfigStateRequested &&
 		(lastRead != store.AgentConfigReadUnreachable || row.lastRead != store.AgentConfigReadMissing && row.lastRead != store.AgentConfigReadInvalid) {
 		row.lastRead = lastRead
@@ -198,7 +214,9 @@ func (f *agentConfigFixture) addRun(t *testing.T, ref string, age time.Duration,
 	t.Helper()
 	run := types.AgentRun{ID: agentConfigRunID(ref), State: types.RunRunning, SandboxRef: ref, CreatedAt: f.now.Add(-age), MachineKind: kind}
 	f.st.runs[run.ID] = run
-	f.srv.requestAgentConfigStatus(context.Background(), run, dirs)
+	if err := f.srv.requestAgentConfigStatus(context.Background(), run, dirs); err != nil {
+		t.Fatal(err)
+	}
 	return run
 }
 
@@ -702,6 +720,109 @@ func TestRunAgentConfigLoad_DriveMissingFromReport(t *testing.T) {
 	}
 }
 
+// An end read whose note cannot be stored is not finished: the run is not settled with an older reason, or none, and
+// the next pass reads it again and settles it with what that read found.
+func TestAgentConfigStatus_UnnotedEndReadIsNotSettled(t *testing.T) {
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane("", 1)(runner.ExecSpec{}) })
+	run := f.addRun(t, "ctr-n", time.Minute, "", "/home/agent/drive")
+	f.st.ended[run.ID] = true
+	f.st.noteFail = 1
+	f.sweep(t)
+	if n := len(f.loads(run.ID)); n != 0 || f.st.state(run.ID) != store.AgentConfigStateRequested {
+		t.Fatalf("rows %d, state %q; want none, still requested", n, f.st.state(run.ID))
+	}
+	f.sweep(t)
+	if _, d := f.onlyLoad(t, run.ID); d.State != store.AgentConfigStateNotReported || d.Reason != store.AgentConfigReadMissing {
+		t.Errorf("row %+v, want not_reported missing", d)
+	}
+}
+
+// The read before a sandbox's stop reports a short run's file; a stuck runner holds the stop no longer than the
+// bound, and the row is left for the sweep.
+func TestAgentConfigStatus_ReadBeforeTeardown(t *testing.T) {
+	file := agentConfigFileText("ctr-t", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 2))
+	f := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) { return textPane(file, 0)(runner.ExecSpec{}) })
+	run := f.addRun(t, "ctr-t", time.Minute, "", "/home/agent/drive")
+	f.srv.readAgentConfigBeforeTeardown(context.Background(), run.ID, "ctr-t")
+	if ev, d := f.onlyLoad(t, run.ID); ev.Outcome != "success" || d.State != store.AgentConfigStateReported || d.Drives[0].Installed != 2 {
+		t.Errorf("row %s %+v, want the run's report", ev.Outcome, d)
+	}
+	f.srv.readAgentConfigBeforeTeardown(context.Background(), run.ID, "ctr-t")
+	if len(f.rn.execs) != 1 {
+		t.Errorf("reads %d, want 1: a settled row is not read again", len(f.rn.execs))
+	}
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	stuck := newAgentConfigFixture(t, func(string) (*runner.ExecSession, error) {
+		return &runner.ExecSession{Stdout: pr, Close: func() error { return nil }}, nil
+	})
+	held := stuck.addRun(t, "ctr-s", time.Minute, "", "/home/agent/drive")
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	stuck.srv.readAgentConfigBeforeTeardown(ctx, held.ID, "ctr-s")
+	if took := time.Since(start); took > 2*time.Second || stuck.st.state(held.ID) != store.AgentConfigStateRequested {
+		t.Errorf("took %s, state %q; want back within the bound, still requested", took, stuck.st.state(held.ID))
+	}
+}
+
+// failingAgentConfigRequestStore is dispatchTestStore whose agent config request cannot be stored.
+type failingAgentConfigRequestStore struct{ *dispatchTestStore }
+
+func (failingAgentConfigRequestStore) RequestAgentConfigStatus(context.Context, uuid.UUID, []string) error {
+	return errors.New("store down")
+}
+func (failingAgentConfigRequestStore) ListAgentConfigStatusRuns(context.Context) ([]store.AgentConfigStatusRun, error) {
+	return nil, nil
+}
+func (failingAgentConfigRequestStore) NoteAgentConfigRead(context.Context, uuid.UUID, string) error {
+	return nil
+}
+func (failingAgentConfigRequestStore) GetAgentConfigStatus(context.Context, uuid.UUID) (store.AgentConfigStatus, error) {
+	return store.AgentConfigStatus{}, store.ErrNotFound
+}
+func (failingAgentConfigRequestStore) SettleAgentConfigStatus(context.Context, uuid.UUID, string, json.RawMessage) ([]string, time.Time, bool, error) {
+	return nil, time.Time{}, false, nil
+}
+func (failingAgentConfigRequestStore) SettleEndedAgentConfigStatus(context.Context, []uuid.UUID, time.Duration) ([]store.EndedAgentConfig, error) {
+	return nil, nil
+}
+func (failingAgentConfigRequestStore) ListEndedAgentConfigStatusRuns(context.Context, time.Time, uuid.UUID, int) ([]store.AgentConfigStatusRun, error) {
+	return nil, nil
+}
+func (failingAgentConfigRequestStore) MarkAgentConfigAudited(context.Context, uuid.UUID) error {
+	return nil
+}
+func (failingAgentConfigRequestStore) ListUnauditedAgentConfigStatus(context.Context, time.Duration, int) ([]store.UnauditedAgentConfig, error) {
+	return nil, nil
+}
+
+// A run that asked for agent config whose request row cannot be stored fails before its sandbox is created, as one
+// whose proxy config cannot be stored does; a run that asked for none writes nothing and goes on.
+func TestKeepAgentConfigRequest_FailsClosed(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.New()
+	st := failingAgentConfigRequestStore{&dispatchTestStore{run: types.AgentRun{ID: runID, CreatedBy: "t@example.com"}, state: types.RunStarting}}
+	audit := &syncAudit{}
+	cfg := baseTestConfig(h, st)
+	cfg.Approvals = newFakeApprovals()
+	cfg.Audit = audit
+	cfg.Broker = h.broker
+	srv := New(cfg)
+	ctx := context.Background()
+	if !srv.keepAgentConfigRequest(ctx, st.run, "", func() { t.Error("a run that asked for none stopped its lease") }) {
+		t.Fatal("a run that asked for none was refused")
+	}
+	stopped := false
+	if srv.keepAgentConfigRequest(ctx, st.run, "/home/agent/drive", func() { stopped = true }) {
+		t.Fatal("a run whose request could not be stored went on")
+	}
+	if st.State() != types.RunFailed || !stopped || !audit.has(runID, "run.create", "failure") {
+		t.Errorf("state %q, lease stopped %v, run.create failure %v; want FAILED, true, true", st.State(), stopped, audit.has(runID, "run.create", "failure"))
+	}
+}
+
 // A macOS VM run reads the guest's file, and its paths are the guest's: asked for, in the file and on the row.
 func TestAgentConfigStatus_MacOSReadsGuestPath(t *testing.T) {
 	file := agentConfigFileText("vm-1", agentConfigDriveText("/Users/agent/drive", agentconfig.OutcomeLoaded, "", 1))
@@ -811,7 +932,9 @@ func TestGetRunAgentConfigLoad(t *testing.T) {
 	plain := types.AgentRun{ID: uuid.New(), CreatedBy: "sub-pm", State: types.RunRunning}
 	st.putRun(asked)
 	st.putRun(plain)
-	srv.requestAgentConfigStatus(context.Background(), asked, "/home/agent/drive")
+	if err := srv.requestAgentConfigStatus(context.Background(), asked, "/home/agent/drive"); err != nil {
+		t.Fatal(err)
+	}
 	drives := mustJSON([]agentconfig.Drive{{Path: "/home/agent/drive", Outcome: agentconfig.OutcomePartial, Installed: 2, Failed: 1}})
 	if _, _, ok, _ := ac.SettleAgentConfigStatus(context.Background(), asked.ID, store.AgentConfigStateReported, drives); !ok {
 		t.Fatal("settle")
