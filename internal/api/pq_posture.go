@@ -39,10 +39,25 @@ func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request
 	for i, g := range groups {
 		names[i] = hoptls.GroupName(g)
 	}
-	requestGroup := ""
+	req := pqposture.Request{TLS: r.TLS != nil, Forwarded: hasForwardingHeaders(r)}
 	if r.TLS != nil && r.TLS.CurveID != 0 {
-		requestGroup = hoptls.GroupName(r.TLS.CurveID)
+		req.Group = hoptls.GroupName(r.TLS.CurveID)
 	}
-	links := pqposture.Links(names, egressRequire, s.cfg.SSHPostQuantum, fips140.Enforced(), fips140.Enabled(), r.TLS == nil)
-	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, r.TLS != nil, requestGroup))
+	links := pqposture.Links(pqposture.Deployment{
+		HybridGroups: names, EgressRequire: egressRequire, SSHMode: s.cfg.SSHPostQuantum,
+		SSHEnabled:   s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
+		FIPSEnforced: fips140.Enforced(), FIPSEnabled: fips140.Enabled(), Request: req,
+	})
+	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, req))
+}
+
+// hasForwardingHeaders is whether a proxy in front of wardynd marked the request, which makes the TLS this
+// process saw the proxy's hop and not the client's own connection.
+func hasForwardingHeaders(r *http.Request) bool {
+	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Real-Ip"} {
+		if r.Header.Get(h) != "" {
+			return true
+		}
+	}
+	return false
 }

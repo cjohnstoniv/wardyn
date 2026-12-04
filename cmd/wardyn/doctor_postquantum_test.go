@@ -19,13 +19,13 @@ import (
 // and cert-auth, a classical algorithm flagged as such, an unseen one said to be unseen, and the group this
 // replica saw added to the API link.
 func TestDoctorPostQuantumStagesPrintOneLinePerLink(t *testing.T) {
-	links := pqposture.Links([]string{"X25519MLKEM768"}, true, "", false, false, false)
+	links := pqposture.Links(pqposture.Deployment{HybridGroups: []string{"X25519MLKEM768"}, EgressRequire: true, SSHEnabled: true, Request: pqposture.Request{TLS: true}})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/post-quantum/posture" || r.Header.Get("Authorization") != "Bearer "+doctorToken {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(pqposture.NewPosture(links, true, "X25519MLKEM768"))
+		_ = json.NewEncoder(w).Encode(pqposture.NewPosture(links, pqposture.Request{TLS: true, Group: "X25519MLKEM768"}))
 	}))
 	defer srv.Close()
 	stages := postQuantumStages(t.Context(), sdk.New(srv.URL, doctorToken), true)
@@ -57,6 +57,16 @@ func TestDoctorPostQuantumStagesPrintOneLinePerLink(t *testing.T) {
 	}
 	if d := by["pq-public-api"]; !strings.Contains(d, "this replica saw X25519MLKEM768") {
 		t.Errorf("api line = %s, want the observed group", d)
+	}
+	off := pqposture.Links(pqposture.Deployment{HybridGroups: []string{"X25519MLKEM768"}})
+	offSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(pqposture.NewPosture(off, pqposture.Request{}))
+	}))
+	defer offSrv.Close()
+	for _, st := range postQuantumStages(t.Context(), sdk.New(offSrv.URL, doctorToken), true) {
+		if st.Name == "pq-ssh-gateway" && (!strings.HasSuffix(st.Detail, "(disabled)") || strings.Contains(st.Detail, "mlkem768")) {
+			t.Errorf("disabled gateway line = %s", st.Detail)
+		}
 	}
 	var out strings.Builder
 	if err := (doctor.Report{Stages: stages}).WriteText(&out); err != nil || strings.Count(out.String(), "\n") != len(links) {

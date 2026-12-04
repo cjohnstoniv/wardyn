@@ -310,7 +310,9 @@ fi
 
 **The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
 
-**Where each link stands.** `GET /post-quantum/posture` (administrator or `security_admin`) lists every link above, then the audit checkpoints and the Azure key wrap. Each entry gives its configured policy, how its group is observed, its certificate or signature algorithm and whether that algorithm is classical, and the response adds the group this replica saw on the request itself. It probes nothing. `wardyn doctor` prints it as a Post-quantum section, one line per link, and prints one skip line to anyone else.
+**Where each link stands.** `GET /post-quantum/posture` (administrator or `security_admin`) lists every link above, then the audit checkpoints and the Azure key wrap. Each entry gives its configured policy, how its group is observed, its certificate or signature algorithm and whether that algorithm is classical, and the response adds the group this replica saw on the request itself.
+
+Behind an ingress that forwards the request, that group belongs to the `ingress-backend-hop` row; the client's own connection to the ingress stays `unknown`. A gateway that is off reads `disabled`. It probes nothing. `wardyn doctor` prints it as a Post-quantum section, one line per link, and prints one skip line to anyone else.
 
 ## The AI gateway identity key
 
