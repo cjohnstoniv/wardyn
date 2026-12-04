@@ -2051,7 +2051,7 @@ So an entry a pattern matches is judged one of two ways:
 | `workspace_secret_names` | `[]string` | `[]` | Operator-declared secret **names**, resolved against the at-rest secret store; a reserved platform-internal name is refused at write time. See [`workspace_secret_names`](#workspace_secret_names). |
 | `workspace_secret_values` | `[]string` | `[]` | **Not settable on a policy write** — populated internally by dispatch from `workspace_secret_names` and, with `detect_secrets` on, the placed `env_secret` and `file_secret` values, only in memory, only for the proxy sidecar. |
 | `detect_secrets` | `bool` | `false` | Exact match against the resolved `workspace_secret_names` corpus and every `env_secret` and `file_secret` value placed in the run. See [Placed secrets](#placed-secrets). |
-| `detect_secret_patterns` | `bool` | `false` | Regex catalog of well-known secret *formats* (AWS/GitHub/Slack/Google keys, PEM, JWTs, Stripe). Higher precision than entropy; false-positives on example keys in code. |
+| `detect_secret_patterns` | `bool` | `false` | Regex catalog of well-known secret *formats*, Wardyn's and gitleaks v8's; the generic ones are report-only (`info`). Higher precision than entropy; false-positives on example keys. |
 | `detect_entropy` | `bool` | `false` | Shannon-entropy detector. High false-positive rate in code; emits medium severity so a strict `block_min_severity` can exclude it. |
 | `detect_pii` | `bool` | `false` | Regex/Luhn PII detector. Best-effort visibility signal, never a control. |
 | `detector_sidecar_url` | `string` | (unset) | Out-of-process detector URL the proxy POSTs each span to; its host must also be in this same policy's `allowed_domains` (or `allow_all_egress`). See [`detector_sidecar_url`](#detector_sidecar_url). |
@@ -2063,7 +2063,7 @@ So an entry a pattern matches is judged one of two ways:
 | `on_scanner_error` | `string` | `pass` | `pass` (fail-open, the request still flows) or `block` (fail-closed in block mode). |
 | `require_inspectable_llm` | `bool` | `false` | Refuse to schedule a run whose resolved LLM transport is opaque: Bedrock, SigV4 or bearer. A Claude subscription is inspectable, on a route-through host too. Requires `intercept_tls` — only TLS-MITM gives a runtime guarantee. Default only warns. |
 | `intercept_tls` | `bool` | `false` | Opt the run into TLS-MITM of opaque CONNECT tunnels to known LLM hosts, making the subscription-OAuth path inspectable. |
-| `block_min_severity` | `string` | `low` | Minimum finding severity that blocks in `block` mode: `low`, `medium`, `high`, `critical`. |
+| `block_min_severity` | `string` | `low` | Minimum finding severity that blocks in `block` mode: `info`, `low`, `medium`, `high`, `critical`. `info` also blocks report-only findings. |
 
 - `workspace_secret_values`: Never stored, never read back, never logged (a stray value is redacted to a count wherever the spec is otherwise echoed). Values shorter than the masking floor are ignored.
 - Rerouting keys: a model call whose body carries `fallbacks`, `models`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override` or `preset` is refused in `block` and logged in `alert` (`scan:reroute-keys`), before the scan and on the Responses routes. A body that cannot be read for them is refused in `block` and logged as `unparsable` in `alert`. A route set to `inspection: gateway` is not checked.

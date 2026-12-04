@@ -98,6 +98,31 @@ func TestExtraHeaders_Values(t *testing.T) {
 	}
 }
 
+// TestExtraHeaders_StoredValuesSurviveRuleUpgrade: header values as operators stored them before the
+// vendored secret rules existed are still accepted (a refusal at proxy start would stop the run), and a
+// provider-prefixed credential the original catalog did not know is now refused without being echoed.
+func TestExtraHeaders_StoredValuesSurviveRuleUpgrade(t *testing.T) {
+	for name, v := range map[string]string{
+		"portkey config":   "pc-team-1a2b3c",
+		"provider slug":    "@openai-prod",
+		"organization":     "org-aB3dE5gH7jK9mN1pQ2rS4tU6",
+		"project":          "proj_aB3dE5gH7jK9mN1pQ2rS4tU6",
+		"anthropic beta":   "prompt-caching-2024-07-31",
+		"api version":      "2023-06-01",
+		"console run link": "https://console.example.test/runs/0f6c2f5e-8d7a-4a3b-9c1e-2b7d4e6f8a90",
+		"deployment":       "gpt-4o-2024-08-06",
+	} {
+		if err := ExtraHeaderValueRefusal(v); err != nil {
+			t.Errorf("%s: stored value %q is refused after the upgrade: %v", name, v, err)
+		}
+	}
+	token := "glpat" + "-" + "aB3dE5gH7jK9mN1pQ2rS"
+	err := ExtraHeaderValueRefusal(token)
+	if err == nil || strings.Contains(err.Error(), "aB3dE5") {
+		t.Errorf("ExtraHeaderValueRefusal(gitlab token) = %v, want a refusal that does not carry the value", err)
+	}
+}
+
 func extraHeaderProxy(up *capturedUpstream, host string, gateway bool, inj *injector, extra map[string]map[string]string) *Proxy {
 	inj.setLLMHeaders(extra)
 	return portkeyProxy(up, host, gateway, inj)

@@ -124,7 +124,7 @@ export interface LLMInspectionSpec {
   on_scanner_error?: string;
   require_inspectable_llm?: boolean;
   intercept_tls?: boolean;
-  // "low" (default) | "medium" | "high" | "critical".
+  // "info" | "low" (default) | "medium" | "high" | "critical".
   block_min_severity?: string;
 }
 

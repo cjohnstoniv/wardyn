@@ -606,7 +606,8 @@ type LLMInspectionSpec struct {
 	// sandbox trusts only the CA's PUBLIC cert. Adds a CA trust dependency inside the sandbox. Off by default.
 	InterceptTLS bool `json:"intercept_tls,omitempty"`
 	// BlockMinSeverity is the minimum finding severity that triggers a block in
-	// "block" mode ("low"|"medium"|"high"|"critical"; "" => low).
+	// "block" mode ("info"|"low"|"medium"|"high"|"critical"; "" => low). "info" also blocks the
+	// report-only findings of the generic secret rules, which no lower setting reaches.
 	BlockMinSeverity string `json:"block_min_severity,omitempty"`
 }
 

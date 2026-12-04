@@ -11,6 +11,25 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **`detect_secret_patterns` also scans for the rules of gitleaks v8.** Wardyn's own secret-format catalog is
+  kept exactly as it was, and the 217 gitleaks v8.30.1 rules that apply to text (MIT; the rule file is vendored
+  unmodified under `internal/contentscan/gitleaks/`, and the gitleaks module is not a dependency) now run beside
+  it, each with an entropy floor and allowlists as gitleaks defines them. A finding names its rule
+  (`regex:<rule id>`), and a rule that matches a format the old catalog had keeps the old id (`aws-access-key-id`,
+  `github-pat`, `slack-token`, `slack-webhook`, `google-api-key`, `stripe-key`, `private-key-pem`, `jwt`).
+  Severity per rule: a provider's prefixed token is `high`, a private key `critical`, an old-catalog format its old
+  level, and every other rule (the keyword-then-value and generic ones, such as `generic-api-key`,
+  `curl-auth-header` and `curl-auth-user`) the new report-only level `info`. **A block-mode policy blocks on
+  exactly what it blocked before, plus the new prefixed provider tokens and keys.** Report-only findings are
+  audited but never block at `block_min_severity` of `low` or above, and the default is `low`. A policy that wants
+  them to block sets `block_min_severity: info`. Findings stay content-free: rule id and span, never the value.
+- Template fields, extra gateway headers and image records refuse the same formats as before plus one pinned list
+  of providers' prefixed tokens (GitLab, Anthropic, OpenAI, npm, PyPI, SendGrid and others). A value stored before
+  this release that the old catalog accepted and a prefixed token matches is now refused when it is next saved, and an extra gateway header at proxy start;
+  the keyword-then-value and generic rules never refuse a stored field.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade
