@@ -23,7 +23,7 @@ func TestMigration0465_UpgradeKeepsCheckpoint2Rows(t *testing.T) {
 	pgExec(t, pool, checkpointInsertSQL, 11, 20)
 	rowsBefore := pgScalar[string](t, pool, `SELECT string_agg(seq_lo || ':' || kid || ':' || statement || ':' || encode(signature, 'hex'), ',' ORDER BY seq_lo) FROM audit_checkpoints`)
 	aclBefore := pgScalar[string](t, pool, `SELECT COALESCE(relacl::text, '') FROM pg_class WHERE oid = 'audit_checkpoints'::regclass`)
-	trigSQL := `SELECT string_agg(tgname || ':' || tgenabled || ':' || pg_get_triggerdef(oid), ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'audit_checkpoints'::regclass AND NOT tgisinternal`
+	trigSQL := `SELECT string_agg(tgname || ':' || tgenabled::text || ':' || pg_get_triggerdef(oid), ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'audit_checkpoints'::regclass AND NOT tgisinternal`
 	trigBefore := pgScalar[string](t, pool, trigSQL)
 
 	migrateBefore(t, pool, "0466")
