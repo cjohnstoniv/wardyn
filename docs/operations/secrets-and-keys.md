@@ -308,7 +308,7 @@ fi
 - The cluster API door (a `kubectl` row) is covered: its own transport, with the cluster's CA, is refused or recorded the same way.
 - A runner older than this release, or one whose proxy image it cannot prove, is refused such a run.
 - The server's own proxy image must be a release tag of this release or later, or a proxy digest its release build was stamped with (`post_quantum_proxy_unproven`). A mirror's copy is proven only by such a digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
-- A revive, a move or an MCP restart raises a run stored under `report` to `require` when the organisation requires it now; it never lowers one.
+- A revive, a move or an MCP restart raises a run stored under `report` to `require` when the organisation requires it now; it never lowers one. A live egress edit that remakes the run's proxy is a revive, refused the same way.
 - An MCP server's own sandbox has its own proxy, and the setting binds it too; a proxy older than this release refuses that config, so the sandbox does not start.
 
 **The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.

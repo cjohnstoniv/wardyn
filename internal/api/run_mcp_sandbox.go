@@ -627,13 +627,17 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	if srv.def.MCP == nil || srv.def.MCP.Launch == nil {
 		return mcpBuilt{}, errors.New("the server has no command")
 	}
-	// Unread, egress.tls.post_quantum is unknown, so nothing is built; read before the mint, so a failed read
-	// mints no token, and a store error, so the watcher tries the restart again.
-	site, err := s.siteConfigForDispatch(ctx)
-	if err != nil {
-		return mcpBuilt{}, fmt.Errorf("%w: %w: %w", errMCPSandboxStore, errEgressPostureUnread, err)
+	// At dispatch the setting is the run's own, as its proxy was rendered (mcpPQOf.dispatch), with no second read
+	// of the site. A restart's or a revive's is raised to the site's floor, never lowered: unread, the setting is
+	// unknown, so nothing is built; read before the mint, so a failed read mints no token, and a store error.
+	pq := pol.pq.stored
+	if !pol.pq.dispatch {
+		site, err := s.siteConfigForDispatch(ctx)
+		if err != nil {
+			return mcpBuilt{}, fmt.Errorf("%w: %w: %w", errMCPSandboxStore, errEgressPostureUnread, err)
+		}
+		pq = pqColdFloor(pol.pq.stored, site)
 	}
-	pq := pqColdFloor(pol.pq.stored, site) // a restart's or a revive's raised to the site's floor, never lowered
 	if pq != "" && !s.pqProxyProven(run) {
 		return mcpBuilt{}, errPQProxyUnproven // before the mint: nothing is made
 	}
@@ -809,6 +813,7 @@ func (s *Server) createRunMCPSandboxes(ctx, createCtx context.Context, run types
 		if err != nil {
 			return fail(reasonMCPOwnSandboxUnsupported, "the policy of the MCP server "+srv.key+" could not be derived") // PROPOSED
 		}
+		pol.pq = mcpPQOf{stored: spec.ProxyConfig.TLSPostQuantum, dispatch: true} // the run's own, as rendered
 		relayTok, relaySHA := mcpRelayToken()
 		built, err := s.buildMCPSandbox(ctx, run, spec.Image, srv, pol, d.own[i], relaySHA)
 		if errors.Is(err, errPQProxyUnproven) {

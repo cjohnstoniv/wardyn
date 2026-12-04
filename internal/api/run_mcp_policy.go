@@ -69,6 +69,9 @@ type mcpPolicy struct {
 type mcpPQOf struct {
 	stored, made string
 	madeKnown    bool
+	// dispatch says stored is the run's own setting as dispatch rendered its proxy: the floor itself, so the build
+	// reads the site no second time (buildMCPSandbox).
+	dispatch bool
 }
 
 // short reports whether floor asks more of the server's running sandbox than it was made with (or than anyone can

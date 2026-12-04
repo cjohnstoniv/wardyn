@@ -27,10 +27,12 @@ type mcpRowsMem struct {
 	rows    []store.RunMCPSandbox
 	clock   time.Time
 	listErr error
-	// listFails, when set, fails the list call it answers true for (counted from 1 in listCalls).
-	listFails func(call int) bool
-	listCalls int
-	stopErr   error
+	// listFails, when set, fails the list call it answers true for (counted from 1 in listCalls). listHonoursCtx
+	// fails a list on a done context first, uncounted, as Postgres answers one.
+	listFails      func(call int) bool
+	listCalls      int
+	listHonoursCtx bool
+	stopErr        error
 	// reopenErr and keepErr fail a revive's reopen and keep writes, and restartErr a restart's write, as a
 	// store that cannot write answers.
 	reopenErr, keepErr, restartErr error
@@ -96,11 +98,14 @@ func (m *mcpRowsMem) InsertRunMCPSandbox(_ context.Context, row store.RunMCPSand
 	return nil
 }
 
-func (m *mcpRowsMem) ListRunMCPSandboxes(_ context.Context, runID uuid.UUID) ([]store.RunMCPSandbox, error) {
+func (m *mcpRowsMem) ListRunMCPSandboxes(ctx context.Context, runID uuid.UUID) ([]store.RunMCPSandbox, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.listErr != nil {
 		return nil, m.listErr
+	}
+	if m.listHonoursCtx && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if m.listCalls++; m.listFails != nil && m.listFails(m.listCalls) {
 		return nil, errors.New("database unavailable")

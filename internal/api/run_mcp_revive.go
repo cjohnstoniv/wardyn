@@ -163,10 +163,10 @@ func (s *Server) mcpReviveRecreates(ctx context.Context, run types.AgentRun, row
 // false keep ends that row (superseded); a cut on this replica at a generation not older than gen ends every
 // row (lost) and stops the phase, as does the phase's bound or a lost lock. An edit's phase that stops early
 // fails closed (failMCPEditRest), as does any phase under a sealed require. pq is the post-quantum floor the
-// revive sealed: every up row made under less is made again under it, whatever the site reads now. A row whose
-// component is gone from the run's snapshot is ended (superseded), as a restart ends it. The run and the revive's answer are never changed by it. A server the
-// dispatch re-check now refuses is not re-created: an edit that narrowed it ends it, as no wider sandbox may
-// keep running.
+// revive sealed: every up row made under less is made again under it, or, when the site cannot be read now, ended
+// or killed and failed. A row whose component is gone from the run's snapshot is ended (superseded), as a
+// restart ends it. The run and the revive's answer are never changed by it. A server the dispatch re-check now
+// refuses is not re-created: an edit that narrowed it ends it, as no wider sandbox may keep running.
 func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, gen int, rebooted, edit bool, pq string, fence mcpFence) {
 	st, _, ok := s.mcpSandboxSeams()
 	if !ok {

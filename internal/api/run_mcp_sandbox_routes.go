@@ -121,6 +121,9 @@ func (s *Server) handleRestartRunMCPServer(w http.ResponseWriter, r *http.Reques
 	case errors.Is(err, errPQProxyUnproven):
 		writeErrorReason(w, http.StatusConflict, reasonPostQuantumProxyUnproven, postQuantumProxyUnprovenSentence)
 		return
+	case errors.Is(err, errMCPConfigUnreadable):
+		writeErrorReason(w, http.StatusConflict, reasonMCPSandboxConfigUnreadable, mcpSandboxSentence(mcpSandboxConfigUnreadableSentence, key, ""))
+		return
 	case errors.Is(err, errEgressPostureUnread):
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonRosterUnreadable, egressPostureUnknownSentence)
 		return

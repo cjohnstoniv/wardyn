@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -99,9 +100,12 @@ func TestMCPRemakeRefusesAnUnreadableSeal(t *testing.T) {
 	f = newMCPRequireFixture(t)
 	f.st.site = types.SiteConfig{}
 	f.setSeal(flipLastByte)
+	kills := f.sbx.count("kill")
 	w := f.mcpRouteCall(t, f.srv.handleRestartRunMCPServer, http.MethodPost, "files", "restart")
-	if w.Code == http.StatusOK || f.sbx.count("create") != 1 {
-		t.Fatalf("restart route = %d, creates %d; want refused and nothing made", w.Code, f.sbx.count("create"))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonMCPSandboxConfigUnreadable) ||
+		f.sbx.count("create") != 1 || f.sbx.count("kill") != kills {
+		t.Fatalf("restart route = %d %s, creates %d, kills %d; want 409 %s and nothing killed or made", w.Code, w.Body.String(),
+			f.sbx.count("create"), f.sbx.count("kill")-kills, reasonMCPSandboxConfigUnreadable)
 	}
 
 	f = newMCPRequireFixture(t)
@@ -141,6 +145,13 @@ func TestMCPReviveHoldsTheSealedPostQuantumFloor(t *testing.T) {
 		lose(db.ErrLockLost)
 		return lock
 	}
+	// pgLists makes the fake's row reads fail on a done context, as Postgres does, so a phase that starts stopped
+	// takes the path a real store takes it down (mcpPhaseRowsUnread).
+	pgLists := func(f *mcpDispatchFixture) {
+		f.st.mcpRowsMem.mu.Lock()
+		f.st.mcpRowsMem.listHonoursCtx = true
+		f.st.mcpRowsMem.mu.Unlock()
+	}
 	report := func(t *testing.T) *mcpDispatchFixture {
 		f := newMCPReviveFixture(t, false)
 		if f.sealedPQ(t) != "" {
@@ -167,6 +178,7 @@ func TestMCPReviveHoldsTheSealedPostQuantumFloor(t *testing.T) {
 	})
 	t.Run("report row, interrupted: not kept", func(t *testing.T) {
 		f := report(t)
+		pgLists(f)
 		f.revivePhase(t, context.Background(), lostLock(), false, false)
 		f.assertNoneUp(t)
 		if f.sbx.count("create") != 1 {
@@ -182,6 +194,7 @@ func TestMCPReviveHoldsTheSealedPostQuantumFloor(t *testing.T) {
 			lock := context.Background()
 			if interrupted {
 				lock = lostLock()
+				pgLists(f)
 			}
 			f.revivePhase(t, context.Background(), lock, false, false)
 			if r := f.st.mcpRowsMem.get(0); !mcpRowUp(r) || r.State == store.MCPSandboxFailed || f.sbx.count("create") != 1 ||
@@ -248,6 +261,27 @@ func TestMCPReviveFencesFromTheRowsReadBeforeSuccess(t *testing.T) {
 	}
 	if f.sbx.count("kill")-kills != 1 || f.sbx.left() != 1 || f.sbx.count("create") != 2 {
 		t.Errorf("kills %d, left %d, creates %d; want the report sandbox alone killed", f.sbx.count("kill")-kills, f.sbx.left(), f.sbx.count("create"))
+	}
+
+	// A phase that starts stopped, whose read once more off its bound fails too, fences the same way.
+	h := newMCPReviveFixture(t, true)
+	h.resealPQ(t, 1, proxy.PostQuantumRequire)
+	if h.fence, rerr = h.srv.reviveMCPSandboxRefusal(context.Background(), h.current(), false, false, types.ActorHuman, "admin"); rerr != nil {
+		t.Fatalf("pre-success read: %+v", rerr)
+	}
+	h.st.mcpRowsMem.mu.Lock()
+	m := h.st.mcpRowsMem.listCalls
+	h.st.mcpRowsMem.listHonoursCtx = true // the phase's first read fails on its done context, uncounted
+	h.st.mcpRowsMem.listFails = func(call int) bool { return call == m+1 }
+	h.st.mcpRowsMem.mu.Unlock()
+	h.pqFloor = proxy.PostQuantumRequire
+	lock, lose := context.WithCancelCause(context.Background())
+	lose(db.ErrLockLost)
+	h.revivePhase(t, context.Background(), lock, false, false)
+	if r0, r1 := h.st.mcpRowsMem.get(0), h.st.mcpRowsMem.get(1); r0.State != store.MCPSandboxFailed || !mcpRowUp(r1) ||
+		r1.State == store.MCPSandboxFailed || h.sbx.left() != 1 {
+		t.Errorf("stopped phase, both reads failed: report row %s, require row %s, left %d; want the report one fenced",
+			r0.State, r1.State, h.sbx.left())
 	}
 
 	g := newMCPReviveFixture(t, false)
