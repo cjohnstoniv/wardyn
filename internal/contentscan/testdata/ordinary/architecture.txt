@@ -77,7 +77,7 @@ The layers of the code, and the interface each extension implements, are mapped 
 ### `wardyn-proxy`: role
 
 - Per-workspace L2 egress sidecar: default-deny domain allowlist, method rules, first-use approval, decision logs, proxy-side credential injection.
-- Opt-in per-run TLS interception (`intercept_tls`) of operator-listed MITM-eligible hosts (LLM endpoints, artifact registries) with outbound content inspection (`internal/contentscan`; per-proxy kill-switch `WARDYN_LLM_SCAN`) — claims-contract in [THREAT-MODEL §5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract).
+- Opt-in per-run TLS interception (`intercept_tls`) of operator-listed MITM-eligible hosts (LLM endpoints, artifact registries) with outbound content inspection (`internal/contentscan`; per-proxy kill-switch `WARDYN_LLM_SCAN`) — claims-contract in [THREAT-MODEL section 5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract).
 - Same binary on both targets.
 
 ### `wardyn-toolgate`: role
@@ -280,7 +280,7 @@ The layers of the code, and the interface each extension implements, are mapped 
        only Azure DevOps `minted_pat`, and otherwise stops further mints.
    - These residuals break
      that rule deliberately — each bounded and disclosed rather than hidden.
-   - The authoritative, complete list is [`threatmodel/THREAT-MODEL.md` §5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract). It is deliberately **not** copied here: a shorter copy printed beside the word "complete" is a drift surface.
+   - The authoritative, complete list is [`threatmodel/THREAT-MODEL.md` section 5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract). It is deliberately **not** copied here: a shorter copy printed beside the word "complete" is a drift surface.
    - How each kind of credential reaches a run, and what the sandbox can read afterwards, is in [`docs/CREDENTIALS.md`](docs/CREDENTIALS.md).
    - The
      shapes it covers are grant-delivered credentials with no injection seam, the
@@ -426,7 +426,7 @@ clone is decided by grant kind and host, and none can cover another's set:
 | Grant / transport | Mechanism | Where the credential lives |
 |---|---|---|
 | `github_token`, granted repo, HTTPS | **proxy git broker** — `git`'s `url.<broker>.insteadOf` rewrites the remote to `http://wardyn-proxy:3128/wardyn/gh/<org>/<repo>` ([`internal/egress/proxy/git_broker.go`](internal/egress/proxy/git_broker.go)) | proxy memory only; an un-brokered GitHub URL has no route **by name**, and `WARDYN_GIT_BROKER_ENFORCE_BRANCH_NS=false` opts a proxy out of the push-branch confinement; see [below](#github_token-credential). |
-| `git_pat` (GitLab, or a GitHub PAT on a forge the run is NOT brokered for), HTTPS | **proxy PAT broker** (`WARDYN_GIT_PAT_BROKER=on`, the default since 0.7) — the proxy terminates the request, mints server-side and sets Basic auth on the OUTBOUND leg; see [below](#git_pat-mechanism). | proxy memory only on the default; helper stdout → `git` under `off`, where the PAT is resident for the run ([§5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract)); not least-privilege either way; **not available for the SAME forge as a `github_token` grant**; see [below](#git_pat-credential). |
+| `git_pat` (GitLab, or a GitHub PAT on a forge the run is NOT brokered for), HTTPS | **proxy PAT broker** (`WARDYN_GIT_PAT_BROKER=on`, the default since 0.7) — the proxy terminates the request, mints server-side and sets Basic auth on the OUTBOUND leg; see [below](#git_pat-mechanism). | proxy memory only on the default; helper stdout → `git` under `off`, where the PAT is resident for the run ([section 5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract)); not least-privilege either way; **not available for the SAME forge as a `github_token` grant**; see [below](#git_pat-credential). |
 | `ssh_key`, any host | **proxy SSH agent** — `wardyn-git-helper ssh-exec` bridges each `ssh` to it ([`internal/egress/proxy/ssh_agent.go`](internal/egress/proxy/ssh_agent.go)) | proxy memory only; **not available at all for the SAME forge as a `github_token` grant**; see [below](#ssh_key-credential). |
 
 - **Azure DevOps is not a fourth grant kind.** It has no `git_pat` or `ssh_key` path: a shared token or key is refused on an Azure DevOps row.
@@ -467,7 +467,7 @@ clone is decided by grant kind and host, and none can cover another's set:
 
 ### `git_pat`: credential
 
-- proxy memory only on the default; helper stdout → `git` under `off`, where the PAT is resident for the run ([§5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract)).
+- proxy memory only on the default; helper stdout → `git` under `off`, where the PAT is resident for the run ([section 5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract)).
 - Non-resident is not least-privilege either way — a PAT carries whatever scope the operator issued it with, so the broker's allowlist is per-HOST.
 - **Not available for the SAME forge as a `github_token` grant** — refused at policy write (`validateGrantLaneExclusivity`), withheld from the sandbox at dispatch for anything already stored (`dropBrokeredGrants`), and refused at mint
 
@@ -506,7 +506,7 @@ clone is decided by grant kind and host, and none can cover another's set:
 - first-use approval ([`internal/types/policy.go`](internal/types/policy.go): `always_deny` / `deny_with_review` / `wait_for_review`, which holds the *same* in-flight connection open for a live operator decision and resumes it on approve) —
 - each decision itself carries a scope, `once` / `run` / `until` / `always` ([docs/POLICIES.md](docs/POLICIES.md)), bounding how far it reaches from one connection up to a permanent workspace-wide allow/deny;
 - proxy-side credential injection
-- The order of these checks, and each refusal's `rule_source`: [threat model §4.2](threatmodel/THREAT-MODEL.md#42-the-unconditional-ip-guard-and-its-two-admin-authored-exceptions).
+- The order of these checks, and each refusal's `rule_source`: [threat model section 4.2](threatmodel/THREAT-MODEL.md#42-the-unconditional-ip-guard-and-its-two-admin-authored-exceptions).
 
 ## Deployment surface (anti-sprawl constraint)
 

@@ -936,7 +936,7 @@ uiSandbox:
   # certificate, and MUST contain {run} (boot refuses it otherwise). Set, each
   # run's apps get their own browser origin; unset, every run shares one
   # origin separated only by a path-scoped cookie — a published residual
-  # (threatmodel/THREAT-MODEL.md §5 #18), not a detail.
+  # (threatmodel/THREAT-MODEL.md section 5 #18), not a detail.
   originTemplate: ""
   # With SSO configured (env.WARDYN_OIDC_ISSUER) and no originTemplate the chart
   # refuses to render and wardynd refuses to boot, because every run's apps would

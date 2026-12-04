@@ -322,7 +322,7 @@ func (s *Server) holdEgressBaseline(w http.ResponseWriter, r *http.Request, afte
 		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg)
 		return
 	}
-	// The reviewer sees the setting the approval will store; an explicit lowering stays explicit in the payload,
+	// The approver sees the setting the approval will store; an explicit lowering stays explicit in the payload,
 	// since an omitted one keeps what is stored when it is applied.
 	after = keepStoredPostQuantum(after, before)
 	if after.TLSPostQuantum == "" && before.TLSPostQuantum != "" {

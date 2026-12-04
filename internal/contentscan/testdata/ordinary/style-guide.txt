@@ -14,7 +14,7 @@ Rules for the docs the gates list; [Enforcement](#4-enforcement) says which. `ma
 | Facts about one thing | Bullets, one fact each | Paragraph |
 | Warning, caveat, residual | GitHub alert: `> [!WARNING]`, `> [!NOTE]`, `> [!IMPORTANT]` | Bold sentence in prose |
 | Depth few readers need | `<details>` with the conclusion in the summary | Inline |
-| Mechanism with 3+ moving parts | Visual (§3) plus a table | 300-word paragraph |
+| Mechanism with 3+ moving parts | Visual (section 3) plus a table | 300-word paragraph |
 | Why a design is the way it is | Terse bullets in place; `<details>` over 80 words | Essay, or moved elsewhere |
 
 ### 1.2 Sizes
@@ -94,7 +94,7 @@ Only the first two rules below remove content. Nothing else is removed or reloca
 - The link gate checks only a tracked path that has a directory part and ends in `.go` `.md` `.sh` `.ts` `.tsx` `.yaml` `.yml` `.json` `.sql` `.toml` `.py` `.mjs` `.css` `.html` `.example`, or is named `Makefile`, `Dockerfile`, `LICENSE` or `NOTICE`.
 - Link other tracked files too; the gate skips them, fenced code and headings.
 - Code is cited by symbol, never by line. Shape: `` [`internal/api/runs.go#Server.createRun`](../internal/api/runs.go) ``; methods are `Type.Method`.
-- Doc sections are cited by heading anchor: `[Second user, same host](OPERATIONS.md#second-user-same-host)`, never "see §X".
+- Doc sections are cited by heading anchor: `[Second user, same host](OPERATIONS.md#second-user-same-host)`, never "see section X".
 - Anchors follow GitHub's slugger: lowercase; drop every character that is not a letter, digit, space, hyphen or underscore; spaces become hyphens. Nothing is collapsed or trimmed, so " — " becomes `--`. A repeated heading gets `-1`, `-2`.
 - Headings carry no emphasis markers and no links: `_x_` or `**x**` changes the slug.
 - No `github.com/…/blob/…` URLs for in-repo targets, except text printed at runtime, which pins `main` or a tag.

@@ -101,7 +101,7 @@
 ### Ingress / egress controls
 
 - **Split, and the halves differ.**
-- The *decision* is a seam — `egress.Evaluator`, with a conformance suite — with two implementations and an env selector, no registry (see §1 and [the embedded OPA engine](#egress-policy-the-embedded-opa-engine)).
+- The *decision* is a seam — `egress.Evaluator`, with a conformance suite — with two implementations and an env selector, no registry (see [the standard](#1-the-standard) and [the embedded OPA engine](#egress-policy-the-embedded-opa-engine)).
 - The *enforcement point*, the `wardyn-proxy` sidecar, is **not** swappable:
   - a replacement would have to reimplement credential minting, the approval channel, recording upload, the git broker, the LLM routes, decision-log streaming, run-token handling and the MITM CA.
 - There is no published contract for that, and there should not be one yet.
