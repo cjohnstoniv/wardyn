@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/cjohnstoniv/wardyn/internal/auditsign"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/pqposture"
@@ -46,7 +47,7 @@ func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request
 	links := pqposture.Links(pqposture.Deployment{
 		HybridGroups: names, EgressRequire: egressRequire, SSHMode: s.cfg.SSHPostQuantum,
 		SSHEnabled:   s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
-		FIPSEnforced: fips140.Enforced(), FIPSEnabled: fips140.Enabled(), Request: req,
+		FIPSEnforced: fips140.Enforced(), AuditHybridCapable: auditsign.HybridCapable(), Request: req,
 	})
 	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, req))
 }

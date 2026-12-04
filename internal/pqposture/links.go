@@ -34,15 +34,17 @@ const (
 // Deployment is what Links reads: the process's settings and the one request that asked. HybridGroups is
 // hoptls.HybridGroups as names (this package does not import crypto/tls); EgressRequire is
 // egress.tls.post_quantum: require; SSHMode is WARDYN_SSH_POST_QUANTUM and SSHEnabled whether the gateway
-// listens; FIPSEnforced is crypto/fips140.Enforced() and FIPSEnabled crypto/fips140.Enabled().
+// listens; FIPSEnforced is crypto/fips140.Enforced(); AuditHybridCapable is auditsign.HybridCapable(): this
+// process's build can sign an ML-DSA checkpoint and FIPS mode is off (a capability, not the checkpoint type
+// now being written, which depends on the hybrid key loading and on every live replica being able too).
 type Deployment struct {
-	HybridGroups  []string
-	EgressRequire bool
-	SSHMode       string
-	SSHEnabled    bool
-	FIPSEnforced  bool
-	FIPSEnabled   bool
-	Request       Request
+	HybridGroups       []string
+	EgressRequire      bool
+	SSHMode            string
+	SSHEnabled         bool
+	FIPSEnforced       bool
+	AuditHybridCapable bool
+	Request            Request
 }
 
 // Request is the connection that carried the posture request: the one connection this replica sees the
@@ -76,7 +78,7 @@ func Links(d Deployment) []Link {
 		link("public-api", "Public API (client to ingress or wardynd)", "ends at an ingress or at wardynd's own listener, and wardynd cannot tell which: not Wardyn's to configure", ObservedUnknown, "the operator's certificate, unseen", nil),
 		link("wardynd-connection", "Connection that reached wardynd", "wardynd's own listener: Go's defaults, hybrids offered first, when it serves TLS; plain HTTP otherwise", connObserved, "the operator's certificate, unseen", nil),
 		sshLink(d),
-		auditLink(d.FIPSEnabled),
+		auditLink(d.AuditHybridCapable),
 		link("azure-kek-wrap", "Azure KEK wrap", "opt-in: an oct-HSM AES-256 key (kty oct-HSM; a generic oct key is refused) wraps data keys with A256KW (WARDYN_AZURE_KEK_KEY); an RSA key keeps the older RSA wrap. "+
 			"Not live-qualified by the project; operator qualifies", "the weakest group of the TLS connections that carried a wrap or unwrap since boot, recorded by the Azure client; /setup/status names it only when it is classical",
 			"the row binding is signed with ES256 (EC P-256), and the key service's TLS certificate is WebPKI", flag(true)),
@@ -93,16 +95,16 @@ func sshLink(d Deployment) Link {
 	return link("ssh-gateway", "SSH gateway", strings.Join(SSHKeyExchanges(d.FIPSEnforced, d.SSHMode == SSHRequire), ", "), ObservedNone, "ssh-ed25519 host key", flag(true))
 }
 
-// auditLink is the audit checkpoints' row. fipsEnabled is crypto/fips140.Enabled(): a FIPS build signs
-// Ed25519 only, so the algorithm is known and classical. Any other build signs the hybrid pair once the
-// process and every live replica can, so the row states a capability and its algorithm is not a fact this
-// process knows (nil). After the train join it should ask auditsign.HybridCapable() instead of fips140.
-func auditLink(fipsEnabled bool) Link {
-	if fipsEnabled {
-		return link("audit-checkpoints", "Audit checkpoints", "Ed25519 only: a FIPS build signs no ML-DSA checkpoint", "the algorithm set each checkpoint names in its signed bytes",
+// auditLink is the audit checkpoints' row. hybridCapable is auditsign.HybridCapable(): where this process
+// cannot sign ML-DSA (FIPS mode, or a build without it) it writes Ed25519 only, so the algorithm is known and
+// classical. Where it can, the row states a capability, not an active hybrid checkpoint: the checkpoint type
+// now being written is not a fact this process knows (nil).
+func auditLink(hybridCapable bool) Link {
+	if !hybridCapable {
+		return link("audit-checkpoints", "Audit checkpoints", "Ed25519 only: this process cannot sign ML-DSA (FIPS mode, or no ML-DSA in the build)", "the algorithm set each checkpoint names in its signed bytes",
 			"Ed25519", flag(true))
 	}
-	l := link("audit-checkpoints", "Audit checkpoints", "hybrid: Ed25519 and ML-DSA-87 sign the same bytes once every live replica can", "the algorithm set each checkpoint names in its signed bytes",
+	l := link("audit-checkpoints", "Audit checkpoints", "hybrid-capable: Ed25519 and ML-DSA-87 over the same bytes, once its hybrid key loads and every live replica can", "the algorithm set each checkpoint names in its signed bytes",
 		"Ed25519, plus ML-DSA-87 when hybrid; an older checkpoint stays Ed25519 only", nil)
 	l.HybridCapable = true
 	return l
