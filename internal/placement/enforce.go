@@ -240,6 +240,21 @@ func gatewayIdentityDetail(routes []proxy.GatewayIdentityRoute) string {
 		" only on your organisation's remote-hosted runners. Remove " + them + " from this run, or run this on a remote-hosted runner."
 }
 
+// gatewayRefusal is the refusal of a model gateway's address or headers on a runner. The address is the
+// organisation's network and is never sent, so the sentence names the vendor hosts the run would reach,
+// not the gateway, and says where the run can go instead.
+func gatewayRefusal(field string, vendors []string) *Refusal {
+	via := ""
+	if len(vendors) > 0 {
+		via = " (" + strings.Join(vendors, ", ") + ")"
+	}
+	r := refuse(ReasonPlacementCredential, field, "Your organisation sends this run's model calls"+via+" through its own gateway, "+
+		"which is not sent to a person's own runner, so it runs only on your organisation's remote-hosted runners. "+
+		"Run this on a remote-hosted runner, or ask an administrator for a model provider that calls the vendor directly.")
+	r.named = true
+	return r
+}
+
 // plural is noun for one name, nouns for more.
 func plural(noun string, names []string) string {
 	if len(names) > 1 {
@@ -320,10 +335,14 @@ var gates = map[string]func(LocalPlan) *Refusal{
 		if len(p.Spec.ProxyConfig.GatewayIdentity) > 0 {
 			return nil
 		}
-		for _, u := range p.Spec.ProxyConfig.LLMUpstreams {
-			if !laptopLocalModel(p, u) {
-				return refuse(ReasonPlacementCredential, "ProxyConfig.LLMUpstreams", "credential variant has no permitted local rule")
+		var vendors []string
+		for _, vendor := range slices.Sorted(maps.Keys(p.Spec.ProxyConfig.LLMUpstreams)) {
+			if !laptopLocalModel(p, p.Spec.ProxyConfig.LLMUpstreams[vendor]) {
+				vendors = append(vendors, vendor)
 			}
+		}
+		if len(vendors) > 0 {
+			return gatewayRefusal("ProxyConfig.LLMUpstreams", vendors)
 		}
 		return nil
 	},
@@ -347,7 +366,7 @@ var gates = map[string]func(LocalPlan) *Refusal{
 			return nil
 		}
 		if len(p.Spec.ProxyConfig.LLMHeaders) > 0 {
-			return refuse(ReasonPlacementCredential, "ProxyConfig.LLMHeaders", "credential variant has no permitted local rule")
+			return gatewayRefusal("ProxyConfig.LLMHeaders", nil)
 		}
 		return nil
 	},

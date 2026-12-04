@@ -3,6 +3,8 @@
 
 package modelusage
 
+import "bytes"
+
 // anthropicUsage is the Messages API usage object. In a stream, message_start carries the input and cache
 // counts and message_delta carries the cumulative output; a delta may repeat the input figures too.
 type anthropicUsage struct {
@@ -37,6 +39,12 @@ func (p *parser) anthropicBody(b []byte) {
 func (p *parser) anthropicLine(l []byte) {
 	data, ok := sseData(l)
 	if !ok || len(data) == 0 {
+		return
+	}
+	if bytes.Equal(data, []byte("[DONE]")) {
+		// A gateway that frames every stream as a chat stream ends it with this sentinel after
+		// message_stop: it is the end of the stream, not a malformed event, and the usage already read stands.
+		p.ended = true
 		return
 	}
 	var ev struct {

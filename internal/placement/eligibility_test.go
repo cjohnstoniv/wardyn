@@ -168,15 +168,21 @@ func laptopModelPlan(allow bool, owner types.RunnerOwnerKind) LocalPlan {
 		LocalModels:  map[string]types.LocalModelSettings{base: {Models: []string{"qwen2.5:3b"}, AllowOnLaptopRunners: allow}}}}}
 }
 
-// With allow_on_laptop_runners off, a local_model run is refused exactly as before the flag
-// existed (#2957): the same reason, field and detail, on a person's runner or the organisation's.
+// With allow_on_laptop_runners off, a local_model run is refused as before the flag existed (#2957): the
+// same reason and fields, on a person's runner or the organisation's.
 func TestLocalEligibilityLaptopModelFlagOffRefusalUnchanged(t *testing.T) {
-	gateway := Refusal{Reason: ReasonPlacementCredential, Field: "ProxyConfig.LLMUpstreams", Detail: "credential variant has no permitted local rule"}
+	// The gateway refusal is the person-readable sentence on the same reason and field; vendors are the hosts it names.
+	gatewayIs := func(r *Refusal, vendors string) bool {
+		return r != nil && r.Reason == ReasonPlacementCredential && r.Field == "ProxyConfig.LLMUpstreams" && r.named &&
+			strings.Contains(r.Sentence(), "("+vendors+")") && !strings.Contains(r.Sentence(), "ProxyConfig") &&
+			strings.Contains(r.Sentence(), "remote-hosted runner")
+	}
+	both := "api.anthropic.com, api.openai.com"
 	models := Refusal{Reason: ReasonPlacementCredential, Field: "ProxyConfig.LocalModels", Detail: "credential variant has no permitted local rule"}
 	for _, owner := range []types.RunnerOwnerKind{types.RunnerOwnerPerson, types.RunnerOwnerOrg, ""} {
 		p := laptopModelPlan(false, owner)
-		if _, r := LocalEligibility(p); r == nil || *r != gateway {
-			t.Errorf("owner %q: refusal %+v, want %+v", owner, r, gateway)
+		if _, r := LocalEligibility(p); !gatewayIs(r, both) {
+			t.Errorf("owner %q: refusal %+v, want the gateway sentence naming %s", owner, r, both)
 		}
 		p.Spec.ProxyConfig.LLMUpstreams = nil
 		if _, r := LocalEligibility(p); r == nil || *r != models {
@@ -184,13 +190,13 @@ func TestLocalEligibilityLaptopModelFlagOffRefusalUnchanged(t *testing.T) {
 		}
 	}
 	// On, the flag admits a person's runner only, and only that server's own entries.
-	if _, r := LocalEligibility(laptopModelPlan(true, types.RunnerOwnerOrg)); r == nil || *r != gateway {
-		t.Errorf("an organisation's runner: refusal %+v, want %+v", r, gateway)
+	if _, r := LocalEligibility(laptopModelPlan(true, types.RunnerOwnerOrg)); !gatewayIs(r, both) {
+		t.Errorf("an organisation's runner: refusal %+v, want the gateway sentence naming %s", r, both)
 	}
 	p := laptopModelPlan(true, types.RunnerOwnerPerson)
 	p.Spec.ProxyConfig.LLMUpstreams["api.openai.com"] = "https://gw.corp.example/v1"
-	if _, r := LocalEligibility(p); r == nil || *r != gateway {
-		t.Errorf("a gateway beside the laptop model: refusal %+v, want %+v", r, gateway)
+	if _, r := LocalEligibility(p); !gatewayIs(r, "api.openai.com") {
+		t.Errorf("a gateway beside the laptop model: refusal %+v, want the gateway sentence naming only api.openai.com", r)
 	}
 	p = laptopModelPlan(true, types.RunnerOwnerPerson)
 	p.Spec.ProxyConfig.LLMUpstreams = nil

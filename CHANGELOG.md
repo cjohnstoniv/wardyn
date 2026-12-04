@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **A streamed Anthropic call that ends with `data: [DONE]` is counted.** A gateway that frames every stream as a chat stream sends that line after `message_stop`; the meter read it as a malformed event and left the call uncounted (`parse_error`). It now ends the stream, and the usage read before it stands. A non-streamed call and a stream without the line are unchanged.
+- **A model gateway refused on a person's own runner says what to do.** A key or `custom_endpoint` provider with a base URL still runs only on your organisation's remote-hosted runners, because the gateway is the organisation's network and is never sent. The refusal (`placement_credential`) now names the vendor hosts the run would reach and says to use a remote-hosted runner or a provider that calls the vendor directly, where it read `ProxyConfig.LLMUpstreams: credential variant has no permitted local rule`.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade
