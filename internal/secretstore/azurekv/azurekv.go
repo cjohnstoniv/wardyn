@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -302,7 +303,11 @@ func (s *Store) Put(ctx context.Context, owner, name, prev string, value []byte,
 				return "", err
 			}
 		}
-		_, err := s.c.call(ctx, http.MethodPut, "secrets/"+sn, body, nil)
+		var set bundle
+		status, err := s.c.call(ctx, http.MethodPut, "secrets/"+sn, body, &set)
+		if err == nil {
+			err = s.confirmWrite(status, set.ID, sn)
+		}
 		if statusOf(err) == http.StatusConflict && attempt < 3 {
 			// Purge the deleted secret and reuse the name, or move on.
 			if attempt > 0 || !s.purge || s.purgeDeleted(ctx, sn, true, putPolls) != nil {
@@ -324,6 +329,24 @@ func (s *Store) Put(ctx context.Context, owner, name, prev string, value []byte,
 		}
 		return s.ref(sn, len(older)+1), nil
 	}
+}
+
+// confirmWrite checks that a Set Secret answer is the vault's confirmation: a
+// 2xx status and an id that is exactly this vault's absolute
+// /secrets/<secretName>/<version>, with no query or fragment. call reports a
+// 404 as a plain status, which a write must never read as success.
+func (s *Store) confirmWrite(status int, id, secretName string) error {
+	if status/100 != 2 {
+		return fmt.Errorf("key vault answered %d to the write of %s: the write is not confirmed", status, secretName)
+	}
+	u, err := url.Parse(id)
+	if err == nil && u.IsAbs() && sameOrigin(s.c.base, u) && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Opaque == "" {
+		seg := strings.Split(u.Path, "/")
+		if len(seg) == 4 && seg[0] == "" && seg[1] == "secrets" && strings.EqualFold(seg[2], secretName) && seg[3] != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("key vault answered %d to the write of %s without an id naming that secret and a version in this vault: the write is not confirmed", status, secretName)
 }
 
 // refuseExisting refuses a name that already holds a version: the migrator's
