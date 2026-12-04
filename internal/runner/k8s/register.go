@@ -55,6 +55,9 @@ func buildConfig(d substrate.Deps) Config {
 		AgentSandboxTemplate: os.Getenv("WARDYN_K8S_AGENT_SANDBOX_TEMPLATE"),
 		AgentSandboxKeep:     cliutil.EnvBool("WARDYN_K8S_AGENT_SANDBOX_KEEP", false),
 		RunServiceOff:        !cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true),
+		UserNamespaces:       cliutil.EnvBool("WARDYN_K8S_USER_NAMESPACES", false),
+		ReadOnlyRoot:         cliutil.EnvBool("WARDYN_K8S_READONLY_ROOT", false),
+		ReadNamespaceLabels:  cliutil.EnvBool("WARDYN_K8S_READ_NAMESPACE_LABELS", false),
 	}
 }
 

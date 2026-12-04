@@ -239,8 +239,9 @@ const (
 // disk_mib adds nothing, matching resourceRequirements' "absent means unbounded" shape.
 //
 // NARROWED, NOT CLOSED: everything the agent writes outside these three paths stays on the ephemeral
-// container's own unmetered writable layer. readOnlyRootFilesystem would close it and is NOT set,
-// since the agent legitimately writes those paths.
+// container's own unmetered writable layer. readOnlyRootFilesystem would close it, and is set only on an image verified
+// to run that way, with its own writable mounts (readonly_root.go); on any other image the agent legitimately writes
+// those paths.
 //
 // scratchCachePath shadows the full image's pre-created /home/agent/.cache/go-build with an empty
 // directory, so the Go build cache starts cold; the kubelet creates it root-owned but 0777, writable

@@ -216,6 +216,12 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
+	// User namespaces, when the deployment opted in and this run is CC1: decided now, so a storage class that does not
+	// qualify refuses the run before anything exists.
+	userNS, err := d.userNSFor(ctx, ns, enforced, spec)
+	if err != nil {
+		return runner.Sandbox{}, err
+	}
 	proxyOnly := d.noNetworkProxyOnly(spec, ns)
 	d.noteNamespace(spec.RunID, ns)
 	defer d.brackets.Delete(proxyPodName(spec.RunID))
@@ -356,6 +362,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		RunID: spec.RunID, Namespace: ns, SecretName: secretName(spec.RunID),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: spec.ProxyConfig.ControlPlaneURL,
 		Azure: len(spec.ProxyConfig.AzureGates) > 0, Labels: withClassLabel(spec.Labels, spec.ConfinementClass), CPPin: cpPin,
+		UserNS: userNS,
 	})
 	if err != nil {
 		return fail(err)
@@ -445,6 +452,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		applyDriveToPod(agentPod, &spec.Drives[i], i, runtimeHandler)
 	}
 	shareWorkFolder(agentPod, spec, keptWork)
+	if userNS {
+		withHostUsersOff(agentPod)
+	}
+	d.applyReadOnlyRoot(agentPod, spec.Image)
 	addExtraContainers(agentPod, spec, d.withRunnerTrustedCA(spec.Env))
 	if runtimeClassName != "" {
 		agentPod.Spec.RuntimeClassName = &runtimeClassName

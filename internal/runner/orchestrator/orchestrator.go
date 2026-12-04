@@ -414,6 +414,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 		caps.ExecOutputUncaptured = caps.ExecOutputUncaptured || cs.ExecOutputUncaptured
 		caps.UntaintedPools = append(caps.UntaintedPools, cs.UntaintedPools...)
 		caps.AnyNodeClasses = append(caps.AnyNodeClasses, cs.AnyNodeClasses...)
+		caps.Hardening = mergeHardening(caps.Hardening, cs.Hardening)
 		drives = drives && cs.UserDrives
 		managed = managed && cs.ManagedFiles
 		extras, gated = extras && cs.ExtraContainers, gated && cs.GatedStart

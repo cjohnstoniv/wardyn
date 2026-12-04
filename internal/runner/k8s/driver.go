@@ -145,6 +145,18 @@ type Config struct {
 	WarmPriorityClass string
 	// SPIFFE is the SPIRE Workload API mount for proxy pods (config.go); zero mounts nothing.
 	SPIFFE SPIFFEMount
+	// UserNamespaces is WARDYN_K8S_USER_NAMESPACES (off by default): a CC1 run's agent pod and its proxy pod ask for
+	// hostUsers: false, after a boot probe has shown that the cluster honours it and a probe per drive storage class
+	// has shown its volume type does (userns.go). A probe that fails refuses to boot, and a run it fails is refused.
+	UserNamespaces bool
+	// ReadOnlyRoot is WARDYN_K8S_READONLY_ROOT (off by default): the agent container of a run on an image in
+	// readOnlyRootImages gets readOnlyRootFilesystem and that image's writable mounts. Any other image is unchanged
+	// (readonly_root.go).
+	ReadOnlyRoot bool
+	// ReadNamespaceLabels is WARDYN_K8S_READ_NAMESPACE_LABELS (off by default): read each runs namespace's Pod Security
+	// labels (a `get` on the namespace, which the chart grants only under k8s.readNamespaceLabels) so the setup status
+	// can name the level (pod_security.go). Off or denied, the status says it did not look.
+	ReadNamespaceLabels bool
 
 	// Runner mode (wardyn-runnerd, design K1 §3). Only runnerd sets these; with RunnerID empty every
 	// one is ignored and server mode is unchanged.
@@ -262,6 +274,10 @@ type Driver struct {
 	// untaintedPools are the pinned classes whose nodes the runner's own placement may also use (boot's
 	// readUntaintedPools); Classes reports them for the setup status. Set once at boot.
 	untaintedPools []types.ConfinementClass
+	// userNS holds the user-namespace probes' verdicts (userns.go); empty while Config.UserNamespaces is off.
+	userNS userNSVerdicts
+	// pss is the cached read of the runs namespaces' Pod Security labels (pod_security.go).
+	pss podSecurityCache
 	// anyNodeClasses are the pinned classes whose RuntimeClass sets no scheduling, so their pods run on any
 	// node with the runtime (boot's checkClassPlacement); Classes reports them for the setup status.
 	anyNodeClasses []types.ConfinementClass
@@ -404,6 +420,9 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	if cfg.AgentSandboxKeep && cfg.RunServiceOff {
 		return nil, errKeepNeedsRunService
 	}
+	if cfg.UserNamespaces && cfg.SPIFFE.enabled() {
+		return nil, errUserNSSPIFFE
+	}
 	cfg.withDefaults()
 	if cfg.ProxyImage == "" {
 		return nil, errProxyImageUnset
@@ -482,6 +501,9 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		if d.hardDeny, err = cfg.HardDeny.withAPIServer(ctx, hostPort, net.DefaultResolver.LookupHost); err != nil {
 			return nil, err
 		}
+	}
+	if err := d.bootUserNS(ctx); err != nil {
+		return nil, err
 	}
 	// The first read: logs a refusal once, at Info.
 	d.refreshGatedStart(ctx)
@@ -567,6 +589,7 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		MCPSandboxKinds: d.mcpSandboxKinds(netPol),
 		UntaintedPools:  d.untaintedPools,
 		AnyNodeClasses:  d.anyNodeClasses,
+		Hardening:       d.hardening(ctx),
 		// Exec (exec.go's recordCmd) wraps the ephemeral-container argv with
 		// wardyn-rec via the masked brokered proxy upload — the only path
 		// this substrate supports, since mounts (and shared-volume delivery)
