@@ -27,7 +27,10 @@ type mcpRowsMem struct {
 	rows    []store.RunMCPSandbox
 	clock   time.Time
 	listErr error
-	stopErr error
+	// listFails, when set, fails the list call it answers true for (counted from 1 in listCalls).
+	listFails func(call int) bool
+	listCalls int
+	stopErr   error
 	// reopenErr and keepErr fail a revive's reopen and keep writes, and restartErr a restart's write, as a
 	// store that cannot write answers.
 	reopenErr, keepErr, restartErr error
@@ -98,6 +101,9 @@ func (m *mcpRowsMem) ListRunMCPSandboxes(_ context.Context, runID uuid.UUID) ([]
 	defer m.mu.Unlock()
 	if m.listErr != nil {
 		return nil, m.listErr
+	}
+	if m.listCalls++; m.listFails != nil && m.listFails(m.listCalls) {
+		return nil, errors.New("database unavailable")
 	}
 	var out []store.RunMCPSandbox
 	for _, r := range m.rows {

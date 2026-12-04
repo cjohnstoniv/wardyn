@@ -163,6 +163,7 @@ type mcpDispatchFixture struct {
 	p       dispatchParams
 	keyID   uuid.UUID // the header key's grant
 	pqFloor string    // the post-quantum floor a revive sealed, carried into its MCP phase (revivePhase)
+	fence   mcpFence  // the MCP rows that revive read before its success (revivePhase)
 }
 
 // newMCPDispatchFixture is a run with one server that starts from a command, and the agent's own env secret,

@@ -5,8 +5,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -188,5 +190,75 @@ func TestMCPReviveHoldsTheSealedPostQuantumFloor(t *testing.T) {
 					r.State, f.sbx.count("create"), f.sbx.count("kill")-kills, f.sbx.left())
 			}
 		})
+	}
+}
+
+// resealPQ re-seals the row of ordinal under the post-quantum setting pq, as if its sandbox were made with it.
+func (f *mcpDispatchFixture) resealPQ(t *testing.T, ordinal int, pq string) {
+	t.Helper()
+	row := f.st.mcpRowsMem.get(ordinal)
+	cfg, err := f.srv.openMCPProxyConfig(row)
+	if err != nil {
+		t.Fatalf("open row %d's config: %v", ordinal, err)
+	}
+	cfg.TLSPostQuantum = pq
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := f.srv.sealMCPProxyConfig(f.run.ID, row.ServerKey, raw)
+	if err != nil || len(sealed) == 0 {
+		t.Fatalf("seal row %d's config: %v", ordinal, err)
+	}
+	f.st.mcpRowsMem.mu.Lock()
+	defer f.st.mcpRowsMem.mu.Unlock()
+	f.st.mcpRowsMem.rows[slices.IndexFunc(f.st.mcpRowsMem.rows, func(r store.RunMCPSandbox) bool { return r.Ordinal == ordinal })].ProxyConfigSealed = sealed
+}
+
+// A revive that sealed require and whose MCP phase cannot read the run's rows, at its start or once more, fences
+// from the rows it read before its success, with no third read: the server made under report is killed and failed,
+// and the one made under require is left as it runs. An edit's revive reads the rows before its success too, and
+// is refused when it cannot.
+func TestMCPReviveFencesFromTheRowsReadBeforeSuccess(t *testing.T) {
+	f := newMCPReviveFixture(t, true)
+	f.resealPQ(t, 1, proxy.PostQuantumRequire)
+	fence, rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin")
+	if rerr != nil || len(fence.rows) != 2 || fence.pq[0] != (mcpPQOf{madeKnown: true}) ||
+		fence.pq[1] != (mcpPQOf{made: proxy.PostQuantumRequire, madeKnown: true}) {
+		t.Fatalf("pre-success read: refusal %+v, fence %+v", rerr, fence.pq)
+	}
+	f.st.mcpRowsMem.mu.Lock()
+	n := f.st.mcpRowsMem.listCalls
+	f.st.mcpRowsMem.listFails = func(call int) bool { return call == n+1 || call == n+2 }
+	f.st.mcpRowsMem.mu.Unlock()
+	f.pqFloor, f.fence = proxy.PostQuantumRequire, fence
+	kills := f.sbx.count("kill")
+	f.revive(t, false, false)
+	f.st.mcpRowsMem.mu.Lock()
+	calls := f.st.mcpRowsMem.listCalls - n
+	f.st.mcpRowsMem.mu.Unlock()
+	if calls != 2 {
+		t.Errorf("%d reads of the rows after success, want the two that failed and no third", calls)
+	}
+	if r := f.st.mcpRowsMem.get(0); r.State != store.MCPSandboxFailed {
+		t.Errorf("report row %s, want it fenced (failed)", r.State)
+	}
+	if r := f.st.mcpRowsMem.get(1); !mcpRowUp(r) || r.State == store.MCPSandboxFailed {
+		t.Errorf("require row %s, want it left as it runs", r.State)
+	}
+	if f.sbx.count("kill")-kills != 1 || f.sbx.left() != 1 || f.sbx.count("create") != 2 {
+		t.Errorf("kills %d, left %d, creates %d; want the report sandbox alone killed", f.sbx.count("kill")-kills, f.sbx.left(), f.sbx.count("create"))
+	}
+
+	g := newMCPReviveFixture(t, false)
+	if fence, rerr := g.srv.reviveMCPSandboxRefusal(context.Background(), g.current(), false, true, types.ActorHuman, "admin"); rerr != nil || len(fence.rows) != 1 {
+		t.Fatalf("edit's pre-success read: refusal %+v, %d rows", rerr, len(fence.rows))
+	}
+	g.st.mcpRowsMem.mu.Lock()
+	g.st.mcpRowsMem.listErr = errors.New("database unavailable")
+	g.st.mcpRowsMem.mu.Unlock()
+	if _, rerr := g.srv.reviveMCPSandboxRefusal(context.Background(), g.current(), false, true, types.ActorHuman, "admin"); rerr == nil ||
+		rerr.status != http.StatusServiceUnavailable || rerr.reason != reasonReviveOwnerAuthorityUnreadable {
+		t.Fatalf("edit with its rows unread: refusal %+v, want 503 %s", rerr, reasonReviveOwnerAuthorityUnreadable)
 	}
 }
