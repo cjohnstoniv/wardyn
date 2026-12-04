@@ -1185,6 +1185,21 @@ $ is the root here too.
             - name: WARDYN_K8S_READ_NODES
               value: "true"
             {{- end }}
+            {{- if .Values.k8s.readNamespaceLabels }}
+            # The Pod Security row of the setup status (internal/runner/k8s/pod_security.go); rbac.yaml grants the matching get.
+            - name: WARDYN_K8S_READ_NAMESPACE_LABELS
+              value: "true"
+            {{- end }}
+            {{- if (.Values.k8s.userNamespaces | default dict).enabled }}
+            # hostUsers: false on CC1 agent and proxy pods, after a boot probe (internal/runner/k8s/userns.go).
+            - name: WARDYN_K8S_USER_NAMESPACES
+              value: "true"
+            {{- end }}
+            {{- if (.Values.k8s.readOnlyRoot | default dict).enabled }}
+            # readOnlyRootFilesystem on the agent images verified for it (internal/runner/k8s/readonly_root.go).
+            - name: WARDYN_K8S_READONLY_ROOT
+              value: "true"
+            {{- end }}
             {{- if (.Values.k8s.agentSandbox | default dict).enabled }}
             # The agent-sandbox backend (#3863): internal/runner/k8s creates the agent pod through a Sandbox object.
             - name: WARDYN_K8S_AGENT_SANDBOX

@@ -11,6 +11,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Pod hardening on Kubernetes, all opt-in.** Defaults are unchanged.
+  - `k8s.userNamespaces.enabled` (`WARDYN_K8S_USER_NAMESPACES`): CC1 agent and proxy pods run with `hostUsers: false`, after a boot probe pod shows the node runtime, its filesystem and the volume types a run uses support it. A failed probe refuses to boot; a run whose drive's storage class fails its own probe is refused. Not offered with the SPIRE mount. See [Pod hardening](docs/operations/k8s-pod-hardening.md).
+  - `k8s.readOnlyRoot.enabled` (`WARDYN_K8S_READONLY_ROOT`): a read-only root filesystem on an agent image verified for it, with that image's writable mounts.
+  - `k8s.readNamespaceLabels` (`WARDYN_K8S_READ_NAMESPACE_LABELS`): the setup status's `k8s_pod_security` row names the runs namespace's Pod Security level and warns on none, `privileged`, or a pin before v1.27, which refuses the proxy pod's sysctl.
+  - The setup status also shows `k8s_user_namespaces` and `docker_userns_remap`, the Docker daemon's userns-remap state, which Wardyn only reads.
+
 ### Defaults changed by this upgrade
 
 - **`detect_secret_patterns` also scans for the rules of gitleaks v8.** Wardyn's own secret-format catalog is

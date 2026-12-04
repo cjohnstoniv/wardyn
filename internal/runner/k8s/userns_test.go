@@ -1,0 +1,324 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build k8s
+
+package k8s
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// installUserNSProbeReactor answers every user-namespace probe pod's Get: the pod as stored, with hostUsers as the
+// cluster kept it (dropped, when keep is false) and the probe container ended with exit and message.
+func installUserNSProbeReactor(t *testing.T, cs *fake.Clientset, exit int32, keep bool, msg string) {
+	t.Helper()
+	cs.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		ga, ok := action.(clienttesting.GetAction)
+		if !ok || !strings.HasPrefix(ga.GetName(), "wardyn-userns-probe-") {
+			return false, nil, nil
+		}
+		obj, err := cs.Tracker().Get(podsGVR, action.GetNamespace(), ga.GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		pod := obj.(*corev1.Pod).DeepCopy()
+		if !keep {
+			pod.Spec.HostUsers = nil
+		}
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  canaryContainerName,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exit, Message: msg}},
+		}}
+		return true, pod, nil
+	})
+}
+
+func probePodCreates(cs *fake.Clientset) (n int) {
+	for _, a := range cs.Actions() {
+		if a.Matches("create", "pods") && strings.HasPrefix(a.(clienttesting.CreateAction).GetObject().(*corev1.Pod).Name, "wardyn-userns-probe-") {
+			n++
+		}
+	}
+	return n
+}
+
+// K-3 "offered only after a boot probe": the probe pod asks for hostUsers: false, mounts a disk, a memory and a
+// downward-API volume (plus a generic ephemeral claim of the class under test), and is as restricted as the canary.
+func TestUserNSProbePod(t *testing.T) {
+	base := userNSProbePod("p", testNamespace, "proxy:img", nil)
+	if base.Spec.HostUsers == nil || *base.Spec.HostUsers {
+		t.Fatal("the probe pod does not ask for hostUsers: false")
+	}
+	if got := base.Spec.Containers[0].Args; len(got) != 2 || got[0] != "-userns-probe" || strings.Contains(got[1], "claim") {
+		t.Fatalf("base args = %v", got)
+	}
+	if *base.Spec.Containers[0].SecurityContext.RunAsNonRoot != true || base.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation == nil {
+		t.Fatalf("the probe container is not restricted: %+v", base.Spec.Containers[0].SecurityContext)
+	}
+	fast := "fast"
+	for _, tc := range []struct {
+		claim string
+		want  *string
+	}{{"fast", &fast}, {"", nil}} {
+		pod := userNSProbePod("p", testNamespace, "proxy:img", &tc.claim)
+		var found bool
+		for _, v := range pod.Spec.Volumes {
+			if v.Ephemeral == nil {
+				continue
+			}
+			found = true
+			got := v.Ephemeral.VolumeClaimTemplate.Spec.StorageClassName
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Errorf("claim %q: storage class = %v, want %v", tc.claim, got, tc.want)
+			}
+		}
+		if !found || !strings.Contains(pod.Spec.Containers[0].Args[1], "/probe/claim") {
+			t.Errorf("claim %q: no ephemeral claim volume or no claim dir in the probe args", tc.claim)
+		}
+	}
+}
+
+func TestUserNSRead(t *testing.T) {
+	off, on := boolPtr(false), boolPtr(true)
+	term := func(code int32, msg string) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{Name: canaryContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Message: msg}}}}
+	}
+	for _, tc := range []struct {
+		name    string
+		pod     corev1.Pod
+		done    bool
+		ok      bool
+		whyPart string
+	}{
+		{"still running", corev1.Pod{}, false, false, ""},
+		{"exit 0 with hostUsers kept", corev1.Pod{Spec: corev1.PodSpec{HostUsers: off}, Status: corev1.PodStatus{ContainerStatuses: term(0, "")}}, true, true, ""},
+		{"exit 0 but the API server dropped hostUsers", corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: term(0, "")}}, true, false, "dropped hostUsers"},
+		{"exit 0 but hostUsers true", corev1.Pod{Spec: corev1.PodSpec{HostUsers: on}, Status: corev1.PodStatus{ContainerStatuses: term(0, "")}}, true, false, "dropped hostUsers"},
+		{"probe failed", corev1.Pod{Spec: corev1.PodSpec{HostUsers: off}, Status: corev1.PodStatus{ContainerStatuses: term(1, "userns-probe: write in /probe/claim: read-only file system")}}, true, false, "read-only file system"},
+		{"runtime cannot start it", corev1.Pod{Spec: corev1.PodSpec{HostUsers: off}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: canaryContainerName, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CreateContainerError", Message: "user namespaces are not supported"}}}}}}, true, false, "CreateContainerError"},
+		{"node refused the pod", corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "UserNamespacesSupportDisabled", Message: "off"}}, true, false, "UserNamespacesSupportDisabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, done := userNSRead(&tc.pod)
+			if done != tc.done || v.ok != tc.ok || !strings.Contains(v.why, tc.whyPart) {
+				t.Fatalf("got ok=%v done=%v why=%q", v.ok, done, v.why)
+			}
+		})
+	}
+}
+
+func userNSDriver(t *testing.T, cfg Config, exit int32, keep bool, msg string) (*Driver, *fake.Clientset, error) {
+	t.Helper()
+	cs := fake.NewClientset()
+	installCanaryReactor(t, cs, false)
+	installUserNSProbeReactor(t, cs, exit, keep, msg)
+	cfg.Namespaces, cfg.ProxyImage = []string{testNamespace}, "wardyn/wardyn-proxy:test"
+	d, err := newWithClient(context.Background(), cs, testRestConfig(), cfg)
+	return d, cs, err
+}
+
+// K-3: off by default, no probe pod is ever made; on and qualified, boot passes and records the namespace; on and
+// failing (the probe exits 1, or the cluster drops the field), boot is refused with no driver and the reason.
+func TestBootUserNS(t *testing.T) {
+	d, cs, err := userNSDriver(t, Config{}, 1, true, "must not be read")
+	if err != nil || probePodCreates(cs) != 0 {
+		t.Fatalf("off: err=%v probes=%d", err, probePodCreates(cs))
+	}
+	if _, ok := d.userNS.get(userNSKey{ns: testNamespace}); ok {
+		t.Fatal("off: a verdict was recorded")
+	}
+	d, cs, err = userNSDriver(t, Config{UserNamespaces: true}, 0, true, "")
+	if err != nil {
+		t.Fatalf("qualified: %v", err)
+	}
+	if v, ok := d.userNS.get(userNSKey{ns: testNamespace}); !ok || !v.ok || probePodCreates(cs) != 1 {
+		t.Fatalf("qualified: verdict %+v ok=%v, probes=%d", v, ok, probePodCreates(cs))
+	}
+	if left, _ := cs.CoreV1().Pods(testNamespace).List(context.Background(), metav1.ListOptions{}); len(left.Items) != 0 {
+		t.Fatalf("%d pods outlived the probe", len(left.Items))
+	}
+	for name, tc := range map[string]struct {
+		exit int32
+		keep bool
+		want string
+	}{
+		"probe fails":       {1, true, "id maps"},
+		"hostUsers dropped": {0, false, "dropped hostUsers"},
+	} {
+		d, _, err := userNSDriver(t, Config{UserNamespaces: true}, tc.exit, tc.keep, "id maps")
+		if err == nil || d != nil || !errors.Is(err, ErrUserNamespacesUnqualified) || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), testNamespace) {
+			t.Errorf("%s: err=%v driver=%v", name, err, d)
+		}
+	}
+	if _, _, err := userNSDriver(t, Config{UserNamespaces: true, SPIFFE: SPIFFEMount{CSIDriver: "csi.spiffe.io", ProxyServiceAccount: "p"}}, 0, true, ""); !errors.Is(err, errUserNSSPIFFE) {
+		t.Errorf("with the SPIRE mount: err=%v, want errUserNSSPIFFE", err)
+	}
+}
+
+func userNSRunDriver(t *testing.T, on bool) (*Driver, *fake.Clientset) {
+	t.Helper()
+	d, cs := newTestDriver(t, Config{})
+	d.cfg.UserNamespaces = on // set after boot: the boot probe has its own test
+	if on {
+		d.userNS.set(userNSKey{ns: testNamespace}, userNSVerdict{ok: true})
+	}
+	installProxyIPReactor(t, cs, "10.244.0.12")
+	installPodContainersReactor(t, cs, nil)
+	return d, cs
+}
+
+func hostUsers(p *corev1.Pod) string {
+	switch {
+	case p.Spec.HostUsers == nil:
+		return "unset"
+	case *p.Spec.HostUsers:
+		return "true"
+	}
+	return "false"
+}
+
+// K-3 acceptance, unit side: the agent pod (with its extra containers and a custom image) and the proxy pod carry
+// hostUsers: false on a qualified CC1 run; the default leaves both unset; an unqualified namespace refuses the run
+// before any object exists. The ephemeral exec container shares the pod's field, so it needs no copy.
+func TestCreateSandbox_UserNamespaces(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		on    bool
+		image string
+		want  string
+	}{
+		{"default off", false, "", "unset"},
+		{"agent image", true, "", "false"},
+		{"custom image", true, "registry.example/custom/dev@sha256:" + strings.Repeat("c", 64), "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := userNSRunDriver(t, tc.on)
+			spec := testSandboxSpec()
+			spec.Containers = twoExtras()
+			if tc.image != "" {
+				spec.Image = tc.image
+			}
+			agent := createExtrasPod(t, d, cs, spec)
+			proxy, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), proxyPodName(spec.RunID), metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get proxy pod: %v", err)
+			}
+			if len(agent.Spec.Containers) != 3 || hostUsers(agent) != tc.want || hostUsers(proxy) != tc.want {
+				t.Fatalf("containers=%d agent hostUsers=%s proxy hostUsers=%s, want %s", len(agent.Spec.Containers), hostUsers(agent), hostUsers(proxy), tc.want)
+			}
+		})
+	}
+	t.Run("not qualified at boot", func(t *testing.T) {
+		d, cs := newTestDriver(t, Config{})
+		d.cfg.UserNamespaces = true
+		cs.ClearActions()
+		_, err := d.CreateSandbox(context.Background(), testSandboxSpec())
+		if !errors.Is(err, ErrUserNamespacesUnqualified) {
+			t.Fatalf("err = %v", err)
+		}
+		for _, a := range cs.Actions() {
+			if a.GetVerb() == "create" {
+				t.Fatalf("created %s before refusing", a.GetResource().Resource)
+			}
+		}
+	})
+}
+
+// K-3: a drive's storage class is probed once, lazily; a class that fails refuses the run and names the class.
+func TestCreateSandbox_UserNamespacesDriveClass(t *testing.T) {
+	d, cs := userNSRunDriver(t, true)
+	installUserNSProbeReactor(t, cs, 0, true, "")
+	spec := testSandboxSpec()
+	spec.Drives = []types.DriveMount{*testDriveMount()}
+	agent := createExtrasPod(t, d, cs, spec)
+	if hostUsers(agent) != "false" || probePodCreates(cs) != 1 {
+		t.Fatalf("qualified class: agent hostUsers=%s probes=%d", hostUsers(agent), probePodCreates(cs))
+	}
+	if _, err := d.CreateSandbox(context.Background(), runWithDrive(t)); err != nil || probePodCreates(cs) != 1 {
+		t.Fatalf("second run: err=%v probes=%d (the verdict stands)", err, probePodCreates(cs))
+	}
+
+	d, cs = userNSRunDriver(t, true)
+	installUserNSProbeReactor(t, cs, 1, true, "userns-probe: write in /probe/claim: invalid argument")
+	cs.ClearActions()
+	_, err := d.CreateSandbox(context.Background(), runWithDrive(t))
+	if !errors.Is(err, ErrUserNamespacesUnqualified) || !strings.Contains(err.Error(), "fast-block") || !strings.Contains(err.Error(), "invalid argument") {
+		t.Fatalf("failing class: err = %v", err)
+	}
+	if got := createdPVCs(t, cs); len(got) != 0 {
+		t.Fatalf("a refused run made %d claims", len(got))
+	}
+}
+
+func runWithDrive(t *testing.T) runner.SandboxSpec {
+	t.Helper()
+	spec := testSandboxSpec()
+	spec.Drives = []types.DriveMount{*testDriveMount()}
+	return spec
+}
+
+// A pre-provisioned claim with no storage class is a volume type no probe covers: refused, never guessed.
+func TestDriveClaimClassStaticWithoutClass(t *testing.T) {
+	d, cs := userNSRunDriver(t, true)
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "static-nfs", Namespace: testNamespace}}
+	if _, err := cs.CoreV1().PersistentVolumeClaims(testNamespace).Create(context.Background(), claim, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.driveClaimClass(context.Background(), testNamespace, &types.DriveMount{Backend: types.DriveBackendK8sPVCStatic, ObjectName: "static-nfs"})
+	if !errors.Is(err, ErrUserNamespacesUnqualified) {
+		t.Fatalf("err = %v", err)
+	}
+	class := "nfs-csi"
+	claim.Name, claim.Spec.StorageClassName = "static-classed", &class
+	if _, err := cs.CoreV1().PersistentVolumeClaims(testNamespace).Create(context.Background(), claim, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.driveClaimClass(context.Background(), testNamespace, &types.DriveMount{Backend: types.DriveBackendK8sPVCStatic, ObjectName: "static-classed"}); err != nil || got != "nfs-csi" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// CC2 and CC3 and a VM never take hostUsers: false, whatever the setting.
+func TestUserNSForIsCC1Only(t *testing.T) {
+	d, _ := userNSRunDriver(t, true)
+	for _, class := range []types.ConfinementClass{types.CC2, types.CC3} {
+		if on, err := d.userNSFor(context.Background(), testNamespace, class, runner.SandboxSpec{}); on || err != nil {
+			t.Errorf("%s: on=%v err=%v", class, on, err)
+		}
+	}
+	if on, err := d.userNSFor(context.Background(), testNamespace, types.CC1, runner.SandboxSpec{MachineKind: "linux_vm"}); on || err != nil {
+		t.Errorf("VM: on=%v err=%v", on, err)
+	}
+}
+
+// K-3: the agent-sandbox read-back holds the controller's pod to Wardyn's hostUsers: false. A pod that kept it
+// matches; one whose field was dropped is refused, naming it. The template guard that refuses a template's own
+// hostUsers is unchanged (agentsandbox_template_test.go).
+func TestReadBackHoldsHostUsersFalse(t *testing.T) {
+	want := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "wardyn-agent-x", Namespace: testNamespace},
+		Spec: corev1.PodSpec{HostUsers: boolPtr(false), Containers: []corev1.Container{{Name: mainContainerName, Image: "img"}}}}
+	owner := []metav1.OwnerReference{{APIVersion: agentSandboxAPIVersion, Kind: "Sandbox", Name: want.Name, UID: "u", Controller: boolPtr(true)}}
+	got := want.DeepCopy()
+	got.OwnerReferences = owner
+	got.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: agentSandboxGate}}
+	if diff := readBackDiff(want, got, "u"); diff != "" {
+		t.Fatalf("a pod that kept hostUsers differs at %q", diff)
+	}
+	got.Spec.HostUsers = nil
+	if diff := readBackDiff(want, got, "u"); diff != "spec.hostUsers" {
+		t.Fatalf("a pod that lost hostUsers differs at %q, want spec.hostUsers", diff)
+	}
+}

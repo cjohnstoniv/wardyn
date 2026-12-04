@@ -437,6 +437,14 @@ rules:
     resources: ["nodes"]
     verbs: ["list"]
 {{- end }}
+{{- if .Values.k8s.readNamespaceLabels }}
+  # Opt-in: the runs namespace's Pod Security labels, for the setup status's k8s_pod_security row
+  # (internal/runner/k8s/pod_security.go). get on that one namespace by name, nothing else cluster-wide.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: [{{ .Values.k8s.runsNamespace | default .Release.Namespace | quote }}]
+    verbs: ["get"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

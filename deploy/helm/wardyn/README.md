@@ -406,6 +406,9 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `k8s.sandbox.{nodeSelector,tolerations,affinity,priorityClassName,podAnnotations,podLabels}`: where every sandbox pod goes (`WARDYN_K8S_SANDBOX_PLACEMENT`).
   - The agent pod, the proxy pod and the boot-time canary all take it; the top-level `nodeSelector`, `affinity` and `tolerations` place wardynd only.
   - wardynd refuses to boot, naming the key, on a reserved label (`wardyn.managed`, `wardyn.run-id`, `wardyn.component`) or on any `kubernetes.io/` or `k8s.io/` annotation or label except `cluster-autoscaler.kubernetes.io/safe-to-evict`, which is never set by default.
+- `k8s.userNamespaces.enabled` (`WARDYN_K8S_USER_NAMESPACES`, default `false`): CC1 agent and proxy pods run with `hostUsers: false`, only after a boot probe shows the cluster honours it. Wardynd refuses to boot if the probe fails. See [docs/operations/k8s-pod-hardening.md](../../../docs/operations/k8s-pod-hardening.md).
+- `k8s.readOnlyRoot.enabled` (`WARDYN_K8S_READONLY_ROOT`, default `false`): a read-only root filesystem on the agent images verified for it, with their writable mounts. Any other image is unchanged.
+- `k8s.readNamespaceLabels` (`WARDYN_K8S_READ_NAMESPACE_LABELS`, default `false`): adds `get` on the runs namespace, by name, to the ClusterRole so the setup status can name its Pod Security level. The chart never creates or labels that namespace.
 - `k8s.readNodes` (`WARDYN_K8S_READ_NODES`, default `false`): adds `list` on `nodes` to the ClusterRole so preflight and create can warn that no node a run may be placed on is large enough.
   - It compares a run's requests to node size, honouring `k8s.sandbox.*`, never to free capacity: pods of other namespaces are invisible to wardynd, and the scheduler stays the authority.
   - It also shortens a start wait.

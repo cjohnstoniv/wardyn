@@ -133,7 +133,7 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 			// apiserver forbids on an ephemeral container:
 			// TestCreateSandbox_NoMountCarriesASubPath pins it.
 			VolumeMounts:    main.VolumeMounts,
-			SecurityContext: agentSecurityContext(),
+			SecurityContext: execSecurityContext(&main),
 			// Resources deliberately left zero-value: the apiserver rejects a
 			// resource request on an ephemeral container.
 		},

@@ -157,9 +157,13 @@ func (d *Driver) replaceInputs(ctx context.Context, ns string, runID uuid.UUID, 
 	if err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, err
 	}
+	userNS, err := d.agentUserNS(ctx, ns, runID)
+	if err != nil {
+		return proxyPodInputs{}, nil, proxyPolicies{}, err
+	}
 	return proxyPodInputs{
 		RunID: runID, Namespace: ns, Deadline: deadline, ControlPlaneURL: c.ControlPlaneURL,
-		Azure: len(c.AzureGates) > 0, Labels: extra, CPPin: pin,
+		Azure: len(c.AzureGates) > 0, Labels: extra, CPPin: pin, UserNS: userNS,
 	}, egress, pols, nil
 }
 
