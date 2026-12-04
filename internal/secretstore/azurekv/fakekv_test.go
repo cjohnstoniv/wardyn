@@ -68,6 +68,9 @@ type fakeKV struct {
 	// the answer reaches wardynd: a test holds a caller there to replay an
 	// interleaving.
 	after func(r *http.Request)
+	// setID, when set, rewrites the id a Set Secret answer carries
+	// (name and version are the real ones).
+	setID func(name, version string) string
 
 	// keys are the Key Vault keys (fakekeys_test.go), by lowercase name;
 	// keyOps logs each crypto call as "<op> <alg>"; shortUnwrap makes
@@ -394,6 +397,9 @@ func (f *fakeKV) set(w http.ResponseWriter, r *http.Request, name string) {
 	s.versions = append(s.versions, v)
 	m := f.item(name, v, true)
 	m["value"] = v.value
+	if f.setID != nil {
+		m["id"] = f.setID(name, v.id)
+	}
 	kvReply(w, 200, m)
 }
 

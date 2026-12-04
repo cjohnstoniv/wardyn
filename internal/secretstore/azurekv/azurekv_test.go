@@ -806,3 +806,79 @@ func TestDelete_ARetried404IsStillBeingDeleted(t *testing.T) {
 		t.Fatalf("after a retried Delete: soft-deleted %v, report %+v; want it purged for real", soft, *rep)
 	}
 }
+
+// forceNextWrite answers the next Put's write (the call after its versions
+// listing) with status.
+func forceNextWrite(f *fakeKV, status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.after = func(r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/versions") {
+			f.mu.Lock()
+			f.force, f.after = []int{status}, nil
+			f.mu.Unlock()
+		}
+	}
+}
+
+// A 404 to the write is no confirmation: no ref comes back, the earlier
+// version is not retired, and the row still reads its old value.
+func TestPut_A404ToTheWriteIsNotAConfirmedWrite(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	ref, err := s.Put(ctx, "", "k", "", []byte("old"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patches := f.count("PATCH")
+	forceNextWrite(f, http.StatusNotFound)
+	got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
+	if err == nil || got != "" {
+		t.Fatalf("Put whose write was answered 404 = (%q, %v); want no ref and an error", got, err)
+	}
+	if errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("Put error = %v; want a plain error naming the 404", err)
+	}
+	if n := f.count("PATCH"); n != patches {
+		t.Fatalf("%d PATCH calls after the unconfirmed write; want none", n-patches)
+	}
+	sn, _, _, _ := s.parse("", "k", ref)
+	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 1 {
+		t.Fatalf("versions: %d enabled of %d; want 1 of 1", enabled, total)
+	}
+	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "old" {
+		t.Fatalf("Get = (%q, %v); want the old value", v, err)
+	}
+}
+
+// A 2xx whose id names another secret, or no version, does not confirm the write.
+func TestPut_AnIdThatIsNotTheSecretIsNotAConfirmedWrite(t *testing.T) {
+	for name, id := range map[string]func(f *fakeKV) func(name, version string) string{
+		"another secret": func(f *fakeKV) func(string, string) string {
+			return func(_, version string) string { return f.id("secrets", "someone-else", version) }
+		},
+		"no version": func(f *fakeKV) func(string, string) string {
+			return func(name, _ string) string { return f.id("secrets", name) }
+		},
+		"empty version": func(f *fakeKV) func(string, string) string {
+			return func(name, _ string) string { return f.id("secrets", name, "") }
+		},
+		"no id": func(f *fakeKV) func(string, string) string { return func(string, string) string { return "" } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeKV(t)
+			s := newFakeStore(t, f)
+			f.mu.Lock()
+			f.setID = id(f)
+			f.mu.Unlock()
+			got, err := s.Put(t.Context(), "", "k", "", []byte("v"), false)
+			if err == nil || got != "" {
+				t.Fatalf("Put = (%q, %v); want no ref and an error", got, err)
+			}
+			if errors.Is(err, secretstore.ErrRowNotWritten) {
+				t.Fatalf("Put error = %v; an unconfirmed write is not a partial one", err)
+			}
+		})
+	}
+}
