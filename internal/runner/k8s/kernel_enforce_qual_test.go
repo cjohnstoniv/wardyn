@@ -213,13 +213,19 @@ func (q *qualRig) runnerTearsDown(ctx context.Context, pod *corev1.Pod) error {
 	if code, lost, err := q.d.enforceLost(ctx, qualNS, live); err != nil || !lost || code != 99 {
 		return fmt.Errorf("enforceLost = %d, %v, %v; want 99, true", code, lost, err)
 	}
+	// Only NotFound or a different pod under the name is the delete; any other read error proves nothing.
+	var firstErr error
 	for i := 0; i < 30; i++ {
-		if _, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{}); err != nil {
+		got, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) || err == nil && got.UID != live.UID {
 			return nil
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 		time.Sleep(2 * time.Second)
 	}
-	return fmt.Errorf("pod %s still exists 60s after the runner's delete", pod.Name)
+	return fmt.Errorf("pod %s still exists 60s after the runner's delete (first read error: %v)", pod.Name, firstErr)
 }
 
 func (q *qualRig) basePod(runID uuid.UUID, image string, cmd []string) *corev1.Pod {
