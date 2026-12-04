@@ -79,10 +79,18 @@ const (
 	// ReasonHybridUnavailable counts a tick that signed nothing because WARDYN_AUDIT_REQUIRE_HYBRID is set and
 	// a layout 3 checkpoint could not be written.
 	ReasonHybridUnavailable = "hybrid_unavailable"
+	// ReasonHybridStartWait counts a tick that signed nothing after a layout 3 checkpoint because the only
+	// replicas holding layout 3 back were starting (Signer.useHybrid), at most MaxStartWaits in a row.
+	ReasonHybridStartWait = "hybrid_start_wait"
 )
 
 // Reasons is every failure reason, in the order the metrics write them.
-var Reasons = []string{ReasonKeyUnavailable, ReasonChainBreak, ReasonForeignRow, ReasonWrite, ReasonHybridUnavailable}
+var Reasons = []string{ReasonKeyUnavailable, ReasonChainBreak, ReasonForeignRow, ReasonWrite, ReasonHybridUnavailable, ReasonHybridStartWait}
+
+// MaxStartWaits is how many ticks in a row may wait for a starting replica's first capability row. After them
+// the signer writes layout 2 as for any replica that is not capable, so a replica that starts again and again
+// (one crash-looping before its first row) cannot stall checkpoints.
+const MaxStartWaits = 5
 
 // Status is what the signer reports for the metrics. Safe for concurrent use; the zero value is ready.
 type Status struct {
@@ -150,6 +158,8 @@ type Signer struct {
 	// start is the chain head the first checkpoint follows, read once while no checkpoint is stored.
 	start   *Row
 	latched bool
+	// startWaits is how many ticks in a row waited for a starting replica (useHybrid).
+	startWaits int
 	// read is set by the first successful read of the newest checkpoint; first is what that read found (nil for
 	// none), kept in memory only, so a restart reads again.
 	//
@@ -325,9 +335,16 @@ func (s *Signer) signOne(ctx context.Context) bool {
 // useHybrid reports whether this checkpoint is layout 3 (the key can sign it and every live replica can too),
 // and whether to sign at all: with RequireHybrid, nothing is signed while layout 3 cannot be. After a layout 3
 // checkpoint (afterHybrid), a tick where the only replicas holding it back are starting ones (a session younger
-// than CapabilityFresh and no row yet) signs nothing: such a replica writes its row at once, and a layout 2
-// written meanwhile would follow a layout 3 for no reason.
+// than CapabilityFresh and no row yet) signs nothing and counts hybrid_start_wait: such a replica writes its row
+// at once, and a layout 2 written meanwhile would follow a layout 3 for no reason. At most MaxStartWaits ticks
+// in a row wait; the next writes layout 2.
 func (s *Signer) useHybrid(ctx context.Context, afterHybrid bool) (hybrid, proceed bool) {
+	waiting := false
+	defer func() {
+		if !waiting {
+			s.startWaits = 0
+		}
+	}()
 	if s.Key.CanSignHybrid() && s.Capability != nil {
 		all, starting, err := s.Capability.AllHybrid(ctx, CapabilityFresh)
 		switch {
@@ -335,9 +352,17 @@ func (s *Signer) useHybrid(ctx context.Context, afterHybrid bool) (hybrid, proce
 			slog.WarnContext(ctx, "wardynd: audit checkpoint: could not read the replicas' signing capability; signing layout 2", slog.Any("err", err))
 		case all:
 			return true, true
-		case starting && afterHybrid:
-			slog.InfoContext(ctx, "wardynd: audit checkpoint: a starting replica has not written its signing capability row yet; trying next tick")
+		case starting && afterHybrid && s.startWaits < MaxStartWaits:
+			waiting = true
+			s.startWaits++
+			s.Status.fail(ReasonHybridStartWait)
+			slog.InfoContext(ctx, "wardynd: audit checkpoint: a starting replica has not written its signing capability row yet; trying next tick",
+				slog.Int("waits", s.startWaits))
 			return false, false
+		case starting && afterHybrid:
+			slog.WarnContext(ctx, "wardynd: audit checkpoint: a starting replica wrote no signing capability row in "+
+				"the ticks waited for it (one that keeps restarting, or takes over a minute from its first database "+
+				"connection to its first row); signing layout 2", slog.Int("waits", s.startWaits))
 		}
 	}
 	if s.RequireHybrid {

@@ -99,6 +99,10 @@ func TestAuditSignerCapabilities_EveryLiveReplica(t *testing.T) {
 
 	labelledConn(t, pool, "", "wardynd/0.11.0-rc.13/replica-a")
 	all("a live replica with no row yet, just started", false, true)
+	time.Sleep(50 * time.Millisecond)
+	if got, starting, err := pg.AuditSignersAllHybrid(ctx, 10*time.Millisecond, capable); err != nil || got || starting {
+		t.Fatalf("a live replica with no row and a session older than fresh: %v, starting %v, %v; want false, not starting", got, starting, err)
+	}
 	if err := pg.AnnounceAuditSigner(ctx, "replica-a", "ed25519+ml-dsa-87"); err != nil {
 		t.Fatal(err)
 	}
@@ -167,13 +171,14 @@ func TestAuditSignerCapabilities_SeesAnotherRolesReplica(t *testing.T) {
 	if err := pg.AnnounceAuditSigner(ctx, "replica-reader", "ed25519+ml-dsa-87"); err != nil {
 		t.Fatal(err)
 	}
+	// starting is false for another role's replica with no row: its session start time is hidden from the
+	// reader, and a replica whose start is not known is not starting.
 	read := func(what string, want bool) {
 		t.Helper()
 		got, starting, err := rd.AuditSignersAllHybrid(ctx, time.Minute, []string{"ed25519+ml-dsa-87", "none"})
-		if err != nil || got != want {
-			t.Fatalf("%s: AuditSignersAllHybrid as %s = %v, %v; want %v", what, reader, got, err, want)
+		if err != nil || got != want || starting {
+			t.Fatalf("%s: AuditSignersAllHybrid as %s = %v, starting %v, %v; want %v, not starting", what, reader, got, starting, err, want)
 		}
-		t.Logf("%s: starting %v (another role's session start time may be hidden from the reader)", what, starting)
 	}
 	read("only the reader's own replica", true)
 

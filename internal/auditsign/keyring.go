@@ -49,6 +49,9 @@ type Key struct {
 	previous   []previousKey
 	hybrid     *hybridKey
 	hybridPrev []previousHybrid
+	// hybridStale is the stored pair AttachHybrid found stale (it is in hybridPrev too): it signs nothing, but
+	// endorses the next rotation's pair, so a key file pinning it still extends (auditreceipt.CheckKeysExtend).
+	hybridStale *hybridKey
 }
 
 // NewKey makes a fresh stored value: one new key, no previous ones.

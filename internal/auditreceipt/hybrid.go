@@ -170,6 +170,33 @@ func checkEndorsementMLDSA(k PublicKey, e Endorsement, by PublicKey, signers map
 	return nil
 }
 
+// checkAnchored is CheckKeysExtend's rule for a new hybrid key k once the pinned file holds an unretired hybrid
+// pair: whatever its Ed25519 endorser, k's endorsement must name one of those pairs as endorsed_by_hybrid and
+// carry its ML-DSA-87 signature. Otherwise any pinned Ed25519 key that never had a pair (one replaced before
+// hybrid keys, which a key file keeps) could introduce a pair with an Ed25519 signature alone. A pinned file
+// holding no unretired pair has no ML-DSA key to hold it to, and only the Ed25519 endorsement counts.
+func checkAnchored(k PublicKey, pinned map[string]PublicKey) error {
+	anchored := false
+	for _, p := range pinned {
+		anchored = anchored || (p.Alg() == AlgHybrid && !p.Retired)
+	}
+	if !anchored {
+		return nil
+	}
+	e, err := ParseEndorsement(k.Endorsement)
+	if err != nil {
+		return fmt.Errorf("hybrid key %q: %w", k.Kid, err)
+	}
+	h, ok := pinned[e.EndorsedByHybrid]
+	switch {
+	case !ok || h.Alg() != AlgHybrid || h.Retired:
+		return fmt.Errorf("hybrid key %q: the pinned file holds a hybrid key, and the endorsement is not signed by an unretired one", k.Kid)
+	case !VerifyMLDSA87(h.PublicKeyMLDSA, []byte(k.Endorsement), k.EndorsementSignatureMLDSA):
+		return fmt.Errorf("hybrid key %q: the endorsement's ML-DSA-87 signature does not verify with %s", k.Kid, e.EndorsedByHybrid)
+	}
+	return nil
+}
+
 // KeysFile is the key file for keys: keys/1 while every key is Ed25519, so a verifier from before keys/2 still
 // reads it, and keys/2, every entry naming its algorithm set, once any key is hybrid.
 func KeysFile(keys []PublicKey) Keys {
@@ -194,9 +221,11 @@ func KeysFile(keys []PublicKey) Keys {
 
 // CheckKeysExtend checks a newly fetched key file against the one pinned before, offline: every pinned kid is
 // still listed with the same key and is not un-retired, and every new kid is either a hybrid key endorsed by a
-// pinned Ed25519 key, or the Ed25519 half of such a key. A new kid with neither is a key the pinned file cannot
-// vouch for (a rotation that retired its predecessor, or a forged file): re-pin it out of band. It returns
-// every problem found.
+// pinned Ed25519 key, or the Ed25519 half of such a key. Once the pinned file holds an unretired hybrid key, a
+// new key's endorsement must also be signed by one (checkAnchored); a pinned file of Ed25519 keys only accepts
+// any number of pairs endorsed by Ed25519 alone in one extension. A new kid with neither is a key the pinned
+// file cannot vouch for (a rotation that retired its predecessor, or a forged file): re-pin it out of band. It
+// returns every problem found.
 func CheckKeysExtend(pinned, fetched Keys) []string {
 	var problems []string
 	old := map[string]PublicKey{}
@@ -228,6 +257,10 @@ func CheckKeysExtend(pinned, fetched Keys) []string {
 			continue
 		}
 		if err := checkEndorsement(n, old); err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		if err := checkAnchored(n, old); err != nil {
 			problems = append(problems, err.Error())
 			continue
 		}

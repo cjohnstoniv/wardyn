@@ -181,6 +181,7 @@ func (k *Key) AttachHybrid(raw []byte) error {
 	if cur.EdKid != k.kid {
 		k.hybridPrev = append([]previousHybrid{{PublicKey: edPub, PublicKeyMLDSA: h.pubML, Kid: h.kid, CreatedAt: h.created,
 			ReplacedAt: replaced, endorsed: h.endorsed}}, k.hybridPrev...)
+		k.hybridStale = h
 		return ErrHybridStale
 	}
 	k.hybrid = h
@@ -216,8 +217,12 @@ func RotateWithHybrid(edRaw, hybridRaw []byte, retirePrevious bool, now time.Tim
 		prev = append([]previousHybrid{{PublicKey: old.PublicKey(), PublicKeyMLDSA: h.pubML, Kid: h.kid, CreatedAt: h.created,
 			ReplacedAt: now.UTC(), endorsed: h.endorsed}}, prev...)
 	}
-	// The outgoing key endorses with its pair too, when it has one; a retired outgoing key endorses nothing.
+	// The outgoing key endorses with its pair too, when it has one, or else with a stale pair from before an
+	// earlier release's rotation that is not retired; a retired outgoing key endorses nothing.
 	endorser, endorserPair := old, old.hybrid
+	if s := old.hybridStale; endorserPair == nil && s != nil && s.sk != nil && !old.Retired(s.kid) {
+		endorserPair = s
+	}
 	if retirePrevious {
 		endorser, endorserPair = next, nil
 	}

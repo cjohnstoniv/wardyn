@@ -303,4 +303,42 @@ func TestCheckKeysExtend_TrustPath(t *testing.T) {
 	if p := CheckKeysExtend(retiredPinned, fetched); len(p) == 0 {
 		t.Fatal("an un-retired pinned key was not named")
 	}
+
+	// Once a pair is pinned, every new pair needs that pair's ML-DSA-87 endorsement, whatever its Ed25519
+	// endorser: here E0, a pinned key replaced before hybrid keys that never had a pair, endorses alone.
+	e0Priv, e0 := testKey(11)
+	e1Priv, e1 := testKey(12)
+	e0.AlgSet, e1.AlgSet = AlgEd25519, AlgEd25519
+	_, m1, h1 := testHybrid(t, 12, e1Priv)
+	anchored := Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0, e1, h1}}
+	_, e9 := testKey(19)
+	e9.AlgSet = AlgEd25519
+	for name, endorser := range map[string]ed25519.PrivateKey{"an unpaired pinned key": e0Priv, "the paired pinned key": e1Priv} {
+		_, _, evil := testHybrid(t, 19, endorser)
+		if p := CheckKeysExtend(anchored, Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0, e1, h1, e9, evil}}); len(p) == 0 {
+			t.Errorf("a pair endorsed by %s with Ed25519 alone was accepted", name)
+		}
+	}
+	_, _, good := testHybrid(t, 19, e1Priv)
+	good = endorseWithPair(t, good, e1Priv, m1, h1.Kid)
+	if p := CheckKeysExtend(anchored, Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0, e1, h1, e9, good}}); len(p) != 0 {
+		t.Fatalf("a pair endorsed by both halves of the pinned pair: %v", p)
+	}
+}
+
+// endorseWithPair re-endorses hybrid key k by edPriv and by the pinned pair mlKid (its ML-DSA-87 key ml).
+func endorseWithPair(t *testing.T, k PublicKey, edPriv ed25519.PrivateKey, ml *mldsa.PrivateKey, mlKid string) PublicKey {
+	t.Helper()
+	e, err := ParseEndorsement(k.Endorsement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.EndorsedBy, e.EndorsedByHybrid = KeyID(edPriv.Public().(ed25519.PublicKey)), mlKid
+	text := e.Bytes()
+	sig, err := ml.Sign(nil, text, &mldsa.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Endorsement, k.EndorsementSignature, k.EndorsementSignatureMLDSA = string(text), ed25519.Sign(edPriv, text), sig
+	return k
 }

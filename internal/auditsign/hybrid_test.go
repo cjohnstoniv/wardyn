@@ -283,6 +283,21 @@ func TestHybrid_StaleAfterEarlierReleaseRotation(t *testing.T) {
 	if rep := auditreceipt.VerifyBundle(exportOf(st), auditreceipt.KeysFile(b.Key.PublicKeys())); !rep.OK() {
 		t.Fatalf("offline verify across the stale pair: %+v", rep.Failures)
 	}
+
+	// The next rotation by this release: the stale pair endorses the new pair, so a key file that pinned the
+	// stale pair and the earlier release's key (re-pinned out of band) still extends.
+	pinned := auditreceipt.KeysFile(b.Key.PublicKeys())
+	edNext, hNext, err := RotateWithHybrid(rotated, hRaw, false, t0.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := mustLoad(t, edNext)
+	if err := next.AttachHybrid(hNext); err != nil {
+		t.Fatal(err)
+	}
+	if p := auditreceipt.CheckKeysExtend(pinned, auditreceipt.KeysFile(next.PublicKeys())); len(p) != 0 {
+		t.Fatalf("the rotation after an earlier release's rotation: %v", p)
+	}
 }
 
 // TestCheckpointLoop_V3OnlyWhenEveryReplicaCapable: with mixed replicas (one not capable, as a FIPS replica or
@@ -372,6 +387,29 @@ func TestCheckpointLoop_StartingReplicaSkipsAfterV3(t *testing.T) {
 	s.Tick(ctx)
 	if len(st.cps) != 4 || formatOf(t, st.cps[3]) != auditreceipt.CheckpointFormat {
 		t.Fatalf("after a /3 with a replica that is not starting: %d checkpoints, want a /2 fourth", len(st.cps))
+	}
+
+	// A replica that stays starting (one restarting before its first row): MaxStartWaits ticks wait, counted
+	// in Status, then the next tick writes /2.
+	capab.all, capab.starting = true, false
+	st.appendRows(2)
+	s.Tick(ctx)
+	if len(st.cps) != 5 || formatOf(t, st.cps[4]) != auditreceipt.CheckpointFormatHybrid {
+		t.Fatalf("every replica capable again: %d checkpoints, want a /3 fifth", len(st.cps))
+	}
+	waitsBefore := s.Status.Snapshot().Failures[ReasonHybridStartWait]
+	capab.all, capab.starting = false, true
+	st.appendRows(2)
+	for range MaxStartWaits {
+		s.Tick(ctx)
+	}
+	if len(st.cps) != 5 || s.Status.Snapshot().Failures[ReasonHybridStartWait]-waitsBefore != MaxStartWaits {
+		t.Fatalf("%d waits: %d checkpoints, %d counted; want none written and %d counted", MaxStartWaits, len(st.cps),
+			s.Status.Snapshot().Failures[ReasonHybridStartWait]-waitsBefore, MaxStartWaits)
+	}
+	s.Tick(ctx)
+	if len(st.cps) != 6 || formatOf(t, st.cps[5]) != auditreceipt.CheckpointFormat {
+		t.Fatalf("after %d waits: %d checkpoints, want a /2 sixth", MaxStartWaits, len(st.cps))
 	}
 }
 
