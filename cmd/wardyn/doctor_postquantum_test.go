@@ -17,7 +17,7 @@ import (
 
 // The Post-quantum section prints one ok line per link in the server's order, each with configured, observed
 // and cert-auth, a classical algorithm flagged as such, an unseen one said to be unseen, and the group this
-// replica saw added to the API link.
+// replica saw added to the connection link.
 func TestDoctorPostQuantumStagesPrintOneLinePerLink(t *testing.T) {
 	links := pqposture.Links(pqposture.Deployment{HybridGroups: []string{"X25519MLKEM768"}, EgressRequire: true, SSHEnabled: true, AuditHybridCapable: true, Request: pqposture.Request{TLS: true}})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,8 +55,8 @@ func TestDoctorPostQuantumStagesPrintOneLinePerLink(t *testing.T) {
 	if d := by["pq-audit-checkpoints"]; !strings.HasSuffix(d, "(hybrid-capable)") {
 		t.Errorf("audit line = %s, want hybrid-capable, not a hybrid claim", d)
 	}
-	if d := by["pq-public-api"]; !strings.Contains(d, "this replica saw X25519MLKEM768") {
-		t.Errorf("api line = %s, want the observed group", d)
+	if d := by["pq-wardynd-connection"]; !strings.Contains(d, "this replica saw X25519MLKEM768") {
+		t.Errorf("connection line = %s, want the observed group", d)
 	}
 	off := pqposture.Links(pqposture.Deployment{HybridGroups: []string{"X25519MLKEM768"}})
 	offSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
