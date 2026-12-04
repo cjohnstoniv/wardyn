@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
@@ -141,7 +142,7 @@ type Result struct {
 	Scanned    bool      `json:"scanned"`
 	Findings   []Finding `json:"findings,omitempty"`
 	Skipped    bool      `json:"skipped,omitempty"`     // at least one span/the body was not fully scanned
-	SkipReason string    `json:"skip_reason,omitempty"` // "span_oversize" | "parse_error" | "sidecar_error" | "sidecar_call_cap" | "attachment_decode_error" | "scan_budget" | "findings_capped"
+	SkipReason string    `json:"skip_reason,omitempty"` // "span_oversize" | "parse_error" | "sidecar_error" | "sidecar_call_cap" | "attachment_decode_error" | "scan_budget" | "findings_capped" | "rule_scan_incomplete"
 
 	// FindingsDropped counts every finding examined past the per-request cap
 	// once exceeded, including a block-relevant finding kept back rather than
@@ -164,6 +165,41 @@ type Result struct {
 	// first writer keeps, so a body whose first span was oversize would
 	// otherwise say nothing about the truncation that followed.
 	FindingsCapped bool `json:"-"`
+
+	// ScanIncomplete records that at least one detector rule could not finish judging a span (it
+	// outran its candidate or line-work bound), so a missing finding for that rule is "not fully
+	// examined", not a negative. IncompleteRules names those rules (their ids; bounded, content-free).
+	// Like FindingsCapped it is a flag beside SkipReason, which keeps only the first reason, and the
+	// proxy copies both onto egress.ScanSummary and the audit row. No JSON tag on the flag.
+	ScanIncomplete  bool     `json:"-"`
+	IncompleteRules []string `json:"incomplete_rules,omitempty"`
+}
+
+// maxIncompleteRules bounds how many rule ids a Result names; ScanIncomplete still says more existed.
+const maxIncompleteRules = 16
+
+// incompleteReporter is a detector that can say a span was not fully judged. scanIncomplete is Scan
+// plus the ids of the rules that could not finish.
+type incompleteReporter interface {
+	scanIncomplete(span Span, dst *[]Finding) []string
+}
+
+// noteIncomplete records an incomplete rule pass on res: the flag, the (bounded, de-duplicated) rule
+// ids, and Skipped{rule_scan_incomplete} unless an earlier skip reason already holds the slot.
+func noteIncomplete(res *Result, rules []string) {
+	res.ScanIncomplete = true
+	for _, id := range rules {
+		if len(res.IncompleteRules) >= maxIncompleteRules {
+			break
+		}
+		if !slices.Contains(res.IncompleteRules, id) {
+			res.IncompleteRules = append(res.IncompleteRules, id)
+		}
+	}
+	if !res.Skipped {
+		res.Skipped = true
+		res.SkipReason = "rule_scan_incomplete"
+	}
 }
 
 // Span is one (field path, text) pair yielded by an extractor.
@@ -486,6 +522,12 @@ func (e *Engine) ScanRequestContext(ctx context.Context, channel Channel, body [
 				}
 				continue
 			}
+			if ir, ok := d.(incompleteReporter); ok {
+				if rules := ir.scanIncomplete(s, &res.Findings); len(rules) > 0 {
+					noteIncomplete(&res, rules)
+				}
+				continue
+			}
 			d.Scan(s, &res.Findings)
 		}
 		res.FindingsSeen += len(res.Findings) - beforeDetectors
@@ -531,7 +573,7 @@ func (e *Engine) ShouldBlock(res Result) bool {
 	if res.Skipped && !e.failOpen &&
 		(res.SkipReason == "parse_error" || res.SkipReason == "span_oversize" ||
 			res.SkipReason == "sidecar_error" || res.SkipReason == "sidecar_call_cap" || res.SkipReason == "attachment_decode_error" ||
-			res.SkipReason == "scan_budget" || res.SkipReason == "findings_capped") {
+			res.SkipReason == "scan_budget" || res.SkipReason == "findings_capped" || res.ScanIncomplete) {
 		return true
 	}
 	return false

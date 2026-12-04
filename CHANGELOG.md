@@ -28,8 +28,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Template fields, extra gateway headers and image records refuse the same formats as before plus one pinned list
   of providers' prefixed tokens (GitLab, Anthropic, OpenAI, npm, PyPI, SendGrid and others). A value stored before
   this release that the old catalog accepted and a prefixed token matches is now refused when it is next saved, and an extra gateway header at proxy start;
-  the keyword-then-value and generic rules never refuse a stored field. 32 or more placeholder tokens of one
-  pinned format in a single span are refused too, so a real token cannot hide behind them.
+  the keyword-then-value and generic rules never refuse a stored field. A real token behind any number of
+  placeholder tokens up to 4096 of one rule in a single span is found at its own position; a span with more than
+  a rule can judge is refused by those fields, and a prompt scan records it as an incomplete rule pass
+  (`scan_incomplete` and `incomplete_rules` on the `llm.scan.*` row, `skip_reason` `rule_scan_incomplete`) that
+  follows `on_scanner_error`, never as a clean span. The rule-file importer stops on any key, type or selector it
+  does not evaluate, so a gitleaks upgrade that adds a predicate cannot be dropped silently.
 
 ## [0.11.0-rc.12] — 2026-12-03
 

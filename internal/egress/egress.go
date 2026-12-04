@@ -277,7 +277,7 @@ type ScanSummary struct {
 	Action     string        `json:"action"`                // "alert" | "block" | "skip" | "bypass" | "fail"
 	Channel    string        `json:"channel,omitempty"`     // e.g. "anthropic.messages"
 	Skipped    bool          `json:"skipped,omitempty"`     // a span/the body was not fully scanned
-	SkipReason string        `json:"skip_reason,omitempty"` // "span_oversize" | "parse_error" | "sidecar_error" | "sidecar_call_cap" | "body_oversize" | "uninspected_channel" | "findings_capped" | "deferred_to_gateway"
+	SkipReason string        `json:"skip_reason,omitempty"` // "span_oversize" | "parse_error" | "sidecar_error" | "sidecar_call_cap" | "body_oversize" | "uninspected_channel" | "findings_capped" | "rule_scan_incomplete" | "deferred_to_gateway"
 	Findings   []ScanFinding `json:"findings,omitempty"`
 	// FindingsCapped and FindingsPastCap put the per-request findings cap ON
 	// THE WIRE, since Findings above carries at most the cap's worth of rows
@@ -290,6 +290,13 @@ type ScanSummary struct {
 	FindingsCapped  bool `json:"findings_capped,omitempty"`
 	FindingsPastCap int  `json:"findings_past_cap,omitempty"`
 	FindingsTotal   int  `json:"findings_total,omitempty"`
+
+	// ScanIncomplete and IncompleteRules say a detector rule could not finish judging a span (it
+	// outran its candidate or line-work bound): the absence of a finding for those rules is "not fully
+	// examined", never a detector's negative. SkipReason holds only the first reason, so the flag
+	// is separate, as FindingsCapped is. Rule ids only, never matched content.
+	ScanIncomplete  bool     `json:"scan_incomplete,omitempty"`
+	IncompleteRules []string `json:"incomplete_rules,omitempty"`
 
 	// DeferredTo is the model provider whose gateway checks this prompt itself: the proxy
 	// looked only for the run's own secret values, or, with no such check on the policy,

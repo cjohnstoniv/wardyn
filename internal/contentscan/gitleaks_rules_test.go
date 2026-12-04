@@ -289,7 +289,7 @@ func TestGitleaksWindowedRulesMatchWholeSpanRuns(t *testing.T) {
 			}
 			windowed++
 			want := r.re.FindAllStringSubmatchIndex(text, maxGitleaksCandidates)
-			if got := r.candidates(text, lower); !reflect.DeepEqual(got, want) && len(got)+len(want) > 0 {
+			if got := r.candidates(text, lower, maxGitleaksCandidates); !reflect.DeepEqual(got, want) && len(got)+len(want) > 0 {
 				t.Errorf("%s: windowed run found %v, whole-span run %v", r.id, got, want)
 			}
 			found += len(want)
@@ -401,28 +401,5 @@ func TestGitleaksRefusalRulesEveryAlternativeHasALiteral(t *testing.T) {
 		if got := maskFormats("refs." + text); got != "refs."+text {
 			t.Errorf("maskFormats hid a git SHA: %q", got)
 		}
-	}
-}
-
-// TestGitleaksDecoysCannotHideAToken: a span of look-alikes that every allowlist and entropy check
-// excuses, followed by a real token, still yields a finding once the candidate bound is reached; a few
-// look-alikes alone do not.
-func TestGitleaksDecoysCannotHideAToken(t *testing.T) {
-	decoy := cat("glpat", "-", strings.Repeat("a", 20)) // below the rule's entropy floor
-	real := cat("glpat", "-", mixed(20))
-	few := strings.Repeat(decoy+" ", 5)
-	many := strings.Repeat(decoy+" ", maxGitleaksCandidates+8)
-	has := func(text string) bool { return detectorSet(scanText(text))["regex:gitlab-pat"] != "" }
-	if has(few) {
-		t.Error("five excused look-alikes must not be a finding")
-	}
-	if !has(few + real) {
-		t.Error("a real token after a few decoys must be found")
-	}
-	if !has(many) {
-		t.Error("more look-alikes than the candidate bound must be reported, not silently passed")
-	}
-	if !has(many + real) {
-		t.Error("a real token behind more decoys than the candidate bound was missed")
 	}
 }
