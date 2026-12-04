@@ -101,10 +101,10 @@ func sshLink(d Deployment) Link {
 // now being written is not a fact this process knows (nil).
 func auditLink(hybridCapable bool) Link {
 	if !hybridCapable {
-		return link("audit-checkpoints", "Audit checkpoints", "Ed25519 only: this process cannot sign an ML-DSA checkpoint (FIPS mode is on, or the build has no ML-DSA)", "the algorithm set each checkpoint names in its signed bytes",
+		return link("audit-checkpoints", "Audit checkpoints", "Ed25519 only: this process cannot sign ML-DSA (FIPS mode, or no ML-DSA in the build)", "the algorithm set each checkpoint names in its signed bytes",
 			"Ed25519", flag(true))
 	}
-	l := link("audit-checkpoints", "Audit checkpoints", "hybrid-capable: this process can sign Ed25519 and ML-DSA-87 over the same bytes, which it does once its hybrid key loads and every live replica can", "the algorithm set each checkpoint names in its signed bytes",
+	l := link("audit-checkpoints", "Audit checkpoints", "hybrid-capable: Ed25519 and ML-DSA-87 over the same bytes, once its hybrid key loads and every live replica can", "the algorithm set each checkpoint names in its signed bytes",
 		"Ed25519, plus ML-DSA-87 when hybrid; an older checkpoint stays Ed25519 only", nil)
 	l.HybridCapable = true
 	return l
