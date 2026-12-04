@@ -521,7 +521,7 @@ func runnerModePlacement(cfg Config, placement Placement) (Placement, error) {
 	if cfg.HardDeny == nil {
 		return placement, errors.New("k8s: runner mode requires the proxy hard deny")
 	}
-	// Design K1 section 3.4 item 1: only an enforced canary verdict boots a runner.
+	// Only an enforced canary verdict boots a runner.
 	if cfg.AllowUnenforcedNetPol || cfg.AckAmbientDefaultDeny {
 		return placement, errRunnerNetPolOverride
 	}
