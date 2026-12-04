@@ -6,10 +6,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -215,5 +218,14 @@ func TestDispatch_GvisorMonitorOnTheSpecWithSwitch(t *testing.T) {
 				t.Errorf("%d bypass rows, want %d (the Kubernetes sensor is off)", rows, want)
 			}
 		})
+	}
+}
+
+// A monitored run refused for want of the traced runtime fails with its own reason and a hint naming the fix.
+func TestSandboxCreateFailure_GvisorMonitorUnavailable(t *testing.T) {
+	err := fmt.Errorf("orchestrator: %w: k8s", runner.ErrGvisorMonitorUnavailable)
+	hint, reason := sandboxCreateFailure(err)
+	if reason != reasonGvisorMonitorUnavailable || !strings.Contains(hint, "runsc-trace") || !strings.Contains(hint, "features.gvisor_monitor off") {
+		t.Fatalf("hint %q reason %q", hint, reason)
 	}
 }

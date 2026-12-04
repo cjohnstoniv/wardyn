@@ -370,3 +370,113 @@ func TestParseTraceListDropped(t *testing.T) {
 		}
 	}
 }
+
+// A receiver that stops writes lost for each connection it holds, once: runsc's sink never reconnects to the next
+// receiver. A connection already decided (closed with its container exited) is not written again, and a stopped
+// receiver binds no new connection.
+func TestGvisorReceiver_LostAtShutdown(t *testing.T) {
+	h := newGvHarness(t)
+	open, done := uuid.New(), uuid.New()
+	h.corr.set(gvContainer, open)
+	h.corr.set(gvOther, done)
+	a := h.dial(t)
+	send(t, a, pb.MessageType_MESSAGE_CONTAINER_START, 3, startOf(gvContainer))
+	b := h.dial(t)
+	send(t, b, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvOther))
+	h.waitFor(t, "two lives", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 2 })
+	_ = b.Close() // exited: h.running is false, so no lost and the connection is let go
+	h.waitFor(t, "b let go", func([]types.AuditEvent) bool {
+		h.r.mu.Lock()
+		defer h.r.mu.Unlock()
+		_, held := h.r.live[gvOther]
+		return !held
+	})
+
+	h.r.shutdown()
+	h.r.shutdown()
+	h.mu.Lock()
+	var lost []types.AuditEvent
+	for _, ev := range h.events {
+		if ev.Action == groundtruth.ActionGvisorMonitorDisconnect {
+			lost = append(lost, ev)
+		}
+	}
+	h.mu.Unlock()
+	if len(lost) != 1 || lost[0].RunID == nil || *lost[0].RunID != open {
+		t.Fatalf("lost rows %d (%v), want one on the open connection's run", len(lost), lost)
+	}
+	var d struct {
+		Coverage     string `json:"coverage"`
+		DroppedTotal uint64 `json:"dropped_total"`
+	}
+	if err := json.Unmarshal(lost[0].Data, &d); err != nil || d.Coverage != groundtruth.GvisorCoverageLost || d.DroppedTotal != 3 {
+		t.Errorf("lost data %s (%v), want coverage lost, dropped_total 3", lost[0].Data, err)
+	}
+
+	h.corr.set(gvOther, uuid.New())
+	c := h.dial(t)
+	send(t, c, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvOther))
+	time.Sleep(50 * time.Millisecond)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := count(h.events, groundtruth.ActionGvisorMonitorConnect); n != 2 {
+		t.Errorf("a stopped receiver wrote live: %d live rows", n)
+	}
+}
+
+// At start, lost goes to each running runsc-trace container of a run that started before the receiver listened and
+// holds no connection to it, and to nothing else.
+func TestGvisorReceiver_StartupSweep(t *testing.T) {
+	listened := time.Now()
+	before, after := listened.Add(-time.Minute), listened.Add(time.Second)
+	id := func(c byte) string { return strings.Repeat(string(c), 64) }
+	runs := map[string]uuid.UUID{}
+	corr := &gvCorr{known: map[string]uuid.UUID{}}
+	for _, c := range "cdefg" {
+		runs[id(byte(c))] = uuid.New()
+		corr.set(id(byte(c)), runs[id(byte(c))])
+	}
+	var mu sync.Mutex
+	var got []types.AuditEvent
+	r := &gvisorReceiver{corr: corr, emit: func(ev types.AuditEvent) { mu.Lock(); got = append(got, ev); mu.Unlock() },
+		traced: func(context.Context) ([]tracedContainer, error) {
+			return []tracedContainer{
+				{ID: id('c'), Runtime: "runsc-trace", Running: true, StartedAt: before}, // lost
+				{ID: id('d'), Runtime: "runsc", Running: true, StartedAt: before},       // not traced
+				{ID: id('e'), Runtime: "runsc-trace", Running: true, StartedAt: after},  // reached this receiver
+				{ID: id('f'), Runtime: "runsc-trace", Running: true, StartedAt: before}, // holds a connection
+				{ID: id('g'), Runtime: "runsc-trace", Running: false, StartedAt: before},
+				{ID: id('h'), Runtime: "runsc-trace", Running: true, StartedAt: before}, // no run
+			}, nil
+		}}
+	if !r.register(&gvisorLive{run: runs[id('f')], container: id('f')}) {
+		t.Fatal("register refused")
+	}
+	r.sweep(context.Background(), listened)
+	if len(got) != 1 || got[0].Action != groundtruth.ActionGvisorMonitorDisconnect || got[0].RunID == nil || *got[0].RunID != runs[id('c')] {
+		t.Fatalf("sweep wrote %s, want one lost on c's run", actionsOf(got))
+	}
+}
+
+func TestParseTracedInspect(t *testing.T) {
+	out := gvContainer + " runsc-trace true 2026-12-03T10:00:00.123456789Z\n" +
+		"short runsc true 2026-12-03T10:00:00Z\n" +
+		gvOther + " runc false 0001-01-01T00:00:00Z\n" +
+		gvOther + " runc true not-a-time\n"
+	cs := parseTracedInspect([]byte(out))
+	if len(cs) != 2 || cs[0].ID != gvContainer || cs[0].Runtime != "runsc-trace" || !cs[0].Running || cs[0].StartedAt.Year() != 2026 ||
+		cs[1].ID != gvOther || cs[1].Running {
+		t.Fatalf("parsed %+v", cs)
+	}
+}
+
+// The socket path is taken as given, never resolved against the working directory.
+func TestListenGvisor_AbsoluteCleanPathOnly(t *testing.T) {
+	dir := t.TempDir()
+	for _, p := range []string{"rel.sock", dir + "/x/../s.sock", dir + "//s.sock"} {
+		if ln, err := listenGvisor(p); err == nil {
+			_ = ln.Close()
+			t.Errorf("%q was accepted", p)
+		}
+	}
+}

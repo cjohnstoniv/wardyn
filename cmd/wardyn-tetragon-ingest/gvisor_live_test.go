@@ -25,8 +25,9 @@ import (
 // registers it with a static trace session whose remote sink is WARDYN_TEST_GVISOR_SOCKET (ignore_setup_error
 // false), then sets WARDYN_TEST_GVISOR_MONITOR=1. It proves, in order: a traced container is refused while nothing
 // listens; live and a mapped kernel.process.exec on the run whose container label the point's container_id names;
-// runsc trace list's output parses to a dropped count; and lost when the trace session is deleted from the running
-// container (its sink connection closes while it runs).
+// runsc trace list's output parses to a dropped count; lost when the trace session is deleted from the running
+// container (its sink connection closes while it runs); and, for a second container, lost when the receiver stops
+// and again from the next receiver's startup sweep (runsc's sink never reconnects).
 func TestGvisorMonitorLive(t *testing.T) {
 	if os.Getenv("WARDYN_TEST_GVISOR_MONITOR") != "1" {
 		t.Skip("WARDYN_TEST_GVISOR_MONITOR=1 not set: needs Docker with the runsc-trace runtime (nightly gvisor-cc2-live)")
@@ -61,17 +62,24 @@ func TestGvisorMonitorLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go r.serve(ctx, ln)
+	rctx, rcancel := context.WithCancel(ctx)
+	defer rcancel()
+	go r.serve(rctx, ln)
 
 	run := uuid.New()
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--runtime=runsc-trace",
-		"--label", "wardyn.managed=true", "--label", "wardyn.component=agent", "--label", "wardyn.run-id="+run.String(),
-		"busybox:latest", "sh", "-c", "sleep 2; ls / >/dev/null; sleep 600").CombinedOutput()
-	if err != nil {
-		t.Fatalf("docker run --runtime=runsc-trace: %v: %s", err, out)
+	start := func(run uuid.UUID) string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--runtime=runsc-trace",
+			"--label", "wardyn.managed=true", "--label", "wardyn.component=agent", "--label", "wardyn.run-id="+run.String(),
+			"busybox:latest", "sh", "-c", "sleep 2; ls / >/dev/null; sleep 600").CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker run --runtime=runsc-trace: %v: %s", err, out)
+		}
+		cid := strings.TrimSpace(string(out))
+		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", cid).Run() })
+		return cid
 	}
-	cid := strings.TrimSpace(string(out))
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", cid).Run() })
+	cid := start(run)
 
 	wait := func(what string, want func(types.AuditEvent) bool) types.AuditEvent {
 		t.Helper()
@@ -112,6 +120,42 @@ func TestGvisorMonitorLive(t *testing.T) {
 	wait("lost", func(ev types.AuditEvent) bool {
 		return onRun(ev) && ev.Action == groundtruth.ActionGvisorMonitorDisconnect
 	})
+
+	// A receiver restart: the stop writes lost for the connection it holds, and the next receiver's sweep writes
+	// lost again for the container still running, whose sink cannot reach it.
+	run2 := uuid.New()
+	start(run2)
+	lostOn2 := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, ev := range rows {
+			if ev.RunID != nil && *ev.RunID == run2 && ev.Action == groundtruth.ActionGvisorMonitorDisconnect {
+				n++
+			}
+		}
+		return n
+	}
+	wait("live on the second run", func(ev types.AuditEvent) bool {
+		return ev.RunID != nil && *ev.RunID == run2 && ev.Action == groundtruth.ActionGvisorMonitorConnect
+	})
+	r.shutdown()
+	rcancel()
+	if n := lostOn2(); n != 1 {
+		t.Fatalf("stop: %d lost rows on the second run, want 1", n)
+	}
+	r2 := &gvisorReceiver{corr: corr, unmapped: &unmapped, running: dockerRunning, tick: gvisorTick, grace: gvisorLostGrace,
+		traced: dockerTraced, emit: r.emit}
+	ln2, err := listenGvisor(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listened := time.Now()
+	go r2.serve(ctx, ln2)
+	r2.sweep(ctx, listened)
+	if n := lostOn2(); n != 2 {
+		t.Fatalf("startup sweep: %d lost rows on the second run, want 2", n)
+	}
 }
 
 // runscRootFor finds the runsc state root Docker keeps the container under: the one where trace list answers.

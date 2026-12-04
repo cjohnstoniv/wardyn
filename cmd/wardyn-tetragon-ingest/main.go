@@ -189,9 +189,11 @@ func run() error {
 	mapper := &gatedMapper{inner: groundtruth.NewMapper(gtCorr).WithNode(*nodeName), allowUnmapped: *forwardUnmapped}
 
 	if *gvisorSocket != "" {
-		if err := startGvisorReceiver(ctx, *gvisorSocket, *gvisorRunscRoot, gtCorr, sink, &mapper.dropped); err != nil {
-			return fmt.Errorf("refusing to start: %w", err)
+		stopGvisor, gerr := startGvisorReceiver(ctx, *gvisorSocket, *gvisorRunscRoot, gtCorr, sink, &mapper.dropped)
+		if gerr != nil {
+			return fmt.Errorf("refusing to start: %w", gerr)
 		}
+		defer stopGvisor() // runs before the sink's deferred close: lost for each connection still held
 	}
 
 	// One-time blindness events for CC3/Kata runs the host sensor cannot see.

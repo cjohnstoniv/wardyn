@@ -11,8 +11,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
 )
 
-// refuseUnfit is every refusal createOn makes before a create: a held agent the substrate cannot hold, then a
-// gVisor-monitored run it cannot trace.
+// refuseUnfit is every refusal createOn and importOn make before a create: a held agent the substrate cannot hold,
+// then a gVisor-monitored run it cannot trace.
 func (o *Orchestrator) refuseUnfit(ctx context.Context, sub substrate.Substrate, spec runner.SandboxSpec) error {
 	if err := o.refuseUngatable(ctx, sub, spec); err != nil {
 		return err

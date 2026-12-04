@@ -763,6 +763,10 @@ const (
 // remote.LocalModelPortError): the run.create failure row's reason.
 const reasonRunnerLocalModelPort = "runner_local_model_port_not_allowed"
 
+// A run refused at create because it asks for gVisor runtime monitoring and where it was placed has no traced gVisor
+// runtime (sandboxCreateFailure, runner.ErrGvisorMonitorUnavailable): the run.create failure row's reason.
+const reasonGvisorMonitorUnavailable = "gvisor_monitor_unavailable"
+
 // A request with no session and no bearer on a deployment with single sign-on and no admin token
 // (sessionRejectionResponse): the caller has to sign in.
 const reasonSignInRequired = "sign_in_required"

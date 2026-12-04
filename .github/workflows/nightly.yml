@@ -368,7 +368,9 @@ jobs:
                 {"name": "container/start", "context_fields": ["container_id"]},
                 {"name": "sentry/execve", "context_fields": ["container_id", "group_id"]},
                 {"name": "syscall/connect/enter", "context_fields": ["container_id", "group_id"]},
-                {"name": "syscall/openat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]}
+                {"name": "syscall/openat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/open/exit", "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/creat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]}
               ],
               "sinks": [
                 {"name": "remote", "config": {"endpoint": "/run/wardyn-gvisor/monitor.sock"}, "ignore_setup_error": false}

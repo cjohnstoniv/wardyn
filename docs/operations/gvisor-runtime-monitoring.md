@@ -11,7 +11,7 @@ gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI p
 
 ## Turn it on (Docker)
 
-1. Write the trace session. The sink must not ignore a setup error, so a container never starts untraced. Every point needs `container_id` in its context fields: Wardyn attributes a point by it.
+1. Write the trace session. The sink must not ignore a setup error, so a container never starts untraced. Every point needs `container_id` in its context fields: Wardyn attributes a point by it. On an arm64 host leave out `open` and `creat`, which arm64 does not have.
 
    ```json
    {
@@ -21,7 +21,9 @@ gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI p
          {"name": "container/start", "context_fields": ["container_id"]},
          {"name": "sentry/execve", "context_fields": ["container_id", "group_id"]},
          {"name": "syscall/connect/enter", "context_fields": ["container_id", "group_id"]},
-         {"name": "syscall/openat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]}
+         {"name": "syscall/openat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]},
+         {"name": "syscall/open/exit", "context_fields": ["container_id", "group_id"]},
+         {"name": "syscall/creat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]}
        ],
        "sinks": [
          {"name": "remote", "config": {"endpoint": "/run/wardyn-gvisor/monitor.sock"}, "ignore_setup_error": false}
@@ -41,7 +43,7 @@ gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI p
 3. Run `wardyn-tetragon-ingest` with `WARDYN_GVISOR_MONITOR_SOCKET=/run/wardyn-gvisor/monitor.sock`, the socket's directory mounted from the host. Make that directory `0700`: whoever can connect can write points. The receiver makes the socket `0600`.
 4. Send `"features": {"gvisor_monitor": {"enabled": true}}` in `PUT /site-config`.
 
-The switch is off by default. A run reads it at dispatch.
+The switch is off by default. A run reads it at dispatch. If the site config cannot be read then, the switch reads off for that run, as the guest sensor's does, and wardynd logs it.
 
 ## Where it runs
 
@@ -51,7 +53,7 @@ The switch is off by default. A run reads it at dispatch.
 | `CC2` container anywhere else | Refused: Kubernetes, a runner older than this release, or a Docker host without `runsc-trace` |
 | `CC1`, `CC3` and every VM | Not asked |
 
-The runner selects `runsc-trace` by that exact name, whatever runtime the `CC2` pin names, and refuses the run when it is absent.
+The runner selects `runsc-trace` by that exact name, whatever runtime the `CC2` pin names, and refuses the run when it is absent. A refused run fails with `gvisor_monitor_unavailable`. A moved run keeps the ask: it lands on `runsc-trace` or the move is refused.
 
 ### Kubernetes
 
@@ -66,12 +68,13 @@ On Kubernetes the agent is an ephemeral container in the run's pod, so the `cont
 | `kernel.sensor.bypass` | At dispatch, as before: the host stays blind. `data.gvisor_monitor` is `requested` |
 | `kernel.gvisor_monitor.connect` (`coverage` `live`) | The sandbox's sink connection is open, and its container is mapped to the run |
 | `kernel.gvisor_monitor.drop` (`coverage` `partial`) | runsc's dropped count for the sink rose. `data.dropped_total` is the count |
-| `kernel.gvisor_monitor.disconnect` (`coverage` `lost`) | The connection closed while Docker still reports the container running |
+| `kernel.gvisor_monitor.disconnect` (`coverage` `lost`) | The connection closed while Docker still reports the container running, or the receiver stopped or started (below) |
 | `kernel.process.exec`, `kernel.network.connect`, `kernel.file.write` | A point of the run's container, with `data.stream` `gvisor` |
 
 - The dropped count is runsc's own. It rides on every message, and `runsc trace list` prints the same counter. Set `WARDYN_GVISOR_RUNSC_ROOT` to the runtime's state root, with `runsc` on the receiver's `PATH`, to poll it every `30 s` as well.
 - A connection belongs to the first container it names. A point naming another container, or none, is dropped and counted in the heartbeat's `dropped_unmapped`.
 - A file write is a successful `open` for writing of a sensitive path, the host sensor's list.
+- runsc's sink never reconnects. A receiver that stops writes `lost` for each connection it holds. One that starts writes `lost` for each running `runsc-trace` container of a run that started before it listened: that run stays unmonitored until it ends.
 
 | A row | Proves | Does not prove |
 |---|---|---|

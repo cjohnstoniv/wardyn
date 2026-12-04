@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -80,11 +81,17 @@ func requestedOrOff(requested bool) string {
 
 // gvisorMonitorRequested says whether run asks for gVisor runtime monitoring: features.gvisor_monitor is on and the
 // run is a Wall-tier (CC2) container. The substrate then runs it under the traced runtime or refuses it
-// (runner.ErrGvisorMonitorUnavailable); it never starts untraced. A site config that cannot be read reads off.
+// (runner.ErrGvisorMonitorUnavailable). A site config that cannot be read reads off, as the guest sensor's switch
+// does (guestSensorSecrets), and is logged: the run then starts unmonitored, with no gvisor_monitor ask.
 func (s *Server) gvisorMonitorRequested(ctx context.Context, run types.AgentRun) bool {
 	if run.ConfinementClass != types.CC2 || run.MachineKind.Normalize() != "" || s.cfg.Store == nil {
 		return false
 	}
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
-	return err == nil && siteFeatureOn(sc, featureGvisorMonitor)
+	if err != nil {
+		slog.WarnContext(ctx, "api: site config unreadable at dispatch; gVisor runtime monitoring reads off",
+			slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return false
+	}
+	return siteFeatureOn(sc, featureGvisorMonitor)
 }

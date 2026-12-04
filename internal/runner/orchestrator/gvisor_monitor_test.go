@@ -6,6 +6,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -67,5 +68,39 @@ func TestOrchestrator_GvisorMonitorRefusedWhereNotAdvertised(t *testing.T) {
 	}
 	if _, err := o.CreateSandboxOn(ctx, "second", monitoredSpec()); err != nil || len(can.created) != 1 || !can.created[0].GvisorMonitor {
 		t.Fatalf("monitored create on second: err=%v created=%d", err, len(can.created))
+	}
+}
+
+// importingFake is a tracingFake that takes a moved run, counting the imports that reach it.
+type importingFake struct {
+	*tracingFake
+	imported []runner.SandboxSpec
+}
+
+func (f *importingFake) ImportSandbox(_ context.Context, spec runner.SandboxSpec, _ runner.CarriedSet, _ int64, _ io.Reader) (runner.Sandbox, runner.CarriedManifest, error) {
+	f.imported = append(f.imported, spec)
+	return runner.Sandbox{Ref: f.name + "/moved"}, runner.CarriedManifest{}, nil
+}
+
+// A moved monitored run lands only where the traced runtime is: elsewhere the import is refused before it reaches
+// the substrate, so the run never restarts untraced.
+func TestOrchestrator_GvisorMonitorMoveRefusedWhereNotAdvertised(t *testing.T) {
+	cannot := &importingFake{tracingFake: newTracingFake("first", false)}
+	can := &importingFake{tracingFake: newTracingFake("second", true)}
+	o := New(cannot, can)
+	ctx := context.Background()
+
+	_, _, err := o.ImportSandboxOn(ctx, "first", monitoredSpec(), runner.CarriedSet{}, 1, nil)
+	if !errors.Is(err, runner.ErrMoveCreate) || !errors.Is(err, runner.ErrGvisorMonitorUnavailable) {
+		t.Fatalf("monitored move onto first: %v, want ErrMoveCreate and ErrGvisorMonitorUnavailable", err)
+	}
+	if len(cannot.imported) != 0 {
+		t.Fatalf("a refused import reached first: %d", len(cannot.imported))
+	}
+	if _, _, err := o.ImportSandboxOn(ctx, "first", specFor(types.CC2), runner.CarriedSet{}, 1, nil); err != nil || len(cannot.imported) != 1 {
+		t.Fatalf("plain move onto first: err=%v imported=%d", err, len(cannot.imported))
+	}
+	if _, _, err := o.ImportSandboxOn(ctx, "second", monitoredSpec(), runner.CarriedSet{}, 1, nil); err != nil || len(can.imported) != 1 || !can.imported[0].GvisorMonitor {
+		t.Fatalf("monitored move onto second: err=%v imported=%d", err, len(can.imported))
 	}
 }

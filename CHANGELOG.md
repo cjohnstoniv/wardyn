@@ -21,7 +21,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   sink connection is open), `kernel.gvisor_monitor.drop` (partial, runsc's dropped count) and
   `kernel.gvisor_monitor.disconnect` (lost, the connection closed while the container runs). The run's
   `kernel.sensor.bypass` row stays, now written for such a run on every deployment, and carries `gvisor_monitor`. A
-  run is refused, never started untraced, where `runsc-trace` is not registered, on Kubernetes and on an older runner.
+  run is refused, never started or moved untraced, where `runsc-trace` is not registered, on Kubernetes and on an older
+  runner (reason `gvisor_monitor_unavailable`). A receiver restart writes `lost` for the runs it can no longer hear.
   See [gVisor runtime monitoring](docs/operations/gvisor-runtime-monitoring.md).
 
 ## [0.11.0-rc.12] — 2026-12-03
