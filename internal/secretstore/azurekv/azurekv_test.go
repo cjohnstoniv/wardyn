@@ -882,3 +882,47 @@ func TestPut_AnIdThatIsNotTheSecretIsNotAConfirmedWrite(t *testing.T) {
 		})
 	}
 }
+
+// An id off this vault, a relative one, or one carrying a query or fragment
+// is no confirmation either: the earlier version stays enabled and no ref
+// comes back.
+func TestPut_AnIdOffThisVaultIsNotAConfirmedWrite(t *testing.T) {
+	for name, id := range map[string]func(f *fakeKV, name, version string) string{
+		"another vault": func(_ *fakeKV, name, version string) string {
+			return "https://other.vault.azure.net/secrets/" + name + "/" + version
+		},
+		"another port": func(f *fakeKV, name, version string) string {
+			return strings.TrimSuffix(f.srv.URL, "/") + "0/secrets/" + name + "/" + version
+		},
+		"relative": func(_ *fakeKV, name, version string) string { return "/secrets/" + name + "/" + version },
+		"no scheme": func(f *fakeKV, name, version string) string {
+			return strings.TrimPrefix(f.srv.URL, "http://") + "/secrets/" + name + "/" + version
+		},
+		"query": func(f *fakeKV, name, version string) string { return f.id("secrets", name, version) + "?x=1" },
+		"fragment": func(f *fakeKV, name, version string) string {
+			return f.id("secrets", name, version) + "#x"
+		},
+		"extra path": func(f *fakeKV, name, version string) string { return f.id("pre", "secrets", name, version) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeKV(t)
+			s := newFakeStore(t, f)
+			ctx := t.Context()
+			ref, err := s.Put(ctx, "", "k", "", []byte("old"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			patches := f.count("PATCH")
+			f.mu.Lock()
+			f.setID = func(name, version string) string { return id(f, name, version) }
+			f.mu.Unlock()
+			got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
+			if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) {
+				t.Fatalf("Put = (%q, %v); want no ref and a plain error", got, err)
+			}
+			if n := f.count("PATCH"); n != patches {
+				t.Fatalf("%d PATCH calls after the unconfirmed write; want none", n-patches)
+			}
+		})
+	}
+}
