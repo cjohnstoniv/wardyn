@@ -186,7 +186,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 	p.PATAPI = patAPIDoor(grantRows)
-	brokeredPATIDs := dispatchBrokeredPATIDs(p.PATBroker, grantRows)
+	brokeredPATIDs := brokeredPATGrantIDs(grantRows, p.PATBroker)
 	droppedSSH, _ := applyDispatchModeEnv(sandboxEnv, run, p)
 	s.applyRunInputsEnv(sandboxEnv, run)
 	s.auditBrokeredGrantDrop(ctx, run.ID, "ssh_key", "run.ssh.drop", droppedSSH,

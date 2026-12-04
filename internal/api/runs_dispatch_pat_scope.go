@@ -222,15 +222,6 @@ func patGrantSpecs(rows []types.CredentialGrant) []types.GrantSpec {
 	return out
 }
 
-// dispatchBrokeredPATIDs is the git_pat grant ids among rows for a run brokered for PATs (patGrantIDsOf), nil for any
-// other run.
-func dispatchBrokeredPATIDs(brokered bool, rows []types.CredentialGrant) []uuid.UUID {
-	if !brokered {
-		return nil
-	}
-	return patGrantIDsOf(rows)
-}
-
 // patGrantIDsOf is every git_pat grant id among rows (brokeredPATGrantIDs'
 // set), nil when there is none.
 func patGrantIDsOf(rows []types.CredentialGrant) []uuid.UUID {
