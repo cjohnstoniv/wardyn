@@ -65,7 +65,7 @@ Names are used nominatively; no endorsement by or of any project is implied.
 
 ### Today
 
-- wardynd signs a checkpoint over new chained audit rows every `1m` by default (`WARDYN_AUDIT_CHECKPOINT_INTERVAL`), with the Ed25519 key `wardyn-audit-receipt-key` ([`internal/auditsign/keyring.go`](../../../internal/auditsign/keyring.go)).
+- wardynd signs a checkpoint over new chained audit rows every `1m` by default (`WARDYN_AUDIT_CHECKPOINT_INTERVAL`), with the Ed25519 key `wardyn-audit-receipt-key` ([`cmd/wardynd/main.go#secretAuditReceiptKey`](../../../cmd/wardynd/main.go)), signed by [`internal/auditsign`](../../../internal/auditsign).
 - The statement is Wardyn's own JSON format, `wardyn-audit-checkpoint/2`, chained by the previous statement's hash ([`internal/auditreceipt/statement.go#Statement`](../../../internal/auditreceipt/statement.go)).
 
 > [!WARNING]
