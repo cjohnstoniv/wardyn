@@ -48,7 +48,7 @@ func TestLinks_SeparatesConfiguredObservedAndCertAuth(t *testing.T) {
 // The list is ordered and stable: the eight links in the order the docs table reads them, each id kebab-case
 // and unique, with the audit and Azure rows present as static facts.
 func TestLinks_OrderedStableIDs(t *testing.T) {
-	want := []string{"wardyn-peers", "egress-agent-leg", "egress-origin-leg", "egress-opaque-connect", "public-api", "ingress-backend-hop", "ssh-gateway", "audit-checkpoints", "azure-kek-wrap"}
+	want := []string{"wardyn-peers", "egress-agent-leg", "egress-origin-leg", "egress-opaque-connect", "public-api", "wardynd-connection", "ssh-gateway", "audit-checkpoints", "azure-kek-wrap"}
 	kebab := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	for _, fips := range []bool{false, true} {
 		got := Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}, SSHEnabled: true, FIPSEnforced: fips, FIPSEnabled: fips, Request: Request{TLS: true}})
@@ -79,7 +79,7 @@ func TestLinks_ClassicalFlag(t *testing.T) {
 			t.Errorf("%s: classical = %v, want true", id, c)
 		}
 	}
-	for _, id := range []string{"egress-opaque-connect", "public-api", "ingress-backend-hop", "audit-checkpoints"} {
+	for _, id := range []string{"egress-opaque-connect", "public-api", "wardynd-connection", "audit-checkpoints"} {
 		if std[id].Classical != nil {
 			t.Errorf("%s: classical = %v, want nil (unseen)", id, *std[id].Classical)
 		}
@@ -99,7 +99,7 @@ func TestLinks_ClassicalFlag(t *testing.T) {
 func TestNewPosture_ObservedGroups(t *testing.T) {
 	links := Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}, SSHEnabled: true, Request: Request{TLS: true}})
 	got := NewPosture(links, Request{TLS: true, Group: "X25519MLKEM768"})
-	if len(got.Observed) != 1 || got.Observed[0].Link != "public-api" || got.Observed[0].Group != "X25519MLKEM768" {
+	if len(got.Observed) != 1 || got.Observed[0].Link != "wardynd-connection" || got.Observed[0].Group != "X25519MLKEM768" {
 		t.Fatalf("observed = %+v", got.Observed)
 	}
 	none := NewPosture(links, Request{})
@@ -135,11 +135,10 @@ func TestLinks_AuditFollowsFIPSEnabledNotEnforced(t *testing.T) {
 	}
 }
 
-// Behind an ingress that forwards over TLS, the group this replica sees is the ingress's hop to wardynd: the
-// public row stays unknown and the hop row carries the request's group. Where wardynd ends the client's own
-// TLS, the group belongs to the public row. With no TLS at all both read unknown.
-func TestNewPosture_IngressHopIsNotThePublicLeg(t *testing.T) {
-	groups := []string{"X25519MLKEM768"}
+// The client's connection to an ingress is never seen: public-api reads unknown whatever reached wardynd, and
+// the one group this replica sees belongs to the immediate connection, named as such, with or without forwarding
+// headers or TLS.
+func TestNewPosture_OnlyTheImmediateConnectionIsObserved(t *testing.T) {
 	row := func(links []Link, id string) Link {
 		for _, l := range links {
 			if l.ID == id {
@@ -149,24 +148,22 @@ func TestNewPosture_IngressHopIsNotThePublicLeg(t *testing.T) {
 		t.Fatalf("no link %s", id)
 		return Link{}
 	}
-	hop := Request{TLS: true, Forwarded: true, Group: "X25519MLKEM768"}
-	links := Links(Deployment{HybridGroups: groups, SSHEnabled: true, Request: hop})
-	got := NewPosture(links, hop)
-	if row(links, "public-api").Observed != ObservedUnknown || row(links, "ingress-backend-hop").Observed != ObservedRequest {
-		t.Errorf("forwarded TLS: public %q, hop %q", row(links, "public-api").Observed, row(links, "ingress-backend-hop").Observed)
-	}
-	if o := got.Observed[0]; o.Link != "ingress-backend-hop" || o.Group != "X25519MLKEM768" || !strings.Contains(o.Source, "client's connection to the ingress is not seen") {
-		t.Errorf("forwarded TLS observed = %+v", o)
-	}
-	direct := Request{TLS: true, Group: "X25519MLKEM768"}
-	links = Links(Deployment{HybridGroups: groups, SSHEnabled: true, Request: direct})
-	if row(links, "public-api").Observed != ObservedRequest || row(links, "ingress-backend-hop").Observed != ObservedUnknown || NewPosture(links, direct).Observed[0].Link != "public-api" {
-		t.Errorf("direct TLS: public %q, hop %q", row(links, "public-api").Observed, row(links, "ingress-backend-hop").Observed)
-	}
-	plain := Request{Forwarded: true}
-	links = Links(Deployment{HybridGroups: groups, SSHEnabled: true, Request: plain})
-	if row(links, "public-api").Observed != ObservedUnknown || row(links, "ingress-backend-hop").Observed != ObservedUnknown || NewPosture(links, plain).Observed[0].Group != ObservedUnknown {
-		t.Errorf("plain HTTP behind an ingress must read unknown on both rows")
+	for _, req := range []Request{{TLS: true, Group: "X25519MLKEM768"}, {TLS: true}, {}} {
+		links := Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}, SSHEnabled: true, Request: req})
+		got := NewPosture(links, req)
+		if row(links, "public-api").Observed != ObservedUnknown {
+			t.Errorf("%+v: public-api observed = %q, want unknown", req, row(links, "public-api").Observed)
+		}
+		if o := got.Observed[0]; o.Link != "wardynd-connection" {
+			t.Errorf("%+v: observed group attributed to %q, want wardynd-connection", req, o.Link)
+		}
+		wantConn := ObservedUnknown
+		if req.TLS {
+			wantConn = ObservedRequest
+		}
+		if row(links, "wardynd-connection").Observed != wantConn {
+			t.Errorf("%+v: wardynd-connection observed = %q, want %q", req, row(links, "wardynd-connection").Observed, wantConn)
+		}
 	}
 }
 
@@ -182,4 +179,19 @@ func TestLinks_DisabledSSHGateway(t *testing.T) {
 		return
 	}
 	t.Fatal("no ssh-gateway row")
+}
+
+// The Azure row names the ES256-only binding and the oct-HSM wrap, and no HMAC binding.
+func TestLinks_AzureRowMatchesTheKeyWrap(t *testing.T) {
+	for _, l := range Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}}) {
+		if l.ID != "azure-kek-wrap" {
+			continue
+		}
+		all := l.Configured + " " + l.Observed + " " + l.CertAuth
+		if strings.Contains(all, "HS256") || strings.Contains(all, "HMAC") || !strings.Contains(l.CertAuth, "ES256") || !strings.Contains(l.Configured, "oct-HSM") || !strings.Contains(l.Configured, "operator qualifies") {
+			t.Fatalf("azure row = %+v", l)
+		}
+		return
+	}
+	t.Fatal("no azure-kek-wrap row")
 }

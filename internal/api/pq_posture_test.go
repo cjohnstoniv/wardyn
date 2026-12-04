@@ -42,7 +42,7 @@ func TestPostQuantumPosture_SecurityTierReadsEveryLink(t *testing.T) {
 		ids = append(ids, l.ID)
 		byID[l.ID] = l
 	}
-	if want := "wardyn-peers egress-agent-leg egress-origin-leg egress-opaque-connect public-api ingress-backend-hop ssh-gateway audit-checkpoints azure-kek-wrap"; strings.Join(ids, " ") != want {
+	if want := "wardyn-peers egress-agent-leg egress-origin-leg egress-opaque-connect public-api wardynd-connection ssh-gateway audit-checkpoints azure-kek-wrap"; strings.Join(ids, " ") != want {
 		t.Errorf("link ids = %v, want %s", ids, want)
 	}
 	if !strings.Contains(byID["egress-origin-leg"].Configured, "require hybrid") || !strings.Contains(byID["egress-opaque-connect"].Configured, "refused") {
@@ -51,24 +51,34 @@ func TestPostQuantumPosture_SecurityTierReadsEveryLink(t *testing.T) {
 	if !byID["ssh-gateway"].Disabled {
 		t.Errorf("the test server runs no SSH gateway, so the row must say disabled: %+v", byID["ssh-gateway"])
 	}
-	if len(got.Observed) != 1 || got.Observed[0].Link != "public-api" || got.Observed[0].Group != pqposture.ObservedUnknown {
+	if len(got.Observed) != 1 || got.Observed[0].Link != "wardynd-connection" || got.Observed[0].Group != pqposture.ObservedUnknown {
 		t.Errorf("observed = %+v, want unknown for a connection without TLS", got.Observed)
 	}
 }
 
-// A request that carries forwarding headers is an ingress's hop: the public row stays unknown.
-func TestPostQuantumPosture_ForwardedRequestIsNotThePublicLeg(t *testing.T) {
+// Forwarding headers decide nothing: public-api is unknown with or without them, and the group seen belongs to
+// the connection that reached wardynd.
+func TestPostQuantumPosture_PublicAPIIsUnknownWhateverTheHeaders(t *testing.T) {
 	srv, _, _ := egressBaselineServer(t, types.SiteConfig{})
-	req := httptest.NewRequest(http.MethodGet, postQuantumPosturePath, nil)
-	req.Header.Set("X-Forwarded-For", "203.0.113.9")
-	req.AddCookie(ssoSession(t, "sub-s", "s@corp.example", oidc.RoleSecurityAdmin))
-	w := httptest.NewRecorder()
-	panicFails(t, srv.Handler()).ServeHTTP(w, req)
-	var got pqposture.Posture
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
-		t.Fatalf("code %d body %s", w.Code, w.Body.String())
-	}
-	if len(got.Observed) != 1 || got.Observed[0].Link != "ingress-backend-hop" || got.Observed[0].Group != pqposture.ObservedUnknown {
-		t.Errorf("observed = %+v, want the hop row, unknown (no TLS in the test)", got.Observed)
+	for _, fwd := range []string{"", "203.0.113.9"} {
+		req := httptest.NewRequest(http.MethodGet, postQuantumPosturePath, nil)
+		if fwd != "" {
+			req.Header.Set("X-Forwarded-For", fwd)
+		}
+		req.AddCookie(ssoSession(t, "sub-s", "s@corp.example", oidc.RoleSecurityAdmin))
+		w := httptest.NewRecorder()
+		panicFails(t, srv.Handler()).ServeHTTP(w, req)
+		var got pqposture.Posture
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("code %d body %s", w.Code, w.Body.String())
+		}
+		for _, l := range got.Links {
+			if l.ID == "public-api" && l.Observed != pqposture.ObservedUnknown {
+				t.Errorf("forwarded=%q: public-api observed = %q", fwd, l.Observed)
+			}
+		}
+		if len(got.Observed) != 1 || got.Observed[0].Link != "wardynd-connection" || got.Observed[0].Group != pqposture.ObservedUnknown {
+			t.Errorf("forwarded=%q: observed = %+v, want the immediate connection, unknown (no TLS in the test)", fwd, got.Observed)
+		}
 	}
 }

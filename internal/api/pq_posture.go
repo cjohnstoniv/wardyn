@@ -23,7 +23,7 @@ func (s *Server) mountPostQuantumRoutes(securityOps chi.Router) {
 
 // handlePostQuantumPosture (securityOps) lists every Wardyn link with its configured policy, how its key
 // exchange is observed and what authenticates it (pqposture.Links, the one place those facts live), and the
-// group this replica saw on the connection that carried the request. It probes nothing and changes nothing.
+// group this replica saw on the connection that reached it (the client's own, or an ingress's hop: it cannot tell). It probes nothing and changes nothing.
 func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request) {
 	egressRequire := false
 	if s.cfg.Store != nil {
@@ -39,7 +39,7 @@ func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request
 	for i, g := range groups {
 		names[i] = hoptls.GroupName(g)
 	}
-	req := pqposture.Request{TLS: r.TLS != nil, Forwarded: hasForwardingHeaders(r)}
+	req := pqposture.Request{TLS: r.TLS != nil}
 	if r.TLS != nil && r.TLS.CurveID != 0 {
 		req.Group = hoptls.GroupName(r.TLS.CurveID)
 	}
@@ -49,15 +49,4 @@ func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request
 		FIPSEnforced: fips140.Enforced(), FIPSEnabled: fips140.Enabled(), Request: req,
 	})
 	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, req))
-}
-
-// hasForwardingHeaders is whether a proxy in front of wardynd marked the request, which makes the TLS this
-// process saw the proxy's hop and not the client's own connection.
-func hasForwardingHeaders(r *http.Request) bool {
-	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Real-Ip"} {
-		if r.Header.Get(h) != "" {
-			return true
-		}
-	}
-	return false
 }
