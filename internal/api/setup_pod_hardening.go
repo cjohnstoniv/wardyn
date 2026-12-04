@@ -5,7 +5,6 @@ package api
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -14,7 +13,7 @@ import (
 // podHardeningRows are setup status's rows for the host-level hardening a substrate reports (runner.PodHardening),
 // none of them Blocking:
 //   - k8s_pod_security: the Pod Security level on each Kubernetes runs namespace, which the chart never creates or
-//     labels. Wardyn's pods meet `restricted`; the proxy pod's one sysctl needs an enforced version of v1.27 or later;
+//     labels. Wardyn's pods meet `restricted`;
 //   - k8s_user_namespaces: user namespaces are on and every runs namespace's probe passed;
 //   - docker_userns_remap: whether the Docker daemon remaps user ids, a daemon setting Wardyn only reads.
 //
@@ -45,7 +44,7 @@ func podSecurityRow(nss []runner.NamespacePodSecurity) SetupCheck {
 	row := SetupCheck{ID: "k8s_pod_security", Label: "Pod Security level on the runs namespace", Status: "ok"}
 	if len(nss) == 0 {
 		row.Status = "info"
-		row.Detail = "wardynd did not read the runs namespace's Pod Security labels. Wardyn's pods meet the restricted level, and the proxy pod's sysctl needs enforce-version v1.27 or later (or unpinned)."
+		row.Detail = "wardynd did not read the runs namespace's Pod Security labels. Wardyn's pods meet the restricted level, and the proxy pod's one sysctl is allowed at baseline and restricted."
 		row.Fix = "Set k8s.readNamespaceLabels=true (WARDYN_K8S_READ_NAMESPACE_LABELS) so the chart grants get on the runs namespace and this row reads its labels, or check them with kubectl get namespace <runs namespace> --show-labels."
 		return row
 	}
@@ -57,7 +56,7 @@ func podSecurityRow(nss []runner.NamespacePodSecurity) SetupCheck {
 	}
 	row.Detail = strings.Join(notes, " ")
 	if row.Status != "ok" {
-		row.Fix = "Label each runs namespace pod-security.kubernetes.io/enforce=restricted (and, if you pin pod-security.kubernetes.io/enforce-version, v1.27 or later): the chart never creates or labels it. Wardyn's agent, proxy and canary pods meet restricted."
+		row.Fix = "Label each runs namespace pod-security.kubernetes.io/enforce=restricted: the chart never creates or labels it. Wardyn's agent, proxy and canary pods meet restricted."
 	}
 	return row
 }
@@ -71,8 +70,6 @@ func podSecurityNote(ns runner.NamespacePodSecurity) (string, string) {
 		return fmt.Sprintf("Namespace %s: no pod-security.kubernetes.io/enforce label, so Pod Security admission enforces nothing there.", ns.Namespace), "warn"
 	case ns.Enforce == "privileged":
 		return fmt.Sprintf("Namespace %s: enforce=privileged admits any pod, including ones Wardyn never makes.", ns.Namespace), "warn"
-	case podSecurityVersionBefore(ns.EnforceVersion, 27):
-		return fmt.Sprintf("Namespace %s: enforce=%s is pinned to %s, before v1.27, which refuses the proxy pod's net.ipv4.ip_unprivileged_port_start sysctl.", ns.Namespace, ns.Enforce, ns.EnforceVersion), "warn"
 	}
 	return fmt.Sprintf("Namespace %s: enforce=%s%s.", ns.Namespace, ns.Enforce, versionSuffix(ns.EnforceVersion)), "ok"
 }
@@ -82,17 +79,6 @@ func versionSuffix(v string) string {
 		return " (latest)"
 	}
 	return " at " + v
-}
-
-// podSecurityVersionBefore reports whether v ("v1.26") is a pinned version whose minor is below minor. "", "latest" and
-// anything that does not parse are not before: the label is then unpinned or the cluster's own.
-func podSecurityVersionBefore(v string, minor int) bool {
-	rest, ok := strings.CutPrefix(v, "v1.")
-	if !ok {
-		return false
-	}
-	n, err := strconv.Atoi(rest)
-	return err == nil && n < minor
 }
 
 // worseCheckStatus is the worse of two row statuses, in the order ok < info < warn.

@@ -8,7 +8,6 @@ package conformance_test
 import (
 	"context"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,9 +22,9 @@ import (
 )
 
 // TestConformanceK8sProxySysctlUnderPodSecurity tests K-3's PSS item on a real API server: a run's proxy pod, which
-// sets net.ipv4.ip_unprivileged_port_start, is admitted under `restricted` at the latest version and at v1.30, and
-// refused, naming the sysctl, under a v1.26 pin (the sysctl is on the allowed list from v1.27). Each case is its own
-// namespace, so the suite's own PSS-restricted v1.30 namespace is untouched.
+// sets net.ipv4.ip_unprivileged_port_start, is admitted under `restricted` at the latest version and at v1.30,
+// and under `baseline`. Each case is its own namespace, so the suite's own PSS-restricted v1.30 namespace is
+// untouched.
 func TestConformanceK8sProxySysctlUnderPodSecurity(t *testing.T) {
 	if os.Getenv("WARDYN_TEST_K8S") != "1" {
 		t.Skip("WARDYN_TEST_K8S=1 not set")
@@ -36,12 +35,10 @@ func TestConformanceK8sProxySysctlUnderPodSecurity(t *testing.T) {
 	cs, base := conformanceClientset(t)
 	for _, tc := range []struct {
 		name, level, version string
-		refused              bool
 	}{
-		{"restricted latest", "restricted", "latest", false},
-		{"restricted v1.30", "restricted", "v1.30", false},
-		{"baseline latest", "baseline", "latest", false},
-		{"restricted pinned before the sysctl", "restricted", "v1.26", true},
+		{"restricted latest", "restricted", "latest"},
+		{"restricted v1.30", "restricted", "v1.30"},
+		{"baseline latest", "baseline", "latest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ns := base + "-pss-" + uuid.NewString()[:6]
@@ -59,16 +56,6 @@ func TestConformanceK8sProxySysctlUnderPodSecurity(t *testing.T) {
 			spec := runner.SandboxSpec{RunID: uuid.New(), Image: os.Getenv("WARDYN_TEST_K8S_AGENT_IMAGE"), ConfinementClass: types.CC1,
 				Labels: map[string]string{"wardyn.conformance": "true"}, ProxyConfig: conformance.LoadableProxyConfig()}
 			sb, err := sub.CreateSandbox(ctx, spec)
-			if tc.refused {
-				if err == nil {
-					_ = sub.StopSandbox(context.Background(), sb.Ref)
-					t.Fatal("CreateSandbox succeeded under a pin before v1.27, which refuses the sysctl")
-				}
-				if !strings.Contains(err.Error(), "ip_unprivileged_port_start") && !strings.Contains(err.Error(), "sysctl") {
-					t.Fatalf("refused, but not for the sysctl: %v", err)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("CreateSandbox under %s/%s: %v", tc.level, tc.version, err)
 			}

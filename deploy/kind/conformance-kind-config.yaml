@@ -15,6 +15,7 @@ networking:
   disableDefaultCNI: true
 # UserNamespacesSupport: the K-3 user namespace case (test/conformance/userns_k8s_test.go) probes this cluster. The gate
 # is on by default from Kubernetes 1.33 and GA in 1.36, so naming it changes nothing there; on an older node it turns
-# the field on. Whether the node's runtime and filesystem qualify is the probe's answer, and the case passes either way.
+# the field on. The gate is locked GA from 1.36 (the pinned node image, deploy/base-images.txt): delete this line when a
+# node image drops the gate. CI sets WARDYN_TEST_K8S_USERNS=require, so the probe must qualify on the pinned node.
 featureGates:
   UserNamespacesSupport: true

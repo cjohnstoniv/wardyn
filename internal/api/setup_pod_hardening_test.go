@@ -28,7 +28,6 @@ func TestPodSecurityRow(t *testing.T) {
 		{"restricted latest", read("restricted", ""), "ok", "enforce=restricted (latest)"},
 		{"baseline pinned v1.30", read("baseline", "v1.30"), "ok", "at v1.30"},
 		{"restricted latest pin", read("restricted", "latest"), "ok", "at latest"},
-		{"restricted pinned before the sysctl", read("restricted", "v1.26"), "warn", "ip_unprivileged_port_start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := podSecurityRow(tc.nss)

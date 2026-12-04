@@ -17,8 +17,8 @@ import (
 
 // The runs namespace is never created by the chart (values.yaml k8s.runsNamespace), so its Pod Security level is the
 // platform team's. Wardyn's pods meet `restricted` (baseSecurityContext), and the proxy pod's one sysctl
-// (net.ipv4.ip_unprivileged_port_start, proxyDNSSysctls) is on the allowed list of baseline and restricted from
-// v1.27 on. The setup status names the labels it finds; reading them needs `get` on the namespace, which the chart
+// (net.ipv4.ip_unprivileged_port_start, proxyDNSSysctls) is on the allowed list of baseline and restricted at every
+// version (Pod Security's sysctlsAllowedV1Dot0). The setup status names the labels it finds; reading them needs `get` on the namespace, which the chart
 // grants only under k8s.readNamespaceLabels (WARDYN_K8S_READ_NAMESPACE_LABELS), so a denied read is "unreadable",
 // never a failure.
 

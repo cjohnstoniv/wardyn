@@ -8,8 +8,10 @@ package k8s
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -58,7 +60,7 @@ func probePodCreates(cs *fake.Clientset) (n int) {
 // K-3 "offered only after a boot probe": the probe pod asks for hostUsers: false, mounts a disk, a memory and a
 // downward-API volume (plus a generic ephemeral claim of the class under test), and is as restricted as the canary.
 func TestUserNSProbePod(t *testing.T) {
-	base := userNSProbePod("p", testNamespace, "proxy:img", nil)
+	base := userNSProbePod("p", testNamespace, "proxy:img", nil, false)
 	if base.Spec.HostUsers == nil || *base.Spec.HostUsers {
 		t.Fatal("the probe pod does not ask for hostUsers: false")
 	}
@@ -73,7 +75,7 @@ func TestUserNSProbePod(t *testing.T) {
 		claim string
 		want  *string
 	}{{"fast", &fast}, {"", nil}} {
-		pod := userNSProbePod("p", testNamespace, "proxy:img", &tc.claim)
+		pod := userNSProbePod("p", testNamespace, "proxy:img", &tc.claim, true)
 		var found bool
 		for _, v := range pod.Spec.Volumes {
 			if v.Ephemeral == nil {
@@ -320,5 +322,57 @@ func TestReadBackHoldsHostUsersFalse(t *testing.T) {
 	got.Spec.HostUsers = nil
 	if diff := readBackDiff(want, got, "u"); diff != "spec.hostUsers" {
 		t.Fatalf("a pod that lost hostUsers differs at %q, want spec.hostUsers", diff)
+	}
+}
+
+// K-3: the storage-class probe runs under the context a real drive pod has. For a managed claim that is the agent
+// container's own security context and the pod's fsGroup (a fresh volume's root is not the agent's, so a probe without
+// it would fail where the run succeeds); for a pre-provisioned share the pod gets no fsGroup, and the probe only lists.
+func TestUserNSProbeMirrorsTheDrivePod(t *testing.T) {
+	class := "fast-block"
+	for _, tc := range []struct {
+		name    string
+		backend types.DriveBackend
+		managed bool
+	}{{"managed claim", types.DriveBackendK8sPVC, true}, {"pre-provisioned share", types.DriveBackendK8sPVCStatic, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: mainContainerName, SecurityContext: agentSecurityContext()}}}}
+			drive := testDriveMount()
+			drive.Backend = tc.backend
+			applyDriveToPod(agent, drive, 0, "")
+			probe := userNSProbePod("p", testNamespace, "proxy:img", &class, tc.managed)
+			if !reflect.DeepEqual(probe.Spec.SecurityContext, agent.Spec.SecurityContext) {
+				t.Errorf("pod security context: probe %+v, drive pod %+v", probe.Spec.SecurityContext, agent.Spec.SecurityContext)
+			}
+			if !reflect.DeepEqual(probe.Spec.Containers[0].SecurityContext, agent.Spec.Containers[0].SecurityContext) {
+				t.Errorf("container security context: probe %+v, agent %+v", probe.Spec.Containers[0].SecurityContext, agent.Spec.Containers[0].SecurityContext)
+			}
+			if strings.Contains(probe.Spec.Containers[0].Args[1], "ro:/probe/claim") == tc.managed {
+				t.Errorf("claim dir mode in %q: read-only must be %v", probe.Spec.Containers[0].Args[1], !tc.managed)
+			}
+		})
+	}
+}
+
+// K-3: a failed storage-class verdict is retried after userNSRetryAfter; a passed one and a boot verdict stand.
+func TestUserNSVerdictExpiry(t *testing.T) {
+	var u userNSVerdicts
+	claim := userNSKey{ns: testNamespace, class: "c", claim: true, managed: true}
+	base := userNSKey{ns: testNamespace}
+	old := time.Now().Add(-2 * userNSRetryAfter)
+	u.v = map[userNSKey]userNSVerdict{claim: {why: "no", at: old}, base: {why: "no", at: old}}
+	if _, ok := u.get(claim); ok {
+		t.Error("an old failed class verdict still stands")
+	}
+	if _, ok := u.get(base); !ok {
+		t.Error("the boot verdict expired")
+	}
+	u.set(claim, userNSVerdict{why: "no"})
+	if _, ok := u.get(claim); !ok {
+		t.Error("a fresh failed verdict is not held")
+	}
+	u.v[claim] = userNSVerdict{ok: true, at: old}
+	if v, ok := u.get(claim); !ok || !v.ok {
+		t.Error("a passed verdict expired")
 	}
 }
