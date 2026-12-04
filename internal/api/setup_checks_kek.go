@@ -40,7 +40,7 @@ func (s *Server) kekLocalRows(ctx context.Context) []SetupCheck {
 }
 
 // KEKWrapLink is the observed link to one key service: the key-exchange group
-// TLS connections negotiated at their weakest since boot, "" while none is observed.
+// TLS connections that carried a wrap or unwrap negotiated at their weakest since boot, "" while none is observed.
 type KEKWrapLink struct {
 	KEKID  string
 	Group  string
@@ -85,7 +85,7 @@ func kekWrapQuantumCheck(p KEKWrapPosture) (SetupCheck, bool) {
 		detail = append(detail, "The link that carries the plaintext data key to the key service negotiated a classical key exchange: "+strings.Join(classical, ", ")+".")
 	}
 	if len(unobserved) > 0 {
-		detail = append(detail, "No TLS key exchange has been observed on the link to "+strings.Join(unobserved, ", ")+" (plain http, or no call made yet).")
+		detail = append(detail, "No TLS key exchange has been observed on a wrap or unwrap to "+strings.Join(unobserved, ", ")+" (plain http, or none made yet; a read-only previous key that only read key metadata has none).")
 	}
 	if len(classical) > 0 || len(unobserved) > 0 {
 		fix = append(fix, "Reach the key service over a TLS endpoint that negotiates a hybrid group (X25519MLKEM768); wardynd offers it by default.")

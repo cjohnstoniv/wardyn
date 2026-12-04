@@ -19,26 +19,24 @@ This mode uses the same settings. The wrapping key's type at the service picks t
 
 | Key | Setting | Type | `key_ops` | Does |
 |---|---|---|---|---|
-| Wrapping key | `WARDYN_AZURE_KEK_KEY` | oct-HSM, 256 bits | wrapKey, unwrapKey | Wraps and unwraps the data key with A256KW (AES key wrap, RFC 3394) |
-| Signing key | `WARDYN_AZURE_KEK_SIGNING_KEY` | EC P-256 (ES256) or oct-HSM (HS256) | sign, verify | Signs each wrap over the row's owner and name, both key versions and the ciphertext |
+| Wrapping key | `WARDYN_AZURE_KEK_KEY` | oct-HSM (kty `oct-HSM`), 256 bits | wrapKey, unwrapKey | Wraps and unwraps the data key with A256KW (AES key wrap, RFC 3394) |
+| Signing key | `WARDYN_AZURE_KEK_SIGNING_KEY` | EC P-256 (ES256 only) | sign, verify | Signs each wrap over the row's owner and name, both key versions and the ciphertext |
 
-Microsoft documents oct-HSM keys on Managed HSM. Whether your Key Vault Premium offers them is checklist item 1.
+A generic `oct` key is refused: its metadata does not attest HSM custody. Check Microsoft's current key-types page for the status of oct-HSM on your SKU, since Key Vault Premium and Managed HSM are listed separately and availability may be preview. That is separate from the project's own lack of live qualification. Checklist item 1 covers it.
 
 ## How it behaves
 
 | Topic | Behaviour |
 |---|---|
 | Row binding | Each wrap is signed over its row, and wardynd checks that signature before any `unwrapkey`. AES key wrap binds no associated data, so the signature is the whole binding. |
-| ES256 | The check is local. It precedes every Key Vault call but the read of the signing key's public part. |
-| HS256 | Only the vault can recompute the HMAC, so the check is one `sign` call. It precedes every unwrap, not every key-service call. |
-| Failed HS256 tags | A failed tag is remembered for a minute, so a forged row costs one `sign`, not one per read. At 1024 remembered tags a new forged tag is neither remembered nor evicts one. |
-| Signature strength | ES256 is not post-quantum and HS256 is a symmetric MAC. The signature protects the binding's integrity, not the data key's confidentiality. |
+| Binding check | The check is local ES256. A signing-key version not yet seen costs one `GET` (cached), so it precedes every unwrap, on a cold key cache and a warm one. |
+| Signature strength | ES256 is not post-quantum. A256KW and the retained ES256 signature are separate statements: the wrap holds no RSA, the signature stays classical. It protects the binding's integrity, not the data key's confidentiality. |
 | Envelope | The wrap is `wardyn/kek/azurekv/v2`, with its own signature label. The RSA wrap is `v1`. |
 | Rollback | A wardynd before this build refuses a `v2` row by name and never opens it. Do not roll back once `v2` rows exist. |
-| Determinism | AES key wrap and HS256 are deterministic. Data keys are random per row, so this reveals nothing. |
+| Determinism | AES key wrap is deterministic. Data keys are random per row, so this reveals nothing. |
 | Managed HSM | A `https://<hsm>.managedhsm.azure.net/keys/<name>` id is accepted, under Entra's Managed HSM audience (`https://managedhsm.azure.net`). Both keys of a pair sit in one vault or HSM. |
 | RSA on Managed HSM | An RSA key on a Managed HSM is accepted as on Key Vault. Only the oct-HSM wrap needs a vault that offers the key. |
-| Calls | `GET` on the two keys, `wrapkey`, `sign` and `unwrapkey`, with the algorithm fixed (`A256KW`, `ES256` or `HS256`). |
+| Calls | `GET` on the two keys, `wrapkey`, `sign` and `unwrapkey`, with the algorithm fixed (`A256KW` or `ES256`). |
 | Role refusal | The error reads `the role is missing <action> on key <name>`. It also matches the key-access refusal. |
 
 ## The custom role
@@ -56,7 +54,7 @@ The exact action strings are checklist item 5. A missing one fails boot or the f
 
 1. Create the oct-HSM wrapping key, the signing key and the custom role assignments.
 2. Set `WARDYN_AZURE_KEK_KEY` and `WARDYN_AZURE_KEK_SIGNING_KEY` to the **new** pair. Set the old pair as `WARDYN_AZURE_KEK_KEY_PREVIOUS` and `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS`. Add `WARDYN_AZURE_CLIENT_ID_PREVIOUS` if another identity reaches it.
-3. Restart. The previous pair is read-only: nothing is wrapped under it, so its role needs read and unwrap on the wrapping key and read on the signing key (sign too for HS256), not wrap. Rows under either pair read.
+3. Restart. The previous pair is read-only: nothing is wrapped under it, so its role needs read and unwrap on the wrapping key and read on the signing key, not wrap or sign. Rows under either pair read.
 4. Stop wardynd and run `wardynd -rewrap` with the same settings. It moves every row and principal key onto the new pair in one all-or-nothing transaction. An interruption moves nothing, and a second run moves none.
 5. Unset the three `_PREVIOUS` settings, restart every replica, then disable the old keys.
 
@@ -70,7 +68,7 @@ The exact action strings are checklist item 5. A missing one fails boot or the f
 - A platform pair stays RSA. An oct-HSM platform pair is not refused, but no previous-key move or qualification step covers it.
 - Boot keys under a platform pair stay RSA-wrapped, so `kek_wrap_quantum_vulnerable` stays on while they are.
 - **Backups taken before the move stay RSA-wrapped.** Restoring one needs the previous pair back. Keep the old key until the last such backup is retired or destroyed.
-- **The plaintext data key crosses TLS to the key service**, on a wrap and on an unwrap. wardynd records the key-exchange group each connection negotiated, and keeps the weakest. Go offers the hybrid X25519MLKEM768 by default, and the service decides. Only the link is observed, not the vault's inside.
+- **The plaintext data key crosses TLS to the key service**, on a wrap and on an unwrap. wardynd records the key-exchange group of the connection that carried each wrap or unwrap, and keeps the weakest. The identity provider's connections and key reads do not count, and a slot with no wrap or unwrap yet shows no group. Go offers the hybrid X25519MLKEM768 by default, and the service decides. Only the link is observed, not the vault's inside.
 - **`/setup/status` shows `kek_wrap_quantum_vulnerable`** (a warning) while any stored wrap is RSA or any link is not observed hybrid. It clears only when no RSA row remains **and** every link is observed hybrid. It states what is observed. It does not claim the install is quantum-safe.
 
 ## Qualification checklist (the operator runs this)
@@ -79,7 +77,7 @@ Each item is something the project could not run without a real vault. Run all o
 
 1. **Key type.** Create the oct-HSM key (256 bits). Confirm `az keyvault key show` (or the Managed HSM equivalent) returns `kty` `oct-HSM`, `key_ops` exactly `wrapKey` and `unwrapKey`, and `exportable` false. Confirm your SKU offers it.
 2. **Wrap and unwrap.** Boot wardynd. Boot's probe wraps and unwraps a key under A256KW. Confirm a `v2` row appears (`wrapped_dek` begins with `wardyn/kek/azurekv/v2`) with a 40-byte ciphertext.
-3. **Signing.** For ES256, confirm `sign` with `ES256` over a SHA-256 digest verifies with the key's public part. For HS256, confirm `sign` with `HS256` accepts a 32-byte digest, returns 32 bytes, and agrees across two signs of one digest.
+3. **Signing.** For ES256, confirm `sign` with `ES256` over a SHA-256 digest verifies with the key's public part.
 4. **Audience.** On a Managed HSM, confirm the Entra token for `https://managedhsm.azure.net/.default` is accepted and a Key Vault token is refused. Reverse it on Key Vault. Confirm API version `2025-07-01` is accepted, or report the version it wants.
 5. **Role.** With only the custom role, confirm boot, wrap, unwrap and `-rewrap` work. Remove each data action in turn and confirm the failure names it (`the role is missing keys/wrap/action on key <name>`).
 6. **Denial code.** Confirm the denial's `innererror.code` is `ForbiddenByRbac` (Key Vault) or `ForbiddenByRolePermission` (Managed HSM). If it differs, the error stays the generic key-access refusal.

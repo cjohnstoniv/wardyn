@@ -145,7 +145,7 @@ func kekIDs(snap map[string]string) []string {
 // included); `-rewrap` moves exactly the old pair's rows onto the new pair in
 // one run; a second pass moves none; and with no RSA row left the count is zero.
 func TestKEKOct_PGMixedDatabaseAndCrossKeyMove(t *testing.T) {
-	for _, newSign := range []string{"p256", "octsign"} {
+	for _, newSign := range []string{"p256"} {
 		t.Run(newSign, func(t *testing.T) {
 			m := newMigration(t, newSign)
 			ctx := t.Context()

@@ -11,7 +11,7 @@ import (
 )
 
 // WrapLink is the observed link to one key service: the key-exchange group its
-// TLS connections negotiated at their weakest since boot, "" while none is observed.
+// TLS connections that carried a wrap or unwrap negotiated at their weakest since boot, "" while none is observed.
 type WrapLink struct {
 	KEKID  string
 	Group  string
@@ -81,7 +81,7 @@ func (s *Store) WrapPosture(ctx context.Context) (WrapPosture, error) {
 				rows.Close()
 				return p, fmt.Errorf("pg secretstore: count RSA wraps in %s: %w", t.table, err)
 			}
-			if q, ok := qs[id]; !ok || q.IsRSAWrap(wrapped) {
+			if q, ok := qs[id]; !ok || q.IsRSAWrap(ctx, wrapped) {
 				p.RSARows++
 			}
 		}

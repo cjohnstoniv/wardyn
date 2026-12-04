@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ import (
 // The operator qualifies the feature (docs/operations/secrets-and-keys.md).
 
 // octFake is a fake vault holding an oct-HSM wrapping key and a signing key of
-// signKind: "p256" (ES256) or "octsign" (HS256).
+// signKind: "p256" (ES256), or "octsign" for a signing key the binding refuses.
 func octFake(t *testing.T, signKind string) *fakeKV {
 	t.Helper()
 	f := newFakeKV(t)
@@ -53,143 +54,175 @@ func TestFake_AESKeyWrapVector(t *testing.T) {
 }
 
 // PQ-3: the Key Vault KEK over an oct-HSM wrapping key, held to the KEK
-// contract with every hook, under either binding: ES256 or HS256.
+// contract with every hook, under the ES256 binding.
 func TestKEKOct_Conformance(t *testing.T) {
-	for _, signKind := range []string{"p256", "octsign"} {
-		t.Run(signKind, func(t *testing.T) {
-			f := octFake(t, signKind)
-			kektest.Run(t, func(t *testing.T) kek.KEK { return newFakeKEK(t, f) }, kektest.Hooks{
-				Rotate: func(*testing.T) { f.rotateKey(fakeWrapKey); f.rotateKey(fakeSignKey) },
-				Retire: func(t *testing.T, keep string) {
-					if keep == "" {
-						f.enableAll(fakeWrapKey)
-						f.enableAll(fakeSignKey)
-						return
-					}
-					wv, sv, ok := strings.Cut(keep, "/")
-					if !ok {
-						t.Fatalf("Retire(%q): not a Key Vault version pair", keep)
-					}
-					f.disableAllBut(fakeWrapKey, wv)
-					f.disableAllBut(fakeSignKey, sv)
-				},
-				Unreachable: func(*testing.T) func() {
-					f.mu.Lock()
-					f.force = slices.Repeat([]int{http.StatusServiceUnavailable}, 100)
-					f.mu.Unlock()
-					return func() { f.mu.Lock(); f.force = nil; f.mu.Unlock() }
-				},
-				Disable: func(*testing.T) { f.disableAllBut(fakeWrapKey, ""); f.disableAllBut(fakeSignKey, "") },
-				// A256KW and HS256 are both deterministic; ES256 is randomised.
-				Deterministic: signKind == "octsign",
-			})
-		})
-	}
+	f := octFake(t, "p256")
+	kektest.Run(t, func(t *testing.T) kek.KEK { return newFakeKEK(t, f) }, kektest.Hooks{
+		Rotate: func(*testing.T) { f.rotateKey(fakeWrapKey); f.rotateKey(fakeSignKey) },
+		Retire: func(t *testing.T, keep string) {
+			if keep == "" {
+				f.enableAll(fakeWrapKey)
+				f.enableAll(fakeSignKey)
+				return
+			}
+			wv, sv, ok := strings.Cut(keep, "/")
+			if !ok {
+				t.Fatalf("Retire(%q): not a Key Vault version pair", keep)
+			}
+			f.disableAllBut(fakeWrapKey, wv)
+			f.disableAllBut(fakeSignKey, sv)
+		},
+		Unreachable: func(*testing.T) func() {
+			f.mu.Lock()
+			f.force = slices.Repeat([]int{http.StatusServiceUnavailable}, 100)
+			f.mu.Unlock()
+			return func() { f.mu.Lock(); f.force = nil; f.mu.Unlock() }
+		},
+		Disable: func(*testing.T) { f.disableAllBut(fakeWrapKey, ""); f.disableAllBut(fakeSignKey, "") },
+	})
 }
 
 // The v2 wrap is the same five fields as v1: label, both versions, the 40-byte
-// AES key wrap and the signature (64 bytes ES256, 32 HS256). A v2 wrap is not
-// RSA; a v1 wrap, and a blob nobody can read, count as RSA.
+// AES key wrap and the 64-byte ES256 signature. A v2 wrap is not RSA only when
+// the key service reports its wrapping version as oct-HSM; a v1 wrap, a v2
+// label with a malformed envelope, and a blob nobody can read count as RSA.
 func TestKEKOct_BlobFormat(t *testing.T) {
-	for signKind, sigLen := range map[string]int{"p256": 64, "octsign": 32} {
-		t.Run(signKind, func(t *testing.T) {
-			f := octFake(t, signKind)
-			k := newFakeKEK(t, f)
-			bind := kek.Bind("", "k")
-			w := kektest.Wrap(t, k, kektest.DEK(t), bind)
-			fs := wrapFields(t, w)
-			wv, sv := f.latestKey(fakeWrapKey).id, f.latestKey(fakeSignKey).id
-			if fs[0] != blobLabelOct || fs[1] != wv || fs[2] != sv || len(fs[3]) != 40 || len(fs[4]) != sigLen {
-				t.Fatalf("wrap fields = %q, %q, %q, %d-byte c, %d-byte sig; want %q, %q, %q, 40, %d", fs[0], fs[1], fs[2], len(fs[3]), len(fs[4]), blobLabelOct, wv, sv, sigLen)
-			}
-			if got, err := k.WrapVersion(w); err != nil || got != wv+"/"+sv {
-				t.Fatalf("WrapVersion = (%q, %v); want %q", got, err, wv+"/"+sv)
-			}
-			if k.IsRSAWrap(w) {
-				t.Error("IsRSAWrap(v2 wrap) = true; want false")
-			}
-			if !k.IsRSAWrap(kek.Encode(blobLabel, "a", "b", "c", "d")) || !k.IsRSAWrap([]byte("garbage")) || !k.IsRSAWrap(nil) {
-				t.Error("IsRSAWrap of a v1 wrap or an unreadable blob = false; want true (clears only on proof)")
-			}
-			// A newer label is the newer-wardynd refusal, not proof about the row.
-			_, err := k.Unwrap(t.Context(), kek.Encode("wardyn/kek/azurekv/v3", fs[1], fs[2], fs[3], fs[4]), bind)
-			if err == nil || !strings.Contains(err.Error(), "newer wardynd") || errors.Is(err, kek.ErrCorrupt) {
-				t.Fatalf("Unwrap of a v3 wrap = %v; want the newer-wardynd refusal, not kek.ErrCorrupt", err)
-			}
-			// A v1-sized ciphertext under the v2 label is malformed.
-			_, err = k.Unwrap(t.Context(), kek.Encode(blobLabelOct, fs[1], fs[2], strings.Repeat("x", 384), fs[4]), bind)
-			if !errors.Is(err, kek.ErrCorrupt) {
-				t.Fatalf("Unwrap of a v2 wrap with a 384-byte ciphertext = %v; want kek.ErrCorrupt", err)
-			}
-		})
+	f := octFake(t, "p256")
+	k := newFakeKEK(t, f)
+	bind := kek.Bind("", "k")
+	w := kektest.Wrap(t, k, kektest.DEK(t), bind)
+	fs := wrapFields(t, w)
+	wv, sv := f.latestKey(fakeWrapKey).id, f.latestKey(fakeSignKey).id
+	if fs[0] != blobLabelOct || fs[1] != wv || fs[2] != sv || len(fs[3]) != 40 || len(fs[4]) != 64 {
+		t.Fatalf("wrap fields = %q, %q, %q, %d-byte c, %d-byte sig; want %q, %q, %q, 40, 64", fs[0], fs[1], fs[2], len(fs[3]), len(fs[4]), blobLabelOct, wv, sv)
+	}
+	if got, err := k.WrapVersion(w); err != nil || got != wv+"/"+sv {
+		t.Fatalf("WrapVersion = (%q, %v); want %q", got, err, wv+"/"+sv)
+	}
+	ctx := t.Context()
+	if k.IsRSAWrap(ctx, w) {
+		t.Error("IsRSAWrap(v2 wrap under an oct-HSM key) = true; want false")
+	}
+	for name, blob := range map[string][]byte{
+		"a v1 wrap":                    kek.Encode(blobLabel, "a", "b", "c", "d"),
+		"garbage":                      []byte("garbage"),
+		"nil":                          nil,
+		"a v2 label and no fields":     kek.Encode(blobLabelOct),
+		"a v2 label, short envelope":   kek.Encode(blobLabelOct, fs[1], fs[2]),
+		"a v2 label, short ciphertext": kek.Encode(blobLabelOct, fs[1], fs[2], "x", fs[4]),
+		"a v2 label naming no key":     kek.Encode(blobLabelOct, strings.Repeat("0", 32), fs[2], fs[3], fs[4]),
+	} {
+		if !k.IsRSAWrap(ctx, blob) {
+			t.Errorf("IsRSAWrap(%s) = false; want true (clears only on proof)", name)
+		}
+	}
+	// A v2 label over a version the service reports as RSA is not proof.
+	rsaF := newFakeKV(t)
+	rsaF.addKey(fakeWrapKey, "rsa3072", nil)
+	rsaF.addKey(fakeSignKey, "p256", nil)
+	rk := newFakeKEK(t, rsaF)
+	rv := rsaF.latestKey(fakeWrapKey).id
+	if !rk.IsRSAWrap(ctx, kek.Encode(blobLabelOct, rv, rsaF.latestKey(fakeSignKey).id, fs[3], fs[4])) {
+		t.Error("IsRSAWrap(a v2 label over an RSA key version) = false; want true: the label alone is not the proof")
+	}
+	// A newer label is the newer-wardynd refusal, not proof about the row.
+	_, err := k.Unwrap(ctx, kek.Encode("wardyn/kek/azurekv/v3", fs[1], fs[2], fs[3], fs[4]), bind)
+	if err == nil || !strings.Contains(err.Error(), "newer wardynd") || errors.Is(err, kek.ErrCorrupt) {
+		t.Fatalf("Unwrap of a v3 wrap = %v; want the newer-wardynd refusal, not kek.ErrCorrupt", err)
+	}
+	// A v1-sized ciphertext under the v2 label is malformed.
+	_, err = k.Unwrap(ctx, kek.Encode(blobLabelOct, fs[1], fs[2], strings.Repeat("x", 384), fs[4]), bind)
+	if !errors.Is(err, kek.ErrCorrupt) {
+		t.Fatalf("Unwrap of a v2 wrap with a 384-byte ciphertext = %v; want kek.ErrCorrupt", err)
+	}
+	// A 32-byte signature (an HMAC tag) is malformed: the binding is ES256 only.
+	_, err = k.Unwrap(ctx, kek.Encode(blobLabelOct, fs[1], fs[2], fs[3], strings.Repeat("s", 32)), bind)
+	if !errors.Is(err, kek.ErrCorrupt) {
+		t.Fatalf("Unwrap of a v2 wrap with a 32-byte signature = %v; want kek.ErrCorrupt", err)
 	}
 }
 
-// Only A256KW wraps and unwraps and only ES256 or HS256 signs are ever sent:
-// never RSA, never an encrypt or decrypt of the data key.
-func TestKEKOct_OnlyAES256KWAndTheTwoBindings(t *testing.T) {
-	for signKind, sign := range map[string]string{"p256": "sign ES256", "octsign": "sign HS256"} {
-		t.Run(signKind, func(t *testing.T) {
-			f := octFake(t, signKind)
-			k := newFakeKEK(t, f)
-			dek, bind := kektest.DEK(t), kek.Bind("alice", "pat")
-			w := kektest.Wrap(t, k, dek, bind)
-			f.rotateKey(fakeWrapKey)
-			kektest.MustUnwrap(t, k, w, dek, bind)
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if len(f.keyOps) == 0 {
-				t.Fatal("no crypto call was logged")
-			}
-			for _, c := range f.keyOps {
-				if c != "wrapkey A256KW" && c != "unwrapkey A256KW" && c != sign {
-					t.Errorf("crypto call %q; want only A256KW wrap/unwrap and %s", c, sign)
-				}
-			}
-		})
+// Only A256KW wraps and unwraps and only ES256 signs are ever sent: never RSA,
+// never an HMAC, never an encrypt or decrypt of the data key.
+func TestKEKOct_OnlyAES256KWAndES256(t *testing.T) {
+	f := octFake(t, "p256")
+	k := newFakeKEK(t, f)
+	dek, bind := kektest.DEK(t), kek.Bind("alice", "pat")
+	w := kektest.Wrap(t, k, dek, bind)
+	f.rotateKey(fakeWrapKey)
+	kektest.MustUnwrap(t, k, w, dek, bind)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.keyOps) == 0 {
+		t.Fatal("no crypto call was logged")
+	}
+	for _, c := range f.keyOps {
+		if c != "wrapkey A256KW" && c != "unwrapkey A256KW" && c != "sign ES256" {
+			t.Errorf("crypto call %q; want only A256KW wrap/unwrap and sign ES256", c)
+		}
 	}
 }
 
 // Wrong-row refusal: a wrap moved onto another row, a forged wrap, and one
-// signed by no key are refused before any unwrapkey call, under both bindings.
-// With ES256 the check is local; with HS256 it is one sign call, still never
-// an unwrapkey.
+// signed by no key are refused before any unwrapkey call. The check is local
+// ES256, so a warm signing-key cache makes no call at all, and a cold one
+// (a version this process has not seen) costs one GET of that version, never a
+// sign and never an unwrapkey.
 func TestKEKOct_WrongRowAndForgedWrapsAreRefusedBeforeUnwrap(t *testing.T) {
-	for _, signKind := range []string{"p256", "octsign"} {
-		t.Run(signKind, func(t *testing.T) {
-			f := octFake(t, signKind)
-			k := newFakeKEK(t, f)
-			w := kektest.Wrap(t, k, kektest.DEK(t), kek.Bind("alice", "pat"))
-			fs := wrapFields(t, w)
-			forged := make([]byte, len(fs[4]))
-			for name, blob := range map[string]struct {
-				wrapped []byte
-				bind    map[string]string
-			}{
-				"moved to another row": {w, kek.Bind("bob", "pat")},
-				"zero signature":       {kek.Encode(blobLabelOct, fs[1], fs[2], fs[3], string(forged)), kek.Bind("alice", "pat")},
-				"another ciphertext":   {kek.Encode(blobLabelOct, fs[1], fs[2], strings.Repeat("c", 40), fs[4]), kek.Bind("alice", "pat")},
-			} {
-				f.resetCalls()
-				_, err := k.Unwrap(t.Context(), blob.wrapped, blob.bind)
-				kektest.Definitive(t, "Unwrap "+name, err)
-				if !errors.Is(err, kek.ErrCorrupt) || !strings.Contains(err.Error(), "not signed for this row") {
-					t.Errorf("Unwrap %s = %v; want the signature refusal as kek.ErrCorrupt", name, err)
-				}
-				if n := f.cryptoCalls("unwrapkey"); n != 0 {
-					t.Errorf("Unwrap %s cost %d unwrapkey calls; want 0", name, n)
-				}
-				if signKind == "p256" && (f.cryptoCalls("sign") != 0 || len(f.calls) != 0) {
-					t.Errorf("Unwrap %s under ES256 made calls %v; want none (a local check)", name, f.calls)
-				}
-			}
-		})
+	f := octFake(t, "p256")
+	k := newFakeKEK(t, f)
+	w := kektest.Wrap(t, k, kektest.DEK(t), kek.Bind("alice", "pat"))
+	fs := wrapFields(t, w)
+	cases := map[string]struct {
+		wrapped []byte
+		bind    map[string]string
+	}{
+		"moved to another row": {w, kek.Bind("bob", "pat")},
+		"zero signature":       {kek.Encode(blobLabelOct, fs[1], fs[2], fs[3], string(make([]byte, len(fs[4])))), kek.Bind("alice", "pat")},
+		"another ciphertext":   {kek.Encode(blobLabelOct, fs[1], fs[2], strings.Repeat("c", 40), fs[4]), kek.Bind("alice", "pat")},
 	}
+	check := func(t *testing.T, k *KEK, what string, wantCalls int) {
+		t.Helper()
+		for name, blob := range cases {
+			f.resetCalls()
+			_, err := k.Unwrap(t.Context(), blob.wrapped, blob.bind)
+			kektest.Definitive(t, what+" Unwrap "+name, err)
+			if !errors.Is(err, kek.ErrCorrupt) || !strings.Contains(err.Error(), "not signed for this row") {
+				t.Errorf("%s Unwrap %s = %v; want the signature refusal as kek.ErrCorrupt", what, name, err)
+			}
+			if f.cryptoCalls("unwrapkey") != 0 || f.cryptoCalls("sign") != 0 {
+				t.Errorf("%s Unwrap %s made crypto calls %v; want none", what, name, f.keyOps)
+			}
+			if len(f.calls) > wantCalls {
+				t.Errorf("%s Unwrap %s made calls %v; want at most %d", what, name, f.calls, wantCalls)
+			}
+		}
+	}
+	t.Run("warm key cache", func(t *testing.T) { check(t, k, "warm", 0) })
+	t.Run("cold key cache", func(t *testing.T) {
+		// A fresh KEK has seen only the latest signing version, so after a
+		// rotation the old wrap's version is one it must fetch: one GET, once.
+		f.rotateKey(fakeSignKey)
+		cold, err := openFakeKEK(t, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.resetCalls()
+		_, err = cold.Unwrap(t.Context(), w, kek.Bind("bob", "pat"))
+		if !errors.Is(err, kek.ErrCorrupt) || f.cryptoCalls("unwrapkey") != 0 || f.cryptoCalls("sign") != 0 {
+			t.Fatalf("cold Unwrap of a moved wrap = %v with crypto calls %v; want kek.ErrCorrupt and none", err, f.keyOps)
+		}
+		if len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "GET ") || !strings.Contains(f.calls[0], fs[2]) {
+			t.Fatalf("cold Unwrap made calls %v; want one GET of signing version %s", f.calls, fs[2])
+		}
+		check(t, cold, "once fetched", 0)
+	})
 }
 
 // Boot refuses, by name, an oct wrapping key that is not AES-256 (the probe's
 // A256KW is refused), one whose key_ops reach decrypt, and an RSA wrapping key
-// beside an HS256 signing key (a v1 wrap carries an ES256 signature only).
+// and an oct signing key: the binding is ES256 only. A generic oct key, which
+// attests no HSM custody, is refused for the wrapping key.
 func TestKEKOct_BootRefusesUnfitKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
@@ -200,10 +233,12 @@ func TestKEKOct_BootRefusesUnfitKeys(t *testing.T) {
 		{"wrapping key may sign", "key_ops", func(f *fakeKV) { f.addKey(fakeWrapKey, "octwrap", []string{"wrapKey", "unwrapKey", "sign"}) }},
 		{"signing key may wrap", "key_ops", func(f *fakeKV) { f.addKey(fakeSignKey, "octsign", []string{"sign", "verify", "wrapKey"}) }},
 		{"exportable", "exportable", func(f *fakeKV) { f.editLatest(fakeWrapKey, func(v *fakeKeyVersion) { v.exportable = true }) }},
-		{"RSA wrapping key beside an HS256 key", "oct key (HS256) beside the RSA wrapping key", func(f *fakeKV) {
+		{"oct-HSM signing key (HS256)", "an oct key (HS256) is not accepted", func(f *fakeKV) { f.addKey(fakeSignKey, "octsign", nil) }},
+		{"RSA wrapping key beside an oct signing key", "an oct key (HS256) is not accepted", func(f *fakeKV) {
 			f.addKey(fakeWrapKey, "rsa3072", nil)
 			f.addKey(fakeSignKey, "octsign", nil)
 		}},
+		{"generic oct wrapping key", "does not attest HSM custody", func(f *fakeKV) { f.addKey(fakeWrapKey, "octgeneric", nil) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := octFake(t, "p256")
@@ -303,45 +338,87 @@ func TestKEKOct_ManagedHSMAudience(t *testing.T) {
 	}
 }
 
-// The plaintext data key crosses TLS to the key service, so the link's
-// key-exchange group is recorded: hybrid when a post-quantum KEM is negotiated
-// beside the classical exchange, not when the server offers only a classical
-// curve, and unobserved over plain loopback http.
-func TestKEKOct_LinkGroupIsRecorded(t *testing.T) {
+// tlsLink is a TLS server answering `{}` and, for a token path, a token, on a
+// key-exchange group of its own: curves nil offers Go's default (hybrid first).
+type tlsLink struct {
+	srv  *httptest.Server
+	hits atomic.Int32
+}
+
+func newTLSLink(t *testing.T, curves []tls.CurveID) *tlsLink {
+	t.Helper()
+	l := &tlsLink{}
+	l.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/token") {
+			_, _ = w.Write([]byte(`{"access_token":"t","token_type":"Bearer","expires_in":3600}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	l.srv.TLS = &tls.Config{CurvePreferences: curves}
+	l.srv.StartTLS()
+	t.Cleanup(l.srv.Close)
+	return l
+}
+
+// The plaintext data key crosses TLS to the key service, so the key-exchange
+// group is recorded from the connection that carried a wrapkey or unwrapkey to
+// the vault, and from nothing else: not the identity provider's token exchange
+// (a separate connection that shares the client), not a key read, not a sign.
+// Hybrid when a post-quantum KEM was negotiated beside the classical exchange;
+// unobserved until a data-key operation has run, and over plain loopback http.
+func TestKEKOct_LinkGroupIsTheDataKeyConnection(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		curves []tls.CurveID
-		hybrid bool
+		name       string
+		vault, idp []tls.CurveID
+		op         string
+		wantHybrid bool
+		observed   bool
 	}{
-		{"hybrid", nil, true},
-		{"classical only", []tls.CurveID{tls.CurveP256}, false},
+		{"wrapkey over a hybrid vault, classical identity provider", nil, []tls.CurveID{tls.CurveP256}, "wrapkey", true, true},
+		{"unwrapkey over a classical vault, hybrid identity provider", []tls.CurveID{tls.CurveP256}, nil, "unwrapkey", false, true},
+		{"sign over a hybrid vault records nothing", nil, nil, "sign", false, false},
+		{"a key read over a hybrid vault records nothing", nil, nil, "get", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{}`))
-			}))
-			srv.TLS = &tls.Config{CurvePreferences: tc.curves}
-			srv.StartTLS()
-			defer srv.Close()
-			ca := filepath.Join(t.TempDir(), "ca.pem")
-			if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+			vault, idp := newTLSLink(t, tc.vault), newTLSLink(t, tc.idp)
+			dir := t.TempDir()
+			ca, tok := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "token")
+			var pemBytes []byte
+			for _, l := range []*tlsLink{vault, idp} {
+				pemBytes = append(pemBytes, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: l.srv.Certificate().Raw})...)
+			}
+			if err := os.WriteFile(ca, pemBytes, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			c, err := newClient(Config{VaultURL: srv.URL, Auth: AuthManagedIdentity, CACertFile: ca, Timeout: 5 * time.Second})
+			if err := os.WriteFile(tok, []byte("assertion"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			k, err := newKEK(KEKConfig{
+				Key: vault.srv.URL + "/keys/" + fakeWrapKey, SigningKey: vault.srv.URL + "/keys/" + fakeSignKey,
+				Auth: AuthWorkloadIdentity, TenantID: "tenant", ClientID: "client", FederatedTokenFile: tok,
+				AuthorityHost: idp.srv.URL, CACertFile: ca, Timeout: 5 * time.Second,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, h := c.linkGroup(); g != "" || h {
-				t.Fatalf("linkGroup before any call = (%q, %v); want unobserved", g, h)
+			if g, h := k.LinkGroup(); g != "" || h {
+				t.Fatalf("LinkGroup before any call = (%q, %v); want unobserved", g, h)
 			}
-			c.token, c.refreshAt = "t", time.Now().Add(time.Hour)
-			if _, err := c.call(t.Context(), http.MethodGet, "keys/x", nil, nil); err != nil {
-				t.Fatalf("call: %v", err)
+			// The answer is not a key the KEK can use; the call and its connection are what is under test.
+			if tc.op == "get" {
+				_, _, _ = k.getKey(t.Context(), fakeWrapKey, "")
+			} else {
+				_, _ = k.crypt(t.Context(), fakeWrapKey, strings.Repeat("a", 32), tc.op, "A256KW", []byte("x"))
 			}
-			g, h := c.linkGroup()
-			if g == "" || h != tc.hybrid {
-				t.Fatalf("linkGroup = (%q, %v); want a named group, hybrid %v", g, h, tc.hybrid)
+			if idp.hits.Load() == 0 || vault.hits.Load() == 0 {
+				t.Fatalf("the identity provider saw %d calls and the vault %d; want separate connections to both", idp.hits.Load(), vault.hits.Load())
+			}
+			g, h := k.LinkGroup()
+			if (g != "") != tc.observed || h != tc.wantHybrid {
+				t.Fatalf("LinkGroup after %s = (%q, %v); want observed %v, hybrid %v", tc.op, g, h, tc.observed, tc.wantHybrid)
 			}
 		})
 	}
@@ -394,38 +471,6 @@ func TestKEK_RSARoleFailureIsAServiceAnswer(t *testing.T) {
 	kektest.Definitive(t, "an RSA role refusal", err)
 }
 
-// A forged HS256 row costs the vault one sign call, not one per read: the tag
-// that failed is remembered for missTTL, and checked again after it.
-func TestKEKOct_ForgedHS256TagIsNegativeCached(t *testing.T) {
-	f := octFake(t, "octsign")
-	k := newFakeKEK(t, f)
-	bind := kek.Bind("alice", "pat")
-	fs := wrapFields(t, kektest.Wrap(t, k, kektest.DEK(t), bind))
-	forged := kek.Encode(blobLabelOct, fs[1], fs[2], fs[3], string(make([]byte, len(fs[4]))))
-	f.resetCalls()
-	for range 3 {
-		_, err := k.Unwrap(t.Context(), forged, bind)
-		if !errors.Is(err, kek.ErrCorrupt) {
-			t.Fatalf("forged Unwrap = %v; want kek.ErrCorrupt", err)
-		}
-	}
-	if n := f.cryptoCalls("sign"); n != 1 {
-		t.Fatalf("three reads of a forged row made %d sign calls; want 1", n)
-	}
-	if n := f.cryptoCalls("unwrapkey"); n != 0 {
-		t.Fatalf("a forged row made %d unwrapkey calls; want 0", n)
-	}
-	// A genuine row is never held back by the cache.
-	if _, err := k.Unwrap(t.Context(), kektest.Wrap(t, k, kektest.DEK(t), bind), bind); err != nil {
-		t.Fatalf("a genuine row after a forged one: %v", err)
-	}
-	k.now = func() time.Time { return time.Now().Add(missTTL + time.Second) }
-	_, _ = k.Unwrap(t.Context(), forged, bind)
-	if n := f.cryptoCalls("sign"); n < 3 {
-		t.Fatalf("after the entry expired, sign calls = %d; want the tag checked again", n)
-	}
-}
-
 // The link reports the weakest group any connection negotiated since boot: a
 // hybrid handshake after a classical one does not clear it, and a classical
 // one after hybrid ones sets it.
@@ -447,41 +492,5 @@ func TestClient_LinkGroupKeepsTheWeakest(t *testing.T) {
 	c.noteGroup(tls.SecP256r1MLKEM768)
 	if g, h := c.linkGroup(); !h || g == "" {
 		t.Fatalf("hybrid only: linkGroup = (%q, %v); want hybrid", g, h)
-	}
-}
-
-// At maxMisses live remembered tags a new forged tag is neither remembered nor
-// evicts one: each read of it is its own sign call, and the table stays at the
-// bound with its entries intact.
-func TestKEKOct_BadTagTableIsBounded(t *testing.T) {
-	f := octFake(t, "octsign")
-	k := newFakeKEK(t, f)
-	bind := kek.Bind("alice", "pat")
-	fs := wrapFields(t, kektest.Wrap(t, k, kektest.DEK(t), bind))
-	forged := kek.Encode(blobLabelOct, fs[1], fs[2], fs[3], string(make([]byte, len(fs[4]))))
-	until := time.Now().Add(time.Hour)
-	k.mu.Lock()
-	clear(k.badTags) // boot's own probe may have left a tag
-	for i := range maxMisses {
-		var h [32]byte
-		h[0], h[1] = byte(i), byte(i>>8)
-		h[31] = 0xff
-		k.badTags[h] = until
-	}
-	k.mu.Unlock()
-	f.resetCalls()
-	for range 3 {
-		if _, err := k.Unwrap(t.Context(), forged, bind); !errors.Is(err, kek.ErrCorrupt) {
-			t.Fatalf("forged Unwrap = %v; want kek.ErrCorrupt", err)
-		}
-	}
-	if n := f.cryptoCalls("sign"); n != 3 {
-		t.Fatalf("at the bound, 3 reads of a new forged tag made %d sign calls; want 3 (not remembered)", n)
-	}
-	k.mu.Lock()
-	n := len(k.badTags)
-	k.mu.Unlock()
-	if n != maxMisses {
-		t.Fatalf("the table holds %d tags; want it held at %d with no eviction", n, maxMisses)
 	}
 }

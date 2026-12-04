@@ -151,7 +151,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_VAULT_TRANSIT_KEY_PLATFORM` | string | (unset) | a second Transit key (type `aes256-gcm96`, same `WARDYN_VAULT_TRANSIT_MOUNT`) that wraps wardynd's own signing, session and SSH host keys (flag `-vault-transit-key-platform`, chart `secretStore.vault.transitKeyPlatform`). Empty = one key for both. [Details](#wardyn_vault_transit_key_platform) |
 | `WARDYN_AWS_KMS_KEY` | string | (unset) | the full ARN of the symmetric AWS KMS key that wraps data keys (flag `-aws-kms-key`, chart `kek.awskms.key`). Required with `WARDYN_KEK=awskms`; an alias or a bare key id refuses boot. [Details](#wardyn_aws_kms_key) |
 | `WARDYN_AZURE_KEK_KEY` | string | (unset) | the versionless id of the Key Vault or Managed HSM key that wraps data keys: an RSA 3072 or 4096 key, or an oct-HSM AES-256 key (flag `-azure-kek-key`, chart `kek.azurekv.key`). Required with `WARDYN_KEK=azurekv`. [Details](#wardyn_azure_kek_key) |
-| `WARDYN_AZURE_KEK_SIGNING_KEY` | string | (unset) | the versionless id of the EC P-256 key (ES256), or oct-HSM key (HS256), that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`). Required whenever `WARDYN_AZURE_KEK_KEY` is set. [Details](#wardyn_azure_kek_signing_key) |
+| `WARDYN_AZURE_KEK_SIGNING_KEY` | string | (unset) | the versionless id of the EC P-256 key (ES256) that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`). Required whenever `WARDYN_AZURE_KEK_KEY` is set. [Details](#wardyn_azure_kek_signing_key) |
 | `WARDYN_AZURE_KEK_KEY_PLATFORM` | string | (unset) | a second Key Vault RSA 3072 or 4096 key that wraps wardynd's own signing, session and SSH host keys (flag `-azure-kek-key-platform`, chart `kek.azurekv.keyPlatform`); empty = one key pair for both. [Details](#wardyn_azure_kek_key_platform) |
 | `WARDYN_AZURE_KEK_SIGNING_KEY_PLATFORM` | string | (unset) | the versionless id of the EC P-256 key that signs every wrap that key makes (flag `-azure-kek-signing-key-platform`, chart `kek.azurekv.signingKeyPlatform`). Required whenever `WARDYN_AZURE_KEK_KEY_PLATFORM` is set. [Details](#wardyn_azure_kek_signing_key_platform) |
 | `WARDYN_AZURE_CLIENT_ID_PLATFORM` | string | (unset) | client id of the second Entra identity wardynd reaches the platform key pair as (flag `-azure-client-id-platform`, chart `secretStore.azure.clientIdPlatform`); required whenever `WARDYN_AZURE_KEK_KEY_PLATFORM` is set. [Details](#wardyn_azure_client_id_platform) |
@@ -649,7 +649,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_AZURE_KEK_KEY`
 
 - The versionless id, `https://<vault>.vault.azure.net/keys/<name>` or `https://<hsm>.managedhsm.azure.net/keys/<name>`, of the key, `key_ops` wrapKey and unwrapKey only, not exportable, that wraps data keys (flag `-azure-kek-key`, chart `kek.azurekv.key`).
-- An RSA 3072 or 4096 key (the `azurekv/v1` wrap) or an oct-HSM AES-256 key (the `azurekv/v2` wrap, with no RSA); the key's type picks the wrap. The oct-HSM wrap is opt-in and **not live-qualified by the project; the operator qualifies it**: [operations/azure-oct-hsm-kek.md](operations/azure-oct-hsm-kek.md).
+- An RSA 3072 or 4096 key (the `azurekv/v1` wrap) or an oct-HSM AES-256 key (kty `oct-HSM`, a generic `oct` key is refused; the `azurekv/v2` wrap, with no RSA); the key's type picks the wrap. The oct-HSM wrap is opt-in and **not live-qualified by the project; the operator qualifies it**: [operations/azure-oct-hsm-kek.md](operations/azure-oct-hsm-kek.md).
 - A Managed HSM host asks Entra for the Managed HSM audience; a Key Vault host asks for the Key Vault one. An RSA key on a Managed HSM is accepted.
 - Required with `WARDYN_KEK=azurekv`; set with `WARDYN_KEK=local`, it only reads the rows sealed under it, which is how `wardynd -rewrap` moves them back to the local key.
 - Not together with `WARDYN_VAULT_TRANSIT_KEY*`.
@@ -659,7 +659,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AZURE_KEK_SIGNING_KEY`
 
-- The versionless id of the EC P-256 key (ES256) or oct-HSM key (HS256), `key_ops` sign and verify only, not exportable, in the same vault as `WARDYN_AZURE_KEK_KEY`, that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`).
+- The versionless id of the EC P-256 key (ES256 only; an oct key is refused), `key_ops` sign and verify only, not exportable, in the same vault as `WARDYN_AZURE_KEK_KEY`. It signs every wrap (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`), checked locally before any unwrap.
 - A wrap that does not verify for its row is refused without an `unwrapkey` call (the signing key's public version may still cost one read).
 - Required whenever `WARDYN_AZURE_KEK_KEY` is set.
 

@@ -252,6 +252,10 @@ func hybridGroup(g tls.CurveID) bool {
 	return false
 }
 
+// dekOpKey marks a context as carrying a wrapkey or unwrapkey call: the
+// operations whose connection a plaintext data key crosses.
+type dekOpKey struct{}
+
 // noteGroup records a negotiated group, keeping the weakest seen: a classical
 // group replaces a hybrid one and is never replaced by a hybrid one.
 func (c *client) noteGroup(g tls.CurveID) {
@@ -480,7 +484,11 @@ func (c *client) sendOnce(ctx context.Context, hc *http.Client, build func(conte
 		return 0, nil, http.Header{}, err
 	}
 	defer resp.Body.Close()
-	if resp.TLS != nil && hc == c.http {
+	// Only the connection a wrapkey or unwrapkey used to the vault counts: it
+	// is the one a plaintext data key crosses. The identity provider's token
+	// exchange shares this client but not that connection, and a sign or a key
+	// read moves no data key.
+	if resp.TLS != nil && hc == c.http && strings.EqualFold(req.URL.Host, c.host) && ctx.Value(dekOpKey{}) != nil {
 		c.noteGroup(resp.TLS.CurveID)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
