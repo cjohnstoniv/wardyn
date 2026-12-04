@@ -190,7 +190,10 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/run_mcp_revive.go", "Server.reviveMCPRow", "KillMCPSandbox"}:                   {4, guardMCPOnly},
 	{"internal/api/run_mcp_revive.go", "Server.reviveMCPRow", "endMCPSandbox"}:                    {1, guardMCPOnly},
 	{"internal/api/run_mcp_revive.go", "Server.reviveMCPRow", "endRunMCPSandboxes"}:               {1, guardMCPOnly},
-	{"internal/api/run_mcp_revive.go", "Server.failMCPRecreate", "KillMCPSandbox"}:                {1, guardMCPOnly},
+	// A revive's fence kills the MCP sandboxes made under less than the post-quantum floor, from the rows it read before
+	// the revive's success; the kill ends only an MCP server's sandbox, so it costs availability and nothing wider.
+	{"internal/api/run_mcp_revive.go", "Server.fenceMCPRows", "KillMCPSandbox"}:    {1, guardMCPOnly},
+	{"internal/api/run_mcp_revive.go", "Server.failMCPRecreate", "KillMCPSandbox"}: {1, guardMCPOnly},
 	// A person's Stop takes no run lock: the row is stopped first, then the sandbox killed.
 	{"internal/api/run_mcp_sandbox_routes.go", "Server.handleStopRunMCPServer", "KillMCPSandbox"}: {1, guardMCPOnly},
 	// The lost and lease-ended paths end the run's MCP servers unfenced.
