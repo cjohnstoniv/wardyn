@@ -4,6 +4,8 @@
 package pqposture
 
 import (
+	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -15,10 +17,10 @@ func TestLinks_SeparatesConfiguredObservedAndCertAuth(t *testing.T) {
 	by := func(ls []Link) map[string]Link {
 		m := map[string]Link{}
 		for _, l := range ls {
-			if l.Configured == "" || l.Observed == "" || l.CertAuth == "" {
-				t.Fatalf("link %s leaves a column empty: %+v", l.Name, l)
+			if l.ID == "" || l.Link == "" || l.Configured == "" || l.Observed == "" || l.CertAuth == "" {
+				t.Fatalf("link %s leaves a column empty: %+v", l.ID, l)
 			}
-			m[l.Name] = l
+			m[l.ID] = l
 		}
 		return m
 	}
@@ -30,8 +32,8 @@ func TestLinks_SeparatesConfiguredObservedAndCertAuth(t *testing.T) {
 		t.Fatalf("peers/origin: %+v %+v", report["wardyn-peers"], report["egress-origin-leg"])
 	}
 	for _, l := range report {
-		if l.Name != "egress-opaque-connect" && l.Name != "public-api" && !strings.Contains(l.CertAuth, "classical") && !strings.Contains(l.CertAuth, "operator") {
-			t.Errorf("%s cert auth = %q, want it named classical", l.Name, l.CertAuth)
+		if l.Classical != nil && *l.Classical && strings.Contains(l.CertAuth, "ML-DSA") {
+			t.Errorf("%s names a post-quantum signature but is flagged classical: %q", l.ID, l.CertAuth)
 		}
 	}
 	require := by(Links(groups[1:], true, SSHRequire, false, false))
@@ -40,5 +42,72 @@ func TestLinks_SeparatesConfiguredObservedAndCertAuth(t *testing.T) {
 	}
 	if strings.Contains(require["wardyn-peers"].Configured, "X25519MLKEM768") {
 		t.Fatal("a FIPS group list was not used")
+	}
+}
+
+// The list is ordered and stable: the eight links in the order the docs table reads them, each id kebab-case
+// and unique, with the audit and Azure rows present as static facts.
+func TestLinks_OrderedStableIDs(t *testing.T) {
+	want := []string{"wardyn-peers", "egress-agent-leg", "egress-origin-leg", "egress-opaque-connect", "public-api", "ssh-gateway", "audit-checkpoints", "azure-kek-wrap"}
+	kebab := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	for _, fips := range []bool{false, true} {
+		got := Links([]string{"X25519MLKEM768"}, false, "", fips, false)
+		if len(got) != len(want) {
+			t.Fatalf("fips=%v: %d links, want %d", fips, len(got), len(want))
+		}
+		for i, l := range got {
+			if l.ID != want[i] || !kebab.MatchString(l.ID) {
+				t.Errorf("fips=%v: link %d id = %q, want %q", fips, i, l.ID, want[i])
+			}
+		}
+	}
+}
+
+// Classical is true for a known classical algorithm, nil where Wardyn cannot see it, and false only for the
+// hybrid audit checkpoints, which a FIPS build signs classically.
+func TestLinks_ClassicalFlag(t *testing.T) {
+	by := func(fips bool) map[string]Link {
+		m := map[string]Link{}
+		for _, l := range Links([]string{"X25519MLKEM768"}, false, "", fips, false) {
+			m[l.ID] = l
+		}
+		return m
+	}
+	std, fips := by(false), by(true)
+	for _, id := range []string{"wardyn-peers", "egress-agent-leg", "egress-origin-leg", "ssh-gateway", "azure-kek-wrap"} {
+		if c := std[id].Classical; c == nil || !*c {
+			t.Errorf("%s: classical = %v, want true", id, c)
+		}
+	}
+	for _, id := range []string{"egress-opaque-connect", "public-api"} {
+		if std[id].Classical != nil {
+			t.Errorf("%s: classical = %v, want nil (unseen)", id, *std[id].Classical)
+		}
+	}
+	if c := std["audit-checkpoints"].Classical; c == nil || *c {
+		t.Errorf("audit checkpoints on a standard build: classical = %v, want false", c)
+	}
+	if c := fips["audit-checkpoints"].Classical; c == nil || !*c {
+		t.Errorf("audit checkpoints on a FIPS build: classical = %v, want true", c)
+	}
+	if !strings.Contains(std["azure-kek-wrap"].Configured, "operator qualifies") {
+		t.Errorf("azure row must say the operator qualifies it: %q", std["azure-kek-wrap"].Configured)
+	}
+}
+
+// The response carries the one group this replica observes itself, and unknown when TLS ends elsewhere.
+func TestNewPosture_ObservedGroups(t *testing.T) {
+	links := Links([]string{"X25519MLKEM768"}, false, "", false, false)
+	got := NewPosture(links, "X25519MLKEM768")
+	if len(got.Observed) != 1 || got.Observed[0].Link != "public-api" || got.Observed[0].Group != "X25519MLKEM768" {
+		t.Fatalf("observed = %+v", got.Observed)
+	}
+	none := NewPosture(links, "")
+	if none.Observed[0].Group != ObservedUnknown {
+		t.Fatalf("no TLS at this process must read unknown: %+v", none.Observed)
+	}
+	raw, err := json.Marshal(none)
+	if err != nil || !strings.Contains(string(raw), `"classical":null`) || !strings.Contains(string(raw), `"observed_groups":[`) {
+		t.Fatalf("json = %s, %v", raw, err)
 	}
 }

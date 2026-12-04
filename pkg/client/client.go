@@ -60,6 +60,8 @@
 //   - governance requests (/api/v1/governance/requests): ListGovernanceRequests, RequestElevation,
 //     RequestImage, ApproveGovernanceRequest, RejectGovernanceRequest
 //   - setup (/api/v1/setup):             SetupStatus, ConnectManagedSubscription, DisconnectManagedSubscription
+//   - post-quantum posture (/api/v1/post-quantum): PostQuantumPosture — each link's configured policy, observed group and
+//     certificate algorithm (security tier)
 //   - identity (/api/v1/me):             Me — and, on the same prefix, ListSSHKeys/
 //     ListSSHKeysPage/AddSSHKey/DeleteSSHKey (/api/v1/me/ssh-keys). The rest of
 //     /api/v1/me is NOT wrapped: see below.

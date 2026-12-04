@@ -309,6 +309,8 @@ fi
 
 **The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it.
 
+**Where each link stands.** `GET /post-quantum/posture` (administrator or `security_admin`) lists every link above, then the audit checkpoints and the Azure key wrap. Each entry gives its configured policy, how its group is observed, its certificate or signature algorithm and whether that algorithm is classical, and the response adds the group this replica saw on the request itself. It probes nothing. `wardyn doctor` prints it as a Post-quantum section, one line per link, and prints one skip line to anyone else.
+
 ## The AI gateway identity key
 
 The key that signs the short-lived token an AI gateway verifies to learn which person, run and runner a model call belongs to. The token format is `1`. The key set's address is stable; a move is announced a minor release ahead.

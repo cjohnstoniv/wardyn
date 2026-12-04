@@ -20,6 +20,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **Each egress row of a terminated tunnel records the key-exchange group of both legs** (`agent_tls_group`, `origin_tls_group`), per connection; an opaque tunnel records `unknown`. A runner-hosted run's spooled rows do not carry them yet.
 - **`egress.tls.post_quantum: require`** (`PUT /governance/egress-baseline`, field `tls_post_quantum`) refuses every origin the proxy cannot see negotiate a hybrid group: opaque CONNECT tunnels before their dial (`policy:post-quantum`), classical origins during their handshake and plain-HTTP origins before their dial. Only hosts the proxy terminates stay reachable over CONNECT. The default, `report`, only records. A runner older than this release is refused such a run.
 - **The SSH gateway names its key exchanges**: `mlkem768x25519-sha256` first, and no X25519 exchange under `GODEBUG=fips140=only`, where a client that picked one used to fail its handshake. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses it at boot.
+- **`GET /post-quantum/posture` and a Post-quantum section in `wardyn doctor`** list each Wardyn link with its configured policy, how its key-exchange group is observed and its certificate or signature algorithm, flagged when classical. The audit checkpoints and the Azure key wrap are listed as capabilities. It reads nothing but what the process already knows, and needs the administrator or `security_admin` tier.
 
 ## [0.11.0-rc.12] — 2026-12-03
 

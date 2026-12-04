@@ -845,6 +845,7 @@ func (s *Server) adminRoutes(operatorOnly chi.Router, securityOps chi.Router) {
 	// principal-key generation is wrapped under.
 	s.mountKeyDomainRoutes(securityOps)
 	s.mountApprovalNotifyRoutes(securityOps)
+	s.mountPostQuantumRoutes(securityOps) // pq_posture.go: where each link's key exchange stands
 	// Sandbox sweep. SUPER, and the reason matters because an operator deciding
 	// who to trust with RoleSecurityAdmin reads exactly these lines: the sweep
 	// drives the RUNNER — Status then StopSandbox — across every run in the
