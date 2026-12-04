@@ -74,6 +74,11 @@ type (
 		// Absent (an older organisation) reads as 1: the runner then sends it no record above version 1, holds
 		// those it has, and grants no proxy call spans. Re-sent on every connect; an older runner ignores it.
 		SpoolVersion int `json:"spool_version,omitempty"`
+		// ExitReason says the organisation reads AgentExit.Reason. An organisation from before it refuses an
+		// agent_exit event with a field it does not know, so a runner sends the reason only on a connection whose
+		// AUTH_OK says this, and drops it from a stored receipt it replays to any other. Absent (an older
+		// organisation) or false: no reason is sent. Re-sent on every connect; an older runner ignores it.
+		ExitReason bool `json:"exit_reason,omitempty"`
 	}
 	// Reason is the payload of REVOKED and GOAWAY.
 	Reason struct {

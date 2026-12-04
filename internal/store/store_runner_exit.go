@@ -82,6 +82,8 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 	// The exit lands with the terminal write, so the run never reads ended without it. A negative code is a stand-in
 	// for an exit never seen, not the agent's, and stays unknown. The hint is the server's own wording of the
 	// runner's closed reason, and only fills an empty one.
+	// A runner's 99 is its agent's own: kernel.enforce is refused for a run on a runner (kernelEnforceRefusal), so no
+	// such run has Wardyn's lost-policy code.
 	var code *int
 	if exit.Code >= 0 {
 		code = &exit.Code
@@ -126,7 +128,11 @@ func runnerExitAccepted(ctx context.Context, tx pgx.Tx, runID, generation uuid.U
 
 func runnerExitHash(exit runnerwire.AgentExit) ([]byte, string) {
 	b, _ := json.Marshal(exit)
-	sum := sha256.Sum256(b)
+	// The hash names the receipt without its reason, which a runner sends only to an organisation that says it reads
+	// one: the same exit, delivered to an older organisation without it and again to this one with it, is one receipt.
+	exit.Reason = ""
+	id, _ := json.Marshal(exit)
+	sum := sha256.Sum256(id)
 	return b, hex.EncodeToString(sum[:])
 }
 
