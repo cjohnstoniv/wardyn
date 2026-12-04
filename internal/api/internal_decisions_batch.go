@@ -300,6 +300,8 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	}
 	// Whose refusal a deny was ("refusal", egress.Refusal); absent on an unclassified row.
 	dl.Refusal.AuditFields(fields)
+	// The key-exchange group of each leg of the request's connections; absent on a row about none.
+	dl.TLSAuditFields(fields)
 	if dl.MatchedRule != "" {
 		fields["matched_rule"] = dl.MatchedRule // the tool_rules key behind a policy:tool-* row
 	}

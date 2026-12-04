@@ -140,6 +140,7 @@ func routeFamilies() map[string][]string {
 		"approval-counts": {"GetApprovalCounts", "PutApprovalCounts"},
 		"gov.requests":    {"ListGovernanceRequests", "RequestElevation", "RequestImage", "ApproveGovernanceRequest", "RejectGovernanceRequest"},
 		"setup":           {"SetupStatus"},
+		"post-quantum":    {"PostQuantumPosture"},
 		"identity":        {"Me"},
 		"health":          {"Healthz"},
 		"sessions":        {"RevokeSessions"},

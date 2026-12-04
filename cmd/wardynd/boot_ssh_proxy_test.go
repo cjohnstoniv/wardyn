@@ -4,6 +4,7 @@
 package main
 
 import (
+	"crypto/fips140"
 	"os"
 	"strings"
 	"testing"
@@ -198,6 +199,23 @@ func TestSSHTicketsBoot(t *testing.T) {
 		err := validateBootPosture(parseBootFlags(), tlsPosture{})
 		if got := err != nil && strings.Contains(err.Error(), refusal); got != tc.refused {
 			t.Errorf("tickets %q listen %q: boot = %v, want refused %v", tc.tickets, tc.listen, err, tc.refused)
+		}
+	}
+}
+
+// TestSSHPostQuantumBoot: WARDYN_SSH_POST_QUANTUM takes report or require (require only off a FIPS build,
+// pqposture.CheckSSHMode); any other value refuses to start with its name.
+func TestSSHPostQuantumBoot(t *testing.T) {
+	ensureUnset(t, "WARDYN_SSH_POST_QUANTUM")
+	oldArgs := os.Args
+	t.Cleanup(func() { os.Args = oldArgs })
+	os.Args = []string{"wardynd-test"}
+	for v, refused := range map[string]bool{"": false, "report": false, "require": fips140.Enabled(), "only": true} {
+		t.Setenv("WARDYN_SSH_POST_QUANTUM", v)
+		resetFlags(t)
+		err := validateBootPosture(parseBootFlags(), tlsPosture{})
+		if got := err != nil && strings.Contains(err.Error(), "WARDYN_SSH_POST_QUANTUM"); got != refused {
+			t.Errorf("WARDYN_SSH_POST_QUANTUM=%q: boot = %v, want refused %v", v, err, refused)
 		}
 	}
 }

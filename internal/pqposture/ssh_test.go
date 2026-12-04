@@ -1,0 +1,117 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package pqposture
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"net"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+func TestSSHKeyExchanges_HybridFirstAndNoX25519UnderOnly(t *testing.T) {
+	std := SSHKeyExchanges(false, false)
+	if std[0] != ssh.KeyExchangeMLKEM768X25519 {
+		t.Fatalf("standard list = %v, want mlkem768x25519-sha256 first", std)
+	}
+	only := SSHKeyExchanges(true, false)
+	for _, k := range only {
+		if strings.Contains(k, "25519") {
+			t.Fatalf("fips140=only list offers %q: %v", k, only)
+		}
+	}
+	if !slices.Contains(only, ssh.KeyExchangeECDHP256) {
+		t.Fatalf("fips140=only list = %v, want the NIST curves", only)
+	}
+	if got := SSHKeyExchanges(false, true); !slices.Equal(got, []string{ssh.KeyExchangeMLKEM768X25519}) {
+		t.Fatalf("require list = %v", got)
+	}
+	for _, k := range std {
+		if k == ssh.InsecureKeyExchangeDH14SHA1 {
+			t.Fatalf("standard list offers SHA-1: %v", std)
+		}
+	}
+}
+
+func TestCheckSSHMode(t *testing.T) {
+	for _, m := range []string{"", SSHReport, SSHRequire} {
+		if err := CheckSSHMode(m, false); err != nil {
+			t.Fatalf("%q refused on a standard build: %v", m, err)
+		}
+	}
+	if err := CheckSSHMode(SSHRequire, true); !errors.Is(err, ErrSSHRequireOnFIPS) {
+		t.Fatalf("require on FIPS: err = %v", err)
+	}
+	if err := CheckSSHMode(SSHReport, true); err != nil {
+		t.Fatalf("report on FIPS: %v", err)
+	}
+	if err := CheckSSHMode("only", false); err == nil {
+		t.Fatal("an unknown mode was accepted")
+	}
+}
+
+// A real x/crypto handshake: a client offering only the hybrid connects to the standard list, and a client
+// without it is refused under require.
+func TestSSHKeyExchanges_NegotiatesTheHybrid(t *testing.T) {
+	if err := sshHandshake(t, SSHKeyExchanges(false, false), []string{ssh.KeyExchangeMLKEM768X25519}); err != nil {
+		t.Fatalf("standard list vs hybrid-only client: %v", err)
+	}
+	if err := sshHandshake(t, SSHKeyExchanges(true, false), []string{ssh.KeyExchangeECDHP256}); err != nil {
+		t.Fatalf("fips140=only list vs ecdh-sha2-nistp256 client: %v", err)
+	}
+	if err := sshHandshake(t, SSHKeyExchanges(false, true), []string{ssh.KeyExchangeCurve25519}); err == nil {
+		t.Fatal("require accepted a classical-only client")
+	}
+}
+
+// sshHandshake runs a server with kex against a client offering clientKex, and returns the client's error.
+func sshHandshake(t *testing.T, kex, clientKex []string) error {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &ssh.ServerConfig{NoClientAuth: true}
+	srv.KeyExchanges = kex
+	srv.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		a, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer a.Close()
+		_ = a.SetDeadline(time.Now().Add(10 * time.Second))
+		if conn, _, _, err := ssh.NewServerConn(a, srv); err == nil {
+			_ = conn.Close()
+		}
+	}()
+	b, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	_ = b.SetDeadline(time.Now().Add(10 * time.Second))
+	cli := &ssh.ClientConfig{User: "u", HostKeyCallback: ssh.InsecureIgnoreHostKey()} //nolint:gosec // test peer
+	cli.KeyExchanges = clientKex
+	conn, _, _, err := ssh.NewClientConn(b, "pipe", cli)
+	if err == nil {
+		_ = conn.Close()
+	}
+	return err
+}

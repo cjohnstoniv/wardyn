@@ -34,6 +34,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runneractivity"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 )
@@ -186,9 +187,9 @@ func newSpoolSink(opts spoolSinkOptions) *spoolSink {
 			pin = hex.EncodeToString(sum[:])
 		}
 	}
-	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: &tls.Config{
+	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: hoptls.RequireHybrid(&tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{proxy.SinkALPN}, Certificates: []tls.Certificate{opts.Cert},
-	}}
+	})}
 	s.org.onChange = func(int, int) { s.renegotiateTrace() }
 	return s
 }

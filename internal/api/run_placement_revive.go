@@ -87,6 +87,7 @@ func localStoredSpec(c proxy.Config) runner.SandboxSpec {
 		MCPServers: c.MCPServers, MCPBindings: c.MCPBindings, MCPApproveEach: c.MCPApproveEach, ActivityIgnoreHosts: c.ActivityIgnoreHosts,
 		GuestSensorToken: c.GuestSensorToken, GuestSensorProxyKey: c.GuestSensorProxyKey,
 		VM: c.VM, PortRule: c.PortRule, EgressCandidate: c.EgressCandidate, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage,
+		TLSPostQuantum: c.TLSPostQuantum,
 	}
 	for _, in := range c.Injection {
 		pc.Injection = append(pc.Injection, runner.InjectionGrant{GrantID: in.GrantID, Rule: in.InjectionRule})

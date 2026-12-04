@@ -318,9 +318,15 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	if err != nil {
 		return nil, err
 	}
+	if p.pqRequire && req.URL.Scheme != "https" {
+		return nil, &connectStageError{&pqOriginRefusal{group: egress.TLSGroupPlaintext}} // before any byte: the dial never starts
+	}
 	p.stampTrace(req, false)
 	callOf(req.Context()).Sent(p.now())
-	defer func() { resp = p.traceAnswer(req, resp, err) }()
+	defer func() {
+		noteOriginTLS(req, resp)
+		resp = p.traceAnswer(req, resp, err)
+	}()
 	if isExactSend(req) {
 		return p.sendExactOnce(req)
 	}
@@ -509,7 +515,8 @@ func (p *Proxy) refuseH2Mismatch(w http.ResponseWriter, shape errShape, err erro
 }
 
 // failUpstream answers a failed roundTripUpstream with exactly one deny row:
-// the HTTP/2 mismatch refusal (a 400), or builtin:dial-failed and a 502. A
+// the HTTP/2 mismatch refusal (a 400), egress.tls.post_quantum's refusal (a
+// 403, answerPQRefusal), or builtin:dial-failed and a 502. A
 // lane's allow row is only ever emitted after a successful round trip, so a
 // failed dial never over-reports an allow. seen may be nil.
 func (p *Proxy) failUpstream(w http.ResponseWriter, err error, seen *egress.DecisionLog, host, msg string) {
@@ -517,6 +524,13 @@ func (p *Proxy) failUpstream(w http.ResponseWriter, err error, seen *egress.Deci
 		return
 	}
 	if p.refuseH2Mismatch(w, p.shapeOfHost(host), err, ruleSourceUpstreamProtocolMismatch, seen, host, msg) {
+		return
+	}
+	port := 443
+	if seen != nil && seen.Request.Port != 0 {
+		port = seen.Request.Port
+	}
+	if p.answerPQRefusal(w, p.shapeOfHost(host), err, seen, host, port) {
 		return
 	}
 	if seen != nil && p.sink != nil {

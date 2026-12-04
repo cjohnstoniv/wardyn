@@ -376,6 +376,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		Unattended:           cfg.Unattended,
 		ScrubResponses:       cfg.ScrubResponses,
 		NoNetwork:            cfg.NoNetwork,
+		PostQuantumRequire:   cfg.TLSPostQuantum == PostQuantumRequire,
 		CanonicalPushRepos:   cfg.CanonicalPushRepos,
 		PushHoldRemovals:     cfg.PushHoldRemovals,
 		RunInputs:            cfg.RunInputs,

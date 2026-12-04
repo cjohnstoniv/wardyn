@@ -312,6 +312,7 @@ runner_local_models
 scrub_responses
 self_lapse
 signin_listen
+tls_post_quantum
 trace
 trace.export_spans
 trace.spool_calls

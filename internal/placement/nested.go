@@ -29,7 +29,8 @@ var nestedFields = map[reflect.Type][]string{
 		// listener with the relay token's digest, never the token. Neither is a credential. RelayScrubValues is the
 		// same proxy's list of its MCP server's own secret values, to scrub from answers; a run's proxy is refused it.
 		// EgressCandidate is the unit's candidate allowlist: it labels allowed requests and carries no credential.
-		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace"),
+		// TLSPostQuantum is the organisation's egress.tls.post_quantum: it only refuses origins and carries no credential.
+		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace TLSPostQuantum"),
 	reflect.TypeFor[proxy.OutageConfig]():              strings.Fields("AllowanceS Strict"),
 	reflect.TypeFor[proxy.TraceConfig]():               strings.Fields("TraceID ExportSpans SpoolCalls"),
 	reflect.TypeFor[proxy.EgressCandidateConfig]():     strings.Fields("Revision AllowedDomains"),

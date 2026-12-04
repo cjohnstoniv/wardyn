@@ -58,6 +58,9 @@ type Request struct {
 	// after the request was first sent upstream carry its id (DecisionLog.SpanID). Nil when the run is not traced,
 	// its sink takes no call records, or the row is not about one sandbox request.
 	Call *CallSpan `json:"-"`
+	// TLS is the key-exchange evidence of the connections this request crossed, proxy-local and never sent:
+	// the sink lifts it into DecisionLog.AgentTLSGroup and OriginTLSGroup. Nil outside a terminated tunnel.
+	TLS *TLSEvidence `json:"-"`
 }
 
 // DecisionLog is the structured record streamed to the control plane for
@@ -163,6 +166,12 @@ type DecisionLog struct {
 	// DNS, when non-nil, makes this row one DNS query from the run's sandbox,
 	// written as run.dns.query and never as an egress decision.
 	DNS *DNSQuery `json:"dns,omitempty"`
+	// AgentTLSGroup and OriginTLSGroup are the key-exchange groups negotiated on the two legs of this request's
+	// connections, each as crypto/tls names it (X25519MLKEM768, X25519, ...), TLSGroupPlaintext for a leg without
+	// TLS, or TLSGroupUnknown for a tunnel the proxy did not terminate. Absent on rows about no connection, and on
+	// every runner spool record: a spool record's digest is fixed by what older runners replay.
+	AgentTLSGroup  string `json:"agent_tls_group,omitempty"`
+	OriginTLSGroup string `json:"origin_tls_group,omitempty"`
 }
 
 // The verdicts of a candidate allowlist on an allowed request.

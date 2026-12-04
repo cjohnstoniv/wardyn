@@ -449,6 +449,7 @@ func (s *Server) sshServerConfig(signer ssh.Signer) *ssh.ServerConfig {
 		VerifiedPublicKeyCallback: s.sshVerifiedAuth,
 		MaxAuthTries:              sshMaxAuthTries,
 	}
+	cfg.KeyExchanges = s.sshKeyExchanges()
 	cfg.AddHostKey(signer)
 	return cfg
 }

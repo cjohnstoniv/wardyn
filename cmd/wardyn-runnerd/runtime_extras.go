@@ -23,7 +23,7 @@ func (e runtimeExtras) proxySettings(image string) []string {
 	}
 	if !traceProxyImage(image) {
 		list = slices.DeleteFunc(list, func(s string) bool {
-			return s == runnerwire.ProxySettingTrace || s == runnerwire.ProxySettingADOCLITenant
+			return s == runnerwire.ProxySettingTrace || s == runnerwire.ProxySettingADOCLITenant || s == runnerwire.ProxySettingTLSPostQuantum
 		})
 	}
 	if e.localModelRelay {

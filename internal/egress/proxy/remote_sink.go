@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 )
 
@@ -164,10 +165,10 @@ func (c DecisionSinkConfig) validate() error {
 	return nil
 }
 
-// sinkPinConfig trusts only the server key whose SPKI SHA-256 is pin.
+// sinkPinConfig trusts only the server key whose SPKI SHA-256 is pin, over a hybrid key exchange.
 func sinkPinConfig(pin string) *tls.Config {
 	want, _ := hex.DecodeString(pin)
-	return &tls.Config{
+	return hoptls.RequireHybrid(&tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		NextProtos:         []string{SinkALPN},
 		InsecureSkipVerify: true, //nolint:gosec // VerifyConnection pins the SPKI; no CA or name is trusted
@@ -181,7 +182,7 @@ func sinkPinConfig(pin string) *tls.Config {
 			}
 			return nil
 		},
-	}
+	})
 }
 
 type sinkRec struct {

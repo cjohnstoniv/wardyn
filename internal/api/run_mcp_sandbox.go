@@ -588,7 +588,9 @@ const mcpRelayListen = ":3130"
 // (the proxy refuses any other), its policy, its token, its own CA, its header injections, the values
 // its relay scrubs, and the run's own SPIFFE ID as its client certificate where the run's proxy gets one
 // (proxyPeerID), so the MCP door's certificate check passes for it as internalAuth's does for the run's.
-func (s *Server) renderMCPProxyConfig(run types.AgentRun, pol types.RunPolicySpec, token string, caCert, caKey []byte, relaySHA string, own mcpOwn) ([]byte, error) {
+// pq is the organisation's egress.tls.post_quantum (types.SiteConfig.EgressPostQuantum): it binds this proxy's
+// origins as it binds the run's. A proxy older than the key refuses the config, so the sandbox does not start.
+func (s *Server) renderMCPProxyConfig(run types.AgentRun, pol types.RunPolicySpec, token string, caCert, caKey []byte, relaySHA string, own mcpOwn, pq string) ([]byte, error) {
 	inj := make([]proxy.InjectionConfig, 0, len(own.inject))
 	for _, g := range own.inject {
 		inj = append(inj, proxy.InjectionConfig{InjectionRule: g.Rule, GrantID: g.GrantID})
@@ -598,7 +600,7 @@ func (s *Server) renderMCPProxyConfig(run types.AgentRun, pol types.RunPolicySpe
 		ControlPlanePeerID: s.proxyPeerID(run), RunToken: token, ControlPlaneAudience: mcpSandboxAudience, Policy: pol, Injection: inj,
 		Listen: ":" + strconv.Itoa(runner.ProxyListenPort), MITMCACertPEM: string(caCert), MITMCAKeyPEM: string(caKey),
 		MITMHosts: own.mitm, MCPRelayInbound: &proxy.MCPRelayInboundConfig{Listen: mcpRelayListen, TokenSHA256: relaySHA},
-		RelayScrubValues: own.values,
+		RelayScrubValues: own.values, TLSPostQuantum: pq,
 	})
 }
 
@@ -633,7 +635,11 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("make the MCP proxy's CA: %w", err)
 	}
-	cfgJSON, err := s.renderMCPProxyConfig(run, pol.spec, tok.Token, caCert, caKey, relaySHA, own)
+	site, err := s.siteConfigForDispatch(ctx) // unread, egress.tls.post_quantum is unknown, so nothing is built
+	if err != nil {
+		return mcpBuilt{}, fmt.Errorf("read the site config: %w", err)
+	}
+	cfgJSON, err := s.renderMCPProxyConfig(run, pol.spec, tok.Token, caCert, caKey, relaySHA, own, site.EgressPostQuantum())
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("render the MCP proxy's config: %w", err)
 	}

@@ -620,6 +620,7 @@ func run() error {
 		SSHMaxSessionsPerRun: *f.sshMaxSessionsPerRun,
 		SSHChannels:          sshChannelSet(f.sshChannels),
 		SSHTickets:           *f.sshTickets,
+		SSHPostQuantum:       flagValue(f.sshPostQuantum),
 		SyncDeny:             api.SplitSyncDeny(*f.syncDeny),
 		LocalFolderSeedWait:  *f.localFolderSeedWait,
 		ComputerFolders:      *f.computerFolders,
@@ -776,42 +777,6 @@ func refusePlaintextListen(flagName, listen string, posture tlsPosture, allowPla
 		"every credential and cookie it speaks would travel in cleartext to any LAN/WAN peer; "+
 		"configure WARDYN_TLS_CERT/WARDYN_TLS_KEY for built-in TLS, set WARDYN_TLS_TERMINATED=true behind a TLS-terminating reverse proxy, "+
 		"or explicitly set WARDYN_LISTEN_ALLOW_PLAINTEXT=true to override", flagName, listen)
-}
-
-// sameListenAddress reports whether two listen addresses land on the same
-// browser ORIGIN, which is the question the refusal above actually asks — not
-// whether the two binds would collide at the socket layer.
-//
-// Ports must match. Given that, the hosts are the same origin when they are
-// literally equal, when either is the "everything" bind (empty, 0.0.0.0, ::),
-// or when either is a LOOPBACK form. That last one is the whole point: a
-// one-box daemon is reached as "localhost:8080", and localhost resolves to
-// 127.0.0.1 or [::1] depending on what the resolver answers first — so
-// `-listen 127.0.0.1:8080 -ui-sandbox-listen [::1]:8080` is two binds that
-// both succeed and ONE origin the browser cannot tell apart, which is exactly
-// the same-origin collapse this rule exists to prevent.
-//
-// Only two SPECIFIC, non-loopback hosts on one port are genuinely two origins
-// (two NICs, two names), and those still pass.
-func sameListenAddress(a, b string) bool {
-	ah, ap := listenHost(a), listenPort(a)
-	bh, bp := listenHost(b), listenPort(b)
-	if ap != bp || ap == "" {
-		return false
-	}
-	if strings.EqualFold(ah, bh) {
-		return true
-	}
-	return listenHostIsUnspecified(ah) || listenHostIsUnspecified(bh) ||
-		listenIsLoopback(a) || listenIsLoopback(b)
-}
-
-// listenPort is listenHost's twin: the port half of a listen address, or "".
-func listenPort(listen string) string {
-	if _, port, err := net.SplitHostPort(listen); err == nil {
-		return strings.TrimSpace(port)
-	}
-	return ""
 }
 
 // listenHostIsUnspecified reports whether host binds every interface.

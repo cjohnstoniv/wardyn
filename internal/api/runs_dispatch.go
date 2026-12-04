@@ -585,6 +585,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// A run launched with the No network preset: its proxy refuses every request. A revive
 			// replays it from the stored config. An older proxy refuses the key.
 			NoNetwork: noNetworkPreset(run.WallPreset),
+			// The organisation's egress.tls.post_quantum when require; "", so no key is written, for report: an
+			// older proxy refuses the key, and an older runner is refused the run (ProxySettingTLSPostQuantum).
+			TLSPostQuantum: siteCfg.EgressPostQuantum(),
 			// The person's sign-in listener; false, so no key is written,
 			// unless `signins` above.
 			DesktopSignins: signins,
@@ -795,19 +798,6 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 
 	// INTERACTIVE vs task exec vs BYOI selftest — see startAgentOrIdle.
 	s.startAgentsOrIdle(ctx, run, p.Harnesses, sb.Ref, p.Image, p.Interactive, execution, auditAgentPolicy, onPrepared)
-}
-
-// runResources is the runner's reservation for run: the settled policy limits, the soft-disk mark
-// settleMainDrive returned, the run's GPU, and a pod deadline that follows the run's own cap.
-func (s *Server) runResources(ctx context.Context, run types.AgentRun, rl *types.ResourceLimits, diskSoft bool) runner.Resources {
-	resources := resourceLimitsToRunner(rl)
-	resources.DiskMiBSoft = diskSoft
-	resources.GPU = run.GPU
-	if run.LifetimeCapAt != nil {
-		// The run pods' deadline follows this run's own cap, not a driver-wide one (podLifetimeCap).
-		resources.LifetimeCap = s.podLifetimeCap(ctx, *run.LifetimeCapAt)
-	}
-	return resources
 }
 
 // admitAndStampPolicy is sandboxCreateAdmitted, then what must hold before dispatch writes the
