@@ -24,7 +24,7 @@ import (
 // TestGvisorMonitorLive runs the receiver against a real runsc-trace runtime: the nightly gvisor-cc2-live job
 // registers it with a static trace session whose remote sink is WARDYN_TEST_GVISOR_SOCKET (ignore_setup_error
 // false), then sets WARDYN_TEST_GVISOR_MONITOR=1. It proves, in order: a traced container is refused while nothing
-// listens; live and a mapped kernel.process.exec on the run whose container label the point's container_id names;
+// listens; live on the run whose container label the point's container_id names, and an operator-level kernel.process.exec (no run) carrying that id as claimed_container;
 // runsc trace list's output parses to a dropped count; lost when the trace session is deleted from the running
 // container (its sink connection closes while it runs); and, for a second container, lost when the receiver stops
 // and again from the next receiver's startup sweep (runsc's sink never reconnects).
@@ -103,10 +103,10 @@ func TestGvisorMonitorLive(t *testing.T) {
 	wait("live", func(ev types.AuditEvent) bool {
 		return onRun(ev) && ev.Action == groundtruth.ActionGvisorMonitorConnect
 	})
-	exe := wait("an exec on the run", func(ev types.AuditEvent) bool { return onRun(ev) && ev.Action == groundtruth.ActionProcessExec })
+	exe := wait("an operator-level exec", func(ev types.AuditEvent) bool { return ev.RunID == nil && ev.Action == groundtruth.ActionProcessExec })
 	var d groundtruth.EventData
-	if err := json.Unmarshal(exe.Data, &d); err != nil || d.Stream != groundtruth.StreamGvisor || d.ContainerID != cid || d.Correlation != groundtruth.CorrelationMapped {
-		t.Errorf("exec data %+v (%v), want stream gvisor, container %s, mapped", d, err, cid)
+	if err := json.Unmarshal(exe.Data, &d); err != nil || d.Stream != groundtruth.StreamGvisor || d.ClaimedContainer != cid || d.ContainerID != "" || d.Correlation != groundtruth.CorrelationUnmapped {
+		t.Errorf("exec data %+v (%v), want stream gvisor, claimed container %s, unmapped", d, err, cid)
 	}
 
 	root := runscRootFor(ctx, t, cid)

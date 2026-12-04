@@ -32,8 +32,10 @@ import (
 
 // The gVisor runtime-monitoring receiver (-gvisor-socket): runsc's remote sink, configured by the operator's
 // runsc-trace pod-init-config, connects to this Unix socket once per sandbox (SOCK_SEQPACKET) and streams trace
-// points. Points map to the existing kernel.* rows (internal/groundtruth/gvisor.go) on the run whose container the
-// connection names. Coverage comes from upstream signals only, never a heartbeat of Wardyn's own:
+// points. Points map to the existing kernel.* rows (internal/groundtruth/gvisor.go) as operator-level rows with no
+// run: the container the connection names is the sink's own claim (claimed_container), and nothing independent binds
+// the stream to a sandbox, so no point is written as a row of a run. The per-run coverage rows say binding claimed.
+// Coverage comes from upstream signals only, never a heartbeat of Wardyn's own:
 //   - live: the sink connection is open and bound to a run's container;
 //   - partial: runsc's dropped count for the sink rose (carried on every message header, and polled with
 //     `runsc trace list` when -gvisor-runsc-root is set: the same counter), or the receiver counted points of the
@@ -191,7 +193,7 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 			if held || stopped {
 				continue
 			}
-			r.emit(groundtruth.GvisorCoverageEvent(run, c.ID, groundtruth.GvisorCoverageLost, 0))
+			r.emit(groundtruth.GvisorCoverageEventUnattributed(run, c.ID, groundtruth.GvisorCoverageLost, 0, 0, groundtruth.GvisorBindingDocker))
 			n++
 		}
 		if err == nil && len(unresolved) == 0 {
@@ -357,8 +359,8 @@ func (c *gvisorConn) message(msg []byte) {
 	c.forward(p)
 }
 
-// forward emits a point of the bound container. A point naming any other container, or none, is dropped: the
-// connection belongs to the one sandbox it first named, so a Sentry cannot write onto another run.
+// forward emits a point of the bound container as an operator-level row (no run; the id it named is a claim). A
+// point naming any other container, or none, is dropped and counted against the run's coverage.
 func (c *gvisorConn) forward(p groundtruth.GvisorPoint) {
 	if !p.Maps() {
 		return
@@ -368,7 +370,7 @@ func (c *gvisorConn) forward(p groundtruth.GvisorPoint) {
 		return
 	}
 	// Not counted in the heartbeat's observed_total: that is the host sensor's own, which /healthz reads.
-	c.r.emit(p.Event(&c.run))
+	c.r.emit(p.Event())
 }
 
 // lose counts one point that will not be written on the run: in the heartbeat's dropped_unmapped, and in the
@@ -457,7 +459,7 @@ func (c *gvisorConn) reportDrop(final bool) {
 		return
 	}
 	c.reported, c.repUnattr, c.lastDrop = c.dropped, unattr, time.Now()
-	c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped, unattr))
+	c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped, unattr, groundtruth.GvisorBindingClaimed))
 }
 
 // closed runs when the sink closed the connection: the last dropped count, then lost when the container is still

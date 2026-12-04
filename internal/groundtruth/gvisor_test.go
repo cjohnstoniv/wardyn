@@ -103,18 +103,15 @@ func TestDecodeGvisorPoint_Exec(t *testing.T) {
 	if p.ContainerID != testContainer || !p.Maps() {
 		t.Fatalf("point %+v", p)
 	}
-	run := uuid.New()
-	ev := p.Event(&run)
+	ev := p.Event()
 	d := eventData(t, ev.Data)
-	if ev.Action != ActionProcessExec || ev.Target != "/usr/bin/curl" || *ev.RunID != run || ev.Actor != SensorActor {
-		t.Errorf("event %+v", ev)
+	if ev.Action != ActionProcessExec || ev.Target != "/usr/bin/curl" || ev.RunID != nil || ev.Actor != SensorActor {
+		t.Errorf("event %+v: want an operator-level row with no run", ev)
 	}
-	if d.Stream != StreamGvisor || d.Correlation != CorrelationMapped || d.Pid != 42 || d.ContainerID != testContainer ||
-		len(d.Argv) != 1 || d.Argv[0] != "/usr/bin/curl" || d.Arguments != "-H Authorization: Bearer x https://example.com" {
+	// The container id is the sink's claim: claimed_container, never container_id, and never mapped.
+	if d.Stream != StreamGvisor || d.Correlation != CorrelationUnmapped || d.Pid != 42 || d.ContainerID != "" ||
+		d.ClaimedContainer != testContainer || len(d.Argv) != 1 || d.Argv[0] != "/usr/bin/curl" || d.Arguments != "-H Authorization: Bearer x https://example.com" {
 		t.Errorf("data %+v", d)
-	}
-	if u := eventData(t, p.Event(nil).Data); u.Correlation != CorrelationUnmapped {
-		t.Errorf("unbound point reads %q", u.Correlation)
 	}
 }
 
@@ -152,7 +149,7 @@ func TestDecodeGvisorPoint_Connect(t *testing.T) {
 			}
 			continue
 		}
-		ev := p.Event(nil)
+		ev := p.Event()
 		if ev.Action != ActionNetworkConnect || ev.Target != tc.dst || ev.Outcome != tc.outcome || eventData(t, ev.Data).Dst != tc.dst {
 			t.Errorf("%s: event %+v", name, ev)
 		}
@@ -183,7 +180,7 @@ func TestDecodeGvisorPoint_Open(t *testing.T) {
 			}
 			continue
 		}
-		if ev := p.Event(nil); ev.Action != ActionFileWrite || ev.Target != tc.path || eventData(t, ev.Data).Path != tc.path {
+		if ev := p.Event(); ev.Action != ActionFileWrite || ev.Target != tc.path || eventData(t, ev.Data).Path != tc.path {
 			t.Errorf("%s: event %+v", name, ev)
 		}
 	}
@@ -213,8 +210,8 @@ func TestDecodeGvisorPoint_Caps(t *testing.T) {
 	}
 	_, p := decodeMessage(t, gvisorMessage(t, pb.MessageType_MESSAGE_SENTRY_EXEC, 0,
 		&pb.ExecveInfo{ContextData: &pb.ContextData{ContainerId: long}, BinaryPath: long, Argv: append([]string{"x"}, args...)}))
-	d := eventData(t, p.Event(nil).Data)
-	if len(d.Argv[0]) != gvisorMaxString || len(d.ContainerID) != gvisorMaxString || len(strings.Fields(d.Arguments)) != gvisorMaxArgs {
+	d := eventData(t, p.Event().Data)
+	if len(d.Argv[0]) != gvisorMaxString || len(d.ClaimedContainer) != gvisorMaxString || len(strings.Fields(d.Arguments)) != gvisorMaxArgs {
 		t.Errorf("argv0 %d, container %d, args %d", len(d.Argv[0]), len(d.ContainerID), len(strings.Fields(d.Arguments)))
 	}
 }
@@ -230,11 +227,12 @@ func TestGvisorCoverageEvent(t *testing.T) {
 			Stream, Coverage, Correlation string
 			ContainerID                   string `json:"container_id"`
 			Dropped                       uint64 `json:"dropped_total"`
+			Binding                       string `json:"binding"`
 		}
 		if err := json.Unmarshal(ev.Data, &d); err != nil {
 			t.Fatal(err)
 		}
-		if ev.Action != action || *ev.RunID != run || d.Stream != StreamGvisor || d.Coverage != coverage || d.ContainerID != testContainer || d.Dropped != 5 {
+		if ev.Action != action || *ev.RunID != run || d.Stream != StreamGvisor || d.Coverage != coverage || d.ContainerID != testContainer || d.Dropped != 5 || d.Binding != GvisorBindingClaimed {
 			t.Errorf("%s: %+v %+v", coverage, ev, d)
 		}
 		if wantFail := coverage != GvisorCoverageLive; (ev.Outcome == "failure") != wantFail {
@@ -247,10 +245,10 @@ func TestGvisorCoverageEvent(t *testing.T) {
 func TestGvisorCoverageEventUnattributed(t *testing.T) {
 	run := uuid.New()
 	var d map[string]any
-	if err := json.Unmarshal(GvisorCoverageEventUnattributed(run, testContainer, GvisorCoveragePartial, 0, 4).Data, &d); err != nil {
+	if err := json.Unmarshal(GvisorCoverageEventUnattributed(run, testContainer, GvisorCoveragePartial, 0, 4, GvisorBindingDocker).Data, &d); err != nil {
 		t.Fatal(err)
 	}
-	if d["unattributed_total"] != float64(4) || d["coverage"] != GvisorCoveragePartial {
+	if d["unattributed_total"] != float64(4) || d["coverage"] != GvisorCoveragePartial || d["binding"] != GvisorBindingDocker {
 		t.Errorf("data %v", d)
 	}
 	d = nil
