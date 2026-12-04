@@ -46,7 +46,7 @@ func legacyMatch(text string) (string, bool) {
 // (architecture prose, a Helm values file, a go.sum, a package.json, Go source, style docs) used as
 // the content of ordinary coding-agent prompts; the tree holds no proxy capture to replay. Nothing
 // at medium or above may fire, the refusal callers must refuse none of it, and the only findings
-// left are the low-severity generic rules (a go.sum hash next to a module name holding "key" is one).
+// left are the report-only generic rules (a go.sum hash next to a module name holding "key" is one).
 func TestGitleaksOrdinaryTrafficFalsePositives(t *testing.T) {
 	low := 0
 	for name, text := range ordinaryFiles(t) {
@@ -54,8 +54,8 @@ func TestGitleaksOrdinaryTrafficFalsePositives(t *testing.T) {
 			switch {
 			case severityRank(f.Severity) >= severityRank(SevMedium):
 				t.Errorf("%s: %s (%s) at %d on ordinary content", name, f.Detector, f.Severity, f.Offset)
-			case f.Detector != "regex:generic-api-key":
-				t.Errorf("%s: %s: only the generic rule may fire at low severity", name, f.Detector)
+			case f.Detector != "regex:generic-api-key" || f.Severity != SevInfo:
+				t.Errorf("%s: %s (%s): only the report-only generic rule may fire", name, f.Detector, f.Severity)
 			default:
 				low++
 			}
@@ -65,7 +65,7 @@ func TestGitleaksOrdinaryTrafficFalsePositives(t *testing.T) {
 		}
 	}
 	if low > 3 {
-		t.Errorf("%d low-severity generic findings on %d ordinary files: the generic rule has become noisy", low, len(ordinaryFiles(t)))
+		t.Errorf("%d report-only generic findings on %d ordinary files: the generic rule has become noisy", low, len(ordinaryFiles(t)))
 	}
 }
 
@@ -306,5 +306,52 @@ func TestGitleaksHighFindingAfterTheFindingsCapStillBlocks(t *testing.T) {
 	}
 	if !kept || !eng.ShouldBlock(res) {
 		t.Errorf("a high finding after the cap must be kept and block: kept=%v blocked=%v", kept, eng.ShouldBlock(res))
+	}
+}
+
+// TestGitleaksGenericRulesAreReportOnly: a block-mode policy that blocks today does not start blocking on
+// a generic match. With block_min_severity unset, a keyword-then-value hit is reported but the request
+// goes through, while a provider's prefixed token and an original-catalog format still block; a policy
+// that sets block_min_severity to "info" opts the generic rules in.
+func TestGitleaksGenericRulesAreReportOnly(t *testing.T) {
+	generic := cat(`api_key = "`, mixed(24), `"`)
+	scan := func(blockMin, text string) (Result, bool) {
+		eng := patternsEngine(t, "block", blockMin)
+		res, _, err := eng.ScanRequest(ChannelGeneric, leafBody([]string{"please use " + text}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, eng.ShouldBlock(res)
+	}
+	for _, unset := range []string{"", "low"} {
+		res, blocked := scan(unset, generic)
+		if got := detectorSet(res.Findings)["regex:generic-api-key"]; got != SevInfo {
+			t.Errorf("block_min_severity %q: generic finding severity %q, want it reported as info (findings %+v)", unset, got, res.Findings)
+		}
+		if blocked {
+			t.Errorf("block_min_severity %q: a generic api_key assignment blocked", unset)
+		}
+		for name, text := range map[string]string{
+			"prefixed provider token": cat("glpat", "-", mixed(20)),
+			"private key header":      cat("-----BEGIN ", "OPENSSH PRIVATE KEY-----"),
+			"original aws format":     legacySamples()["aws-access-key-id"].text,
+			"original jwt format":     legacySamples()["jwt"].text,
+		} {
+			if _, blocked := scan(unset, text); !blocked {
+				t.Errorf("block_min_severity %q: %s did not block", unset, name)
+			}
+		}
+	}
+	if _, blocked := scan("info", generic); !blocked {
+		t.Error(`block_min_severity "info" must opt the generic rules in`)
+	}
+	if _, blocked := scan("medium", generic); blocked {
+		t.Error("block_min_severity medium must not block a report-only finding")
+	}
+	// Alert mode reports the same finding and never blocks.
+	alert := patternsEngine(t, "alert", "")
+	ares, _, _ := alert.ScanRequest(ChannelGeneric, leafBody([]string{generic}))
+	if detectorSet(ares.Findings)["regex:generic-api-key"] != SevInfo || alert.ShouldBlock(ares) {
+		t.Errorf("alert mode: %+v", ares.Findings)
 	}
 }

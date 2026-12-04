@@ -146,7 +146,7 @@ func (d *sidecarDetector) scanReport(ctx context.Context, s Span, dst *[]Finding
 			cat = CategoryPII
 		}
 		sev := Severity(strings.ToLower(f.Severity))
-		if severityRank(sev) == 0 {
+		if sev == SevInfo || severityRank(sev) == 0 {
 			sev = SevMedium
 		}
 		length := f.End - f.Start

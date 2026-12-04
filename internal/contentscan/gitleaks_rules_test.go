@@ -138,6 +138,20 @@ func TestGitleaksSeverityTable(t *testing.T) {
 			t.Errorf("rule %s has no severity row (got %q): decide it in gitleaks_severity.go", r.id, sev)
 		}
 	}
+	// Only a rule with an original-catalog counterpart, or a prefixed provider token, may block by default.
+	for _, r := range loadGitleaks().rules {
+		_, aliased := gitleaksAlias[r.id]
+		original := aliased
+		for _, old := range secretRules {
+			original = original || old.name == r.id
+		}
+		if sev := ruleSeverity[r.id]; severityRank(sev) > severityRank(SevInfo) && !original && !r.refusal && sev != SevHigh {
+			t.Errorf("rule %s is %s but has no original counterpart and is not a pinned prefixed rule: it must be info", r.id, sev)
+		}
+		if ruleSeverity[r.id] == SevInfo && (r.refusal || original) {
+			t.Errorf("rule %s is info but is a pinned or original rule", r.id)
+		}
+	}
 	for id := range ruleSeverity {
 		if !loaded[id] {
 			t.Errorf("severity row %q names no compiled rule", id)

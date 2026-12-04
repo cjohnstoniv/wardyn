@@ -91,6 +91,9 @@ const (
 type Severity string
 
 const (
+	// SevInfo is report-only: a finding at this level is audited but sits below the lowest default
+	// threshold (low), so it blocks only a policy that sets block_min_severity to "info".
+	SevInfo     Severity = "info"
 	SevLow      Severity = "low"
 	SevMedium   Severity = "medium"
 	SevHigh     Severity = "high"
@@ -99,14 +102,16 @@ const (
 
 func severityRank(s Severity) int {
 	switch s {
-	case SevLow:
+	case SevInfo:
 		return 1
-	case SevMedium:
+	case SevLow:
 		return 2
-	case SevHigh:
+	case SevMedium:
 		return 3
-	case SevCritical:
+	case SevHigh:
 		return 4
+	case SevCritical:
+		return 5
 	default:
 		return 0
 	}
