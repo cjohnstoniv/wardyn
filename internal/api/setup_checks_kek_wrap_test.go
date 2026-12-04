@@ -30,7 +30,7 @@ func TestKEKWrapQuantumRow(t *testing.T) {
 		want    bool
 		details []string
 	}{
-		{"RSA rows and a hybrid link", KEKWrapPosture{Applies: true, RSARows: 3, Links: []KEKWrapLink{hybrid}}, true, []string{"3 stored data-key wraps are RSA", "WARDYN_AZURE_KEK_KEY_PREVIOUS", "Backups taken before that stay RSA-wrapped"}},
+		{"RSA rows and a hybrid link", KEKWrapPosture{Applies: true, RSARows: 3, Links: []KEKWrapLink{hybrid}}, true, []string{"3 stored data-key wraps are RSA", "WARDYN_AZURE_KEK_KEY_PREVIOUS", "Backups taken before that stay RSA-wrapped", "not live-qualified by the project; operator qualifies"}},
 		{"no RSA row, a classical link", KEKWrapPosture{Applies: true, Links: []KEKWrapLink{{KEKID: "azurekv-key:v/a/b", Group: "CurveP256"}}}, true, []string{"classical key exchange", "CurveP256", "X25519MLKEM768"}},
 		{"no RSA row, an unobserved link", KEKWrapPosture{Applies: true, Links: []KEKWrapLink{{KEKID: "azurekv-key:v/a/b"}}}, true, []string{"No TLS key exchange has been observed"}},
 		{"no RSA row and no link at all", KEKWrapPosture{Applies: true, Links: nil}, false, nil},

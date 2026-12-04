@@ -85,9 +85,10 @@ type client struct {
 	mu        sync.Mutex
 	token     string
 	refreshAt time.Time
-	// group is the key-exchange group last negotiated on the connection to
-	// the vault (the Entra and IMDS connections are not it), "" while none is
-	// observed: plain loopback http, or no call made yet.
+	// group is the weakest key-exchange group negotiated on any connection to
+	// the vault since boot (the Entra and IMDS connections are not it): a
+	// classical group once seen stays, so a later hybrid handshake cannot hide
+	// it. 0 while none is observed: plain loopback http, or no call made yet.
 	group tls.CurveID
 
 	refreshMu   sync.Mutex // serialises token fetches; guards lastFetched
@@ -243,9 +244,27 @@ func (c *client) resource() string {
 	return resource
 }
 
-// linkGroup is the key-exchange group the vault connection last negotiated,
-// and whether it is hybrid (a post-quantum KEM beside a classical exchange).
-// "" when no TLS connection to the vault has been observed.
+func hybridGroup(g tls.CurveID) bool {
+	switch g {
+	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024:
+		return true
+	}
+	return false
+}
+
+// noteGroup records a negotiated group, keeping the weakest seen: a classical
+// group replaces a hybrid one and is never replaced by a hybrid one.
+func (c *client) noteGroup(g tls.CurveID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if g != 0 && (c.group == 0 || (hybridGroup(c.group) && !hybridGroup(g))) {
+		c.group = g
+	}
+}
+
+// linkGroup is the weakest key-exchange group any connection to the vault has
+// negotiated since boot, and whether it is hybrid (a post-quantum KEM beside a
+// classical exchange). "" when no TLS connection to the vault has been observed.
 func (c *client) linkGroup() (string, bool) {
 	c.mu.Lock()
 	g := c.group
@@ -253,11 +272,7 @@ func (c *client) linkGroup() (string, bool) {
 	if g == 0 {
 		return "", false
 	}
-	switch g {
-	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024:
-		return g.String(), true
-	}
-	return g.String(), false
+	return g.String(), hybridGroup(g)
 }
 
 // tlsConfig adds caFile (WARDYN_TRUSTED_CA_FILE) to the system roots.
@@ -466,9 +481,7 @@ func (c *client) sendOnce(ctx context.Context, hc *http.Client, build func(conte
 	}
 	defer resp.Body.Close()
 	if resp.TLS != nil && hc == c.http {
-		c.mu.Lock()
-		c.group = resp.TLS.CurveID
-		c.mu.Unlock()
+		c.noteGroup(resp.TLS.CurveID)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

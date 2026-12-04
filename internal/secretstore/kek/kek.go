@@ -88,7 +88,7 @@ type Quantum interface {
 	// IsRSAWrap is false only for a wrap the KEK can tell is not RSA; a wrap
 	// it cannot read counts as RSA, so the check clears only on proof.
 	IsRSAWrap(wrapped []byte) bool
-	// LinkGroup is the key-exchange group last negotiated on the TLS
+	// LinkGroup is the weakest key-exchange group negotiated since boot on the TLS
 	// connection to the key service, "" while none is observed, and whether
 	// it is hybrid (a post-quantum KEM beside a classical exchange).
 	LinkGroup() (group string, hybrid bool)

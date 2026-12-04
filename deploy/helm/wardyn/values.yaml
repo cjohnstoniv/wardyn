@@ -336,6 +336,11 @@ secretStore:
     # differ from clientId. Under workload identity it needs its own federated
     # credential trusting the same service account. Empty = one identity.
     clientIdPlatform: ""
+    # Optional, with kek.azurekv.keyPrevious: the client id of the Entra identity
+    # that reaches the previous key pair; empty = clientId. Its role covers the
+    # previous pair alone (read and unwrap, no wrap). Under workload identity it
+    # needs its own federated credential trusting the same service account.
+    clientIdPrevious: ""
     # Entra authority host; empty = the public cloud's.
     authorityHost: ""
     # Start of every secret name (empty = the release namespace). Fixed once
@@ -422,6 +427,17 @@ kek:
     # as keyPlatform, that signs every wrap keyPlatform makes. Set together with
     # keyPlatform; a key other than signingKey.
     signingKeyPlatform: ""
+    # Optional, off by default, for a move between key pairs (an RSA pair to the
+    # oct-HSM pair, which is not live-qualified by the project; the operator
+    # qualifies it: docs/operations/secrets-and-keys.md "Key service: Azure Key
+    # Vault without RSA"). The versionless ids of the wrapping and signing keys
+    # that key and signingKey replaced, read-only, so rows under them stay
+    # readable until `wardynd -rewrap` moves them. Set together, with key and
+    # signingKey naming the new pair; unset both once -rewrap reports 0 rows. One
+    # previous pair, and it moves the credential pair only: the platform pair
+    # (keyPlatform) has no RSA-to-oct move yet and stays RSA.
+    keyPrevious: ""
+    signingKeyPrevious: ""
   awskms:
     # Full ARN, arn:<partition>:kms:<region>:<account>:key/<id>, of the symmetric
     # AWS KMS key that wraps data keys; an alias or a bare key id refuses boot.

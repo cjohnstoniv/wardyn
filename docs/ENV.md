@@ -157,7 +157,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_AZURE_CLIENT_ID_PLATFORM` | string | (unset) | client id of the second Entra identity wardynd reaches the platform key pair as (flag `-azure-client-id-platform`, chart `secretStore.azure.clientIdPlatform`); required whenever `WARDYN_AZURE_KEK_KEY_PLATFORM` is set. [Details](#wardyn_azure_client_id_platform) |
 | `WARDYN_AZURE_KEK_KEY_PREVIOUS` | string | (unset) | the versionless id of the key `WARDYN_AZURE_KEK_KEY` replaced, read-only, so rows sealed under it stay readable until `wardynd -rewrap` moves them (flag `-azure-kek-key-previous`). Not live-qualified by the project; the operator qualifies it. [Details](#wardyn_azure_kek_key_previous) |
 | `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS` | string | (unset) | the versionless id of the signing key that signed the previous key's wraps (flag `-azure-kek-signing-key-previous`). Required whenever `WARDYN_AZURE_KEK_KEY_PREVIOUS` is set. [Details](#wardyn_azure_kek_signing_key_previous) |
-| `WARDYN_AZURE_CLIENT_ID_PREVIOUS` | string | (unset) | client id of the Entra identity that reaches the previous key pair (flag `-azure-client-id-previous`); empty = `WARDYN_AZURE_CLIENT_ID`. [Details](#wardyn_azure_client_id_previous) |
+| `WARDYN_AZURE_CLIENT_ID_PREVIOUS` | string | (unset) | client id of the Entra identity that reaches the previous key pair (flag `-azure-client-id-previous`, chart `secretStore.azure.clientIdPrevious`); empty = `WARDYN_AZURE_CLIENT_ID`. [Details](#wardyn_azure_client_id_previous) |
 | `WARDYN_AZURE_KV_URL` | string | (unset) | Azure Key Vault base URL for the `azurekv` store, `https://<vault>.vault.azure.net` (flag `-azure-kv-url`); `http://` is refused except to a loopback host. [Details](#wardyn_azure_kv_url) |
 | `WARDYN_AZURE_AUTH` | string | `workload-identity` | how wardynd gets its Entra token (flag `-azure-auth`): `workload-identity` exchanges a projected Kubernetes token for one (a federated credential, no client secret); `managed-identity` asks a VM's instance metadata service, never through a proxy. There is no client-secret option, by design |
 | `WARDYN_AZURE_TENANT_ID` | string | (unset) | Entra tenant id (flag `-azure-tenant-id`); required with `workload-identity` |
@@ -651,6 +651,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The versionless id, `https://<vault>.vault.azure.net/keys/<name>` or `https://<hsm>.managedhsm.azure.net/keys/<name>`, of the key, `key_ops` wrapKey and unwrapKey only, not exportable, that wraps data keys (flag `-azure-kek-key`, chart `kek.azurekv.key`).
 - Either an RSA 3072 or 4096 key (RSA-OAEP-256, the `azurekv/v1` wrap) or an oct-HSM AES-256 key (A256KW, the `azurekv/v2` wrap, which holds no RSA); the key's type at the service picks the wrap. The oct-HSM wrap is opt-in and **not live-qualified by the project; the operator qualifies it** with the checklist in [operations/secrets-and-keys.md](operations/secrets-and-keys.md) → "Key service: Azure Key Vault without RSA".
 - A Managed HSM host asks Entra for the Managed HSM audience (`https://managedhsm.azure.net`); a Key Vault host asks for `https://vault.azure.net`.
+- An RSA key on a Managed HSM is accepted, as on Key Vault; only the oct-HSM key needs a vault or HSM that offers it.
 - Required with `WARDYN_KEK=azurekv`; set with `WARDYN_KEK=local`, it only reads the rows sealed under it, which is how `wardynd -rewrap` moves them back to the local key.
 - Not together with `WARDYN_VAULT_TRANSIT_KEY*`.
 - Public-cloud Key Vault or Managed HSM only: a sovereign-cloud host, a version segment, or `http://` to a non-loopback host refuses boot.
@@ -659,7 +660,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AZURE_KEK_SIGNING_KEY`
 
-- The versionless id of the EC P-256 key (ES256, checked locally) or oct-HSM key (HS256, checked by one `sign` call), `key_ops` sign and verify only, not exportable, in the same vault as `WARDYN_AZURE_KEK_KEY`, that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`).
+- The versionless id of the EC P-256 key (ES256, checked locally) or oct-HSM key (HS256, checked by one `sign` call, before any unwrap), `key_ops` sign and verify only, not exportable, in the same vault as `WARDYN_AZURE_KEK_KEY`, that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`).
 - An RSA wrapping key takes an EC signing key only.
 - A wrap that does not verify for its row is refused without an `unwrapkey` call (the signing key's public version may still cost one read).
 - Required whenever `WARDYN_AZURE_KEK_KEY` is set.
@@ -692,6 +693,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - `wardynd -rewrap` moves every such row onto `WARDYN_AZURE_KEK_KEY`, in the one all-or-nothing transaction every `-rewrap` is: an interruption moves no row, and a second run moves none. It then says the previous pair can be unset.
 - Set together with `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS`; boot refuses it without `WARDYN_AZURE_KEK_KEY` and `WARDYN_AZURE_KEK_SIGNING_KEY`, or when both name the current pair. Each previous key is proven at boot like the current one, under its own audience: the previous pair may be in a Key Vault while the current one is in a Managed HSM, or the reverse.
 - Backups taken before the migration stay wrapped under the previous pair; restoring one needs that pair back.
+- One previous pair, and it moves the credential pair only: the platform pair (`WARDYN_AZURE_KEK_KEY_PLATFORM`) has no RSA-to-oct move yet and stays RSA. Chart: `kek.azurekv.keyPrevious` and `kek.azurekv.signingKeyPrevious`, off by default.
 - Not live-qualified by the project; the operator qualifies it. See [operations/secrets-and-keys.md](operations/secrets-and-keys.md) → "Key service: Azure Key Vault without RSA".
 
 ### `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS`

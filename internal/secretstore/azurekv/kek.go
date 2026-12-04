@@ -82,6 +82,8 @@ type KEK struct {
 	// of the process; misses are versions Key Vault refused, until retry.
 	pubs   map[string]*sigKey
 	misses map[string]miss
+	// badTags are HS256 tags the vault refused for a row, until their time.
+	badTags map[[32]byte]time.Time
 }
 
 // sigKey is one signing-key version: an EC P-256 public key, checked locally
@@ -166,7 +168,7 @@ func newKEK(cfg KEKConfig) (*KEK, error) {
 	return &KEK{
 		c: c, wrapName: wrapName, signName: signName, now: time.Now, readOnly: cfg.ReadOnly,
 		id:   kek.AzureKeyIDPrefix + c.host + "/" + wrapName + "/" + signName,
-		pubs: map[string]*sigKey{}, misses: map[string]miss{},
+		pubs: map[string]*sigKey{}, misses: map[string]miss{}, badTags: map[[32]byte]time.Time{},
 	}, nil
 }
 
@@ -330,7 +332,8 @@ func (k *KEK) Wrap(ctx context.Context, dek []byte, bind map[string]string) ([]b
 
 // hmacSign is the HS256 tag of msg under signing-key version sv. The key
 // service holds the key and the tag is the binding: it is the only way to make
-// or check one, so a check is a service call, made before unwrapkey.
+// or check one, so a check is a service call, made before any unwrap (not
+// before every key-service call, which only the local ES256 check can claim).
 func (k *KEK) hmacSign(ctx context.Context, sv string, msg []byte) ([]byte, error) {
 	tag, err := k.crypt(ctx, k.signName, sv, "sign", "HS256", digest(msg))
 	if err != nil {
@@ -342,12 +345,44 @@ func (k *KEK) hmacSign(ctx context.Context, sv string, msg []byte) ([]byte, erro
 	return tag, nil
 }
 
+// hmacBound reports whether b's HS256 tag is the vault's for msg. The check is
+// a sign call, so a tag that failed is remembered for missTTL: a forged row
+// costs the vault one sign, not one per read.
+func (k *KEK) hmacBound(ctx context.Context, b wrap, msg []byte) (bool, error) {
+	h := sha256.Sum256(append(append([]byte(b.sv), msg...), b.sig...))
+	now := k.now()
+	k.mu.Lock()
+	until, bad := k.badTags[h]
+	k.mu.Unlock()
+	if bad && now.Before(until) {
+		return false, nil
+	}
+	tag, err := k.hmacSign(ctx, b.sv, msg)
+	if err != nil {
+		return false, err
+	}
+	if hmac.Equal(tag, b.sig) {
+		return true, nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.badTags) >= maxMisses {
+		maps.DeleteFunc(k.badTags, func(_ [32]byte, u time.Time) bool { return !now.Before(u) })
+	}
+	if len(k.badTags) < maxMisses {
+		k.badTags[h] = now.Add(missTTL)
+	}
+	return false, nil
+}
+
 // Unwrap implements kek.KEK: parse, verify the signature for this row, and
 // only then unwrapkey. A malformed, moved or forged wrap is a definitive
-// refusal with no unwrapkey call (a signing-key version not yet seen costs
-// one GET per missTTL; an HS256 binding is checked by one sign call), and
-// kek.ErrCorrupt: the versions a wrap names are globally unique, so it is
-// proof about the row.
+// refusal with no unwrapkey call, and kek.ErrCorrupt: the versions a wrap
+// names are globally unique, so it is proof about the row. With ES256 the
+// check is local (a signing-key version not yet seen costs one GET per
+// missTTL), so it precedes every key-service call but that GET. With HS256 the
+// check is one sign call, remembered when it fails (hmacBound): it precedes
+// every unwrap, not every key-service call.
 func (k *KEK) Unwrap(ctx context.Context, wrapped []byte, bind map[string]string) ([]byte, error) {
 	aad, err := kek.WrapAAD(bind, k.id)
 	if err != nil {
@@ -365,15 +400,12 @@ func (k *KEK) Unwrap(ctx context.Context, wrapped []byte, bind map[string]string
 		return nil, err
 	}
 	msg := sigMsg(b.format, aad, b.wv, b.sv, b.c)
-	ok := false
-	switch {
-	case sk.hmac:
-		tag, err := k.hmacSign(ctx, b.sv, msg)
-		if err != nil {
+	var ok bool
+	if sk.hmac {
+		if ok, err = k.hmacBound(ctx, b, msg); err != nil {
 			return nil, err
 		}
-		ok = hmac.Equal(tag, b.sig)
-	default:
+	} else {
 		ok = verify(sk.pub, msg, b.sig)
 	}
 	if !ok {
@@ -401,7 +433,7 @@ func (k *KEK) IsRSAWrap(wrapped []byte) bool {
 	return err != nil || len(fs) == 0 || fs[0] != blobLabelOct
 }
 
-// LinkGroup implements kek.Quantum: the key-exchange group last negotiated on
+// LinkGroup implements kek.Quantum: the weakest key-exchange group negotiated on
 // the TLS connection that carries a plaintext data key to the key service, and
 // whether it is hybrid. "" before any call, and on plain loopback http.
 func (k *KEK) LinkGroup() (string, bool) { return k.c.linkGroup() }
@@ -787,8 +819,11 @@ func (k *KEK) roleErr(method, path string, err error) error {
 			action = "keys/sign/action"
 		}
 	}
-	return fmt.Errorf("azurekv KEK %s: %w: %w: the role is missing %s on key %s (the custom role grants keys/read, keys/wrap/action and keys/unwrap/action on the wrapping key, keys/read and keys/sign/action on the signing key, nothing broader): %w",
-		k.id, kek.ErrAccess, ErrRoleMissing, action, name, err)
+	// kek.ErrService stays in the chain, as it does for every other answer the
+	// service gives: a reader names a role refusal as the key service's own,
+	// never as a moved, forged or corrupted row.
+	return fmt.Errorf("azurekv KEK %s: %w: %w: %w: the role is missing %s on key %s (the custom role grants keys/read, keys/wrap/action and keys/unwrap/action on the wrapping key, keys/read and keys/sign/action on the signing key, nothing broader): %w",
+		k.id, kek.ErrService, kek.ErrAccess, ErrRoleMissing, action, name, err)
 }
 
 func (k *KEK) serviceErr(err error) error {

@@ -40,7 +40,7 @@ func (s *Server) kekLocalRows(ctx context.Context) []SetupCheck {
 }
 
 // KEKWrapLink is the observed link to one key service: the key-exchange group
-// its TLS connection last negotiated, "" while none is observed.
+// TLS connections negotiated at their weakest since boot, "" while none is observed.
 type KEKWrapLink struct {
 	KEKID  string
 	Group  string
@@ -79,7 +79,7 @@ func kekWrapQuantumCheck(p KEKWrapPosture) (SetupCheck, bool) {
 	var detail, fix []string
 	if p.RSARows > 0 {
 		detail = append(detail, fmt.Sprintf("%d stored data-key wraps are RSA, which a future quantum computer could break; a database backup taken now would then expose them.", p.RSARows))
-		fix = append(fix, "Wrap with an oct-HSM key instead: set WARDYN_AZURE_KEK_KEY to it, the old pair as WARDYN_AZURE_KEK_KEY_PREVIOUS, and run `wardynd -rewrap`. Backups taken before that stay RSA-wrapped.")
+		fix = append(fix, "Wrap with an oct-HSM key instead (not live-qualified by the project; operator qualifies): set WARDYN_AZURE_KEK_KEY to it, the old pair as WARDYN_AZURE_KEK_KEY_PREVIOUS, and run `wardynd -rewrap`. Backups taken before that stay RSA-wrapped.")
 	}
 	if len(classical) > 0 {
 		detail = append(detail, "The link that carries the plaintext data key to the key service negotiated a classical key exchange: "+strings.Join(classical, ", ")+".")

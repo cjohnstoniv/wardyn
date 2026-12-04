@@ -246,8 +246,8 @@ func TestKEKOct_RoleFailureIsNamed(t *testing.T) {
 			} else {
 				_, err = k.Unwrap(t.Context(), w, bind)
 			}
-			if !errors.Is(err, ErrRoleMissing) || !errors.Is(err, kek.ErrAccess) || errors.Is(err, secretstore.ErrUnavailable) || !strings.Contains(err.Error(), tc.action) {
-				t.Fatalf("with %s denied: %v; want ErrRoleMissing and ErrAccess naming %q", tc.deny, err, tc.action)
+			if !errors.Is(err, ErrRoleMissing) || !errors.Is(err, kek.ErrAccess) || !errors.Is(err, kek.ErrService) || errors.Is(err, secretstore.ErrUnavailable) || !strings.Contains(err.Error(), tc.action) {
+				t.Fatalf("with %s denied: %v; want ErrRoleMissing, ErrAccess and ErrService naming %q", tc.deny, err, tc.action)
 			}
 			kektest.Definitive(t, "a role refusal", err)
 		})
@@ -373,5 +373,79 @@ func TestKEKOct_ReadOnlyPreviousNeedsNoWrapRole(t *testing.T) {
 	}
 	if _, err := openFakeKEK(t, f); !errors.Is(err, ErrRoleMissing) {
 		t.Fatalf("a writing KEK under the same role = %v; want ErrRoleMissing at boot", err)
+	}
+}
+
+// A role refusal on an RSA wrap (the path every existing install is on) is the
+// key service's own answer: kek.ErrService stays in the chain, so a reader
+// names it as the service's and never as a moved, forged or corrupted row.
+func TestKEK_RSARoleFailureIsAServiceAnswer(t *testing.T) {
+	f := newFakeKV(t)
+	k := newFakeKEK(t, f)
+	dek, bind := kektest.DEK(t), kek.Bind("alice", "pat")
+	w := kektest.Wrap(t, k, dek, bind)
+	f.mu.Lock()
+	f.rbacDeny = map[string]bool{fakeWrapKey + "/unwrapkey": true}
+	f.mu.Unlock()
+	_, err := k.Unwrap(t.Context(), w, bind)
+	if !errors.Is(err, ErrRoleMissing) || !errors.Is(err, kek.ErrAccess) || !errors.Is(err, kek.ErrService) || errors.Is(err, kek.ErrCorrupt) || !strings.Contains(err.Error(), "keys/unwrap/action on key "+fakeWrapKey) {
+		t.Fatalf("RSA Unwrap under a role without unwrap: %v; want ErrRoleMissing, ErrAccess and ErrService, not ErrCorrupt", err)
+	}
+	kektest.Definitive(t, "an RSA role refusal", err)
+}
+
+// A forged HS256 row costs the vault one sign call, not one per read: the tag
+// that failed is remembered for missTTL, and checked again after it.
+func TestKEKOct_ForgedHS256TagIsNegativeCached(t *testing.T) {
+	f := octFake(t, "octsign")
+	k := newFakeKEK(t, f)
+	bind := kek.Bind("alice", "pat")
+	fs := wrapFields(t, kektest.Wrap(t, k, kektest.DEK(t), bind))
+	forged := kek.Encode(blobLabelOct, fs[1], fs[2], fs[3], string(make([]byte, len(fs[4]))))
+	f.resetCalls()
+	for range 3 {
+		_, err := k.Unwrap(t.Context(), forged, bind)
+		if !errors.Is(err, kek.ErrCorrupt) {
+			t.Fatalf("forged Unwrap = %v; want kek.ErrCorrupt", err)
+		}
+	}
+	if n := f.cryptoCalls("sign"); n != 1 {
+		t.Fatalf("three reads of a forged row made %d sign calls; want 1", n)
+	}
+	if n := f.cryptoCalls("unwrapkey"); n != 0 {
+		t.Fatalf("a forged row made %d unwrapkey calls; want 0", n)
+	}
+	// A genuine row is never held back by the cache.
+	if _, err := k.Unwrap(t.Context(), kektest.Wrap(t, k, kektest.DEK(t), bind), bind); err != nil {
+		t.Fatalf("a genuine row after a forged one: %v", err)
+	}
+	k.now = func() time.Time { return time.Now().Add(missTTL + time.Second) }
+	_, _ = k.Unwrap(t.Context(), forged, bind)
+	if n := f.cryptoCalls("sign"); n < 3 {
+		t.Fatalf("after the entry expired, sign calls = %d; want the tag checked again", n)
+	}
+}
+
+// The link reports the weakest group any connection negotiated since boot: a
+// hybrid handshake after a classical one does not clear it, and a classical
+// one after hybrid ones sets it.
+func TestClient_LinkGroupKeepsTheWeakest(t *testing.T) {
+	for _, order := range [][]tls.CurveID{
+		{tls.CurveP256, tls.X25519MLKEM768},
+		{tls.X25519MLKEM768, tls.CurveP256, tls.X25519MLKEM768},
+	} {
+		c := &client{}
+		for _, g := range order {
+			c.noteGroup(g)
+		}
+		if g, h := c.linkGroup(); h || g != tls.CurveP256.String() {
+			t.Fatalf("after %v: linkGroup = (%q, %v); want (%q, false)", order, g, h, tls.CurveP256.String())
+		}
+	}
+	c := &client{}
+	c.noteGroup(tls.X25519MLKEM768)
+	c.noteGroup(tls.SecP256r1MLKEM768)
+	if g, h := c.linkGroup(); !h || g == "" {
+		t.Fatalf("hybrid only: linkGroup = (%q, %v); want hybrid", g, h)
 	}
 }

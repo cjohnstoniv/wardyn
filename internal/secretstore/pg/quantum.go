@@ -11,7 +11,7 @@ import (
 )
 
 // WrapLink is the observed link to one key service: the key-exchange group its
-// TLS connection last negotiated, "" while none is observed.
+// TLS connections negotiated at their weakest since boot, "" while none is observed.
 type WrapLink struct {
 	KEKID  string
 	Group  string
