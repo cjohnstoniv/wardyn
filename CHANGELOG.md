@@ -32,9 +32,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   `kernel.gvisor_monitor.disconnect` (lost, the connection closed while the container runs); they are per run and carry
   `data.binding` `claimed`, a claim and not proof of which sandbox a stream is. The run's
   `kernel.sensor.bypass` row stays, now written for such a run on every deployment, and carries `gvisor_monitor`. A
-  run is never started or moved untraced: where `runsc-trace` is not registered, on Kubernetes and on an older runner,
-  a create fails with `gvisor_monitor_unavailable`, and a move fails with `move_create_failed`, its message naming the
-  cause. A receiver restart writes `lost` for the runs it can no longer hear; one restart can write it twice for a
+  run that asks is never started or moved untraced: where `runsc-trace` is not registered, on Kubernetes and on an older
+  runner, a create fails with `gvisor_monitor_unavailable`, and a move fails with `move_create_failed`, its message
+  naming the cause. The dispatch reads the site configuration once and that read decides the ask; a dispatch that cannot
+  read it is refused. Only the run's agent container is traced: its MCP server sandboxes are not. A receiver restart writes `lost` for the runs it can no longer hear; one restart can write it twice for a
   run, so treat repeats as one.
   See [gVisor runtime monitoring](docs/operations/gvisor-runtime-monitoring.md).
 - **A GitHub push ruleset can show up as evidence on a push.** With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `push_rules.deny_paths` reads the repository's push rulesets (read only; Wardyn writes none) and, when an active ruleset with an empty, visible bypass list on a private or internal repository spells a `deny_paths` entry in its `file_path_restriction` rule, puts the ruleset id, the repository and the time it was observed on a `brokered:git:forge-ruleset` row for the push. The GETs a push makes to read them stay on its `brokered:git:forge-read` row, written whether they found a ruleset, found none or failed, and a push served from a read reused within a minute makes none. A read that covers only the first page of 100 rulesets or the first 10 push rulesets is recorded as incomplete: no match was observed among the inspected rulesets, and the other entries are unknown, not Wardyn's rules alone. The pack parser still decides every push. The setup checklist's ref-ruleset detail also names such a ruleset.
@@ -82,6 +83,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Before you upgrade
 
 - **Update `wardyn` before you verify a hybrid checkpoint.** An older `wardyn audit verify` fails every `wardyn-audit-checkpoint/3` with `bad_statement` and refuses a `wardyn-audit-keys/2` file. An 0.11.0-rc.12 replica writes no capability row, so while one is live every checkpoint stays `/2`. One that holds no database session when a `/3` is written stops signing at that row (`foreign_row`). So does a rollback to 0.11.0-rc.12 once a `/3` exists. Its Ed25519 key row is unchanged and still loads.
+- **Register `runsc-trace` on each Docker host before turning on `features.gvisor_monitor.enabled`.** With it on, every `CC2` container run is started on the traced runtime `runsc-trace` and is refused with `gvisor_monitor_unavailable` where that runtime is not registered, on Kubernetes and on a runner older than this release; a run that asks is never started untraced. A dispatch reads the site configuration once, and that one read decides the ask; a dispatch that cannot read it is refused. Only the agent container is traced: the sandboxes of its MCP servers stay on the `CC2` class's own runtime (`runsc` by default). Write the trace session, register the runtime beside `runsc` and start `wardyn-tetragon-ingest` first, as `docs/operations/gvisor-runtime-monitoring.md` describes. The switch is off by default, so nothing changes until an operator turns it on.
 
 ## [0.11.0-rc.12] — 2026-12-03
 

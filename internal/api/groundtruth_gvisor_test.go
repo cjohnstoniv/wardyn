@@ -22,6 +22,18 @@ const (
 	gvTestClaimed = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
+// gvStreamRows is what the ingest recorded, without the identity.mint rows the harness's own sensor token writes
+// to the same recorder (they carry no data and are not the batch's).
+func gvStreamRows(h *harness) []types.AuditEvent {
+	var out []types.AuditEvent
+	for _, ev := range h.audit.snapshot() {
+		if ev.Action != "identity.mint" {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
 // gvHostile is a gVisor stream row that carries the value in every field a sender controls, plus extra data keys.
 func gvHostile(action, subtype string, run *uuid.UUID, extra map[string]any) types.AuditEvent {
 	m := map[string]any{
@@ -78,7 +90,7 @@ func TestGroundtruthGvisorRowsCarryNoSenderText(t *testing.T) {
 		honest, honestGone)
 
 	gv, seen, kept := 0, 0, 0
-	for _, ev := range h.audit.snapshot() {
+	for _, ev := range gvStreamRows(h) {
 		var ed groundtruth.EventData
 		if err := json.Unmarshal(ev.Data, &ed); err != nil {
 			t.Fatalf("decode %s data: %v", ev.Action, err)
@@ -115,7 +127,7 @@ func TestGroundtruthGvisorRowsCarryNoSenderText(t *testing.T) {
 		t.Fatalf("recorded %d stream rows (%d kept a run) and %d host rows, want 12, 1 and 1", gv, kept, seen)
 	}
 	var sawGone, sawConnect bool
-	for _, ev := range h.audit.snapshot() {
+	for _, ev := range gvStreamRows(h) {
 		var ed groundtruth.EventData
 		_ = json.Unmarshal(ev.Data, &ed)
 		switch {
@@ -158,7 +170,7 @@ func TestGroundtruthGvisorUnknownActionRefused(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400 %s", name, w.Code, w.Body.String(), reasonGroundtruthActionRefused)
 		}
 	}
-	if n := len(h.audit.snapshot()); n != 0 {
+	if n := len(gvStreamRows(h)); n != 0 {
 		t.Errorf("%d rows recorded from refused batches", n)
 	}
 }
@@ -210,7 +222,7 @@ func TestGroundtruthGvisorReservedActionsNeedTheirShape(t *testing.T) {
 	}
 	postBatch(t, h, New(cfg), events...)
 
-	got := h.audit.snapshot()
+	got := gvStreamRows(h)
 	if len(got) != len(events) {
 		t.Fatalf("recorded %d rows of %d", len(got), len(events))
 	}

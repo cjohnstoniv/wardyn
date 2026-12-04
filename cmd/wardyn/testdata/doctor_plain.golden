@@ -5,3 +5,4 @@ skip  tls          plain http://: there is no handshake to check
 ok    healthz      status ok, server version 0.10.0
 ok    identity     the token from WARDYN_TOKEN: method token, role admin
 skip  runner       no runner is installed on this computer
+skip  post-quantum this organisation's server is older than the post-quantum posture route

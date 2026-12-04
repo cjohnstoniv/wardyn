@@ -45,7 +45,7 @@ gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI p
 
 Upgrade `wardynd` before `wardyn-tetragon-ingest`. A `wardynd` from before this release checks only the `kernel.` prefix: it accepts gVisor rows without this release's checks and reduction, and stores them as the receiver sent them. Later, a `wardynd` that holds the gVisor stream to its actions refuses a whole batch holding one it does not know. The receiver counts a refused batch as dropped and does not send it again, so a newer receiver in front of it loses every row in that batch.
 
-The switch is off by default. A run reads it at dispatch. If the site config cannot be read then, the switch reads off for that run, as the guest sensor's does, and wardynd logs it.
+The switch is off by default. A dispatch reads the site configuration once, retrying a failed read once, and that one read decides both the run's ask for monitoring and the dispatch's posture check. A dispatch that cannot read it never reaches sandbox creation (the run fails with `roster_unreadable` at that check), so no run starts unmonitored for want of the read.
 
 ## Where it runs
 
@@ -54,6 +54,8 @@ The switch is off by default. A run reads it at dispatch. If the site config can
 | `CC2` container on a Docker host with `runsc-trace` registered | Runs on `runsc-trace` |
 | `CC2` container anywhere else | Refused: Kubernetes, a runner older than this release, or a Docker host without `runsc-trace` |
 | `CC1`, `CC3` and every VM | Not asked |
+
+Only the run's agent container is traced. The sandboxes of the run's MCP servers are not moved to `runsc-trace`: they start on the `CC2` class's own runtime, `runsc` unless an operator pinned another `runsc` runtime for `CC2`.
 
 The runner selects `runsc-trace` by that exact name, whatever runtime the `CC2` pin names, and refuses the run when it is absent. A refused run fails with `gvisor_monitor_unavailable`. A moved run keeps the ask: it lands on `runsc-trace`, or the move fails with `move_create_failed`, its message naming the cause.
 

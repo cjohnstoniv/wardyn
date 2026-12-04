@@ -288,7 +288,7 @@ var classifyWriterPairs = classifyJoin(
 	classifyPairs("egress.allow", wallsAllowed,
 		"policy:allowed", "approval:<id>", "site-config:internal-host", "site-config:egress-redirect",
 		"policy:host-rule:approval-approved", "scan:mitm", "scan:opaque-tunnel", "artifact:mitm", "llm:usage",
-		"brokered:git", "brokered:git:branch-ns-off", "brokered:git:forge-read", "brokered:git-pat",
+		"brokered:git", "brokered:git:branch-ns-off", "brokered:git:forge-read", "brokered:git:forge-ruleset", "brokered:git-pat",
 		"brokered:git-pat:api", "brokered:github-api", "brokered:azure-arm", "brokered:azure-arm:tenant-discovery",
 		"brokered:kube-api", "brokered:aws-sigv4", "brokered:azure", "brokered:llm", "brokered:mcp",
 		"brokered:mcp:approved", "brokered:ado", "brokered:ado-git", "brokered:ado:reresolved",

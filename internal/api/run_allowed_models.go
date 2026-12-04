@@ -289,6 +289,15 @@ func (s *Server) reviveProxySettingRunnerRefusal(run types.AgentRun, cfg *proxy.
 	return proxySettingRunnerRefusal(caps, connected, runner.ProxySettingsOf(*cfg))
 }
 
+// reviveRaisedHoldRefusal raises the revived config's push hold removal (raiseRevivedPushHoldRemovals) and, only when
+// that raised it, holds the config to its runner's settings again (reviveProxySettingRunnerRefusal).
+func (s *Server) reviveRaisedHoldRefusal(run types.AgentRun, cfg *proxy.Config) *reviveError {
+	if !raiseRevivedPushHoldRemovals(s.cfg.PushHoldRemovals, cfg) {
+		return nil
+	}
+	return s.reviveProxySettingRunnerRefusal(run, cfg)
+}
+
 // proxySettingRunnerRefusal is that refusal for a runner's last caps, with the reason a create gets
 // (sandboxCreateFailure).
 func proxySettingRunnerRefusal(caps runnerwire.Caps, connected bool, pc runner.ProxyConfig) *reviveError {

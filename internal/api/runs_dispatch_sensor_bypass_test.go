@@ -6,8 +6,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -174,7 +176,7 @@ func TestGvisorMonitorRequested_OnlyCC2ContainersWithSwitch(t *testing.T) {
 		st := &gatewayStore{site: site, sealed: map[uuid.UUID][]byte{}, fakeDelegateStore: newFakeDelegateStore()}
 		srv := New(baseTestConfig(h, st))
 		tc.run.ID = uuid.New()
-		if got := srv.gvisorMonitorRequested(context.Background(), tc.run); got != tc.want {
+		if got := srv.gvisorMonitorRequested(tc.run, site, nil); got != tc.want {
 			t.Errorf("%s: requested %v, want %v", name, got, tc.want)
 		}
 	}
@@ -216,6 +218,76 @@ func TestDispatch_GvisorMonitorOnTheSpecWithSwitch(t *testing.T) {
 			}
 			if want := map[bool]int{true: 1, false: 0}[on]; rows != want {
 				t.Errorf("%d bypass rows, want %d (the Kubernetes sensor is off)", rows, want)
+			}
+		})
+	}
+}
+
+// An unread snapshot asks for nothing, whatever it holds: the dispatch refuses it before any start.
+func TestGvisorMonitorRequested_UnreadSnapshotAsksForNothing(t *testing.T) {
+	on := true
+	site := types.SiteConfig{FeatureSwitches: &types.SiteFeatureSwitches{GvisorMonitor: &types.GvisorMonitorFeature{Enabled: &on}}}
+	srv := New(baseTestConfig(newHarness(t), &gatewayStore{site: site, sealed: map[uuid.UUID][]byte{}, fakeDelegateStore: newFakeDelegateStore()}))
+	run := types.AgentRun{ID: uuid.New(), ConfinementClass: types.CC2}
+	if srv.gvisorMonitorRequested(run, site, errors.New("site config unreadable")) {
+		t.Error("an unread snapshot asked for monitoring")
+	}
+	if !srv.gvisorMonitorRequested(run, site, nil) {
+		t.Error("a read snapshot with the switch on did not ask")
+	}
+}
+
+// flakySiteStore fails the first failFirst site config reads, as a dropped pool connection does.
+type flakySiteStore struct {
+	*dispatchTestStore
+	reads     atomic.Int32
+	failFirst int32
+}
+
+func (f *flakySiteStore) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
+	if f.reads.Add(1) <= f.failFirst {
+		return types.SiteConfig{}, errors.New("pool connection dropped")
+	}
+	return f.dispatchTestStore.GetSiteConfig(ctx)
+}
+
+// One dispatch reads the site configuration once, retried once (siteConfigForDispatch), and that read decides the
+// monitoring ask: a first read that fails and a retry that succeeds with the switch on starts the run monitored,
+// and a read that fails twice refuses the run before any sandbox is made.
+func TestDispatch_GvisorMonitorFollowsTheRetriedSiteRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failFirst int32
+		monitored bool
+	}{"first read fails, retry succeeds": {1, true}, "both reads fail": {2, false}} {
+		t.Run(name, func(t *testing.T) {
+			fr := &fakeRunner{}
+			srv, st, audit, run := dispatchTeardownFixture(t, fr, types.RunPending)
+			run.ConfinementClass = types.CC2
+			on := true
+			st.mu.Lock()
+			st.run.ConfinementClass = types.CC2
+			st.site = types.SiteConfig{FeatureSwitches: &types.SiteFeatureSwitches{GvisorMonitor: &types.GvisorMonitorFeature{Enabled: &on}}}
+			st.mu.Unlock()
+			flaky := &flakySiteStore{dispatchTestStore: st, failFirst: tc.failFirst}
+			srv.cfg.Store = flaky
+			srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+				RunToken: "run-token", Image: "wardyn/claude-code:latest",
+				Policy: types.RunPolicySpec{MinConfinementClass: types.CC2},
+			})
+			fr.mu.Lock()
+			creates, got := fr.createCalls, fr.lastSpec.GvisorMonitor
+			fr.mu.Unlock()
+			if tc.monitored {
+				if creates != 1 || !got {
+					t.Errorf("%d CreateSandbox calls, GvisorMonitor %v, want one asking for monitoring", creates, got)
+				}
+				return
+			}
+			if creates != 0 {
+				t.Errorf("a run whose site configuration was unread reached CreateSandbox %d time(s)", creates)
+			}
+			if ev := findAudit(audit.snapshot(), run.ID, "run.dispatch", "failure"); ev == nil || !strings.Contains(string(ev.Data), `"reason":"`+reasonRosterUnreadable+`"`) {
+				t.Errorf("no run.dispatch failure row naming %s: %s", reasonRosterUnreadable, auditDump(audit.snapshot(), run.ID))
 			}
 		})
 	}

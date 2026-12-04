@@ -93,6 +93,7 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 		pc.AWSSigV4 = &proxy.AWSSigV4Config{Gateways: []proxy.AWSSigV4Gateway{{Host: "ai-gw.corp.example", Port: 443,
 			SigningHost: "bedrock-runtime.us-east-1.amazonaws.com"}}}
 	},
+	runnerwire.ProxySettingTLSPostQuantum: func(pc *runner.ProxyConfig) { pc.TLSPostQuantum = proxy.PostQuantumRequire },
 }
 
 // proxySettingsOf is what ProxySettingsSet names for the case name sets: that setting alone, but for
