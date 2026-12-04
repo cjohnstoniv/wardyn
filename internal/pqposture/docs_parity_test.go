@@ -122,16 +122,45 @@ func norm(s string) string {
 	return strings.TrimRight(strings.Join(strings.Fields(strings.ToLower(s)), " "), ".")
 }
 
-// Each claim-bearing cell of the page holds the posture source's own text, for every variant of the
-// links (report and require egress, standard and FIPS audit checkpoints), so a
-// reworded or changed field in the code fails here until the page says the same. A link whose algorithm
-// Wardyn cannot see is "not visible to Wardyn" on the page and is never called classical there.
+// variant is one deployment the page's cells are compared with. fips is crypto/fips140.Enforced, which also
+// narrows the peer and SSH lists (their own tests check those); incapable is auditsign.HybridCapable false
+// without FIPS being enforced, such as FIPS mode on or a build without ML-DSA.
+type variant struct {
+	name                                     string
+	require, fips, incapable, sshOff, sshReq bool
+	req                                      Request
+}
+
+func (v variant) deployment() Deployment {
+	mode := SSHReport
+	if v.sshReq {
+		mode = SSHRequire
+	}
+	return Deployment{HybridGroups: standardGroups, EgressRequire: v.require, SSHMode: mode, SSHEnabled: !v.sshOff, FIPSEnforced: v.fips, AuditHybridCapable: !v.fips && !v.incapable, Request: v.req}
+}
+
+// Each claim-bearing cell of the page holds the posture source's own text, for every variant of the links
+// that changes a row, so a reworded or changed field in the code fails here until the page says the same.
+// The variants are: report and require egress; a standard, an enforced-FIPS and a merely ML-DSA-incapable
+// audit signer; the SSH gateway off and on, in report and require; and the posture request seen with no TLS,
+// with TLS and no group, and with a group (the immediate hop, never the client). The Azure row is the same in
+// every deployment, so every variant compares it too. A link whose algorithm Wardyn cannot see is "not
+// visible to Wardyn" on the page and is never called classical there.
 func TestPostQuantumPage_CellsCarryPostureText(t *testing.T) {
 	rows, _ := tableRows(t)
-	type variant struct{ require, fips bool }
-	for _, v := range []variant{{}, {require: true}, {fips: true}} {
-		d := Deployment{HybridGroups: standardGroups, EgressRequire: v.require, SSHEnabled: true, FIPSEnforced: v.fips, AuditHybridCapable: !v.fips, Request: Request{TLS: true}}
-		for _, l := range Links(d) {
+	tls := Request{TLS: true, Group: "X25519MLKEM768"}
+	for _, v := range []variant{
+		{name: "default", req: tls},
+		{name: "require", require: true, req: tls},
+		{name: "fips enforced", fips: true, req: tls},
+		{name: "audit cannot sign ML-DSA, FIPS not enforced", incapable: true, req: tls},
+		{name: "ssh off", sshOff: true, req: tls},
+		{name: "ssh require", sshReq: true, req: tls},
+		{name: "request without TLS", req: Request{}},
+		{name: "request with TLS and no group", req: Request{TLS: true}},
+		{name: "request with a group", req: Request{TLS: true, Group: "SecP256r1MLKEM768"}},
+	} {
+		for _, l := range Links(v.deployment()) {
 			row, ok := rows[l.ID]
 			if !ok {
 				continue // TestPostQuantumPage_MatchesPosture names it
@@ -141,15 +170,46 @@ func TestPostQuantumPage_CellsCarryPostureText(t *testing.T) {
 			}
 			for col, pair := range map[string][2]string{"configured": {row.configured, l.Configured}, "observed": {row.observed, l.Observed}, "classical": {row.classical, l.CertAuth}} {
 				if !strings.Contains(norm(pair[0]), norm(pair[1])) {
-					t.Errorf("%s %s cell (%+v): the page says %q, the code says %q", l.ID, col, v, pair[0], pair[1])
+					t.Errorf("%s %s cell (%s): the page says %q, the code says %q", l.ID, col, v.name, pair[0], pair[1])
 				}
 			}
-			if l.Classical == nil && !l.HybridCapable {
+			if l.Classical == nil && !l.HybridCapable && !l.Disabled {
 				c := norm(row.classical)
 				if !strings.Contains(c, "not visible to wardyn") || strings.Contains(strings.ReplaceAll(c, "no algorithm can be inferred", ""), "classical") {
-					t.Errorf("%s: Wardyn cannot see this link's algorithm; the page says %q instead of \"not visible to Wardyn\"", l.ID, row.classical)
+					t.Errorf("%s (%s): Wardyn cannot see this link's algorithm; the page says %q instead of \"not visible to Wardyn\"", l.ID, v.name, row.classical)
 				}
 			}
+			if l.HybridCapable != (l.ID == "audit-checkpoints" && !v.fips && !v.incapable) || (l.Disabled != (l.ID == "ssh-gateway" && v.sshOff)) {
+				t.Errorf("%s (%s): hybrid_capable = %v, disabled = %v", l.ID, v.name, l.HybridCapable, l.Disabled)
+			}
+		}
+	}
+}
+
+// The group wardynd saw is reported on the "wardynd-connection" row and nowhere else, and the page says what
+// that row reads when TLS does not end at wardynd, when the connection reported no group, and when it did.
+func TestPostQuantumPage_ObservedGroupIsTheImmediateConnection(t *testing.T) {
+	rows, _ := tableRows(t)
+	observed := norm(rows["wardynd-connection"].observed)
+	for _, c := range []struct {
+		req       Request
+		group     string
+		pageSays  string
+		linkGroup string
+	}{
+		{Request{}, ObservedUnknown, "does not end at wardynd", "wardynd-connection"},
+		{Request{TLS: true}, ObservedUnknown, "reported no group", "wardynd-connection"},
+		{Request{TLS: true, Group: "X25519MLKEM768"}, "X25519MLKEM768", "the group of the connection that asks", "wardynd-connection"},
+	} {
+		got := NewPosture(Links(Deployment{HybridGroups: standardGroups, SSHEnabled: true, Request: c.req}), c.req)
+		if len(got.Observed) != 1 || got.Observed[0].Link != c.linkGroup || got.Observed[0].Group != c.group {
+			t.Errorf("%+v: observed = %+v, want %s on %s", c.req, got.Observed, c.group, c.linkGroup)
+		}
+		if _, ok := rows[got.Observed[0].Link]; !ok {
+			t.Errorf("%+v: observed group names link %q, which has no row on the page", c.req, got.Observed[0].Link)
+		}
+		if !strings.Contains(observed, c.pageSays) {
+			t.Errorf("%+v: the wardynd-connection observed cell lacks %q: %q", c.req, c.pageSays, rows["wardynd-connection"].observed)
 		}
 	}
 }
