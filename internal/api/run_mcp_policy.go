@@ -71,10 +71,10 @@ type mcpPQOf struct {
 	madeKnown    bool
 }
 
-// raisedBy reports whether the site's floor asks more of the server's running sandbox than it was made with (or
-// than anyone can tell), so a revive that would keep it makes it again.
-func (p mcpPQOf) raisedBy(site types.SiteConfig) bool {
-	return pqColdFloor(p.stored, site) != "" && (!p.madeKnown || p.made == "")
+// short reports whether floor asks more of the server's running sandbox than it was made with (or than anyone can
+// tell), so a revive that would keep it makes it again, or fails it when it stops first (failMCPEditRest).
+func (p mcpPQOf) short(floor string) bool {
+	return floor != "" && (!p.madeKnown || p.made == "")
 }
 
 // mcpPolicyModeOf is a definition's sandbox policy mode, same when it names none.

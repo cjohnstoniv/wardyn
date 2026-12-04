@@ -49,10 +49,11 @@ type mcpDispatchStore struct {
 	proxyCfg  []byte
 	putErr    func() error // when set, PutRunProxyConfig fails with what it answers
 	site      types.SiteConfig
+	siteErr   error // when set, GetSiteConfig fails with it
 }
 
 func (s *mcpDispatchStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
-	return s.site, nil
+	return s.site, s.siteErr
 }
 
 // The restart and revive paths find these by assertion, so a signature drift would read as "not kept".
@@ -153,14 +154,15 @@ func mcpFilesDef() types.ComponentDefinition {
 }
 
 type mcpDispatchFixture struct {
-	srv   *Server
-	st    *mcpDispatchStore
-	fr    *fakeRunner
-	sbx   *mcpSandboxerFake
-	audit *syncAudit
-	run   types.AgentRun
-	p     dispatchParams
-	keyID uuid.UUID // the header key's grant
+	srv     *Server
+	st      *mcpDispatchStore
+	fr      *fakeRunner
+	sbx     *mcpSandboxerFake
+	audit   *syncAudit
+	run     types.AgentRun
+	p       dispatchParams
+	keyID   uuid.UUID // the header key's grant
+	pqFloor string    // the post-quantum floor a revive sealed, carried into its MCP phase (revivePhase)
 }
 
 // newMCPDispatchFixture is a run with one server that starts from a command, and the agent's own env secret,

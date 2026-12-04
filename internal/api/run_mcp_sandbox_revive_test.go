@@ -95,7 +95,7 @@ func (f *mcpDispatchFixture) revivePhase(t *testing.T, ctx, lock context.Context
 	stop := context.AfterFunc(lock, loseWith)
 	defer stop()
 	loseWith() // lost already: the phase starts ended, as whileLockHeld hands it back
-	f.srv.reviveMCPSandboxes(mcpCtx, f.current(), 0, rebooted, edit)
+	f.srv.reviveMCPSandboxes(mcpCtx, f.current(), 0, rebooted, edit, f.pqFloor)
 }
 
 func (f *mcpDispatchFixture) revive(t *testing.T, rebooted, edit bool) {
@@ -598,7 +598,7 @@ func TestLiveEditStopLeavesAFailedRow(t *testing.T) {
 		return n
 	}
 	k0, k1 := kills("kill:0"), kills("kill:1")
-	f.srv.failMCPEditRest(ctx, f.current(), rest, servers, b, true)
+	f.srv.failMCPEditRest(ctx, f.current(), rest, servers, b, true, "")
 	failures := map[string]int{}
 	for _, ev := range f.audit.eventsFor(f.run.ID, "run.mcp_sandbox.create") {
 		if ev.Outcome == "failure" {

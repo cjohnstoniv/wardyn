@@ -4,9 +4,12 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -119,5 +122,71 @@ func TestMCPReviveRemakesAReportServerUnderRequire(t *testing.T) {
 	f.revive(t, false, false)
 	if f.sbx.count("create") != 2 || f.sealedPQ(t) != proxy.PostQuantumRequire {
 		t.Fatalf("creates %d, sealed %q; want it remade under require", f.sbx.count("create"), f.sealedPQ(t))
+	}
+}
+
+// A revive that sealed require carries that floor into its MCP phase, with no second read of the site for it: a
+// server made under report is remade under require when the phase reads the site as report, and is never kept when
+// that read fails or when the phase stops before it (a lost lock, under a revive with no edit). A server made under
+// require stays as it runs, in a phase that completes and in one that stops first.
+func TestMCPReviveHoldsTheSealedPostQuantumFloor(t *testing.T) {
+	carry := func(f *mcpDispatchFixture) {
+		f.srv.cfg.ProxyImage = runner.ReleaseProxyRepo + ":" + postQuantumProxyRelease
+		f.pqFloor = proxy.PostQuantumRequire
+	}
+	lostLock := func() context.Context {
+		lock, lose := context.WithCancelCause(context.Background())
+		lose(db.ErrLockLost)
+		return lock
+	}
+	report := func(t *testing.T) *mcpDispatchFixture {
+		f := newMCPReviveFixture(t, false)
+		if f.sealedPQ(t) != "" {
+			t.Fatalf("dispatched under report, sealed %q", f.sealedPQ(t))
+		}
+		carry(f)
+		return f
+	}
+	t.Run("report row, site read as report, complete: remade under require", func(t *testing.T) {
+		f := report(t)
+		f.revive(t, false, false)
+		if f.sbx.count("create") != 2 || f.sealedPQ(t) != proxy.PostQuantumRequire {
+			t.Fatalf("creates %d, sealed %q; want it remade under the sealed require", f.sbx.count("create"), f.sealedPQ(t))
+		}
+	})
+	t.Run("report row, site read fails, complete: not kept", func(t *testing.T) {
+		f := report(t)
+		f.st.siteErr = errors.New("database unavailable")
+		f.revive(t, false, false)
+		f.assertNoneUp(t)
+		if f.sbx.count("create") != 1 {
+			t.Fatalf("creates %d, want none on a failed site read", f.sbx.count("create")-1)
+		}
+	})
+	t.Run("report row, interrupted: not kept", func(t *testing.T) {
+		f := report(t)
+		f.revivePhase(t, context.Background(), lostLock(), false, false)
+		f.assertNoneUp(t)
+		if f.sbx.count("create") != 1 {
+			t.Fatalf("creates %d under a lost lock", f.sbx.count("create")-1)
+		}
+	})
+	for _, interrupted := range []bool{false, true} {
+		name := map[bool]string{false: "require row, complete: kept", true: "require row, interrupted: kept"}[interrupted]
+		t.Run(name, func(t *testing.T) {
+			f := newMCPRequireFixture(t)
+			f.pqFloor = proxy.PostQuantumRequire
+			kills := f.sbx.count("kill")
+			lock := context.Background()
+			if interrupted {
+				lock = lostLock()
+			}
+			f.revivePhase(t, context.Background(), lock, false, false)
+			if r := f.st.mcpRowsMem.get(0); !mcpRowUp(r) || r.State == store.MCPSandboxFailed || f.sbx.count("create") != 1 ||
+				f.sbx.count("kill") != kills || f.sbx.left() != 1 {
+				t.Fatalf("row %s, creates %d, kills %d, left %d; want the require server kept as it runs",
+					r.State, f.sbx.count("create"), f.sbx.count("kill")-kills, f.sbx.left())
+			}
+		})
 	}
 }
