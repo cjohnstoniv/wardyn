@@ -462,9 +462,12 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	requireNodes(agentPod, userNS.nodes)
 	preferNode(agentPod, warmNode)
 	agentPod.Labels[labelRecord] = strconv.FormatBool(spec.RecordWithin(d.cfg.Record))
+	// After placement, which replaces the pod's labels, and from the spec alone: Exec and Wait gate the agent by this
+	// mark (enforcedPod), so a run's or the operator's own label of that name never sets or clears it.
 	if spec.KernelEnforce {
-		// After placement, which replaces the pod's labels: Exec and Wait gate the agent by this mark (enforcedPod).
 		agentPod.Labels[labelKernelEnforce] = "true"
+	} else {
+		delete(agentPod.Labels, labelKernelEnforce)
 	}
 	if err := d.runnerPodSpec(agentPod, componentAgent, ""); err != nil {
 		return fail(err)

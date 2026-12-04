@@ -239,10 +239,12 @@ func TestKernelEnforce_ExecWrapsTheAgentCommand(t *testing.T) {
 	}
 }
 
-// Off, nothing changes: no policy, no check, no mark, no wrapper.
+// Off, nothing changes: no policy, no check, no mark, no wrapper, even when the run's own labels name the mark.
 func TestKernelEnforce_OffLeavesTheRunAsItWas(t *testing.T) {
 	d, cs, dyn := enforceRig(t, Config{})
-	sb, err := d.CreateSandbox(context.Background(), testSandboxSpec())
+	spec := testSandboxSpec()
+	spec.Labels = map[string]string{labelKernelEnforce: "true"}
+	sb, err := d.CreateSandbox(context.Background(), spec)
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
