@@ -134,6 +134,10 @@ func installSelf(dst string) error {
 	return os.WriteFile(dst, b, 0o555)
 }
 
+// requirePID1 refuses a gate that is not PID 1 of its PID namespace, where the agent could kill or stop it. Only
+// this package's tests run the gate elsewhere.
+var requirePID1 = true
+
 // forwarded are the signals gate passes to the agent. As PID 1 it is sent nothing it has no handler for.
 var forwarded = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGWINCH}
 
@@ -144,6 +148,10 @@ var forwarded = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, sys
 // agent's status (ExitLost reported as 1, a signal as 128 plus its number); a check that fails kills the agent and
 // exits ExitLost. The runner, seeing ExitLost, deletes the pod.
 func Gate(sentinel string, wait, every time.Duration, argv []string, stderr io.Writer) int {
+	if requirePID1 && os.Getpid() != 1 {
+		fmt.Fprintf(stderr, "wardyn: kernel.enforce: the gate is pid %d, not PID 1 of the agent's container, so the agent could stop it; the run is refused\n", os.Getpid())
+		return ExitNotAttached
+	}
 	if !awaitAttach(sentinel, wait) {
 		return notAttached(stderr, wait)
 	}
@@ -170,7 +178,7 @@ func Gate(sentinel string, wait, every time.Duration, argv []string, stderr io.W
 				continue
 			}
 		case <-tick.C:
-			if code, done := reap(proc.Pid); done {
+			if code, done := reap(proc.Pid, stderr); done {
 				return code
 			}
 			if !probe(sentinel) {
@@ -180,14 +188,15 @@ func Gate(sentinel string, wait, every time.Duration, argv []string, stderr io.W
 			}
 			continue
 		}
-		if code, done := reap(proc.Pid); done {
+		if code, done := reap(proc.Pid, stderr); done {
 			return code
 		}
 	}
 }
 
-// reap collects every exited child without blocking, and answers the agent's status once it is among them.
-func reap(agent int) (int, bool) {
+// reap collects every exited child without blocking, and answers the agent's status once it is among them. An
+// agent ended by a signal is said on stderr, so its container's log tells that from the gate itself ending.
+func reap(agent int, stderr io.Writer) (int, bool) {
 	for {
 		var ws syscall.WaitStatus
 		pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
@@ -202,6 +211,7 @@ func reap(agent int) (int, bool) {
 		}
 		switch {
 		case ws.Signaled():
+			fmt.Fprintf(stderr, "wardyn: kernel.enforce: the agent was ended by signal %d\n", int(ws.Signal()))
 			return 128 + int(ws.Signal()), true
 		case ws.ExitStatus() == ExitLost:
 			return ExitFailed, true

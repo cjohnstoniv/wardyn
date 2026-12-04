@@ -20,9 +20,13 @@ import (
 // gateTestToggle names a file whose presence stands in for the policy enforcing, in a re-run of this test binary.
 const gateTestToggle = "WARDYN_ENFORCE_TEST_TOGGLE"
 
+// gateTestPID1 keeps the gate's PID 1 requirement on in a re-run, which gateCmd sets for a run in a PID namespace.
+const gateTestPID1 = "WARDYN_ENFORCE_TEST_PID1"
+
 func TestMain(m *testing.M) {
 	if toggle := os.Getenv(gateTestToggle); toggle != "" {
 		probe = func(string) bool { _, err := os.Stat(toggle); return err == nil }
+		requirePID1 = os.Getenv(gateTestPID1) == "1"
 		os.Exit(Main(os.Args[1:], os.Stderr))
 	}
 	os.Exit(m.Run())
@@ -45,6 +49,9 @@ func gateCmd(t *testing.T, toggle string, pidns bool, args ...string) *exec.Cmd 
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), gateTestToggle+"="+toggle)
+	if pidns {
+		cmd.Env = append(cmd.Env, gateTestPID1+"=1")
+	}
 	return cmd
 }
 
@@ -212,5 +219,20 @@ func TestGate_PID1(t *testing.T) {
 	start := time.Now()
 	if code := exitCode(cmd.Run()); code != 0 || time.Since(start) > 10*time.Second {
 		t.Errorf("descendants: exit %d after %s, want 0 at once", code, time.Since(start))
+	}
+}
+
+// A gate that is not PID 1 of its namespace, where the agent could kill it, refuses before the agent starts.
+func TestGate_RefusedUnlessPID1(t *testing.T) {
+	dir := t.TempDir()
+	cmd := gateCmd(t, enforcing(t), false, "gate", "-sentinel", "s", "--", "touch", filepath.Join(dir, "ran"))
+	cmd.Env = append(cmd.Env, gateTestPID1+"=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if code := exitCode(cmd.Run()); code != ExitNotAttached || !strings.Contains(stderr.String(), "not PID 1") {
+		t.Errorf("exit %d (%q), want %d", code, stderr.String(), ExitNotAttached)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Error("the agent ran under a gate that is not PID 1")
 	}
 }

@@ -5,7 +5,7 @@
 Opt-in, off by default. A run whose policy says `kernel.enforce: on` gets its own Tetragon policy, scoped to that run's agent pod, that refuses a call in the kernel before it happens. Wardyn checks that the policy enforces before anything of the run starts, and stops the run if enforcement goes away.
 
 - Wardyn installs no Tetragon and no CRD. It needs your Tetragon, v1.8.0 or later, serving `tracingpoliciesnamespaced.cilium.io`.
-- It needs Kubernetes v1.37 or later, the version it is qualified on. Tetragon v1.8.0's CRDs are refused by Kubernetes v1.30, whose validation reads their `return` field as a reserved word. Versions in between are not qualified.
+- Kubernetes: tested on 1.37.0; earlier versions refuse the CRDs (1.30 does, reading their `return` field as a reserved word); newer versions are untested.
 - It needs the [ground-truth sensor](kubernetes-ground-truth.md), so what the policy enforced is recorded on the run.
 - One action ships: **direct loader exec denied**. It is listed below with what it does not do.
 
@@ -47,7 +47,7 @@ Tetragon reports no status for a policy, so Wardyn checks the outcome. The run's
 
 - The agent pod's first init container, `wardyn-enforce-check`, runs the verifier from the wardyn-proxy image until the sentinel's exec is refused with `EPERM`. If it is not refused within 120 seconds the init container fails, and the run fails before anything from the run's image starts. It then copies the verifier into the pod.
 - The agent runs under that copy, `wardyn-enforce gate`, as PID 1 of the agent's container, with the agent as its child. The gate runs the same check for that container before the agent starts, so the agent never starts unenforced, in an image with no shell too.
-- No process in the container can kill or stop PID 1, and when it exits everything left in the container goes with it.
+- No process in the container can kill or stop PID 1, and when it exits everything left in the container goes with it. A gate that finds itself not PID 1 refuses the run before the agent starts.
 - While the agent runs, the gate tries the sentinel every 2 seconds. When the exec stops being refused (the policy deleted, Tetragon stopped or restarted with its sensors unloaded), it kills the agent and the container exits 99. An agent's own exit 99 is reported as 1, so 99 names only a loss.
 - The runner acts on a loss as well: while the run waits it reads the run's policy each second, and when the agent exits 99 or the policy is gone it deletes the agent pod. The run ends with `reason` `kernel_enforce_lost` on its `run.complete` row. While wardynd is down, the gate's own stop still holds.
 - A terminal session or exec runs only in the agent's container while it runs. Into the pod's main container, before the agent starts or after it ends, it is refused.

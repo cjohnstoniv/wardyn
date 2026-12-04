@@ -529,6 +529,27 @@ func TestKernelEnforce_TeardownIsConditionalAndRetried(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a conflict while the observed pod is still there is retried", func(t *testing.T) {
+		d, cs, pod := setup(t)
+		conflicts := 1
+		cs.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if conflicts > 0 {
+				conflicts--
+				return true, nil, apierrors.NewConflict(corev1.Resource("pods"), pod.Name, errors.New("the object has been modified"))
+			}
+			return false, nil, nil
+		})
+		cs.ClearActions()
+		if err := d.enforceTeardown(context.Background(), testNamespace, pod); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), pod.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Errorf("a conflict ended the teardown with the observed pod still there: %v", err)
+		}
+		if n := deletes(cs); n != 2 {
+			t.Errorf("%d deletes, want 2 (one conflict, one sent)", n)
+		}
+	})
 	t.Run("a pod replaced under its name is left alone", func(t *testing.T) {
 		d, cs, pod := setup(t)
 		replaced := pod.DeepCopy()

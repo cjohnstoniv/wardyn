@@ -199,32 +199,28 @@ func (d *Driver) enforceLost(ctx context.Context, ns string, pod *corev1.Pod) (c
 // enforceRetryWait is the pause between a teardown's tries: a delete that failed, or a pod not yet gone.
 var enforceRetryWait = time.Second
 
-// enforceTeardown deletes the observed pod, conditional on its UID, and returns once it is gone: not found, or a
-// pod of another UID under its name, which a UID-conditional delete refuses with a Conflict. The delete keeps a
-// grace period, so the apiserver drops the pod only once the kubelet has stopped its containers, and every process
-// in them with them. A delete that fails any other way is retried, and so is a pod still present (its delete sent
-// again every 30 tries); only ctx ends the wait.
+// enforceTeardown deletes the observed pod, conditional on its UID, and returns once a read shows it gone: not
+// found, or a pod of another UID under its name. The delete keeps a grace period, so the apiserver drops the pod
+// only once the kubelet has stopped its containers, and every process in them with them. A delete that fails
+// (a Conflict too, which alone does not show the observed pod gone) is sent again on the next try once the read
+// shows that pod still there; a sent delete is sent again every 30 tries; only ctx ends the wait.
 func (d *Driver) enforceTeardown(ctx context.Context, ns string, pod *corev1.Pod) error {
 	uid := pod.UID
 	opts := metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(1), Preconditions: &metav1.Preconditions{UID: &uid}}
 	pods := d.clientset.CoreV1().Pods(ns)
-	for try := 0; ; try++ {
-		if try%30 == 0 {
-			err := pods.Delete(ctx, pod.Name, opts)
-			switch {
-			case err == nil:
-			case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+	for since := -1; ; since++ {
+		if since < 0 || since >= 30 { // not yet sent, the last try failed, or sent 30 tries ago
+			since = 0
+			if err := pods.Delete(ctx, pod.Name, opts); apierrors.IsNotFound(err) {
 				return nil
-			default:
+			} else if err != nil { // a Conflict included: whether the observed pod is gone is the read's to say
 				slog.Warn("wardynd: kernel.enforce: delete the agent pod after a lost policy; retrying", slog.String("pod", pod.Name), slog.Any("err", err))
-				try = -1
+				since = -2
 			}
 		}
-		if try >= 0 {
-			got, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) || err == nil && got.UID != uid {
-				return nil
-			}
+		got, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) || err == nil && got.UID != uid {
+			return nil
 		}
 		t := time.NewTimer(enforceRetryWait)
 		select {

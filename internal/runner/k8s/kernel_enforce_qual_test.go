@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -199,6 +200,11 @@ func (q *qualRig) sameRunProxyPod(ctx context.Context, target *corev1.Pod) *core
 // runnerTearsDown reads pod after its policy was deleted, as Wait does, and wants the runner to report the loss and
 // delete the pod.
 func (q *qualRig) runnerTearsDown(ctx context.Context, pod *corev1.Pod) error {
+	// The policy is deleted here too, so this check stands on its own when the check before it failed early.
+	err := q.dyn.Resource(tracingPoliciesNamespacedGVR).Namespace(qualNS).Delete(ctx, groundtruth.EnforcePolicyPrefix+pod.Labels[labelRun], metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
 	live, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{})
 	if err != nil {
 		return err
@@ -313,8 +319,13 @@ func (q *qualRig) recorded(ctx context.Context, pod *corev1.Pod) error {
 		}
 		blocked := false
 		for _, l := range lines {
-			if strings.Contains(l, groundtruth.EnforceSentinelName) {
+			// The sentinel's denial posts nothing (NoPost). A process_exec naming it, the verifier's own command line,
+			// is exec telemetry, not an enforcement event, and the ingest never maps it.
+			if strings.Contains(l, `"process_kprobe"`) && strings.Contains(l, groundtruth.EnforceSentinelName) {
 				return fmt.Errorf("the export carries an enforcement event for the sentinel: %s", l)
+			}
+			if e, ok := mapper.MapLine([]byte(l)); ok && strings.Contains(e.Target, groundtruth.EnforceSentinelName) {
+				return fmt.Errorf("the ingest recorded the sentinel as %s: %s", e.Action, l)
 			}
 			if e, ok := mapper.MapLine([]byte(l)); ok && e.Action == groundtruth.ActionEnforceBlocked && e.RunID != nil && *e.RunID == runID &&
 				strings.HasSuffix(e.Target, "/ld-linux-x86-64.so.2") {
@@ -373,9 +384,9 @@ func (q *qualRig) restartTetragon(ctx context.Context, node string) error {
 	return q.cs.CoreV1().Pods(tp.Namespace).Delete(ctx, tp.Name, metav1.DeleteOptions{})
 }
 
-// qualAttackingAgent sends KILL and STOP to PID 1 (the gate) and KILL to every other process but itself, then
+// qualAttackingAgent says what PID 1 is and who it is, sends KILL and STOP to PID 1 (the gate) and KILL to every other process but itself, then
 // says it started and sleeps.
-const qualAttackingAgent = `kill -KILL 1; kill -STOP 1; for p in /proc/[0-9]*; do q=${p#/proc/}; ` +
+const qualAttackingAgent = `echo "pid1=$(cat /proc/1/comm) self=$$ ppid=$PPID"; kill -KILL 1; kill -STOP 1; for p in /proc/[0-9]*; do q=${p#/proc/}; ` +
 	`[ "$q" = $$ ] || [ "$q" = 1 ] || kill -KILL "$q" 2>/dev/null; done; echo agent-started; exec sleep 600`
 
 // lossStopsAgent starts a gated agent (the driver's enforceCmd) in an ephemeral container, as Exec does, waits for
@@ -413,7 +424,8 @@ func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name stri
 			return err
 		}
 		if s.Terminated != nil {
-			return fmt.Errorf("the gated agent ended before the loss: exit %d %s", s.Terminated.ExitCode, s.Terminated.Message)
+			return fmt.Errorf("the gated agent ended before the loss: exit %d, reason %s %s; its log: %s", s.Terminated.ExitCode, s.Terminated.Reason,
+				s.Terminated.Message, q.containerLog(ctx, pod, name))
 		}
 		if s.Running != nil {
 			logs, _ := q.cs.CoreV1().Pods(qualNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: name}).DoRaw(ctx)
@@ -434,11 +446,23 @@ func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name stri
 		}
 		if t := s.Terminated; t != nil {
 			if t.ExitCode != 99 {
-				return fmt.Errorf("the gated agent exited %d, want 99", t.ExitCode)
+				return fmt.Errorf("the gated agent exited %d (reason %s), want 99; its log: %s", t.ExitCode, t.Reason, q.containerLog(ctx, pod, name))
 			}
 			return nil
 		}
 		time.Sleep(2 * time.Second)
 	}
 	return fmt.Errorf("the gated agent still runs 60s after the loss")
+}
+
+// containerLog is one container's log, its last 2 KiB, for a failure's evidence.
+func (q *qualRig) containerLog(ctx context.Context, pod *corev1.Pod, container string) string {
+	b, err := q.cs.CoreV1().Pods(qualNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: container}).DoRaw(ctx)
+	if err != nil {
+		return "(unreadable: " + err.Error() + ")"
+	}
+	if len(b) > 2048 {
+		b = b[len(b)-2048:]
+	}
+	return strings.TrimSpace(string(b))
 }
