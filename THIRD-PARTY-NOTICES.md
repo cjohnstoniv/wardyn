@@ -335,6 +335,7 @@ carrying that upstream project's notice-retention obligation into every build.
 |---|---|---|
 | `ui/src/app/components/ui/` | shadcn/ui — https://ui.shadcn.com | MIT, Copyright (c) 2023 shadcn |
 | `ui/e2e/demo/assets/player/` | asciinema-player 3.16.0 | Apache-2.0 |
+| `internal/contentscan/gitleaks/` | gitleaks v8.30.1 rule data (`config/gitleaks.toml`, unmodified) — https://github.com/gitleaks/gitleaks | MIT, Copyright (c) 2019 Zachary Rice; text in `licenses/texts/in-tree/gitleaks/LICENSE` |
 
 ## Components invoked as separate processes, not linked
 

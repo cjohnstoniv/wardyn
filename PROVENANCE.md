@@ -23,13 +23,15 @@ Supporting evidence a reviewer can check independently:
   - Every `Copyright <year> <holder>` line reads `Copyright 2025 The Wardyn Authors`, once the attribution surfaces are excluded:
     - vendored upstream licence texts (`licenses/`), the generated third-party notices ([`NOTICE`](NOTICE), [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), [`ui/public/THIRD-PARTY-NOTICES.txt`](ui/public/THIRD-PARTY-NOTICES.txt)) and the script that generates them ([`scripts/third-party-notices.sh`](scripts/third-party-notices.sh)), plus the untracked build outputs `ui/node_modules` and `ui/dist`.
     - the upstream licence texts beside a released third-party binary copied into a guest image (`deploy/images/vm-linux/third_party/`). That directory holds the binary's licence texts and a `SOURCE` note naming the release, and no third-party source.
+    - the gitleaks v8 rule data and its MIT licence (`internal/contentscan/gitleaks/`), with a `SOURCE.txt` and no gitleaks code.
   - Stated as a command rather than a count, so it cannot rot — this returns nothing:
 
   ```
   git grep -hE 'Copyright [0-9(]' -- . \
     ':!ui/node_modules' ':!ui/dist' ':!licenses' ':!*NOTICE' \
     ':!THIRD-PARTY-NOTICES.md' ':!ui/public/THIRD-PARTY-NOTICES.txt' \
-    ':!scripts/third-party-notices.sh' ':!deploy/images/vm-linux/third_party' | grep -v 'The Wardyn Authors'
+    ':!scripts/third-party-notices.sh' ':!deploy/images/vm-linux/third_party' \
+    ':!internal/contentscan/gitleaks' | grep -v 'The Wardyn Authors'
   ```
 
   - A doc guard runs the same check on every `go test` of [`cmd/wardynd`](cmd/wardynd) (`TestProvenanceDocCopyrightScopeIsTrue`), and fails if this document's stated exclusions drift from the ones the check actually applies.

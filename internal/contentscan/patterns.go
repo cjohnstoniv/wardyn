@@ -12,9 +12,13 @@ import (
 
 // ─── regex secret catalog ─────────────────────────────────────────────────────
 
-// secretRule matches a well-known secret FORMAT. The catalog is intentionally
+// secretRule matches a well-known secret FORMAT. This catalog is intentionally
 // limited to HIGH-PRECISION, prefixed patterns (AKIA…, ghp_…, AIza…, etc.) —
 // broad "any 40-char base64" rules would false-positive on every hash/asset.
+// It is the original set and is kept as it was. The vendored gitleaks rules
+// (gitleaks_rules.go) widen what prompts are scanned for; callers that refuse
+// content outright see only this catalog plus the pinned refusalRuleIDs, which
+// hold to the same prefixed-pattern contract.
 type secretRule struct {
 	name     string
 	re       *regexp.Regexp
@@ -35,14 +39,20 @@ var secretRules = []secretRule{
 
 // MatchSecretFormat names the first well-known secret format found in text. It
 // is for callers that refuse content outright instead of scanning traffic, and
-// returns the format's name only, never the matched bytes.
+// returns the format's name only, never the matched bytes. The original catalog
+// is tried first, so a value it refused before is refused under the same name.
 func MatchSecretFormat(text string) (string, bool) {
 	for _, rule := range secretRules {
 		if rule.re.MatchString(text) {
 			return rule.name, true
 		}
 	}
-	return "", false
+	var name string
+	loadGitleaks().scan(text, true, func(r *gitleaksRule, _, _ int) bool {
+		name = r.name
+		return false
+	})
+	return name, name != ""
 }
 
 // regexSecretDetector flags well-known secret formats (DetectSecretPatterns).
@@ -50,19 +60,33 @@ type regexSecretDetector struct{}
 
 func (regexSecretDetector) Scan(s Span, dst *[]Finding) {
 	path := maskFormats(s.FieldPath)
+	first := len(*dst)
+	emit := func(name string, start, end int, sev Severity) {
+		*dst = append(*dst, Finding{
+			Detector:  "regex:" + name,
+			Category:  CategorySecret,
+			FieldPath: path,
+			Offset:    start,
+			Length:    end - start,
+			Severity:  sev,
+			Sample:    maskedPlaceholder,
+		})
+	}
 	for _, rule := range secretRules {
 		if loc := rule.re.FindStringIndex(s.Text); loc != nil {
-			*dst = append(*dst, Finding{
-				Detector:  "regex:" + rule.name,
-				Category:  CategorySecret,
-				FieldPath: path,
-				Offset:    loc[0],
-				Length:    loc[1] - loc[0],
-				Severity:  rule.severity,
-				Sample:    maskedPlaceholder,
-			})
+			emit(rule.name, loc[0], loc[1], rule.severity)
 		}
 	}
+	loadGitleaks().scan(s.Text, false, func(r *gitleaksRule, start, end int) bool {
+		// A rule aliased to an original id adds no second finding for it in the same span.
+		for _, f := range (*dst)[first:] {
+			if f.Detector == "regex:"+r.name {
+				return true
+			}
+		}
+		emit(r.name, start, end, r.severity)
+		return true
+	})
 }
 
 // ─── Shannon-entropy detector ─────────────────────────────────────────────────
@@ -199,7 +223,7 @@ func maskFormats(path string) string {
 	for _, rule := range secretRules {
 		out = rule.re.ReplaceAllString(out, maskedPlaceholder)
 	}
-	return out
+	return loadGitleaks().maskRefusal(out)
 }
 
 // truncateFieldPath cuts a path to maxFieldPathBytes, on rune boundaries so the

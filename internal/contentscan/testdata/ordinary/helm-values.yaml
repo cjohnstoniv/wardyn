@@ -1,0 +1,1185 @@
+# Default values for the Wardyn control-plane chart.
+# These are the inputs the templates/ consume; every key here has a safe default.
+
+# Optional name overrides (leave empty to derive from the release/chart name).
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  # wardynd images are published to ghcr: every push to main → :latest +
+  # :sha-<7> (publish-image.yml); every vX.Y.Z release tag → the bare semver
+  # (release.yml, matching .Chart.AppVersion). The empty tag below resolves to
+  # .Chart.AppVersion — available on ghcr once that version's tag has been
+  # pushed (a maintainer dispatch with extra_tag backfills older releases).
+  # Until then, or with a private registry: --set image.tag=latest, or build +
+  # push your own (README.md "Build and push wardynd" has the exact commands).
+  repository: ghcr.io/cjohnstoniv/wardynd
+  pullPolicy: IfNotPresent
+  # Empty => .Chart.AppVersion.
+  tag: ""
+  # OPTIONAL digest pin, e.g. sha256:<64 hex>. Set it and the Deployment pulls
+  # `<repository>@<digest>` — an immutable reference, which is the distribution
+  # invariant scripts/check-image-pins.sh already enforces on every Dockerfile
+  # FROM and every compose image, and which this chart previously had no way to
+  # express (a digest in `tag` renders `repo:sha256:...`, a digest in
+  # `repository` renders `repo@sha256:...:<appVersion>`; both are unpullable, and
+  # the chart now refuses a digest that does not start with "sha256:").
+  # A non-empty `tag` is kept alongside it (`repo:tag@sha256:...`) rather than
+  # dropped — the digest is what is pulled either way. Empty (default) => the
+  # tag behaviour above, byte-identical to before.
+  digest: ""
+  # Names of imagePullSecrets for a private registry (list of {name: ...}).
+  pullSecrets: []
+
+# Leave at 1 unless ha.enabled is set. Anything higher without it is REFUSED at
+# render time by templates/deployment.yaml.
+replicas: 1
+
+# High availability: lets wardynd run two or more replicas on this cluster. It
+# does not raise `replicas` (set that to 2 or more), and a node failure stops the
+# control plane only when every ready replica was on that node: the anti-affinity
+# below prefers separate nodes but does not require them. Replaces `allowMultiReplica`, which
+# is removed (a values file that still sets it true is refused, with a pointer
+# here). Sets WARDYN_HA=true on the container, lifts the `replicas > 1`
+# refusal, and (at two or more replicas) adds a PodDisruptionBudget (minAvailable 1) and a preferred pod
+# anti-affinity across nodes. The upgrade strategy stays Recreate: this is node
+# failure tolerance, not zero-downtime upgrades.
+#
+# The chart refuses to render it unless:
+#   - WARDYN_RECORDING_STORE is "pg" (or "off"), read from env and extraEnv;
+#     the default derived from persistence is "fs", so set
+#     env.WARDYN_RECORDING_STORE=pg to record;
+#   - persistence.enabled is false (the volume is ReadWriteOnce and exists for
+#     the per-pod fs recording store);
+#   - WARDYN_AUDIT_SPOOL, if you set it, is under /tmp (the per-pod emptyDir).
+# wardynd refuses to boot in HA unless its runner is Kubernetes (k8s.enabled)
+# and the store is pg or off, which also holds after a `kubectl scale`.
+# Set `replicas` to the count you want; per-replica limits (connection caps,
+# rate limiters) add up across replicas. docs/OPERATIONS.md, "High availability".
+ha:
+  enabled: false
+
+# Readiness probe path. /healthz (the default) answers while Postgres refuses
+# connections, so a database outage leaves the pod in its Service and the console
+# up to show its database banner, which polls /readyz itself. Liveness and startup
+# stay on /healthz either way.
+#
+# /readyz adds a 3-second Postgres ping and takes the pod out of the Service while
+# it fails. It was added in 0.6, and the empty
+# image.tag above resolves to .Chart.AppVersion, which is 0.11.0-rc.12 — so the default
+# image serves it. An image.tag PINNED at or below 0.5.0 does not: a probe set to
+# /readyz there 404s forever and the rollout hangs. `helm upgrade --reuse-values`
+# keeps the previous release's path, /readyz for a release installed before 0.10.4.
+readinessProbe:
+  path: /healthz
+
+# Sub-path the console, API, sign-in and health endpoints are served under
+# behind a reverse proxy (WARDYN_BASE_PATH), e.g. "/wardyn": a leading slash,
+# no trailing slash. The probes above follow it (readinessProbe.path stays
+# relative to it). Empty (default) serves at the host root. An ingress in
+# front forwards the path unchanged; see docs/OPERATIONS.md "Serving the
+# console under a sub-path".
+basePath: ""
+
+service:
+  type: ClusterIP
+  # port is the ONE exception to ".Values.env renders inline, verbatim" (this
+  # file's own top-of-file doc): templates/deployment.yaml passes
+  # `-listen=:{{ .Values.service.port }}` as an explicit container ARG, and a
+  # command-line flag always wins over the env-derived default FlagEnv sets
+  # (cmd/wardynd/main.go parses the flag AFTER reading the env). So an
+  # env.WARDYN_LISTEN (or extraEnv WARDYN_LISTEN) override renders onto the
+  # pod but is INERT — wardynd still binds whatever service.port says. Change
+  # the listen port here, not through env.WARDYN_LISTEN (B12b-F10).
+  port: 8080
+  # internalPort is wardynd's proxy-facing TLS listener (-internal-listen,
+  # WARDYN_INTERNAL_LISTEN): every run's proxy resolves credentials and calls
+  # /api/v1/internal/* here, over TLS pinned to wardynd's OWN internal CA. The
+  # CA is minted into wardynd's secret store on first boot (beside its signing
+  # key, age-encrypted in Postgres) — no Secret, no cert-manager, nothing to
+  # rotate by hand. WARDYN_CONTROL_PLANE_URL is rendered as https on this port.
+  # Never expose it through an Ingress.
+  internalPort: 8443
+
+# Optional Ingress fronting the console's HTTP port only (never `ui` or
+# `ssh` — see the "Console Ingress" / "UI sandbox gateway" / "Split SSH
+# exposure" README sections). Off by default — every cluster's ingress
+# controller / class / TLS story differs too much for the chart to guess a
+# working default. Gateway API HTTPRoute is deferred: no Gateway controller
+# in this chart's CI to exercise it against.
+#
+# Managed laptops (deploy/desktop's m' envelope) also enrol through THIS
+# Ingress — POST /api/v1/devices/enrol has no separate listener, so it has
+# to be reachable at whatever host you set below (README "Console Ingress").
+ingress:
+  enabled: false
+  className: ""
+  # The setup connectivity probe is one HTTP request that can legitimately
+  # take up to 90s (a sandbox launch + two curls + the recording upload).
+  # ingress-nginx's default proxy-read-timeout is 60s, so without an override
+  # the console gets a 504 instead of the verdict, e.g.:
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+  # (use your controller's equivalent). The admin bulk restart (POST
+  # /api/v1/admin/runs/restart) answers once, after it has restarted every run it
+  # was sent, one at a time, up to 3.5 minutes each: a batch slower than 60 s
+  # gets the same 504, so give it a timeout that covers your largest batch.
+  # The egress edit request (PATCH /api/v1/runs/{id}/egress), counted from
+  # wardynd's own time limits, can take up to 8 minutes (480s); a stalled
+  # database read at sign-in, when the run is first read or at the audit write
+  # is not counted. Set a proxy read timeout of at least 530s for it; a shorter
+  # one can return 504 to the caller while the edit continues.
+  annotations: {}
+  hosts: []
+  # hosts:
+  #   - host: wardyn.example.com
+  #     paths:
+  #       - path: /
+  #         pathType: Prefix
+  tls: []
+  # tls:
+  #   - hosts: ["wardyn.example.com"]
+  #     secretName: wardyn-tls
+
+serviceAccount:
+  # Create a dedicated ServiceAccount for wardynd (recommended).
+  create: true
+  # Name to use; generated from the fullname when empty. With k8s.enabled=true
+  # AND create=false, this must be set explicitly — the chart refuses to
+  # render otherwise (templates/rbac.yaml): the k8s-runner RBAC binding would
+  # otherwise silently fall to the namespace's "default" ServiceAccount,
+  # handing pods/exec + secrets/networkpolicies create-delete to every other
+  # pod in the namespace that also uses it.
+  name: ""
+  # e.g. IRSA for kek.provider=awskms:
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>
+  annotations: {}
+  # Off by default: with any runner but Kubernetes wardynd calls no API server, so
+  # the projected token is unnecessary attack surface. k8s.enabled needs it true
+  # (the chart refuses otherwise). Applied on the
+  # POD spec too, so the posture also holds when create=false and you bring your
+  # own ServiceAccount (whose own automount default is true).
+  automount: false
+
+postgres:
+  # Postgres DSN wiring. TWO modes (see templates/secret.yaml):
+  #   1. External Secret (recommended): set dsn.secretRef.name to a Secret you
+  #      created out-of-band; the chart references it and creates no Secret.
+  #   2. Inline demo: leave dsn.secretRef.name empty and set dsn.value; the
+  #      chart creates "<fullname>-secrets" (demo-grade — DSN lands in the
+  #      release history, do not use beyond a laptop).
+  dsn:
+    # Key (within the Secret) that holds the DSN string. wardynd reads WARDYN_PG_DSN.
+    key: dsn
+    secretRef:
+      # Name of an EXISTING Secret holding the DSN under `key` above.
+      # Empty => the chart creates one from `value` below.
+      name: wardyn-postgres-dsn
+    # Inline DSN, used only when secretRef.name is empty.
+    value: ""
+
+auth:
+  # Admin bearer token gating the ENTIRE public API. Without it (and without
+  # OIDC) wardynd 401s every route while /healthz still reports Ready, so the
+  # chart REFUSES TO RENDER until one of these is set (templates/secret.yaml).
+  # Two modes, mirroring postgres.dsn and chosen independently of it:
+  #   1. External Secret (recommended): set adminToken.secretRef.name to a
+  #      Secret you created out-of-band carrying the token under `key`.
+  #   2. Inline demo: leave secretRef.name empty and set adminToken.value; the
+  #      chart creates "<fullname>-auth" (token lands in the release history).
+  # Running OIDC instead? Leave both empty and set env.WARDYN_OIDC_ISSUER —
+  # PLUS one of env.WARDYN_OIDC_OPERATOR_EMAILS, env.WARDYN_OIDC_ROLE_MAP or
+  # env.WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST=true. The issuer alone is refused at
+  # render, because wardynd refuses to BOOT on it (an empty operator list makes
+  # every human the IdP signs in admin-equivalent), so the incomplete recipe
+  # would apply cleanly and then crash-loop. An empty string is not "set".
+  adminToken:
+    key: admin-token
+    secretRef:
+      name: ""
+    value: ""
+  # Declare SSO the ONLY way into the console. Requires env.WARDYN_OIDC_ISSUER
+  # (plus WARDYN_OIDC_OPERATOR_EMAILS or WARDYN_OIDC_ROLE_MAP) and refuses to
+  # render — same as wardynd itself refuses to boot (validateSSOOnlyPosture,
+  # cmd/wardynd/boot_posture.go) — alongside adminToken above, or
+  # env.WARDYN_LOCAL_MODE / WARDYN_USER_DESKTOP / WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST.
+  ssoOnly: false
+
+# Leaver deprovisioning over SCIM 2.0 (docs/OPERATIONS.md "Leavers and SCIM"). An identity provider
+# suspends and purges a person here; SCIM only ever removes access and grants nothing. Off by default.
+# Needs OIDC on a single-tenant Entra issuer (env.WARDYN_OIDC_ISSUER) and TLS (wardynd's own, or
+# env.WARDYN_TLS_TERMINATED behind your ingress): wardynd refuses to boot otherwise.
+scim:
+  enabled: false
+  # Name of an EXISTING Secret you created out-of-band: the bearer the identity provider presents, at
+  # least 32 bytes, under `scim-token`; while rotating, the next one under `scim-token-next` (optional).
+  # Both reach the pod as WARDYN_SCIM_TOKEN and WARDYN_SCIM_TOKEN_NEXT through secretKeyRef.
+  tokenSecretRef: ""
+  # How long after SCIM suspends a person the purge sweeper purges them (WARDYN_SCIM_PURGE_AFTER):
+  # stored credentials erased, workspaces handled per leaverWorkspaces, user grants deleted. "0"
+  # disables the automatic purge; a SCIM DELETE still purges at once.
+  purgeAfter: 720h
+  # What a purge does with the workspaces the person owns (WARDYN_SCIM_LEAVER_WORKSPACES): `reassign`
+  # hands them to the operator, `keep` leaves them.
+  leaverWorkspaces: reassign
+
+secrets:
+  # age X25519 identity (AGE-SECRET-KEY-...) for the secret store. Empty =>
+  # wardynd generates an ephemeral key at boot (secrets do not persist a restart).
+  # INLINE MODE ONLY: it both fills the chart-created Secret and is what injects
+  # WARDYN_AGE_KEY, so with an external postgres.dsn.secretRef the chart fails
+  # the render rather than silently dropping it — use ageKeyFromSecret there.
+  ageKey: ""
+  # Set true when your EXTERNAL Secret (postgres.dsn.secretRef) ALSO carries an
+  # "age-key" entry you want injected as WARDYN_AGE_KEY. REQUIRED whenever
+  # postgres.dsn.secretRef.name is set (persistent Postgres) — the chart refuses
+  # to render otherwise, because at the default (false, ephemeral key) the pod
+  # crash-loops on its SECOND restart, unable to decrypt what the first boot
+  # encrypted — and no key set afterwards recovers those rows. Wiring the key through env/extraEnv counts too, and
+  # allowEphemeralAgeKey below is the deliberate opt-out. See README
+  # "Database (DSN)".
+  ageKeyFromSecret: false
+  # Wire WARDYN_AGE_KEY from a SEPARATE, chart-unmanaged Secret — for an
+  # operator-owned Secret (e.g. one a Postgres operator manages, that would
+  # reject an extra "age-key" key added to it) that isn't postgres.dsn's
+  # own. Counts as wired for the refusal below just like ageKeyFromSecret.
+  # Mutually exclusive with ageKeyFromSecret/ageKey — the chart refuses a
+  # render naming two sources, since silently booting under whichever one
+  # wins is worse than a render that never happens.
+  ageKeySecretRef:
+    name: ""
+    key: age-key
+  # Render an external-DSN install with an EPHEMERAL age identity anyway. The
+  # combination above is refused by templates/secret.yaml because it is not a
+  # trade-off, it is a scheduled outage: the pod crash-loops on its second start
+  # and the secrets the first boot wrote are unrecoverable. Same "I accept the
+  # ceiling" escape hatch as k8s.allowRunsInReleaseNamespace — for a throwaway install where
+  # losing every stored secret on restart is genuinely fine.
+  allowEphemeralAgeKey: false
+
+# Store mode (docs/operations/secrets-and-keys.md "Store mode: credentials in Vault"): every
+# stored credential's value lives in your organisation's Vault KV v2 engine
+# (OpenBao is a supported endpoint), and Postgres keeps only a pointer row.
+# wardynd keeps no credential value under the age key: with backend vaultkv the
+# age-key refusal above does not apply. It still needs an age identity or a key
+# service (kek.provider transit, azurekv or awskms) to wrap the per-person keys that
+# seal run masking copies; with a key service, WARDYN_AGE_KEY is needed only
+# until `wardynd -migrate-secrets -to=vaultkv` has moved the existing rows. The default NetworkPolicy denies
+# wardynd's egress: add a rule for Vault to networkPolicy.egress.extra.
+#
+# backend azurekv is the same in Azure Key Vault (docs/operations/secrets-and-keys.md "Store
+# mode: credentials in Azure Key Vault"); allow its egress to the vault and to
+# the Entra token endpoint. One external store at a time: set vault.addr or
+# azure.vaultUrl, not both.
+secretStore:
+  # "pg" (sealed in Postgres under the age key), "vaultkv" or "azurekv" (store
+  # mode). Store mode still needs an age identity or a key service (kek.provider
+  # transit, azurekv or awskms) to wrap the per-person keys that seal run masking
+  # copies; the render refuses with neither.
+  backend: pg
+  vault:
+    # https:// address of Vault. Required for vaultkv; set with backend pg it
+    # lets this install READ rows written in store mode (a migration back).
+    addr: ""
+    # Vault Enterprise/HCP namespace (X-Vault-Namespace); empty = none.
+    namespace: ""
+    # "kubernetes": the chart projects a DEDICATED service-account token with
+    # the audience below at /var/run/secrets/wardyn-vault/token (independent of
+    # serviceAccount.automount, which stays false). "token-file": point
+    # tokenFile at a Vault Agent sink or CSI file you mount (podAnnotations for
+    # the Agent injector, for example). There is no token-in-env option.
+    auth: kubernetes
+    authMount: kubernetes
+    # Kubernetes-auth role; bind it to this chart's service account and the
+    # release namespace, with audience = tokenAudience.
+    role: ""
+    # Recommended: a second Kubernetes-auth role, bound to the same service
+    # account, whose policy covers only <kvPrefix>/platform/* — wardynd reads
+    # and writes its own signing, session and SSH host keys as this role, and
+    # everything else as role, whose policy then leaves platform/ out
+    # (docs/operations/secrets-and-keys.md, "Two Vault roles"). Empty = one role for both.
+    rolePlatform: ""
+    # Optional, needs rolePlatform and kek.provider transit: a second Transit key
+    # (same kek.transit.mount, type aes256-gcm96), reached as rolePlatform, that
+    # wraps wardynd's own signing, session and SSH host keys; kek.transit.key then
+    # wraps only the credentials. `wardynd -rewrap -rewrap-adopt-boot-keys` moves the boot keys onto it.
+    # Empty = one key for both.
+    transitKeyPlatform: ""
+    tokenAudience: vault
+    tokenExpirationSeconds: 3600
+    tokenFile: ""
+    # KV v2 mount and this install's path prefix (empty = the release
+    # namespace, which the documented policy is templated on).
+    kvMount: wardyn
+    kvPrefix: ""
+    # max_versions on each secret (1: a replaced value does not linger).
+    maxVersions: 1
+    # The Vault client trusts the system roots plus trustedCA (below), in a
+    # TLS config of its own.
+  azure:
+    # https://<vault>.vault.azure.net. Required for azurekv; set with backend
+    # pg it lets this install READ rows written in store mode (a migration
+    # back). A vault dedicated to Wardyn; wardynd's identity needs Key Vault
+    # Secrets Officer on it.
+    vaultUrl: ""
+    # "workload-identity" (AKS): the chart labels the pod
+    # azure.workload.identity/use=true and annotates the service account with
+    # azure.workload.identity/client-id, so the webhook projects a token that
+    # wardynd exchanges for an Entra token (a federated credential on the
+    # identity, no client secret; with serviceAccount.create=false, annotate
+    # your own service account). "managed-identity": a node's IMDS.
+    auth: workload-identity
+    tenantId: ""
+    # The app registration's or user-assigned identity's client id.
+    clientId: ""
+    # Optional, with kek.azurekv.keyPlatform: the client id of a second Entra
+    # identity that reaches the platform key pair, and no credential key. It must
+    # differ from clientId. Under workload identity it needs its own federated
+    # credential trusting the same service account. Empty = one identity.
+    clientIdPlatform: ""
+    # Entra authority host; empty = the public cloud's.
+    authorityHost: ""
+    # Start of every secret name (empty = the release namespace). Fixed once
+    # rows exist: a changed prefix, or namespace when empty, refuses their reads.
+    prefix: ""
+    # Versions a secret holds before the next write starts a new name.
+    maxVersions: 100
+    # "auto": purge after a delete when the vault allows it; "never": leave
+    # deleted secrets for the vault's soft-delete retention.
+    purge: auto
+
+# The key that wraps each stored credential's data key when secretStore.backend
+# is pg (docs/operations/secrets-and-keys.md "Key service: Vault Transit",
+# "Key service: Azure Key Vault" and "Key service: AWS KMS"). "local": derived from the age key.
+# "transit": your Vault's Transit key, over the secretStore.vault client (addr,
+# auth, role and TLS above). "azurekv": two Azure Key Vault keys, as the
+# secretStore.azure identity (auth, tenantId, clientId, authorityHost above;
+# vaultUrl is not needed). "awskms": one AWS KMS key, as the pod's AWS identity
+# (kek.awskms below). Whichever, the key never leaves the service, and
+# once `wardynd -rewrap` reports no row left under the age key, the age key
+# can be removed. One key service at a time.
+kek:
+  provider: local
+  # true requires a key service for new credential writes: wardynd refuses to
+  # start with provider local and no external store, a deployment that
+  # mandates key custody. Rows the local key already wraps do not refuse a
+  # boot; set provider transit, azurekv or awskms, then `wardynd -rewrap` moves them.
+  required: false
+  # on seals each person's stored credentials under a key of that person's own
+  # (enc_version 3), which erasing the person destroys. Boot keys and the
+  # operator namespace are unaffected, and so is store mode. Turning it back off
+  # still reads every row; enabling it is one-way across a downgrade below 0.8.6.
+  # `wardynd -rewrap-principal-keys` moves rows written before it was on
+  # (docs/operations/secrets-and-keys.md). off or on.
+  principalKeys: "off"
+  # Key domains: tenants of the key service. A domain is a name ([a-z0-9-], never
+  # "default", which is the credential key above) mapped to a Transit key and an
+  # optional Vault role, or to an Azure Key Vault key pair and an optional client
+  # id. The people assigned to a domain (PUT /api/v1/key-domains/assignments/
+  # {subject_type}/{subject}) have their principal keys wrapped under its key, so
+  # a database dump plus one domain's key exposes only that domain. Domains come
+  # only from here, rendered to a ConfigMap (WARDYN_KEY_DOMAINS_FILE) and proven at
+  # boot. Needs kek.principalKeys on to matter. A domain's Vault role needs
+  # secretStore.vault.auth kubernetes and differs from role and rolePlatform;
+  # without one the domain is reached as the credential role. Never remove a
+  # domain while a live key names it (docs/operations/secrets-and-keys.md
+  # "Offboarding a key domain"). An azurekv domain is reached as the shared Entra
+  # identity under secretStore.azure (set tenantId and clientId there; the chart then
+  # wires the pod's Azure environment and workload identity). Example:
+  #   domains:
+  #     acme:
+  #       transit: {key: acme-keys, role: wardyn-acme}
+  #     beta:
+  #       azurekv:
+  #         key: https://beta.vault.azure.net/keys/wrap
+  #         signingKey: https://beta.vault.azure.net/keys/sign
+  #         clientId: 00000000-0000-0000-0000-000000000000
+  # Not with provider awskms: AWS KMS key domains are not supported yet.
+  domains: {}
+  transit:
+    mount: transit
+    # Transit key (type aes256-gcm96). Required with provider transit; set
+    # with provider local it only reads the rows sealed under it (the way
+    # back with `wardynd -rewrap`).
+    key: ""
+  azurekv:
+    # Versionless id (https://<vault>.vault.azure.net/keys/<name>) of the RSA
+    # 3072/4096 key, key_ops wrapKey and unwrapKey only, not exportable, that
+    # wraps data keys. Required with provider azurekv; set with provider local
+    # it only reads the rows sealed under it (the way back with
+    # `wardynd -rewrap`).
+    key: ""
+    # Versionless id of the EC P-256 key, sign and verify only, in the same
+    # vault, that signs every wrap. Set together with key.
+    signingKey: ""
+    # Optional, needs provider azurekv, secretStore.azure.clientIdPlatform and
+    # signingKeyPlatform: a second RSA 3072/4096 wrapping key that wraps wardynd's
+    # own signing, session and SSH host keys, reached as clientIdPlatform; key
+    # then wraps only the credentials. Versionless id, a key other than key.
+    # `wardynd -rewrap -rewrap-adopt-boot-keys` moves the boot keys onto it.
+    # Empty = one key pair for both.
+    keyPlatform: ""
+    # Versionless id of the EC P-256 key, sign and verify only, in the same vault
+    # as keyPlatform, that signs every wrap keyPlatform makes. Set together with
+    # keyPlatform; a key other than signingKey.
+    signingKeyPlatform: ""
+  awskms:
+    # Full ARN, arn:<partition>:kms:<region>:<account>:key/<id>, of the symmetric
+    # AWS KMS key that wraps data keys; an alias or a bare key id refuses boot.
+    # Required with provider awskms; set with provider local it only reads the
+    # rows sealed under it (the way back with `wardynd -rewrap`). Reached with the
+    # AWS SDK's default credential chain: on EKS, IRSA (the
+    # eks.amazonaws.com/role-arn annotation under serviceAccount.annotations) or
+    # an EKS Pod Identity association, allowed kms:Encrypt and kms:Decrypt on
+    # this key only. The default NetworkPolicy denies wardynd's egress: add a rule for
+    # the KMS endpoint (kms.<region>.amazonaws.com, 443) to networkPolicy.egress.extra.
+    # No platform key and no key domains with it yet.
+    key: ""
+
+# Extra environment variables for wardynd (name: value). Use this to wire OIDC
+# (WARDYN_OIDC_*), TLS (WARDYN_TLS_*), audit sinks (WARDYN_AUDIT_SINKS), the default
+# policy (WARDYN_DEFAULT_POLICY), etc. See cmd/wardynd/main.go for the full list.
+# Values render INLINE in the pod spec — anything secret belongs in extraEnv.
+# Host-capacity admission (docs/ENV.md), off by default; e.g. refuse new runs
+# under 8 GiB free or above load 100 on the node wardynd runs on (not its
+# cgroup, and not the nodes run pods land on):
+#   env:
+#     WARDYN_HOST_MIN_MEM_AVAILABLE_MIB: "8192"
+#     WARDYN_HOST_MAX_LOAD1: "100"
+# A name set here replaces the entry a chart setting would add (for example
+# WARDYN_RECORDING_STORE from persistence), except the k8s.*, ssh.*, uiSandbox.*
+# and metrics.listener.* entries, which win.
+env: {}
+
+# Cap on non-terminal runs across the whole deployment (WARDYN_MAX_CONCURRENT_RUNS,
+# docs/ENV.md): exact across replicas and at every door that creates a run, 422 past
+# it. 0 (the default) is unlimited. The per-member cap stays a governance profile limit.
+maxConcurrentRuns: 0
+
+# Reverse proxies whose X-Forwarded-For names the client (WARDYN_TRUSTED_PROXIES): a
+# comma-separated CIDR list of your ingress addresses, "" (the default) trusts none.
+# Only list your own proxies; see docs/operations/hybrid-laptops.md, "Trusted proxies".
+# An env or extraEnv WARDYN_TRUSTED_PROXIES entry replaces it.
+trustedProxies: ""
+
+# Raw EnvVar entries appended to the container, for the WARDYN_* variables that
+# must NOT be a literal in the Deployment object (docs/ENV.md marks them 🔒):
+# WARDYN_OIDC_CLIENT_SECRET and WARDYN_AUDIT_SINKS
+# (its inline JSON carries the SIEM bearer_token). Full EnvVar schema, so
+# valueFrom.secretKeyRef / configMapKeyRef / fieldRef all work:
+#   extraEnv:
+#     - name: WARDYN_OIDC_CLIENT_SECRET
+#       valueFrom:
+#         secretKeyRef: {name: wardyn-oidc, key: client-secret}
+# A name here replaces the same name in env or from a chart setting (the same
+# exceptions as env), and a name listed twice keeps its last entry. The chart
+# renders each name once, because an upgrade that drops one of two same-named
+# entries can remove the name from the Deployment.
+extraEnv: []
+
+# Boot secrets as FILES instead of env vars (for "secrets delivered at runtime"
+# controls and scanners that flag secret env vars). enabled=true mounts the
+# Secrets this chart already wires — postgres.dsn, auth.adminToken and the age
+# key, external or chart-created — read-only at mountPath (mode 0440, readable
+# through podSecurityContext.fsGroup) and hands wardynd WARDYN_PG_DSN_FILE /
+# WARDYN_ADMIN_TOKEN_FILE / WARDYN_AGE_KEY_FILE paths, so no secretKeyRef env
+# is rendered. Same Secrets, same keys: flipping it on an existing install
+# changes only the delivery. Needs a wardynd image that reads *_FILE (0.7.12 or
+# later) — an older pinned image.tag/digest would boot with no DSN, which is why
+# this stays OFF by default.
+#
+# Vault Agent injector or Secrets Store CSI instead of a Kubernetes Secret: set
+# env.WARDYN_<NAME>_FILE to the path the agent / CSI volume writes (extraVolumes
+# below for CSI) and leave the matching chart source empty — for the DSN that is
+# postgres.dsn.secretRef.name="" (it has a non-empty default). Every secret
+# setting has a _FILE twin, including WARDYN_OIDC_CLIENT_SECRET,
+# WARDYN_DIRECTORY_CLIENT_SECRET, WARDYN_AUDIT_SINKS and WARDYN_PG_MIGRATE_DSN.
+# wardynd reads each file ONCE at boot (restart to pick up a rotation) and
+# refuses to boot on a var set both ways (so does this render), or an empty,
+# unreadable, group- or world-writable file, or one wardynd's own non-root uid
+# owns that others can read. See docs/operations/secrets-and-keys.md "Secrets from files".
+secretFiles:
+  enabled: false
+  mountPath: /etc/wardyn/secrets
+
+# Extra pod volumes and wardynd volumeMounts, verbatim — e.g. a Secrets Store
+# CSI volume, or a Secret you manage mounted for a WARDYN_*_FILE path:
+#   extraVolumes:
+#     - name: boot-secrets-csi
+#       csi:
+#         driver: secrets-store.csi.k8s.io
+#         readOnly: true
+#         volumeAttributes: {secretProviderClass: wardyn-boot}
+#   extraVolumeMounts:
+#     - {name: boot-secrets-csi, mountPath: /mnt/secrets-store, readOnly: true}
+extraVolumes: []
+extraVolumeMounts: []
+
+# Extra Kubernetes objects rendered with this release, each passed through tpl
+# (so "{{ .Release.Namespace }}" and "{{ include "wardyn.fullname" . }}" work)
+# — e.g. the Istio Gateway and VirtualService an estate needs in front of the
+# SSH gateway, kept beside these values instead of in a fork of the chart. The
+# chart itself ships no Istio template. See the README's "SSH on a 443-only
+# estate".
+extraObjects: []
+
+# Optional default policy, baked into a ConfigMap and mounted read-only
+# instead of relying on the wardynd image's own baked-in default
+# (examples/policies/default.json — see README "Installation"). JSON TEXT,
+# not a YAML map: `--set-file defaultPolicy=path/to/policy.json` round-trips
+# a file unchanged, and a nested map here would invite a partial override
+# silently MERGING under `--reuse-values` instead of replacing the whole
+# document. Empty (default) => no ConfigMap, no WARDYN_DEFAULT_POLICY — the
+# image's own baked default applies. Wires WARDYN_DEFAULT_POLICY unless
+# env.WARDYN_DEFAULT_POLICY is already set (which always wins). See README
+# "Default policy" for the confinement-floor trap this can walk into.
+defaultPolicy: ""
+
+# Optional corporate CA trust (WARDYN_TRUSTED_CA_FILE): a PEM bundle of
+# additional trusted roots, baked into a ConfigMap (a certificate is public,
+# unlike defaultPolicy — no Secret involved) and mounted read-only. PEM TEXT,
+# not a YAML map: `--set-file trustedCA=path/to/corp-ca.pem` round-trips a
+# file unchanged. Empty (default) => no ConfigMap, no WARDYN_TRUSTED_CA_FILE
+# — system roots only, byte-identical to today. Wires WARDYN_TRUSTED_CA_FILE
+# unless env.WARDYN_TRUSTED_CA_FILE is already set (which always wins) — the
+# escape hatch for a CA delivered your own way (e.g. extraEnv + secretKeyRef
+# pointing at a path your own volume mounts). See README "Corporate CA trust".
+trustedCA: ""
+
+# Image signature checks (site setting images.admission, docs/operations/image-signature-checks.md).
+# registryAuthSecret names an existing kubernetes.io/dockerconfigjson Secret (often the one
+# k8s.imagePullSecret names) that wardynd reads, mounted read-only, to log in to the registries it
+# checks. Empty (default) => no mount, no WARDYN_REGISTRY_AUTH_FILE, anonymous reads. Wardyn does not
+# create the Secret and never calls the Secrets API. env.WARDYN_REGISTRY_AUTH_FILE, if set, wins.
+imageAdmission:
+  registryAuthSecret: ""
+
+# Optional site-config seed (WARDYN_SITE_CONFIG_SEED_FILE): the network
+# settings wardynd writes at boot into a site config that does not have them,
+# so a wiped or rebuilt database comes back with its upstream proxy and
+# internal hosts. Keys: upstream_proxy_url or upstream_proxy_secret_ref,
+# upstream_proxy_no_proxy, internal_hosts; any other key refuses boot. A
+# setting the database already has is never overwritten. Rendered as JSON into
+# a ConfigMap and mounted read-only. Use upstream_proxy_secret_ref, never a
+# credentialed URL. Empty (default) => no ConfigMap, no env. Wires
+# WARDYN_SITE_CONFIG_SEED_FILE unless env.WARDYN_SITE_CONFIG_SEED_FILE is
+# already set. See README "Site-config seed".
+siteConfigSeed: {}
+
+# WARDYN_DAEMON_PROXY_SECRET from a Secret you manage yourself (never one this
+# chart creates — the value is a credentialed forward-proxy URL, e.g.
+# http://user:pass@proxy.corp.example:3128): existingSecret names it,
+# existingSecretKey the key inside it holding the URL. Mounted read-only at
+# mountPath/existingSecretKey and wired as WARDYN_DAEMON_PROXY_SECRET unless
+# env.WARDYN_DAEMON_PROXY_SECRET is already set (which always wins — the
+# escape hatch for a Vault Agent / CSI shape via extraVolumes instead). Empty
+# existingSecret (default) => no volume, no env — byte-identical to today.
+# defaultMode is a RENDER-time default, not a boot-time guarantee — the mode
+# daemonProxySecretMode (cmd/wardynd/daemon_proxy.go) actually sees is
+# whatever the kubelet mounts. A Secret-volume file is ALWAYS root-owned,
+# never wardynd's own uid, so the rule's "other-readable when owned by
+# wardynd's own non-root uid" branch never fires here: 0440 (the default),
+# 0400 and even a wider 0644/0444 are all ACCEPTED. Only group- or
+# world-WRITABLE bits (e.g. 0660, 0666) are refused. Under this chart's own
+# podSecurityContext.fsGroup the kubelet additionally ORs in group-read
+# regardless of defaultMode, so 0400 and 0440 are the SAME mode wardynd
+# actually opens (0440) — 0400 only differs without an fsGroup of your own.
+# Setting both this and WARDYN_DAEMON_PROXY_URL
+# (env or extraEnv) renders fine but wardynd itself refuses to boot on it
+# (bootDaemonProxy, cmd/wardynd/daemon_proxy.go) — the two name one proxy two
+# ways, and Wardyn never picks one silently. See docs/ENV.md
+# WARDYN_DAEMON_PROXY_SECRET and README "Daemon egress proxy".
+daemonProxySecret:
+  existingSecret: ""
+  existingSecretKey: proxy-url
+  mountPath: /etc/wardyn/daemon-proxy-secret
+  defaultMode: 0440
+
+# AWS sign-in lane (WARDYN_AWS_SSO_PROXY_INJECT): "on" (proxy-side AWS SSO
+# session injection, the daemon's own default) or empty. "off", "false" and "0" were
+# removed in 0.10.0 and wardynd refuses to boot on them; see docs/OPERATIONS.md "Removed in
+# 0.10.0". Empty (default) => no named env
+# entry rendered, so wardynd's own compiled default ("on") applies — byte-
+# identical to today. Wires WARDYN_AWS_SSO_PROXY_INJECT unless
+# env.WARDYN_AWS_SSO_PROXY_INJECT is already set (which always wins) —
+# `scripts/kind-sso-walk.sh` pins its posture that way and keeps working
+# untouched.
+awsSSOProxyInject: ""
+
+# Sandbox sizing, one value for every substrate (WARDYN_SANDBOX_DEFAULT_CPU_MILLIS /
+# WARDYN_SANDBOX_DEFAULT_MEMORY_MIB, WARDYN_PROXY_CPU_MILLIS / WARDYN_PROXY_MEMORY_MIB).
+# defaultResources is the size of a run whose policy sets none; it ships at 1000m/2048Mi
+# so a run fits a shared node. The daemon's own default with no knob is 2000m/4096Mi:
+# set 2000/4096 here to keep the size chart installs had before 0.8.6. An operator policy
+# value overrides it; with no resources in the governance ceiling it is also the cap on
+# member-authored policies. proxyResources is each run's wardyn-proxy sidecar.
+# requestRatio (WARDYN_SANDBOX_REQUEST_RATIO, Kubernetes only) sets each agent pod's CPU and
+# memory requests to that fraction of its limits, in (0, 1]; "" keeps requests equal to limits
+# (Guaranteed). Below 1 the pod is Burstable: more runs fit a node, but a pod over its memory
+# request is evicted or OOM-killed first under node pressure. The proxy pod stays Guaranteed.
+# This block sizes a run; where a sandbox pod is placed (nodeSelector, tolerations, affinity,
+# priorityClassName, podAnnotations, podLabels) is k8s.sandbox.*, not runner.sandbox.*.
+runner:
+  sandbox:
+    requestRatio: ""
+    defaultResources:
+      cpuMillis: 1000
+      memoryMiB: 2048
+    proxyResources:
+      cpuMillis: 500
+      memoryMiB: 256
+
+# Kubernetes runner substrate (internal/runner/k8s, `-tags k8s`, v0.5+). Off by
+# default — the Docker Compose stack (deploy/compose/) remains a fully
+# separate, independent path. Enabling this makes wardynd itself create/manage
+# sandboxes as pods in THIS cluster instead of containers on a Docker daemon.
+k8s:
+  enabled: false
+  # Render the Role/RoleBinding/ClusterRole/ClusterRoleBinding below. Default
+  # true: wardynd still needs every one of those verbs bound to
+  # serviceAccount.name to drive the k8s runner substrate. Set false only
+  # when a platform team provisions equivalent RBAC out-of-band (e.g. via
+  # GitOps) and would rather this chart not manage it — you are then
+  # responsible for granting serviceAccount.name the exact verbs
+  # templates/rbac.yaml documents.
+  rbac:
+    create: true
+  # Give each run on the server's cluster its own Service, with no selector, and an EndpointSlice wardynd writes
+  # (WARDYN_K8S_RUN_SERVICE). The agent reaches its proxy at the Service's address, so its pod starts beside the proxy
+  # and the two image pulls overlap. Off, the agent pod starts after its proxy pod is Ready and reaches the proxy pod's
+  # IP: the runner Role then has no services or endpointslices rule, and the chart renders no run Service admission
+  # policy, unless mcpOwnSandbox below is on. k8s.agentSandbox.keep needs it on. Before turning it off on an install whose runs have a Service, let
+  # those runs end and their cleanup finish while the Role still grants the Service verbs. The chart always writes
+  # WARDYN_K8S_RUN_SERVICE from this value, over an env or extraEnv entry of that name. Null keeps the default, on;
+  # any other value that is not true or false stops the render.
+  runService:
+    enabled: true
+  # MCP servers that start from a command (transport: stdio), each in a sandbox of its own (WARDYN_MCP_OWN_SANDBOX).
+  # The organisation's Local MCP servers setting must be on too. Each such server and its proxy get a Service with no
+  # selector and an EndpointSlice, whatever runService says, so the runner Role keeps its services and endpointslices
+  # rules and the chart renders the two run Service admission policies while this or runService is on. When off (the
+  # default, as in wardynd) the chart writes no WARDYN_MCP_OWN_SANDBOX, but an env or extraEnv entry of that name can
+  # still turn it on, and the rules and policies then stay too. Null keeps the default; any other value that is not
+  # true or false stops the render.
+  mcpOwnSandbox:
+    enabled: false
+  # The two cluster-scoped ValidatingAdmissionPolicies and their bindings (<fullname>-keep-service and
+  # <fullname>-keep-endpoints) that hold wardynd's Service and EndpointSlice writes and deletes to a run's own
+  # Service and to MCP servers' Services. They render only with runService.enabled or MCP own-sandbox on
+  # (mcpOwnSandbox.enabled, or a WARDYN_MCP_OWN_SANDBOX env or extraEnv entry). create
+  # unset, the default, follows k8s.rbac.create; set false where a platform team applies equivalent policies itself,
+  # or true to render them with rbac.create=false. On an existing release the platform team's copies take names other
+  # than the chart's, and both bindings enforce Deny, before the upgrade to false: Helm then deletes the chart's names,
+  # and an object applied under them with it. A set value that is not true or false (a quoted "true", say) stops the
+  # render.
+  admissionPolicies: {}
+  # The cluster's DNS domain (kubelet --cluster-domain). Only the Service FQDN the
+  # proxies dial for WARDYN_CONTROL_PLANE_URL uses it; change it on a cluster whose
+  # domain is not cluster.local, or those names do not resolve.
+  clusterDomain: cluster.local
+  # Namespace every sandbox's Secret/NetworkPolicies/pods are created in.
+  # Empty => the release namespace (no runs-namespace.yaml, no
+  # createRunsNamespace — the chart never creates or labels one). A DIFFERENT,
+  # pre-existing namespace gets an extra ingress peer on the control-plane
+  # NetworkPolicy below (see networkPolicy's template) and its own
+  # Role/RoleBinding (templates/rbac.yaml) — it must already exist at install
+  # time; the chart does not create it.
+  #
+  # SET IT to a dedicated namespace for anything but a demo. Empty is not just
+  # "the simple default": it puts the k8s-runner Role — pods create/delete/exec,
+  # secrets create/delete, networkpolicies create/delete — in the CONTROL-PLANE
+  # namespace, where those verbs cover every other workload that happens to share
+  # it, not only the pods wardynd created for a run. RBAC cannot narrow that (run
+  # object names are derived per-run, so `resourceNames` cannot enumerate them),
+  # so the namespace IS the blast radius. templates/rbac.yaml renders that warning
+  # into the manifest when this is empty, and it is the same class of leak as the
+  # default-ServiceAccount binding the chart already refuses outright.
+  # Empty also means run pods sit in the same namespace as wardynd, which is why
+  # the control-plane NetworkPolicy withholds ssh/uiSandbox from wardyn.managed
+  # pods (see networkPolicy.ingress.from).
+  runsNamespace: ""
+  # Accept the ceiling above. k8s.enabled with an EMPTY runsNamespace, or one naming the release namespace, is refused
+  # at render (templates/rbac.yaml); this renders it anyway, for a laptop demo or
+  # a cluster where wardynd is the only workload in its namespace and "every other
+  # workload here" is the empty set. Same "I accept the ceiling" escape hatch as
+  # secrets.allowEphemeralAgeKey — not a default, a choice.
+  allowRunsInReleaseNamespace: false
+  # wardyn-proxy sidecar image (WARDYN_PROXY_IMAGE) — ALSO what the boot-time
+  # egress canary launches (with -egress-canary instead of its normal
+  # entrypoint args). REQUIRED when k8s.enabled: the chart refuses to render
+  # without it (templates/deployment.yaml), matching the k8s runner substrate
+  # itself — an empty value does not boot wardynd at all and does not merely
+  # fail runs closed (internal/runner/k8s's errProxyImageUnset surfaces from
+  # Driver construction, so cmd/wardynd/main.go's boot sequence returns the
+  # error and the pod crash-loops instead of coming up).
+  proxyImage: ""
+  # Optional imagePullSecrets name (WARDYN_K8S_IMAGE_PULL_SECRET) threaded
+  # onto every pod the k8s substrate creates (agent, proxy, boot-time canary,
+  # pre-wrapped image check).
+  imagePullSecret: ""
+  # Where every sandbox pod goes (WARDYN_K8S_SANDBOX_PLACEMENT, rendered here as JSON): the agent pod,
+  # the proxy pod and the boot-time canary all take it, so the canary proves NetworkPolicy
+  # enforcement on the nodes runs use. The top-level nodeSelector/affinity/tolerations place wardynd
+  # only. All empty by default.
+  #
+  # podAnnotations and podLabels may not carry a reserved wardyn label (wardyn.managed, wardyn.run-id,
+  # wardyn.component) or any key under kubernetes.io/ or k8s.io/ other than
+  # cluster-autoscaler.kubernetes.io/safe-to-evict, and podAnnotations may not carry a key under a
+  # container runtime's namespace (io.katacontainers., io.kubernetes.cri-o., io.kubernetes.cri.,
+  # io.containerd., dev.gvisor., run.oci.): wardynd refuses to boot naming the key. Such keys
+  # reach confinement the pod spec sets on purpose (an AppArmor "unconfined" annotation, for one).
+  # No safe-to-evict annotation is set by default.
+  sandbox:
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    priorityClassName: ""
+    podAnnotations: {}
+    podLabels: {}
+  # Let wardynd list the cluster's nodes (WARDYN_K8S_READ_NODES), which adds a `list` on `nodes` to the
+  # ClusterRole, so preflight and create can warn that no node a run may be placed on is large enough for it.
+  # Off by default: nodes are cluster-scoped, and a tenant of a shared cluster may not be granted them. The
+  # warning compares a run's requests to node SIZE, never to free capacity (other namespaces' pods are
+  # invisible here), and the scheduler stays the authority. The ResourceQuota read needs no flag: it is a
+  # namespaced `list` on `resourcequotas` in the runner Role. With no quota in the runs namespace it also lets
+  # wardynd measure the cluster at boot (the nodes' allocatable CPU, memory and ephemeral storage) and propose
+  # the cluster runner's limits; without either it sets none (deploy/kind/quickstart.sh turns it on for that).
+  readNodes: false
+  # Create each run's agent pod through a kubernetes-sigs/agent-sandbox `Sandbox`
+  # object instead of directly (WARDYN_K8S_AGENT_SANDBOX). Off by default, and off renders exactly what the
+  # chart rendered before this key existed: no extra RBAC, no extra policy, no extra env. On adds a
+  # `pods: patch` verb and `create/get/list/delete` on `sandboxes.agents.x-k8s.io` to the runner Role, and a
+  # ValidatingAdmissionPolicy that refuses a pod the controller creates in the runs namespace unless it carries
+  # the `wardyn.dev/verify` scheduling gate, a Sandbox owner and an empty nodeName (needs Kubernetes 1.30+, where that API is GA). The chart never
+  # installs the agent-sandbox controller or its CRD: the operator does, at a version Wardyn was tested with.
+  # Needs k8s.enabled=true and an enforced NetworkPolicy; the chart refuses to render otherwise.
+  agentSandbox:
+    enabled: false
+    # The identity the agent-sandbox controller runs as. The admission policy selects pod creates by THIS
+    # authenticated requester, which an admission hook cannot rewrite, and holds them to the gate, a Sandbox
+    # owner and an empty nodeName. The defaults are the upstream v1.0.9 install manifest's ServiceAccount
+    # (system:serviceaccount:agent-sandbox-system:agent-sandbox-controller); change both if you installed
+    # the controller elsewhere. It must not be wardynd's own ServiceAccount (the chart refuses that).
+    controller:
+      namespace: agent-sandbox-system
+      serviceAccount: agent-sandbox-controller
+    # EXPERIMENTAL. The name of a platform-owned SandboxTemplate in the runs namespace whose annotations under
+    # sandbox-template.wardyn.dev/ the agent pod takes (WARDYN_K8S_AGENT_SANDBOX_TEMPLATE). Wardyn still builds
+    # the whole pod; placement and runtime come only from k8s.sandbox.* and the confinement class, which the
+    # boot canary checks. A template that sets any pod field, or anything else, refuses the run
+    # (docs/operations/kubernetes-agent-sandbox.md). Install only the SandboxTemplate CRD
+    # from the v1.0.9 extensions.yaml, not its controller. Set adds `get` on that one sandboxtemplate to the
+    # runner Role. Empty (default) uses none. Needs enabled=true.
+    template: ""
+    # Experimental: keep an ended interactive claude-code or codex-cli run whose work folder is a kept drive, and
+    # revive it, on this backend. Each run on the server's cluster reaches its proxy through its own Service; keep
+    # makes an interactive run with a kept work folder own its agent by that Service, so the agent outlives a
+    # replaced proxy.
+    # Drain kept runs before turning it off. docs/operations/kubernetes-agent-sandbox.md#keep-and-revive
+    keep:
+      enabled: false
+  # Experimental: idle placeholder pods per pool that hold room on a node with the pool's image pulled; a run that fits a
+  # pool prefers that node. Each placeholder reserves cpu + memory plus a proxy's share, all the time.
+  # Entries: {name, image, class: CC1|CC2|CC3, cpu, memory, size (0-20; 50 in all)}. docs/operations/kubernetes-warm-pools.md
+  warmPools: []
+  warmPoolPriorityClass:
+    # Render a PriorityClass (value -10, preemptionPolicy Never) so placeholders never delay or evict a run.
+    create: true
+    # Defaults to "<fullname>-warm-placeholder". Set create=false and a name to use an existing class.
+    name: ""
+  # Confinement-Class -> RuntimeClass NAME pins (WARDYN_CONFINEMENT_MAP's k8s
+  # form, e.g. CC2=gvisor;CC3=kata-qemu; the chart README has a Kata example). A k8s RuntimeClass object name
+  # carries no platform convention Wardyn can guess (unlike docker's runtime
+  # family names) — CC2/CC3 stay unadvertised until pinned here to an existing
+  # RuntimeClass whose .Handler clears the class's floor guard
+  # (internal/runner/k8s/driver.go's Config.ConfinementRuntimes doc).
+  runtimeClasses:
+    CC2: ""
+    CC3: ""
+  apiServer:
+    # Port(s) the control-plane NetworkPolicy's egress rule opens so wardynd
+    # can reach the Kubernetes API server (client-go, driving the k8s
+    # substrate directly). 443 is the kubernetes.default.svc Service port
+    # client-go's in-cluster config always targets — but on iptables-mode
+    # kube-proxy + Calico (this chart's own CI cluster, and most kubeadm/kind
+    # clusters), the DNAT to the apiserver's REAL backend port (6443 on a
+    # typical kubeadm/kind control plane) happens BEFORE Calico evaluates
+    # egress, so the packet Calico actually sees is already destined for
+    # 6443 — [443] alone fails this egress closed on exactly the CNI our own
+    # CI proves against (ci/all-on-values.yaml pins [443, 6443], the value
+    # verified working there). Override/extend for a different apiserver
+    # port or a CNI/dataplane that evaluates pre-DNAT.
+    ports: [443, 6443]
+    # Peers this egress is scoped to (raw NetworkPolicyPeer list, same shape
+    # as networkPolicy.egress.extra). EMPTY BY DEFAULT, which — like the
+    # Postgres rule right above it in the rendered NetworkPolicy — widens
+    # egress on these ports to ANY destination, not just the apiserver: the
+    # apiserver is frequently not a selectable pod (a managed control plane,
+    # or static pods a podSelector/namespaceSelector can't match), so there
+    # is no generically-correct peer to default to. SCOPE THIS in production:
+    # e.g. an ipBlock naming your cluster's actual apiserver/LB CIDR.
+    to: []
+
+# SPIRE identity provider (docs/operations/spire.md). Experimental, off by default, Kubernetes only.
+# On, the run token becomes a SPIRE JWT-SVID and each run's proxy pod is attested for its own
+# X.509-SVID. The chart installs no SPIRE: install the server, agents and the SPIFFE CSI driver from
+# upstream first. On, the chart sets WARDYN_IDENTITY=spire and the WARDYN_SPIRE_* variables, mounts
+# the CSI volume into wardynd, creates the proxies' ServiceAccount in the runs namespace (no token,
+# no RoleBinding) and adds one egress rule to the SPIRE server. It refuses to render without
+# k8s.enabled, when the proxy account is empty or "default", when it equals wardynd's account, or
+# when wardynd's account is "default". Set WARDYN_TRUST_DOMAIN in env to SPIRE's trust domain.
+spire:
+  enabled: false
+  # The SPIFFE CSI driver that publishes the agent's Workload API socket into a pod.
+  csiDriver: csi.spiffe.io
+  # wardynd's Workload API socket. The CSI volume is mounted at /spiffe-workload-api; each proxy pod
+  # mounts the socket there too, and reads its X.509-SVID from it under internal mTLS. Keep your agent's file name.
+  socketPath: /spiffe-workload-api/spire-agent.sock
+  server:
+    # The SPIRE server's host (a Service name such as spire-server.spire-server.svc) and port.
+    address: ""
+    port: 443
+    # The server pod's own port, which the egress rule names: a NetworkPolicy sees the pod's port,
+    # not the Service's. Upstream's chart maps Service port 443 to pod port 8081. 1-65535.
+    targetPort: 8081
+    # The namespace the server runs in: wardynd's egress rule allows only that namespace and port.
+    namespace: ""
+  # The node alias that parents every run entry. It must select this cluster's agents only.
+  parentId: ""
+  # The proxies' ServiceAccount, created in k8s.runsNamespace. Never "default", and never wardynd's own.
+  proxyServiceAccount: wardyn-proxy
+
+# Kernel ground-truth sensor for Kubernetes (docs/operations/kubernetes-ground-truth.md). Off by
+# default. On, the chart runs a DaemonSet from wardynd's own image (command /wardyn-tetragon-ingest)
+# that tails YOUR Tetragon's JSON export on each node, ties each event to the run whose agent pod
+# raised it, and posts it to wardynd's internal listener. The chart installs no Tetragon and no
+# TracingPolicy: Tetragon must already export to a file on the node. Needs k8s.enabled=true and a
+# k8s.runsNamespace (or allowRunsInReleaseNamespace), or the chart refuses to render.
+#
+# The token reaches the DaemonSet through one Secret, <release>-<namespace>-groundtruth, that wardynd patches
+# (token and control-plane-ca.pem) and the DaemonSet mounts. The wardynd Role gains `patch` on that
+# one Secret and nothing else; there is no new ClusterRole.
+groundtruth:
+  k8s:
+    enabled: false
+    # Where the DaemonSet and its Secret live. Empty means the release namespace. A hostPath
+    # volume needs a Pod Security level of privileged, which `baseline` forbids, so put the
+    # sensor in the namespace Tetragon already runs in (often kube-system) and set it here.
+    namespace: ""
+    # The node directory Tetragon writes its JSON export into, and the file's name. The chart
+    # mounts the DIRECTORY read-only (not the file) so a rotation that renames the file and
+    # creates a new one is followed. 600 root is Tetragon's default file mode, so the sensor runs as uid 0.
+    # Tetragon's chart default is /var/log/tetragon; check your release's exportDirectory.
+    exportDirectory: /var/log/tetragon
+    exportFilename: tetragon.log
+    nodeSelector: {}
+    # Tolerate the taints of every node that can host runs, or the sensor is blind there.
+    tolerations: []
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+
+# SSH gateway (see docs/SSH.md — native SSH/sftp/-L forwarding into a
+# running sandbox's tmux session). Off by default; a CONDITIONAL second port
+# on the wardynd Service/Deployment above (no second Service — see README
+# "Split SSH exposure" for the recipe to expose it differently from the HTTP
+# port). port + advertiseHost below drive WARDYN_SSH_LISTEN/
+# WARDYN_SSH_ADVERTISE — WARDYN_SSH_LISTEN is what actually turns the
+# gateway on; leaving it unset (this chart's own default) means no listener,
+# not even a generated host key.
+ssh:
+  enabled: false
+  # Keep this above 1023: wardynd runs non-root with every capability dropped,
+  # and on a runtime that does not allow unprivileged low ports (the default
+  # before containerd 2.0) a lower port rolls out Ready with no SSH listener
+  # behind it.
+  port: 2222
+  # Externally-reachable host agents/operators are told to connect back to
+  # (WARDYN_SSH_ADVERTISE, combined with `port` above). Required when
+  # enabled — the chart never guesses a public address.
+  advertiseHost: ""
+  # An ssh ProxyCommand people's own ssh runs to reach the gateway, for an
+  # estate whose only way in is a TLS-terminating listener on 443
+  # (WARDYN_SSH_PROXY_COMMAND, rendered verbatim, never through tpl). wardynd
+  # publishes it on /healthz and never runs it; it refuses to boot on a control
+  # character, a newline, a single quote, or more than 512 bytes. Empty
+  # (default) publishes none. See docs/SSH.md "SSH on a 443-only estate".
+  proxyCommand: ""
+
+# UI-sandbox gateway (see docs/UI-SANDBOXES.md — a governed, ticket-gated
+# relay from a browser to ONE policy-declared loopback port inside a run's
+# sandbox, e.g. a code editor). Off by default; enabled it is a third port on
+# the same Service/Deployment, driving
+# WARDYN_UI_SANDBOX_LISTEN/_ADVERTISE/_ORIGIN_TEMPLATE, and uiSandbox.ingress
+# can render its Ingress.
+#
+# `port` MUST differ from service.port: what the gateway serves is the
+# SANDBOX's own pages, and the separate browser origin is the only thing
+# keeping that code away from the console's session (the chart refuses to
+# render, and wardynd refuses to boot, when the two are equal). Terminating both ports on one hostname
+# defeats the same control — give the gateway its own host, and a certificate
+# that covers it (uiSandbox.ingress, or your own ingress/LoadBalancer; README
+# "UI sandbox gateway").
+uiSandbox:
+  enabled: false
+  port: 8081
+  # Externally-reachable BASE URL of the gateway, e.g.
+  # "https://wardyn-ui.example.com" (WARDYN_UI_SANDBOX_ADVERTISE) — published
+  # on /healthz for the console's Open button. Required when enabled: the
+  # chart never guesses a public address, and the raw in-cluster bind is
+  # wrong for every real deployment.
+  advertiseURL: ""
+  # OPTIONAL per-run origin, e.g. "https://run-{run}.ui.example.com"
+  # (WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE) — needs wildcard DNS and a wildcard
+  # certificate, and MUST contain {run} (boot refuses it otherwise). Set, each
+  # run's apps get their own browser origin; unset, every run shares one
+  # origin separated only by a path-scoped cookie — a published residual
+  # (threatmodel/THREAT-MODEL.md §5 #18), not a detail.
+  originTemplate: ""
+  # With SSO configured (env.WARDYN_OIDC_ISSUER) and no originTemplate the chart
+  # refuses to render and wardynd refuses to boot, because every run's apps would
+  # share one origin. true accepts that (WARDYN_ALLOW_UI_SANDBOX_SHARED_ORIGIN).
+  # Without SSO the chart renders and prints a warning after install or upgrade
+  # instead; true silences it.
+  acceptSharedOrigin: false
+  # An Ingress for the `ui` port (templates/ui-ingress.yaml): the advertiseURL
+  # host and, with originTemplate, its wildcard host (run-{run}.ui.example.com
+  # gives *.ui.example.com; {run} must sit in the first label). It refuses a
+  # host ingress.hosts routes for the console. tls names a secret you provide that covers both hosts;
+  # give it the same backend-protocol annotation your console Ingress uses.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    tls: []
+    # tls:
+    #   - hosts: ["wardyn-ui.example.com", "*.ui.example.com"]
+    #     secretName: wardyn-ui-sandbox-tls
+
+# Default-deny NetworkPolicy (Wardyn's L0 egress posture). See templates.
+# Its podSelector governs the control-plane pod ONLY (app.kubernetes.io/
+# component: control-plane) — never a sandbox pod, however it's labeled.
+networkPolicy:
+  enabled: true
+  postgres:
+    # DB port wardynd is allowed to egress to.
+    port: 5432
+  ingress:
+    # List of NetworkPolicyPeer entries allowed to reach the HTTP port. It is
+    # NEVER applied to service.internalPort: the proxy-facing TLS listener has
+    # its own rule (this namespace + k8s.runsNamespace), so a peer you add here
+    # for the console cannot reach the port credentials are resolved on.
+    # Empty => `podSelector: {}`, i.e. all pods in THIS namespace only; add peers
+    # (e.g. your ingress controller's namespace) to widen. Do NOT widen with a
+    # bare `namespaceSelector: {}` — that means ALL namespaces, not this one.
+    #
+    # ssh.enabled / uiSandbox.enabled get a SECOND rule from this same list,
+    # with one rewrite: a bare `podSelector: {}` entry (the "keep the default
+    # same-namespace peer and add mine" idiom) becomes "every pod in this
+    # namespace EXCEPT ones labelled wardyn.managed". SSH and the UI-sandbox
+    # gateway are operator/human surfaces, and with k8s.runsNamespace empty (the
+    # default) a run's agent pod and proxy sidecar are in THIS namespace — so
+    # without that rewrite the catch-all peer hands them both ports. Every other
+    # peer shape you write (ipBlock, namespaceSelector, a podSelector with
+    # labels) is passed through untouched to both rules.
+    from: []
+  egress:
+    # Additional NetworkPolicy egress rules (e.g. OIDC issuer, SIEM webhooks).
+    extra: []
+
+# Opt-in Prometheus Operator ServiceMonitor for GET /metrics. Off by default.
+# /metrics is gated by requireOperator, so the scrape credential carries FULL
+# ADMIN authority, and the Operator copies it into the Prometheus configuration
+# Secret in the Prometheus namespace. Read the chart README's "Scraping
+# /metrics" section before turning this on. The chart never creates the Secret:
+# create it in THIS release's namespace (a ServiceMonitor resolves secret
+# references in its own namespace) from a dedicated personal API token, never
+# from auth.adminToken.
+metrics:
+  serviceMonitor:
+    enabled: false
+    # Secret in this release's namespace holding the bearer token.
+    bearerTokenSecret:
+      name: ""
+      key: ""
+    # Extra labels on the ServiceMonitor; they must match the Prometheus
+    # serviceMonitorSelector.
+    labels: {}
+    # Scrape interval (e.g. "30s"). Unset: the Prometheus default applies.
+    interval: ""
+  # Opt-in dedicated listener (WARDYN_METRICS_LISTEN) that serves ONLY
+  # GET /metrics, in plain HTTP, with NO credential, for a stock Prometheus that
+  # scrapes without a bearer token. Off by default. /metrics on the console port
+  # keeps its operator gate, and the ServiceMonitor above keeps using that.
+  # The port is a named container port (`metrics`) and is deliberately NOT on
+  # the Service: scrape the pod (the chart adds the prometheus.io/scrape, /port
+  # and /path pod annotations; your own podAnnotations win). Read the chart
+  # README's "Scraping /metrics without a credential" first: anyone who reaches
+  # this port reads fleet and capacity counts, approval decisions and your
+  # notification channel ids, and with networkPolicy.enabled=false that is the
+  # whole pod network.
+  listener:
+    enabled: false
+    # 9464: clear of wardynd's other ports (8080, 8443, 2222, 8081) and of
+    # Prometheus's own 9090.
+    port: 9464
+    # NetworkPolicy ingress peers for this port ONLY. Empty (default): pods in
+    # this namespace that are not run pods (wardyn.managed absent). Setting it
+    # REPLACES that default; name your Prometheus, e.g.
+    #   - namespaceSelector:
+    #       matchLabels: {kubernetes.io/metadata.name: monitoring}
+    #     podSelector:
+    #       matchLabels: {app.kubernetes.io/name: prometheus}
+    # A peer that selects every namespace (an empty namespaceSelector with no
+    # podSelector narrowing it) is refused at render.
+    from: []
+
+podAnnotations: {}
+
+# How long Kubernetes waits after SIGTERM before SIGKILL. wardynd's orderly
+# stop needs up to ~80s: http.Server.Shutdown (15s), then the detached work it
+# waits for (a run launch, a superseded sign-in's teardown and revokes: up to 50s), then
+# the audit sinks' final flush (the webhook sink's own timeout: 15s). The
+# Kubernetes default of 30s can SIGKILL a teardown mid-KillSandbox, leaving
+# the run KILLED with its sandbox still up and no run.kill row. Keep it at 85
+# or above. 0 is not supported: the template's `| default` treats an explicit
+# 0 the same as unset and falls back to the chart default.
+terminationGracePeriodSeconds: 85
+
+# Pod-level security context. distroless:nonroot runs as uid/gid 65532.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level hardening: read-only root FS, drop all caps, no priv-esc.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  limits:
+    cpu: 1000m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+# Go runtime soft memory limit for wardynd (GOMEMLIMIT). Must be a quoted
+# string with a unit (B, KiB, MiB, GiB or TiB), e.g. "400MiB"; the chart
+# refuses anything else at render. Keep at about 80% of
+# resources.limits.memory, so the collector runs before the container limit is
+# reached; empty leaves Go's default (no limit). An env.GOMEMLIMIT or extraEnv
+# GOMEMLIMIT entry replaces it.
+goMemLimit: "400MiB"
+
+# Persistent recording volume. Off by default (Postgres is the source of truth;
+# recordings are optional). This switch decides the recording store: enabled =>
+# WARDYN_RECORDING_STORE=fs with WARDYN_RECORDING_DIR="<mountPath>/recordings";
+# off => WARDYN_RECORDING_STORE=off, i.e. no recording and no replay. (Until
+# 0.7.1 "off" was spelled as an EMPTY WARDYN_RECORDING_DIR, which wardynd reads
+# as "keep the default" — ./data/recordings, on the read-only root FS — and the
+# pod crash-looped.) Override via env.WARDYN_RECORDING_STORE / _DIR.
+#
+# The chart pins WARDYN_RECORDING_STORE itself (fs or off, see templates/deployment.yaml),
+# because wardynd's own default (`pg`) ignores WARDYN_RECORDING_DIR entirely and
+# would make this switch a lie — a stock install would persist every PTY
+# asciicast into Postgres, unbounded. Want that instead? Set
+# env.WARDYN_RECORDING_STORE=pg and leave persistence off: the pg store needs no
+# PVC and is readable from any replica.
+#
+# The claim is annotated helm.sh/resource-policy: keep: turning persistence off
+# (as ha.enabled requires) or `helm uninstall` leaves it, and the recordings and
+# audit quarantine on it, in place; turning persistence back on re-attaches it.
+# Delete it deliberately: kubectl delete pvc <fullname>-data.
+# A claim created by a chart before 0.9.4 has no annotation yet: upgrade once
+# with persistence still on, or run kubectl annotate pvc <fullname>-data
+# helm.sh/resource-policy=keep, before turning it off.
+#
+# F199: this switch also decides where the audit spool and its quarantine
+# sidecar (audit-spool.jsonl / audit-spool.jsonl.quarantine, templates/deployment.yaml's
+# WARDYN_AUDIT_SPOOL block) land — the always-present /tmp emptyDir when off,
+# the persistent volume when on. Off is the chart's default, so a stock install
+# keeps both ephemeral: a poisoned event moved to quarantine for an operator to
+# re-feed does not survive a reschedule until persistence is turned on.
+persistence:
+  enabled: false
+  mountPath: /data
+  size: 5Gi
+  storageClass: ""
+
+# Drives: per-person storage a run can mount at /home/agent/drive. This switch
+# is ONLY the RBAC half — it adds `persistentvolumeclaims: get, create` to the
+# k8s-runner Role (templates/rbac.yaml). The drives themselves are registered
+# and allocated in the console, not here; nothing in this block creates one.
+#
+# Renamed from `userDrives` in 0.8 (issue #658 — the wire route (/drives) and
+# the audit actions (drive.*) already said "drive"; this chart key was the one
+# holdout). A clean break, no alias, and not a silent one: a render whose values
+# still say `userDrives.enabled=true` is refused (templates/rbac.yaml) until
+# they say `drives.enabled=true` and `userDrives.enabled=false` instead — see
+# docs/sdk.md "Renamed in 0.8".
+#
+# Two Kubernetes backends, both claim-based (a pod may not bind a host path, and
+# Pod Security Standards forbids hostPath at Baseline and Restricted alike):
+#   k8s_pvc         managed — wardynd creates one claim per person, named
+#                   wardyn-drive-<drive>-<home>, on first use. Needs `create`.
+#   k8s_pvc_static  share — an admin provisions the claim (typically an NFS/SMB
+#                   export) and wardynd only looks it up. Needs `get` only, so
+#                   leave this on for ANY drive at all; a missing claim fails the
+#                   run rather than being invented as an empty volume.
+#
+# Off => ANY drive's run fails at dispatch with a hint naming this switch: the
+# lookup is the first call a drive makes, and a share makes no other.
+# The `delete` verb is a SECOND switch below, off by default: with
+# reclaim.enabled unset the Role carries get+create and nothing in this
+# deployment can destroy a claim, so reclaiming a departed person's storage is
+# an operator command (see this chart's README and docs/OPERATIONS.md).
+#
+# On size, quoted verbatim from the product's own words, because it is the one
+# thing an allocation is routinely mistaken for:
+#   "Wardyn never enforces a drive's size itself. On Kubernetes the size is the
+#   volume request and the storage class decides whether it binds — block disks
+#   do, network-share provisioners do not. On Docker a managed drive has no byte
+#   cap, the same gap disk_mib has. A share is bounded by its own quota. The
+#   size you see is the allocation, not a guarantee."
+#
+# There is deliberately NO storageClass key here. A drive's class is a per-drive
+# field in the console and rides the resolved mount to the runner, so a
+# chart-level one would be a second place to say it that nothing reads — which
+# is exactly what it was until this release removed it.
+drives:
+  enabled: false
+
+  # reclaim.enabled adds `delete` on persistentvolumeclaims — and with it the
+  # ability to DESTROY a member's stored bytes, which nothing else in this file
+  # can do and nothing undoes.
+  #
+  # OFF is the default and the safe posture. Leave it off and the Role is
+  # exactly what it has always been (get + create): the API's own reclaim verb
+  # still exists but every attempt ends in the apiserver's 403, recorded as a
+  # failed `drive.reclaim` audit row. Turn it on only when your offboarding
+  # runbook calls `POST /drives/{id}/reclaim` (super-admin only, refused while a
+  # run still holds the claim, audited on every attempt that reaches the cluster) instead of running
+  # `kubectl delete pvc` by hand. Reclaiming by hand stays supported either way.
+  #
+  # Member drives (storage.user_drive.member_create) need this on Kubernetes: without it creating one is refused.
+  #
+  # It does not weaken anything else: no run path, no teardown and no sweep can
+  # reach a claim on either setting — a drive object carries no wardyn.run-id
+  # label, which is what the per-run reaper selects on.
+  reclaim:
+    enabled: false
+
+nodeSelector: {}
+affinity: {}
+tolerations: []
