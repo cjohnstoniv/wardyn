@@ -441,6 +441,9 @@ func scanSummaryFrom(res contentscan.Result, serr error, eng *contentscan.Engine
 		FindingsCapped:  res.FindingsCapped || res.SkipReason == "findings_capped",
 		FindingsPastCap: res.FindingsDropped,
 	}
+	if res.ScanIncomplete {
+		s.ScanIncomplete, s.IncompleteRules = true, res.IncompleteRules
+	}
 	if s.FindingsCapped {
 		// The COUNTED pre-cap total: under mode=block, capFindings keeps a
 		// block-relevant past-cap finding back INTO Findings while still
@@ -464,7 +467,7 @@ func scanSummaryFrom(res contentscan.Result, serr error, eng *contentscan.Engine
 	case serr != nil || (res.Skipped && res.SkipReason == "parse_error"):
 		s.Action = "fail"
 	case (res.Skipped || res.FindingsCapped) && len(res.Findings) > 0 &&
-		(res.FindingsCapped || res.SkipReason == "findings_capped" ||
+		(res.FindingsCapped || res.ScanIncomplete || res.SkipReason == "findings_capped" ||
 			res.SkipReason == "scan_budget" || res.SkipReason == "attachment_decode_error"):
 		// Checked before res.Skipped: a real secret found alongside a
 		// budget/decode limit still alerts, so a SIEM rule keyed on

@@ -68,7 +68,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   placeholder tokens up to 4096 of one rule in a single span is found at its own position; a span with more than
   a rule can judge is refused by those fields, and a prompt scan records it as an incomplete rule pass
   (`scan_incomplete` and `incomplete_rules` on the `llm.scan.*` row, `skip_reason` `rule_scan_incomplete`) that
-  follows `on_scanner_error`, never as a clean span. The rule-file importer stops on any key, type or selector it
+  blocks in block mode when the rule's severity is at or above `block_min_severity` (whatever `on_scanner_error` says) and otherwise follows `on_scanner_error`, never as a clean span. The rule-file importer stops on any key, type or selector it
   does not evaluate, so a gitleaks upgrade that adds a predicate cannot be dropped silently.
 - **Links between Wardyn components require a hybrid post-quantum key exchange.** wardynd's internal listener, each proxy's control calls, the proxy's decision-sink session with `wardyn-runnerd` and a replica's peer dial offer `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` (in Go's FIPS mode the two `SecP` groups only) and refuse a peer that negotiates none, naming the refusal. Runners and proxies from v0.10.1 on offer them by default; a peer built with an explicit classical-only group list is refused.
 - **The SSH gateway no longer offers `diffie-hellman-group14-sha1`.** Its key-exchange list is now explicit: `mlkem768x25519-sha256`, `curve25519-sha256`, the NIST curves and `diffie-hellman-group14-sha256`.

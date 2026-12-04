@@ -6,6 +6,7 @@ package contentscan
 import (
 	_ "embed"
 	"fmt"
+	"math"
 	"regexp"
 	"regexp/syntax"
 	"sort"
@@ -21,12 +22,18 @@ import (
 //go:embed gitleaks/gitleaks.toml
 var gitleaksTOML string
 
-// maxGitleaksCandidates bounds how many matches of one rule in one span are tried, so a span of
-// near-misses cannot turn one rule into an unbounded loop. The scan's own byte limits
-// (defaultMaxScanBytes) still bound the regex itself. When all of that many candidates are excused,
-// the rule reports the last one rather than giving up: a real token cannot hide behind decoys, and a
-// span with that many look-alikes is worth a finding on its own.
-const maxGitleaksCandidates = 32
+// maxGitleaksCandidates is how many matches of one rule in one span are judged on the first pass. A
+// rule that excuses all of them (look-alikes under its entropy floor, documented examples) is judged
+// again over the rest of the span, up to maxGitleaksDeepCandidates matches and maxGitleaksLineWork
+// bytes of line text, so a real token behind any number of decoys that fit the bounds is still found.
+// A span that outruns those bounds is reported as incomplete (hitIncomplete), never as a clean miss and
+// never as a hit on a candidate that was excused. The scan's own byte limits (defaultMaxScanBytes) still
+// bound the regex itself.
+const (
+	maxGitleaksCandidates     = 32
+	maxGitleaksDeepCandidates = 4096
+	maxGitleaksLineWork       = 8 << 20
+)
 
 // gitleaksAlias maps a gitleaks rule id to the id Wardyn's own catalog has always used for the same
 // kind of secret. A finding for such a rule carries the old id (detector "regex:<old id>"), so audit
@@ -103,6 +110,8 @@ type gitleaksRule struct {
 	allow    []gitleaksAllow
 	severity Severity
 	refusal  bool
+	// needsLine is set when an allowlist of the rule or the file judges the line around a match.
+	needsLine bool
 }
 
 // gitleaksAllow is one allowlist of a rule, or the file's global one. Only what a text span can be
@@ -153,6 +162,14 @@ func compileGitleaks(src string) (*gitleaksSet, error) {
 		if err != nil {
 			return nil, fmt.Errorf("rule %s: %w", tr.id, err)
 		}
+		// gitleaks refuses a secret group its regex does not have; an import that kept one would judge the
+		// whole match instead, and a non-finite entropy floor would excuse or flag everything.
+		if tr.secretGroup > re.NumSubexp() {
+			return nil, fmt.Errorf("rule %s: secretGroup %d, but the regex has %d groups", tr.id, tr.secretGroup, re.NumSubexp())
+		}
+		if math.IsNaN(tr.entropy) || math.IsInf(tr.entropy, 0) {
+			return nil, fmt.Errorf("rule %s: entropy %v is not a finite number", tr.id, tr.entropy)
+		}
 		rule := gitleaksRule{
 			id: tr.id, name: tr.id, re: re, keywords: tr.keywords, entropy: tr.entropy,
 			group: tr.secretGroup, severity: ruleSeverity[tr.id], refusal: refusal[tr.id],
@@ -160,6 +177,7 @@ func compileGitleaks(src string) (*gitleaksSet, error) {
 		if alias, ok := gitleaksAlias[tr.id]; ok {
 			rule.name = alias
 		}
+		rule.needsLine = global.target == "line"
 		if contextPrefixed(tr.regex) {
 			rule.window = maxMatchLen(re)
 		}
@@ -169,6 +187,7 @@ func compileGitleaks(src string) (*gitleaksSet, error) {
 				return nil, fmt.Errorf("rule %s allowlist: %w", tr.id, err)
 			}
 			rule.allow = append(rule.allow, al)
+			rule.needsLine = rule.needsLine || al.target == "line"
 		}
 		set.rules = append(set.rules, rule)
 	}
@@ -240,42 +259,81 @@ func (r *gitleaksRule) hasKeyword(lower string) bool {
 	return false
 }
 
-// firstHit returns the span of the first candidate of the rule that survives its entropy floor and
-// the global and rule allowlists, judged the way gitleaks judges a finding. The span is the secret
-// itself (its capture group), never wider than the match. When all maxGitleaksCandidates candidates
-// are excused it still reports a hit, and the span is the last look-alike tried, not a real token's
-// offset.
-func (g *gitleaksSet) firstHit(r *gitleaksRule, text, lower string) (int, int, bool) {
-	cands := r.candidates(text, lower)
-	lastStart, lastEnd := 0, 0
-	for _, m := range cands {
-		start, end := m[0], m[1]
-		if r.group > 0 && 2*r.group+1 < len(m) && m[2*r.group] >= 0 {
-			start, end = m[2*r.group], m[2*r.group+1]
-		} else if r.group == 0 {
-			for i := 2; i+1 < len(m); i += 2 {
-				if m[i] >= 0 && m[i+1] > m[i] {
-					start, end = m[i], m[i+1]
-					break
-				}
+// incompleteRule names a rule whose pass was cut short by its bounds, as the findings of the same rule
+// name it (the aliased name, not the gitleaks id), with the severity a hit of it would carry.
+type incompleteRule struct {
+	name     string
+	severity Severity
+}
+
+// hitState is how a rule's pass over one span ended. hitIncomplete is not a detector's negative: the
+// rule still had candidates (or line work) the bounds did not allow it to judge.
+type hitState int
+
+const (
+	hitNone hitState = iota
+	hitFound
+	hitIncomplete
+)
+
+// judge reports whether candidate m survives the rule's entropy floor and the global and rule
+// allowlists, judged the way gitleaks judges a finding, and the span of its secret (its capture
+// group), never wider than the match. work counts the line bytes the allowlists were run on.
+func (g *gitleaksSet) judge(r *gitleaksRule, text string, m []int, work *int) (start, end int, hit bool) {
+	start, end = m[0], m[1]
+	if r.group > 0 && 2*r.group+1 < len(m) && m[2*r.group] >= 0 {
+		start, end = m[2*r.group], m[2*r.group+1]
+	} else if r.group == 0 {
+		for i := 2; i+1 < len(m); i += 2 {
+			if m[i] >= 0 && m[i+1] > m[i] {
+				start, end = m[i], m[i+1]
+				break
 			}
 		}
-		lastStart, lastEnd = start, end
-		secret := text[start:end]
-		if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
-			continue
-		}
-		match := strings.Trim(text[m[0]:m[1]], "\n")
-		line := lineAround(text, m[0], m[1])
-		if g.global.allows(secret, match, line) || anyAllows(r.allow, secret, match, line) {
-			continue
-		}
-		return start, end, true
 	}
-	if len(cands) >= maxGitleaksCandidates {
-		return lastStart, lastEnd, true
+	secret := text[start:end]
+	if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
+		return start, end, false
 	}
-	return 0, 0, false
+	match := strings.Trim(text[m[0]:m[1]], "\n")
+	line := ""
+	if r.needsLine {
+		line = lineAround(text, m[0], m[1])
+		*work += len(line)
+	}
+	return start, end, !(g.global.allows(secret, match, line) || anyAllows(r.allow, secret, match, line))
+}
+
+// firstHit returns the span of the first candidate of the rule that survives judge. When the first
+// maxGitleaksCandidates are all excused it judges the rest of the span, bounded as the constants say;
+// a pass cut short by a bound returns hitIncomplete.
+func (g *gitleaksSet) firstHit(r *gitleaksRule, text, lower string) (int, int, hitState) {
+	cands := r.candidates(text, lower, maxGitleaksCandidates)
+	judged, work := 0, 0
+	for pass := 0; ; pass++ {
+		for _, m := range cands[judged:] {
+			// The line-work bound applies to the deep pass only: the first maxGitleaksCandidates are always
+			// judged, as they were before the deep pass existed.
+			if pass > 0 && work > maxGitleaksLineWork {
+				return 0, 0, hitIncomplete
+			}
+			if start, end, ok := g.judge(r, text, m, &work); ok {
+				return start, end, hitFound
+			}
+			if pass == 0 {
+				work = 0
+			}
+		}
+		judged = len(cands)
+		if pass > 0 || len(cands) < maxGitleaksCandidates {
+			// Fewer candidates than the bound is a complete pass; a deep pass that filled its bound is not.
+			if pass > 0 && len(cands) > maxGitleaksDeepCandidates {
+				return 0, 0, hitIncomplete
+			}
+			return 0, 0, hitNone
+		}
+		cands = r.candidates(text, lower, maxGitleaksDeepCandidates+1)
+	}
 }
 
 func anyAllows(list []gitleaksAllow, secret, match, line string) bool {
@@ -298,18 +356,24 @@ func lineAround(text string, start, end int) string {
 }
 
 // scan calls fn once per rule that has a surviving hit in text, with the span of the hit; fn returns
-// false to stop. refusalOnly limits it to the pinned refusal rules.
-func (g *gitleaksSet) scan(text string, refusalOnly bool, fn func(r *gitleaksRule, start, end int) bool) {
+// false to stop. refusalOnly limits it to the pinned refusal rules. It returns the rules whose pass was
+// incomplete (see hitIncomplete) and found no hit: their result is "not fully examined", not a negative.
+func (g *gitleaksSet) scan(text string, refusalOnly bool, fn func(r *gitleaksRule, start, end int) bool) (incomplete []incompleteRule) {
 	lower := asciiLower(text)
 	for i := range g.rules {
 		r := &g.rules[i]
 		if (refusalOnly && !r.refusal) || !r.hasKeyword(lower) {
 			continue
 		}
-		if start, end, ok := g.firstHit(r, text, lower); ok && !fn(r, start, end) {
-			return
+		start, end, state := g.firstHit(r, text, lower)
+		switch {
+		case state == hitIncomplete:
+			incomplete = append(incomplete, incompleteRule{name: r.name, severity: r.severity})
+		case state == hitFound && !fn(r, start, end):
+			return incomplete
 		}
 	}
+	return incomplete
 }
 
 // maskRefusal replaces every match of a pinned refusal rule in s, whole match and without the
@@ -392,15 +456,15 @@ func maxLen(re *syntax.Regexp) (int, bool) {
 	return 0, true
 }
 
-// candidates returns up to maxGitleaksCandidates matches of the rule in text, as absolute submatch
+// candidates returns up to limit matches of the rule in text, as absolute submatch
 // indexes. A windowed rule is run only around its keyword hits, each window reaching back for the
 // prefix and forward for the longest possible match; this finds what a whole-span run finds, in a
 // fraction of the time, so long as the rule's own words are among its keywords, which holds for
 // every rule in the file. ponytail: more keyword hits than maxKeywordHits in one span fall back to
 // the whole-span run.
-func (r *gitleaksRule) candidates(text, lower string) [][]int {
+func (r *gitleaksRule) candidates(text, lower string, limit int) [][]int {
 	if r.window == 0 {
-		return r.re.FindAllStringSubmatchIndex(text, maxGitleaksCandidates)
+		return r.re.FindAllStringSubmatchIndex(text, limit)
 	}
 	const reach, maxKeywordHits = 2*50 + 16, 4096
 	type win struct{ from, to int }
@@ -412,7 +476,7 @@ func (r *gitleaksRule) candidates(text, lower string) [][]int {
 				break
 			}
 			if len(wins) >= maxKeywordHits {
-				return r.re.FindAllStringSubmatchIndex(text, maxGitleaksCandidates)
+				return r.re.FindAllStringSubmatchIndex(text, limit)
 			}
 			pos := at + i
 			wins = append(wins, win{max(0, pos-reach), min(len(text), pos+len(k)+r.window+reach)})
@@ -421,12 +485,12 @@ func (r *gitleaksRule) candidates(text, lower string) [][]int {
 	}
 	sort.Slice(wins, func(a, b int) bool { return wins[a].from < wins[b].from })
 	var out [][]int
-	for i := 0; i < len(wins) && len(out) < maxGitleaksCandidates; {
+	for i := 0; i < len(wins) && len(out) < limit; {
 		w := wins[i]
 		for i++; i < len(wins) && wins[i].from <= w.to; i++ {
 			w.to = max(w.to, wins[i].to)
 		}
-		for _, m := range r.re.FindAllStringSubmatchIndex(text[w.from:w.to], maxGitleaksCandidates-len(out)) {
+		for _, m := range r.re.FindAllStringSubmatchIndex(text[w.from:w.to], limit-len(out)) {
 			for j := range m {
 				if m[j] >= 0 {
 					m[j] += w.from

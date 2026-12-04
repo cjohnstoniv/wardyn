@@ -48,17 +48,26 @@ func MatchSecretFormat(text string) (string, bool) {
 		}
 	}
 	var name string
-	loadGitleaks().scan(text, true, func(r *gitleaksRule, _, _ int) bool {
+	incomplete := loadGitleaks().scan(text, true, func(r *gitleaksRule, _, _ int) bool {
 		name = r.name
 		return false
 	})
+	if name == "" && len(incomplete) > 0 {
+		// A refusal caller fails closed: a rule that could not finish judging this text (more
+		// look-alikes than its bounds allow) refuses it under that rule's name, as the cap always did.
+		name = incomplete[0].name
+	}
 	return name, name != ""
 }
 
 // regexSecretDetector flags well-known secret formats (DetectSecretPatterns).
 type regexSecretDetector struct{}
 
-func (regexSecretDetector) Scan(s Span, dst *[]Finding) {
+func (d regexSecretDetector) Scan(s Span, dst *[]Finding) { d.scanIncomplete(s, dst) }
+
+// scanIncomplete is Scan, and also returns the vendored rules that could not finish judging
+// the span (see hitState): the engine records them as an incomplete scan, which is not a clean span.
+func (regexSecretDetector) scanIncomplete(s Span, dst *[]Finding) []incompleteRule {
 	path := maskFormats(s.FieldPath)
 	first := len(*dst)
 	emit := func(name string, start, end int, sev Severity) {
@@ -77,7 +86,7 @@ func (regexSecretDetector) Scan(s Span, dst *[]Finding) {
 			emit(rule.name, loc[0], loc[1], rule.severity)
 		}
 	}
-	loadGitleaks().scan(s.Text, false, func(r *gitleaksRule, start, end int) bool {
+	return loadGitleaks().scan(s.Text, false, func(r *gitleaksRule, start, end int) bool {
 		// A rule aliased to an original id adds no second finding for it in the same span.
 		for _, f := range (*dst)[first:] {
 			if f.Detector == "regex:"+r.name {
