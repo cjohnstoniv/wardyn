@@ -53,6 +53,15 @@ func (s *Server) recordingOnlyRestart(ctx context.Context, run types.AgentRun) (
 	return runner.WithRecordingOnly(ctx), nil
 }
 
+// recordingOnlyCall is ctx for a call to run's runner that acts for it (its agent Exec, its selftest): marked for a
+// recording-only run, so the runner's own session is judged again at the send (runner.WithRecordingOnly).
+func recordingOnlyCall(ctx context.Context, run types.AgentRun) context.Context {
+	if run.RecordingOutput != types.RecordingOutputOnly {
+		return ctx
+	}
+	return runner.WithRecordingOnly(ctx)
+}
+
 // applyRecordingOutput resolves, once at dispatch, where the run's terminal output is kept: its policy's choice,
 // raised to recording-only where its ceiling binds it and asks for that (the ceiling may have changed since the
 // create). A recording-only run that cannot be honoured where it would start fails here, before anything is created
@@ -60,10 +69,11 @@ func (s *Server) recordingOnlyRestart(ctx context.Context, run types.AgentRun) (
 // later read of its output, a restarted server's included, takes the recording (execOutputCapture). false: the run
 // failed, with its audit row. Runs after applyRunRecording, whose decision it reads.
 func (s *Server) applyRecordingOutput(ctx context.Context, run *types.AgentRun, spec *runner.SandboxSpec, policy types.RunPolicySpec, c dispatchCeiling) bool {
-	out := policy.RecordingOutput
+	var floor types.RecordingOutput
 	if c.recordingBound {
-		out = out.AtLeast(c.recordingOutput)
+		floor = c.recordingOutput
 	}
+	out := policy.RecordingOutput.AtLeast(floor) // an unknown value reads as recording-only
 	if out != types.RecordingOutputOnly {
 		return true
 	}
@@ -85,11 +95,11 @@ func (s *Server) applyRecordingOutput(ctx context.Context, run *types.AgentRun, 
 // recordingOnlyDemand is whether placement holds a run to targets that take recording-only: its policy asks, or its
 // ceiling binds it (a member's) and asks, as applyRecordingOutput resolves it at dispatch.
 func recordingOnlyDemand(policy types.RunPolicySpec, c governanceCeiling) bool {
-	out := policy.RecordingOutput
+	var floor types.RecordingOutput
 	if !c.Operator {
-		out = out.AtLeast(c.Spec.RecordingOutput)
+		floor = c.Spec.RecordingOutput
 	}
-	return out == types.RecordingOutputOnly
+	return policy.RecordingOutput.AtLeast(floor) == types.RecordingOutputOnly
 }
 
 // recordingOnlyRefusal is why the recording-only run cannot start where it is placed, "" when it can: it must be

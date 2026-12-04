@@ -136,3 +136,35 @@ func TestRecordingOnlyStartJudgedOnThePinnedSession(t *testing.T) {
 		t.Fatalf("a streaming start reached the older runner %d times, want 1", n)
 	}
 }
+
+// A recording-only run's agent Exec (runner.WithRecordingOnly, as dispatch marks it) is judged on the session it is
+// sent on: a session that passed to an older runner after the create is refused, as offline across the handoff and
+// then on the older runner's own caps, so it never runs wardyn-rec with the output copied to the container log. A
+// streaming run's Exec still goes to it.
+func TestRecordingOnlyExecJudgedOnThePinnedSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	link := &Link{}
+	sub := New(uuid.NewString(), link, Options{})
+	ref := placement.RunnerRefPrefix(sub.RunnerID()) + "sb"
+	argv := []string{"/usr/local/bin/agent-run", "task"}
+	newer := attachBound(t, ctx, sub, link, recordingCaps(true, false))
+	replaced := hookReplace(t, ctx, sub, link, recordingCaps(false, false))
+	only := runner.WithRecordingOnly(ctx)
+	_, err := sub.Exec(only, ref, argv)
+	judgedSendHook = nil
+	if !errors.Is(err, runner.ErrRunnerOffline) || *replaced == nil {
+		t.Fatalf("exec across the handoff = %v (hook ran %v), want the runner offline", err, *replaced != nil)
+	}
+	older := *replaced
+	if _, err := sub.Exec(only, ref, argv); !isRecordingOnlyRefusal(err) {
+		t.Fatalf("the retry = %v, want the older runner's caps to refuse recording-only", err)
+	}
+	if n := newer.reached(runnerwire.MethodExec) + older.reached(runnerwire.MethodExec); n != 0 {
+		t.Fatalf("a recording-only exec reached a runner %d times", n)
+	}
+	_, _ = sub.Exec(ctx, ref, argv) // this test runner answers no exec; only its arrival is counted
+	if n := older.reached(runnerwire.MethodExec); n != 1 {
+		t.Fatalf("a streaming exec reached the older runner %d times, want 1", n)
+	}
+}

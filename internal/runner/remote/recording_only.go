@@ -30,10 +30,14 @@ func refuseRecordingOnly(c runnerwire.Caps, spec runner.SandboxSpec) error {
 	return nil
 }
 
-// startJudged is StartSandbox for a recording-only run (runner.RecordingOnlyOf): judged on the caps of the session it
-// is sent on, as a create is (pinCaps), so a runner downgraded since the run started, which would run the revived
-// agent with its output copied to the container log, is refused and sent nothing.
-func (s *Substrate) startJudged(ctx context.Context, args runnerwire.RefArgs) error {
+// callFor sends a call that acts for a run: a recording-only run's (runner.RecordingOnlyOf: its agent Exec, its
+// selftest, its revive's Start) is judged on the caps of the session it is sent on, as a create is (pinCaps), so a
+// session replaced by an older runner's since the create, which would run wardyn-rec with the output copied to the
+// container log, is refused and sent nothing. Any other call goes as s.call sends it.
+func (s *Substrate) callFor(ctx context.Context, method string, args, result any) error {
+	if !runner.RecordingOnlyOf(ctx) {
+		return s.call(ctx, method, args, result)
+	}
 	sess, c, err := s.pinCaps(ctx)
 	if err != nil {
 		return err
@@ -44,5 +48,5 @@ func (s *Substrate) startJudged(ctx context.Context, args runnerwire.RefArgs) er
 	if judgedSendHook != nil {
 		judgedSendHook()
 	}
-	return sess.Call(ctx, runnerwire.MethodStart, args, nil)
+	return sess.Call(ctx, method, args, result)
 }

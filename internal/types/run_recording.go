@@ -198,10 +198,11 @@ func (o RecordingOutput) Valid() bool {
 	return o == "" || o == RecordingOutputStream || o == RecordingOutputOnly
 }
 
-// AtLeast is recording-only when o or floor is: recording-only only narrows.
+// AtLeast is recording-only when o or floor is: recording-only only narrows. A value that is not Valid on either side
+// reads as recording-only, so a value validation should have refused never streams.
 func (o RecordingOutput) AtLeast(floor RecordingOutput) RecordingOutput {
-	if floor == RecordingOutputOnly {
-		return floor
+	if floor == RecordingOutputOnly || !floor.Valid() || !o.Valid() {
+		return RecordingOutputOnly
 	}
 	return o
 }

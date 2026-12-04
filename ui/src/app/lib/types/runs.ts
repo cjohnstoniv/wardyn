@@ -192,6 +192,9 @@ export interface AgentRun {
   // The level the run is recorded at (Go: AgentRun.RecordingLevel), resolved with not_recorded.
   // Absent: terminal, or a run dispatched before levels.
   recording_level?: RecordingLevel;
+  // Where the run's terminal output is kept (Go: AgentRun.RecordingOutput), resolved once at dispatch: "recording-only"
+  // reads its output from its recording alone. Absent: stream.
+  recording_output?: "recording-only";
   // The runner pool the run was admitted into, and how it was chosen (Go:
   // AgentRun.RunnerPool*), written once at create. A pool is a label, never
   // admission: the run goes to the exact runner in runner_id (self-hosted) or

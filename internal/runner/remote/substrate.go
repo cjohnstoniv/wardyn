@@ -553,7 +553,7 @@ func (s *Substrate) Exec(ctx context.Context, ref string, argv []string) (string
 		return "", err
 	}
 	var res runnerwire.ExecResult
-	if err := s.call(ctx, runnerwire.MethodExec, runnerwire.ExecArgs{Ref: ref, Argv: argv, ExecutionGeneration: generation}, &res); err != nil {
+	if err := s.callFor(ctx, runnerwire.MethodExec, runnerwire.ExecArgs{Ref: ref, Argv: argv, ExecutionGeneration: generation}, &res); err != nil {
 		return "", err
 	}
 	return res.ExecID, nil
@@ -574,7 +574,7 @@ func (s *Substrate) Selftest(ctx context.Context, ref string) (int, error) {
 		return 0, err
 	}
 	var res runnerwire.SelftestResult
-	if err := s.call(ctx, runnerwire.MethodSelftest, runnerwire.SelftestArgs{Ref: ref, ExecutionGeneration: generation}, &res); err != nil {
+	if err := s.callFor(ctx, runnerwire.MethodSelftest, runnerwire.SelftestArgs{Ref: ref, ExecutionGeneration: generation}, &res); err != nil {
 		return 0, err
 	}
 	return res.ExitCode, nil
@@ -743,10 +743,7 @@ func (s *Substrate) StartSandbox(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	if runner.RecordingOnlyOf(ctx) {
-		return s.startJudged(ctx, runnerwire.RefArgs{Ref: ref, ExecutionGeneration: generation})
-	}
-	return s.call(ctx, runnerwire.MethodStart, runnerwire.RefArgs{Ref: ref, ExecutionGeneration: generation}, nil)
+	return s.callFor(ctx, runnerwire.MethodStart, runnerwire.RefArgs{Ref: ref, ExecutionGeneration: generation}, nil)
 }
 
 func (s *Substrate) CanReplaceProxy(ctx context.Context, ref string) error {

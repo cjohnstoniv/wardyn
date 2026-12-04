@@ -310,6 +310,7 @@ func TestQueueRecordingOnly(t *testing.T) {
 	srv := New(Config{Audit: &recRecorder{}, AdminToken: adminToken, Store: st})
 	yes, no := true, false
 	member := governanceCeiling{Spec: types.RunPolicySpec{RecordingOutput: types.RecordingOutputOnly}}
+	operatorOnly := governanceCeiling{Spec: member.Spec, Operator: true} // the default policy, with no floor
 	for _, tc := range []struct {
 		name   string
 		req    createRunRequest
@@ -322,6 +323,9 @@ func TestQueueRecordingOnly(t *testing.T) {
 		{"older build, stored policy", createRunRequest{PolicyID: &policyID}, queuedLaunch{}, governanceCeiling{}, true},
 		{"stored false, ceiling now binds", createRunRequest{}, queuedLaunch{RecordingOnly: &no}, member, true},
 		{"older build, asks nothing", createRunRequest{}, queuedLaunch{}, governanceCeiling{}, false},
+		{"older build, overlay on a recording-only default", createRunRequest{PolicyOverlay: json.RawMessage(`{"max_holds":2}`)}, queuedLaunch{}, operatorOnly, true},
+		{"older build, names nothing, recording-only default", createRunRequest{}, queuedLaunch{}, operatorOnly, true},
+		{"older build, overlay streams over the default", createRunRequest{PolicyOverlay: json.RawMessage(`{"recording_output":"stream"}`)}, queuedLaunch{}, operatorOnly, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := srv.queueRecordingOnly(context.Background(), tc.req, tc.launch, tc.c)
@@ -337,5 +341,40 @@ func TestQueueRecordingOnly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestValidateRecordingOutput: a policy write takes stream, recording-only or none, refuses any other value (a typo
+// never streams), and refuses recording-only under recording: off. An unknown value that still reached dispatch is
+// recording-only, refused where it cannot be honoured.
+func TestValidateRecordingOutput(t *testing.T) {
+	for _, tc := range []struct {
+		level types.RecordingLevel
+		o     types.RecordingOutput
+		ok    bool
+	}{
+		{"", "", true},
+		{types.RecordingTerminal, types.RecordingOutputStream, true},
+		{types.RecordingTerminal, types.RecordingOutputOnly, true},
+		{types.RecordingOff, types.RecordingOutputStream, true},
+		{types.RecordingOff, types.RecordingOutputOnly, false},
+		{types.RecordingTerminal, "recording_only", false},
+		{types.RecordingTerminal, "Stream", false},
+	} {
+		if err := validateRecordingOutput(tc.level, tc.o); (err == nil) != tc.ok {
+			t.Errorf("validateRecordingOutput(%q, %q) = %v, want ok %v", tc.level, tc.o, err, tc.ok)
+		}
+	}
+	if !recordingOnlyDemand(types.RunPolicySpec{RecordingOutput: "recording_only"}, governanceCeiling{Operator: true}) {
+		t.Error("an unknown value placed as stream, want recording-only")
+	}
+	st := &recordingOutputRowStore{out: map[uuid.UUID]types.RecordingOutput{}}
+	old := uuid.New()
+	srv := New(Config{Audit: &recRecorder{}, AdminToken: adminToken, RecordingStore: fsRecordingStore(t), Store: st,
+		Runner: &poolRunner{fakeRunner: &fakeRunner{}, runnerFacts: map[string]runner.TargetFacts{old.String(): {Records: true}}}})
+	run := types.AgentRun{ID: uuid.New(), RunnerID: &old}
+	var spec runner.SandboxSpec
+	if srv.applyRecordingOutput(context.Background(), &run, &spec, types.RunPolicySpec{RecordingOutput: "recording_only"}, dispatchCeiling{}) {
+		t.Error("an unknown value at dispatch started on a runner that cannot take recording-only")
 	}
 }

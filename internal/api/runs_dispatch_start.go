@@ -101,7 +101,7 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 			return
 		}
 		argv := agentTaskArgv(run, harnesses)
-		execID, xerr := s.cfg.Runner.Exec(execution.bind(ctx), ref, argv)
+		execID, xerr := s.cfg.Runner.Exec(recordingOnlyCall(execution.bind(ctx), run), ref, argv)
 		if xerr == nil {
 			xerr = s.bindRunnerExecution(ctx, execution, execID)
 		}
