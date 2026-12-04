@@ -176,7 +176,7 @@ Exercised under `GODEBUG=fips140=only` on a kind cluster, with Transit custody a
 - boot, with all four boot keys wrapped by Transit, and `/healthz`;
 - the Kubernetes runner substrate, and an interactive run reaching `RUNNING` with its proxy sidecar;
 - the SSH gateway's handshake, with a client that did not offer `mlkem768x25519-sha256`: it negotiates `ecdh-sha2-nistp256`, an `ssh-ed25519` host key, `aes128-ctr` and `hmac-sha2-256-etm@openssh.com`, and an unauthenticated client then gets the normal `Permission denied (publickey)`.
-- under `only`, x/crypto's X25519 step errors instead of falling back, so a client that picks an X25519 exchange (OpenSSH 10 offers the hybrid first) fails its handshake. From 0.11 the gateway leaves both X25519 exchanges out under `only`.
+- under `only`, x/crypto's X25519 step errors instead of falling back, so a client that picks an X25519 exchange fails its handshake. From 0.11 the gateway leaves both X25519 exchanges out under `only`.
 
 > [!NOTE]
 > That is not a coverage claim. These were not run under `only`, so nothing is claimed for them: SSO and OIDC sign-in, the built-in TLS listener, Azure Key Vault, AWS KMS, store mode and session recording. The one path that exercise found refused is age's X25519, above.
@@ -304,10 +304,11 @@ fi
 
 - Set it with `PUT /governance/egress-baseline`, field `tls_post_quantum` (`report` or `require`), the same governance write as `baseline_hosts`.
 - Under `require`, an opaque CONNECT tunnel is refused before its dial, so no byte reaches the origin (`policy:post-quantum`). **Only hosts the proxy terminates stay reachable over CONNECT.**
-- A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Both leave a `builtin:dial-failed` row whose `cause` names the setting.
+- A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Each is answered with a 403 and a `policy:post-quantum` row whose `origin_tls_group` is the origin's group (`plaintext` for plain HTTP), never a retryable 502.
 - A runner older than this release is refused such a run.
+- An MCP server's own sandbox has its own proxy, and the setting binds it too; a proxy older than this release refuses that config, so the sandbox does not start.
 
-**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it.
+**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
 
 ## The AI gateway identity key
 

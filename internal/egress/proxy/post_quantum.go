@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 
@@ -31,9 +30,18 @@ const ruleSourcePostQuantum = "policy:post-quantum"
 const opaqueTunnelPQRefusal = "this organisation requires a post-quantum key exchange on every origin connection, and " +
 	"the proxy cannot see the key exchange inside this tunnel; only hosts the proxy terminates are reachable"
 
-// errPlaintextOrigin refuses a cleartext origin under require, before any byte is written. The "tls:" prefix
-// makes the row's cause name the TLS stage (dialStage).
-var errPlaintextOrigin = errors.New("tls: origin refused: egress.tls.post_quantum is require and this origin is plain HTTP")
+// pqOriginRefusal is require's refusal of one origin: the group it negotiated, or TLSGroupPlaintext for a
+// plain-HTTP origin refused before its dial. It is the organisation's policy, not a fault, so failUpstream and
+// the brokered routes answer it with a policy:post-quantum deny and a 403 (answerPQRefusal), never a 502.
+type pqOriginRefusal struct{ group string }
+
+func (e *pqOriginRefusal) Error() string {
+	if e.group == egress.TLSGroupPlaintext {
+		return "tls: origin refused: egress.tls.post_quantum is require and this origin is plain HTTP"
+	}
+	return "tls: origin refused: egress.tls.post_quantum is require and the origin negotiated " + e.group +
+		", not a hybrid post-quantum group"
+}
 
 // requireHybridOrigin returns a copy of cfg (nil: Go's defaults) whose handshake refuses an origin that
 // negotiated no hybrid group, in VerifyConnection: before the request line, any header or an injected
@@ -47,8 +55,7 @@ func requireHybridOrigin(cfg *tls.Config) *tls.Config {
 	next := cfg.VerifyConnection
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 		if !hoptls.IsHybrid(cs.CurveID) {
-			return fmt.Errorf("tls: origin refused: egress.tls.post_quantum is require and the origin negotiated %s, "+
-				"not a hybrid post-quantum group", hoptls.GroupName(cs.CurveID))
+			return &pqOriginRefusal{group: hoptls.GroupName(cs.CurveID)}
 		}
 		if next != nil {
 			return next(cs)
@@ -75,6 +82,28 @@ func (p *Proxy) refuseOpaqueUnderPQRequire(w http.ResponseWriter, r *http.Reques
 	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
 	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": map[string]string{
 		"reason": reasonEgressDenied, "host": p.sandboxHost(host), "rule_source": ruleSourcePostQuantum, "detail": opaqueTunnelPQRefusal}})
+	return true
+}
+
+// answerPQRefusal answers err when it is require's refusal of an origin: one policy:post-quantum deny row whose
+// origin_tls_group is the group the origin negotiated (the agent leg's group is stamped from the request), and the
+// route's 403. seen carries the request, scan and gateway call id; nil writes no row.
+func (p *Proxy) answerPQRefusal(w http.ResponseWriter, shape errShape, err error, seen *egress.DecisionLog, host string, port int) bool {
+	var pq *pqOriginRefusal
+	if !errors.As(err, &pq) {
+		return false
+	}
+	log := egress.DecisionLog{Request: egress.Request{Host: host, Port: port}, Decision: egress.Deny, RuleSource: ruleSourcePostQuantum}
+	if seen != nil {
+		log = decisionLog(seen.Request, egress.Deny, ruleSourcePostQuantum)
+		log.Scan, log.GatewayCallID = seen.Scan, seen.GatewayCallID
+	}
+	log.Cause = pq.Error()
+	log.OriginTLSGroup = pq.group
+	if seen != nil && p.sink != nil {
+		p.sink.emit(log)
+	}
+	p.writeEgressDenyLLM(w, shape, host, port, &log)
 	return true
 }
 

@@ -383,7 +383,7 @@ func inlineBaselineRefusal(cfg, existing types.SiteConfig) string {
 	if !slices.Equal(got.BaselineHosts, want.BaselineHosts) {
 		return "egress.baseline_hosts is a governance write: " + route
 	}
-	if got.TLSPostQuantum != want.TLSPostQuantum {
+	if cmp.Or(got.TLSPostQuantum, proxy.PostQuantumReport) != cmp.Or(want.TLSPostQuantum, proxy.PostQuantumReport) { // explicit report = stored nothing
 		return "egress.tls.post_quantum is a governance write: " + route
 	}
 	if added := missingFrom(got.InternalHostSuffixes, want.InternalHostSuffixes); len(added) > 0 {

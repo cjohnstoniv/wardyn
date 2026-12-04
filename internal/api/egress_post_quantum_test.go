@@ -4,8 +4,11 @@
 package api
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -54,5 +57,38 @@ func TestPutSiteConfigNeverChangesTLSPostQuantum(t *testing.T) {
 	lowered := types.SiteConfig{Egress: &types.SiteEgress{BaselineHosts: []string{"a.example"}, TLS: &types.SiteEgressTLS{PostQuantum: proxy.PostQuantumReport}}}
 	if msg := inlineBaselineRefusal(lowered, stored); !strings.Contains(msg, "egress.tls.post_quantum") {
 		t.Fatalf("lowering through PUT /site-config: %q", msg)
+	}
+}
+
+// An explicit report on PUT /site-config is what a stored nothing means, so it is accepted either way round.
+func TestPutSiteConfigAcceptsAnExplicitReport(t *testing.T) {
+	report := types.SiteConfig{Egress: &types.SiteEgress{TLS: &types.SiteEgressTLS{PostQuantum: proxy.PostQuantumReport}}}
+	if msg := inlineBaselineRefusal(report, types.SiteConfig{}); msg != "" {
+		t.Fatalf("an explicit report over a stored nothing was refused: %s", msg)
+	}
+	if msg := inlineBaselineRefusal(types.SiteConfig{Egress: &types.SiteEgress{TLS: &types.SiteEgressTLS{}}}, report); msg != "" {
+		t.Fatalf("an empty tls block over a stored report was refused: %s", msg)
+	}
+	require := types.SiteConfig{Egress: &types.SiteEgress{TLS: &types.SiteEgressTLS{PostQuantum: proxy.PostQuantumRequire}}}
+	if msg := inlineBaselineRefusal(require, types.SiteConfig{}); !strings.Contains(msg, "egress.tls.post_quantum") {
+		t.Fatalf("require over a stored nothing: %q", msg)
+	}
+}
+
+// An MCP sandbox's proxy carries egress.tls.post_quantum as the run's proxy does, and the proxy accepts it there.
+func TestMCPSandboxProxyCarriesTLSPostQuantum(t *testing.T) {
+	s := &Server{}
+	for _, pq := range []string{"", proxy.PostQuantumRequire} {
+		b, err := s.renderMCPProxyConfig(types.AgentRun{ID: uuid.New()}, types.RunPolicySpec{}, "tok", nil, nil, mcpTestRelaySHA, mcpOwn{}, pq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pc proxy.Config
+		if err := json.Unmarshal(b, &pc); err != nil || pc.TLSPostQuantum != pq {
+			t.Fatalf("pq %q: config carries %q (%v)", pq, pc.TLSPostQuantum, err)
+		}
+		if strings.Contains(string(b), "tls_post_quantum") != (pq != "") {
+			t.Fatalf("pq %q: key presence wrong in %s", pq, b)
+		}
 	}
 }

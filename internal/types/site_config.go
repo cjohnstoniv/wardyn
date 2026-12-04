@@ -277,8 +277,9 @@ type SiteEgress struct {
 // SiteEgressTLS is SiteEgress.TLS.
 type SiteEgressTLS struct {
 	// PostQuantum is egress.tls.post_quantum: report (the default; stored as empty) records each egress
-	// leg's key-exchange group; require makes every run's proxy refuse an origin it cannot see negotiate a
-	// hybrid post-quantum group, which leaves only the hosts the proxy terminates reachable over CONNECT.
+	// leg's key-exchange group; require makes every run's proxy, and each of its MCP sandboxes' proxies,
+	// refuse an origin it cannot see negotiate a hybrid post-quantum group, which leaves only the hosts the
+	// proxy terminates reachable over CONNECT.
 	// A governance write, like BaselineHosts: lifting it lowers what the proxy refuses.
 	PostQuantum string `json:"post_quantum,omitempty"`
 }

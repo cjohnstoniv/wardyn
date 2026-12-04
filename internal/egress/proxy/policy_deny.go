@@ -193,6 +193,9 @@ func (p *Proxy) denyEgress(w http.ResponseWriter, host string, port int, log *eg
 	case ruleSourcePort:
 		w.Header().Set(egressHeaderDetail, portRuleDetail)
 		detail = "egress denied: " + portRuleDetail
+	case ruleSourcePostQuantum:
+		w.Header().Set(egressHeaderDetail, log.Cause)
+		detail = "egress denied: " + log.Cause
 	case ruleSourceGitPushDenyAllForge:
 		detail = pushDenyAllForgeRefusal(host)
 		w.Header().Set(egressHeaderDetail, detail)
