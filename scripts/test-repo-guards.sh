@@ -103,7 +103,6 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-
 fail=0
 bad() { echo "FAIL: $*" >&2; fail=1; }
 ok()  { echo "ok: $*"; }
@@ -509,7 +508,7 @@ if ! command -v yq >/dev/null 2>&1; then
     fi
 else
     preflight_fail=0
-    PUBLISH_JOBS="images binaries chart images-ui-sandbox images-ui-sandbox-signin release-assets promote float-latest"
+    PUBLISH_JOBS="proxy-image images binaries chart images-ui-sandbox images-ui-sandbox-signin release-assets promote float-latest"
     reaches_preflight() {  # $1 = job name, $2 = space-separated jobs already visited (cycle guard)
         local job="$1" seen="$2" needs n
         case " $seen " in *" $job "*) return 1 ;; esac
@@ -616,6 +615,7 @@ else
     [ -n "$published" ] || { bad "$REL: no '- name:' image entries found — guard 16 is pointing at nothing"; stage_fail=1; }
     rel_pairs="$(yq -r '.jobs[].strategy.matrix.include[]? | select(.dockerfile) | .name + " " + .dockerfile' "$REL" | sort -u)"
     staged_pairs="$( { yq -r '.jobs["buildx-smoke"].strategy.matrix.include[] | select(.stage == "true") | .name + " " + .dockerfile' "$NIGHTLY"
+                       yq -r '.jobs["proxy-image"].strategy.matrix.include[] | select(.stage == "true") | .name + " " + .dockerfile' "$NIGHTLY"
                        yq -r '.jobs["buildx-smoke-ui-sandbox"].strategy.matrix.include[] | .name + " " + .dockerfile' "$NIGHTLY"
                        yq -r '.jobs["buildx-smoke-ui-sandbox-signin"].strategy.matrix.include[] | .name + " " + .dockerfile' "$NIGHTLY"; } | sort -u)"
     for n in $published; do
@@ -647,7 +647,7 @@ else
     # staged_build_step_problems <release.yml> <nightly.yml>: one line per staged build step that differs.
     staged_build_step_problems() {
         local rel="$1" ngt="$2" pair rel_job ngt_job jf rel_with ngt_with ctx_del
-        for pair in "images buildx-smoke" "images-ui-sandbox buildx-smoke-ui-sandbox" "images-ui-sandbox-signin buildx-smoke-ui-sandbox-signin"; do
+        for pair in "images buildx-smoke" "proxy-image proxy-image" "images-ui-sandbox buildx-smoke-ui-sandbox" "images-ui-sandbox-signin buildx-smoke-ui-sandbox-signin"; do
             set -- $pair
             rel_job="$1"; ngt_job="$2"
             for jf in "$rel_job $rel" "$ngt_job $ngt"; do
@@ -656,7 +656,7 @@ else
                     || echo "$2: job '$1' must have exactly one docker/build-push-action step — guard 16 cannot compare the build step"
             done
             ctx_del=""
-            [ "$ngt_job" = buildx-smoke ] && ctx_del='| with(select(.["build-contexts"] == strenv(WANT_CTX)); del(.["build-contexts"]))'
+            { [ "$ngt_job" = buildx-smoke ] || [ "$ngt_job" = proxy-image ]; } && ctx_del='| with(select(.["build-contexts"] == strenv(WANT_CTX)); del(.["build-contexts"]))'
             rel_with="$(yq -o=json -I=0 ".jobs[\"$rel_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$rel")"
             ngt_with="$(yq -o=json -I=0 ".jobs[\"$ngt_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) $ctx_del | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$ngt")"
             [ "$rel_with" = "$ngt_with" ] \
@@ -680,6 +680,7 @@ else
     got_args="$(yq -r ".jobs[\"buildx-smoke\"] | $bps | .with[\"build-args\"]" "$NIGHTLY")"
     [ "$got_args" = "$want_args" ] \
         || { bad "$NIGHTLY: buildx-smoke's build step must take build-args from the matrix row ('$want_args'), not '$got_args' — a hardcoded value would stage wardynd without RELEASE_BUILD=true"; stage_fail=1; }
+    . "$ROOT/scripts/test-repo-guards-proxy-stamp.sh"
     want_base='BASE_IMAGE=${{ steps.base.outputs.ref }}'
     for ngt_job in buildx-smoke-ui-sandbox buildx-smoke-ui-sandbox-signin; do
         got_base="$(yq -r ".jobs[\"$ngt_job\"] | $bps | .with[\"build-args\"]" "$NIGHTLY")"
@@ -697,7 +698,7 @@ else
     # IMAGES env (kept as `- name:` rows so the greps in verify-release.sh,
     # check-image-pins.sh and gpl-source-offer.sh still read them).
     promote_rows='[.[] | {"name": .name, "dockerfile": .dockerfile, "float": (.["float-latest"] // "")}] | sort_by(.name)'
-    build_rows='[(.jobs.images.strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]) | {"name": .name, "dockerfile": .dockerfile, "float": (.["float-latest"] // "")}] | sort_by(.name)'
+    build_rows='[(.jobs.images.strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]) | {"name": .name, "dockerfile": .dockerfile, "float": (.["float-latest"] // "")}] | sort_by(.name)'
     promote_images="$(yq -r '.jobs.promote.env.IMAGES' "$REL")"
     promote_got="$(printf '%s\n' "$promote_images" | yq -o=json -I=0 "$promote_rows")"
     [ "$(printf '%s\n' "$promote_images" | yq 'length')" -gt 0 ] \
@@ -711,7 +712,7 @@ else
     if [ "$(yq -r '.jobs.images | type' "$REL")" != "!!null" ]; then
         build_got="$(yq -o=json -I=0 "$build_rows" "$REL")"
         [ "$promote_got" = "$build_got" ] \
-            || { bad "$REL: promote's matrix rows differ from images + images-ui-sandbox + images-ui-sandbox-signin (name, dockerfile, float-latest) — promote: $promote_got vs build: $build_got. A release must publish the same set on either path."; stage_fail=1; }
+            || { bad "$REL: promote's matrix rows differ from images + proxy-image + images-ui-sandbox + images-ui-sandbox-signin (name, dockerfile, float-latest) — promote: $promote_got vs build: $build_got. A release must publish the same set on either path."; stage_fail=1; }
     fi
     # Whole-line comments are dropped first, so a marker named only in a comment
     # proves nothing; each pattern is anchored to the command it must be.

@@ -180,6 +180,7 @@ func (c *capsReporter) netPolChanged() {
 // health and audit see a re-check's verdict mid-session. With no session the caps are only marked
 // unsent, and the next session sends them.
 func (c *capsReporter) resendNetPol(ctx context.Context) {
+	proveProxyImage(ctx, c.extra.effectiveProxyImage, c.extra.arch, c.netPolChanged) // a mirror's copy proven by content marks the caps unsent
 	for {
 		select {
 		case <-ctx.Done():

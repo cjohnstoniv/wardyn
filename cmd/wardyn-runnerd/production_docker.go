@@ -114,7 +114,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	}
 	extras := sink.extras(sub, ev)
 	extras.runInputsImage = sub.ProxyImage
-	watchImage, setImage := proxyImageSetter(sub.SetProxyImage)
+	watchImage, setImage := proxyImageSetter(ctx, sub.ProxyImage, sub.SetProxyImage)
 	extras.netPolWatch = watchImage
 	watch := newRelayWatch(relayReprobe(relay), opts.offline.secretsOrNil())
 	watch.onChange = opts.offline.relayChanged

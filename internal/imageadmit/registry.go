@@ -178,6 +178,15 @@ type Descriptor struct {
 	Size         int64             `json:"size"`
 	ArtifactType string            `json:"artifactType,omitempty"`
 	Annotations  map[string]string `json:"annotations,omitempty"`
+	// Platform is what an index says of an image it lists; nil for any other descriptor.
+	Platform *Platform `json:"platform,omitempty"`
+}
+
+// Platform is the operating system and architecture an index entry names.
+type Platform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant,omitempty"`
 }
 
 // Manifest is a parsed image manifest or index. Digest is computed from Raw, never taken from a header.
@@ -186,10 +195,13 @@ type Manifest struct {
 	MediaType    string
 	ArtifactType string
 	Raw          []byte
-	Config       Descriptor
-	Layers       []Descriptor
-	Manifests    []Descriptor
-	Annotations  map[string]string
+	// ContentType is the media type the registry answered with and BodyMediaType the one the body names; MediaType is
+	// the body's, else the answer's.
+	ContentType, BodyMediaType string
+	Config                     Descriptor
+	Layers                     []Descriptor
+	Manifests                  []Descriptor
+	Annotations                map[string]string
 }
 
 // RegistryOptions configures a RegistryClient.
@@ -312,6 +324,12 @@ func (c *RegistryClient) Manifest(ctx context.Context, ref Ref) (*Manifest, erro
 	return parseManifest(body, hdr, ref.Digest)
 }
 
+// ParseManifest is a registry's answer read as a Manifest: body, the Content-Type it came with and the digest asked for
+// ("" for none). Its digest is computed from body.
+func ParseManifest(body []byte, contentType, wantDigest string) (*Manifest, error) {
+	return parseManifest(body, http.Header{"Content-Type": []string{contentType}}, wantDigest)
+}
+
 func parseManifest(body []byte, hdr http.Header, wantDigest string) (*Manifest, error) {
 	got := sum256(body)
 	if wantDigest != "" && got != wantDigest {
@@ -331,13 +349,15 @@ func parseManifest(body []byte, hdr http.Header, wantDigest string) (*Manifest, 
 		Annotations  map[string]string `json:"annotations"`
 	}
 	if err := json.Unmarshal(body, &j); err != nil {
-		return nil, fmt.Errorf("manifest %s is not JSON", got)
+		return nil, fmt.Errorf("%w: manifest %s is not JSON", ErrManifestShape, got)
 	}
 	mt := j.MediaType
-	if ct, _, _ := strings.Cut(hdr.Get("Content-Type"), ";"); mt == "" {
-		mt = strings.TrimSpace(ct)
+	ct, _, _ := strings.Cut(hdr.Get("Content-Type"), ";")
+	ct = strings.TrimSpace(ct)
+	if mt == "" {
+		mt = ct
 	}
-	return &Manifest{Digest: got, MediaType: mt, ArtifactType: j.ArtifactType, Raw: body, Config: j.Config,
+	return &Manifest{Digest: got, MediaType: mt, ContentType: ct, BodyMediaType: j.MediaType, ArtifactType: j.ArtifactType, Raw: body, Config: j.Config,
 		Layers: j.Layers, Manifests: j.Manifests, Annotations: j.Annotations}, nil
 }
 

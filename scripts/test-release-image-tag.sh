@@ -29,7 +29,7 @@ awk '
   grab { grab = 0; want = 0 }
 ' dir="$WORK" "$WF"
 steps="$(find "$WORK" -name 'step*.sh' | wc -l)"
-[ "$steps" -eq 2 ] || fail "want 2 'Compute the release tag' steps in release.yml, found $steps"
+[ "$steps" -eq 3 ] || fail "want 3 'Compute the release tag' steps in release.yml (proxy-image, images and images-ui-sandbox), found $steps"
 
 for s in "$WORK"/step*.sh; do
   while IFS='|' read -r ref want; do

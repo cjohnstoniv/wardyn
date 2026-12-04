@@ -117,7 +117,7 @@ func TestCaps_TraceFollowsEffectiveProxyImage(t *testing.T) {
 	}
 	newRig := func(start, mirror string, pinned bool) rig {
 		image, resends, sets := start, 0, 0
-		watch, apply := proxyImageSetter(func(s string) { image = s; sets++ })
+		watch, apply := proxyImageSetter(context.Background(), func() string { return image }, func(s string) { image = s; sets++ })
 		watch(func() { resends++ })
 		return rig{
 			extras:  runtimeExtras{runInputsImage: func() string { return image }},
