@@ -11,8 +11,6 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/google/uuid"
-
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -176,10 +174,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 	p.PATAPI = patAPIDoor(grantRows)
-	var brokeredPATIDs []uuid.UUID
-	if p.PATBroker {
-		brokeredPATIDs = patGrantIDsOf(grantRows)
-	}
+	brokeredPATIDs := dispatchBrokeredPATIDs(p.PATBroker, grantRows)
 	droppedSSH, _ := applyDispatchModeEnv(sandboxEnv, run, p)
 	s.applyRunInputsEnv(sandboxEnv, run)
 	s.auditBrokeredGrantDrop(ctx, run.ID, "ssh_key", "run.ssh.drop", droppedSSH,
