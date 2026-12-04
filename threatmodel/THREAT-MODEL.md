@@ -2507,8 +2507,8 @@ These risks are **not closed by v1 Wardyn**.
         - A shared vault is fine; shared key names are not.
       - **The RSA wrap is exposed to a future quantum adversary, and the ES256 binding is classical:** a database backup taken now could have its data keys unwrapped by a future adversary who can factor the public modulus.
         - The local key and Transit (AES-256) do not have this exposure.
-        - **An opt-in oct-HSM wrap removes the RSA** (`wardyn/kek/azurekv/v2`): a new wrap holds no RSA, and `kek_wrap_quantum_vulnerable` stays until no RSA row remains and the link is observed hybrid. Not live-qualified by the project; the operator qualifies it.
-        - **The binding keeps its ES256 or HS256 signature**, an integrity check, not the data key's confidentiality. Backups taken before a migration stay RSA-wrapped, and the plaintext data key crosses TLS to the key service, which wardynd observes but does not control.
+        - **An opt-in oct-HSM wrap removes the RSA** (`wardyn/kek/azurekv/v2`): a new wrap holds no RSA, and `kek_wrap_quantum_vulnerable` stays until no RSA or unclassifiable row remains, the inventory read succeeds, and the link is observed hybrid (wardynd sees only its own TLS session, so behind a TLS-terminating proxy that is the hop to the proxy). Not live-qualified by the project; the operator qualifies it.
+        - **The binding keeps its ES256 signature**, checked locally before any unwrap, an integrity check, not the data key's confidentiality. Backups taken before a migration stay RSA-wrapped, and the plaintext data key crosses TLS to the key service, which wardynd observes but does not control.
       - (a) holds unchanged: a restored row opens until its wrapping-key version is disabled in Key Vault.
     - (e) **Crypto-erasure (`WARDYN_PRINCIPAL_KEYS=on`, envelope enc_version 3, 0.8.6)** narrows (b) for the rows it covers, and for no others.
       - A person's credential written with it on has its data key under that person's own `cred` principal key.

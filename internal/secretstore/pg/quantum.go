@@ -11,7 +11,7 @@ import (
 )
 
 // WrapLink is the observed link to one key service: the key-exchange group its
-// TLS connections negotiated at their weakest since boot, "" while none is observed.
+// TLS connections that carried a wrap or unwrap negotiated at their weakest since boot, "" while none is observed.
 type WrapLink struct {
 	KEKID  string
 	Group  string
@@ -25,11 +25,15 @@ type WrapLink struct {
 type WrapPosture struct {
 	Applies bool
 	// RSARows counts the secrets rows and live principal keys, platform and
-	// domain wraps included, wrapped under a key service that cannot show the
-	// wrap is not RSA: v1 Key Vault wraps, and any row under an azurekv key no
-	// configured KEK claims.
+	// domain wraps included, whose wrap a key service shows is RSA: v1 Key
+	// Vault wraps, and v2 wraps whose version the service reports as RSA.
 	RSARows int
-	Links   []WrapLink
+	// UnknownRows counts the rows whose wrap could not be classified: an
+	// unreadable or newer row, a key version the service did not answer for,
+	// and a row under an azurekv key no configured KEK claims. They are
+	// neither RSA nor cleared.
+	UnknownRows int
+	Links       []WrapLink
 }
 
 // quantumKEKs are the configured key services that report a wrap posture, by
@@ -54,8 +58,8 @@ func (s *Store) quantumKEKs() map[string]kek.Quantum {
 }
 
 // WrapPosture reads the posture, for an operator's /setup/status. A row under
-// an azurekv key none of the configured KEKs claims counts as RSA: nothing
-// proves it is not. It is not part of the secretstore.Store seam.
+// an azurekv key none of the configured KEKs claims is unknown: nothing
+// shows what wrap it holds. It is not part of the secretstore.Store seam.
 func (s *Store) WrapPosture(ctx context.Context) (WrapPosture, error) {
 	qs := s.quantumKEKs()
 	p := WrapPosture{Applies: len(qs) > 0}
@@ -81,8 +85,15 @@ func (s *Store) WrapPosture(ctx context.Context) (WrapPosture, error) {
 				rows.Close()
 				return p, fmt.Errorf("pg secretstore: count RSA wraps in %s: %w", t.table, err)
 			}
-			if q, ok := qs[id]; !ok || q.IsRSAWrap(wrapped) {
+			class := kek.WrapUnknown
+			if q, ok := qs[id]; ok {
+				class = q.ClassifyWrap(ctx, wrapped)
+			}
+			switch class {
+			case kek.WrapRSA:
 				p.RSARows++
+			case kek.WrapUnknown:
+				p.UnknownRows++
 			}
 		}
 		rows.Close()

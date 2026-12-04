@@ -9,7 +9,6 @@ import (
 	"crypto/aes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -43,10 +42,10 @@ type fakeKey struct {
 
 type fakeKeyVersion struct {
 	id         string
-	kind       string // rsa3072 | rsa4096 | rsa2048 | p256 | p384 | octwrap | octwrap128 | octsign
+	kind       string // rsa3072 | rsa4096 | rsa2048 | p256 | p384 | octwrap | octwrap128 | octsign | octgeneric
 	rsa        *rsa.PrivateKey
 	ec         *ecdsa.PrivateKey
-	oct        []byte // an oct-HSM key's secret: AES-256 (octwrap), AES-128 (octwrap128) or HMAC (octsign)
+	oct        []byte // an oct-HSM key's secret: AES-256 (octwrap), AES-128 (octwrap128), a signing-slot oct-HSM key the binding refuses (octsign), or a generic oct key with no HSM custody (octgeneric)
 	ops        []string
 	exportable bool
 	enabled    bool
@@ -81,7 +80,7 @@ func newFakeKeyVersion(kind string, ops []string) *fakeKeyVersion {
 	_, _ = rand.Read(b)
 	v := &fakeKeyVersion{id: hex.EncodeToString(b), kind: kind, ops: slices.Clone(ops), enabled: true}
 	switch kind {
-	case "octwrap", "octwrap128", "octsign":
+	case "octwrap", "octwrap128", "octsign", "octgeneric":
 		n := 32
 		if kind == "octwrap128" {
 			n = 16
@@ -240,6 +239,9 @@ func (f *fakeKV) keyBundle(name string, v *fakeKeyVersion) map[string]any {
 	jwk := map[string]any{"kid": f.id("keys", name, v.id), "key_ops": v.ops}
 	if v.oct != nil {
 		jwk["kty"] = "oct-HSM" // GET names no key material and no size
+		if v.kind == "octgeneric" {
+			jwk["kty"] = "oct"
+		}
 	} else if v.rsa != nil {
 		jwk["kty"] = "RSA"
 		jwk["n"] = b64u(v.rsa.N.Bytes())
@@ -307,10 +309,6 @@ func (f *fakeKV) keyOp(w http.ResponseWriter, r *http.Request, name string, v *f
 		if err == nil && f.shortUnwrap {
 			out = out[:len(out)-1]
 		}
-	case op == "sign" && body.Alg == "HS256" && v.oct != nil && len(in) == sha256.Size:
-		mac := hmac.New(sha256.New, v.oct)
-		mac.Write(in)
-		out = mac.Sum(nil)
 	case op == "unwrapkey" && body.Alg == "RSA-OAEP-256" && v.rsa != nil:
 		out, err = v.rsa.Decrypt(nil, in, &rsa.OAEPOptions{Hash: crypto.SHA256})
 		if err == nil && f.shortUnwrap {
