@@ -4,6 +4,7 @@
 package azurekv
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -74,6 +75,12 @@ type fakeKV struct {
 	keys        map[string]*fakeKey
 	keyOps      []string
 	shortUnwrap bool
+	// rbacDeny refuses "<key>/<op>" (op get, wrapkey, unwrapkey, sign) with
+	// 403 ForbiddenByRbac, as a role that lacks that data action is refused.
+	rbacDeny map[string]bool
+	// scope is the token scope the exchange accepts ("" = Key Vault's);
+	// lastScope is the scope the last exchange asked for.
+	scope, lastScope string
 }
 
 type kvSecret struct {
@@ -215,6 +222,7 @@ func (f *fakeKV) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	f.exchanges++
 	f.lastAssertion = r.PostForm.Get("client_assertion")
+	f.lastScope = r.PostForm.Get("scope")
 	if len(f.tokenForce) > 0 {
 		a := f.tokenForce[0]
 		f.tokenForce = f.tokenForce[1:]
@@ -227,7 +235,7 @@ func (f *fakeKV) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.PostForm.Get("grant_type") != "client_credentials" ||
 		r.PostForm.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" ||
-		r.PostForm.Get("scope") != "https://vault.azure.net/.default" || r.PostForm.Get("client_id") != f.client {
+		r.PostForm.Get("scope") != cmp.Or(f.scope, "https://vault.azure.net/.default") || r.PostForm.Get("client_id") != f.client {
 		kvReply(w, 400, map[string]any{"error": "invalid_request", "error_description": "malformed exchange"})
 		return
 	}

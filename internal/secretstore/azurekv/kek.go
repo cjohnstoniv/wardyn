@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -34,8 +35,10 @@ import (
 // The identity settings are the store's (Config).
 type KEKConfig struct {
 	// Key and SigningKey are versionless key identifiers in one vault,
-	// https://<vault>.vault.azure.net/keys/<name>: the RSA key that wraps each
-	// data key and the EC P-256 key that signs each wrap.
+	// https://<vault>.vault.azure.net/keys/<name> (or a Managed HSM,
+	// https://<hsm>.managedhsm.azure.net/keys/<name>): the key that wraps each
+	// data key, RSA (3072 or 4096 bits) or oct-HSM (AES-256), and the key that
+	// signs each wrap, EC P-256 (ES256) or oct-HSM (HS256).
 	Key, SigningKey                                                         string
 	Auth, TenantID, ClientID, FederatedTokenFile, AuthorityHost, CACertFile string
 	Timeout                                                                 time.Duration
@@ -43,6 +46,12 @@ type KEKConfig struct {
 	// came from, for the boot errors; empty = WARDYN_AZURE_KEK_KEY and
 	// WARDYN_AZURE_KEK_SIGNING_KEY. The platform pair sets its own.
 	KeySetting, SigningKeySetting string
+	// ReadOnly is a previous key pair: boot proves it by reading both keys,
+	// not by a probe wrap, and nothing is ever wrapped under it, so its role
+	// needs read and unwrap (and sign, for an HS256 binding) but no wrap.
+	ReadOnly bool
+	// hsm: see Config.hsm.
+	hsm bool
 }
 
 // KEK is the Azure Key Vault KEK (WARDYN_KEK=azurekv). Each data key is
@@ -66,13 +75,28 @@ type KEK struct {
 	wrapName, signName string // lowercase
 	id                 string
 	now                func() time.Time
+	readOnly           bool
 
 	mu sync.Mutex
-	// pubs are the signing-key versions seen enabled and P-256, for the life
+	// pubs are the signing-key versions seen enabled and usable, for the life
 	// of the process; misses are versions Key Vault refused, until retry.
-	pubs   map[string]*ecdsa.PublicKey
+	pubs   map[string]*sigKey
 	misses map[string]miss
+	// badTags are HS256 tags the vault refused for a row, until their time.
+	badTags map[[32]byte]time.Time
 }
+
+// sigKey is one signing-key version: an EC P-256 public key, checked locally
+// (ES256), or an oct-HSM key whose HMAC only the key service can recompute
+// (HS256).
+type sigKey struct {
+	pub  *ecdsa.PublicKey
+	hmac bool
+}
+
+// ErrRoleMissing is a key service refusing a call because the identity's role
+// lacks the data action it needs on that key. It also matches kek.ErrAccess.
+var ErrRoleMissing = errors.New("the identity's role lacks a data action on this key")
 
 type miss struct {
 	until time.Time
@@ -82,10 +106,16 @@ type miss struct {
 var _ kek.Versioned = (*KEK)(nil)
 
 const (
-	// blobLabel is the wrap's format; v2 is reserved for an oct-HSM A256GCM
-	// wrap once Key Vault Premium's symmetric keys are GA.
-	blobLabel = "wardyn/kek/azurekv/v1"
-	sigLabel  = "wardyn/kek/azurekv/sig/v1"
+	// blobLabel is the RSA wrap's format (v1); blobLabelOct is the oct-HSM
+	// wrap's (v2): AES-256 key wrap, A256KW (RFC 3394), of the data key, under
+	// the same signed row binding. Each format has its own signature label, so
+	// a signature made for one never verifies as the other.
+	blobLabel    = "wardyn/kek/azurekv/v1"
+	sigLabel     = "wardyn/kek/azurekv/sig/v1"
+	blobLabelOct = "wardyn/kek/azurekv/v2"
+	sigLabelOct  = "wardyn/kek/azurekv/sig/v2"
+	// octWrapLen is an AES-KW wrap of a 32-byte data key: 8 bytes longer.
+	octWrapLen = kek.DEKSize + 8
 	// missTTL is how long a refused signing-key version is not asked for
 	// again: a database writer can cost the vault one GET per bad version per
 	// missTTL, not one per read.
@@ -130,21 +160,22 @@ func newKEK(cfg KEKConfig) (*KEK, error) {
 	c, err := newClient(Config{
 		VaultURL: wrapURL.Scheme + "://" + wrapURL.Host, Auth: cfg.Auth, TenantID: cfg.TenantID, ClientID: cfg.ClientID,
 		FederatedTokenFile: cfg.FederatedTokenFile, AuthorityHost: cfg.AuthorityHost, CACertFile: cfg.CACertFile, Timeout: cfg.Timeout,
+		hsm: cfg.hsm,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &KEK{
-		c: c, wrapName: wrapName, signName: signName, now: time.Now,
+		c: c, wrapName: wrapName, signName: signName, now: time.Now, readOnly: cfg.ReadOnly,
 		id:   kek.AzureKeyIDPrefix + c.host + "/" + wrapName + "/" + signName,
-		pubs: map[string]*ecdsa.PublicKey{}, misses: map[string]miss{},
+		pubs: map[string]*sigKey{}, misses: map[string]miss{}, badTags: map[[32]byte]time.Time{},
 	}, nil
 }
 
 // parseKeyID checks a versionless key identifier and returns it with the
 // key's lowercase name. The token is scoped to the public cloud's Key Vault
-// (client scope), so a Managed HSM or a sovereign cloud's vault is refused
-// here by name rather than by a bare 401.
+// or Managed HSM audience (by the key's host), so a sovereign cloud's vault is
+// refused here by name rather than by a bare 401.
 func parseKeyID(setting, raw string) (*url.URL, string, error) {
 	u, err := httpsURL(setting, raw)
 	if err != nil {
@@ -152,10 +183,8 @@ func parseKeyID(setting, raw string) (*url.URL, string, error) {
 	}
 	host := strings.ToLower(u.Hostname())
 	switch {
-	case strings.HasSuffix(host, ".managedhsm.azure.net"):
-		return nil, "", fmt.Errorf("%s %q is a Managed HSM key; only a Key Vault key (https://<vault>.vault.azure.net/keys/<name>) is supported", setting, raw)
-	case !strings.HasSuffix(host, ".vault.azure.net") && !loopback.Host(host):
-		return nil, "", fmt.Errorf("%s %q is not in a public-cloud Key Vault (*.vault.azure.net); sovereign clouds are not supported", setting, raw)
+	case !strings.HasSuffix(host, ".vault.azure.net") && !strings.HasSuffix(host, hsmSuffix) && !loopback.Host(host):
+		return nil, "", fmt.Errorf("%s %q is not in a public-cloud Key Vault (*.vault.azure.net) or Managed HSM (*.managedhsm.azure.net); sovereign clouds are not supported", setting, raw)
 	}
 	name, ok := strings.CutPrefix(u.Path, "/keys/")
 	switch {
@@ -185,6 +214,16 @@ func KeyIdentity(setting, raw string) (string, error) {
 func (k *KEK) start(ctx context.Context) error {
 	if _, err := k.c.accessToken(ctx); err != nil {
 		return fmt.Errorf("key vault %s: %w", k.c.host, err)
+	}
+	if k.readOnly {
+		// A previous key's latest version may be disabled or expired once it
+		// is retired, so only its existence and reachability are proven here.
+		for _, name := range []string{k.wrapName, k.signName} {
+			if _, _, err := k.getKey(ctx, name, ""); err != nil {
+				return fmt.Errorf("key vault KEK %s: %w", k.id, err)
+			}
+		}
+		return nil
 	}
 	if err := k.selfTest(ctx); err != nil {
 		return fmt.Errorf("key vault KEK %s: %w", k.id, err)
@@ -226,13 +265,20 @@ func (k *KEK) ID() string { return k.id }
 // store's spelling.
 func (k *KEK) Describe() string {
 	vault, _, _ := strings.Cut(k.c.host, ".")
+	if k.c.hsm {
+		return "Managed HSM " + vault
+	}
 	return "Key Vault " + vault
 }
 
 // Wrap implements kek.KEK. It reads both keys' latest versions first, so a
 // rotation applies at the next write with no restart, and a latest version
 // that does not fit refuses writes by name rather than writing weaker rows.
+// An RSA wrapping key makes a v1 wrap; an oct-HSM one a v2 wrap.
 func (k *KEK) Wrap(ctx context.Context, dek []byte, bind map[string]string) ([]byte, error) {
+	if k.readOnly {
+		return nil, fmt.Errorf("azurekv KEK %s: a previous key is read-only; nothing is wrapped under it", k.id)
+	}
 	if len(dek) != kek.DEKSize {
 		return nil, fmt.Errorf("azurekv KEK: data key is %d bytes, want %d", len(dek), kek.DEKSize)
 	}
@@ -241,37 +287,103 @@ func (k *KEK) Wrap(ctx context.Context, dek []byte, bind map[string]string) ([]b
 		return nil, fmt.Errorf("azurekv KEK: %w", err)
 	}
 	// ponytail: two GETs per wrap; cache them only if writes ever get hot.
-	wv, size, err := k.latestWrapping(ctx)
+	wk, err := k.latestWrapping(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sv, pub, err := k.latestSigning(ctx)
+	sv, sk, err := k.latestSigning(ctx)
 	if err != nil {
 		return nil, err
 	}
-	c, err := k.crypt(ctx, k.wrapName, wv, "wrapkey", "RSA-OAEP-256", dek)
+	format, label := 1, blobLabel
+	var c []byte
+	if wk.oct {
+		format, label = 2, blobLabelOct
+		if c, err = k.crypt(ctx, k.wrapName, wk.version, "wrapkey", "A256KW", dek); err == nil && len(c) != octWrapLen {
+			err = k.serviceErr(fmt.Errorf("wrapkey answered %d bytes, want the %d-byte AES-256 key wrap", len(c), octWrapLen))
+		}
+	} else {
+		if sk.hmac {
+			return nil, fmt.Errorf("azurekv KEK %s: refusing the signing key: %s is an oct key (HS256) beside the RSA wrapping key %s; an RSA wrap is signed with an EC P-256 key (ES256)", k.id, k.signName, k.wrapName)
+		}
+		if c, err = k.crypt(ctx, k.wrapName, wk.version, "wrapkey", "RSA-OAEP-256", dek); err == nil && len(c) != wk.size {
+			err = k.serviceErr(fmt.Errorf("wrapkey answered %d bytes, want the %d-byte modulus", len(c), wk.size))
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(c) != size {
-		return nil, k.serviceErr(fmt.Errorf("wrapkey answered %d bytes, want the %d-byte modulus", len(c), size))
+	msg := sigMsg(format, aad, wk.version, sv, c)
+	var sig []byte
+	if sk.hmac {
+		if sig, err = k.hmacSign(ctx, sv, msg); err != nil {
+			return nil, err
+		}
+	} else {
+		if sig, err = k.crypt(ctx, k.signName, sv, "sign", "ES256", digest(msg)); err != nil {
+			return nil, err
+		}
+		if !verify(sk.pub, msg, sig) {
+			return nil, k.serviceErr(fmt.Errorf("sign answered a signature that does not verify under %s version %s", k.signName, sv))
+		}
 	}
-	msg := sigMsg(aad, wv, sv, c)
-	sig, err := k.crypt(ctx, k.signName, sv, "sign", "ES256", digest(msg))
+	return kek.Encode(label, wk.version, sv, string(c), string(sig)), nil
+}
+
+// hmacSign is the HS256 tag of msg under signing-key version sv. The key
+// service holds the key and the tag is the binding: it is the only way to make
+// or check one, so a check is a service call, made before any unwrap (not
+// before every key-service call, which only the local ES256 check can claim).
+func (k *KEK) hmacSign(ctx context.Context, sv string, msg []byte) ([]byte, error) {
+	tag, err := k.crypt(ctx, k.signName, sv, "sign", "HS256", digest(msg))
 	if err != nil {
 		return nil, err
 	}
-	if !verify(pub, msg, sig) {
-		return nil, k.serviceErr(fmt.Errorf("sign answered a signature that does not verify under %s version %s", k.signName, sv))
+	if len(tag) != sha256.Size {
+		return nil, k.serviceErr(fmt.Errorf("sign answered a %d-byte HS256 tag, want %d", len(tag), sha256.Size))
 	}
-	return kek.Encode(blobLabel, wv, sv, string(c), string(sig)), nil
+	return tag, nil
+}
+
+// hmacBound reports whether b's HS256 tag is the vault's for msg. The check is
+// a sign call, so a tag that failed is remembered for missTTL: a forged row
+// costs the vault one sign, not one per read, while the table has room: at
+// maxMisses live entries a new forged tag is neither remembered nor evicts one.
+func (k *KEK) hmacBound(ctx context.Context, b wrap, msg []byte) (bool, error) {
+	h := sha256.Sum256(append(append([]byte(b.sv), msg...), b.sig...))
+	now := k.now()
+	k.mu.Lock()
+	until, bad := k.badTags[h]
+	k.mu.Unlock()
+	if bad && now.Before(until) {
+		return false, nil
+	}
+	tag, err := k.hmacSign(ctx, b.sv, msg)
+	if err != nil {
+		return false, err
+	}
+	if hmac.Equal(tag, b.sig) {
+		return true, nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.badTags) >= maxMisses {
+		maps.DeleteFunc(k.badTags, func(_ [32]byte, u time.Time) bool { return !now.Before(u) })
+	}
+	if len(k.badTags) < maxMisses {
+		k.badTags[h] = now.Add(missTTL)
+	}
+	return false, nil
 }
 
 // Unwrap implements kek.KEK: parse, verify the signature for this row, and
 // only then unwrapkey. A malformed, moved or forged wrap is a definitive
-// refusal with no Key Vault call (a signing-key version not yet seen costs
-// one GET per missTTL), and kek.ErrCorrupt: the versions a wrap names are
-// globally unique, so it is proof about the row.
+// refusal with no unwrapkey call, and kek.ErrCorrupt: the versions a wrap
+// names are globally unique, so it is proof about the row. With ES256 the
+// check is local (a signing-key version not yet seen costs one GET per
+// missTTL), so it precedes every key-service call but that GET. With HS256 the
+// check is one sign call, remembered when it fails (hmacBound): it precedes
+// every unwrap, not every key-service call.
 func (k *KEK) Unwrap(ctx context.Context, wrapped []byte, bind map[string]string) ([]byte, error) {
 	aad, err := kek.WrapAAD(bind, k.id)
 	if err != nil {
@@ -284,14 +396,27 @@ func (k *KEK) Unwrap(ctx context.Context, wrapped []byte, bind map[string]string
 	case err != nil:
 		return nil, fmt.Errorf("azurekv KEK %s: %w: the row holds %w", k.id, kek.ErrCorrupt, err)
 	}
-	pub, err := k.signingVersion(ctx, b.sv)
+	sk, err := k.signingVersion(ctx, b.sv)
 	if err != nil {
 		return nil, err
 	}
-	if !verify(pub, sigMsg(aad, b.wv, b.sv, b.c), b.sig) {
+	msg := sigMsg(b.format, aad, b.wv, b.sv, b.c)
+	var ok bool
+	if sk.hmac {
+		if ok, err = k.hmacBound(ctx, b, msg); err != nil {
+			return nil, err
+		}
+	} else {
+		ok = verify(sk.pub, msg, b.sig)
+	}
+	if !ok {
 		return nil, fmt.Errorf("azurekv KEK %s: %w: the wrap is not signed for this row: moved, forged or corrupted", k.id, kek.ErrCorrupt)
 	}
-	dek, err := k.crypt(ctx, k.wrapName, b.wv, "unwrapkey", "RSA-OAEP-256", b.c)
+	alg := "RSA-OAEP-256"
+	if b.format == 2 {
+		alg = "A256KW"
+	}
+	dek, err := k.crypt(ctx, k.wrapName, b.wv, "unwrapkey", alg, b.c)
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +425,19 @@ func (k *KEK) Unwrap(ctx context.Context, wrapped []byte, bind map[string]string
 	}
 	return dek, nil
 }
+
+// IsRSAWrap implements kek.Quantum: false only for a wrap this KEK can tell
+// is not RSA (a v2 oct-HSM wrap). A v1 wrap, and a wrap it cannot read, count
+// as RSA, so the quantum-vulnerable row clears only on proof.
+func (k *KEK) IsRSAWrap(wrapped []byte) bool {
+	fs, err := decodeFields(wrapped)
+	return err != nil || len(fs) == 0 || fs[0] != blobLabelOct
+}
+
+// LinkGroup implements kek.Quantum: the weakest key-exchange group negotiated on
+// the TLS connection that carries a plaintext data key to the key service, and
+// whether it is hybrid. "" before any call, and on plain loopback http.
+func (k *KEK) LinkGroup() (string, bool) { return k.c.linkGroup() }
 
 // WrapVersion implements kek.Versioned: "<wrapping version>/<signing version>".
 func (k *KEK) WrapVersion(wrapped []byte) (string, error) {
@@ -313,7 +451,7 @@ func (k *KEK) WrapVersion(wrapped []byte) (string, error) {
 // LatestVersion implements kek.Versioned: both keys' latest versions, as a
 // wrap made now would name them.
 func (k *KEK) LatestVersion(ctx context.Context) (string, error) {
-	wv, _, err := k.latestWrapping(ctx)
+	wk, err := k.latestWrapping(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -321,31 +459,40 @@ func (k *KEK) LatestVersion(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return wv + "/" + sv, nil
+	return wk.version + "/" + sv, nil
 }
 
 type wrap struct {
+	format int // 1: RSA-OAEP-256 (blobLabel); 2: A256KW (blobLabelOct)
 	wv, sv string
 	c, sig []byte
 }
 
-var errUnknownFormat = errors.New("a wrap whose format is not " + blobLabel + ": written by a newer wardynd, or not a Key Vault wrap")
+var errUnknownFormat = errors.New("a wrap whose format is not " + blobLabel + " or " + blobLabelOct + ": written by a newer wardynd, or not a Key Vault wrap")
 
 func parseWrap(w []byte) (wrap, error) {
 	fs, err := decodeFields(w)
-	switch {
-	case err != nil:
+	if err != nil {
 		return wrap{}, fmt.Errorf("no Key Vault wrap: %w", err)
-	case len(fs) == 0 || fs[0] != blobLabel:
+	}
+	if len(fs) == 0 || (fs[0] != blobLabel && fs[0] != blobLabelOct) {
 		return wrap{}, errUnknownFormat
+	}
+	format := 1
+	if fs[0] == blobLabelOct {
+		format = 2
+	}
+	switch {
 	case len(fs) != 5:
 		return wrap{}, fmt.Errorf("a Key Vault wrap of %d fields, want 5", len(fs))
 	case !versionRE.MatchString(fs[1]) || !versionRE.MatchString(fs[2]):
 		return wrap{}, errors.New("a Key Vault wrap naming a malformed key version")
-	case (len(fs[3]) != 384 && len(fs[3]) != 512) || len(fs[4]) != 64:
+	case format == 1 && ((len(fs[3]) != 384 && len(fs[3]) != 512) || len(fs[4]) != 64):
+		return wrap{}, errors.New("a Key Vault wrap with a malformed ciphertext or signature")
+	case format == 2 && (len(fs[3]) != octWrapLen || (len(fs[4]) != 64 && len(fs[4]) != sha256.Size)):
 		return wrap{}, errors.New("a Key Vault wrap with a malformed ciphertext or signature")
 	}
-	return wrap{wv: fs[1], sv: fs[2], c: []byte(fs[3]), sig: []byte(fs[4])}, nil
+	return wrap{format: format, wv: fs[1], sv: fs[2], c: []byte(fs[3]), sig: []byte(fs[4])}, nil
 }
 
 // decodeFields reverses kek.Encode exactly: every byte belongs to a field.
@@ -366,8 +513,12 @@ func decodeFields(b []byte) ([]string, error) {
 	return out, nil
 }
 
-func sigMsg(aad []byte, wv, sv string, c []byte) []byte {
-	return kek.Encode(sigLabel, string(aad), wv, sv, string(c))
+func sigMsg(format int, aad []byte, wv, sv string, c []byte) []byte {
+	label := sigLabel
+	if format == 2 {
+		label = sigLabelOct
+	}
+	return kek.Encode(label, string(aad), wv, sv, string(c))
 }
 
 func digest(msg []byte) []byte {
@@ -461,21 +612,40 @@ func sameOps(ops []string, want ...string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(ops)), slices.Sorted(slices.Values(want)))
 }
 
-// latestWrapping reads the wrapping key's latest version and returns it and
-// its modulus length in bytes.
-func (k *KEK) latestWrapping(ctx context.Context) (string, int, error) {
+// wrapKey is the wrapping key's latest version: an RSA key (size is its
+// modulus length in bytes) or an oct-HSM key.
+type wrapKey struct {
+	version string
+	oct     bool
+	size    int
+}
+
+// latestWrapping reads the wrapping key's latest version and checks it fits.
+func (k *KEK) latestWrapping(ctx context.Context) (wrapKey, error) {
 	kb, v, err := k.getKey(ctx, k.wrapName, "")
 	if err != nil {
-		return "", 0, err
+		return wrapKey{}, err
 	}
-	refuse := func(format string, a ...any) (string, int, error) {
-		return "", 0, fmt.Errorf("azurekv KEK %s: refusing the wrapping key: %s", k.id, fmt.Sprintf(format, a...))
+	refuse := func(format string, a ...any) (wrapKey, error) {
+		return wrapKey{}, fmt.Errorf("azurekv KEK %s: refusing the wrapping key: %s", k.id, fmt.Sprintf(format, a...))
 	}
 	if err := k.usable(k.wrapName, v, kb); err != nil {
 		return refuse("%v", err)
 	}
-	if kb.Key.Kty != "RSA" && kb.Key.Kty != "RSA-HSM" {
-		return refuse("%s version %s has kty %q; want an RSA key of 3072 or 4096 bits", k.wrapName, v, kb.Key.Kty)
+	// Microsoft: for RSA, WRAPKEY/UNWRAPKEY are ENCRYPT/DECRYPT, so decrypt on
+	// this key would open data keys too; an oct key is the same, with encrypt
+	// and decrypt.
+	if !sameOps(kb.Key.KeyOps, "wrapKey", "unwrapKey") {
+		return refuse("%s version %s has key_ops %v; want exactly wrapKey and unwrapKey", k.wrapName, v, kb.Key.KeyOps)
+	}
+	switch kb.Key.Kty {
+	case "oct", "oct-HSM":
+		// GET key names no size for a symmetric key: a key that is not 256
+		// bits refuses A256KW at the first wrap, which boot's probe makes.
+		return wrapKey{version: v, oct: true}, nil
+	case "RSA", "RSA-HSM":
+	default:
+		return refuse("%s version %s has kty %q; want an RSA key of 3072 or 4096 bits, or an oct-HSM key of 256 bits", k.wrapName, v, kb.Key.Kty)
 	}
 	n, err := b64(kb.Key.N)
 	if err != nil {
@@ -485,17 +655,12 @@ func (k *KEK) latestWrapping(ctx context.Context) (string, int, error) {
 	if bits != 3072 && bits != 4096 {
 		return refuse("%s version %s is a %d-bit RSA key; want 3072 or 4096 bits", k.wrapName, v, bits)
 	}
-	// Microsoft: for RSA, WRAPKEY/UNWRAPKEY are ENCRYPT/DECRYPT, so decrypt on
-	// this key would open data keys too.
-	if !sameOps(kb.Key.KeyOps, "wrapKey", "unwrapKey") {
-		return refuse("%s version %s has key_ops %v; want exactly wrapKey and unwrapKey", k.wrapName, v, kb.Key.KeyOps)
-	}
-	return v, bits / 8, nil
+	return wrapKey{version: v, size: bits / 8}, nil
 }
 
-// latestSigning reads the signing key's latest version and returns it and its
-// public key, which it caches.
-func (k *KEK) latestSigning(ctx context.Context) (string, *ecdsa.PublicKey, error) {
+// latestSigning reads the signing key's latest version and returns it and
+// its checking key, which it caches.
+func (k *KEK) latestSigning(ctx context.Context) (string, *sigKey, error) {
 	kb, v, err := k.getKey(ctx, k.signName, "")
 	if err != nil {
 		return "", nil, err
@@ -504,23 +669,36 @@ func (k *KEK) latestSigning(ctx context.Context) (string, *ecdsa.PublicKey, erro
 	if err == nil && !sameOps(kb.Key.KeyOps, "sign", "verify") {
 		err = fmt.Errorf("%s version %s has key_ops %v; want exactly sign and verify", k.signName, v, kb.Key.KeyOps)
 	}
-	var pub *ecdsa.PublicKey
+	var sk *sigKey
 	if err == nil {
-		pub, err = k.p256(v, kb)
+		sk, err = k.sigKeyOf(v, kb)
 	}
 	if err != nil {
 		return "", nil, fmt.Errorf("azurekv KEK %s: refusing the signing key: %w", k.id, err)
 	}
 	k.mu.Lock()
-	k.pubs[v] = pub
+	k.pubs[v] = sk
 	k.mu.Unlock()
-	return v, pub, nil
+	return v, sk, nil
+}
+
+// sigKeyOf is the version's checking key: its public key for an EC P-256
+// key, or an HS256 marker for an oct key. Anything else is refused.
+func (k *KEK) sigKeyOf(v string, kb keyBundle) (*sigKey, error) {
+	if kb.Key.Kty == "oct" || kb.Key.Kty == "oct-HSM" {
+		return &sigKey{hmac: true}, nil
+	}
+	pub, err := k.p256(v, kb)
+	if err != nil {
+		return nil, err
+	}
+	return &sigKey{pub: pub}, nil
 }
 
 // p256 is the version's public key, refused unless an EC P-256 key.
 func (k *KEK) p256(v string, kb keyBundle) (*ecdsa.PublicKey, error) {
 	if kb.Key.Kty != "EC" && kb.Key.Kty != "EC-HSM" {
-		return nil, fmt.Errorf("%s version %s has kty %q; want an EC P-256 key", k.signName, v, kb.Key.Kty)
+		return nil, fmt.Errorf("%s version %s has kty %q; want an EC P-256 key (ES256) or an oct-HSM key (HS256)", k.signName, v, kb.Key.Kty)
 	}
 	if kb.Key.Crv != "P-256" {
 		return nil, fmt.Errorf("%s version %s is on curve %q; want P-256", k.signName, v, kb.Key.Crv)
@@ -541,13 +719,13 @@ func (k *KEK) p256(v string, kb keyBundle) (*ecdsa.PublicKey, error) {
 // or one GET. A version Key Vault refuses, or that is disabled or not P-256,
 // is a definitive refusal remembered for missTTL; an unreachable vault is
 // transient and not remembered.
-func (k *KEK) signingVersion(ctx context.Context, sv string) (*ecdsa.PublicKey, error) {
+func (k *KEK) signingVersion(ctx context.Context, sv string) (*sigKey, error) {
 	now := k.now()
 	k.mu.Lock()
-	pub, m := k.pubs[sv], k.misses[sv]
+	sk, m := k.pubs[sv], k.misses[sv]
 	k.mu.Unlock()
-	if pub != nil {
-		return pub, nil
+	if sk != nil {
+		return sk, nil
 	}
 	if now.Before(m.until) {
 		return nil, m.err
@@ -557,7 +735,7 @@ func (k *KEK) signingVersion(ctx context.Context, sv string) (*ecdsa.PublicKey, 
 		err = fmt.Errorf("%w: %s version %s is disabled", kek.ErrKeyMissing, k.signName, sv)
 	}
 	if err == nil {
-		pub, err = k.p256(sv, kb)
+		sk, err = k.sigKeyOf(sv, kb)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -572,8 +750,8 @@ func (k *KEK) signingVersion(ctx context.Context, sv string) (*ecdsa.PublicKey, 
 		k.misses[sv] = miss{until: now.Add(missTTL), err: err}
 		return nil, err
 	}
-	k.pubs[sv] = pub
-	return pub, nil
+	k.pubs[sv] = sk
+	return sk, nil
 }
 
 // crypt calls name/version/op with alg on in and returns Key Vault's answer,
@@ -606,12 +784,47 @@ func (k *KEK) call(ctx context.Context, method, path string, in, out any) error 
 	switch {
 	case errors.Is(err, secretstore.ErrUnavailable):
 		return fmt.Errorf("azurekv KEK %s: %w", k.id, err)
+	case roleDenied(err):
+		return k.roleErr(method, path, err)
 	case err != nil:
 		return k.serviceErr(err)
 	case status == http.StatusNotFound:
 		return fmt.Errorf("azurekv KEK %s: %w: %w: key vault %s %s: 404 (no such key or version)", k.id, kek.ErrService, kek.ErrKeyMissing, method, path)
 	}
 	return nil
+}
+
+// roleDenied reports whether err is Key Vault or Managed HSM refusing the
+// caller's role (innererror ForbiddenByRbac, ForbiddenByRolePermission). A
+// disabled key, a key_ops refusal and a firewall are other 403s and are not.
+func roleDenied(err error) bool {
+	var ke *kvError
+	return errors.As(err, &ke) && ke.status == http.StatusForbidden && (ke.inner == "ForbiddenByRbac" || ke.inner == "ForbiddenByRolePermission")
+}
+
+// roleErr names the data action a role refusal is about: ErrRoleMissing and
+// kek.ErrAccess, with the key and the action the custom role must grant.
+func (k *KEK) roleErr(method, path string, err error) error {
+	parts := strings.Split(path, "/")
+	name, action := "?", "keys/read"
+	if len(parts) > 1 {
+		name = parts[1]
+	}
+	if method == http.MethodPost {
+		switch parts[len(parts)-1] {
+		case "wrapkey":
+			action = "keys/wrap/action"
+		case "unwrapkey":
+			action = "keys/unwrap/action"
+		case "sign":
+			action = "keys/sign/action"
+		}
+	}
+	// kek.ErrService stays in the chain, as it does for every other answer the
+	// service gives: a reader names a role refusal as the key service's own,
+	// never as a moved, forged or corrupted row.
+	return fmt.Errorf("azurekv KEK %s: %w: %w: %w: the role is missing %s on key %s (the custom role grants keys/read, keys/wrap/action and keys/unwrap/action on the wrapping key, keys/read and keys/sign/action on the signing key, nothing broader): %w",
+		k.id, kek.ErrService, kek.ErrAccess, ErrRoleMissing, action, name, err)
 }
 
 func (k *KEK) serviceErr(err error) error {

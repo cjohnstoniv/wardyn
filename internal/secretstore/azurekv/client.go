@@ -40,9 +40,15 @@ const (
 const (
 	// apiVersion is the Key Vault data-plane API version (design §2.3a.3).
 	apiVersion = "2025-07-01"
-	// scope and resource name Key Vault to Entra (v2 endpoint, and IMDS).
-	scope    = "https://vault.azure.net/.default"
-	resource = "https://vault.azure.net"
+	// scope and resource name Key Vault to Entra (v2 endpoint, and IMDS);
+	// hsmScope and hsmResource name Managed HSM, whose data plane is its own
+	// audience: a Key Vault token is refused there, and the reverse.
+	scope       = "https://vault.azure.net/.default"
+	resource    = "https://vault.azure.net"
+	hsmScope    = "https://managedhsm.azure.net/.default"
+	hsmResource = "https://managedhsm.azure.net"
+	// hsmSuffix is the host suffix of a Managed HSM.
+	hsmSuffix = ".managedhsm.azure.net"
 	// imdsURL is the managed-identity endpoint every Azure VM serves. It is
 	// link-local plain HTTP by design and is never sent through a proxy.
 	imdsURL = "http://169.254.169.254/metadata/identity/oauth2/token"
@@ -73,9 +79,17 @@ type client struct {
 	imds               string
 	imdsHTTP           *http.Client
 
+	// hsm: the token's audience is Managed HSM, not Key Vault.
+	hsm bool
+
 	mu        sync.Mutex
 	token     string
 	refreshAt time.Time
+	// group is the weakest key-exchange group negotiated on any connection to
+	// the vault since boot (the Entra and IMDS connections are not it): a
+	// classical group once seen stays, so a later hybrid handshake cannot hide
+	// it. 0 while none is observed: plain loopback http, or no call made yet.
+	group tls.CurveID
 
 	refreshMu   sync.Mutex // serialises token fetches; guards lastFetched
 	lastFetched time.Time
@@ -88,7 +102,9 @@ type kvError struct {
 	op        string
 	status    int
 	code, msg string
-	cause     error
+	// inner is the answer's innererror code (ForbiddenByRbac, KeyDisabled).
+	inner string
+	cause error
 }
 
 func (e *kvError) Error() string {
@@ -173,7 +189,7 @@ func newClient(cfg Config) (*client, error) {
 	c := &client{
 		base: base, host: strings.ToLower(base.Host), timeout: cfg.Timeout, backoff: 200 * time.Millisecond,
 		auth: cfg.Auth, tenant: cfg.TenantID, clientID: cfg.ClientID, federatedTokenFile: cfg.FederatedTokenFile,
-		imds: imdsURL,
+		imds: imdsURL, hsm: cfg.hsm || strings.HasSuffix(strings.ToLower(base.Hostname()), hsmSuffix),
 	}
 	if c.timeout <= 0 {
 		c.timeout = 5 * time.Second
@@ -212,6 +228,51 @@ func newClient(cfg Config) (*client, error) {
 	tr.TLSClientConfig = tlsCfg
 	c.http = &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return c, nil
+}
+
+func (c *client) scope() string {
+	if c.hsm {
+		return hsmScope
+	}
+	return scope
+}
+
+func (c *client) resource() string {
+	if c.hsm {
+		return hsmResource
+	}
+	return resource
+}
+
+func hybridGroup(g tls.CurveID) bool {
+	switch g {
+	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024:
+		return true
+	}
+	return false
+}
+
+// noteGroup records a negotiated group, keeping the weakest seen: a classical
+// group replaces a hybrid one and is never replaced by a hybrid one.
+func (c *client) noteGroup(g tls.CurveID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if g != 0 && (c.group == 0 || (hybridGroup(c.group) && !hybridGroup(g))) {
+		c.group = g
+	}
+}
+
+// linkGroup is the weakest key-exchange group any connection to the vault has
+// negotiated since boot, and whether it is hybrid (a post-quantum KEM beside a
+// classical exchange). "" when no TLS connection to the vault has been observed.
+func (c *client) linkGroup() (string, bool) {
+	c.mu.Lock()
+	g := c.group
+	c.mu.Unlock()
+	if g == 0 {
+		return "", false
+	}
+	return g.String(), hybridGroup(g)
 }
 
 // tlsConfig adds caFile (WARDYN_TRUSTED_CA_FILE) to the system roots.
@@ -327,7 +388,7 @@ func (c *client) fromFederatedToken(ctx context.Context) (string, time.Duration,
 	}
 	form := url.Values{
 		"client_id":             {c.clientID},
-		"scope":                 {scope},
+		"scope":                 {c.scope()},
 		"grant_type":            {"client_credentials"},
 		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 		"client_assertion":      {assertion},
@@ -349,7 +410,7 @@ func (c *client) fromFederatedToken(ctx context.Context) (string, time.Duration,
 // fromIMDS asks the VM's managed identity for a Key Vault token. ClientID,
 // when set, selects a user-assigned identity.
 func (c *client) fromIMDS(ctx context.Context) (string, time.Duration, error) {
-	q := url.Values{"api-version": {"2018-02-01"}, "resource": {resource}}
+	q := url.Values{"api-version": {"2018-02-01"}, "resource": {c.resource()}}
 	if c.clientID != "" {
 		q.Set("client_id", c.clientID)
 	}
@@ -419,6 +480,9 @@ func (c *client) sendOnce(ctx context.Context, hc *http.Client, build func(conte
 		return 0, nil, http.Header{}, err
 	}
 	defer resp.Body.Close()
+	if resp.TLS != nil && hc == c.http {
+		c.noteGroup(resp.TLS.CurveID)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return 0, nil, resp.Header, err
@@ -465,12 +529,15 @@ func (c *client) callRetried(ctx context.Context, method, path string, in, out a
 	case status/100 != 2:
 		var e struct {
 			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
+				Code       string `json:"code"`
+				Message    string `json:"message"`
+				InnerError struct {
+					Code string `json:"code"`
+				} `json:"innererror"`
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return status, retried, &kvError{op: op, status: status, code: e.Error.Code, msg: firstLine(e.Error.Message)}
+		return status, retried, &kvError{op: op, status: status, code: e.Error.Code, msg: firstLine(e.Error.Message), inner: e.Error.InnerError.Code}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {

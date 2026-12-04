@@ -88,6 +88,9 @@ type Store struct {
 	// -rewrap-adopt-boot-keys`, which moves it here.
 	platformService kek.KEK
 	platformWrites  bool
+	// previous are the read-only key services of Deps.PreviousKEKs: rows under
+	// one read by exact kek_id and `wardynd -rewrap` moves them onto writer.
+	previous []kek.KEK
 	// ext is the configured external store, or nil. Pointer rows are read
 	// through it in every mode; writeExt says whether Put writes there
 	// (store mode) or seals locally.
@@ -130,6 +133,7 @@ func New(pool *pgxpool.Pool, identity age.Identity) (*Store, error) {
 func (s *Store) withKEK(d secretstore.Deps) {
 	s.principalKeys = d.PrincipalKeys
 	s.domains = d.KeyDomains
+	s.previous = d.PreviousKEKs
 	if d.KEK != nil {
 		s.service, s.serviceWrites = d.KEK, d.KEKWrites
 	}
@@ -211,6 +215,9 @@ func (s *Store) reader(e envelope) (kek.KEK, error) {
 	if s.service != nil && e.kekID == s.service.ID() {
 		return s.service, nil
 	}
+	if p := s.previousKEK(e.kekID); p != nil {
+		return p, nil
+	}
 	if !isLocal(e.kekID) {
 		return nil, fmt.Errorf("is sealed under key %q, which this wardynd is not configured to reach (WARDYN_KEK and its settings name the key service)", e.kekID)
 	}
@@ -228,6 +235,16 @@ func (s *Store) reader(e envelope) (kek.KEK, error) {
 		return nil, &refusal{ErrAdoptNotRequested, fmt.Sprintf("is a boot key sealed under key %q, but this wardynd opens boot keys only under %q. %s", e.kekID, w.ID(), adoptHint)}
 	}
 	return nil, fmt.Errorf("is sealed under key %q, but this wardynd opens it only under %q (a row sealed under another of this wardynd's own keys moves with `wardynd -rewrap`)", e.kekID, w.ID())
+}
+
+// previousKEK is the read-only key service whose id is kekID, or nil.
+func (s *Store) previousKEK(kekID string) kek.KEK {
+	for _, p := range s.previous {
+		if p.ID() == kekID {
+			return p
+		}
+	}
+	return nil
 }
 
 // adoptHint is the one instruction a boot key under the wrong key gets: adopting

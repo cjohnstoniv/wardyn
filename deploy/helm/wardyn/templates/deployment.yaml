@@ -563,6 +563,19 @@ spec:
               value: {{ $azkek.signingKey | quote }}
             {{- end }}
             {{- end }}
+            {{- if $azkek.keyPrevious }}
+            # The pair kek.azurekv.key replaced, read-only, so its rows stay readable
+            # until `wardynd -rewrap` moves them (docs/operations/secrets-and-keys.md
+            # "Key service: Azure Key Vault without RSA"). Off by default.
+            {{- if not (hasKey $eff "WARDYN_AZURE_KEK_KEY_PREVIOUS") }}
+            - name: WARDYN_AZURE_KEK_KEY_PREVIOUS
+              value: {{ $azkek.keyPrevious | quote }}
+            {{- end }}
+            {{- if not (hasKey $eff "WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS") }}
+            - name: WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS
+              value: {{ $azkek.signingKeyPrevious | quote }}
+            {{- end }}
+            {{- end }}
             {{- if $azkek.keyPlatform }}
             # A second Key Vault key pair, reached as secretStore.azure.clientIdPlatform,
             # wraps and signs wardynd's own signing, session and SSH host keys
@@ -630,6 +643,12 @@ spec:
             {{- if not (hasKey $eff "WARDYN_AZURE_CLIENT_ID") }}
             - name: WARDYN_AZURE_CLIENT_ID
               value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if and $azkek.keyPrevious .azure.clientIdPrevious }}
+            {{- if not (hasKey $eff "WARDYN_AZURE_CLIENT_ID_PREVIOUS") }}
+            - name: WARDYN_AZURE_CLIENT_ID_PREVIOUS
+              value: {{ .azure.clientIdPrevious | quote }}
             {{- end }}
             {{- end }}
             {{- if $azkek.keyPlatform }}
