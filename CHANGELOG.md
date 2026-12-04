@@ -15,8 +15,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - **Pod hardening on Kubernetes, all opt-in.** Defaults are unchanged.
   - `k8s.userNamespaces.enabled` (`WARDYN_K8S_USER_NAMESPACES`): CC1 agent and proxy pods run with `hostUsers: false`, after a boot probe pod shows the node runtime, its filesystem and the volume types a run uses support it. A failed probe refuses to boot; a run whose drive's storage class fails its own probe is refused. Not offered with the SPIRE mount. See [Pod hardening](docs/operations/k8s-pod-hardening.md).
-  - User namespaces: each RuntimeClass, architecture limit and drive storage class is its own probe, and a pod is held to the nodes its probe passed on. A moved run gets the same decision as a new one.
-  - `k8s.readOnlyRoot.enabled` (`WARDYN_K8S_READONLY_ROOT`): a read-only root filesystem on a verified agent image, matched by its exact tag or digest. Today that is the conformance agent only.
+  - User namespaces: each architecture limit and drive storage class (and the RuntimeClass, where a run has one) is its own probe, and a pod is held, by node name, to the node its probe passed on. That is one node until more are probed (planned for 0.11.1); `k8s.readNodes` lets a gone node be re-probed. A moved run gets the same decision as a new one.
+  - `k8s.readOnlyRoot.enabled` (`WARDYN_K8S_READONLY_ROOT`): a read-only root filesystem on an agent image verified for it, matched by its digest. No shipped image is verified in this release, so the setting changes no pod yet; the standard agent images remain follow-up work.
   - `k8s.readNamespaceLabels` (`WARDYN_K8S_READ_NAMESPACE_LABELS`): the setup status's `k8s_pod_security` row names the runs namespace's Pod Security level and warns on none or `privileged`.
   - The setup status also shows `k8s_user_namespaces` and `docker_userns_remap`, the Docker daemon's userns-remap state, which Wardyn only reads.
 

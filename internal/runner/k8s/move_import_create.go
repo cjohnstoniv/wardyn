@@ -186,11 +186,8 @@ func (k *keepDriver) importInto(ctx context.Context, spec runner.SandboxSpec, se
 	}
 	// The helper takes the run's RuntimeClass and placement as importedAgentPod sets them, so the claims it binds
 	// first are on nodes the run can use.
-	run := &corev1.Pod{}
-	if plan.runtimeClassName != "" {
-		run.Spec.RuntimeClassName = &plan.runtimeClassName
-	}
-	if err := k.placeAgentPod(run, spec); err != nil {
+	run, err := k.helperRunPod(spec, plan)
+	if err != nil {
 		return fail(runner.ErrMoveCreate, err)
 	}
 	m, err := k.importFiles(ctx, moveHelper{ns: ns, runID: runID, claims: claims, run: run}, set, maxBytes, rd)
@@ -349,6 +346,22 @@ func (k *keepDriver) createImportedSandbox(ctx context.Context, spec runner.Sand
 		return fmt.Errorf("k8s: the moved run's Sandbox was not recorded, so it could not be revived: %w", err)
 	}
 	return nil
+}
+
+// helperRunPod is the run's placement the move helper inherits (inheritRunPlacement): the RuntimeClass, the
+// deployment's placement and, with user namespaces, the qualified nodes the agent pod is held to. The helper is the
+// first consumer of the carry claims, so on node-local or zonal first-consumer storage it must bind them where the
+// pinned agent pod will run.
+func (k *keepDriver) helperRunPod(spec runner.SandboxSpec, plan importPlan) (*corev1.Pod, error) {
+	run := &corev1.Pod{}
+	if plan.runtimeClassName != "" {
+		run.Spec.RuntimeClassName = &plan.runtimeClassName
+	}
+	if err := k.placeAgentPod(run, spec); err != nil {
+		return nil, err
+	}
+	requireNodes(run, plan.userNS.nodes)
+	return run, nil
 }
 
 // importedAgentPod is CreateSandbox's agent pod for a moved run, owned by the run's Service and pinned to its address.

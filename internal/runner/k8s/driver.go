@@ -153,6 +153,10 @@ type Config struct {
 	// readOnlyRootImages gets readOnlyRootFilesystem and that image's writable mounts. Any other image is unchanged
 	// (readonly_root.go).
 	ReadOnlyRoot bool
+	// ReadOnlyRootTestImages is a test seam, never read from the environment or the chart: exact image references (a
+	// kind-loaded tag has no digest) that the conformance suite has run read-only, each with its writable paths. The
+	// shipped list (readOnlyRootImages) is empty and takes only digests.
+	ReadOnlyRootTestImages map[string][]string
 	// ReadNamespaceLabels is WARDYN_K8S_READ_NAMESPACE_LABELS (off by default): read each runs namespace's Pod Security
 	// labels (a `get` on the namespace, which the chart grants only under k8s.readNamespaceLabels) so the setup status
 	// can name the level (pod_security.go). Off or denied, the status says it did not look.

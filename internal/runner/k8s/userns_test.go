@@ -16,8 +16,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -29,6 +31,13 @@ import (
 // cluster kept it (dropped, when keep is false) and the probe container ended with exit and message.
 func installUserNSProbeReactor(t *testing.T, cs *fake.Clientset, exit int32, keep bool, msg string) {
 	t.Helper()
+	installUserNSProbeReactorOn(t, cs, exit, keep, msg, "node-a")
+}
+
+// installUserNSProbeReactorOn answers every probe pod's read as a finished probe that ran on node ("" is a pod that
+// reports no node).
+func installUserNSProbeReactorOn(t *testing.T, cs *fake.Clientset, exit int32, keep bool, msg, node string) {
+	t.Helper()
 	cs.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		ga, ok := action.(clienttesting.GetAction)
 		if !ok || !strings.HasPrefix(ga.GetName(), "wardyn-userns-probe-") {
@@ -39,7 +48,7 @@ func installUserNSProbeReactor(t *testing.T, cs *fake.Clientset, exit int32, kee
 			return true, nil, err
 		}
 		pod := obj.(*corev1.Pod).DeepCopy()
-		pod.Spec.NodeName = "node-a"
+		pod.Spec.NodeName = node
 		if !keep {
 			pod.Spec.HostUsers = nil
 		}
@@ -226,7 +235,7 @@ func TestCreateSandbox_UserNamespaces(t *testing.T) {
 			}
 			// A hostUsers: false pod is held to the node its probe qualified; a default pod is not held.
 			for _, p := range []*corev1.Pod{agent, proxy} {
-				if held := slices.Contains(requiredHostnames(p), "node-a"); held != tc.on {
+				if held := slices.Contains(requiredNodeNames(p), "node-a"); held != tc.on {
 					t.Errorf("pod %s held to node-a = %v, want %v (affinity %+v)", p.Name, held, tc.on, p.Spec.Affinity)
 				}
 			}
@@ -366,26 +375,35 @@ func TestUserNSProbeMirrorsTheDrivePod(t *testing.T) {
 // K-3: a failed storage-class verdict is retried after userNSRetryAfter; a passed one and a boot verdict stand.
 func TestUserNSVerdictExpiry(t *testing.T) {
 	var u userNSVerdicts
-	claim := userNSKey{ns: testNamespace, class: "c", claim: true, managed: true}
-	base := userNSKey{ns: testNamespace}
 	old := time.Now().Add(-2 * userNSRetryAfter)
-	u.v = map[userNSKey]userNSVerdict{claim: {why: "no", at: old}, base: {why: "no", at: old}}
-	if _, ok := u.get(claim); ok {
-		t.Error("an old failed class verdict still stands")
+	failed := userNSVerdict{why: "no", at: old}
+	keys := map[string]userNSKey{
+		"drive class":   {ns: testNamespace, class: "c", claim: true, managed: true},
+		"RuntimeClass":  {ns: testNamespace, rc: "gvisor"},
+		"arch limit":    {ns: testNamespace, arches: "arm64"},
+		"boot":          {ns: testNamespace},
+		"fresh failure": {ns: testNamespace, rc: "fresh"},
 	}
-	if _, ok := u.get(base); !ok {
-		t.Error("the boot verdict expired")
+	u.v = map[userNSKey]userNSVerdict{}
+	for name, k := range keys {
+		v := failed
+		if name == "fresh failure" {
+			v.at = time.Now()
+		}
+		u.v[k] = v
 	}
-	u.set(claim, userNSVerdict{why: "no"})
-	if _, ok := u.get(claim); !ok {
-		t.Error("a fresh failed verdict is not held")
+	for name, k := range keys {
+		_, held := u.get(k)
+		if want := name == "fresh failure"; held != want {
+			t.Errorf("%s: an old failed verdict held=%v, want %v", name, held, want)
+		}
 	}
-	u.set(base, userNSVerdict{why: "cancelled", transient: true})
-	if v, _ := u.get(base); v.why == "cancelled" {
+	u.set(keys["boot"], userNSVerdict{why: "cancelled", transient: true})
+	if _, ok := u.get(keys["boot"]); ok {
 		t.Error("a transient verdict was kept")
 	}
-	u.v[claim] = userNSVerdict{ok: true, at: old}
-	if v, ok := u.get(claim); !ok || !v.ok {
+	u.v[keys["drive class"]] = userNSVerdict{ok: true, at: old}
+	if v, ok := u.get(keys["drive class"]); !ok || !v.ok {
 		t.Error("a passed verdict expired")
 	}
 }
@@ -435,23 +453,27 @@ func TestClassVerdictSingleFlightAndCancel(t *testing.T) {
 	}
 }
 
-// requiredHostnames is the kubernetes.io/hostname values every required node-affinity term of p allows together.
-func requiredHostnames(p *corev1.Pod) []string {
+// requiredNodeNames is the node names the required node-affinity terms of p allow between them, read from matchFields
+// metadata.name. A term that does not name them lets the pod escape, so any such term gives nil.
+func requiredNodeNames(p *corev1.Pod) []string {
 	if p.Spec.Affinity == nil || p.Spec.Affinity.NodeAffinity == nil || p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
 		return nil
 	}
 	var out []string
-	for i, term := range p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+	for _, term := range p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
 		var in []string
-		for _, e := range term.MatchExpressions {
-			if e.Key == corev1.LabelHostname {
+		for _, e := range term.MatchFields {
+			if e.Key == "metadata.name" && e.Operator == corev1.NodeSelectorOpIn {
 				in = e.Values
 			}
 		}
-		if i == 0 {
-			out = in
-		} else {
-			out = intersect(out, in)
+		if len(in) == 0 {
+			return nil
+		}
+		for _, n := range in {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
 		}
 	}
 	return out
@@ -496,8 +518,26 @@ func TestUserNSQualificationIdentityAndPlacement(t *testing.T) {
 		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"b"}}}},
 	}}}}}}
 	requireNodes(pod, []string{"node-a"})
-	if got := requiredHostnames(pod); !slices.Equal(got, []string{"node-a"}) {
+	if got := requiredNodeNames(pod); !slices.Equal(got, []string{"node-a"}) {
 		t.Errorf("every term must carry the node requirement, got %v", got)
+	}
+
+	// The kubernetes.io/hostname label may differ from the node's name, so the pin is on the name (matchFields
+	// metadata.name) and never on the label: a node named node-a labelled host-a is held, a node labelled node-a is not.
+	labelled := &corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"host-a"}}}},
+		{}, // an empty term matches no node, and must stay empty
+	}}}}}}
+	requireNodes(labelled, []string{"node-a"})
+	terms := labelled.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms[0].MatchFields) != 1 || terms[0].MatchFields[0].Key != "metadata.name" || !slices.Equal(terms[0].MatchFields[0].Values, []string{"node-a"}) {
+		t.Errorf("the term is not pinned on metadata.name: %+v", terms[0])
+	}
+	if len(terms[0].MatchExpressions) != 1 || !slices.Equal(terms[0].MatchExpressions[0].Values, []string{"host-a"}) {
+		t.Errorf("the placement's own hostname requirement was changed: %+v", terms[0].MatchExpressions)
+	}
+	if len(terms[1].MatchFields) != 0 || len(terms[1].MatchExpressions) != 0 {
+		t.Errorf("an empty term was widened: %+v", terms[1])
 	}
 }
 
@@ -510,9 +550,9 @@ func TestImportedAgentPodHardening(t *testing.T) {
 		on   bool
 	}{{"hardened", userNSPlan{on: true, nodes: []string{"node-a"}}, true}, {"default", userNSPlan{}, false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, _ := newTestDriver(t, Config{ReadOnlyRoot: tc.on})
+			d, _ := newTestDriver(t, Config{ReadOnlyRoot: tc.on, ReadOnlyRootTestImages: map[string][]string{verifiedTag: {"/tmp", "/var/tmp", "/home/agent"}}})
 			spec := testSandboxSpec()
-			spec.Image = "wardyn/conformance-agent:kind-test"
+			spec.Image = verifiedTag
 			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "wardyn-run", UID: "svc-uid"}, Spec: corev1.ServiceSpec{ClusterIP: "10.96.0.9"}}
 			pod, err := (&keepDriver{Driver: d}).importedAgentPod(spec, importPlan{ns: testNamespace, userNS: tc.plan}, svc)
 			if err != nil {
@@ -521,7 +561,7 @@ func TestImportedAgentPodHardening(t *testing.T) {
 			if got, want := hostUsers(pod) == "false", tc.on; got != want {
 				t.Errorf("hostUsers false = %v, want %v", got, want)
 			}
-			if got := slices.Contains(requiredHostnames(pod), "node-a"); got != tc.on {
+			if got := slices.Contains(requiredNodeNames(pod), "node-a"); got != tc.on {
 				t.Errorf("held to the qualified node = %v, want %v", got, tc.on)
 			}
 			sc := pod.Spec.Containers[0].SecurityContext
@@ -536,5 +576,187 @@ func TestImportedAgentPodHardening(t *testing.T) {
 				t.Errorf("writable /home/agent mount present = %v, want %v (mounts %v)", !tc.on, tc.on, paths)
 			}
 		})
+	}
+}
+
+func probeCreatedPods(cs *fake.Clientset) (out []*corev1.Pod) {
+	for _, a := range cs.Actions() {
+		if c, ok := a.(clienttesting.CreateAction); ok && a.GetResource().Resource == "pods" {
+			if p, ok := c.GetObject().(*corev1.Pod); ok && strings.HasPrefix(p.Name, "wardyn-userns-probe-") {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// K-3 predicate values for the node pin. A pass whose probe reports no node qualifies nothing; a drive's class probe
+// is created held to the base probe's node; two drives, or a class, that qualified different nodes leave the run no
+// common node and refuse it; a proxy with no qualified boot node is refused; an ok verdict with no node is refused.
+func TestUserNSNodePinPredicates(t *testing.T) {
+	drive := func() runner.SandboxSpec {
+		spec := testSandboxSpec()
+		spec.Drives = []types.DriveMount{*testDriveMount()}
+		return spec
+	}
+	t.Run("a pass with no node is a failed verdict", func(t *testing.T) {
+		d, cs := userNSRunDriver(t, true)
+		installUserNSProbeReactorOn(t, cs, 0, true, "", "")
+		v := d.verdictFor(context.Background(), userNSKey{ns: testNamespace, arches: "arm64"}, nil)
+		if v.ok || len(v.nodes) != 0 || !strings.Contains(v.why, "no node") {
+			t.Errorf("verdict %+v", v)
+		}
+	})
+	t.Run("the drive probe is held to the base probe's node", func(t *testing.T) {
+		d, cs := userNSRunDriver(t, true)
+		installUserNSProbeReactor(t, cs, 0, true, "")
+		plan, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", drive())
+		if err != nil || !plan.on || !slices.Equal(plan.nodes, []string{"node-a"}) {
+			t.Fatalf("plan=%+v err=%v", plan, err)
+		}
+		probes := probeCreatedPods(cs)
+		if len(probes) != 1 || !slices.Equal(requiredNodeNames(probes[0]), []string{"node-a"}) {
+			t.Fatalf("the class probe was not held to node-a: %d probes, %+v", len(probes), probes)
+		}
+	})
+	t.Run("no node common to the run's probes refuses it", func(t *testing.T) {
+		d, cs := userNSRunDriver(t, true)
+		installUserNSProbeReactorOn(t, cs, 0, true, "", "node-b") // the class probe lands elsewhere than the base node-a
+		_, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", drive())
+		if !errors.Is(err, ErrUserNamespacesUnqualified) || !strings.Contains(err.Error(), "no node qualified") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a verdict with no node is refused", func(t *testing.T) {
+		d, _ := userNSRunDriver(t, true)
+		d.userNS.set(userNSKey{ns: testNamespace}, userNSVerdict{ok: true})
+		if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", testSandboxSpec()); !errors.Is(err, ErrUserNamespacesUnqualified) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a proxy with no qualified boot node is refused", func(t *testing.T) {
+		d, _ := userNSRunDriver(t, true)
+		for name, v := range map[string]*userNSVerdict{"absent": nil, "failed": {why: "no"}, "ok without a node": {ok: true}} {
+			d.userNS = userNSVerdicts{}
+			if v != nil {
+				d.userNS.set(userNSKey{ns: testNamespace}, *v)
+			}
+			if _, err := d.proxyNodes(testNamespace); !errors.Is(err, ErrUserNamespacesUnqualified) {
+				t.Errorf("%s: err = %v", name, err)
+			}
+		}
+		d.userNS.set(userNSKey{ns: testNamespace}, userNSVerdict{ok: true, nodes: []string{"node-a"}})
+		if got, err := d.proxyNodes(testNamespace); err != nil || !slices.Equal(got, []string{"node-a"}) {
+			t.Errorf("qualified: %v, %v", got, err)
+		}
+	})
+}
+
+// K-3: with node read access a pass whose node is gone or cordoned is dropped and probed again, and a drive-class
+// verdict taken against the old base node is probed again against the new one; without it a pass stands.
+func TestUserNSVerdictFollowsLiveNodes(t *testing.T) {
+	node := func(name string, ready bool) *corev1.Node {
+		st := corev1.ConditionFalse
+		if ready {
+			st = corev1.ConditionTrue
+		}
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: st}}}}
+	}
+	for _, tc := range []struct {
+		name       string
+		readNodes  bool
+		wantNodes  []string
+		wantProbes int
+	}{{"node read: drained node is re-probed", true, []string{"node-b"}, 1}, {"no node read: the pass stands", false, []string{"node-a"}, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := userNSRunDriver(t, true)
+			d.cfg.ReadNodes = tc.readNodes
+			installUserNSProbeReactorOn(t, cs, 0, true, "", "node-b")
+			for _, n := range []*corev1.Node{node("node-a", false), node("node-b", true)} {
+				if _, err := cs.CoreV1().Nodes().Create(context.Background(), n, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v := d.liveVerdict(context.Background(), userNSKey{ns: testNamespace}, nil)
+			if !v.ok || !slices.Equal(v.nodes, tc.wantNodes) || probePodCreates(cs) != tc.wantProbes {
+				t.Errorf("verdict %+v probes=%d, want nodes %v probes %d", v, probePodCreates(cs), tc.wantNodes, tc.wantProbes)
+			}
+		})
+	}
+	d, cs := userNSRunDriver(t, true)
+	installUserNSProbeReactorOn(t, cs, 0, true, "", "node-b")
+	class := userNSKey{ns: testNamespace, class: "c", claim: true, managed: true}
+	d.userNS.set(class, userNSVerdict{ok: true, nodes: []string{"node-a"}, pin: []string{"node-a"}})
+	if v := d.verdictFor(context.Background(), class, []string{"node-a"}); !v.ok || probePodCreates(cs) != 0 {
+		t.Fatalf("the same base node must keep the class verdict: %+v probes=%d", v, probePodCreates(cs))
+	}
+	if v := d.verdictFor(context.Background(), class, []string{"node-b"}); !v.ok || !slices.Equal(v.nodes, []string{"node-b"}) || probePodCreates(cs) != 1 {
+		t.Fatalf("a new base node must re-probe the class: %+v probes=%d", v, probePodCreates(cs))
+	}
+}
+
+// K-3: only an admission refusal of the probe pod is a verdict on the cluster. A timeout, a throttle or a dropped
+// connection is not kept, so the class is not refused for the retry window.
+func TestUserNSProbeCreateErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		kept bool
+	}{
+		{"forbidden by admission", apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "p", errors.New("PodSecurity: baseline")), true},
+		{"invalid", apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, "p", nil), true},
+		{"throttled", apierrors.NewTooManyRequests("slow down", 1), false},
+		{"dropped connection", errors.New("connection reset by peer"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := userNSRunDriver(t, true)
+			cs.PrependReactor("create", "pods", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, tc.err })
+			key := userNSKey{ns: testNamespace, class: "c", claim: true, managed: true}
+			v := d.verdictFor(context.Background(), key, nil)
+			_, held := d.userNS.get(key)
+			if v.ok || held != tc.kept {
+				t.Errorf("verdict %+v held=%v, want kept=%v", v, held, tc.kept)
+			}
+		})
+	}
+}
+
+// K-3: the move helper inherits the run's placement, node pin included, so the claims it binds first are where the
+// pinned agent pod runs.
+func TestHelperRunPodIsPinned(t *testing.T) {
+	d, _ := newTestDriver(t, Config{})
+	k := &keepDriver{Driver: d}
+	for _, tc := range []struct {
+		name  string
+		nodes []string
+		want  []string
+	}{{"pinned", []string{"node-a"}, []string{"node-a"}}, {"default", nil, nil}} {
+		run, err := k.helperRunPod(testSandboxSpec(), importPlan{ns: testNamespace, userNS: userNSPlan{on: tc.nodes != nil, nodes: tc.nodes}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		helper := &corev1.Pod{}
+		inheritRunPlacement(helper, run)
+		if got := requiredNodeNames(helper); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: the helper's nodes = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// K-3: more than one node is one single-valued term per node, which the API accepts, each ANDed into every term of the
+// placement.
+func TestRequireNodesOneTermPerNode(t *testing.T) {
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}}},
+	}}}}}}
+	requireNodes(pod, []string{"node-a", "node-b"})
+	terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms) != 2 {
+		t.Fatalf("terms = %d, want one per node", len(terms))
+	}
+	for i, want := range []string{"node-a", "node-b"} {
+		if len(terms[i].MatchFields) != 1 || len(terms[i].MatchFields[0].Values) != 1 || terms[i].MatchFields[0].Values[0] != want || len(terms[i].MatchExpressions) != 1 {
+			t.Errorf("term %d = %+v", i, terms[i])
+		}
 	}
 }

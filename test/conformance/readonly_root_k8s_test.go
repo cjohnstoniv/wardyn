@@ -29,8 +29,9 @@ echo x > /var/tmp/.ro-probe || exit 93
 if echo x > /usr/.ro-probe 2>/dev/null; then exit 94; fi
 exit 0`
 
-// TestConformanceK8sReadOnlyRoot is the verification a verified image's row in docs/operations/k8s-pod-hardening.md
-// rests on. The conformance agent image runs read-only with exactly the listed writable mounts, in the exec
+// TestConformanceK8sReadOnlyRoot verifies the read-only root mechanism: the writable mounts, the exec container and the
+// flag, on a real node. It is the check an image must pass before a digest row is added to the shipped list, which is
+// empty in this release. The conformance agent image runs read-only with exactly the listed writable mounts, in the exec
 // container the agent uses, on a PSS-restricted namespace.
 func TestConformanceK8sReadOnlyRoot(t *testing.T) {
 	image := os.Getenv("WARDYN_TEST_K8S_AGENT_IMAGE")
@@ -38,7 +39,9 @@ func TestConformanceK8sReadOnlyRoot(t *testing.T) {
 		t.Skip("WARDYN_TEST_K8S=1 and WARDYN_TEST_K8S_AGENT_IMAGE not both set")
 	}
 	cs, ns := conformanceClientset(t)
-	sub, err := k8s.New(k8sSuiteConfig(k8s.Config{Namespaces: []string{ns}, ProxyImage: os.Getenv("WARDYN_PROXY_IMAGE"), ReadOnlyRoot: true}))
+	sub, err := k8s.New(k8sSuiteConfig(k8s.Config{Namespaces: []string{ns}, ProxyImage: os.Getenv("WARDYN_PROXY_IMAGE"), ReadOnlyRoot: true,
+		// The kind-loaded tag has no digest, so it qualifies only through the driver's test seam: the shipped list is empty.
+		ReadOnlyRootTestImages: map[string][]string{image: {"/tmp", "/var/tmp", "/home/agent"}}}))
 	if err != nil {
 		t.Fatalf("k8s.New: %v", err)
 	}

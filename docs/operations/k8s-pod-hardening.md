@@ -5,7 +5,7 @@ Three opt-in settings harden the pods Wardyn creates, and the setup status repor
 | Setting | Chart value | What it does |
 |---|---|---|
 | `WARDYN_K8S_USER_NAMESPACES` | `k8s.userNamespaces.enabled` | CC1 agent and proxy pods run with `hostUsers: false` |
-| `WARDYN_K8S_READONLY_ROOT` | `k8s.readOnlyRoot.enabled` | a read-only root filesystem on a verified agent image (today only the conformance agent, `wardyn/conformance-agent:kind-test`) |
+| `WARDYN_K8S_READONLY_ROOT` | `k8s.readOnlyRoot.enabled` | a read-only root filesystem on a verified agent image (none is verified in this release, so it changes no pod) |
 | `WARDYN_K8S_READ_NAMESPACE_LABELS` | `k8s.readNamespaceLabels` | the setup status names the runs namespace's Pod Security level |
 
 ## User namespaces
@@ -29,8 +29,9 @@ At boot, with the setting on, Wardyn creates one throwaway probe pod in each run
 - A pass is kept until restart. A failure is kept for 10 minutes, then the next run probes the class again. A cancelled dispatch or a read error on the probe pod is not kept, and concurrent first runs of one class share one probe.
 - For a managed drive the probe pod carries the run pod's security context (the agent container's user and the pod's `fsGroup`) and writes to the volume. For a pre-provisioned share the run pod gets no `fsGroup`, so the probe only mounts a volume of the share's class and lists it; it is never written.
 - A class that fails refuses the run with the class named. A class with no dynamic provisioner leaves the probe's claim Pending, so that probe waits the full 2 minutes and then fails. A pre-provisioned claim with no storage class cannot be probed and is refused.
-- Each qualification is its own probe, keyed by the runs namespace, the run's RuntimeClass, the architectures its image is limited to, and for a drive the storage class and whether the claim is managed. The probe runs under that RuntimeClass and the deployment's placement, and records the node it ran on.
-- A pod with `hostUsers: false` is held, by required node affinity added to every term of the placement, to the nodes its probes passed on: the agent pod to its own identity's node, the proxy pod to the boot probe's. Until more nodes are probed, user-namespaced runs schedule only there, and a pod whose node is gone stays Pending rather than land on an unqualified one.
+- Each qualification is its own probe, keyed by the runs namespace, the RuntimeClass the run's pod uses (none for CC1 today), the architectures its image is limited to, and for a drive the storage class and whether the claim is managed. The probe runs under that placement and records the node it ran on.
+- A pod with `hostUsers: false` is held to the nodes its probes passed on, by required node affinity on the node's name (`matchFields` `metadata.name`, since the hostname label can differ), one term per node, added to every term of the placement. The agent pod and a moved run's helper pod take their own identity's node, the proxy pod the boot probe's. User-namespaced runs therefore schedule on those nodes only. Probing every eligible node is planned for 0.11.1.
+- With `k8s.readNodes` on, a pass whose node is gone or cordoned is dropped and probed again at the next run. Without it the runner cannot see nodes and holds one node per identity until wardynd restarts; restart to re-probe. A pod whose node is gone stays Pending rather than land on an unqualified one, and a drive already bound to another node or zone cannot be used with it.
 - A moved run (a move import) takes the same decision and hardening as a new run, and its replacement proxy follows its agent.
 - A kept run's replacement proxy takes the setting its agent has.
 
@@ -54,13 +55,11 @@ With `k8s.readNamespaceLabels` on, the chart grants `get` on the runs namespace 
 
 ## Read-only root filesystem
 
-An agent writes well outside the three scratch mounts a disk budget adds (`/tmp`, `/home/agent/work` and `/home/agent/.cache`): its home, its tools' state and temporary paths differ per image, and an image that was never run read-only fails on its first write. So the setting applies only to an image in a list Wardyn keeps, each with its own writable mounts, and every other image is unchanged. An entry names one exact image: a digest where the image has one, or the exact reference the hosted job built. Another tag or digest of the same repository stays writable, since a run against one image does not verify the next.
+An agent writes well outside the three scratch mounts a disk budget adds (`/tmp`, `/home/agent/work` and `/home/agent/.cache`): its home, its tools' state and temporary paths differ per image, and an image that was never run read-only fails on its first write. So the setting applies only to an image in a list Wardyn keeps, each with its own writable mounts, and every other image is unchanged.
 
-| Verified image | Writable mounts (emptyDir) | Verified by |
-|---|---|---|
-| `wardyn/conformance-agent:kind-test` (built only by the conformance job, loaded with no registry digest) | `/tmp`, `/var/tmp`, `/home/agent` | `test/conformance/readonly_root_k8s_test.go` |
+The list takes only immutable identities (`repo@sha256:...`): another tag or digest of the same repository stays writable, since a run against one image does not verify the next. The list is empty in this release. No shipped image, standard agent images (`agent-base`, `agent-claude-code`, `agent-codex-cli`, `agent-full`) included, has been run read-only on a real node, so turning the setting on changes no pod. They need their home folder's installed files, and a hosted run, before an entry is added.
 
-Today the setting applies to the conformance image only: the standard agent images (`agent-base`, `agent-claude-code`, `agent-codex-cli`, `agent-full`) are not on the list yet, stay writable, and turning the setting on changes nothing for them. Their home folder holds files the image installs (`.bashrc`, `.m2/settings.xml`, Go directories), which a writable home emptyDir would shadow, so each needs its own mount list and a hosted run before it is listed. A custom image is never read-only.
+`test/conformance/readonly_root_k8s_test.go` verifies the mechanism with the conformance agent image, which is kind-loaded with no digest (a tag such as `kind-test` or `qual-<sha>`, whichever the job is given) and so is qualified through a test-only setting of the driver, never an operator setting. It runs the image read-only with `/tmp`, `/var/tmp` and `/home/agent` writable, in the exec container the agent uses.
 
 On a listed image the agent container, and the exec container that copies its mounts, set `readOnlyRootFilesystem`. The proxy pod is not changed.
 
