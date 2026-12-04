@@ -34,12 +34,14 @@ A replayed spool record or overflow summary the organisation refuses for good is
   meanwhile. Nothing is dropped.
 - Before rolling the organisation back below 0.11.0-rc.13, end every runner-hosted run and keep its runner connected
   until the run's exit has reached the organisation; a runner sends a run's exit only after the run's whole backlog. A
-  run that ends on its own leaves a `run.complete` row (with `exit_code`) once its exit is accepted. A run an operator
-  stopped leaves no receipt you can read in this release: the organisation keeps its exit without an audit row, so let
-  its runner stay connected and watch the runner's log, which warns `holding a run's audit replay` once per connect
-  for a run it holds. A run still live when the organisation stops keeps writing version-3 rows, and its runner holds
-  them, and the run's exit, until the organisation is upgraded again. If a runner never reconnects, its held rows stay
-  on its disk and never reach the organisation.
+  run still live when the organisation stops keeps writing version-3 rows, and its runner holds them, and the run's
+  exit, until the organisation is upgraded again. Confirm the drain run by run: let each run end on its own and look
+  for its `run.complete` row, which carries the exit's `exit_code` and `generation` (a failed run writes one too); for
+  a run an operator already stopped there is no such row, so someone with database access looks for its
+  `runner_execution_exits` row by `run_id` and `generation`. The runner's log warning `holding a run's audit replay`
+  shows only a run held for a record the organisation cannot yet store, so a quiet log confirms nothing. A drain you
+  cannot confirm this way is unconfirmed: put off the rollback, because it may lose the held rows, which stay on a
+  runner's disk and never reach the organisation if it does not reconnect.
 - A runner from a release before this one cannot read the newer records. Downgraded with any still on its disk, it
   does not come ready until it is upgraded again. Nothing is deleted. Drain a runner before you downgrade it (see
   the upgrade notes).
