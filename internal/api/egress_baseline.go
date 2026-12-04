@@ -41,7 +41,8 @@ type egressBaselineBody struct {
 	BaselineHosts        []string `json:"baseline_hosts"`
 	InternalHostSuffixes []string `json:"internal_host_suffixes"`
 	// TLSPostQuantum is egress.tls.post_quantum: "" (report, the default) or require. Omitted when
-	// default, so a stored state's hash and a client that predates it are unchanged.
+	// default, so a stored state's hash and a client that predates it are unchanged. On a PUT, omitted keeps
+	// the stored value and an explicit report lowers it (keepStoredPostQuantum).
 	TLSPostQuantum string `json:"tls_post_quantum,omitempty"`
 }
 
@@ -77,9 +78,9 @@ func normalizeEgressBaselineBody(in egressBaselineBody) (egressBaselineBody, err
 	}
 	out := egressBaselineBody{BaselineHosts: []string{}, InternalHostSuffixes: []string{}}
 	switch in.TLSPostQuantum {
-	case "", proxy.PostQuantumReport:
-	case proxy.PostQuantumRequire:
-		out.TLSPostQuantum = proxy.PostQuantumRequire
+	case "":
+	case proxy.PostQuantumReport, proxy.PostQuantumRequire:
+		out.TLSPostQuantum = in.TLSPostQuantum // an explicit report lowers; keepStoredPostQuantum stores it as nothing
 	default:
 		return out, fmt.Errorf("tls_post_quantum: %q is not report or require", in.TLSPostQuantum)
 	}
@@ -145,6 +146,19 @@ func undeclaredSuffixes(sc types.SiteConfig, suffixes []string) []string {
 func egressBaselineRefusal(missing []string) *unitWriteError {
 	return writeRefusal(http.StatusBadRequest, reasonEgressBaselineInvalid,
 		"invalid egress baseline: internal_host_suffixes %s name no internal_hosts entry; declare it in site config first", strings.Join(missing, ", "))
+}
+
+// keepStoredPostQuantum resolves b's tls_post_quantum against the stored declaration: omitted keeps what is stored,
+// so a console or client that predates the field, or a change held before it existed, never lowers require; an
+// explicit report lowers it, stored as nothing. Every writer (the direct PUT, the hold and the approval) runs it.
+func keepStoredPostQuantum(b, stored egressBaselineBody) egressBaselineBody {
+	switch b.TLSPostQuantum {
+	case "":
+		b.TLSPostQuantum = stored.TLSPostQuantum
+	case proxy.PostQuantumReport:
+		b.TLSPostQuantum = ""
+	}
+	return b
 }
 
 // withEgressBaseline stores b on sc: the exact hosts (an empty set clears the block, so the document
@@ -270,6 +284,7 @@ func (s *Server) handlePutEgressBaseline(w http.ResponseWriter, r *http.Request)
 		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg)
 		return
 	}
+	body = keepStoredPostQuantum(body, before)
 	if _, err := s.cfg.Store.PutSiteConfig(r.Context(), withEgressBaseline(sc, body)); err != nil {
 		writeServerError(w, r, "put site config", err)
 		return
@@ -306,6 +321,12 @@ func (s *Server) holdEgressBaseline(w http.ResponseWriter, r *http.Request, afte
 		refusal := egressBaselineRefusal(missing)
 		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg)
 		return
+	}
+	// The reviewer sees the setting the approval will store; an explicit lowering stays explicit in the payload,
+	// since an omitted one keeps what is stored when it is applied.
+	after = keepStoredPostQuantum(after, before)
+	if after.TLSPostQuantum == "" && before.TLSPostQuantum != "" {
+		after.TLSPostQuantum = proxy.PostQuantumReport
 	}
 	s.proposeGovernanceChange(w, r, govProposal{
 		kind: govKindEgressBaseline, op: "replace", key: govEgressBaselineKey, payload: after,
@@ -344,6 +365,7 @@ func applyEgressBaselineChange(s *Server, r *http.Request, q store.Querier, ch t
 	if missing := undeclaredSuffixes(sc, body.InternalHostSuffixes); len(missing) > 0 {
 		return govApplied{}, egressBaselineRefusal(missing)
 	}
+	body = keepStoredPostQuantum(body, before) // a change held before the field existed keeps the stored setting
 	if _, err := store.PutSiteConfigQ(ctx, q, withEgressBaseline(sc, body)); err != nil {
 		return govApplied{}, err
 	}

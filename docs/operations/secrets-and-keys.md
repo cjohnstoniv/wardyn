@@ -302,7 +302,7 @@ fi
 
 **`egress.tls.post_quantum: require` refuses what the proxy cannot see negotiate a hybrid.** The default is `report`, which only records.
 
-- Set it with `PUT /governance/egress-baseline`, field `tls_post_quantum` (`report` or `require`), the same governance write as `baseline_hosts`.
+- Set it with `PUT /governance/egress-baseline`, field `tls_post_quantum` (`report` or `require`), the same governance write as `baseline_hosts`. A write that omits the field keeps the stored setting; only an explicit `report` lowers it.
 - Under `require`, an opaque CONNECT tunnel is refused before its dial, so no byte reaches the origin (`policy:post-quantum`). **Only hosts the proxy terminates stay reachable over CONNECT.**
 - A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Each is answered with a 403 and a `policy:post-quantum` row whose `origin_tls_group` is the origin's group (`plaintext` for plain HTTP), never a retryable 502.
 - The cluster API door (a `kubectl` row) is covered: its own transport, with the cluster's CA, is refused or recorded the same way.
