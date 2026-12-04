@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -255,5 +256,86 @@ func TestRecordingOnlyRestart(t *testing.T) {
 	ctx, err = srv.recordingOnlyRestart(context.Background(), types.AgentRun{RunnerID: &downgraded})
 	if err != nil || runner.RecordingOnlyOf(ctx) {
 		t.Fatalf("a streaming run's restart = %v, marked %v; want allowed unmarked", err, runner.RecordingOnlyOf(ctx))
+	}
+}
+
+// TestSponsorRecordingOutputFloorRefusesRevive: a capped service's sponsor that newly requires recording-only, with
+// the service's own profile unchanged, refuses the revive of its kept streaming run, as the sponsor's ceiling binds
+// its create (composer.OverlayOf); a sponsor that streams changes nothing.
+func TestSponsorRecordingOutputFloorRefusesRevive(t *testing.T) {
+	srv := New(Config{Audit: &recRecorder{}, AdminToken: adminToken})
+	run := types.AgentRun{ID: uuid.New(), CreatedBy: types.ServicePrincipalPrefix + "ci-bot"}
+	only := governanceCeiling{Spec: types.RunPolicySpec{RecordingOutput: types.RecordingOutputOnly}}
+	c := ownerCeiling{}.withSponsorDenies(only)
+	if rerr := srv.reviveBelowRecordingOutput(context.Background(), run, c, types.ActorHuman, "reviver"); rerr == nil || rerr.reason != reasonRecordingOnlyRefused {
+		t.Fatalf("revive under a sponsor that requires recording-only = %+v, want %s", rerr, reasonRecordingOnlyRefused)
+	}
+	c = ownerCeiling{}.withSponsorDenies(governanceCeiling{Spec: types.RunPolicySpec{RecordingOutput: types.RecordingOutputStream}})
+	if rerr := srv.reviveBelowRecordingOutput(context.Background(), run, c, types.ActorHuman, "reviver"); rerr != nil {
+		t.Fatalf("revive under a streaming sponsor = %+v, want allowed", rerr)
+	}
+}
+
+// presetStore serves one launch preset and one stored policy.
+type presetStore struct {
+	store.Store
+	preset types.LaunchPreset
+	policy types.RunPolicy
+}
+
+func (s *presetStore) GetLaunchPreset(_ context.Context, name string) (types.LaunchPreset, error) {
+	if name != s.preset.Name {
+		return types.LaunchPreset{}, store.ErrNotFound
+	}
+	return s.preset, nil
+}
+
+func (s *presetStore) GetPolicy(_ context.Context, id uuid.UUID) (types.RunPolicy, error) {
+	if id != s.policy.ID {
+		return types.RunPolicy{}, store.ErrNotFound
+	}
+	return s.policy, nil
+}
+
+// TestQueueRecordingOnly: a waiting run whose launch preset (a template) alone asks for recording-only is held to the
+// pool's compatible runner, whichever order a mixed pool lists them in, whether its launch stored the answer or was
+// queued by an older build that stored none (resolved from the preset, or a stored policy). A binding ceiling raises a
+// stored false; a launch that asks nothing takes either runner.
+func TestQueueRecordingOnly(t *testing.T) {
+	policyID := uuid.New()
+	st := &presetStore{
+		preset: types.LaunchPreset{Name: "only", Request: json.RawMessage(`{"inline_policy":{"recording_output":"recording-only"}}`)},
+		policy: types.RunPolicy{ID: policyID, Spec: types.RunPolicySpec{RecordingOutput: types.RecordingOutputOnly}},
+	}
+	srv := New(Config{Audit: &recRecorder{}, AdminToken: adminToken, Store: st})
+	yes, no := true, false
+	member := governanceCeiling{Spec: types.RunPolicySpec{RecordingOutput: types.RecordingOutputOnly}}
+	for _, tc := range []struct {
+		name   string
+		req    createRunRequest
+		launch queuedLaunch
+		c      governanceCeiling
+		want   bool
+	}{
+		{"stored from the template", createRunRequest{Preset: "only"}, queuedLaunch{RecordingOnly: &yes}, governanceCeiling{}, true},
+		{"older build, template only", createRunRequest{Preset: "only"}, queuedLaunch{}, governanceCeiling{}, true},
+		{"older build, stored policy", createRunRequest{PolicyID: &policyID}, queuedLaunch{}, governanceCeiling{}, true},
+		{"stored false, ceiling now binds", createRunRequest{}, queuedLaunch{RecordingOnly: &no}, member, true},
+		{"older build, asks nothing", createRunRequest{}, queuedLaunch{}, governanceCeiling{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := srv.queueRecordingOnly(context.Background(), tc.req, tc.launch, tc.c)
+			if err != nil || got != tc.want {
+				t.Fatalf("queueRecordingOnly = %v, %v; want %v", got, err, tc.want)
+			}
+			older := poolTarget{id: "older", facts: runner.TargetFacts{Records: true}}
+			newer := poolTarget{id: "newer", facts: runner.TargetFacts{Records: true, RecordingOnly: true}}
+			for _, order := range [][]poolTarget{{older, newer}, {newer, older}} {
+				eligible, _ := eligibleTargets(order, placementDemand{recordingOnly: got})
+				if tc.want && (len(eligible) != 1 || eligible[0].id != "newer") || !tc.want && len(eligible) != 2 {
+					t.Errorf("pool %s,%s: eligible %v, want newer alone %v", order[0].id, order[1].id, eligible, tc.want)
+				}
+			}
+		})
 	}
 }

@@ -1724,7 +1724,7 @@ Residual: a rule constrains requests addressed to its host name, not every route
 - Supported: a recorded container run on Kubernetes, on the server's cluster or a Kubernetes runner that advertises it.
   - Any other run fails at dispatch, `recording_only_refused`, before anything is created: Docker, a VM, an older runner, one with `--recording-store off`, a run not recorded.
   - Placement passes over a runner that does not advertise it. A move or a revive goes only to a runner that still does, judged again on the runner's own session.
-  - A run that streams is not revived once its owner's profile requires `recording-only` (`recording_only_refused`).
+  - A run that streams is not revived once its owner's profile, or a capped service's sponsor's, requires `recording-only` (`recording_only_refused`).
   - `wardyn-rec` runs with `-recording-only`; one older than the flag refuses it and runs nothing.
   - `recording: off` cannot set it.
 - A ceiling's `recording-only` is a minimum, applied at create and again at dispatch. The run keeps it as `recording_output` for every later read.
