@@ -172,3 +172,10 @@ func TestConfigShape(t *testing.T) {
 		})
 	}
 }
+
+// TestParseManifestNotJSON: a body that is not JSON is a shape this check refuses, the same on every read.
+func TestParseManifestNotJSON(t *testing.T) {
+	if _, err := ParseManifest([]byte("<html>"), ociManifestType, ""); !errors.Is(err, ErrManifestShape) {
+		t.Errorf("a body that is not JSON gave %v, want ErrManifestShape", err)
+	}
+}

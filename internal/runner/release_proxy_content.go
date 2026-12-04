@@ -177,9 +177,10 @@ func ProveProxyImage(ctx context.Context, v, image, platform string, fetch Manif
 	repo = proxyImageRepo(repo)
 	read := func(d string) (ProxyManifest, error) {
 		m, err := fetch(ctx, repo, d)
-		if errors.Is(err, imageadmit.ErrManifestShape) || errors.Is(err, imageadmit.ErrDigestMismatch) {
-			// The registry answered, with something that is not the manifest or not one this check reads: reading it
-			// again will not change that.
+		if unusableManifestRead(err) {
+			// The registry answered with something that is not the manifest or not one this check reads, or the client
+			// will not contact the target at all: reading it again will not change that. A 404, a 401 and a transport
+			// error can, and are read again.
 			return m, &ProxyProofError{ProofCauseUnreadable, err.Error()}
 		}
 		if err != nil {
@@ -270,6 +271,15 @@ func proxyConfigsHeld(top ProxyManifest, platform string, configs []string, read
 		}
 	}
 	return held, nil
+}
+
+// unusableManifestRead is whether err says reading the same manifest again cannot help: a shape this check does not
+// accept (a body that is not JSON included), bytes that are not the digest asked for, a body over its bound, or a
+// target the registry client refuses to contact (loopback, link-local, not https).
+func unusableManifestRead(err error) bool {
+	var un *imageadmit.Unavailable
+	return errors.Is(err, imageadmit.ErrManifestShape) || errors.Is(err, imageadmit.ErrDigestMismatch) ||
+		errors.Is(err, imageadmit.ErrTooLarge) || errors.As(err, &un) && un.Cause == imageadmit.CauseRefused
 }
 
 // proxyImageRepo is ref without its tag: the repository a digest is read from.

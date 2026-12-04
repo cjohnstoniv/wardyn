@@ -20,6 +20,17 @@ type ProxyProver struct {
 	cancel  context.CancelFunc
 }
 
+// Keep ends the proof in flight unless it is for image, the image now in use: a proof that has just proved that image
+// is still to act on its result, and a caller that finds the image proven must not cancel it.
+func (p *ProxyProver) Keep(image string) {
+	p.mu.Lock()
+	same := p.running && p.image == image
+	p.mu.Unlock()
+	if !same {
+		p.Stop()
+	}
+}
+
 // Stop ends the proof in flight, if any: the image now in use needs none (an empty reference, the release's tag, a
 // digest the stamp proves, an image already proven). Its reads end and nothing it finds later is acted on.
 func (p *ProxyProver) Stop() {

@@ -194,6 +194,12 @@ Wardyn's published images are `linux/amd64` + `linux/arm64` indexes. A fleet wit
 - Check the copy lists both platforms: `docker buildx imagetools inspect <mirror>/agent-base:<version>`.
 - Pin the **index digest** (`<mirror>/agent-base@sha256:...`, from that command's `Digest:` line), never a child-manifest digest.
 - Mirror `wardyn-proxy` the same way. A plain `WARDYN_PROXY_IMAGE` serves every runner architecture that has no `WARDYN_PROXY_IMAGE_AMD64` / `WARDYN_PROXY_IMAGE_ARM64`.
+For Azure DevOps runs to get their `az` sign-in on a mirrored proxy image:
+
+- Pin `WARDYN_PROXY_IMAGE` to the mirror's **index digest** and restart wardynd. It reads the manifests at boot, never a layer, with `WARDYN_REGISTRY_AUTH_FILE` if the mirror needs a login.
+- Every platform entry of the index must hold one of the release's image configs, or the image stays unproven.
+- The sign-in starts once the log says `the proxy image is proven to be this release's`.
+- Otherwise it says `is not proven` with a `cause` (see [A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)), or `not yet proven` while the mirror cannot be read.
 
 ### One image per architecture
 

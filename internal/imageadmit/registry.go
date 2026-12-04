@@ -349,7 +349,7 @@ func parseManifest(body []byte, hdr http.Header, wantDigest string) (*Manifest, 
 		Annotations  map[string]string `json:"annotations"`
 	}
 	if err := json.Unmarshal(body, &j); err != nil {
-		return nil, fmt.Errorf("manifest %s is not JSON", got)
+		return nil, fmt.Errorf("%w: manifest %s is not JSON", ErrManifestShape, got)
 	}
 	mt := j.MediaType
 	ct, _, _ := strings.Cut(hdr.Get("Content-Type"), ";")

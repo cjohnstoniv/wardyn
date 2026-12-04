@@ -63,7 +63,7 @@ func TestProxyImageSetterEndsASupersededProof(t *testing.T) {
 			var image string
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
-			watch, apply := proxyImageSetter(ctx, func(s string) { image = s })
+			watch, apply := proxyImageSetter(ctx, func() string { return image }, func(s string) { image = s })
 			watch(func() { provenCalls.Add(1) }) // every mark of the caps: the setter's own, and any proof's
 			apply(mirrorA)
 			deadline := time.Now().Add(5 * time.Second)
@@ -93,5 +93,113 @@ func TestProxyImageSetterEndsASupersededProof(t *testing.T) {
 				t.Errorf("the caps were marked %d times, want %d (a late mark means the old proof was acted on)", got, want)
 			}
 		})
+	}
+}
+
+// swapProofHooks stands in for the stamp, the engine and the registry for one test, and restores them.
+func swapProofHooks(t *testing.T) {
+	t.Helper()
+	oldNeeded, oldProve, oldRetry, oldVersion, oldManifests, oldArch := proofNeeded, proofProve, proofRetry, buildVersion, proofManifests, engineArch
+	t.Cleanup(func() {
+		proxyProver.Stop()
+		proofNeeded, proofProve, proofRetry, buildVersion, proofManifests, engineArch = oldNeeded, oldProve, oldRetry, oldVersion, oldManifests, oldArch
+	})
+	buildVersion = func() string { return "0.11.0" }
+	proofManifests = func() runner.ManifestFetch { return nil }
+	proofRetry = 3 * time.Millisecond
+}
+
+// TestProveProxyImageActsOnTheImageInUseNow: resendNetPol's startup call has read the image in use (O) and is asking
+// the Docker engine for its architecture, which can take seconds, when the organisation moves the runner to X through
+// the setter. The call that was waiting must act on X, the image in use, not on the O it first saw: X is read, and O
+// is not read again.
+func TestProveProxyImageActsOnTheImageInUseNow(t *testing.T) {
+	hex := func(c string) string { return strings.Repeat(c, 64) }
+	imgO, imgX := "mirror.example/old/wardyn-proxy@sha256:"+hex("a"), "mirror.example/new/wardyn-proxy@sha256:"+hex("b")
+	swapProofHooks(t)
+	var mu sync.Mutex
+	reads := map[string]int{}
+	readsOf := func(i string) int { mu.Lock(); defer mu.Unlock(); return reads[i] }
+	var inUse atomic.Value
+	inUse.Store(imgO)
+	current := func() string { return inUse.Load().(string) }
+	proofNeeded = func(_, image string) bool { return image != "" }
+	proofProve = func(_ context.Context, _, image, _ string, _ runner.ManifestFetch) (runner.ProxyProof, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[image]++
+		return runner.ProxyProof{}, &runner.ProxyProofError{Cause: runner.ProofCauseUnreachable, Detail: "connection refused"}
+	}
+	var calls atomic.Int32
+	first, release := make(chan struct{}), make(chan struct{})
+	engineArch = func(context.Context) string {
+		if calls.Add(1) == 1 {
+			close(first)
+			<-release // a slow `docker info`
+		}
+		return "amd64"
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	watch, apply := proxyImageSetter(ctx, current, func(s string) { inUse.Store(s) })
+	watch(func() {})
+
+	done := make(chan struct{})
+	go func() { // production_caps.go resendNetPol
+		proveProxyImage(ctx, current, "", func() {})
+		close(done)
+	}()
+	<-first
+	moved := make(chan struct{})
+	go func() { apply(imgX); close(moved) }() // the organisation's answer, while the engine call is out
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	<-done
+	<-moved
+	deadline := time.Now().Add(5 * time.Second)
+	for readsOf(imgX) < 3 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if readsOf(imgX) < 3 {
+		t.Fatalf("the image in use (X) was read %d times; the stale call took its proof away", readsOf(imgX))
+	}
+	time.Sleep(50 * time.Millisecond)
+	o1 := readsOf(imgO)
+	time.Sleep(100 * time.Millisecond)
+	if o2 := readsOf(imgO); o2 > o1 {
+		t.Errorf("the image the runner moved off (O) was read again: %d -> %d", o1, o2)
+	}
+}
+
+// TestProveProxyImageKeepsTheProofThatJustProvedIt: a proof has read the registry and is about to mark the caps when a
+// second caller finds the image proven (the proof is kept) and so needing none. That caller must not cancel the proof
+// whose mark is still to come.
+func TestProveProxyImageKeepsTheProofThatJustProvedIt(t *testing.T) {
+	img := "mirror.example/team/wardyn-proxy@sha256:" + strings.Repeat("a", 64)
+	swapProofHooks(t)
+	var proven atomic.Bool
+	proofNeeded = func(_, image string) bool { return image == img && !proven.Load() }
+	gate := make(chan struct{})
+	proofProve = func(_ context.Context, v, _, _ string, _ runner.ManifestFetch) (runner.ProxyProof, error) {
+		<-gate
+		proven.Store(true) // runner.recordProxyProof has kept it; the callback is still to run
+		return runner.ProxyProof{Release: v, Rule: runner.ProofRuleConfigDigest}, nil
+	}
+	engineArch = func(context.Context) string { return "amd64" }
+	var marks atomic.Int32
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	current := func() string { return img }
+	proveProxyImage(ctx, current, "", func() { marks.Add(1) })
+	time.Sleep(20 * time.Millisecond)
+	proofNeeded = func(_, image string) bool { return false } // the second caller: nothing more to prove
+	proveProxyImage(ctx, current, "", func() { marks.Add(1) })
+	close(gate)
+	deadline := time.Now().Add(5 * time.Second)
+	for marks.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if marks.Load() != 1 {
+		t.Errorf("the caps were marked %d times, want once: a second caller ended the proof before it marked them", marks.Load())
 	}
 }

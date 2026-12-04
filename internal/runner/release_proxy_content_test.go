@@ -6,10 +6,13 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/imageadmit"
 )
 
 // The tests here do not run in parallel: they set releaseProxyDigests, releaseProxyConfigDigests and the kept proofs.
@@ -343,6 +346,51 @@ func TestProveProxyImage_RegistryAnswerIsChecked(t *testing.T) {
 		}
 		if ProxyImageLoads(proofVersion, mirrorRepo+"@"+repushIdx, proofVersion) {
 			t.Errorf("a registry that lied about %s: a gate passes the image", name)
+		}
+	}
+}
+
+// TestProveProxyImage_ReadErrors: what a registry client's error says about reading again. A body that is not JSON, a
+// body over its bound, bytes that are not the digest asked for and a target the client will not contact (loopback,
+// link-local) are the same on every read: manifest_unusable, read once. A 404, a 401 and a transport error can change:
+// registry_unreachable, read again.
+func TestProveProxyImage_ReadErrors(t *testing.T) {
+	_, jsonErr := imageadmit.ParseManifest([]byte("<html>not a manifest"), "application/vnd.oci.image.manifest.v1+json", "")
+	if jsonErr == nil {
+		t.Fatal("a body that is not JSON was parsed")
+	}
+	cases := []struct {
+		name, cause string
+		err         error
+	}{
+		{"a body that is not JSON", ProofCauseUnreadable, jsonErr},
+		{"a body over its bound", ProofCauseUnreadable, fmt.Errorf("%w: more than 4194304 bytes from mirror.example", imageadmit.ErrTooLarge)},
+		{"bytes that are not the digest asked for", ProofCauseUnreadable, fmt.Errorf("%w: the bytes are another digest", imageadmit.ErrDigestMismatch)},
+		{"a loopback or link-local mirror", ProofCauseUnreadable, &imageadmit.Unavailable{Cause: imageadmit.CauseRefused, Registry: "127.0.0.1:5000", Err: imageadmit.ErrRefusedTarget}},
+		{"a 404", ProofCauseUnreachable, errors.New("manifest unknown: 404")},
+		{"a 401", ProofCauseUnreachable, &imageadmit.Unavailable{Cause: imageadmit.CauseUnauthorized, Registry: "mirror.example"}},
+		{"a transport error", ProofCauseUnreachable, &imageadmit.Unavailable{Cause: imageadmit.CauseUnreachable, Registry: "mirror.example", Err: errors.New("connection refused")}},
+		{"a timeout", ProofCauseUnreachable, &imageadmit.Unavailable{Cause: imageadmit.CauseTimeout, Registry: "mirror.example"}},
+	}
+	image := mirrorRepo + "@" + repushIdx
+	for _, c := range cases {
+		stampedProof(t)
+		var reads atomic.Int32
+		fetch := func(context.Context, string, string) (ProxyManifest, error) {
+			reads.Add(1)
+			return ProxyManifest{}, c.err
+		}
+		if _, err := ProveProxyImage(context.Background(), proofVersion, image, "linux/amd64", fetch); err == nil || proofCause(t, err) != c.cause {
+			t.Errorf("%s: err = %v, want cause %s", c.name, err, c.cause)
+		}
+		reads.Store(0)
+		ctx, stop := context.WithCancel(context.Background())
+		StartProxyProof(ctx, ProxyProofWatch{Version: proofVersion, Image: image, Fetch: fetch, Retry: 2 * time.Millisecond})
+		time.Sleep(60 * time.Millisecond)
+		stop()
+		again := reads.Load() > 1
+		if want := c.cause == ProofCauseUnreachable; again != want {
+			t.Errorf("%s: read %d times, read again = %v, want %v", c.name, reads.Load(), again, want)
 		}
 	}
 }
