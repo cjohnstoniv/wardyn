@@ -350,3 +350,83 @@ func TestRunFit_PassesTheEnforcedClass(t *testing.T) {
 		t.Errorf("runFit asked about class %q, want none", fr.asked.ConfinementClass)
 	}
 }
+
+// The quota fit reads the runs namespace of this control plane's own executors, so only a run bound for
+// one is judged by it. A run bound for a registered runner (a person's own or an organization's) is neither
+// refused on a full local quota nor told the local quota is nearly full: its runner's own admission decides.
+func TestStepRunFit_JudgesOnlyARunOnAnOwnExecutor(t *testing.T) {
+	full := runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped, Quota: []runner.QuotaFit{
+		{Name: "runs-quota", Axes: []runner.QuotaAxis{{Key: "requests.cpu", Need: 2500, Left: 1000, Hard: 2000}}},
+	}}
+	room := runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped, Quota: []runner.QuotaFit{
+		{Name: "runs-quota", Axes: []runner.QuotaAxis{{Key: "requests.cpu", Need: 2500, Left: 2800, Hard: 30000}}},
+	}}
+	rid := uuid.New()
+	onRunner := runPlacement{pooled: true, placement: types.PlacementLocal, eligible: []poolTarget{{id: rid.String(), runnerID: &rid}}, runnersOffered: true}
+	onExecutor := runPlacement{pooled: true, placement: types.PlacementRemote, eligible: []poolTarget{{id: "k8s", executor: "k8s"}}}
+	eitherKind := onExecutor
+	eitherKind.runnersOffered = true
+	noLocal := eitherKind
+	noLocal.noLocal = true
+	for _, tc := range []struct {
+		name    string
+		fit     runner.Fit
+		req     createRunRequest
+		place   runPlacement
+		queued  bool
+		judged  bool
+		refused bool
+		warned  bool
+	}{
+		{"full quota, a pooled run on a registered runner", full, createRunRequest{}, onRunner, false, false, false, false},
+		{"full quota, a waiting run its pool may bind to a registered runner", full, createRunRequest{}, eitherKind, true, false, false, false},
+		{"full quota, an unpooled run on the person's runner", full, createRunRequest{Placement: types.PlacementLocal}, runPlacement{}, false, false, false, false},
+		{"full quota, a pooled run on an own executor", full, createRunRequest{}, onExecutor, false, true, true, false},
+		{"full quota, a run of a pool that also has registered runners, placed on an own executor", full, createRunRequest{}, eitherKind, false, true, true, false},
+		{"full quota, a waiting run its own runners were ruled out for", full, createRunRequest{}, noLocal, true, true, true, false},
+		{"full quota, an unpooled run", full, createRunRequest{}, runPlacement{}, false, true, true, false},
+		{"room, a pooled run on a registered runner", room, createRunRequest{}, onRunner, false, false, false, false},
+		{"room, a pooled run on an own executor", room, createRunRequest{}, onExecutor, false, true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: tc.fit}
+			s := &Server{cfg: Config{Runner: fr}}
+			w := httptest.NewRecorder()
+			req := tc.req
+			f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil), req: &req, place: tc.place, queued: tc.queued}
+			ok := s.stepRunFit(f, &foldRecorder{})
+			if judged := fr.checks > 0; judged != tc.judged {
+				t.Fatalf("fit asked = %v, want %v", judged, tc.judged)
+			}
+			if refused := !ok; refused != tc.refused {
+				t.Fatalf("refused = %v, want %v (%d %s)", refused, tc.refused, w.Code, w.Body)
+			}
+			if tc.refused && (w.Code != http.StatusUnprocessableEntity || errorReason(w) != reasonNamespaceQuotaExceeded) {
+				t.Fatalf("refusal: %d %q, want 422 %q", w.Code, errorReason(w), reasonNamespaceQuotaExceeded)
+			}
+			if warned := len(f.fitWarnings) > 0; warned != tc.warned {
+				t.Fatalf("fit warnings = %q, want any = %v", f.fitWarnings, tc.warned)
+			}
+		})
+	}
+}
+
+// The queue's promotion asks the quota only when no registered runner can take the run: one that can may
+// start there, which this quota does not hold.
+func TestQueueRoom_FitJudgedOnlyWithoutARegisteredRunner(t *testing.T) {
+	rid := uuid.New()
+	for _, tc := range []struct {
+		name string
+		room queueRoom
+		want bool
+	}{
+		{"own executors only", queueRoom{remotes: []string{"k8s"}}, true},
+		{"no candidate", queueRoom{}, true},
+		{"registered runners only", queueRoom{runners: []uuid.UUID{rid}}, false},
+		{"both kinds", queueRoom{runners: []uuid.UUID{rid}, remotes: []string{"k8s"}}, false},
+	} {
+		if got := tc.room.fitJudged(); got != tc.want {
+			t.Errorf("%s: fitJudged = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

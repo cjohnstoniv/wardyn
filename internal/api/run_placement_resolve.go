@@ -74,6 +74,9 @@ type runPlacement struct {
 	// mountRunner is the one runner the run's workspace folders are bound to (boundMountsRunner), nil for
 	// none; a launch that waits keeps it for the queue's verdict.
 	mountRunner *uuid.UUID
+	// runnersOffered: the pool offers this run a registered runner (kindTargets' local kind), whatever kind
+	// it decided. A run that waits may be bound to one at its start (queueRunnerFree).
+	runnersOffered bool
 }
 
 // placementInput is what the fold knows of the run when it resolves where it goes.
@@ -207,7 +210,8 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 	remoteOffered := decision.Filled && decision.Placement == types.PlacementLocal && len(offers[types.PlacementRemote].Targets) > 0
 	return runPlacement{pooled: true, pool: pool, row: row.Pool, placement: decision.Placement, filled: decision.Filled, remoteOffered: remoteOffered,
 		eligible: picked, targets: chosen.targets, orgBarrier: org.Barrier, choices: choices, limits: chosen.limits, applied: chosen.applied,
-		waitsForRoom: waits, runnersFull: (capped || waits) && len(picked) > 0 && !slices.ContainsFunc(picked, func(t poolTarget) bool { return !t.full }), sitePref: sitePref}, nil
+		waitsForRoom: waits, runnersFull: (capped || waits) && len(picked) > 0 && !slices.ContainsFunc(picked, func(t poolTarget) bool { return !t.full }), sitePref: sitePref,
+		runnersOffered: len(kinds[types.PlacementLocal]) > 0}, nil
 }
 
 // resolveRunPool picks the run's pool from the caller's catalogue: the pool the request names, else the
