@@ -39,7 +39,9 @@ KIND_NODE_IMAGE="$(sed -n 's#^docker\.io/\(kindest/node:v1\.37\.0@sha256:[0-9a-f
 GLIBC_IMAGE="docker.io/library/debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a"
 MUSL_IMAGE="docker.io/library/alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
 
-CLUSTER="wardyn-tetragon-qual"
+# A per-run name, and cleanup armed only once this run has created it: the trap never deletes a cluster it did not make.
+CLUSTER="wardyn-tetragon-qual-$$-${RANDOM}"
+CLUSTER_OWNED=0
 TG_NS="tetragon"
 EVIDENCE="${QUAL_EVIDENCE_DIR:?set QUAL_EVIDENCE_DIR}"
 mkdir -p "${EVIDENCE}"
@@ -61,13 +63,14 @@ setup_fail() { echo "kind-tetragon-enforce-qual: setup: $*" >&2; diagnose; echo 
 
 [[ "$(printf '%s\n' "${KIND_NODE_IMAGE}" | grep -c .)" == 1 ]] || setup_fail "deploy/base-images.txt does not pin exactly one kindest/node:v1.37.0 image"
 for bin in docker kind kubectl helm go; do command -v "${bin}" >/dev/null || setup_fail "${bin} not on PATH"; done
-if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then setup_fail "a kind cluster named ${CLUSTER} already exists"; fi
+existing_clusters="$(kind get clusters 2>/dev/null)" || setup_fail "kind get clusters failed: cannot check for a cluster named ${CLUSTER}"
+if grep -qx "${CLUSTER}" <<<"${existing_clusters}"; then setup_fail "a kind cluster named ${CLUSTER} already exists"; fi
 
 finish() {
   kubectl -n "${TG_NS}" logs -l app.kubernetes.io/name=tetragon -c export-stdout --tail=-1 --prefix >"${EVIDENCE}/tetragon-export.log" 2>&1 || true
   kubectl -n "${TG_NS}" logs -l app.kubernetes.io/name=tetragon -c tetragon --tail=400 --prefix >"${EVIDENCE}/tetragon.log" 2>&1 || true
   kubectl -n wardyn-qual get pods -o wide >"${EVIDENCE}/pods.txt" 2>&1 || true
-  kind delete cluster --name "${CLUSTER}" >/dev/null 2>&1 || true
+  if [[ "${CLUSTER_OWNED}" == 1 ]]; then kind delete cluster --name "${CLUSTER}" >/dev/null 2>&1 || true; fi
   rm -rf "${STATE}"
 }
 trap finish EXIT
@@ -93,6 +96,7 @@ nodes:
 EOF
 kind create cluster --name "${CLUSTER}" --image "${KIND_NODE_IMAGE}" --config "${STATE}/kind.yaml" --kubeconfig "${KUBECONFIG}" --wait 180s \
   >"${EVIDENCE}/kind-create.log" 2>&1 || setup_fail "kind create cluster (see kind-create.log)"
+CLUSTER_OWNED=1
 [[ "$(kubectl config current-context)" == "kind-${CLUSTER}" ]] || setup_fail "the kubeconfig does not point at kind-${CLUSTER}"
 
 for img in "${GLIBC_IMAGE}" "${MUSL_IMAGE}"; do docker pull -q "${img}" >/dev/null || setup_fail "docker pull ${img}"; done

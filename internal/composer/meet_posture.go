@@ -70,6 +70,20 @@ func (m *meeter) meetPosture(o types.CeilingOverlay) {
 	if o.HarnessInnerWalls != nil {
 		m.meetInnerWalls(*o.HarnessInnerWalls)
 	}
+	m.meetNarrowOnly(o)
+	m.meetDataOut(o.DataOut)
+	m.meetLocalFolders(o.LocalFolders)
+	if o.GitHubCapabilities != nil {
+		if both, ok := m.meetCapabilities("github_capabilities", capStrings(ghscope.ExpandPR(c.GitHubCapabilities)), capStrings(ghscope.ExpandPR(*o.GitHubCapabilities))); ok {
+			c.GitHubCapabilities = toCaps[ghscope.Capability](both)
+		}
+	}
+}
+
+// meetNarrowOnly composes the desktop, outage, recording and kernel fields,
+// each of which an overlay may only tighten, in that order.
+func (m *meeter) meetNarrowOnly(o types.CeilingOverlay) {
+	c := &m.out.Ceiling
 	if o.Desktop != nil {
 		if !leqDesktop(o.Desktop, c.Desktop) {
 			m.widen("desktop", "the base blocks a desktop direction, and an overlay can only block more")
@@ -98,13 +112,6 @@ func (m *meeter) meetPosture(o types.CeilingOverlay) {
 		}
 		if c.Kernel.EnforceOn() || o.Kernel.Enforce == types.KernelEnforceOn {
 			c.Kernel = &types.KernelControls{Enforce: types.KernelEnforceOn}
-		}
-	}
-	m.meetDataOut(o.DataOut)
-	m.meetLocalFolders(o.LocalFolders)
-	if o.GitHubCapabilities != nil {
-		if both, ok := m.meetCapabilities("github_capabilities", capStrings(ghscope.ExpandPR(c.GitHubCapabilities)), capStrings(ghscope.ExpandPR(*o.GitHubCapabilities))); ok {
-			c.GitHubCapabilities = toCaps[ghscope.Capability](both)
 		}
 	}
 }
