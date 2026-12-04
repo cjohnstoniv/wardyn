@@ -80,14 +80,26 @@ type Versioned interface {
 	LatestVersion(ctx context.Context) (string, error)
 }
 
+// WrapClass is what a stored wrap is, as far as its KEK can prove. The zero
+// value is unknown.
+type WrapClass int
+
+const (
+	WrapUnknown WrapClass = iota
+	WrapRSA
+	WrapNotRSA
+)
+
 // Quantum is a key service KEK that reports what at-rest wrap a row holds and
 // how its link to the service is secured, for the kek_wrap_quantum_vulnerable
 // check. The plaintext data key crosses that link, on a wrap and on an unwrap.
 type Quantum interface {
 	KEK
-	// IsRSAWrap is false only for a wrap the KEK can tell is not RSA; a wrap
-	// it cannot read counts as RSA, so the check clears only on proof.
-	IsRSAWrap(ctx context.Context, wrapped []byte) bool
+	// ClassifyWrap says what a stored wrap is: WrapRSA or WrapNotRSA only on
+	// proof, WrapUnknown for anything it cannot show (an unreadable or newer
+	// row, a key version the service did not answer for). Unknown is never
+	// counted as RSA and never as safe: the check stays amber on it.
+	ClassifyWrap(ctx context.Context, wrapped []byte) WrapClass
 	// LinkGroup is the weakest key-exchange group negotiated since boot on a TLS
 	// connection that carried a plaintext data key to or from the key service
 	// (a wrap or an unwrap), "" while none is observed, and whether

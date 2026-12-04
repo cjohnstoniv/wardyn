@@ -252,9 +252,16 @@ func hybridGroup(g tls.CurveID) bool {
 	return false
 }
 
-// dekOpKey marks a context as carrying a wrapkey or unwrapkey call: the
-// operations whose connection a plaintext data key crosses.
+// dekOpKey marks a context as carrying a wrapkey or unwrapkey call, the
+// operations whose connection a plaintext data key crosses. Its value is the
+// call's dekOp, which holds the weakest group the call's connections
+// negotiated until the caller decides it counts.
 type dekOpKey struct{}
+
+type dekOp struct {
+	op    string
+	group tls.CurveID
+}
 
 // noteGroup records a negotiated group, keeping the weakest seen: a classical
 // group replaces a hybrid one and is never replaced by a hybrid one.
@@ -488,8 +495,18 @@ func (c *client) sendOnce(ctx context.Context, hc *http.Client, build func(conte
 	// is the one a plaintext data key crosses. The identity provider's token
 	// exchange shares this client but not that connection, and a sign or a key
 	// read moves no data key.
-	if resp.TLS != nil && hc == c.http && strings.EqualFold(req.URL.Host, c.host) && ctx.Value(dekOpKey{}) != nil {
-		c.noteGroup(resp.TLS.CurveID)
+	if m, _ := ctx.Value(dekOpKey{}).(*dekOp); m != nil && resp.TLS != nil && hc == c.http && strings.EqualFold(req.URL.Host, c.host) {
+		g := resp.TLS.CurveID
+		if m.group == 0 || (hybridGroup(m.group) && !hybridGroup(g)) {
+			m.group = g
+		}
+		// A wrap sent the plaintext whatever the answer, so its connection
+		// counts at once. An unwrap's counts only once the key service has
+		// returned a validated data key (KEK.crypt), except a classical group,
+		// which only ever makes the posture weaker and so is kept at once.
+		if m.op == "wrapkey" || !hybridGroup(g) {
+			c.noteGroup(g)
+		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

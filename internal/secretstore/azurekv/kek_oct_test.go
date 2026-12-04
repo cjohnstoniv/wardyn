@@ -5,6 +5,7 @@ package azurekv
 
 import (
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -100,30 +101,36 @@ func TestKEKOct_BlobFormat(t *testing.T) {
 		t.Fatalf("WrapVersion = (%q, %v); want %q", got, err, wv+"/"+sv)
 	}
 	ctx := t.Context()
-	if k.IsRSAWrap(ctx, w) {
-		t.Error("IsRSAWrap(v2 wrap under an oct-HSM key) = true; want false")
+	if got := k.ClassifyWrap(ctx, w); got != kek.WrapNotRSA {
+		t.Errorf("ClassifyWrap(v2 wrap under an oct-HSM key) = %v; want WrapNotRSA", got)
 	}
-	for name, blob := range map[string][]byte{
-		"a v1 wrap":                    kek.Encode(blobLabel, "a", "b", "c", "d"),
-		"garbage":                      []byte("garbage"),
-		"nil":                          nil,
-		"a v2 label and no fields":     kek.Encode(blobLabelOct),
-		"a v2 label, short envelope":   kek.Encode(blobLabelOct, fs[1], fs[2]),
-		"a v2 label, short ciphertext": kek.Encode(blobLabelOct, fs[1], fs[2], "x", fs[4]),
-		"a v2 label naming no key":     kek.Encode(blobLabelOct, strings.Repeat("0", 32), fs[2], fs[3], fs[4]),
+	// RSA only on proof it is RSA; anything unreadable is unknown, neither RSA nor clear.
+	for name, tc := range map[string]struct {
+		blob []byte
+		want kek.WrapClass
+	}{
+		"a v1 wrap":                    {kek.Encode(blobLabel, strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 384), strings.Repeat("d", 64)), kek.WrapRSA},
+		"garbage":                      {[]byte("garbage"), kek.WrapUnknown},
+		"nil":                          {nil, kek.WrapUnknown},
+		"a v1 label, malformed":        {kek.Encode(blobLabel, "a", "b", "c", "d"), kek.WrapUnknown},
+		"a v2 label and no fields":     {kek.Encode(blobLabelOct), kek.WrapUnknown},
+		"a v2 label, short envelope":   {kek.Encode(blobLabelOct, fs[1], fs[2]), kek.WrapUnknown},
+		"a v2 label, short ciphertext": {kek.Encode(blobLabelOct, fs[1], fs[2], "x", fs[4]), kek.WrapUnknown},
+		"a v2 label naming no key":     {kek.Encode(blobLabelOct, strings.Repeat("0", 32), fs[2], fs[3], fs[4]), kek.WrapUnknown},
+		"a newer label":                {kek.Encode("wardyn/kek/azurekv/v3", fs[1], fs[2], fs[3], fs[4]), kek.WrapUnknown},
 	} {
-		if !k.IsRSAWrap(ctx, blob) {
-			t.Errorf("IsRSAWrap(%s) = false; want true (clears only on proof)", name)
+		if got := k.ClassifyWrap(ctx, tc.blob); got != tc.want {
+			t.Errorf("ClassifyWrap(%s) = %v; want %v", name, got, tc.want)
 		}
 	}
-	// A v2 label over a version the service reports as RSA is not proof.
+	// A v2 label over a version the service reports as RSA is RSA, and over a
+	// generic oct key is unknown: the label alone is not the proof.
 	rsaF := newFakeKV(t)
 	rsaF.addKey(fakeWrapKey, "rsa3072", nil)
 	rsaF.addKey(fakeSignKey, "p256", nil)
 	rk := newFakeKEK(t, rsaF)
-	rv := rsaF.latestKey(fakeWrapKey).id
-	if !rk.IsRSAWrap(ctx, kek.Encode(blobLabelOct, rv, rsaF.latestKey(fakeSignKey).id, fs[3], fs[4])) {
-		t.Error("IsRSAWrap(a v2 label over an RSA key version) = false; want true: the label alone is not the proof")
+	if got := rk.ClassifyWrap(ctx, kek.Encode(blobLabelOct, rsaF.latestKey(fakeWrapKey).id, rsaF.latestKey(fakeSignKey).id, fs[3], fs[4])); got != kek.WrapRSA {
+		t.Errorf("ClassifyWrap(a v2 label over an RSA key version) = %v; want WrapRSA", got)
 	}
 	// A newer label is the newer-wardynd refusal, not proof about the row.
 	_, err := k.Unwrap(ctx, kek.Encode("wardyn/kek/azurekv/v3", fs[1], fs[2], fs[3], fs[4]), bind)
@@ -338,24 +345,45 @@ func TestKEKOct_ManagedHSMAudience(t *testing.T) {
 	}
 }
 
-// tlsLink is a TLS server answering `{}` and, for a token path, a token, on a
-// key-exchange group of its own: curves nil offers Go's default (hybrid first).
+// tlsLink is a TLS server on a key-exchange group of its own. It answers a
+// token request with a token and a wrapkey or unwrapkey per mode: "ok" a
+// well-formed answer naming the key version asked for, "refused" a 403,
+// "malformed" a 200 with no value, "short" a well-formed answer with a 16-byte
+// value. Anything else gets `{}`.
 type tlsLink struct {
 	srv  *httptest.Server
+	mode string
 	hits atomic.Int32
 }
 
-func newTLSLink(t *testing.T, curves []tls.CurveID) *tlsLink {
+func newTLSLink(t *testing.T, curves []tls.CurveID, mode string) *tlsLink {
 	t.Helper()
-	l := &tlsLink{}
+	l := &tlsLink{mode: mode}
 	l.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		l.hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/token") {
+		path := r.URL.Path
+		switch {
+		case strings.HasSuffix(path, "/oauth2/v2.0/token"):
 			_, _ = w.Write([]byte(`{"access_token":"t","token_type":"Bearer","expires_in":3600}`))
-			return
+		case strings.HasSuffix(path, "/wrapkey") || strings.HasSuffix(path, "/unwrapkey"):
+			switch l.mode {
+			case "refused":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"no"}}`))
+			case "ok", "short":
+				n := 32
+				if l.mode == "short" {
+					n = 16
+				}
+				kid := "https://" + r.Host + strings.TrimSuffix(strings.TrimSuffix(path, "/unwrapkey"), "/wrapkey")
+				_, _ = w.Write([]byte(`{"kid":"` + kid + `","value":"` + base64.RawURLEncoding.EncodeToString(make([]byte, n)) + `"}`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		default:
+			_, _ = w.Write([]byte(`{}`))
 		}
-		_, _ = w.Write([]byte(`{}`))
 	}))
 	l.srv.TLS = &tls.Config{CurvePreferences: curves}
 	l.srv.StartTLS()
@@ -367,23 +395,34 @@ func newTLSLink(t *testing.T, curves []tls.CurveID) *tlsLink {
 // group is recorded from the connection that carried a wrapkey or unwrapkey to
 // the vault, and from nothing else: not the identity provider's token exchange
 // (a separate connection that shares the client), not a key read, not a sign.
-// Hybrid when a post-quantum KEM was negotiated beside the classical exchange;
-// unobserved until a data-key operation has run, and over plain loopback http.
+// A wrap counts whatever the answer, since the plaintext went out. An unwrap
+// counts only once a validated data key came back, except a classical group,
+// which only weakens the posture and is kept at once. Unobserved is "" and
+// stays so for a refused, malformed or short unwrap over a hybrid link.
 func TestKEKOct_LinkGroupIsTheDataKeyConnection(t *testing.T) {
+	hybrid, classical := []tls.CurveID(nil), []tls.CurveID{tls.CurveP256}
 	for _, tc := range []struct {
 		name       string
 		vault, idp []tls.CurveID
-		op         string
-		wantHybrid bool
+		mode, op   string
+		wantErr    bool
 		observed   bool
+		wantHybrid bool
 	}{
-		{"wrapkey over a hybrid vault, classical identity provider", nil, []tls.CurveID{tls.CurveP256}, "wrapkey", true, true},
-		{"unwrapkey over a classical vault, hybrid identity provider", []tls.CurveID{tls.CurveP256}, nil, "unwrapkey", false, true},
-		{"sign over a hybrid vault records nothing", nil, nil, "sign", false, false},
-		{"a key read over a hybrid vault records nothing", nil, nil, "get", false, false},
+		{"wrap over a hybrid vault, classical identity provider", hybrid, classical, "ok", "wrapkey", false, true, true},
+		{"a refused wrap still sent the plaintext", hybrid, classical, "refused", "wrapkey", true, true, true},
+		{"a refused wrap over a classical vault", classical, hybrid, "refused", "wrapkey", true, true, false},
+		{"unwrap returning a data key over a hybrid vault", hybrid, classical, "ok", "unwrapkey", false, true, true},
+		{"unwrap returning a data key over a classical vault, hybrid identity provider", classical, hybrid, "ok", "unwrapkey", false, true, false},
+		{"a refused unwrap over a hybrid vault stays unobserved", hybrid, hybrid, "refused", "unwrapkey", true, false, false},
+		{"a malformed unwrap over a hybrid vault stays unobserved", hybrid, hybrid, "malformed", "unwrapkey", true, false, false},
+		{"a short unwrap over a hybrid vault stays unobserved", hybrid, hybrid, "short", "unwrapkey", true, false, false},
+		{"a refused unwrap over a classical vault is kept (weaker)", classical, hybrid, "refused", "unwrapkey", true, true, false},
+		{"sign over a hybrid vault records nothing", hybrid, hybrid, "ok", "sign", true, false, false},
+		{"a key read over a hybrid vault records nothing", hybrid, hybrid, "ok", "get", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			vault, idp := newTLSLink(t, tc.vault), newTLSLink(t, tc.idp)
+			vault, idp := newTLSLink(t, tc.vault, tc.mode), newTLSLink(t, tc.idp, "ok")
 			dir := t.TempDir()
 			ca, tok := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "token")
 			var pemBytes []byte
@@ -407,11 +446,15 @@ func TestKEKOct_LinkGroupIsTheDataKeyConnection(t *testing.T) {
 			if g, h := k.LinkGroup(); g != "" || h {
 				t.Fatalf("LinkGroup before any call = (%q, %v); want unobserved", g, h)
 			}
-			// The answer is not a key the KEK can use; the call and its connection are what is under test.
-			if tc.op == "get" {
-				_, _, _ = k.getKey(t.Context(), fakeWrapKey, "")
-			} else {
-				_, _ = k.crypt(t.Context(), fakeWrapKey, strings.Repeat("a", 32), tc.op, "A256KW", []byte("x"))
+			version := strings.Repeat("a", 32)
+			switch tc.op {
+			case "get":
+				_, _, err = k.getKey(t.Context(), fakeWrapKey, "")
+			default:
+				_, err = k.crypt(t.Context(), fakeWrapKey, version, tc.op, "A256KW", []byte("x"))
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("%s: error = %v; want an error: %v", tc.op, err, tc.wantErr)
 			}
 			if idp.hits.Load() == 0 || vault.hits.Load() == 0 {
 				t.Fatalf("the identity provider saw %d calls and the vault %d; want separate connections to both", idp.hits.Load(), vault.hits.Load())
@@ -492,5 +535,69 @@ func TestClient_LinkGroupKeepsTheWeakest(t *testing.T) {
 	c.noteGroup(tls.SecP256r1MLKEM768)
 	if g, h := c.linkGroup(); !h || g == "" {
 		t.Fatalf("hybrid only: linkGroup = (%q, %v); want hybrid", g, h)
+	}
+}
+
+// Several rows naming one wrapping-key version the service will not answer for
+// are unknown, not RSA, and cost the vault one GET for that version, not one
+// per row, whether the refusal is a role denial or a transient failure; the
+// answer is asked again once the miss expires, and a definite one then sticks.
+func TestKEKOct_ClassifyWrapUnknownVersionIsOneGetAndNotRSA(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		break_ func(f *fakeKV)
+		fix    func(f *fakeKV)
+	}{
+		{"role denial", func(f *fakeKV) { f.mu.Lock(); f.rbacDeny = map[string]bool{fakeWrapKey + "/get": true}; f.mu.Unlock() }, func(f *fakeKV) { f.mu.Lock(); f.rbacDeny = nil; f.mu.Unlock() }},
+		{"transient failure", func(f *fakeKV) {
+			f.mu.Lock()
+			f.force = slices.Repeat([]int{http.StatusServiceUnavailable}, 1000)
+			f.mu.Unlock()
+		}, func(f *fakeKV) { f.mu.Lock(); f.force = nil; f.mu.Unlock() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := octFake(t, "p256")
+			old := newFakeKEK(t, f)
+			var rows [][]byte
+			for i := range 5 {
+				rows = append(rows, kektest.Wrap(t, old, kektest.DEK(t), kek.Bind("alice", "row"+string(rune('a'+i)))))
+			}
+			oldWV := wrapFields(t, rows[0])[1]
+			f.rotateKey(fakeWrapKey)
+			fresh := newFakeKEK(t, f) // has seen only the new latest version
+			tc.break_(f)
+			f.resetCalls()
+			gets := func() int {
+				n := 0
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				for _, c := range f.calls {
+					if strings.HasPrefix(c, "GET ") && strings.Contains(c, "/"+oldWV) {
+						n++
+					}
+				}
+				return n
+			}
+			first := -1
+			for i, w := range rows {
+				if got := fresh.ClassifyWrap(t.Context(), w); got != kek.WrapUnknown {
+					t.Fatalf("row %d: ClassifyWrap = %v; want WrapUnknown (not RSA, not clear)", i, got)
+				}
+				if i == 0 {
+					first = gets() // the client's own retries of the one lookup
+				}
+			}
+			if first < 1 || gets() != first {
+				t.Fatalf("the first row made %d GETs of the version and 5 rows %d (%v); want the other four rows to add none", first, gets(), f.calls)
+			}
+			tc.fix(f)
+			if got := fresh.ClassifyWrap(t.Context(), rows[0]); got != kek.WrapUnknown {
+				t.Fatalf("inside the miss window = %v; want the remembered unknown", got)
+			}
+			fresh.now = func() time.Time { return time.Now().Add(missTTL + time.Second) }
+			if got := fresh.ClassifyWrap(t.Context(), rows[0]); got != kek.WrapNotRSA {
+				t.Fatalf("after the miss expired with the service answering = %v; want WrapNotRSA", got)
+			}
+		})
 	}
 }

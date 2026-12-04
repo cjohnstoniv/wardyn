@@ -452,7 +452,7 @@ func wrapPostureReader(s secretstore.Store) func(context.Context) (api.KEKWrapPo
 		if ps, ok := s.(*secretstorepg.Store); ok {
 			return func(ctx context.Context) (api.KEKWrapPosture, error) {
 				p, err := ps.WrapPosture(ctx)
-				out := api.KEKWrapPosture{Applies: p.Applies, RSARows: p.RSARows}
+				out := api.KEKWrapPosture{Applies: p.Applies, RSARows: p.RSARows, UnknownRows: p.UnknownRows}
 				for _, l := range p.Links {
 					out.Links = append(out.Links, api.KEKWrapLink{KEKID: l.KEKID, Group: l.Group, Hybrid: l.Hybrid})
 				}

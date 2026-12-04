@@ -69,7 +69,7 @@ The exact action strings are checklist item 5. A missing one fails boot or the f
 - Boot keys under a platform pair stay RSA-wrapped, so `kek_wrap_quantum_vulnerable` stays on while they are.
 - **Backups taken before the move stay RSA-wrapped.** Restoring one needs the previous pair back. Keep the old key until the last such backup is retired or destroyed.
 - **The plaintext data key crosses TLS to the key service**, on a wrap and on an unwrap. wardynd records the key-exchange group of the connection that carried each wrap or unwrap, and keeps the weakest. The identity provider's connections and key reads do not count, and a slot with no wrap or unwrap yet shows no group. Go offers the hybrid X25519MLKEM768 by default, and the service decides. Only the link is observed, not the vault's inside.
-- **`/setup/status` shows `kek_wrap_quantum_vulnerable`** (a warning) while any stored wrap is RSA or any link is not observed hybrid. It clears only when no RSA row remains **and** every link is observed hybrid. It states what is observed. It does not claim the install is quantum-safe.
+- **`/setup/status` shows `kek_wrap_quantum_vulnerable`** (a warning) while any stored wrap is RSA, any wrap cannot be classified, the inventory read fails, or any link is not observed hybrid. It counts RSA and unclassifiable wraps separately, and clears only when no RSA or unknown row remains **and** every link is observed hybrid. It states what is observed. It does not claim the install is quantum-safe.
 
 ## Qualification checklist (the operator runs this)
 

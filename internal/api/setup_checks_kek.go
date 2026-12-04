@@ -50,11 +50,16 @@ type KEKWrapLink struct {
 // KEKWrapPosture is what the kek_wrap_quantum_vulnerable row reads. Applies is
 // false when no configured key service reports a wrap posture. RSARows counts
 // the stored data-key wraps that are RSA, platform, domain and principal wraps
-// included.
+// included. UnknownRows counts the wraps it could not classify (an unreadable
+// or newer row, a key version the service did not answer for, a key no
+// configured key service claims): neither RSA nor cleared. ReadFailed is set
+// when the inventory read failed, so the counts are lower bounds at best.
 type KEKWrapPosture struct {
-	Applies bool
-	RSARows int
-	Links   []KEKWrapLink
+	Applies     bool
+	RSARows     int
+	UnknownRows int
+	ReadFailed  bool
+	Links       []KEKWrapLink
 }
 
 // kekWrapQuantumCheck is the kek_wrap_quantum_vulnerable row: amber while any
@@ -73,10 +78,18 @@ func kekWrapQuantumCheck(p KEKWrapPosture) (SetupCheck, bool) {
 			classical = append(classical, l.KEKID+" ("+l.Group+")")
 		}
 	}
-	if !p.Applies || (p.RSARows == 0 && len(unobserved) == 0 && len(classical) == 0) {
+	if !p.Applies || (p.RSARows == 0 && p.UnknownRows == 0 && !p.ReadFailed && len(unobserved) == 0 && len(classical) == 0) {
 		return SetupCheck{}, false
 	}
 	var detail, fix []string
+	if p.ReadFailed {
+		detail = append(detail, "The stored wraps could not be read just now, so what they hold is unknown; the counts here are lower bounds.")
+		fix = append(fix, "Check the database and reload this page.")
+	}
+	if p.UnknownRows > 0 {
+		detail = append(detail, fmt.Sprintf("%d stored data-key wraps could not be classified (a key version the key service did not answer for, a row it cannot read, or a key no configured key service claims). They are not counted as RSA and not counted as clear.", p.UnknownRows))
+		fix = append(fix, "Check the key service answers for the key versions the rows name, and that every key a row names is configured (an old pair as WARDYN_AZURE_KEK_KEY_PREVIOUS).")
+	}
 	if p.RSARows > 0 {
 		detail = append(detail, fmt.Sprintf("%d stored data-key wraps are RSA, which a future quantum computer could break; a database backup taken now would then expose them.", p.RSARows))
 		fix = append(fix, "Wrap with an oct-HSM key instead (not live-qualified by the project; operator qualifies): set WARDYN_AZURE_KEK_KEY to it, the old pair as WARDYN_AZURE_KEK_KEY_PREVIOUS, and run `wardynd -rewrap`. Backups taken before that stay RSA-wrapped.")
@@ -97,15 +110,17 @@ func kekWrapQuantumCheck(p KEKWrapPosture) (SetupCheck, bool) {
 }
 
 // kekWrapQuantum reads the posture for an operator (handleSetupStatus redacts
-// every check for anyone else). A failed read leaves the row out rather than
-// showing a guess.
+// every check for anyone else). A failed read keeps the row, amber, saying the
+// posture could not be read.
 func (s *Server) kekWrapQuantum(ctx context.Context) []SetupCheck {
 	if s.cfg.SecretWrapPosture == nil || !s.isOperator(ctx) {
 		return nil
 	}
 	p, err := s.cfg.SecretWrapPosture(ctx)
 	if err != nil {
-		return nil
+		// A failed inventory read is unknown, not clear: the row stays, amber,
+		// when a key service reports a posture at all.
+		p.ReadFailed = true
 	}
 	if chk, ok := kekWrapQuantumCheck(p); ok {
 		return []SetupCheck{chk}

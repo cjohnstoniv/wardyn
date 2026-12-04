@@ -81,9 +81,13 @@ type KEK struct {
 	// of the process; misses are versions Key Vault refused, until retry.
 	pubs   map[string]*sigKey
 	misses map[string]miss
-	// octVers are wrapping-key versions seen as oct-HSM keys by their own GET,
-	// the proof IsRSAWrap needs that a v2 wrap is not RSA.
-	octVers map[string]bool
+	// wvClass are wrapping-key versions whose type the service has answered
+	// for (a key version's type never changes); wvMiss are versions it did not
+	// answer for, or answered something this mode cannot classify, until their
+	// time. ClassifyWrap reads both, so a pass over many rows of one version
+	// costs the vault one GET per missTTL, failures included.
+	wvClass map[string]kek.WrapClass
+	wvMiss  map[string]time.Time
 }
 
 // sigKey is one signing-key version: an EC P-256 public key, checked locally
@@ -166,7 +170,7 @@ func newKEK(cfg KEKConfig) (*KEK, error) {
 	return &KEK{
 		c: c, wrapName: wrapName, signName: signName, now: time.Now, readOnly: cfg.ReadOnly,
 		id:   kek.AzureKeyIDPrefix + c.host + "/" + wrapName + "/" + signName,
-		pubs: map[string]*sigKey{}, misses: map[string]miss{}, octVers: map[string]bool{},
+		pubs: map[string]*sigKey{}, misses: map[string]miss{}, wvClass: map[string]kek.WrapClass{}, wvMiss: map[string]time.Time{},
 	}, nil
 }
 
@@ -354,37 +358,59 @@ func (k *KEK) Unwrap(ctx context.Context, wrapped []byte, bind map[string]string
 	if err != nil {
 		return nil, err
 	}
-	if len(dek) != kek.DEKSize {
-		return nil, k.serviceErr(fmt.Errorf("unwrapkey did not answer a %d-byte data key", kek.DEKSize))
-	}
 	return dek, nil
 }
 
-// IsRSAWrap implements kek.Quantum: false only for a wrap this KEK can prove
-// is not RSA: one the full parser reads as a v2 wrap, whose wrapping-key
-// version the key service itself reports as an oct-HSM key (one GET, then
-// remembered). A v1 wrap, a wrap it cannot read, and a key version it cannot
-// read count as RSA, so the quantum-vulnerable row clears only on proof; the
-// envelope label alone is never the proof.
-func (k *KEK) IsRSAWrap(ctx context.Context, wrapped []byte) bool {
+// ClassifyWrap implements kek.Quantum. A v1 wrap is RSA. A v2 wrap is not RSA
+// only when the key service itself reports its wrapping-key version as an
+// oct-HSM key, and is RSA when it reports an RSA one; the envelope label alone
+// proves neither. Anything else is unknown, never RSA and never cleared: a wrap
+// the full parser cannot read (malformed, or a newer format), a version the
+// service did not answer for or refused, and a version of another key type.
+// The answer per version is remembered (a definite one for good, an unknown one
+// for missTTL, bounded), so a pass over many rows of one version asks the vault
+// once.
+func (k *KEK) ClassifyWrap(ctx context.Context, wrapped []byte) kek.WrapClass {
 	b, err := parseWrap(wrapped)
-	if err != nil || b.format != 2 {
-		return true
+	switch {
+	case err != nil:
+		return kek.WrapUnknown
+	case b.format != 2:
+		return kek.WrapRSA
 	}
+	now := k.now()
 	k.mu.Lock()
-	oct := k.octVers[b.wv]
+	c, until := k.wvClass[b.wv], k.wvMiss[b.wv]
 	k.mu.Unlock()
-	if oct {
-		return false
+	if c != kek.WrapUnknown {
+		return c
 	}
+	if now.Before(until) {
+		return kek.WrapUnknown
+	}
+	c = kek.WrapUnknown
 	kb, _, err := k.getKey(ctx, k.wrapName, b.wv)
-	if err != nil || kb.Key.Kty != "oct-HSM" {
-		return true
+	if err == nil {
+		switch kb.Key.Kty {
+		case "oct-HSM":
+			c = kek.WrapNotRSA
+		case "RSA", "RSA-HSM":
+			c = kek.WrapRSA
+		}
 	}
 	k.mu.Lock()
-	k.octVers[b.wv] = true
-	k.mu.Unlock()
-	return false
+	defer k.mu.Unlock()
+	if c != kek.WrapUnknown {
+		k.wvClass[b.wv] = c
+		return c
+	}
+	if len(k.wvMiss) >= maxMisses {
+		maps.DeleteFunc(k.wvMiss, func(_ string, u time.Time) bool { return !now.Before(u) })
+	}
+	if len(k.wvMiss) < maxMisses {
+		k.wvMiss[b.wv] = now.Add(missTTL)
+	}
+	return kek.WrapUnknown
 }
 
 // LinkGroup implements kek.Quantum: the weakest key-exchange group negotiated on
@@ -598,7 +624,7 @@ func (k *KEK) latestWrapping(ctx context.Context) (wrapKey, error) {
 		// GET key names no size for a symmetric key: a key that is not 256
 		// bits refuses A256KW at the first wrap, which boot's probe makes.
 		k.mu.Lock()
-		k.octVers[v] = true
+		k.wvClass[v] = kek.WrapNotRSA
 		k.mu.Unlock()
 		return wrapKey{version: v, oct: true}, nil
 	case "oct":
@@ -720,8 +746,10 @@ func (k *KEK) crypt(ctx context.Context, name, version, op, alg string, in []byt
 		Value string `json:"value"`
 	}
 	path := "keys/" + name + "/" + version + "/" + op
+	var m *dekOp
 	if op == "wrapkey" || op == "unwrapkey" {
-		ctx = context.WithValue(ctx, dekOpKey{}, true)
+		m = &dekOp{op: op}
+		ctx = context.WithValue(ctx, dekOpKey{}, m)
 	}
 	if err := k.call(ctx, http.MethodPost, path, map[string]string{"alg": alg, "value": base64.RawURLEncoding.EncodeToString(in)}, &out); err != nil {
 		return nil, err
@@ -732,6 +760,14 @@ func (k *KEK) crypt(ctx context.Context, name, version, op, alg string, in []byt
 	b, err := b64(out.Value)
 	if err != nil {
 		return nil, k.serviceErr(fmt.Errorf("%s answered a value that is not base64", op))
+	}
+	if op == "unwrapkey" {
+		if len(b) != kek.DEKSize {
+			return nil, k.serviceErr(fmt.Errorf("unwrapkey did not answer a %d-byte data key", kek.DEKSize))
+		}
+		// A data key came back over this connection: only now is it the link a
+		// plaintext data key crossed.
+		k.c.noteGroup(m.group)
 	}
 	return b, nil
 }

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -278,5 +279,49 @@ func TestKEKOct_PGWrongRowIsRefused(t *testing.T) {
 		if n := m.f.cryptoCalls("unwrapkey"); n != 0 {
 			t.Fatalf("%s cost %d unwrapkey calls; want 0", c.what, n)
 		}
+	}
+}
+
+// A wrap the key service will not classify is unknown, not RSA and not clear:
+// four rows (three secrets and a principal key) under one wrapping version the
+// service refuses to describe cost one GET of it, count as unknown, and clear
+// to zero unknown and zero RSA once the service answers again. A failed
+// inventory read is an error with the posture still applying, which the setup
+// row shows amber.
+func TestKEKOct_PGUnknownWrapsAndFailedInventory(t *testing.T) {
+	m := newMigration(t, "p256")
+	ctx := t.Context()
+	if res, err := secretstorepg.RewrapKeys(ctx, m.deps()); err != nil || res.Rewrapped != 3 || res.PrincipalKeys != 1 {
+		t.Fatalf("RewrapKeys = (%+v, %v); want 3 rows and 1 principal key moved onto the new pair", res, err)
+	}
+	// A fresh KEK has seen only the latest wrapping version, so after a rotation
+	// the rows' version is one it must ask the service about.
+	m.f.rotateKey("new-wrap")
+	fresh := pairKEK(t, m.f, "new-wrap", "new-sig")
+	m.f.mu.Lock()
+	m.f.rbacDeny = map[string]bool{"new-wrap/get": true}
+	m.f.mu.Unlock()
+	m.f.resetCalls()
+	s := m.open(t, secretstore.Deps{KEK: fresh, KEKWrites: true, PrincipalKeys: true})
+	posture, err := s.WrapPosture(ctx)
+	if err != nil || !posture.Applies || posture.RSARows != 0 || posture.UnknownRows != 4 {
+		t.Fatalf("WrapPosture with the version unreadable = (%+v, %v); want 0 RSA and 4 unknown", posture, err)
+	}
+	m.f.mu.Lock()
+	gets := len(m.f.calls)
+	m.f.mu.Unlock()
+	if gets > 4 { // the client's own retries of the one lookup, not one lookup per row
+		t.Fatalf("four rows of one unreadable version made %d calls; want one lookup", gets)
+	}
+	m.f.mu.Lock()
+	m.f.rbacDeny = nil
+	m.f.mu.Unlock()
+	fresh.now = func() time.Time { return time.Now().Add(missTTL + time.Second) }
+	if posture, err = s.WrapPosture(ctx); err != nil || posture.RSARows != 0 || posture.UnknownRows != 0 {
+		t.Fatalf("WrapPosture once the service answers = (%+v, %v); want nothing RSA or unknown", posture, err)
+	}
+	m.pool.Close()
+	if posture, err = s.WrapPosture(ctx); err == nil || !posture.Applies {
+		t.Fatalf("WrapPosture on a failed inventory read = (%+v, %v); want an error with the posture still applying", posture, err)
 	}
 }

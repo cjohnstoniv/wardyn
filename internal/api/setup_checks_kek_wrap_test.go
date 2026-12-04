@@ -36,6 +36,9 @@ func TestKEKWrapQuantumRow(t *testing.T) {
 		{"no RSA row and no link at all", KEKWrapPosture{Applies: true, Links: nil}, false, nil},
 		{"no RSA row, every link hybrid", KEKWrapPosture{Applies: true, Links: []KEKWrapLink{hybrid, hybrid}}, false, nil},
 		{"RSA rows but nothing reports", KEKWrapPosture{RSARows: 3}, false, nil},
+		{"unknown rows only, hybrid links", KEKWrapPosture{Applies: true, UnknownRows: 2, Links: []KEKWrapLink{hybrid}}, true, []string{"2 stored data-key wraps could not be classified", "not counted as RSA and not counted as clear"}},
+		{"a failed inventory read, hybrid links", KEKWrapPosture{Applies: true, ReadFailed: true, Links: []KEKWrapLink{hybrid}}, true, []string{"could not be read just now", "unknown"}},
+		{"RSA and unknown rows are separate counts", KEKWrapPosture{Applies: true, RSARows: 3, UnknownRows: 5, Links: []KEKWrapLink{hybrid}}, true, []string{"3 stored data-key wraps are RSA", "5 stored data-key wraps could not be classified"}},
 	} {
 		rows := rowsFor(admin, posture(tc.p))
 		if !tc.want {
@@ -69,6 +72,13 @@ func TestKEKWrapQuantumRow(t *testing.T) {
 		t.Fatalf("no reader: %+v", rows)
 	}
 	if rows := rowsFor(admin, func(context.Context) (KEKWrapPosture, error) { return KEKWrapPosture{}, errors.New("down") }); rows != nil {
-		t.Fatalf("a failed read: %+v, want no row", rows)
+		t.Fatalf("a failed read where no key service reports: %+v, want no row", rows)
+	}
+	// Where one does, a failed inventory read is unknown, so the row stays, amber, and names it.
+	rows := rowsFor(admin, func(context.Context) (KEKWrapPosture, error) {
+		return KEKWrapPosture{Applies: true, Links: []KEKWrapLink{hybrid}}, errors.New("down")
+	})
+	if len(rows) != 1 || rows[0].Status != "warn" || rows[0].Blocking || !strings.Contains(rows[0].Detail, "could not be read just now") {
+		t.Fatalf("a failed inventory read: %+v, want the amber row naming it", rows)
 	}
 }
