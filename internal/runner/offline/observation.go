@@ -148,7 +148,7 @@ func (m *Manager) observeAgent(ctx context.Context, id uuid.UUID, r localRun, ro
 	if current.Generation != r.Generation || current.ExecID != r.ExecID || current.Ref != r.Ref || current.Exit != nil || current.Quarantine != nil || current.EvidenceErased {
 		return nil
 	}
-	current.Exit = &runnerwire.AgentExit{Generation: r.Generation, ExecID: r.ExecID, Ref: placement.RunnerRefPrefix(m.runnerID.String()) + r.Ref, Code: *agent.ExitCode, ObservedAt: m.now().UTC()}
+	current.Exit = &runnerwire.AgentExit{Generation: r.Generation, ExecID: r.ExecID, Ref: placement.RunnerRefPrefix(m.runnerID.String()) + r.Ref, Code: *agent.ExitCode, ObservedAt: m.now().UTC(), Reason: agent.ExitReason}
 	m.state.Runs[id] = current
 	return m.save()
 }

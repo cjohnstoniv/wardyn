@@ -293,6 +293,73 @@ func TestWait_ReturnsExitCode(t *testing.T) {
 	}
 }
 
+// TestAgentStatus_ExecFailureReason: a terminated exec container reads as the Docker runner reads an exited
+// container: the OOMKilled reason names the memory kill whatever the exit code, a non-zero exit names its code (137
+// also its signal), and an exit 0 stays STOPPED with no reason. The code is carried in every case, 0 included.
+func TestAgentStatus_ExecFailureReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		term   corev1.ContainerStateTerminated
+		state  types.RunState
+		reason string
+		word   types.AgentExitReason
+	}{
+		{"oom killed", corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}, types.RunFailed, "OOM killed", types.ExitOOMKilled},
+		{"oom killed, other code", corev1.ContainerStateTerminated{ExitCode: 1, Reason: "OOMKilled"}, types.RunFailed, "OOM killed", types.ExitOOMKilled},
+		{"exit 3", corev1.ContainerStateTerminated{ExitCode: 3, Reason: "Error"}, types.RunFailed, "exit code 3", types.ExitNonZero},
+		{"exit 137 without a memory reason", corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}, types.RunFailed, "exit code 137 (killed by signal 9)", types.ExitNonZero},
+		{"exit 143 names no signal", corev1.ContainerStateTerminated{ExitCode: 143, Reason: "Error"}, types.RunFailed, "exit code 143", types.ExitNonZero},
+		{"exit 0", corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}, types.RunStopped, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, Config{})
+			ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+			if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			term := tc.term
+			setPodStatus(t, cs, testNamespace, ref, func(st *corev1.PodStatus) {
+				st.EphemeralContainerStatuses = []corev1.ContainerStatus{{Name: execContainerName, State: corev1.ContainerState{Terminated: &term}}}
+			})
+			st, err := d.AgentStatus(context.Background(), ref, execContainerName)
+			if err != nil {
+				t.Fatalf("AgentStatus: %v", err)
+			}
+			if st.State != tc.state || st.Message != tc.reason || st.FailureHint != tc.reason ||
+				st.ExitCode == nil || *st.ExitCode != int(tc.term.ExitCode) {
+				t.Errorf("AgentStatus = %+v, want %s %q with exit code %d", st, tc.state, tc.reason, tc.term.ExitCode)
+			}
+			if st.ExitReason != tc.word || st.ExitReason.Hint(int(tc.term.ExitCode)) != tc.reason {
+				t.Errorf("ExitReason = %q, want %q, worded %q", st.ExitReason, tc.word, tc.reason)
+			}
+			code, err := d.Wait(context.Background(), ref)
+			if err != nil || code != int(tc.term.ExitCode) {
+				t.Errorf("Wait = %d, %v, want %d", code, err, tc.term.ExitCode)
+			}
+		})
+	}
+}
+
+// TestAgentStatus_PodLevelEndHasNoAgentExitCode: a pod that ends without an exec status (eviction, node loss) keeps
+// its pod-level reading: no exit code and no failure hint, so neither is read as the agent's own.
+func TestAgentStatus_PodLevelEndHasNoAgentExitCode(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+	if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	setPodStatus(t, cs, testNamespace, ref, func(st *corev1.PodStatus) {
+		st.Phase, st.Reason, st.Message = corev1.PodFailed, "Evicted", "node pressure"
+	})
+	st, err := d.AgentStatus(context.Background(), ref, execContainerName)
+	if err != nil {
+		t.Fatalf("AgentStatus: %v", err)
+	}
+	if st.State != types.RunFailed || st.ExitCode != nil || st.FailureHint != "" || st.Message != "Evicted: node pressure" {
+		t.Errorf("AgentStatus = %+v, want FAILED %q with no exit code and no failure hint", st, "Evicted: node pressure")
+	}
+}
+
 // TestWait_FailsClosedOnHardWaitingReason: an ephemeral exec container stuck
 // Waiting on a Reason that will never resolve on its own
 // (terminalWaitingReasons, canary.go) must return runner.ErrExecNeverStarted
@@ -391,8 +458,8 @@ func TestAgentStatus_RestartSafe_ReadsLiveFromAPIServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AgentStatus: %v", err)
 	}
-	if st.State != types.RunStopped || st.ExitCode == nil || *st.ExitCode != 1 {
-		t.Errorf("AgentStatus = %+v, want RunStopped exit_code=1", st)
+	if st.State != types.RunFailed || st.ExitCode == nil || *st.ExitCode != 1 || st.Message != "exit code 1" {
+		t.Errorf("AgentStatus = %+v, want FAILED exit_code=1 \"exit code 1\"", st)
 	}
 }
 

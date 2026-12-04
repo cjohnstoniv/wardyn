@@ -2198,10 +2198,12 @@ curl -s -X POST http://localhost:8080/api/v1/runs \
   -d '{"agent":"claude-code","repo":"org/repo","title":"Refund flow","task":"fix the flaky test"}'
 
 # The outcome contract: follow GET /runs/{id}/events (or poll GET /runs/{id}) until the run ends,
-# then read the task's real exit code off the run.complete audit event. `wardyn run --wait` polls.
+# then read the task's real exit code off the run's own exit_code. `wardyn run --wait` polls.
 curl -s -H 'Authorization: Bearer demo-admin-token' \
-  http://localhost:8080/api/v1/runs/<id>   # .state: COMPLETED | FAILED | ...
+  http://localhost:8080/api/v1/runs/<id>   # .state: COMPLETED | FAILED | ...; .exit_code, .failure_hint
 
+# exit_code is absent while the run is going and when it ended with no exit of the agent's own seen (a kill, a
+# sandbox that vanished). The run.complete audit event records the code of the end it describes.
 curl -s -H 'Authorization: Bearer demo-admin-token' \
   'http://localhost:8080/api/v1/audit?run_id=<id>'   # run.complete -> .data.exit_code
 

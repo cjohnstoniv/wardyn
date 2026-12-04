@@ -5,8 +5,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -79,7 +77,22 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 	if err := InsertAuditEventTx(ctx, tx, &ev); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET state=$2,updated_at=clock_timestamp(),ended_at=$3 WHERE id=$1`, runID, terminal, arrival); err != nil {
+	// The exit lands with the terminal write, so the run never reads ended without it. A negative code is a stand-in
+	// for an exit never seen, not the agent's, and stays unknown. The hint is the server's own wording of the
+	// runner's closed reason, and only fills an empty one.
+	// A runner's 99 is its agent's own: kernel.enforce is refused for a run on a runner (kernelEnforceRefusal), so no
+	// such run has Wardyn's lost-policy code.
+	var code *int
+	if exit.Code >= 0 {
+		code = &exit.Code
+	}
+	hint := ""
+	if terminal == types.RunFailed {
+		hint = exit.Reason.Hint(exit.Code)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET state=$2,updated_at=clock_timestamp(),ended_at=$3,exit_code=$4,
+		failure_hint=CASE WHEN $5 <> '' AND failure_hint = '' THEN $5 ELSE failure_hint END WHERE id=$1`,
+		runID, terminal, arrival, code, hint); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO runner_execution_exits(run_id,generation,runner_id,payload,payload_hash,accepted_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT(run_id,generation) DO UPDATE SET accepted_at=EXCLUDED.accepted_at`, runID, exit.Generation, runnerID, payload, hash); err != nil {
@@ -113,8 +126,8 @@ func runnerExitAccepted(ctx context.Context, tx pgx.Tx, runID, generation uuid.U
 
 func runnerExitHash(exit runnerwire.AgentExit) ([]byte, string) {
 	b, _ := json.Marshal(exit)
-	sum := sha256.Sum256(b)
-	return b, hex.EncodeToString(sum[:])
+	// The hash names the receipt without its reason (AgentExit.ReceiptHash), as the runner's retirement check does.
+	return b, exit.ReceiptHash()
 }
 
 // RetryRunnerExitTail holds the run-operation lock over validation, destructive

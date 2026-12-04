@@ -4,7 +4,9 @@
 package runnerwire
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -74,6 +76,11 @@ type (
 		// Absent (an older organisation) reads as 1: the runner then sends it no record above version 1, holds
 		// those it has, and grants no proxy call spans. Re-sent on every connect; an older runner ignores it.
 		SpoolVersion int `json:"spool_version,omitempty"`
+		// ExitReason says the organisation reads AgentExit.Reason. An organisation from before it refuses an
+		// agent_exit event with a field it does not know, so a runner sends the reason only on a connection whose
+		// AUTH_OK says this, and drops it from a stored receipt it replays to any other. Absent (an older
+		// organisation) or false: no reason is sent. Re-sent on every connect; an older runner ignores it.
+		ExitReason bool `json:"exit_reason,omitempty"`
 	}
 	// Reason is the payload of REVOKED and GOAWAY.
 	Reason struct {
@@ -685,6 +692,20 @@ type AgentExit struct {
 	Ref        string    `json:"ref"`
 	Code       int       `json:"code"`
 	ObservedAt time.Time `json:"observed_at"`
+	// Reason is how the runner's driver read a failed exit, as a closed word the server words itself
+	// (types.AgentExitReason.Hint); absent from a runner that does not send one, and for an exit 0.
+	Reason types.AgentExitReason `json:"reason,omitempty"`
+}
+
+// ReceiptHash names the receipt both ends compare: the organisation's stored payload_hash and the runner's check of a
+// retirement against it. It is the SHA-256 of the receipt's JSON without Reason, which a runner sends only to an
+// organisation that says it reads one, so one exit has one hash whichever way it was delivered, and a hash an older
+// organisation stored for the receipt it was sent is the same.
+func (e AgentExit) ReceiptHash() string {
+	e.Reason = ""
+	b, _ := json.Marshal(e)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Lease is the LEASE payload, sent after each renew or extend.

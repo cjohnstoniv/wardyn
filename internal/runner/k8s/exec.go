@@ -646,11 +646,28 @@ func (d *Driver) AgentStatus(ctx context.Context, ref, agentExecID string) (runn
 	return runner.Status{State: types.RunStopped, Message: "agent exec not found"}, nil
 }
 
+// execFailure reads how a terminated exec container failed: OOMKilled only for the kubelet's own OOMKilled reason,
+// ExitNonZero for any other non-zero exit, and "" for an exit 0. The wording is types.AgentExitReason.Hint's.
+func execFailure(t *corev1.ContainerStateTerminated) types.AgentExitReason {
+	switch {
+	case t.Reason == "OOMKilled":
+		return types.ExitOOMKilled
+	case t.ExitCode != 0:
+		return types.ExitNonZero
+	}
+	return ""
+}
+
 func terminalExecStatus(pod *corev1.Pod, execID string) (runner.Status, bool) {
 	for _, cs := range pod.Status.EphemeralContainerStatuses {
 		if cs.Name == execID && cs.State.Terminated != nil {
 			code := int(cs.State.Terminated.ExitCode)
-			return runner.Status{State: types.RunStopped, ExitCode: &code}, true
+			st := runner.Status{State: types.RunStopped, ExitCode: &code}
+			if why := execFailure(cs.State.Terminated); why != "" {
+				hint := why.Hint(code)
+				st.State, st.Message, st.FailureHint, st.ExitReason = types.RunFailed, hint, hint, why
+			}
+			return st, true
 		}
 	}
 	// Eviction or node loss can terminate the pod without an updated exec
