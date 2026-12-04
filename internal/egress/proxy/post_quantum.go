@@ -130,14 +130,19 @@ func agentTLSGroup(served net.Conn) string {
 }
 
 // noteOriginTLS records the group of the origin connection that answered req: the response's own
-// connection, so a request on a reused connection records that connection's group.
+// connection, so a request on a reused connection records that connection's group. An https request whose response
+// carries no TLS state is a leg the proxy did not observe, not one without TLS, so it is TLSGroupUnknown.
 func noteOriginTLS(req *http.Request, resp *http.Response) {
 	e := tlsEvidenceOf(req.Context())
 	if e == nil || resp == nil {
 		return
 	}
 	if resp.TLS == nil {
-		e.SetOrigin(egress.TLSGroupPlaintext)
+		if req.URL.Scheme == "https" {
+			e.SetOrigin(egress.TLSGroupUnknown)
+		} else {
+			e.SetOrigin(egress.TLSGroupPlaintext)
+		}
 		return
 	}
 	e.SetOrigin(hoptls.GroupName(resp.TLS.CurveID))

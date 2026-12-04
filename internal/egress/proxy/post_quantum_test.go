@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -293,8 +294,8 @@ func TestPQConfig_TLSPostQuantumValues(t *testing.T) {
 	}
 }
 
-// The control plane's own endpoint gets the groups; a runner's spool never does, so a record's digest stays the
-// one older runners replay.
+// The control plane's own endpoint gets the groups; a runner's spool record gets them only from a reader that keeps
+// version 3 (TestPQEvidence_SpoolRecordsCarryGroupsFromV3), so a record's digest stays the one older runners replay.
 func TestPQEvidence_SpoolRecordsCarryNoGroups(t *testing.T) {
 	ev := &egress.TLSEvidence{Agent: "X25519MLKEM768"}
 	ev.SetOrigin("SecP256r1MLKEM768")
@@ -309,6 +310,66 @@ func TestPQEvidence_SpoolRecordsCarryNoGroups(t *testing.T) {
 		s.stampTLS(&d)
 		if d.AgentTLSGroup != "" || d.OriginTLSGroup != "" {
 			t.Fatalf("spool record carries %q/%q", d.AgentTLSGroup, d.OriginTLSGroup)
+		}
+	}
+}
+
+// A remote sink stamps the groups when the connected runner's accept says it keeps version-3 records, and strips them
+// below that; the local spool never carries them.
+func TestPQEvidence_SpoolRecordsCarryGroupsFromV3(t *testing.T) {
+	ev := &egress.TLSEvidence{Agent: "X25519MLKEM768"}
+	ev.SetOrigin("SecP256r1MLKEM768")
+	remoteAt := func(reader, org int32) func() *decisionSink {
+		return func() *decisionSink {
+			s := &decisionSink{remote: &remoteSink{}}
+			s.remote.readerV.Store(reader)
+			s.remote.orgV.Store(org)
+			return s
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		s    func() *decisionSink
+		want bool
+	}{
+		{"remote v2", remoteAt(2, 3), false},
+		{"remote v3, organisation unknown", remoteAt(3, 0), false},
+		{"remote v3, organisation v2", remoteAt(3, 2), false},
+		{"remote v3, organisation v3", remoteAt(3, 3), true},
+		{"local", func() *decisionSink { return &decisionSink{local: &runnerspool.Spool{}} }, false},
+	} {
+		d := egress.DecisionLog{Request: egress.Request{TLS: ev}}
+		tc.s().stampTLS(&d)
+		got := d.AgentTLSGroup == "X25519MLKEM768" && d.OriginTLSGroup == "SecP256r1MLKEM768"
+		if got != tc.want || !tc.want && (d.AgentTLSGroup != "" || d.OriginTLSGroup != "") {
+			t.Errorf("%s: groups %q/%q, want kept %v", tc.name, d.AgentTLSGroup, d.OriginTLSGroup, tc.want)
+		}
+		if v := runnerspool.RecordVersionOf(d); tc.want && v != 3 || !tc.want && v != 1 {
+			t.Errorf("%s: record version %d", tc.name, v)
+		}
+	}
+}
+
+// An origin leg is plaintext only when the request had no TLS; an https request whose response shows no TLS state is
+// a leg the proxy did not observe, and records unknown. An observed leg records its negotiated group.
+func TestPQEvidence_UnobservedHTTPSLegIsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		scheme string
+		tls    *tls.ConnectionState
+		want   string
+	}{
+		{"https", nil, egress.TLSGroupUnknown},
+		{"http", nil, egress.TLSGroupPlaintext},
+		{"https", &tls.ConnectionState{CurveID: tls.X25519MLKEM768}, "X25519MLKEM768"},
+	} {
+		ev := &egress.TLSEvidence{}
+		req := httptest.NewRequest(http.MethodGet, tc.scheme+"://origin.example/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), tlsEvidenceKey{}, ev))
+		noteOriginTLS(req, &http.Response{TLS: tc.tls})
+		d := egress.DecisionLog{}
+		ev.Stamp(&d)
+		if d.OriginTLSGroup != tc.want {
+			t.Errorf("%s with TLS state %v: origin_tls_group %q, want %q", tc.scheme, tc.tls != nil, d.OriginTLSGroup, tc.want)
 		}
 	}
 }
