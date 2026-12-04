@@ -2507,10 +2507,8 @@ These risks are **not closed by v1 Wardyn**.
         - A shared vault is fine; shared key names are not.
       - **RSA and ECDSA are not quantum-resistant:** a database backup taken now could have its data keys unwrapped by a future adversary who can factor the public modulus.
         - The local key and Transit (AES-256) do not have this exposure.
-        - **An opt-in oct-HSM wrap removes the RSA** (`wardyn/kek/azurekv/v2`, AES-256 key wrap in Key Vault Premium or a Managed HSM): a new wrap holds no RSA, and the setup row `kek_wrap_quantum_vulnerable` stays until no RSA row remains and the link to the vault is observed to negotiate a hybrid group. Not live-qualified by the project; the operator qualifies it.
-        - **The row binding keeps its signature**, ES256 or HS256, over the row's AAD, both key versions and the ciphertext. It is an integrity binding, not the data key's confidentiality; ES256 is not post-quantum, HS256 is a symmetric MAC.
-        - **Backups taken before a migration stay RSA-wrapped** and remain exposed; rewrapping moves the database, not an earlier copy of it.
-        - **The plaintext data key crosses TLS to the key service**, so the confidentiality of a wrap in flight rests on that link's key exchange, which wardynd observes and records but does not control.
+        - **An opt-in oct-HSM wrap removes the RSA** (`wardyn/kek/azurekv/v2`): a new wrap holds no RSA, and `kek_wrap_quantum_vulnerable` stays until no RSA row remains and the link is observed hybrid. Not live-qualified by the project; the operator qualifies it.
+        - **The binding keeps its ES256 or HS256 signature**, an integrity check, not the data key's confidentiality. Backups taken before a migration stay RSA-wrapped, and the plaintext data key crosses TLS to the key service, which wardynd observes but does not control.
       - (a) holds unchanged: a restored row opens until its wrapping-key version is disabled in Key Vault.
     - (e) **Crypto-erasure (`WARDYN_PRINCIPAL_KEYS=on`, envelope enc_version 3, 0.8.6)** narrows (b) for the rows it covers, and for no others.
       - A person's credential written with it on has its data key under that person's own `cred` principal key.
