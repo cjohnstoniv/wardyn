@@ -296,7 +296,7 @@ fi
 **Egress records the group of each leg.**
 
 - A terminated tunnel's rows carry `agent_tls_group` (the sandbox client's group, or `plaintext`) and `origin_tls_group` (the answering origin connection's group). Each request records its own connection's groups.
-- An opaque CONNECT tunnel's rows carry `unknown` for both.
+- An opaque CONNECT tunnel's rows carry `unknown` for both, and so does an https leg whose response shows no TLS state.
 - A runner-hosted run's spooled rows carry both from spool record version 3, once the runner's organisation stores it.
 - A public API behind a TLS-terminating ingress (`WARDYN_TLS_TERMINATED`) is `unknown` too.
 
