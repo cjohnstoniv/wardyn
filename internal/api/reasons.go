@@ -743,8 +743,8 @@ const (
 // remote.ProxySettingError): the run.create failure row's reason, and the revive's.
 const reasonRunnerProxySetting = "runner_proxy_setting_unsupported"
 
-// A run under egress.tls.post_quantum: require refused at dispatch, a revive before its claim, or an MCP sandbox
-// before it is made, because the proxy it would start on is not proven to enforce it (pqProxyProven).
+// A run under egress.tls.post_quantum: require refused at dispatch, a revive before its claim, a move onto the server
+// (409) or an MCP sandbox before it is made, because the proxy it would start on is not proven to enforce it.
 const reasonPostQuantumProxyUnproven = "post_quantum_proxy_unproven"
 
 // A run's gateway identity (internal_gateway_identity.go): the provider no longer matches what the run was

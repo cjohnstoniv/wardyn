@@ -631,9 +631,10 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	// mints no token, and a store error, so the watcher tries the restart again.
 	site, err := s.siteConfigForDispatch(ctx)
 	if err != nil {
-		return mcpBuilt{}, fmt.Errorf("%w: read the site config: %w", errMCPSandboxStore, err)
+		return mcpBuilt{}, fmt.Errorf("%w: %w: %w", errMCPSandboxStore, errEgressPostureUnread, err)
 	}
-	if site.EgressPostQuantum() == proxy.PostQuantumRequire && !s.pqProxyProven(run) {
+	pq := pqColdFloor(pol.storedPQ, site) // a restart's or a revive's raised to the site's floor, never lowered
+	if pq != "" && !s.pqProxyProven(run) {
 		return mcpBuilt{}, errPQProxyUnproven // before the mint: nothing is made
 	}
 	tok, err := s.mintMCPSandboxToken(ctx, run)
@@ -644,7 +645,7 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("make the MCP proxy's CA: %w", err)
 	}
-	cfgJSON, err := s.renderMCPProxyConfig(run, pol.spec, tok.Token, caCert, caKey, relaySHA, own, site.EgressPostQuantum())
+	cfgJSON, err := s.renderMCPProxyConfig(run, pol.spec, tok.Token, caCert, caKey, relaySHA, own, pq)
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("render the MCP proxy's config: %w", err)
 	}

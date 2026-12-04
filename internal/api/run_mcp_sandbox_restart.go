@@ -158,12 +158,14 @@ func (s *Server) mcpPolicyAgain(ctx context.Context, b mcpPolicyBase, srv mcpSer
 	}
 	b.ceiling.Limits.MaxCPUMillis, b.ceiling.Limits.MaxMemoryMiB, b.ceiling.Limits.MaxEphemeralDiskMiB = made.CPUMillis, made.MemoryMiB, made.DiskMiB
 	if mcpPolicyModeOf(srv.def) != types.ComponentMCPSandboxOwn {
-		return s.mcpSandboxPolicy(ctx, b, srv.index)
+		pol, err := s.mcpSandboxPolicy(ctx, b, srv.index)
+		pol.storedPQ = cfg.TLSPostQuantum // "" when the config was not kept
+		return pol, err
 	}
 	if cerr != nil {
 		return mcpPolicy{}, cerr
 	}
-	out := mcpPolicy{mode: types.ComponentMCPSandboxOwn, spec: mcpOnlyKnobs(cfg.Policy, b.run)}
+	out := mcpPolicy{mode: types.ComponentMCPSandboxOwn, spec: mcpOnlyKnobs(cfg.Policy, b.run), storedPQ: cfg.TLSPostQuantum}
 	out.spec.Resources = mcpSandboxResources(cfg.Policy.Resources, cfg.Policy.Resources, b.ceiling.Limits)
 	out.holds = mcpPolicyFinish(&out.spec, b.layers, b.denies())
 	return out, nil
@@ -321,13 +323,17 @@ func (s *Server) restartMCPSandbox(ctx context.Context, run types.AgentRun, key 
 	if err != nil {
 		wctx, cancel := mcpReviveWriteContext(ctx)
 		defer cancel()
-		if auto {
-			// What stops a prepare can last (a secret now withheld, a refused own grant, no image), and the
-			// watcher would try again every pass: the row is failed, which it never restarts. A person's
-			// Restart may still try.
-			_, _ = st.FailMCPSandboxIfUp(wctx, run.ID, row.Ordinal, mcpFailCreate)
+		cause := mcpFailCreate
+		if errors.Is(err, errPQProxyUnproven) {
+			cause = reasonPostQuantumProxyUnproven
 		}
-		s.auditMCPSandboxRestart(wctx, actorType, actor, row, "failure", mcpFailCreate)
+		if auto {
+			// What stops a prepare can last (a secret now withheld, a refused own grant, no image, a proxy image
+			// not proven for post-quantum require), and the watcher would try again every pass: the row is failed,
+			// which it never restarts. A person's Restart may still try.
+			_, _ = st.FailMCPSandboxIfUp(wctx, run.ID, row.Ordinal, cause)
+		}
+		s.auditMCPSandboxRestart(wctx, actorType, actor, row, "failure", cause)
 		return err
 	}
 	_ = m.KillMCPSandbox(ctx, id) // the old proxy drains first

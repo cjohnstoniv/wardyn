@@ -291,6 +291,10 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 	} else if _, ok := s.cfg.Runner.(runner.StateExporter); !ok {
 		return tooOld("This server's executor cannot export a run's files.")
 	}
+	floor, rf, err := s.movePQFloor(ctx, run) // the post-quantum setting the moved proxy carries, read before anything stops
+	if rf != nil || err != nil {
+		return runner.Capabilities{}, rf, err
+	}
 	var caps runner.Capabilities
 	if d.local() {
 		c, ok := s.moveRunnerCaps(*d.RunnerID)
@@ -304,7 +308,7 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 			return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveDestinationSubstrate,
 				"The destination runner's substrate cannot hold a moved run before it starts."), nil
 		}
-		if setting, err := s.moveProxySettingMissing(ctx, run, c); err != nil || setting != "" {
+		if setting, err := s.moveProxySettingMissing(ctx, run, c, floor); err != nil || setting != "" {
 			if err != nil {
 				return runner.Capabilities{}, nil, err
 			}
@@ -324,8 +328,8 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 			return runner.Capabilities{}, nil, err
 		}
 		caps = c
-		if rf, err := s.moveServerPQRefusal(ctx, run); rf != nil || err != nil {
-			return runner.Capabilities{}, rf, err
+		if rf := s.moveServerPQRefusal(floor); rf != nil {
+			return runner.Capabilities{}, rf, nil
 		}
 	}
 	if isExecLess(caps, moveClass(rec)) {
@@ -343,13 +347,14 @@ func moveClass(rec runSandboxSpecRecord) types.ConfinementClass {
 	return rec.ConfinementClass
 }
 
-// moveProxySettingMissing names the first proxy setting the run's stored config sets that the runner's caps do not
-// carry, as a create refuses one; "" when there is none.
-func (s *Server) moveProxySettingMissing(ctx context.Context, run types.AgentRun, c runnerwire.Caps) (string, error) {
+// moveProxySettingMissing names the first proxy setting the run's stored config, at the post-quantum floor pq
+// (movePQFloor), sets that the runner's caps do not carry, as a create refuses one; "" when there is none.
+func (s *Server) moveProxySettingMissing(ctx context.Context, run types.AgentRun, c runnerwire.Caps, pq string) (string, error) {
 	spec, err := s.moveStoredSpec(ctx, run)
 	if err != nil {
 		return "", err
 	}
+	spec.ProxyConfig.TLSPostQuantum = pq
 	return missingProxySetting(spec.ProxyConfig, c), nil
 }
 

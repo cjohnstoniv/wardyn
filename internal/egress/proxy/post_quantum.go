@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 )
@@ -117,7 +119,11 @@ func (p *Proxy) noteOwnSendPQRefusal(req *http.Request, err error) {
 		return
 	}
 	host, port := splitHostPort(req.URL.Host, defaultPortForScheme(req.URL.Scheme))
-	log := decisionLog(p.reqOf(req, host, port), egress.Deny, ruleSourcePostQuantum)
+	r := p.reqOf(req, host, port)
+	// The send rides the sandbox request's context, but its reservation and call span stay that request's: the row
+	// it writes later is still admitted, and this one belongs to no call.
+	r.AuditReservation, r.Call = uuid.Nil, nil
+	log := decisionLog(r, egress.Deny, ruleSourcePostQuantum)
 	log.Cause, log.OriginTLSGroup = pq.Error(), pq.group
 	p.sink.emit(log)
 }

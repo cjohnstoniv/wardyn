@@ -23,10 +23,19 @@ const postQuantumProxyRelease = "0.11.0-rc.13"
 const egressPostureUnreadSentence = "This run was not launched: the organisation's site configuration could not be read, " +
 	"so its post-quantum egress setting is unknown. Launch it again."
 
-// postQuantumProxyUnprovenSentence is the refusal of a require run whose proxy is not proven to enforce it.
+// egressPostureUnknownSentence refuses a revive, a move or an MCP restart whose site configuration was unread.
+const egressPostureUnknownSentence = "The organisation's site configuration could not be read, so its post-quantum " +
+	"egress setting is unknown. Try again."
+
+// postQuantumProxyUnprovenSentence is the refusal of a require run whose proxy is not proven to enforce it. It names
+// the two forms runner.ProxyImageLoads accepts on this server.
 const postQuantumProxyUnprovenSentence = "The organisation requires post-quantum egress (egress.tls.post_quantum: require), " +
-	"and this server's proxy image is not provably a Wardyn release image of " + postQuantumProxyRelease +
-	" or later, which enforces it. Set the server's proxy image to such a release image."
+	"and this server cannot prove its proxy image enforces it. Name the image by a release tag, " + runner.ReleaseProxyRepo +
+	":" + postQuantumProxyRelease + " or later, or by a proxy image digest this server's release build was stamped with; " +
+	"a mirror's copy is proven only by such a digest."
+
+// errEgressPostureUnread is an MCP sandbox build whose site configuration was unread (roster_unreadable).
+var errEgressPostureUnread = errors.New("the site configuration could not be read")
 
 // errPQProxyUnproven is an MCP sandbox build refused, before its token is minted, under require on a proxy not
 // proven to enforce it (pqProxyProven).
@@ -73,7 +82,7 @@ func (s *Server) refuseEgressPosture(ctx context.Context, run types.AgentRun, si
 }
 
 // servedPQProxyRefusal refuses, before the revive's claim, a revive of a run on this server's own substrate whose
-// stored config is require while this server's proxy image is not proven to enforce it (pqProxyProven).
+// config (raised by reviveEgressPosture) is require while this server's proxy image is not proven to enforce it.
 func (s *Server) servedPQProxyRefusal(run types.AgentRun, cfg *proxy.Config) *reviveError {
 	if cfg.TLSPostQuantum == "" || !serverProxyRun(run) || s.pqProxyProven(run) {
 		return nil
@@ -81,16 +90,49 @@ func (s *Server) servedPQProxyRefusal(run types.AgentRun, cfg *proxy.Config) *re
 	return reviveRefused(http.StatusConflict, reasonPostQuantumProxyUnproven, postQuantumProxyUnprovenSentence)
 }
 
-// moveServerPQRefusal refuses a move onto this server's own substrate of a run whose stored config is require while
-// this server's proxy image is not proven to enforce it (pqProxyProven), before anything is stopped. A runner
-// destination is judged by its caps (moveProxySettingMissing).
-func (s *Server) moveServerPQRefusal(ctx context.Context, run types.AgentRun) (*moveRefusal, error) {
-	if runner.ProxyImageLoads(version.String(), s.cfg.ProxyImage, postQuantumProxyRelease) {
-		return nil, nil
+// pqColdFloor is the post-quantum setting a proxy started on a cold path (a revive, a move, an MCP sandbox made
+// again) carries: the one it was stored with, raised to require when the site now requires it, never lowered.
+func pqColdFloor(stored string, site types.SiteConfig) string {
+	if stored != "" || site.EgressPostQuantum() == proxy.PostQuantumRequire {
+		return proxy.PostQuantumRequire
+	}
+	return ""
+}
+
+// reviveEgressPosture raises a revive's config to the site's post-quantum floor (pqColdFloor), as
+// raiseRevivedPushHoldRemovals raises its setting, then runs the runner's setting checks on what it carries
+// (reviveProxySettingRunnerRefusal, which holds a server run to its proxy image), before the claim. An unread site
+// refuses the revive with roster_unreadable, as dispatch does.
+func (s *Server) reviveEgressPosture(ctx context.Context, run types.AgentRun, cfg *proxy.Config) *reviveError {
+	site, err := s.siteConfigForDispatch(ctx)
+	if err != nil {
+		return reviveRefused(http.StatusServiceUnavailable, reasonRosterUnreadable, egressPostureUnknownSentence)
+	}
+	cfg.TLSPostQuantum = pqColdFloor(cfg.TLSPostQuantum, site)
+	return s.reviveProxySettingRunnerRefusal(run, cfg)
+}
+
+// movePQFloor is the post-quantum setting the moved run's proxy will carry (pqColdFloor of its stored config and the
+// site; the sealed revive that starts it raises it the same way), read before anything stops. An unread site
+// refuses the move with roster_unreadable.
+func (s *Server) movePQFloor(ctx context.Context, run types.AgentRun) (string, *moveRefusal, error) {
+	site, err := s.siteConfigForDispatch(ctx)
+	if err != nil {
+		return "", refuseMove(http.StatusServiceUnavailable, reasonRosterUnreadable, egressPostureUnknownSentence), nil
 	}
 	spec, err := s.moveStoredSpec(ctx, run)
-	if err != nil || spec.ProxyConfig.TLSPostQuantum == "" {
-		return nil, err
+	if err != nil {
+		return "", nil, err
 	}
-	return refuseMove(http.StatusConflict, reasonPostQuantumProxyUnproven, postQuantumProxyUnprovenSentence), nil
+	return pqColdFloor(spec.ProxyConfig.TLSPostQuantum, site), nil, nil
+}
+
+// moveServerPQRefusal refuses a move onto this server's own substrate (a default or a named executor) of a run whose
+// floor (movePQFloor) is require while this server's proxy image is not proven to enforce it, before anything is
+// stopped. A runner destination is judged by its caps (moveProxySettingMissing, on the same floor).
+func (s *Server) moveServerPQRefusal(floor string) *moveRefusal {
+	if floor == "" || runner.ProxyImageLoads(version.String(), s.cfg.ProxyImage, postQuantumProxyRelease) {
+		return nil
+	}
+	return refuseMove(http.StatusConflict, reasonPostQuantumProxyUnproven, postQuantumProxyUnprovenSentence)
 }

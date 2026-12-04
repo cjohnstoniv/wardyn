@@ -118,6 +118,12 @@ func (s *Server) handleRestartRunMCPServer(w http.ResponseWriter, r *http.Reques
 	case errors.Is(err, errMCPSandboxStarting):
 		writeErrorReason(w, http.StatusConflict, reasonMCPSandboxStarting, mcpSandboxSentence(mcpSandboxStartingSentence, key, ""))
 		return
+	case errors.Is(err, errPQProxyUnproven):
+		writeErrorReason(w, http.StatusConflict, reasonPostQuantumProxyUnproven, postQuantumProxyUnprovenSentence)
+		return
+	case errors.Is(err, errEgressPostureUnread):
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonRosterUnreadable, egressPostureUnknownSentence)
+		return
 	case errors.Is(err, errMCPSandboxStore):
 		slog.WarnContext(r.Context(), "wardynd: a restart could not read or write the run's MCP servers", slog.String("run_id", run.ID.String()),
 			slog.String("server", key), slog.Any("err", err))

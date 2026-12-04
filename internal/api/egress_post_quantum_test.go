@@ -311,8 +311,8 @@ func TestMoveOntoTheServerChecksThePostQuantumProxy(t *testing.T) {
 	cfg := baseTestConfig(newHarness(t), &fakeSiteConfigStore{})
 	cfg.ProxyImage = runner.ReleaseProxyRepo + ":" + postQuantumProxyRelease
 	srv := New(cfg)
-	if rf, err := srv.moveServerPQRefusal(context.Background(), types.AgentRun{ID: uuid.New()}); rf != nil || err != nil {
-		t.Fatalf("a proven image: %+v, %v", rf, err)
+	if rf := srv.moveServerPQRefusal(proxy.PostQuantumRequire); rf != nil {
+		t.Fatalf("a proven image: %+v", rf)
 	}
 }
 

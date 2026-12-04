@@ -57,6 +57,9 @@ type mcpPolicy struct {
 	// or the own clamp dropped rather than widen.
 	holds int
 	warns []string
+	// storedPQ is the post-quantum setting the server's sandbox was last made with (mcpPolicyAgain; "" at
+	// dispatch): a restart's or a revive's proxy carries it raised to the site's floor (pqColdFloor).
+	storedPQ string
 }
 
 // mcpPolicyModeOf is a definition's sandbox policy mode, same when it names none.
