@@ -225,7 +225,9 @@ func listenGvisor(path string) (*net.UnixListener, error) {
 		if fi.Mode()&fs.ModeSocket == 0 {
 			return nil, fmt.Errorf("gvisor socket %s exists and is not a socket", path)
 		}
-		if err := os.Remove(path); err != nil {
+		// Gone already is fine: a receiver's listener unlinks its socket as it closes, and a restart in the same
+		// process can stat the file just before that close removes it.
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 	}
