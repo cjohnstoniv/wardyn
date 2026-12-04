@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A macOS base the guest agent refuses for good (for example a `file` item whose step tools mode does not allow) is tried once and then shown as `failed`, naming the refused item and the guest's reason, in `wardyn-runnerd macos-vm status` and on the runner's page. `status` printed `rebuilding` and runnerd tried it again after every restart. The refusal is kept in `derive-failed.json` in the VM directory, and a change to the base's install list or to Standard clears it for one fresh attempt. Other failures keep their retry.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade
