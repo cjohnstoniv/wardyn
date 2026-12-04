@@ -388,7 +388,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			return reviveResult{}, rerr
 		}
 	}
-	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, cfg.TLSPostQuantum, fence, data, actorType, actor)
+	pqFloor := cfg.TLSPostQuantum // one setting copied out, so the MCP phase is handed no part of the sealed proxy config
+	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, pqFloor, fence, data, actorType, actor)
 	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
 }
 

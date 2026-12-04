@@ -39,7 +39,7 @@ Only where Tetragon's selector scopes to one run: a CC1 run on the server's own 
 - the run's kernel sensor is blind (CC2 gVisor, CC3 Kata, and macOS and Windows VMs): `kernel.enforce: on` is refused whenever the run would get a `kernel.sensor.bypass` row;
 - the run is not CC1, is not on the server's Kubernetes cluster (Docker, a runner, a runner pool).
 
-The Kubernetes executor also refuses, when it would create the sandbox and before anything of the run exists, an interactive run, a run with extra containers, a held start and the agent-sandbox backend. Those refusals are the executor's own error (`k8s: kernel.enforce: on is refused: ...`), not `kernel_enforce_refused`.
+The Kubernetes substrate also refuses, when it would create the sandbox and before anything of the run exists, an interactive run, a run with extra containers, a held start and the agent-sandbox backend. Those refusals are the substrate's own error (`k8s: kernel.enforce: on is refused: ...`), not `kernel_enforce_refused`.
 
 A neighbouring pod, in the same namespace, is never selected.
 

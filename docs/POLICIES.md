@@ -71,7 +71,7 @@
 | `recording` | `string` | omitted = the organisation's level (`terminal` unless it sets one) | How much of the run is recorded: `off`, `terminal` or `screen_actions` (a desktop's screen and an action log). A ceiling's level is a minimum. `WARDYN_RECORDING_STORE=off` still records nothing. Keystrokes are never recorded at any level. See [below](#recording). |
 | `data_out` | `string` | omitted = allowed | Content leaving the run: `allowed`, `review` or `blocked`. See [below](#data_out). |
 | `local_folders` | `LocalFolderRules` | omitted = no walls | Walls for folders from a person's computer: `deny_remote`, `deny_pull`, `max_push_mib`, `max_pull_mib`, `deny`. See [below](#local_folders). |
-| `kernel` | `KernelControls` | omitted = none asked for | `{"enforce": "on"}` asks for [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
+| `kernel` | `KernelControls` | omitted = none asked for | `{"enforce": "on"}` asks for [kernel enforcement](operations/kubernetes-kernel-enforce.md). See [below](#kernel). |
 | `git_push_any_branch` | `bool` | `false` | Turns OFF branch-namespace confinement (default **ON**) for this run's brokered pushes on every brokered lane; operator-authored, never agent-settable. See [`git_push_any_branch`](#git_push_any_branch). |
 | `push_rules` | `PushRulesSpec` | omitted = **no content rules** | Content rules for brokered git pushes on every broker lane and the Azure DevOps REST door ([details](#push_rules--pushrulesspec)). With `deny_all`, a run holding an `ssh_key`, or a `git_pat` while the git token broker is off, is refused at start. |
 | `azure_devops_capabilities` | `[]string` | omitted = the provider row's `default_profile` | This run's Azure DevOps capabilities on the per-person (Entra) lane, chosen only within the row's `capability_ceiling`; unknown or unpermitted choices are refused. See [`azure_devops_capabilities`](#azure_devops_capabilities). |
@@ -1540,6 +1540,14 @@ Walls for folders from a person's computer (#2990): `wardyn sync` folders and co
 - Walls that cannot be read refuse the bring-back (503 `local_folder_walls_unreadable`) and the sync channel (a sentence and exit status 1), and keep the run's sandbox for a later pass back. A run with no walls kept has none.
 - Audit: `run.local_folder.deny`, with the `wall`, its `layer`, the unit `name` and `locked`, is written by the sync channel (its `deny_pull` guard, `deny_remote` and its size limits), a computer-folder pass's size limits, and the bring-back under `deny_pull`.
 - A refusal at create, preflight or preview answers 422 `local_folder_walled` and writes no audit row.
+
+## `kernel`
+
+In-kernel controls for the run. A layer below can only turn enforcement on, never off.
+
+| Field | Type | Default | What it asks for |
+|---|---|---|---|
+| `enforce` | `KernelEnforce` | omitted = none | `on` asks for Tetragon's in-kernel enforcement on the run's agent pod: Kubernetes, CC1 only, with `WARDYN_K8S_KERNEL_ENFORCE` on. A run that cannot have it is refused, never started without it. `off` asks for none. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
 
 ## `tool_rules` — `[]ToolRule`
 
