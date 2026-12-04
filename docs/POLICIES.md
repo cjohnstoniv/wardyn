@@ -1718,12 +1718,13 @@ Residual: a rule constrains requests addressed to its host name, not every route
 
 - `stream` (omitted): as in 0.11.0-rc.12. On Kubernetes `wardyn-rec` copies the terminal output to the agent's container log, and `GET /runs/{id}/output` streams it as `source` `stdout`.
 - `recording-only`: no copy reaches the container log, so the node's log, `pods/log` and cluster log collectors see none of the terminal output.
-  - `GET /runs/{id}/output` serves it from the run's recording: `source` `recording`, under the recording's grant, erasure and mask rules.
-  - It reads `incomplete`, since a recording never vouches the output whole. A missing or erased recording is a `capture_gap`.
+  - For a task run, `GET /runs/{id}/output` serves it from the run's recording: `source` `recording`, under the recording's grant, erasure and mask rules. An interactive run's terminal is its session, and its recording gives no output here.
+  - It reads `incomplete`, since a recording never vouches the output whole. A missing recording is a `capture_gap`; an erased one answers 410 `recording_erased`.
   - It covers terminal output the launcher routes through `wardyn-rec`, in supported runs; not what the agent writes to a file or the network.
 - Supported: a recorded container run on Kubernetes, on the server's cluster or a Kubernetes runner that advertises it.
   - Any other run fails at dispatch, `recording_only_refused`, before anything is created: Docker, a VM, an older runner, one with `--recording-store off`, a run not recorded.
-  - A move goes only to a destination that advertises it.
+  - Placement passes over a runner that does not advertise it. A move or a revive goes only to a runner that still does, judged again on the runner's own session.
+  - A run that streams is not revived once its owner's profile requires `recording-only` (`recording_only_refused`).
   - `wardyn-rec` runs with `-recording-only`; one older than the flag refuses it and runs nothing.
   - `recording: off` cannot set it.
 - A ceiling's `recording-only` is a minimum, applied at create and again at dispatch. The run keeps it as `recording_output` for every later read.

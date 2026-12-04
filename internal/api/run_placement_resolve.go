@@ -888,6 +888,9 @@ type placementDemand struct {
 	// requireRecording refuses a target that does not record a run on its organisation's word: the
 	// organisation or the pool requires recording.
 	requireRecording bool
+	// recordingOnly: the run keeps its output in its recording only (recordingOnlyDemand), which a target takes only
+	// when it advertises it (TargetFacts.RecordingOnly); dispatch and the runner's own session check it again.
+	recordingOnly bool
 	// fits is each runner's declared limits and In use, by target id (runnerFits).
 	fits map[string]runnerFit
 }
@@ -948,6 +951,9 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 	}
 	if d.requireRecording && !t.facts.Records {
 		return placement.ReasonRunnerRecordingOff
+	}
+	if d.recordingOnly && !t.facts.RecordingOnly {
+		return placement.ReasonPlacementCapability
 	}
 	return d.fitRefusal(t)
 }

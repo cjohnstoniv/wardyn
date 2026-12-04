@@ -210,7 +210,7 @@ func (s *Substrate) Advertised() (runner.TargetFacts, bool) {
 	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), InputsWithheld: InputsWithheld(c), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
 		EphemeralDiskEnforcement: c.Support.EphemeralDiskEnforcement, KeepsEnded: !c.EndsUnkept, UserDrives: c.Support.UserDrives,
 		Records: c.Support.SessionRecording && c.Support.RecordPerRun, RecordsUnasked: c.Support.SessionRecording && !c.Support.RecordPerRun,
-		RecordingOnly:  c.Support.SessionRecording && c.Support.RecordPerRun && c.Support.RecordingOnly,
+		RecordingOnly:  recordsOnly(c),
 		RunsNamespaces: slices.Clone(c.RunsNamespaces), StagesInputs: c.StageInputs && slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs), ExecLessClasses: runner.ExecLessOf(c.Support.Resolved)}, true
 }
 
@@ -339,6 +339,9 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		return runner.Sandbox{}, err
 	}
 	if err := s.offersClass(c.Support, spec.ConfinementClass); err != nil {
+		return runner.Sandbox{}, err
+	}
+	if err := refuseRecordingOnly(c, spec); err != nil {
 		return runner.Sandbox{}, err
 	}
 	if len(spec.Containers) > 0 && !c.Support.ExtraContainers {
@@ -739,6 +742,9 @@ func (s *Substrate) StartSandbox(ctx context.Context, ref string) error {
 	generation, err := s.executionGeneration(ctx, runnerwire.MethodStart, ref)
 	if err != nil {
 		return err
+	}
+	if runner.RecordingOnlyOf(ctx) {
+		return s.startJudged(ctx, runnerwire.RefArgs{Ref: ref, ExecutionGeneration: generation})
 	}
 	return s.call(ctx, runnerwire.MethodStart, runnerwire.RefArgs{Ref: ref, ExecutionGeneration: generation}, nil)
 }

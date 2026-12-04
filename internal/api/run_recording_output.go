@@ -5,7 +5,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 
 	"github.com/google/uuid"
 
@@ -18,7 +20,38 @@ const (
 	recordingOnlyUnrecordedMsg = "This run's policy keeps its output in the run's recording only, and the run would not be recorded, so it didn't start."
 	recordingOnlyMachineMsg    = "This run's policy keeps its output in the run's recording only, which only a container on Kubernetes can do, so it didn't start."
 	recordingOnlyTargetMsg     = "This run's policy keeps its output in the run's recording only, and the runner it would start on can't: it isn't Kubernetes, doesn't record, or is older than this setting. It didn't start."
+	recordingOnlyReviveMsg     = "The run owner's policy now keeps a run's output in its recording only, and this run's sandbox copies it to its container log, so it can't be revived. Start a new run."
 )
+
+// errRecordingOnlyRestart is a recording-only run's revive refused at its restart: its runner no longer says it keeps
+// the run's output out of every container log (a downgraded runner, or one restarted with recording off).
+var errRecordingOnlyRestart = errors.New(recordingOnlyTargetMsg)
+
+// reviveBelowRecordingOutput refuses, before anything restarts, the revive of a run whose kept mode is below its owner's
+// current recording_output floor: a profile tightened to recording-only after the run started streaming. Its sandbox
+// was made streaming (no wardyn.record-output label, which is stamped from the same dispatch decision as the stored
+// mode), so it would go on copying its output to the container log.
+func (s *Server) reviveBelowRecordingOutput(ctx context.Context, run types.AgentRun, c ownerCeiling, actorType types.ActorType, actor string) *reviveError {
+	if run.RecordingOutput.AtLeast(c.recordingOutput) == run.RecordingOutput {
+		return nil
+	}
+	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
+		mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reasonRecordingOnlyRefused})))
+	return reviveRefused(http.StatusConflict, reasonRecordingOnlyRefused, recordingOnlyReviveMsg)
+}
+
+// recordingOnlyRestart is ctx for a revive's restart of run, or errRecordingOnlyRestart: a recording-only run on a
+// runner restarts only where its target still says it keeps the output in the recording alone (targetRecordsOnly),
+// and the runner's own session is judged again at the send (runner.WithRecordingOnly).
+func (s *Server) recordingOnlyRestart(ctx context.Context, run types.AgentRun) (context.Context, error) {
+	if run.RecordingOutput != types.RecordingOutputOnly || (run.RunnerID == nil && run.RunnerPoolExecutor == "") {
+		return ctx, nil
+	}
+	if !s.targetRecordsOnly(ctx, run) {
+		return ctx, errRecordingOnlyRestart
+	}
+	return runner.WithRecordingOnly(ctx), nil
+}
 
 // applyRecordingOutput resolves, once at dispatch, where the run's terminal output is kept: its policy's choice,
 // raised to recording-only where its ceiling binds it and asks for that (the ceiling may have changed since the
@@ -47,6 +80,16 @@ func (s *Server) applyRecordingOutput(ctx context.Context, run *types.AgentRun, 
 	}
 	spec.RecordingOnly = true
 	return true
+}
+
+// recordingOnlyDemand is whether placement holds a run to targets that take recording-only: its policy asks, or its
+// ceiling binds it (a member's) and asks, as applyRecordingOutput resolves it at dispatch.
+func recordingOnlyDemand(policy types.RunPolicySpec, c governanceCeiling) bool {
+	out := policy.RecordingOutput
+	if !c.Operator {
+		out = out.AtLeast(c.Spec.RecordingOutput)
+	}
+	return out == types.RecordingOutputOnly
 }
 
 // recordingOnlyRefusal is why the recording-only run cannot start where it is placed, "" when it can: it must be

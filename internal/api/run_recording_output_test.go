@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -156,4 +157,103 @@ func TestRecordingOnly_OutputIsReadFromTheRecording(t *testing.T) {
 			t.Fatalf("row = %+v, want a recording gap", r)
 		}
 	})
+}
+
+// TestRecordingOnlyPlacement: placement holds a recording-only run, by its policy or a binding ceiling, to the targets
+// that advertise it, whichever order a mixed pool lists them in; a pool with none eligible refuses it as a capability.
+// An operator's ceiling binds nothing, and a streaming run takes either target.
+func TestRecordingOnlyPlacement(t *testing.T) {
+	only := types.RunPolicySpec{RecordingOutput: types.RecordingOutputOnly}
+	member := governanceCeiling{Spec: only}
+	for _, tc := range []struct {
+		name   string
+		policy types.RunPolicySpec
+		c      governanceCeiling
+		want   bool
+	}{
+		{"policy asks", only, governanceCeiling{}, true},
+		{"a member's ceiling asks", types.RunPolicySpec{RecordingOutput: types.RecordingOutputStream}, member, true},
+		{"an operator's ceiling binds nothing", types.RunPolicySpec{}, governanceCeiling{Spec: only, Operator: true}, false},
+		{"stream", types.RunPolicySpec{}, governanceCeiling{}, false},
+	} {
+		if got := recordingOnlyDemand(tc.policy, tc.c); got != tc.want {
+			t.Errorf("%s: recordingOnlyDemand = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	older := poolTarget{id: "older", facts: runner.TargetFacts{Records: true}}
+	newer := poolTarget{id: "newer", facts: runner.TargetFacts{Records: true, RecordingOnly: true}}
+	d := placementDemand{recordingOnly: true}
+	for _, order := range [][]poolTarget{{older, newer}, {newer, older}} {
+		if got, reason := eligibleTargets(order, d); len(got) != 1 || got[0].id != "newer" {
+			t.Errorf("pool %s,%s: eligible %v (%q), want newer alone", order[0].id, order[1].id, got, reason)
+		}
+	}
+	if got, reason := eligibleTargets([]poolTarget{older, older}, d); len(got) != 0 || reason != placement.ReasonPlacementCapability {
+		t.Errorf("pool with none eligible: %v, %q; want none, %q", got, reason, placement.ReasonPlacementCapability)
+	}
+	if got, _ := eligibleTargets([]poolTarget{older, newer}, placementDemand{}); len(got) != 2 {
+		t.Errorf("a streaming run's eligible targets = %v, want both", got)
+	}
+}
+
+// TestReviveBelowRecordingOutput: a run that streams is refused its revive, before anything restarts, once its owner's
+// profile requires recording-only; a recording-only run, or a profile that does not require it, revives.
+func TestReviveBelowRecordingOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		run     types.RecordingOutput
+		floor   types.RecordingOutput
+		refused bool
+	}{
+		{"profile tightened after the run streamed", "", types.RecordingOutputOnly, true},
+		{"recording-only run under the tightened profile", types.RecordingOutputOnly, types.RecordingOutputOnly, false},
+		{"profile asks nothing", "", "", false},
+		{"profile streams", "", types.RecordingOutputStream, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audit := &recRecorder{}
+			srv := New(Config{Audit: audit, AdminToken: adminToken})
+			run := types.AgentRun{ID: uuid.New(), RecordingOutput: tc.run}
+			rerr := srv.reviveBelowRecordingOutput(context.Background(), run, ownerCeiling{recordingOutput: tc.floor}, types.ActorHuman, "owner@example.com")
+			if (rerr != nil) != tc.refused {
+				t.Fatalf("refusal = %+v, want refused %v", rerr, tc.refused)
+			}
+			if rerr != nil && (rerr.status != http.StatusConflict || rerr.reason != reasonRecordingOnlyRefused || len(audit.snapshot()) != 1) {
+				t.Fatalf("refusal = %+v with %d audit rows, want 409 %s and one denied row", rerr, len(audit.snapshot()), reasonRecordingOnlyRefused)
+			}
+		})
+	}
+}
+
+// startSpy is a SandboxStarter that counts its starts and the recording-only mark each carried.
+type startSpy struct{ starts, marked int }
+
+func (s *startSpy) StartSandbox(ctx context.Context, _ string) error {
+	s.starts++
+	if runner.RecordingOnlyOf(ctx) {
+		s.marked++
+	}
+	return nil
+}
+
+// TestRecordingOnlyRestart: a recording-only run's revive restarts only where its runner still advertises
+// recording-only, and the start carries the mark the runner's own session is judged on; a runner downgraded since the
+// run started is refused before anything restarts. A streaming run restarts there unmarked.
+func TestRecordingOnlyRestart(t *testing.T) {
+	downgraded, current := uuid.New(), uuid.New()
+	srv := New(Config{Audit: &recRecorder{}, AdminToken: adminToken, Runner: &poolRunner{fakeRunner: &fakeRunner{},
+		runnerFacts: map[string]runner.TargetFacts{downgraded.String(): {Records: true}, current.String(): {Records: true, RecordingOnly: true}}}})
+	spy := &startSpy{}
+	run := types.AgentRun{ID: uuid.New(), RunnerID: &downgraded, RecordingOutput: types.RecordingOutputOnly, SandboxRef: "sb"}
+	if err := srv.startRevivedAgent(context.Background(), spy, run); !errors.Is(err, errRecordingOnlyRestart) || spy.starts != 0 {
+		t.Fatalf("restart on a downgraded runner = %v after %d starts, want refused before any", err, spy.starts)
+	}
+	ctx, err := srv.recordingOnlyRestart(context.Background(), types.AgentRun{RunnerID: &current, RecordingOutput: types.RecordingOutputOnly})
+	if err != nil || !runner.RecordingOnlyOf(ctx) {
+		t.Fatalf("restart on a current runner = %v, marked %v; want allowed and marked", err, runner.RecordingOnlyOf(ctx))
+	}
+	ctx, err = srv.recordingOnlyRestart(context.Background(), types.AgentRun{RunnerID: &downgraded})
+	if err != nil || runner.RecordingOnlyOf(ctx) {
+		t.Fatalf("a streaming run's restart = %v, marked %v; want allowed unmarked", err, runner.RecordingOnlyOf(ctx))
+	}
 }

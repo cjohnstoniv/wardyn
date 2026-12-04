@@ -644,6 +644,10 @@ func (s *Server) replaceRevivedProxy(ctx context.Context, rv runner.ProxyReviver
 
 // startRevivedAgent starts a revived run's stopped agent: on a runner under a fresh generation.
 func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun) error {
+	ctx, err := s.recordingOnlyRestart(ctx, run)
+	if err != nil {
+		return err
+	}
 	if run.RunnerID != nil {
 		return s.startRunOnRunner(ctx, starter, run)
 	}
