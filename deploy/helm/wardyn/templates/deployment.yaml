@@ -566,7 +566,7 @@ spec:
             {{- if $azkek.keyPrevious }}
             # The pair kek.azurekv.key replaced, read-only, so its rows stay readable
             # until `wardynd -rewrap` moves them (docs/operations/secrets-and-keys.md
-            # "Key service: Azure Key Vault without RSA"). Off by default.
+            # azure-oct-hsm-kek.md). Off by default.
             {{- if not (hasKey $eff "WARDYN_AZURE_KEK_KEY_PREVIOUS") }}
             - name: WARDYN_AZURE_KEK_KEY_PREVIOUS
               value: {{ $azkek.keyPrevious | quote }}

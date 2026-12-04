@@ -429,8 +429,7 @@ kek:
     signingKeyPlatform: ""
     # Optional, off by default, for a move between key pairs (an RSA pair to the
     # oct-HSM pair, which is not live-qualified by the project; the operator
-    # qualifies it: docs/operations/secrets-and-keys.md "Key service: Azure Key
-    # Vault without RSA"). The versionless ids of the wrapping and signing keys
+    # qualifies it: docs/operations/azure-oct-hsm-kek.md). The versionless ids of the wrapping and signing keys
     # that key and signingKey replaced, read-only, so rows under them stay
     # readable until `wardynd -rewrap` moves them. Set together, with key and
     # signingKey naming the new pair; unset both once -rewrap reports 0 rows. One
