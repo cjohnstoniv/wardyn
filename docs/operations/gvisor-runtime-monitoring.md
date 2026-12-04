@@ -55,7 +55,7 @@ The switch is off by default. A dispatch reads the site configuration once, retr
 | `CC2` container anywhere else | Refused: Kubernetes, a runner older than this release, or a Docker host without `runsc-trace` |
 | `CC1`, `CC3` and every VM | Not asked |
 
-Only the run's agent container is traced. The sandboxes of the run's MCP servers are not: they start on the runtime their `CC2` class normally uses, plain `runsc`, so their processes appear in no gVisor row.
+Only the run's agent container is traced. The sandboxes of the run's MCP servers are not moved to `runsc-trace`: they start on the `CC2` class's own runtime, `runsc` unless an operator pinned another `runsc` runtime for `CC2`.
 
 The runner selects `runsc-trace` by that exact name, whatever runtime the `CC2` pin names, and refuses the run when it is absent. A refused run fails with `gvisor_monitor_unavailable`. A moved run keeps the ask: it lands on `runsc-trace`, or the move fails with `move_create_failed`, its message naming the cause.
 

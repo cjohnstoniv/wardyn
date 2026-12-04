@@ -104,8 +104,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 
-	// Read the operator-wide site-config ONCE per dispatch. Both consumers below
-	// (artifact redirection here + the upstream/corp proxy near ProxyConfig) share
+	// Read the operator-wide site-config ONCE per dispatch. Every consumer below
+	// (the gVisor ask and the posture refusal here; artifact redirection and the upstream/corp proxy near ProxyConfig) share
 	// this snapshot, so a concurrent admin PUT /api/v1/site-config can never compose
 	// a single run from two different snapshots (e.g. new SCM hosts with stale
 	// artifact overrides). Store is guaranteed non-nil in dispatch (the run-state
@@ -235,9 +235,10 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// public-registry hosts in this run's egress, deliver the per-tool config
 	// (URL-only) into the sandbox, and — for a redirect WITH a token secret —
 	// author a proxy-side injection so the token is added on the wire (the sandbox
-	// never holds it). No-op when no override is configured. Read once here (the
+	// never holds it). No-op when no override is configured. Planned below from the snapshot read once above (the
 	// one composition layer every run — agent/verify/record/scan — funnels through).
-	// The snapshot read above (before the sensor bypass) is refused below (refuseEgressPosture) when it failed.
+	//
+	// The same snapshot is refused here when it failed (refuseEgressPosture).
 	if s.refuseEgressPosture(ctx, run, siteCfg, siteCfgErr) { // unread on any placement, or require on an unproven proxy
 		return
 	}
