@@ -115,7 +115,7 @@ func TestSpoolSink_RefusesNewerBody(t *testing.T) {
 }
 
 // When the organisation's version drops below 2, the session granted call spans is closed and its proxy reconnects to
-// an accept with no trace and record_version 2; a session that was never granted them is left alone.
+// an accept with no trace and this build's record_version; a session that was never granted them is left alone.
 func TestSpoolSink_EndsTraceSessionsWhenOrgDrops(t *testing.T) {
 	granted, ungranted := newSinkHarness(t), newSinkHarness(t)
 	ungranted.sink.org.Set(1)
@@ -140,7 +140,7 @@ func TestSpoolSink_EndsTraceSessionsWhenOrgDrops(t *testing.T) {
 	granted.waitEnded(1)
 	cg = granted.dial(granted.key, inst)
 	if acc := mustRead(t, cg, proxy.FrameAccept); acc.Trace || acc.RecordVersion != runnerspool.RecordVersion {
-		t.Fatalf("reconnect accept = %+v, want no trace and record_version 2", acc)
+		t.Fatalf("reconnect accept = %+v, want no trace and record_version %d", acc, runnerspool.RecordVersion)
 	}
 	mustRead(t, cg, proxy.FrameGrant)
 
@@ -157,7 +157,7 @@ func TestSpoolSink_EndsTraceSessionsWhenOrgDrops(t *testing.T) {
 
 // A body that declares a lower version than its decision needs (a span id or a call record under an absent, 0 or 1 v)
 // ends the session before the spool, the ack or the activity signal sees it. An honest version-2 body still goes on a
-// session the organisation granted no call spans (trace false, record_version 2), as a replay after an organisation
+// session the organisation granted no call spans (trace false, this build's record_version), as a replay after an organisation
 // downgrade sends it.
 func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
 	body := func(h *sinkHarness, v any, call bool) json.RawMessage {
@@ -210,7 +210,7 @@ func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
 	acc := mustRead(t, c, proxy.FrameAccept)
 	mustRead(t, c, proxy.FrameGrant)
 	if acc.Trace || acc.RecordVersion != runnerspool.RecordVersion {
-		t.Fatalf("accept = %+v, want no trace and record_version 2", acc)
+		t.Fatalf("accept = %+v, want no trace and record_version %d", acc, runnerspool.RecordVersion)
 	}
 	b := body(h, 2, false)
 	var rb map[string]any
@@ -241,7 +241,7 @@ func TestSpoolSink_RenegotiatesTraceBothWays(t *testing.T) {
 		acc := mustRead(t, c, proxy.FrameAccept)
 		mustRead(t, c, proxy.FrameGrant)
 		if acc.Trace != want || acc.RecordVersion != runnerspool.RecordVersion {
-			t.Fatalf("accept = %+v, want trace %v and record_version 2", acc, want)
+			t.Fatalf("accept = %+v, want trace %v and record_version %d", acc, want, runnerspool.RecordVersion)
 		}
 		return c, acc.Gen
 	}
