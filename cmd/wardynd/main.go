@@ -599,6 +599,7 @@ func run() error {
 		SecretKeyServiceNodeRole:  keyServiceNodeRole(secrets),
 		KEKRequired:               *f.vault.kekRequired,
 		SecretLocalRows:           localRowsCounter(secrets),
+		SecretWrapPosture:         wrapPostureReader(secrets),
 		PlatformKeySeparate:       platformKeySeparate(f, keyService(secrets) != ""),
 		LocalLoopback:             lm.loopback,
 		LocalTrustForwarder:       *f.localTrustFwd,

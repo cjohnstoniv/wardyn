@@ -88,6 +88,8 @@ func kekKeyNames(f *bootFlags) map[string]string {
 		"WARDYN_AZURE_KEK_SIGNING_KEY":          f.azure.kekSigningKey,
 		"WARDYN_AZURE_KEK_KEY_PLATFORM":         f.azure.kekKeyPlatform,
 		"WARDYN_AZURE_KEK_SIGNING_KEY_PLATFORM": f.azure.kekSigningKeyPlatform,
+		"WARDYN_AZURE_KEK_KEY_PREVIOUS":         f.azure.kekKeyPrevious,
+		"WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS": f.azure.kekSigningKeyPrevious,
 	} {
 		if v != nil && strings.TrimSpace(*v) != "" {
 			names[env] = strings.TrimSpace(*v)

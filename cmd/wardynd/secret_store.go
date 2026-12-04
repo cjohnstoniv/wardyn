@@ -15,6 +15,7 @@ import (
 	"filippo.io/age"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
@@ -132,6 +133,10 @@ func buildStoreClients(ctx context.Context, f *bootFlags) (storeClients, error) 
 	if err != nil {
 		return storeClients{}, err
 	}
+	prev, err := buildPreviousKEKs(ctx, f.vault, f.azure, *f.trustedCAFile)
+	if err != nil {
+		return storeClients{}, err
+	}
 	principal, err := parsePrincipalKeys(*f.vault.principalKeys)
 	if err != nil {
 		return storeClients{}, err
@@ -140,7 +145,7 @@ func buildStoreClients(ctx context.Context, f *bootFlags) (storeClients, error) 
 	if err != nil {
 		return storeClients{}, err
 	}
-	return storeClients{ext: ext, kek: k, kekWrites: writes, platformKEK: pk, principalKeys: principal, keyDomains: domains, timeout: *f.vault.timeout}, nil
+	return storeClients{ext: ext, kek: k, kekWrites: writes, platformKEK: pk, previousKEKs: prev, principalKeys: principal, keyDomains: domains, timeout: *f.vault.timeout}, nil
 }
 
 // parsePrincipalKeys reads WARDYN_PRINCIPAL_KEYS: "on" or "off" (empty is off).
@@ -184,6 +189,8 @@ type storeClients struct {
 	// platformKEK is the second key service that wraps the boot keys alone
 	// (WARDYN_VAULT_TRANSIT_KEY_PLATFORM or WARDYN_AZURE_KEK_KEY_PLATFORM), or nil.
 	platformKEK kek.KEK
+	// previousKEKs are the read-only key services of the *_PREVIOUS settings.
+	previousKEKs []kek.KEK
 	// principalKeys is WARDYN_PRINCIPAL_KEYS=on.
 	principalKeys bool
 	// keyDomains are the key domains WARDYN_KEY_DOMAINS_FILE declares, each
@@ -303,7 +310,7 @@ func unconvertedSecretStore(pool *pgxpool.Pool, ageKey string, platform *age.X25
 			return nil, nil, fmt.Errorf("parse age identity: %w", err)
 		}
 	}
-	deps := secretstore.Deps{Pool: pool, External: c.ext, ExternalTimeout: c.timeout, KEK: c.kek, KEKWrites: c.kekWrites, PrincipalKeys: c.principalKeys, KeyDomains: c.keyDomains}
+	deps := secretstore.Deps{Pool: pool, External: c.ext, ExternalTimeout: c.timeout, KEK: c.kek, KEKWrites: c.kekWrites, PreviousKEKs: c.previousKEKs, PrincipalKeys: c.principalKeys, KeyDomains: c.keyDomains}
 	// Only a platform key that is actually set: a typed nil reads as a key.
 	if c.platformKEK != nil {
 		deps.PlatformKEK, deps.PlatformKEKWrites = c.platformKEK, true
@@ -437,6 +444,30 @@ func localRowsCounter(s secretstore.Store) func(context.Context) (int, error) {
 	return nil
 }
 
+// wrapPostureReader is the store's read of its RSA wraps and key-service links
+// for the kek_wrap_quantum_vulnerable setup row, or nil for a store that
+// reports none. It looks through the audit wrapper like localRowsCounter.
+func wrapPostureReader(s secretstore.Store) func(context.Context) (api.KEKWrapPosture, error) {
+	for s != nil {
+		if ps, ok := s.(*secretstorepg.Store); ok {
+			return func(ctx context.Context) (api.KEKWrapPosture, error) {
+				p, err := ps.WrapPosture(ctx)
+				out := api.KEKWrapPosture{Applies: p.Applies, RSARows: p.RSARows}
+				for _, l := range p.Links {
+					out.Links = append(out.Links, api.KEKWrapLink{KEKID: l.KEKID, Group: l.Group, Hybrid: l.Hybrid})
+				}
+				return out, err
+			}
+		}
+		u, ok := s.(interface{ Unwrap() secretstore.Store })
+		if !ok {
+			return nil
+		}
+		s = u.Unwrap()
+	}
+	return nil
+}
+
 // refuseIdleAgeKey refuses boot when a key service wraps every write
 // (WARDYN_KEK=transit, azurekv or awskms) and WARDYN_AGE_KEY is set with no stored row left under
 // it: the key then only lets whoever also holds the database forge a row the
@@ -519,6 +550,10 @@ type azureFlags struct {
 	// key pair the boot keys alone are wrapped and signed under, and the second
 	// Entra identity that reaches it.
 	kekKeyPlatform, kekSigningKeyPlatform, clientIDPlatform *string
+	// kekKeyPrevious, kekSigningKeyPrevious and clientIDPrevious are the key
+	// pair an install used before the one kekKey names, read-only, for the
+	// rows still sealed under it until `wardynd -rewrap` moves them.
+	kekKeyPrevious, kekSigningKeyPrevious, clientIDPrevious *string
 }
 
 func registerAzureFlags() azureFlags {
@@ -532,11 +567,14 @@ func registerAzureFlags() azureFlags {
 		prefix:             flagEnv("azure-kv-prefix", "WARDYN_AZURE_KV_PREFIX", "wardyn", "prefix of every secret name this install writes (the chart sets the release namespace)"),
 		maxVersions:        flagIntEnv("azure-kv-max-versions", "WARDYN_AZURE_KV_MAX_VERSIONS", 100, "versions a secret holds before the next write starts a new name and deletes the old one"),
 		purge:              flagEnv("azure-kv-purge", "WARDYN_AZURE_KV_PURGE", azurekv.PurgeAuto, `"auto": purge a deleted secret when the vault allows it; "never": leave it soft-deleted for the vault's retention`),
-		kekKey:             flagEnv("azure-kek-key", "WARDYN_AZURE_KEK_KEY", "", "versionless id (https://<vault>.vault.azure.net/keys/<name>) of the Key Vault RSA 3072/4096 key, key_ops wrapKey and unwrapKey only, not exportable, that wraps data keys with WARDYN_KEK=azurekv; set with WARDYN_KEK=local it only reads the rows sealed under it, for `wardynd -rewrap` back to the local key"),
-		kekSigningKey:      flagEnv("azure-kek-signing-key", "WARDYN_AZURE_KEK_SIGNING_KEY", "", "versionless id of the EC P-256 key, sign and verify only, in the same vault, that signs every wrap WARDYN_AZURE_KEK_KEY makes; set together with it"),
+		kekKey:             flagEnv("azure-kek-key", "WARDYN_AZURE_KEK_KEY", "", "versionless id (https://<vault>.vault.azure.net/keys/<name>, or a Managed HSM https://<hsm>.managedhsm.azure.net/keys/<name>) of the Key Vault RSA 3072/4096 key, or the opt-in oct-HSM AES-256 key (not live-qualified by the project; the operator qualifies it), key_ops wrapKey and unwrapKey only, not exportable, that wraps data keys with WARDYN_KEK=azurekv; set with WARDYN_KEK=local it only reads the rows sealed under it, for `wardynd -rewrap` back to the local key"),
+		kekSigningKey:      flagEnv("azure-kek-signing-key", "WARDYN_AZURE_KEK_SIGNING_KEY", "", "versionless id of the EC P-256 key (ES256) or oct-HSM key (HS256), sign and verify only, in the same vault, that signs every wrap WARDYN_AZURE_KEK_KEY makes; set together with it"),
 
 		kekKeyPlatform:        flagEnv("azure-kek-key-platform", "WARDYN_AZURE_KEK_KEY_PLATFORM", "", "versionless id of a second RSA 3072/4096 Key Vault key (wrapKey and unwrapKey only) that wraps wardynd's own signing, session and SSH host keys, reached as WARDYN_AZURE_CLIENT_ID_PLATFORM; WARDYN_AZURE_KEK_KEY then wraps only the credentials. Set together with WARDYN_AZURE_KEK_SIGNING_KEY_PLATFORM; needs WARDYN_KEK=azurekv and WARDYN_AZURE_CLIENT_ID_PLATFORM; `wardynd -rewrap -rewrap-adopt-boot-keys` moves the boot keys onto it, once; `-rewrap -rewrap-retire-platform-key` moves them back off. Empty = one key pair for both. See docs/operations/secrets-and-keys.md"),
 		kekSigningKeyPlatform: flagEnv("azure-kek-signing-key-platform", "WARDYN_AZURE_KEK_SIGNING_KEY_PLATFORM", "", "versionless id of the EC P-256 key (sign and verify only), in the same vault as WARDYN_AZURE_KEK_KEY_PLATFORM, that signs every wrap that key makes; set together with it"),
+		kekKeyPrevious:        flagEnv("azure-kek-key-previous", "WARDYN_AZURE_KEK_KEY_PREVIOUS", "", "versionless id of the Key Vault or Managed HSM key (RSA, or oct-HSM) that WARDYN_AZURE_KEK_KEY replaced, read-only: rows sealed under it stay readable and `wardynd -rewrap` moves them onto WARDYN_AZURE_KEK_KEY. Set together with WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS; needs WARDYN_AZURE_KEK_KEY, which it differs from. A Managed HSM key asks Entra for the Managed HSM audience. Not live-qualified by the project; the operator qualifies it (docs/operations/secrets-and-keys.md)"),
+		kekSigningKeyPrevious: flagEnv("azure-kek-signing-key-previous", "WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS", "", "versionless id of the signing key that signed the wraps WARDYN_AZURE_KEK_KEY_PREVIOUS made, in the same vault or Managed HSM; set together with it"),
+		clientIDPrevious:      flagEnv("azure-client-id-previous", "WARDYN_AZURE_CLIENT_ID_PREVIOUS", "", "client id of the Entra identity that reaches WARDYN_AZURE_KEK_KEY_PREVIOUS; empty = WARDYN_AZURE_CLIENT_ID"),
 		clientIDPlatform:      flagEnv("azure-client-id-platform", "WARDYN_AZURE_CLIENT_ID_PLATFORM", "", "client id of the second Entra identity (app registration or user-assigned identity) wardynd reaches WARDYN_AZURE_KEK_KEY_PLATFORM as; it must differ from WARDYN_AZURE_CLIENT_ID and hold no role on the credential keys"),
 	}
 }
@@ -710,6 +748,61 @@ func buildPlatformKEK(ctx context.Context, v vaultFlags, az azureFlags, trustedC
 // azurePlatformNamed reports whether any Key Vault platform setting is set.
 func azurePlatformNamed(az azureFlags) bool {
 	return strings.TrimSpace(*az.kekKeyPlatform) != "" || strings.TrimSpace(*az.kekSigningKeyPlatform) != "" || strings.TrimSpace(*az.clientIDPlatform) != ""
+}
+
+// azurePreviousNamed reports whether any previous-key setting is set.
+func azurePreviousNamed(az azureFlags) bool {
+	return strings.TrimSpace(*az.kekKeyPrevious) != "" || strings.TrimSpace(*az.kekSigningKeyPrevious) != "" || strings.TrimSpace(*az.clientIDPrevious) != ""
+}
+
+// buildPreviousKEKs builds the read-only previous key pair, or nil when none is
+// named: the pair WARDYN_AZURE_KEK_KEY replaced, whose rows stay readable until
+// `wardynd -rewrap` moves them. It must name both keys, sit beside a current
+// pair, and be another pair than it; each key is proven at boot like the
+// current one, under its own audience (Key Vault or Managed HSM, by host).
+func buildPreviousKEKs(ctx context.Context, v vaultFlags, az azureFlags, trustedCAFile string) ([]kek.KEK, error) {
+	if !azurePreviousNamed(az) {
+		return nil, nil
+	}
+	const keySetting, sigSetting = "WARDYN_AZURE_KEK_KEY_PREVIOUS", "WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS"
+	key, sig := strings.TrimSpace(*az.kekKeyPrevious), strings.TrimSpace(*az.kekSigningKeyPrevious)
+	cur, curSig := strings.TrimSpace(*az.kekKey), strings.TrimSpace(*az.kekSigningKey)
+	switch {
+	case key == "" || sig == "":
+		return nil, fmt.Errorf("refusing to start: %s and %s are set together or not at all", keySetting, sigSetting)
+	case cur == "" || curSig == "":
+		return nil, fmt.Errorf("refusing to start: %s needs WARDYN_AZURE_KEK_KEY and WARDYN_AZURE_KEK_SIGNING_KEY, the pair that replaced it", keySetting)
+	}
+	p, err := azurekv.KeyIdentity(keySetting, key)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to start: %w", err)
+	}
+	ps, err := azurekv.KeyIdentity(sigSetting, sig)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to start: %w", err)
+	}
+	c, err := azurekv.KeyIdentity("WARDYN_AZURE_KEK_KEY", cur)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to start: %w", err)
+	}
+	cs, err := azurekv.KeyIdentity("WARDYN_AZURE_KEK_SIGNING_KEY", curSig)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to start: %w", err)
+	}
+	if p == c && ps == cs {
+		return nil, fmt.Errorf("refusing to start: %s and %s name the current pair; the previous pair is the one WARDYN_AZURE_KEK_KEY replaced", keySetting, sigSetting)
+	}
+	client := strings.TrimSpace(*az.clientIDPrevious)
+	if client == "" {
+		client = strings.TrimSpace(*az.clientID)
+	}
+	k, err := newAzureKEK(ctx, v, az, trustedCAFile, azurekv.KEKConfig{
+		Key: key, SigningKey: sig, ClientID: client, KeySetting: keySetting, SigningKeySetting: sigSetting, ReadOnly: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []kek.KEK{k}, nil
 }
 
 // buildAzurePlatformKEK is buildPlatformKEK's Key Vault arm. The split only

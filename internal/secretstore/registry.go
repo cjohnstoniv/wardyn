@@ -38,6 +38,13 @@ type Deps struct {
 	// Read-only, it lets `wardynd -rewrap` move the boot keys off it.
 	PlatformKEK       kek.KEK
 	PlatformKEKWrites bool
+	// PreviousKEKs are read-only key services, each a key pair an install used
+	// before the one KEK names (a migration from an RSA to an oct-HSM pair, or
+	// from one vault to another, each audience its own). A row, a boot key
+	// excepted outside an adopting `-rewrap`, and a principal key sealed under
+	// one opens by its exact kek_id; `wardynd -rewrap` moves them onto the key
+	// a write uses. Nothing is ever wrapped under one.
+	PreviousKEKs []kek.KEK
 	// AdoptBootKeys is `wardynd -rewrap -rewrap-adopt-boot-keys`, and only
 	// `-rewrap` reads it: the operator attests that no boot key has yet been
 	// adopted onto the platform key, so a boot key under another key (the

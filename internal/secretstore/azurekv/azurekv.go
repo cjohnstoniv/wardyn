@@ -84,6 +84,9 @@ type Config struct {
 	Purge string
 	// Timeout bounds each HTTP call.
 	Timeout time.Duration
+	// hsm asks for Managed HSM's audience whatever the host is: a test's
+	// loopback fake has no *.managedhsm.azure.net name.
+	hsm bool
 }
 
 // Store is the Key Vault implementation of secretstore.External.

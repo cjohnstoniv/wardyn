@@ -31,6 +31,11 @@ type Hooks struct {
 	Unreachable func(t *testing.T) (restore func())
 	// Disable makes the key unusable at its service for good. It runs last.
 	Disable func(t *testing.T)
+	// Deterministic skips the check that two wraps of one data key differ,
+	// for a wrap that is deterministic by construction: an AES key wrap
+	// (RFC 3394, deterministic by design) bound by an HMAC. The data key is
+	// random per row, so a stable wrap of it reveals nothing.
+	Deterministic bool
 }
 
 // Run holds the KEK newKEK returns to the contract. newKEK is called more than
@@ -41,7 +46,7 @@ func Run(t *testing.T, newKEK func(t *testing.T) kek.KEK, h Hooks) {
 	if k.ID() == "" {
 		t.Fatal("ID is empty: rows could not name the key that wrapped them")
 	}
-	t.Run("roundtrip_and_restart", func(t *testing.T) { roundtrip(t, k, newKEK(t)) })
+	t.Run("roundtrip_and_restart", func(t *testing.T) { roundtrip(t, k, newKEK(t), h.Deterministic) })
 	t.Run("bound_to_its_row", func(t *testing.T) { boundToRow(t, k) })
 	t.Run("refuses_bad_input", func(t *testing.T) { badInput(t, k) })
 	t.Run("tampered_wrap_is_definitive", func(t *testing.T) { tampered(t, k) })
@@ -120,11 +125,11 @@ func Definitive(t *testing.T, what string, err error) {
 	}
 }
 
-func roundtrip(t *testing.T, k, again kek.KEK) {
+func roundtrip(t *testing.T, k, again kek.KEK, deterministic bool) {
 	dek, bind := DEK(t), kek.Bind("alice@example.com", "pat")
 	w1 := Wrap(t, k, dek, bind)
 	w2 := Wrap(t, k, dek, bind)
-	if bytes.Equal(w1, w2) {
+	if !deterministic && bytes.Equal(w1, w2) {
 		t.Fatal("two wraps of one data key are identical: the wrap is not randomised")
 	}
 	if bytes.Contains(w1, dek) {

@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in Azure key wrap without RSA (not live-qualified by the project; the operator qualifies it).** `WARDYN_AZURE_KEK_KEY` can now name an oct-HSM AES-256 key in Key Vault Premium or a Managed HSM, and `WARDYN_AZURE_KEK_SIGNING_KEY` an EC P-256 or oct-HSM key. A new wrap is `wardyn/kek/azurekv/v2` (A256KW) under the same signed row binding; an 0.11.0-rc.12 or earlier wardynd refuses a `v2` row, so do not roll back past this build once one exists. A Managed HSM key id asks Entra for the Managed HSM audience. `WARDYN_AZURE_KEK_KEY_PREVIOUS`, `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS` and `WARDYN_AZURE_CLIENT_ID_PREVIOUS` name the old pair, read-only, so rows under it stay readable until `wardynd -rewrap` moves them in one all-or-nothing run. Backups taken before the move stay RSA-wrapped. `/setup/status` shows `kek_wrap_quantum_vulnerable` until no RSA row remains and the link to the key service is observed to negotiate a hybrid group. The operator checklist is in `docs/operations/secrets-and-keys.md`.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade

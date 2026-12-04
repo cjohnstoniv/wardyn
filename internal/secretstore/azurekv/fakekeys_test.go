@@ -4,15 +4,19 @@
 package azurekv
 
 import (
+	"bytes"
 	"crypto"
+	"crypto/aes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"slices"
@@ -39,9 +43,10 @@ type fakeKey struct {
 
 type fakeKeyVersion struct {
 	id         string
-	kind       string // rsa3072 | rsa4096 | rsa2048 | p256 | p384
+	kind       string // rsa3072 | rsa4096 | rsa2048 | p256 | p384 | octwrap | octwrap128 | octsign
 	rsa        *rsa.PrivateKey
 	ec         *ecdsa.PrivateKey
+	oct        []byte // an oct-HSM key's secret: AES-256 (octwrap), AES-128 (octwrap128) or HMAC (octsign)
 	ops        []string
 	exportable bool
 	enabled    bool
@@ -76,6 +81,13 @@ func newFakeKeyVersion(kind string, ops []string) *fakeKeyVersion {
 	_, _ = rand.Read(b)
 	v := &fakeKeyVersion{id: hex.EncodeToString(b), kind: kind, ops: slices.Clone(ops), enabled: true}
 	switch kind {
+	case "octwrap", "octwrap128", "octsign":
+		n := 32
+		if kind == "octwrap128" {
+			n = 16
+		}
+		v.oct = make([]byte, n)
+		_, _ = rand.Read(v.oct)
 	case "p256", "p384":
 		curve := elliptic.P256()
 		if kind == "p384" {
@@ -98,7 +110,7 @@ func newFakeKeyVersion(kind string, ops []string) *fakeKeyVersion {
 func (f *fakeKV) addKey(name, kind string, ops []string) {
 	if ops == nil {
 		ops = []string{"wrapKey", "unwrapKey"}
-		if strings.HasPrefix(kind, "p") {
+		if strings.HasPrefix(kind, "p") || kind == "octsign" {
 			ops = []string{"sign", "verify"}
 		}
 	}
@@ -183,6 +195,14 @@ func (f *fakeKV) key(w http.ResponseWriter, r *http.Request, seg []string) {
 		return
 	}
 	name := strings.ToLower(seg[0])
+	op := "get"
+	if len(seg) == 3 {
+		op = seg[2]
+	}
+	if f.rbacDeny[name+"/"+op] {
+		kvFail(w, http.StatusForbidden, "Forbidden", "ForbiddenByRbac", "Caller is not authorized to perform action on resource.")
+		return
+	}
 	k := f.keys[name]
 	if k == nil {
 		kvFail(w, http.StatusNotFound, "KeyNotFound", "", "A key with (name/id) "+name+" was not found in this key vault.")
@@ -218,7 +238,9 @@ func b64u(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
 func (f *fakeKV) keyBundle(name string, v *fakeKeyVersion) map[string]any {
 	jwk := map[string]any{"kid": f.id("keys", name, v.id), "key_ops": v.ops}
-	if v.rsa != nil {
+	if v.oct != nil {
+		jwk["kty"] = "oct-HSM" // GET names no key material and no size
+	} else if v.rsa != nil {
 		jwk["kty"] = "RSA"
 		jwk["n"] = b64u(v.rsa.N.Bytes())
 		jwk["e"] = b64u(big.NewInt(int64(v.rsa.E)).Bytes())
@@ -278,6 +300,17 @@ func (f *fakeKV) keyOp(w http.ResponseWriter, r *http.Request, name string, v *f
 	case op == "wrapkey" && body.Alg == "RSA-OAEP-256" && v.rsa != nil:
 		out, err = rsa.EncryptOAEP(sha256.New(), rand.Reader, &v.rsa.PublicKey, in, nil)
 		enc = base64.StdEncoding // the wrap-key doc's own sample answers standard base64
+	case op == "wrapkey" && body.Alg == "A256KW" && v.oct != nil && len(v.oct) == 32:
+		out, err = aesKeyWrap(v.oct, in)
+	case op == "unwrapkey" && body.Alg == "A256KW" && v.oct != nil && len(v.oct) == 32:
+		out, err = aesKeyUnwrap(v.oct, in)
+		if err == nil && f.shortUnwrap {
+			out = out[:len(out)-1]
+		}
+	case op == "sign" && body.Alg == "HS256" && v.oct != nil && len(in) == sha256.Size:
+		mac := hmac.New(sha256.New, v.oct)
+		mac.Write(in)
+		out = mac.Sum(nil)
 	case op == "unwrapkey" && body.Alg == "RSA-OAEP-256" && v.rsa != nil:
 		out, err = v.rsa.Decrypt(nil, in, &rsa.OAEPOptions{Hash: crypto.SHA256})
 		if err == nil && f.shortUnwrap {
@@ -297,6 +330,74 @@ func (f *fakeKV) keyOp(w http.ResponseWriter, r *http.Request, name string, v *f
 		return
 	}
 	kvReply(w, http.StatusOK, map[string]any{"kid": f.id("keys", name, v.id), "value": enc.EncodeToString(out)})
+}
+
+// aesKeyWrap and aesKeyUnwrap are RFC 3394 AES key wrap, which the fake key
+// service stands in for (A256KW); TestFake_AESKeyWrapVector pins them to the
+// RFC's own vector.
+func aesKeyWrap(kekKey, plain []byte) ([]byte, error) {
+	if len(plain) < 16 || len(plain)%8 != 0 {
+		return nil, errors.New("bad key data length")
+	}
+	blk, err := aes.NewCipher(kekKey)
+	if err != nil {
+		return nil, err
+	}
+	n := len(plain) / 8
+	a := bytes.Repeat([]byte{0xA6}, 8)
+	r := make([][]byte, n)
+	for i := range r {
+		r[i] = slices.Clone(plain[8*i : 8*i+8])
+	}
+	buf := make([]byte, 16)
+	for j := 0; j < 6; j++ {
+		for i := 0; i < n; i++ {
+			copy(buf, a)
+			copy(buf[8:], r[i])
+			blk.Encrypt(buf, buf)
+			t := uint64(n*j + i + 1)
+			copy(a, buf[:8])
+			for k := 0; k < 8; k++ {
+				a[7-k] ^= byte(t >> (8 * k))
+			}
+			copy(r[i], buf[8:])
+		}
+	}
+	return append(a, bytes.Join(r, nil)...), nil
+}
+
+func aesKeyUnwrap(kekKey, wrapped []byte) ([]byte, error) {
+	if len(wrapped) < 24 || len(wrapped)%8 != 0 {
+		return nil, errors.New("bad wrap length")
+	}
+	blk, err := aes.NewCipher(kekKey)
+	if err != nil {
+		return nil, err
+	}
+	n := len(wrapped)/8 - 1
+	a := slices.Clone(wrapped[:8])
+	r := make([][]byte, n)
+	for i := range r {
+		r[i] = slices.Clone(wrapped[8+8*i : 16+8*i])
+	}
+	buf := make([]byte, 16)
+	for j := 5; j >= 0; j-- {
+		for i := n - 1; i >= 0; i-- {
+			t := uint64(n*j + i + 1)
+			copy(buf, a)
+			for k := 0; k < 8; k++ {
+				buf[7-k] ^= byte(t >> (8 * k))
+			}
+			copy(buf[8:], r[i])
+			blk.Decrypt(buf, buf)
+			copy(a, buf[:8])
+			copy(r[i], buf[8:])
+		}
+	}
+	if !bytes.Equal(a, bytes.Repeat([]byte{0xA6}, 8)) {
+		return nil, errors.New("integrity check failed")
+	}
+	return bytes.Join(r, nil), nil
 }
 
 // The two keys newFakeKEK configures.
