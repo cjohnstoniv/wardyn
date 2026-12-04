@@ -346,7 +346,7 @@ const (
 	reasonSiteConfigRequestInvalid          = "site_config_request_invalid"            // the PUT body did not decode
 	reasonSiteConfigIntegrationsViaOwnRoute = "site_config_integrations_via_own_route" // integrations were named inline instead of through their own endpoints
 	reasonSiteConfigInvalid                 = "site_config_invalid"                    // the submitted config fails one of validateAgentProviders/validateSiteConfig/validateModelProviders/validateDefaultProviders/validateModelProviderImagePrereqs
-	reasonSiteConfigStale                   = "site_config_stale"                      // If-Match does not match the current site-config ETag
+	reasonSiteConfigStale                   = "site_config_stale"                      // If-Match does not match the current site-config ETag, or (with no If-Match) a stored redirect row the body keeps was changed by another writer since the read
 	reasonSiteConfigEgressViaOwnRoute       = "site_config_egress_via_own_route"       // a changed egress block was named inline instead of through PUT /governance/egress-baseline
 	reasonSiteConfigRecordingViaOwnRoute    = "site_config_recording_via_own_route"    // a changed recording block was named inline instead of through PUT /governance/recording
 	reasonSiteConfigRunnersViaOwnRoute      = "site_config_runners_via_own_route"      // a changed runners.enabled was named inline instead of through PUT /runners/settings

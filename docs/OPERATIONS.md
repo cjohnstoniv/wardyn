@@ -3089,10 +3089,10 @@ Delivery per install path:
 - Reach the mirror on a different port by naming that port in `to`.
 
 - A redirect's `from` and `to` take no userinfo, query string or fragment. A save with one is refused, naming the field and the part, never the value.
-- Registry authentication goes through `token_secret_ref` or `token_integration_ref`, injected proxy-side, never through the URL.
+- Registry authentication goes through `token_secret_ref` or `token_integration_ref`, injected proxy-side, never through userinfo, a query string or a fragment.
 - A redirect stored before this rule is not used: no run, export or probe carries it, and reads show it with those parts removed and a `?redacted` marker.
-- An ecosystem row's public registry hosts are denied on every run, even under `allow_all_egress`. Each run that reaches one records `run.artifact.redirect` with outcome `denied`, and the `artifact_repo` setup check warns.
-- An unrelated save keeps the row as read. Save it again with a plain URL to repair it.
+- Such an ecosystem row's public registry hosts are denied on every run, even under `allow_all_egress`; a valid ecosystem row only takes them off the allowlist. Each run whose allowlist names one records `run.artifact.redirect` with outcome `denied`, and the `artifact_repo` setup check warns.
+- An unrelated save keeps the row as read. Save it again with a plain URL to repair it. A file applied with `wardyn site-config set` or by MDM that still holds such a URL is refused whole.
 - Rotate any registry credential ever stored in a redirect URL: older audit rows are not rewritten.
 - It replaced the old `artifact_overrides` map (one entry per package ecosystem) because a corporate estate redirects container registries and internal appliances too: a list of From → To pairs over any URL, host, or IP.
 - The token comes from either of two places, mutually exclusive — a row setting both is rejected.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -46,6 +48,11 @@ func TestPutSiteConfig_RefusesCredentialBearingRedirectURLs(t *testing.T) {
 		"network-only to query":        `{"from":"ghcr.io","to":"registry.corp/ghcr?token=SENTINEL"}`,
 		"network-only to fragment":     `{"from":"ghcr.io","to":"registry.corp/ghcr#SENTINEL"}`,
 		"network-only from userinfo":   `{"from":"SENTINEL-USER:SENTINEL-PASS@ghcr.io","to":"registry.corp/ghcr"}`,
+		"to one slash":                 `{"from":"https://registry.npmjs.org/","to":"https:/SENTINEL-USER:SENTINEL-PASS@mirror.corp/npm/","ecosystem":"npm"}`,
+		"to scheme-relative":           `{"from":"https://registry.npmjs.org/","to":"//SENTINEL-USER:SENTINEL-PASS@mirror.corp/npm/","ecosystem":"npm"}`,
+		"to three slashes":             `{"from":"https://registry.npmjs.org/","to":"https:///SENTINEL-USER:SENTINEL-PASS@mirror.corp/npm/","ecosystem":"npm"}`,
+		"to percent-encoded at":        `{"from":"https://registry.npmjs.org/","to":"https://SENTINEL-USER:SENTINEL-PASS%40mirror.corp/npm/","ecosystem":"npm"}`,
+		"to second scheme boundary":    `{"from":"https://registry.npmjs.org/","to":"http:/x://SENTINEL@mirror.corp/npm","ecosystem":"npm"}`,
 		"network-only url to userinfo": `{"from":"ghcr.io","to":"https://SENTINEL-USER:SENTINEL-PASS@registry.corp/ghcr"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -338,5 +345,84 @@ func TestPutSiteConfig_RepairedLegacyRowIsNotRestoredFromAnOlderRead(t *testing.
 	}
 	if fake.putSeen != nil {
 		t.Errorf("the stale restore reached the store: %+v", fake.putSeen)
+	}
+}
+
+// The Walls inner node of an inert row carries the redacted URL, never the stored one.
+func TestRunWallsInnerNode_InertRedirectSuffixRedacted(t *testing.T) {
+	site := types.SiteConfig{EgressRedirects: []types.EgressRedirect{storedInertNPM()}}
+	_, s, run := wallsExitsSiteRun(site)
+	rows := []store.DecisionRow{wallsExitsAllow(run.ID, 5, "policy:allowlist", "mirror.corp", "direct")}
+	_, _, inner := s.wallsRunExits(context.Background(), run, types.RunPolicySpec{}, rows, 0, true, true)
+	var found bool
+	for _, n := range inner {
+		if n.Kind != "redirect" {
+			continue
+		}
+		found = true
+		if n.Suffix != "https://mirror.corp/npm/?redacted" || strings.Contains(n.Suffix+n.Label, redirectSentinel) {
+			t.Errorf("redirect node = %+v, want the redacted suffix and no sentinel", n)
+		}
+	}
+	if !found {
+		t.Fatalf("no redirect node in %+v", inner)
+	}
+}
+
+// An inert token row binds no credential to its host in either door that lists them, and a valid one still does.
+func TestRedirectCredentialDoors_SkipInertTokenRow(t *testing.T) {
+	valid := types.EgressRedirect{From: "https://registry.npmjs.org/", To: "https://mirror.corp/npm/", Ecosystem: "npm", TokenSecretRef: "corp-token"}
+	spec := types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org"}}
+	s, _ := newVetoRedirectServer("corp-token")
+	for name, c := range map[string]struct {
+		row  types.EgressRedirect
+		want int
+	}{"inert": {storedInertNPM(), 0}, "valid": {valid, 1}} {
+		sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{c.row}}
+		if got := len(admissionCredentialHosts(spec, sc, "", "")); got != c.want {
+			t.Errorf("%s: admissionCredentialHosts = %d hosts, want %d", name, got, c.want)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)
+		if got := len(s.localRedirectIntents(r, spec, sc, nil)); got != c.want {
+			t.Errorf("%s: localRedirectIntents = %d intents, want %d", name, got, c.want)
+		}
+	}
+}
+
+// An inert token row is not the "first" host carrier, so a valid row on another port is not refused for it.
+func TestSecondPortTokenRedirects_InertRowIsNotFirst(t *testing.T) {
+	inert := types.EgressRedirect{From: "https://registry.npmjs.org/", To: "https://SENTINEL-USER@mirror.corp:443/npm/", Ecosystem: "npm", TokenSecretRef: "corp-token"}
+	valid := types.EgressRedirect{From: "https://pypi.org/", To: "https://mirror.corp:8443/pypi/", Ecosystem: "pip", TokenSecretRef: "corp-token"}
+	have := artifactRunHostSet([]string{"registry.npmjs.org", "pypi.org"})
+	if got := secondPortTokenRedirects(types.SiteConfig{EgressRedirects: []types.EgressRedirect{inert, valid}}, have); len(got) != 0 {
+		t.Errorf("refused %v, want none: the inert row carries no token", got)
+	}
+}
+
+// The go checksum list and the duplicate-from message leave an inert row's URL out, and GET shows a refused `from` redacted.
+func TestInertRedirect_GoListDuplicateMessageAndFrom(t *testing.T) {
+	inertGo := types.EgressRedirect{From: "https://proxy.golang.org/", To: "https://SENTINEL-USER:SENTINEL-PASS@mirror.corp/go/", Ecosystem: "go", GoChecksumDBOff: true}
+	validGo := types.EgressRedirect{From: "https://sum.golang.org/", To: "https://mirror.corp/go/", Ecosystem: "go", GoChecksumDBOff: true}
+	if got := goChecksumDBOffHosts([]types.EgressRedirect{inertGo, validGo}); len(got) != 1 || got[0] != validGo.To {
+		t.Errorf("goChecksumDBOffHosts = %v, want only the valid row's to", got)
+	}
+
+	dupFrom := "https://SENTINEL-USER:SENTINEL-PASS@registry.npmjs.org/"
+	cfg := types.SiteConfig{EgressRedirects: []types.EgressRedirect{
+		{From: dupFrom, To: "https://mirror.corp/npm/?redacted", Ecosystem: "npm"},
+		{From: dupFrom, To: "https://mirror.corp/npm/?redacted", Ecosystem: "npm"},
+	}}
+	err := validateSiteConfigInert(cfg, map[int]bool{0: true, 1: true})
+	if err == nil || strings.Contains(err.Error(), redirectSentinel) {
+		t.Errorf("duplicate-from error = %v, want one that carries no sentinel", err)
+	}
+
+	fake := &fakeSiteConfigStore{cfg: types.SiteConfig{EgressRedirects: []types.EgressRedirect{
+		{From: dupFrom, To: "https://mirror.corp/npm/", Ecosystem: "npm"},
+	}}}
+	srv, _ := newSiteConfigHarness(t, fake)
+	w := do(t, srv, http.MethodGet, "/api/v1/site-config", adminToken, "")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), redirectSentinel) || !strings.Contains(w.Body.String(), "https://registry.npmjs.org/?redacted") {
+		t.Errorf("GET = %d %s, want the from redacted", w.Code, w.Body.String())
 	}
 }

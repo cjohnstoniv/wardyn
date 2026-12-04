@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/hostrules"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -108,4 +110,14 @@ func (s *Server) restoreStoredInertRedirects(ctx context.Context, cfg *types.Sit
 		return nil, fmt.Errorf("get site config: %w", err)
 	}
 	return restoreInertRedirects(cfg, stored), nil
+}
+
+// echoRedirectValue is raw quoted for a refusal message, or "(value withheld)" when it holds an "@" or a
+// percent-encoded one: a spelling the credential rule does not name may still carry userinfo, and a
+// refusal never echoes that.
+func echoRedirectValue(raw string) string {
+	if strings.Contains(raw, "@") || strings.Contains(strings.ToLower(raw), "%40") {
+		return "(value withheld)"
+	}
+	return strconv.Quote(raw)
 }

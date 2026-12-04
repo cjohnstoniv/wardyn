@@ -35,6 +35,13 @@ func TestRedirectURLRefusal(t *testing.T) {
 		// refused: a scheme other than http and https
 		{"ftp://mirror.corp/npm", RedirectRefusalScheme},
 		{"file:///etc/passwd", RedirectRefusalScheme},
+		// the scheme boundary is the first "://", as HostOf reads it
+		{"http:/x://SENTINEL@mirror.corp/npm", RedirectRefusalScheme},
+		{"https:/://SENTINEL@mirror.corp/npm", RedirectRefusalScheme},
+		// accepted: path text, "@" after the authority, a "://" inside the path
+		{"mirror.corp/x@evil.com", ""},
+		{"http://a.b/x://u:p@c.d/", ""},
+		{"https://mirror.corp/api/npm/SENTINELTOKEN/", ""},
 	}
 	for _, c := range cases {
 		if got := RedirectURLRefusal(c.raw); got != c.want {
@@ -49,6 +56,8 @@ func TestRedactRedirectURL(t *testing.T) {
 		"SENTINEL-USER:SENTINEL-PASS@mirror.corp/npm",
 		"https://mirror.corp/npm?token=SENTINEL",
 		"mirror.corp#SENTINEL-FRAG",
+		"http:/x://SENTINEL@mirror.corp/npm?t=1",
+		"SENTINEL@a.b/x://c.d/y",
 	} {
 		got := RedactRedirectURL(raw)
 		if strings.Contains(got, "SENTINEL") {

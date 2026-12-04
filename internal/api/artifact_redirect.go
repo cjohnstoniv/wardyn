@@ -430,7 +430,7 @@ func secondPortTokenRedirects(sc types.SiteConfig, have map[string]bool) map[int
 	first := map[string]int{}
 	var out map[int]int
 	for i, r := range sc.EgressRedirects {
-		if (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || !artifactRedirectApplies(r, have) {
+		if (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || unsafeRedirectReason(r) != "" || !artifactRedirectApplies(r, have) {
 			continue
 		}
 		host := strings.ToLower(hostrules.HostOf(r.To))

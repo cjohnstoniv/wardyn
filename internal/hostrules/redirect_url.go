@@ -17,12 +17,12 @@ const (
 // RedirectURLRefusal reports why raw may not be an artifact-registry redirect or mirror endpoint, or ""
 // when it may. An endpoint is topology: a full http(s) URL, or the scheme-less "host", "host:port" and
 // "host/path" a network-only redirect may use. Whichever shape it has, it carries no userinfo, query
-// string or fragment. The check is on the bytes, not on a parse, so no spelling a parser reads
-// differently from HostOf gets past it.
+// string or fragment. The check is on the bytes, not on a parse, and it splits the scheme at the first
+// "://", as HostOf does, so the two read one string the same way.
 func RedirectURLRefusal(raw string) string {
 	s := strings.TrimSpace(raw)
 	rest := s
-	if i := strings.Index(s, "://"); i >= 0 && !strings.ContainsAny(s[:i], "/?#") {
+	if i := strings.Index(s, "://"); i >= 0 {
 		if scheme := strings.ToLower(s[:i]); scheme != "http" && scheme != "https" {
 			return RedirectRefusalScheme
 		}
@@ -53,8 +53,12 @@ func RedactRedirectURL(raw string) string {
 	}
 	s := strings.TrimSpace(raw)
 	prefix := ""
-	if i := strings.Index(s, "://"); i >= 0 && !strings.ContainsAny(s[:i], "/?#") {
-		prefix, s = s[:i+3], s[i+3:]
+	if i := strings.Index(s, "://"); i >= 0 {
+		// The boundary is the first "://", as HostOf reads it. Whatever is not a bare scheme before it is dropped.
+		if bareScheme(s[:i]) {
+			prefix = s[:i+3]
+		}
+		s = s[i+3:]
 	}
 	if i := strings.IndexAny(s, "?#"); i >= 0 {
 		s = s[:i]
@@ -67,4 +71,14 @@ func RedactRedirectURL(raw string) string {
 		authority = authority[i+1:]
 	}
 	return prefix + authority + path + "?redacted"
+}
+
+// bareScheme reports whether s is only the characters of a URL scheme.
+func bareScheme(s string) bool {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '.' || r == '-') {
+			return false
+		}
+	}
+	return s != ""
 }

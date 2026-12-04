@@ -196,7 +196,7 @@ func validateRedirectEndpoints(i int, red types.EgressRedirect) error {
 		}
 	}
 	if !validSiteURLOrHost(red.From) {
-		return fmt.Errorf("egress_redirects[%d]: invalid from %q", i, red.From)
+		return fmt.Errorf("egress_redirects[%d]: invalid from %s", i, echoRedirectValue(red.From))
 	}
 	if red.Ecosystem != "" {
 		// Ecosystem tier: To is interpolated as a real base URL into a
@@ -205,13 +205,13 @@ func validateRedirectEndpoints(i int, red types.EgressRedirect) error {
 		// an ecosystem base URL requires, or the emitted config is
 		// silently non-functional (e.g. an npm registry with no scheme).
 		if !validSiteURL(red.To) {
-			return fmt.Errorf("egress_redirects[%d]: invalid to %q (an ecosystem row needs a full http(s) URL)", i, red.To)
+			return fmt.Errorf("egress_redirects[%d]: invalid to %s (an ecosystem row needs a full http(s) URL)", i, echoRedirectValue(red.To))
 		}
 	} else if !validSiteURLOrHost(red.To) {
 		// Network-only tier: To only ever resolves to a HOST (egress
 		// allow + optional token injection) — no config file ever reads
 		// it, so a bare "host[:port][/path]" is fine.
-		return fmt.Errorf("egress_redirects[%d]: invalid to %q", i, red.To)
+		return fmt.Errorf("egress_redirects[%d]: invalid to %s", i, echoRedirectValue(red.To))
 	}
 	// The PORT of both endpoints, which NOTHING above examines:
 	// validSiteURLOrHost bottoms out in hostrules.HostOf, and HostOf discards
@@ -221,8 +221,8 @@ func validateRedirectEndpoints(i int, red types.EgressRedirect) error {
 	// the write, so no two readers of the stored string can disagree.
 	for _, ep := range []struct{ field, raw string }{{"from", red.From}, {"to", red.To}} {
 		if _, _, ok := redirectEndpointPort(ep.raw); !ok {
-			return fmt.Errorf("egress_redirects[%d]: invalid port in %s %q — a port must be a decimal 1-65535, "+
-				"and must not be followed by a query or fragment", i, ep.field, ep.raw)
+			return fmt.Errorf("egress_redirects[%d]: invalid port in %s %s — a port must be a decimal 1-65535, "+
+				"and must not be followed by a query or fragment", i, ep.field, echoRedirectValue(ep.raw))
 		}
 	}
 	return nil
