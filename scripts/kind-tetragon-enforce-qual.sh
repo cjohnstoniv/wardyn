@@ -28,12 +28,14 @@ source "${ROOT}/scripts/lib/common.sh"
 # Pins. The chart is Tetragon v1.8.0 (Apache-2.0). Its two images are pinned by the digest quay.io's tag API gives
 # for the chart's own tags: tetragon v1.8.0 and hubble-export-stdout v1.1.1 (Apache-2.0). The chart installs the CRDs
 # itself (crds.installMethod=helm), so no operator runs: in the second run the operator never became Available and
-# the agent waited on its CRDs. The node image is read from ci.yml's one node_image; the two workload images are
-# deploy/base-images.txt pins.
+# the agent waited on its CRDs. The node image and the two workload images are deploy/base-images.txt pins.
 TETRAGON_CHART_VERSION="1.8.0"
 TETRAGON_IMAGE="quay.io/cilium/tetragon@sha256:5ed9088a1582131d71b06c98e0d549a37a71ae63ab13aabefc7a47553c822a9d"
 TETRAGON_EXPORT_IMAGE="quay.io/cilium/hubble-export-stdout@sha256:cf701f96d1c8de30231792e35733e1ab07451e11751ef4f676f482836759da06"
-KIND_NODE_IMAGE="$(awk '/^ +node_image: /{print $2}' .github/workflows/ci.yml | sort -u)"
+# The node is Kubernetes v1.37.0, kind v0.33.0's default node image, pinned in deploy/base-images.txt; kind v0.33.0
+# with its default node is what Tetragon v1.8.0's own e2e runs (its run-e2e-tests.yaml). ci.yml's v1.30.0 node refuses
+# Tetragon v1.8.0's CRDs: its CEL reads `self.return` as a reserved word ("undefined field 'return'").
+KIND_NODE_IMAGE="$(sed -n 's#^docker\.io/\(kindest/node:v1\.37\.0@sha256:[0-9a-f]\{64\}\)$#\1#p' deploy/base-images.txt)"
 GLIBC_IMAGE="docker.io/library/debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a"
 MUSL_IMAGE="docker.io/library/alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
 
@@ -57,7 +59,7 @@ diagnose() {
 }
 setup_fail() { echo "kind-tetragon-enforce-qual: setup: $*" >&2; diagnose; echo FAIL >"${EVIDENCE}/RESULT"; exit 2; }
 
-[[ "$(printf '%s\n' "${KIND_NODE_IMAGE}" | grep -c .)" == 1 ]] || setup_fail "ci.yml does not name exactly one node_image"
+[[ "$(printf '%s\n' "${KIND_NODE_IMAGE}" | grep -c .)" == 1 ]] || setup_fail "deploy/base-images.txt does not pin exactly one kindest/node:v1.37.0 image"
 for bin in docker kind kubectl helm go; do command -v "${bin}" >/dev/null || setup_fail "${bin} not on PATH"; done
 if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then setup_fail "a kind cluster named ${CLUSTER} already exists"; fi
 

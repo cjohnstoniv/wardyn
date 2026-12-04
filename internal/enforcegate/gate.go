@@ -25,18 +25,24 @@ import (
 	"time"
 )
 
-// Denied reports whether an exec of sentinel is refused with EPERM.
+// Denied reports whether an exec of sentinel is refused with EPERM. The verdict is the exec's own: an exec that
+// starts is not a denial, whatever the started process then does, so it is killed at once (it is this process's
+// unreaped child, so its pid is not yet anyone else's) and reaped off this path, never waited on here.
 func Denied(sentinel string) bool {
 	pid, err := syscall.ForkExec(sentinel, []string{sentinel}, &syscall.ProcAttr{Env: []string{}})
 	if err != nil {
 		return errors.Is(err, syscall.EPERM)
 	}
-	var ws syscall.WaitStatus
-	for {
-		if _, err := syscall.Wait4(pid, &ws, 0, nil); !errors.Is(err, syscall.EINTR) {
-			return false
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	go func() {
+		var ws syscall.WaitStatus
+		for {
+			if _, err := syscall.Wait4(pid, &ws, 0, nil); !errors.Is(err, syscall.EINTR) {
+				return
+			}
 		}
-	}
+	}()
+	return false
 }
 
 // probe is Denied; the package's tests stand in for Tetragon here.

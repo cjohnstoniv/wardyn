@@ -308,7 +308,9 @@ func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
 			if !slices.ContainsFunc(pod.Spec.EphemeralContainers, func(ec corev1.EphemeralContainer) bool { return ec.Name == execContainerName }) {
 				return 0, fmt.Errorf("k8s: exec wait: no agent exec tracked for ref %q (Exec not called?)", ref)
 			}
-			if code, lost := d.enforceLost(ctx, ns, pod); lost { // kernel.enforce's policy is lost: the pod is deleted
+			if code, lost, err := d.enforceLost(ctx, ns, pod); err != nil { // kernel.enforce: the pod is torn down first
+				return 0, fmt.Errorf("k8s: exec wait: %w", err)
+			} else if lost {
 				return code, nil
 			}
 			if st, done := terminalExecStatus(pod, execContainerName); done {

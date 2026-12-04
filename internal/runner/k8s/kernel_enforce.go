@@ -169,28 +169,71 @@ func enforceCmd(argv []string) []string {
 	return append([]string{enforceBinDir + "/" + enforcegate.BinaryName, "gate", "-sentinel", enforceSentinelPath, "--"}, argv...)
 }
 
-// enforceLost reports whether an enforced run's policy is lost, with the exit code Wait then reports, and if so
-// deletes its pod: the teardown is the runner's, not only the gate's. Lost is the agent's container exiting enforcegate.ExitLost, or the run's policy
-// gone from the API. A pod not under kernel.enforce is never lost.
-func (d *Driver) enforceLost(ctx context.Context, ns string, pod *corev1.Pod) (int, bool) {
+// enforceLost reports whether an enforced run's policy is lost, with the exit code Wait then reports. Lost is the
+// agent's container exiting enforcegate.ExitLost, or the run's policy gone from the API (a read that fails any
+// other way is not a loss; the gate in the pod still checks). A pod not under kernel.enforce is never lost. A lost
+// pod is torn down by the runner (enforceTeardown) before lost is reported; err is set only when ctx ends first,
+// and the loss, read again from the cluster, is acted on by the next Wait.
+func (d *Driver) enforceLost(ctx context.Context, ns string, pod *corev1.Pod) (code int, lost bool, err error) {
 	if pod == nil || !enforcedPod(pod) || d.enforceDyn == nil {
-		return 0, false
+		return 0, false, nil
 	}
-	lost := slices.ContainsFunc(pod.Status.EphemeralContainerStatuses, func(cs corev1.ContainerStatus) bool {
+	lost = slices.ContainsFunc(pod.Status.EphemeralContainerStatuses, func(cs corev1.ContainerStatus) bool {
 		return cs.Name == execContainerName && cs.State.Terminated != nil && cs.State.Terminated.ExitCode == enforcegate.ExitLost
 	})
 	if !lost {
-		_, err := d.enforceDyn.Resource(tracingPoliciesNamespacedGVR).Namespace(ns).Get(ctx, groundtruth.EnforcePolicyPrefix+pod.Labels[labelRun], metav1.GetOptions{})
-		lost = apierrors.IsNotFound(err)
+		_, gerr := d.enforceDyn.Resource(tracingPoliciesNamespacedGVR).Namespace(ns).Get(ctx, groundtruth.EnforcePolicyPrefix+pod.Labels[labelRun], metav1.GetOptions{})
+		lost = apierrors.IsNotFound(gerr)
 	}
-	if lost {
-		slog.Warn("wardynd: kernel.enforce: the run's Tetragon policy stopped taking effect; deleting its agent pod",
-			slog.String("pod", pod.Name), slog.String("namespace", ns))
-		if err := d.clientset.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(0)}); err != nil && !apierrors.IsNotFound(err) {
-			slog.Warn("wardynd: kernel.enforce: delete the agent pod after a lost policy", slog.String("pod", pod.Name), slog.Any("err", err))
+	if !lost {
+		return 0, false, nil
+	}
+	slog.Warn("wardynd: kernel.enforce: the run's Tetragon policy stopped taking effect; deleting its agent pod",
+		slog.String("pod", pod.Name), slog.String("namespace", ns))
+	if err := d.enforceTeardown(ctx, ns, pod); err != nil {
+		return 0, false, fmt.Errorf("kernel.enforce: tear down the agent pod after a lost policy: %w", err)
+	}
+	return enforcegate.ExitLost, true, nil
+}
+
+// enforceRetryWait is the pause between a teardown's tries: a delete that failed, or a pod not yet gone.
+var enforceRetryWait = time.Second
+
+// enforceTeardown deletes the observed pod, conditional on its UID, and returns once it is gone: not found, or a
+// pod of another UID under its name, which a UID-conditional delete refuses with a Conflict. The delete keeps a
+// grace period, so the apiserver drops the pod only once the kubelet has stopped its containers, and every process
+// in them with them. A delete that fails any other way is retried, and so is a pod still present (its delete sent
+// again every 30 tries); only ctx ends the wait.
+func (d *Driver) enforceTeardown(ctx context.Context, ns string, pod *corev1.Pod) error {
+	uid := pod.UID
+	opts := metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(1), Preconditions: &metav1.Preconditions{UID: &uid}}
+	pods := d.clientset.CoreV1().Pods(ns)
+	for try := 0; ; try++ {
+		if try%30 == 0 {
+			err := pods.Delete(ctx, pod.Name, opts)
+			switch {
+			case err == nil:
+			case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+				return nil
+			default:
+				slog.Warn("wardynd: kernel.enforce: delete the agent pod after a lost policy; retrying", slog.String("pod", pod.Name), slog.Any("err", err))
+				try = -1
+			}
+		}
+		if try >= 0 {
+			got, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) || err == nil && got.UID != uid {
+				return nil
+			}
+		}
+		t := time.NewTimer(enforceRetryWait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
 		}
 	}
-	return enforcegate.ExitLost, lost
 }
 
 // createAgentPod creates the run's agent pod (not a held one) and, under kernel.enforce, its policy.

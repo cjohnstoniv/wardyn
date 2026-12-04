@@ -84,6 +84,27 @@ func TestDenied_OnlyEPERM(t *testing.T) {
 	}
 }
 
+// A sentinel the exec starts is not a denial at once, even one that never exits, and it is killed: its verdict never
+// waits on what the workload image's interpreter does.
+func TestDenied_AnExecThatStartsIsAVerdictAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	marker, hang := filepath.Join(dir, "ran-on"), filepath.Join(dir, "hang")
+	if err := os.WriteFile(hang, []byte("#!/bin/sh\nsleep 1\ntouch "+marker+"\nexec sleep 600\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if Denied(hang) {
+		t.Fatal("a sentinel that runs reported denied")
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("the verdict took %s, want it at once", d)
+	}
+	time.Sleep(2 * time.Second)
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the started sentinel was not killed")
+	}
+}
+
 func TestMain_UsageCheckAndInstall(t *testing.T) {
 	for _, args := range [][]string{nil, {"nope", "-sentinel", "s"}, {"check"}, {"gate", "-sentinel", "s"}, {"check", "-sentinel", "s", "extra"}} {
 		if code := Main(args, &bytes.Buffer{}); code != ExitUsage {

@@ -5,6 +5,7 @@
 Opt-in, off by default. A run whose policy says `kernel.enforce: on` gets its own Tetragon policy, scoped to that run's agent pod, that refuses a call in the kernel before it happens. Wardyn checks that the policy enforces before anything of the run starts, and stops the run if enforcement goes away.
 
 - Wardyn installs no Tetragon and no CRD. It needs your Tetragon, v1.8.0 or later, serving `tracingpoliciesnamespaced.cilium.io`.
+- It needs Kubernetes v1.37 or later, the version it is qualified on. Tetragon v1.8.0's CRDs are refused by Kubernetes v1.30, whose validation reads their `return` field as a reserved word. Versions in between are not qualified.
 - It needs the [ground-truth sensor](kubernetes-ground-truth.md), so what the policy enforced is recorded on the run.
 - One action ships: **direct loader exec denied**. It is listed below with what it does not do.
 

@@ -203,8 +203,8 @@ func (q *qualRig) runnerTearsDown(ctx context.Context, pod *corev1.Pod) error {
 	if err != nil {
 		return err
 	}
-	if code, lost := q.d.enforceLost(ctx, qualNS, live); !lost || code != 99 {
-		return fmt.Errorf("enforceLost = %d, %v; want 99, true", code, lost)
+	if code, lost, err := q.d.enforceLost(ctx, qualNS, live); err != nil || !lost || code != 99 {
+		return fmt.Errorf("enforceLost = %d, %v, %v; want 99, true", code, lost, err)
 	}
 	for i := 0; i < 30; i++ {
 		if _, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{}); err != nil {

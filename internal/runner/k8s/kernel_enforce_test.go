@@ -442,9 +442,9 @@ func TestKernelEnforce_LossDeletesThePod(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			code, lost := d.enforceLost(context.Background(), testNamespace, pod)
-			if lost != tc.lost || lost && code != enforcegate.ExitLost {
-				t.Fatalf("lost, code = %v, %d; want %v", lost, code, tc.lost)
+			code, lost, err := d.enforceLost(context.Background(), testNamespace, pod)
+			if err != nil || lost != tc.lost || lost && code != enforcegate.ExitLost {
+				t.Fatalf("lost, code, err = %v, %d, %v; want %v", lost, code, err, tc.lost)
 			}
 			_, err = cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
 			if gone := apierrors.IsNotFound(err); gone != tc.lost {
@@ -458,7 +458,109 @@ func TestKernelEnforce_LossDeletesThePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	pod, _ := cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
-	if _, lost := d.enforceLost(context.Background(), testNamespace, pod); lost {
+	if _, lost, _ := d.enforceLost(context.Background(), testNamespace, pod); lost {
 		t.Error("a pod not under kernel.enforce read as lost")
 	}
+}
+
+// The runner's teardown deletes only the pod it observed (its UID), keeps trying through a failed delete, and is done
+// only once that pod is gone; a pod already gone, or replaced under its name, is done without touching the new one.
+func TestKernelEnforce_TeardownIsConditionalAndRetried(t *testing.T) {
+	defer func(w time.Duration) { enforceRetryWait = w }(enforceRetryWait)
+	enforceRetryWait = 10 * time.Millisecond
+	setup := func(t *testing.T) (*Driver, *fake.Clientset, *corev1.Pod) {
+		d, cs, _ := enforceRig(t, Config{})
+		sb, err := d.CreateSandbox(context.Background(), enforceSpec())
+		if err != nil {
+			t.Fatalf("CreateSandbox: %v", err)
+		}
+		pod, _ := cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
+		pod.UID = "observed"
+		if _, err := cs.CoreV1().Pods(testNamespace).Update(context.Background(), pod, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		// The apiserver's UID precondition, which the fake does not apply.
+		cs.PrependReactor("delete", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			pre := a.(k8stesting.DeleteActionImpl).DeleteOptions.Preconditions
+			cur, err := cs.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), testNamespace, a.(k8stesting.DeleteActionImpl).Name)
+			if err == nil && pre != nil && pre.UID != nil && cur.(*corev1.Pod).UID != *pre.UID {
+				return true, nil, apierrors.NewConflict(corev1.Resource("pods"), pod.Name, errors.New("precondition failed: UID"))
+			}
+			return false, nil, nil
+		})
+		return d, cs, pod
+	}
+	deletes := func(cs *fake.Clientset) int {
+		n := 0
+		for _, a := range cs.Actions() {
+			if a.GetVerb() == "delete" && a.GetResource().Resource == "pods" {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("a failed delete is retried until the pod is gone", func(t *testing.T) {
+		d, cs, pod := setup(t)
+		fails := 2
+		cs.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if fails > 0 {
+				fails--
+				return true, nil, errors.New("etcdserver: request timed out")
+			}
+			return false, nil, nil
+		})
+		cs.ClearActions()
+		if err := d.enforceTeardown(context.Background(), testNamespace, pod); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), pod.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Errorf("the pod is not gone: %v", err)
+		}
+		if n := deletes(cs); n != 3 {
+			t.Errorf("%d deletes, want 3 (two failed, one sent)", n)
+		}
+		for _, a := range cs.Actions() {
+			if del, ok := a.(k8stesting.DeleteActionImpl); ok {
+				if o := del.DeleteOptions; o.Preconditions == nil || o.Preconditions.UID == nil || *o.Preconditions.UID != "observed" ||
+					o.GracePeriodSeconds == nil || *o.GracePeriodSeconds == 0 {
+					t.Errorf("delete options = %+v, want the observed UID and a grace period (never a forced delete)", o)
+				}
+			}
+		}
+	})
+	t.Run("a pod replaced under its name is left alone", func(t *testing.T) {
+		d, cs, pod := setup(t)
+		replaced := pod.DeepCopy()
+		replaced.UID = "newer"
+		if _, err := cs.CoreV1().Pods(testNamespace).Update(context.Background(), replaced, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.enforceTeardown(context.Background(), testNamespace, pod); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), pod.Name, metav1.GetOptions{}); err != nil || got.UID != "newer" {
+			t.Errorf("the replacing pod was touched: %v, %v", got, err)
+		}
+	})
+	t.Run("a pod already gone is done", func(t *testing.T) {
+		d, cs, pod := setup(t)
+		if err := cs.CoreV1().Pods(testNamespace).Delete(context.Background(), pod.Name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.enforceTeardown(context.Background(), testNamespace, pod); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a pod that stays is waited on until ctx ends, and no loss is reported", func(t *testing.T) {
+		d, cs, pod := setup(t)
+		cs.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, nil })
+		pod.Status.EphemeralContainerStatuses = []corev1.ContainerStatus{{Name: execContainerName,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: enforcegate.ExitLost}}}}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		if _, lost, err := d.enforceLost(ctx, testNamespace, pod); lost || err == nil {
+			t.Errorf("lost, err = %v, %v; want the teardown still pending", lost, err)
+		}
+	})
 }
