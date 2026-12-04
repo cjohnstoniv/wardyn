@@ -324,6 +324,9 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 			return runner.Capabilities{}, nil, err
 		}
 		caps = c
+		if rf, err := s.moveServerPQRefusal(ctx, run); rf != nil || err != nil {
+			return runner.Capabilities{}, rf, err
+		}
 	}
 	if isExecLess(caps, moveClass(rec)) {
 		return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveDestinationSubstrate,

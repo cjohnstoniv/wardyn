@@ -279,10 +279,11 @@ func (s *Server) runAllowedModels(ctx context.Context, id uuid.UUID) *client.Run
 // reviveProxySettingRunnerRefusal refuses, before the revive's claim, a revive whose stored config sets a run
 // proxy setting its connected runner's wardyn-runnerd does not carry, or a laptop local model on a port the
 // runner's person has not allowed: the runner would start the run's new proxy without it. A runner not connected
-// is left to the replace call, which runs the same check (remote.Substrate.ReplaceProxy).
+// is left to the replace call, which runs the same check (remote.Substrate.ReplaceProxy). A run on this server's
+// own substrate is held to its proxy image instead (servedPQProxyRefusal).
 func (s *Server) reviveProxySettingRunnerRefusal(run types.AgentRun, cfg *proxy.Config) *reviveError {
 	if run.RunnerID == nil {
-		return nil
+		return s.servedPQProxyRefusal(run, cfg)
 	}
 	caps, connected := s.runnerLastCaps(*run.RunnerID)
 	return proxySettingRunnerRefusal(caps, connected, runner.ProxySettingsOf(*cfg))

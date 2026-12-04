@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"os"
 	"strings"
@@ -114,10 +117,10 @@ func TestDispatchRefusesAnUnreadablePostQuantumPosture(t *testing.T) {
 			h := newHarness(t)
 			st := &dispatchFailStore{}
 			srv := New(Config{Identity: h.idp, Audit: h.audit, Store: st})
-			if srv.refuseUnreadEgressPosture(context.Background(), run, nil) {
+			if srv.refuseEgressPosture(context.Background(), run, types.SiteConfig{}, nil) {
 				t.Fatal("a readable site configuration was refused")
 			}
-			if !srv.refuseUnreadEgressPosture(context.Background(), run, errors.New("pool is down")) || !st.failed {
+			if !srv.refuseEgressPosture(context.Background(), run, types.SiteConfig{}, errors.New("pool is down")) || !st.failed {
 				t.Fatal("an unreadable site configuration did not fail the run")
 			}
 			rows := govCovAudits(h, "run.dispatch")
@@ -136,7 +139,7 @@ func TestDispatchRunChecksThePostureRightAfterTheRead(t *testing.T) {
 	}
 	body := string(src)
 	read := strings.Index(body, "siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)")
-	check := strings.Index(body, "if s.refuseUnreadEgressPosture(ctx, run, siteCfgErr) {")
+	check := strings.Index(body, "if s.refuseEgressPosture(ctx, run, siteCfg, siteCfgErr) {")
 	use := strings.Index(body, "TLSPostQuantum: siteCfg.EgressPostQuantum()")
 	if read < 0 || check < 0 || use < 0 || strings.Count(body, "s.siteConfigForDispatch(ctx)") != 1 ||
 		strings.TrimSpace(body[read+len("siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)"):check]) != "" || check > use {
@@ -221,5 +224,94 @@ func TestPostQuantumRequireNeedsTheRunnerCapability(t *testing.T) {
 	}
 	if remote.CheckProxySettings(current, require) != nil || proxySettingRunnerRefusal(current, true, require) != nil || missingProxySetting(require, current) != "" {
 		t.Fatal("a runner that carries tls_post_quantum was refused")
+	}
+}
+
+// On this server's own substrate require needs the configured proxy image proven a release image no older than
+// postQuantumProxyRelease (runner.ProxyImageLoads): a development build's image, a mirror or operator image by tag,
+// and an older release are refused at dispatch, at a revive and for an MCP sandbox, each before anything is made;
+// report asks nothing of the image, and a runner's run is left to its caps.
+func TestPostQuantumRequireNeedsAProvenServerProxyImage(t *testing.T) {
+	requireSite := withEgressBaseline(types.SiteConfig{}, egressBaselineBody{TLSPostQuantum: proxy.PostQuantumRequire})
+	requireCfg := &proxy.Config{TLSPostQuantum: proxy.PostQuantumRequire}
+	runnerID := uuid.New()
+	for image, proven := range map[string]bool{
+		"":                 false,
+		"wardyn-proxy:dev": false,
+		"registry.corp.example/wardyn-proxy:0.11.0-rc.13": false,
+		runner.ReleaseProxyRepo + ":0.11.0-rc.12":         false,
+		runner.ReleaseProxyRepo + ":0.11.0-rc.13":         true,
+		runner.ReleaseProxyRepo + ":0.11.0":               true,
+	} {
+		h := newHarness(t)
+		st := &dispatchFailStore{}
+		srv := New(Config{Identity: h.idp, Audit: h.audit, Store: st, ProxyImage: image})
+		run := types.AgentRun{ID: uuid.New(), State: types.RunStarting}
+
+		if got := srv.refuseEgressPosture(context.Background(), run, requireSite, nil); got == proven || st.failed == proven {
+			t.Errorf("%q: dispatch refused=%v failed=%v, want refused=%v", image, got, st.failed, !proven)
+		}
+		if rows := govCovAudits(h, "run.dispatch"); !proven && (len(rows) != 1 ||
+			!strings.Contains(string(rows[0].Data), `"reason":"`+reasonPostQuantumProxyUnproven+`"`)) {
+			t.Errorf("%q: run.dispatch rows = %+v, want one naming %s", image, rows, reasonPostQuantumProxyUnproven)
+		}
+		re := srv.reviveProxySettingRunnerRefusal(run, requireCfg)
+		if (re == nil) != proven || re != nil && re.reason != reasonPostQuantumProxyUnproven {
+			t.Errorf("%q: revive = %+v, want refused=%v with %s", image, re, !proven, reasonPostQuantumProxyUnproven)
+		}
+		if srv.refuseEgressPosture(context.Background(), run, types.SiteConfig{}, nil) || srv.reviveProxySettingRunnerRefusal(run, &proxy.Config{}) != nil {
+			t.Errorf("%q: report was refused", image)
+		}
+		bound := run
+		bound.RunnerID = &runnerID
+		if srv.refuseEgressPosture(context.Background(), bound, requireSite, nil) {
+			t.Errorf("%q: a runner's run was judged by the server's image, not its runner's caps", image)
+		}
+
+		if proven {
+			continue // the MCP build goes on to its mint, which this server has no store for
+		}
+		fake := &fakeSiteConfigStore{cfg: requireSite}
+		cfg := baseTestConfig(newHarness(t), fake)
+		cfg.ProxyImage = image
+		def := types.ComponentDefinition{MCP: &types.ComponentMCP{Launch: &types.ComponentMCPLaunch{}}}
+		_, err := New(cfg).buildMCPSandbox(context.Background(), run, "img", mcpServer{key: "k", def: def}, mcpPolicy{}, mcpOwn{}, mcpTestRelaySHA)
+		if !errors.Is(err, errPQProxyUnproven) {
+			t.Errorf("%q: MCP build = %v, want errPQProxyUnproven before the mint", image, err)
+		}
+	}
+}
+
+// A move onto this server's own substrate asks moveServerPQRefusal before anything stops, and a stored require
+// config reaches it (localStoredSpec carries the setting); a proven image refuses nothing and reads nothing.
+func TestMoveOntoTheServerChecksThePostQuantumProxy(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "run_move_policy.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Name.Name == "moveCapsRefusal" {
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "moveServerPQRefusal" {
+						calls++
+					}
+				}
+				return true
+			})
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("moveCapsRefusal calls moveServerPQRefusal %d times, want once (the server destination)", calls)
+	}
+	if got := localStoredSpec(proxy.Config{TLSPostQuantum: proxy.PostQuantumRequire}).ProxyConfig.TLSPostQuantum; got != proxy.PostQuantumRequire {
+		t.Fatalf("a stored require config reads as %q", got)
+	}
+	cfg := baseTestConfig(newHarness(t), &fakeSiteConfigStore{})
+	cfg.ProxyImage = runner.ReleaseProxyRepo + ":" + postQuantumProxyRelease
+	srv := New(cfg)
+	if rf, err := srv.moveServerPQRefusal(context.Background(), types.AgentRun{ID: uuid.New()}); rf != nil || err != nil {
+		t.Fatalf("a proven image: %+v, %v", rf, err)
 	}
 }

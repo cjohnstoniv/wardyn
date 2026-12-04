@@ -240,7 +240,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// failed read is refused downstream rather than degraded — correct for an
 	// unreadable roster, needlessly harsh for one dropped pool connection.
 	siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)
-	if s.refuseUnreadEgressPosture(ctx, run, siteCfgErr) { // every placement: its post-quantum egress setting is unknown
+	if s.refuseEgressPosture(ctx, run, siteCfg, siteCfgErr) { // unread on any placement, or require on an unproven proxy
 		return
 	}
 

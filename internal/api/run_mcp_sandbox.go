@@ -633,6 +633,9 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("%w: read the site config: %w", errMCPSandboxStore, err)
 	}
+	if site.EgressPostQuantum() == proxy.PostQuantumRequire && !s.pqProxyProven(run) {
+		return mcpBuilt{}, errPQProxyUnproven // before the mint: nothing is made
+	}
 	tok, err := s.mintMCPSandboxToken(ctx, run)
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("mint the MCP proxy's token: %w", err)
@@ -807,6 +810,9 @@ func (s *Server) createRunMCPSandboxes(ctx, createCtx context.Context, run types
 		}
 		relayTok, relaySHA := mcpRelayToken()
 		built, err := s.buildMCPSandbox(ctx, run, spec.Image, srv, pol, d.own[i], relaySHA)
+		if errors.Is(err, errPQProxyUnproven) {
+			return fail(reasonPostQuantumProxyUnproven, "The sandbox of the MCP server "+srv.key+" was not prepared. "+postQuantumProxyUnprovenSentence)
+		}
 		if err != nil {
 			slog.ErrorContext(ctx, "wardynd: building an MCP server's sandbox failed", slog.String("run_id", run.ID.String()), slog.String("server", srv.key), slog.Any("err", err))
 			return fail(reasonMCPOwnSandboxUnsupported, "the sandbox of the MCP server "+srv.key+" could not be prepared") // PROPOSED
