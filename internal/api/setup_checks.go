@@ -892,7 +892,7 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 	if inert > 0 {
 		return SetupCheck{
 			ID: "artifact_repo", Label: "Egress redirection", Status: "warn",
-			Detail: detail + fmt.Sprintf(" %d stored redirect(s) have userinfo, a query string or a fragment in a URL, so they are not used and their public registry hosts stay off runs.", inert),
+			Detail: detail + fmt.Sprintf(" %d stored redirect(s) have userinfo, a query string or a fragment in a URL, so they are not used and their public registry hosts are denied on every run.", inert),
 			Fix:    "Save each such redirect again with a URL that has no userinfo, query string or fragment; a registry token goes in token_secret_ref or token_integration_ref.",
 		}
 	}

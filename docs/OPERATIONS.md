@@ -3091,7 +3091,7 @@ Delivery per install path:
 - A redirect's `from` and `to` take no userinfo, query string or fragment. A save with one is refused, naming the field and the part, never the value.
 - Registry authentication goes through `token_secret_ref` or `token_integration_ref`, injected proxy-side, never through the URL.
 - A redirect stored before this rule is not used: no run, export or probe carries it, and reads show it with those parts removed and a `?redacted` marker.
-- Its public registry hosts stay off a run that reaches them. Each such run records `run.artifact.redirect` with outcome `denied`, and the `artifact_repo` setup check warns.
+- An ecosystem row's public registry hosts are denied on every run, even under `allow_all_egress`. Each run that reaches one records `run.artifact.redirect` with outcome `denied`, and the `artifact_repo` setup check warns.
 - An unrelated save keeps the row as read. Save it again with a plain URL to repair it.
 - Rotate any registry credential ever stored in a redirect URL: older audit rows are not rewritten.
 - It replaced the old `artifact_overrides` map (one entry per package ecosystem) because a corporate estate redirects container registries and internal appliances too: a list of From → To pairs over any URL, host, or IP.

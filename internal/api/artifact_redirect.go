@@ -533,7 +533,7 @@ func encodeArtifactConfig(files map[string]string) string {
 
 // auditInertRedirects records, for each stored redirect that is inert (unsafeRedirectReason) and in scope for
 // the run, one denied run.artifact.redirect row: the ecosystem, which endpoint and why, never the URL. The run
-// goes on without the row's mirror, config or token, and its public hosts stay off the run (substituteArtifactEgress).
+// goes on without the row's mirror, config or token, and its public hosts are denied (substituteArtifactEgress and appendNetworkRedirectDenials).
 func (s *Server) auditInertRedirects(ctx context.Context, run types.AgentRun, sc types.SiteConfig, have map[string]bool) {
 	for _, r := range sc.EgressRedirects {
 		why := unsafeRedirectReason(r)
@@ -543,7 +543,7 @@ func (s *Server) auditInertRedirects(ctx context.Context, run types.AgentRun, sc
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.artifact.redirect",
 			run.ID.String(), "denied", mustJSON(map[string]any{
 				"ecosystem": r.Ecosystem, "reason": "stored_redirect_url_refused", "endpoint": why,
-				"detail": "the stored redirect is not used because its " + why + "; the public registry stays off this run until the redirect is saved again without userinfo, query string or fragment",
+				"detail": "the stored redirect is not used because its " + why + "; the public registry is denied until the redirect is saved again without userinfo, query string or fragment",
 			})))
 	}
 }

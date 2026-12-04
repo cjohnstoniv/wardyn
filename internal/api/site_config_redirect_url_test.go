@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -263,4 +265,78 @@ func decodeArtifactConfigForTest(t *testing.T, enc string) map[string]string {
 		out[path] = string(raw)
 	}
 	return out
+}
+
+// An inert ecosystem row takes its public registry hosts out of every run, under a scoped policy and under
+// allow_all_egress alike (a subtraction cannot revoke allow-all, so the hosts are denied). A valid ecosystem row
+// beside it is untouched. Decided by the proxy's own evaluator over the policy dispatch builds.
+func TestPlanArtifactRedirection_InertEcosystemRowDeniedUnderAllowAll(t *testing.T) {
+	inert := types.SiteConfig{EgressRedirects: []types.EgressRedirect{storedInertNPM()}}
+	valid := types.SiteConfig{EgressRedirects: []types.EgressRedirect{
+		{From: "https://registry.npmjs.org/", To: "https://mirror.corp/npm/", Ecosystem: "npm"},
+	}}
+	verdict := func(sc types.SiteConfig, spec types.RunPolicySpec, host string) egress.HostVerdict {
+		t.Helper()
+		s, _ := newVetoRedirectServer("corp-token")
+		s.planArtifactRedirection(context.Background(), types.AgentRun{ID: uuid.New()}, sc, nil, nil, adoEntraRun{}, false, &spec, map[string]string{})
+		v, err := proxy.NewBuiltinEvaluator(spec).EvaluateHost(context.Background(), egress.Request{Host: host, Port: 443})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	scoped := func() types.RunPolicySpec {
+		return types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org", "github.com"}}
+	}
+	allowAll := func() types.RunPolicySpec { return types.RunPolicySpec{AllowAllEgress: true} }
+
+	if got := verdict(inert, scoped(), "registry.npmjs.org"); got != egress.VerdictDeny {
+		t.Errorf("inert row, scoped policy: registry.npmjs.org = %s, want deny", got)
+	}
+	if got := verdict(inert, allowAll(), "registry.npmjs.org"); got != egress.VerdictDeny {
+		t.Errorf("inert row, allow_all_egress: registry.npmjs.org = %s, want deny", got)
+	}
+	if got := verdict(inert, allowAll(), "github.com"); got != egress.VerdictAllow {
+		t.Errorf("inert row, allow_all_egress: an unrelated host = %s, want allow", got)
+	}
+	// Control: a valid row denies nothing; the allow-all run reaches the public host as before.
+	if got := verdict(valid, allowAll(), "registry.npmjs.org"); got != egress.VerdictAllow {
+		t.Errorf("valid row, allow_all_egress: registry.npmjs.org = %s, want allow (ecosystem rows stay subtraction-only)", got)
+	}
+	if denied := appendNetworkRedirectDenials(nil, valid); len(denied) != 0 {
+		t.Errorf("valid ecosystem row denied %v, want none", denied)
+	}
+}
+
+// racingSiteStore answers the first GetSiteConfig with the stored legacy row and every later one with the repaired
+// document, as a second writer repairing the row between the PUT's two reads would.
+type racingSiteStore struct {
+	*fakeSiteConfigStore
+	repaired types.SiteConfig
+	reads    int
+}
+
+func (s *racingSiteStore) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
+	s.reads++
+	if s.reads > 1 {
+		return s.repaired, nil
+	}
+	return s.fakeSiteConfigStore.GetSiteConfig(ctx)
+}
+
+func TestPutSiteConfig_RepairedLegacyRowIsNotRestoredFromAnOlderRead(t *testing.T) {
+	fake := &fakeSiteConfigStore{cfg: types.SiteConfig{EgressRedirects: []types.EgressRedirect{storedInertNPM()}}}
+	racing := &racingSiteStore{fakeSiteConfigStore: fake, repaired: types.SiteConfig{EgressRedirects: []types.EgressRedirect{
+		{From: "https://registry.npmjs.org/", To: "https://mirror.corp/npm/", Ecosystem: "npm", TokenSecretRef: "corp-token"},
+	}}}
+	h := newHarness(t)
+	srv := New(baseTestConfig(h, racing))
+	shown := `{"from":"https://registry.npmjs.org/","to":"https://mirror.corp/npm/?redacted","ecosystem":"npm","token_secret_ref":"corp-token"}`
+	w := do(t, srv, http.MethodPut, "/api/v1/site-config", adminToken, `{"egress_redirects":[`+shown+`]}`)
+	if w.Code != http.StatusPreconditionFailed || errorReasonOf(w.Body.String()) != "site_config_stale" {
+		t.Fatalf("code = %d, body = %s; want 412 site_config_stale", w.Code, w.Body.String())
+	}
+	if fake.putSeen != nil {
+		t.Errorf("the stale restore reached the store: %+v", fake.putSeen)
+	}
 }
