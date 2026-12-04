@@ -4,6 +4,7 @@
 package pqposture
 
 import (
+	"crypto/fips140"
 	"os"
 	"regexp"
 	"slices"
@@ -14,6 +15,32 @@ import (
 )
 
 const pageTable = "## Capability table"
+
+// standardGroups is the page's list of hybrid groups, the standard build's three. The running build offers
+// these, or under FIPS mode only the two P-curve groups (hoptls.HybridGroups), so the page is compared with
+// this list and the running build's list is checked against it separately.
+var standardGroups = []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
+
+// runningGroups is hoptls.HybridGroups as names.
+func runningGroups() []string {
+	var groups []string
+	for _, g := range hoptls.HybridGroups() {
+		groups = append(groups, hoptls.GroupName(g))
+	}
+	return groups
+}
+
+// The running build offers the standard list, or in FIPS mode the standard list without the X25519 hybrid, so
+// the page's fixed list stays valid under GOFIPS140.
+func TestPostQuantumPage_RunningGroupsAreTheStandardListOrItsFIPSSubset(t *testing.T) {
+	want := standardGroups
+	if fips140.Enabled() {
+		want = standardGroups[1:]
+	}
+	if got := runningGroups(); !slices.Equal(got, want) {
+		t.Errorf("the build offers %v, want %v (fips140.Enabled = %v)", got, want, fips140.Enabled())
+	}
+}
 
 // pageRow is one row of the page's capability table: | `id` | link | configured | observed | classical |.
 type pageRow struct{ id, link, configured, observed, classical string }
@@ -55,11 +82,7 @@ func tableRows(t *testing.T) (map[string]pageRow, string) {
 // names in the peers and SSH rows are the ones the code offers.
 func TestPostQuantumPage_MatchesPosture(t *testing.T) {
 	rows, page := tableRows(t)
-	var groups []string
-	for _, g := range hoptls.HybridGroups() {
-		groups = append(groups, hoptls.GroupName(g))
-	}
-	links := Links(groups, false, "", false, false, false)
+	links := Links(Deployment{HybridGroups: standardGroups, SSHEnabled: true, Request: Request{TLS: true}})
 	for _, l := range links {
 		row, ok := rows[l.ID]
 		if !ok {
@@ -77,14 +100,9 @@ func TestPostQuantumPage_MatchesPosture(t *testing.T) {
 
 	all, _ := tableRows(t)
 	hybrid := regexp.MustCompile(`[A-Za-z0-9]+MLKEM[0-9]+`)
-	// The standard build's three groups, then the FIPS build's two, must all be named on the peers row.
-	for _, g := range []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"} {
-		if !slices.Contains(hybrid.FindAllString(all["wardyn-peers"].configured, -1), g) {
-			t.Errorf("the peers row does not name %s", g)
-		}
-	}
-	if got := hybrid.FindAllString(all["wardyn-peers"].configured, -1); !slices.Equal(got, groups) {
-		t.Errorf("the peers row names %v, the code offers %v", got, groups)
+	// The page names the standard build's three groups, in order, on the peers row.
+	if got := hybrid.FindAllString(all["wardyn-peers"].configured, -1); !slices.Equal(got, standardGroups) {
+		t.Errorf("the peers row names %v, want the standard list %v", got, standardGroups)
 	}
 	var onPage []string
 	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(all["ssh-gateway"].configured, -1) {
@@ -105,18 +123,15 @@ func norm(s string) string {
 }
 
 // Each claim-bearing cell of the page holds the posture source's own text, for every variant of the
-// links (report and require egress, ingress or built-in TLS, standard and FIPS audit checkpoints), so a
+// links (report and require egress, standard and FIPS audit checkpoints), so a
 // reworded or changed field in the code fails here until the page says the same. A link whose algorithm
 // Wardyn cannot see is "not visible to Wardyn" on the page and is never called classical there.
 func TestPostQuantumPage_CellsCarryPostureText(t *testing.T) {
 	rows, _ := tableRows(t)
-	var groups []string
-	for _, g := range hoptls.HybridGroups() {
-		groups = append(groups, hoptls.GroupName(g))
-	}
-	type variant struct{ require, ingress, fips bool }
-	for _, v := range []variant{{}, {require: true}, {ingress: true}, {fips: true}} {
-		for _, l := range Links(groups, v.require, "", v.fips, v.fips, v.ingress) {
+	type variant struct{ require, fips bool }
+	for _, v := range []variant{{}, {require: true}, {fips: true}} {
+		d := Deployment{HybridGroups: standardGroups, EgressRequire: v.require, SSHEnabled: true, FIPSEnforced: v.fips, FIPSEnabled: v.fips, Request: Request{TLS: true}}
+		for _, l := range Links(d) {
 			row, ok := rows[l.ID]
 			if !ok {
 				continue // TestPostQuantumPage_MatchesPosture names it
