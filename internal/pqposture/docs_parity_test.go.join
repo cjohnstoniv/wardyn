@@ -16,7 +16,7 @@ import (
 const pageTable = "## Capability table"
 
 // pageRow is one row of the page's capability table: | `id` | link | configured | observed | classical |.
-type pageRow struct{ id, link, configured string }
+type pageRow struct{ id, link, configured, observed, classical string }
 
 // tableRows reads the capability table of docs/POST-QUANTUM.md, keyed by link id.
 func tableRows(t *testing.T) (map[string]pageRow, string) {
@@ -46,7 +46,7 @@ func tableRows(t *testing.T) (map[string]pageRow, string) {
 		if _, dup := rows[id]; dup {
 			t.Errorf("the page lists link %q twice", id)
 		}
-		rows[id] = pageRow{id: id, link: cells[1], configured: cells[2]}
+		rows[id] = pageRow{id: id, link: cells[1], configured: cells[2], observed: cells[3], classical: cells[4]}
 	}
 	return rows, page
 }
@@ -95,5 +95,46 @@ func TestPostQuantumPage_MatchesPosture(t *testing.T) {
 	}
 	if bad := regexp.MustCompile(`(?i)quantum[- ](safe|secure|resistant|proof)`).FindString(page); bad != "" {
 		t.Errorf("docs/POST-QUANTUM.md says %q: use the exact algorithm names", bad)
+	}
+}
+
+// norm makes a cell and a code string comparable: no backticks, lower case, single spaces, no final full stop.
+func norm(s string) string {
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.TrimRight(strings.Join(strings.Fields(strings.ToLower(s)), " "), ".")
+}
+
+// Each claim-bearing cell of the page holds the posture source's own text, for every variant of the
+// links (report and require egress, ingress or built-in TLS, standard and FIPS audit checkpoints), so a
+// reworded or changed field in the code fails here until the page says the same. A link whose algorithm
+// Wardyn cannot see is "not visible to Wardyn" on the page and is never called classical there.
+func TestPostQuantumPage_CellsCarryPostureText(t *testing.T) {
+	rows, _ := tableRows(t)
+	var groups []string
+	for _, g := range hoptls.HybridGroups() {
+		groups = append(groups, hoptls.GroupName(g))
+	}
+	type variant struct{ require, ingress, fips bool }
+	for _, v := range []variant{{}, {require: true}, {ingress: true}, {fips: true}} {
+		for _, l := range Links(groups, v.require, "", v.fips, v.fips, v.ingress) {
+			row, ok := rows[l.ID]
+			if !ok {
+				continue // TestPostQuantumPage_MatchesPosture names it
+			}
+			if v.fips && l.ID != "audit-checkpoints" {
+				continue // the FIPS group and exchange lists are checked by the peers and SSH rows' own tests
+			}
+			for col, pair := range map[string][2]string{"configured": {row.configured, l.Configured}, "observed": {row.observed, l.Observed}, "classical": {row.classical, l.CertAuth}} {
+				if !strings.Contains(norm(pair[0]), norm(pair[1])) {
+					t.Errorf("%s %s cell (%+v): the page says %q, the code says %q", l.ID, col, v, pair[0], pair[1])
+				}
+			}
+			if l.Classical == nil && !l.HybridCapable {
+				c := norm(row.classical)
+				if !strings.Contains(c, "not visible to wardyn") || strings.Contains(strings.ReplaceAll(c, "no algorithm can be inferred", ""), "classical") {
+					t.Errorf("%s: Wardyn cannot see this link's algorithm; the page says %q instead of \"not visible to Wardyn\"", l.ID, row.classical)
+				}
+			}
+		}
 	}
 }

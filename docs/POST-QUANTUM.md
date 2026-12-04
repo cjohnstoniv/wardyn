@@ -13,25 +13,29 @@ Defaults shown: a standard build, `egress.tls.post_quantum: report`, `WARDYN_SSH
 
 | ID | Link | Configured policy | Observed evidence | Classical parts that remain |
 |---|---|---|---|---|
-| `wardyn-peers` | Wardyn-to-Wardyn peers | Require hybrid: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. A FIPS build uses the two `SecP` groups. | Enforced at the handshake: a peer without a hybrid group is refused by name. No per-connection record. | ECDSA P-256 certificates (internal CA, and the decision sink's pinned key). |
-| `egress-agent-leg` | MITM agent leg | The sandbox client's choice among the proxy's Go defaults, hybrids offered first. Not enforced, even under `require`. | `agent_tls_group` on each egress row, per connection. `plaintext` for plain HTTP. | ECDSA P-256 leaf from the run's CA. The client's TLS stack is the agent's own. |
-| `egress-origin-leg` | MITM origin leg | `report`: Go defaults, hybrids offered first. `require`: a classical or plain-HTTP origin is refused before any request byte. | `origin_tls_group` on each egress row, per connection. | The origin's WebPKI certificate. |
-| `egress-opaque-connect` | Opaque CONNECT | `report`: allowed, sandbox and origin negotiate end to end. `require`: refused before the dial. | `unknown`. The proxy does not see the handshake. | The origin's own certificate, unseen. |
-| `public-api` | Ingress API | Built-in TLS: Go defaults, hybrids offered first. Behind an ingress: not Wardyn's to configure. | The group of the connection that carried the posture request. `unknown` when TLS ends upstream. | The operator's certificate, unseen. |
-| `ssh-gateway` | SSH gateway | `mlkem768x25519-sha256`, `curve25519-sha256`, `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384`, `ecdh-sha2-nistp521`, `diffie-hellman-group14-sha256`. | Not recorded. | The `ssh-ed25519` host key. |
-| `audit-checkpoints` | Audit checkpoints | Hybrid Ed25519 and ML-DSA-87 over the same bytes, once every live replica can sign it. A FIPS build signs Ed25519 only. | The algorithm set each checkpoint names in its signed bytes. | Ed25519 on every checkpoint, and Ed25519 alone on every older one. |
-| `azure-kek-wrap` | Azure KEK wrap | Opt-in: an oct-HSM AES-256 key wraps data keys with A256KW. An RSA key otherwise. Not live-qualified by the project; the operator qualifies it. | The weakest group the key-service connection has negotiated since boot. `/setup/status` names it only when classical. | The row binding is signed with ES256 or HS256. The key service's TLS certificate is WebPKI. |
+| `wardyn-peers` | Wardyn-to-Wardyn peers | Require hybrid: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. A FIPS build uses the two `SecP` groups. | Enforced at the handshake: a peer without a hybrid group is refused. No per-connection record. | ECDSA P-256 (internal CA, the decision sink's pinned key). |
+| `egress-agent-leg` | MITM agent leg | The sandbox client's choice among the proxy's Go defaults, hybrids offered first. Not enforced, even under `require`. | `agent_tls_group`, per connection, on a row the proxy writes for a terminated tunnel (`plaintext` for plain HTTP). A runner's spooled rows carry it only from spool record version 3. | ECDSA P-256 leaf from the run's CA. The client's TLS stack is the agent's own. |
+| `egress-origin-leg` | MITM origin leg | `report`: Go's defaults, hybrids offered first. `require` hybrid: a classical or plain-HTTP origin is refused before any request byte. | `origin_tls_group`, per connection, on a row the proxy writes for a terminated tunnel. A runner's spooled rows carry it only from spool record version 3. | The origin's WebPKI certificate. |
+| `egress-opaque-connect` | Opaque CONNECT | `report`: allowed: the sandbox and the origin negotiate end to end. `require`: refused before the dial: only terminated hosts are reachable over CONNECT. | `unknown`. The proxy does not see the handshake. | Not visible to Wardyn; no algorithm can be inferred. The origin's own, unseen. |
+| `public-api` | Ingress API | Built-in TLS: Go's defaults, hybrids offered first. Behind an ingress: TLS does not end at wardynd (an ingress terminates it, or there is none): not Wardyn's to configure. | The group of the connection that asks, in observed_groups. `unknown` when TLS ends upstream. | Not visible to Wardyn; no algorithm can be inferred. The operator's certificate, unseen. |
+| `ssh-gateway` | SSH gateway | `mlkem768x25519-sha256`, `curve25519-sha256`, `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384`, `ecdh-sha2-nistp521`, `diffie-hellman-group14-sha256`. | Not recorded: the gateway offers the list and logs no negotiated key exchange. | The `ssh-ed25519` host key. |
+| `audit-checkpoints` | Audit checkpoints | Hybrid: Ed25519 and ML-DSA-87 sign the same bytes once every live replica can. On a FIPS build, Ed25519 only: a FIPS build signs no ML-DSA checkpoint. | The algorithm set each checkpoint names in its signed bytes. | Ed25519, plus ML-DSA-87 when hybrid; an older checkpoint stays Ed25519 only. |
+| `azure-kek-wrap` | Azure KEK wrap | Opt-in: an oct-HSM AES-256 key wraps data keys with A256KW (`WARDYN_AZURE_KEK_KEY`); an RSA key otherwise. Not live-qualified by the project; operator qualifies it. | The weakest group the key-service connection has negotiated since boot, recorded by the Azure client; `/setup/status` names it only when it is classical. | The row binding is signed with ES256 or an HS256 HMAC, and the key service's TLS certificate is WebPKI. |
 
 ## What stays classical
 
 - **Certificate authentication.** Every certificate Wardyn issues or checks is classical: ECDSA P-256 on the internal CA, the run's CA and the decision sink's pinned key, and WebPKI certificates on the origin leg.
 - **Row binding.** The Azure key wrap signs each row's binding with ES256 or HS256. That is an integrity check on the row, not what keeps the data key secret.
-- **The ingress-terminated API.** When an ingress terminates TLS, the key exchange with the browser or CLI is the ingress's. Wardyn reports `unknown` there.
-- **Opaque CONNECT.** The proxy forwards the bytes of a tunnel it does not terminate, so it cannot see or change the key exchange. `require` refuses these tunnels.
 - **The agent leg.** The client inside the sandbox is the agent's own TLS stack. Wardyn offers hybrid groups first and records what the client chose.
 - **The SSH host key.** It is `ssh-ed25519`. Only the key exchange is hybrid.
 - **Earlier checkpoints.** A checkpoint written before hybrid signing, or by a FIPS replica, carries an Ed25519 signature only.
 - **Backups.** A database backup taken before the Azure move stays RSA-wrapped.
+
+## Not visible to Wardyn
+
+- **The ingress-terminated API.** When an ingress terminates TLS, the key exchange with the browser or CLI is the ingress's. Wardyn reports `unknown`, and no algorithm can be inferred.
+- **Opaque CONNECT.** The proxy forwards the bytes of a tunnel it does not terminate, so it cannot see or change the key exchange or the certificate. Wardyn reports `unknown`. `require` refuses these tunnels.
+- Neither is listed as classical or hybrid, because Wardyn has no evidence either way.
 
 ## FIPS builds
 
@@ -46,7 +50,7 @@ Defaults shown: a standard build, `egress.tls.post_quantum: report`, `WARDYN_SSH
 
 | Knob | Values | Default | What it does |
 |---|---|---|---|
-| `egress.tls.post_quantum` (`PUT /governance/egress-baseline`, field `tls_post_quantum`) | `report`, `require` | `report` | `report` records `agent_tls_group` and `origin_tls_group`. `require` refuses non-hybrid and unobservable origins. |
+| `egress.tls.post_quantum` (`PUT /governance/egress-baseline`, field `tls_post_quantum`) | `report`, `require` | `report` | `report` records `agent_tls_group` and `origin_tls_group` on the rows of a terminated tunnel. `require` refuses non-hybrid and unobservable origins. |
 | Internal links | none | require hybrid | Wardyn peers refuse a peer that negotiates no hybrid group. There is no setting to relax it. |
 | `WARDYN_SSH_POST_QUANTUM` (`-ssh-post-quantum`) | `report`, `require` | `report` | `require` offers `mlkem768x25519-sha256` alone. A client without it cannot connect. |
 | `WARDYN_AUDIT_REQUIRE_HYBRID` | bool | `false` | The signer writes no Ed25519-only checkpoint. While a hybrid one cannot be written, it signs nothing. |
@@ -56,7 +60,7 @@ Defaults shown: a standard build, `egress.tls.post_quantum: report`, `WARDYN_SSH
 ## Require hybrid post-quantum TLS on egress
 
 1. Read where the deployment stands: `wardyn doctor`, or `GET /api/v1/post-quantum/posture` as an administrator or `security_admin`.
-2. Look at the egress rows of a representative run. `origin_tls_group` names the group each origin negotiated. `unknown` marks an opaque tunnel.
+2. Look at the egress rows of a representative run. `origin_tls_group` names the group each origin negotiated. `unknown` marks an opaque tunnel. A runner-hosted run's spooled rows carry the groups only from spool record version 3.
 3. Set `tls_post_quantum` to `require` in the egress baseline (`PUT /governance/egress-baseline`). A governance write, so it follows the same approval as the baseline hosts.
 4. Expect the reachable set to shrink. Opaque CONNECT tunnels are refused before the dial. Only hosts the proxy terminates stay reachable over CONNECT. A terminated origin that negotiates a classical group, and a plain-HTTP origin, is refused with a 403 and a `policy:post-quantum` row.
 5. A runner or proxy older than this release refuses such a run, and an MCP server's own sandbox proxy refuses the config, so that sandbox does not start.
@@ -73,9 +77,9 @@ Defaults shown: a standard build, `egress.tls.post_quantum: report`, `WARDYN_SSH
 ### Is Wardyn post-quantum ready?
 
 - Partly, and the table says which parts.
-- Links between Wardyn components require hybrid post-quantum key exchange. Egress and the SSH gateway offer it and record what was negotiated.
+- Links between Wardyn components require hybrid post-quantum key exchange. Egress and the SSH gateway offer it. Egress records the group of each leg it terminates. The SSH gateway records nothing about the exchange.
 - Audit checkpoints can carry a hybrid Ed25519 and ML-DSA-87 signature.
-- Certificates, the opaque CONNECT path, the agent's own TLS stack and the ingress stay classical. Wardyn claims nothing beyond the table.
+- Certificates and the agent's own TLS stack stay classical. The opaque CONNECT path and the ingress are not visible to Wardyn. Wardyn claims nothing beyond the table.
 
 ### Which algorithms does Wardyn use?
 
@@ -85,7 +89,8 @@ Defaults shown: a standard build, `egress.tls.post_quantum: report`, `WARDYN_SSH
 
 ### What stays classical?
 
-- See [What stays classical](#what-stays-classical): certificates, the row binding, the ingress-terminated API, opaque CONNECT, the agent leg, the SSH host key and earlier checkpoints.
+- See [What stays classical](#what-stays-classical): certificates, the row binding, the agent leg, the SSH host key and earlier checkpoints.
+- The ingress-terminated API and opaque CONNECT are listed apart in [Not visible to Wardyn](#not-visible-to-wardyn), because Wardyn cannot see their algorithms.
 
 ### How do I require post-quantum TLS?
 
