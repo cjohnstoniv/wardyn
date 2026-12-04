@@ -1,0 +1,2 @@
+# Prose-word budget for the post-quantum page (scripts/doc-form.sh).
+docs/POST-QUANTUM.md=1458 share=3 # 1458 measured: the capability table, FIPS limits, policy knobs and FAQ

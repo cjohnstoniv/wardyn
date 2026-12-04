@@ -1,0 +1,99 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package pqposture
+
+import (
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
+)
+
+const pageTable = "## Capability table"
+
+// pageRow is one row of the page's capability table: | `id` | link | configured | observed | classical |.
+type pageRow struct{ id, link, configured string }
+
+// tableRows reads the capability table of docs/POST-QUANTUM.md, keyed by link id.
+func tableRows(t *testing.T) (map[string]pageRow, string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../docs/POST-QUANTUM.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	_, after, ok := strings.Cut(page, pageTable+"\n")
+	if !ok {
+		t.Fatalf("docs/POST-QUANTUM.md has no %q heading", pageTable)
+	}
+	if body, _, more := strings.Cut(after, "\n## "); more {
+		after = body
+	}
+	rows := map[string]pageRow{}
+	for _, line := range strings.Split(after, "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "| "), " | ")
+		if len(cells) != 5 {
+			t.Fatalf("capability row has %d cells, want 5: %q", len(cells), line)
+		}
+		id := strings.Trim(cells[0], "`")
+		if _, dup := rows[id]; dup {
+			t.Errorf("the page lists link %q twice", id)
+		}
+		rows[id] = pageRow{id: id, link: cells[1], configured: cells[2]}
+	}
+	return rows, page
+}
+
+// The page and the posture source name the same links, with the same plain names, and the key-exchange
+// names in the peers and SSH rows are the ones the code offers.
+func TestPostQuantumPage_MatchesPosture(t *testing.T) {
+	rows, page := tableRows(t)
+	var groups []string
+	for _, g := range hoptls.HybridGroups() {
+		groups = append(groups, hoptls.GroupName(g))
+	}
+	links := Links(groups, false, "", false, false, false)
+	for _, l := range links {
+		row, ok := rows[l.ID]
+		if !ok {
+			t.Errorf("posture link %q has no row on docs/POST-QUANTUM.md", l.ID)
+			continue
+		}
+		if row.link != l.Link {
+			t.Errorf("link %q: the page names it %q, the code %q", l.ID, row.link, l.Link)
+		}
+		delete(rows, l.ID)
+	}
+	for id := range rows {
+		t.Errorf("docs/POST-QUANTUM.md names link %q, which the posture source lacks", id)
+	}
+
+	all, _ := tableRows(t)
+	hybrid := regexp.MustCompile(`[A-Za-z0-9]+MLKEM[0-9]+`)
+	// The standard build's three groups, then the FIPS build's two, must all be named on the peers row.
+	for _, g := range []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"} {
+		if !slices.Contains(hybrid.FindAllString(all["wardyn-peers"].configured, -1), g) {
+			t.Errorf("the peers row does not name %s", g)
+		}
+	}
+	if got := hybrid.FindAllString(all["wardyn-peers"].configured, -1); !slices.Equal(got, groups) {
+		t.Errorf("the peers row names %v, the code offers %v", got, groups)
+	}
+	var onPage []string
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(all["ssh-gateway"].configured, -1) {
+		onPage = append(onPage, m[1])
+	}
+	if want := SSHKeyExchanges(false, false); !slices.Equal(onPage, want) {
+		t.Errorf("the SSH row names %v, the code offers %v", onPage, want)
+	}
+	if bad := regexp.MustCompile(`(?i)quantum[- ](safe|secure|resistant|proof)`).FindString(page); bad != "" {
+		t.Errorf("docs/POST-QUANTUM.md says %q: use the exact algorithm names", bad)
+	}
+}

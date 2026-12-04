@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- **A post-quantum page**, [docs/POST-QUANTUM.md](docs/POST-QUANTUM.md): one row per link with its configured policy, the evidence observed for it and the classical parts that remain, the FIPS limits, the policy knobs and an FAQ. A parity test fails when the page and the posture list name different links.
 - **Pod hardening on Kubernetes, all opt-in.** Defaults are unchanged.
   - `k8s.userNamespaces.enabled` (`WARDYN_K8S_USER_NAMESPACES`): CC1 agent and proxy pods run with `hostUsers: false`, after a boot probe pod shows the node runtime, its filesystem and the volume types a run uses support it. A failed probe refuses to boot; a run whose drive's storage class fails its own probe is refused. Not offered with the SPIRE mount. See [Pod hardening](docs/operations/k8s-pod-hardening.md).
   - `k8s.readOnlyRoot.enabled` (`WARDYN_K8S_READONLY_ROOT`): a read-only root filesystem on an agent image verified for it, with that image's writable mounts.

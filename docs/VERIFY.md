@@ -25,6 +25,8 @@
 | `ghcr.io/cjohnstoniv/charts/wardyn` | the Helm chart, as an OCI artifact |
 | `ghcr.io/cjohnstoniv/charts/wardyn-runnerd` | the Kubernetes runner chart, as an OCI artifact, signed the same way |
 
+- The `-fips` image's limits for post-quantum signatures, and the fact that only `wardynd` has a FIPS build, are in [POST-QUANTUM.md](POST-QUANTUM.md#fips-builds).
+
 > [!NOTE]
 > There is deliberately **no published image containing Anthropic's Claude Code CLI** — it is not open source, and its terms are not even readable from inside an image that bundles it.
 > Build that one locally with `make agent-images`; you then install the vendor CLI under your own agreement with Anthropic.

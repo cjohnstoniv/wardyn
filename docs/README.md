@@ -21,6 +21,7 @@
 | Run it locally and watch the boundary hold | [TRY-IT.md](TRY-IT.md) |
 | Answer a vendor security questionnaire: what leaves the box | [DATA-FLOW.md](DATA-FLOW.md) |
 | Verify a release artifact (cosign signatures, SBOM attestations) | [VERIFY.md](VERIFY.md) |
+| Know which links use hybrid post-quantum key exchange (ML-KEM) and signatures (ML-DSA), and what stays classical | [POST-QUANTUM.md](POST-QUANTUM.md) |
 | Answer a data-subject request: what Wardyn retains | [OPERATIONS.md](OPERATIONS.md#retention-erasure-and-gdpr--a-residual-not-a-solved-problem) |
 | State an export-control classification (ECCN, EAR) for a procurement form | [EXPORT.md](EXPORT.md) |
 | Know how Wardyn is built: AI-written code under a human maintainer | [HOW-WARDYN-IS-BUILT.md](HOW-WARDYN-IS-BUILT.md) |
