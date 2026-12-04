@@ -174,6 +174,12 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 		// redirectPort (80 for an explicit http://, 443 otherwise), so the credential
 		// and the SSRF trust are scoped to one port; a mirror on another port needs
 		// that port in the To.
+		if unsafeRedirectReason(r) != "" {
+			// An inert row still takes its public hosts off the allowlist and adds no entry for a To it
+			// may not use. Under allow_all_egress that subtraction revokes nothing, so
+			// appendNetworkRedirectDenials denies the same hosts.
+			continue
+		}
 		entry := redirectToEntry(to, r.To)
 		if !added[entry] {
 			added[entry] = true
@@ -207,9 +213,10 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 // a subtraction-only substitution does nothing under any
 // allow_all_egress policy (every learning Record session, plus any allow-all
 // operator policy), leaving From fully reachable while only the credentialed corp
-// To host was added. Ecosystem rows stay subtraction-only (a public CDN may still
-// be a legitimate fallback). Deduped against the existing deny-list; a no-op when
-// nothing network-only is configured.
+// To host was added. A valid ecosystem row stays subtraction-only (a public CDN may still
+// be a legitimate fallback). An INERT ecosystem row (unsafeRedirectReason) has no mirror to
+// fall back to, so its ecosystem's public registry hosts are denied as well, on every run.
+// Deduped against the existing deny-list; a no-op when neither is configured.
 func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig) []string {
 	have := map[string]bool{}
 	for _, d := range denied {
@@ -218,6 +225,15 @@ func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig) []string
 	var add []string
 	for _, r := range sc.EgressRedirects {
 		if r.Ecosystem != "" {
+			if unsafeRedirectReason(r) == "" {
+				continue
+			}
+			for _, h := range hostrules.PublicRegistryHosts(r.Ecosystem) {
+				if h = strings.ToLower(h); !have[h] {
+					have[h] = true
+					add = append(add, h)
+				}
+			}
 			continue
 		}
 		from := strings.ToLower(hostrules.HostOf(r.From))

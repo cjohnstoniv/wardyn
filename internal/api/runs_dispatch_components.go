@@ -315,7 +315,7 @@ func admissionCredentialHosts(spec types.RunPolicySpec, sc types.SiteConfig, rep
 	var mirrors []string
 	for _, red := range sc.EgressRedirects {
 		host := hostrules.HostOf(red.To)
-		if (red.TokenSecretRef == "" && red.TokenIntegrationRef == "") || laneCarriesHost(laneHosts, host) ||
+		if (red.TokenSecretRef == "" && red.TokenIntegrationRef == "") || unsafeRedirectReason(red) != "" || laneCarriesHost(laneHosts, host) ||
 			slices.ContainsFunc(mirrors, func(m string) bool { return hostEqual(m, host) }) {
 			continue
 		}

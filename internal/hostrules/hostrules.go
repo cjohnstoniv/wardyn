@@ -91,7 +91,7 @@ func EmitArtifactConfig(bases map[string]string, goSumDBOff bool) (files map[str
 	env = map[string]string{}
 	for _, eco := range artifactEcosystems {
 		base := strings.TrimSpace(bases[eco])
-		if base == "" {
+		if base == "" || RedirectURLRefusal(base) != "" {
 			continue
 		}
 		switch eco {

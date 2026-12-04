@@ -284,7 +284,7 @@ func (b *wallsExitsBuild) redirectNode(host string) *wallsExitsNode {
 	if pick == nil {
 		return nil
 	}
-	return b.node(wallsExitsKindRedirect, pick.To, func(n *wallsExitsNode) { n.toHost, n.ecosystem = host, pick.Ecosystem })
+	return b.node(wallsExitsKindRedirect, hostrules.RedactRedirectURL(pick.To), func(n *wallsExitsNode) { n.toHost, n.ecosystem = host, pick.Ecosystem })
 }
 
 // internalHostNode is the declared internal host host falls under by label suffix, as the proxy's internal-host lift
