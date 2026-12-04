@@ -223,6 +223,35 @@ func TestSpool_PolicyVersionIsRecordVersion3(t *testing.T) {
 	}
 }
 
+// A TLS group on either leg makes a record version 3 and survives the write: the fields ride the version that
+// carries them, and a record with only a group is held from an organisation that stores less.
+func TestSpool_TLSGroupsAreRecordVersion3(t *testing.T) {
+	s, dir, id := testSpool(t)
+	agent, origin := decision(id), decision(id)
+	agent.AgentTLSGroup, origin.OriginTLSGroup = "X25519MLKEM768", egress.TLSGroupPlaintext
+	if RecordVersionOf(agent) != 3 || RecordVersionOf(origin) != 3 || RecordVersionOf(decision(id)) != 1 {
+		t.Fatalf("RecordVersionOf = %d/%d/%d, want 3/3/1", RecordVersionOf(agent), RecordVersionOf(origin), RecordVersionOf(decision(id)))
+	}
+	both := decision(id)
+	both.AgentTLSGroup, both.OriginTLSGroup = "X25519", "SecP256r1MLKEM768"
+	appendAll(t, s, both)
+	b := files(t, dir)[recordName(1)]
+	if v, err := RecordVersionOfBytes(b); err != nil || v != 3 {
+		t.Fatalf("record is version %d %v, want 3", v, err)
+	}
+	rows, err := s.After(context.Background(), 0, 10)
+	if err != nil || len(rows) != 1 || !rows[0].ValidHash() || rows[0].V != 3 ||
+		rows[0].Decision.AgentTLSGroup != "X25519" || rows[0].Decision.OriginTLSGroup != "SecP256r1MLKEM768" {
+		t.Fatalf("round trip = %+v, %v", rows, err)
+	}
+	if _, err := replaySeqs(s, 2); !errors.Is(err, ErrRecordAhead) {
+		t.Fatalf("ReplayVersion(2) = %v, want ErrRecordAhead", err)
+	}
+	if seqs, err := replaySeqs(s, 3); err != nil || !slices.Equal(seqs, []int64{1}) {
+		t.Fatalf("ReplayVersion(3) = %v %v, want row 1: held across the reconnect until the organisation stores version 3", seqs, err)
+	}
+}
+
 // At version 1 the replay delivers and acknowledges the rows before the first version-2 row, then holds; a second
 // call delivers nothing new. At version 2 the held row and the one after it go, in order.
 func TestSpool_ReplayVersionHolds(t *testing.T) {

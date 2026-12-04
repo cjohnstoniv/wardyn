@@ -122,11 +122,11 @@ func (s *decisionSink) takesTrace() bool {
 	return true
 }
 
-// takesPolicyVersion reports whether the sink's reader keeps a version-3 record, the one that carries policy_version.
-// The control plane's own endpoint always does. A runner's sink does once the connected runner's accept says it keeps
-// version-3 records; below that the field goes unwritten, as a span id does, because a spool record is strict-decoded
-// and an older organisation would refuse it for good. The local spool never does, as for takesTrace.
-func (s *decisionSink) takesPolicyVersion() bool {
+// takesV3 reports whether the sink's reader keeps a version-3 record, the one that carries policy_version and the TLS
+// groups. The control plane's own endpoint always does. A runner's sink does once the connected runner's accept says
+// it keeps version-3 records; below that the fields go unwritten, as a span id does, because a spool record is
+// strict-decoded and an older organisation would refuse it for good. The local spool never does, as for takesTrace.
+func (s *decisionSink) takesV3() bool {
 	switch {
 	case s == nil || s.local != nil:
 		return false
@@ -136,11 +136,11 @@ func (s *decisionSink) takesPolicyVersion() bool {
 	return true
 }
 
-// stampTLS gives a row the control plane reads its TLS groups, and takes them off a spool record: a spool
-// record's digest is fixed by what older runners replay (runnerspool.Record), so the groups wait for a record
-// version that carries them.
+// stampTLS gives a row the control plane reads its TLS groups, and one a runner spools when the reader takes
+// version 3. Below that, and on the local spool, they come off the record: it would need a version the reader does
+// not keep.
 func (s *decisionSink) stampTLS(log *egress.DecisionLog) {
-	if s.remote != nil || s.local != nil {
+	if !s.takesV3() {
 		log.AgentTLSGroup, log.OriginTLSGroup = "", ""
 		return
 	}

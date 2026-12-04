@@ -168,8 +168,9 @@ type DecisionLog struct {
 	DNS *DNSQuery `json:"dns,omitempty"`
 	// AgentTLSGroup and OriginTLSGroup are the key-exchange groups negotiated on the two legs of this request's
 	// connections, each as crypto/tls names it (X25519MLKEM768, X25519, ...), TLSGroupPlaintext for a leg without
-	// TLS, or TLSGroupUnknown for a tunnel the proxy did not terminate. Absent on rows about no connection, and on
-	// every runner spool record: a spool record's digest is fixed by what older runners replay.
+	// TLS, or TLSGroupUnknown for a leg the proxy did not observe (a tunnel it did not terminate, an https response with
+	// no TLS state). Absent on rows about no connection, and on a runner spool record below version 3: its digest is
+	// fixed by what older runners replay.
 	AgentTLSGroup  string `json:"agent_tls_group,omitempty"`
 	OriginTLSGroup string `json:"origin_tls_group,omitempty"`
 }

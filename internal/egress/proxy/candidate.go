@@ -73,7 +73,7 @@ func (p *Proxy) markCandidate(log *egress.DecisionLog, host string, port int) {
 // row it writes, whichever layer decided the row, at the one sink every row passes. A DNS query, a model usage
 // row, a call-end record and the upstream proxy hop's start-up row are not egress decisions, so they carry none.
 func (s *decisionSink) stampPolicyVersion(log *egress.DecisionLog) {
-	if s.policyVersion == "" || !s.takesPolicyVersion() || log.PolicyVersion != "" || log.DNS != nil || log.Usage != nil || log.Call != nil ||
+	if s.policyVersion == "" || !s.takesV3() || log.PolicyVersion != "" || log.DNS != nil || log.Usage != nil || log.Call != nil ||
 		log.RuleSource == egress.RuleSourceUpstreamProxy {
 		return
 	}

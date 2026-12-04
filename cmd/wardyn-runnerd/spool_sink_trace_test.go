@@ -160,11 +160,14 @@ func TestSpoolSink_EndsTraceSessionsWhenOrgDrops(t *testing.T) {
 // session the organisation granted no call spans (trace false, this build's record_version), as a replay after an organisation
 // downgrade sends it.
 func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
-	body := func(h *sinkHarness, v any, call bool) json.RawMessage {
+	body := func(h *sinkHarness, v any, call, group bool) json.RawMessage {
 		d := map[string]any{"request": map[string]any{"RunID": h.id, "Host": "example.test", "Time": time.Unix(1, 0).UTC()},
 			"decision": "allow", "rule_source": "policy:allowed", "span_id": "00f067aa0ba902b7"}
 		if call {
 			d["call"] = map[string]any{"span_id": "00f067aa0ba902b7"}
+		}
+		if group {
+			d["agent_tls_group"] = "X25519MLKEM768"
 		}
 		m := map[string]any{"admitted": true, "activity": true, "epoch": uuid.New(), "decision": d}
 		if v != nil {
@@ -177,15 +180,17 @@ func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
 		return b
 	}
 	for name, tc := range map[string]struct {
-		v    any
-		call bool
-	}{"absent": {nil, false}, "zero": {0, false}, "one": {1, false}, "one with a call": {1, true}} {
+		v     any
+		call  bool
+		group bool
+	}{"absent": {nil, false, false}, "zero": {0, false, false}, "one": {1, false, false}, "one with a call": {1, true, false},
+		"two with a TLS group": {2, false, true}} {
 		t.Run(name, func(t *testing.T) {
 			h := newSinkHarness(t)
 			c := h.dial(h.key, inst)
 			acc := mustRead(t, c, proxy.FrameAccept)
 			mustRead(t, c, proxy.FrameGrant)
-			if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: acc.Gen, Seq: 1, Body: body(h, tc.v, tc.call)}); err != nil {
+			if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: acc.Gen, Seq: 1, Body: body(h, tc.v, tc.call, tc.group)}); err != nil {
 				t.Fatal(err)
 			}
 			if f, err := read(t, c); err == nil {
@@ -212,7 +217,7 @@ func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
 	if acc.Trace || acc.RecordVersion != runnerspool.RecordVersion {
 		t.Fatalf("accept = %+v, want no trace and record_version %d", acc, runnerspool.RecordVersion)
 	}
-	b := body(h, 2, false)
+	b := body(h, 2, false, false)
 	var rb map[string]any
 	_ = json.Unmarshal(b, &rb)
 	rb["admitted"], rb["activity"] = false, false

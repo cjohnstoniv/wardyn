@@ -81,17 +81,20 @@ func TestRunnerDecisions_FutureRecordIsTransient(t *testing.T) {
 	}
 }
 
-// A record that carries a policy version is version 3: a body declaring 3 is stored, and one declaring 2 is refused
-// for good, since its fields need more than it says.
+// A record that carries a policy version or a TLS group is version 3: a body declaring 3 is stored, and one declaring 2
+// is refused for good, since its fields need more than it says.
 func TestRunnerDecisions_PolicyVersionNeedsRecordVersion3(t *testing.T) {
 	runID := uuid.New()
-	for v, stored := range map[int]bool{3: true, 2: false} {
-		m := baseRecord(t, runID)
-		m["v"] = v
-		m["decision"].(map[string]any)["policy_version"] = "opa:wardyn-egress/1+0123456789ab"
-		fake, err := ingestVersioned(t, runID, mustJSON(m))
-		if stored && (err != nil || len(fake.ingested) != 1) || !stored && (!errors.Is(err, errSpoolShape) || len(fake.ingested) != 0) {
-			t.Fatalf("v%d: err %v, %d stored; want stored %v", v, err, len(fake.ingested), stored)
+	for _, fv := range [][2]string{{"policy_version", "opa:wardyn-egress/1+0123456789ab"}, {"agent_tls_group", "X25519MLKEM768"}, {"origin_tls_group", "plaintext"}} {
+		field, value := fv[0], fv[1]
+		for v, stored := range map[int]bool{3: true, 2: false} {
+			m := baseRecord(t, runID)
+			m["v"] = v
+			m["decision"].(map[string]any)[field] = value
+			fake, err := ingestVersioned(t, runID, mustJSON(m))
+			if stored && (err != nil || len(fake.ingested) != 1) || !stored && (!errors.Is(err, errSpoolShape) || len(fake.ingested) != 0) {
+				t.Fatalf("%s v%d: err %v, %d stored; want stored %v", field, v, err, len(fake.ingested), stored)
+			}
 		}
 	}
 }
