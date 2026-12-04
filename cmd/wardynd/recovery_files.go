@@ -148,9 +148,10 @@ func treeOf(root *os.Root, rel string) (recoveryTree, error) {
 	return recoveryTree{State: treeStaged, Entries: d.Entries, TreeSHA256: d.SHA256}, nil
 }
 
-// stageFiles records the recordings and drive entries for the set behind root. holdsUnread is why drive_object_holds
-// could not be read, "" when it was: the drive entries may then leave out a home a run held (heldDriveObjects).
-func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordingStore string) (rec recoveryRecordings, out []recoveryDrive, holdsUnread string, err error) {
+// stageFiles records the recordings and drive entries for the set behind root. unread is why drive_object_holds or
+// the team drives switch could not be read, "" when both were: the drive entries may then leave out a home the
+// database names (heldDriveObjects, teamDrivesOn).
+func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordingStore string) (rec recoveryRecordings, out []recoveryDrive, unread string, err error) {
 	rec = recoveryRecordings{Store: recordingStore}
 	if recordingStore != "pg" && recordingStore != "fs" && recordingStore != "off" {
 		return rec, nil, "", fmt.Errorf("WARDYN_RECORDING_STORE is %q; it must be pg, fs or off", recordingStore)
@@ -170,12 +171,17 @@ func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordin
 	if err != nil {
 		return rec, nil, "", fmt.Errorf("list drive allocations: %w", err)
 	}
+	var reasons []string
 	held, herr := heldDriveObjects(ctx, pool)
 	if herr != nil {
-		holdsUnread = herr.Error()
+		reasons = append(reasons, herr.Error())
 	}
-	out, err = stageDrives(root, drives, grants, held, teamDrivesOn(ctx, pool))
-	return rec, out, holdsUnread, err
+	team, terr := teamDrivesOn(ctx, pool)
+	if terr != nil {
+		reasons = append(reasons, terr.Error())
+	}
+	out, err = stageDrives(root, drives, grants, held, team)
+	return rec, out, strings.Join(reasons, "; "), err
 }
 
 // heldDriveObjects lists, as {backend, object}, every drive object a run recorded a hold on when it was dispatched
@@ -267,14 +273,18 @@ func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGra
 	return out
 }
 
-// teamDrivesOn reads the site's team drives switch (storage.user_drive.team_drives). A switch that cannot be read is
-// off, which names fewer homes and so never passes more.
-func teamDrivesOn(ctx context.Context, pool *pgxpool.Pool) bool {
+// teamDrivesOn reads the site's team drives switch (storage.user_drive.team_drives); unset is off. A site config that
+// cannot be read is an error, recorded in the manifest (DriveHomesUnread) so the rehearsal cannot pass, never off: a
+// team drive's folder is named only while the switch is on.
+func teamDrivesOn(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	sc, err := store.PG{Pool: pool}.GetSiteConfig(ctx)
-	if err != nil || sc.WorkspaceProviders == nil || sc.WorkspaceProviders.Storage == nil || sc.WorkspaceProviders.Storage.UserDrive == nil {
-		return false
+	if err != nil {
+		return false, fmt.Errorf("read the team drives switch: %w", err)
 	}
-	return sc.WorkspaceProviders.Storage.UserDrive.TeamDrives
+	if sc.WorkspaceProviders == nil || sc.WorkspaceProviders.Storage == nil || sc.WorkspaceProviders.Storage.UserDrive == nil {
+		return false, nil
+	}
+	return sc.WorkspaceProviders.Storage.UserDrive.TeamDrives, nil
 }
 
 // stageDrives digests every drives/<drive id>/<home> directory in the set, and names each home's object
@@ -621,7 +631,7 @@ const driveHomesNotNamed = "the manifest does not say it lists every drive home 
 func driveHomesNotNamedDetail(set rehearseSet) string {
 	switch {
 	case set.DriveHomesUnread != "":
-		return "drive_object_holds could not be read when the manifest was taken (" + set.DriveHomesUnread + "), so a home a run held may be left out; take the manifest again"
+		return "the drive homes could not all be read when the manifest was taken (" + set.DriveHomesUnread + "), so a home the database names may be left out; take the manifest again"
 	case !set.DriveHomesNamed:
 		return driveHomesNotNamed
 	}

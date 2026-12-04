@@ -67,7 +67,7 @@ type rehearseSet struct {
 	Drives     []recoveryDrive
 	// DriveHomesNamed is the manifest's: Drives lists every home the database named, staged or not.
 	DriveHomesNamed bool
-	// DriveHomesUnread is the manifest's: why drive_object_holds could not be read.
+	// DriveHomesUnread is the manifest's: why drive_object_holds or the team drives switch could not be read.
 	DriveHomesUnread string
 }
 

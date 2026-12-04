@@ -285,6 +285,53 @@ func TestRecoveryFiles_AHomeARunHeldMissingFromTheSetGivesIncompleteNamingIt(t *
 	}
 }
 
+// TestRecoveryFiles_AnUnreadableTeamDrivesSwitchGivesIncompleteQuotingIt takes the manifest while the site config
+// cannot be read, with a team drive allocated to a group and another of its homes staged. The team folder would be
+// named only while team drives are on, so the manifest records why it could not tell, and the rehearsal, run once the
+// site config reads again, is incomplete quoting it. Mutation: read the failure as team drives off, and the staged
+// home alone passes.
+func TestRecoveryFiles_AnUnreadableTeamDrivesSwitchGivesIncompleteQuotingIt(t *testing.T) {
+	rg := newRehearseRig(t)
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, rg.targetDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg := store.PG{Pool: pool}
+	d, err := pg.UpsertUserDrive(ctx, types.UserDrive{
+		Name: "team-folder", Backend: types.DriveBackendDockerVolume, HomeTemplate: types.HomeTemplateHash,
+		ObjectScheme: types.DriveObjectSchemeID, Reclaim: types.DriveReclaimRetain, Team: true,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.AddUserDriveGrant(ctx, types.UserDriveGrant{DriveID: d.ID, SubjectType: types.CapabilitySubjectGroup, Subject: "eng", Enabled: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO site_config (config) VALUES ('{"workspace_providers": "unreadable"}'::jsonb)
+		ON CONFLICT (singleton) DO UPDATE SET config = EXCLUDED.config`); err != nil {
+		t.Fatal(err)
+	}
+	pool.Close() // the rehearsal refuses a target that has another client
+	dir := rg.stagedSetWith("pg", func(dir string) {
+		stage(t, dir, filepath.Join("drives", d.ID.String(), "d-0123456789abcdef", "f"), "x")
+	})
+	pool, err = db.Connect(ctx, rg.targetDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM site_config`); err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	r := rg.runSet(dir)
+	requireExit(t, r.err, exitRehearseIncomplete)
+	c, _ := r.check("drives")
+	if c.Result != resultIncomplete || !strings.Contains(c.Detail, "read the team drives switch") || len(c.Failing) != 0 {
+		t.Errorf("drives = %+v; want incomplete quoting the unreadable team drives switch", c)
+	}
+}
+
 func TestRecoveryFiles_AStagedDriveHomeRemovedAfterTheManifestFails(t *testing.T) {
 	rg := newRehearseRig(t)
 	d := rg.addDrive()

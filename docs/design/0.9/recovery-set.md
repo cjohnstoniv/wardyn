@@ -67,7 +67,7 @@ It amends the lane brief where the code disagrees with it ([§1.2](#12-amendment
 | `audit_spool` | Basename (empty when `WARDYN_AUDIT_SPOOL` is unset, and then verify and rehearse compare no spool files); per file `present` or `absent`, size, `sha256` | File contents |
 | `recordings` | Store kind; under `fs`, entry count and tree digest | Recording contents |
 | `drives` | Per object: drive id, home, backend, object name, `staged` or `not_in_set`, entry count, tree digest. Each home the database names (allocations, a member drive's own home, objects runs held) is listed, `not_in_set` when it has no directory. | Subject, file contents |
-| `drive_homes_named` | `true` when `drives` lists every home the database names; absent, with `drive_homes_unread` saying why, when the holds could not be read. Not a claim that every home is known | |
+| `drive_homes_named` | `true` when `drives` lists every home the database names; absent, with `drive_homes_unread` saying why, when the holds or the team drives switch could not be read. Not a claim that every home is known | |
 
 ### 2.3 Tree digest
 
