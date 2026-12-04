@@ -305,6 +305,7 @@ fi
 - Set it with `PUT /governance/egress-baseline`, field `tls_post_quantum` (`report` or `require`), the same governance write as `baseline_hosts`.
 - Under `require`, an opaque CONNECT tunnel is refused before its dial, so no byte reaches the origin (`policy:post-quantum`). **Only hosts the proxy terminates stay reachable over CONNECT.**
 - A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Each is answered with a 403 and a `policy:post-quantum` row whose `origin_tls_group` is the origin's group (`plaintext` for plain HTTP), never a retryable 502.
+- The cluster API door (a `kubectl` row) is covered: its own transport, with the cluster's CA, is refused or recorded the same way.
 - A runner older than this release is refused such a run.
 - An MCP server's own sandbox has its own proxy, and the setting binds it too; a proxy older than this release refuses that config, so the sandbox does not start.
 

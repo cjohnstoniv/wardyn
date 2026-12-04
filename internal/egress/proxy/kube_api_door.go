@@ -109,6 +109,9 @@ func newKubeAPIDoor(g *KubeAPIGrant, mitmHosts map[string]bool, mitmPorts map[st
 // keeps the egress dial, so the vetted address and any corporate upstream
 // proxy still apply, and speaks HTTP/1.1, which every API server serves: the
 // egress transport's own TLS dial (offerHTTP2) carries the egress trust set.
+// The copy is cloned from the egress TLS config, so under egress.tls.post_quantum:
+// require it keeps requireHybridOrigin's handshake check: a classical API server
+// is refused (pqOriginRefusal) like any other origin.
 func (d *kubeAPIDoor) bindTransport(base *http.Transport) {
 	if d == nil || d.roots == nil {
 		return
