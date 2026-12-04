@@ -965,7 +965,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_K8S_USER_NAMESPACES`
 
-- Off by default (`-tags k8s`). On, boot probes each runs namespace and refuses to start if the probe fails. A run whose drive storage class fails its own probe is refused. Every user-namespaced run is held to one node, the qualified one. CC1 only. Refused beside `WARDYN_K8S_SPIFFE_CSI_DRIVER`.
+- Off by default (`-tags k8s`). On, boot probes each runs namespace and refuses to start if the probe fails. A run whose drive storage class fails its own probe is refused. Each user-namespaced pod is pinned to its own qualified node. CC1 only. Refused beside `WARDYN_K8S_SPIFFE_CSI_DRIVER`.
 - Requirements, the probe and the refusals: [Pod hardening](operations/k8s-pod-hardening.md#user-namespaces).
 
 ### `WARDYN_K8S_READONLY_ROOT`
