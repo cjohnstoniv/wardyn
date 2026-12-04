@@ -13,44 +13,54 @@ import (
 )
 
 // A read-only root filesystem (readOnlyRootFilesystem) is opt-in per deployment (WARDYN_K8S_READONLY_ROOT) and applies
-// only to an image in readOnlyRootImages. An agent writes well outside the three scratch mounts a disk budget adds
+// only to an image in readOnlyRootImages, matched by its exact digest. An agent writes well outside the three scratch mounts a disk budget adds
 // (naming.go's ephemeralScratchVolumes): its home, its tools' state and /tmp-like paths differ per image, and an image
 // that was not run this way would fail on its first write. So an image is listed only after a hosted run has used it
 // read-only with exactly these writable mounts (test/conformance/readonly_root_k8s_test.go), and a run on any other
 // image is unchanged. The proxy pod is not touched: its container writes nowhere but its own mounts.
 
-// readOnlyImage is one verified image: its repository (no tag or digest) and the paths that stay writable, each an
-// emptyDir of the pod's own.
+// readOnlyImage is one verified image: the exact identity of what a hosted run verified, and the paths that stay
+// writable, each an emptyDir of the pod's own. The shipped list takes only an immutable identity, a digest
+// ("repo@sha256:..."): a tag moves, and a run against one image does not verify the next.
 type readOnlyImage struct {
-	repository string
-	writable   []string
+	identity string
+	writable []string
 }
 
-// readOnlyRootImages are the images verified read-only. A path an image's own mount (a drive, the disk budget's
-// scratch) already covers is not mounted twice.
-var readOnlyRootImages = []readOnlyImage{
-	// The conformance suite's agent image (deploy/kind/Dockerfile.conformance-agent): busybox, wardyn-rec, an idle
-	// agent-run and a home folder agent owns. Its hosted run is what verifies the mounts.
-	{repository: "wardyn/conformance-agent", writable: []string{"/tmp", "/var/tmp", "/home/agent"}},
-}
+// readOnlyRootImages are the images verified read-only, by digest. It is empty in this release: no shipped image has
+// been run this way, so the setting changes no pod until an entry is added with its hosted verification. A path an
+// image's own mount (a drive, the disk budget's scratch) already covers is not mounted twice.
+var readOnlyRootImages = []readOnlyImage{}
 
-// imageRepository is ref without its digest and tag. A registry port ("host:5000/x") is not a tag.
-func imageRepository(ref string) string {
-	ref, _, _ = strings.Cut(ref, "@")
-	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
-		ref = ref[:i]
+// immutableIdentity reports an identity a digest names ("repo@sha256:...").
+func immutableIdentity(id string) bool { return strings.Contains(id, "@sha256:") }
+
+// imageIdentity is what a reference names exactly: its digest ("repo@sha256:..."; a tag beside a digest is dropped, since
+// the digest is the image) or, with no digest, the reference as written. A repository with no tag, or another tag, is
+// another identity. A registry port ("host:5000/x") is not a tag.
+func imageIdentity(ref string) string {
+	repo, digest, ok := strings.Cut(ref, "@")
+	if !ok {
+		return ref
 	}
-	return ref
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return repo + "@" + digest
 }
 
-// readOnlyRootFor is the verified entry for image: its repository, with no tag or digest, must equal the entry's
-// whole repository, registry host included, so a same-named image from another registry is never matched.
-func readOnlyRootFor(image string) (readOnlyImage, bool) {
-	repo := imageRepository(image)
+// readOnlyRootFor is the verified entry for image: its identity must equal an entry's whole identity, registry host
+// included, so a same-named image from another registry, or another tag or digest of the repository, is never matched.
+// Only a digest is accepted from the shipped list, however an entry is written; the test seam alone takes a tag.
+func (d *Driver) readOnlyRootFor(image string) (readOnlyImage, bool) {
+	id := imageIdentity(image)
 	for _, e := range readOnlyRootImages {
-		if repo == e.repository {
+		if immutableIdentity(e.identity) && id == e.identity {
 			return e, true
 		}
+	}
+	if w, ok := d.cfg.ReadOnlyRootTestImages[id]; ok {
+		return readOnlyImage{identity: id, writable: w}, true
 	}
 	return readOnlyImage{}, false
 }
@@ -62,7 +72,7 @@ func (d *Driver) applyReadOnlyRoot(pod *corev1.Pod, image string) {
 	if !d.cfg.ReadOnlyRoot {
 		return
 	}
-	img, ok := readOnlyRootFor(image)
+	img, ok := d.readOnlyRootFor(image)
 	if !ok {
 		return
 	}

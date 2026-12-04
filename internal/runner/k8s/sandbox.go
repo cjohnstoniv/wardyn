@@ -216,7 +216,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
-	userNS, err := d.userNSFor(ctx, ns, enforced, spec)
+	userNS, err := d.userNSFor(ctx, ns, enforced, runtimeClassName, spec)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -360,7 +360,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		RunID: spec.RunID, Namespace: ns, SecretName: secretName(spec.RunID),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: spec.ProxyConfig.ControlPlaneURL,
 		Azure: len(spec.ProxyConfig.AzureGates) > 0, Labels: withClassLabel(spec.Labels, spec.ConfinementClass), CPPin: cpPin,
-		UserNS: userNS,
+		UserNS: userNS.on,
 	})
 	if err != nil {
 		return fail(err)
@@ -458,6 +458,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.placeAgentPod(agentPod, spec); err != nil {
 		return fail(err)
 	}
+	requireNodes(agentPod, userNS.nodes)
 	preferNode(agentPod, warmNode)
 	agentPod.Labels[labelRecord] = strconv.FormatBool(spec.RecordWithin(d.cfg.Record))
 	if err := d.runnerPodSpec(agentPod, componentAgent, ""); err != nil {

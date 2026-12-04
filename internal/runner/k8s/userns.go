@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -64,25 +66,51 @@ type userNSVerdict struct {
 	// transient marks a failure that says nothing about the cluster (a cancelled dispatch, a read error on the probe
 	// pod): it is returned to the run that hit it and never kept.
 	transient bool
+	// nodes are the nodes this verdict qualified: the node the probe pod ran on. A run that carries hostUsers: false is
+	// held to them (requireNodes), since a pass says nothing about a node nobody probed.
+	nodes []string
+	// pin is the nodes a drive-class probe was held to (the base probe's). A verdict whose pin is no longer the base
+	// probe's nodes was taken against a node that is gone, and reads as absent.
+	pin []string
 }
 
-// userNSKey names what a probe qualified: a namespace with no claim, or a claim of one storage class ("" is the
-// cluster default), managed (a fresh claim the pod gets fsGroup on) or not (a pre-provisioned share, which never does).
-//
-// The probe runs per runs namespace, with the deployment's placement, on whichever node the scheduler picks. It does
-// not visit every node pool a placement spans: the kubelet's own refusal of a pod it cannot start in a user namespace
-// is the backstop for another pool.
+// userNSKey names what a probe qualified: the namespace, the RuntimeClass the run's agent pod uses, the architectures
+// its image is limited to (they narrow the nodes it can land on), and for a drive the storage class of its volume
+// ("" is the cluster default), managed (a fresh claim the pod gets fsGroup on) or not (a pre-provisioned share, which
+// never does). The boot probe is the key with only a namespace: the deployment's placement and the default runtime,
+// which is also the proxy pod's. Each distinct key is its own probe, run under that RuntimeClass and placement, and the
+// run is held to the nodes that probe qualified.
 type userNSKey struct {
-	ns, class      string
-	claim, managed bool
+	ns, rc, arches, class string
+	claim, managed        bool
 }
 
-// userNSVerdicts is the driver's record of its probes. Boot writes the namespaces' own; a run's drive adds its
-// storage class's the first time one asks, and the verdict then stands until restart.
+// userNSVerdicts is the driver's record of its probes. Boot writes the namespaces' own; a run's other identities add
+// theirs the first time one asks. A pass stands until restart, unless the node it qualified is seen gone (liveVerdict);
+// a failure stands userNSRetryAfter.
 type userNSVerdicts struct {
 	mu     sync.Mutex
 	v      map[userNSKey]userNSVerdict
 	flight map[userNSKey]*sync.Mutex // one probe at a time per key, so concurrent cold dispatches share it
+	// booted is the namespaces whose boot probe passed: the operator's setting was qualified there once. It is kept apart
+	// from v, the latest probe's result, which a lost node, a transient failure or an expiry may empty. A booted
+	// namespace with no (or an expired) verdict is probed again, and refused while that fails.
+	booted map[string]bool
+}
+
+func (u *userNSVerdicts) authorise(ns string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.booted == nil {
+		u.booted = map[string]bool{}
+	}
+	u.booted[ns] = true
+}
+
+func (u *userNSVerdicts) authorised(ns string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.booted[ns]
 }
 
 // lockKey takes k's single-flight lock and returns its release. A waiter then finds the verdict the holder kept.
@@ -105,10 +133,16 @@ func (u *userNSVerdicts) get(k userNSKey) (userNSVerdict, bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	v, ok := u.v[k]
-	if ok && !v.ok && k.claim && time.Since(v.at) > userNSRetryAfter {
+	if ok && !v.ok && time.Since(v.at) > userNSRetryAfter {
 		return userNSVerdict{}, false
 	}
 	return v, ok
+}
+
+func (u *userNSVerdicts) forget(k userNSKey) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.v, k)
 }
 
 func (u *userNSVerdicts) set(k userNSKey, v userNSVerdict) {
@@ -217,14 +251,27 @@ func userNSRead(pod *corev1.Pod) (v userNSVerdict, done bool) {
 
 // probeUserNS runs one probe pod in ns, with the deployment's own placement, and returns its verdict. Every way
 // it can fail to get a verdict is a failed verdict: an unqualified cluster never reads as qualified.
-func (d *Driver) probeUserNS(ctx context.Context, ns string, claim *string, managed bool) userNSVerdict {
+func (d *Driver) probeUserNS(ctx context.Context, key userNSKey, claim *string, pin []string) userNSVerdict {
+	ns := key.ns
 	id := uuid.New()
 	name := "wardyn-userns-probe-" + id.String()
-	pod := userNSProbePod(name, ns, d.cfg.ProxyImage, claim, managed)
+	pod := userNSProbePod(name, ns, d.cfg.ProxyImage, claim, key.managed)
 	if d.cfg.ImagePullSecret != "" {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
-	d.placement.apply(pod, id, componentUserNSProbe, nil)
+	if key.rc != "" {
+		pod.Spec.RuntimeClassName = &key.rc
+	}
+	var arches []string
+	if key.arches != "" {
+		arches = strings.Split(key.arches, ",")
+	}
+	placement, err := d.placement.withArches(arches)
+	if err != nil {
+		return userNSVerdict{why: err.Error()}
+	}
+	placement.apply(pod, id, componentUserNSProbe, nil)
+	requireNodes(pod, pin) // a class probe runs on a node the run's base probe already qualified
 	pod.Labels = d.stampRunner(pod.Labels)
 	defer deleteCanaryObject(func(ctx context.Context) error {
 		return d.clientset.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{})
@@ -233,19 +280,29 @@ func (d *Driver) probeUserNS(ctx context.Context, ns string, claim *string, mana
 		_, err := d.clientset.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
 		return err
 	}); err != nil {
-		return userNSVerdict{why: fmt.Sprintf("create the probe pod: %v", err), transient: ctx.Err() != nil}
+		// Only an admission refusal is a verdict on the cluster; any other create error (a timeout, a throttle, a
+		// dropped connection) says nothing about it and is not kept.
+		refused := apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err)
+		return userNSVerdict{why: fmt.Sprintf("create the probe pod: %v", err), transient: ctx.Err() != nil || !refused}
 	}
 	var out userNSVerdict
 	var readErr error
 	b := d.podBell(ns, name)
 	defer b.stop()
-	err := pollUntil(ctx, b, k8sPollInterval, userNSProbeTimeout, func(pollCtx context.Context) (bool, error) {
+	err = pollUntil(ctx, b, k8sPollInterval, userNSProbeTimeout, func(pollCtx context.Context) (bool, error) {
 		got, gerr := d.clientset.CoreV1().Pods(ns).Get(pollCtx, name, metav1.GetOptions{})
 		if gerr != nil {
 			readErr = gerr
 			return false, gerr
 		}
 		v, done := userNSRead(got)
+		if done && v.ok {
+			if got.Spec.NodeName == "" {
+				v = userNSVerdict{why: "the probe pod passed but reports no node, so no node can be named as qualified"}
+			} else {
+				v.nodes = []string{got.Spec.NodeName}
+			}
+		}
 		out = v
 		return done, nil
 	})
@@ -262,8 +319,11 @@ func (d *Driver) bootUserNS(ctx context.Context) error {
 		return nil
 	}
 	for _, ns := range d.cfg.Namespaces {
-		v := d.probeUserNS(ctx, ns, nil, false)
+		v := d.probeUserNS(ctx, userNSKey{ns: ns}, nil, nil)
 		d.userNS.set(userNSKey{ns: ns}, v)
+		if v.ok {
+			d.userNS.authorise(ns)
+		}
 		if !v.ok {
 			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_USER_NAMESPACES is on and %w: %w", ErrUserNamespacesUnqualified, d.inNamespace(ns, errors.New(v.why)))
 		}
@@ -272,41 +332,174 @@ func (d *Driver) bootUserNS(ctx context.Context) error {
 	return nil
 }
 
-// userNSFor says whether a run's agent and proxy pods carry hostUsers: false, or refuses the run. It is false, with
-// no error, wherever the setting is off or not for this run: userns is CC1 only, and a VM is CC3. A run with drives
-// needs every drive's storage class qualified, since a volume type the node cannot idmap fails the pod at start.
-func (d *Driver) userNSFor(ctx context.Context, ns string, enforced types.ConfinementClass, spec runner.SandboxSpec) (bool, error) {
+// userNSPlan is userNSFor's answer: whether the run's pods carry hostUsers: false and, if so, the nodes the agent pod
+// may be scheduled onto, which are the ones its qualification probes ran on.
+type userNSPlan struct {
+	on    bool
+	nodes []string
+}
+
+// userNSFor says whether a run's agent and proxy pods carry hostUsers: false, or refuses the run. It is off, with
+// no error, wherever the setting is off or not for this run: userns is CC1 only, and a VM is CC3. Otherwise the run
+// needs a probe under its own RuntimeClass and placement (the boot probe, when that is the default's), and each drive's
+// storage class probed on a node that probe qualified: a volume type the node cannot idmap fails the pod at start.
+func (d *Driver) userNSFor(ctx context.Context, ns string, enforced types.ConfinementClass, runtimeClassName string, spec runner.SandboxSpec) (userNSPlan, error) {
 	if !d.cfg.UserNamespaces || enforced != types.CC1 || spec.MachineKind.Normalize() != "" {
-		return false, nil
+		return userNSPlan{}, nil
 	}
-	if v, ok := d.userNS.get(userNSKey{ns: ns}); !ok || !v.ok {
-		return false, fmt.Errorf("k8s: %w: namespace %q was not qualified at boot", ErrUserNamespacesUnqualified, ns)
+	boot := userNSKey{ns: ns}
+	if !d.userNS.authorised(ns) {
+		return userNSPlan{}, fmt.Errorf("k8s: %w: namespace %q was not qualified at boot", ErrUserNamespacesUnqualified, ns)
 	}
+	// Absent, expired or lost-node: probed again here. The run is refused while that fails, and the next one tries again.
+	if v := d.liveVerdict(ctx, boot, nil); !v.ok || len(v.nodes) == 0 {
+		why := v.why
+		if v.ok {
+			why = "the probe qualified no node"
+		}
+		return userNSPlan{}, fmt.Errorf("k8s: %w: namespace %q has no qualified node for the proxy pod: %s", ErrUserNamespacesUnqualified, ns, why)
+	}
+	base := userNSKey{ns: ns, rc: runtimeClassName, arches: strings.Join(spec.ImageArches, ",")}
+	bv := d.liveVerdict(ctx, base, nil)
+	if !bv.ok || len(bv.nodes) == 0 {
+		why := bv.why
+		if bv.ok {
+			why = "the probe qualified no node"
+		}
+		return userNSPlan{}, fmt.Errorf("k8s: %w: %s: %s", ErrUserNamespacesUnqualified, d.inNamespace(ns, errors.New(base.describe())), why)
+	}
+	nodes := bv.nodes
 	for i := range spec.Drives {
 		class, err := d.driveClaimClass(ctx, ns, &spec.Drives[i])
 		if err != nil {
-			return false, err
+			return userNSPlan{}, err
 		}
-		managed := spec.Drives[i].Backend.Kind() == types.DriveKindManaged
-		v := d.classVerdict(ctx, userNSKey{ns: ns, class: class, claim: true, managed: managed})
+		key := base
+		key.class, key.claim, key.managed = class, true, spec.Drives[i].Backend.Kind() == types.DriveKindManaged
+		v := d.liveVerdict(ctx, key, bv.nodes)
 		if !v.ok {
-			return false, fmt.Errorf("k8s: %w: drive %q uses storage class %q: %s", ErrUserNamespacesUnqualified, spec.Drives[i].DriveName, class, v.why)
+			return userNSPlan{}, fmt.Errorf("k8s: %w: drive %q uses storage class %q: %s", ErrUserNamespacesUnqualified, spec.Drives[i].DriveName, class, v.why)
+		}
+		if nodes = intersect(nodes, v.nodes); len(nodes) == 0 {
+			return userNSPlan{}, fmt.Errorf("k8s: %w: drive %q uses storage class %q, which no node qualified for this run's other drives", ErrUserNamespacesUnqualified, spec.Drives[i].DriveName, class)
 		}
 	}
-	return true, nil
+	return userNSPlan{on: true, nodes: nodes}, nil
 }
 
-// classVerdict is the kept verdict for one storage class, probing it if there is none. Concurrent cold dispatches of
-// the same class share one probe: the others wait on it, then read what it kept. A transient failure is not kept.
-func (d *Driver) classVerdict(ctx context.Context, key userNSKey) userNSVerdict {
+// describe names what a key qualifies, for a refusal: the RuntimeClass (none for CC1 today) and any architecture limit.
+func (k userNSKey) describe() string {
+	out := "the agent pod's placement"
+	if k.rc != "" {
+		out += ", RuntimeClass " + k.rc
+	}
+	if k.arches != "" {
+		out += ", image limited to " + k.arches
+	}
+	return out
+}
+
+func intersect(a, b []string) []string {
+	var out []string
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// requireNodes narrows pod to the named nodes with required node affinity on the node's own name (matchFields
+// metadata.name), not its kubernetes.io/hostname label, which may differ. The API refuses a node field selector with
+// more than one value, so there is one single-valued requirement per node, as a term of its own. Each is ANDed into a
+// copy of every term the placement set, so no OR branch escapes it; a term with no requirements matches no node and
+// is left out as it is, as withArches leaves it. A pod with no required terms gets one per node. No nodes leaves the
+// pod as it is.
+func requireNodes(pod *corev1.Pod, nodes []string) {
+	if len(nodes) == 0 {
+		return
+	}
+	reqFor := func(n string) corev1.NodeSelectorRequirement {
+		return corev1.NodeSelectorRequirement{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{n}}
+	}
+	if pod.Spec.Affinity == nil {
+		pod.Spec.Affinity = &corev1.Affinity{}
+	}
+	if pod.Spec.Affinity.NodeAffinity == nil {
+		pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{}
+	}
+	na := pod.Spec.Affinity.NodeAffinity
+	var terms []corev1.NodeSelectorTerm
+	if na.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		terms = na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	}
+	var out []corev1.NodeSelectorTerm
+	for _, t := range terms {
+		if len(t.MatchExpressions) == 0 && len(t.MatchFields) == 0 {
+			out = append(out, t) // matches no node, and is kept as it is
+			continue
+		}
+		for _, n := range nodes {
+			c := *t.DeepCopy()
+			c.MatchFields = append(c.MatchFields, reqFor(n))
+			out = append(out, c)
+		}
+	}
+	if len(terms) == 0 {
+		for _, n := range nodes {
+			out = append(out, corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{reqFor(n)}})
+		}
+	}
+	na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: out}
+}
+
+// proxyNodes are the nodes the proxy pod is held to: the ones the boot probe, which shares its placement, qualified.
+func (d *Driver) proxyNodes(ns string) ([]string, error) {
+	v, ok := d.userNS.get(userNSKey{ns: ns})
+	if !ok || !v.ok || len(v.nodes) == 0 {
+		return nil, fmt.Errorf("k8s: %w: namespace %q has no qualified node for the proxy pod", ErrUserNamespacesUnqualified, ns)
+	}
+	return v.nodes, nil
+}
+
+// verdictFor is the kept verdict for one qualification key, probing it if there is none. Concurrent cold dispatches of
+// the same key share one probe: the others wait on it, then read what it kept. A transient failure is not kept. A
+// drive's probe runs on one of the pin nodes.
+func (d *Driver) verdictFor(ctx context.Context, key userNSKey, pin []string) userNSVerdict {
 	unlock := d.userNS.lockKey(key)
 	defer unlock()
-	if v, ok := d.userNS.get(key); ok {
+	if v, ok := d.userNS.get(key); ok && slices.Equal(v.pin, pin) {
 		return v
 	}
-	v := d.probeUserNS(ctx, key.ns, &key.class, key.managed)
+	var claim *string
+	if key.claim {
+		claim = &key.class
+	}
+	v := d.probeUserNS(ctx, key, claim, pin)
+	v.pin = slices.Clone(pin)
 	d.userNS.set(key, v)
 	return v
+}
+
+// liveVerdict is verdictFor, except that where the runner may read nodes (k8s.readNodes) a pass whose node is gone or
+// no longer schedulable is dropped and probed again, so a drained node does not hold every run Pending until restart.
+// Without that read there is nothing to check against: a pass stands until wardynd restarts.
+func (d *Driver) liveVerdict(ctx context.Context, key userNSKey, pin []string) userNSVerdict {
+	v := d.verdictFor(ctx, key, pin)
+	if !v.ok || !d.cfg.ReadNodes {
+		return v
+	}
+	nodes, state := d.cachedNodes(ctx)
+	if state != runner.ReadOK {
+		return v
+	}
+	for _, n := range nodes {
+		if n.healthy && slices.Contains(v.nodes, n.name) {
+			return v
+		}
+	}
+	d.userNS.forget(key)
+	return d.verdictFor(ctx, key, pin)
 }
 
 // driveClaimClass is the storage class a drive's claim comes from: a managed claim's own ("" the cluster default),
@@ -324,6 +517,14 @@ func (d *Driver) driveClaimClass(ctx context.Context, ns string, drive *types.Dr
 		return "", fmt.Errorf("k8s: %w: drive claim %q names no storage class, so its volume type cannot be probed", ErrUserNamespacesUnqualified, drive.ObjectName)
 	}
 	return *claim.Spec.StorageClassName, nil
+}
+
+// refreshBoot gives a replacement proxy a current boot verdict: absent, expired or on a lost node, it is probed again,
+// so the proxy is pinned to a node that exists. A namespace that did not pass its boot probe is left alone.
+func (d *Driver) refreshBoot(ctx context.Context, ns string) {
+	if d.userNS.authorised(ns) {
+		d.liveVerdict(ctx, userNSKey{ns: ns}, nil)
+	}
 }
 
 // agentUserNS is whether the run's agent pod (or, with the agent-sandbox backend, its Sandbox's template) carries
@@ -353,8 +554,8 @@ func (d *Driver) agentUserNS(ctx context.Context, ns string, runID uuid.UUID) (b
 
 // hardenAgentPod applies the agent pod's opt-in hardening: hostUsers: false when userNSFor allowed it, and the
 // read-only root when the image is verified for it.
-func (d *Driver) hardenAgentPod(pod *corev1.Pod, userNS bool, image string) {
-	if userNS {
+func (d *Driver) hardenAgentPod(pod *corev1.Pod, userNS userNSPlan, image string) {
+	if userNS.on {
 		withHostUsersOff(pod)
 	}
 	d.applyReadOnlyRoot(pod, image)

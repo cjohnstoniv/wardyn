@@ -129,6 +129,13 @@ func (d *Driver) buildProxyPod(in proxyPodInputs) (*corev1.Pod, error) {
 		proxyPod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
 	d.placement.apply(proxyPod, in.RunID, component, in.Labels)
+	if in.UserNS {
+		nodes, err := d.proxyNodes(in.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		requireNodes(proxyPod, nodes)
+	}
 	if err := d.runnerPodSpec(proxyPod, component, in.ControlPlaneURL); err != nil {
 		return nil, err
 	}
