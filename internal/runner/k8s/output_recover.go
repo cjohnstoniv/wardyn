@@ -26,7 +26,8 @@ var _ runner.OutputRecoverer = (*Driver)(nil)
 // long as the pod lives, which is what makes the output recoverable here. A
 // container that has terminated is read to its end (no follow); one still
 // running is followed until it exits, which is how a process that adopts a live
-// run resumes the capture. A pod that is gone is runner.ErrSandboxGone; a pod
+// run resumes the capture, and a follow that ends early is resumed
+// (execLogStream). A pod that is gone is runner.ErrSandboxGone; a pod
 // that never got the exec container has no output, which is an empty read.
 // ctx bounds the whole read, the wait for a container that has not started yet
 // included. A recorded exec's log is read through copyExecLog.
@@ -50,13 +51,14 @@ func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) err
 			return nil
 		}
 		if execContainerStarted(pod) {
-			bell.stop() // the log stream lasts the run and needs no bell
-			rc, err := pods.GetLogs(ref, &corev1.PodLogOptions{Container: execContainerName, Follow: !execContainerTerminated(pod)}).Stream(ctx)
+			follow := !execContainerTerminated(pod)
+			rc, err := pods.GetLogs(ref, &corev1.PodLogOptions{Container: execContainerName, Follow: follow}).Stream(ctx)
 			if err != nil {
 				return err
 			}
-			defer rc.Close()
-			return copyExecLog(w, rc, execRecorded(pod))
+			log := &execLogStream{ctx: ctx, pods: pods, ref: ref, bell: bell, rc: rc, follow: follow, wait: execWaitPollInterval}
+			defer log.close()
+			return copyExecLog(w, log, execRecorded(pod))
 		}
 		// Read again on the pod's next change, or every execWaitPollInterval while the pod watch is not live.
 		if err := bell.sleep(ctx, execWaitPollInterval, podWatchLongResync); err != nil {
@@ -137,6 +139,9 @@ func copyExecLog(w io.Writer, log io.Reader, recorded bool) error {
 		return errRecorderNoStdout
 	}
 	end := &endHolder{w: w, end: []byte(types.RecorderStdoutEndLine + "\n"), prefix: []byte(recorderLogPrefix)}
+	if s, ok := log.(*execLogStream); ok {
+		s.closed = end.closed // a read that ends after the closing line ends the log, with no read again
+	}
 	if _, err := io.Copy(end, br); err != nil {
 		if end.failed {
 			return err
@@ -307,10 +312,14 @@ func (h *endHolder) out(b []byte) error {
 // release drops what it held back if that is the closing line and its diagnostics, and reports that the copy ended with
 // them; otherwise what it held is output, and it is written.
 func (h *endHolder) release() (closed bool, err error) {
-	held := h.held
-	h.held, h.lineStart = nil, 0
-	if len(held) >= len(h.end) {
+	if h.closed() {
+		h.held, h.lineStart = nil, 0
 		return true, nil
 	}
+	held := h.held
+	h.held, h.lineStart = nil, 0
 	return false, h.out(held)
 }
+
+// closed reports whether what is held is the whole closing line and, after it, only the recorder's diagnostics.
+func (h *endHolder) closed() bool { return len(h.held) >= len(h.end) }

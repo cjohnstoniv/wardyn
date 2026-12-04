@@ -520,3 +520,99 @@ func TestRecordingOutput_EmptyRecordingOverChunksIsAuditedFromChunks(t *testing.
 		})
 	}
 }
+
+// A recorded run whose captured stdout came out incomplete is filled from its recording, uploaded before the run's
+// output is finalised or after, when the recording holds every byte the stdout does and more. The row is then the
+// recording's: GET serves the answer, final and incomplete (never vouched whole), and the recovery is audited, with no
+// content. A recording that holds less, other bytes or none, or does not decode, leaves the stdout as it was, and a
+// complete stdout is never replaced.
+func TestRecordingOutput_FillsIncompleteStdout(t *testing.T) {
+	const before = "before the agent\n"
+	answered := partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[880.3,"o","the answer\n"]` + "\n"
+	finish := func(t *testing.T, cut bool) (*outputFixture, *outputRecordingStore) {
+		t.Helper()
+		fs, err := recording.NewFSStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs := &outputRecordingStore{Store: fs}
+		f := newOutputFixture(t, func(c *Config) { c.RecordingStore = rs })
+		w := f.open(t)
+		w.BeginDrain()
+		writeExecOutput(t, w, before)
+		var end error
+		if cut {
+			end = errors.New("the agent's log follow ended early")
+		}
+		w.EndDrain(end)
+		f.st.mu.Lock()
+		f.st.state = types.RunCompleted
+		f.st.mu.Unlock()
+		f.run.State = types.RunCompleted
+		return f, rs
+	}
+	wantRead := func(t *testing.T, f *outputFixture, output, source string, incomplete bool) {
+		t.Helper()
+		if code, got := f.get(t); code != http.StatusOK || got.Output != output || got.Source != source || got.Incomplete != incomplete || !got.Complete || got.CaptureGap {
+			t.Fatalf("read = %d %+v, want %q from %s, incomplete=%v", code, got, output, source, incomplete)
+		}
+	}
+	t.Run("recording first", func(t *testing.T) {
+		f, rs := finish(t, true)
+		saveOutputCast(t, rs, f.run.ID, answered)
+		f.srv.FinishRunOutput(t.Context(), f.run.ID)
+		wantRead(t, f, before+"the answer\n", recordingOutputSource, true)
+		want := [][2]string{
+			{"failure", `{"copy_error":true,"incomplete":true,"reason":"a driver's output copy ended in an error before the output's end","step":"copy"}`},
+			{"success", `{"capture_gap":false,"incomplete":true,"reason":"","source":"recording"}`},
+		}
+		evs := f.audit.eventsFor(f.run.ID, "run.output.finalize")
+		if len(evs) != len(want) {
+			t.Fatalf("finalize rows = %+v, want the cut copy then the recovery", evs)
+		}
+		for i, ev := range evs {
+			if got := [2]string{ev.Outcome, string(ev.Data)}; got != want[i] {
+				t.Errorf("finalize row %d = %v, want %v", i, got, want[i])
+			}
+		}
+	})
+	t.Run("finalised first", func(t *testing.T) {
+		f, rs := finish(t, true)
+		f.srv.FinishRunOutput(t.Context(), f.run.ID)
+		wantRead(t, f, before, "stdout", true)
+		saveOutputCast(t, rs, f.run.ID, answered)
+		if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+			t.Fatal(err)
+		}
+		wantRead(t, f, before+"the answer\n", recordingOutputSource, true)
+	})
+	for _, tc := range []struct{ name, cast string }{
+		{"a shorter recording", partsHeader + `[0,"o","before"]` + "\n"},
+		{"a recording of other bytes", partsHeader + `[0,"o","other bytes, and more of them than the stdout holds\n"]` + "\n"},
+		{"a recording that does not decode", "not a cast\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rs := finish(t, true)
+			saveOutputCast(t, rs, f.run.ID, tc.cast)
+			f.srv.FinishRunOutput(t.Context(), f.run.ID)
+			wantRead(t, f, before, "stdout", true)
+		})
+	}
+	t.Run("no recording", func(t *testing.T) {
+		f, _ := finish(t, true)
+		f.srv.FinishRunOutput(t.Context(), f.run.ID)
+		wantRead(t, f, before, "stdout", true)
+	})
+	t.Run("complete stdout", func(t *testing.T) {
+		f, rs := finish(t, false)
+		saveOutputCast(t, rs, f.run.ID, answered)
+		f.srv.FinishRunOutput(t.Context(), f.run.ID)
+		if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+			t.Fatal(err)
+		}
+		wantRead(t, f, before, "stdout", false)
+		if n := rs.opens.Load(); n != 0 {
+			t.Errorf("recording opened %d times for a complete stdout, want none", n)
+		}
+	})
+}

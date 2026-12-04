@@ -8,6 +8,7 @@ package k8s
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -52,16 +54,25 @@ func (d *drainSpyBuffer) waitEnded(t *testing.T) error {
 	}
 }
 
+// execRunning and execExited are the agent exec container's status while it runs and once it has exited.
+func execRunning(st *corev1.PodStatus) {
+	st.EphemeralContainerStatuses = []corev1.ContainerStatus{{
+		Name: execContainerName, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}
+}
+
+func execExited(st *corev1.PodStatus) {
+	st.EphemeralContainerStatuses = []corev1.ContainerStatus{{
+		Name: execContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}},
+	}}
+}
+
 // TestExec_ReportsTheLogFollowAsADrain: the follow is opened before Exec returns
-// and ended once, cleanly, when the log reaches its end; a refused log read ends
-// it with that error; and a container that will never start ends it cleanly with
-// no log read, instead of leaving the owner to wait out its barrier.
+// and ended once, cleanly, when the exited container's log reaches its end; a
+// refused log read ends it with that error; and a container that will never
+// start ends it cleanly with no log read, instead of leaving the owner to wait
+// out its barrier.
 func TestExec_ReportsTheLogFollowAsADrain(t *testing.T) {
-	running := func(st *corev1.PodStatus) {
-		st.EphemeralContainerStatuses = []corev1.ContainerStatus{{
-			Name: execContainerName, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-		}}
-	}
 	neverStarts := func(st *corev1.PodStatus) {
 		st.EphemeralContainerStatuses = []corev1.ContainerStatus{{
 			Name: execContainerName, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
@@ -74,8 +85,8 @@ func TestExec_ReportsTheLogFollowAsADrain(t *testing.T) {
 		wantErr   bool
 		wantReads int
 	}{
-		{"log read to its end", running, nil, false, 1},
-		{"log read refused", running, errors.New("forbidden"), true, 1},
+		{"log read to its end", execExited, nil, false, 1},
+		{"log read refused", execRunning, errors.New("forbidden"), true, 1},
 		{"container never starts", neverStarts, nil, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,11 +143,7 @@ func TestExec_RecordedLogDropsTheRecorderLine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs := newTestDriver(t, Config{Record: true})
 			ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
-			setPodStatus(t, cs, testNamespace, ref, func(st *corev1.PodStatus) {
-				st.EphemeralContainerStatuses = []corev1.ContainerStatus{{
-					Name: execContainerName, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-				}}
-			})
+			setPodStatus(t, cs, testNamespace, ref, execExited)
 			cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 				if a.GetSubresource() != "log" {
 					return false, nil, nil
@@ -155,5 +162,98 @@ func TestExec_RecordedLogDropsTheRecorderLine(t *testing.T) {
 				t.Errorf("tail holds %q, want %q", out.String(), tc.wantOut)
 			}
 		})
+	}
+}
+
+// logReads answers the exec container's log reads with reads[i] for the i-th, the last repeating, and keeps each
+// read's options.
+func logReads(cs *fake.Clientset, reads ...string) func() []*corev1.PodLogOptions {
+	var mu sync.Mutex
+	var asked []*corev1.PodLogOptions
+	cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, a.(clienttesting.GenericAction).GetValue().(*corev1.PodLogOptions))
+		return true, &runtime.Unknown{Raw: []byte(reads[min(len(asked), len(reads))-1])}, nil
+	})
+	return func() []*corev1.PodLogOptions {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}
+}
+
+// TestExec_AFollowCutInASilenceIsResumed: a follow that ends while the agent runs on, as one the API server or a hop
+// closes during minutes of silence does, is not the log's end. The copy reads the log again past what it already
+// took, so what the agent prints after the silence (a whole answer, printed in its last second) reaches
+// the tail once and the drain ends clean. A log that no longer holds what was read (rotated) ends the drain
+// errExecLogMoved, with nothing written twice.
+func TestExec_AFollowCutInASilenceIsResumed(t *testing.T) {
+	const before, answer = "before the agent\r\n", "the answer\r\n"
+	head := types.RecorderStdoutLine + "\n" + before
+	for _, tc := range []struct {
+		name    string
+		reads   []string
+		wantOut string
+		wantErr error
+	}{
+		{"the follow ends in the silence", []string{head, head + answer + types.RecorderStdoutEndLine + "\n"}, before + answer, nil},
+		{"the log was rotated", []string{head, types.RecorderStdoutLine + "\nsomething else entirely\r\n"}, before, errExecLogMoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, Config{Record: true})
+			ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+			setPodStatus(t, cs, testNamespace, ref, execRunning)
+			asked := logReads(cs, tc.reads...)
+			out := &drainSpyBuffer{}
+			d.execOutputs.Store(ref, out)
+			if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			if err := out.waitEnded(t); !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("drain ended with %v, want %v", err, tc.wantErr)
+			}
+			if out.String() != tc.wantOut {
+				t.Errorf("tail holds %q, want %q", out.String(), tc.wantOut)
+			}
+			if opts := asked(); len(opts) != 2 || !opts[0].Follow || !opts[1].Follow {
+				t.Errorf("log reads %+v, want two follows of the running container", opts)
+			}
+		})
+	}
+}
+
+// An unrecorded exec's log has no closing line, so a follow that ended is the log's end only once the container has
+// exited: the copy keeps reading while it runs, and then reads the exited container's log to its end, not followed.
+func TestExec_AnUnrecordedFollowEndsOnceTheContainerHasExited(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+	setPodStatus(t, cs, testNamespace, ref, execRunning)
+	asked := logReads(cs, "before\n", "before\nthe answer\n")
+	out := &drainSpyBuffer{}
+	d.execOutputs.Store(ref, out)
+	if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); out.String() != "before\nthe answer\n"; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("tail holds %q, want the output written after the follow ended", out.String())
+		}
+	}
+	if _, ended, _ := out.counts(); ended != 0 {
+		t.Fatal("the drain ended while the container still ran")
+	}
+	setPodStatus(t, cs, testNamespace, ref, execExited)
+	if err := out.waitEnded(t); err != nil {
+		t.Fatalf("drain ended with %v, want nil", err)
+	}
+	if out.String() != "before\nthe answer\n" {
+		t.Errorf("tail holds %q, want each byte once", out.String())
+	}
+	if opts := asked(); len(opts) < 3 || !opts[0].Follow || opts[len(opts)-1].Follow {
+		t.Errorf("log reads %+v, want follows while it ran and a last read, not followed, once it exited", opts)
 	}
 }

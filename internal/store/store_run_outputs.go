@@ -112,7 +112,10 @@ type RunOutputStore interface {
 	// happen after this transaction releases its connection.
 	ClaimRecordingRunOutput(ctx context.Context, runID uuid.UUID, retention, staleAfter time.Duration) (RecordingOutputClaim, bool, error)
 	// SaveRecordingRunOutput accepts only the current claim/generation and never
-	// replaces final direct stdout or a pane snapshot. It consumes the claim.
+	// replaces complete direct stdout or a pane snapshot; direct stdout that came
+	// out incomplete, not truncated, gives way only to a recording row that holds
+	// more (truncated itself, or beginning with every byte of it and going on).
+	// It consumes the claim.
 	// When o has no bytes (a capture gap, or a recording that held none), the
 	// run's ordinary chunks are stored in its place, in the same transaction, as
 	// an incomplete stdout capture gap with chunkScope and their last limit bytes

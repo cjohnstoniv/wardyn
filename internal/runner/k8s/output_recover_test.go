@@ -25,9 +25,10 @@ import (
 )
 
 // RecoverOutput reads the exec container's log from its first byte: a finished
-// container to its end without following, a running one followed; a pod that is
-// gone is ErrSandboxGone, and a pod that never got the exec container has no
-// output to read and no log read is made.
+// container to its end without following, a running one followed, and once it
+// has exited its log read to its end again past what the follow took; a pod
+// that is gone is ErrSandboxGone, and a pod that never got the exec container
+// has no output to read and no log read is made.
 func TestRecoverOutput(t *testing.T) {
 	withExecCmd := func(st corev1.ContainerState, command ...string) func(*corev1.Pod) {
 		return func(p *corev1.Pod) {
@@ -47,9 +48,10 @@ func TestRecoverOutput(t *testing.T) {
 		wantOut    string
 		wantErr    error
 		wantFollow *bool
+		exits      bool // the container exits as its log is first read
 	}{
 		{name: "a finished container is read to its end, not followed", shape: withExec(terminated), wantOut: "all of it\n", wantFollow: new(false)},
-		{name: "a running container is followed", shape: withExec(running), wantOut: "all of it\n", wantFollow: new(true)},
+		{name: "a running container is followed", shape: withExec(running), wantOut: "all of it\n", wantFollow: new(true), exits: true},
 		{name: "a container that never starts has no log", shape: withExec(neverStarts)},
 		{name: "a pod with no exec container has no output", shape: func(*corev1.Pod) {}},
 		{name: "a pod that is gone", deletePod: true, wantErr: runner.ErrSandboxGone},
@@ -80,6 +82,13 @@ func TestRecoverOutput(t *testing.T) {
 					return false, nil, nil
 				}
 				opts = append(opts, a.(clienttesting.GenericAction).GetValue().(*corev1.PodLogOptions))
+				if tc.exits && len(opts) == 1 {
+					if obj, err := cs.Tracker().Get(podsGVR, testNamespace, ref); err == nil {
+						pod := obj.(*corev1.Pod).DeepCopy()
+						pod.Status.EphemeralContainerStatuses[0].State = terminated
+						_ = cs.Tracker().Update(podsGVR, pod, testNamespace)
+					}
+				}
 				body := tc.logBody
 				if body == "" {
 					body = "all of it\n"
@@ -100,8 +109,15 @@ func TestRecoverOutput(t *testing.T) {
 				}
 				return
 			}
-			if len(opts) != 1 || opts[0].Container != execContainerName || opts[0].Follow != *tc.wantFollow || opts[0].SinceTime != nil || opts[0].TailLines != nil {
-				t.Fatalf("log reads %+v, want one of the exec container from its start with Follow=%v", opts, *tc.wantFollow)
+			reads := 1
+			if tc.exits {
+				reads = 2
+			}
+			if len(opts) != reads || opts[0].Container != execContainerName || opts[0].Follow != *tc.wantFollow || opts[0].SinceTime != nil || opts[0].TailLines != nil {
+				t.Fatalf("log reads %+v, want %d of the exec container from its start, the first with Follow=%v", opts, reads, *tc.wantFollow)
+			}
+			if tc.exits && (opts[1].Follow || opts[1].SinceTime != nil || opts[1].TailLines != nil) {
+				t.Fatalf("log reads %+v, want the exited container's log read again from its start, not followed", opts)
 			}
 		})
 	}

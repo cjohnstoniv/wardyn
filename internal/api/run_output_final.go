@@ -182,6 +182,13 @@ func (e *execOutputTail) wakeDrainLocked() {
 // awaitDrains waits until every copy into the tail has ended, up to wait. It
 // reports whether they all did, and none ended in an error.
 func (e *execOutputTail) awaitDrains(ctx context.Context, wait time.Duration) bool {
+	open, failed := e.awaitDrainsState(ctx, wait)
+	return !open && !failed
+}
+
+// awaitDrainsState is awaitDrains with its two causes apart, read together: a copy still open when the wait ended,
+// and a copy that ended in an error, however long before.
+func (e *execOutputTail) awaitDrainsState(ctx context.Context, wait time.Duration) (open, failed bool) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
@@ -189,14 +196,14 @@ func (e *execOutputTail) awaitDrains(ctx context.Context, wait time.Duration) bo
 		n, wake, bad := e.drains, e.drainWake, e.drainErr
 		e.dmu.Unlock()
 		if n == 0 {
-			return !bad
+			return false, bad
 		}
 		select {
 		case <-wake:
 		case <-timer.C:
-			return false
+			return true, bad
 		case <-ctx.Done():
-			return false
+			return true, bad
 		}
 	}
 }
@@ -415,7 +422,8 @@ func (s *Server) finishRunOutput(ctx context.Context, runID uuid.UUID) {
 			return
 		}
 	}
-	clean := e.awaitDrains(ctx, s.outputDrainWait())
+	open, failed := e.awaitDrainsState(ctx, s.outputDrainWait())
+	clean := !open && !failed
 	uncoveredNow := s.cfg.MaskManifests != nil && !s.maskCovered(ctx, runID)
 	out, truncated, dropped, uncovered := e.seal(uncoveredNow, clean)
 	e.fmu.Lock()
@@ -436,8 +444,11 @@ func (s *Server) finishRunOutput(ctx context.Context, runID uuid.UUID) {
 		return
 	}
 	reasons := map[string]any{}
-	if !clean {
+	if open {
 		reasons["drain"] = true
+	}
+	if failed {
+		reasons["copy_error"] = true
 	}
 	if dropped {
 		reasons["dropped"] = true
@@ -486,6 +497,7 @@ func (s *Server) persistFinalOutput(ctx context.Context, e *execOutputTail, st s
 			if row.Incomplete {
 				reasons["incomplete"] = true
 				s.auditOutputFinalize(ctx, row.RunID, reasons)
+				s.fillStdoutFromRecording(ctx, st, row)
 			}
 			return
 		case persistKept, persistStop:
@@ -713,6 +725,7 @@ var finalizeSteps = []struct{ flag, step, reason string }{
 	{"late_write", "late_write", "output arrived after the final row was committed, so the row was marked incomplete"},
 	{"capture_gap", "capture", "no output could be captured for the run"},
 	{"drain", "drain", "a driver's output copy did not end inside the drain barrier"},
+	{"copy_error", "copy", "a driver's output copy ended in an error before the output's end"},
 	{"dropped", "buffer", "part of the output was dropped before it was stored"},
 	{"replaced_incomplete", "replace", "a complete capture replaced the incomplete row an earlier finaliser of the run wrote"},
 }
