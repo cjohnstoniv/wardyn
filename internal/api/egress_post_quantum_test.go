@@ -315,3 +315,64 @@ func TestMoveOntoTheServerChecksThePostQuantumProxy(t *testing.T) {
 		t.Fatalf("a proven image: %+v, %v", rf, err)
 	}
 }
+
+// A pooled run placed on a named executor of this deployment (RunnerPoolExecutor, no runner) starts its sidecar on
+// one of the server's own substrates, so it is held to the server's image as an unpooled run is: refused at
+// dispatch, at a revive and for an MCP sandbox on an unproven image, admitted on a proven one. A run bound to a
+// connected runner whose caps carry tls_post_quantum is admitted whatever the server's image.
+func TestPostQuantumRequirePooledExecutorRunNeedsTheServerImage(t *testing.T) {
+	requireSite := withEgressBaseline(types.SiteConfig{}, egressBaselineBody{TLSPostQuantum: proxy.PostQuantumRequire})
+	requireCfg := &proxy.Config{TLSPostQuantum: proxy.PostQuantumRequire}
+	pool := uuid.New()
+	for _, executor := range []string{"docker", "k8s"} {
+		for image, proven := range map[string]bool{"wardyn-proxy:dev": false, runner.ReleaseProxyRepo + ":" + postQuantumProxyRelease: true} {
+			h := newHarness(t)
+			st := &dispatchFailStore{}
+			srv := New(Config{Identity: h.idp, Audit: h.audit, Store: st, ProxyImage: image})
+			run := types.AgentRun{ID: uuid.New(), State: types.RunStarting, RunnerPoolID: &pool, RunnerPoolExecutor: executor}
+			if got := srv.refuseEgressPosture(context.Background(), run, requireSite, nil); got == proven || st.failed == proven {
+				t.Errorf("%s on %q: dispatch refused=%v failed=%v, want refused=%v", executor, image, got, st.failed, !proven)
+			}
+			if re := srv.reviveProxySettingRunnerRefusal(run, requireCfg); (re == nil) != proven {
+				t.Errorf("%s on %q: revive = %+v, want refused=%v", executor, image, re, !proven)
+			}
+			if proven {
+				continue
+			}
+			cfg := baseTestConfig(newHarness(t), &fakeSiteConfigStore{cfg: requireSite})
+			cfg.ProxyImage = image
+			def := types.ComponentDefinition{MCP: &types.ComponentMCP{Launch: &types.ComponentMCPLaunch{}}}
+			if _, err := New(cfg).buildMCPSandbox(context.Background(), run, "img", mcpServer{key: "k", def: def}, mcpPolicy{}, mcpOwn{}, mcpTestRelaySHA); !errors.Is(err, errPQProxyUnproven) {
+				t.Errorf("%s on %q: MCP build = %v, want errPQProxyUnproven", executor, image, err)
+			}
+		}
+	}
+
+	// The control: a connected personal runner that carries the setting, on a server with an unproven image.
+	h := newHarness(t)
+	srv := New(Config{Identity: h.idp, Audit: h.audit, Store: &dispatchFailStore{}, ProxyImage: "wardyn-proxy:dev"})
+	id := uuid.New()
+	data, err := json.Marshal(runnerwire.Caps{Version: postQuantumProxyRelease, ProxySettings: []string{runnerwire.ProxySettingTLSPostQuantum}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := remote.New(id.String(), &capsTransport{online: true}, remote.Options{})
+	sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+	srv.runnerStreams.subsMu.Lock()
+	if srv.runnerStreams.subs == nil {
+		srv.runnerStreams.subs = map[uuid.UUID]runnerEndpoint{}
+	}
+	srv.runnerStreams.subs[id] = runnerEndpoint{sub: sub, link: &remote.Link{}}
+	srv.runnerStreams.subsMu.Unlock()
+	bound := types.AgentRun{ID: uuid.New(), State: types.RunStarting, Placement: types.PlacementLocal, RunnerID: &id}
+	if !srv.pqProxyProven(bound) || srv.refuseEgressPosture(context.Background(), bound, requireSite, nil) ||
+		srv.reviveProxySettingRunnerRefusal(bound, requireCfg) != nil {
+		t.Fatal("a connected runner that carries tls_post_quantum was refused")
+	}
+	gone := bound
+	other := uuid.New()
+	gone.RunnerID = &other
+	if srv.pqProxyProven(gone) {
+		t.Fatal("a runner not connected was taken as proven")
+	}
+}

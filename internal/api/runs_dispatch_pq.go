@@ -33,23 +33,22 @@ const postQuantumProxyUnprovenSentence = "The organisation requires post-quantum
 var errPQProxyUnproven = errors.New("egress.tls.post_quantum is require and the proxy image is not proven to enforce it")
 
 // serverProxyRun reports whether run's sidecar is started by this server's own substrate, from its configured proxy
-// image: no runner of a person's and no pool (whose executor is a remote-hosted runner; its caps decide there).
-func serverProxyRun(run types.AgentRun) bool { return run.RunnerID == nil && run.RunnerPoolID == nil }
+// image: every run not bound to a runner. That includes a pooled run placed on a named executor of this deployment
+// (RunnerPoolExecutor), which the orchestrator creates on one of its own substrates (CreateSandboxOn), so the
+// routed target decides, never the pool.
+func serverProxyRun(run types.AgentRun) bool { return run.RunnerID == nil }
 
 // pqProxyProven reports whether the proxy run starts next is positively known to enforce require, as adoCLIDoorLoads
 // judges its key: on a runner, its connected caps carry tls_post_quantum (the runner judged its own image, and its
 // driver re-checks the one it starts); here, this server's configured image is a release image no older than
-// postQuantumProxyRelease (runner.ProxyImageLoads). An image by any other name, a mirror's tag, a development build's
-// image or an operator's own, proves nothing. A pooled run is judged by its executor's caps at create.
+// postQuantumProxyRelease (runner.ProxyImageLoads), for a run on a pool's executor as for any other. An image by
+// any other name, a mirror's tag, a development build's image or an operator's own, proves nothing.
 func (s *Server) pqProxyProven(run types.AgentRun) bool {
-	switch {
-	case run.RunnerID != nil:
+	if run.RunnerID != nil {
 		caps, connected := s.runnerLastCaps(*run.RunnerID)
 		return connected && caps.Carries(runnerwire.ProxySettingTLSPostQuantum)
-	case serverProxyRun(run):
-		return runner.ProxyImageLoads(version.String(), s.cfg.ProxyImage, postQuantumProxyRelease)
 	}
-	return true
+	return runner.ProxyImageLoads(version.String(), s.cfg.ProxyImage, postQuantumProxyRelease)
 }
 
 // refuseEgressPosture fails a run, before any network-capable spec is built, whose post-quantum posture cannot be
