@@ -405,7 +405,8 @@ func TestReviveCarriesItsMCPFence(t *testing.T) {
 	}
 	for _, want := range []string{
 		"fence, rerr := s.reviveMCPSandboxRefusal(ctx, run, rebooted, len(edits) > 0, actorType, actor)",
-		"len(edits) > 0, cfg.TLSPostQuantum, fence, data, actorType, actor)",
+		"adoGate, pqFloor := cfg.ADOGrant, cfg.TLSPostQuantum\n",
+		"len(edits) > 0, pqFloor, fence, data, actorType, actor)",
 		"rebooted, edit bool, pq string, fence mcpFence, data map[string]any,",
 		"s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit, pq, fence)",
 	} {

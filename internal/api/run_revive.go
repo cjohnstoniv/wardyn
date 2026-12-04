@@ -271,7 +271,9 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		s.auditReviveCeilingRefusal(ctx, run, rerr, actorType, actor)
 		return reviveResult{}, rerr
 	}
-	adoGate := cfg.ADOGrant // the organisation's, after the ceiling kept or withdrew the lane and before a laptop copy drops it
+	// adoGate: the organisation's, after the ceiling kept or withdrew the lane and before a laptop copy drops it.
+	// pqFloor: the post-quantum floor the revive sealed, copied out so the MCP phase is handed no part of the sealed config.
+	adoGate, pqFloor := cfg.ADOGrant, cfg.TLSPostQuantum
 	imageMark, rerr := s.reviveImageRefusals(ctx, run, c.requiredImageSigners, actorType, actor)
 	if rerr != nil {
 		return reviveResult{}, rerr
@@ -388,7 +390,6 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			return reviveResult{}, rerr
 		}
 	}
-	pqFloor := cfg.TLSPostQuantum // one setting copied out, so the MCP phase is handed no part of the sealed proxy config
 	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, pqFloor, fence, data, actorType, actor)
 	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
 }
