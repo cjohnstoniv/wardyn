@@ -170,15 +170,17 @@ func checkEndorsementMLDSA(k PublicKey, e Endorsement, by PublicKey, signers map
 	return nil
 }
 
-// checkAnchored is CheckKeysExtend's rule for a new hybrid key k once the pinned file holds an unretired hybrid
-// pair: whatever its Ed25519 endorser, k's endorsement must name one of those pairs as endorsed_by_hybrid and
-// carry its ML-DSA-87 signature. Otherwise any pinned Ed25519 key that never had a pair (one replaced before
-// hybrid keys, which a key file keeps) could introduce a pair with an Ed25519 signature alone. A pinned file
-// holding no unretired pair has no ML-DSA key to hold it to, and only the Ed25519 endorsement counts.
+// checkAnchored is CheckKeysExtend's rule for a new hybrid key k once the pinned file holds any hybrid pair,
+// retired or not: whatever its Ed25519 endorser, k's endorsement must name an unretired pinned pair as
+// endorsed_by_hybrid and carry its ML-DSA-87 signature. Otherwise any pinned Ed25519 key that never had a pair
+// (one replaced before hybrid keys, which a key file keeps) could introduce a pair with an Ed25519 signature
+// alone, at once or after a fetch that only retires the pinned pairs, which needs no signature. With every
+// pinned pair retired no pair can sign, so the new key is refused: re-pin it out of band, as after
+// -retire-previous. Only a pinned file holding no pair at all accepts an Ed25519 endorsement alone.
 func checkAnchored(k PublicKey, pinned map[string]PublicKey) error {
 	anchored := false
 	for _, p := range pinned {
-		anchored = anchored || (p.Alg() == AlgHybrid && !p.Retired)
+		anchored = anchored || p.Alg() == AlgHybrid
 	}
 	if !anchored {
 		return nil
@@ -190,7 +192,7 @@ func checkAnchored(k PublicKey, pinned map[string]PublicKey) error {
 	h, ok := pinned[e.EndorsedByHybrid]
 	switch {
 	case !ok || h.Alg() != AlgHybrid || h.Retired:
-		return fmt.Errorf("hybrid key %q: the pinned file holds a hybrid key, and the endorsement is not signed by an unretired one", k.Kid)
+		return fmt.Errorf("hybrid key %q: the pinned file holds a hybrid key, and the endorsement is not signed by an unretired one (re-pin out of band)", k.Kid)
 	case !VerifyMLDSA87(h.PublicKeyMLDSA, []byte(k.Endorsement), k.EndorsementSignatureMLDSA):
 		return fmt.Errorf("hybrid key %q: the endorsement's ML-DSA-87 signature does not verify with %s", k.Kid, e.EndorsedByHybrid)
 	}
@@ -219,23 +221,73 @@ func KeysFile(keys []PublicKey) Keys {
 	return out
 }
 
+// shareRetirement applies the stricter retirement state across entries that share an Ed25519 key: a hybrid
+// pair and the Ed25519 key it pairs with are one signing authority, so either one retired retires both, and a
+// retired pair's Ed25519 half never signs a /2 on its own. It also reports the conflicts: two hybrid entries on
+// one Ed25519 key (a server lists at most one), and related entries whose retired flags differ (a server writes
+// them equal). The order of keys is kept.
+func shareRetirement(keys []PublicKey) (out []PublicKey, twoPairs, mismatched []string) {
+	type group struct {
+		retired, live bool
+		pairs         int
+		kid           string
+	}
+	groups := map[string]*group{}
+	for _, k := range keys {
+		g := groups[string(k.PublicKey)]
+		if g == nil {
+			g = &group{kid: KeyID(k.PublicKey)}
+			groups[string(k.PublicKey)] = g
+		}
+		g.retired, g.live = g.retired || k.Retired, g.live || !k.Retired
+		if k.Alg() == AlgHybrid {
+			g.pairs++
+		}
+	}
+	out = make([]PublicKey, len(keys))
+	for i, k := range keys {
+		k.Retired = groups[string(k.PublicKey)].retired
+		out[i] = k
+	}
+	for _, g := range groups {
+		if g.pairs > 1 {
+			twoPairs = append(twoPairs, fmt.Sprintf("Ed25519 key %s is the half of %d hybrid keys; a key file lists at most one", g.kid, g.pairs))
+		}
+		if g.retired && g.live {
+			mismatched = append(mismatched, fmt.Sprintf("Ed25519 key %s is retired in one entry and not in another; a retired hybrid key retires its Ed25519 half, and the reverse", g.kid))
+		}
+	}
+	slices.Sort(twoPairs)
+	slices.Sort(mismatched)
+	return out, twoPairs, mismatched
+}
+
 // CheckKeysExtend checks a newly fetched key file against the one pinned before, offline: every pinned kid is
 // still listed with the same key and is not un-retired, and every new kid is either a hybrid key endorsed by a
-// pinned Ed25519 key, or the Ed25519 half of such a key. Once the pinned file holds an unretired hybrid key, a
-// new key's endorsement must also be signed by one (checkAnchored); a pinned file of Ed25519 keys only accepts
-// any number of pairs endorsed by Ed25519 alone in one extension. A new kid with neither is a key the pinned
-// file cannot vouch for (a rotation that retired its predecessor, or a forged file): re-pin it out of band. It
-// returns every problem found.
+// pinned Ed25519 key, or the Ed25519 half of such a key. Once the pinned file holds any hybrid key, a new key's
+// endorsement must also be signed by an unretired one (checkAnchored); a pinned file of Ed25519 keys only
+// accepts any number of pairs endorsed by Ed25519 alone in one extension. A new kid with neither is a key the pinned
+// file cannot vouch for (a rotation that retired its predecessor, or a forged file): re-pin it out of band.
+// Entries sharing an Ed25519 key share retirement (shareRetirement): the pinned file's stricter state is
+// applied, and a fetched file whose related entries differ, lists two pairs on one key, or lists a kid twice
+// is refused. It returns every problem found.
 func CheckKeysExtend(pinned, fetched Keys) []string {
 	var problems []string
+	pinnedKeys, _, _ := shareRetirement(pinned.Keys)
 	old := map[string]PublicKey{}
-	for _, k := range pinned.Keys {
+	for _, k := range pinnedKeys {
 		old[k.Kid] = k
 	}
+	fetchedKeys, twoPairs, mismatched := shareRetirement(fetched.Keys)
+	problems = append(append(problems, twoPairs...), mismatched...)
 	got := map[string]PublicKey{}
-	for _, k := range fetched.Keys {
+	for _, k := range fetchedKeys {
 		if err := checkKeyShape(k, fetched.Format); err != nil {
 			problems = append(problems, err.Error())
+			continue
+		}
+		if _, twice := got[k.Kid]; twice {
+			problems = append(problems, fmt.Sprintf("key %s is listed twice in the fetched file", k.Kid))
 			continue
 		}
 		got[k.Kid] = k

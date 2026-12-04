@@ -248,7 +248,6 @@ func TestKeysV2_ShapesAndEndorsement(t *testing.T) {
 			k.Keys[1].PublicKeyMLDSA = append([]byte{}, k.Keys[1].PublicKeyMLDSA...)
 			k.Keys[1].PublicKeyMLDSA[0] ^= 1
 		},
-		"retired endorser": func(k *Keys) { k.Keys[0].Retired = true },
 		"hybrid in keys/1": func(k *Keys) { k.Format = KeysFormat },
 	} {
 		b, keys := mixedExport(t)
@@ -257,6 +256,61 @@ func TestKeysV2_ShapesAndEndorsement(t *testing.T) {
 		if !hasReason(rep, ReasonBadKey) || rep.Checkpoints[1].Signed {
 			t.Errorf("%s: %+v, want bad_key and the /3 unsigned", name, rep.Failures)
 		}
+	}
+}
+
+// TestKeys_RetirementSharedAcrossEntries: a hybrid pair and its Ed25519 half are one signing authority. On
+// load, either entry retired retires both, so a retired pair's Ed25519 half signs no /2; a file with two pairs
+// on one Ed25519 key pins nothing. On a pin update, a fetched file whose related entries differ in retirement
+// or that lists a kid twice is refused: a retired endorser vouching a retired pair cannot hand its Ed25519 half
+// active signing authority.
+func TestKeys_RetirementSharedAcrossEntries(t *testing.T) {
+	for name, at := range map[string]int{"the pair retired": 1, "the Ed25519 entry retired": 0} {
+		b, keys := mixedExport(t)
+		keys.Keys[at].Retired = true
+		rep := VerifyBundle(b, keys)
+		for i, c := range rep.Checkpoints {
+			if c.Signed {
+				t.Errorf("%s: checkpoint %d still verifies", name, i)
+			}
+		}
+		if !hasReason(rep, ReasonKeyRetired) || hasReason(rep, ReasonBadKey) {
+			t.Errorf("%s: %+v, want key_retired on every checkpoint and no bad_key", name, rep.Failures)
+		}
+	}
+
+	b, keys := mixedExport(t)
+	otherPriv, _ := testKey(8)
+	_, otherML, _ := testHybrid(t, 8, otherPriv)
+	second := keys.Keys[1]
+	second.PublicKeyMLDSA = otherML.PublicKey().Bytes()
+	second.Kid, second.Fingerprint = HybridKeyID(second.PublicKey, second.PublicKeyMLDSA), HybridFingerprint(second.PublicKey, second.PublicKeyMLDSA)
+	keys.Keys = append(keys.Keys, second)
+	if rep := VerifyBundle(b, keys); !hasReason(rep, ReasonBadKey) || rep.Checkpoints[0].Signed || rep.Checkpoints[1].Signed {
+		t.Errorf("two pairs on one Ed25519 key: %+v, want bad_key and nothing pinned", rep.Failures)
+	}
+
+	// The pinned key E0 is retired (stolen). Its thief lists a retired pair it endorses and that pair's Ed25519
+	// half unretired.
+	e0Priv, e0 := testKey(21)
+	e0.Retired = true
+	pinned := keysOf(e0)
+	_, eX := testKey(22)
+	eX.AlgSet = AlgEd25519
+	_, _, hX := testHybrid(t, 22, e0Priv)
+	hX.Retired = true
+	e0v2 := e0
+	e0v2.AlgSet = AlgEd25519
+	if p := CheckKeysExtend(pinned, Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0v2, hX, eX}}); len(p) == 0 {
+		t.Error("a retired pair's Ed25519 half listed unretired was accepted")
+	}
+	retiredX := eX
+	retiredX.Retired = true
+	if p := CheckKeysExtend(pinned, Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0v2, hX, retiredX}}); len(p) != 0 {
+		t.Errorf("a retired pair with its Ed25519 half retired too: %v", p)
+	}
+	if p := CheckKeysExtend(pinned, Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0v2, hX, retiredX, retiredX}}); len(p) == 0 {
+		t.Error("a kid listed twice was accepted")
 	}
 }
 
@@ -319,6 +373,22 @@ func TestCheckKeysExtend_TrustPath(t *testing.T) {
 			t.Errorf("a pair endorsed by %s with Ed25519 alone was accepted", name)
 		}
 	}
+	// Two fetches: the first only marks the pinned pair retired (no signature is needed for that), the second,
+	// pinned to the first, adds a pair endorsed by E0 with Ed25519 alone. Every pinned pair retired means none
+	// can endorse: refused, re-pin out of band.
+	h1r := h1
+	h1r.Retired = true
+	e1r := e1
+	e1r.Retired = true
+	step1 := Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0, e1r, h1r}}
+	if p := CheckKeysExtend(anchored, step1); len(p) != 0 {
+		t.Fatalf("a fetch that only retires the pinned pair: %v", p)
+	}
+	_, _, evil0 := testHybrid(t, 19, e0Priv)
+	if p := CheckKeysExtend(step1, Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0, e1r, h1r, e9, evil0}}); len(p) == 0 {
+		t.Error("after a fetch retiring the pinned pair, a pair endorsed by an unpaired pinned key alone was accepted")
+	}
+
 	_, _, good := testHybrid(t, 19, e1Priv)
 	good = endorseWithPair(t, good, e1Priv, m1, h1.Kid)
 	if p := CheckKeysExtend(anchored, Keys{Format: KeysFormatHybrid, Keys: []PublicKey{e0, e1, h1, e9, good}}); len(p) != 0 {

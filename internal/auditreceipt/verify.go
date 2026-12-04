@@ -242,10 +242,19 @@ func (r *Report) fail(cp int, seq int64, reason, format string, args ...any) {
 }
 
 // pinKeys indexes the pinned keys by kid, failing a key that is not the key its kid names or is listed twice,
-// and a hybrid key whose endorsement by a pinned Ed25519 key in the same file does not hold.
+// and a hybrid key whose endorsement by a pinned Ed25519 key in the same file does not hold. Entries sharing an
+// Ed25519 key take the stricter retirement state; a file with two pairs on one Ed25519 key pins nothing.
 func (r *Report) pinKeys(keys Keys) map[string]PublicKey {
 	pinned := map[string]PublicKey{}
-	for _, k := range keys.Keys {
+	// A retired pair retires its Ed25519 half and the reverse, so neither signs alone (shareRetirement).
+	shared, twoPairs, _ := shareRetirement(keys.Keys)
+	for _, p := range twoPairs {
+		r.fail(-1, 0, ReasonBadKey, "%s", p)
+	}
+	if len(twoPairs) > 0 {
+		return pinned
+	}
+	for _, k := range shared {
 		if err := checkKeyShape(k, keys.Format); err != nil {
 			r.fail(-1, 0, ReasonBadKey, "%v", err)
 			continue
@@ -257,7 +266,7 @@ func (r *Report) pinKeys(keys Keys) map[string]PublicKey {
 		pinned[k.Kid] = k
 	}
 	endorsers := maps.Clone(pinned)
-	for _, k := range keys.Keys {
+	for _, k := range shared {
 		if p, ok := pinned[k.Kid]; !ok || p.Alg() != AlgHybrid {
 			continue
 		}

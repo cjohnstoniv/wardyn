@@ -452,6 +452,73 @@ func TestCheckpointLoop_RequireHybridSignsNoV2(t *testing.T) {
 	}
 }
 
+// TestCheckpointLoop_RequireHybridOldReplicaRestarts is the activation barrier: with WARDYN_AUDIT_REQUIRE_HYBRID
+// on every replica of this release, once a /3 is written no /2 follows it. A replica of an earlier release that
+// starts after the /3 (modelled by a signer holding the same Ed25519 key but not the pair, which cannot read the
+// /3 as its own, as rc12Parse cannot parse it) latches on it and writes nothing; while it is live the strict
+// replicas sign nothing either; when it is gone they chain /3 onto /3. A replica of this release with no
+// capability row also writes nothing under require. Without require it writes a /2 after the /3, and
+// --require-hybrid-from names that /2 a failure. A rollback to the earlier release is that latch: it stops
+// signing and writes no /2.
+func TestCheckpointLoop_RequireHybridOldReplicaRestarts(t *testing.T) {
+	ctx := context.Background()
+	st := &fakeStore{}
+	a, _ := newTestSigner(t, st)
+	k, edRaw, _ := mustHybridKey(t)
+	capab := &fakeCapability{all: true}
+	a.Key, a.Capability, a.RequireHybrid = k, capab, true
+	a.Tick(ctx)
+	st.appendRows(2)
+	a.Tick(ctx)
+	if len(st.cps) != 1 || formatOf(t, st.cps[0]) != auditreceipt.CheckpointFormatHybrid {
+		t.Fatalf("activation: %d checkpoints, want one /3", len(st.cps))
+	}
+	firstHybrid := st.cps[0].SeqLo
+	if rc12Parse(st.cps[0].Statement) == nil {
+		t.Fatal("an earlier release's decoder accepts the /3")
+	}
+
+	// The old replica restarts: it is live with no capability row.
+	capab.all = false
+	st.appendRows(2)
+	a.Tick(ctx)
+	old, _ := newTestSigner(t, st)
+	old.Key = mustLoad(t, edRaw)
+	old.Tick(ctx)
+	noRow, _ := newTestSigner(t, st)
+	noRow.Key, noRow.Capability, noRow.RequireHybrid = k, &fakeCapability{err: errors.New("no capability row")}, true
+	noRow.Tick(ctx)
+	if len(st.cps) != 1 || !old.latched || old.Status.Snapshot().Failures[ReasonForeignRow] != 1 ||
+		a.Status.Snapshot().Failures[ReasonHybridUnavailable] != 1 || noRow.Status.Snapshot().Failures[ReasonHybridUnavailable] != 1 {
+		t.Fatalf("while the old replica is live: %d checkpoints, old latched %v, strict %+v, no-row %+v; want nothing written",
+			len(st.cps), old.latched, a.Status.Snapshot(), noRow.Status.Snapshot())
+	}
+
+	// It is gone again: /3 chained onto /3, and the export passes --require-hybrid-from.
+	capab.all = true
+	a.Tick(ctx)
+	if len(st.cps) != 2 || formatOf(t, st.cps[1]) != auditreceipt.CheckpointFormatHybrid {
+		t.Fatalf("after the old replica left: %d checkpoints, want a second /3", len(st.cps))
+	}
+	keys := auditreceipt.KeysFile(k.PublicKeys())
+	if rep := auditreceipt.VerifyBundleWith(exportOf(st), keys, auditreceipt.VerifyOptions{RequireHybridFrom: firstHybrid}); !rep.OK() {
+		t.Fatalf("the strict chain under --require-hybrid-from: %+v", rep.Failures)
+	}
+
+	// Without require, a replica with no capability row writes a /2 after the /3; the floor names it.
+	loose, _ := newTestSigner(t, st)
+	loose.Key, loose.Capability = k, &fakeCapability{err: errors.New("no capability row")}
+	st.appendRows(2)
+	loose.Tick(ctx)
+	if len(st.cps) != 3 || formatOf(t, st.cps[2]) != auditreceipt.CheckpointFormat {
+		t.Fatalf("an opportunistic replica: %d checkpoints, want a /2 third", len(st.cps))
+	}
+	rep := auditreceipt.VerifyBundleWith(exportOf(st), keys, auditreceipt.VerifyOptions{RequireHybridFrom: firstHybrid})
+	if rep.OK() || rep.Failures[0].Reason != auditreceipt.ReasonHybridRequired || rep.Failures[0].Checkpoint != 2 {
+		t.Fatalf("the /2 after the /3 under --require-hybrid-from: %+v, want hybrid_required on checkpoint 2", rep.Failures)
+	}
+}
+
 // TestCheckpointLoop_TamperedHybridLatches: a newest /3 with either half altered, a /2 under the hybrid kid, or
 // columns that differ from the statement's algorithm set is not this install's: the signer latches.
 func TestCheckpointLoop_TamperedHybridLatches(t *testing.T) {
