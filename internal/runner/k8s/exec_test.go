@@ -302,13 +302,14 @@ func TestAgentStatus_ExecFailureReason(t *testing.T) {
 		term   corev1.ContainerStateTerminated
 		state  types.RunState
 		reason string
+		word   types.AgentExitReason
 	}{
-		{"oom killed", corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}, types.RunFailed, "OOM killed"},
-		{"oom killed, other code", corev1.ContainerStateTerminated{ExitCode: 1, Reason: "OOMKilled"}, types.RunFailed, "OOM killed"},
-		{"exit 3", corev1.ContainerStateTerminated{ExitCode: 3, Reason: "Error"}, types.RunFailed, "exit code 3"},
-		{"exit 137 without a memory reason", corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}, types.RunFailed, "exit code 137 (killed by signal 9)"},
-		{"exit 143 names no signal", corev1.ContainerStateTerminated{ExitCode: 143, Reason: "Error"}, types.RunFailed, "exit code 143"},
-		{"exit 0", corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}, types.RunStopped, ""},
+		{"oom killed", corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}, types.RunFailed, "OOM killed", types.ExitOOMKilled},
+		{"oom killed, other code", corev1.ContainerStateTerminated{ExitCode: 1, Reason: "OOMKilled"}, types.RunFailed, "OOM killed", types.ExitOOMKilled},
+		{"exit 3", corev1.ContainerStateTerminated{ExitCode: 3, Reason: "Error"}, types.RunFailed, "exit code 3", types.ExitNonZero},
+		{"exit 137 without a memory reason", corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}, types.RunFailed, "exit code 137 (killed by signal 9)", types.ExitNonZero},
+		{"exit 143 names no signal", corev1.ContainerStateTerminated{ExitCode: 143, Reason: "Error"}, types.RunFailed, "exit code 143", types.ExitNonZero},
+		{"exit 0", corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}, types.RunStopped, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs := newTestDriver(t, Config{})
@@ -327,6 +328,9 @@ func TestAgentStatus_ExecFailureReason(t *testing.T) {
 			if st.State != tc.state || st.Message != tc.reason || st.FailureHint != tc.reason ||
 				st.ExitCode == nil || *st.ExitCode != int(tc.term.ExitCode) {
 				t.Errorf("AgentStatus = %+v, want %s %q with exit code %d", st, tc.state, tc.reason, tc.term.ExitCode)
+			}
+			if st.ExitReason != tc.word || st.ExitReason.Hint(int(tc.term.ExitCode)) != tc.reason {
+				t.Errorf("ExitReason = %q, want %q, worded %q", st.ExitReason, tc.word, tc.reason)
 			}
 			code, err := d.Wait(context.Background(), ref)
 			if err != nil || code != int(tc.term.ExitCode) {

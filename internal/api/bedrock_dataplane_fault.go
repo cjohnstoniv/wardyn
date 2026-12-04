@@ -105,10 +105,11 @@ func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID,
 	case !known:
 		return
 	case isTerminalRunState(run.State) &&
-		!(run.State == types.RunFailed && (run.FailureHint == "" || ours)):
+		!(run.State == types.RunFailed && (run.FailureHint == "" || ours || types.IsDriverExitHint(run.FailureHint))):
 		// A late row for a run that already ended some other way, or whose
 		// failure already has its own reason: leave it. A FAILED run with no
-		// hint is the watcher having won the race with this row's post.
+		// hint, or only the driver's bare exit code, is the watcher having won
+		// the race with this row's post.
 		return
 	}
 	set := setter.SetRunFailureHint
@@ -202,7 +203,7 @@ func (s *Server) noteModelAccessFromRecording(ctx context.Context, runID uuid.UU
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
-	if err != nil || run.State != types.RunFailed || run.FailureHint != "" {
+	if err != nil || run.State != types.RunFailed || (run.FailureHint != "" && !types.IsDriverExitHint(run.FailureHint)) {
 		return
 	}
 	_, tail, err := recording.StatJoined(ctx, s.cfg.RecordingStore, runID.String(), modelAccessTailBytes)

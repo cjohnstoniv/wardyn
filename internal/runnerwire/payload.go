@@ -685,6 +685,9 @@ type AgentExit struct {
 	Ref        string    `json:"ref"`
 	Code       int       `json:"code"`
 	ObservedAt time.Time `json:"observed_at"`
+	// Reason is how the runner's driver read a failed exit, as a closed word the server words itself
+	// (types.AgentExitReason.Hint); absent from a runner that does not send one, and for an exit 0.
+	Reason types.AgentExitReason `json:"reason,omitempty"`
 }
 
 // Lease is the LEASE payload, sent after each renew or extend.

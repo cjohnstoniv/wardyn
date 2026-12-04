@@ -302,7 +302,11 @@ type AgentRun struct {
 	// AutoStopAfterSec is the run's idle auto-stop cap, frozen at create so the reaper works with no policy_id to JOIN. 0 = never; <0 = explicit never.
 	AutoStopAfterSec int    `json:"auto_stop_after_sec,omitempty"`
 	AgentExecID      string `json:"agent_exec_id,omitempty"` // docker exec id, so the crash reconciler can check agent liveness across a wardynd restart
-	FailureHint      string `json:"failure_hint,omitempty"`  // operator-facing reason a run FAILED before the agent started; display-only
+	FailureHint      string `json:"failure_hint,omitempty"`  // operator-facing reason a run FAILED (a start failure, or why its agent ended); display-only
+	// ExitCode is the code the agent process was seen to exit with, stored by the end that won the run's terminal
+	// transition; nil for a run still going and for one that ended with no exit of the agent's own seen (a kill, a
+	// vanished sandbox, a driver's stand-in code, a lost kernel policy). 0 is a clean exit, not absent.
+	ExitCode *int `json:"exit_code,omitempty"`
 	// StatusDetail is what the substrate says this run awaits while STARTING, and a lifetime end reason ("lifetime: end_reached", "lifetime: max_lifetime_reached") on a run KILLED at its end or its maximum; blanked on leaving STARTING except a TERMINAL failure reason or a lifetime end reason (kept for postmortem).
 	StatusDetail string `json:"status_detail,omitempty"`
 	StatusReason string `json:"status_reason,omitempty"` // reason token parsed out of StatusDetail, derived at read, never stored

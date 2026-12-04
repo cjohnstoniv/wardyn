@@ -277,9 +277,6 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		ModelProviderName    string        `json:"model_provider_name,omitempty"`
 		ModelProviderDeleted bool          `json:"model_provider_deleted,omitempty"`
 		CreatedViaName       string        `json:"created_via_name,omitempty"`
-		// ExitCode is the agent's exit code, from the run's run.complete row; absent until the run ends, and when
-		// the end carried no code of the agent's own.
-		ExitCode *int `json:"exit_code,omitempty"`
 		// RunnerPoolName is the name of the pool the run was admitted into, read at request time: a pool is
 		// renamed, and a deleted one keeps its row.
 		RunnerPoolName string `json:"runner_pool_name,omitempty"`
@@ -336,7 +333,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		// AgentConfigLoad is each drive the run asked agent config of and what the sandbox reported (run_agent_config_status.go).
 		AgentConfigLoad []client.RunAgentConfigLoad `json:"agent_config_load,omitempty"`
 	}{
-		AgentRun: run, UIApps: apps, ExitCode: s.runExitCode(r.Context(), run), UserTypeName: s.runUserTypeName(r, run.UserType),
+		AgentRun: run, UIApps: apps, UserTypeName: s.runUserTypeName(r, run.UserType),
 		ModelProviderName: providerName, ModelProviderDeleted: providerDeleted,
 		CreatedViaName:   s.runCreatedViaName(r.Context(), run),
 		RunnerPoolName:   s.runPoolName(r.Context(), run),

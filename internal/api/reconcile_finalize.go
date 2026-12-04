@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -33,7 +34,13 @@ func (s *Server) reconcileFinalize(ctx context.Context, runID uuid.UUID, to type
 // records hint, the status's FailureHint, as its failure hint in place of reason, which the audit keeps.
 // An empty hint is reconcileFinalize exactly.
 func (s *Server) reconcileFinalizeHint(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason, hint string) {
-	s.reconcileFinalizeWith(ctx, runID, to, ref, reason, hint, nil)
+	s.reconcileFinalizeWith(ctx, runID, to, ref, reason, hint, nil, nil)
+}
+
+// reconcileFinalizeExit is reconcileFinalizeHint for a run finalized from the agent's own status st, which may
+// know the exit the agent made: the run stores it, as the completion watcher stores what it saw.
+func (s *Server) reconcileFinalizeExit(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason string, st runner.Status) {
+	s.reconcileFinalizeWith(ctx, runID, to, ref, reason, st.FailureHint, nil, st.ExitCode)
 }
 
 // strandedSnapshot is what a sweep read when it judged a run stranded. The end lands only while the run still
@@ -51,7 +58,7 @@ type runStrandedEnder interface {
 // reconcileFinalizeStranded is reconcileFinalize for a run a sweep judged stranded from snap: the end is
 // dropped when the run has moved on since the sweep read it.
 func (s *Server) reconcileFinalizeStranded(ctx context.Context, runID uuid.UUID, to types.RunState, reason string, snap strandedSnapshot) {
-	s.reconcileFinalizeWith(ctx, runID, to, snap.ref, reason, "", &snap)
+	s.reconcileFinalizeWith(ctx, runID, to, snap.ref, reason, "", &snap, nil)
 }
 
 // casRunStateStranded is casRunState for a stranded end: with a snapshot, and a store that can hold the write
@@ -71,8 +78,9 @@ func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from,
 	return applied, err
 }
 
-// reconcileFinalizeWith is reconcileFinalizeHint that also holds the end to snap, when it is not nil.
-func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason, hint string, snap *strandedSnapshot) {
+// reconcileFinalizeWith is reconcileFinalizeHint that also holds the end to snap, when it is not nil, and stores
+// exit, the agent's exit when this end knows it, on the run it ends.
+func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason, hint string, snap *strandedSnapshot, exit *int) {
 	// The run's lock is held from the read below through the tail's computer folder pass (lockRunEnd).
 	ctx, unlock, locked := s.lockRunEnd(ctx, runID, endHoldSweep)
 	if !locked {
@@ -116,6 +124,9 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 		return // someone else won the transition
 	}
 	s.runTraceRootStranded(ctx, cur)
+	if exit != nil && s.withKernelEnforceLost(ctx, runID, map[string]any{"exit_code": *exit})["reason"] != reasonKernelEnforceLost {
+		s.noteAgentExitCode(ctx, runID, *exit)
+	}
 	if hint == "" {
 		hint = reason
 	}

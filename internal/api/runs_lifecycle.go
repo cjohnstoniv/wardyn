@@ -222,13 +222,20 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		// a failed teardown), and settle the workspace/record run. The boot
 		// reconciler runs the IDENTICAL sequence via finalizeRunTail. A non-zero exit
 		// carries no reason of its own; the agent's recording may (noteModelAccessFromRecording), else the driver's (stampAgentExitHint).
+		// The exit the run stores is the one this end saw, never the code Wardyn gives an agent whose kernel
+		// policy was lost (kernelEnforceLostExit), which is its own and has its own reason.
+		data := s.withKernelEnforceLost(ctx, runID, map[string]any{"exit_code": exitCode, "state": terminal})
+		lost := data["reason"] == reasonKernelEnforceLost
+		if !lost {
+			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteAgentExitCode(ctx, runID, exitCode) })
+		}
 		if terminal == types.RunFailed {
 			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteModelAccessFromRecording(ctx, runID) })
-			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.stampAgentExitHint(ctx, runID, ref, agentExecID, exitCode) })
+			if !lost {
+				heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.stampAgentExitHint(ctx, runID, ref, agentExecID, exitCode) })
+			}
 		}
-		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, s.withKernelEnforceLost(ctx, runID, map[string]any{
-			"exit_code": exitCode, "state": terminal,
-		}))
+		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, data)
 	}()
 }
 

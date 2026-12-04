@@ -79,7 +79,20 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 	if err := InsertAuditEventTx(ctx, tx, &ev); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET state=$2,updated_at=clock_timestamp(),ended_at=$3 WHERE id=$1`, runID, terminal, arrival); err != nil {
+	// The exit lands with the terminal write, so the run never reads ended without it. A negative code is a stand-in
+	// for an exit never seen, not the agent's, and stays unknown. The hint is the server's own wording of the
+	// runner's closed reason, and only fills an empty one.
+	var code *int
+	if exit.Code >= 0 {
+		code = &exit.Code
+	}
+	hint := ""
+	if terminal == types.RunFailed {
+		hint = exit.Reason.Hint(exit.Code)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET state=$2,updated_at=clock_timestamp(),ended_at=$3,exit_code=$4,
+		failure_hint=CASE WHEN $5 <> '' AND failure_hint = '' THEN $5 ELSE failure_hint END WHERE id=$1`,
+		runID, terminal, arrival, code, hint); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO runner_execution_exits(run_id,generation,runner_id,payload,payload_hash,accepted_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT(run_id,generation) DO UPDATE SET accepted_at=EXCLUDED.accepted_at`, runID, exit.Generation, runnerID, payload, hash); err != nil {
