@@ -32,6 +32,9 @@ A replayed spool record or overflow summary the organisation refuses for good is
 - Spool records have a version. A runner sends a record only to an organisation that stores its version. It holds a
   run whose backlog has a newer record, and that run's exit, until the organisation is upgraded, and stays ready
   meanwhile. Nothing is dropped.
+- Before rolling the organisation back below 0.11.0-rc.13, stop new runner-hosted runs and let every runner's backlog
+  drain to 0 (`spool_depth` in each run's state report). A runner keeps the version of its last connect while the
+  organisation is down, so it keeps writing version-3 rows, which an older organisation holds until it is upgraded.
 - A runner from a release before this one cannot read the newer records. Downgraded with any still on its disk, it
   does not come ready until it is upgraded again. Nothing is deleted. Drain a runner before you downgrade it (see
   the upgrade notes).

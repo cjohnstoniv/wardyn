@@ -319,13 +319,23 @@ func TestPQEvidence_SpoolRecordsCarryNoGroups(t *testing.T) {
 func TestPQEvidence_SpoolRecordsCarryGroupsFromV3(t *testing.T) {
 	ev := &egress.TLSEvidence{Agent: "X25519MLKEM768"}
 	ev.SetOrigin("SecP256r1MLKEM768")
+	remoteAt := func(reader, org int32) func() *decisionSink {
+		return func() *decisionSink {
+			s := &decisionSink{remote: &remoteSink{}}
+			s.remote.readerV.Store(reader)
+			s.remote.orgV.Store(org)
+			return s
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		s    func() *decisionSink
 		want bool
 	}{
-		{"remote v2", func() *decisionSink { s := &decisionSink{remote: &remoteSink{}}; s.remote.readerV.Store(2); return s }, false},
-		{"remote v3", func() *decisionSink { s := &decisionSink{remote: &remoteSink{}}; s.remote.readerV.Store(3); return s }, true},
+		{"remote v2", remoteAt(2, 3), false},
+		{"remote v3, organisation unknown", remoteAt(3, 0), false},
+		{"remote v3, organisation v2", remoteAt(3, 2), false},
+		{"remote v3, organisation v3", remoteAt(3, 3), true},
 		{"local", func() *decisionSink { return &decisionSink{local: &runnerspool.Spool{}} }, false},
 	} {
 		d := egress.DecisionLog{Request: egress.Request{TLS: ev}}
