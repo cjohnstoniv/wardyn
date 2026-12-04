@@ -450,7 +450,7 @@ func TestGvisorReceiver_StartupSweep(t *testing.T) {
 				{ID: id('h'), Runtime: "runsc-trace", Running: true, StartedAt: before}, // no run
 			}, nil
 		}}
-	if !r.register(&gvisorLive{run: runs[id('f')], container: id('f')}) {
+	if ok, _, _ := r.register(&gvisorLive{run: runs[id('f')], container: id('f')}); !ok {
 		t.Fatal("register refused")
 	}
 	r.sweep(context.Background(), listened)
@@ -504,16 +504,216 @@ func TestGvisorReceiver_StartupSweepRetriesList(t *testing.T) {
 	}
 }
 
-// An inspect that exits non-zero (a container gone between list and inspect) keeps the lines it printed; an error
-// that is not an exit is the list's failure.
-func TestInspectedTraced_KeepsLinesOnExitError(t *testing.T) {
-	exitErr := exec.Command("sh", "-c", "exit 1").Run()
-	out := []byte(gvContainer + " runsc-trace true 2026-12-03T10:00:00Z\n")
-	cs, err := inspectedTraced(context.Background(), out, exitErr)
-	if err != nil || len(cs) != 1 || cs[0].ID != gvContainer {
-		t.Fatalf("exit error: %+v, %v", cs, err)
+// An inspect that exits non-zero because a container is gone ("No such object") keeps the lines it printed and
+// succeeds. A failure that is not that (a daemon that cannot be reached, an empty stderr, a failure to start docker)
+// is an error, returned with the lines that were printed.
+func TestInspectedTraced_GoneVersusFailed(t *testing.T) {
+	exit := func(stderr string) error {
+		_, err := exec.Command("sh", "-c", "echo '"+stderr+"' >&2; exit 1").Output()
+		return err
 	}
-	if _, err := inspectedTraced(context.Background(), out, os.ErrNotExist); err == nil {
-		t.Fatal("a non-exit error was ignored")
+	out := []byte(gvContainer + " runsc-trace true 2026-12-03T10:00:00Z\n")
+	cs, err := inspectedTraced(context.Background(), out, exit("Error: No such object: "+gvOther))
+	if err != nil || len(cs) != 1 || cs[0].ID != gvContainer {
+		t.Fatalf("gone: %+v, %v", cs, err)
+	}
+	for name, e := range map[string]error{
+		"service failure": exit("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"),
+		"mixed":           exit("Error: No such object: x\nCannot connect to the Docker daemon"),
+		"no message":      exit(""),
+		"not an exit":     os.ErrNotExist,
+	} {
+		cs, err := inspectedTraced(context.Background(), out, e)
+		if err == nil || len(cs) != 1 {
+			t.Errorf("%s: %+v, %v; want the printed line kept and an error", name, cs, err)
+		}
+	}
+	// Nothing printed and every container gone is an empty answer, not a failure.
+	if cs, err := inspectedTraced(context.Background(), nil, exit("Error: No such object: x")); err != nil || len(cs) != 0 {
+		t.Errorf("all gone: %+v, %v", cs, err)
+	}
+	// The state lookup after a close tells the same two apart.
+	if running, failed := inspectedRunning(nil, exit("Error: No such object: x")); running || failed != nil {
+		t.Errorf("gone: running %v, failed %v", running, failed)
+	}
+	if _, failed := inspectedRunning(nil, exit("Cannot connect to the Docker daemon")); failed == nil {
+		t.Error("a service failure read as an answer")
+	}
+	if running, failed := inspectedRunning([]byte("true\n"), nil); !running || failed != nil {
+		t.Errorf("running: %v, %v", running, failed)
+	}
+}
+
+// A failed list that still returned containers keeps them (lost is written for the mapped one at once), and a
+// container Docker has not yet mapped to a run is looked at again until it is; each is written once.
+func TestGvisorReceiver_SweepKeepsPartialAndRetriesUnmapped(t *testing.T) {
+	listened := time.Now()
+	runA, runB := uuid.New(), uuid.New()
+	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: runA}}
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var got []types.AuditEvent
+	list := []tracedContainer{
+		{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: listened.Add(-time.Minute)},
+		{ID: gvOther, Runtime: "runsc-trace", Running: true, StartedAt: listened.Add(-time.Minute)},
+	}
+	r := &gvisorReceiver{corr: corr, tick: time.Millisecond,
+		emit: func(ev types.AuditEvent) { mu.Lock(); got = append(got, ev); mu.Unlock() },
+		traced: func(context.Context) ([]tracedContainer, error) {
+			switch calls.Add(1) {
+			case 1:
+				return list, os.ErrDeadlineExceeded // a partial list
+			case 2:
+				return list, nil // complete, but gvOther still maps to no run
+			}
+			corr.set(gvOther, runB)
+			return list, nil
+		}}
+	r.sweep(context.Background(), listened)
+	if calls.Load() != 3 {
+		t.Errorf("list calls %d, want 3 (partial, unmapped, mapping appears)", calls.Load())
+	}
+	runs := map[uuid.UUID]int{}
+	for _, ev := range got {
+		if ev.Action == groundtruth.ActionGvisorMonitorDisconnect {
+			runs[*ev.RunID]++
+		}
+	}
+	if len(got) != 2 || runs[runA] != 1 || runs[runB] != 1 {
+		t.Fatalf("rows %s, per run %v; want one lost on each run", actionsOf(got), runs)
+	}
+}
+
+// A container that never maps does not hold the sweep forever: it gives up after its bound and writes nothing for it.
+func TestGvisorReceiver_SweepGivesUpOnUnmapped(t *testing.T) {
+	listened := time.Now()
+	var calls atomic.Int32
+	r := &gvisorReceiver{corr: &gvCorr{known: map[string]uuid.UUID{}}, tick: time.Millisecond, sweepMax: 4,
+		emit: func(types.AuditEvent) { t.Error("a row for a container with no run") },
+		traced: func(context.Context) ([]tracedContainer, error) {
+			calls.Add(1)
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: listened.Add(-time.Minute)}}, nil
+		}}
+	r.sweep(context.Background(), listened)
+	if calls.Load() != 4 {
+		t.Errorf("list calls %d, want 4", calls.Load())
+	}
+}
+
+// partialOf finds the last partial row and its dropped and unattributed counts.
+func partialOf(t *testing.T, evs []types.AuditEvent) (found bool, dropped, unattributed uint64) {
+	t.Helper()
+	for _, ev := range evs {
+		if ev.Action != groundtruth.ActionGvisorMonitorDrop {
+			continue
+		}
+		var d struct {
+			Dropped      uint64 `json:"dropped_total"`
+			Unattributed uint64 `json:"unattributed_total"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		found, dropped, unattributed = true, d.Dropped, d.Unattributed
+	}
+	return
+}
+
+// Points the receiver cannot write on the run (another container's id, none, an undecodable message) make the run's
+// coverage partial with their count: a bound connection that lost points never reads as fully covered.
+func TestGvisorReceiver_UnattributedPointsMakeCoveragePartial(t *testing.T) {
+	h := newGvHarness(t)
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/forged"))
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf("", "/bin/anonymous"))
+	if _, err := conn.Write([]byte{1, 2, 3}); err != nil { // shorter than a header
+		t.Fatal(err)
+	}
+	h.waitFor(t, "the connection took the points", func([]types.AuditEvent) bool { return h.unmapped.Load() == 3 })
+	_ = conn.Close()
+	h.running.Store(true)
+	evs := h.waitFor(t, "partial counting all three", func(evs []types.AuditEvent) bool {
+		ok, _, n := partialOf(t, evs)
+		return ok && n == 3
+	})
+	if count(evs, groundtruth.ActionProcessExec) != 0 {
+		t.Errorf("a forged point was written: %s", actionsOf(evs))
+	}
+}
+
+// A point lost before the run is mapped (first event before the map) is carried onto the run's partial row once it
+// binds, and the points held until then are written after live.
+func TestGvisorReceiver_EarlyLossReachesTheRun(t *testing.T) {
+	h := newGvHarness(t)
+	run := uuid.New()
+	conn := h.dial(t)
+	if _, err := conn.Write([]byte{9}); err != nil {
+		t.Fatal(err)
+	}
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/early"))
+	h.waitFor(t, "the loss counted", func([]types.AuditEvent) bool { return h.unmapped.Load() == 1 })
+	h.mu.Lock()
+	if len(h.events) != 0 {
+		t.Errorf("rows before the map: %s", actionsOf(h.events))
+	}
+	h.mu.Unlock()
+	h.corr.set(gvContainer, run)
+	evs := h.waitFor(t, "live, the early exec and the partial", func(evs []types.AuditEvent) bool {
+		ok, _, n := partialOf(t, evs)
+		return ok && n == 1 && count(evs, groundtruth.ActionProcessExec) == 1
+	})
+	if evs[0].Action != groundtruth.ActionGvisorMonitorConnect {
+		t.Errorf("first row %s, want live", evs[0].Action)
+	}
+}
+
+// Two sandboxes' streams stay apart: each binds to its own container, an event goes only on its own run, and a
+// second stream that names a container the first holds is refused for good, never written, and marks the held run
+// partial. It stays refused after the first closes.
+func TestGvisorReceiver_TwoSandboxesAndAClaimedContainer(t *testing.T) {
+	h := newGvHarness(t)
+	runA, runB := uuid.New(), uuid.New()
+	h.corr.set(gvContainer, runA)
+	h.corr.set(gvOther, runB)
+	a, b := h.dial(t), h.dial(t)
+	send(t, a, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, b, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvOther))
+	h.waitFor(t, "two lives", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 2 })
+	send(t, a, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/a"))
+	send(t, b, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/b"))
+	evs := h.waitFor(t, "both execs", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionProcessExec) == 2 })
+	for _, ev := range evs {
+		if ev.Action == groundtruth.ActionProcessExec && (ev.Target == "/bin/a") != (*ev.RunID == runA) {
+			t.Errorf("exec %s on run %v", ev.Target, ev.RunID)
+		}
+	}
+
+	liar := h.dial(t) // claims container A, which a holds
+	send(t, liar, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, liar, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/liar"))
+	evs = h.waitFor(t, "the held run marked partial", func(evs []types.AuditEvent) bool {
+		ok, _, n := partialOf(t, evs)
+		return ok && n >= 1
+	})
+	_ = a.Close()
+	h.running.Store(false) // a's container exited with its sink: it is let go
+	h.waitFor(t, "a let go", func([]types.AuditEvent) bool {
+		h.r.mu.Lock()
+		defer h.r.mu.Unlock()
+		return h.r.live[gvContainer] == nil
+	})
+	send(t, liar, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/liar2"))
+	time.Sleep(100 * time.Millisecond)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := count(h.events, groundtruth.ActionGvisorMonitorConnect); n != 2 {
+		t.Errorf("live rows %d, want 2: the refused stream became live", n)
+	}
+	for _, ev := range h.events {
+		if strings.HasPrefix(ev.Target, "/bin/liar") {
+			t.Errorf("a refused stream's point was written: %s", ev.Target)
+		}
 	}
 }

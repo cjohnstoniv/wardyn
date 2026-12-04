@@ -67,19 +67,23 @@ On Kubernetes the agent is an ephemeral container in the run's pod, so the `cont
 |---|---|
 | `kernel.sensor.bypass` | At dispatch, as before: the host stays blind. `data.gvisor_monitor` is `requested` |
 | `kernel.gvisor_monitor.connect` (`coverage` `live`) | The sandbox's sink connection is open, and its container is mapped to the run |
-| `kernel.gvisor_monitor.drop` (`coverage` `partial`) | runsc's dropped count for the sink rose. `data.dropped_total` is the count |
+| `kernel.gvisor_monitor.drop` (`coverage` `partial`) | runsc's dropped count for the sink rose (`data.dropped_total`), or the receiver counted points it could not write on the run (`data.unattributed_total`) |
 | `kernel.gvisor_monitor.disconnect` (`coverage` `lost`) | The connection closed while Docker still reports the container running, or the receiver stopped or started (below) |
 | `kernel.process.exec`, `kernel.network.connect`, `kernel.file.write` | A point of the run's container, with `data.stream` `gvisor` |
 
 - The dropped count is runsc's own. It rides on every message, and `runsc trace list` prints the same counter. Set `WARDYN_GVISOR_RUNSC_ROOT` to the runtime's state root, with `runsc` on the receiver's `PATH`, to poll it every `30 s` as well.
-- A connection belongs to the first container it names. A point naming another container, or none, is dropped and counted in the heartbeat's `dropped_unmapped`.
+- A connection belongs to the first container it names, once Docker maps that container to a run. Until then its points are held, and none is a row. A point naming another container or none, a message too long or not decodable, and a point held past the bound are dropped. Each is counted in the heartbeat's `dropped_unmapped` and in the connection's `unattributed_total`, which a `partial` row carries onto the run, so a run that lost points never reads as fully covered.
+- A second connection that names a container another open connection holds is refused for good: none of its points is written, and the held run gets a `partial` row. A restart of the container, after its first connection closed, binds normally.
+- A container's id comes from the sink's own message. Docker confirms that the container exists and maps to a run, and nothing independent binds the stream to that container. A compromised Sentry can name a sibling's container before the sibling connects, and its points then land on the sibling's run. Treat `live` as "a stream that named this run's container is open", not as proof of which sandbox it is.
+- A connection or receiver that ends before it binds writes no row: no run is known for it. The absence of a `live` row is the signal, and the log names the container.
 - A file write is a successful `open` for writing of a sensitive path, the host sensor's list.
-- runsc's sink never reconnects. A receiver that stops writes `lost` for each connection it holds. One that starts writes `lost` for each running `runsc-trace` container of a run that started before it listened: that run stays unmonitored until it ends. A graceful restart can write `lost` twice for one container, once at the stop and once at the next start: treat repeats as one.
+- runsc's sink never reconnects. A receiver that stops writes `lost` for each connection it holds. One that starts writes `lost` for each running `runsc-trace` container of a run that started before it listened: that run stays unmonitored until it ends. The start sweep keeps what a failed Docker listing returned and looks again, with backoff, at a container Docker has not yet mapped to a run, up to 20 times (about eight minutes); one still unmapped is named in the log and gets no row.
+- When a sink closes and Docker cannot say whether the container is still up (the daemon is down or times out), the receiver retries three times and then writes `lost`: coverage that cannot be asserted is reported as lost. A container Docker reports as gone writes none. A graceful restart can write `lost` twice for one container, once at the stop and once at the next start: treat repeats as one.
 
 | A row | Proves | Does not prove |
 |---|---|---|
-| `live` | runsc connected the sandbox's sink before the container's first process, and its first point named the run's container | Anything after the agent escapes into the Sentry |
-| An event row | The run's sandbox sent it | That a compromised Sentry did not forge or withhold it |
+| `live` | A sink connection is open, its first point named a container Docker maps to the run, and no other open connection claims it | Which sandbox the stream is, or anything after the agent escapes into the Sentry |
+| An event row | A stream bound to the run's container sent it | That a compromised Sentry did not forge, misattribute or withhold it |
 | No `live` row | The run did not reach the receiver | Why |
 
 ## Licences

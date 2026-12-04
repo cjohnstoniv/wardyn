@@ -242,3 +242,22 @@ func TestGvisorCoverageEvent(t *testing.T) {
 		}
 	}
 }
+
+// A partial row carries the unattributed count beside runsc's dropped count; a zero count is left out.
+func TestGvisorCoverageEventUnattributed(t *testing.T) {
+	run := uuid.New()
+	var d map[string]any
+	if err := json.Unmarshal(GvisorCoverageEventUnattributed(run, testContainer, GvisorCoveragePartial, 0, 4).Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d["unattributed_total"] != float64(4) || d["coverage"] != GvisorCoveragePartial {
+		t.Errorf("data %v", d)
+	}
+	d = nil
+	if err := json.Unmarshal(GvisorCoverageEvent(run, testContainer, GvisorCoveragePartial, 5).Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d["unattributed_total"]; ok {
+		t.Errorf("a zero unattributed count was written: %v", d)
+	}
+}

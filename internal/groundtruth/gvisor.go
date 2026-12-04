@@ -262,6 +262,13 @@ func sockaddrInet(sa []byte) (netip.Addr, uint16, bool) {
 // GvisorCoverageEvent is a coverage row for the run whose container the connection is bound to. dropped is runsc's
 // dropped count, carried on the partial row.
 func GvisorCoverageEvent(runID uuid.UUID, containerID, coverage string, dropped uint64) types.AuditEvent {
+	return GvisorCoverageEventUnattributed(runID, containerID, coverage, dropped, 0)
+}
+
+// GvisorCoverageEventUnattributed is GvisorCoverageEvent plus the count of points the receiver could not attribute
+// to the run's container (oversize, undecodable, naming another container, refused, or held past the bound): events
+// that were sent and are not in the log, so coverage is incomplete by at least that many.
+func GvisorCoverageEventUnattributed(runID uuid.UUID, containerID, coverage string, dropped, unattributed uint64) types.AuditEvent {
 	action, outcome := ActionGvisorMonitorConnect, "success"
 	switch coverage {
 	case GvisorCoveragePartial:
@@ -273,7 +280,7 @@ func GvisorCoverageEvent(runID uuid.UUID, containerID, coverage string, dropped 
 	data := gvisorCoverageData{
 		EventData: EventData{Stream: StreamGvisor, Subtype: "coverage", ContainerID: capString(containerID), Correlation: CorrelationMapped},
 		Coverage:  coverage,
-		Dropped:   dropped,
+		Dropped:   dropped, Unattributed: unattributed,
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -288,6 +295,8 @@ type gvisorCoverageData struct {
 	EventData
 	Coverage string `json:"coverage"`
 	Dropped  uint64 `json:"dropped_total,omitempty"`
+	// Unattributed is the receiver's count of points it could not write on the run; see GvisorCoverageEventUnattributed.
+	Unattributed uint64 `json:"unattributed_total,omitempty"`
 }
 
 func capString(s string) string {
