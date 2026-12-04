@@ -44,6 +44,9 @@ const (
 	componentUserNSProbe = "userns-probe"
 	userNSProbeTimeout   = 2 * time.Minute
 	userNSProbeClaimSize = "64Mi"
+	// userNSRetryAfter is how long a failed storage-class verdict stands: after it the next run probes the class again,
+	// so a class fixed on the cluster is not refused until wardynd restarts.
+	userNSRetryAfter = 10 * time.Minute
 )
 
 // ErrUserNamespacesUnqualified wraps every refusal that comes from the probe: boot, or a run's storage class.
@@ -57,13 +60,18 @@ var errUserNSSPIFFE = fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_USER_NAMESPA
 type userNSVerdict struct {
 	ok  bool
 	why string
+	at  time.Time // when it was recorded; a failed verdict past userNSRetryAfter reads as absent
 }
 
-// userNSKey names what a probe qualified: a namespace with no claim (class nil) or with a claim of one storage
-// class ("" is the cluster default).
+// userNSKey names what a probe qualified: a namespace with no claim, or a claim of one storage class ("" is the
+// cluster default), managed (a fresh claim the pod gets fsGroup on) or not (a pre-provisioned share, which never does).
+//
+// The probe runs per runs namespace, with the deployment's placement, on whichever node the scheduler picks. It does
+// not visit every node pool a placement spans: the kubelet's own refusal of a pod it cannot start in a user namespace
+// is the backstop for another pool.
 type userNSKey struct {
-	ns, class string
-	claim     bool
+	ns, class      string
+	claim, managed bool
 }
 
 // userNSVerdicts is the driver's record of its probes. Boot writes the namespaces' own; a run's drive adds its
@@ -77,6 +85,9 @@ func (u *userNSVerdicts) get(k userNSKey) (userNSVerdict, bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	v, ok := u.v[k]
+	if ok && !v.ok && k.claim && time.Since(v.at) > userNSRetryAfter {
+		return userNSVerdict{}, false
+	}
 	return v, ok
 }
 
@@ -86,13 +97,14 @@ func (u *userNSVerdicts) set(k userNSKey, v userNSVerdict) {
 	if u.v == nil {
 		u.v = map[userNSKey]userNSVerdict{}
 	}
+	v.at = time.Now()
 	u.v[k] = v
 }
 
 // userNSProbePod is the probe pod for one run of the probe, not yet placed. claim is nil for the base probe and the
 // storage class of a generic ephemeral volume otherwise ("" asks for the cluster default), which the control plane
 // of the cluster creates and deletes with the pod, so Wardyn needs no claim verbs for it.
-func userNSProbePod(name, ns, image string, claim *string) *corev1.Pod {
+func userNSProbePod(name, ns, image string, claim *string, managed bool) *corev1.Pod {
 	dirs := []string{"/probe/disk", "/probe/mem", "ro:/probe/info"}
 	vols := []corev1.Volume{
 		{Name: "disk", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
@@ -110,7 +122,14 @@ func userNSProbePod(name, ns, image string, claim *string) *corev1.Pod {
 		if *claim != "" {
 			class = claim
 		}
-		dirs = append(dirs, "/probe/claim")
+		// A managed claim is written, under the fsGroup the run's pod carries (a fresh volume's root is not the agent's);
+		// a pre-provisioned share is only listed, since a run never gets an fsGroup on it and a write is not this probe's
+		// question.
+		if managed {
+			dirs = append(dirs, "/probe/claim")
+		} else {
+			dirs = append(dirs, "ro:/probe/claim")
+		}
 		vols = append(vols, corev1.Volume{Name: "claim", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{
 			VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -120,9 +139,14 @@ func userNSProbePod(name, ns, image string, claim *string) *corev1.Pod {
 		}}})
 		mounts = append(mounts, corev1.VolumeMount{Name: "claim", MountPath: "/probe/claim"})
 	}
+	var podSC *corev1.PodSecurityContext
+	if claim != nil && managed {
+		podSC = managedDrivePodContext()
+	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: corev1.PodSpec{
+			SecurityContext:              podSC,
 			RestartPolicy:                corev1.RestartPolicyNever,
 			AutomountServiceAccountToken: boolPtr(false),
 			EnableServiceLinks:           boolPtr(false),
@@ -133,7 +157,7 @@ func userNSProbePod(name, ns, image string, claim *string) *corev1.Pod {
 				Image:                    image,
 				Args:                     []string{"-userns-probe", strings.Join(dirs, ",")},
 				VolumeMounts:             mounts,
-				SecurityContext:          restrictedSecurityContext(),
+				SecurityContext:          agentSecurityContext(), // the agent container's own, uid 1000 included
 				Resources:                canaryResources(),
 				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 			}},
@@ -170,10 +194,10 @@ func userNSRead(pod *corev1.Pod) (v userNSVerdict, done bool) {
 
 // probeUserNS runs one probe pod in ns, with the deployment's own placement, and returns its verdict. Every way
 // it can fail to get a verdict is a failed verdict: an unqualified cluster never reads as qualified.
-func (d *Driver) probeUserNS(ctx context.Context, ns string, claim *string) userNSVerdict {
+func (d *Driver) probeUserNS(ctx context.Context, ns string, claim *string, managed bool) userNSVerdict {
 	id := uuid.New()
 	name := "wardyn-userns-probe-" + id.String()
-	pod := userNSProbePod(name, ns, d.cfg.ProxyImage, claim)
+	pod := userNSProbePod(name, ns, d.cfg.ProxyImage, claim, managed)
 	if d.cfg.ImagePullSecret != "" {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
@@ -213,7 +237,7 @@ func (d *Driver) bootUserNS(ctx context.Context) error {
 		return nil
 	}
 	for _, ns := range d.cfg.Namespaces {
-		v := d.probeUserNS(ctx, ns, nil)
+		v := d.probeUserNS(ctx, ns, nil, false)
 		d.userNS.set(userNSKey{ns: ns}, v)
 		if !v.ok {
 			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_USER_NAMESPACES is on and %w: %w", ErrUserNamespacesUnqualified, d.inNamespace(ns, errors.New(v.why)))
@@ -238,10 +262,11 @@ func (d *Driver) userNSFor(ctx context.Context, ns string, enforced types.Confin
 		if err != nil {
 			return false, err
 		}
-		key := userNSKey{ns: ns, class: class, claim: true}
+		managed := spec.Drives[i].Backend.Kind() == types.DriveKindManaged
+		key := userNSKey{ns: ns, class: class, claim: true, managed: managed}
 		v, ok := d.userNS.get(key)
 		if !ok {
-			v = d.probeUserNS(ctx, ns, &class)
+			v = d.probeUserNS(ctx, ns, &class, managed)
 			d.userNS.set(key, v)
 		}
 		if !v.ok {
@@ -287,7 +312,19 @@ func (d *Driver) agentUserNS(ctx context.Context, ns string, runID uuid.UUID) (b
 		return false, fmt.Errorf("k8s: keep: read the agent's Sandbox: %w", err)
 	}
 	off, found, err := unstructured.NestedBool(sb.Object, "spec", "podTemplate", "spec", "hostUsers")
-	return found && err == nil && !off, nil
+	if err != nil {
+		return false, fmt.Errorf("k8s: keep: read the agent Sandbox's hostUsers: %w", err)
+	}
+	return found && !off, nil
+}
+
+// hardenAgentPod applies the agent pod's opt-in hardening: hostUsers: false when userNSFor allowed it, and the
+// read-only root when the image is verified for it.
+func (d *Driver) hardenAgentPod(pod *corev1.Pod, userNS bool, image string) {
+	if userNS {
+		withHostUsersOff(pod)
+	}
+	d.applyReadOnlyRoot(pod, image)
 }
 
 // withHostUsersOff sets hostUsers: false on pod, Wardyn's own setting on its own pod.

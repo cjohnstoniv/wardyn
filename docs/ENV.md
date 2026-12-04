@@ -216,9 +216,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_K8S_NAMESPACE` | string | the pod's own namespace (read from `/var/run/secrets/kubernetes.io/serviceaccount/namespace`), else `default` | Kubernetes namespace the `k8s` substrate (`-tags k8s`) creates every sandbox's Secret/NetworkPolicies/pods in |
 | `WARDYN_K8S_IMAGE_PULL_SECRET` | string | (unset) | optional pre-existing Secret name threaded onto `imagePullSecrets` for every pod the `k8s` substrate creates (agent, proxy, and the boot-time egress canary) (`-tags k8s`) |
 | `WARDYN_K8S_READ_NODES` | bool | off | list the cluster's nodes so preflight and create can warn that no node a run may be placed on is large enough for one of its pods (`-tags k8s`); boot measures the cluster from them. Needs `list` on `nodes`. [Details](#wardyn_k8s_read_nodes) |
-| `WARDYN_K8S_USER_NAMESPACES` | bool | off | CC1 agent and proxy pods run with `hostUsers: false`, after a boot probe pod shows the cluster honours it; a failed probe refuses to boot (`-tags k8s`). Chart: `k8s.userNamespaces.enabled`. [Details](#wardyn_k8s_user_namespaces) |
-| `WARDYN_K8S_READONLY_ROOT` | bool | off | a read-only root filesystem on an agent image verified for it, with that image's writable mounts; every other image is unchanged (`-tags k8s`). Chart: `k8s.readOnlyRoot.enabled`. [Details](#wardyn_k8s_readonly_root) |
-| `WARDYN_K8S_READ_NAMESPACE_LABELS` | bool | off | read the runs namespace's Pod Security labels for the setup status (`-tags k8s`). Needs `get` on the namespace. Chart: `k8s.readNamespaceLabels`. [Details](#wardyn_k8s_read_namespace_labels) |
+| `WARDYN_K8S_USER_NAMESPACES` | bool | off | CC1 agent and proxy pods run with `hostUsers: false` after a boot probe; a failed probe refuses to boot (`-tags k8s`). Chart: `k8s.userNamespaces.enabled`. [Details](#wardyn_k8s_user_namespaces) |
+| `WARDYN_K8S_READONLY_ROOT` | bool | off | a read-only root filesystem on the agent images verified for it (`-tags k8s`). Chart: `k8s.readOnlyRoot.enabled`. [Details](#wardyn_k8s_readonly_root) |
+| `WARDYN_K8S_READ_NAMESPACE_LABELS` | bool | off | read the runs namespace's Pod Security labels for the setup status (`-tags k8s`). Chart: `k8s.readNamespaceLabels`. [Details](#wardyn_k8s_read_namespace_labels) |
 | `WARDYN_K8S_CONTROL_PLANE_NAMESPACE` | string | (unset) | the namespace of wardynd's own pods: with the labels below, the only peer a No network run's proxy pod may reach (`-tags k8s`). The chart sets it. [Details](#wardyn_k8s_control_plane_namespace) |
 | `WARDYN_K8S_CONTROL_PLANE_POD_LABELS` | `k=v,k=v` | (unset) | wardynd's pod labels for that peer. The chart sets its selector labels and `app.kubernetes.io/component=control-plane`. Set both or neither. |
 | `WARDYN_K8S_SPIFFE_CSI_DRIVER` | string | (unset) | experimental, for spire (`-tags k8s`, server mode): the CSI driver each proxy pod mounts read-only at `/spiffe-workload-api`. Set with the account below or not at all; `wardyn-runnerd` refuses either. |
@@ -937,20 +937,16 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_K8S_USER_NAMESPACES`
 
-- Off by default (`-tags k8s`). On, a CC1 run's agent pod, with its extra containers and its exec container, and its proxy pod ask for `hostUsers: false`. CC2, CC3 and VM runs are unchanged.
-- Boot runs a probe pod in each runs namespace with the deployment's own placement. It asks for `hostUsers: false`, mounts a disk, a memory and a downward-API volume, and runs `wardyn-proxy -userns-probe`, which exits 0 only when its id maps are a user namespace's and every volume takes a write. Wardyn also reads the pod back, so an API server that drops the field fails the probe.
-- A failed probe refuses to boot, naming the namespace and the reason. A run whose drive sits on a storage class that fails its own probe, or a pre-provisioned claim with no storage class, is refused with that class named. Each class is probed once, with a generic ephemeral volume, so Wardyn needs no claim verbs for it.
-- Needs Kubernetes 1.30 or later with the `UserNamespacesSupport` gate (on by default from 1.33, GA in 1.36), containerd 2.0+ with runc 1.2+ (or CRI-O with crun), Linux 6.3+ and a filesystem the kubelet can idmap. Refused beside `WARDYN_K8S_SPIFFE_CSI_DRIVER`. The agent-sandbox template guard still refuses a template that sets `hostUsers`; Wardyn sets it itself.
-- [docs/operations/k8s-pod-hardening.md](operations/k8s-pod-hardening.md).
+- Off by default (`-tags k8s`). On, boot probes each runs namespace and refuses to start if the probe fails. A run whose drive storage class fails its own probe is refused. CC1 only. Refused beside `WARDYN_K8S_SPIFFE_CSI_DRIVER`.
+- Requirements, the probe and the refusals: [Pod hardening](operations/k8s-pod-hardening.md#user-namespaces).
 
 ### `WARDYN_K8S_READONLY_ROOT`
 
-- Off by default (`-tags k8s`). On, the agent container, and the exec container that copies its mounts, get `readOnlyRootFilesystem` with the image's writable paths as emptyDir mounts, but only for an image Wardyn has verified that way. Any other image is unchanged.
-- The verified images and their writable paths are listed in [docs/operations/k8s-pod-hardening.md](operations/k8s-pod-hardening.md).
+- Off by default (`-tags k8s`). Applies only to the agent images Wardyn lists as verified; any other image is unchanged. The list and its writable paths: [Pod hardening](operations/k8s-pod-hardening.md#read-only-root-filesystem).
 
 ### `WARDYN_K8S_READ_NAMESPACE_LABELS`
 
-- Off by default (`-tags k8s`). On, the setup status's `k8s_pod_security` row reads the runs namespace's `pod-security.kubernetes.io/enforce` and `enforce-version` labels, cached for five minutes. Needs `get` on that namespace; the chart grants it by name under `k8s.readNamespaceLabels`. A denied read shows as unreadable, never as a failure.
+- Off by default (`-tags k8s`). Reads the runs namespace's Pod Security labels for the setup status. Needs `get` on the namespace. A denied read shows as unreadable. See [Pod hardening](operations/k8s-pod-hardening.md#pod-security-level).
 
 ### `WARDYN_K8S_AGENT_SANDBOX_KEEP`
 

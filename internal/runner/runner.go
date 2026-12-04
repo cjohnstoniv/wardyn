@@ -360,8 +360,7 @@ type AttachOptions struct {
 	Observer bool
 }
 
-// Session is a live, bidirectional interactive PTY stream into a RUNNING
-// sandbox, opened by Runner.Attach.
+// Session is a live, bidirectional interactive PTY stream into a RUNNING sandbox, opened by Runner.Attach.
 //
 // SECURITY (invariant 3): runs INSIDE the existing sandbox, bounded by the
 // same L0 confinement envelope as the agent; opens NO new network path.

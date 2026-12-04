@@ -216,8 +216,6 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
-	// User namespaces, when the deployment opted in and this run is CC1: decided now, so a storage class that does not
-	// qualify refuses the run before anything exists.
 	userNS, err := d.userNSFor(ctx, ns, enforced, spec)
 	if err != nil {
 		return runner.Sandbox{}, err
@@ -452,10 +450,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		applyDriveToPod(agentPod, &spec.Drives[i], i, runtimeHandler)
 	}
 	shareWorkFolder(agentPod, spec, keptWork)
-	if userNS {
-		withHostUsersOff(agentPod)
-	}
-	d.applyReadOnlyRoot(agentPod, spec.Image)
+	d.hardenAgentPod(agentPod, userNS, spec.Image)
 	addExtraContainers(agentPod, spec, d.withRunnerTrustedCA(spec.Env))
 	if runtimeClassName != "" {
 		agentPod.Spec.RuntimeClassName = &runtimeClassName

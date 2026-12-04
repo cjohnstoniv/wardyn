@@ -5,7 +5,7 @@ Three opt-in settings harden the pods Wardyn creates, and the setup status repor
 | Setting | Chart value | What it does |
 |---|---|---|
 | `WARDYN_K8S_USER_NAMESPACES` | `k8s.userNamespaces.enabled` | CC1 agent and proxy pods run with `hostUsers: false` |
-| `WARDYN_K8S_READONLY_ROOT` | `k8s.readOnlyRoot.enabled` | a read-only root filesystem on a verified agent image |
+| `WARDYN_K8S_READONLY_ROOT` | `k8s.readOnlyRoot.enabled` | a read-only root filesystem on a verified agent image (today only `wardyn/conformance-agent`) |
 | `WARDYN_K8S_READ_NAMESPACE_LABELS` | `k8s.readNamespaceLabels` | the setup status names the runs namespace's Pod Security level |
 
 ## User namespaces
@@ -25,7 +25,7 @@ CC2 and CC3 runs, VM runs, MCP server sandboxes, warm-pool placeholders and the 
 At boot, with the setting on, Wardyn creates one throwaway probe pod in each runs namespace, with the deployment's own placement (`k8s.sandbox.*`) and the default runtime. It asks for `hostUsers: false`, mounts a disk emptyDir, a memory emptyDir and a downward-API volume, and runs `wardyn-proxy -userns-probe`, which exits 0 only if its uid and gid maps are a user namespace's and every writable volume takes a write. The pod is deleted afterwards.
 
 - A probe that fails refuses to boot, naming the namespace and the reason (the runtime could not start the pod, the node refused it, the API server dropped the field, or a volume failed).
-- A run with a drive is probed per storage class, once, the first time a run asks. The probe mounts a generic ephemeral volume of that class, which the cluster creates and deletes with the pod, so wardynd needs no claim verbs for it. A class that fails refuses the run with the class named. A pre-provisioned claim with no storage class sits on a volume type Wardyn cannot probe, and is refused.
+- A run with a drive is probed per storage class, the first time a run asks. A pass is kept until restart; a failure is kept for 10 minutes, then the next run probes the class again. The probe pod carries the run pod's own security context (the agent container's user and, for a managed claim, its `fsGroup`), so a fresh volume is written as the run writes it. The probe runs in each runs namespace, on the node the scheduler picks; another node pool is covered by the kubelet refusing a pod it cannot start in a user namespace. The probe mounts a generic ephemeral volume of that class, which the cluster creates and deletes with the pod, so wardynd needs no claim verbs for it. A class that fails refuses the run with the class named. A pre-provisioned claim with no storage class sits on a volume type Wardyn cannot probe, and is refused.
 - A kept run's replacement proxy takes the setting its agent has.
 
 The setup status shows `k8s_user_namespaces` once the probe has passed.
@@ -42,9 +42,9 @@ The chart never creates or labels the runs namespace, so its Pod Security level 
 kubectl label namespace <runs namespace> pod-security.kubernetes.io/enforce=restricted
 ```
 
-The proxy pod sets one sysctl, `net.ipv4.ip_unprivileged_port_start=53`, so its non-root container can bind the DNS listener. It is on the allowed list of `baseline` and `restricted` from Pod Security v1.27. A namespace that pins `enforce-version` below v1.27 refuses the proxy pod; leave it unpinned or pin v1.27 or later. `test/conformance/pod_security_k8s_test.go` creates a run under `restricted` at the latest version and at v1.30, and under a v1.26 pin, where it expects the refusal that names the sysctl.
+The proxy pod sets one sysctl, `net.ipv4.ip_unprivileged_port_start=53`, so its non-root container can bind the DNS listener. It is on Pod Security's allowed sysctl list at every version, so `baseline` and `restricted` admit the proxy pod. `test/conformance/pod_security_k8s_test.go` creates a run under `restricted` at the latest version and at v1.30, and under `baseline`.
 
-With `k8s.readNamespaceLabels` on, the chart grants `get` on the runs namespace by name and the setup status's `k8s_pod_security` row reads `enforce` and `enforce-version`: ok at `baseline` or `restricted` (unpinned, or v1.27 and later), a warning for no label, `privileged`, or an older pin, and "unreadable" if the read is denied. It never blocks setup.
+With `k8s.readNamespaceLabels` on, the chart grants `get` on the runs namespace by name and the setup status's `k8s_pod_security` row reads `enforce` and `enforce-version`: ok at `baseline` or `restricted`, a warning for no label or `privileged`, and "unreadable" if the read is denied. It never blocks setup.
 
 ## Read-only root filesystem
 
@@ -54,7 +54,7 @@ An agent writes well outside the three scratch mounts a disk budget adds (`/tmp`
 |---|---|---|
 | `wardyn/conformance-agent` | `/tmp`, `/var/tmp`, `/home/agent` | `test/conformance/readonly_root_k8s_test.go` |
 
-The standard agent images (`agent-base`, `agent-claude-code`, `agent-codex-cli`, `agent-full`) are not on the list yet. Their home folder holds files the image installs (`.bashrc`, `.m2/settings.xml`, Go directories), which a writable home emptyDir would shadow, so each needs its own mount list and a hosted run before it is listed. A custom image is never read-only.
+Today the setting applies to the conformance image only: the standard agent images (`agent-base`, `agent-claude-code`, `agent-codex-cli`, `agent-full`) are not on the list yet, stay writable, and turning the setting on changes nothing for them. Their home folder holds files the image installs (`.bashrc`, `.m2/settings.xml`, Go directories), which a writable home emptyDir would shadow, so each needs its own mount list and a hosted run before it is listed. A custom image is never read-only.
 
 On a listed image the agent container, and the exec container that copies its mounts, set `readOnlyRootFilesystem`. The proxy pod is not changed.
 
