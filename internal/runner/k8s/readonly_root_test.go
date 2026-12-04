@@ -14,22 +14,29 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func TestImageRepository(t *testing.T) {
+func TestImageIdentity(t *testing.T) {
 	for in, want := range map[string]string{
-		"wardyn/conformance-agent:kind-test":          "wardyn/conformance-agent",
-		"wardyn/conformance-agent":                    "wardyn/conformance-agent",
-		"wardyn/conformance-agent@sha256:abc":         "wardyn/conformance-agent",
-		"wardyn/conformance-agent:v1@sha256:abc":      "wardyn/conformance-agent",
-		"registry.example:5000/wardyn/img":            "registry.example:5000/wardyn/img",
-		"registry.example:5000/wardyn/img:1.2":        "registry.example:5000/wardyn/img",
-		"ghcr.io/other/wardyn/conformance-agent:test": "ghcr.io/other/wardyn/conformance-agent",
+		"wardyn/conformance-agent:kind-test":     "wardyn/conformance-agent:kind-test",
+		"wardyn/conformance-agent":               "wardyn/conformance-agent",
+		"wardyn/conformance-agent@sha256:abc":    "wardyn/conformance-agent@sha256:abc",
+		"wardyn/conformance-agent:v1@sha256:abc": "wardyn/conformance-agent@sha256:abc",
+		"registry.example:5000/wardyn/img":       "registry.example:5000/wardyn/img",
+		"registry.example:5000/img:1@sha256:abc": "registry.example:5000/img@sha256:abc",
 	} {
-		if got := imageRepository(in); got != want {
-			t.Errorf("imageRepository(%q) = %q, want %q", in, got, want)
+		if got := imageIdentity(in); got != want {
+			t.Errorf("imageIdentity(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if _, ok := readOnlyRootFor("ghcr.io/other/wardyn/conformance-agent:test"); ok {
-		t.Error("a same-named image from another registry matched")
+	for _, other := range []string{
+		"ghcr.io/other/wardyn/conformance-agent:kind-test", // another registry
+		"wardyn/conformance-agent:v2",                      // another version of the repository
+		"wardyn/conformance-agent",                         // no tag
+		"wardyn/conformance-agent@sha256:" + "d",           // another digest
+		"wardyn/conformance-agent:kind-test@sha256:d",      // the tag is dropped beside a digest, which is not listed
+	} {
+		if _, ok := readOnlyRootFor(other); ok {
+			t.Errorf("%q matched a verified image", other)
+		}
 	}
 }
 
@@ -42,6 +49,7 @@ func TestCreateSandbox_ReadOnlyRoot(t *testing.T) {
 	}{
 		{"off by default", "wardyn/conformance-agent:kind-test", false, false},
 		{"verified image", "wardyn/conformance-agent:kind-test", true, true},
+		{"another version of the verified repository", "wardyn/conformance-agent:v2", true, false},
 		{"custom image is untouched", "registry.example/custom/dev:1", true, false},
 		{"standard agent image is not yet verified", "wardyn/agent-base:local", true, false},
 	} {

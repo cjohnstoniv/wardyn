@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,7 @@ func installUserNSProbeReactor(t *testing.T, cs *fake.Clientset, exit int32, kee
 			return true, nil, err
 		}
 		pod := obj.(*corev1.Pod).DeepCopy()
+		pod.Spec.NodeName = "node-a"
 		if !keep {
 			pod.Spec.HostUsers = nil
 		}
@@ -176,7 +178,7 @@ func userNSRunDriver(t *testing.T, on bool) (*Driver, *fake.Clientset) {
 	d, cs := newTestDriver(t, Config{})
 	d.cfg.UserNamespaces = on // set after boot: the boot probe has its own test
 	if on {
-		d.userNS.set(userNSKey{ns: testNamespace}, userNSVerdict{ok: true})
+		d.userNS.set(userNSKey{ns: testNamespace}, userNSVerdict{ok: true, nodes: []string{"node-a"}})
 	}
 	installProxyIPReactor(t, cs, "10.244.0.12")
 	installPodContainersReactor(t, cs, nil)
@@ -221,6 +223,12 @@ func TestCreateSandbox_UserNamespaces(t *testing.T) {
 			}
 			if len(agent.Spec.Containers) != 3 || hostUsers(agent) != tc.want || hostUsers(proxy) != tc.want {
 				t.Fatalf("containers=%d agent hostUsers=%s proxy hostUsers=%s, want %s", len(agent.Spec.Containers), hostUsers(agent), hostUsers(proxy), tc.want)
+			}
+			// A hostUsers: false pod is held to the node its probe qualified; a default pod is not held.
+			for _, p := range []*corev1.Pod{agent, proxy} {
+				if held := slices.Contains(requiredHostnames(p), "node-a"); held != tc.on {
+					t.Errorf("pod %s held to node-a = %v, want %v (affinity %+v)", p.Name, held, tc.on, p.Spec.Affinity)
+				}
 			}
 		})
 	}
@@ -298,12 +306,12 @@ func TestDriveClaimClassStaticWithoutClass(t *testing.T) {
 func TestUserNSForIsCC1Only(t *testing.T) {
 	d, _ := userNSRunDriver(t, true)
 	for _, class := range []types.ConfinementClass{types.CC2, types.CC3} {
-		if on, err := d.userNSFor(context.Background(), testNamespace, class, runner.SandboxSpec{}); on || err != nil {
-			t.Errorf("%s: on=%v err=%v", class, on, err)
+		if plan, err := d.userNSFor(context.Background(), testNamespace, class, "", runner.SandboxSpec{}); plan.on || err != nil {
+			t.Errorf("%s: plan=%+v err=%v", class, plan, err)
 		}
 	}
-	if on, err := d.userNSFor(context.Background(), testNamespace, types.CC1, runner.SandboxSpec{MachineKind: "linux_vm"}); on || err != nil {
-		t.Errorf("VM: on=%v err=%v", on, err)
+	if plan, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", runner.SandboxSpec{MachineKind: "linux_vm"}); plan.on || err != nil {
+		t.Errorf("VM: plan=%+v err=%v", plan, err)
 	}
 }
 
@@ -393,7 +401,7 @@ func TestClassVerdictSingleFlightAndCancel(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if v := d.classVerdict(context.Background(), key); !v.ok {
+			if v := d.verdictFor(context.Background(), key, nil); !v.ok {
 				t.Errorf("verdict %+v", v)
 			}
 		}()
@@ -416,13 +424,117 @@ func TestClassVerdictSingleFlightAndCancel(t *testing.T) {
 		return true, obj, err
 	})
 	other := userNSKey{ns: testNamespace, class: "other", claim: true, managed: true}
-	if v := d.classVerdict(cancelled, other); v.ok {
+	if v := d.verdictFor(cancelled, other, nil); v.ok {
 		t.Errorf("a cancelled dispatch got %+v", v)
 	}
 	if _, ok := d.userNS.get(other); ok {
 		t.Error("a cancelled dispatch's verdict was kept")
 	}
-	if v := d.classVerdict(context.Background(), other); !v.ok {
+	if v := d.verdictFor(context.Background(), other, nil); !v.ok {
 		t.Errorf("the next run did not probe afresh: %+v", v)
+	}
+}
+
+// requiredHostnames is the kubernetes.io/hostname values every required node-affinity term of p allows together.
+func requiredHostnames(p *corev1.Pod) []string {
+	if p.Spec.Affinity == nil || p.Spec.Affinity.NodeAffinity == nil || p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return nil
+	}
+	var out []string
+	for i, term := range p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		var in []string
+		for _, e := range term.MatchExpressions {
+			if e.Key == corev1.LabelHostname {
+				in = e.Values
+			}
+		}
+		if i == 0 {
+			out = in
+		} else {
+			out = intersect(out, in)
+		}
+	}
+	return out
+}
+
+// K-3 (qualification identity): a RuntimeClass or an architecture limit is its own probe, run under that
+// RuntimeClass, and a drive's class probe runs on a node the base probe qualified; the operator's own affinity terms
+// each gain the node requirement, so no OR branch escapes it.
+func TestUserNSQualificationIdentityAndPlacement(t *testing.T) {
+	d, cs := userNSRunDriver(t, true)
+	installUserNSProbeReactor(t, cs, 0, true, "")
+	spec := testSandboxSpec()
+	plan, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec)
+	if err != nil || !plan.on || !slices.Equal(plan.nodes, []string{"node-a"}) || probePodCreates(cs) != 0 {
+		t.Fatalf("default identity: plan=%+v err=%v probes=%d (the boot verdict answers it)", plan, err, probePodCreates(cs))
+	}
+	plan, err = d.userNSFor(context.Background(), testNamespace, types.CC1, "gvisor-like", spec)
+	if err != nil || !plan.on || probePodCreates(cs) != 1 {
+		t.Fatalf("RuntimeClass identity: plan=%+v err=%v probes=%d, want one probe of its own", plan, err, probePodCreates(cs))
+	}
+	var probed *corev1.Pod
+	for _, a := range cs.Actions() {
+		if c, ok := a.(clienttesting.CreateAction); ok && a.GetResource().Resource == "pods" {
+			if p, ok := c.GetObject().(*corev1.Pod); ok && strings.HasPrefix(p.Name, "wardyn-userns-probe-") {
+				probed = p
+			}
+		}
+	}
+	if probed == nil || probed.Spec.RuntimeClassName == nil || *probed.Spec.RuntimeClassName != "gvisor-like" {
+		t.Fatalf("the probe did not run under the run's RuntimeClass: %+v", probed)
+	}
+	if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "gvisor-like", spec); err != nil || probePodCreates(cs) != 1 {
+		t.Fatalf("the RuntimeClass verdict stands: err=%v probes=%d", err, probePodCreates(cs))
+	}
+	spec.ImageArches = []string{"arm64"}
+	if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec); err != nil || probePodCreates(cs) != 2 {
+		t.Fatalf("an arch-limited image is its own identity: err=%v probes=%d", err, probePodCreates(cs))
+	}
+
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}}},
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"b"}}}},
+	}}}}}}
+	requireNodes(pod, []string{"node-a"})
+	if got := requiredHostnames(pod); !slices.Equal(got, []string{"node-a"}) {
+		t.Errorf("every term must carry the node requirement, got %v", got)
+	}
+}
+
+// K-3 (a moved run): the agent pod an import builds takes the same hardening a create does, from the plan the import's
+// checks settled, so a moved CC1 run is no weaker than a new one. Off, it is unchanged.
+func TestImportedAgentPodHardening(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		plan userNSPlan
+		on   bool
+	}{{"hardened", userNSPlan{on: true, nodes: []string{"node-a"}}, true}, {"default", userNSPlan{}, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := newTestDriver(t, Config{ReadOnlyRoot: tc.on})
+			spec := testSandboxSpec()
+			spec.Image = "wardyn/conformance-agent:kind-test"
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "wardyn-run", UID: "svc-uid"}, Spec: corev1.ServiceSpec{ClusterIP: "10.96.0.9"}}
+			pod, err := (&keepDriver{Driver: d}).importedAgentPod(spec, importPlan{ns: testNamespace, userNS: tc.plan}, svc)
+			if err != nil {
+				t.Fatalf("importedAgentPod: %v", err)
+			}
+			if got, want := hostUsers(pod) == "false", tc.on; got != want {
+				t.Errorf("hostUsers false = %v, want %v", got, want)
+			}
+			if got := slices.Contains(requiredHostnames(pod), "node-a"); got != tc.on {
+				t.Errorf("held to the qualified node = %v, want %v", got, tc.on)
+			}
+			sc := pod.Spec.Containers[0].SecurityContext
+			if ro := sc.ReadOnlyRootFilesystem != nil && *sc.ReadOnlyRootFilesystem; ro != tc.on {
+				t.Errorf("read-only root = %v, want %v", ro, tc.on)
+			}
+			var paths []string
+			for _, m := range pod.Spec.Containers[0].VolumeMounts {
+				paths = append(paths, m.MountPath)
+			}
+			if slices.Contains(paths, "/home/agent") != tc.on {
+				t.Errorf("writable /home/agent mount present = %v, want %v (mounts %v)", !tc.on, tc.on, paths)
+			}
+		})
 	}
 }

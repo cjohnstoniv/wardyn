@@ -46,6 +46,7 @@ type importPlan struct {
 	carry, reattach                  []types.DriveMount
 	runtimeClassName, runtimeHandler string
 	enforced                         types.ConfinementClass
+	userNS                           userNSPlan // the run's user namespaces and the nodes they qualified, as a create's
 }
 
 // importPlan checks spec and set before anything is created. Every carried root that the set does not leave out whole
@@ -97,7 +98,11 @@ func (k *keepDriver) importPlan(ctx context.Context, spec runner.SandboxSpec, se
 	if err != nil {
 		return importPlan{}, err
 	}
-	return importPlan{ns: ns, carry: carry, reattach: reattach, runtimeClassName: rcName, runtimeHandler: handler, enforced: enforced}, nil
+	userNS, err := k.userNSFor(ctx, ns, enforced, rcName, spec)
+	if err != nil {
+		return importPlan{}, err
+	}
+	return importPlan{ns: ns, carry: carry, reattach: reattach, runtimeClassName: rcName, runtimeHandler: handler, enforced: enforced, userNS: userNS}, nil
 }
 
 // carryDrives is the drives set's roots are written into: for each root the set does not leave out whole, the drive
@@ -399,6 +404,9 @@ func (k *keepDriver) importedAgentPod(spec runner.SandboxSpec, plan importPlan, 
 	if err := k.placeAgentPod(pod, spec); err != nil {
 		return nil, err
 	}
+	// The same hardening a create applies, decided in importPlan like createPreflight's: a moved run is no weaker than a new one.
+	k.hardenAgentPod(pod, plan.userNS, spec.Image)
+	requireNodes(pod, plan.userNS.nodes)
 	pod.Labels[labelRecord] = strconv.FormatBool(spec.RecordWithin(k.cfg.Record))
 	if err := k.runnerPodSpec(pod, componentAgent, ""); err != nil {
 		return nil, err

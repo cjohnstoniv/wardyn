@@ -13,42 +13,49 @@ import (
 )
 
 // A read-only root filesystem (readOnlyRootFilesystem) is opt-in per deployment (WARDYN_K8S_READONLY_ROOT) and applies
-// only to an image in readOnlyRootImages. An agent writes well outside the three scratch mounts a disk budget adds
+// only to an image in readOnlyRootImages, matched by its exact identity. An agent writes well outside the three scratch mounts a disk budget adds
 // (naming.go's ephemeralScratchVolumes): its home, its tools' state and /tmp-like paths differ per image, and an image
 // that was not run this way would fail on its first write. So an image is listed only after a hosted run has used it
 // read-only with exactly these writable mounts (test/conformance/readonly_root_k8s_test.go), and a run on any other
 // image is unchanged. The proxy pod is not touched: its container writes nowhere but its own mounts.
 
-// readOnlyImage is one verified image: its repository (no tag or digest) and the paths that stay writable, each an
-// emptyDir of the pod's own.
+// readOnlyImage is one verified image: the exact identity of what a hosted run verified, and the paths that stay
+// writable, each an emptyDir of the pod's own. The identity is a digest ("repo@sha256:...") where the image has one. A
+// tag moves, so it is accepted only for an image only the hosted job itself builds under that tag.
 type readOnlyImage struct {
-	repository string
-	writable   []string
+	identity string
+	writable []string
 }
 
 // readOnlyRootImages are the images verified read-only. A path an image's own mount (a drive, the disk budget's
-// scratch) already covers is not mounted twice.
+// scratch) already covers is not mounted twice. Any other version of a listed repository stays writable.
 var readOnlyRootImages = []readOnlyImage{
 	// The conformance suite's agent image (deploy/kind/Dockerfile.conformance-agent): busybox, wardyn-rec, an idle
-	// agent-run and a home folder agent owns. Its hosted run is what verifies the mounts.
-	{repository: "wardyn/conformance-agent", writable: []string{"/tmp", "/var/tmp", "/home/agent"}},
+	// agent-run and a home folder agent owns. The conformance-k8s job builds and loads it as this tag, and its hosted
+	// run is what verifies the mounts. It is loaded into kind with no registry digest to pin.
+	{identity: "wardyn/conformance-agent:kind-test", writable: []string{"/tmp", "/var/tmp", "/home/agent"}},
 }
 
-// imageRepository is ref without its digest and tag. A registry port ("host:5000/x") is not a tag.
-func imageRepository(ref string) string {
-	ref, _, _ = strings.Cut(ref, "@")
-	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
-		ref = ref[:i]
+// imageIdentity is what a reference names exactly: its digest ("repo@sha256:..."; a tag beside a digest is dropped, since
+// the digest is the image) or, with no digest, the reference as written. A repository with no tag, or another tag, is
+// another identity. A registry port ("host:5000/x") is not a tag.
+func imageIdentity(ref string) string {
+	repo, digest, ok := strings.Cut(ref, "@")
+	if !ok {
+		return ref
 	}
-	return ref
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return repo + "@" + digest
 }
 
-// readOnlyRootFor is the verified entry for image: its repository, with no tag or digest, must equal the entry's
-// whole repository, registry host included, so a same-named image from another registry is never matched.
+// readOnlyRootFor is the verified entry for image: its identity must equal the entry's whole identity, registry host
+// included, so a same-named image from another registry, or another tag or digest of the repository, is never matched.
 func readOnlyRootFor(image string) (readOnlyImage, bool) {
-	repo := imageRepository(image)
+	id := imageIdentity(image)
 	for _, e := range readOnlyRootImages {
-		if repo == e.repository {
+		if id == e.identity {
 			return e, true
 		}
 	}
