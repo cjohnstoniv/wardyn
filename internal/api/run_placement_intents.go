@@ -159,7 +159,7 @@ func (s *Server) localRedirectIntents(r *http.Request, spec types.RunPolicySpec,
 	var out []placement.CredentialIntent
 	for i, row := range sc.EgressRedirects {
 		host := strings.ToLower(hostrules.HostOf(row.To))
-		if host == "" || seen[host] || !artifactRedirectApplies(row, have) || s.modelServingHosts(sc)(host) || laneCarriesHost(laneHosts, host) {
+		if host == "" || seen[host] || unsafeRedirectReason(row) != "" || !artifactRedirectApplies(row, have) || s.modelServingHosts(sc)(host) || laneCarriesHost(laneHosts, host) {
 			continue
 		}
 		token, why := s.resolveRedirectToken(r.Context(), row, present)

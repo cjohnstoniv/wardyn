@@ -174,6 +174,11 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 		// redirectPort (80 for an explicit http://, 443 otherwise), so the credential
 		// and the SSRF trust are scoped to one port; a mirror on another port needs
 		// that port in the To.
+		if unsafeRedirectReason(r) != "" {
+			// An inert row still takes its public hosts off the run, so a mandatory mirror never
+			// becomes direct public access; it adds no entry for a To it may not use.
+			continue
+		}
 		entry := redirectToEntry(to, r.To)
 		if !added[entry] {
 			added[entry] = true

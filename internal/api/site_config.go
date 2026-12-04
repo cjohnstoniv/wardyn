@@ -187,6 +187,47 @@ func validateRedirectToken(i int, red types.EgressRedirect) error {
 	return nil
 }
 
+// validateRedirectEndpoints checks the From and To of one egress redirect. The credential rule
+// (hostrules.RedirectURLRefusal) runs first, so no message below echoes a value that carries one.
+func validateRedirectEndpoints(i int, red types.EgressRedirect) error {
+	for _, ep := range []struct{ field, raw string }{{"from", red.From}, {"to", red.To}} {
+		if why := hostrules.RedirectURLRefusal(ep.raw); why != "" {
+			return fmt.Errorf("egress_redirects[%d]: %s %s (a redirect URL is topology only)", i, ep.field, why)
+		}
+	}
+	if !validSiteURLOrHost(red.From) {
+		return fmt.Errorf("egress_redirects[%d]: invalid from %q", i, red.From)
+	}
+	if red.Ecosystem != "" {
+		// Ecosystem tier: To is interpolated as a real base URL into a
+		// per-tool config file (.npmrc/pip.conf/.cargo/config.toml/
+		// .m2/settings.xml/NuGet.Config) or GOPROXY env — exactly what
+		// an ecosystem base URL requires, or the emitted config is
+		// silently non-functional (e.g. an npm registry with no scheme).
+		if !validSiteURL(red.To) {
+			return fmt.Errorf("egress_redirects[%d]: invalid to %q (an ecosystem row needs a full http(s) URL)", i, red.To)
+		}
+	} else if !validSiteURLOrHost(red.To) {
+		// Network-only tier: To only ever resolves to a HOST (egress
+		// allow + optional token injection) — no config file ever reads
+		// it, so a bare "host[:port][/path]" is fine.
+		return fmt.Errorf("egress_redirects[%d]: invalid to %q", i, red.To)
+	}
+	// The PORT of both endpoints, which NOTHING above examines:
+	// validSiteURLOrHost bottoms out in hostrules.HostOf, and HostOf discards
+	// everything from the first ':' onward. An unusable port would otherwise
+	// mis-scope the MITM/token-injection set and leave downstream parsers to
+	// disagree about which port a redirect actually names. One decision, at
+	// the write, so no two readers of the stored string can disagree.
+	for _, ep := range []struct{ field, raw string }{{"from", red.From}, {"to", red.To}} {
+		if _, _, ok := redirectEndpointPort(ep.raw); !ok {
+			return fmt.Errorf("egress_redirects[%d]: invalid port in %s %q — a port must be a decimal 1-65535, "+
+				"and must not be followed by a query or fragment", i, ep.field, ep.raw)
+		}
+	}
+	return nil
+}
+
 // validateSiteConfig enforces the structural + security invariants of an
 // admin-authored SiteConfig before it is persisted: secret refs must be a real,
 // non-reserved secret name; URLs must be well-formed http(s) with a safe host;
@@ -194,6 +235,12 @@ func validateRedirectToken(i int, red types.EgressRedirect) error {
 // is operator-wide config every run inherits (SSRF/injection hardening per the
 // plan's security disposition).
 func validateSiteConfig(cfg types.SiteConfig) error {
+	return validateSiteConfigInert(cfg, nil)
+}
+
+// validateSiteConfigInert is validateSiteConfig for a body that keeps rows stored before the redirect URL
+// rule: the endpoints of an inert row (restoreInertRedirects) are not checked, since they are not new.
+func validateSiteConfigInert(cfg types.SiteConfig, inert map[int]bool) error {
 	if cfg.UpstreamProxySecretRef != "" && !validSecretRef(cfg.UpstreamProxySecretRef) {
 		return fmt.Errorf("upstream_proxy_secret_ref: invalid or reserved secret name %q", cfg.UpstreamProxySecretRef)
 	}
@@ -240,40 +287,16 @@ func validateSiteConfig(cfg types.SiteConfig) error {
 	// read time exactly the same way.
 	seenFrom := make(map[string]int, len(cfg.EgressRedirects))
 	for i, red := range cfg.EgressRedirects {
-		if !validSiteURLOrHost(red.From) {
-			return fmt.Errorf("egress_redirects[%d]: invalid from %q", i, red.From)
+		// An inert row (restoreInertRedirects) keeps the endpoints it was stored with.
+		if !inert[i] {
+			if err := validateRedirectEndpoints(i, red); err != nil {
+				return err
+			}
 		}
 		if prev, dup := seenFrom[strings.ToLower(strings.TrimSpace(red.From))]; dup {
-			return fmt.Errorf(egressRedirectDuplicateFromRefusal, i, red.From, prev)
+			return fmt.Errorf(egressRedirectDuplicateFromRefusal, i, hostrules.RedactRedirectURL(red.From), prev)
 		}
 		seenFrom[strings.ToLower(strings.TrimSpace(red.From))] = i
-		if red.Ecosystem != "" {
-			// Ecosystem tier: To is interpolated as a real base URL into a
-			// per-tool config file (.npmrc/pip.conf/.cargo/config.toml/
-			// .m2/settings.xml/NuGet.Config) or GOPROXY env — exactly what
-			// an ecosystem base URL requires, or the emitted config is
-			// silently non-functional (e.g. an npm registry with no scheme).
-			if !validSiteURL(red.To) {
-				return fmt.Errorf("egress_redirects[%d]: invalid to %q (an ecosystem row needs a full http(s) URL)", i, red.To)
-			}
-		} else if !validSiteURLOrHost(red.To) {
-			// Network-only tier: To only ever resolves to a HOST (egress
-			// allow + optional token injection) — no config file ever reads
-			// it, so a bare "host[:port][/path]" is fine.
-			return fmt.Errorf("egress_redirects[%d]: invalid to %q", i, red.To)
-		}
-		// The PORT of both endpoints, which NOTHING above examines:
-		// validSiteURLOrHost bottoms out in hostrules.HostOf, and HostOf discards
-		// everything from the first ':' onward. An unusable port would otherwise
-		// mis-scope the MITM/token-injection set and leave downstream parsers to
-		// disagree about which port a redirect actually names. One decision, at
-		// the write, so no two readers of the stored string can disagree.
-		for _, ep := range []struct{ field, raw string }{{"from", red.From}, {"to", red.To}} {
-			if _, _, ok := redirectEndpointPort(ep.raw); !ok {
-				return fmt.Errorf("egress_redirects[%d]: invalid port in %s %q — a port must be a decimal 1-65535, "+
-					"and must not be followed by a query or fragment", i, ep.field, ep.raw)
-			}
-		}
 		if red.Ecosystem != "" && !validArtifactEcosystems[red.Ecosystem] {
 			return fmt.Errorf("egress_redirects[%d]: unknown ecosystem %q", i, red.Ecosystem)
 		}
@@ -346,6 +369,9 @@ const maxAuditEgressRedirectPairs = 50
 func auditEgressRedirectPairs(redirects []types.EgressRedirect) ([]string, bool) {
 	pairs := make([]string, 0, len(redirects))
 	for _, red := range redirects {
+		if unsafeRedirectReason(red) != "" {
+			continue
+		}
 		pairs = append(pairs, red.From+"→"+red.To)
 	}
 	slices.Sort(pairs)
@@ -360,7 +386,7 @@ func auditEgressRedirectPairs(redirects []types.EgressRedirect) ([]string, bool)
 func goChecksumDBOffHosts(redirects []types.EgressRedirect) []string {
 	var out []string
 	for _, red := range redirects {
-		if red.Ecosystem == "go" && red.GoChecksumDBOff {
+		if red.Ecosystem == "go" && red.GoChecksumDBOff && unsafeRedirectReason(red) == "" {
 			out = append(out, red.To)
 		}
 	}
@@ -437,6 +463,7 @@ func (s *Server) handleGetSiteConfig(w http.ResponseWriter, r *http.Request) {
 		cfg.WorkspaceProviders = &wp
 	}
 	cfg.Runners = withDenialList(cfg.Runners) // after the ETag, which hashes the stored document
+	cfg.EgressRedirects = redactedEgressRedirects(cfg.EgressRedirects)
 	writeJSON(w, http.StatusOK, cfg)
 }
 
@@ -564,11 +591,11 @@ func carryForwardUnnamedSiteConfigFields(cfg *types.SiteConfig, existing types.S
 // validateSiteConfigBody runs PUT /site-config's shape checks on the normalized body, in order;
 // any error is the request's 400. It returns the model-provider block's advisories, which are
 // reported, never refused.
-func (s *Server) validateSiteConfigBody(cfg types.SiteConfig) ([]string, error) {
+func (s *Server) validateSiteConfigBody(cfg types.SiteConfig, inert map[int]bool) ([]string, error) {
 	if err := validateAgentProviders(cfg.AgentProviders, s.cfg.AgentImages); err != nil {
 		return nil, err
 	}
-	if err := cmp.Or(validateSiteConfig(cfg), validateSiteImageAdmission(cfg.Images)); err != nil {
+	if err := cmp.Or(validateSiteConfigInert(cfg, inert), validateSiteImageAdmission(cfg.Images)); err != nil {
 		return nil, err
 	}
 	if err := s.validateADOTokenModes(cfg.WorkspaceProviders); err != nil {
@@ -636,7 +663,12 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	// ScmHosts / EgressRedirects[].{From,To} / UpstreamProxyURL on the
 	// same terms — see normalizeSiteConfigTopology's doc.
 	normalizeSiteConfigTopology(&cfg)
-	providerWarnings, err := s.validateSiteConfigBody(cfg)
+	inert, err := s.restoreStoredInertRedirects(r.Context(), &cfg)
+	if err != nil {
+		writeServerError(w, r, "get site config", err)
+		return
+	}
+	providerWarnings, err := s.validateSiteConfigBody(cfg, inert)
 	if err != nil {
 		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error(), refusalField(err))
 		return
@@ -677,6 +709,9 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	if !ifMatchSatisfied(r, computeETag(existing)) {
 		writeErrorReason(w, http.StatusPreconditionFailed, reasonSiteConfigStale,
 			"If-Match does not match the current site config — GET /site-config again and retry")
+		return
+	}
+	if !inertRedirectsStillStored(w, cfg, inert, existing) {
 		return
 	}
 	// Same reasoning as Integrations above: onboarding state is server-owned and
@@ -864,6 +899,7 @@ func siteConfigAuditDatum(saved types.SiteConfig) map[string]any {
 func (s *Server) projectPutSiteConfig(saved types.SiteConfig) types.SiteConfig {
 	saved.EffectiveScmHosts = effectiveScmHosts(saved)
 	saved.WithheldScmHosts = withheldScmHosts(saved)
+	saved.EgressRedirects = redactedEgressRedirects(saved.EgressRedirects)
 	// git_pat_broker_enabled (#381 F4): the SAME after-ETag projection, so a
 	// `site-config set` (or the console's own PUT round trip) sees the live
 	// switch immediately rather than a dropped field until the next GET. A

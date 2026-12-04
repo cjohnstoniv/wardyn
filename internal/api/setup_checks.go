@@ -883,6 +883,19 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 	if tokened > 0 {
 		detail += fmt.Sprintf(" %d with a token injected proxy-side.", tokened)
 	}
+	inert := 0
+	for _, r := range sc.EgressRedirects {
+		if unsafeRedirectReason(r) != "" {
+			inert++
+		}
+	}
+	if inert > 0 {
+		return SetupCheck{
+			ID: "artifact_repo", Label: "Egress redirection", Status: "warn",
+			Detail: detail + fmt.Sprintf(" %d stored redirect(s) have userinfo, a query string or a fragment in a URL, so they are not used and their public registry hosts stay off runs.", inert),
+			Fix:    "Save each such redirect again with a URL that has no userinfo, query string or fragment; a registry token goes in token_secret_ref or token_integration_ref.",
+		}
+	}
 	if off := goChecksumDBOffHosts(sc.EgressRedirects); len(off) > 0 {
 		return SetupCheck{
 			ID: "artifact_repo", Label: "Egress redirection", Status: "warn",
