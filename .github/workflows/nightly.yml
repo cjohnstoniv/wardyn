@@ -347,6 +347,39 @@ jobs:
           docker network rm wardyn-internal 2>/dev/null || true
           export WARDYN_BUILD_GOMODCACHE="$(go env GOMODCACHE)"
           make test-e2e-live 2>&1 | tee test/reports/e2e/cc2-task-e2e.log
+      # gVisor runtime monitoring (features.gvisor_monitor, docs/operations/gvisor-runtime-monitoring.md): register the
+      # traced runtime runsc-trace with a static trace session whose remote sink is the receiver's socket, with
+      # ignore_setup_error false, then run the receiver's live test against it (refused while nothing listens, live,
+      # a mapped exec, runsc trace list parsed, lost when the session is deleted from the running container). Last,
+      # because it restarts dockerd.
+      - name: gVisor runtime monitoring receiver against runsc-trace
+        env:
+          WARDYN_TEST_GVISOR_MONITOR: "1"
+          WARDYN_TEST_GVISOR_SOCKET: /run/wardyn-gvisor/monitor.sock
+        shell: bash # pipefail — see the e2e-live job above
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /run/wardyn-gvisor
+          sudo install -d -m 0755 /etc/wardyn
+          sudo tee /etc/wardyn/gvisor-trace.json >/dev/null <<'JSON'
+          {
+            "trace_session": {
+              "name": "Default",
+              "points": [
+                {"name": "container/start", "context_fields": ["container_id"]},
+                {"name": "sentry/execve", "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/connect/enter", "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/openat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]}
+              ],
+              "sinks": [
+                {"name": "remote", "config": {"endpoint": "/run/wardyn-gvisor/monitor.sock"}, "ignore_setup_error": false}
+              ]
+            }
+          }
+          JSON
+          sudo /usr/local/bin/runsc install --runtime=runsc-trace -- --pod-init-config=/etc/wardyn/gvisor-trace.json
+          sudo systemctl restart docker
+          docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc-trace")' >/dev/null
+          go test -count=1 -run '^TestGvisorMonitorLive$' -v ./cmd/wardyn-tetragon-ingest/ 2>&1 | tee test/reports/e2e/cc2-gvisor-monitor.log
       - name: Upload CC2 results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

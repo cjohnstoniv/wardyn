@@ -189,6 +189,7 @@ type SetupFeatures struct {
 	OrgRunnerDrives       bool `json:"org_runner_drives,omitempty"`
 	GuestKernelSensor     bool `json:"guest_kernel_sensor,omitempty"`
 	RunTracing            bool `json:"run_tracing,omitempty"`
+	GvisorMonitor         bool `json:"gvisor_monitor,omitempty"`
 	// PreviewMaxVisibility is features.preview_urls.max_visibility while preview URLs are on: private (also an absent
 	// value), org or public.
 	PreviewMaxVisibility string `json:"preview_max_visibility,omitempty"`

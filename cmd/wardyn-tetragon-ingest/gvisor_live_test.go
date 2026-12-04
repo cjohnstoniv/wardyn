@@ -1,0 +1,129 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// TestGvisorMonitorLive runs the receiver against a real runsc-trace runtime: the nightly gvisor-cc2-live job
+// registers it with a static trace session whose remote sink is WARDYN_TEST_GVISOR_SOCKET (ignore_setup_error
+// false), then sets WARDYN_TEST_GVISOR_MONITOR=1. It proves, in order: a traced container is refused while nothing
+// listens; live and a mapped kernel.process.exec on the run whose container label the point's container_id names;
+// runsc trace list's output parses to a dropped count; and lost when the trace session is deleted from the running
+// container (its sink connection closes while it runs).
+func TestGvisorMonitorLive(t *testing.T) {
+	if os.Getenv("WARDYN_TEST_GVISOR_MONITOR") != "1" {
+		t.Skip("WARDYN_TEST_GVISOR_MONITOR=1 not set: needs Docker with the runsc-trace runtime (nightly gvisor-cc2-live)")
+	}
+	socket := os.Getenv("WARDYN_TEST_GVISOR_SOCKET")
+	if socket == "" {
+		t.Fatal("WARDYN_TEST_GVISOR_SOCKET must name the socket the runsc-trace pod-init-config's remote sink connects to")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	// ignore_setup_error false: with no receiver listening, runsc refuses to start the container.
+	_ = os.Remove(socket)
+	if out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--runtime=runsc-trace", "busybox:latest", "true").CombinedOutput(); err == nil {
+		t.Fatalf("a runsc-trace container started with no receiver listening: %s", out)
+	}
+
+	corr := newDockerCorrelator(nil, nil, time.Second)
+	if err := corr.Refresh(ctx); err != nil {
+		t.Fatalf("docker ps: %v", err)
+	}
+	go corr.Watch(ctx)
+	var (
+		mu       sync.Mutex
+		rows     []types.AuditEvent
+		unmapped atomic.Uint64
+	)
+	r := &gvisorReceiver{corr: corr, unmapped: &unmapped, running: dockerRunning,
+		tick: gvisorTick, grace: gvisorLostGrace,
+		emit: func(ev types.AuditEvent) { mu.Lock(); rows = append(rows, ev); mu.Unlock() }}
+	ln, err := listenGvisor(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go r.serve(ctx, ln)
+
+	run := uuid.New()
+	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--runtime=runsc-trace",
+		"--label", "wardyn.managed=true", "--label", "wardyn.component=agent", "--label", "wardyn.run-id="+run.String(),
+		"busybox:latest", "sh", "-c", "sleep 2; ls / >/dev/null; sleep 600").CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker run --runtime=runsc-trace: %v: %s", err, out)
+	}
+	cid := strings.TrimSpace(string(out))
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", cid).Run() })
+
+	wait := func(what string, want func(types.AuditEvent) bool) types.AuditEvent {
+		t.Helper()
+		for ctx.Err() == nil {
+			mu.Lock()
+			for _, ev := range rows {
+				if want(ev) {
+					mu.Unlock()
+					return ev
+				}
+			}
+			mu.Unlock()
+			time.Sleep(100 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("%s: never written; rows %s, unmapped %d", what, actionsOf(rows), unmapped.Load())
+		return types.AuditEvent{}
+	}
+	onRun := func(ev types.AuditEvent) bool { return ev.RunID != nil && *ev.RunID == run }
+	wait("live", func(ev types.AuditEvent) bool {
+		return onRun(ev) && ev.Action == groundtruth.ActionGvisorMonitorConnect
+	})
+	exe := wait("an exec on the run", func(ev types.AuditEvent) bool { return onRun(ev) && ev.Action == groundtruth.ActionProcessExec })
+	var d groundtruth.EventData
+	if err := json.Unmarshal(exe.Data, &d); err != nil || d.Stream != groundtruth.StreamGvisor || d.ContainerID != cid || d.Correlation != groundtruth.CorrelationMapped {
+		t.Errorf("exec data %+v (%v), want stream gvisor, container %s, mapped", d, err, cid)
+	}
+
+	root := runscRootFor(ctx, t, cid)
+	list, err := exec.CommandContext(ctx, "sudo", "-n", "runsc", "--root", root, "trace", "list", cid).Output()
+	if _, ok := parseTraceListDropped(list); err != nil || !ok {
+		t.Errorf("runsc trace list did not parse to a dropped count (%v): %s", err, list)
+	}
+	if out, err := exec.CommandContext(ctx, "sudo", "-n", "runsc", "--root", root, "trace", "delete", "--name", "Default", cid).CombinedOutput(); err != nil {
+		t.Fatalf("runsc trace delete: %v: %s", err, out)
+	}
+	wait("lost", func(ev types.AuditEvent) bool {
+		return onRun(ev) && ev.Action == groundtruth.ActionGvisorMonitorDisconnect
+	})
+}
+
+// runscRootFor finds the runsc state root Docker keeps the container under: the one where trace list answers.
+func runscRootFor(ctx context.Context, t *testing.T, cid string) string {
+	t.Helper()
+	dirs, _ := filepath.Glob("/run/docker/runtime-*/moby")
+	more, _ := filepath.Glob("/var/run/docker/runtime-*/moby")
+	for _, d := range append(dirs, more...) {
+		if exec.CommandContext(ctx, "sudo", "-n", "runsc", "--root", d, "trace", "list", cid).Run() == nil {
+			return d
+		}
+	}
+	t.Fatalf("no runsc state root under /run/docker/runtime-*/moby answers trace list for %s", cid)
+	return ""
+}

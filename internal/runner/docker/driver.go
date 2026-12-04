@@ -387,6 +387,7 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		Freeze:          c.Freeze,
 		GPU:             d.gpuByClass(infoRes.Info),
 		MCPSandboxKinds: mcpKinds, // mcp_sandbox.go
+		GvisorMonitor:   hasTracedRuntime(infoRes.Info),
 	}, nil
 }
 

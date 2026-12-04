@@ -11,6 +11,19 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **gVisor runtime monitoring for Wall runs on Docker** (`features.gvisor_monitor`, off by default). With it on, a
+  `CC2` container run runs on the operator's traced runtime `runsc-trace`, whose static trace session streams gVisor's
+  trace points to `wardyn-tetragon-ingest` (`WARDYN_GVISOR_MONITOR_SOCKET`). Points become `kernel.process.exec`,
+  `kernel.network.connect` and `kernel.file.write` rows on the run with `data.stream` `gvisor`, attributed by each
+  point's `container_id`. Coverage rows come from upstream signals only: `kernel.gvisor_monitor.connect` (live, the
+  sink connection is open), `kernel.gvisor_monitor.drop` (partial, runsc's dropped count) and
+  `kernel.gvisor_monitor.disconnect` (lost, the connection closed while the container runs). The run's
+  `kernel.sensor.bypass` row stays, now written for such a run on every deployment, and carries `gvisor_monitor`. A
+  run is refused, never started untraced, where `runsc-trace` is not registered, on Kubernetes and on an older runner.
+  See [gVisor runtime monitoring](docs/operations/gvisor-runtime-monitoring.md).
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade

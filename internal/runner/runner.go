@@ -115,6 +115,8 @@ type SandboxSpec struct {
 	// GateAgent asks for the agent pod held until ReleaseGate; CreateSandbox then returns without waiting for it.
 	// Omitted when false. A substrate that cannot hold refuses (ErrGatedStartUnsupported); an older runner is never sent it.
 	GateAgent bool `json:"gate_agent,omitempty"`
+	// GvisorMonitor asks for the run under the traced gVisor runtime (gvisor_monitor.go). Omitted when false.
+	GvisorMonitor bool `json:"gvisor_monitor,omitempty"`
 	// OnWaiting, non-nil, reports WHY the sandbox isn't up yet, each time the
 	// reason CHANGES. Called SYNCHRONOUSLY on CreateSandbox's own goroutine
 	// (must not block). Call NotifyWaiting, never the field.
@@ -896,21 +898,6 @@ type ImageDescriber interface {
 type ImageRemover interface {
 	ImageRemove(ctx context.Context, ref string) error // a ref already absent is NOT an error
 }
-
-// ErrDriveUntouched marks a refusal a DriveReclaimer made before it changed anything: nothing was deleted, and the
-// object is as it was. A caller that issued a delete under a claim may then give the claim up. It rides beside the
-// refusal's own sentinel (see Untouched) and is never answered for a refusal that may have changed something, nor
-// by a Mac, whose answer crosses the wire without it.
-var ErrDriveUntouched = errors.New("runner: the drive's storage was not touched")
-
-// untouched is err that also answers errors.Is(ErrDriveUntouched); its text is err's.
-type untouched struct{ err error }
-
-func (u untouched) Error() string   { return u.err.Error() }
-func (u untouched) Unwrap() []error { return []error{u.err, ErrDriveUntouched} }
-
-// Untouched marks err, a refusal made before anything changed, as ErrDriveUntouched too.
-func Untouched(err error) error { return untouched{err} }
 
 // Containment-pending kinds (a k8s runner, design K1 §3.1 Q2): StopProxy could not prove the proxy
 // stopped, and the run's other pod is either proven stopped (agent_only) or also past its delete

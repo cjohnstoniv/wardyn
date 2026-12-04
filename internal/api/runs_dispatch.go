@@ -109,7 +109,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// The host sensor's blind spots (CC3 everywhere, CC2 under the Kubernetes
 	// sensor, and every VM), recorded by wardynd itself; see recordSensorBypass.
 	guestToken, guestProxyKey := s.guestSensorSecrets(ctx, run)
-	s.recordSensorBypass(ctx, run, guestToken != "")
+	gvisorMonitor := s.gvisorMonitorRequested(ctx, run)
+	s.recordSensorBypass(ctx, run, guestToken != "", gvisorMonitor)
 
 	// Sandbox env: non-secret values only (invariant 1). The run token never
 	// appears here — the proxy holds it via ProxyConfig.RunToken and injects it
@@ -446,6 +447,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		ManagedFiles: slices.Concat(agentPolicy.files, codexFiles, credFiles, mcp.files, browserFiles),
 		Containers:   extras,
 		GateAgent:    s.holdsExtras(extras),
+		// runsc-trace or refused (runs_dispatch_sensor_bypass.go); false unless features.gvisor_monitor is on.
+		GvisorMonitor: gvisorMonitor,
 		// nil for an operator run (the driver then behaves exactly as it does
 		// today); non-nil marks a member-owned-workspace run whose MEMBER-AUTHORED
 		// binds (stamped above by buildRunMounts) the driver re-checks against

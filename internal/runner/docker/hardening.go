@@ -146,6 +146,34 @@ func verifyCapsEnforced(createWarnings []string) error {
 		strings.Join(discarded, "; "), errCapsUnenforceable)
 }
 
+// runtimeRunscTrace is the runtime an operator registers for gVisor runtime monitoring: runsc with a static trace
+// session (`runsc install --runtime=runsc-trace -- --pod-init-config=...`) whose remote sink is the ground-truth
+// receiver. Matched exactly, never by prefix, so no other runsc-* name stands in for it.
+const runtimeRunscTrace = "runsc-trace"
+
+// hasTracedRuntime reports whether runtimeRunscTrace is registered with the daemon.
+func hasTracedRuntime(info system.Info) bool {
+	_, ok := info.Runtimes[runtimeRunscTrace]
+	return ok
+}
+
+// resolveSpecRuntime is resolveRuntime for one run. A run that asks for gVisor runtime monitoring
+// (SandboxSpec.GvisorMonitor) runs on runtimeRunscTrace, whatever the CC2 pin says, and is refused when its class
+// is not CC2 or the runtime is not registered: it never falls back to an untraced runtime.
+func resolveSpecRuntime(spec runner.SandboxSpec, info system.Info, overrides map[types.ConfinementClass]string) (string, error) {
+	if !spec.GvisorMonitor {
+		name, _, err := resolveRuntime(spec.ConfinementClass, info, overrides)
+		return name, err
+	}
+	if spec.ConfinementClass != types.CC2 {
+		return "", fmt.Errorf("gVisor runtime monitoring runs at the Wall tier (CC2) only, not %q: %w: %w", spec.ConfinementClass, runner.ErrGvisorMonitorUnavailable, errRuntimeUnavailable)
+	}
+	if !hasTracedRuntime(info) {
+		return "", fmt.Errorf("the %q runtime is not registered on this Docker host: %w: %w", runtimeRunscTrace, runner.ErrGvisorMonitorUnavailable, errRuntimeUnavailable)
+	}
+	return runtimeRunscTrace, nil
+}
+
 // resolveRuntime is classToRuntime with operator overrides applied: an override pins the exact
 // runtime family a class must use (still probed against `docker info`, fail closed when absent);
 // no override reproduces the built-in default. overrides may be nil.
