@@ -11,6 +11,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Hybrid audit checkpoints.** Audit checkpoints can now be signed with Ed25519 and ML-DSA-87 together (FIPS 204, Go's `crypto/mldsa`). Such a checkpoint is `wardyn-audit-checkpoint/3`: it names its algorithm set in the signed bytes, carries both signatures over those bytes, and is signed under a hybrid kid. A new boot key, `wardyn-audit-receipt-hybrid-key`, holds the ML-DSA-87 seed. The first start makes it, endorsed by the Ed25519 key already pinned. Every rotation makes a new pair, endorsed by the outgoing key. `/3` is written only while every live replica can sign it, which each replica reports in `audit_signer_capabilities` (migration `0465`). FIPS replicas sign `/2` only. `wardyn audit keys` serves `wardyn-audit-keys/2` once a hybrid key exists, and `--pinned <file>` writes the download only if it extends the earlier file. `wardyn audit verify --require-hybrid-from <seq>` fails a `/2` written after a `/3` (`hybrid_required`), and a hybrid kid never validates a `/2` (`alg_mismatch`). `WARDYN_AUDIT_REQUIRE_HYBRID` signs no `/2` at all, and is refused at boot in FIPS mode. `checkpoint/2` and `keys/1` stay readable.
+
+### Before you upgrade
+
+- **Update `wardyn` before you verify a hybrid checkpoint.** An older `wardyn audit verify` fails every `wardyn-audit-checkpoint/3` with `bad_statement` and refuses a `wardyn-audit-keys/2` file. An 0.11.0-rc.12 replica writes no capability row, so while one is live every checkpoint stays `/2`. One that holds no database session when a `/3` is written stops signing at that row (`foreign_row`). So does a rollback to 0.11.0-rc.12 once a `/3` exists. Its Ed25519 key row is unchanged and still loads.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade

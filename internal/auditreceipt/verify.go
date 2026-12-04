@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -29,12 +30,14 @@ type Bundle struct {
 // Checkpoint is one signed statement, with its rows' hash list, their seqs (Seqs[i] is the seq of the row
 // whose hash is RowHashes[i]) and events when the bundle proves inclusion. A receipt also carries, header
 // only, every checkpoint between two that hold its events, so the prev chain verifies across them.
+// SignatureMLDSA is a layout 3 checkpoint's ML-DSA-87 signature over the same statement bytes.
 type Checkpoint struct {
-	Statement string   `json:"statement"`
-	Signature []byte   `json:"signature"`
-	Seqs      []int64  `json:"seqs,omitempty"`
-	RowHashes []string `json:"row_hashes,omitempty"`
-	Events    []Event  `json:"events,omitempty"`
+	Statement      string   `json:"statement"`
+	Signature      []byte   `json:"signature"`
+	SignatureMLDSA []byte   `json:"signature_mldsa,omitempty"`
+	Seqs           []int64  `json:"seqs,omitempty"`
+	RowHashes      []string `json:"row_hashes,omitempty"`
+	Events         []Event  `json:"events,omitempty"`
 }
 
 // Event is one receipted row and its position in its checkpoint's hash list. RedactedFields is set when the
@@ -67,6 +70,11 @@ const (
 	ReasonPrevHash     = "prev_hash_mismatch"
 	ReasonRowHash      = "row_hash_mismatch"
 	ReasonRedaction    = "bad_redaction"
+	// ReasonAlg: the kid's algorithm set is not the statement's. A hybrid kid never validates a layout 2
+	// statement, so stripping the ML-DSA half of a layout 3 checkpoint fails here.
+	ReasonAlg = "alg_mismatch"
+	// ReasonHybridRequired: a layout 2 checkpoint where VerifyOptions.RequireHybridFrom requires layout 3.
+	ReasonHybridRequired = "hybrid_required"
 )
 
 // RedactableActions are the actions (canonical names and their legacy aliases) whose data a reader below the
@@ -101,6 +109,7 @@ type CheckpointResult struct {
 	SeqLo     int64  `json:"seq_lo"`
 	SeqHi     int64  `json:"seq_hi"`
 	Kid       string `json:"kid"`
+	AlgSet    string `json:"alg_set,omitempty"`
 	Signed    bool   `json:"signed"`
 	Inclusion bool   `json:"inclusion"`
 }
@@ -153,7 +162,18 @@ func (r Report) Complete() bool { return r.OK() && r.Withheld() == 0 }
 // seq_digest); and each event (seq inside the range and the signed seq at its index, its row_hash at its
 // index, its prev_hash the hash before it, and its content re-hashed unless withheld). It never stops early:
 // every failure is reported.
-func VerifyBundle(b Bundle, keys Keys) Report {
+func VerifyBundle(b Bundle, keys Keys) Report { return VerifyBundleWith(b, keys, VerifyOptions{}) }
+
+// VerifyOptions are VerifyBundleWith's extra checks.
+type VerifyOptions struct {
+	// RequireHybridFrom, when above 0, fails every layout 2 checkpoint that covers this seq or a later one, and
+	// every layout 2 checkpoint after a layout 3 one in the bundle: a downgrade. It reads only the bundle and the
+	// pinned keys, never the database.
+	RequireHybridFrom int64
+}
+
+// VerifyBundleWith is VerifyBundle with opts.
+func VerifyBundleWith(b Bundle, keys Keys, opts VerifyOptions) Report {
 	rep := Report{Format: b.Format, Checkpoints: []CheckpointResult{}, Events: []EventResult{}, Failures: []Failure{}}
 	pinned := rep.pinKeys(keys)
 
@@ -174,6 +194,7 @@ func VerifyBundle(b Bundle, keys Keys) Report {
 
 	var prevText string
 	var prevSt *Statement
+	sawHybrid := false
 	for i, c := range b.Checkpoints {
 		st, err := ParseStatement(c.Statement)
 		if err != nil {
@@ -185,8 +206,15 @@ func VerifyBundle(b Bundle, keys Keys) Report {
 			prevText, prevSt = c.Statement, nil
 			continue
 		}
-		res := CheckpointResult{SeqLo: st.SeqLo, SeqHi: st.SeqHi, Kid: st.Kid}
+		res := CheckpointResult{SeqLo: st.SeqLo, SeqHi: st.SeqHi, Kid: st.Kid, AlgSet: st.Alg()}
 		before := len(rep.Failures)
+
+		// 0. The downgrade check, when asked for.
+		if st.Format == CheckpointFormat && opts.RequireHybridFrom > 0 && (sawHybrid || st.SeqHi >= opts.RequireHybridFrom) {
+			rep.fail(i, st.SeqLo, ReasonHybridRequired, "a %s checkpoint over seq %d-%d where %s is required (from seq %d, or after a %s checkpoint)",
+				CheckpointFormat, st.SeqLo, st.SeqHi, CheckpointFormatHybrid, opts.RequireHybridFrom, CheckpointFormatHybrid)
+		}
+		sawHybrid = sawHybrid || st.Format == CheckpointFormatHybrid
 
 		// 1. The signature, with the pinned key the kid names.
 		res.Signed = rep.checkSignature(i, st, c, pinned)
@@ -213,17 +241,29 @@ func (r *Report) fail(cp int, seq int64, reason, format string, args ...any) {
 	r.Failures = append(r.Failures, Failure{Checkpoint: cp, Seq: seq, Reason: reason, Detail: fmt.Sprintf(format, args...)})
 }
 
-// pinKeys indexes the pinned keys by kid, failing a key that is not the key its kid names or is listed twice.
+// pinKeys indexes the pinned keys by kid, failing a key that is not the key its kid names or is listed twice,
+// and a hybrid key whose endorsement by a pinned Ed25519 key in the same file does not hold.
 func (r *Report) pinKeys(keys Keys) map[string]PublicKey {
 	pinned := map[string]PublicKey{}
 	for _, k := range keys.Keys {
-		switch {
-		case len(k.PublicKey) != ed25519.PublicKeySize || KeyID(k.PublicKey) != k.Kid:
-			r.fail(-1, 0, ReasonBadKey, "pinned key %q is not the key its kid names", k.Kid)
-		case pinned[k.Kid].Kid != "":
+		if err := checkKeyShape(k, keys.Format); err != nil {
+			r.fail(-1, 0, ReasonBadKey, "%v", err)
+			continue
+		}
+		if pinned[k.Kid].Kid != "" {
 			r.fail(-1, 0, ReasonBadKey, "pinned key %q is listed twice", k.Kid)
-		default:
-			pinned[k.Kid] = k
+			continue
+		}
+		pinned[k.Kid] = k
+	}
+	endorsers := maps.Clone(pinned)
+	for _, k := range keys.Keys {
+		if p, ok := pinned[k.Kid]; !ok || p.Alg() != AlgHybrid {
+			continue
+		}
+		if err := checkEndorsement(k, endorsers); err != nil {
+			r.fail(-1, 0, ReasonBadKey, "%v", err)
+			delete(pinned, k.Kid)
 		}
 	}
 	return pinned
@@ -238,8 +278,14 @@ func (r *Report) checkSignature(i int, st Statement, c Checkpoint, pinned map[st
 		r.fail(i, st.SeqLo, ReasonUnknownKid, "no pinned key has kid %s", st.Kid)
 	case k.Retired:
 		r.fail(i, st.SeqLo, ReasonKeyRetired, "kid %s is retired (treated as possibly stolen)", st.Kid)
+	case k.Alg() != st.Alg():
+		r.fail(i, st.SeqLo, ReasonAlg, "kid %s is a %s key and the statement is %s (%s)", st.Kid, k.Alg(), st.Format, st.Alg())
+	case st.Format == CheckpointFormat && len(c.SignatureMLDSA) > 0:
+		r.fail(i, st.SeqLo, ReasonFormat, "a %s checkpoint carries no ML-DSA signature", CheckpointFormat)
 	case !ed25519.Verify(k.PublicKey, []byte(c.Statement), c.Signature):
-		r.fail(i, st.SeqLo, ReasonBadSignature, "the signature does not verify with kid %s", st.Kid)
+		r.fail(i, st.SeqLo, ReasonBadSignature, "the Ed25519 signature does not verify with kid %s", st.Kid)
+	case st.Format == CheckpointFormatHybrid && !VerifyMLDSA87(k.PublicKeyMLDSA, []byte(c.Statement), c.SignatureMLDSA):
+		r.fail(i, st.SeqLo, ReasonBadSignature, "the ML-DSA-87 signature does not verify with kid %s", st.Kid)
 	default:
 		return true
 	}

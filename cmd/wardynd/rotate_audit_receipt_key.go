@@ -33,19 +33,34 @@ func rotateAuditReceiptKeyMode(f *bootFlags) error {
 // that cannot be read or parsed is a refusal too, and nothing is written over it. With retirePrevious the
 // replaced key is marked retired (treated as stolen): wardyn audit verify then fails every checkpoint it signed,
 // and history is not re-signed, because that would launder whatever a thief rewrote.
+//
+// The hybrid key rotates with it (auditsign.RotateWithHybrid): where this build can sign hybrid, a new pair is
+// made for the new Ed25519 key, endorsed by the outgoing key (by the new one with retirePrevious), and the
+// replaced pair is kept so its checkpoints verify. This is also how an install gets its first pair by rotation.
+// The Ed25519 value is stored first: if the hybrid value's write then fails, the stored pair is stale, which
+// signs nothing and still verifies, and the next rotation makes a new one. A hybrid value that cannot be read
+// is a refusal, and nothing is written.
 func (secrets bootKeyStore) rotateAuditReceipt(ctx context.Context, rec audit.Recorder, retirePrevious bool, now time.Time) error {
-	raw, ok, err := loadBootKey(ctx, secrets, secretAuditReceiptKey, func([]byte) bool { return true })
+	alwaysValid := func([]byte) bool { return true }
+	raw, ok, err := loadBootKey(ctx, secrets, secretAuditReceiptKey, alwaysValid)
 	if err != nil {
 		return fmt.Errorf("refusing to rotate: %w", err)
 	}
 	if !ok {
 		return errors.New("refusing to rotate: this install has no audit receipt key; start wardynd once with audit checkpoints on and it makes one")
 	}
+	hybridRaw, hok, err := loadBootKey(ctx, secrets, secretAuditReceiptHybridKey, alwaysValid)
+	if err != nil {
+		return fmt.Errorf("refusing to rotate: %s: %w", secretAuditReceiptHybridKey, err)
+	}
+	if !hok {
+		hybridRaw = nil
+	}
 	old, err := auditsign.Load(raw)
 	if err != nil {
 		return fmt.Errorf("refusing to rotate: %w", err)
 	}
-	next, err := auditsign.Rotate(raw, retirePrevious, now)
+	next, hybridNext, err := auditsign.RotateWithHybrid(raw, hybridRaw, retirePrevious, now)
 	if err != nil {
 		return fmt.Errorf("refusing to rotate: %w", err)
 	}
@@ -53,11 +68,25 @@ func (secrets bootKeyStore) rotateAuditReceipt(ctx context.Context, rec audit.Re
 	if err != nil {
 		return fmt.Errorf("refusing to rotate: %w", err)
 	}
+	if hybridNext != nil {
+		if err := rotated.AttachHybrid(hybridNext); err != nil {
+			return fmt.Errorf("refusing to rotate: %w", err)
+		}
+	}
 	if err := secrets.Put(ctx, secretAuditReceiptKey, next); err != nil {
 		return fmt.Errorf("store the rotated key: %w", err)
 	}
+	if hybridNext != nil {
+		if err := secrets.Put(ctx, secretAuditReceiptHybridKey, hybridNext); err != nil {
+			return fmt.Errorf("the audit receipt key rotated, but its hybrid key was not stored, so checkpoints are Ed25519 only until the next rotation: %w", err)
+		}
+	}
 
-	data, _ := json.Marshal(map[string]any{"kid": rotated.KeyID(), "replaced_kid": old.KeyID(), "retired_previous": retirePrevious})
+	fields := map[string]any{"kid": rotated.KeyID(), "replaced_kid": old.KeyID(), "retired_previous": retirePrevious}
+	if h := rotated.HybridKeyID(); h != "" {
+		fields["hybrid_kid"] = h
+	}
+	data, _ := json.Marshal(fields)
 	ev := types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      now.UTC(),
@@ -71,8 +100,9 @@ func (secrets bootKeyStore) rotateAuditReceipt(ctx context.Context, rec audit.Re
 	if err := rec.Record(ctx, ev); err != nil {
 		audit.LogWriteFailure(ctx, ev, err)
 	}
-	slog.Info("wardynd: audit receipt key rotated. Start wardynd, then save the public keys again with wardyn audit keys and keep them where wardynd cannot change them.",
+	slog.Info("wardynd: audit receipt key rotated. Start wardynd, then save the public keys again with wardyn audit keys --pinned <the file you saved before> and keep them where wardynd cannot change them.",
 		slog.String("kid", rotated.KeyID()),
+		slog.String("hybrid_kid", rotated.HybridKeyID()),
 		slog.String("replaced_kid", old.KeyID()),
 		slog.Bool("retired_previous", retirePrevious),
 	)

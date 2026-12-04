@@ -40,12 +40,15 @@ type previousKey struct {
 	Retired bool `json:"retired"`
 }
 
-// Key is a loaded signing key with the public halves of every key it replaced.
+// Key is a loaded signing key with the public halves of every key it replaced, and the hybrid pairs attached
+// with AttachHybrid (hybrid.go).
 type Key struct {
-	priv     ed25519.PrivateKey
-	kid      string
-	created  time.Time
-	previous []previousKey
+	priv       ed25519.PrivateKey
+	kid        string
+	created    time.Time
+	previous   []previousKey
+	hybrid     *hybridKey
+	hybridPrev []previousHybrid
 }
 
 // NewKey makes a fresh stored value: one new key, no previous ones.
@@ -132,25 +135,33 @@ func (k *Key) Verify(kid string, msg, sig []byte) bool {
 	return false
 }
 
-// Retired reports whether kid names a previous key that was retired (treated as possibly stolen).
+// Retired reports whether kid names a previous key that was retired (treated as possibly stolen), or a
+// previous hybrid pair whose Ed25519 half was.
 func (k *Key) Retired(kid string) bool {
 	for _, p := range k.previous {
 		if p.Kid == kid && p.Retired {
 			return true
 		}
 	}
+	for _, p := range k.hybridPrev {
+		if p.Kid == kid {
+			return k.Retired(auditreceipt.KeyID(p.PublicKey))
+		}
+	}
 	return false
 }
 
-// PublicKeys is the key file wardyn audit keys saves: the current key first, then every previous one, newest
-// first. No private material.
+// PublicKeys is the key file wardyn audit keys saves: the current key first, then the current hybrid pair,
+// then every previous key and every previous pair, newest first. Each names its algorithm set
+// (auditreceipt.KeysFile drops the names while every key is Ed25519). No private material.
 func (k *Key) PublicKeys() []auditreceipt.PublicKey {
-	out := []auditreceipt.PublicKey{publicKey(k.PublicKey(), k.created, nil, false)}
+	cur, prevHybrid := k.hybridPublicKeys()
+	out := append([]auditreceipt.PublicKey{publicKey(k.PublicKey(), k.created, nil, false)}, cur...)
 	for _, p := range k.previous {
 		replaced := p.ReplacedAt
 		out = append(out, publicKey(p.PublicKey, p.CreatedAt, &replaced, p.Retired))
 	}
-	return out
+	return append(out, prevHybrid...)
 }
 
 func publicKey(pub ed25519.PublicKey, created time.Time, replaced *time.Time, retired bool) auditreceipt.PublicKey {
@@ -163,6 +174,7 @@ func publicKey(pub ed25519.PublicKey, created time.Time, replaced *time.Time, re
 		CreatedAt:    created,
 		ReplacedAt:   replaced,
 		Retired:      retired,
+		AlgSet:       auditreceipt.AlgEd25519,
 	}
 }
 

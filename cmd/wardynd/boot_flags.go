@@ -291,6 +291,8 @@ type bootFlags struct {
 	auditCoalesceWindow    *time.Duration
 	// auditCheckpointInterval is how often wardynd signs a checkpoint over new audit rows (audit_checkpoint.go).
 	auditCheckpointInterval *time.Duration
+	// auditRequireHybrid writes no Ed25519-only audit checkpoint (audit_checkpoint.go); refused at boot in FIPS mode.
+	auditRequireHybrid *bool
 
 	envbuild     *bool
 	envbuildImg  *string
@@ -663,6 +665,7 @@ func parseBootFlags() *bootFlags {
 		auditCoalesceWindow: flagDuration("audit-coalesce-window", "WARDYN_AUDIT_COALESCE_WINDOW", 5*time.Minute, "fold identical consecutive auth.fail audit rows into one summary row when the gap between them is under this window (duration; 0 disables folding)"),
 
 		auditCheckpointInterval: flagDuration("audit-checkpoint-interval", "WARDYN_AUDIT_CHECKPOINT_INTERVAL", time.Minute, "how often wardynd signs a checkpoint over the audit rows appended since the last one, with the wardyn-audit-receipt-key boot key (duration; 0 turns signing off; 1s to 9s is refused)"),
+		auditRequireHybrid:      flagBool("audit-require-hybrid", "WARDYN_AUDIT_REQUIRE_HYBRID", false, "sign no Ed25519-only audit checkpoint: while a hybrid Ed25519+ML-DSA-87 checkpoint cannot be written (a replica of an earlier release or a FIPS replica is live, or the hybrid key is unusable), signing waits and counts hybrid_unavailable; refused at boot in FIPS mode (default false)"),
 
 		envbuild:     flagBool("envbuild", "WARDYN_ENVBUILD", false, "enable devcontainer image builds for create-run; requires -tags docker (default false)"),
 		envbuildImg:  flagEnv("envbuild-image", "WARDYN_ENVBUILD_IMAGE", "", "envbuilder OCI image override. Empty (default) uses the upstream default"),
@@ -844,6 +847,7 @@ func finalizeBootFlags(f *bootFlags) {
 	exitOnBadSecretFiles(f)
 	exitOnGovernanceFlags(f)
 	exitOnBadCheckpointInterval(f)
+	exitOnRequireHybridInFIPS(f)
 	exitOnBadPortRule(f)
 	exitOnBadDesktopSignins(f)
 	exitOnBadBrowserLockdown(f)

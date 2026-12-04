@@ -59,6 +59,8 @@ var reservedSecretNames = map[string]bool{
 	// The audit checkpoint signing key (cmd/wardynd's loadOrCreateAuditReceiptKey):
 	// overwriting it would orphan every checkpoint already sent off-box.
 	"wardyn-audit-receipt-key": true,
+	// The hybrid audit checkpoint key's ML-DSA-87 half (cmd/wardynd's attachAuditReceiptHybridKey): the same.
+	"wardyn-audit-receipt-hybrid-key": true,
 	// The runner peer key (cmd/wardynd's loadRunnerPeer): overwriting it puts a
 	// replica that restarts after it on another key than the rest, and each side
 	// then refuses the other's peer requests.

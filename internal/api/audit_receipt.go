@@ -5,6 +5,7 @@ package api
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -161,7 +162,7 @@ func receiptEvent(row store.AuditPartitionRow, project func(string, []byte) ([]b
 func signedCheckpoints(cps []store.AuditCheckpoint) []auditreceipt.SignedCheckpoint {
 	out := make([]auditreceipt.SignedCheckpoint, len(cps))
 	for i, c := range cps {
-		out[i] = auditreceipt.SignedCheckpoint{SeqLo: c.SeqLo, SeqHi: c.SeqHi, Statement: c.Statement, Signature: c.Signature}
+		out[i] = auditreceipt.SignedCheckpoint{SeqLo: c.SeqLo, SeqHi: c.SeqHi, Statement: c.Statement, Signature: c.Signature, SignatureMLDSA: c.SignatureMLDSA}
 	}
 	return out
 }
@@ -330,23 +331,33 @@ func (s *Server) handleAuditCheckpoints(w http.ResponseWriter, r *http.Request) 
 // handleAuditReceiptKeys serves GET /audit/receipt-keys: the public keys checkpoints are signed with, current
 // and previous, retired ones marked. The keys are public; the route is on the security tier to keep the four
 // audit-chain routes on one. An operator saves the answer once, where this server cannot change it, and pins
-// it with `wardyn audit verify --keys`.
+// it with `wardyn audit verify --keys`. While every key is Ed25519 the file is keys/1, as before; once a hybrid
+// key exists it is keys/2, each key naming its algorithm set, and a hybrid key carries its endorsement by the
+// outgoing pinned key, which `wardyn audit keys --pinned` checks against the file saved before.
 func (s *Server) handleAuditReceiptKeys(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.AuditReceiptKeys == nil || len(s.cfg.AuditReceiptKeys()) == 0 {
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditReceiptSigningOff,
 			"audit checkpoint signing is off or its key could not be loaded")
 		return
 	}
-	keys := auditreceipt.Keys{Format: auditreceipt.KeysFormat}
+	var list []auditreceipt.PublicKey
 	for _, k := range s.cfg.AuditReceiptKeys() {
 		if len(k.PublicKey) != ed25519.PublicKeySize {
 			continue
 		}
-		k.Kid, k.Fingerprint = auditreceipt.KeyID(k.PublicKey), auditreceipt.Fingerprint(k.PublicKey)
+		switch {
+		case k.Alg() == auditreceipt.AlgEd25519:
+			k.Kid, k.Fingerprint = auditreceipt.KeyID(k.PublicKey), auditreceipt.Fingerprint(k.PublicKey)
+		case k.Alg() == auditreceipt.AlgHybrid && len(k.PublicKeyMLDSA) == mldsa.MLDSA87PublicKeySize:
+			k.Kid, k.Fingerprint = auditreceipt.HybridKeyID(k.PublicKey, k.PublicKeyMLDSA), auditreceipt.HybridFingerprint(k.PublicKey, k.PublicKeyMLDSA)
+		default:
+			continue
+		}
+		// A hybrid key's PEM is its Ed25519 half's.
 		if der, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(k.PublicKey)); err == nil {
 			k.PublicKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 		}
-		keys.Keys = append(keys.Keys, k)
+		list = append(list, k)
 	}
-	writeJSON(w, http.StatusOK, keys)
+	writeJSON(w, http.StatusOK, auditreceipt.KeysFile(list))
 }
