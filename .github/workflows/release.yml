@@ -422,16 +422,188 @@ jobs:
           set -euo pipefail
           index="$(jq -r '.["wardyn-proxy"] // ""' <<<"$DIGESTS")"
           [[ "$index" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no staged wardyn-proxy index digest (got '${index}')"; exit 1; }
-          platforms="$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/staging/wardyn-proxy@${index}" --raw | jq -r '.manifests[] | select(.platform.os == "linux") | .digest')"
-          list="$(printf '%s\n' "$index" $platforms | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
-          echo "proxy_digests=${list}" >> "$GITHUB_OUTPUT"
-          configs="$(for platform in $platforms; do docker buildx imagetools inspect "ghcr.io/cjohnstoniv/staging/wardyn-proxy@${platform}" --raw | jq -r '.config.digest'; done | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
-          echo "proxy_config_digests=${configs}" >> "$GITHUB_OUTPUT"
+          bash scripts/proxy-image-digests.sh ghcr.io/cjohnstoniv/staging/wardyn-proxy "$index" >> "$GITHUB_OUTPUT"
+
+  # The proxy image is built before the images that carry its digests (wardynd, wardynd-fips, wardyn-runnerd): a
+  # matrix row cannot wait on another row, so it is a job of its own, with the steps every `images` row has.
+  proxy-image:
+    name: build, push, sign (${{ matrix.name }})
+    runs-on: ubuntu-26.04
+    needs: preflight-green
+    if: needs.preflight-green.outputs.path == 'build'
+    # 60, not 30: the three agent rows run their apt-get/npm/installer steps
+    # twice, one of those passes under arm64 emulation. A timeout kill here
+    # would read as a build break — the one failure a release must not fake.
+    timeout-minutes: 60
+    outputs:
+      proxy_digests: ${{ steps.digests.outputs.proxy_digests }}
+      proxy_config_digests: ${{ steps.digests.outputs.proxy_config_digests }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless signing (Fulcio/Rekor OIDC exchange)
+      # attest-build-provenance writes to the repo's attestations API, which is a
+      # SEPARATE scope from id-token — without it the action gets far enough to
+      # generate the statement and then fails with "Resource not accessible by
+      # integration", after the image has already been pushed and signed.
+      attestations: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: wardyn-proxy
+            dockerfile: deploy/compose/Dockerfile.proxy
+            build-args: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # binfmt_misc handlers so the agent images' target-arch RUN steps
+      # (apt-get / npm / the AWS CLI installer) execute under emulation. The Go
+      # compile stages do NOT use this — they cross-compile (see the header).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Docker Hub (skipped when the secret is absent, e.g. a fork)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_USERNAME != ''
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: "v2.6.4"
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
+      # same convention publish-image.yml uses for its own tag-triggered
+      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # precedent — publish-image.yml's "Compute image tags" step).
+      - name: Compute the release tag
+        id: tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${REF_NAME#v}"
+          echo "tag=${tag//\//-}" >> "$GITHUB_OUTPUT"
+      # The semver tag only. `:latest` on the float-latest rows is written by the float-latest job below, after
+      # every image is pushed, so a patch to an older line cannot move it back.
+      - name: Compute the image tags
+        id: tags
+        env:
+          IMAGE_NAME: ghcr.io/cjohnstoniv/${{ matrix.name }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: echo "tags=${IMAGE_NAME}:${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          # A dry run builds BOTH platforms and exports nothing. `load: true`
+          # cannot work here: the docker exporter refuses a manifest list, which
+          # is exactly what a multi-arch build produces. Building without an
+          # exporter still validates every Dockerfile and every RUN step, which is
+          # what this rehearsal is for.
+          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          build-args: ${{ matrix.build-args }}
+          tags: ${{ steps.tags.outputs.tags }}
+      # The pushed index's digest, each linux platform's manifest and each platform image's config digest, for
+      # the images built after this job: wardynd and wardyn-runnerd stamp them (internal/runner releaseProxyDigests,
+      # releaseProxyConfigDigests) so they can prove a mirror's copy of this image is the release's. The job fails
+      # if any platform's config digest is missing. A dry run pushed nothing, so those builds carry none.
+      - id: digests
+        name: List the pushed proxy image's digests
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          INDEX: ${{ steps.build.outputs.digest }}
+        run: bash scripts/proxy-image-digests.sh ghcr.io/cjohnstoniv/wardyn-proxy "$INDEX" >> "$GITHUB_OUTPUT"
+      - name: Sign the pushed image (keyless, by digest)
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE_REF}"
+      # A signature proves WHO built the image and says nothing about what is
+      # inside it — yet a green cosign verify is routinely read as "supply chain
+      # verified". The attestation below is what makes the signature say anything
+      # about contents, and it is what an enterprise scanner can actually consume.
+      #
+      # syft is pointed at the PUSHED DIGEST, not at the source tree. `syft .`
+      # (a source-tree scan) describes something nobody can pull: it omits every
+      # apt package in the base image and every globally-installed npm CLI, which
+      # is exactly where the non-permissive components live.
+      - name: SBOM for the pushed digest
+        env:
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          SYFT_VERSION: v1.46.0
+          SYFT_SHA256: d654f678b709eb53c393d38519d5ed7d2e57205529404018614cfefa0fb2b5ca
+        run: |
+          curl -sSfL --retry 20 --retry-all-errors --retry-max-time 300 --retry-delay 10 --connect-timeout 20 -o "${RUNNER_TEMP}/syft.tar.gz" \
+            "https://github.com/anchore/syft/releases/download/${SYFT_VERSION}/syft_${SYFT_VERSION#v}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256}  ${RUNNER_TEMP}/syft.tar.gz" | sha256sum -c -
+          sudo tar -xzf "${RUNNER_TEMP}/syft.tar.gz" -C /usr/local/bin syft
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            # Nothing was pushed, so there is no digest to scan. The UI-lockfile
+            # half needs no image and is the half that shipped broken, so a dry
+            # run still exercises it and its assertion.
+            if [[ "${{ matrix.name }}" == wardynd* ]]; then
+              syft dir:ui -o cyclonedx-json > ui-sbom.json
+              n=$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' ui-sbom.json)
+              test "$n" -gt 0 || { echo "dry run: syft dir:ui found zero npm packages"; exit 1; }
+              echo "dry run: ui lockfile scan found $n npm packages"
+            fi
+            echo '{"components":[]}' > "sbom-${{ matrix.name }}.cdx.json"
+            exit 0
+          fi
+          syft "registry:${IMAGE_REF}" -o cyclonedx-json > "sbom-${{ matrix.name }}.cdx.json"
+          # A scan that finds nothing is a scan that ran against the wrong thing. Checked on the image's own scan,
+          # before the lockfile entries are merged in below: those alone would satisfy it.
+          test "$(jq '.components | length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
+            || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
+          # wardynd embeds the console as a Vite bundle, which strips every
+          # package.json — so scanning the IMAGE finds zero npm packages however
+          # you point it, and the whole frontend dependency tree is invisible.
+          # Scanning the image instead of the source tree fixed the OS-package
+          # blindness; it did nothing for this. The lockfile is the only place
+          # those versions still exist, so merge a lockfile-derived scan in.
+          if [[ "${{ matrix.name }}" == wardynd* ]]; then
+            syft dir:ui -o cyclonedx-json > ui-sbom.json
+            jq -s '.[0].components += [.[1].components[] | select(.purl // "" | startswith("pkg:npm"))] | .[0]' \
+              "sbom-${{ matrix.name }}.cdx.json" ui-sbom.json > merged.json
+            mv merged.json "sbom-${{ matrix.name }}.cdx.json"
+            test "$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
+              || { echo "wardynd SBOM still reports zero npm packages after the merge"; exit 1; }
+          fi
+      - name: Attest the SBOM to the digest
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+        run: cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.name }}.cdx.json" "${IMAGE_REF}"
+      # Build provenance: how it was built, not merely who signed it. Separate
+      # from cosign because this is the format GitHub's own verification consumes.
+      - name: Attest build provenance
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Upload the SBOM for the release-assets job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-${{ matrix.name }}
+          path: sbom-${{ matrix.name }}.cdx.json
+          if-no-files-found: error
+
 
   images:
     name: build, push, sign (${{ matrix.name }})
     runs-on: ubuntu-26.04
-    needs: preflight-green
+    needs: [preflight-green, proxy-image]
     if: needs.preflight-green.outputs.path == 'build'
     # 60, not 30: the three agent rows run their apt-get/npm/installer steps
     # twice, one of those passes under arm64 emulation. A timeout kill here
@@ -462,6 +634,8 @@ jobs:
             build-args: |
               GO_BUILD_TAGS=docker,k8s
               RELEASE_BUILD=true
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
           # wardynd with the Go Cryptographic Module pinned to the frozen
           # snapshot CMVP certificate #5247 covers (docs/operations/secrets-and-keys.md).
           # Same recipe, so same build-args as nightly.yml's staged row
@@ -472,14 +646,15 @@ jobs:
               GO_BUILD_TAGS=docker,k8s
               RELEASE_BUILD=true
               GOFIPS140=v1.0.0-c2097c7c
-          - name: wardyn-proxy
-            dockerfile: deploy/compose/Dockerfile.proxy
-            build-args: ""
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
           # The Kubernetes runner image (deploy/helm/wardyn-runnerd). RELEASE_BUILD as for wardynd.
           - name: wardyn-runnerd
             dockerfile: deploy/compose/Dockerfile.runnerd
             build-args: |
               RELEASE_BUILD=true
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
           # float-latest: "true" on the three agent-* rows below (W30-S1-2).
           # internal/api/runs_policy.go's agentImage() fallback — what a
           # freshly-installed daemon with no WARDYN_AGENT_IMAGES override
@@ -1242,9 +1417,9 @@ jobs:
             cosign verify "${repo}@${index}" \
               --certificate-identity "https://github.com/${WORKFLOW_REF}" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
-            platforms="$(docker buildx imagetools inspect "${repo}@${index}" --raw | jq -r '.manifests[] | select(.platform.os == "linux") | .digest')"
-            list="$(printf '%s\n' "$index" $platforms | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
-            configs="$(for platform in $platforms; do docker buildx imagetools inspect "${repo}@${platform}" --raw | jq -r '.config.digest'; done | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
+            out="$(bash scripts/proxy-image-digests.sh "$repo" "$index")"
+            list="$(sed -n 's/^proxy_digests=//p' <<<"$out")"
+            configs="$(sed -n 's/^proxy_config_digests=//p' <<<"$out")"
           else
             echo "A build-path dry run pushed no proxy image: wardyn-runnerd is built without its digests"
             echo "PROXY_DIGESTS=" >> "$GITHUB_ENV"
@@ -1666,7 +1841,7 @@ jobs:
           if [ "$RELEASE_PATH" = promote ]; then
             want=$(yq -r '.jobs.promote.env.IMAGES' ../.github/workflows/release.yml | yq 'length')
           else
-            want=$(yq '[.jobs.images.strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]] | length' ../.github/workflows/release.yml)
+            want=$(yq '[.jobs.images.strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]] | length' ../.github/workflows/release.yml)
           fi
           have=$(ls -1 sbom-*.cdx.json | wc -l)
           test "$have" -eq "$want" || { echo "expected $want image SBOMs, found $have"; ls -1; exit 1; }

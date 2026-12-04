@@ -5,9 +5,11 @@ package imageadmit
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -59,5 +61,44 @@ func TestImageConfigs(t *testing.T) {
 	}
 	if _, _, _, err := c.ImageConfigs(ctx, mustRef(t, host(srv)+"/team/app@"+sum([]byte("missing")))); err == nil {
 		t.Error("a manifest the registry does not have read without error")
+	}
+}
+
+// TestImageConfigsWithRegistryCredentials: a registry that answers a manifest only to its credential, with a challenge, is
+// read through an auth file; the same read with no credential is refused. The credential goes only to the registry named
+// in the file, and the token asked for is pull on this repository alone.
+func TestImageConfigsWithRegistryCredentials(t *testing.T) {
+	var scopes []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "robot" || pass != "s3cret" {
+			w.Header().Set("Www-Authenticate", `Basic realm="registry"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		scopes = append(scopes, r.URL.Path)
+		serveManifest(w, imageBody, ociManifestType, "")
+	}))
+	defer srv.Close()
+	ref := mustRef(t, host(srv)+"/team/app@"+sum(imageBody))
+	dir := t.TempDir()
+	file := dir + "/config.json"
+	cred := base64.StdEncoding.EncodeToString([]byte("robot:s3cret"))
+	if err := os.WriteFile(file, []byte(`{"auths":{"`+host(srv)+`":{"auth":"`+cred+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, config, _, err := newTestClient(t, NewAuthFile(file), testGuard(), nil, srv).ImageConfigs(context.Background(), ref); err != nil || config == "" {
+		t.Fatalf("with the credential: config %q, error %v", config, err)
+	}
+	if len(scopes) != 1 || scopes[0] != "/v2/team/app/manifests/"+sum(imageBody) {
+		t.Errorf("the credentialed reads were %v, want one manifest read", scopes)
+	}
+	if _, _, _, err := newTestClient(t, NewAuthFile(""), testGuard(), nil, srv).ImageConfigs(context.Background(), ref); err == nil {
+		t.Error("a registry that needs a login was read with none")
+	} else if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), cred) {
+		t.Errorf("the error carries the credential: %v", err)
+	}
+	if _, _, _, err := newTestClient(t, NewAuthFile(file), testGuard(), nil, srv).ImageConfigs(context.Background(), mustRef(t, "other.example:"+port(srv)+"/team/app@"+sum(imageBody))); err == nil {
+		t.Error("the credential was used for a registry the file does not name")
 	}
 }

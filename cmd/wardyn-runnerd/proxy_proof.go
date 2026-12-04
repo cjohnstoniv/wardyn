@@ -5,17 +5,36 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"os"
 
 	"github.com/cjohnstoniv/wardyn/internal/imageadmit"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
-// proofManifests is the registry read a content proof makes, swapped in tests. It reads anonymously: a runner has no
-// registry credential, and reading a manifest adds none.
+// registryAuthFileEnv names a Docker config.json-shaped file of registry credentials, the same setting wardynd's image
+// admission reads. A runner uses it for one thing, reading the proxy image's manifests to prove it (never a layer, and
+// never the engine's pulls, which keep the engine's own login). Unset, those reads are anonymous. A file, never a value;
+// credential helpers are not run. The registry client sends a credential only to the registry host it is configured for
+// and asks its token for pull on that repository alone; nothing of the file is logged.
+const registryAuthFileEnv = "WARDYN_REGISTRY_AUTH_FILE"
+
+// proofAuth is where the proof's registry reads find credentials: the file registryAuthFileEnv names, else none. A file
+// that cannot be read or names a credential helper is reported once, without its content, and its reads fail.
+func proofAuth(getenv func(string) string) *imageadmit.AuthFile {
+	auth := imageadmit.NewAuthFile(getenv(registryAuthFileEnv))
+	if err := auth.Validate(); err != nil {
+		slog.Warn("this runner cannot read the registry credentials it was given, so it cannot prove a proxy image on a registry that needs a login",
+			"setting", registryAuthFileEnv, "error", err)
+	}
+	return auth
+}
+
+// proofManifests is the registry read a content proof makes, swapped in tests.
 var proofManifests = func() runner.ManifestFetch {
 	base, _ := http.DefaultTransport.(*http.Transport)
-	return runner.RegistryManifests(imageadmit.NewRegistryClient(imageadmit.RegistryOptions{Base: base}))
+	return runner.RegistryManifests(imageadmit.NewRegistryClient(imageadmit.RegistryOptions{Base: base, Auth: proofAuth(os.Getenv)}))
 }
 
 // proofPlatform is the platform a sidecar is pulled on: linux on arch, the sandbox node's architecture on Kubernetes
