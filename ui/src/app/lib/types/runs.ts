@@ -309,6 +309,9 @@ export interface AgentRun {
   // any non-FAILED run. Distinct from RecordRun.failure_hint in
   // ./workspaces.ts (a different failure arm on a different resource).
   failure_hint?: string;
+  // The code the agent process was seen to exit with (internal/types/types.go's AgentRun.ExitCode, migration 0466).
+  // Absent for a run still going and for one that ended with no exit of the agent's own seen; 0 is a clean exit.
+  exit_code?: number;
   // What the SUBSTRATE says this run is waiting on while it is STARTING, in the
   // substrate's own "<component>: <Reason>[: <message>]" words
   // ("agent: ImagePullBackOff: …", "pod: Unschedulable: …",

@@ -128,7 +128,7 @@ func (s *Server) endGatedStart(ctx context.Context, runID uuid.UUID, ref, execID
 	case cur.State != types.RunStarting:
 		return gatedEndObsolete
 	}
-	applied, err := s.casRunStateStranded(lctx, runID, types.RunStarting, types.RunFailed, &strandedSnapshot{ref: ref, execID: execID})
+	applied, err := s.casRunStateStranded(lctx, runID, types.RunStarting, types.RunFailed, &strandedSnapshot{ref: ref, execID: execID}, nil)
 	if err != nil || !applied {
 		return gatedEndBusy
 	}

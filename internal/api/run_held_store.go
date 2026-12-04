@@ -86,9 +86,15 @@ func (s *Server) settleRunWrite(ctx context.Context, runID uuid.UUID, from, to t
 // casRunState's end does: a COMMIT not answered has landed or not before a start can read the run. The fence's wait,
 // at most runStartFenceWait, comes before heldWriteBound starts.
 func (s *Server) casRunStateHeld(ctx context.Context, runID uuid.UUID, from, to types.RunState) (bool, error) {
+	return s.casRunStateExitHeld(ctx, runID, from, to, nil)
+}
+
+// casRunStateExitHeld is casRunStateHeld for an end that saw the agent's exit: exit, when not nil, is stored by the
+// same statement that moves the run (updateRunStateIfExit).
+func (s *Server) casRunStateExitHeld(ctx context.Context, runID uuid.UUID, from, to types.RunState, exit *int) (bool, error) {
 	applied, err := s.fenced(ctx, runID, func() (bool, error) {
 		applied, err := heldWrite(ctx, func(ctx context.Context) (bool, error) {
-			return s.cfg.Store.UpdateRunStateIf(ctx, runID, from, to)
+			return s.updateRunStateIfExit(ctx, runID, from, to, exit)
 		})
 		return s.settleRunWrite(ctx, runID, from, to, applied, err)
 	})

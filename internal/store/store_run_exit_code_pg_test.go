@@ -26,44 +26,52 @@ func exitOf(t *testing.T, pg store.PG, id uuid.UUID) *int {
 	return r.ExitCode
 }
 
-// A run takes an exit code only once it has ended, the first write stands, 0 is kept as 0, and a run that was
-// killed (its end carries no exit) or never ended reads none.
-func TestPG_SetRunExitCode(t *testing.T) {
+// The exit is stored by the statement that ends the run, so a run never reads ended without it: 0 is kept as 0, a
+// move to a live state or a lost race stores none, the first end's code stands, and an end with no code is the plain
+// transition. The run read right after the move, with nothing else written, already has its code.
+func TestPG_UpdateRunStateIfExit(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
 	pg := store.NewPG(pool)
+	code := func(n int) *int { return &n }
 
-	live := persistRun(t, ctx, pool, newRun(types.RunRunning))
-	if ok, err := pg.SetRunExitCode(ctx, live.ID, 3); err != nil || ok {
-		t.Fatalf("SetRunExitCode on a live run = %v, %v; want false", ok, err)
+	starting := persistRun(t, ctx, pool, newRun(types.RunStarting))
+	if ok, err := pg.UpdateRunStateIfExit(ctx, starting.ID, types.RunStarting, types.RunRunning, code(3)); err != nil || !ok {
+		t.Fatalf("move to a live state = %v, %v", ok, err)
 	}
-	if got := exitOf(t, pg, live.ID); got != nil {
+	if got := exitOf(t, pg, starting.ID); got != nil {
 		t.Errorf("a live run reads exit_code %d, want none", *got)
 	}
 
 	failed := persistRun(t, ctx, pool, newRun(types.RunRunning))
-	if ok, err := pg.UpdateRunStateIf(ctx, failed.ID, types.RunRunning, types.RunFailed); err != nil || !ok {
-		t.Fatalf("end the run: %v, %v", ok, err)
+	if ok, err := pg.UpdateRunStateIfExit(ctx, failed.ID, types.RunRunning, types.RunFailed, code(137)); err != nil || !ok {
+		t.Fatalf("end the run = %v, %v", ok, err)
 	}
-	if ok, err := pg.SetRunExitCode(ctx, failed.ID, 137); err != nil || !ok {
-		t.Fatalf("SetRunExitCode on an ended run = %v, %v; want true", ok, err)
+	r, err := pg.GetRun(ctx, failed.ID)
+	if err != nil || r.State != types.RunFailed || r.ExitCode == nil || *r.ExitCode != 137 || r.EndedAt == nil {
+		t.Fatalf("run after its end = state %s exit %v ended %v (%v); want FAILED, 137 and an end time", r.State, r.ExitCode, r.EndedAt, err)
 	}
-	if ok, err := pg.SetRunExitCode(ctx, failed.ID, 9); err != nil || ok {
-		t.Fatalf("a second SetRunExitCode = %v, %v; want false (the first end's exit stands)", ok, err)
+	if ok, err := pg.UpdateRunStateIfExit(ctx, failed.ID, types.RunRunning, types.RunCompleted, code(9)); err != nil || ok {
+		t.Fatalf("a second end = %v, %v; want false", ok, err)
 	}
 	if got := exitOf(t, pg, failed.ID); got == nil || *got != 137 {
-		t.Errorf("exit_code = %v, want 137", got)
+		t.Errorf("exit_code = %v after a lost race, want 137", got)
 	}
 
 	clean := persistRun(t, ctx, pool, newRun(types.RunRunning))
-	if _, err := pg.UpdateRunStateIf(ctx, clean.ID, types.RunRunning, types.RunCompleted); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := pg.SetRunExitCode(ctx, clean.ID, 0); err != nil || !ok {
-		t.Fatalf("SetRunExitCode(0) = %v, %v; want true", ok, err)
+	if ok, err := pg.UpdateRunStateIfExit(ctx, clean.ID, types.RunRunning, types.RunCompleted, code(0)); err != nil || !ok {
+		t.Fatalf("end the run = %v, %v", ok, err)
 	}
 	if got := exitOf(t, pg, clean.ID); got == nil || *got != 0 {
 		t.Errorf("a clean exit reads %v, want 0 and not absent", got)
+	}
+
+	unknown := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	if ok, err := pg.UpdateRunStateIfExit(ctx, unknown.ID, types.RunRunning, types.RunFailed, nil); err != nil || !ok {
+		t.Fatalf("end the run with no code = %v, %v", ok, err)
+	}
+	if got := exitOf(t, pg, unknown.ID); got != nil {
+		t.Errorf("an end with no code reads exit_code %d, want none", *got)
 	}
 
 	killed := persistRun(t, ctx, pool, newRun(types.RunRunning))

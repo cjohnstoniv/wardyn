@@ -201,7 +201,11 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		}
 		// KILLED-race guard: transition ONLY from RUNNING. If a kill/stop already
 		// moved the run to a terminal state, applied is false and we leave it be.
-		applied, uerr := s.casRunStateHeld(ctx, runID, types.RunRunning, terminal)
+		// The exit the run stores is the one this end saw, moved with the state in one write: never a driver's
+		// stand-in, and never the code Wardyn gives an agent whose kernel policy was lost (kernelEnforceLostExit),
+		// which is its own and has its own reason. exit is nil too when the policy record cannot be read.
+		exit, lost := s.agentExitOf(ctx, runID, exitCode)
+		applied, uerr := s.casRunStateExitHeld(ctx, runID, types.RunRunning, terminal, exit)
 		if uerr != nil {
 			s.recordAuditHeld(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.complete",
 				runID.String(), "failure", mustJSON(map[string]any{
@@ -222,16 +226,13 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		// a failed teardown), and settle the workspace/record run. The boot
 		// reconciler runs the IDENTICAL sequence via finalizeRunTail. A non-zero exit
 		// carries no reason of its own; the agent's recording may (noteModelAccessFromRecording), else the driver's (stampAgentExitHint).
-		// The exit the run stores is the one this end saw, never the code Wardyn gives an agent whose kernel
-		// policy was lost (kernelEnforceLostExit), which is its own and has its own reason.
-		data := s.withKernelEnforceLost(ctx, runID, map[string]any{"exit_code": exitCode, "state": terminal})
-		lost := data["reason"] == reasonKernelEnforceLost
-		if !lost {
-			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteAgentExitCode(ctx, runID, exitCode) })
+		data := map[string]any{"exit_code": exitCode, "state": terminal}
+		if lost {
+			data["reason"] = reasonKernelEnforceLost
 		}
 		if terminal == types.RunFailed {
 			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteModelAccessFromRecording(ctx, runID) })
-			if !lost {
+			if exit != nil {
 				heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.stampAgentExitHint(ctx, runID, ref, agentExecID, exitCode) })
 			}
 		}
@@ -251,11 +252,16 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 // the same run twice. An end of a RUNNING run holds the run's start lock around the CAS alone (FenceRunStarts), so
 // it never lands between a command start's last read and the start.
 func (s *Server) casRunState(ctx context.Context, runID uuid.UUID, from, to types.RunState) (bool, error) {
+	return s.casRunStateExit(ctx, runID, from, to, nil)
+}
+
+// casRunStateExit is casRunState for an end that saw the agent's exit, which the move stores with it (updateRunStateIfExit).
+func (s *Server) casRunStateExit(ctx context.Context, runID uuid.UUID, from, to types.RunState, exit *int) (bool, error) {
 	release := func() {}
 	if from == types.RunRunning && to.IsTerminal() {
 		release = s.FenceRunStarts(ctx, runID)
 	}
-	applied, err := s.cfg.Store.UpdateRunStateIf(ctx, runID, from, to)
+	applied, err := s.updateRunStateIfExit(ctx, runID, from, to, exit)
 	release()
 	s.runStateMoved(runID, from, to, applied)
 	return applied, err

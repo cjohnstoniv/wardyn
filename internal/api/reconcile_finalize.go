@@ -63,10 +63,10 @@ func (s *Server) reconcileFinalizeStranded(ctx context.Context, runID uuid.UUID,
 
 // casRunStateStranded is casRunState for a stranded end: with a snapshot, and a store that can hold the write
 // to it, the end lands only on that snapshot. Otherwise it is casRunState.
-func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from, to types.RunState, snap *strandedSnapshot) (bool, error) {
+func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from, to types.RunState, snap *strandedSnapshot, exit *int) (bool, error) {
 	ender, ok := s.cfg.Store.(runStrandedEnder)
 	if snap == nil || !ok {
-		return s.casRunState(ctx, runID, from, to)
+		return s.casRunStateExit(ctx, runID, from, to, exit)
 	}
 	release := func() {}
 	if from == types.RunRunning && to.IsTerminal() {
@@ -114,7 +114,16 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	if snap != nil && (cur.SandboxRef != snap.ref || cur.AgentExecID != snap.execID) {
 		return // the run moved on since the sweep read it: its dispatcher recorded a sandbox or an exec
 	}
-	applied, err := s.casRunStateStranded(ctx, runID, cur.State, to, snap)
+	// The exit is stored with the move, and only when it is the agent's (agentExitOf). A run whose kernel policy was
+	// lost did not exit "99" by itself, so the status's hint worded from that code is not copied to it.
+	var stored *int
+	if exit != nil {
+		var lost bool
+		if stored, lost = s.agentExitOf(ctx, runID, *exit); lost {
+			hint = ""
+		}
+	}
+	applied, err := s.casRunStateStranded(ctx, runID, cur.State, to, snap, stored)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile finalize failed",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
@@ -124,9 +133,6 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 		return // someone else won the transition
 	}
 	s.runTraceRootStranded(ctx, cur)
-	if exit != nil && s.withKernelEnforceLost(ctx, runID, map[string]any{"exit_code": *exit})["reason"] != reasonKernelEnforceLost {
-		s.noteAgentExitCode(ctx, runID, *exit)
-	}
 	if hint == "" {
 		hint = reason
 	}

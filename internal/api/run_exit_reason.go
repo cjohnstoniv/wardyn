@@ -8,6 +8,8 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // stampAgentExitHint gives a run whose agent exited non-zero the driver's reason for it (an out-of-memory kill, or the
@@ -31,22 +33,41 @@ func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, a
 	}
 }
 
-// runExitCodeSetter is the optional store write of a run's agent exit code (store.PG.SetRunExitCode).
-type runExitCodeSetter interface {
-	SetRunExitCode(ctx context.Context, id uuid.UUID, code int) (bool, error)
+// runStateExitUpdater is the optional store write that ends a run and stores the agent's exit code in the same
+// statement (store.PG.UpdateRunStateIfExit).
+type runStateExitUpdater interface {
+	UpdateRunStateIfExit(ctx context.Context, id uuid.UUID, from, to types.RunState, exit *int) (bool, error)
 }
 
-// noteAgentExitCode stores the agent's exit code on a run this process just ended. Only the end that won the
-// run's terminal transition calls it, so a kill, a lost race or an earlier incarnation never writes one. A
-// negative code is a driver's stand-in for an exit never seen (Kubernetes reports -1 for a pod that vanished),
-// not the agent's. Best-effort, like the hint beside it.
-func (s *Server) noteAgentExitCode(ctx context.Context, runID uuid.UUID, code int) {
-	setter, ok := s.cfg.Store.(runExitCodeSetter)
-	if !ok || code < 0 {
-		return
+// updateRunStateIfExit is Store.UpdateRunStateIf that carries the agent's exit code, when there is one and the store
+// can write it with the move. A store that cannot is UpdateRunStateIf: the run then reads no exit code.
+func (s *Server) updateRunStateIfExit(ctx context.Context, runID uuid.UUID, from, to types.RunState, exit *int) (bool, error) {
+	if up, ok := s.cfg.Store.(runStateExitUpdater); ok && exit != nil {
+		return up.UpdateRunStateIfExit(ctx, runID, from, to, exit)
 	}
-	if _, err := setter.SetRunExitCode(ctx, runID, code); err != nil {
-		slog.WarnContext(ctx, "wardynd: could not persist the run's agent exit code",
-			slog.String("run_id", runID.String()), slog.Any("err", err))
+	return s.cfg.Store.UpdateRunStateIf(ctx, runID, from, to)
+}
+
+// agentExitOf is the exit code a run's end may store, and whether the end was the run's kernel policy being lost.
+// Only an exit the agent's own process made is stored. A negative code is a driver's stand-in for an exit never seen
+// (Kubernetes reports -1 for a pod that vanished). kernelEnforceLostExit is Wardyn's own code for a lost policy on a
+// run with kernel.enforce on, and the agent's only on one without: the run's sandbox spec record says which, and a
+// record that cannot be read proves neither, so such an exit is stored as no code. Any other code is the agent's.
+func (s *Server) agentExitOf(ctx context.Context, runID uuid.UUID, code int) (exit *int, policyLost bool) {
+	switch {
+	case code < 0:
+		return nil, false
+	case code != kernelEnforceLostExit:
+		return &code, false
 	}
+	var rec runSandboxSpecRecord
+	var err error
+	heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { rec, err = s.loadRunSandboxSpec(ctx, runID) })
+	switch {
+	case err != nil:
+		return nil, false
+	case rec.KernelEnforce:
+		return nil, true
+	}
+	return &code, false
 }

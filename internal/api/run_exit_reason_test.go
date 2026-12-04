@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,11 +33,13 @@ func (r *agentStatusRunner) AgentStatus(context.Context, string, string) (runner
 	return r.status, nil
 }
 
-// exitBox is the exit code a run's row holds, as store.PG.SetRunExitCode writes it: once, and only on a run that has ended.
+// exitBox is the exit code a run's row holds, as store.PG.UpdateRunStateIfExit writes it: with the move to an ended
+// state, and the first stands. specErr, when set, is what reading the run's sealed sandbox spec fails with.
 type exitBox struct {
-	mu    sync.Mutex
-	code  *int
-	specs map[uuid.UUID][]byte
+	mu      sync.Mutex
+	code    *int
+	specs   map[uuid.UUID][]byte
+	specErr error
 }
 
 func (b *exitBox) get() *int {
@@ -53,14 +56,17 @@ type exitRecordingStore struct {
 
 var _ store.RunSandboxSpecs = exitRecordingStore{}
 
-func (s exitRecordingStore) SetRunExitCode(_ context.Context, _ uuid.UUID, code int) (bool, error) {
+// UpdateRunStateIfExit is the move and the exit in one step, as the store writes them: there is no separate setter for
+// a crash to fall between.
+func (s exitRecordingStore) UpdateRunStateIfExit(ctx context.Context, id uuid.UUID, from, to types.RunState, exit *int) (bool, error) {
 	s.box.mu.Lock()
 	defer s.box.mu.Unlock()
-	if !s.State().IsTerminal() || s.box.code != nil {
-		return false, nil
+	applied, err := s.faultHintStore.UpdateRunStateIf(ctx, id, from, to)
+	if applied && err == nil && to.IsTerminal() && exit != nil && s.box.code == nil {
+		code := *exit
+		s.box.code = &code
 	}
-	s.box.code = &code
-	return true, nil
+	return applied, err
 }
 
 func (s exitRecordingStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
@@ -79,6 +85,9 @@ func (s exitRecordingStore) PutRunSandboxSpec(_ context.Context, id uuid.UUID, s
 func (s exitRecordingStore) GetRunSandboxSpec(_ context.Context, id uuid.UUID) ([]byte, error) {
 	s.box.mu.Lock()
 	defer s.box.mu.Unlock()
+	if s.box.specErr != nil {
+		return nil, s.box.specErr
+	}
 	if b, ok := s.box.specs[id]; ok {
 		return b, nil
 	}
@@ -162,6 +171,88 @@ func TestCompletionWatcher_StoresTheAgentsExitCode(t *testing.T) {
 				t.Errorf("stored exit code = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Exit 99 is the agent's only when the run's policy record says its kernel policy was never lost: verified (a record
+// that says so) stores the code, lost (a record that says it was) and unknown (a record that cannot be read) store
+// none, and the status's own "exit code 99" hint is copied to neither a lost run nor an end that stored no code.
+func TestAgentExitOf_ClassifiesExit99ByThePolicyRecord(t *testing.T) {
+	read := errors.New("store: the record could not be read")
+	for _, tc := range []struct {
+		name     string
+		enforced bool
+		readErr  error
+		want     *int
+		lost     bool
+	}{
+		{"verified", false, nil, intp(kernelEnforceLostExit), false},
+		{"lost", true, nil, nil, true},
+		{"unknown: the read failed", false, read, nil, false},
+		{"unknown: no record", false, store.ErrNotFound, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, box := newExitReasonRun(t, kernelEnforceLostExit, runner.Status{State: types.RunStopped}, "")
+			if err := f.srv.storeRunSandboxSpec(context.Background(), f.id, runSandboxSpecRecord{KernelEnforce: tc.enforced}); err != nil {
+				t.Fatal(err)
+			}
+			box.mu.Lock()
+			box.specErr = tc.readErr
+			box.mu.Unlock()
+			got, lost := f.srv.agentExitOf(context.Background(), f.id, kernelEnforceLostExit)
+			if !codeIs(got, tc.want) || lost != tc.lost {
+				t.Errorf("agentExitOf = %v, lost %v; want %v, lost %v", got, lost, tc.want, tc.lost)
+			}
+			// The same answer at each end that stores it: the completion watcher, then the reconciler.
+			f.end(types.RunFailed)
+			if g := box.get(); !codeIs(g, tc.want) {
+				t.Errorf("watcher stored exit code = %v, want %v", g, tc.want)
+			}
+		})
+		t.Run(tc.name+" at reconcile", func(t *testing.T) {
+			st := runner.Status{State: types.RunFailed, ExitCode: intp(kernelEnforceLostExit), FailureHint: "exit code 99"}
+			f, box := newExitReasonRun(t, 0, st, "")
+			if err := f.srv.storeRunSandboxSpec(context.Background(), f.id, runSandboxSpecRecord{KernelEnforce: tc.enforced}); err != nil {
+				t.Fatal(err)
+			}
+			box.mu.Lock()
+			box.specErr = tc.readErr
+			box.mu.Unlock()
+			f.srv.reconcileFinalizeExit(context.Background(), f.id, types.RunFailed, "ref", "reconciled exit", st)
+			if g := box.get(); !codeIs(g, tc.want) {
+				t.Errorf("reconciler stored exit code = %v, want %v", g, tc.want)
+			}
+			wantHint := "exit code 99"
+			if tc.lost {
+				wantHint = "reconciled exit" // the sweep's own reason, not the generic exit code
+			}
+			if h := f.hint(); h != wantHint {
+				t.Errorf("failure hint = %q, want %q", h, wantHint)
+			}
+		})
+	}
+}
+
+// The exit is part of the move that ends the run: a store that is asked to end it has stored the code by the time it
+// answers, with no separate write for a crash or an error to come between, and a move another end won stores none.
+func TestCasRunStateExit_StoresTheExitWithTheMove(t *testing.T) {
+	f, box := newExitReasonRun(t, 3, runner.Status{State: types.RunStopped}, "")
+	ctx := context.Background()
+	if applied, err := f.srv.casRunStateExit(ctx, f.id, types.RunRunning, types.RunFailed, intp(137)); err != nil || !applied {
+		t.Fatalf("casRunStateExit = %v, %v; want applied", applied, err)
+	}
+	// Nothing after the move ran (no tail, no hint, no audit): the run already reads ended with its code.
+	if got := f.st.State(); got != types.RunFailed {
+		t.Fatalf("state = %s, want FAILED", got)
+	}
+	if got := box.get(); !codeIs(got, intp(137)) {
+		t.Fatalf("exit code = %v, want 137", got)
+	}
+	if applied, _ := f.srv.casRunStateExit(ctx, f.id, types.RunRunning, types.RunCompleted, intp(0)); applied {
+		t.Fatal("a second end of the same run applied")
+	}
+	if got := box.get(); !codeIs(got, intp(137)) {
+		t.Errorf("exit code = %v after a lost race, want 137 kept", got)
 	}
 }
 

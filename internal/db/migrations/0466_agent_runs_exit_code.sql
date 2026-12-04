@@ -2,8 +2,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- A run's agent exit code (0.11). agent_runs.exit_code is the code the agent process was seen to exit with, written
--- once by whichever end of the run won its terminal transition (the completion watcher, the reconciler, or the
--- runner's exit receipt), and reset when a kept run is revived. NULL for a run still going and for every run before
+-- once, in the same statement as the move to the terminal state, by whichever end of the run won it (the completion
+-- watcher, the reconciler, or the runner's exit receipt). NULL for a run still going and for every run before
 -- this migration, and for a run that ended with no exit of the agent's own seen: a vanished sandbox, a kill, a
 -- driver's stand-in code, or the code Wardyn gives an agent whose kernel policy was lost.
 --

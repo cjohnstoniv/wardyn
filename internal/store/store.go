@@ -504,23 +504,6 @@ func (s PG) SetRunFailureHint(ctx context.Context, id uuid.UUID, hint string) er
 		`UPDATE agent_runs SET failure_hint=$1, updated_at=now() WHERE id=$2`, hint, id)
 }
 
-// SetRunExitCode scoped-writes ONLY exit_code, and only on a run that has ended and has none: the exit the
-// agent was seen to make, written by the end that won the run's terminal transition. A live run (a revived one,
-// whose exit_code markRunRevived clears) takes none, and the first write stands. False with a nil error: nothing
-// was written.
-func (s PG) SetRunExitCode(ctx context.Context, id uuid.UUID, code int) (bool, error) {
-	live := make([]string, 0, len(types.NonTerminalRunStates))
-	for _, st := range types.NonTerminalRunStates {
-		live = append(live, string(st))
-	}
-	tag, err := s.execRunWrite(ctx,
-		`UPDATE agent_runs SET exit_code=$1 WHERE id=$2 AND exit_code IS NULL AND NOT (state = ANY($3))`, code, id, live)
-	if err != nil {
-		return false, fmt.Errorf("store: set run exit code: %w", err)
-	}
-	return tag.RowsAffected() > 0, nil
-}
-
 // SetRunStatusDetail scoped-writes ONLY status_detail — what the substrate says
 // a STARTING run is waiting on, or the control plane's own `image: Building`
 // line on a PENDING run (a lifetime end reason rides KillRunAtLifetimeIf). Fed by runner.SandboxSpec.OnWaiting, once per
