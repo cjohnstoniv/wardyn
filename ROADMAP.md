@@ -110,7 +110,7 @@ Built, experimental, off by default:
 | An LLM gateway in the model path (a gateway beside Wardyn already works) | Not built |
 | KasmVNC desktops; passt for VM networking | Not built |
 | SPIRE as the default identity; Dex as a production sign-in broker | Not built |
-| Wardyn writing GitHub rulesets (`manage` mode); Landlock; Kata agent policy; eBPF telemetry | Not built |
+| Wardyn writing GitHub rulesets (`manage` mode); Landlock; Kata agent policy; OpenTelemetry eBPF Instrumentation (OBI) as a telemetry source (Tetragon-based eBPF telemetry already ships) | Not built |
 
 ### v1.0
 
