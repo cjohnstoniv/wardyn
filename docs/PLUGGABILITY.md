@@ -302,5 +302,5 @@
 - [EXTENDING.md](EXTENDING.md#extension-points) lists each seam's interface, registry and test package, including the closed sets (model provider kinds, credential classes) that have no seam.
 - `Store.For(owner)` is part of the secret-store contract: `RunConformance`'s `owner_*` cases hold an alternate to the fallback and isolation rules `pg` implements.
 - `WARDYN_CONFINEMENT_MAP` in `cmd/wardynd` maps a confinement class to a substrate and runtime.
-- Planned impls (seams ready, alternates not built): the non-OCI VMM `Substrate` (SmolVM/Firecracker), OPA/Cedar evaluator, an external LLM gateway.
+- Planned impls (seams ready, alternates not built): the non-OCI VMM `Substrate` (SmolVM/Firecracker), OPA/Cedar evaluator. An in-path LLM gateway is held in the design record below, not scheduled.
 - Held in a design record, not built: an Envoy data plane, an audit transparency log, an in-path LLM gateway, KasmVNC, passt, default SPIRE and production Dex. See [Integrate, do not invent](design/0.12/integrate-not-invent.md).
