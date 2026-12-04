@@ -248,6 +248,8 @@ type RunPolicySpec struct {
 	DataOut TransferRule `json:"data_out,omitempty"`
 	// LocalFolders are the walls for folders from a person's computer (docs/POLICIES.md#local_folders). nil is none.
 	LocalFolders *LocalFolderRules `json:"local_folders,omitempty"`
+	// Kernel is the run's in-kernel controls (docs/POLICIES.md#kernel). Nil asks for none.
+	Kernel *KernelControls `json:"kernel,omitempty"`
 }
 
 // HarnessInnerWalls is a harness's own walls inside the sandbox. On a policy each field is a choice
@@ -519,6 +521,10 @@ func (s RunPolicySpec) Clone() RunPolicySpec {
 		out.PushRules = &pr
 	}
 	out.LocalFolders = s.LocalFolders.Clone()
+	if s.Kernel != nil {
+		k := *s.Kernel
+		out.Kernel = &k
+	}
 	return out
 }
 

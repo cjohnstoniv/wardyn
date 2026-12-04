@@ -308,6 +308,8 @@ var templatePolicyRules = []TemplateFieldRule{
 	carriedField("outage", partRules, templateOmitOptional, templateEmptySame,
 		"The site's outage allowance applies. A template can only make the terms stricter: a shorter allowance, the run ended at it, or an unattended run ended in a long outage."),
 	carriedField("local_folders", partRules, templateOmitOptional, templateEmptySame, "No walls for folders from a person's computer beyond the organisation's. A template can only add walls."),
+	carriedField("kernel", partRules, templateOmitOptional, templateEmptySame,
+		"No in-kernel enforcement is asked for beyond the organisation's. A template can only turn it on."),
 	carriedField("git_push_any_branch", partRules, templateOmitBaseline, templateEmptyValue,
 		"Pushes stay inside the run's own branch namespace. False is a choice to keep that.").
 		in(templateSectionSCMEntry, "provider+org"),
@@ -348,6 +350,7 @@ var templateNestedCarried = map[string]string{
 	"HostRule":            "host methods paths effect",
 	"DesktopControls":     "paste_in copy_out upload download",
 	"OutageControls":      "allowance_minutes strict unattended",
+	"KernelControls":      "enforce",
 	"IncludedTool":        "id kind model_provider component tool_rules default_effect",
 	"LLMInspectionSpec": "mode workspace_secret_names detect_secrets detect_secret_patterns detect_entropy detect_pii detector_sidecar_url detector_sidecar_format " +
 		"classified_markers scan_attachments inspect_forward_egress max_scan_bytes on_scanner_error require_inspectable_llm intercept_tls block_min_severity",
@@ -380,7 +383,7 @@ var templateNestedCarried = map[string]string{
 	"CeilingOverlay": "allowed_domains denied_domains allow_all_egress refuse_ip_literals first_use_approval first_use_hold_seconds max_holds " +
 		"allowed_methods host_rules min_confinement_class eligible_grants auto_stop_after_sec workspace_mounts workspace_repos llm_inspection " +
 		"ui_apps resources tool_rules git_push_any_branch push_rules azure_devops_capabilities github_capabilities harness_inner_walls desktop " +
-		"outage recording data_out local_folders",
+		"outage recording data_out local_folders kernel",
 	"ComponentMCPSandbox":       "policy",
 	"ComponentMCPSandboxPolicy": "mode overlay spec",
 }

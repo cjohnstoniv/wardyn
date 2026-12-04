@@ -452,6 +452,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		GateAgent:    s.holdsExtras(extras),
 		// runsc-trace or refused (runs_dispatch_sensor_bypass.go); false unless features.gvisor_monitor is on.
 		GvisorMonitor: gvisorMonitor,
+		// kernel.enforce: on, which kernelEnforceRefused let through only toward the server's own Kubernetes executor.
+		KernelEnforce: policy.Kernel.EnforceOn(),
 		// nil for an operator run (the driver then behaves exactly as it does
 		// today); non-nil marks a member-owned-workspace run whose MEMBER-AUTHORED
 		// binds (stamped above by buildRunMounts) the driver re-checks against

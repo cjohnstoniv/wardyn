@@ -91,6 +91,15 @@ func (m *meeter) meetPosture(o types.CeilingOverlay) {
 		}
 		c.Recording = c.Recording.AtLeast(*o.Recording)
 	}
+	if o.Kernel != nil {
+		// "on" only narrows: either layer asking for it keeps it, and an overlay that does not is looser than a base that does.
+		if c.Kernel.EnforceOn() && o.Kernel.Enforce != types.KernelEnforceOn {
+			m.widen("kernel", "the base enforces in the kernel, and an overlay can only turn that on")
+		}
+		if c.Kernel.EnforceOn() || o.Kernel.Enforce == types.KernelEnforceOn {
+			c.Kernel = &types.KernelControls{Enforce: types.KernelEnforceOn}
+		}
+	}
 	m.meetDataOut(o.DataOut)
 	m.meetLocalFolders(o.LocalFolders)
 	if o.GitHubCapabilities != nil {

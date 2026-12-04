@@ -1680,7 +1680,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_unavailable` | `409` on `POST /runs/{id}/move` and `GET /runs/{id}/placements`: moving a run is off in site config, or this release cannot turn it on. |
 | `move_not_running` | `409` on `POST /runs/{id}/move`: the run is not running, a Resume holds it, or it is still stopped where a move left it. |
 | `move_not_interactive` | `409` on `POST /runs/{id}/move`: only an interactive run moves. |
-| `move_kept_machine` / `move_extra_containers` | `409` on `POST /runs/{id}/move`: a run that keeps its machine, or has extra containers, does not move. |
+| `move_kept_machine` / `move_extra_containers` / `move_kernel_enforce` | `409` on `POST /runs/{id}/move`: a run that keeps its machine, has extra containers or runs under `kernel.enforce: on` does not move. |
 | `move_harness_login` | `409` on `POST /runs/{id}/move`: a run someone signed in to a harness inside does not move. |
 | `move_machine_kind_unsupported` | `409` on `POST /runs/{id}/move`: a macOS, Linux VM or Windows VM run. |
 | `move_gpu` | `409` on `POST /runs/{id}/move`: a run with a GPU does not move. |
@@ -1855,6 +1855,8 @@ The rest reach the wire only through
 | `grant_pairing_not_eligible` | The named capability grant is not eligible to pair with the request it was offered against. |
 | `model_provider_unavailable` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview` model-provider authorization, and the record door's (`POST /workspaces/{id}/record`) (`writeProviderRefusal`, `run_model_provider.go`): the generic bucket for a non-credential refusal (provider off, not serving this agent, none chosen, no such provider) — the credential-shaped refusal instead sends `model_credential` (below), which the console's sign-in door recognizes. |
 | `model_not_listed` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview` (422): the body's `model` is not one of the models the run's chosen provider lists, the provider lists none, or no provider serves the run (`provider_models.go`). Leave `model` unset for the harness's default. |
+| `kernel_enforce_lost` | Not an HTTP body: `data.reason` on a run's `run.complete` `failure` row when the run's enforcement check was lost (its agent exited 99, or its policy was gone) and its pod was deleted: fail-closed evidence, not proof the policy was removed. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
+| `kernel_enforce_refused` | Not an HTTP body: `data.reason` on a run's `run.dispatch` `failure` row when its policy asks for `kernel.enforce: on` and the run cannot have it (not CC1, a VM, a runner or the Docker executor, or a deployment without `WARDYN_K8S_KERNEL_ENFORCE` and the Kubernetes sensor). The run fails before anything is created and is never started without it. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
 | `guest_sensor_batch_invalid` | `POST /internal/guest-sensor` and `/internal/guest-sensor/silence` (400): the body is not the run proxy's four-field batch or silence notice. Only a run's own proxy calls these doors; the in-guest sensor sends through that proxy, never here. |
 | `guest_sensor_batch_too_large` | `POST /internal/guest-sensor` (413): the batch holds more events than one batch may. The proxy splits batches; a caller that sees this is not the run's proxy. |
 | `guest_sensor_action_refused` | `POST /internal/guest-sensor` (400): an event's action is not one of the four host sensor actions an in-guest sensor may send. Nothing in the batch is recorded. |

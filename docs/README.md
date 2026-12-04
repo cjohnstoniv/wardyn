@@ -68,6 +68,7 @@
 | Let an agent-sandbox controller make the agent pods | [operations/kubernetes-agent-sandbox.md](operations/kubernetes-agent-sandbox.md) |
 | Keep warm placeholder pods so runs can start on a node with the image pulled (experimental) | [operations/kubernetes-warm-pools.md](operations/kubernetes-warm-pools.md) |
 | See which run and person a Kubernetes kernel-sensor alert belongs to | [operations/kubernetes-ground-truth.md](operations/kubernetes-ground-truth.md) |
+| Refuse direct loader exec in the kernel with Tetragon (opt-in, CC1 on Kubernetes; tested on Kubernetes 1.37.0, Tetragon v1.8.0, amd64; nodes must keep ptrace from the agent) | [operations/kubernetes-kernel-enforce.md](operations/kubernetes-kernel-enforce.md) |
 | Set up as a security admin: a first-setup checklist | [operations/security-admin-setup.md](operations/security-admin-setup.md) |
 | Monitor a deployment: metrics, health and audit sinks | [operations/monitoring.md](operations/monitoring.md) |
 | Rotate the age key, or use an external key store | [operations/secrets-and-keys.md](operations/secrets-and-keys.md) |

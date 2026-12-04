@@ -53,6 +53,7 @@ type CeilingOverlay struct {
 	Recording               *RecordingLevel        `json:"recording,omitempty"`
 	DataOut                 *TransferRule          `json:"data_out,omitempty"`
 	LocalFolders            *LocalFolderRules      `json:"local_folders,omitempty"`
+	Kernel                  *KernelControls        `json:"kernel,omitempty"`
 }
 
 // ResourcesOverlay mirrors ResourceLimits with per-field presence.

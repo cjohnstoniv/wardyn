@@ -372,6 +372,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
   - Default `true`.
   - Set `false` when a platform team provisions equivalent RBAC out-of-band (e.g. GitOps-managed roles on a managed cluster) and would rather this chart not manage its own copy;
     - you are then responsible for granting `serviceAccount.name` the exact verbs documented below.
+- `k8s.kernelEnforce.enabled`: Tetragon enforcement for `kernel.enforce: on` runs; default `false`. Tested on Kubernetes 1.37.0 with Tetragon v1.8.0, amd64 nodes only. Its loss guarantee assumes nodes keep ptrace from the agent; leave it off where that cannot be verified. See [kernel enforcement](../../../docs/operations/kubernetes-kernel-enforce.md).
 - `k8s.runService.enabled`: give each run its own Service and EndpointSlice (`WARDYN_K8S_RUN_SERVICE`).
   - Default `true`: the agent pod starts beside its proxy and reaches it at the Service's address.
   - Set `false` to start the agent pod once its proxy pod is Ready, reaching that pod's IP, as in 0.11.0-rc.3. With `k8s.mcpOwnSandbox.enabled` off too, the Role has no `services` or `endpointslices` rule and the chart renders no run Service admission policy. An install with `k8s.rbac.create=false` that may not create cluster-scoped objects then needs neither. `watch` on `pods` stays optional.

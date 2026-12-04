@@ -58,6 +58,7 @@ func buildConfig(d substrate.Deps) Config {
 		UserNamespaces:       cliutil.EnvBool("WARDYN_K8S_USER_NAMESPACES", false),
 		ReadOnlyRoot:         cliutil.EnvBool("WARDYN_K8S_READONLY_ROOT", false),
 		ReadNamespaceLabels:  cliutil.EnvBool("WARDYN_K8S_READ_NAMESPACE_LABELS", false),
+		KernelEnforce:        cliutil.EnvBool("WARDYN_K8S_KERNEL_ENFORCE", false),
 	}
 }
 
@@ -77,6 +78,9 @@ func NewRunner(d substrate.Deps, apply func(*Config)) (*Driver, error) {
 	}
 	if cfg.AgentSandbox {
 		return nil, errAgentSandboxRunner
+	}
+	if cfg.KernelEnforce {
+		return nil, errKernelEnforceRunner
 	}
 	if os.Getenv("WARDYN_K8S_WARM_POOLS") != "" {
 		return nil, errWarmPoolsRunner

@@ -653,7 +653,7 @@ func run() error {
 			AuditCheckpointInterval: *f.auditCheckpointInterval},
 		MaxConcurrentRuns: *f.hostCapacity.maxConcurrentRuns,
 		// Set with WARDYN_GROUNDTRUTH_TOKEN_SECRET: dispatch records the CC2/CC3 sensor gap.
-		GroundtruthSensorConfig: api.GroundtruthSensorConfig{GroundtruthK8sSensor: gtK8sSensor},
+		GroundtruthSensorConfig: api.GroundtruthSensorConfig{GroundtruthK8sSensor: gtK8sSensor, KernelEnforceK8s: cliutil.EnvBool("WARDYN_K8S_KERNEL_ENFORCE", false)},
 		// rootCtx is the daemon-lifetime base context for detached background
 		// work (the run completion watcher) that must outlive the create-run
 		// request. It is cancelled on SIGINT/SIGTERM at shutdown.

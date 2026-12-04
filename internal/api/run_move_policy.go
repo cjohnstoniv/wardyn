@@ -284,6 +284,9 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 	tooOld := func(msg string) (runner.Capabilities, *moveRefusal, error) {
 		return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveRunnerTooOld, msg), nil
 	}
+	if rec.KernelEnforce { // its policy is fixed on its pod, and only the server's own cluster can honour it
+		return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveKernelEnforce, "A run under kernel.enforce: on cannot be moved."), nil
+	}
 	if run.RunnerID != nil {
 		if c, ok := s.moveRunnerCaps(*run.RunnerID); !ok || !c.MoveState {
 			return tooOld("The run's runner cannot move a run: it is offline, or its wardyn-runnerd is older than 0.11.0.")
@@ -469,6 +472,9 @@ var moveSpecFields = map[string]moveFieldClass{
 	// Walls on folders from a person's computer are kept by the control plane's doors; like DataOut, a destination
 	// that would change them refuses.
 	"LocalFolders": moveFieldRefuse,
+	// In-kernel enforcement is fixed on the run's pod at its create: a destination that would change it refuses, and
+	// a run that has it is refused before this (moveCapsRefusal, move_kernel_enforce).
+	"Kernel": moveFieldRefuse,
 }
 
 // moveNarrowing is what the destination's policy dst, with the owner's current denies, does to the run's policy

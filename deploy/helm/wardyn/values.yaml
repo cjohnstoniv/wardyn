@@ -669,6 +669,15 @@ k8s:
   # any other value that is not true or false stops the render.
   runService:
     enabled: true
+  # In-kernel enforcement for runs whose policy asks for kernel.enforce: on (WARDYN_K8S_KERNEL_ENFORCE). Opt-in, off by
+  # default. Each such CC1 run's agent pod gets its own Tetragon TracingPolicyNamespaced, checked to be enforcing before
+  # anything of the run starts. Needs Tetragon (its CRD) on the cluster, which the chart does not install, and
+  # groundtruth.k8s.enabled, so what it enforces is recorded. The runner Role then grants create on
+  # tracingpoliciesnamespaced.cilium.io. Tested on Kubernetes 1.37.0 with Tetragon v1.8.0, amd64 nodes only; the loss
+  # guarantee assumes nodes keep ptrace from the agent (kernel.yama.ptrace_scope 1 or above, no CAP_SYS_PTRACE): leave
+  # it off where that cannot be verified. See docs/operations/kubernetes-kernel-enforce.md.
+  kernelEnforce:
+    enabled: false
   # MCP servers that start from a command (transport: stdio), each in a sandbox of its own (WARDYN_MCP_OWN_SANDBOX).
   # The organisation's Local MCP servers setting must be on too. Each such server and its proxy get a Service with no
   # selector and an EndpointSlice, whatever runService says, so the runner Role keeps its services and endpointslices

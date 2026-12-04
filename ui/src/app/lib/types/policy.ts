@@ -367,6 +367,13 @@ export interface RunPolicySpec {
   data_out?: "allowed" | "review" | "blocked";
   // The walls for folders from a person's computer (mirrors Go's RunPolicySpec.LocalFolders). Absent is none.
   local_folders?: LocalFolderRules;
+  // In-kernel enforcement on the run's agent pod (mirrors Go's RunPolicySpec.Kernel). Absent asks for none.
+  kernel?: KernelControls;
+}
+
+// Mirrors Go's types.KernelControls. "on" only narrows: a layer below can turn it on, never off.
+export interface KernelControls {
+  enforce?: "on" | "off";
 }
 
 // review (download only): each download waits for a person's yes on that file (Go's types.TransferReview).

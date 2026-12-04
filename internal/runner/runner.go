@@ -118,6 +118,7 @@ type SandboxSpec struct {
 	GateAgent bool `json:"gate_agent,omitempty"`
 	// GvisorMonitor asks for the run under the traced gVisor runtime (gvisor_monitor.go). Omitted when false.
 	GvisorMonitor bool `json:"gvisor_monitor,omitempty"`
+	KernelEnforce bool `json:"kernel_enforce,omitempty"` // kernel.enforce: on; only the server's own Kubernetes driver honours it, and dispatch refuses the run on any other target, so no other driver is sent it.
 	// OnWaiting, non-nil, reports WHY the sandbox isn't up yet, each time the
 	// reason CHANGES. Called SYNCHRONOUSLY on CreateSandbox's own goroutine
 	// (must not block). Call NotifyWaiting, never the field.

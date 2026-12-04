@@ -18,6 +18,7 @@ const (
 	reasonMoveHarnessLogin           = "move_harness_login"            // 409: a run someone signed in to a harness inside does not move
 	reasonMoveMachineKindUnsupported = "move_machine_kind_unsupported" // 409: a macOS, Linux VM or Windows VM run
 	reasonMoveExtraContainers        = "move_extra_containers"         // 409: a run with extra containers does not move
+	reasonMoveKernelEnforce          = "move_kernel_enforce"           // 409: a run under kernel.enforce: on does not move
 	reasonMoveGPU                    = "move_gpu"                      // 409: a run with a GPU does not move
 	reasonMoveInputs                 = "run_move_inputs"               // 409: a run with inputs does not move: they are in memory in its sandbox
 	reasonMoveSpecUnrecorded         = "move_spec_unrecorded"          // 409: the run has no recorded sandbox spec

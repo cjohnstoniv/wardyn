@@ -190,6 +190,8 @@ const ACTION_VERB: Record<string, string> = {
   "kernel.file.write": "observed a write to a sensitive path",
   "kernel.sensor.ping": "sensor heartbeat",
   "kernel.sensor.bypass": "kernel sensor blind — no ground truth for this run",
+  "kernel.enforce.blocked": "kernel enforcement refused a call",
+  "kernel.enforce.killed_after": "kernel enforcement killed a process after its call",
   // DEADCODE-4: the tier-1/tier-2/integration surfaces' own actions — shipped
   // with zero rows here, so they rendered as raw dotted strings.
   "source.write": "added a source",

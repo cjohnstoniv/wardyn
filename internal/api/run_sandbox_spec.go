@@ -59,6 +59,7 @@ type runSandboxSpecRecord struct {
 	MCPToken         bool                        `json:"mcp_token"`
 	// GvisorMonitor is dispatch's ask for the traced gVisor runtime, so a move lands on runsc-trace or is refused.
 	GvisorMonitor bool `json:"gvisor_monitor,omitempty"`
+	KernelEnforce bool `json:"kernel_enforce,omitempty"` // kernel.enforce: on; such a run never moves
 }
 
 // runSandboxSpecAgentPolicy is what dispatch decided about Claude Code's managed settings, without the document:
@@ -98,6 +99,7 @@ func runSandboxSpecFor(spec runner.SandboxSpec, resident []residentValue, orgCon
 		MCPToken:      len(spec.ProxyConfig.MCPBindings) > 0,
 		Resident:      len(resident) > 0,
 		GvisorMonitor: spec.GvisorMonitor,
+		KernelEnforce: spec.KernelEnforce,
 	}
 	for k := range spec.SecretEnv {
 		// Codex's MCP map is the one secret key that is not a resident credential: its token is MCPToken's.

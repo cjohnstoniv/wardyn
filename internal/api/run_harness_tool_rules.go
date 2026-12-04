@@ -401,5 +401,8 @@ func sidecarPolicy(policy types.RunPolicySpec, p dispatchParams) types.RunPolicy
 	// Walls on folders from a person's computer are kept by the control plane's doors, never the proxy, and a
 	// previous release's proxy refuses the key.
 	policy.LocalFolders = nil
+	// In-kernel enforcement is the control plane's to arrange on the run's pod, never the proxy's, and a previous
+	// release's proxy refuses the key.
+	policy.Kernel = nil
 	return policy
 }

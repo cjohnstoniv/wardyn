@@ -15,6 +15,7 @@ import (
 // their own changes; until the change that wires the move to them sets moveReachable, no configuration reaches a
 // move. moveReachable is a const, which no linker flag can set, and the file has no build constraint.
 // TestMoveGateSeamsSetOnlyInTests keeps every write of moveGateOpen, and of each movePort variable, in a test file.
+// Before it is set, check each refusal holds end to end; among them a run under kernel.enforce: on (move_kernel_enforce).
 const moveReachable = false
 
 // moveGateOpen is read by every move entry point and by the features hook. Only _test.go files may assign it.

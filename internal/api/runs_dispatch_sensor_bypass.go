@@ -19,6 +19,9 @@ type GroundtruthSensorConfig struct {
 	// records the CC3 gap only, exactly as before, and keeps the sensor's own
 	// WARDYN_GROUNDTRUTH_BLIND_RUNS list.
 	GroundtruthK8sSensor bool
+	// KernelEnforceK8s is WARDYN_K8S_KERNEL_ENFORCE, read by the Kubernetes executor and here: dispatch refuses
+	// kernel.enforce: on unless it is set (kernelEnforceRefusal).
+	KernelEnforceK8s bool
 }
 
 // sensorBypassReason is why the host sensor cannot see a run, or "" when it can.

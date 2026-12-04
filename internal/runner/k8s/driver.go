@@ -133,6 +133,10 @@ type Config struct {
 	// EndpointSlice, so the runs Role needs neither. The agent pod starts after its proxy pod is Ready and pins that
 	// pod's IP, as a runner's does. Keep needs the Service (checkAgentSandboxKeep). The zero value keeps the Service.
 	RunServiceOff bool
+	// KernelEnforce is WARDYN_K8S_KERNEL_ENFORCE (off by default, server mode only): a kernel.enforce: on run's agent
+	// pod gets its own Tetragon TracingPolicyNamespaced, its attach checked before start (kernel_enforce.go). Off
+	// refuses every such run and builds no client for it.
+	KernelEnforce bool
 	// AgentSandboxBeforeUngate is a test seam: called with the pod's namespace and name after the
 	// read-back passed and before the gate is removed, while the pod is still unscheduled. Nil in
 	// production; an error refuses the run.
@@ -273,6 +277,8 @@ type Driver struct {
 	cfg        Config
 	// dynamic serves only agents.x-k8s.io Sandboxes; nil unless Config.AgentSandbox.
 	dynamic dynamic.Interface
+	// enforceDyn serves only cilium.io TracingPolicyNamespaced; nil unless Config.KernelEnforce.
+	enforceDyn dynamic.Interface
 	// placement is cfg.SandboxPlacement, parsed and validated once at construction.
 	placement Placement
 	// untaintedPools are the pinned classes whose nodes the runner's own placement may also use (boot's
@@ -464,6 +470,11 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		}
 	}
 	d := &Driver{clientset: cs, restConfig: restCfg, cfg: cfg, dynamic: dyn, placement: placement, apiserverHostPort: hostPort, now: time.Now}
+	if cfg.KernelEnforce {
+		if err := bootKernelEnforce(ctx, cs, d); err != nil {
+			return nil, err
+		}
+	}
 	selectors, anyNode, err := d.checkClassPlacement(ctx)
 	if err != nil {
 		return nil, err

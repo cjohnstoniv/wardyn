@@ -225,9 +225,9 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		if terminal == types.RunFailed {
 			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteModelAccessFromRecording(ctx, runID) })
 		}
-		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, map[string]any{
+		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, s.withKernelEnforceLost(ctx, runID, map[string]any{
 			"exit_code": exitCode, "state": terminal,
-		})
+		}))
 	}()
 }
 
