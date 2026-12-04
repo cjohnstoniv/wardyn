@@ -32,7 +32,9 @@ type mcpRowsMem struct {
 	listFails      func(call int) bool
 	listCalls      int
 	listHonoursCtx bool
-	stopErr        error
+	// onInsert, when set, runs at the start of each InsertRunMCPSandbox, outside mu. Set it before the run starts.
+	onInsert func()
+	stopErr  error
 	// reopenErr and keepErr fail a revive's reopen and keep writes, and restartErr a restart's write, as a
 	// store that cannot write answers.
 	reopenErr, keepErr, restartErr error
@@ -88,6 +90,9 @@ func (m *mcpRowsMem) all() []store.RunMCPSandbox {
 }
 
 func (m *mcpRowsMem) InsertRunMCPSandbox(_ context.Context, row store.RunMCPSandbox) error {
+	if m.onInsert != nil {
+		m.onInsert()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.row(row.RunID, row.Ordinal) != nil {

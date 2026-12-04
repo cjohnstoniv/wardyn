@@ -61,11 +61,16 @@ type mcpDispatchStore struct {
 func (s *mcpDispatchStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	s.siteMu.Lock()
 	defer s.siteMu.Unlock()
-	if s.inMCPCreate != nil && strings.Contains(string(debug.Stack()), ").createRunMCPSandboxes(") {
+	if s.inMCPCreate != nil && inMCPCreateFrame() {
 		s.mcpCreateSiteReads++
 		return s.inMCPCreate()
 	}
 	return s.site, s.siteErr
+}
+
+// inMCPCreateFrame reports whether the caller runs inside createRunMCPSandboxes, dispatch's MCP creation.
+func inMCPCreateFrame() bool {
+	return strings.Contains(string(debug.Stack()), ").createRunMCPSandboxes(")
 }
 
 // The restart and revive paths find these by assertion, so a signature drift would read as "not kept".

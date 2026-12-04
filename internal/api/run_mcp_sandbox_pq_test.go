@@ -7,9 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -176,24 +179,44 @@ func TestMCPReviveHoldsTheSealedPostQuantumFloor(t *testing.T) {
 			t.Fatalf("creates %d, want none on a failed site read", f.sbx.count("create")-1)
 		}
 	})
-	t.Run("report row, interrupted: not kept", func(t *testing.T) {
-		f := report(t)
-		pgLists(f)
-		f.revivePhase(t, context.Background(), lostLock(), false, false)
-		f.assertNoneUp(t)
-		if f.sbx.count("create") != 1 {
-			t.Fatalf("creates %d under a lost lock", f.sbx.count("create")-1)
+	// Each interrupted case runs twice: with the row reads failing on the done context (mcpPhaseRowsUnread), and
+	// with them answering, so the loop's own stop runs (failMCPEditRest from the loop).
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprintf("report row, interrupted (reads fail on a done context %v): not kept", pg), func(t *testing.T) {
+			f := report(t)
+			if pg {
+				pgLists(f)
+			}
+			f.revivePhase(t, context.Background(), lostLock(), false, false)
+			f.assertNoneUp(t)
+			if f.sbx.count("create") != 1 {
+				t.Fatalf("creates %d under a lost lock", f.sbx.count("create")-1)
+			}
+		})
+	}
+	t.Run("report rows, a reopen errors: not kept", func(t *testing.T) {
+		f := newMCPReviveFixture(t, true)
+		if f.sealedPQ(t) != "" {
+			t.Fatalf("dispatched under report, sealed %q", f.sealedPQ(t))
 		}
+		carry(f)
+		f.st.mcpRowsMem.mu.Lock()
+		f.st.mcpRowsMem.reopenErr = errors.New("database unavailable") // the phase stops at the first row (reviveMCPRow false)
+		f.st.mcpRowsMem.mu.Unlock()
+		f.revive(t, false, false)
+		f.assertNoneUp(t)
 	})
-	for _, interrupted := range []bool{false, true} {
-		name := map[bool]string{false: "require row, complete: kept", true: "require row, interrupted: kept"}[interrupted]
+	for _, c := range []struct{ interrupted, pg bool }{{false, false}, {true, false}, {true, true}} {
+		name := fmt.Sprintf("require row, interrupted %v (reads fail on a done context %v): kept", c.interrupted, c.pg)
 		t.Run(name, func(t *testing.T) {
 			f := newMCPRequireFixture(t)
 			f.pqFloor = proxy.PostQuantumRequire
 			kills := f.sbx.count("kill")
 			lock := context.Background()
-			if interrupted {
+			if c.interrupted {
 				lock = lostLock()
+			}
+			if c.pg {
 				pgLists(f)
 			}
 			f.revivePhase(t, context.Background(), lock, false, false)
@@ -204,6 +227,19 @@ func TestMCPReviveHoldsTheSealedPostQuantumFloor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// exactCalls is how many of the fake's calls are exactly call ("kill:2" is a kill of ordinal 2).
+func (f *mcpSandboxerFake) exactCalls(call string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
 }
 
 // resealPQ re-seals the row of ordinal under the post-quantum setting pq, as if its sandbox were made with it.
@@ -233,13 +269,23 @@ func (f *mcpDispatchFixture) resealPQ(t *testing.T, ordinal int, pq string) {
 // and the one made under require is left as it runs. An edit's revive reads the rows before its success too, and
 // is refused when it cannot.
 func TestMCPReviveFencesFromTheRowsReadBeforeSuccess(t *testing.T) {
-	f := newMCPReviveFixture(t, true)
+	// A third server, made under report and stopped before the revive: short of the floor, but not up, so it is
+	// neither killed again nor given a failure row.
+	notes := types.RunComponent{Ordinal: 2, Name: "Notes", MCPHarnesses: []string{"claude-code"},
+		Definition: types.ComponentDefinition{Hosts: []string{"api.notes.test"}, MCP: &types.ComponentMCP{Transport: types.ComponentMCPTransportStdio,
+			Launch: &types.ComponentMCPLaunch{Command: "npx", Args: []string{"-y", "@example/mcp-notes@1.0.0"}}}}}
+	f := newMCPReviveFixtureOf(t, mcpSearchRow, notes)
 	f.resealPQ(t, 1, proxy.PostQuantumRequire)
+	f.srv.endMCPSandbox(context.Background(), f.current(), f.st.mcpRowsMem.get(2), mcpEndReplaced)
+	if r := f.st.mcpRowsMem.get(2); r.State != store.MCPSandboxStopped {
+		t.Fatalf("notes row %s, want it stopped before the revive", r.State)
+	}
 	fence, rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin")
-	if rerr != nil || len(fence.rows) != 2 || fence.pq[0] != (mcpPQOf{madeKnown: true}) ||
-		fence.pq[1] != (mcpPQOf{made: proxy.PostQuantumRequire, madeKnown: true}) {
+	if rerr != nil || len(fence.rows) != 3 || fence.pq[0] != (mcpPQOf{madeKnown: true}) ||
+		fence.pq[1] != (mcpPQOf{made: proxy.PostQuantumRequire, madeKnown: true}) || !fence.pq[2].short(proxy.PostQuantumRequire) {
 		t.Fatalf("pre-success read: refusal %+v, fence %+v", rerr, fence.pq)
 	}
+	notesKills := f.sbx.exactCalls("kill:2")
 	f.st.mcpRowsMem.mu.Lock()
 	n := f.st.mcpRowsMem.listCalls
 	f.st.mcpRowsMem.listFails = func(call int) bool { return call == n+1 || call == n+2 }
@@ -259,8 +305,18 @@ func TestMCPReviveFencesFromTheRowsReadBeforeSuccess(t *testing.T) {
 	if r := f.st.mcpRowsMem.get(1); !mcpRowUp(r) || r.State == store.MCPSandboxFailed {
 		t.Errorf("require row %s, want it left as it runs", r.State)
 	}
-	if f.sbx.count("kill")-kills != 1 || f.sbx.left() != 1 || f.sbx.count("create") != 2 {
+	if f.sbx.count("kill")-kills != 1 || f.sbx.left() != 1 || f.sbx.count("create") != 3 {
 		t.Errorf("kills %d, left %d, creates %d; want the report sandbox alone killed", f.sbx.count("kill")-kills, f.sbx.left(), f.sbx.count("create"))
+	}
+	notesFailures := 0
+	for _, ev := range f.audit.eventsFor(f.run.ID, "run.mcp_sandbox.create") {
+		if ev.Outcome == "failure" && ev.Target == "notes" {
+			notesFailures++
+		}
+	}
+	if r := f.st.mcpRowsMem.get(2); r.State != store.MCPSandboxStopped || f.sbx.exactCalls("kill:2") != notesKills || notesFailures != 0 {
+		t.Errorf("stopped notes row %s, kills %d -> %d, create failure rows %d; want it left as stopped",
+			r.State, notesKills, f.sbx.exactCalls("kill:2"), notesFailures)
 	}
 
 	// A phase that starts stopped, whose read once more off its bound fails too, fences the same way.
@@ -313,7 +369,13 @@ func TestMCPDispatchTakesTheRunsOwnPostQuantumSetting(t *testing.T) {
 			f.st.siteMu.Lock()
 			f.st.inMCPCreate = again
 			f.st.siteMu.Unlock()
+			// The positive control: the row's insert runs inside createRunMCPSandboxes, so the detector must see it there.
+			var sawFrame atomic.Bool
+			f.st.mcpRowsMem.onInsert = func() { sawFrame.Store(sawFrame.Load() || inMCPCreateFrame()) }
 			f.dispatch()
+			if !sawFrame.Load() {
+				t.Fatal("the row's insert was not seen inside createRunMCPSandboxes: the detector would miss a site read there")
+			}
 			f.st.siteMu.Lock()
 			reads := f.st.mcpCreateSiteReads
 			f.st.siteMu.Unlock()
@@ -331,5 +393,24 @@ func TestMCPDispatchTakesTheRunsOwnPostQuantumSetting(t *testing.T) {
 				t.Errorf("the run's own proxy rendered %q, want require", got)
 			}
 		})
+	}
+}
+
+// A revive hands its MCP phase the rows it read before its success (its fence) and the floor it sealed: a fence
+// dropped on the way leaves nothing to fail closed from when the phase cannot read the rows.
+func TestReviveCarriesItsMCPFence(t *testing.T) {
+	src, err := os.ReadFile("run_revive.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"fence, rerr := s.reviveMCPSandboxRefusal(ctx, run, rebooted, len(edits) > 0, actorType, actor)",
+		"len(edits) > 0, cfg.TLSPostQuantum, fence, data, actorType, actor)",
+		"rebooted, edit bool, pq string, fence mcpFence, data map[string]any,",
+		"s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit, pq, fence)",
+	} {
+		if n := strings.Count(string(src), want); n != 1 {
+			t.Errorf("run_revive.go has %q %d times, want once", want, n)
+		}
 	}
 }
