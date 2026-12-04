@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	pb "gvisor.dev/gvisor/pkg/sentry/seccheck/points/points_go_proto"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 const testContainer = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -105,12 +107,16 @@ func TestDecodeGvisorPoint_Exec(t *testing.T) {
 	}
 	ev := p.Event()
 	d := eventData(t, ev.Data)
-	if ev.Action != ActionProcessExec || ev.Target != "/usr/bin/curl" || ev.RunID != nil || ev.Actor != SensorActor {
-		t.Errorf("event %+v: want an operator-level row with no run", ev)
+	if ev.Action != ActionProcessExec || ev.Target != "" || ev.RunID != nil || ev.Actor != SensorActor {
+		t.Errorf("event %+v: want an operator-level row with no run and no target", ev)
+	}
+	// The point decodes whole; the row keeps none of its strings.
+	if p.target != "/usr/bin/curl" || p.data.Arguments != "-H Authorization: Bearer x https://example.com" {
+		t.Errorf("decoded point %+v", p)
 	}
 	// The container id is the sink's claim: claimed_container, never container_id, and never mapped.
 	if d.Stream != StreamGvisor || d.Correlation != CorrelationUnmapped || d.Pid != 42 || d.ContainerID != "" ||
-		d.ClaimedContainer != testContainer || len(d.Argv) != 1 || d.Argv[0] != "/usr/bin/curl" || d.Arguments != "-H Authorization: Bearer x https://example.com" {
+		d.ClaimedContainer != testContainer || len(d.Argv) != 0 || d.Arguments != "" || d.Subtype != SubtypeProcessExec {
 		t.Errorf("data %+v", d)
 	}
 }
@@ -150,7 +156,7 @@ func TestDecodeGvisorPoint_Connect(t *testing.T) {
 			continue
 		}
 		ev := p.Event()
-		if ev.Action != ActionNetworkConnect || ev.Target != tc.dst || ev.Outcome != tc.outcome || eventData(t, ev.Data).Dst != tc.dst {
+		if ev.Action != ActionNetworkConnect || ev.Target != tc.dst || ev.Outcome != tc.outcome || eventData(t, ev.Data).Dst != tc.dst || ev.RunID != nil {
 			t.Errorf("%s: event %+v", name, ev)
 		}
 	}
@@ -180,8 +186,10 @@ func TestDecodeGvisorPoint_Open(t *testing.T) {
 			}
 			continue
 		}
-		if ev := p.Event(); ev.Action != ActionFileWrite || ev.Target != tc.path || eventData(t, ev.Data).Path != tc.path {
-			t.Errorf("%s: event %+v", name, ev)
+		// The decoded point holds the path; the operator-level row holds none of it.
+		if ev := p.Event(); p.target != tc.path || ev.Action != ActionFileWrite || ev.Target != "" || eventData(t, ev.Data).Path != "" ||
+			strings.Contains(string(ev.Data), "authorized_keys") || strings.Contains(string(ev.Data), "credentials") {
+			t.Errorf("%s: point %q event %+v", name, p.target, ev)
 		}
 	}
 }
@@ -210,9 +218,12 @@ func TestDecodeGvisorPoint_Caps(t *testing.T) {
 	}
 	_, p := decodeMessage(t, gvisorMessage(t, pb.MessageType_MESSAGE_SENTRY_EXEC, 0,
 		&pb.ExecveInfo{ContextData: &pb.ContextData{ContainerId: long}, BinaryPath: long, Argv: append([]string{"x"}, args...)}))
-	d := eventData(t, p.Event().Data)
-	if len(d.Argv[0]) != gvisorMaxString || len(d.ClaimedContainer) != gvisorMaxString || len(strings.Fields(d.Arguments)) != gvisorMaxArgs {
-		t.Errorf("argv0 %d, container %d, args %d", len(d.Argv[0]), len(d.ContainerID), len(strings.Fields(d.Arguments)))
+	if len(p.data.Argv[0]) != gvisorMaxString || len(p.data.ContainerID) != gvisorMaxString || len(strings.Fields(p.data.Arguments)) != gvisorMaxArgs {
+		t.Errorf("argv0 %d, container %d, args %d", len(p.data.Argv[0]), len(p.data.ContainerID), len(strings.Fields(p.data.Arguments)))
+	}
+	// A container id that is not a full Docker id never reaches the row.
+	if d := eventData(t, p.Event().Data); d.ClaimedContainer != "" {
+		t.Errorf("claimed_container %q kept an id that is not a container id", d.ClaimedContainer)
 	}
 }
 
@@ -257,5 +268,53 @@ func TestGvisorCoverageEventUnattributed(t *testing.T) {
 	}
 	if _, ok := d["unattributed_total"]; ok {
 		t.Errorf("a zero unattributed count was written: %v", d)
+	}
+}
+
+// ReduceGvisorRow keeps a bounded set whatever the sender put in a row, and a connect's destination only as a
+// parsed IP and port.
+func TestReduceGvisorRow(t *testing.T) {
+	const secret = "run-only-value"
+	run := uuid.New()
+	hostile := func(action, dst string) types.AuditEvent {
+		d, _ := json.Marshal(map[string]any{"stream": StreamGvisor, "subtype": "x", "pid": 7, "loader": true, "container_id": secret,
+			"claimed_container": testContainer, "argv": []string{secret}, "arguments": secret, "path": secret, "dst": dst, "reason": secret})
+		return types.AuditEvent{Action: action, RunID: &run, Target: secret, Outcome: secret, Data: d}
+	}
+	for name, tc := range map[string]struct {
+		action, dst, wantDst string
+		loader               bool
+	}{
+		"exec":          {ActionProcessExec, "", "", true},
+		"file":          {ActionFileWrite, "", "", false},
+		"connect":       {ActionNetworkConnect, "10.0.0.1:443", "10.0.0.1:443", false},
+		"connect v6":    {ActionNetworkConnect, "[::1]:8080", "[::1]:8080", false},
+		"connect name":  {ActionNetworkConnect, secret + ":443", "", false},
+		"connect port":  {ActionNetworkConnect, "10.0.0.1:" + secret, "", false},
+		"connect zone":  {ActionNetworkConnect, "[fe80::1%eth0]:80", "", false},
+		"connect noprt": {ActionNetworkConnect, "10.0.0.1", "", false},
+	} {
+		ev := hostile(tc.action, tc.dst)
+		ReduceGvisorRow(&ev, "gvisor_unattributed")
+		d := eventData(t, ev.Data)
+		if ev.RunID != nil || ev.Target != tc.wantDst || d.Dst != tc.wantDst || d.Loader != tc.loader || d.Pid != 7 ||
+			d.ClaimedContainer != testContainer || d.Reason != "gvisor_unattributed" || d.Correlation != CorrelationUnmapped ||
+			ev.Outcome != "failure" || strings.Contains(string(ev.Data)+ev.Target, secret) {
+			t.Errorf("%s: %+v data %s", name, ev, ev.Data)
+		}
+	}
+	for action, want := range map[string]bool{ActionProcessExec: true, ActionNetworkConnect: true, ActionFileWrite: true, "kernel.gvisor_monitor.drop": false} {
+		ev := hostile(action, "")
+		if got := IsGvisorOperatorRow(&ev); got != want {
+			t.Errorf("%s with a run: operator row %v, want %v", action, got, want)
+		}
+		ev.RunID = nil
+		if !IsGvisorOperatorRow(&ev) {
+			t.Errorf("%s with no run: not an operator row", action)
+		}
+	}
+	host := types.AuditEvent{Action: ActionProcessExec, Data: json.RawMessage(`{"stream":"ebpf"}`)}
+	if IsGvisorOperatorRow(&host) {
+		t.Error("a host sensor row was taken for the gVisor stream")
 	}
 }

@@ -235,6 +235,9 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 			writeErrorReason(w, http.StatusBadRequest, reasonGroundtruthActionNotKernel, "action must use the kernel. prefix")
 			return
 		}
+		if reduceGvisorRow(ev) { // a gVisor stream's rows: operator-level, no sender text
+			continue
+		}
 		// Validate a non-NULL run_id against agent_runs. NULL is allowed for
 		// unmapped events, the sensor heartbeat, and blind events. A run_id
 		// that names no real run (stale/orphaned after a DB reset/re-point or
