@@ -184,7 +184,9 @@ func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, 
 			s.failMCPRecreate(mcpCtx, run, row, mcpFailCreate, err) // its policy is unknown: nothing of it keeps running
 			continue
 		}
-		if !s.mcpReviveRecreates(mcpCtx, run, row, pol.spec.Digest(), rebooted, edit) {
+		// A sandbox the site's post-quantum floor now asks more of is made again, whatever its policy.
+		raised := siteErr == nil && mcpRowUp(row) && pol.pq.raisedBy(site)
+		if !raised && !s.mcpReviveRecreates(mcpCtx, run, row, pol.spec.Digest(), rebooted, edit) {
 			continue
 		}
 		if reason != "" {

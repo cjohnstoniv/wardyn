@@ -77,7 +77,7 @@ func TestPostQuantumColdPathsTable(t *testing.T) {
 						continue // the MCP build goes on to its mint, which this server has no store for
 					}
 					def := types.ComponentDefinition{MCP: &types.ComponentMCP{Launch: &types.ComponentMCPLaunch{}}}
-					_, err := srv.buildMCPSandbox(context.Background(), run, "img", mcpServer{key: "k", def: def}, mcpPolicy{storedPQ: stored}, mcpOwn{}, mcpTestRelaySHA)
+					_, err := srv.buildMCPSandbox(context.Background(), run, "img", mcpServer{key: "k", def: def}, mcpPolicy{pq: mcpPQOf{stored: stored}}, mcpOwn{}, mcpTestRelaySHA)
 					wantErr := errPQProxyUnproven
 					if !readOK {
 						wantErr = errEgressPostureUnread

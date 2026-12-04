@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -126,21 +127,30 @@ func (s *Server) mcpLiveBase(ctx context.Context, run types.AgentRun) (mcpPolicy
 	if err != nil {
 		return mcpPolicyBase{}, nil, withholding{}, fmt.Errorf("read the run's withholding: %w", err)
 	}
-	return mcpPolicyBase{run: cfg.Policy, comps: comps, layers: w.layers, deny: w.deny}, servers, w, nil
+	return mcpPolicyBase{run: cfg.Policy, comps: comps, layers: w.layers, deny: w.deny, runPQ: cfg.TLSPostQuantum}, servers, w, nil
 }
 
-// openMCPProxyConfig is the config row's sandbox was created with.
+// errMCPConfigUnreadable is a row whose sealed config is there and cannot be opened or decoded (no key to open it,
+// a seal that does not authenticate, a config that does not decode): what its sandbox was made under, its
+// post-quantum setting among it, is unknown, so nothing is made from it.
+var errMCPConfigUnreadable = errors.New("the MCP proxy's kept config cannot be read")
+
+// openMCPProxyConfig is the config row's sandbox was created with. A row with no seal (a deployment that keeps
+// none) answers errRunProxyConfigNotKept; a seal it cannot read answers errMCPConfigUnreadable.
 func (s *Server) openMCPProxyConfig(row store.RunMCPSandbox) (proxy.Config, error) {
-	if len(row.ProxyConfigSealed) == 0 || len(s.cfg.RunConfigKey) != kek.DEKSize {
+	if len(row.ProxyConfigSealed) == 0 {
 		return proxy.Config{}, errRunProxyConfigNotKept
+	}
+	if len(s.cfg.RunConfigKey) != kek.DEKSize {
+		return proxy.Config{}, fmt.Errorf("%w: this server holds no key to open it", errMCPConfigUnreadable)
 	}
 	b, err := kek.Open(s.cfg.RunConfigKey, row.ProxyConfigSealed, kek.Encode("run", row.RunID.String(), "mcp", row.ServerKey))
 	if err != nil {
-		return proxy.Config{}, fmt.Errorf("open the MCP proxy's config: %w", err)
+		return proxy.Config{}, fmt.Errorf("%w: open: %w", errMCPConfigUnreadable, err)
 	}
 	var cfg proxy.Config
 	if err := json.Unmarshal(b, &cfg); err != nil {
-		return proxy.Config{}, fmt.Errorf("decode the MCP proxy's config: %w", err)
+		return proxy.Config{}, fmt.Errorf("%w: decode: %w", errMCPConfigUnreadable, err)
 	}
 	return cfg, nil
 }
@@ -152,6 +162,12 @@ func (s *Server) openMCPProxyConfig(row store.RunMCPSandbox) (proxy.Config, erro
 // base, held to the run's knobs and finished with today's layers and denies, so it can only narrow.
 func (s *Server) mcpPolicyAgain(ctx context.Context, b mcpPolicyBase, srv mcpServer, row store.RunMCPSandbox) (mcpPolicy, error) {
 	cfg, cerr := s.openMCPProxyConfig(row)
+	if errors.Is(cerr, errMCPConfigUnreadable) {
+		return mcpPolicy{}, cerr // a seal that is there and cannot be read fails closed, before any mint or create
+	}
+	// The floor a remade sandbox starts from: its own kept setting (a row sealed before the field reads "") and the
+	// run's own proxy config's (mcpLiveBase), so a row with no seal takes the run's, and require is never dropped.
+	pq := mcpPQOf{stored: cmp.Or(cfg.TLSPostQuantum, b.runPQ), made: cfg.TLSPostQuantum, madeKnown: cerr == nil}
 	made := &types.ResourceLimits{CPUMillis: int(row.Reserved.CPUMillis), MemoryMiB: int(row.Reserved.MemoryMiB)}
 	if cerr == nil && cfg.Policy.Resources != nil {
 		made = cfg.Policy.Resources
@@ -159,13 +175,13 @@ func (s *Server) mcpPolicyAgain(ctx context.Context, b mcpPolicyBase, srv mcpSer
 	b.ceiling.Limits.MaxCPUMillis, b.ceiling.Limits.MaxMemoryMiB, b.ceiling.Limits.MaxEphemeralDiskMiB = made.CPUMillis, made.MemoryMiB, made.DiskMiB
 	if mcpPolicyModeOf(srv.def) != types.ComponentMCPSandboxOwn {
 		pol, err := s.mcpSandboxPolicy(ctx, b, srv.index)
-		pol.storedPQ = cfg.TLSPostQuantum // "" when the config was not kept
+		pol.pq = pq
 		return pol, err
 	}
 	if cerr != nil {
 		return mcpPolicy{}, cerr
 	}
-	out := mcpPolicy{mode: types.ComponentMCPSandboxOwn, spec: mcpOnlyKnobs(cfg.Policy, b.run), storedPQ: cfg.TLSPostQuantum}
+	out := mcpPolicy{mode: types.ComponentMCPSandboxOwn, spec: mcpOnlyKnobs(cfg.Policy, b.run), pq: pq}
 	out.spec.Resources = mcpSandboxResources(cfg.Policy.Resources, cfg.Policy.Resources, b.ceiling.Limits)
 	out.holds = mcpPolicyFinish(&out.spec, b.layers, b.denies())
 	return out, nil

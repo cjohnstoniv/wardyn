@@ -633,7 +633,7 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("%w: %w: %w", errMCPSandboxStore, errEgressPostureUnread, err)
 	}
-	pq := pqColdFloor(pol.storedPQ, site) // a restart's or a revive's raised to the site's floor, never lowered
+	pq := pqColdFloor(pol.pq.stored, site) // a restart's or a revive's raised to the site's floor, never lowered
 	if pq != "" && !s.pqProxyProven(run) {
 		return mcpBuilt{}, errPQProxyUnproven // before the mint: nothing is made
 	}
