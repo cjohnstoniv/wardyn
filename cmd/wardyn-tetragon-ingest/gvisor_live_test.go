@@ -143,6 +143,9 @@ func TestGvisorMonitorLive(t *testing.T) {
 	})
 	r.shutdown()
 	rcancel()
+	// Stopped means the old listener is closed and its socket unlinked before the next one binds: its close is
+	// otherwise left to serve's goroutine, and a late one would unlink the successor's socket. Close is idempotent.
+	_ = ln.Close()
 	if n := lostOn2(); n != 1 {
 		t.Fatalf("stop: %d lost rows on the second run, want 1", n)
 	}
@@ -158,6 +161,12 @@ func TestGvisorMonitorLive(t *testing.T) {
 	if n := lostOn2(); n != 2 {
 		t.Fatalf("startup sweep: %d lost rows on the second run, want 2", n)
 	}
+	// The restarted receiver is reachable at the socket path: a new sandbox's sink connects to it.
+	run3 := uuid.New()
+	start(run3)
+	wait("live on a run started after the restart", func(ev types.AuditEvent) bool {
+		return ev.RunID != nil && *ev.RunID == run3 && ev.Action == groundtruth.ActionGvisorMonitorConnect
+	})
 }
 
 // runscRootFor finds the runsc state root Docker keeps the container under: the one where trace list answers.
