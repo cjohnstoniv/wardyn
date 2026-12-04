@@ -99,6 +99,19 @@ Built, experimental, off by default:
 |---|---|
 | SPIRE identity provider (`WARDYN_IDENTITY=spire`, Kubernetes only): run tokens are SPIRE JWT-SVIDs, and each run's proxy pod is attested for its own X.509-SVID. See [SPIRE identity](docs/operations/spire.md) | Built, experimental, off by default |
 
+### Held in a design record
+
+- These stay in [Integrate, do not invent](docs/design/0.12/integrate-not-invent.md) until their semantics and migration have been demonstrated.
+
+| Item | Status |
+|---|---|
+| Envoy as the egress data plane | Not built |
+| A transparency log for audit checkpoints | Not built |
+| An LLM gateway in the model path (a gateway beside Wardyn already works) | Not built |
+| KasmVNC desktops; passt for VM networking | Not built |
+| SPIRE as the default identity; Dex as a production sign-in broker | Not built |
+| Wardyn writing GitHub rulesets (`manage` mode); Landlock; Kata agent policy; eBPF telemetry | Not built |
+
 ### v1.0
 
 | Item | Status |
