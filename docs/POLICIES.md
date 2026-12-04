@@ -71,7 +71,7 @@
 | `recording` | `string` | omitted = the organisation's level (`terminal` unless it sets one) | How much of the run is recorded: `off`, `terminal` or `screen_actions` (a desktop's screen and an action log). A ceiling's level is a minimum. `WARDYN_RECORDING_STORE=off` still records nothing. Keystrokes are never recorded at any level. See [below](#recording). |
 | `data_out` | `string` | omitted = allowed | Content leaving the run: `allowed`, `review` or `blocked`. See [below](#data_out). |
 | `local_folders` | `LocalFolderRules` | omitted = no walls | Walls for folders from a person's computer: `deny_remote`, `deny_pull`, `max_push_mib`, `max_pull_mib`, `deny`. See [below](#local_folders). |
-| `kernel` | `KernelControls` | omitted = none asked for | In-kernel enforcement of the run's rules by Tetragon on its agent pod. Kubernetes only, class CC1 only, with the deployment's switch `WARDYN_K8S_KERNEL_ENFORCE` on. A layer below can only turn it on. See [below](#kernel). |
+| `kernel` | `KernelControls` | omitted = none asked for | `{"enforce": "on"}` asks for [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
 | `git_push_any_branch` | `bool` | `false` | Turns OFF branch-namespace confinement (default **ON**) for this run's brokered pushes on every brokered lane; operator-authored, never agent-settable. See [`git_push_any_branch`](#git_push_any_branch). |
 | `push_rules` | `PushRulesSpec` | omitted = **no content rules** | Content rules for brokered git pushes on every broker lane and the Azure DevOps REST door ([details](#push_rules--pushrulesspec)). With `deny_all`, a run holding an `ssh_key`, or a `git_pat` while the git token broker is off, is refused at start. |
 | `azure_devops_capabilities` | `[]string` | omitted = the provider row's `default_profile` | This run's Azure DevOps capabilities on the per-person (Entra) lane, chosen only within the row's `capability_ceiling`; unknown or unpermitted choices are refused. See [`azure_devops_capabilities`](#azure_devops_capabilities). |
@@ -1704,27 +1704,6 @@ Residual: a rule constrains requests addressed to its host name, not every route
 - Keystrokes are never recorded. No value names them, and the desktop relay never reads the browser's side of the stream.
 - The level is resolved once at dispatch and kept on the run as `recording_level`; a run resolved to `off` is `not_recorded: policy_off`.
 - A take over keeps no screen frames until the hand back, on every replica and after a restart. After a `wardynd` restart during a take over, the earlier `desktop.recording.pause` row has no matching resume; the new process writes and closes its own.
-
-## `kernel`
-
-**What it is.**
-
-- `kernel` asks for in-kernel enforcement, done by Tetragon on the run's agent pod. It is for a Kubernetes run at class CC1, on a deployment whose switch `WARDYN_K8S_KERNEL_ENFORCE` is on.
-- A run that cannot have it is refused, never started without it.
-- It only narrows. A layer below can turn it on and never off.
-
-```json
-{ "kernel": { "enforce": "on" } }
-```
-
-| Field | Type | Values | What it does |
-|---|---|---|---|
-| `enforce` | `string` | `on` / `off` / omitted | `on` asks for in-kernel enforcement. `off` and omitted ask for none. |
-
-- A ceiling that sets `on` turns a policy under it on. A policy that set `off` there is raised to `on` with a warning.
-- An overlay without `on` over a base that has it is a widening, and the base's `on` stands.
-- A value other than `on` or `off` is refused at write.
-- What a run gets, and which runs are refused: [kernel enforcement](operations/kubernetes-kernel-enforce.md).
 
 ## `harness_inner_walls` — `HarnessInnerWalls`
 

@@ -221,7 +221,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_K8S_SPIFFE_CSI_DRIVER` | string | (unset) | experimental, for spire (`-tags k8s`, server mode): the CSI driver each proxy pod mounts read-only at `/spiffe-workload-api`. Set with the account below or not at all; `wardyn-runnerd` refuses either. |
 | `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT` | string | (unset) | the service account every proxy pod runs as when the CSI driver is set; the agent pod stays on `default`. Under spire it must equal the `k8s:sa:` selector. |
 | `WARDYN_K8S_RUN_SERVICE` | bool | on | each server run gets its own Service and EndpointSlice, so its agent starts beside its proxy (`-tags k8s`). Off: the agent starts once its proxy is Ready, keep refuses to boot. Chart: `k8s.runService.enabled`. [Details](#wardyn_k8s_run_service) |
-| `WARDYN_K8S_KERNEL_ENFORCE` | bool | off | opt-in: a run whose policy asks for `kernel.enforce: on` gets Tetragon enforcement on its agent pod, its attach checked before start (`-tags k8s`); server mode only, refused under `wardyn-runnerd`. Off, such a run is refused. Chart: `k8s.kernelEnforce.enabled`. [Details](#wardyn_k8s_kernel_enforce) |
+| `WARDYN_K8S_KERNEL_ENFORCE` | bool | off | opt-in Tetragon enforcement for `kernel.enforce: on` runs (`-tags k8s`, server only). Chart: `k8s.kernelEnforce.enabled`. [Details](operations/kubernetes-kernel-enforce.md) |
 | `WARDYN_K8S_AGENT_SANDBOX` | bool | off | the `k8s` substrate makes each run's agent pod through an agent-sandbox `Sandbox` (`-tags k8s`); server mode only, refused under `wardyn-runnerd`. Chart: `k8s.agentSandbox.enabled`. [Details](#wardyn_k8s_agent_sandbox) |
 | `WARDYN_K8S_AGENT_SANDBOX_KEEP` | bool | off | experimental: on the agent-sandbox backend, keeps an ended interactive `claude-code` or `codex-cli` run whose work folder is a kept drive, for revive (`-tags k8s`). Needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.keep.enabled`. [Details](#wardyn_k8s_agent_sandbox_keep) |
 | `WARDYN_K8S_AGENT_SANDBOX_TEMPLATE` | string | empty | experimental: a `SandboxTemplate` in each runs namespace whose `sandbox-template.wardyn.dev/` annotations the agent pod takes; needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.template`. [Details](#wardyn_k8s_agent_sandbox_template) |
@@ -949,13 +949,6 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Off, as in 0.11.0-rc.3: the agent pod is made once its proxy pod is Ready and pins that pod's IP. No run makes, reads or deletes its own Service or EndpointSlice. The agent-sandbox backend's pod policies are separate.
 - With [`WARDYN_MCP_OWN_SANDBOX`](#wardyn_mcp_own_sandbox) on, MCP servers in their own sandbox still get a Service and an EndpointSlice. The Role keeps those verbs and both admission policies stay. With both off, none of them is needed.
 - Turning it off leaves behind the Service and EndpointSlice of any run that still has them. Let those runs end, and their cleanup finish, first. `WARDYN_K8S_AGENT_SANDBOX_KEEP` refuses to boot with it off.
-
-### `WARDYN_K8S_KERNEL_ENFORCE`
-
-- Off by default (`-tags k8s`). Server mode only: `wardyn-runnerd` refuses to boot with it, and dispatch refuses `kernel.enforce: on` for any run on a runner.
-- Boot refuses it on a cluster that does not serve Tetragon's `tracingpoliciesnamespaced.cilium.io` (v1alpha1), or when wardynd may not `create` them in a runs namespace. The chart grants the verb under `k8s.kernelEnforce.enabled`.
-- wardynd reads it too: dispatch refuses `kernel.enforce: on` unless it is on, the Kubernetes ground-truth sensor runs, and the run is CC1 and not a VM (`kernel_enforce_refused`). The Kubernetes executor also refuses an interactive run, extra containers and the agent-sandbox backend.
-- What the run gets, the attach check and what stops the run: [kernel enforcement](operations/kubernetes-kernel-enforce.md).
 
 ### `WARDYN_K8S_AGENT_SANDBOX_TEMPLATE`
 

@@ -16,14 +16,18 @@ helm upgrade wardyn deploy/helm/wardyn --reuse-values \
   --set k8s.kernelEnforce.enabled=true
 ```
 
-`k8s.kernelEnforce.enabled` sets [`WARDYN_K8S_KERNEL_ENFORCE`](../ENV.md#wardyn_k8s_kernel_enforce) and grants the runs Role `create` on `tracingpoliciesnamespaced.cilium.io`. The chart refuses to render it without `groundtruth.k8s.enabled`. Boot refuses it when the cluster does not serve the CRD, or when wardynd may not create the policy in a runs namespace. `wardyn-runnerd` refuses to boot with it.
+`k8s.kernelEnforce.enabled` sets `WARDYN_K8S_KERNEL_ENFORCE` ([ENV.md](../ENV.md)) and grants the runs Role `create` on `tracingpoliciesnamespaced.cilium.io`. The chart refuses to render it without `groundtruth.k8s.enabled`. Boot refuses it when the cluster does not serve the CRD, or when wardynd may not create the policy in a runs namespace. `wardyn-runnerd` refuses to boot with it.
 
-Then a policy asks for it, as any other policy field ([POLICIES.md](../POLICIES.md#kernel)):
+Then a policy asks for it, as any other policy field ([POLICIES.md](../POLICIES.md)):
 
 ```yaml
 kernel:
   enforce: on
 ```
+
+- `off` or omitted asks for none; any other value is refused at write.
+- It only narrows. A ceiling that sets `on` raises a policy under it to `on`, with a warning where the policy said `off`. An overlay without `on` over a base with it is a widening, and the base's `on` stands.
+- The proxy is never sent it.
 
 ## Which runs it applies to
 

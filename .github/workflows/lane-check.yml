@@ -616,6 +616,23 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
+      # The containerd image store (Docker 29's default on ubuntu-26.04) keeps a pulled image's index with only this
+      # runner's platform, and `kind load` imports with --all-platforms, which then fails (the first tetragon-qual run).
+      # The classic store loads a pulled image, as sandbox-qual's same step does. Before the mirror prime and the pulls.
+      - name: Switch dockerd to the classic image store
+        run: |
+          set -euo pipefail
+          conf=/etc/docker/daemon.json
+          sudo test -s "$conf" || echo '{}' | sudo tee "$conf" >/dev/null
+          sudo python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.setdefault("features",{})["containerd-snapshotter"]=False; json.dump(d,open(p,"w"),indent=2)' "$conf"
+          sudo cat "$conf"
+          sudo systemctl restart docker
+          status="$(docker info -f '{{.DriverStatus}}')"
+          echo "DriverStatus: ${status}"
+          if grep -q 'io.containerd.snapshotter' <<<"${status}"; then
+            echo "::error title=tetragon-qual::dockerd still uses the containerd image store" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
         uses: ./.github/actions/base-image-mirror
@@ -632,6 +649,8 @@ jobs:
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           install_only: "true"
+          # Its post-job cleanup removes kind-registry, which install_only never makes.
+          ignore_failed_clean: "true"
       - name: Run the kernel.enforce qualification
         id: qual
         timeout-minutes: 45
