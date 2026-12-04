@@ -280,6 +280,30 @@ func TestAgentRunHomeRecords(t *testing.T) {
 	}
 }
 
+// The defaults land only where HOME has no file yet: the image's own settings stay, and so does a mirror's
+// config sent for the same path.
+func TestAgentRunHomeDefaultsNeverReplace(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec",
+		"WARDYN_ARTIFACT_CONFIG_B64": homeRecord(".npmrc", "mirror"),
+		"WARDYN_ARTIFACT_DEFAULTS_B64": homeRecord(".m2/settings.xml", "proxies") + "\n" + homeRecord(".npmrc", "default") +
+			"\n" + homeRecord(".m2/new.xml", "proxies"),
+	})
+	if err := os.MkdirAll(filepath.Join(r.home, ".m2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.home, ".m2/settings.xml"), []byte("image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.a.Main([]string{"true"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	for rel, want := range map[string]string{".m2/settings.xml": "image", ".npmrc": "mirror", ".m2/new.xml": "proxies"} {
+		if b, _ := os.ReadFile(filepath.Join(r.home, rel)); string(b) != want {
+			t.Errorf("%s = %q, want %q", rel, b, want)
+		}
+	}
+}
+
 // git reaches the run's repos only through the proxy's brokers.
 func TestAgentRunGitBrokerRoutes(t *testing.T) {
 	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec", "WARDYN_PROXY_URL": "http://wardyn-proxy:3128/",

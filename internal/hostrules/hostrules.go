@@ -3,13 +3,17 @@
 
 // Package hostrules holds host-shape rules and artifact-registry tables that runtime
 // governance paths depend on — approval write-back, egress substitution, site-config
-// validation, and the artifact-redirect emitter. A leaf, stdlib-only package (extracted
-// from internal/workspacescan) so both can depend on it without a cycle.
+// validation, and the artifact-redirect emitter. A leaf package (extracted from
+// internal/workspacescan) so both can depend on it without a cycle: it imports only the
+// standard library and internal/javatrust, the source of the run's JVM proxy settings.
 package hostrules
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // suggestedHostRE is the post-validation charset for an egress host (lowercased, port/path
@@ -74,19 +78,20 @@ var artifactEcosystems = []string{"npm", "pip", "cargo", "maven", "go", "nuget"}
 
 // EmitArtifactConfig turns operator-configured artifact-registry redirects (ecosystem ->
 // corporate base URL) into the per-tool config each toolchain reads to use the corporate
-// mirror. Returns files (path -> content, relative to HOME) and env (Go's GOPROXY/GOSUMDB,
+// mirror. proxyURL is the run's proxy, "" where there is none (the env-as-code export).
+// Returns files (path -> content, relative to HOME) and env (Go's GOPROXY/GOSUMDB,
 // which has no config file). Go's checksum database stays on, reached through the mirror's
 // /sumdb/ path; goSumDBOff is the per-mirror opt-out for one that does not proxy it.
 //
 // Output is URL-ONLY, no secret: a registry token is injected proxy-side, never written to
-// a committable/readable config file. Maven's settings.xml is MIRRORS-ONLY — no <proxies>,
-// since the sandbox reaches the mirror through wardyn-proxy via MAVEN_OPTS. GOPRIVATE is
-// deliberately NOT set (it would route modules to direct VCS and defeat the corp GOPROXY).
+// a committable/readable config file. Maven's settings.xml also carries the run's proxy
+// (mavenSettings): Maven downloads through the proxy settings.xml names and ignores the
+// JVM proxy properties MAVEN_OPTS sets. GOPRIVATE is deliberately NOT set (it would route modules to direct VCS and defeat the corp GOPROXY).
 //
 // Injection safety: base URLs come from site-config, which validateSiteConfig already
 // rejects if they contain shell/XML metacharacters, so embedding base verbatim into
 // TOML/XML/ini here is safe.
-func EmitArtifactConfig(bases map[string]string, goSumDBOff bool) (files map[string]string, env map[string]string) {
+func EmitArtifactConfig(bases map[string]string, goSumDBOff bool, proxyURL string) (files map[string]string, env map[string]string) {
 	files = map[string]string{}
 	env = map[string]string{}
 	for _, eco := range artifactEcosystems {
@@ -103,7 +108,7 @@ func EmitArtifactConfig(bases map[string]string, goSumDBOff bool) (files map[str
 			files[".cargo/config.toml"] = "[source.crates-io]\nreplace-with = \"corp\"\n\n" +
 				"[registries.corp]\nindex = \"sparse+" + strings.TrimRight(base, "/") + "/\"\n"
 		case "maven":
-			files[".m2/settings.xml"] = mavenMirrorSettings(base)
+			files[".m2/settings.xml"] = mavenSettings(base, proxyURL)
 		case "go":
 			env["GOPROXY"] = base
 			env["GOSUMDB"] = "sum.golang.org " + strings.TrimRight(base, "/") + "/sumdb/sum.golang.org"
@@ -123,12 +128,40 @@ func EmitArtifactConfig(bases map[string]string, goSumDBOff bool) (files map[str
 	return files, env
 }
 
-// mavenMirrorSettings is a self-contained ~/.m2/settings.xml with one mirror-of-* pointing
-// at the corp base URL — no <servers> credentials (proxy-side injection) and no <proxies>
-// (MAVEN_OPTS carries the how-to-reach at dispatch).
-func mavenMirrorSettings(base string) string {
-	return `<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
-  <mirrors>
+// MavenProxySettings is a ~/.m2/settings.xml that holds only the run's proxy at proxyURL,
+// for Maven Central when no mirror is configured, or "" when proxyURL names no proxy.
+func MavenProxySettings(proxyURL string) string {
+	if _, _, ok := javatrust.ProxyHostPort(proxyURL); !ok {
+		return ""
+	}
+	return mavenSettings("", proxyURL)
+}
+
+// mavenSettings is a self-contained ~/.m2/settings.xml: a mirror-of-* pointing at the corp
+// base URL when base is set, and the run's proxy when proxyURL names one, with no
+// credentials (a registry token is injected proxy-side). Maven picks a proxy by the
+// repository URL's protocol, so there is one entry for http and one for https; host, port
+// and nonProxyHosts are the ones javatrust.ProxyOptions gives the JVM.
+func mavenSettings(base, proxyURL string) string {
+	var b strings.Builder
+	b.WriteString(`<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">` + "\n")
+	if host, port, ok := javatrust.ProxyHostPort(proxyURL); ok {
+		b.WriteString("  <proxies>\n")
+		for _, protocol := range []string{"http", "https"} {
+			fmt.Fprintf(&b, `    <proxy>
+      <id>wardyn-%s</id>
+      <active>true</active>
+      <protocol>%s</protocol>
+      <host>%s</host>
+      <port>%s</port>
+      <nonProxyHosts>%s</nonProxyHosts>
+    </proxy>
+`, protocol, protocol, host, port, javatrust.NonProxyHosts)
+		}
+		b.WriteString("  </proxies>\n")
+	}
+	if base != "" {
+		b.WriteString(`  <mirrors>
     <mirror>
       <id>corp</id>
       <name>Corporate Artifact Mirror</name>
@@ -136,8 +169,10 @@ func mavenMirrorSettings(base string) string {
       <url>` + base + `</url>
     </mirror>
   </mirrors>
-</settings>
-`
+`)
+	}
+	b.WriteString("</settings>\n")
+	return b.String()
 }
 
 // nugetConfig is a ~/.nuget/NuGet/NuGet.Config that clears the default public source and

@@ -450,23 +450,33 @@ seed_claude_onboarding() {
 # before any clone/install so npm/pip/cargo/maven/nuget pull from the corp mirror
 # (go rides GOPROXY/GOSUMDB env, set directly on the sandbox). Paths are a fixed,
 # control-plane-generated set; reject any "../" defensively (never sandbox input).
-# No-op when the var is unset.
+# WARDYN_ARTIFACT_DEFAULTS_B64 has the same records, written only where the path
+# does not exist yet: a proxies-only ~/.m2/settings.xml, so Maven reaches Maven
+# Central through wardyn-proxy without replacing the image's own settings file.
+# It runs second, so a mirror's settings.xml from the first set is kept.
+# No-op when both are unset.
 install_artifact_config() {
-    [[ -n "${WARDYN_ARTIFACT_CONFIG_B64:-}" ]] || return 0
-    local relpath b64 dst
+    write_home_records "${WARDYN_ARTIFACT_CONFIG_B64:-}" overwrite
+    write_home_records "${WARDYN_ARTIFACT_DEFAULTS_B64:-}" keep
+}
+
+write_home_records() {
+    local records=$1 mode=$2 relpath b64 dst
+    [[ -n "$records" ]] || return 0
     while IFS=$'\t' read -r relpath b64; do
         [[ -n "$relpath" && -n "$b64" ]] || continue
         case "$relpath" in
             /*|*..*) echo "agent-run: skipping unsafe artifact-config path: $relpath" >&2; continue ;;
         esac
         dst="${HOME}/${relpath}"
+        [[ $mode == keep && ( -e "$dst" || -L "$dst" ) ]] && continue
         mkdir -p "$(dirname "$dst")"
         if printf '%s' "$b64" | base64 -d > "$dst" 2>/dev/null; then
             chmod 0644 "$dst"
         else
             echo "agent-run: WARNING failed to write artifact config ${relpath}" >&2
         fi
-    done <<< "$WARDYN_ARTIFACT_CONFIG_B64"
+    done <<< "$records"
 }
 
 # ── AWS SSO session (containerized `aws sso login`) ──────────────────────────

@@ -287,6 +287,7 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 		}
 	}
 	a.homeRecords("artifact", a.Env["WARDYN_ARTIFACT_CONFIG_B64"], 0o644)
+	a.homeRecords("artifact", absentRecords(a.Env["HOME"], a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"]), 0o644)
 	a.homeRecords("aws-sso", a.Env["WARDYN_AWS_SSO_CONFIG_B64"], 0o600)
 	a.homeRecords("azure-cli", a.Env["WARDYN_AZURE_CLI_CONFIG_B64"], 0o600)
 	a.homeRecords("kubectl", a.Env["WARDYN_KUBECTL_CONFIG_B64"], 0o600)
@@ -318,6 +319,19 @@ func cmpOr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// absentRecords is the records whose path does not exist under home yet: defaults that never replace
+// a file the image or the run's own config already put there.
+func absentRecords(home, records string) string {
+	var keep []string
+	for _, line := range strings.Split(records, "\n") {
+		rel, _, _ := strings.Cut(line, "\t")
+		if _, err := os.Lstat(filepath.Join(home, rel)); rel != "" && errors.Is(err, os.ErrNotExist) {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, "\n")
 }
 
 // homeRecords writes the "<home-relative path>\t<base64>" lines the control plane sends for a component's

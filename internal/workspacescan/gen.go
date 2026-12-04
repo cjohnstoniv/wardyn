@@ -276,8 +276,8 @@ func EmitEnvAsCode(p WorkspaceProfile, artifactBases map[string]string, goSumDBO
 		dc.ContainerEnv = map[string]string{"GOTMPDIR": "${containerWorkspaceFolder}/.gotmp"}
 	}
 	// go rides containerEnv (GOPROXY/GOSUMDB); other ecosystems emit their own
-	// config files, merged into the return below.
-	artifactFiles, artifactEnv := hostrules.EmitArtifactConfig(artifactBases, goSumDBOff)
+	// config files, merged into the return below. No proxy: the export is opened outside a run.
+	artifactFiles, artifactEnv := hostrules.EmitArtifactConfig(artifactBases, goSumDBOff, "")
 	setEnv := func(k, v string) {
 		if dc.ContainerEnv == nil {
 			dc.ContainerEnv = map[string]string{}
@@ -362,10 +362,11 @@ func genAgentsMD(p WorkspaceProfile) string {
 				"auto-create it: `mkdir -p $GOTMPDIR`.\n")
 		}
 		if slices.Contains(p.PackageManagers, "maven") {
-			b.WriteString("- **Maven proxy**: inside a Wardyn-governed run, the platform points Maven at the " +
-				"in-sandbox proxy via `MAVEN_OPTS` (Maven alone ignores `HTTP_PROXY`/`HTTPS_PROXY`). Outside " +
-				"Wardyn, configure your own `~/.m2/settings.xml` `<proxy>`/`<mirror>` if `mvn` can't reach " +
-				"repo.maven.apache.org.\n")
+			b.WriteString("- **Maven proxy**: Maven downloads only through a `<proxy>` in its `settings.xml`, and ignores " +
+				"`HTTP_PROXY`/`HTTPS_PROXY` and the JVM proxy properties in `MAVEN_OPTS`. Inside a Wardyn-governed run, the " +
+				"platform writes the in-sandbox proxy into `~/.m2/settings.xml` for `http` and `https`, unless the image " +
+				"already has that file and no Maven mirror is configured. Outside Wardyn, configure your own " +
+				"`~/.m2/settings.xml` `<proxy>`/`<mirror>` if `mvn` can't reach repo.maven.apache.org.\n")
 		}
 		b.WriteString("\n")
 	}

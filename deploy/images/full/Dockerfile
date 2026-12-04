@@ -180,19 +180,28 @@ RUN install -d -o agent -g agent /home/agent/go /home/agent/.cache /home/agent/.
       /home/agent/.cache/npm
 
 # Maven proxy: unlike npm/pip/cargo/go/git, Maven does NOT honor the sandbox's
-# HTTP(S)_PROXY env vars — it resolves Maven Central directly and fails
-# "Unknown host repo.maven.apache.org" because the sandbox has no direct egress
-# (only the wardyn-proxy sidecar). A user-level settings.xml routes all Maven
-# repository traffic through the proxy (protocol=http tunnels https via CONNECT;
-# loopback excluded so jsoup's local integration-test server isn't proxied).
+# HTTP(S)_PROXY env vars, nor the JVM proxy properties in MAVEN_OPTS — it
+# resolves Maven Central directly and fails "Unknown host repo.maven.apache.org"
+# because the sandbox has no direct egress (only the wardyn-proxy sidecar). A
+# user-level settings.xml routes Maven's repository traffic through the proxy.
+# Maven picks a proxy by the repository's protocol, so an https repository needs
+# the https entry. The entries match the file dispatch generates
+# (hostrules.MavenProxySettings), which replaces this one when a Maven mirror is
+# configured; loopback stays direct so jsoup's local integration-test server
+# isn't proxied.
 RUN install -d -o agent -g agent /home/agent/.m2 && \
     printf '%s\n' \
       '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">' \
       '  <proxies>' \
       '    <proxy>' \
-      '      <id>wardyn</id><active>true</active>' \
+      '      <id>wardyn-http</id><active>true</active>' \
       '      <protocol>http</protocol><host>wardyn-proxy</host><port>3128</port>' \
-      '      <nonProxyHosts>localhost|127.0.0.1|::1</nonProxyHosts>' \
+      '      <nonProxyHosts>localhost|127.0.0.1|::1|wardyn-proxy</nonProxyHosts>' \
+      '    </proxy>' \
+      '    <proxy>' \
+      '      <id>wardyn-https</id><active>true</active>' \
+      '      <protocol>https</protocol><host>wardyn-proxy</host><port>3128</port>' \
+      '      <nonProxyHosts>localhost|127.0.0.1|::1|wardyn-proxy</nonProxyHosts>' \
       '    </proxy>' \
       '  </proxies>' \
       '</settings>' > /home/agent/.m2/settings.xml && \
