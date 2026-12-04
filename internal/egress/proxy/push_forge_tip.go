@@ -104,13 +104,20 @@ func (p *Proxy) tipChanges(r *http.Request, pats [][]string, res gitpack.Result,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), forgeReadWait)
 	defer cancel()
-	reads := forge.reads
+	sent := forge.submitted
 	left, why, err := forge.beyondTips(ctx, pats, res, removals)
-	if forge.reads > reads {
-		p.sink.emit(decisionLog(egress.Request{RunID: p.runID, Host: forge.apiHost(), Port: 443,
-			Method: http.MethodGet, Time: p.now(), Relayed: p.relayLane(r.Context())}, egress.Allow, ruleSourceGitForgeRead))
+	if forge.submitted > sent {
+		p.emitForgeRead(r, forge)
 	}
 	return left, why, err
+}
+
+// emitForgeRead writes the forge-read ALLOW row: the broker's own GETs of the forge on a push's behalf.
+// Callers write it only when forge.submitted grew, since a read refused locally (an unsigned-identity
+// host, a target the proxy will not dial, a credential that could not be had) sent no request.
+func (p *Proxy) emitForgeRead(r *http.Request, forge *forgeRepo) {
+	p.sink.emit(decisionLog(egress.Request{RunID: p.runID, Host: forge.apiHost(), Port: 443,
+		Method: http.MethodGet, Time: p.now(), Relayed: p.relayLane(r.Context())}, egress.Allow, ruleSourceGitForgeRead))
 }
 
 // movesBranch reports whether any command moves an existing branch, the pushes

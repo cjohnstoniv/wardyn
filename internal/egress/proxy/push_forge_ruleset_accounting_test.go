@@ -191,3 +191,59 @@ func TestPushForgeRulesetLocalRefusalIsNotAGet(t *testing.T) {
 		t.Errorf("a reader's own copy counts apart: sent=%d err=%v, caller reads=%d submitted=%d", rd.sent, err, f.reads, f.submitted)
 	}
 }
+
+// forgeReadRowCount counts every forge-read row, whatever its cause.
+func forgeReadRowCount(r *forgeRun) int {
+	return strings.Count(r.decisions.String(), `"rule_source":"`+ruleSourceGitForgeRead+`"`)
+}
+
+// The comparison's own forge-read row follows the same rule as the ruleset read's: it is written for
+// requests handed to the upstream transport, never for a read refused locally. A force-push back to an
+// older commit needs the tip comparison; with the forge's host a run-identity gateway route every read
+// is refused before a request is built, so the push is refused unread and writes no GET row, while the
+// same push on an ordinary host writes one.
+func TestPushTipComparisonLocalRefusalWritesNoGetRow(t *testing.T) {
+	for name, refuse := range map[string]bool{"requests are sent": false, "every read is refused locally": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newForgeRun(t, ordinaryRepo, nil, ".github/workflows/**")
+			if refuse {
+				r.p.gatewayRoutes = []GatewayIdentityRoute{{Host: githubAPIHost, Port: 443, ProviderID: "prov-1", Audience: "aud"}}
+			}
+			a := gitOut(t, r.work, "rev-parse", "HEAD")
+			branch := strings.TrimPrefix(r.ref, "refs/heads/")
+			r.asHuman(t, "main", branch, map[string]string{".github/workflows/ci.yml": "on: reviewed\n"})
+			runGit(t, r.work, "fetch", "-q", "origin", branch)
+			runGit(t, r.work, "checkout", "-q", "--detach", a)
+			if out, err := r.pushRefs("+" + a + ":" + r.ref); err == nil {
+				t.Fatalf("the force-push back to an older commit was allowed\n%s", out)
+			}
+			got := forgeReadRowCount(r)
+			if refuse && got != 0 {
+				t.Errorf("a push whose every forge read was refused locally wrote %d GET rows\n%s", got, r.decisions)
+			}
+			if !refuse && got == 0 {
+				t.Errorf("a comparison that sent requests wrote no GET row (the control for the refused case)\n%s", r.decisions)
+			}
+		})
+	}
+}
+
+// The Azure DevOps lane shares that rule: with its host a run-identity gateway route, the content
+// comparison's reads are all refused before a request is built, nothing is sent to the REST API, and no
+// GET row is written, where the same push on an ordinary host writes one (see
+// TestADOPushReviewPathHoldsOnlyWhatItMatches).
+func TestADOPushLocalRefusalWritesNoGetRow(t *testing.T) {
+	r := newADOPushRun(t, adoReview(), true)
+	r.p.gatewayRoutes = []GatewayIdentityRoute{{Host: "dev.azure.com", Port: 443, ProviderID: "prov-1", Audience: "aud"}}
+	body := r.record(t, map[string]string{"lib/b.txt": "b\n"})
+	rec := postEntraPush(t, r.p, body)
+	if rec.Code < 400 {
+		t.Fatalf("a push whose content could not be compared was passed: %d", rec.Code)
+	}
+	if n := r.rest.reads.Load(); n != 0 {
+		t.Errorf("the REST API saw %d requests; every read must be refused before one is sent", n)
+	}
+	if rows := r.finish(t); strings.Contains(rows, ruleSourceGitForgeRead) {
+		t.Errorf("a push whose every read was refused locally wrote a GET row:\n%s", rows)
+	}
+}
