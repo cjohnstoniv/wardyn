@@ -243,9 +243,13 @@ func TestGitleaksLatencyAndScanLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("scanned %d bytes of ordinary spans in %v (%d findings)", total, elapsed, len(res.Findings))
-	// The bound is the request path's, so it holds in a normal build (1.3 s measured for this body). Under -race the same
-	// scan took 91 s, so only the scan's results are checked there.
-	if elapsed > 20*time.Second && !raceDetector {
+	// The bound is the request path's: 20 s in a normal build (1.3 s measured for this body). Under -race the same scan
+	// took 91 s, so a race build holds it to 5 minutes, which still catches a rule that runs away.
+	bound := 20 * time.Second
+	if raceDetector {
+		bound = 5 * time.Minute
+	}
+	if elapsed > bound {
 		t.Errorf("scanning %d bytes took %v: the vendored rules have become too slow for the request path", total, elapsed)
 	}
 	if eng.ShouldBlock(res) {
