@@ -41,13 +41,15 @@ var gvisorCoverageKeys = []string{"stream", "subtype", "container_id", "binding"
 // gvisorReasons are the reasons a reduced row may keep: the ingest's own downgrade reasons.
 var gvisorReasons = []string{"run_id_not_found", "namespace_not_runs", "run_ended", "gvisor_unattributed"}
 
-// IsGvisorStream reports whether ev belongs to the gVisor stream. A reserved coverage action (kernel.gvisor_monitor.*)
-// does, whatever its data says, or whether it has any: no other sender writes one, so a missing or inconsistent stream
-// marker cannot take such a row out of the stream's checks. Otherwise it is the row's data that names the stream. The key `stream` is read exactly (a decode
+// IsGvisorStream reports whether ev belongs to the gVisor stream. Any action under the reserved prefix
+// (kernel.gvisor_monitor.) does, whatever its data says, or whether it has any: no other sender writes one, so a
+// missing or inconsistent stream marker cannot take such a row out of the stream's checks, and an action under the
+// prefix that is not one of the three coverage actions is refused (UnknownGvisorAction). Otherwise it is the row's
+// data that names the stream. The key `stream` is read exactly (a decode
 // that folds case would read {"stream":"gvisor","Stream":"ebpf"} as ebpf while every raw byte is stored), and a
 // row carrying any other spelling of that key is taken for the stream: nothing but the stream's own sender writes one.
 func IsGvisorStream(ev *types.AuditEvent) bool {
-	if _, reserved := gvisorCoverageActions[ev.Action]; reserved {
+	if strings.HasPrefix(ev.Action, GvisorMonitorActionPrefix) {
 		return true
 	}
 	var m map[string]json.RawMessage

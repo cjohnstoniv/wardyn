@@ -231,8 +231,8 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		// Enforce the kernel.* namespace (fail closed): the host sensor may only
 		// write kernel-prefixed events. This prevents a compromised sensor from
 		// forging egress./credential./identity./policy. events.
-		if !strings.HasPrefix(ev.Action, groundtruth.KernelActionPrefix) || groundtruth.UnknownGvisorAction(ev) {
-			writeErrorReason(w, http.StatusBadRequest, reasonGroundtruthActionNotKernel, "action must be a kernel. action the sender may write")
+		if reason, msg := groundtruthActionRefusal(ev); reason != "" {
+			writeErrorReason(w, http.StatusBadRequest, reason, msg)
 			return
 		}
 		if reduceGvisorRow(ev) { // a gVisor stream's rows: operator-level, no sender text

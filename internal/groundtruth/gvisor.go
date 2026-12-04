@@ -32,6 +32,8 @@ import (
 const StreamGvisor = "gvisor"
 
 const (
+	// GvisorMonitorActionPrefix reserves every action under it for the gVisor stream (IsGvisorStream).
+	GvisorMonitorActionPrefix = "kernel.gvisor_monitor."
 	// ActionGvisorMonitorConnect is coverage live: the run's sink connection is open and bound to its container.
 	ActionGvisorMonitorConnect = "kernel.gvisor_monitor.connect"
 	// ActionGvisorMonitorDrop is coverage partial: runsc's dropped count for the run's sink rose.

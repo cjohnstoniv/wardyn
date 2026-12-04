@@ -147,12 +147,15 @@ func TestGroundtruthGvisorUnknownActionRefused(t *testing.T) {
 		"trailing space":     gvHostile("kernel.process.exec ", "process_exec", nil, nil),
 		"another action":     gvHostile("kernel."+gvTestSecret, "process_exec", nil, nil),
 		"another monitor":    gvHostile("kernel.gvisor_monitor.extra", "coverage", nil, nil),
-		"stream spelled":     gvHostile("kernel.anything", "x", nil, map[string]any{"stream": "ebpf", "Stream": "gvisor"}),
+		// The prefix is reserved: an action under it is the stream's whatever its stream field says, or with none.
+		"monitor, ebpf stream": gvHostile("kernel.gvisor_monitor.extra", "coverage", nil, map[string]any{"stream": "ebpf"}),
+		"monitor, no data":     {Action: "kernel.gvisor_monitor.extra"},
+		"stream spelled":       gvHostile("kernel.anything", "x", nil, map[string]any{"stream": "ebpf", "Stream": "gvisor"}),
 	} {
 		body, _ := json.Marshal(groundtruthBatch{Events: []types.AuditEvent{ev}})
 		w := do(t, srv, http.MethodPost, "/api/v1/internal/groundtruth", h.mintGroundtruthToken(t), string(body))
-		if w.Code != http.StatusBadRequest {
-			t.Errorf("%s: code %d, want 400", name, w.Code)
+		if w.Code != http.StatusBadRequest || errorReason(w) != reasonGroundtruthActionRefused {
+			t.Errorf("%s: %d %s, want 400 %s", name, w.Code, w.Body.String(), reasonGroundtruthActionRefused)
 		}
 	}
 	if n := len(h.audit.snapshot()); n != 0 {
@@ -211,19 +214,29 @@ func TestGroundtruthGvisorReservedActionsNeedTheirShape(t *testing.T) {
 	if len(got) != len(events) {
 		t.Fatalf("recorded %d rows of %d", len(got), len(events))
 	}
+	word := map[string]string{}
+	for _, tp := range tuples {
+		word[tp.action] = tp.coverage
+	}
 	kept := 0
 	for i, ev := range got {
 		var ed groundtruth.EventData
 		_ = json.Unmarshal(ev.Data, &ed)
+		// The coverage key itself, decoded: a reduced row still says "subtype":"coverage", so no substring will do.
+		var m map[string]json.RawMessage
+		_ = json.Unmarshal(ev.Data, &m)
+		raw, hasCoverage := m["coverage"]
+		var cov string
+		_ = json.Unmarshal(raw, &cov)
 		if ev.RunID != nil {
 			kept++
-			if ed.Stream != groundtruth.StreamGvisor || ev.Target != runID.String() || !strings.Contains(string(ev.Data), `"coverage"`) {
+			if ed.Stream != groundtruth.StreamGvisor || ev.Target != runID.String() || !hasCoverage || cov != word[ev.Action] {
 				t.Errorf("row %d (%s) kept its run with data %s", i, ev.Action, ev.Data)
 			}
 			continue
 		}
 		if ed.Stream != groundtruth.StreamGvisor || ed.Correlation != groundtruth.CorrelationUnmapped || ed.Reason != "gvisor_unattributed" ||
-			ev.Target != "" || strings.Contains(string(ev.Data), `"coverage"`) {
+			ev.Target != "" || hasCoverage {
 			t.Errorf("row %d (%s) reduced to %s target %q", i, ev.Action, ev.Data, ev.Target)
 		}
 	}

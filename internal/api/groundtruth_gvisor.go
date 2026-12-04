@@ -4,6 +4,8 @@
 package api
 
 import (
+	"strings"
+
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -24,4 +26,16 @@ func reduceGvisorRow(ev *types.AuditEvent) bool {
 		reason = "gvisor_unattributed"
 	}
 	return groundtruth.ReduceGvisorRow(ev, reason)
+}
+
+// groundtruthActionRefusal is the 400 an event's action draws, as a reason and a message, or "" when the sender may
+// write it: an action outside kernel., then a gVisor stream action that is none of the six the stream writes.
+func groundtruthActionRefusal(ev *types.AuditEvent) (reason, msg string) {
+	if !strings.HasPrefix(ev.Action, groundtruth.KernelActionPrefix) {
+		return reasonGroundtruthActionNotKernel, "action must use the kernel. prefix"
+	}
+	if groundtruth.UnknownGvisorAction(ev) {
+		return reasonGroundtruthActionRefused, "action is not one of the gVisor stream's actions"
+	}
+	return "", ""
 }

@@ -354,6 +354,13 @@ func TestIsGvisorStream(t *testing.T) {
 			}
 		}
 	}
+	// So is any other action under the reserved prefix, which UnknownGvisorAction then refuses.
+	for _, data := range []string{``, `{"stream":"ebpf"}`, `{}`} {
+		ev := types.AuditEvent{Action: GvisorMonitorActionPrefix + "extra", Data: json.RawMessage(data)}
+		if !IsGvisorStream(&ev) || !UnknownGvisorAction(&ev) {
+			t.Errorf("%s with data %q: stream %v, unknown %v; want both", ev.Action, data, IsGvisorStream(&ev), UnknownGvisorAction(&ev))
+		}
+	}
 	if IsGvisorStream(&types.AuditEvent{Action: ActionProcessExec, Data: json.RawMessage(`{"stream":"ebpf"}`)}) {
 		t.Error("a host exec was taken for the stream")
 	}
@@ -426,9 +433,10 @@ func TestGvisorCoverageKeepsRun(t *testing.T) {
 		if got := UnknownGvisorAction(&ev); got != want {
 			t.Errorf("%s: unknown %v, want %v", action, got, want)
 		}
+		// With a host stream marker only an action under the reserved prefix is the stream's, and so unknown here.
 		ev.Data = json.RawMessage(`{"stream":"ebpf"}`)
-		if UnknownGvisorAction(&ev) {
-			t.Errorf("%s: a host row is taken for an unknown gVisor action", action)
+		if got := UnknownGvisorAction(&ev); got != (action == "kernel.gvisor_monitor.x") {
+			t.Errorf("%s with a host marker: unknown %v", action, got)
 		}
 	}
 }
