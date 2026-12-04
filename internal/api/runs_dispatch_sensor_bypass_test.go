@@ -286,8 +286,8 @@ func TestDispatch_GvisorMonitorFollowsTheRetriedSiteRead(t *testing.T) {
 			if creates != 0 {
 				t.Errorf("a run whose site configuration was unread reached CreateSandbox %d time(s)", creates)
 			}
-			if findAudit(audit.snapshot(), run.ID, "run.dispatch", "failure") == nil {
-				t.Errorf("no run.dispatch failure row: %s", auditDump(audit.snapshot(), run.ID))
+			if ev := findAudit(audit.snapshot(), run.ID, "run.dispatch", "failure"); ev == nil || !strings.Contains(string(ev.Data), `"reason":"`+reasonRosterUnreadable+`"`) {
+				t.Errorf("no run.dispatch failure row naming %s: %s", reasonRosterUnreadable, auditDump(audit.snapshot(), run.ID))
 			}
 		})
 	}
