@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,7 +36,8 @@ import (
 // connection names. Coverage comes from upstream signals only, never a heartbeat of Wardyn's own:
 //   - live: the sink connection is open and bound to a run's container;
 //   - partial: runsc's dropped count for the sink rose (carried on every message header, and polled with
-//     `runsc trace list` when -gvisor-runsc-root is set: the same counter);
+//     `runsc trace list` when -gvisor-runsc-root is set: the same counter), or the receiver counted points of the
+//     connection it could not attribute (oversize, undecodable, naming another container, held past the bound);
 //   - lost: the connection closed while the container was still running. runsc's sink never reconnects, so a
 //     receiver that stops writes lost for every connection it holds, and one that starts writes lost for every
 //     running runsc-trace Wardyn container started before it listened (sweep): none of them can reach it.
@@ -57,6 +59,11 @@ const (
 	gvisorLostGrace = 3 * time.Second
 	// gvisorPollEvery is how often a bound connection polls runsc for its dropped count.
 	gvisorPollEvery = 30 * time.Second
+	// gvisorSweepAttempts bounds the startup sweep's retries (a failed list, or a container Docker has not announced
+	// yet); at the backoff's cap that is about eight minutes.
+	gvisorSweepAttempts = 20
+	// gvisorInspectAttempts bounds the state lookup after a sink closed when Docker fails to answer.
+	gvisorInspectAttempts = 3
 	// gvisorTracedRuntime is the operator's traced runtime, by its exact registered name.
 	gvisorTracedRuntime = "runsc-trace"
 )
@@ -72,6 +79,7 @@ type gvisorReceiver struct {
 	dropped  func(ctx context.Context, containerID string) (uint64, bool) // nil when -gvisor-runsc-root is unset
 	tick     time.Duration
 	grace    time.Duration
+	sweepMax int                                                  // the sweep's attempt bound; zero is gvisorSweepAttempts
 	traced   func(ctx context.Context) ([]tracedContainer, error) // the startup sweep's list; nil skips the sweep
 
 	mu      sync.Mutex
@@ -85,7 +93,11 @@ type gvisorLive struct {
 	run       uuid.UUID
 	container string
 	dropped   atomic.Uint64
-	ended     atomic.Bool
+	// unattributed counts points of the connection that were not written on the run; the connection reports it.
+	unattributed atomic.Uint64
+	ended        atomic.Bool
+	// closing is set once the sink closed, so a later connection naming the same container (a restart) can take over.
+	closing atomic.Bool
 }
 
 // tracedContainer is one running Wardyn container as Docker reports it, for the startup sweep.
@@ -96,18 +108,23 @@ type tracedContainer struct {
 	StartedAt time.Time
 }
 
-// register records a bound connection; false once the receiver stopped, when the connection is not bound.
-func (r *gvisorReceiver) register(l *gvisorLive) bool {
+// register records a bound connection. It refuses once the receiver stopped (stopped), and when another open
+// connection already holds the container (held, which is returned): a second stream naming the same container
+// cannot be told from the first, so neither is guessed to be the sandbox.
+func (r *gvisorReceiver) register(l *gvisorLive) (ok, stopped bool, held *gvisorLive) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {
-		return false
+		return false, true, nil
+	}
+	if cur := r.live[l.container]; cur != nil && !cur.closing.Load() {
+		return false, false, cur
 	}
 	if r.live == nil {
 		r.live = map[string]*gvisorLive{}
 	}
 	r.live[l.container] = l
-	return true
+	return true, false, nil
 }
 
 func (r *gvisorReceiver) unregister(l *gvisorLive) {
@@ -142,42 +159,55 @@ func (r *gvisorReceiver) shutdown() {
 
 // sweep writes lost, once at start, for each running runsc-trace container that maps to a run, started before the
 // receiver listened, and holds no connection to it: its sandbox's sink was set up against an earlier receiver
-// (or none) and never reconnects. It waits the grace first, so the container index has caught up, and retries the
-// list with backoff (from tick, doubling, at most gvisorPollEvery) until one succeeds: Docker may not be up yet.
+// (or none) and never reconnects. It waits the grace first, so the container index has caught up. A failed list
+// (Docker may not be up yet) keeps the containers it did return, and a container Docker has not yet mapped to a run
+// is looked at again: both retry with backoff (from tick, doubling, at most gvisorPollEvery) up to
+// gvisorSweepAttempts times, each container decided at most once. One still unmapped after that is named in the log.
 func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 	if r.traced == nil || sleepCtx(ctx, r.grace) {
 		return
 	}
-	var cs []tracedContainer
-	for wait := r.tick; ; wait = min(2*wait, gvisorPollEvery) {
-		var err error
-		if cs, err = r.traced(ctx); err == nil {
+	decided := map[string]bool{}
+	n := 0
+	var unresolved []string
+	wait := r.tick
+	for attempt := 1; ; attempt++ {
+		cs, err := r.traced(ctx)
+		unresolved = unresolved[:0]
+		for _, c := range cs {
+			if decided[c.ID] || c.Runtime != gvisorTracedRuntime || !c.Running || !c.StartedAt.Before(listened) {
+				continue
+			}
+			run, ok := r.corr.RunForContainer(c.ID)
+			if !ok {
+				unresolved = append(unresolved, c.ID)
+				continue
+			}
+			decided[c.ID] = true
+			r.mu.Lock()
+			_, held := r.live[c.ID]
+			stopped := r.stopped
+			r.mu.Unlock()
+			if held || stopped {
+				continue
+			}
+			r.emit(groundtruth.GvisorCoverageEvent(run, c.ID, groundtruth.GvisorCoverageLost, 0))
+			n++
+		}
+		if err == nil && len(unresolved) == 0 {
 			break
 		}
-		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep could not list containers; retrying",
-			slog.Any("err", err), slog.Duration("in", wait))
+		if attempt >= cmp.Or(r.sweepMax, gvisorSweepAttempts) {
+			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep gave up; those containers' coverage stays unknown",
+				slog.Any("err", err), slog.Any("unmapped_containers", unresolved))
+			break
+		}
+		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep incomplete; retrying",
+			slog.Any("err", err), slog.Int("unmapped", len(unresolved)), slog.Duration("in", wait))
 		if sleepCtx(ctx, wait) {
 			return
 		}
-	}
-	n := 0
-	for _, c := range cs {
-		if c.Runtime != gvisorTracedRuntime || !c.Running || !c.StartedAt.Before(listened) {
-			continue
-		}
-		run, ok := r.corr.RunForContainer(c.ID)
-		if !ok {
-			continue
-		}
-		r.mu.Lock()
-		_, held := r.live[c.ID]
-		stopped := r.stopped
-		r.mu.Unlock()
-		if held || stopped {
-			continue
-		}
-		r.emit(groundtruth.GvisorCoverageEvent(run, c.ID, groundtruth.GvisorCoverageLost, 0))
-		n++
+		wait = min(2*wait, gvisorPollEvery)
 	}
 	slog.InfoContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep", slog.Int("lost", n))
 }
@@ -225,14 +255,17 @@ func (r *gvisorReceiver) serve(ctx context.Context, ln *net.UnixListener) {
 // gvisorConn is one sandbox's sink connection.
 type gvisorConn struct {
 	r         *gvisorReceiver
-	candidate string // the first full container id the connection named
+	candidate string // the first full container id the connection named: its own claim, never trusted before Docker maps it
 	bound     bool
+	refused   bool   // another open connection holds the claimed container: this one never binds
+	early     uint64 // points lost before the bind, written on the run once bound
 	run       uuid.UUID
 	container string
 	pending   []groundtruth.GvisorPoint
 	live      *gvisorLive // set once bound
 	dropped   uint64      // the highest dropped count runsc reported
 	reported  uint64
+	repUnattr uint64 // the unattributed count last reported
 	lastDrop  time.Time
 	lastPoll  time.Time
 }
@@ -271,7 +304,7 @@ func (r *gvisorReceiver) handle(ctx context.Context, conn *net.UnixConn) {
 			break // the sink closed the connection (or the receiver is stopping)
 		}
 		if n == len(buf) {
-			r.unmapped.Add(1) // possibly cut short: never decoded
+			c.lose() // possibly cut short: never decoded
 			continue
 		}
 		c.message(buf[:n])
@@ -287,7 +320,7 @@ func (r *gvisorReceiver) handle(ctx context.Context, conn *net.UnixConn) {
 func (c *gvisorConn) message(msg []byte) {
 	hdr, payload, err := groundtruth.ParseGvisorMessage(msg)
 	if err != nil {
-		c.r.unmapped.Add(1)
+		c.lose()
 		return
 	}
 	c.noteDropped(uint64(hdr.Dropped))
@@ -296,7 +329,13 @@ func (c *gvisorConn) message(msg []byte) {
 		return
 	}
 	if err != nil {
-		c.r.unmapped.Add(1)
+		c.lose()
+		return
+	}
+	if c.refused {
+		if p.Maps() {
+			c.lose()
+		}
 		return
 	}
 	if !c.bound {
@@ -310,7 +349,7 @@ func (c *gvisorConn) message(msg []byte) {
 			if len(c.pending) < gvisorMaxPending {
 				c.pending = append(c.pending, p)
 			} else {
-				c.r.unmapped.Add(1)
+				c.lose()
 			}
 		}
 		return
@@ -325,16 +364,28 @@ func (c *gvisorConn) forward(p groundtruth.GvisorPoint) {
 		return
 	}
 	if p.ContainerID != c.container {
-		c.r.unmapped.Add(1)
+		c.lose()
 		return
 	}
 	// Not counted in the heartbeat's observed_total: that is the host sensor's own, which /healthz reads.
 	c.r.emit(p.Event(&c.run))
 }
 
+// lose counts one point that will not be written on the run: in the heartbeat's dropped_unmapped, and in the
+// connection's unattributed count, which the next partial row carries so a run with lost points never reads as
+// fully covered. Before the bind the count is held and joins the run's at the bind.
+func (c *gvisorConn) lose() {
+	c.r.unmapped.Add(1)
+	if c.live != nil {
+		c.live.unattributed.Add(1)
+		return
+	}
+	c.early++
+}
+
 // bind maps the candidate container to its run, after Docker announced it ("mapped after start"), and writes live.
 func (c *gvisorConn) bind() {
-	if c.bound || c.candidate == "" {
+	if c.bound || c.refused || c.candidate == "" {
 		return
 	}
 	run, ok := c.r.corr.RunForContainer(c.candidate)
@@ -343,9 +394,24 @@ func (c *gvisorConn) bind() {
 	}
 	live := &gvisorLive{run: run, container: c.candidate}
 	live.dropped.Store(c.dropped)
-	if !c.r.register(live) {
+	live.unattributed.Store(c.early)
+	ok, stopped, held := c.r.register(live)
+	if stopped {
 		return // the receiver is stopping: it writes no live it could not follow with lost
 	}
+	if !ok {
+		// Two open streams claim one container: this one's claim cannot be told from the first's. It is refused for
+		// good and its points are never written, and the held run is marked incomplete, since a stream that is not
+		// the run's sandbox just spoke for it.
+		c.refused = true
+		held.unattributed.Add(1 + uint64(len(c.pending)) + c.early)
+		c.r.unmapped.Add(1 + uint64(len(c.pending)))
+		c.pending, c.early = nil, 0
+		slog.Warn("wardyn-tetragon-ingest: gvisor connection claims a container another connection holds; refused",
+			slog.String("container_id", c.candidate))
+		return
+	}
+	c.early = 0
 	c.bound, c.run, c.container, c.live = true, run, c.candidate, live
 	c.r.emit(groundtruth.GvisorCoverageEvent(run, c.container, groundtruth.GvisorCoverageLive, 0))
 	pending := c.pending
@@ -377,19 +443,29 @@ func (c *gvisorConn) noteDropped(n uint64) {
 	}
 }
 
-// reportDrop writes partial when runsc's dropped count rose since the last report, at most once per
+// reportDrop writes partial when runsc's dropped count or the unattributed count rose since the last report, at most once per
 // gvisorPartialEvery unless final.
 func (c *gvisorConn) reportDrop(final bool) {
-	if !c.bound || c.dropped <= c.reported || (!final && !c.lastDrop.IsZero() && time.Since(c.lastDrop) < gvisorPartialEvery) {
+	if !c.bound {
 		return
 	}
-	c.reported, c.lastDrop = c.dropped, time.Now()
-	c.r.emit(groundtruth.GvisorCoverageEvent(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped))
+	unattr := c.live.unattributed.Load()
+	if c.dropped <= c.reported && unattr <= c.repUnattr {
+		return
+	}
+	if !final && !c.lastDrop.IsZero() && time.Since(c.lastDrop) < gvisorPartialEvery {
+		return
+	}
+	c.reported, c.repUnattr, c.lastDrop = c.dropped, unattr, time.Now()
+	c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped, unattr))
 }
 
 // closed runs when the sink closed the connection: the last dropped count, then lost when the container is still
 // running after the grace.
 func (c *gvisorConn) closed(ctx context.Context) {
+	if c.bound {
+		c.live.closing.Store(true)
+	}
 	if !c.bound {
 		c.r.unmapped.Add(uint64(len(c.pending)))
 		slog.InfoContext(ctx, "wardyn-tetragon-ingest: gvisor connection closed before it named a Wardyn run",
@@ -408,18 +484,65 @@ func (c *gvisorConn) closed(ctx context.Context) {
 	c.r.unregister(c.live)
 }
 
-// dockerRunning asks Docker whether the container is still running. An error reads as not running: lost is
-// written only for a container Docker says is up.
+// dockerRunning asks Docker whether the container is still running after its sink closed. A container Docker no
+// longer has (or one that has stopped) is not running, so no lost is written. A lookup that fails otherwise (the
+// daemon is down or slow) is retried with backoff and, still unanswered, reads as running: the container's coverage
+// cannot be asserted, and a lost row says so where a silent live row would not.
 func dockerRunning(ctx context.Context, containerID string) bool {
-	ctx, cancel := context.WithTimeout(ctx, dockerRefreshTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "inspect", "--format", "{{.State.Running}}", containerID).Output()
-	if err != nil {
+	wait := time.Second
+	for attempt := 1; ; attempt++ {
+		cctx, cancel := context.WithTimeout(ctx, dockerRefreshTimeout)
+		cmd := exec.CommandContext(cctx, "docker", "inspect", "--format", "{{.State.Running}}", containerID)
+		out, err := cmd.Output()
+		cancel()
+		running, failed := inspectedRunning(out, err)
+		if failed == nil {
+			return running
+		}
 		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor container state unknown after its sink closed",
-			slog.String("container_id", containerID), slog.Any("err", err))
+			slog.String("container_id", containerID), slog.Any("err", failed), slog.Int("attempt", attempt))
+		if attempt >= gvisorInspectAttempts {
+			return true
+		}
+		if sleepCtx(ctx, wait) {
+			return false // stopping: shutdown writes lost for the connections it holds
+		}
+		wait *= 2
+	}
+}
+
+// inspectedRunning reads `docker inspect --format {{.State.Running}}`: the state, or a failure when Docker did not
+// say. A container that does not exist is an answer (not running), not a failure.
+func inspectedRunning(out []byte, err error) (running bool, failed error) {
+	if err == nil {
+		return strings.TrimSpace(string(out)) == "true", nil
+	}
+	if inspectGone(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// inspectGone reports whether a docker inspect failure only says the named objects do not exist: an exit error
+// whose stderr is nothing but "No such object" / "No such container" lines. An empty stderr, a daemon that cannot be
+// reached, a timeout or a failure to start docker is not "gone": the answer is unknown.
+func inspectGone(err error) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
 		return false
 	}
-	return strings.TrimSpace(string(out)) == "true"
+	lines := 0
+	for _, l := range strings.Split(string(ee.Stderr), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if !strings.Contains(l, "No such object") && !strings.Contains(l, "No such container") {
+			return false
+		}
+		lines++
+	}
+	return lines > 0
 }
 
 // runscDropped polls `runsc --root <root> trace list <id>` for the remote sink's dropped count.
@@ -456,7 +579,8 @@ func parseTraceListDropped(out []byte) (uint64, bool) {
 	return total, found
 }
 
-// dockerTraced lists the running Wardyn-managed containers with their runtime and start time.
+// dockerTraced lists the running Wardyn-managed containers with their runtime and start time. When the inspect
+// fails for a reason other than a container being gone, the containers it did print are returned beside the error.
 func dockerTraced(ctx context.Context) ([]tracedContainer, error) {
 	ctx, cancel := context.WithTimeout(ctx, dockerRefreshTimeout)
 	defer cancel()
@@ -474,16 +598,19 @@ func dockerTraced(ctx context.Context) ([]tracedContainer, error) {
 }
 
 // inspectedTraced reads docker inspect's answer. A container that exited between the list and the inspect makes
-// inspect exit non-zero while it still prints the others, so an exit error keeps the lines it printed.
+// inspect exit non-zero (stderr "No such object") while it still prints the others: the lines it printed are kept
+// and the run is a success. Any other failure (an unreachable daemon, a timeout, an exit with no such-object
+// message) is an error, returned with the lines that were printed so the caller keeps its partial results.
 func inspectedTraced(ctx context.Context, out []byte, err error) ([]tracedContainer, error) {
-	var ee *exec.ExitError
-	if err != nil && !errors.As(err, &ee) {
-		return nil, fmt.Errorf("docker inspect: %w", err)
+	cs := parseTracedInspect(out)
+	if err == nil {
+		return cs, nil
 	}
-	if err != nil {
+	if inspectGone(err) {
 		slog.InfoContext(ctx, "wardyn-tetragon-ingest: docker inspect skipped a container that is gone", slog.Any("err", err))
+		return cs, nil
 	}
-	return parseTracedInspect(out), nil
+	return cs, fmt.Errorf("docker inspect: %w", err)
 }
 
 // parseTracedInspect reads dockerTraced's inspect lines; a line that does not parse is skipped.
