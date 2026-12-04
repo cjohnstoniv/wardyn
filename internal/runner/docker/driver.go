@@ -387,6 +387,7 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		Freeze:          c.Freeze,
 		GPU:             d.gpuByClass(infoRes.Info),
 		MCPSandboxKinds: mcpKinds, // mcp_sandbox.go
+		GvisorMonitor:   hasTracedRuntime(infoRes.Info),
 		// userns-remap is the daemon's setting, never Wardyn's: reported for the setup status only.
 		Hardening: runner.PodHardening{DockerUserNS: runner.DockerUserNSState(infoRes.Info.SecurityOptions)},
 	}, nil

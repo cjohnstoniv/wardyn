@@ -2953,6 +2953,8 @@ Other changes:
 | `WARDYN_GROUNDTRUTH_GUEST_ENDPOINT` | URL | (unset) | `guest` source only: the run proxy's route, `http://<host>:<port>/wardyn/v1/guest-sensor`, with no user info, query or fragment. Required with `WARDYN_GROUNDTRUTH_SOURCE=guest`: anything else refuses start (flag `-guest-endpoint`) |
 | `WARDYN_GROUNDTRUTH_GUEST_READY_FILE` | path | (unset) | `guest` source only: a file written once, mode `0600`, after the control plane answers 2xx to a batch holding the start probe (flag `-guest-ready-file`) |
 | `WARDYN_NODE_NAME` | string | (unset) | `k8s` source only: this sensor's node (downward API `spec.nodeName`), carried on the heartbeat and on events whose export line has no `node_name` (flag `-node-name`) |
+| `WARDYN_GVISOR_MONITOR_SOCKET` | path | (unset) | `docker` source only: the socket `runsc-trace`'s remote sink connects to ([gVisor runtime monitoring](operations/gvisor-runtime-monitoring.md)); unset is off (flag `-gvisor-socket`) |
+| `WARDYN_GVISOR_RUNSC_ROOT` | path | (unset) | the `runsc-trace` state root to poll `runsc trace list` in for the dropped count; unset is off (flag `-gvisor-runsc-root`) |
 
 ### `WARDYN_CONTROL_PLANE_CA_FILE`
 

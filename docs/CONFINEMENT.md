@@ -51,7 +51,7 @@ A stronger barrier hides more of the agent from the host kernel. Any host eBPF a
 | Run | What a host kernel sensor can see | A sensor inside the sandbox | `kernel.sensor.bypass` row |
 |---|---|---|---|
 | Fence (`CC1`) | The agent's processes, connections and file writes: they run on the host kernel | Not needed | None |
-| Wall (`CC2`) | gVisor's own processes, not the agent's: gVisor answers the agent's system calls itself | None | `cc2-gvisor-host-ebpf-blind` when the control plane runs the Kubernetes sensor, wherever the run runs; otherwise none |
+| Wall (`CC2`) | gVisor's own processes, not the agent's: gVisor answers the agent's system calls itself | On Docker, gVisor's runtime monitoring when features.gvisor_monitor is on and the host registers `runsc-trace` ([gVisor runtime monitoring](operations/gvisor-runtime-monitoring.md)); none on Kubernetes | `cc2-gvisor-host-ebpf-blind` when the control plane runs the Kubernetes sensor or the run asks for gVisor runtime monitoring, wherever the run runs; otherwise none |
 | Vault (`CC3`), Kata or krun | The microVM's monitor process, not the guest kernel or its processes | None | `cc3-kata-host-ebpf-blind`, on every install |
 | Linux VM (`linux_vm`) | QEMU on a Docker runner, or the Kata pod on Kubernetes; never the guest | On a Docker runner, Tetragon in the guest when features.guest_kernel_sensor is on and the image carries it ([Kernel sensor in a VM guest](operations/vm-guest-sensor.md)); none on Kubernetes | `linux-vm-host-ebpf-blind`, on every install |
 | Windows VM (`windows_vm`) | QEMU, not the guest | None | `windows-vm-host-ebpf-blind`, on every install |

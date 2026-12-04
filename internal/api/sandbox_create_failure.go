@@ -29,6 +29,10 @@ func sandboxCreateFailure(err error) (hint, reason string) {
 	if pe := (*prewrappedPlatformError)(nil); errors.As(err, &pe) {
 		return "the sandbox could not be created: " + pe.msg, pe.reason
 	}
+	if errors.Is(err, runner.ErrGvisorMonitorUnavailable) {
+		return "the sandbox could not be created: " + err.Error() + ". Register runsc-trace on the run's Docker host, " +
+			"or turn features.gvisor_monitor off. A Kubernetes run cannot be monitored in this release.", reasonGvisorMonitorUnavailable
+	}
 	if we := (*runnerwire.Error)(nil); errors.As(err, &we) && runner.IsMacVMDiskLocked(we.Message) {
 		return we.Message, "sandbox_create" // a disk drive held by another run: the runner's sentence, word for word
 	}

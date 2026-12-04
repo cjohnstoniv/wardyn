@@ -56,6 +56,9 @@ type ClassSupport struct {
 	// Never on the wire: a runner's caps carry ClassSupport whole (hostCaps), and the reason names namespaces and
 	// API errors, so it stays with the substrate that wrote it.
 	GatedStartRefusal string `json:"-"`
+	// GvisorMonitor says the substrate runs a SandboxSpec.GvisorMonitor spec under the traced gVisor runtime: a
+	// Docker host with runsc-trace registered. Absent elsewhere and on an older runner, which refuses such a spec.
+	GvisorMonitor bool
 	// EphemeralDiskEnforcement names what binds runner.Resources.DiskMiB —
 	// `filesystem`, `eviction`, or `none`/empty. Aggregated as the WEAKEST.
 	EphemeralDiskEnforcement types.StorageEnforcement

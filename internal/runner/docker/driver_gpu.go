@@ -164,7 +164,7 @@ func newGPUHandIn(kind types.GPUKind, nodes []string) gpuHandIn {
 // resolveAgentRuntime is the runtime the run's class resolves to and the GPU it is handed, refused (before
 // anything is created) when the run asks for a GPU the host does not offer on it.
 func (d *Driver) resolveAgentRuntime(spec runner.SandboxSpec, info system.Info) (string, gpuHandIn, error) {
-	runtimeName, _, err := resolveRuntime(spec.ConfinementClass, info, d.cfg.ConfinementRuntimes)
+	runtimeName, err := resolveSpecRuntime(spec, info, d.cfg.ConfinementRuntimes)
 	if err != nil {
 		return "", gpuHandIn{}, err
 	}

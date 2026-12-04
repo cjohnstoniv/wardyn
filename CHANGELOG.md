@@ -19,6 +19,17 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - `k8s.readNamespaceLabels` (`WARDYN_K8S_READ_NAMESPACE_LABELS`): the setup status's `k8s_pod_security` row names the runs namespace's Pod Security level and warns on none, `privileged`, or a pin before v1.27, which refuses the proxy pod's sysctl.
   - The setup status also shows `k8s_user_namespaces` and `docker_userns_remap`, the Docker daemon's userns-remap state, which Wardyn only reads.
 - **An embedded OPA egress engine, off by default.** `WARDYN_POLICY_EVALUATOR=opa` makes each proxy decide a host's verdict and whether a method passes with a Rego bundle compiled into it, evaluated in the proxy process. The port rule, host rules, the private-IP guard, first-use approval and credential injection stay as they are, and unset or `builtin` changes nothing. The bundle is fixed when the proxy starts and its version is on every decision row it writes (`policy_version`) (spool record version 3: a runner that keeps less writes none, and a runner holds such a row until its organisation stores it). Before rolling wardynd back below 0.11.0-rc.13, set `WARDYN_POLICY_EVALUATOR` back to `builtin` on runner proxies: version-3 rows from an OPA proxy are held, not lost, until the control plane stores version 3 again. A live egress deny is read first, and an evaluation that fails or gives no answer is denied.
+- **gVisor runtime monitoring for Wall runs on Docker** (`features.gvisor_monitor`, off by default). With it on, a
+  `CC2` container run runs on the operator's traced runtime `runsc-trace`, whose static trace session streams gVisor's
+  trace points to `wardyn-tetragon-ingest` (`WARDYN_GVISOR_MONITOR_SOCKET`). Points become `kernel.process.exec`,
+  `kernel.network.connect` and `kernel.file.write` rows on the run with `data.stream` `gvisor`, attributed by each
+  point's `container_id`. Coverage rows come from upstream signals only: `kernel.gvisor_monitor.connect` (live, the
+  sink connection is open), `kernel.gvisor_monitor.drop` (partial, runsc's dropped count) and
+  `kernel.gvisor_monitor.disconnect` (lost, the connection closed while the container runs). The run's
+  `kernel.sensor.bypass` row stays, now written for such a run on every deployment, and carries `gvisor_monitor`. A
+  run is refused, never started or moved untraced, where `runsc-trace` is not registered, on Kubernetes and on an older
+  runner (reason `gvisor_monitor_unavailable`). A receiver restart writes `lost` for the runs it can no longer hear.
+  See [gVisor runtime monitoring](docs/operations/gvisor-runtime-monitoring.md).
 
 ### Defaults changed by this upgrade
 

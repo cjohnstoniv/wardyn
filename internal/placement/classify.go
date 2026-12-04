@@ -127,6 +127,7 @@ var Table = []Entry{
 	{Struct: StructSandboxSpec, Field: "Containers", Variant: "extra containers: names, digest-pinned images, argv and sizes; pulled with the runner's own registry credentials; no credential field", Class: ClassOwn, Rule: RuleAllow, Reason: ReasonPlacementCapability},
 	{Struct: StructSandboxSpec, Field: "InputBytes", Class: ClassExempt, Rule: RuleExempt, Variant: "the total size of the run's inputs, no credential: the org sends a nonzero value only to a runner whose caps carry StageInputs (remote CreateSandbox refuses otherwise), so an older runner never drops it"},
 	{Struct: StructSandboxSpec, Field: "GateAgent", Class: ClassExempt, Rule: RuleExempt, Variant: "a flag: hold the agent pod until its release; a runner that cannot hold refuses the create"},
+	{Struct: StructSandboxSpec, Field: "GvisorMonitor", Class: ClassExempt, Rule: RuleExempt, Variant: "a flag, no credential: run under the traced gVisor runtime; a runner that does not advertise it refuses the create"},
 	{Struct: StructSandboxSpec, Field: "OnWaiting", Class: ClassExempt, Rule: RuleNotSent, Variant: "a callback; waiting events replace it"},
 	{Struct: StructSandboxSpec, Field: "ExecOutput", Class: ClassExempt, Rule: RuleNotSent, Variant: "a writer; the output stream replaces it"},
 	{Struct: StructSandboxSpec, Field: "ProxyConfig", Class: ClassComposite, Rule: RuleStrip, Variant: "classified field by field under ProxyConfig"},

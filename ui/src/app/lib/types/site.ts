@@ -829,6 +829,7 @@ export interface SiteFeatureSwitches {
   run_inputs?: RunInputsFeature;
   guest_kernel_sensor?: GuestKernelSensorFeature;
   run_tracing?: RunTracingFeature;
+  gvisor_monitor?: GvisorMonitorFeature;
 }
 
 /** Go: types.OrgSitesFeature (features.org_sites). Sites that group runner pools and drives. */
@@ -913,6 +914,12 @@ export interface GuestKernelSensorFeature {
 
 /** Go: types.RunTracingFeature (features.run_tracing). Each new run gets its own trace. */
 export interface RunTracingFeature {
+  /** Absent reads off; only true turns it on. */
+  enabled?: boolean;
+}
+
+/** Go: types.GvisorMonitorFeature (features.gvisor_monitor). Each CC2 container run on Docker runs under the traced gVisor runtime. */
+export interface GvisorMonitorFeature {
   /** Absent reads off; only true turns it on. */
   enabled?: boolean;
 }

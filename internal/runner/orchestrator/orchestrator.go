@@ -573,7 +573,7 @@ func (o *Orchestrator) ExecOutputUncapturedFor(ctx context.Context, ref string, 
 
 // createOn creates the sandbox on sub and records ref->substrate.
 func (o *Orchestrator) createOn(ctx context.Context, sub substrate.Substrate, spec runner.SandboxSpec) (runner.Sandbox, error) {
-	if err := o.refuseUngatable(ctx, sub, spec); err != nil {
+	if err := o.refuseUnfit(ctx, sub, spec); err != nil {
 		return runner.Sandbox{}, err
 	}
 	sb, err := sub.CreateSandbox(ctx, spec)

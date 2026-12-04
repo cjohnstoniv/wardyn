@@ -1,0 +1,244 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package groundtruth
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+	pb "gvisor.dev/gvisor/pkg/sentry/seccheck/points/points_go_proto"
+)
+
+const testContainer = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// gvisorMessage is a sink message as runsc's remote sink writes it: the 8-byte header, then the payload.
+func gvisorMessage(t *testing.T, msgType pb.MessageType, dropped uint32, m proto.Message) []byte {
+	t.Helper()
+	payload, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := make([]byte, gvisorHeaderSize)
+	binary.LittleEndian.PutUint16(hdr[0:2], gvisorHeaderSize)
+	binary.LittleEndian.PutUint16(hdr[2:4], uint16(msgType))
+	binary.LittleEndian.PutUint32(hdr[4:8], dropped)
+	return append(hdr, payload...)
+}
+
+func ctxData() *pb.ContextData { return &pb.ContextData{ContainerId: testContainer, ThreadGroupId: 42} }
+
+func decodeMessage(t *testing.T, msg []byte) (GvisorHeader, GvisorPoint) {
+	t.Helper()
+	hdr, payload, err := ParseGvisorMessage(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := DecodeGvisorPoint(hdr.MessageType, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hdr, p
+}
+
+func eventData(t *testing.T, raw json.RawMessage) EventData {
+	t.Helper()
+	var d EventData
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// The header's DroppedCount is read as runsc writes it, and a longer header (a later wire version) is skipped by
+// its own HeaderSize; a header that lies about its size is refused.
+func TestParseGvisorMessage_Header(t *testing.T) {
+	msg := gvisorMessage(t, pb.MessageType_MESSAGE_SENTRY_EXEC, 7, &pb.ExecveInfo{ContextData: ctxData()})
+	hdr, _ := decodeMessage(t, msg)
+	if hdr.Dropped != 7 || hdr.MessageType != uint16(pb.MessageType_MESSAGE_SENTRY_EXEC) {
+		t.Errorf("header %+v", hdr)
+	}
+	longer := append([]byte{}, msg[:gvisorHeaderSize]...)
+	binary.LittleEndian.PutUint16(longer[0:2], gvisorHeaderSize+4)
+	longer = append(append(longer, 0xff, 0xff, 0xff, 0xff), msg[gvisorHeaderSize:]...)
+	if _, p := decodeMessage(t, longer); p.ContainerID != testContainer {
+		t.Errorf("longer header: container %q", p.ContainerID)
+	}
+	for name, bad := range map[string][]byte{
+		"short":           msg[:4],
+		"size below 8":    append([]byte{4, 0}, msg[2:]...),
+		"size past bytes": append([]byte{0xff, 0x0f}, msg[2:]...),
+	} {
+		if _, _, err := ParseGvisorMessage(bad); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The handshake answers version 1 to a sink at version 1 or above, and refuses garbage or version 0.
+func TestGvisorHandshake(t *testing.T) {
+	in, _ := proto.Marshal(&pb.Handshake{Version: 1})
+	out, err := GvisorHandshake(in)
+	var reply pb.Handshake
+	if err != nil || proto.Unmarshal(out, &reply) != nil || reply.GetVersion() != 1 {
+		t.Fatalf("reply %v, %v", &reply, err)
+	}
+	zero, _ := proto.Marshal(&pb.Handshake{Version: 0})
+	for name, bad := range map[string][]byte{"version 0": zero, "not protobuf": {0xff, 0xff, 0xff}} {
+		if _, err := GvisorHandshake(bad); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// sentry/execve maps to the existing kernel.process.exec row on the gVisor stream, with the arguments whole for the
+// control plane's masking to split, and the opt-in container_id attributing it.
+func TestDecodeGvisorPoint_Exec(t *testing.T) {
+	_, p := decodeMessage(t, gvisorMessage(t, pb.MessageType_MESSAGE_SENTRY_EXEC, 0,
+		&pb.ExecveInfo{ContextData: ctxData(), BinaryPath: "/usr/bin/curl", Argv: []string{"curl", "-H", "Authorization: Bearer x", "https://example.com"}}))
+	if p.ContainerID != testContainer || !p.Maps() {
+		t.Fatalf("point %+v", p)
+	}
+	run := uuid.New()
+	ev := p.Event(&run)
+	d := eventData(t, ev.Data)
+	if ev.Action != ActionProcessExec || ev.Target != "/usr/bin/curl" || *ev.RunID != run || ev.Actor != SensorActor {
+		t.Errorf("event %+v", ev)
+	}
+	if d.Stream != StreamGvisor || d.Correlation != CorrelationMapped || d.Pid != 42 || d.ContainerID != testContainer ||
+		len(d.Argv) != 1 || d.Argv[0] != "/usr/bin/curl" || d.Arguments != "-H Authorization: Bearer x https://example.com" {
+		t.Errorf("data %+v", d)
+	}
+	if u := eventData(t, p.Event(nil).Data); u.Correlation != CorrelationUnmapped {
+		t.Errorf("unbound point reads %q", u.Correlation)
+	}
+}
+
+// connect(2) entry to an inet address maps to kernel.network.connect; its exit, a unix socket and a short sockaddr
+// do not, and the metadata address is flagged as on the host stream.
+func TestDecodeGvisorPoint_Connect(t *testing.T) {
+	inet4 := func(a, b, c, d byte, port uint16) []byte {
+		sa := make([]byte, 16)
+		binary.LittleEndian.PutUint16(sa[0:2], linuxAFInet)
+		binary.BigEndian.PutUint16(sa[2:4], port)
+		copy(sa[4:8], []byte{a, b, c, d})
+		return sa
+	}
+	inet6 := make([]byte, 28)
+	binary.LittleEndian.PutUint16(inet6[0:2], linuxAFInet6)
+	binary.BigEndian.PutUint16(inet6[2:4], 443)
+	inet6[23] = 1 // ::1
+	unix := append([]byte{1, 0}, []byte("/tmp/sock")...)
+	for name, tc := range map[string]struct {
+		m       *pb.Connect
+		dst     string
+		outcome string
+	}{
+		"ipv4":     {&pb.Connect{ContextData: ctxData(), Address: inet4(10, 0, 0, 2, 3128)}, "10.0.0.2:3128", "success"},
+		"ipv6":     {&pb.Connect{ContextData: ctxData(), Address: inet6}, "[::1]:443", "success"},
+		"metadata": {&pb.Connect{ContextData: ctxData(), Address: inet4(169, 254, 169, 254, 80)}, "169.254.169.254:80", "failure"},
+		"exit":     {&pb.Connect{ContextData: ctxData(), Address: inet4(10, 0, 0, 2, 3128), Exit: &pb.Exit{}}, "", ""},
+		"unix":     {&pb.Connect{ContextData: ctxData(), Address: unix}, "", ""},
+		"short":    {&pb.Connect{ContextData: ctxData(), Address: []byte{2, 0, 0}}, "", ""},
+	} {
+		_, p := decodeMessage(t, gvisorMessage(t, pb.MessageType_MESSAGE_SYSCALL_CONNECT, 0, tc.m))
+		if tc.dst == "" {
+			if p.Maps() {
+				t.Errorf("%s: mapped", name)
+			}
+			continue
+		}
+		ev := p.Event(nil)
+		if ev.Action != ActionNetworkConnect || ev.Target != tc.dst || ev.Outcome != tc.outcome || eventData(t, ev.Data).Dst != tc.dst {
+			t.Errorf("%s: event %+v", name, ev)
+		}
+	}
+}
+
+// A successful open(2) for writing a sensitive path maps to kernel.file.write; a read-only, failed, entry-only or
+// non-sensitive open does not. A path relative to its directory fd is resolved by fd_path when present.
+func TestDecodeGvisorPoint_Open(t *testing.T) {
+	ok := &pb.Exit{Result: 3}
+	for name, tc := range map[string]struct {
+		m    *pb.Open
+		path string
+	}{
+		"write sensitive":  {&pb.Open{ContextData: ctxData(), Exit: ok, Pathname: "/root/.ssh/authorized_keys", Flags: 1}, "/root/.ssh/authorized_keys"},
+		"truncate":         {&pb.Open{ContextData: ctxData(), Exit: ok, Pathname: "/etc/passwd", Flags: linuxOTrunc}, "/etc/passwd"},
+		"relative + fd":    {&pb.Open{ContextData: ctxData(), Exit: ok, FdPath: "/home/agent", Pathname: ".aws/credentials", Flags: 2}, "/home/agent/.aws/credentials"},
+		"read only":        {&pb.Open{ContextData: ctxData(), Exit: ok, Pathname: "/etc/passwd"}, ""},
+		"failed":           {&pb.Open{ContextData: ctxData(), Exit: &pb.Exit{Result: -13}, Pathname: "/etc/passwd", Flags: 1}, ""},
+		"entry":            {&pb.Open{ContextData: ctxData(), Pathname: "/etc/passwd", Flags: 1}, ""},
+		"not sensitive":    {&pb.Open{ContextData: ctxData(), Exit: ok, Pathname: "/tmp/out.txt", Flags: 1}, ""},
+		"relative, no fd ": {&pb.Open{ContextData: ctxData(), Exit: ok, Pathname: "passwd", Flags: 1}, ""},
+	} {
+		_, p := decodeMessage(t, gvisorMessage(t, pb.MessageType_MESSAGE_SYSCALL_OPEN, 0, tc.m))
+		if tc.path == "" {
+			if p.Maps() {
+				t.Errorf("%s: mapped", name)
+			}
+			continue
+		}
+		if ev := p.Event(nil); ev.Action != ActionFileWrite || ev.Target != tc.path || eventData(t, ev.Data).Path != tc.path {
+			t.Errorf("%s: event %+v", name, ev)
+		}
+	}
+}
+
+// container/start names its container and is no row; a type this receiver does not read is ignored, per upstream's
+// compatibility rule; a payload that does not decode is an error.
+func TestDecodeGvisorPoint_StartUnknownAndBad(t *testing.T) {
+	_, p := decodeMessage(t, gvisorMessage(t, pb.MessageType_MESSAGE_CONTAINER_START, 0, &pb.Start{ContextData: ctxData(), Id: testContainer}))
+	if p.ContainerID != testContainer || p.Maps() {
+		t.Errorf("start: %+v", p)
+	}
+	if _, err := DecodeGvisorPoint(uint16(pb.MessageType_MESSAGE_SYSCALL_READ), nil); !IsGvisorUnknown(err) {
+		t.Errorf("read: %v, want unknown", err)
+	}
+	if _, err := DecodeGvisorPoint(uint16(pb.MessageType_MESSAGE_SENTRY_EXEC), []byte{0xff, 0xff}); err == nil || IsGvisorUnknown(err) {
+		t.Errorf("bad payload: %v", err)
+	}
+}
+
+// Every field the Sentry sends is capped before it reaches a row.
+func TestDecodeGvisorPoint_Caps(t *testing.T) {
+	long := strings.Repeat("a", gvisorMaxString+10)
+	args := make([]string, gvisorMaxArgs+50)
+	for i := range args {
+		args[i] = "x"
+	}
+	_, p := decodeMessage(t, gvisorMessage(t, pb.MessageType_MESSAGE_SENTRY_EXEC, 0,
+		&pb.ExecveInfo{ContextData: &pb.ContextData{ContainerId: long}, BinaryPath: long, Argv: append([]string{"x"}, args...)}))
+	d := eventData(t, p.Event(nil).Data)
+	if len(d.Argv[0]) != gvisorMaxString || len(d.ContainerID) != gvisorMaxString || len(strings.Fields(d.Arguments)) != gvisorMaxArgs {
+		t.Errorf("argv0 %d, container %d, args %d", len(d.Argv[0]), len(d.ContainerID), len(strings.Fields(d.Arguments)))
+	}
+}
+
+// The coverage rows: live on connect, partial with runsc's dropped count, lost on a disconnect while running.
+func TestGvisorCoverageEvent(t *testing.T) {
+	run := uuid.New()
+	for coverage, action := range map[string]string{
+		GvisorCoverageLive: ActionGvisorMonitorConnect, GvisorCoveragePartial: ActionGvisorMonitorDrop, GvisorCoverageLost: ActionGvisorMonitorDisconnect,
+	} {
+		ev := GvisorCoverageEvent(run, testContainer, coverage, 5)
+		var d struct {
+			Stream, Coverage, Correlation string
+			ContainerID                   string `json:"container_id"`
+			Dropped                       uint64 `json:"dropped_total"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Action != action || *ev.RunID != run || d.Stream != StreamGvisor || d.Coverage != coverage || d.ContainerID != testContainer || d.Dropped != 5 {
+			t.Errorf("%s: %+v %+v", coverage, ev, d)
+		}
+		if wantFail := coverage != GvisorCoverageLive; (ev.Outcome == "failure") != wantFail {
+			t.Errorf("%s: outcome %s", coverage, ev.Outcome)
+		}
+	}
+}
