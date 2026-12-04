@@ -160,6 +160,7 @@ const (
 	reasonGroundtruthBatchInvalid    = "groundtruth_batch_invalid"     // the ground-truth batch body did not decode
 	reasonGroundtruthBatchTooLarge   = "groundtruth_batch_too_large"   // the batch named more than 1000 events
 	reasonGroundtruthActionNotKernel = "groundtruth_action_not_kernel" // an event's action lacks the required kernel. prefix
+	reasonGroundtruthActionRefused   = "groundtruth_action_refused"    // a gVisor stream event's action is not one of the six the stream writes (groundtruthActionRefusal)
 	reasonGroundtruthWriteFailed     = "groundtruth_write_failed"      // persisting a ground-truth event failed
 	// reasonInternalApprovalRequestInvalid, reasonUnsupportedInternalApprovalKind,
 	// reasonMissingRequestedScope and reasonReservedScopeKey are

@@ -373,9 +373,9 @@ func (c *gvisorConn) forward(p groundtruth.GvisorPoint) {
 	c.r.emit(p.Event())
 }
 
-// lose counts one point that will not be written on the run: in the heartbeat's dropped_unmapped, and in the
-// connection's unattributed count, which the next partial row carries so a run with lost points never reads as
-// fully covered. Before the bind the count is held and joins the run's at the bind.
+// lose counts one point the receiver will not write (oversize, undecodable, naming another container, or held past
+// the bound): in the heartbeat's dropped_unmapped, and in the connection's unattributed count, which the next partial
+// row carries so a run with lost points never reads as fully covered. Before the bind the count is held and joins the run's at the bind.
 func (c *gvisorConn) lose() {
 	c.r.unmapped.Add(1)
 	if c.live != nil {

@@ -226,7 +226,7 @@ func TestGvisorReceiver_LiveAfterMappingThenPoints(t *testing.T) {
 	if cov, _ := coverageOf(t, evs[0]); cov != groundtruth.GvisorCoverageLive {
 		t.Errorf("coverage %q", cov)
 	}
-	if ev := evs[1]; ev.RunID != nil || ev.Target != "/bin/sh" || claimedOf(t, ev) != gvContainer {
+	if ev := evs[1]; ev.RunID != nil || ev.Target != "" || claimedOf(t, ev) != gvContainer {
 		t.Errorf("exec row %+v: want an operator-level row naming the claimed container", ev)
 	}
 	if b := bindingOf(t, evs[0]); b != groundtruth.GvisorBindingClaimed {
@@ -250,8 +250,8 @@ func TestGvisorReceiver_ForeignContainerDropped(t *testing.T) {
 	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/real"))
 	evs := h.waitFor(t, "the real exec", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionProcessExec) == 1 })
 	for _, ev := range evs {
-		if ev.Target == "/bin/forged" || ev.Target == "/bin/anonymous" {
-			t.Errorf("row %s %s on %v", ev.Action, ev.Target, ev.RunID)
+		if strings.Contains(string(ev.Data), "forged") || strings.Contains(string(ev.Data), "anonymous") || strings.Contains(string(ev.Data), "/bin") {
+			t.Errorf("row %s carries a point's string: %s", ev.Action, ev.Data)
 		}
 		if ev.Action == groundtruth.ActionProcessExec && ev.RunID != nil {
 			t.Errorf("a stream event is a row of run %v", ev.RunID)
@@ -720,15 +720,20 @@ func TestGvisorReceiver_TwoSandboxesAndAClaimedContainer(t *testing.T) {
 	send(t, a, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/a"))
 	send(t, b, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/b"))
 	evs := h.waitFor(t, "both execs", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionProcessExec) == 2 })
+	claims := map[string]int{}
 	for _, ev := range evs {
 		if ev.Action != groundtruth.ActionProcessExec {
 			continue
 		}
-		if want := map[string]string{"/bin/a": gvContainer, "/bin/b": gvOther}[ev.Target]; ev.RunID != nil || claimedOf(t, ev) != want {
-			t.Errorf("exec %s: run %v, claimed %q; want an operator-level row claiming %q", ev.Target, ev.RunID, claimedOf(t, ev), want)
+		claims[claimedOf(t, ev)]++
+		if ev.RunID != nil || ev.Target != "" {
+			t.Errorf("exec: run %v, target %q; want an operator-level row", ev.RunID, ev.Target)
 		}
 	}
 
+	if claims[gvContainer] != 1 || claims[gvOther] != 1 {
+		t.Errorf("claimed containers %v, want each once", claims)
+	}
 	liar := h.dial(t) // claims container A, which a holds
 	send(t, liar, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
 	send(t, liar, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/liar"))
@@ -750,10 +755,8 @@ func TestGvisorReceiver_TwoSandboxesAndAClaimedContainer(t *testing.T) {
 	if n := count(h.events, groundtruth.ActionGvisorMonitorConnect); n != 2 {
 		t.Errorf("live rows %d, want 2: the refused stream became live", n)
 	}
-	for _, ev := range h.events {
-		if strings.HasPrefix(ev.Target, "/bin/liar") {
-			t.Errorf("a refused stream's point was written: %s", ev.Target)
-		}
+	if n := count(h.events, groundtruth.ActionProcessExec); n != 2 {
+		t.Errorf("exec rows %d, want 2: a refused stream's point was written", n)
 	}
 }
 

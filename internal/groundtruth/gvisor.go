@@ -32,6 +32,8 @@ import (
 const StreamGvisor = "gvisor"
 
 const (
+	// GvisorMonitorActionPrefix reserves every action under it for the gVisor stream (IsGvisorStream).
+	GvisorMonitorActionPrefix = "kernel.gvisor_monitor."
 	// ActionGvisorMonitorConnect is coverage live: the run's sink connection is open and bound to its container.
 	ActionGvisorMonitorConnect = "kernel.gvisor_monitor.connect"
 	// ActionGvisorMonitorDrop is coverage partial: runsc's dropped count for the run's sink rose.
@@ -130,13 +132,16 @@ type GvisorPoint struct {
 func (p GvisorPoint) Maps() bool { return p.action != "" }
 
 // Event is the point's kernel.* row. It is operator-level: no run, correlation unmapped, and the container id the
-// sink named is in claimed_container, never container_id. Nothing independent binds a sink stream to a sandbox, so
+// sink named is in claimed_container, never container_id. It holds the point's kind, pid and, for a connect, its
+// destination, and none of the point's strings (ReduceGvisorRow). Nothing independent binds a sink stream to a sandbox, so
 // a point is never written as a row of a run, whatever Docker says about the id it names.
 func (p GvisorPoint) Event() types.AuditEvent {
 	d := p.data
 	d.Stream, d.Correlation = StreamGvisor, CorrelationUnmapped
 	d.ContainerID, d.ClaimedContainer = "", capString(p.ContainerID)
-	return auditFor(nil, p.action, p.target, p.outcome, d)
+	ev := auditFor(nil, p.action, p.target, p.outcome, d)
+	ReduceGvisorRow(&ev, "") // no sender text reaches a row with no run to mask it for
+	return ev
 }
 
 // DecodeGvisorPoint decodes a payload of the given message type. It reads container/start (to bind a connection),

@@ -24,10 +24,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **gVisor runtime monitoring for Wall runs on Docker** (`features.gvisor_monitor`, off by default). With it on, a
   `CC2` container run runs on the operator's traced runtime `runsc-trace`, whose static trace session streams gVisor's
   trace points to `wardyn-tetragon-ingest` (`WARDYN_GVISOR_MONITOR_SOCKET`). Points become `kernel.process.exec`,
-  `kernel.network.connect` and `kernel.file.write` rows on the run with `data.stream` `gvisor`, attributed by each
-  point's `container_id`. Coverage rows come from upstream signals only: `kernel.gvisor_monitor.connect` (live, the
+  `kernel.network.connect` and `kernel.file.write` rows with `data.stream` `gvisor`. Per-run attribution of those
+  events is not qualified in this release, so they are operator-level rows with no run: they carry the container id the
+  stream named in `data.claimed_container`, as an unverified claim, and none of the point's own text (no binary path,
+  arguments or file path; a connect keeps its destination IP and port). Coverage rows come from upstream signals only: `kernel.gvisor_monitor.connect` (live, the
   sink connection is open), `kernel.gvisor_monitor.drop` (partial, runsc's dropped count) and
-  `kernel.gvisor_monitor.disconnect` (lost, the connection closed while the container runs). The run's
+  `kernel.gvisor_monitor.disconnect` (lost, the connection closed while the container runs); they are per run and carry
+  `data.binding` `claimed`, a claim and not proof of which sandbox a stream is. The run's
   `kernel.sensor.bypass` row stays, now written for such a run on every deployment, and carries `gvisor_monitor`. A
   run is never started or moved untraced: where `runsc-trace` is not registered, on Kubernetes and on an older runner,
   a create fails with `gvisor_monitor_unavailable`, and a move fails with `move_create_failed`, its message naming the
