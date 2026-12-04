@@ -140,6 +140,40 @@ func TestDecisionIngest_CauseAndViaLandInTheAuditRow(t *testing.T) {
 	}
 }
 
+// TestDecisionIngest_TLSGroupsLandInTheAuditRow: the guard above accepts agent_tls_group and origin_tls_group on
+// decisionEvents' call of TLSAuditFields, so this drives a decision carrying both through the real ingest and reads the
+// persisted row: each leg's group is written, and a row about neither leg writes neither key.
+func TestDecisionIngest_TLSGroupsLandInTheAuditRow(t *testing.T) {
+	h := newHarness(t)
+	tok := h.mintRunToken(t, uuid.New())
+	for name, c := range map[string]struct{ agent, origin string }{
+		"both legs":   {"X25519", "X25519MLKEM768"},
+		"neither leg": {"", ""},
+	} {
+		body, err := json.Marshal(egress.DecisionLog{
+			Request: egress.Request{Host: "t.example", Port: 443, Method: http.MethodGet}, Decision: egress.Allow,
+			RuleSource: egress.RuleSourcePolicyAllowed, AgentTLSGroup: c.agent, OriginTLSGroup: c.origin,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := do(t, h.srv, http.MethodPost, "/api/v1/internal/decisions", tok, string(body)); w.Code >= 300 {
+			t.Fatalf("%s: post decision: code = %d; body=%s", name, w.Code, w.Body.String())
+		}
+		events := h.audit.snapshot()
+		var data map[string]any
+		if err := json.Unmarshal(events[len(events)-1].Data, &data); err != nil {
+			t.Fatalf("%s: decode data: %v", name, err)
+		}
+		for key, want := range map[string]string{"agent_tls_group": c.agent, "origin_tls_group": c.origin} {
+			got, has := data[key]
+			if (want == "") == has || (has && got != want) {
+				t.Errorf("%s: data[%q] = %v (present %v), want %q", name, key, got, has, want)
+			}
+		}
+	}
+}
+
 // TestDecisionIngest_CandidateLandsInTheAuditRow: an allow checked against a unit's candidate allowlist writes
 // candidate_rev and candidate_verdict, and an allow without one writes neither key.
 func TestDecisionIngest_CandidateLandsInTheAuditRow(t *testing.T) {
