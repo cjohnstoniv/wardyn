@@ -31,7 +31,8 @@ BEGIN
     ) THEN
         EXECUTE format($c$ALTER TABLE %I.audit_checkpoints ADD CONSTRAINT audit_checkpoints_hybrid_pair CHECK (
             (alg_set IS NULL AND signature_mldsa IS NULL)
-            OR (alg_set = 'ed25519+ml-dsa-87' AND octet_length(signature_mldsa) = 4627))$c$, ns);
+            OR (alg_set IS NOT NULL AND signature_mldsa IS NOT NULL
+                AND alg_set = 'ed25519+ml-dsa-87' AND octet_length(signature_mldsa) = 4627))$c$, ns);
     END IF;
 
     CREATE TABLE IF NOT EXISTS audit_signer_capabilities (

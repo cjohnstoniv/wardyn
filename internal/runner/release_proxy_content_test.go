@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,13 +32,23 @@ type fakeRegistry struct {
 	manifests map[string]ProxyManifest
 	lie       map[string]string // digest asked for -> digest the registry claims
 	err       error
+	errMu     sync.Mutex // err changes while a proof goroutine reads it (setErr)
 	reads     atomic.Int32
+}
+
+func (f *fakeRegistry) setErr(err error) {
+	f.errMu.Lock()
+	defer f.errMu.Unlock()
+	f.err = err
 }
 
 func (f *fakeRegistry) fetch(_ context.Context, repo, digest string) (ProxyManifest, error) {
 	f.reads.Add(1)
-	if f.err != nil {
-		return ProxyManifest{}, f.err
+	f.errMu.Lock()
+	err := f.err
+	f.errMu.Unlock()
+	if err != nil {
+		return ProxyManifest{}, err
 	}
 	if repo != "mirror.example/team/wardyn-proxy" {
 		return ProxyManifest{}, errors.New("no such repository " + repo)
@@ -226,7 +237,7 @@ func TestStartProxyProof_RetriesAnUnreachableRegistry(t *testing.T) {
 	if ProxyImageLoads(proofVersion, image, proofVersion) {
 		t.Fatal("proven while the registry was unreachable")
 	}
-	reg.err = nil
+	reg.setErr(nil)
 	select {
 	case <-proven:
 	case <-time.After(5 * time.Second):
