@@ -25,6 +25,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
@@ -211,9 +212,9 @@ func NewPeerTransport(cfg PeerConfig, self string, lookup func(ctx context.Conte
 func (pt *PeerTransport) Self() string { return pt.self }
 
 // ClientTLS is the peer client's TLS config: the internal CA, verified by the control-plane URL's host while it
-// dials the pod address, HTTP/1.1 for the WebSocket upgrade, TLS 1.3.
+// dials the pod address, HTTP/1.1 for the WebSocket upgrade, TLS 1.3 over a hybrid key exchange.
 func ClientTLS(cfg PeerConfig) *tls.Config {
-	return &tls.Config{RootCAs: cfg.Roots, ServerName: cfg.ServerName, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS13}
+	return hoptls.RequireHybrid(&tls.Config{RootCAs: cfg.Roots, ServerName: cfg.ServerName, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS13})
 }
 
 // errPeerRedirect fails a peer dial whose door answered a redirect, before a second request is sent.

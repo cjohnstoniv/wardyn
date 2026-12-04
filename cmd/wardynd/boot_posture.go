@@ -4,6 +4,7 @@
 package main
 
 import (
+	"crypto/fips140"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/directory"
 	"github.com/cjohnstoniv/wardyn/internal/loopback"
+	"github.com/cjohnstoniv/wardyn/internal/pqposture"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	_ "github.com/cjohnstoniv/wardyn/internal/secretstore/pg" // register "pg" secret store
 )
@@ -545,6 +547,9 @@ func validateSSHSessionFlags(f *bootFlags) error {
 	}
 	if f.sshTickets != nil && *f.sshTickets && flagValue(f.sshListen) == "" {
 		return fmt.Errorf("refusing to start: WARDYN_SSH_TICKETS needs the SSH gateway on (WARDYN_SSH_LISTEN)")
+	}
+	if err := pqposture.CheckSSHMode(flagValue(f.sshPostQuantum), fips140.Enabled()); err != nil {
+		return fmt.Errorf("refusing to start: %w", err)
 	}
 	return nil
 }

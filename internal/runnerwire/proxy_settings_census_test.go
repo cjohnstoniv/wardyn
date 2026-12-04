@@ -87,6 +87,8 @@ var proxySettingOfField = map[string]string{
 	"RunInputs": ProxySettingRunInputs,
 	// Dropped, the run's calls get no trace context and no span id: the run's trace misses them unseen.
 	"Trace": ProxySettingTrace,
+	// Dropped, the run's proxy forwards to classical and unobservable origins under egress.tls.post_quantum: require.
+	"TLSPostQuantum": ProxySettingTLSPostQuantum,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.

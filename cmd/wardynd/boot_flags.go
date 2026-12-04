@@ -438,7 +438,8 @@ type bootFlags struct {
 	sshAdvertise    *string
 	sshProxyCommand *string
 	sshRoleTTL      *time.Duration
-	sshTickets      *bool // WARDYN_SSH_TICKETS (api.Config.SSHTickets)
+	sshTickets      *bool   // WARDYN_SSH_TICKETS (api.Config.SSHTickets)
+	sshPostQuantum  *string // WARDYN_SSH_POST_QUANTUM (api.Config.SSHPostQuantum), checked by pqposture.CheckSSHMode
 
 	// sshBindEarly binds the gateway before the background workers start and, when the port is taken, keeps booting
 	// with SSH left out of /healthz. Off (default) keeps the log-only bind failure inside ServeSSHGateway.
@@ -804,6 +805,7 @@ func parseBootFlags() *bootFlags {
 		governanceMinApprovals: flagIntEnv("governance-min-approvals", "WARDYN_GOVERNANCE_MIN_APPROVALS", 0, "the fewest distinct people who must approve a held governance change, integer 1 to 9; unset or 0 (default) keeps one approval. Independent of WARDYN_GOVERNANCE_SECOND_HUMAN; a change already proposed keeps the count it was held with"),
 		syncDeny:               flagEnv("sync-deny", "WARDYN_SYNC_DENY", "", "comma-separated ignore patterns (git's syntax) that 'wardyn sync' leaves out on top of every .gitignore and .wardynignore, and that no ignore file can take back, e.g. '.env*,*.pem'; at most 64 patterns of 256 bytes, no control characters. Empty (default) adds none"),
 		sshMaxSessionsPerRun:   flagIntEnv("ssh-max-sessions-per-run", "WARDYN_SSH_MAX_SESSIONS_PER_RUN", 8, "most concurrent SSH channels (shell, exec, sftp, -L forward) one run may hold across every connection, integer 1 to 64; wardyn-sync channels have their own cap of 2"),
+		sshPostQuantum:         flagEnv("ssh-post-quantum", "WARDYN_SSH_POST_QUANTUM", "", "the SSH gateway's key exchanges: report (default) offers mlkem768x25519-sha256 first with classical fallbacks; require offers mlkem768x25519-sha256 only, so a client without it is refused; refused on a FIPS build"),
 		sshChannels:            flagEnv("ssh-channels", "WARDYN_SSH_CHANNELS", "", "comma list of the SSH channel kinds the gateway serves: shell, exec, sftp, forward; sftp also covers wardyn sync and exec also covers POST /runs/{id}/exec. Empty (default) serves all four"),
 		sshMaxConns:            flagIntEnv("ssh-max-connections", "WARDYN_SSH_MAX_CONNECTIONS", api.DefaultSSHMaxConnections, "most authenticated SSH gateway connections open at once, per replica (integer, at least 1); one authenticated over it is closed"),
 		sshPerPrincipal:        flagIntEnv("ssh-max-connections-per-principal", "WARDYN_SSH_MAX_CONNECTIONS_PER_PRINCIPAL", 0, "most authenticated SSH gateway connections one person may hold, per replica (integer; 0 = 8 with single sign-on, else all of WARDYN_SSH_MAX_CONNECTIONS); one over it is told why and closed"),

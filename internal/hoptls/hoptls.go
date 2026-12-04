@@ -80,13 +80,14 @@ func CheckURL(raw string) error {
 // ClientConfig is the proxy side: a TLS config whose ONLY root is the internal
 // CA in caPEM. An empty caPEM yields an EMPTY pool, so every handshake fails —
 // the fail-closed shape for a proxy that was given an https URL and no CA.
-// Callers Clone it per transport; it is never shared.
+// Callers Clone it per transport; it is never shared. The hop requires a hybrid key exchange
+// (RequireHybrid).
 func ClientConfig(caPEM string) (*tls.Config, error) {
 	pool := x509.NewCertPool()
 	if caPEM != "" && !pool.AppendCertsFromPEM([]byte(caPEM)) {
 		return nil, errors.New("control_plane_ca_pem does not contain a valid PEM certificate")
 	}
-	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, nil
+	return RequireHybrid(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}), nil
 }
 
 // MinClientTLSVersion is the lowest TLS version a client config built for a

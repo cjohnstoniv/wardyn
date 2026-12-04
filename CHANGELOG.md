@@ -11,6 +11,16 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **Links between Wardyn components require a hybrid post-quantum key exchange.** wardynd's internal listener, each proxy's control calls, the proxy's decision-sink session with `wardyn-runnerd` and a replica's peer dial offer `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` (in Go's FIPS mode the two `SecP` groups only) and refuse a peer that negotiates none, naming the refusal. Runners and proxies from v0.10.1 on offer them by default; a peer built with an explicit classical-only group list is refused.
+
+### Added
+
+- **Each egress row of a terminated tunnel records the key-exchange group of both legs** (`agent_tls_group`, `origin_tls_group`), per connection; an opaque tunnel records `unknown`. A runner-hosted run's spooled rows do not carry them yet.
+- **`egress.tls.post_quantum: require`** (`PUT /governance/egress-baseline`, field `tls_post_quantum`) refuses every origin the proxy cannot see negotiate a hybrid group: opaque CONNECT tunnels before their dial (`policy:post-quantum`), classical origins during their handshake and plain-HTTP origins before their dial. Only hosts the proxy terminates stay reachable over CONNECT. The default, `report`, only records. A runner older than this release is refused such a run.
+- **The SSH gateway names its key exchanges**: `mlkem768x25519-sha256` first, and no X25519 exchange under `GODEBUG=fips140=only`, where a client that picked one used to fail its handshake. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses it at boot.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade

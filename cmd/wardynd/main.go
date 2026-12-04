@@ -619,6 +619,7 @@ func run() error {
 		SSHMaxSessionsPerRun: *f.sshMaxSessionsPerRun,
 		SSHChannels:          sshChannelSet(f.sshChannels),
 		SSHTickets:           *f.sshTickets,
+		SSHPostQuantum:       flagValue(f.sshPostQuantum),
 		SyncDeny:             api.SplitSyncDeny(*f.syncDeny),
 		LocalFolderSeedWait:  *f.localFolderSeedWait,
 		ComputerFolders:      *f.computerFolders,

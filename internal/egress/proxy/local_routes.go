@@ -601,6 +601,7 @@ func (p *Proxy) reqOf(r *http.Request, host string, port int) egress.Request {
 		Path:    r.URL.Path,
 		Time:    p.now(),
 		Relayed: p.relayLane(r.Context()),
+		TLS:     tlsEvidenceOf(r.Context()),
 	}
 }
 

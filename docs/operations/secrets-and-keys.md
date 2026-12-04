@@ -175,7 +175,8 @@ Exercised under `GODEBUG=fips140=only` on a kind cluster, with Transit custody a
 
 - boot, with all four boot keys wrapped by Transit, and `/healthz`;
 - the Kubernetes runner substrate, and an interactive run reaching `RUNNING` with its proxy sidecar;
-- the SSH gateway's handshake: it negotiates `ecdh-sha2-nistp256`, an `ssh-ed25519` host key, `aes128-ctr` and `hmac-sha2-256-etm@openssh.com`, and an unauthenticated client then gets the normal `Permission denied (publickey)`.
+- the SSH gateway's handshake, with a client that did not offer `mlkem768x25519-sha256`: it negotiates `ecdh-sha2-nistp256`, an `ssh-ed25519` host key, `aes128-ctr` and `hmac-sha2-256-etm@openssh.com`, and an unauthenticated client then gets the normal `Permission denied (publickey)`.
+- under `only`, x/crypto's X25519 step errors instead of falling back, so a client that picks an X25519 exchange (OpenSSH 10 offers the hybrid first) fails its handshake. From 0.11 the gateway leaves both X25519 exchanges out under `only`.
 
 > [!NOTE]
 > That is not a coverage claim. These were not run under `only`, so nothing is claimed for them: SSO and OIDC sign-in, the built-in TLS listener, Azure Key Vault, AWS KMS, store mode and session recording. The one path that exercise found refused is age's X25519, above.
@@ -281,6 +282,32 @@ fi
 
 - With `WARDYN_PLATFORM_KEY_FILE` set (below), the rotation moves only the rows under the age key — the boot keys under the platform key stay as they are.
 - Rows sealed under Vault Transit (below) hold nothing under the age key either, and a rotation leaves them alone.
+
+## Post-quantum key exchange on Wardyn's links
+
+**Links between Wardyn components require a hybrid post-quantum key exchange.**
+
+- These are wardynd's internal listener, each proxy's decision-sink session with `wardyn-runnerd`, and a replica's dial to another replica.
+- Both ends offer `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`; in Go's FIPS mode only the two `SecP` groups.
+- A peer that offers none is refused in the handshake, and the new side logs `Wardyn-to-Wardyn links require a hybrid post-quantum key exchange`.
+- Runners and proxies from v0.10.1 on offer the hybrids by default, so they keep connecting.
+- Certificates on these links stay classical (ECDSA P-256).
+
+**Egress records the group of each leg.**
+
+- A terminated tunnel's rows carry `agent_tls_group` (the sandbox client's group, or `plaintext`) and `origin_tls_group` (the answering origin connection's group). Each request records its own connection's groups.
+- An opaque CONNECT tunnel's rows carry `unknown` for both.
+- A runner-hosted run's spooled rows carry neither field yet.
+- A public API behind a TLS-terminating ingress (`WARDYN_TLS_TERMINATED`) is `unknown` too.
+
+**`egress.tls.post_quantum: require` refuses what the proxy cannot see negotiate a hybrid.** The default is `report`, which only records.
+
+- Set it with `PUT /governance/egress-baseline`, field `tls_post_quantum` (`report` or `require`), the same governance write as `baseline_hosts`.
+- Under `require`, an opaque CONNECT tunnel is refused before its dial, so no byte reaches the origin (`policy:post-quantum`). **Only hosts the proxy terminates stay reachable over CONNECT.**
+- A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Both leave a `builtin:dial-failed` row whose `cause` names the setting.
+- A runner older than this release is refused such a run.
+
+**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it.
 
 ## The AI gateway identity key
 

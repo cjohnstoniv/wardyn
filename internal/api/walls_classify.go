@@ -85,7 +85,7 @@ var wallsClassifyToolDeny = wallsClassifySet(
 var wallsClassifyRefusal = wallsClassifySet(
 	// Policy.
 	"policy:denied", "policy:default-deny", "policy:method", "policy:port", "policy:require-tls",
-	"policy:no-network", "policy:ip-literal", "policy:host-rule", "policy:host-rule-needs-inspection",
+	"policy:post-quantum", "policy:no-network", "policy:ip-literal", "policy:host-rule", "policy:host-rule-needs-inspection",
 	"policy:host-rule:approval-denied", "policy:host-rule:approval-closed",
 	"policy:host-rule:approval-refused", "policy:host-rule:approval-busy", "policy:host-rule:exact-refused",
 	// Built-in guards.

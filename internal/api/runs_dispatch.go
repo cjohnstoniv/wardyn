@@ -582,6 +582,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// A run launched with the No network preset: its proxy refuses every request. A revive
 			// replays it from the stored config. An older proxy refuses the key.
 			NoNetwork: noNetworkPreset(run.WallPreset),
+			// The organisation's egress.tls.post_quantum when require; "", so no key is written, for report: an
+			// older proxy refuses the key, and an older runner is refused the run (ProxySettingTLSPostQuantum).
+			TLSPostQuantum: siteCfg.EgressPostQuantum(),
 			// The person's sign-in listener; false, so no key is written,
 			// unless `signins` above.
 			DesktopSignins: signins,

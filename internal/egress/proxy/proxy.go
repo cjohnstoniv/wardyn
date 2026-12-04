@@ -41,6 +41,9 @@ func newProxy(opts Options) *Proxy {
 	if now == nil {
 		now = time.Now
 	}
+	if opts.PostQuantumRequire {
+		opts.TLSClientConfig = requireHybridOrigin(opts.TLSClientConfig)
+	}
 	res := opts.Resolver
 	if res == nil {
 		res = netResolver{}
@@ -121,6 +124,7 @@ func newProxy(opts Options) *Proxy {
 		pushHolds:            pushHolds{unattended: opts.Unattended},
 		scrubResponses:       opts.ScrubResponses,
 		noNetwork:            opts.NoNetwork,
+		pqRequire:            opts.PostQuantumRequire,
 		canonicalPushRepos:   opts.CanonicalPushRepos,
 		pushHoldRemovals:     opts.PushHoldRemovals,
 		runInputs:            opts.RunInputs,
@@ -646,8 +650,9 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 // resumed from its ask (decideConnect), never the stage header alone.
 func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, port int, target string, log *egress.DecisionLog, count func(net.Conn) net.Conn, relayed bool) {
 	// A provider's listed address is never an opaque tunnel, whether or not the host reads as a model host:
-	// its list could not be held inside one (refuseOpaqueProviderTunnel).
-	if p.refuseOpaqueProviderTunnel(w, r, host, port) {
+	// its list could not be held inside one (refuseOpaqueProviderTunnel). Under egress.tls.post_quantum:
+	// require no opaque tunnel opens: the proxy cannot see the key exchange inside one.
+	if p.refuseOpaqueProviderTunnel(w, r, host, port) || p.refuseOpaqueUnderPQRequire(w, r, host, port) {
 		return
 	}
 	hj, ok := w.(http.Hijacker)
@@ -698,6 +703,7 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 	}
 	// Tunnel dial succeeded: NOW record the allow.
 	if log != nil {
+		log.AgentTLSGroup, log.OriginTLSGroup = egress.TLSGroupUnknown, egress.TLSGroupUnknown // negotiated end to end
 		p.emitDialledAllow(*log, host)
 	}
 

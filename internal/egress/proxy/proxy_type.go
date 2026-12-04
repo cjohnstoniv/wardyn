@@ -324,6 +324,7 @@ type Proxy struct {
 	maxTunnels  int32
 	meterOff    bool // Config.DisableModelUsage: no model-token metering; the zero value meters
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
+	pqRequire   bool // Config.TLSPostQuantum is require (post_quantum.go)
 	// trace is the run's trace id and runSpanID its run span (tracectx.RunSpanID), both "" for an untraced run.
 	trace, runSpanID string
 }

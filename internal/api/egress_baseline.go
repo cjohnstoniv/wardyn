@@ -10,6 +10,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -39,6 +40,9 @@ const (
 type egressBaselineBody struct {
 	BaselineHosts        []string `json:"baseline_hosts"`
 	InternalHostSuffixes []string `json:"internal_host_suffixes"`
+	// TLSPostQuantum is egress.tls.post_quantum: "" (report, the default) or require. Omitted when
+	// default, so a stored state's hash and a client that predates it are unchanged.
+	TLSPostQuantum string `json:"tls_post_quantum,omitempty"`
 }
 
 func normalizeHostName(raw string) string { return strings.ToLower(strings.TrimSpace(raw)) }
@@ -72,6 +76,13 @@ func normalizeEgressBaselineBody(in egressBaselineBody) (egressBaselineBody, err
 		return egressBaselineBody{}, fmt.Errorf("at most %d hosts in each list", maxEgressBaselineHosts)
 	}
 	out := egressBaselineBody{BaselineHosts: []string{}, InternalHostSuffixes: []string{}}
+	switch in.TLSPostQuantum {
+	case "", proxy.PostQuantumReport:
+	case proxy.PostQuantumRequire:
+		out.TLSPostQuantum = proxy.PostQuantumRequire
+	default:
+		return out, fmt.Errorf("tls_post_quantum: %q is not report or require", in.TLSPostQuantum)
+	}
 	for i, raw := range in.BaselineHosts {
 		h := normalizeHostName(raw)
 		if !validBaselineName(h) {
@@ -101,6 +112,7 @@ func egressBaselineState(sc types.SiteConfig) egressBaselineBody {
 	if sc.Egress != nil {
 		b.BaselineHosts = sortedKeys(baselineSet(sc.Egress.BaselineHosts))
 	}
+	b.TLSPostQuantum = sc.EgressPostQuantum()
 	marked := map[string]bool{}
 	for _, h := range sc.InternalHosts {
 		if h.Baseline {
@@ -139,8 +151,11 @@ func egressBaselineRefusal(missing []string) *unitWriteError {
 // reads as it did before the field existed) and the mark on every internal_hosts entry.
 func withEgressBaseline(sc types.SiteConfig, b egressBaselineBody) types.SiteConfig {
 	sc.Egress = nil
-	if len(b.BaselineHosts) > 0 {
+	if len(b.BaselineHosts) > 0 || b.TLSPostQuantum != "" {
 		sc.Egress = &types.SiteEgress{BaselineHosts: b.BaselineHosts}
+	}
+	if b.TLSPostQuantum != "" {
+		sc.Egress.TLS = &types.SiteEgressTLS{PostQuantum: b.TLSPostQuantum}
 	}
 	marked := baselineSet(b.InternalHostSuffixes)
 	sc.InternalHosts = slices.Clone(sc.InternalHosts)
@@ -158,11 +173,16 @@ func egressBaselineAuditData(before, after egressBaselineBody) map[string]any {
 	}
 	added, removed := diff(before.BaselineHosts, after.BaselineHosts)
 	sAdded, sRemoved := diff(before.InternalHostSuffixes, after.InternalHostSuffixes)
-	return map[string]any{
+	data := map[string]any{
 		"before": before.BaselineHosts, "after": after.BaselineHosts, "added": added, "removed": removed,
 		"suffixes_before": before.InternalHostSuffixes, "suffixes_after": after.InternalHostSuffixes,
 		"suffixes_added": sAdded, "suffixes_removed": sRemoved,
 	}
+	if before.TLSPostQuantum != after.TLSPostQuantum {
+		data["tls_post_quantum_before"] = cmp.Or(before.TLSPostQuantum, proxy.PostQuantumReport)
+		data["tls_post_quantum_after"] = cmp.Or(after.TLSPostQuantum, proxy.PostQuantumReport)
+	}
+	return data
 }
 
 // egressBaselineOf is the effective extension the composer reads.
@@ -356,9 +376,15 @@ func inlineBaselineRefusal(cfg, existing types.SiteConfig) string {
 	if cfg.Egress == nil {
 		got.BaselineHosts = want.BaselineHosts
 	}
+	if cfg.Egress == nil || cfg.Egress.TLS == nil { // a document older than the tls block is silent about it
+		got.TLSPostQuantum = want.TLSPostQuantum
+	}
 	const route = "change it with PUT /governance/egress-baseline, not PUT /site-config"
 	if !slices.Equal(got.BaselineHosts, want.BaselineHosts) {
 		return "egress.baseline_hosts is a governance write: " + route
+	}
+	if got.TLSPostQuantum != want.TLSPostQuantum {
+		return "egress.tls.post_quantum is a governance write: " + route
 	}
 	if added := missingFrom(got.InternalHostSuffixes, want.InternalHostSuffixes); len(added) > 0 {
 		return "a baseline mark on internal host " + strings.Join(added, ", ") + " is a governance write: " + route

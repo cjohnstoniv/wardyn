@@ -119,6 +119,17 @@ func (s *decisionSink) takesTrace() bool {
 	return true
 }
 
+// stampTLS gives a row the control plane reads its TLS groups, and takes them off a spool record: a spool
+// record's digest is fixed by what older runners replay (runnerspool.Record), so the groups wait for a record
+// version that carries them.
+func (s *decisionSink) stampTLS(log *egress.DecisionLog) {
+	if s.remote != nil || s.local != nil {
+		log.AgentTLSGroup, log.OriginTLSGroup = "", ""
+		return
+	}
+	log.Request.TLS.Stamp(log)
+}
+
 // emit queues a decision log without blocking. If the buffer is full the
 // record is dropped and the drop counter is incremented. The record is
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
@@ -132,6 +143,7 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 		}
 		log.SpanID = ""
 	}
+	s.stampTLS(&log)
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
 	s.mirror(log)

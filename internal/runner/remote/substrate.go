@@ -480,9 +480,10 @@ func (e *ProxySettingError) Error() string {
 // proxyImageGated is each run proxy setting a runner names only while its proxy image provably loads the key
 // (runner.ProxyImageLoads, runner.RunInputsProxyImage), with the first release whose runner names it.
 var proxyImageGated = map[string]string{
-	runnerwire.ProxySettingRunInputs:    "0.11.0-rc.11",
-	runnerwire.ProxySettingTrace:        "0.11.0-rc.11",
-	runnerwire.ProxySettingADOCLITenant: "0.11.0-rc.12",
+	runnerwire.ProxySettingRunInputs:      "0.11.0-rc.11",
+	runnerwire.ProxySettingTrace:          "0.11.0-rc.11",
+	runnerwire.ProxySettingADOCLITenant:   "0.11.0-rc.12",
+	runnerwire.ProxySettingTLSPostQuantum: "0.11.0-rc.13",
 }
 
 // NewProxySettingError is the refusal of setting on a runner whose caps c do not carry it (Caps.Carries). A runner at or

@@ -298,8 +298,8 @@ type ProxyConfig struct {
 	// approve_each, so an older proxy refuses the config and the run does not start on it.
 	MCPApproveEach      *proxy.MCPApproveEachConfig `json:"mcp_approve_each,omitempty"`
 	ActivityIgnoreHosts []string                    `json:"activity_ignore_hosts,omitempty"` // proxy.Config.ActivityIgnoreHosts: hosts whose allowed requests are not activity
-	// NoNetwork is proxy.Config.NoNetwork: a run launched with the no-network wall preset.
-	NoNetwork bool `json:"no_network,omitempty"`
+	NoNetwork           bool                        `json:"no_network,omitempty"`            // proxy.Config.NoNetwork: a run launched with the no-network wall preset
+	TLSPostQuantum      string                      `json:"tls_post_quantum,omitempty"`      // proxy.Config.TLSPostQuantum: require, or "" for report
 	// Outage is the run's outage terms (#4082); nil for the default ones, so an older proxy never sees the key.
 	Outage *proxy.OutageConfig `json:"outage,omitempty"`
 	// Trace is proxy.Config.Trace: set only for a traced run, so an older proxy never sees the key.

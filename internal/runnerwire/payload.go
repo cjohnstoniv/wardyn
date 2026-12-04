@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -338,6 +337,10 @@ const (
 	// it starts; the org signs the CLI in only on a runner that names it, and refuses a create that sets it on one
 	// that does not.
 	ProxySettingADOCLITenant = "ado_cli_tenant"
+	// ProxySettingTLSPostQuantum is tls_post_quantum, the organisation's egress.tls.post_quantum: require. Dropped by
+	// an older runner, the run's proxy would forward to classical and unobservable origins, so such a runner is
+	// refused the run. A runner names it only when its run proxies' image knows the key, by trace's rule.
+	ProxySettingTLSPostQuantum = "tls_post_quantum"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -355,56 +358,6 @@ func LocalModelRelayNeeded(pc runner.ProxyConfig) bool {
 		}
 	}
 	return false
-}
-
-// ProxySettings is every run proxy setting this build's runner carries through to its proxy, in the
-// order ProxySettingsSet tests them.
-var ProxySettings = []string{
-	ProxySettingAWSSigV4, ProxySettingScrubResponses, ProxySettingVM, ProxySettingPortRule, ProxySettingLocalModels,
-	ProxySettingKubeAPI, ProxySettingCanonicalRepos, ProxySettingGatewayIdentity, ProxySettingGitPushWithheld,
-	ProxySettingForgeHosts, ProxySettingAllowedModels, ProxySettingAWSSigV4Gateways, ProxySettingMCPApproveEach,
-	ProxySettingMCPSendOnce, ProxySettingLLMHeaders, ProxySettingNoNetwork, ProxySettingRefuseIPLiterals,
-	ProxySettingHostRules, ProxySettingPushHoldRemovals, ProxySettingOutage, ProxySettingEgressCandidate,
-	ProxySettingProviderModels,
-	ProxySettingInjectionPathPrefixes,
-	ProxySettingInferencePaths,
-	ProxySettingProviderDeployments,
-	ProxySettingInjectionAliasHosts,
-	ProxySettingAliasOrigins,
-	ProxySettingRunInputs,
-	ProxySettingTrace,
-	ProxySettingADOCLITenant,
-}
-
-// ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
-// Nothing sets VM yet (the Docker driver will, where the desktop relay starts), so the org leaves it false; its gate stays.
-func ProxySettingsSet(pc runner.ProxyConfig) []string {
-	var out []string
-	for i, on := range []bool{pc.AWSSigV4 != nil, pc.ScrubResponses, pc.VM, pc.PortRule != "", len(pc.LocalModels) != 0, pc.KubeAPI != nil, pc.CanonicalPushRepos, len(pc.GatewayIdentity) != 0, len(pc.GitPushWithheld) != 0, len(pc.ForgeHosts) != 0, pc.ModelLimit != nil,
-		pc.AWSSigV4 != nil && len(pc.AWSSigV4.Gateways) != 0,
-		pc.MCPApproveEach != nil,
-		pc.MCPApproveEach != nil && pc.MCPApproveEach.SendOnce,
-		len(pc.LLMHeaders) != 0,
-		pc.NoNetwork,
-		pc.Policy.RefuseIPLiterals && pc.Policy.AllowAllEgress,
-		len(pc.Policy.HostRules) != 0,
-		pc.PushHoldRemovals,
-		pc.Outage != nil,
-		pc.EgressCandidate != nil,
-		len(pc.ProviderModels) != 0,
-		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 }),
-		len(pc.InferencePaths) != 0,
-		len(pc.ProviderDeployments) != 0,
-		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.AliasHosts) != 0 }),
-		len(pc.AliasOrigins) != 0,
-		pc.RunInputs,
-		pc.Trace != nil,
-		pc.ADOGrant.CLITenant() != ""} {
-		if on {
-			out = append(out, ProxySettings[i])
-		}
-	}
-	return out
 }
 
 // VMCaps is the machine a runner's Linux VM sandboxes get: the versioned machine type, the named CPU

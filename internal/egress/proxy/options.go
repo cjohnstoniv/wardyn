@@ -121,6 +121,8 @@ type Options struct {
 	ScrubResponses bool
 	// NoNetwork is Config.NoNetwork.
 	NoNetwork bool
+	// PostQuantumRequire is Config.TLSPostQuantum == PostQuantumRequire.
+	PostQuantumRequire bool
 	// CanonicalPushRepos is Config.CanonicalPushRepos.
 	CanonicalPushRepos bool
 	// PushHoldRemovals is Config.PushHoldRemovals.

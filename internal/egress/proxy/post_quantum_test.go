@@ -1,0 +1,303 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package proxy
+
+import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// pqUpstream is a TLS origin offering only groups (nil: Go's defaults) that counts the requests it answered.
+func pqUpstream(t *testing.T, groups []tls.CurveID) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	srv.TLS = &tls.Config{CurvePreferences: groups}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+// pqMITMProxy is mitmProxy with egress.tls.post_quantum set.
+func pqMITMProxy(t *testing.T, upstream *httptest.Server, require bool) (*Proxy, []byte) {
+	t.Helper()
+	certPEM, keyPEM := genTestCA(t)
+	ca, err := newCertAuthority(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newProxy(Options{
+		RunID:              uuid.New(),
+		Policy:             CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{anthropicHost, "tls.test"}}),
+		Sink:               &decisionSink{out: io.Discard, ch: make(chan queuedDecision, 64)},
+		Scanner:            scanEngine(t, "alert", scanTestSecret),
+		CA:                 ca,
+		MITMLLM:            true,
+		Resolver:           publicResolver{},
+		Dial:               redirectDial(upstreamAddr(upstream)),
+		TLSClientConfig:    testInsecureTLSConfig,
+		PostQuantumRequire: require,
+	})
+	return p, certPEM
+}
+
+// pqAgent opens a terminated tunnel to the Anthropic host whose agent leg offers only groups (nil: defaults).
+func pqAgent(t *testing.T, proxyURL string, caPEM []byte, groups []tls.CurveID) *tls.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(proxyURL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(conn, "CONNECT "+anthropicHost+":443 HTTP/1.1\r\nHost: "+anthropicHost+":443\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+	tc := tls.Client(conn, &tls.Config{ServerName: anthropicHost, RootCAs: pool, CurvePreferences: groups})
+	if err := tc.Handshake(); err != nil {
+		t.Fatalf("agent handshake: %v", err)
+	}
+	t.Cleanup(func() { _ = tc.Close() })
+	return tc
+}
+
+// pqPost sends one model request on the tunnel and returns the status.
+func pqPost(t *testing.T, tc *tls.Conn, br *bufio.Reader) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", strings.NewReader(anthropicMessagesBody("hi")))
+	req.Header.Set("Content-Type", "application/json")
+	if err := req.Write(tc); err != nil {
+		t.Fatal(err)
+	}
+	_ = tc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func pqRows(p *Proxy) []egress.DecisionLog {
+	var out []egress.DecisionLog
+	for {
+		select {
+		case q := <-p.sink.ch:
+			out = append(out, q.log)
+		default:
+			return out
+		}
+	}
+}
+
+// Evidence is per connection: two requests on one reused tunnel both carry that tunnel's agent group and the
+// origin connection's group, and a second tunnel carries its own.
+func TestPQEvidence_MITMRowsCarryEachLegPerConnection(t *testing.T) {
+	up, _ := pqUpstream(t, nil)
+	p, caPEM := pqMITMProxy(t, up, false)
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+
+	classical := pqAgent(t, srv.URL, caPEM, []tls.CurveID{tls.X25519})
+	br := bufio.NewReader(classical)
+	for range 2 {
+		if code := pqPost(t, classical, br); code != http.StatusOK {
+			t.Fatalf("status %d", code)
+		}
+	}
+	hybrid := pqAgent(t, srv.URL, caPEM, nil)
+	if code := pqPost(t, hybrid, bufio.NewReader(hybrid)); code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	var agents []string
+	for _, d := range pqRows(p) {
+		if d.Decision != egress.Allow || d.Request.Method != http.MethodPost {
+			continue
+		}
+		if d.OriginTLSGroup != "X25519MLKEM768" {
+			t.Errorf("row %s origin_tls_group = %q, want X25519MLKEM768", d.RuleSource, d.OriginTLSGroup)
+		}
+		agents = append(agents, d.AgentTLSGroup)
+	}
+	// Each request writes the same number of allow rows, so the reused tunnel's two requests give twice the
+	// rows of the second tunnel's one, all before it.
+	n := len(agents) / 3
+	want := strings.Repeat("X25519,", 2*n) + strings.TrimSuffix(strings.Repeat("X25519MLKEM768,", n), ",")
+	if n == 0 || len(agents)%3 != 0 || strings.Join(agents, ",") != want {
+		t.Fatalf("agent_tls_group per row = %v, want X25519 on the reused tunnel's rows, then X25519MLKEM768", agents)
+	}
+}
+
+// Under require a classical origin is refused in its handshake: the origin answers no request, so no request
+// line, header or credential reached it.
+func TestPQRequire_ClassicalOriginRefusedBeforeAnyByte(t *testing.T) {
+	up, hits := pqUpstream(t, []tls.CurveID{tls.X25519, tls.CurveP256})
+	p, caPEM := pqMITMProxy(t, up, true)
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	tc := pqAgent(t, srv.URL, caPEM, nil)
+	if code := pqPost(t, tc, bufio.NewReader(tc)); code == http.StatusOK {
+		t.Fatal("a classical origin answered under require")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the classical origin served %d request(s) under require", hits.Load())
+	}
+	found := false
+	for _, d := range pqRows(p) {
+		if d.Decision == egress.Deny && strings.Contains(d.Cause, "post_quantum is require") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no deny row names the post-quantum refusal")
+	}
+
+	hybridUp, hybridHits := pqUpstream(t, nil)
+	p2, caPEM2 := pqMITMProxy(t, hybridUp, true)
+	srv2 := httptest.NewServer(p2)
+	defer srv2.Close()
+	tc2 := pqAgent(t, srv2.URL, caPEM2, nil)
+	if code := pqPost(t, tc2, bufio.NewReader(tc2)); code != http.StatusOK || hybridHits.Load() != 1 {
+		t.Fatalf("a hybrid origin under require: status %d, hits %d", code, hybridHits.Load())
+	}
+}
+
+// countingListener counts the connections an origin accepted.
+func countingListener(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var n atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			go func() { _, _ = io.Copy(c, c); _ = c.Close() }()
+		}
+	}()
+	return ln.Addr().String(), &n
+}
+
+// An opaque tunnel is unobservable: under report its rows say unknown; under require it is refused before the
+// dial, so the origin sees no connection and no byte.
+func TestPQRequire_OpaqueTunnelForwardsZeroBytes(t *testing.T) {
+	for _, require := range []bool{false, true} {
+		addr, accepted := countingListener(t)
+		p := newProxy(Options{
+			RunID:              uuid.New(),
+			Policy:             CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{"tls.test"}}),
+			Sink:               &decisionSink{out: io.Discard, ch: make(chan queuedDecision, 64)},
+			Resolver:           publicResolver{},
+			Dial:               redirectDial(addr),
+			PostQuantumRequire: require,
+		})
+		srv := httptest.NewServer(p)
+		conn, status := connectThrough(t, srv.URL, "tls.test:443")
+		_, _ = io.WriteString(conn, "\x16\x03\x01 client hello bytes")
+		_ = conn.Close()
+		srv.Close()
+		rows := pqRows(p)
+		if len(rows) == 0 {
+			t.Fatalf("require=%v: no row", require)
+		}
+		d := rows[0]
+		if d.AgentTLSGroup != egress.TLSGroupUnknown || d.OriginTLSGroup != egress.TLSGroupUnknown {
+			t.Errorf("require=%v: groups = %q/%q, want unknown/unknown", require, d.AgentTLSGroup, d.OriginTLSGroup)
+		}
+		if !require {
+			if !strings.Contains(status, "200") || d.Decision != egress.Allow {
+				t.Fatalf("report: status %q, row %s", status, d.Decision)
+			}
+			continue
+		}
+		if !strings.Contains(status, "403") || d.Decision != egress.Deny || d.RuleSource != ruleSourcePostQuantum {
+			t.Fatalf("require: status %q, row %s %s", status, d.Decision, d.RuleSource)
+		}
+		if accepted.Load() != 0 {
+			t.Fatalf("require: the origin accepted %d connection(s)", accepted.Load())
+		}
+	}
+}
+
+// Under require a plain-HTTP origin is refused before the dial.
+func TestPQRequire_PlaintextOriginRefused(t *testing.T) {
+	cu := captureUpstream(t, false, "ok")
+	p := newProxy(Options{
+		RunID:              uuid.New(),
+		Policy:             CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{"plain.test"}}),
+		Sink:               &decisionSink{out: io.Discard, ch: make(chan queuedDecision, 64)},
+		Resolver:           publicResolver{},
+		Dial:               redirectDial(upstreamAddr(cu.srv)),
+		PostQuantumRequire: true,
+	})
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	proxyURL, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL.URL)}}
+	resp, err := client.Get("http://plain.test/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK || cu.reached {
+		t.Fatalf("plain origin under require: status %d, reached %v", resp.StatusCode, cu.reached)
+	}
+}
+
+func TestPQConfig_TLSPostQuantumValues(t *testing.T) {
+	for v, ok := range map[string]bool{"": true, PostQuantumReport: true, PostQuantumRequire: true, "only": false} {
+		c := Config{TLSPostQuantum: v}
+		if err := c.validateRunTerms(); (err == nil) != ok {
+			t.Errorf("tls_post_quantum %q: err = %v", v, err)
+		}
+	}
+}
+
+// The control plane's own endpoint gets the groups; a runner's spool never does, so a record's digest stays the
+// one older runners replay.
+func TestPQEvidence_SpoolRecordsCarryNoGroups(t *testing.T) {
+	ev := &egress.TLSEvidence{Agent: "X25519MLKEM768"}
+	ev.SetOrigin("SecP256r1MLKEM768")
+	cp := &decisionSink{}
+	d := egress.DecisionLog{Request: egress.Request{TLS: ev}}
+	cp.stampTLS(&d)
+	if d.AgentTLSGroup != "X25519MLKEM768" || d.OriginTLSGroup != "SecP256r1MLKEM768" {
+		t.Fatalf("control plane row = %q/%q", d.AgentTLSGroup, d.OriginTLSGroup)
+	}
+	for _, s := range []*decisionSink{{remote: &remoteSink{}}, {local: &runnerspool.Spool{}}} {
+		d := egress.DecisionLog{Request: egress.Request{TLS: ev}, AgentTLSGroup: egress.TLSGroupUnknown, OriginTLSGroup: egress.TLSGroupUnknown}
+		s.stampTLS(&d)
+		if d.AgentTLSGroup != "" || d.OriginTLSGroup != "" {
+			t.Fatalf("spool record carries %q/%q", d.AgentTLSGroup, d.OriginTLSGroup)
+		}
+	}
+}
