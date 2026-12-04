@@ -26,7 +26,7 @@
 | `wardyn_otlp_metrics_push_failures_total` | OTLP metrics pushes that did not reach the collector: an encode error, a transport error or a non-2xx reply. Present only with an `otlp_metrics` block; per replica. See [OpenTelemetry metrics](#opentelemetry-metrics). |
 | `wardyn_audit_checkpoint_lag_rows` | Gauge. Audit rows appended since the last signed checkpoint, as of this replica's last signer tick. Process-local: only the replica that signs a tick updates it, so read it from every replica. Staying high means signing stopped or fell behind. |
 | `wardyn_audit_checkpoint_last_timestamp_seconds` | Gauge, Unix seconds this replica last wrote a signed checkpoint; 0 if it never did. Process-local. |
-| `wardyn_audit_checkpoint_failures_total{reason}` | Counter by `key_unavailable`, `chain_break`, `foreign_row`, `write`, `hybrid_unavailable`, `hybrid_start_wait`. `hybrid_unavailable` counts a tick that signed nothing because `WARDYN_AUDIT_REQUIRE_HYBRID` is set and a hybrid checkpoint could not be written. `hybrid_start_wait` counts a tick that signed nothing after a hybrid checkpoint while a starting replica had not written its capability row yet, at most 5 in a row. `chain_break` and `foreign_row` stop signing until restart, except a late retired-key checkpoint: it counts, and signing continues from a new genesis ([details](../OPERATIONS.md#signed-checkpoints-and-receipts)). Process-local. |
+| `wardyn_audit_checkpoint_failures_total{reason}` | Counter by `key_unavailable`, `chain_break`, `foreign_row`, `write`, `hybrid_unavailable`, `hybrid_start_wait`. Process-local. See the reasons below ([details](../OPERATIONS.md#signed-checkpoints-and-receipts)). |
 | `wardyn_audit_delivery_lag{destination}` | Gauge. Rows not yet acknowledged by the collector (head seq minus acknowledged seq, never below 0). Only with `"delivery": "acknowledged"` on the webhook sink. Rising with a healthy collector means the loop stopped: check `wardyn_audit_delivery_halted` and the leader's log. |
 | `wardyn_audit_delivery_oldest_undelivered_age_seconds{destination}` | Gauge. Age of the oldest audit row the collector has not acknowledged; 0 when caught up. |
 | `wardyn_audit_delivery_last_ack_timestamp_seconds{destination}` | Gauge, Unix seconds of the collector's last acceptance (HTTP 2xx); 0 if it never accepted. |
@@ -58,6 +58,10 @@
 | `wardyn_model_tokens_total{vendor,direction}` | Model tokens counted from providers' answers. `vendor`: `anthropic`, `openai`, `bedrock`, `ollama` or `other`. `direction`: `input`, `output`, `cache_read`, `cache_write` or `reasoning`. No run label. A count that would pass 9,223,372,036,854,775,807 is left out. |
 | `wardyn_org_federation_lag` | Gauge, on a hybrid laptop only. Local audit rows the organisation has not yet acknowledged. See [Managed laptops](hybrid-laptops.md). |
 
+- `wardyn_audit_checkpoint_failures_total` reasons:
+  - `hybrid_unavailable` counts a tick that signed nothing because `WARDYN_AUDIT_REQUIRE_HYBRID` is set and a hybrid checkpoint could not be written.
+  - `hybrid_start_wait` counts a tick that signed nothing after a hybrid checkpoint while a starting replica had not written its capability row yet, at most 5 in a row.
+  - `chain_break` and `foreign_row` stop signing until restart, except a late retired-key checkpoint: it counts, and signing continues from a new genesis.
 - `wardyn_run_start_phase_seconds` writes every phase and class pair, zeros included. Use `sum by (le, phase)` for the old shape.
 - The four run usage families above are cumulative since the upgrade and are read from the database on a 15-second snapshot, so every replica reports the same values.
   - Aggregate across replicas with `max()`, never `sum()`.
