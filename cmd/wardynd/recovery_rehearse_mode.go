@@ -43,7 +43,7 @@ func rehearseSetOf(dir string, m recoveryManifest) rehearseSet {
 		Migration:    m.Snapshot.SchemaMigration,
 		Source:       dsnIdentity{Host: m.Source.Host, Port: uint16(m.Source.Port), Database: m.Source.Database},
 		AgeRecipient: m.Keys.AgeRecipient, PlatformRecipient: m.Keys.PlatformRecipient, KEKMode: m.Keys.KEKMode, KeyClasses: m.Keys.Classes, Spool: m.AuditSpool, Recordings: m.Recordings, Drives: m.Drives,
-		DriveHomesNamed: m.DriveHomesNamed,
+		DriveHomesNamed: m.DriveHomesNamed, DriveHomesUnread: m.DriveHomesUnread,
 	}
 }
 

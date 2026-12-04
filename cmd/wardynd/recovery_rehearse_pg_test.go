@@ -248,8 +248,8 @@ func TestRehearse_RightKeyPassesAndLeavesTheTargetUnchanged(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("rehearse = %v\n%s", r.err, r.out)
 	}
-	if r.report.Verdict != resultPass || !r.report.VerdictRecorded {
-		t.Fatalf("report = %+v; want pass with the verdict recorded", r.report)
+	if r.report.Verdict != resultPass || !r.report.VerdictRecorded || r.report.BackendCoverage != backendCoverageUnknown {
+		t.Fatalf("report = %+v; want pass with the verdict recorded and backend coverage unknown", r.report)
 	}
 	use, _ := r.check("key use")
 	if use.Counts["opened"] != 2 || use.Counts["converts_on_first_boot"] != 1 || use.Counts["external"] != 1 {

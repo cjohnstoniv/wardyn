@@ -67,6 +67,8 @@ type rehearseSet struct {
 	Drives     []recoveryDrive
 	// DriveHomesNamed is the manifest's: Drives lists every home the database named, staged or not.
 	DriveHomesNamed bool
+	// DriveHomesUnread is the manifest's: why drive_object_holds could not be read.
+	DriveHomesUnread string
 }
 
 type rehearseCheck struct {
@@ -76,12 +78,19 @@ type rehearseCheck struct {
 	Counts    map[string]int `json:"counts,omitempty"`
 	Failing   []string       `json:"failing,omitempty"`
 	BrokenSeq int64          `json:"broken_seq,omitempty"`
+	// BackendCoverage and BackendCoverageNote are the drives check's: how much of the backend's drive homes it
+	// covered, "unknown" in this release, and what that leaves out.
+	BackendCoverage     string `json:"backend_coverage,omitempty"`
+	BackendCoverageNote string `json:"backend_coverage_note,omitempty"`
 }
 
 // rehearseReport is the JSON on stdout. It holds counts and row references, never a value.
 type rehearseReport struct {
-	SetID           string          `json:"set_id"`
-	Verdict         string          `json:"verdict"`
+	SetID   string `json:"set_id"`
+	Verdict string `json:"verdict"`
+	// BackendCoverage is the drives check's, shown beside the verdict: a pass proves the drive homes the database
+	// names, not every home the backend holds.
+	BackendCoverage string          `json:"backend_coverage,omitempty"`
 	Checks          []rehearseCheck `json:"checks"`
 	VerdictRecorded bool            `json:"verdict_recorded"`
 }
@@ -243,6 +252,11 @@ func rehearseRun(ctx context.Context, f *bootFlags, set rehearseSet, targetDSN s
 		return err
 	}
 	rep.Checks = append(rep.Checks, files...)
+	for _, c := range files {
+		if c.BackendCoverage != "" {
+			rep.BackendCoverage = c.BackendCoverage
+		}
+	}
 
 	verdict, _ := rep.verdictOf()
 	rep.Verdict = verdict
