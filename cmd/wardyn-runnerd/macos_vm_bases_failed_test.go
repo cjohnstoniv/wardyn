@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/macvm"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -26,6 +27,7 @@ type failedBaseRig struct {
 	dir         string
 	started     int
 	helperWrote string
+	clock       time.Time
 }
 
 func newFailedBaseRig(t *testing.T) *failedBaseRig {
@@ -34,6 +36,8 @@ func newFailedBaseRig(t *testing.T) *failedBaseRig {
 	f := &failedBaseRig{t: t, m: m, dir: t.TempDir()}
 	f.writeList("a")
 	m.bases.dir = f.dir
+	f.clock = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	m.bases.now = func() time.Time { return f.clock }
 	m.bases.start = func(macvm.BaseVariant, macvm.Manifest) error {
 		f.started++
 		return f.append(f.helperWrote)
@@ -116,9 +120,10 @@ func TestMacOSVMTerminalRefusalIsKeptAndNotRetried(t *testing.T) {
 	}
 }
 
-// The base's list changing clears the refusal for one fresh attempt, which, refused again, is kept again;
-// Standard changing does the same.
-func TestMacOSVMTerminalRefusalClearsOnAChange(t *testing.T) {
+// The base's list changing clears the refusal for one fresh attempt, which, refused again, is kept again.
+// A Standard tools update that leaves the guest agent as it was (tools.json's tried_at moves) does not clear it;
+// a new guest agent does.
+func TestMacOSVMTerminalRefusalClearsOnAListOrAgentChange(t *testing.T) {
 	f := newFailedBaseRig(t)
 	f.helperWrote = refusalLine
 	f.settle()
@@ -133,14 +138,42 @@ func TestMacOSVMTerminalRefusalClearsOnAChange(t *testing.T) {
 	if f.started != 2 {
 		t.Fatalf("%d derivations started, want 2", f.started)
 	}
-	writeToolsRecord(t, f.m.layout.BaseDir(0), macvm.ToolsRecord{Harnesses: []string{"none"}})
-	f.restart()
+	for _, at := range []time.Time{f.clock, f.clock.Add(time.Hour)} {
+		writeToolsRecord(t, f.m.layout.BaseDir(0), macvm.ToolsRecord{Harnesses: []string{"none"}, TriedAt: at})
+		f.restart()
+		f.man, _ = macvm.ReadManifest(f.m.layout.BaseDir(0))
+		if got := f.base(); got.State != runnerwire.MacVMDerivedFailed || !strings.Contains(got.Reason, "tools mode refuses") {
+			t.Fatalf("after a tools update of Standard %+v, want failed", got)
+		}
+	}
+	if f.started != 2 {
+		t.Fatalf("%d derivations started after tools updates, want 2", f.started)
+	}
+	mf := filepath.Join(f.m.layout.BaseDir(0), macvm.ManifestFile)
+	b, err := os.ReadFile(mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mf, []byte(strings.Replace(string(b), `"agent_version":"1.0.0"`, `"agent_version":"1.0.1"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.man, _ = macvm.ReadManifest(f.m.layout.BaseDir(0))
 	if got := f.base(); got.State != runnerwire.MacVMDerivedRebuilding {
-		t.Fatalf("after Standard changed %+v, want rebuilding", got)
+		t.Fatalf("after a new guest agent %+v, want rebuilding", got)
 	}
 	waitStarted(t, f.m)
 	if f.started != 3 {
 		t.Fatalf("%d derivations started, want 3", f.started)
+	}
+}
+
+// The caps' Reason holds at most maxBaseError bytes, whatever the item and the guest's words come to.
+func TestMacOSVMTerminalRefusalReasonIsBounded(t *testing.T) {
+	f := newFailedBaseRig(t)
+	f.helperWrote = helperFailurePrefix + "macvm: base item " + strings.Repeat("n", 400) + " (file): guestagent: tools mode refuses: " + strings.Repeat("x", 900) + "\n"
+	got := f.settle()
+	if got.State != runnerwire.MacVMDerivedFailed || len(got.Reason) == 0 || len(got.Reason) > maxBaseError {
+		t.Fatalf("base state %s, reason of %d bytes, want failed and 1 to %d", got.State, len(got.Reason), maxBaseError)
 	}
 }
 
@@ -182,5 +215,51 @@ func TestTerminalFailure(t *testing.T) {
 		if item != c.item || reason != c.reason || ok != c.ok {
 			t.Errorf("terminalFailure(%q) = %q, %q, %v; want %q, %q, %v", c.msg, item, reason, ok, c.item, c.reason, c.ok)
 		}
+	}
+}
+
+// A transient failure is derived again without a restart, after a wait that doubles from a minute to half an
+// hour and then holds; the base reads failed meanwhile. A refusal the guest keeps making is never derived again,
+// however many ticks and however long.
+func TestMacOSVMTransientFailureIsRetriedWithBackoff(t *testing.T) {
+	f := newFailedBaseRig(t)
+	f.helperWrote = helperFailurePrefix + "macvm: base item xcode (pkg): installer exited 1\n"
+	if got := f.settle(); got.State != runnerwire.MacVMDerivedFailed {
+		t.Fatalf("base %+v", got)
+	}
+	for i, wait := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+		want := i + 1
+		f.clock = f.clock.Add(wait - time.Second)
+		for range 3 {
+			if got := f.base(); got.State != runnerwire.MacVMDerivedFailed || f.started != want {
+				t.Fatalf("wait %d, a second early: %+v after %d starts, want failed after %d", i, got, f.started, want)
+			}
+		}
+		f.clock = f.clock.Add(time.Second)
+		if got := f.base(); got.State != runnerwire.MacVMDerivedRebuilding {
+			t.Fatalf("wait %d: %+v at the due time, want rebuilding", i, got)
+		}
+		waitStarted(t, f.m)
+		if f.started != want+1 {
+			t.Fatalf("wait %d: %d starts, want %d", i, f.started, want+1)
+		}
+		if got := f.base(); got.State != runnerwire.MacVMDerivedFailed {
+			t.Fatalf("wait %d: %+v after the retry ended, want failed", i, got)
+		}
+	}
+}
+
+func TestMacOSVMTerminalRefusalIsNeverRetriedOnLaterTicks(t *testing.T) {
+	f := newFailedBaseRig(t)
+	f.helperWrote = refusalLine
+	f.settle()
+	for range 40 {
+		f.clock = f.clock.Add(time.Hour)
+		if got := f.base(); got.State != runnerwire.MacVMDerivedFailed {
+			t.Fatalf("base %+v", got)
+		}
+	}
+	if f.started != 1 {
+		t.Fatalf("%d derivations started, want 1", f.started)
 	}
 }

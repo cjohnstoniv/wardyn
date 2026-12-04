@@ -296,12 +296,12 @@ A Mac can hold other bases beside its first, Standard. Each is derived from Stan
 - **Rebuilt.** When Standard changes (prepare, tools update or edit) or a list changes, each base is rebuilt from it.
   - One at a time, in one of the 2 VM slots, and only while no prepare, tools update or edit runs.
   - Never while a run on that base lives. The output is `derive-base.log` in the VM directory.
-  - A rebuild that fails is not retried until Standard or the list changes again. The base is not offered meanwhile.
+  - A rebuild that fails shows the base as `failed` and not offered. Standard or the list changing starts it again at once.
   - A refusal the guest keeps making (tools mode does not allow an item's step) shows the base as `failed`, in `macos-vm status` and on the runner's page.
     - Its line is `other base <name>: failed — <kind> item <item>: <reason>`, with the refused item and the guest's words.
     - It is tried once and kept in `derive-failed.json` in the VM directory, so a restart of runnerd does not try it again.
-    - Fix the item in `<name>.json`. The changed list, or a changed Standard, is derived once more.
-  - Any other failure is tried again after runnerd restarts.
+    - Fix the item in `<name>.json`. The changed list, or a new guest agent in Standard, is derived once more. A tools update that keeps the agent does not.
+  - Any other failure is tried again with no restart, after 1 minute, then 2, 4 and so on up to 30 minutes between tries.
 - **Picking one.** A run picks a base with `macos_base` on create: `Standard` (the default) or a base's name. The run's `vm_machine` records it.
 - A run on another base records Standard's last edit.
 

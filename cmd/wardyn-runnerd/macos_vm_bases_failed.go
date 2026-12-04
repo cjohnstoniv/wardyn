@@ -19,16 +19,18 @@ import (
 )
 
 // A derivation the guest agent refuses for good (tools mode, or a place a base item may not write) ends the
-// same way every time until the base's install list or Standard changes, so it is kept: derivedFailedFile, in
-// the VM directory, holds per base the refused item and the guest's words, and the base is not derived again
-// while the file's key still names its current list and Standard. The file is read by every process (the
-// serve's, and `macos-vm status`'s own), and survives a restart of runnerd.
+// same way every time until the base's install list or the guest agent changes, so it is kept: derivedFailedFile,
+// in the VM directory, holds per base the refused item and the guest's words, and the base is not derived again
+// while the file's key still names its current list and guest agent version. A Standard's tools update that
+// leaves the agent as it was does not change the key (the Standard's stamp does change). The file is read by
+// every process (the serve's, and `macos-vm status`'s own), and survives a restart of runnerd.
 
 // derivedFailedFile is the terminal derivation refusals, per base name.
 const derivedFailedFile = "derive-failed.json"
 
-// derivedFailure is one base's terminal refusal. Key is the derivation's key (name, Standard's stamp and the
-// list's digest): another list or Standard is another key, which gets one fresh attempt.
+// derivedFailure is one base's terminal refusal. Key is refusalKey (name, the list's digest and the guest agent's
+// version): another list or agent is another key, which gets one fresh attempt. Item and Reason are each scrubbed
+// and bounded; the caps carry text, scrubbed and bounded once more as a whole.
 type derivedFailure struct {
 	Key    string `json:"key"`
 	Item   string `json:"item,omitempty"`
@@ -41,6 +43,12 @@ func (f derivedFailure) text() string {
 		return f.Reason
 	}
 	return f.Item + ": " + f.Reason
+}
+
+// refusalKey names what a guest refusal depends on: the base, its install list and the guest agent whose tools
+// mode refuses (Standard's agent, which a derived base's clone keeps).
+func refusalKey(name, digest, agentVersion string) string {
+	return name + " " + digest + " " + agentVersion
 }
 
 // derivedRefusals mark a helper error as the guest's refusal of the install list itself, which no retry changes.
