@@ -19,7 +19,7 @@ import (
 // and cert-auth, a classical algorithm flagged as such, an unseen one said to be unseen, and the group this
 // replica saw added to the API link.
 func TestDoctorPostQuantumStagesPrintOneLinePerLink(t *testing.T) {
-	links := pqposture.Links(pqposture.Deployment{HybridGroups: []string{"X25519MLKEM768"}, EgressRequire: true, SSHEnabled: true, Request: pqposture.Request{TLS: true}})
+	links := pqposture.Links(pqposture.Deployment{HybridGroups: []string{"X25519MLKEM768"}, EgressRequire: true, SSHEnabled: true, AuditHybridCapable: true, Request: pqposture.Request{TLS: true}})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/post-quantum/posture" || r.Header.Get("Authorization") != "Bearer "+doctorToken {
 			http.NotFound(w, r)

@@ -51,7 +51,7 @@ func TestLinks_OrderedStableIDs(t *testing.T) {
 	want := []string{"wardyn-peers", "egress-agent-leg", "egress-origin-leg", "egress-opaque-connect", "public-api", "wardynd-connection", "ssh-gateway", "audit-checkpoints", "azure-kek-wrap"}
 	kebab := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	for _, fips := range []bool{false, true} {
-		got := Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}, SSHEnabled: true, FIPSEnforced: fips, FIPSEnabled: fips, Request: Request{TLS: true}})
+		got := Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}, SSHEnabled: true, FIPSEnforced: fips, AuditHybridCapable: !fips, Request: Request{TLS: true}})
 		if len(got) != len(want) {
 			t.Fatalf("fips=%v: %d links, want %d", fips, len(got), len(want))
 		}
@@ -68,7 +68,7 @@ func TestLinks_OrderedStableIDs(t *testing.T) {
 func TestLinks_ClassicalFlag(t *testing.T) {
 	by := func(fips bool) map[string]Link {
 		m := map[string]Link{}
-		for _, l := range Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}, SSHEnabled: true, FIPSEnforced: fips, FIPSEnabled: fips, Request: Request{TLS: true}}) {
+		for _, l := range Links(Deployment{HybridGroups: []string{"X25519MLKEM768"}, SSHEnabled: true, FIPSEnforced: fips, AuditHybridCapable: !fips, Request: Request{TLS: true}}) {
 			m[l.ID] = l
 		}
 		return m
@@ -115,11 +115,12 @@ func TestNewPosture_ObservedGroups(t *testing.T) {
 	}
 }
 
-// PQ-2 signs hybrid only when FIPS mode is off, so FIPS "on" (not only "enforced") must read Ed25519 only,
-// and the SSH list still keeps the X25519 exchanges because only "enforced" breaks them.
-func TestLinks_AuditFollowsFIPSEnabledNotEnforced(t *testing.T) {
+// The audit row follows auditsign.HybridCapable (FIPS mode off and ML-DSA available), not the FIPS enforced
+// flag: a process that cannot sign ML-DSA reads Ed25519 only even where FIPS is not enforced, and the SSH list
+// still keeps the X25519 exchanges because only "enforced" breaks them.
+func TestLinks_AuditFollowsHybridCapabilityNotEnforced(t *testing.T) {
 	var audit, ssh Link
-	for _, l := range Links(Deployment{HybridGroups: []string{"SecP256r1MLKEM768"}, SSHEnabled: true, FIPSEnabled: true, Request: Request{TLS: true}}) {
+	for _, l := range Links(Deployment{HybridGroups: []string{"SecP256r1MLKEM768"}, SSHEnabled: true, Request: Request{TLS: true}}) {
 		switch l.ID {
 		case "audit-checkpoints":
 			audit = l
@@ -128,10 +129,10 @@ func TestLinks_AuditFollowsFIPSEnabledNotEnforced(t *testing.T) {
 		}
 	}
 	if audit.HybridCapable || !strings.Contains(audit.Configured, "Ed25519 only") || audit.Classical == nil || !*audit.Classical {
-		t.Errorf("fips on, not enforced: audit = %+v, want Ed25519 only and classical", audit)
+		t.Errorf("not capable, not enforced: audit = %+v, want Ed25519 only and classical", audit)
 	}
 	if !strings.Contains(ssh.Configured, "curve25519") {
-		t.Errorf("fips on, not enforced: ssh = %q, want the X25519 exchanges kept", ssh.Configured)
+		t.Errorf("not capable, not enforced: ssh = %q, want the X25519 exchanges kept", ssh.Configured)
 	}
 }
 

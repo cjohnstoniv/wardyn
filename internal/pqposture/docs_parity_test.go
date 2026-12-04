@@ -130,7 +130,7 @@ func TestPostQuantumPage_CellsCarryPostureText(t *testing.T) {
 	rows, _ := tableRows(t)
 	type variant struct{ require, fips bool }
 	for _, v := range []variant{{}, {require: true}, {fips: true}} {
-		d := Deployment{HybridGroups: standardGroups, EgressRequire: v.require, SSHEnabled: true, FIPSEnforced: v.fips, FIPSEnabled: v.fips, Request: Request{TLS: true}}
+		d := Deployment{HybridGroups: standardGroups, EgressRequire: v.require, SSHEnabled: true, FIPSEnforced: v.fips, AuditHybridCapable: !v.fips, Request: Request{TLS: true}}
 		for _, l := range Links(d) {
 			row, ok := rows[l.ID]
 			if !ok {
