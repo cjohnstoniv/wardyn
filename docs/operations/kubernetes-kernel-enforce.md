@@ -5,7 +5,7 @@
 Opt-in, off by default. A run whose policy says `kernel.enforce: on` gets its own Tetragon policy, scoped to that run's agent pod, that refuses a call in the kernel before it happens. Wardyn checks that the policy enforces before anything of the run starts, and stops the run if enforcement goes away.
 
 - Wardyn installs no Tetragon and no CRD. It needs your Tetragon, v1.8.0 or later, serving `tracingpoliciesnamespaced.cilium.io`.
-- Kubernetes: tested on 1.37.0; earlier versions refuse the CRDs (1.30 does, reading their `return` field as a reserved word); newer versions are untested.
+- Kubernetes: tested on 1.37.0; 1.30.0 refuses the CRDs (it reads their `return` field as a reserved word); other versions are untested.
 - It needs the [ground-truth sensor](kubernetes-ground-truth.md), so what the policy enforced is recorded on the run.
 - One action ships: **direct loader exec denied**. It is listed below with what it does not do.
 
@@ -85,4 +85,6 @@ See [AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md).
 
 ## Qualification
 
-Each action ships only when `scripts/kind-tetragon-enforce-qual.sh` passes on the free hosted runner's kernel: a kind cluster with Tetragon v1.8.0, the driver's own policy, attach check and agent wrapper, the outcome checked in the selected pod, and a neighbouring pod unaffected. It runs in `nightly.yml` and, on a lane branch, as `lane-check.yml -f tetragon_qual=true`. The evidence bundle records the kernel, its config and Tetragon's probe output.
+Each action ships only when `scripts/kind-tetragon-enforce-qual.sh` passes on the free hosted runner's kernel: a kind cluster with Tetragon v1.8.0, the driver's own policy, verifier and gate, the outcome checked in the selected pod, and a neighbouring pod unaffected. It runs in `nightly.yml` and, on a lane branch, as `lane-check.yml -f tetragon_qual=true`. The evidence bundle records the kernel, its config and Tetragon's probe output.
+
+Qualified in lane-check run 47266961730: 17 of 17 checks passed, on kind with Kubernetes v1.37.0 on the hosted runner's kernel.
