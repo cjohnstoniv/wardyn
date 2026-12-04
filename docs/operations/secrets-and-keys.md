@@ -400,8 +400,9 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
 - **The hybrid key.** A second row, `wardyn-audit-receipt-hybrid-key`, holds the ML-DSA-87 seed of the hybrid key (Ed25519 + ML-DSA-87) that signs `wardyn-audit-checkpoint/3`.
   - It is a separate row because an earlier release reads the Ed25519 row strictly, and an extra field there would break that replica and a rollback.
   - It is made on the first start of a replica that can sign hybrid, endorsed by the current Ed25519 key, and never by a FIPS replica.
-  - A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced: that replica signs `/2` and logs one ERROR, and the next rotation makes a new pair.
-  - Back it up with the other boot keys. Without it, checkpoints are `/2` until a rotation makes a new pair.
+  - A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced, and that replica logs one ERROR. In the default mode it signs `/2`. With `WARDYN_AUDIT_REQUIRE_HYBRID` it signs nothing, waits, and counts `hybrid_unavailable`.
+  - The two causes recover differently. A row that cannot be read must be made readable again (restore it) before a rotation can run, because the rotation refuses and writes nothing. A readable row whose pair names a replaced Ed25519 key is replaced by the next rotation, which makes a new pair.
+  - Back it up with the other boot keys, since a row that cannot be read stops hybrid signing until it is restored.
   - [Hybrid checkpoints](../OPERATIONS.md#signed-checkpoints-and-receipts) covers when `/3` is written.
 
 ### Rotating the key
@@ -412,8 +413,8 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
 2. Run the mode. It makes a new current key, keeps the replaced key's public half forever, writes a `secret.rekey` audit row and exits. With no key row it refuses, and it never makes a first key.
    - Where the build can sign hybrid, it also makes a new hybrid pair for the new key.
    - The pair is endorsed by the outgoing key and by the outgoing pair's ML-DSA-87 half, and the mode keeps the replaced pair's public halves.
-   - A hybrid row that cannot be read is a refusal, and nothing is written.
-   - If the hybrid row's write fails after the Ed25519 row's, the mode says so. Checkpoints are then `/2` until the next rotation.
+   - A hybrid row that cannot be read is a refusal, and nothing is written. Restore the row, then run the mode again.
+   - If the hybrid row's write fails after the Ed25519 row's, the mode says so, and the stored pair names the replaced key. Until the next rotation makes a new pair, the default mode signs `/2`, and `WARDYN_AUDIT_REQUIRE_HYBRID` signs nothing and counts `hybrid_unavailable`.
 3. Start `wardynd`, then run `wardyn audit keys --pinned <the file you saved before> -o <new file>`. It writes the new file only if it extends the old one.
    - It refuses every rotation that made no hybrid pair, which is every rotation on a FIPS install (`-fips` image, or `GODEBUG=fips140=on`), since no pair endorsed by the outgoing key vouches for the new key.
    - There, run `wardyn audit keys -o <new file>`, and compare the new key's fingerprint with the `fingerprint` the rotation logged, out of band, before you save the file.
