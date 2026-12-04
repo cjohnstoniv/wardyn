@@ -22,6 +22,8 @@ CC2 and CC3 runs, VM runs, MCP server sandboxes, warm-pool placeholders and the 
 
 ### How Wardyn qualifies it
 
+The project has not qualified user namespaces on a live cluster. On its kind test clusters the runtime cannot mount `/sys` in a pod's user namespace (`operation not permitted`), so the probe fails there and boot is refused, as it must be. Qualify them on your own nodes with the probe below.
+
 At boot, with the setting on, Wardyn creates one throwaway probe pod in each runs namespace, with the deployment's own placement (`k8s.sandbox.*`) and the default runtime. It asks for `hostUsers: false`, mounts a disk emptyDir, a memory emptyDir and a downward-API volume, and runs `wardyn-proxy -userns-probe`, which exits 0 only if its uid and gid maps are a user namespace's and every writable volume takes a write. The pod is deleted afterwards.
 
 - A probe that fails refuses to boot, naming the namespace and the reason (the runtime could not start the pod, the node refused it, the API server dropped the field, or a volume failed).
@@ -41,7 +43,7 @@ The setup status shows `k8s_user_namespaces` once the probe has passed.
 
 ### What the hosted tests cover
 
-`test/conformance/userns_k8s_test.go` runs against a real cluster in the `conformance-k8s` job. On a cluster that qualifies it creates a run with extra containers, a custom image and a PVC-backed drive, and checks that the agent pod, the proxy pod and the exec container run in a user namespace (a uid map that does not map root to the host's root). The `conformance-k8s` job runs it with `WARDYN_TEST_K8S_USERNS=require`, so on the pinned Kubernetes v1.37 node the probe must qualify or the job fails. On a cluster that does not qualify, outside that job, it checks that boot is refused with the typed refusal and that the default driver is unchanged.
+`test/conformance/userns_k8s_test.go` runs against a real cluster in the `conformance-k8s` job. On a cluster that qualifies it creates a run with extra containers, a custom image and a PVC-backed drive, and checks that the agent pod, the proxy pod and the exec container run in a user namespace (a uid map that does not map root to the host's root). On a cluster that does not qualify it checks that boot is refused with the typed refusal and that the default driver is unchanged. The `conformance-k8s` job's kind cluster does not qualify, so that job proves the refusal; `WARDYN_TEST_K8S_USERNS=require` makes a cluster built to qualify fail the test when it does not.
 
 ## Pod Security level
 
