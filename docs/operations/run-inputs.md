@@ -51,7 +51,7 @@ From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CL
 | Placement | Supported |
 |---|---|
 | Docker container sandbox on this server, stock or BYOI image | yes |
-| Kubernetes sandbox on this server | yes |
+| Kubernetes sandbox on this server | yes, unless the policy sets `kernel.enforce: on` (refused at dispatch, `kernel_enforce_refused`) |
 | Registered runner that advertises `stage_inputs` | yes |
 | Registered runner without it, a substrate this server does not know | no: `422` `run_inputs_substrate_unsupported`, or `422` `placement_capability` from a pool or a named runner |
 | Linux, macOS and Windows VMs, interactive runs, runs with no task, krun | no: `422` `run_input_unsupported`; when a runner pool places the run, placement judges first, so a pool that cannot offer a VM answers `422` `placement_capability` |

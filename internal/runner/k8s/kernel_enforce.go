@@ -82,7 +82,7 @@ var kernelEnforceAccess = []authzv1.ResourceAttributes{
 // reads only the spec and the driver's config, so it runs before anything of the run exists. Only a plain CC1 run
 // whose image runs on the qualified architecture qualifies:
 // a gVisor, Kata or VM guest never reaches the host kernel's hooks, an interactive run's agent runs in the main
-// container, extra containers start with the pod, and an agent-sandbox pod is made by a controller.
+// container, extra containers start with the pod, run inputs are staged by an exec the enforced pod refuses, and an agent-sandbox pod is made by a controller.
 func (d *Driver) kernelEnforceRefusal(spec runner.SandboxSpec) error {
 	if !spec.KernelEnforce {
 		return nil
@@ -101,6 +101,8 @@ func (d *Driver) kernelEnforceRefusal(spec runner.SandboxSpec) error {
 		why = "it does not cover extra containers"
 	case d.cfg.AgentSandbox:
 		why = "it does not cover WARDYN_K8S_AGENT_SANDBOX"
+	case spec.ProxyConfig.RunInputs || spec.InputBytes > 0:
+		why = "it does not cover run inputs"
 	case len(spec.ImageArches) > 0 && !slices.Contains(spec.ImageArches, enforcegate.QualifiedArch):
 		why = "the image does not run on " + enforcegate.QualifiedArch + ", the one architecture it is qualified on"
 	default:
