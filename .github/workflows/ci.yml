@@ -498,7 +498,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    # 34 and 37 min on the 0.11.0-rc.13 candidates, and over 40 once (the api prebuild took 17 min).
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
