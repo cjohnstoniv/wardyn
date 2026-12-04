@@ -2262,9 +2262,9 @@ curl -sN -H 'Authorization: Bearer demo-admin-token' \
   `{channels: [{id, type, destination_host, last_success_at, last_error, last_error_at,
   failed_last_hour}]}`, the host only and never a URL.
 - `GET /api/v1/post-quantum/posture` (security tier) returns `{links: [{id, link, configured, observed,
-  cert_auth, classical, hybrid_capable}], observed_groups: [{link, group, source}]}`: each Wardyn link's
+  cert_auth, classical, hybrid_capable, disabled}], observed_groups: [{link, group, source}]}`: each Wardyn link's
   configured policy, how its key-exchange group is observed and its certificate algorithm (`classical` is null
-  where Wardyn cannot see it, or, with `hybrid_capable`, where it depends on what the build can sign). `PostQuantumPosture` wraps it.
+  where Wardyn cannot see it, or, with `hybrid_capable`, where it depends on what the build can sign; `disabled` marks a link this deployment does not run, the SSH gateway when it is off). The group this replica saw is in `observed_groups`, under the `wardynd-connection` row, the connection that reached wardynd: behind an ingress it is the ingress's hop, and `public-api` stays `unknown`. `PostQuantumPosture` wraps it.
 - `GET /api/v1/me/attention?view=user|admin`
   returns `{needs_you, pending_approvals}`: `needs_you` is the count of live
   runs in that view's own default scope whose `attention.by=="you"`;

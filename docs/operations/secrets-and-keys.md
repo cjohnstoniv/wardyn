@@ -313,7 +313,7 @@ fi
 
 **Where each link stands.** `GET /post-quantum/posture` (administrator or `security_admin`) lists every link above, then the audit checkpoints and the Azure key wrap. Each entry gives its configured policy, how its group is observed, its certificate or signature algorithm and whether that algorithm is classical, and the response adds the group this replica saw on the request itself.
 
-The group this replica saw belongs to the `wardynd-connection` row, the connection that reached wardynd, which behind an ingress is the ingress's hop. The client's own connection (`public-api`) stays `unknown`. A gateway that is off reads `disabled`.
+`wardyn doctor` prints the same list as its Post-quantum section, one line per link, and one skip line to anyone without that tier. The group this replica saw belongs to the `wardynd-connection` row, the connection that reached wardynd, which behind an ingress is the ingress's hop. The client's own connection (`public-api`) stays `unknown`. A gateway that is off reads `disabled`.
 
 ## The AI gateway identity key
 
