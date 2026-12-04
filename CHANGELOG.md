@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Kernel enforcement on Kubernetes, opt-in.** A policy's `kernel.enforce: on` gives a CC1 run on the server's cluster its own Tetragon policy on its agent pod, with `k8s.kernelEnforce.enabled` (`WARDYN_K8S_KERNEL_ENFORCE`) and the ground-truth sensor on. Wardyn checks the policy enforces before the run starts and stops the run if enforcement goes away. One action ships, "direct loader exec denied", recorded as `kernel.enforce.blocked`; it does not prevent loader use. A run that cannot have it (CC2, CC3, a VM, Docker, a runner) is refused with `kernel_enforce_refused`. See [kernel enforcement](docs/operations/kubernetes-kernel-enforce.md).
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade

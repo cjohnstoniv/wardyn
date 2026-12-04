@@ -682,6 +682,53 @@ jobs:
           path: ci-artifacts-ai-gateway/
           if-no-files-found: error
 
+  # The kernel.enforce qualification (scripts/kind-tetragon-enforce-qual.sh; lane-check.yml tetragon-qual runs the same
+  # script): a one-node kind cluster with Tetragon v1.8.0 on this runner's kernel, the driver's own policy, attach check
+  # and agent wrapper, a neighbouring pod unaffected. Not judged by a release yet (scripts/test-repo-guards.sh
+  # NOTIFY_EXEMPT, with its date), so it skips under scope=candidate.
+  kind-tetragon-enforce-qual:
+    if: inputs.scope != 'candidate'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
+        uses: ./.github/actions/base-image-mirror
+        with:
+          prime: '/library/(alpine:3\.24|debian:trixie-slim)@'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: latest
+      - uses: ./.github/actions/kind-binary
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: "true"
+      - name: Run the kernel.enforce qualification
+        timeout-minutes: 45
+        env:
+          WARDYN_TEST_TETRAGON_QUAL: "1"
+          QUAL_EVIDENCE_DIR: ${{ runner.temp }}/tetragon-qual-evidence
+        run: |
+          rc=0
+          bash scripts/kind-tetragon-enforce-qual.sh || rc=$?
+          result="$(cat "${QUAL_EVIDENCE_DIR}/RESULT" 2>/dev/null || echo none)"
+          echo "kind-tetragon-enforce-qual: exit ${rc}, RESULT ${result}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${rc}" != 0 ] || [ "${result}" != PASS ]; then
+            echo "::error::the kernel.enforce qualification did not pass (exit ${rc}, RESULT ${result}): see the evidence"
+            exit 1
+          fi
+      - name: Upload the evidence bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tetragon-qual-evidence
+          path: ${{ runner.temp }}/tetragon-qual-evidence
+          if-no-files-found: error
+
   # Real-Docker envbuild/runner smoke test (the "E" / envbuild workstream).
   # The PR-time ci.yml `build` job already runs `make test-report-docker` (via
   # cover-check) with WARDYN_TEST_DOCKER unset, so its real-Docker-gated cases

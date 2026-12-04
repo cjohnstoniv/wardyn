@@ -53,6 +53,7 @@ var clampRules = map[string]string{
 	"outage.strict":                    "strict where the ceiling is (clampOutage)",
 	"outage.unattended":                "end where the ceiling says end (clampOutage)",
 	"recording":                        "raised to the ceiling's level (clampRecording)",
+	"kernel.enforce":                   "on where the ceiling has it (clampKernel)",
 	"data_out":                         "raised to the ceiling's rule, and blocked denies every push (clampDataOut)",
 	"local_folders":                    "raised to the ceiling's walls (clampLocalFolders)",
 	"push_rules.deny_paths":            "the ceiling's unioned in (clampPushRules)",

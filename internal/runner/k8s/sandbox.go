@@ -198,7 +198,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.netPolRefusal(ns); err != nil { // the canary's live verdict; running sandboxes are untouched
 		return runner.Sandbox{}, err
 	}
-	if err := cmp.Or(d.checkRunInputsImage(spec), d.checkADOCLIImage(spec.ProxyConfig.ADOGrant.CLITenant() != "")); err != nil { // before anything exists
+	if err := cmp.Or(d.kernelEnforceRefusal(spec), d.checkRunInputsImage(spec), d.checkADOCLIImage(spec.ProxyConfig.ADOGrant.CLITenant() != "")); err != nil { // before anything exists
 		return runner.Sandbox{}, err
 	}
 
@@ -328,6 +328,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	for k, v := range managedFileSecretData(spec.ManagedFiles) {
 		secretData[k] = v
 	}
+	addEnforceSentinel(secretData, spec)
 	sec := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName(spec.RunID),
@@ -449,6 +450,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if runtimeClassName != "" {
 		agentPod.Spec.RuntimeClassName = &runtimeClassName
 	}
+	enforceAgentPod(agentPod, spec)
 	if err := d.placeAgentPod(agentPod, spec); err != nil {
 		return fail(err)
 	}
@@ -473,8 +475,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			return runner.Sandbox{}, err // createHeldAgent cleaned up
 		}
 		fail = d.gatedFail(ctx, spec.RunID, held)
-	} else if _, err := d.createPod(ctx, spec.RunID, componentAgent, agentPod); err != nil {
+	} else if created, err := d.createPod(ctx, spec.RunID, componentAgent, agentPod); err != nil {
 		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
+	} else if err := d.attachEnforcePolicy(ctx, spec, created); err != nil {
+		return fail(err)
 	}
 
 	// (5b) With the run's Service and no extra container: its EndpointSlice names the proxy pod once it has its IP; then

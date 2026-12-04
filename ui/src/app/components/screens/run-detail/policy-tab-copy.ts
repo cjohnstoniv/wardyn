@@ -290,6 +290,7 @@ export const CAPTION_LABEL: Record<string, string> = {
   recording: "recording",
   data_out: "data_out",
   local_folders: RUN_COMPUTER_FOLDER.TITLE,
+  kernel: "kernel",
 };
 
 // S-48

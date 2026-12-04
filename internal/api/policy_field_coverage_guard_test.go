@@ -89,6 +89,8 @@ var runPolicySpecCoverage = map[string]policyFieldCoverage{
 		why: "closed values (validateDataOut); the stricter of the proposal's and the ceiling's rule stands (clampDataOut), and an unset rule reads as allowed. The doors that hold content in read the sealed value at the run"},
 	"LocalFolders": {validated: true, clamped: true,
 		why: "caps 1 to 1048576 MiB and each deny pattern alone (validateLocalFolders); the walls only narrow under the ceiling's (clampLocalFolders). The folder doors read the walls stored on the run at dispatch"},
+	"Kernel": {validated: true, clamped: true,
+		why: "closed values (validatePolicySpecWalls): on, off or empty; \"on\" only narrows, so a ceiling's \"on\" turns the proposal on (clampKernel). The create door refuses a run that cannot have it, and the run never starts without it"},
 	"HarnessInnerWalls": {validated: true, clamped: true,
 		why: "closed values, the harness's own sandbox modes refused with their own reason (validateHarnessInnerWalls); each axis the ceiling chooses stands over the proposal's (clampInnerWalls). The create door refuses a run whose walls cannot meet the choice, a looser one included (innerWallsFor)"},
 	"Desktop": {validated: true, clamped: true,

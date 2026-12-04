@@ -55,6 +55,7 @@ func buildConfig(d substrate.Deps) Config {
 		AgentSandboxTemplate: os.Getenv("WARDYN_K8S_AGENT_SANDBOX_TEMPLATE"),
 		AgentSandboxKeep:     cliutil.EnvBool("WARDYN_K8S_AGENT_SANDBOX_KEEP", false),
 		RunServiceOff:        !cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true),
+		KernelEnforce:        cliutil.EnvBool("WARDYN_K8S_KERNEL_ENFORCE", false),
 	}
 }
 
@@ -74,6 +75,9 @@ func NewRunner(d substrate.Deps, apply func(*Config)) (*Driver, error) {
 	}
 	if cfg.AgentSandbox {
 		return nil, errAgentSandboxRunner
+	}
+	if cfg.KernelEnforce {
+		return nil, errKernelEnforceRunner
 	}
 	if os.Getenv("WARDYN_K8S_WARM_POOLS") != "" {
 		return nil, errWarmPoolsRunner

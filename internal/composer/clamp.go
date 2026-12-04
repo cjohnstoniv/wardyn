@@ -89,6 +89,7 @@ func clamp(proposed, ceiling types.RunPolicySpec, limits types.GovernanceLimits,
 	warns = clampDesktop(&out, ceiling, warns)
 	warns = clampOutage(&out, ceiling, warns)
 	warns = clampRecording(&out, ceiling, warns)
+	warns = clampKernel(&out, ceiling, warns)
 
 	// Per-tool effects: a proposal may narrow the operator's rules, never widen.
 	warns = clampToolRules(&out, ceiling, warns)
@@ -406,6 +407,10 @@ func cloneProposal(s types.RunPolicySpec) types.RunPolicySpec {
 	if s.Outage != nil {
 		o := *s.Outage
 		out.Outage = &o
+	}
+	if s.Kernel != nil {
+		k := *s.Kernel
+		out.Kernel = &k
 	}
 	if s.PushRules != nil {
 		pr := *s.PushRules
@@ -950,6 +955,19 @@ func clampRecording(out *types.RunPolicySpec, ceiling types.RunPolicySpec, warns
 		warns = append(warns, fmt.Sprintf("recording raised from %q to operator minimum %q", out.Recording, raised))
 	}
 	out.Recording = raised
+	return warns
+}
+
+// clampKernel turns kernel.enforce on where the ceiling has it: "on" only narrows, so a policy under it may ask
+// for it and never drop it.
+func clampKernel(out *types.RunPolicySpec, ceiling types.RunPolicySpec, warns []string) []string {
+	if !ceiling.Kernel.EnforceOn() || out.Kernel.EnforceOn() {
+		return warns
+	}
+	if out.Kernel != nil && out.Kernel.Enforce == types.KernelEnforceOff {
+		warns = append(warns, `kernel.enforce raised from "off" to operator minimum "on"`)
+	}
+	out.Kernel = &types.KernelControls{Enforce: types.KernelEnforceOn}
 	return warns
 }
 

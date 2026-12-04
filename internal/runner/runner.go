@@ -115,6 +115,10 @@ type SandboxSpec struct {
 	// GateAgent asks for the agent pod held until ReleaseGate; CreateSandbox then returns without waiting for it.
 	// Omitted when false. A substrate that cannot hold refuses (ErrGatedStartUnsupported); an older runner is never sent it.
 	GateAgent bool `json:"gate_agent,omitempty"`
+	// KernelEnforce is the run's kernel.enforce: on. Only the server's own Kubernetes driver honours it (Tetragon
+	// enforcement on the agent pod, attach confirmed before start); dispatch refuses the run on any other target, so
+	// no other driver is sent it.
+	KernelEnforce bool `json:"kernel_enforce,omitempty"`
 	// OnWaiting, non-nil, reports WHY the sandbox isn't up yet, each time the
 	// reason CHANGES. Called SYNCHRONOUSLY on CreateSandbox's own goroutine
 	// (must not block). Call NotifyWaiting, never the field.

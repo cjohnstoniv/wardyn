@@ -461,6 +461,9 @@ var moveSpecFields = map[string]moveFieldClass{
 	// Walls on folders from a person's computer are kept by the control plane's doors; like DataOut, a destination
 	// that would change them refuses.
 	"LocalFolders": moveFieldRefuse,
+	// In-kernel enforcement is fixed on the run's pod at its create; a destination that would change it refuses,
+	// so a move never takes a run off a requirement or onto one it was not started with.
+	"Kernel": moveFieldRefuse,
 }
 
 // moveNarrowing is what the destination's policy dst, with the owner's current denies, does to the run's policy

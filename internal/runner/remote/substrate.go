@@ -324,6 +324,9 @@ func checkVMCaps(c runnerwire.Caps, spec runner.SandboxSpec) error {
 // CreateSandbox sends the spec minus OnWaiting and ExecOutput. `waiting` events
 // call spec.NotifyWaiting on this goroutine, in order, before it returns.
 func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (runner.Sandbox, error) {
+	if spec.KernelEnforce { // only the server's own Kubernetes driver enforces it; a runner would start without it
+		return runner.Sandbox{}, runnerwire.Refuse("kernel.enforce: on runs only on the server's own Kubernetes cluster, not on a runner")
+	}
 	if s.opts.Dispatch != nil {
 		if err := s.opts.Dispatch(ctx); err != nil {
 			return runner.Sandbox{}, err

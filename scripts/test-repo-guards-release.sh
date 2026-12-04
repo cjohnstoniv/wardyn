@@ -338,13 +338,15 @@ if [ -f "$LC" ]; then
             lc_pair "$ci" "$lane" lint go-lint "[$lc_save]"
             lc_pair "$ci" "$lane" unit go "[$lc_docs,$lc_save]"
             lc_pair "$ci" "$lane" pg test-pg-shard "[$lc_save]"
-            # Each job's own condition, by name: the lane jobs skip when sandbox_qual is true and the one sandbox-qual job runs only
-            # then. A set of conditions would let two jobs swap theirs, or a job lose its condition, unseen.
+            # Each job's own condition, by name: the lane jobs skip when sandbox_qual or tetragon_qual is true, and each
+            # qualification job runs only on its own input. A set of conditions would let two jobs swap theirs, or a job lose
+            # its condition, unseen.
             lc_pre="startsWith(github.ref, 'refs/heads/lane/')"
+            lc_lane="$lc_pre && !inputs.sandbox_qual && !inputs.tetragon_qual"
             [ "$(yq -o=json '.jobs' "$lane" | jq -r 'to_entries[] | "\(.key)=\(.value.if)"' | sort)" \
-                = "$(printf '%s\n' "lint=$lc_pre && !inputs.sandbox_qual" "pg=$lc_pre && !inputs.sandbox_qual" \
-                    "sandbox-qual=$lc_pre && inputs.sandbox_qual" "unit=$lc_pre && !inputs.sandbox_qual")" ] \
-                || echo "lane-check jobs lint, unit and pg must each be $lc_pre && !inputs.sandbox_qual, sandbox-qual must be $lc_pre && inputs.sandbox_qual, and there must be no other job"
+                = "$(printf '%s\n' "lint=$lc_lane" "pg=$lc_lane" "sandbox-qual=$lc_pre && inputs.sandbox_qual" \
+                    "tetragon-qual=$lc_pre && inputs.tetragon_qual" "unit=$lc_lane")" ] \
+                || echo "lane-check jobs lint, unit and pg must each be $lc_lane, sandbox-qual must be $lc_pre && inputs.sandbox_qual, tetragon-qual must be $lc_pre && inputs.tetragon_qual, and there must be no other job"
             [ "$(yq -o=json -I0 '.on | keys' "$lane")" = '["workflow_dispatch"]' ] \
                 || echo "lane-check's on: must hold workflow_dispatch only"
             ! yq -r '.jobs[].steps[].uses // ""' "$lane" | grep -q '^actions/cache/save@' \
@@ -352,15 +354,16 @@ if [ -f "$LC" ]; then
         }
         lc_plant="$(mktemp -d)"
         lc_real="$(lc_problems .github/workflows/ci.yml "$LC")"
-        # Five plants, each of which must fail: one run line changed, one unnamed step's fetch-depth deleted, one named step deleted, a lane job given the
-        # sandbox-qual condition, and a job left with no condition.
+        # Six plants, each of which must fail: one run line changed, one unnamed step's fetch-depth deleted, one named step deleted, a lane job given the
+        # sandbox-qual condition, a job left with no condition, and a lane job that still runs on a tetragon_qual dispatch.
         sed '0,/run: make ${{ matrix.target }}/s//run: make ${{ matrix.target }} -x/' "$LC" > "$lc_plant/run.yml"
         yq 'del(.jobs.lint.steps[0].with.fetch-depth)' "$LC" > "$lc_plant/depth.yml"
         yq 'del(.jobs.lint.steps[] | select(.name == "Whole-tree guard tests (every Go test that reads the repository)"))' "$LC" > "$lc_plant/gone.yml"
         yq '.jobs.lint.if = .jobs["sandbox-qual"].if' "$LC" > "$lc_plant/ifswap.yml"
         yq 'del(.jobs.pg.if)' "$LC" > "$lc_plant/ungated.yml"
+        yq '.jobs.unit.if = "startsWith(github.ref, '"'refs/heads/lane/'"') && !inputs.sandbox_qual"' "$LC" > "$lc_plant/tgrun.yml"
         lc_missed=""
-        for p in run depth gone ifswap ungated; do
+        for p in run depth gone ifswap ungated tgrun; do
             [ -n "$(lc_problems .github/workflows/ci.yml "$lc_plant/$p.yml")" ] || lc_missed="$lc_missed $p"
         done
         rm -rf "$lc_plant"

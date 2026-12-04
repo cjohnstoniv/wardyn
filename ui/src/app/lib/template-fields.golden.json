@@ -64,7 +64,8 @@
       "outage",
       "recording",
       "data_out",
-      "local_folders"
+      "local_folders",
+      "kernel"
     ],
     "ComponentCLI": [
       "kind",
@@ -175,6 +176,9 @@
       "component",
       "tool_rules",
       "default_effect"
+    ],
+    "KernelControls": [
+      "enforce"
     ],
     "LLMInspectionSpec": [
       "mode",
@@ -603,6 +607,14 @@
       "omitted": "unset_optional",
       "empty": "same_as_omitted",
       "meaning": "No walls for folders from a person's computer beyond the organisation's. A template can only add walls.",
+      "section": "run_wide"
+    },
+    {
+      "name": "kernel",
+      "part": "access_rules",
+      "omitted": "unset_optional",
+      "empty": "same_as_omitted",
+      "meaning": "No in-kernel enforcement is asked for beyond the organisation's. A template can only turn it on.",
       "section": "run_wide"
     },
     {

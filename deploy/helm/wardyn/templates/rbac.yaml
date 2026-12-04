@@ -110,6 +110,9 @@ Cluster-scoped (ClusterRole+ClusterRoleBinding): RuntimeClass lookups
 (node.k8s.io — RuntimeClass is never namespaced) for the CC2/CC3 floor guard
 (Classes(), resolveRuntimeClassName()).
 */}}
+{{- if and (.Values.k8s.kernelEnforce | default dict).enabled (not (include "wardyn.groundtruthEnabled" .)) -}}
+{{- fail "wardyn: k8s.kernelEnforce.enabled needs groundtruth.k8s.enabled=true: wardynd refuses kernel.enforce: on without the Kubernetes sensor, which records what the policy enforced." -}}
+{{- end -}}
 {{/*
 The agent-sandbox backend (#3863), off by default. `| default dict` makes an absent key (an old
 --reuse-values map) or an explicit null read as OFF, the only direction this default may fail in. It runs on
@@ -260,6 +263,14 @@ rules:
     resourceNames: [{{ . | quote }}]
     verbs: ["get"]
 {{- end }}
+{{- end }}
+{{- if (.Values.k8s.kernelEnforce | default dict).enabled }}
+  # kernel.enforce: on (k8s.kernelEnforce.enabled): each such run's agent pod gets its own Tetragon
+  # TracingPolicyNamespaced, owned by the pod, so the garbage collector removes it and wardynd needs no delete, get or
+  # list. The chart installs no Tetragon and no CRD (internal/runner/k8s/kernel_enforce.go).
+  - apiGroups: ["cilium.io"]
+    resources: ["tracingpoliciesnamespaced"]
+    verbs: ["create"]
 {{- end }}
 {{- if include "wardyn.serviceWrites" . }}
   # Services with no selector, and the one EndpointSlice Wardyn writes for each, in two cases. With

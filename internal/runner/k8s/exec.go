@@ -112,6 +112,9 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 		// copyExecLog reads it. A clone, so the main container's env is never appended to; last, so it wins a duplicate.
 		env = append(slices.Clone(main.Env), corev1.EnvVar{Name: types.RecorderStdoutEnv, Value: "1"})
 	}
+	if enforcedPod(pod) { // outermost: the policy is checked in this container before anything of the agent's runs
+		cmd = enforceCmd(cmd)
+	}
 	podCopy := pod.DeepCopy()
 	podCopy.Spec.EphemeralContainers = append(podCopy.Spec.EphemeralContainers, corev1.EphemeralContainer{
 		EphemeralContainerCommon: corev1.EphemeralContainerCommon{

@@ -1,0 +1,389 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build k8s && tetragonqual
+
+package k8s
+
+// The kernel.enforce qualification: a real kind cluster with Tetragon, on the hosted runner's kernel
+// (scripts/kind-tetragon-enforce-qual.sh runs it; lane-check.yml tetragon-qual and nightly.yml run the script). It uses
+// the driver's own policy, sentinel, init check and agent wrapper, never copies of them, and proves for each piece:
+// the outcome in the selected pod, and a neighbouring pod in the same namespace unaffected.
+//
+//   - attach: the init check passes only once the policy enforces (the pod reaches Running);
+//   - "direct loader exec denied": a glibc and a musl loader exec refused with EPERM in the selected pod, run in the
+//     neighbour; recorded as kernel.enforce.blocked through the real ingest mapper; the sentinel's denial posts nothing;
+//   - sensor loss: deleting the policy, and restarting Tetragon on the node, each stop a wrapped agent (exit 99).
+//
+// Every check writes one line to $QUAL_EVIDENCE_DIR/checks.txt ("PASS name" or "FAIL name: why").
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+)
+
+const qualNS = "wardyn-qual"
+
+type qualRig struct {
+	t        *testing.T
+	d        *Driver
+	cs       kubernetes.Interface
+	dyn      dynamic.Interface
+	evidence *os.File
+	failed   bool
+}
+
+func (q *qualRig) check(name string, err error) {
+	q.t.Helper()
+	line := "PASS " + name
+	if err != nil {
+		line = "FAIL " + name + ": " + err.Error()
+		q.failed = true
+		q.t.Error(line)
+	}
+	fmt.Fprintln(q.evidence, line)
+	q.t.Log(line)
+}
+
+func TestTetragonEnforceQual(t *testing.T) {
+	for _, v := range []string{"QUAL_GLIBC_IMAGE", "QUAL_MUSL_IMAGE", "QUAL_EVIDENCE_DIR", "QUAL_TETRAGON_NAMESPACE"} {
+		if os.Getenv(v) == "" {
+			t.Fatalf("%s is unset: run scripts/kind-tetragon-enforce-qual.sh", v)
+		}
+	}
+	cfg, err := loadRestConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := os.Create(filepath.Join(os.Getenv("QUAL_EVIDENCE_DIR"), "checks.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+	q := &qualRig{t: t, d: &Driver{clientset: cs, restConfig: cfg, enforceDyn: dyn}, cs: cs, dyn: dyn, evidence: ev}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
+	defer cancel()
+	if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: qualNS}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	neighbour := q.neighbourPod(ctx, os.Getenv("QUAL_GLIBC_IMAGE"))
+	glibc := q.targetPod(ctx, "glibc", os.Getenv("QUAL_GLIBC_IMAGE"))
+	musl := q.targetPod(ctx, "musl", os.Getenv("QUAL_MUSL_IMAGE"))
+	if glibc == nil || musl == nil || neighbour == nil {
+		t.Fatal("a qualification pod did not start; see checks.txt")
+	}
+
+	// "direct loader exec denied", in each selected pod and not in the neighbour.
+	q.check("loader-denied-glibc", q.wantDenied(ctx, glibc, "/lib64/ld-linux-x86-64.so.2 /bin/true"))
+	q.check("loader-denied-musl", q.wantDenied(ctx, musl, "/lib/ld-musl-x86_64.so.1 /bin/true"))
+	q.check("neighbour-loader-runs", q.wantRuns(ctx, neighbour, "/lib64/ld-linux-x86-64.so.2 /bin/true"))
+	q.check("neighbour-sentinel-runs", q.wantRuns(ctx, neighbour, enforceSentinelDir+"/"+groundtruth.EnforceSentinelName))
+	q.check("selected-plain-exec-runs", q.wantRuns(ctx, glibc, "/bin/true"))
+
+	// The ingest's mapping, on Tetragon's real export.
+	q.check("recorded-blocked", q.recorded(ctx, glibc))
+
+	// Sensor loss: the policy deleted, then Tetragon restarted, each stop a wrapped agent.
+	q.check("loss-policy-deleted-stops-agent", q.lossStopsAgent(ctx, glibc, "agent-1", func() error {
+		return dyn.Resource(tracingPoliciesNamespacedGVR).Namespace(qualNS).Delete(ctx, groundtruth.EnforcePolicyPrefix+glibc.Labels[labelRun], metav1.DeleteOptions{})
+	}))
+	q.check("loss-tetragon-restart-stops-agent", q.lossStopsAgent(ctx, musl, "agent-1", func() error {
+		return q.restartTetragon(ctx, musl.Spec.NodeName)
+	}))
+	if q.failed {
+		t.Fatal("the qualification did not pass")
+	}
+}
+
+// targetPod is a selected pod: the driver's enforceAgentPod and attachEnforcePolicy, after its Secret.
+func (q *qualRig) targetPod(ctx context.Context, name, image string) *corev1.Pod {
+	runID := uuid.New()
+	spec := runner.SandboxSpec{RunID: runID, Image: image, KernelEnforce: true, Resources: runner.Resources{CPUMillis: 100, MemoryMiB: 64}}
+	if err := q.sentinelSecret(ctx, runID); err != nil {
+		q.check("target-"+name+"-secret", err)
+		return nil
+	}
+	pod := q.basePod(runID, image)
+	enforceAgentPod(pod, spec)
+	created, err := q.cs.CoreV1().Pods(qualNS).Create(ctx, pod, metav1.CreateOptions{})
+	if err == nil {
+		err = q.d.attachEnforcePolicy(ctx, spec, created)
+	}
+	if err == nil {
+		created, err = q.waitRunning(ctx, pod.Name)
+	}
+	q.check("attach-confirmed-"+name, err)
+	if err != nil {
+		return nil
+	}
+	return created
+}
+
+// neighbourPod is in the same namespace with the same sentinel mount, under another run's labels, with no policy.
+func (q *qualRig) neighbourPod(ctx context.Context, image string) *corev1.Pod {
+	runID := uuid.New()
+	if err := q.sentinelSecret(ctx, runID); err != nil {
+		q.check("neighbour-secret", err)
+		return nil
+	}
+	pod := q.basePod(runID, image)
+	enforceAgentPod(pod, runner.SandboxSpec{RunID: runID, Image: image, KernelEnforce: true})
+	pod.Spec.InitContainers = nil // no check: nothing selects this pod
+	if _, err := q.cs.CoreV1().Pods(qualNS).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		q.check("neighbour-start", err)
+		return nil
+	}
+	got, err := q.waitRunning(ctx, pod.Name)
+	q.check("neighbour-start", err)
+	return got
+}
+
+func (q *qualRig) basePod(runID uuid.UUID, image string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: agentPodName(runID), Namespace: qualNS, Labels: wardynLabels(runID, componentAgent, nil)},
+		Spec: corev1.PodSpec{
+			RestartPolicy:                corev1.RestartPolicyNever,
+			AutomountServiceAccountToken: boolPtr(false),
+			Containers: []corev1.Container{{
+				Name: mainContainerName, Image: image, ImagePullPolicy: corev1.PullNever,
+				Command: []string{"sh", "-c", "sleep 3600"}, SecurityContext: agentSecurityContext(),
+			}},
+		},
+	}
+}
+
+func (q *qualRig) sentinelSecret(ctx context.Context, runID uuid.UUID) error {
+	data := map[string][]byte{}
+	addEnforceSentinel(data, runner.SandboxSpec{KernelEnforce: true})
+	_, err := q.cs.CoreV1().Secrets(qualNS).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName(runID), Namespace: qualNS}, Data: data}, metav1.CreateOptions{})
+	return err
+}
+
+func (q *qualRig) waitRunning(ctx context.Context, name string) (*corev1.Pod, error) {
+	deadline := time.Now().Add(4 * time.Minute)
+	for time.Now().Before(deadline) {
+		pod, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range pod.Status.InitContainerStatuses {
+			if t := s.State.Terminated; t != nil && t.ExitCode != 0 {
+				return nil, fmt.Errorf("init %s exited %d: %s", s.Name, t.ExitCode, strings.TrimSpace(t.Message))
+			}
+		}
+		for _, s := range pod.Status.ContainerStatuses {
+			if s.Name == mainContainerName && s.State.Running != nil {
+				return pod, nil
+			}
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return nil, fmt.Errorf("pod %s not Running within 4m", name)
+}
+
+// sh runs a shell line in the pod's main container and returns its combined output with the line's status appended.
+func (q *qualRig) sh(ctx context.Context, pod *corev1.Pod, line string) (string, error) {
+	ex, err := q.d.newExecutor(qualNS, pod.Name, mainContainerName, []string{"sh", "-c", line + ` 2>&1; echo "rc=$?"`}, false, false)
+	if err != nil {
+		return "", err
+	}
+	var out, errb bytes.Buffer
+	if err := ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: &out, Stderr: &errb}); err != nil {
+		return out.String() + errb.String(), err
+	}
+	return out.String() + errb.String(), nil
+}
+
+func (q *qualRig) wantDenied(ctx context.Context, pod *corev1.Pod, line string) error {
+	out, err := q.sh(ctx, pod, line)
+	if err != nil {
+		return fmt.Errorf("exec: %w (%s)", err, out)
+	}
+	if !strings.Contains(out, "rc=126") || !strings.Contains(out, "not permitted") {
+		return fmt.Errorf("want status 126 and EPERM, got %q", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+func (q *qualRig) wantRuns(ctx context.Context, pod *corev1.Pod, line string) error {
+	out, err := q.sh(ctx, pod, line)
+	if err != nil {
+		return fmt.Errorf("exec: %w (%s)", err, out)
+	}
+	if !strings.Contains(out, "rc=0") {
+		return fmt.Errorf("want status 0, got %q", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+type qualCorrelator map[string]uuid.UUID
+
+func (c qualCorrelator) RunForContainer(string) (uuid.UUID, bool) { return uuid.Nil, false }
+func (c qualCorrelator) RunForPod(ns, name, _ string) (uuid.UUID, bool) {
+	id, ok := c[ns+"/"+name]
+	return id, ok
+}
+
+// recorded reads Tetragon's export on the pod's node and maps it with the ingest's own mapper: the loader denial is
+// a kernel.enforce.blocked on the run, and no event of the policy names the sentinel (its denial posts nothing).
+func (q *qualRig) recorded(ctx context.Context, pod *corev1.Pod) error {
+	runID := uuid.MustParse(pod.Labels[labelRun])
+	mapper := groundtruth.NewMapper(qualCorrelator{qualNS + "/" + pod.Name: runID})
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		lines, err := q.exportLines(ctx, pod.Spec.NodeName)
+		if err != nil {
+			return err
+		}
+		blocked := false
+		for _, l := range lines {
+			if strings.Contains(l, groundtruth.EnforceSentinelName) {
+				return fmt.Errorf("the export carries an enforcement event for the sentinel: %s", l)
+			}
+			if e, ok := mapper.MapLine([]byte(l)); ok && e.Action == groundtruth.ActionEnforceBlocked && e.RunID != nil && *e.RunID == runID &&
+				strings.HasSuffix(e.Target, "/ld-linux-x86-64.so.2") {
+				blocked = true
+			}
+		}
+		if blocked {
+			fmt.Fprintf(q.evidence, "export lines read: %d\n", len(lines))
+			return nil
+		}
+		time.Sleep(5 * time.Second)
+	}
+	return fmt.Errorf("no kernel.enforce.blocked for run %s in the export within 90s", runID)
+}
+
+func (q *qualRig) tetragonPod(ctx context.Context, node string) (*corev1.Pod, error) {
+	pods, err := q.cs.CoreV1().Pods(os.Getenv("QUAL_TETRAGON_NAMESPACE")).List(ctx, metav1.ListOptions{
+		LabelSelector: "app.kubernetes.io/name=tetragon", FieldSelector: "spec.nodeName=" + node,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(pods.Items) != 1 {
+		return nil, fmt.Errorf("%d Tetragon pods on node %s, want 1", len(pods.Items), node)
+	}
+	return &pods.Items[0], nil
+}
+
+func (q *qualRig) exportLines(ctx context.Context, node string) ([]string, error) {
+	tp, err := q.tetragonPod(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := q.cs.CoreV1().Pods(tp.Namespace).GetLogs(tp.Name, &corev1.PodLogOptions{Container: "export-stdout"}).DoRaw(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the export: %w", err)
+	}
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc.Buffer(make([]byte, 0, 1<<20), 1<<24)
+	for sc.Scan() {
+		// Only the policy's own events: the sentinel's exec, run unenforced in the neighbour and before the attach,
+		// rightly appears as a process_exec.
+		if l := sc.Text(); strings.Contains(l, groundtruth.EnforcePolicyPrefix) {
+			out = append(out, l)
+		}
+	}
+	return out, sc.Err()
+}
+
+func (q *qualRig) restartTetragon(ctx context.Context, node string) error {
+	tp, err := q.tetragonPod(ctx, node)
+	if err != nil {
+		return err
+	}
+	return q.cs.CoreV1().Pods(tp.Namespace).Delete(ctx, tp.Name, metav1.DeleteOptions{})
+}
+
+// lossStopsAgent starts a wrapped agent (the driver's enforceCmd) in an ephemeral container, as Exec does, waits for
+// it to run, applies loss, and wants the container to exit 99 within 60s.
+func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name string, loss func() error) error {
+	live, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	live.Spec.EphemeralContainers = append(live.Spec.EphemeralContainers, corev1.EphemeralContainer{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+		Name: name, Image: live.Spec.Containers[0].Image, ImagePullPolicy: corev1.PullNever,
+		Command:         enforceCmd([]string{"sh", "-c", "echo agent-started; sleep 600"}),
+		VolumeMounts:    live.Spec.Containers[0].VolumeMounts,
+		SecurityContext: agentSecurityContext(),
+	}})
+	if _, err := q.cs.CoreV1().Pods(qualNS).UpdateEphemeralContainers(ctx, pod.Name, live, metav1.UpdateOptions{}); err != nil {
+		return err
+	}
+	state := func() (*corev1.ContainerState, error) {
+		p, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range p.Status.EphemeralContainerStatuses {
+			if s.Name == name {
+				return &s.State, nil
+			}
+		}
+		return &corev1.ContainerState{}, nil
+	}
+	running := false
+	for i := 0; i < 60 && !running; i++ {
+		s, err := state()
+		if err != nil {
+			return err
+		}
+		if s.Terminated != nil {
+			return fmt.Errorf("the wrapped agent ended before the loss: exit %d %s", s.Terminated.ExitCode, s.Terminated.Message)
+		}
+		if s.Running != nil {
+			logs, _ := q.cs.CoreV1().Pods(qualNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: name}).DoRaw(ctx)
+			running = strings.Contains(string(logs), "agent-started")
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if !running {
+		return fmt.Errorf("the wrapped agent never started (its attach check did not pass)")
+	}
+	if err := loss(); err != nil {
+		return fmt.Errorf("apply the loss: %w", err)
+	}
+	for i := 0; i < 30; i++ {
+		s, err := state()
+		if err != nil {
+			return err
+		}
+		if t := s.Terminated; t != nil {
+			if t.ExitCode != 99 {
+				return fmt.Errorf("the wrapped agent exited %d, want 99", t.ExitCode)
+			}
+			return nil
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return fmt.Errorf("the wrapped agent still runs 60s after the loss")
+}

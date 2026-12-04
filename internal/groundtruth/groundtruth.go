@@ -112,6 +112,9 @@ type EventData struct {
 	ParentExecID string      `json:"parent_exec_id,omitempty"`
 	Correlation  Correlation `json:"correlation"`      // "mapped" or "unmapped"
 	Reason       string      `json:"reason,omitempty"` // free-form explanation for sensor.blind / failure cases
+	// Policy and Message are an enforcement row's TracingPolicy name and the action's message (kernel.enforce.*).
+	Policy  string `json:"policy,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // MarshalData serialises d for an AuditEvent.Data field, folding in the error

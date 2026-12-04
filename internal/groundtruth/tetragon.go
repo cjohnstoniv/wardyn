@@ -57,6 +57,11 @@ type TetragonProcessKprobe struct {
 	// asks for it (return: true).
 	Return *TetragonArg     `json:"return,omitempty"`
 	Parent *TetragonProcess `json:"parent,omitempty"`
+	// PolicyName, Action and Message identify an enforcement: the TracingPolicy that matched, the action it took
+	// (KPROBE_ACTION_OVERRIDE, KPROBE_ACTION_SIGKILL, ...) and the policy's message.
+	PolicyName string `json:"policy_name,omitempty"`
+	Action     string `json:"action,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 // TetragonArg is one kprobe argument: path-bearing shapes (file_arg.path,
@@ -68,7 +73,9 @@ type TetragonArg struct {
 	PathArg   *TetragonFileArg `json:"path_arg,omitempty"`
 	StringArg string           `json:"string_arg,omitempty"`
 	SockArg   *TetragonSockArg `json:"sock_arg,omitempty"`
-	IntArg    *int32           `json:"int_arg,omitempty"`
+	// LinuxBinprmArg is an exec check's file (linux_binprm_arg.path).
+	LinuxBinprmArg *TetragonFileArg `json:"linux_binprm_arg,omitempty"`
+	IntArg         *int32           `json:"int_arg,omitempty"`
 }
 
 // TetragonFileArg carries a path-bearing argument.
@@ -233,6 +240,8 @@ func (m *Mapper) mapKprobe(e *TetragonProcessKprobe, node string) (types.AuditEv
 		return types.AuditEvent{}, false
 	}
 	switch {
+	case IsEnforcePolicy(e.PolicyName):
+		return m.mapEnforce(p, e, node)
 	case isConnectKprobe(e.FunctionName):
 		return m.mapConnect(p, e.Parent, kprobeSock(e), node)
 	case strings.TrimSpace(e.FunctionName) == filePermissionKprobe:
@@ -421,6 +430,8 @@ func kprobePath(e *TetragonProcessKprobe) string {
 			return a.FileArg.Path
 		case a.PathArg != nil && a.PathArg.Path != "":
 			return a.PathArg.Path
+		case a.LinuxBinprmArg != nil && a.LinuxBinprmArg.Path != "":
+			return a.LinuxBinprmArg.Path
 		case a.StringArg != "":
 			return a.StringArg
 		}

@@ -1185,6 +1185,11 @@ $ is the root here too.
             - name: WARDYN_K8S_READ_NODES
               value: "true"
             {{- end }}
+            {{- if (.Values.k8s.kernelEnforce | default dict).enabled }}
+            # kernel.enforce: on (internal/runner/k8s/kernel_enforce.go); rbac.yaml grants the policy create.
+            - name: WARDYN_K8S_KERNEL_ENFORCE
+              value: "true"
+            {{- end }}
             {{- if (.Values.k8s.agentSandbox | default dict).enabled }}
             # The agent-sandbox backend (#3863): internal/runner/k8s creates the agent pod through a Sandbox object.
             - name: WARDYN_K8S_AGENT_SANDBOX

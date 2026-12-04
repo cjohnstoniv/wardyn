@@ -446,6 +446,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		ManagedFiles: slices.Concat(agentPolicy.files, codexFiles, credFiles, mcp.files, browserFiles),
 		Containers:   extras,
 		GateAgent:    s.holdsExtras(extras),
+		// kernel.enforce: on, which kernelEnforceRefused let through only toward the server's own Kubernetes executor.
+		KernelEnforce: policy.Kernel.EnforceOn(),
 		// nil for an operator run (the driver then behaves exactly as it does
 		// today); non-nil marks a member-owned-workspace run whose MEMBER-AUTHORED
 		// binds (stamped above by buildRunMounts) the driver re-checks against
