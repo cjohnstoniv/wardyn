@@ -42,9 +42,27 @@ type macOSVMBases struct {
 	// logOff is the size of deriveBaseLog when the derivation last started: what the helper wrote after it is
 	// that derivation's.
 	logOff int64
+	// backoff is, per base, when a derivation that ended in a failure no retry cannot change may be started again;
+	// now is the clock it reads (tests replace it).
+	backoff map[string]derivedBackoff
+	now     func() time.Time
 	// start starts a derivation (tests replace it); nil is startDerive under the serve's ctx.
 	start func(v macvm.BaseVariant, man macvm.Manifest) error
 }
+
+// derivedBackoff is a base's retry state after a transient failure: Key is the derivation that failed, Fails how
+// many times in a row it has, and Due when the next attempt may start.
+type derivedBackoff struct {
+	Key   string
+	Fails int
+	Due   time.Time
+}
+
+// The wait after a transient failure doubles from derivedRetryMin, up to derivedRetryMax, and never gives up.
+const (
+	derivedRetryMin = time.Minute
+	derivedRetryMax = 30 * time.Minute
+)
 
 // derivedBases is the caps' other bases, with Standard ready (man is its manifest), and the derivation
 // trigger: while no prepare, tools update, edit or derivation of this runner lives and a VM slot is free,
@@ -91,8 +109,12 @@ func (m *macOSVMs) offerBases(vs []macvm.BaseVariant, stamp string, man macvm.Ma
 		failed := b.failed[v.Name] == key
 		logOff := b.logOff
 		m.mu.Unlock()
-		refusal, refused := m.derivedFailureFor(v.Name, key)
+		rkey := refusalKey(v.Name, digest, man.AgentVersion)
+		refusal, refused := m.derivedFailureFor(v.Name, rkey)
 		failed = failed || refused
+		if failed && !refused && !busy && !starting && m.retryDue(v.Name, key) {
+			failed, asked = false, ""
+		}
 		switch {
 		case macvm.VariantCurrent(dir, stamp, digest):
 			vm, _ := macvm.ReadManifest(dir)
@@ -108,10 +130,10 @@ func (m *macOSVMs) offerBases(vs []macvm.BaseVariant, stamp string, man macvm.Ma
 			// Its derivation from this Standard ended, and the base is still not current.
 			d.State = runnerwire.MacVMDerivedFailed
 			if !failed {
-				refusal, refused = m.derivationEnded(v.Name, key, logOff)
+				refusal, refused = m.derivationEnded(v.Name, key, rkey, logOff)
 			}
 			if refused {
-				d.Reason = refusal.text()
+				d.Reason = m.scrubError(refusal.text())
 			}
 		case next < 0 && !m.runsOn(dir):
 			next = i
@@ -129,8 +151,8 @@ func (m *macOSVMs) offerBases(vs []macvm.BaseVariant, stamp string, man macvm.Ma
 
 // derivationEnded records that the derivation of the base named name, started at key, ended with the base still
 // not current: not derived again from this Standard, and when the guest refused an item for good, that refusal
-// is kept on disk (logOff is the derivation log's size when it started).
-func (m *macOSVMs) derivationEnded(name, key string, logOff int64) (derivedFailure, bool) {
+// is kept on disk under rkey (logOff is the derivation log's size when it started).
+func (m *macOSVMs) derivationEnded(name, key, rkey string, logOff int64) (derivedFailure, bool) {
 	b := &m.bases
 	slog.Warn("macOS VM bases: a derivation from Standard failed; see "+deriveBaseLog, "base", name)
 	m.mu.Lock()
@@ -141,13 +163,58 @@ func (m *macOSVMs) derivationEnded(name, key string, logOff int64) (derivedFailu
 	m.mu.Unlock()
 	item, why, ok := terminalFailure(failureSince(filepath.Join(m.layout.Root, deriveBaseLog), logOff))
 	if !ok {
+		m.backOff(name, key)
 		return derivedFailure{}, false
 	}
-	f := derivedFailure{Key: key, Item: m.scrubError(item), Reason: m.scrubError(why)}
+	f := derivedFailure{Key: rkey, Item: m.scrubError(item), Reason: m.scrubError(why)}
 	if err := m.keepDerivedFailure(name, f); err != nil {
 		slog.Warn("macOS VM bases: the refusal could not be kept; it is tried again after a restart", "base", name, "error", err.Error())
 	}
 	return f, true
+}
+
+// backOff schedules the retry of a derivation of the base named name that failed in a way a retry may change.
+func (m *macOSVMs) backOff(name, key string) {
+	b := &m.bases
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if b.backoff == nil {
+		b.backoff = map[string]derivedBackoff{}
+	}
+	fails := 1
+	if prev := b.backoff[name]; prev.Key == key {
+		fails = prev.Fails + 1
+	}
+	wait := derivedRetryMax
+	if fails <= 6 {
+		wait = min(derivedRetryMin<<(fails-1), derivedRetryMax)
+	}
+	now := time.Now
+	if b.now != nil {
+		now = b.now
+	}
+	b.backoff[name] = derivedBackoff{Key: key, Fails: fails, Due: now().Add(wait)}
+}
+
+// retryDue says the failed derivation of the base named name at key may be started again, and when it may,
+// forgets that it failed: the base reads rebuilding, and the trigger derives it when it can.
+func (m *macOSVMs) retryDue(name, key string) bool {
+	b := &m.bases
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now
+	if b.now != nil {
+		now = b.now
+	}
+	bo, ok := b.backoff[name]
+	if !ok || bo.Key != key || now().Before(bo.Due) {
+		return false
+	}
+	delete(b.failed, name)
+	if b.asked == key {
+		b.asked = ""
+	}
+	return true
 }
 
 // deriveNext starts v's derivation in the background (startJob waits for the helper's claim), marking it

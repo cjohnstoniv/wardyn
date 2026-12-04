@@ -407,7 +407,7 @@ func (st macOSVMStatus) writeText(out io.Writer) {
 }
 
 // failedBaseHint follows a failed other base's reason in status: what to change, and what happens then.
-const failedBaseHint = "Fix that in the base's install list (macos_vm_bases_dir); runnerd tries the base again, once, when its list or Standard changes."
+const failedBaseHint = "Fix that in the base's install list (macos_vm_bases_dir); runnerd tries the base again, once, when its list or the guest agent changes."
 
 // macOSVMSetupWindow is the short name of the setup-by-hand window the helper opens (internal/macvm wardynScreenShow):
 // the window's title is it.
