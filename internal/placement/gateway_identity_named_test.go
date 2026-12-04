@@ -41,3 +41,33 @@ func TestLocalEligibility_GatewayIdentityNamedOverEarlierGates(t *testing.T) {
 		})
 	}
 }
+
+// A gateway that sends no identity (a key or custom-endpoint provider with a base URL) is refused on the
+// same reason with a sentence that names the vendor host and where the run can go, and never the gateway's
+// address or the internal rule text.
+func TestLocalEligibility_GatewayRefusalIsPlain(t *testing.T) {
+	cfg := runner.ProxyConfig{
+		LLMUpstreams: map[string]string{"api.anthropic.com": "https://gw.corp.example/v1", "api.openai.com": "https://gw.corp.example/v1"},
+		LLMHeaders:   map[string]map[string]string{"gw.corp.example": {"X-Team": "platform"}},
+	}
+	_, r := LocalEligibility(LocalPlan{Spec: runner.SandboxSpec{ProxyConfig: cfg}})
+	if r == nil || r.Reason != ReasonPlacementCredential || r.Field != "ProxyConfig.LLMUpstreams" {
+		t.Fatalf("refusal %v, want placement_credential on ProxyConfig.LLMUpstreams", r)
+	}
+	for _, want := range []string{"api.anthropic.com, api.openai.com", "own gateway", "remote-hosted runner", "ask an administrator"} {
+		if !strings.Contains(r.Sentence(), want) {
+			t.Errorf("sentence %q lacks %q", r.Sentence(), want)
+		}
+	}
+	for _, bad := range []string{"gw.corp.example", "credential variant", "ProxyConfig"} {
+		if strings.Contains(r.Sentence(), bad) {
+			t.Errorf("sentence %q carries %q", r.Sentence(), bad)
+		}
+	}
+	// Headers alone take the same sentence without naming a host.
+	cfg.LLMUpstreams = nil
+	_, r = LocalEligibility(LocalPlan{Spec: runner.SandboxSpec{ProxyConfig: cfg}})
+	if r == nil || r.Field != "ProxyConfig.LLMHeaders" || !strings.Contains(r.Sentence(), "remote-hosted runner") || strings.Contains(r.Sentence(), "gw.corp.example") {
+		t.Fatalf("headers refusal %v", r)
+	}
+}

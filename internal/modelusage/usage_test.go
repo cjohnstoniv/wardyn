@@ -71,6 +71,34 @@ func TestAnthropicStreamCacheFields(t *testing.T) {
 	expect(t, got, Usage{Model: "m", Input: 5, Output: 9, CacheRead: 200, CacheWrite: 100, State: StateCounted})
 }
 
+// A gateway that frames every stream as a chat stream ends an Anthropic stream with data: [DONE] after
+// message_stop: the sentinel is the end of the stream, not a malformed event, and the call stays counted.
+func TestAnthropicStreamDoneSentinel(t *testing.T) {
+	plain := fixture(t, "anthropic_stream.sse")
+	want := Usage{Model: "claude-opus-5-5", Input: 25, Output: 15, State: StateCounted}
+	withDone := append(append([]byte{}, plain...), []byte("data: [DONE]\n\n")...)
+	expect(t, runAllChunks(t, ShapeAnthropicMessages, Options{Stream: true}, withDone), want)
+	// No trailing newline after the sentinel.
+	noNL := append(append([]byte{}, plain...), []byte("data: [DONE]")...)
+	expect(t, run(ShapeAnthropicMessages, Options{Stream: true}, noNL, 0), want)
+	// The same stream without the sentinel is unchanged.
+	expect(t, runAllChunks(t, ShapeAnthropicMessages, Options{Stream: true}, plain), want)
+}
+
+// A stream relayed through a gateway: event-less data lines, message_delta with the cumulative usage, [DONE].
+func TestAnthropicStreamGatewayRelayWithDone(t *testing.T) {
+	s := `data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":7,"output_tokens":1}}}` + "\n\n" +
+		`data: {"type":"message_delta","delta":{},"usage":{"output_tokens":4}}` + "\n\n" +
+		`data: {"type":"message_stop"}` + "\n\n" + "data: [DONE]\n\n"
+	expect(t, runAllChunks(t, ShapeAnthropicMessages, Options{Stream: true}, []byte(s)), Usage{Model: "m", Input: 7, Output: 4, State: StateCounted})
+}
+
+// [DONE] before the output figure arrived is not a parse error; it is a cut stream with what was read.
+func TestAnthropicDoneBeforeDeltaIsPartial(t *testing.T) {
+	s := `data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":7,"output_tokens":1}}}` + "\n\ndata: [DONE]\n\n"
+	expect(t, run(ShapeAnthropicMessages, Options{Stream: true}, []byte(s), 0), Usage{Model: "m", Input: 7, Output: 1, State: StatePartial, Reason: ReasonStreamCut})
+}
+
 func TestAnthropicStreamCutIsPartial(t *testing.T) {
 	full := fixture(t, "anthropic_stream.sse")
 	cut := full[:bytes.Index(full, []byte("event: message_delta"))]
