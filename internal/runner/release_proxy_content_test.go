@@ -1,0 +1,326 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package runner
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// The tests here do not run in parallel: they set releaseProxyDigests, releaseProxyConfigDigests and the kept proofs.
+
+const proofVersion = "0.11.0-rc.13"
+
+func dg(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+
+var (
+	cfgAmd, cfgArm, cfgOther = dg("a"), dg("b"), dg("c")
+	repushAmd, repushIdx     = dg("5"), dg("6")
+)
+
+// fakeRegistry is a registry that holds manifests by digest and counts the reads made of it.
+type fakeRegistry struct {
+	manifests map[string]ProxyManifest
+	lie       map[string]string // digest asked for -> digest the registry claims
+	err       error
+	reads     atomic.Int32
+}
+
+func (f *fakeRegistry) fetch(_ context.Context, repo, digest string) (ProxyManifest, error) {
+	f.reads.Add(1)
+	if f.err != nil {
+		return ProxyManifest{}, f.err
+	}
+	if repo != "mirror.example/team/wardyn-proxy" {
+		return ProxyManifest{}, errors.New("no such repository " + repo)
+	}
+	m, ok := f.manifests[digest]
+	if !ok {
+		return ProxyManifest{}, errors.New("manifest unknown")
+	}
+	m.Digest = digest
+	if l, ok := f.lie[digest]; ok {
+		m.Digest = l
+	}
+	return m, nil
+}
+
+// stampedProof stamps the release's digests (index, amd64, arm64 manifests; amd64 and arm64 configs) for one test.
+func stampedProof(t *testing.T) {
+	t.Helper()
+	oldD, oldC := releaseProxyDigests, releaseProxyConfigDigests
+	t.Cleanup(func() { releaseProxyDigests, releaseProxyConfigDigests = oldD, oldC; ClearProxyProofs() })
+	releaseProxyDigests = testIdx + "," + testAmd + "," + testArm
+	releaseProxyConfigDigests = cfgAmd + "," + cfgArm
+	ClearProxyProofs()
+}
+
+func proofCause(t *testing.T, err error) string {
+	t.Helper()
+	var pe *ProxyProofError
+	if !errors.As(err, &pe) {
+		t.Fatalf("error %v is not a *ProxyProofError", err)
+	}
+	return pe.Cause
+}
+
+const mirrorRepo = "mirror.example/team/wardyn-proxy"
+
+// kids lists index entries as "os/arch=digest".
+func kids(entries ...string) []ProxyChild {
+	var out []ProxyChild
+	for _, e := range entries {
+		plat, d, _ := strings.Cut(e, "=")
+		os, arch, _ := strings.Cut(plat, "/")
+		out = append(out, ProxyChild{Digest: d, OS: os, Arch: arch})
+	}
+	return out
+}
+
+// TestProveProxyImage_ReleaseDigest: the release's own manifest digest is proven by the stamp, without a read.
+func TestProveProxyImage_ReleaseDigest(t *testing.T) {
+	stampedProof(t)
+	reg := &fakeRegistry{}
+	p, err := ProveProxyImage(context.Background(), proofVersion, mirrorRepo+"@"+testArm, "linux/arm64", reg.fetch)
+	if err != nil || p.Rule != ProofRuleManifestDigest || p.Release != proofVersion || p.ManifestDigest != testArm {
+		t.Fatalf("proof %+v, err %v; want the stamped manifest digest rule", p, err)
+	}
+	if reg.reads.Load() != 0 {
+		t.Errorf("a stamped digest read the registry %d times", reg.reads.Load())
+	}
+	if p, err := ProveProxyImage(context.Background(), proofVersion, ReleaseProxyRepo+":"+proofVersion, "", nil); err != nil || p.Rule != ProofRuleTag || p.Tag != proofVersion {
+		t.Errorf("release repository tag: proof %+v, err %v", p, err)
+	}
+}
+
+// TestProveProxyImage_RepushedCopy: a mirror that pulled one platform and pushed it again has another manifest digest
+// and the release's config, and is proven by it, in the gates too. A copy pushed as an index of that one image is too.
+func TestProveProxyImage_RepushedCopy(t *testing.T) {
+	stampedProof(t)
+	reg := &fakeRegistry{manifests: map[string]ProxyManifest{
+		repushAmd: {Config: cfgAmd},
+		repushIdx: {Children: kids("linux/amd64=" + repushAmd)},
+	}}
+	for _, c := range []struct{ name, digest, config string }{
+		{"single image manifest", repushAmd, cfgAmd},
+		{"index of one image", repushIdx, cfgAmd},
+	} {
+		ClearProxyProofs()
+		image := mirrorRepo + ":0.11.0-rc.13@" + c.digest
+		if ProxyImageLoads(proofVersion, image, proofVersion) || RunInputsProxyImage(proofVersion, image) {
+			t.Fatalf("%s: proven before any read", c.name)
+		}
+		p, err := ProveProxyImage(context.Background(), proofVersion, image, "linux/amd64", reg.fetch)
+		if err != nil || p.Rule != ProofRuleConfigDigest || p.ManifestDigest != c.digest || p.ConfigDigest != c.config || p.Release != proofVersion {
+			t.Fatalf("%s: proof %+v, err %v", c.name, p, err)
+		}
+		if !ProxyImageLoads(proofVersion, image, proofVersion) || !RunInputsProxyImage(proofVersion, image) {
+			t.Errorf("%s: proven by content but a gate still refuses it", c.name)
+		}
+		if ProxyImageLoads(proofVersion, image, "0.12.0") || RunInputsProxyImage("0.11.1", image) {
+			t.Errorf("%s: a proof for %s counted for another release", c.name, proofVersion)
+		}
+		if ProxyImageLoads(proofVersion, mirrorRepo+"@"+repushIdx+"x", proofVersion) || ProxyImageLoads(proofVersion, mirrorRepo+":0.11.0-rc.13", proofVersion) {
+			t.Errorf("%s: the proof reached another image", c.name)
+		}
+	}
+}
+
+// TestProveProxyImage_Refused: content that is not the release's, a tag, an unreachable registry and an unusable
+// index are refused with a named cause, keep no proof and leave the gates refusing.
+func TestProveProxyImage_Refused(t *testing.T) {
+	other := dg("7")
+	many := make([]ProxyChild, maxProxyIndexEntries+1)
+	for i := range many {
+		many[i] = ProxyChild{Digest: repushAmd, OS: "linux", Arch: "amd64"}
+	}
+	cases := []struct {
+		name, image, cause string
+		reg                *fakeRegistry
+		reads              int32
+	}{
+		{"different config", mirrorRepo + "@" + other, ProofCauseNotRelease,
+			&fakeRegistry{manifests: map[string]ProxyManifest{other: {Digest: other, Config: cfgOther}}}, 1},
+		{"index with one release image and one other", mirrorRepo + "@" + repushIdx, ProofCauseNotRelease,
+			&fakeRegistry{manifests: map[string]ProxyManifest{repushIdx: {Children: kids("linux/amd64="+repushAmd, "linux/arm64="+other)},
+				repushAmd: {Config: cfgAmd}, other: {Config: cfgOther}}}, 3},
+		{"tag only", mirrorRepo + ":0.11.0-rc.13", ProofCauseTagOnly, &fakeRegistry{}, 0},
+		{"registry unreachable", mirrorRepo + "@" + other, ProofCauseUnreachable, &fakeRegistry{err: errors.New("dial tcp: i/o timeout")}, 1},
+		{"index entry unreachable", mirrorRepo + "@" + repushIdx, ProofCauseUnreachable,
+			&fakeRegistry{manifests: map[string]ProxyManifest{repushIdx: {Children: kids("linux/amd64=" + other)}}}, 2},
+		{"empty index", mirrorRepo + "@" + repushIdx, ProofCauseUnreadable,
+			&fakeRegistry{manifests: map[string]ProxyManifest{repushIdx: {}}}, 1},
+		{"index too long", mirrorRepo + "@" + repushIdx, ProofCauseUnreadable,
+			&fakeRegistry{manifests: map[string]ProxyManifest{repushIdx: {Children: many}}}, 1},
+		{"index inside an index", mirrorRepo + "@" + repushIdx, ProofCauseUnreadable,
+			&fakeRegistry{manifests: map[string]ProxyManifest{repushIdx: {Children: kids("linux/amd64=" + other)}, other: {Children: kids("linux/amd64=" + repushAmd)}}}, 2},
+		{"a config digest is not a manifest digest", mirrorRepo + "@" + cfgAmd, ProofCauseUnreachable, &fakeRegistry{}, 1},
+	}
+	for _, c := range cases {
+		stampedProof(t)
+		_, err := ProveProxyImage(context.Background(), proofVersion, c.image, "", c.reg.fetch)
+		if err == nil || proofCause(t, err) != c.cause {
+			t.Errorf("%s: err = %v, want cause %s", c.name, err, c.cause)
+		}
+		if n := c.reg.reads.Load(); n != c.reads {
+			t.Errorf("%s: %d registry reads, want %d", c.name, n, c.reads)
+		}
+		if ProxyImageLoads(proofVersion, c.image, proofVersion) || RunInputsProxyImage(proofVersion, c.image) {
+			t.Errorf("%s: a refused image passes a gate", c.name)
+		}
+	}
+}
+
+// TestProveProxyImage_DevelopmentBuild: a build nothing was stamped into, or a development version, proves nothing by
+// content and reads nothing.
+func TestProveProxyImage_DevelopmentBuild(t *testing.T) {
+	reg := &fakeRegistry{manifests: map[string]ProxyManifest{repushAmd: {Config: cfgAmd}}}
+	image := mirrorRepo + "@" + repushAmd
+	for name, v := range map[string]string{"unstamped": proofVersion, "development version": "0.11.0-rc.13+abc123"} {
+		t.Run(name, func(t *testing.T) {
+			stampedProof(t)
+			if name == "unstamped" {
+				releaseProxyDigests, releaseProxyConfigDigests = "", ""
+			}
+			_, err := ProveProxyImage(context.Background(), v, image, "linux/amd64", reg.fetch)
+			if err == nil || proofCause(t, err) != ProofCauseNotStamped {
+				t.Errorf("err = %v, want cause %s", err, ProofCauseNotStamped)
+			}
+			if ProxyImageLoads(v, image, v) || RunInputsProxyImage(v, image) || ProxyImageNeedsContentProof(v, image) && name == "unstamped" {
+				t.Error("a build that proves nothing passed a gate or asked for a proof")
+			}
+			StartProxyProof(context.Background(), ProxyProofWatch{Version: v, Image: image, Fetch: reg.fetch})
+		})
+	}
+	if reg.reads.Load() != 0 {
+		t.Errorf("%d registry reads by a build that proves nothing", reg.reads.Load())
+	}
+}
+
+// TestStartProxyProof_RetriesAnUnreachableRegistry: the first read fails, the registry then answers, and the proof is
+// kept and announced once; a refusal that reading again cannot change is not read again.
+func TestStartProxyProof_RetriesAnUnreachableRegistry(t *testing.T) {
+	stampedProof(t)
+	reg := &fakeRegistry{err: errors.New("connection refused"), manifests: map[string]ProxyManifest{repushAmd: {Config: cfgAmd}}}
+	image := mirrorRepo + "@" + repushAmd
+	proven := make(chan struct{}, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartProxyProof(ctx, ProxyProofWatch{Version: proofVersion, Image: image, Fetch: reg.fetch, Retry: time.Millisecond, OnProven: func() { proven <- struct{}{} }})
+	if ProxyImageLoads(proofVersion, image, proofVersion) {
+		t.Fatal("proven while the registry was unreachable")
+	}
+	reg.err = nil
+	select {
+	case <-proven:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the registry answered and the image stayed unproven")
+	}
+	if !ProxyImageLoads(proofVersion, image, proofVersion) {
+		t.Error("proof announced but not kept")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if len(proven) != 0 {
+		t.Error("the proof was announced twice")
+	}
+
+	refused := &fakeRegistry{manifests: map[string]ProxyManifest{repushIdx: {Config: cfgOther}}}
+	StartProxyProof(ctx, ProxyProofWatch{Version: proofVersion, Image: mirrorRepo + "@" + repushIdx, Fetch: refused.fetch, Retry: time.Millisecond})
+	time.Sleep(20 * time.Millisecond)
+	if n := refused.reads.Load(); n != 1 {
+		t.Errorf("a refusal reading again cannot change was read %d times", n)
+	}
+}
+
+// TestProxyImageNeedsContentProof pins when a registry read could still prove an image.
+func TestProxyImageNeedsContentProof(t *testing.T) {
+	stampedProof(t)
+	cases := []struct {
+		image string
+		want  bool
+	}{
+		{mirrorRepo + "@" + repushAmd, true},
+		{mirrorRepo + ":1@" + repushAmd, true},
+		{mirrorRepo + "@" + testArm, false}, // the stamp already proves it
+		{mirrorRepo + ":0.11.0-rc.13", false},
+		{mirrorRepo + "@sha256:abc", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := ProxyImageNeedsContentProof(proofVersion, c.image); got != c.want {
+			t.Errorf("ProxyImageNeedsContentProof(%q) = %v, want %v", c.image, got, c.want)
+		}
+	}
+}
+
+// TestProveProxyImage_Platform: an index is proven for the platform that pulls it, not for the others it lists and
+// not for the computer running this binary; with the platform unknown every entry must be the release's.
+func TestProveProxyImage_Platform(t *testing.T) {
+	other := dg("7")
+	idx := func(entries ...string) *fakeRegistry {
+		return &fakeRegistry{manifests: map[string]ProxyManifest{
+			repushIdx: {Children: kids(entries...)},
+			repushAmd: {Config: cfgAmd}, repushArm(): {Config: cfgArm}, other: {Config: cfgOther},
+		}}
+	}
+	mixed := idx("linux/amd64="+repushAmd, "linux/arm64="+other)     // amd64 is the release's, arm64 is not
+	flipped := idx("linux/amd64="+other, "linux/arm64="+repushArm()) // the reverse
+	cases := []struct {
+		name, platform, cause string
+		reg                   *fakeRegistry
+	}{
+		{"the node's platform is the release's", "linux/amd64", "", mixed},
+		{"the node's platform is not, though the other entry is", "linux/arm64", ProofCauseNotRelease, mixed},
+		{"the other node is the release's", "linux/arm64", "", flipped},
+		{"platform unknown, one entry is not", "", ProofCauseNotRelease, mixed},
+		{"platform unknown, every entry is", "", "", idx("linux/amd64="+repushAmd, "linux/arm64="+repushArm())},
+		{"no entry for the node's platform", "linux/s390x", ProofCausePlatform, mixed},
+		{"two entries for the node's platform", "linux/amd64", ProofCauseAmbiguous, idx("linux/amd64="+repushAmd, "linux/amd64="+other)},
+		{"an entry with no platform, platform unknown", "", ProofCauseUnreadable, idx("=" + repushAmd)},
+		{"an entry for another os", "linux/amd64", ProofCausePlatform, idx("windows/amd64=" + repushAmd)},
+	}
+	for _, c := range cases {
+		stampedProof(t)
+		p, err := ProveProxyImage(context.Background(), proofVersion, mirrorRepo+"@"+repushIdx, c.platform, c.reg.fetch)
+		if c.cause == "" {
+			if err != nil || p.Platform != c.platform || p.Rule != ProofRuleConfigDigest {
+				t.Errorf("%s: proof %+v, err %v", c.name, p, err)
+			}
+			continue
+		}
+		if err == nil || proofCause(t, err) != c.cause {
+			t.Errorf("%s: err = %v, want cause %s", c.name, err, c.cause)
+		}
+		if ProxyImageLoads(proofVersion, mirrorRepo+"@"+repushIdx, proofVersion) {
+			t.Errorf("%s: refused, yet a gate passes it", c.name)
+		}
+	}
+}
+
+func repushArm() string { return dg("8") }
+
+// TestProveProxyImage_RegistryAnswerIsChecked: a registry that answers with a manifest of another digest than the one
+// asked for, for the image or for an index entry, proves nothing.
+func TestProveProxyImage_RegistryAnswerIsChecked(t *testing.T) {
+	for name, lie := range map[string]map[string]string{
+		"the image": {repushIdx: repushAmd},
+		"an entry":  {repushAmd: dg("9")},
+	} {
+		stampedProof(t)
+		reg := &fakeRegistry{lie: lie, manifests: map[string]ProxyManifest{
+			repushIdx: {Children: kids("linux/amd64=" + repushAmd)}, repushAmd: {Config: cfgAmd},
+		}}
+		_, err := ProveProxyImage(context.Background(), proofVersion, mirrorRepo+"@"+repushIdx, "linux/amd64", reg.fetch)
+		if err == nil || proofCause(t, err) != ProofCauseUnreadable {
+			t.Errorf("a registry that lied about %s: err = %v, want cause %s", name, err, ProofCauseUnreadable)
+		}
+		if ProxyImageLoads(proofVersion, mirrorRepo+"@"+repushIdx, proofVersion) {
+			t.Errorf("a registry that lied about %s: a gate passes the image", name)
+		}
+	}
+}

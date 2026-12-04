@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -48,6 +49,11 @@ func proxyImageSetter(set func(string)) (watch func(func()), apply func(string))
 	var changed func()
 	return func(f func()) { changed = f }, func(image string) {
 		set(image)
+		proveProxyImage(context.Background(), image, "", func() {
+			if changed != nil {
+				changed()
+			}
+		})
 		if changed != nil {
 			changed()
 		}

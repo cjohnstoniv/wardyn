@@ -178,6 +178,15 @@ type Descriptor struct {
 	Size         int64             `json:"size"`
 	ArtifactType string            `json:"artifactType,omitempty"`
 	Annotations  map[string]string `json:"annotations,omitempty"`
+	// Platform is what an index says of an image it lists; nil for any other descriptor.
+	Platform *Platform `json:"platform,omitempty"`
+}
+
+// Platform is the operating system and architecture an index entry names.
+type Platform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant,omitempty"`
 }
 
 // Manifest is a parsed image manifest or index. Digest is computed from Raw, never taken from a header.

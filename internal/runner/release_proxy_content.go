@@ -1,0 +1,328 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package runner
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A mirror that pulls the release proxy image and pushes it again may write a new manifest: another digest for the
+// same layers and settings. The image config digest survives that, so a copy pinned by digest is the release's when
+// its config is one this build was stamped with (releaseProxyConfigDigests). The registry read that shows it is made
+// once (ProveProxyImage, StartProxyProof) and its result is kept (ProxyImageProven), so the predicates every gate
+// calls stay free of I/O.
+
+// Rules that prove a release proxy image, as ProxyProof.Rule names them.
+const (
+	ProofRuleTag            = "release_tag"
+	ProofRuleManifestDigest = "stamped_manifest_digest"
+	ProofRuleConfigDigest   = "stamped_config_digest"
+)
+
+// Causes of a proxy image that content did not prove, as ProxyProofError.Cause names them.
+const (
+	ProofCauseNotStamped  = "build_not_stamped"    // a development build, or one the release workflow did not stamp
+	ProofCauseTagOnly     = "tag_only"             // a tag is mutable: only a digest names content
+	ProofCauseUnreachable = "registry_unreachable" // the manifest could not be read; the image stays unproven
+	ProofCauseNotRelease  = "config_not_release"   // the image's config is not one the release's proxy image has
+	ProofCauseUnreadable  = "manifest_unusable"    // a manifest or index of a shape this check does not accept
+	ProofCausePlatform    = "platform_missing"     // the index has no image for the platform that pulls it
+	ProofCauseAmbiguous   = "platform_ambiguous"   // the index has several images for that platform
+	ProofCauseNoReader    = "no_registry_client"   // nothing to read the manifest with
+	maxProxyIndexEntries  = 8                      // images one index may list and still be checked
+	proofAttempt          = 30 * time.Second       // one registry read
+	proofRetryFirst       = time.Minute            // first wait before reading again after an unreachable registry
+	proofRetryMax         = 10 * time.Minute       // longest wait between reads
+)
+
+// ProxyProofError is why an image was not proven by content, with a stable Cause for logs and tests.
+type ProxyProofError struct{ Cause, Detail string }
+
+func (e *ProxyProofError) Error() string {
+	return "proxy image not proven (" + e.Cause + "): " + e.Detail
+}
+
+// ProxyManifest is what a proof reads of one manifest or index: an image manifest names its config digest; an index
+// lists the image manifests it holds (an attestation entry is left out), and names no config.
+type ProxyManifest struct {
+	Digest   string
+	Config   string
+	Children []ProxyChild
+}
+
+// ProxyChild is an image an index lists, with the platform the index says it is for ("" when it says none).
+type ProxyChild struct{ Digest, OS, Arch string }
+
+// ManifestFetch reads the manifest or index repo (a repository without tag or digest) holds at digest, never a layer.
+// The digest it returns is the one the bytes hash to.
+type ManifestFetch func(ctx context.Context, repo, digest string) (ProxyManifest, error)
+
+// ProxyProof says which rule proved a proxy image, and the digests it was shown by.
+type ProxyProof struct {
+	Release, Rule  string
+	Tag            string // ProofRuleTag
+	ManifestDigest string // the image's manifest or index digest, for the digest rules
+	ConfigDigest   string // ProofRuleConfigDigest: the release config digest(s) the image holds, comma separated
+	Platform       string // ProofRuleConfigDigest: the platform proven, "" for every platform the index lists
+}
+
+// Fields are the proof as log attributes.
+func (p ProxyProof) Fields() []any {
+	f := []any{"release", p.Release, "rule", p.Rule}
+	if p.Tag != "" {
+		f = append(f, "tag", p.Tag)
+	}
+	if p.ManifestDigest != "" {
+		f = append(f, "manifest_digest", p.ManifestDigest)
+	}
+	if p.ConfigDigest != "" {
+		f = append(f, "config_digest", p.ConfigDigest, "platform", cmp.Or(p.Platform, "all"))
+	}
+	return f
+}
+
+var proxyProofs = struct {
+	sync.Mutex
+	byImage map[string]ProxyProof
+}{byImage: map[string]ProxyProof{}}
+
+// ClearProxyProofs forgets every proof kept by content, for a test.
+func ClearProxyProofs() {
+	proxyProofs.Lock()
+	defer proxyProofs.Unlock()
+	clear(proxyProofs.byImage)
+}
+
+func recordProxyProof(image string, p ProxyProof) {
+	proxyProofs.Lock()
+	defer proxyProofs.Unlock()
+	proxyProofs.byImage[image] = p
+}
+
+func recordedProxyProof(image string) (ProxyProof, bool) {
+	proxyProofs.Lock()
+	defer proxyProofs.Unlock()
+	p, ok := proxyProofs.byImage[image]
+	return p, ok
+}
+
+// ProxyImageProven is the release whose published proxy image image provably is, or "" when nothing proves one: the
+// rules of ProxyImageRelease, or a content proof ProveProxyImage kept for this exact image string. The stamped config
+// digests belong to build v, so a kept proof is v's.
+func ProxyImageProven(v, image string) string {
+	if r := ProxyImageRelease(v, ReleaseProxyDigests(), image); r != "" {
+		return r
+	}
+	if p, ok := recordedProxyProof(image); ok && ReleaseVersion.MatchString(v) && p.Release == v {
+		return v
+	}
+	return ""
+}
+
+// ProxyImageNeedsContentProof is whether image can still be proven by a registry read: this build holds config
+// digests and image is pinned to a digest, and nothing else proves it.
+func ProxyImageNeedsContentProof(v, image string) bool {
+	_, digest, pinned := strings.Cut(image, "@")
+	return pinned && proxyDigestRE.MatchString(digest) && ReleaseVersion.MatchString(v) &&
+		len(ReleaseProxyConfigDigests()) > 0 && ProxyImageProven(v, image) == ""
+}
+
+// ProveProxyImage proves image is release v's proxy image, by the first rule that holds: the release repository's tag,
+// a stamped manifest or index digest, or a digest pinned image whose config digest, read through fetch, is one this
+// build was stamped with. platform is the one the image will be pulled on ("linux/arm64": the runner's engine or its
+// node, never the host this binary happens to run on). For an index, the one entry for that platform is read and must
+// hold a stamped config; an index with none or several for it is refused. With platform "" (the node is not known) every
+// entry of the index is read and each must hold one, so whichever platform pulls it gets the release's content. Every
+// manifest read must hash to the digest asked for. A content proof is kept for ProxyImageProven. A tag-only reference,
+// an unreachable registry, another config and a build with no stamp each return a *ProxyProofError and keep nothing:
+// unproven fails closed. The proof is in addition to the engine's own check of what it pulls, not instead of it.
+func ProveProxyImage(ctx context.Context, v, image, platform string, fetch ManifestFetch) (ProxyProof, error) {
+	if tag, ok := strings.CutPrefix(image, ReleaseProxyRepo+":"); ok && ReleaseVersion.MatchString(tag) {
+		return ProxyProof{Release: tag, Rule: ProofRuleTag, Tag: tag}, nil
+	}
+	if r := ProxyImageRelease(v, ReleaseProxyDigests(), image); r != "" {
+		_, digest, _ := strings.Cut(image, "@")
+		return ProxyProof{Release: r, Rule: ProofRuleManifestDigest, ManifestDigest: digest}, nil
+	}
+	configs := ReleaseProxyConfigDigests()
+	if !ReleaseVersion.MatchString(v) || len(configs) == 0 {
+		return ProxyProof{}, &ProxyProofError{ProofCauseNotStamped, "this build carries no release proxy image digests"}
+	}
+	repo, digest, pinned := strings.Cut(image, "@")
+	if !pinned {
+		return ProxyProof{}, &ProxyProofError{ProofCauseTagOnly, "the image is named by tag, which a registry can move: pin the mirror's copy by digest"}
+	}
+	if !proxyDigestRE.MatchString(digest) {
+		return ProxyProof{}, &ProxyProofError{ProofCauseUnreadable, "the image's digest is not a sha256 digest"}
+	}
+	if fetch == nil {
+		return ProxyProof{}, &ProxyProofError{ProofCauseNoReader, "no registry client is configured to read the image's manifest"}
+	}
+	repo = proxyImageRepo(repo)
+	read := func(d string) (ProxyManifest, error) {
+		m, err := fetch(ctx, repo, d)
+		if err != nil {
+			return m, &ProxyProofError{ProofCauseUnreachable, err.Error()}
+		}
+		if m.Digest != d {
+			return m, &ProxyProofError{ProofCauseUnreadable, fmt.Sprintf("the registry answered %q for %s", m.Digest, d)}
+		}
+		return m, nil
+	}
+	top, err := read(digest)
+	if err != nil {
+		return ProxyProof{}, err
+	}
+	held, err := proxyConfigsHeld(top, platform, configs, read)
+	if err != nil {
+		return ProxyProof{}, err
+	}
+	p := ProxyProof{Release: v, Rule: ProofRuleConfigDigest, ManifestDigest: digest, ConfigDigest: strings.Join(held, ","), Platform: platform}
+	recordProxyProof(image, p)
+	return p, nil
+}
+
+// proxyConfigsHeld returns the config digests the image top names, each of them in configs. An index must list 1 to
+// maxProxyIndexEntries images; for a platform, the one entry for it is read, else (platform "") every entry is.
+func proxyConfigsHeld(top ProxyManifest, platform string, configs []string, read func(string) (ProxyManifest, error)) ([]string, error) {
+	check := func(m ProxyManifest) (string, error) {
+		if !slices.Contains(configs, m.Config) {
+			return "", &ProxyProofError{ProofCauseNotRelease, fmt.Sprintf("the image's config %s is not one of this release's proxy images", m.Config)}
+		}
+		return m.Config, nil
+	}
+	if top.Config != "" {
+		c, err := check(top)
+		return []string{c}, err
+	}
+	if n := len(top.Children); n == 0 || n > maxProxyIndexEntries {
+		return nil, &ProxyProofError{ProofCauseUnreadable, fmt.Sprintf("the index lists %d images; a copy of the release image lists 1 to %d", n, maxProxyIndexEntries)}
+	}
+	chosen := top.Children
+	if platform != "" {
+		chosen = nil
+		for _, c := range top.Children {
+			if c.OS+"/"+c.Arch == platform {
+				chosen = append(chosen, c)
+			}
+		}
+		if len(chosen) != 1 {
+			cause := ProofCausePlatform
+			if len(chosen) > 1 {
+				cause = ProofCauseAmbiguous
+			}
+			return nil, &ProxyProofError{cause, fmt.Sprintf("the index has %d entries for %s", len(chosen), platform)}
+		}
+	}
+	var held []string
+	for _, child := range chosen {
+		if child.OS == "" || child.Arch == "" {
+			return nil, &ProxyProofError{ProofCauseUnreadable, "the index lists " + child.Digest + " with no platform"}
+		}
+		m, err := read(child.Digest)
+		if err != nil {
+			return nil, err
+		}
+		if m.Config == "" {
+			return nil, &ProxyProofError{ProofCauseUnreadable, "the index lists " + child.Digest + ", which is not an image manifest"}
+		}
+		c, err := check(m)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(held, c) {
+			held = append(held, c)
+		}
+	}
+	return held, nil
+}
+
+// proxyImageRepo is ref without its tag: the repository a digest is read from.
+func proxyImageRepo(ref string) string {
+	if i := strings.LastIndex(ref, ":"); i >= 0 && !strings.Contains(ref[i:], "/") {
+		return ref[:i]
+	}
+	return ref
+}
+
+// ProxyProofWatch is StartProxyProof's input.
+type ProxyProofWatch struct {
+	Version, Image string
+	// Platform is where the image will be pulled ("linux/arm64"), "" when not known (see ProveProxyImage).
+	Platform string
+	Fetch    ManifestFetch
+	// OnProven runs once when a registry read proved the image by its config; a runner sends its caps again.
+	OnProven func()
+	// Retry is the first wait between reads of an unreachable registry (default one minute); it doubles to ten.
+	Retry time.Duration
+}
+
+// StartProxyProof proves w.Image now and says so in the log: the rule that proved it, or the cause that did not. A
+// build with no stamp says nothing, and an image the stamp already proves reads nothing. A registry that cannot be reached is read
+// again in the background, every Retry doubling, until it answers or ctx ends; a refusal that reading again cannot
+// change (another config, a tag) is logged once. Only the first read blocks the caller, for at most 30 seconds.
+func StartProxyProof(ctx context.Context, w ProxyProofWatch) {
+	if w.Image == "" {
+		return
+	}
+	attempt := func() (retry bool) {
+		actx, cancel := context.WithTimeout(ctx, proofAttempt)
+		defer cancel()
+		p, err := ProveProxyImage(actx, w.Version, w.Image, w.Platform, w.Fetch)
+		var pe *ProxyProofError
+		switch {
+		case err == nil:
+			slog.InfoContext(ctx, "the proxy image is proven to be this release's", append([]any{"image", w.Image}, p.Fields()...)...)
+			if w.OnProven != nil && p.Rule == ProofRuleConfigDigest {
+				w.OnProven()
+			}
+			return false
+		case errors.As(err, &pe) && pe.Cause == ProofCauseNotStamped:
+			return false
+		case errors.As(err, &pe) && pe.Cause == ProofCauseUnreachable:
+			slog.WarnContext(ctx, "the proxy image is not yet proven to be this release's; the registry could not be read, and this tries again",
+				"image", w.Image, "cause", pe.Cause, "detail", pe.Detail)
+			return true
+		default:
+			slog.WarnContext(ctx, "the proxy image is not proven to be this release's", "image", w.Image, "cause", causeOf(err), "detail", err.Error())
+			return false
+		}
+	}
+	if !attempt() || ctx.Err() != nil {
+		return
+	}
+	go func() {
+		wait := w.Retry
+		if wait <= 0 {
+			wait = proofRetryFirst
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			if !attempt() {
+				return
+			}
+			wait = min(wait*2, proofRetryMax)
+		}
+	}()
+}
+
+func causeOf(err error) string {
+	var pe *ProxyProofError
+	if errors.As(err, &pe) {
+		return pe.Cause
+	}
+	return "unknown"
+}

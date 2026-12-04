@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A proxy image copied into an organisation's mirror is accepted as the release's by its content. A runner proves a copy pinned by digest when its manifest's image config digest is one the release stamped into the runner, which a mirror's pull and push of one platform keeps, so traced runs, run inputs and the Azure CLI sign-in work on a mirror that rewrites manifests. Only a manifest is read; a tag-only reference, an unreachable registry, an index that lists another image and a rebuilt image stay refused, and the log names the rule or the cause. The release build stamps the config digests into the wardyn-runnerd binaries. wardynd and the Kubernetes runner image carry the same rule and build arguments (`PROXY_DIGESTS`, `PROXY_CONFIG_DIGESTS`) but are not yet stamped, because the release builds them in step with the proxy image; until then they accept a proxy image by its release tag only.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade

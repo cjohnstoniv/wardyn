@@ -241,6 +241,7 @@ jobs:
       nightly_sha: ${{ steps.green.outputs.nightly_sha }}
       digests: ${{ steps.staging.outputs.digests }}
       proxy_digests: ${{ steps.proxy.outputs.proxy_digests }}
+      proxy_config_digests: ${{ steps.proxy.outputs.proxy_config_digests }}
       float_writer: ${{ steps.writer.outputs.float_writer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -410,7 +411,8 @@ jobs:
           done
           echo "digests=${digests}" >> "$GITHUB_OUTPUT"
       # The staged proxy's index digest, then each linux platform's manifest, read here with this job's registry login
-      # so binaries can stamp them into wardyn-runnerd without one (internal/runner releaseProxyDigests).
+      # so binaries can stamp them into wardyn-runnerd without one (internal/runner releaseProxyDigests), with each
+      # platform image's config digest (releaseProxyConfigDigests), which a mirror's pull and push keeps.
       - id: proxy
         name: List the staged proxy image's digests
         if: steps.path.outputs.path == 'promote'
@@ -423,6 +425,8 @@ jobs:
           platforms="$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/staging/wardyn-proxy@${index}" --raw | jq -r '.manifests[] | select(.platform.os == "linux") | .digest')"
           list="$(printf '%s\n' "$index" $platforms | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
           echo "proxy_digests=${list}" >> "$GITHUB_OUTPUT"
+          configs="$(for platform in $platforms; do docker buildx imagetools inspect "ghcr.io/cjohnstoniv/staging/wardyn-proxy@${platform}" --raw | jq -r '.config.digest'; done | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
+          echo "proxy_config_digests=${configs}" >> "$GITHUB_OUTPUT"
 
   images:
     name: build, push, sign (${{ matrix.name }})
@@ -1221,6 +1225,7 @@ jobs:
         env:
           RELEASE_PATH: ${{ needs.preflight-green.outputs.path }}
           PROMOTED: ${{ needs.preflight-green.outputs.proxy_digests }}
+          PROMOTED_CONFIGS: ${{ needs.preflight-green.outputs.proxy_config_digests }}
           PUSHED: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
           REF_NAME: ${{ github.ref_name }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
@@ -1228,6 +1233,7 @@ jobs:
           set -euo pipefail
           if [ "$RELEASE_PATH" = promote ]; then
             list="$PROMOTED"
+            configs="$PROMOTED_CONFIGS"
           elif [ "$PUSHED" = true ]; then
             tag="${REF_NAME#v}"
             repo=ghcr.io/cjohnstoniv/wardyn-proxy
@@ -1238,14 +1244,19 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
             platforms="$(docker buildx imagetools inspect "${repo}@${index}" --raw | jq -r '.manifests[] | select(.platform.os == "linux") | .digest')"
             list="$(printf '%s\n' "$index" $platforms | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
+            configs="$(for platform in $platforms; do docker buildx imagetools inspect "${repo}@${platform}" --raw | jq -r '.config.digest'; done | grep -E '^sha256:[0-9a-f]{64}$' | paste -sd, -)"
           else
             echo "A build-path dry run pushed no proxy image: wardyn-runnerd is built without its digests"
             echo "PROXY_DIGESTS=" >> "$GITHUB_ENV"
+            echo "PROXY_CONFIG_DIGESTS=" >> "$GITHUB_ENV"
             exit 0
           fi
           [[ "$list" =~ ^sha256:[0-9a-f]{64}(,sha256:[0-9a-f]{64}){2,}$ ]] || { echo "::error::wardyn-proxy needs its index and at least two linux platform digests (got '${list}')"; exit 1; }
+          [[ "$configs" =~ ^sha256:[0-9a-f]{64}(,sha256:[0-9a-f]{64}){1,}$ ]] || { echo "::error::wardyn-proxy needs an image config digest for each of its linux platforms (got '${configs}')"; exit 1; }
           echo "wardyn-proxy digests: ${list}"
+          echo "wardyn-proxy image config digests: ${configs}"
           echo "PROXY_DIGESTS=${list}" >> "$GITHUB_ENV"
+          echo "PROXY_CONFIG_DIGESTS=${configs}" >> "$GITHUB_ENV"
       - name: Build
         run: |
           set -euo pipefail
@@ -1271,8 +1282,9 @@ jobs:
             pin=""
             if [ "$GOOS" != windows ]; then
               # The runner carries the proxy image's digests (internal/runner releaseProxyDigests); the grep checks the stamp landed.
-              go build -tags docker -trimpath -ldflags "$ldflags -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyDigests=${PROXY_DIGESTS}" -o "$runnerd" ./cmd/wardyn-runnerd
+              go build -tags docker -trimpath -ldflags "$ldflags -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyDigests=${PROXY_DIGESTS} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyConfigDigests=${PROXY_CONFIG_DIGESTS}" -o "$runnerd" ./cmd/wardyn-runnerd
               [ -z "${PROXY_DIGESTS}" ] || grep -aqF "${PROXY_DIGESTS}" "$runnerd"
+              [ -z "${PROXY_CONFIG_DIGESTS}" ] || grep -aqF "${PROXY_CONFIG_DIGESTS}" "$runnerd"
               pin="$(sha256sum "$runnerd" | cut -d' ' -f1)"
             fi
             go build -trimpath -ldflags "$ldflags -X main.pinnedRunnerdSHA256=$pin" -o "$out" ./cmd/wardyn
