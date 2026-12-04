@@ -164,6 +164,33 @@ func count(evs []types.AuditEvent, action string) int {
 	return n
 }
 
+func claimedOf(t *testing.T, ev types.AuditEvent) string {
+	t.Helper()
+	var d struct {
+		Claimed     string `json:"claimed_container"`
+		ContainerID string `json:"container_id"`
+		Correlation string `json:"correlation"`
+	}
+	if err := json.Unmarshal(ev.Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.ContainerID != "" || d.Correlation != string(groundtruth.CorrelationUnmapped) {
+		t.Errorf("stream row %s carries container_id %q and correlation %q", ev.Action, d.ContainerID, d.Correlation)
+	}
+	return d.Claimed
+}
+
+func bindingOf(t *testing.T, ev types.AuditEvent) string {
+	t.Helper()
+	var d struct {
+		Binding string `json:"binding"`
+	}
+	if err := json.Unmarshal(ev.Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	return d.Binding
+}
+
 func coverageOf(t *testing.T, ev types.AuditEvent) (string, uint64) {
 	t.Helper()
 	var d struct {
@@ -199,8 +226,11 @@ func TestGvisorReceiver_LiveAfterMappingThenPoints(t *testing.T) {
 	if cov, _ := coverageOf(t, evs[0]); cov != groundtruth.GvisorCoverageLive {
 		t.Errorf("coverage %q", cov)
 	}
-	if ev := evs[1]; *ev.RunID != run || ev.Target != "/bin/sh" {
-		t.Errorf("exec row %+v", ev)
+	if ev := evs[1]; ev.RunID != nil || ev.Target != "/bin/sh" || claimedOf(t, ev) != gvContainer {
+		t.Errorf("exec row %+v: want an operator-level row naming the claimed container", ev)
+	}
+	if b := bindingOf(t, evs[0]); b != groundtruth.GvisorBindingClaimed {
+		t.Errorf("live row binding %q, want claimed", b)
 	}
 	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/usr/bin/git"))
 	h.waitFor(t, "a later exec", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionProcessExec) == 2 })
@@ -220,8 +250,14 @@ func TestGvisorReceiver_ForeignContainerDropped(t *testing.T) {
 	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/real"))
 	evs := h.waitFor(t, "the real exec", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionProcessExec) == 1 })
 	for _, ev := range evs {
-		if *ev.RunID != run || ev.Target == "/bin/forged" || ev.Target == "/bin/anonymous" {
+		if ev.Target == "/bin/forged" || ev.Target == "/bin/anonymous" {
 			t.Errorf("row %s %s on %v", ev.Action, ev.Target, ev.RunID)
+		}
+		if ev.Action == groundtruth.ActionProcessExec && ev.RunID != nil {
+			t.Errorf("a stream event is a row of run %v", ev.RunID)
+		}
+		if ev.Action == groundtruth.ActionGvisorMonitorConnect && *ev.RunID != run {
+			t.Errorf("live on %v, want %v", ev.RunID, run)
 		}
 	}
 	if h.unmapped.Load() != 2 {
@@ -685,8 +721,11 @@ func TestGvisorReceiver_TwoSandboxesAndAClaimedContainer(t *testing.T) {
 	send(t, b, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/b"))
 	evs := h.waitFor(t, "both execs", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionProcessExec) == 2 })
 	for _, ev := range evs {
-		if ev.Action == groundtruth.ActionProcessExec && (ev.Target == "/bin/a") != (*ev.RunID == runA) {
-			t.Errorf("exec %s on run %v", ev.Target, ev.RunID)
+		if ev.Action != groundtruth.ActionProcessExec {
+			continue
+		}
+		if want := map[string]string{"/bin/a": gvContainer, "/bin/b": gvOther}[ev.Target]; ev.RunID != nil || claimedOf(t, ev) != want {
+			t.Errorf("exec %s: run %v, claimed %q; want an operator-level row claiming %q", ev.Target, ev.RunID, claimedOf(t, ev), want)
 		}
 	}
 
@@ -715,5 +754,47 @@ func TestGvisorReceiver_TwoSandboxesAndAClaimedContainer(t *testing.T) {
 		if strings.HasPrefix(ev.Target, "/bin/liar") {
 			t.Errorf("a refused stream's point was written: %s", ev.Target)
 		}
+	}
+}
+
+// No stream event is ever a row of a run: every exec, connect and file write is operator-level with the claimed
+// container id, and every coverage row of a stream (live, partial, lost) says binding claimed. A sweep row, which has
+// no stream, says docker.
+func TestGvisorReceiver_StreamEventsAreOperatorLevelAndCoverageIsClaimed(t *testing.T) {
+	h := newGvHarness(t)
+	h.running.Store(true)
+	run := uuid.New()
+	h.corr.set(gvContainer, run)
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 2, startOf(gvContainer))
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 2, execOf(gvContainer, "/bin/sh"))
+	h.waitFor(t, "live, partial and the exec", func(evs []types.AuditEvent) bool {
+		return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 && count(evs, groundtruth.ActionGvisorMonitorDrop) == 1 &&
+			count(evs, groundtruth.ActionProcessExec) == 1
+	})
+	_ = conn.Close()
+	evs := h.waitFor(t, "lost", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
+	for _, ev := range evs {
+		switch ev.Action {
+		case groundtruth.ActionProcessExec, groundtruth.ActionNetworkConnect, groundtruth.ActionFileWrite:
+			if ev.RunID != nil || claimedOf(t, ev) != gvContainer {
+				t.Errorf("%s: run %v, claimed %q", ev.Action, ev.RunID, claimedOf(t, ev))
+			}
+		default:
+			if ev.RunID == nil || *ev.RunID != run || bindingOf(t, ev) != groundtruth.GvisorBindingClaimed {
+				t.Errorf("%s: run %v, binding %q; want the run and binding claimed", ev.Action, ev.RunID, bindingOf(t, ev))
+			}
+		}
+	}
+	// The sweep's lost has no stream behind it.
+	listened := time.Now()
+	var got []types.AuditEvent
+	r := &gvisorReceiver{corr: h.corr, tick: time.Millisecond, emit: func(ev types.AuditEvent) { got = append(got, ev) },
+		traced: func(context.Context) ([]tracedContainer, error) {
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: listened.Add(-time.Minute)}}, nil
+		}}
+	r.sweep(context.Background(), listened)
+	if len(got) != 1 || bindingOf(t, got[0]) != groundtruth.GvisorBindingDocker {
+		t.Errorf("sweep rows %s, binding %q", actionsOf(got), bindingOf(t, got[len(got)-1]))
 	}
 }

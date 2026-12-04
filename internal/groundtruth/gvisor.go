@@ -129,14 +129,14 @@ type GvisorPoint struct {
 // Maps reports whether the point becomes a row; container/start, for one, only names its container.
 func (p GvisorPoint) Maps() bool { return p.action != "" }
 
-// Event is the point's kernel.* row, on runID when the receiver bound the point's container to a run.
-func (p GvisorPoint) Event(runID *uuid.UUID) types.AuditEvent {
+// Event is the point's kernel.* row. It is operator-level: no run, correlation unmapped, and the container id the
+// sink named is in claimed_container, never container_id. Nothing independent binds a sink stream to a sandbox, so
+// a point is never written as a row of a run, whatever Docker says about the id it names.
+func (p GvisorPoint) Event() types.AuditEvent {
 	d := p.data
 	d.Stream, d.Correlation = StreamGvisor, CorrelationUnmapped
-	if runID != nil {
-		d.Correlation = CorrelationMapped
-	}
-	return auditFor(runID, p.action, p.target, p.outcome, d)
+	d.ContainerID, d.ClaimedContainer = "", capString(p.ContainerID)
+	return auditFor(nil, p.action, p.target, p.outcome, d)
 }
 
 // DecodeGvisorPoint decodes a payload of the given message type. It reads container/start (to bind a connection),
@@ -259,16 +259,24 @@ func sockaddrInet(sa []byte) (netip.Addr, uint16, bool) {
 	return netip.Addr{}, 0, false
 }
 
-// GvisorCoverageEvent is a coverage row for the run whose container the connection is bound to. dropped is runsc's
+// Coverage bindings (data.binding): how a coverage row's run was found.
+const (
+	// GvisorBindingClaimed: a sink stream named the container and Docker maps it to the run. A claim, not proof.
+	GvisorBindingClaimed = "claimed"
+	// GvisorBindingDocker: Docker alone, with no stream (a container whose sink never reached the receiver).
+	GvisorBindingDocker = "docker"
+)
+
+// GvisorCoverageEvent is a coverage row for the run whose container the connection claims. dropped is runsc's
 // dropped count, carried on the partial row.
 func GvisorCoverageEvent(runID uuid.UUID, containerID, coverage string, dropped uint64) types.AuditEvent {
-	return GvisorCoverageEventUnattributed(runID, containerID, coverage, dropped, 0)
+	return GvisorCoverageEventUnattributed(runID, containerID, coverage, dropped, 0, GvisorBindingClaimed)
 }
 
 // GvisorCoverageEventUnattributed is GvisorCoverageEvent plus the count of points the receiver could not attribute
 // to the run's container (oversize, undecodable, naming another container, refused, or held past the bound): events
 // that were sent and are not in the log, so coverage is incomplete by at least that many.
-func GvisorCoverageEventUnattributed(runID uuid.UUID, containerID, coverage string, dropped, unattributed uint64) types.AuditEvent {
+func GvisorCoverageEventUnattributed(runID uuid.UUID, containerID, coverage string, dropped, unattributed uint64, binding string) types.AuditEvent {
 	action, outcome := ActionGvisorMonitorConnect, "success"
 	switch coverage {
 	case GvisorCoveragePartial:
@@ -278,7 +286,7 @@ func GvisorCoverageEventUnattributed(runID uuid.UUID, containerID, coverage stri
 	}
 	rid := runID
 	data := gvisorCoverageData{
-		EventData: EventData{Stream: StreamGvisor, Subtype: "coverage", ContainerID: capString(containerID), Correlation: CorrelationMapped},
+		EventData: EventData{Stream: StreamGvisor, Subtype: "coverage", ContainerID: capString(containerID), Binding: binding, Correlation: CorrelationMapped},
 		Coverage:  coverage,
 		Dropped:   dropped, Unattributed: unattributed,
 	}

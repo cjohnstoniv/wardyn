@@ -4,7 +4,7 @@
 
 - gVisor's runtime monitoring streams trace points from inside a gVisor sandbox to a process outside it. Wardyn uses that stream for Wall (`CC2`) runs, whose agent processes the host kernel sensor cannot see.
 - The operator registers a traced runtime, `runsc-trace`, whose static trace session sends points to a Unix socket. `wardyn-tetragon-ingest` listens there (`WARDYN_GVISOR_MONITOR_SOCKET`).
-- Points become the existing `kernel.process.exec`, `kernel.network.connect` and `kernel.file.write` rows on the run, with `data.stream` set to `gvisor`.
+- Points become the existing `kernel.process.exec`, `kernel.network.connect` and `kernel.file.write` rows with `data.stream` set to `gvisor`. They are operator-level rows with no run. Per-run attribution of gVisor events is not qualified in rc.13, and the events stay operator-level until it is.
 - It is detection, not prevention. gVisor's own threat model does not trust the Sentry that produces these points, so a rule written for the host sensor (`data.stream` `ebpf`) does not match them.
 
 gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI pins). Wardyn reads its documented sink protocol through gVisor's own generated message types; it ships no part of runsc.
@@ -69,12 +69,12 @@ On Kubernetes the agent is an ephemeral container in the run's pod, so the `cont
 | `kernel.gvisor_monitor.connect` (`coverage` `live`) | The sandbox's sink connection is open, and its container is mapped to the run |
 | `kernel.gvisor_monitor.drop` (`coverage` `partial`) | runsc's dropped count for the sink rose (`data.dropped_total`), or the receiver counted points it could not write on the run (`data.unattributed_total`) |
 | `kernel.gvisor_monitor.disconnect` (`coverage` `lost`) | The connection closed while Docker still reports the container running, or the receiver stopped or started (below) |
-| `kernel.process.exec`, `kernel.network.connect`, `kernel.file.write` | A point of the run's container, with `data.stream` `gvisor` |
+| `kernel.process.exec`, `kernel.network.connect`, `kernel.file.write` | A point from a bound stream, with `data.stream` `gvisor`, no run, `data.correlation` `unmapped`, and the container id the stream named in `data.claimed_container` (never `data.container_id`). It is the stream's claim, not verified |
 
 - The dropped count is runsc's own. It rides on every message, and `runsc trace list` prints the same counter. Set `WARDYN_GVISOR_RUNSC_ROOT` to the runtime's state root, with `runsc` on the receiver's `PATH`, to poll it every `30 s` as well.
 - A connection belongs to the first container it names, once Docker maps that container to a run. Until then its points are held, and none is a row. A point naming another container or none, a message too long or not decodable, and a point held past the bound are dropped. Each is counted in the heartbeat's `dropped_unmapped` and in the connection's `unattributed_total`, which a `partial` row carries onto the run, so a run that lost points never reads as fully covered.
 - A second connection that names a container another open connection holds is refused for good: none of its points is written, and the held run gets a `partial` row. A restart of the container, after its first connection closed, binds normally.
-- A container's id comes from the sink's own message. Docker confirms that the container exists and maps to a run, and nothing independent binds the stream to that container. A compromised Sentry can name a sibling's container before the sibling connects, and its points then land on the sibling's run. Treat `live` as "a stream that named this run's container is open", not as proof of which sandbox it is.
+- A container's id comes from the sink's own message. Docker confirms that the container exists and maps to a run, and nothing independent binds the stream to that container. A compromised Sentry can name a sibling's container before the sibling connects. For that reason no point is written as a row of a run: the event rows are operator-level, and a consumer must not read one as evidence about the run its `claimed_container` maps to. The per-run coverage rows (`live`, `partial`, `lost`) carry `data.binding` `claimed`: a stream that named this run's container is open, not proof of which sandbox it is. A `lost` row from the start sweep, which has no stream behind it, says `docker`.
 - A connection or receiver that ends before it binds writes no row: no run is known for it. The absence of a `live` row is the signal, and the log names the container.
 - A file write is a successful `open` for writing of a sensitive path, the host sensor's list.
 - runsc's sink never reconnects. A receiver that stops writes `lost` for each connection it holds. One that starts writes `lost` for each running `runsc-trace` container of a run that started before it listened: that run stays unmonitored until it ends. The start sweep keeps what a failed Docker listing returned and looks again, with backoff, at a container Docker has not yet mapped to a run, up to 20 times (about eight minutes); one still unmapped is named in the log and gets no row.
@@ -82,8 +82,8 @@ On Kubernetes the agent is an ephemeral container in the run's pod, so the `cont
 
 | A row | Proves | Does not prove |
 |---|---|---|
-| `live` | A sink connection is open, its first point named a container Docker maps to the run, and no other open connection claims it | Which sandbox the stream is, or anything after the agent escapes into the Sentry |
-| An event row | A stream bound to the run's container sent it | That a compromised Sentry did not forge, misattribute or withhold it |
+| `live` | A sink connection is open, its first point named a container Docker maps to the run (`binding` `claimed`), and no other open connection claims it | Which sandbox the stream is, or anything after the agent escapes into the Sentry |
+| An event row | A stream that claimed `claimed_container` sent it | That the container is the run's sandbox, or that a compromised Sentry did not forge, misattribute or withhold it |
 | No `live` row | The run did not reach the receiver | Why |
 
 ## Licences
