@@ -19,13 +19,13 @@ import (
 // and cert-auth, a classical algorithm flagged as such, an unseen one said to be unseen, and the group this
 // replica saw added to the API link.
 func TestDoctorPostQuantumStagesPrintOneLinePerLink(t *testing.T) {
-	links := pqposture.Links([]string{"X25519MLKEM768"}, true, "", false, false)
+	links := pqposture.Links([]string{"X25519MLKEM768"}, true, "", false, false, false)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/post-quantum/posture" || r.Header.Get("Authorization") != "Bearer "+doctorToken {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(pqposture.NewPosture(links, "X25519MLKEM768"))
+		_ = json.NewEncoder(w).Encode(pqposture.NewPosture(links, true, "X25519MLKEM768"))
 	}))
 	defer srv.Close()
 	stages := postQuantumStages(t.Context(), sdk.New(srv.URL, doctorToken), true)
@@ -52,8 +52,8 @@ func TestDoctorPostQuantumStagesPrintOneLinePerLink(t *testing.T) {
 	if d := by["pq-egress-opaque-connect"]; !strings.HasSuffix(d, "(not visible to Wardyn)") || !strings.Contains(d, "observed: unknown") {
 		t.Errorf("opaque line = %s, want unknown and not visible", d)
 	}
-	if d := by["pq-audit-checkpoints"]; !strings.HasSuffix(d, "(hybrid post-quantum)") {
-		t.Errorf("audit line = %s, want the hybrid flag", d)
+	if d := by["pq-audit-checkpoints"]; !strings.HasSuffix(d, "(hybrid-capable)") {
+		t.Errorf("audit line = %s, want hybrid-capable, not a hybrid claim", d)
 	}
 	if d := by["pq-public-api"]; !strings.Contains(d, "this replica saw X25519MLKEM768") {
 		t.Errorf("api line = %s, want the observed group", d)

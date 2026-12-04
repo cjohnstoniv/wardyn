@@ -7,15 +7,15 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/cjohnstoniv/wardyn/internal/pqposture"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // The post-quantum posture: every Wardyn link with its configured policy, how its group is observed and what
 // authenticates it, and the groups this replica saw.
 type (
-	PostQuantumPostureView = pqposture.Posture
-	PostQuantumLink        = pqposture.Link
-	PostQuantumGroup       = pqposture.ObservedGroup
+	PostQuantumPostureView = types.PostQuantumPosture
+	PostQuantumLink        = types.PostQuantumLink
+	PostQuantumGroup       = types.PostQuantumGroup
 )
 
 // PostQuantumPosture is GET /api/v1/post-quantum/posture (security tier). It changes nothing.

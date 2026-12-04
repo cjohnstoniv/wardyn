@@ -10,7 +10,7 @@ import (
 	"net/http"
 
 	"github.com/cjohnstoniv/wardyn/internal/doctor"
-	"github.com/cjohnstoniv/wardyn/internal/pqposture"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -51,8 +51,10 @@ func postQuantumStages(ctx context.Context, c *sdk.Client, connected bool) []doc
 }
 
 // algorithmClass says plainly what class the link's certificate or signature algorithm is.
-func algorithmClass(l pqposture.Link) string {
+func algorithmClass(l types.PostQuantumLink) string {
 	switch {
+	case l.HybridCapable:
+		return "hybrid-capable"
 	case l.Classical == nil:
 		return "not visible to Wardyn"
 	case *l.Classical:

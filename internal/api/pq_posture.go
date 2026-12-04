@@ -43,6 +43,6 @@ func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request
 	if r.TLS != nil && r.TLS.CurveID != 0 {
 		requestGroup = hoptls.GroupName(r.TLS.CurveID)
 	}
-	links := pqposture.Links(names, egressRequire, s.cfg.SSHPostQuantum, fips140.Enforced(), r.TLS == nil)
-	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, requestGroup))
+	links := pqposture.Links(names, egressRequire, s.cfg.SSHPostQuantum, fips140.Enforced(), fips140.Enabled(), r.TLS == nil)
+	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, r.TLS != nil, requestGroup))
 }

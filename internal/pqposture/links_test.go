@@ -24,7 +24,7 @@ func TestLinks_SeparatesConfiguredObservedAndCertAuth(t *testing.T) {
 		}
 		return m
 	}
-	report := by(Links(groups, false, "", false, true))
+	report := by(Links(groups, false, "", false, false, true))
 	if report["egress-opaque-connect"].Observed != ObservedUnknown || report["public-api"].Observed != ObservedUnknown {
 		t.Fatalf("opaque and ingress links must report unknown: %+v %+v", report["egress-opaque-connect"], report["public-api"])
 	}
@@ -36,7 +36,7 @@ func TestLinks_SeparatesConfiguredObservedAndCertAuth(t *testing.T) {
 			t.Errorf("%s names a post-quantum signature but is flagged classical: %q", l.ID, l.CertAuth)
 		}
 	}
-	require := by(Links(groups[1:], true, SSHRequire, false, false))
+	require := by(Links(groups[1:], true, SSHRequire, false, false, false))
 	if !strings.Contains(require["egress-opaque-connect"].Configured, "refused") || require["ssh-gateway"].Configured != "mlkem768x25519-sha256" {
 		t.Fatalf("require: %+v %+v", require["egress-opaque-connect"], require["ssh-gateway"])
 	}
@@ -51,7 +51,7 @@ func TestLinks_OrderedStableIDs(t *testing.T) {
 	want := []string{"wardyn-peers", "egress-agent-leg", "egress-origin-leg", "egress-opaque-connect", "public-api", "ssh-gateway", "audit-checkpoints", "azure-kek-wrap"}
 	kebab := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	for _, fips := range []bool{false, true} {
-		got := Links([]string{"X25519MLKEM768"}, false, "", fips, false)
+		got := Links([]string{"X25519MLKEM768"}, false, "", fips, fips, false)
 		if len(got) != len(want) {
 			t.Fatalf("fips=%v: %d links, want %d", fips, len(got), len(want))
 		}
@@ -68,7 +68,7 @@ func TestLinks_OrderedStableIDs(t *testing.T) {
 func TestLinks_ClassicalFlag(t *testing.T) {
 	by := func(fips bool) map[string]Link {
 		m := map[string]Link{}
-		for _, l := range Links([]string{"X25519MLKEM768"}, false, "", fips, false) {
+		for _, l := range Links([]string{"X25519MLKEM768"}, false, "", fips, fips, false) {
 			m[l.ID] = l
 		}
 		return m
@@ -79,16 +79,16 @@ func TestLinks_ClassicalFlag(t *testing.T) {
 			t.Errorf("%s: classical = %v, want true", id, c)
 		}
 	}
-	for _, id := range []string{"egress-opaque-connect", "public-api"} {
+	for _, id := range []string{"egress-opaque-connect", "public-api", "audit-checkpoints"} {
 		if std[id].Classical != nil {
 			t.Errorf("%s: classical = %v, want nil (unseen)", id, *std[id].Classical)
 		}
 	}
-	if c := std["audit-checkpoints"].Classical; c == nil || *c {
-		t.Errorf("audit checkpoints on a standard build: classical = %v, want false", c)
+	if a := std["audit-checkpoints"]; !a.HybridCapable || a.Classical != nil {
+		t.Errorf("audit checkpoints on a standard build: %+v, want hybrid-capable and no claim about the algorithm", a)
 	}
-	if c := fips["audit-checkpoints"].Classical; c == nil || !*c {
-		t.Errorf("audit checkpoints on a FIPS build: classical = %v, want true", c)
+	if a := fips["audit-checkpoints"]; a.HybridCapable || a.Classical == nil || !*a.Classical {
+		t.Errorf("audit checkpoints on a FIPS build: %+v, want Ed25519 and classical", a)
 	}
 	if !strings.Contains(std["azure-kek-wrap"].Configured, "operator qualifies") {
 		t.Errorf("azure row must say the operator qualifies it: %q", std["azure-kek-wrap"].Configured)
@@ -97,17 +97,40 @@ func TestLinks_ClassicalFlag(t *testing.T) {
 
 // The response carries the one group this replica observes itself, and unknown when TLS ends elsewhere.
 func TestNewPosture_ObservedGroups(t *testing.T) {
-	links := Links([]string{"X25519MLKEM768"}, false, "", false, false)
-	got := NewPosture(links, "X25519MLKEM768")
+	links := Links([]string{"X25519MLKEM768"}, false, "", false, false, false)
+	got := NewPosture(links, true, "X25519MLKEM768")
 	if len(got.Observed) != 1 || got.Observed[0].Link != "public-api" || got.Observed[0].Group != "X25519MLKEM768" {
 		t.Fatalf("observed = %+v", got.Observed)
 	}
-	none := NewPosture(links, "")
-	if none.Observed[0].Group != ObservedUnknown {
+	none := NewPosture(links, false, "")
+	if none.Observed[0].Group != ObservedUnknown || !strings.Contains(none.Observed[0].Source, "does not end") {
 		t.Fatalf("no TLS at this process must read unknown: %+v", none.Observed)
+	}
+	if blank := NewPosture(links, true, ""); blank.Observed[0].Group != ObservedUnknown || !strings.Contains(blank.Observed[0].Source, "reported no key-exchange group") {
+		t.Fatalf("TLS with no group needs its own source: %+v", blank.Observed)
 	}
 	raw, err := json.Marshal(none)
 	if err != nil || !strings.Contains(string(raw), `"classical":null`) || !strings.Contains(string(raw), `"observed_groups":[`) {
 		t.Fatalf("json = %s, %v", raw, err)
+	}
+}
+
+// PQ-2 signs hybrid only when FIPS mode is off, so FIPS "on" (not only "enforced") must read Ed25519 only,
+// and the SSH list still keeps the X25519 exchanges because only "enforced" breaks them.
+func TestLinks_AuditFollowsFIPSEnabledNotEnforced(t *testing.T) {
+	var audit, ssh Link
+	for _, l := range Links([]string{"SecP256r1MLKEM768"}, false, "", false, true, false) {
+		switch l.ID {
+		case "audit-checkpoints":
+			audit = l
+		case "ssh-gateway":
+			ssh = l
+		}
+	}
+	if audit.HybridCapable || !strings.Contains(audit.Configured, "Ed25519 only") || audit.Classical == nil || !*audit.Classical {
+		t.Errorf("fips on, not enforced: audit = %+v, want Ed25519 only and classical", audit)
+	}
+	if !strings.Contains(ssh.Configured, "curve25519") {
+		t.Errorf("fips on, not enforced: ssh = %q, want the X25519 exchanges kept", ssh.Configured)
 	}
 }
