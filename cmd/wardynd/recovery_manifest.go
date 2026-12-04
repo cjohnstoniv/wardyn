@@ -46,12 +46,11 @@ type recoveryManifest struct {
 	AuditSpool     recoverySpool      `json:"audit_spool"`
 	Recordings     recoveryRecordings `json:"recordings"`
 	Drives         []recoveryDrive    `json:"drives"`
-	// DriveHomesNamed says Drives lists every home the database names (expectedHomes), staged or not, and marks
-	// each drive whose homes it cannot all name. It is not a claim that every home is known. A manifest without it
-	// cannot pass the drives check.
+	// DriveHomesNamed says Drives lists every home the drives' allocations and run holds name (expectedHomes),
+	// staged or not. It is not a claim that every home is known. A manifest without it cannot pass the drives check.
 	DriveHomesNamed bool `json:"drive_homes_named,omitempty"`
-	// DriveHomesUnread is why drive_object_holds or the team drives switch could not be read, with DriveHomesNamed
-	// false.
+	// DriveHomesUnread says, in fixed words, which of drive_object_holds and the team drives switch could not be
+	// read, with DriveHomesNamed false. The error itself went to stderr.
 	DriveHomesUnread string `json:"drive_homes_unread,omitempty"`
 }
 

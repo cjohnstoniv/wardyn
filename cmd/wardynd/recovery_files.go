@@ -148,9 +148,10 @@ func treeOf(root *os.Root, rel string) (recoveryTree, error) {
 	return recoveryTree{State: treeStaged, Entries: d.Entries, TreeSHA256: d.SHA256}, nil
 }
 
-// stageFiles records the recordings and drive entries for the set behind root. unread is why drive_object_holds or
-// the team drives switch could not be read, "" when both were: the drive entries may then leave out a home the
-// database names (heldDriveObjects, teamDrivesOn).
+// stageFiles records the recordings and drive entries for the set behind root. unread says, in fixed words, which of
+// drive_object_holds and the team drives switch could not be read, "" when both were: the drive entries may then
+// leave out a home an allocation or a run hold names (heldDriveObjects, teamDrivesOn). The errors themselves, which
+// can name a role or a host, go to stderr only.
 func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordingStore string) (rec recoveryRecordings, out []recoveryDrive, unread string, err error) {
 	rec = recoveryRecordings{Store: recordingStore}
 	if recordingStore != "pg" && recordingStore != "fs" && recordingStore != "off" {
@@ -172,17 +173,27 @@ func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordin
 		return rec, nil, "", fmt.Errorf("list drive allocations: %w", err)
 	}
 	var reasons []string
+	unreadable := func(reason string, err error) {
+		reasons = append(reasons, reason)
+		fmt.Fprintf(os.Stderr, "wardynd: the manifest does not name every drive home (%s: %v); a rehearsal of this set will be incomplete\n", reason, err)
+	}
 	held, herr := heldDriveObjects(ctx, pool)
 	if herr != nil {
-		reasons = append(reasons, herr.Error())
+		unreadable(holdsUnread, herr)
 	}
 	team, terr := teamDrivesOn(ctx, pool)
 	if terr != nil {
-		reasons = append(reasons, terr.Error())
+		unreadable(teamSwitchUnread, terr)
 	}
 	out, err = stageDrives(root, drives, grants, held, team)
 	return rec, out, strings.Join(reasons, "; "), err
 }
+
+// The manifest's fixed words for a drive_object_holds or team drives switch read that failed (DriveHomesUnread).
+const (
+	holdsUnread      = "drive_object_holds could not be read"
+	teamSwitchUnread = "the team drives switch could not be read"
+)
 
 // heldDriveObjects lists, as {backend, object}, every drive object a run recorded a hold on when it was dispatched
 // with it (drive_object_holds). An error is recorded in the manifest (DriveHomesUnread), and the rehearsal cannot pass.
@@ -642,7 +653,7 @@ func driveHomesNotNamedDetail(set rehearseSet) string {
 // is not part of this release, so its coverage is always unknown, beside whatever result it has.
 const (
 	backendCoverageUnknown     = "unknown"
-	backendCoverageUnknownNote = "homes the database no longer names are not checked: one left by a removed or re-pointed allocation, by a team drive used while team drives were off, or derived from claims or a group's membership once no run's hold is left"
+	backendCoverageUnknownNote = "homes that no allocation or run hold names are not checked: a home derived from claims or a group's membership (named only by a hold on a Docker volume or k8s_pvc claim, until its run is pruned), one left by a removed or re-pointed allocation, or by a team drive used while team drives were off"
 )
 
 // unlistedObjects names every drives/<drive id>/<home> directory in the set that the manifest has no entry

@@ -66,7 +66,7 @@ It amends the lane brief where the code disagrees with it ([§1.2](#12-amendment
 | `keys` | Fingerprints and row counts per key class ([§4.1](#41-what-the-set-holds)) | Any identity, key, token, wrapped key or value |
 | `audit_spool` | Basename (empty when `WARDYN_AUDIT_SPOOL` is unset, and then verify and rehearse compare no spool files); per file `present` or `absent`, size, `sha256` | File contents |
 | `recordings` | Store kind; under `fs`, entry count and tree digest | Recording contents |
-| `drives` | Per object: drive id, home, backend, object name, `staged` or `not_in_set`, entry count, tree digest. Each home the database names (allocations, a member drive's own home, objects runs held) is listed, `not_in_set` when it has no directory. | Subject, file contents |
+| `drives` | Per object: drive id, home, backend, object name, `staged` or `not_in_set`, entry count, tree digest. Each home the database names in its allocations and run holds (allocations, a member drive's own home, objects runs held) is listed, `not_in_set` when it has no directory | Subject, file contents |
 | `drive_homes_named` | `true` when `drives` lists every home the database names; absent, with `drive_homes_unread` saying why, when the holds or the team drives switch could not be read. Not a claim that every home is known | |
 
 ### 2.3 Tree digest
@@ -208,7 +208,7 @@ The rehearsal refuses, exit `3`, before reading any row, when any check below ho
 
 The report is JSON on stdout: `set_id`, `verdict`, `backend_coverage`, and one entry per check with `result`, counts and failing references. It holds no value, path contents or credential.
 
-- The drives check proves the drive homes the database names, not every home the backend holds. Its `backend_coverage` is always `unknown`, also beside the verdict; a backend volume inventory is planned for 0.11.1.
+- The drives check proves the drive homes the database names in its allocations and run holds, not every home the backend holds. Its `backend_coverage` is always `unknown`, also beside the verdict; a backend volume inventory is planned for 0.11.1.
 
 | Exit | Verdict | Meaning |
 |---|---|---|

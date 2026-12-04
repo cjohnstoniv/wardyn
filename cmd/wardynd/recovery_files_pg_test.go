@@ -327,7 +327,7 @@ func TestRecoveryFiles_AnUnreadableTeamDrivesSwitchGivesIncompleteQuotingIt(t *t
 	r := rg.runSet(dir)
 	requireExit(t, r.err, exitRehearseIncomplete)
 	c, _ := r.check("drives")
-	if c.Result != resultIncomplete || !strings.Contains(c.Detail, "read the team drives switch") || len(c.Failing) != 0 {
+	if c.Result != resultIncomplete || !strings.Contains(c.Detail, teamSwitchUnread) || len(c.Failing) != 0 {
 		t.Errorf("drives = %+v; want incomplete quoting the unreadable team drives switch", c)
 	}
 }

@@ -260,7 +260,8 @@ func rehearseRun(ctx context.Context, f *bootFlags, set rehearseSet, targetDSN s
 
 	verdict, _ := rep.verdictOf()
 	rep.Verdict = verdict
-	data := map[string]any{"set_id": set.ID, "manifest_head_seq": set.HeadSeq, "target": sess.id.String(), "verdict": verdict, "checks": auditChecks(rep.Checks)}
+	data := map[string]any{"set_id": set.ID, "manifest_head_seq": set.HeadSeq, "target": sess.id.String(), "verdict": verdict,
+		"backend_coverage": rep.BackendCoverage, "checks": auditChecks(rep.Checks)}
 	outcome := "success"
 	if verdict != resultPass {
 		outcome = "failure"
@@ -278,7 +279,7 @@ func rehearseRun(ctx context.Context, f *bootFlags, set rehearseSet, targetDSN s
 func auditChecks(checks []rehearseCheck) []rehearseCheck {
 	out := make([]rehearseCheck, len(checks))
 	for i, c := range checks {
-		out[i] = rehearseCheck{Name: c.Name, Result: c.Result, Counts: c.Counts, BrokenSeq: c.BrokenSeq}
+		out[i] = rehearseCheck{Name: c.Name, Result: c.Result, Counts: c.Counts, BrokenSeq: c.BrokenSeq, BackendCoverage: c.BackendCoverage}
 		if len(c.Failing) > 0 {
 			out[i].Counts = maps.Clone(c.Counts)
 			if out[i].Counts == nil {
