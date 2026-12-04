@@ -45,7 +45,7 @@ gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI p
 
 Upgrade `wardynd` before `wardyn-tetragon-ingest`. A `wardynd` from before this release checks only the `kernel.` prefix: it accepts gVisor rows without this release's checks and reduction, and stores them as the receiver sent them. Later, a `wardynd` that holds the gVisor stream to its actions refuses a whole batch holding one it does not know. The receiver counts a refused batch as dropped and does not send it again, so a newer receiver in front of it loses every row in that batch.
 
-The switch is off by default. A dispatch reads the site configuration once, retrying a failed read once, and that one read decides the run's ask for monitoring along with every other site setting the run uses. A dispatch that cannot read it is refused: the run fails with `roster_unreadable` and no sandbox is made, so no run starts unmonitored for want of the read.
+The switch is off by default. A dispatch reads the site configuration once, retrying a failed read once, and that one read decides both the run's ask for monitoring and the dispatch's posture check. A dispatch that cannot read it never reaches sandbox creation (the run fails with `roster_unreadable` at that check), so no run starts unmonitored for want of the read.
 
 ## Where it runs
 

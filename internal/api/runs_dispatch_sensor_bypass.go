@@ -79,7 +79,7 @@ func requestedOrOff(requested bool) string {
 }
 
 // gvisorMonitorRequested says whether run asks for gVisor runtime monitoring: features.gvisor_monitor is on in the
-// dispatch's site configuration snapshot (sc, err: the one read the dispatch decides every site setting from) and the
+// dispatch's site configuration snapshot (sc, err: the one read that decides the gVisor ask and the posture check) and the
 // run is a Wall-tier (CC2) container. The substrate then runs it under the traced runtime or refuses it
 // (runner.ErrGvisorMonitorUnavailable). An unread snapshot asks for nothing, but never reaches a start: the dispatch
 // refuses an unread site configuration on every placement (refuseEgressPosture).

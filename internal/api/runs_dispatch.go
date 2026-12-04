@@ -114,7 +114,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// model credential the run may use, and a
 	// failed read is refused downstream rather than degraded — correct for an
 	// unreadable roster, needlessly harsh for one dropped pool connection.
-	// The gVisor monitoring ask below is decided from this same snapshot, so one read decides every site setting of the run.
+	// The CC2 gVisor monitoring ask below and the posture check (refuseEgressPosture) take this same snapshot.
 	siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)
 	// The host sensor's blind spots (CC3 everywhere, CC2 under the Kubernetes
 	// sensor, and every VM), recorded by wardynd itself; see recordSensorBypass.
