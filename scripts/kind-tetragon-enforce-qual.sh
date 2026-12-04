@@ -6,7 +6,9 @@
 # on a disposable one-node kind cluster with Tetragon, on the hosted runner's own kernel. It records the kernel and its
 # BPF override support, installs Tetragon's chart at a pinned version with its images pinned by digest, and runs
 # TestTetragonEnforceQual (internal/runner/k8s/kernel_enforce_qual_test.go, tags k8s,tetragonqual), which drives the
-# driver's own policy, sentinel, attach check and agent wrapper against it. Each action ships only if this passes.
+# driver's own policy, sentinel, verifier (cmd/wardyn-enforce) and gate against it. Each action ships only if this
+# passes. The verifier runs from a FROM-scratch image built here with the binary at the wardyn-proxy image's path,
+# plus the qualification's own no-shell agent (internal/runner/k8s/testdata/qual-noshell-agent).
 #
 # Hosted only: it refuses to run unless CI=true and WARDYN_TEST_TETRAGON_QUAL=1 (exit 77 when not opted in). It runs
 # docker, kind, helm, kubectl and go from PATH, which only the hosted job provides; it makes its own cluster, refuses
@@ -23,11 +25,13 @@ source "${ROOT}/scripts/lib/common.sh"
 [[ "${WARDYN_TEST_TETRAGON_QUAL:-}" == "1" ]] || skip_lane "kind-tetragon-enforce-qual: set WARDYN_TEST_TETRAGON_QUAL=1 on a hosted runner to run it (skipping)."
 [[ "${CI:-}" == "true" ]] || { echo "kind-tetragon-enforce-qual: hosted runners only (CI=true): it runs docker, kind and helm from PATH" >&2; exit 2; }
 
-# Pins. The chart and its three images are Tetragon v1.8.0 (Apache-2.0), digests read from quay.io's tag API for that
-# release; the node image is read from ci.yml's one node_image; the two workload images are deploy/base-images.txt pins.
+# Pins. The chart is Tetragon v1.8.0 (Apache-2.0). Its two images are pinned by the digest quay.io's tag API gives
+# for the chart's own tags: tetragon v1.8.0 and hubble-export-stdout v1.1.1 (Apache-2.0). The chart installs the CRDs
+# itself (crds.installMethod=helm), so no operator runs: in the second run the operator never became Available and
+# the agent waited on its CRDs. The node image is read from ci.yml's one node_image; the two workload images are
+# deploy/base-images.txt pins.
 TETRAGON_CHART_VERSION="1.8.0"
 TETRAGON_IMAGE="quay.io/cilium/tetragon@sha256:5ed9088a1582131d71b06c98e0d549a37a71ae63ab13aabefc7a47553c822a9d"
-TETRAGON_OPERATOR_IMAGE="quay.io/cilium/tetragon-operator@sha256:af2b6f0a8609d66190f1d5bbdea38a160d5460f2ea416beea42a615aadd8b35a"
 TETRAGON_EXPORT_IMAGE="quay.io/cilium/hubble-export-stdout@sha256:cf701f96d1c8de30231792e35733e1ab07451e11751ef4f676f482836759da06"
 KIND_NODE_IMAGE="$(awk '/^ +node_image: /{print $2}' .github/workflows/ci.yml | sort -u)"
 GLIBC_IMAGE="docker.io/library/debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a"
@@ -39,7 +43,19 @@ EVIDENCE="${QUAL_EVIDENCE_DIR:?set QUAL_EVIDENCE_DIR}"
 mkdir -p "${EVIDENCE}"
 STATE="$(mktemp -d)"
 export KUBECONFIG="${STATE}/kubeconfig"
-setup_fail() { echo "kind-tetragon-enforce-qual: setup: $*" >&2; echo FAIL >"${EVIDENCE}/RESULT"; exit 2; }
+# diagnose: what a failed setup leaves in the evidence, each read best effort: the Tetragon namespace's pods, events
+# and every container's log, current and previous.
+diagnose() {
+  [[ -s "${KUBECONFIG}" ]] || return 0
+  kubectl -n "${TG_NS}" describe pods >"${EVIDENCE}/tetragon-describe.txt" 2>&1 || true
+  kubectl -n "${TG_NS}" get events --sort-by=.lastTimestamp >"${EVIDENCE}/tetragon-events.txt" 2>&1 || true
+  local pod
+  for pod in $(kubectl -n "${TG_NS}" get pods -o name 2>/dev/null); do
+    kubectl -n "${TG_NS}" logs "${pod}" --all-containers --prefix --tail=400 >>"${EVIDENCE}/setup-logs.txt" 2>&1 || true
+    kubectl -n "${TG_NS}" logs "${pod}" --all-containers --prefix --tail=400 --previous >>"${EVIDENCE}/setup-logs-previous.txt" 2>&1 || true
+  done
+}
+setup_fail() { echo "kind-tetragon-enforce-qual: setup: $*" >&2; diagnose; echo FAIL >"${EVIDENCE}/RESULT"; exit 2; }
 
 [[ "$(printf '%s\n' "${KIND_NODE_IMAGE}" | grep -c .)" == 1 ]] || setup_fail "ci.yml does not name exactly one node_image"
 for bin in docker kind kubectl helm go; do command -v "${bin}" >/dev/null || setup_fail "${bin} not on PATH"; done
@@ -79,15 +95,20 @@ kind create cluster --name "${CLUSTER}" --image "${KIND_NODE_IMAGE}" --config "$
 
 for img in "${GLIBC_IMAGE}" "${MUSL_IMAGE}"; do docker pull -q "${img}" >/dev/null || setup_fail "docker pull ${img}"; done
 docker tag "${GLIBC_IMAGE}" wardyn-qual/glibc:1 && docker tag "${MUSL_IMAGE}" wardyn-qual/musl:1 || setup_fail "docker tag"
-kind load docker-image --name "${CLUSTER}" wardyn-qual/glibc:1 wardyn-qual/musl:1 >/dev/null || setup_fail "kind load docker-image"
+mkdir -p "${STATE}/verifier"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "${STATE}/verifier/wardyn-enforce" ./cmd/wardyn-enforce || setup_fail "go build wardyn-enforce"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "${STATE}/verifier/agent" ./internal/runner/k8s/testdata/qual-noshell-agent || setup_fail "go build the no-shell agent"
+printf 'FROM scratch\nCOPY wardyn-enforce /usr/local/bin/wardyn-enforce\nCOPY agent /agent\n' >"${STATE}/verifier/Dockerfile"
+docker build -q -t wardyn-qual/verifier:1 "${STATE}/verifier" >/dev/null || setup_fail "docker build the verifier image"
+kind load docker-image --name "${CLUSTER}" wardyn-qual/glibc:1 wardyn-qual/musl:1 wardyn-qual/verifier:1 >/dev/null || setup_fail "kind load docker-image"
 
 helm repo add cilium https://helm.cilium.io >/dev/null && helm repo update cilium >/dev/null || setup_fail "helm repo add cilium"
 helm install tetragon cilium/tetragon --version "${TETRAGON_CHART_VERSION}" -n "${TG_NS}" --create-namespace \
   --set tetragon.hostProcPath=/procHost \
+  --set crds.installMethod=helm --set tetragonOperator.enabled=false \
   --set tetragon.image.override="${TETRAGON_IMAGE}" \
-  --set tetragonOperator.image.override="${TETRAGON_OPERATOR_IMAGE}" \
   --set export.stdout.image.override="${TETRAGON_EXPORT_IMAGE}" \
-  --wait --timeout 6m >"${EVIDENCE}/helm-install.log" 2>&1 || setup_fail "helm install tetragon (see helm-install.log)"
+  --wait --timeout 10m >"${EVIDENCE}/helm-install.log" 2>&1 || setup_fail "helm install tetragon (see helm-install.log)"
 kubectl -n "${TG_NS}" rollout status ds/tetragon --timeout=5m >/dev/null || setup_fail "the Tetragon DaemonSet is not ready"
 for i in $(seq 1 60); do
   kubectl wait --for=condition=Established crd/tracingpoliciesnamespaced.cilium.io --timeout=5s >/dev/null 2>&1 && break
@@ -99,7 +120,7 @@ kubectl -n "${TG_NS}" exec ds/tetragon -c tetragon -- tetra probe >"${EVIDENCE}/
 
 # ── 3. the qualification ────────────────────────────────────────────────────
 rc=0
-QUAL_GLIBC_IMAGE=wardyn-qual/glibc:1 QUAL_MUSL_IMAGE=wardyn-qual/musl:1 QUAL_EVIDENCE_DIR="${EVIDENCE}" QUAL_TETRAGON_NAMESPACE="${TG_NS}" \
+QUAL_GLIBC_IMAGE=wardyn-qual/glibc:1 QUAL_MUSL_IMAGE=wardyn-qual/musl:1 QUAL_VERIFIER_IMAGE=wardyn-qual/verifier:1 QUAL_EVIDENCE_DIR="${EVIDENCE}" QUAL_TETRAGON_NAMESPACE="${TG_NS}" \
   go test -tags k8s,tetragonqual -count=1 -timeout 30m -run '^TestTetragonEnforceQual$' -v ./internal/runner/k8s/ >"${EVIDENCE}/qual-test.log" 2>&1 || rc=$?
 cat "${EVIDENCE}/checks.txt" 2>/dev/null || true
 if [[ "${rc}" == 0 ]] && grep -q '^--- PASS: TestTetragonEnforceQual ' "${EVIDENCE}/qual-test.log" && ! grep -q '^FAIL ' "${EVIDENCE}/checks.txt"; then
@@ -108,6 +129,7 @@ if [[ "${rc}" == 0 ]] && grep -q '^--- PASS: TestTetragonEnforceQual ' "${EVIDEN
   exit 0
 fi
 tail -n 40 "${EVIDENCE}/qual-test.log" >&2
+diagnose
 echo FAIL >"${EVIDENCE}/RESULT"
 echo "kind-tetragon-enforce-qual: FAIL (go test exited ${rc})"
 exit 1

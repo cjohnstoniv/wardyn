@@ -9,16 +9,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	authzv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/cjohnstoniv/wardyn/internal/enforcegate"
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -27,7 +31,9 @@ import (
 // kernel.enforce: on (WARDYN_K8S_KERNEL_ENFORCE). Each such run's agent pod gets its own Tetragon
 // TracingPolicyNamespaced, selected to that pod alone by podSelector and owned by it, so the garbage collector
 // removes it with the pod. Tetragon does the enforcing in the kernel; Wardyn writes the policy, checks in the pod that
-// it took effect before anything of the run's starts, and stops the run if it stops taking effect.
+// it took effect before anything of the run's starts, and stops the run if it stops taking effect. Every check runs
+// Wardyn's own verifier (internal/enforcegate), shipped in the wardyn-proxy image, never the run's image or its
+// shell, and reports by exit code.
 //
 // The check executes a sentinel file the policy denies without posting an event (Override plus NoPost): an exec that
 // fails with EPERM proves Tetragon loaded the policy, matched this container and overrode the hook on this kernel
@@ -38,67 +44,43 @@ import (
 var tracingPoliciesNamespacedGVR = schema.GroupVersionResource{Group: "cilium.io", Version: "v1alpha1", Resource: "tracingpoliciesnamespaced"}
 
 const (
-	// labelKernelEnforce marks an agent pod created under kernel.enforce, so Exec wraps the agent's command without
-	// any in-memory state.
+	// labelKernelEnforce marks an agent pod created under kernel.enforce, so Exec gates the agent's command and Wait
+	// watches the policy without any in-memory state.
 	labelKernelEnforce = "wardyn.kernel-enforce"
-	// enforceVolumeName projects the sentinel from the run's Secret; enforceCheckName is the pod's first init container.
+	// enforceVolumeName projects the sentinel from the run's Secret; enforceCheckName is the pod's first init container,
+	// which installs the verifier into enforceBinVolume for the agent's container.
 	enforceVolumeName  = "wardyn-enforce"
 	enforceCheckName   = "wardyn-enforce-check"
 	enforceSentinelDir = "/run/wardyn-enforce"
-	// enforceAttachSecs bounds the wait for Tetragon to load the policy and match the pod's container.
-	enforceAttachSecs = "120"
-	// enforceWatchSecs is how often the agent's container re-checks the policy while the agent runs.
-	enforceWatchSecs = "2"
-	// enforceLostExit is the agent container's exit code when the policy stopped taking effect.
-	enforceLostExit = "99"
+	enforceBinVolume   = "wardyn-enforce-bin"
+	enforceBinDir      = "/run/wardyn-enforce-bin"
+	// enforceVerifier is the verifier's path in the wardyn-proxy image (deploy/compose/Dockerfile.proxy).
+	enforceVerifier = "/usr/local/bin/" + enforcegate.BinaryName
 )
 
-// enforceSentinel is the sentinel's content: a script that succeeds wherever the policy is not enforcing.
+// enforceSentinel is the sentinel's content: a script that runs wherever the policy is not enforcing and a shell
+// exists, and fails to start (ENOENT) where none does; neither is EPERM.
 const enforceSentinel = "#!/bin/sh\nexit 0\n"
 
-// enforceDeniedFn is the shell function both checks use: it succeeds only when the sentinel's exec is refused with
-// EPERM (shell status 126 and strerror's "Operation not permitted"). A sentinel that runs, or fails any other way
-// (a noexec mount's EACCES included), is not a denial.
-const enforceDeniedFn = `s=` + enforceSentinelDir + `/` + groundtruth.EnforceSentinelName + `
-denied() { o=$("$s" 2>&1); r=$?; [ "$r" = 126 ] || return 1; case "$o" in *"not permitted"*) return 0;; esac; return 1; }
-i=0
-until denied; do
-  i=$((i+1))
-  if [ "$i" -ge ` + enforceAttachSecs + ` ]; then echo "wardyn: kernel.enforce: the run's Tetragon policy did not take effect in this container within ` + enforceAttachSecs + `s (Tetragon absent, the policy not loaded, or a kernel without fmod_ret on security_ hooks); the run is refused" >&2; exit 1; fi
-  sleep 1
-done
-`
-
-// enforceCheckScript is the init container's command: the attach check, before any other container of the pod starts.
-const enforceCheckScript = enforceDeniedFn + `echo "wardyn: kernel.enforce: the policy is enforcing in this pod"
-`
-
-// enforceAgentScript wraps the agent's command in its own container: the same check for that container, then the
-// agent, watched every enforceWatchSecs. A check that fails while the agent runs kills it and the container exits
-// enforceLostExit, which ends the run. TERM is passed on to the agent.
-const enforceAgentScript = enforceDeniedFn + `"$@" &
-c=$!
-trap 'kill -TERM "$c" 2>/dev/null' TERM INT
-( while kill -0 "$c" 2>/dev/null; do sleep ` + enforceWatchSecs + `; if ! denied; then echo "wardyn: kernel.enforce: the run's Tetragon policy stopped taking effect; the run is stopped" >&2; kill -KILL "$c" 2>/dev/null; exit ` + enforceLostExit + `; fi; done ) &
-w=$!
-wait "$c"; r=$?
-while kill -0 "$c" 2>/dev/null; do wait "$c"; r=$?; done
-kill "$w" 2>/dev/null; wait "$w"; [ "$?" = ` + enforceLostExit + ` ] && exit ` + enforceLostExit + `
-exit "$r"
-`
+// enforceSentinelPath is the sentinel where the pod's containers see it.
+const enforceSentinelPath = enforceSentinelDir + "/" + groundtruth.EnforceSentinelName
 
 var (
-	errKernelEnforceOff    = errors.New("k8s: kernel.enforce: on is refused: this deployment has WARDYN_K8S_KERNEL_ENFORCE off")
-	errKernelEnforceRunner = errors.New("k8s: refusing to boot: WARDYN_K8S_KERNEL_ENFORCE runs only on the server's own cluster, not under wardyn-runnerd")
+	errKernelEnforceSession = errors.New("kernel.enforce: a session runs only in the agent's container while it runs, where the policy is watched")
+	errKernelEnforceNoProxy = errors.New("k8s: kernel.enforce: on is refused: its verifier ships in the wardyn-proxy image, and none is set")
+	errKernelEnforceOff     = errors.New("k8s: kernel.enforce: on is refused: this deployment has WARDYN_K8S_KERNEL_ENFORCE off")
+	errKernelEnforceRunner  = errors.New("k8s: refusing to boot: WARDYN_K8S_KERNEL_ENFORCE runs only on the server's own cluster, not under wardyn-runnerd")
 )
 
 // kernelEnforceAccess are the verbs the runs Role grants under k8s.kernelEnforce.enabled.
 var kernelEnforceAccess = []authzv1.ResourceAttributes{
 	{Group: tracingPoliciesNamespacedGVR.Group, Resource: tracingPoliciesNamespacedGVR.Resource, Verb: "create"},
+	{Group: tracingPoliciesNamespacedGVR.Group, Resource: tracingPoliciesNamespacedGVR.Resource, Verb: "get"},
 }
 
 // kernelEnforceRefusal is why spec's kernel.enforce: on cannot be honoured here, or nil (also when it is off). It
-// reads only the spec and the switch, so it runs before anything of the run exists. Only a plain CC1 run qualifies:
+// reads only the spec and the driver's config, so it runs before anything of the run exists. Only a plain CC1 run
+// whose image runs on the qualified architecture qualifies:
 // a gVisor, Kata or VM guest never reaches the host kernel's hooks, an interactive run's agent runs in the main
 // container, extra containers start with the pod, and an agent-sandbox pod is made by a controller.
 func (d *Driver) kernelEnforceRefusal(spec runner.SandboxSpec) error {
@@ -109,6 +91,8 @@ func (d *Driver) kernelEnforceRefusal(spec runner.SandboxSpec) error {
 	switch {
 	case !d.cfg.KernelEnforce:
 		return errKernelEnforceOff
+	case d.cfg.ProxyImage == "":
+		return errKernelEnforceNoProxy
 	case spec.MachineKind.Normalize() != "" || spec.ConfinementClass != types.CC1:
 		why = "it applies to CC1 only"
 	case spec.Interactive:
@@ -117,55 +101,117 @@ func (d *Driver) kernelEnforceRefusal(spec runner.SandboxSpec) error {
 		why = "it does not cover extra containers"
 	case d.cfg.AgentSandbox:
 		why = "it does not cover WARDYN_K8S_AGENT_SANDBOX"
+	case len(spec.ImageArches) > 0 && !slices.Contains(spec.ImageArches, enforcegate.QualifiedArch):
+		why = "the image does not run on " + enforcegate.QualifiedArch + ", the one architecture it is qualified on"
 	default:
 		return nil
 	}
 	return fmt.Errorf("k8s: kernel.enforce: on is refused: %s", why)
 }
 
-// addEnforceSentinel puts the sentinel in the run's Secret data.
-func addEnforceSentinel(data map[string][]byte, spec runner.SandboxSpec) {
+// addEnforceSentinel puts the sentinel in the run's Secret data, making the map when it is nil, and returns it.
+func addEnforceSentinel(data map[string][]byte, spec runner.SandboxSpec) map[string][]byte {
 	if spec.KernelEnforce {
+		if data == nil {
+			data = map[string][]byte{}
+		}
 		data[groundtruth.EnforceSentinelName] = []byte(enforceSentinel)
 	}
+	return data
 }
 
-// enforceAgentPod marks the agent pod, projects the sentinel into the main container (an ephemeral container copies
-// its mounts) and puts the attach check first among the init containers, ahead of any that runs the image's code.
-func enforceAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) {
+// enforceArches is the architectures the agent pod may be placed on: under kernel.enforce only the qualified one,
+// a required node constraint, so on a cluster of several architectures the pod lands on that one or not at all.
+func enforceArches(spec runner.SandboxSpec) []string {
 	if !spec.KernelEnforce {
-		return
+		return spec.ImageArches
+	}
+	return []string{enforcegate.QualifiedArch}
+}
+
+// enforceAgentPod marks the agent pod, projects the sentinel and the verifier's directory into the main container
+// (an ephemeral container copies its mounts) and puts the attach check first among the init containers, ahead of
+// anything that runs the image's code. The check runs the verifier from the wardyn-proxy image. It returns pod.
+func (d *Driver) enforceAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) *corev1.Pod {
+	if !spec.KernelEnforce {
+		return pod
 	}
 	pod.Labels[labelKernelEnforce] = "true"
 	mode := int32(0o555)
-	vol := corev1.Volume{Name: enforceVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-		SecretName: secretName(spec.RunID),
-		Items:      []corev1.KeyToPath{{Key: groundtruth.EnforceSentinelName, Path: groundtruth.EnforceSentinelName, Mode: &mode}},
-	}}}
-	mount := corev1.VolumeMount{Name: enforceVolumeName, MountPath: enforceSentinelDir, ReadOnly: true}
-	addMainContainerVolumes(pod, []corev1.Volume{vol}, []corev1.VolumeMount{mount})
+	vols := []corev1.Volume{
+		{Name: enforceVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: secretName(spec.RunID),
+			Items:      []corev1.KeyToPath{{Key: groundtruth.EnforceSentinelName, Path: groundtruth.EnforceSentinelName, Mode: &mode}},
+		}}},
+		{Name: enforceBinVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	sentinel := corev1.VolumeMount{Name: enforceVolumeName, MountPath: enforceSentinelDir, ReadOnly: true}
+	addMainContainerVolumes(pod, vols, []corev1.VolumeMount{sentinel, {Name: enforceBinVolume, MountPath: enforceBinDir, ReadOnly: true}})
 	check := corev1.Container{
 		Name:                     enforceCheckName,
-		Image:                    spec.Image,
-		Command:                  []string{"sh", "-c", enforceCheckScript},
+		Image:                    d.cfg.ProxyImage,
+		Command:                  []string{enforceVerifier, "check", "-sentinel", enforceSentinelPath, "-install", enforceBinDir},
 		SecurityContext:          agentSecurityContext(),
 		Resources:                resourceRequirements(spec.Resources),
-		VolumeMounts:             []corev1.VolumeMount{mount},
+		VolumeMounts:             []corev1.VolumeMount{sentinel, {Name: enforceBinVolume, MountPath: enforceBinDir}},
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
 	pod.Spec.InitContainers = slices.Insert(pod.Spec.InitContainers, 0, check)
+	return pod
 }
 
 // enforcedPod reports whether pod was created under kernel.enforce.
 func enforcedPod(pod *corev1.Pod) bool { return pod.Labels[labelKernelEnforce] == "true" }
 
-// enforceCmd wraps an agent command in enforceAgentScript.
+// enforceCmd runs an agent command under the verifier's gate, installed by the attach check: PID 1 of the agent's
+// container, it checks the policy there before the agent starts and while it runs (enforcegate.Gate).
 func enforceCmd(argv []string) []string {
-	return append([]string{"sh", "-c", enforceAgentScript, "wardyn-enforce"}, argv...)
+	return append([]string{enforceBinDir + "/" + enforcegate.BinaryName, "gate", "-sentinel", enforceSentinelPath, "--"}, argv...)
 }
 
+// enforceLost reports whether an enforced run's policy is lost, with the exit code Wait then reports, and if so
+// deletes its pod: the teardown is the runner's, not only the gate's. Lost is the agent's container exiting enforcegate.ExitLost, or the run's policy
+// gone from the API. A pod not under kernel.enforce is never lost.
+func (d *Driver) enforceLost(ctx context.Context, ns string, pod *corev1.Pod) (int, bool) {
+	if pod == nil || !enforcedPod(pod) || d.enforceDyn == nil {
+		return 0, false
+	}
+	lost := slices.ContainsFunc(pod.Status.EphemeralContainerStatuses, func(cs corev1.ContainerStatus) bool {
+		return cs.Name == execContainerName && cs.State.Terminated != nil && cs.State.Terminated.ExitCode == enforcegate.ExitLost
+	})
+	if !lost {
+		_, err := d.enforceDyn.Resource(tracingPoliciesNamespacedGVR).Namespace(ns).Get(ctx, groundtruth.EnforcePolicyPrefix+pod.Labels[labelRun], metav1.GetOptions{})
+		lost = apierrors.IsNotFound(err)
+	}
+	if lost {
+		slog.Warn("wardynd: kernel.enforce: the run's Tetragon policy stopped taking effect; deleting its agent pod",
+			slog.String("pod", pod.Name), slog.String("namespace", ns))
+		if err := d.clientset.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(0)}); err != nil && !apierrors.IsNotFound(err) {
+			slog.Warn("wardynd: kernel.enforce: delete the agent pod after a lost policy", slog.String("pod", pod.Name), slog.Any("err", err))
+		}
+	}
+	return enforcegate.ExitLost, lost
+}
+
+// createAgentPod creates the run's agent pod (not a held one) and, under kernel.enforce, its policy.
+func (d *Driver) createAgentPod(ctx context.Context, spec runner.SandboxSpec, pod *corev1.Pod) error {
+	created, err := d.createPod(ctx, spec.RunID, componentAgent, pod)
+	if err != nil {
+		return fmt.Errorf("k8s: create agent pod: %w", err)
+	}
+	return d.attachEnforcePolicy(ctx, spec, created)
+}
+
+// enforceCreateTries and enforceCreateWait bound the wait for an earlier attempt's policy, of the same name, to go
+// with that attempt's pod: the policy is owned by the pod, so the garbage collector removes it, and wardynd may not.
+const (
+	enforceCreateTries = 10
+	enforceCreateWait  = time.Second
+)
+
 // attachEnforcePolicy creates the run's policy, owned by its agent pod. The pod's init container is what confirms
-// the attach; until it does nothing else of the pod starts.
+// the attach; until it does nothing else of the pod starts. A policy of the same name left by an earlier attempt is
+// waited out a bounded time, never replaced.
 func (d *Driver) attachEnforcePolicy(ctx context.Context, spec runner.SandboxSpec, agent *corev1.Pod) error {
 	if !spec.KernelEnforce {
 		return nil
@@ -174,10 +220,20 @@ func (d *Driver) attachEnforcePolicy(ctx context.Context, spec runner.SandboxSpe
 		return errKernelEnforceOff
 	}
 	pol := enforcePolicy(agent, spec.RunID)
-	if _, err := d.enforceDyn.Resource(tracingPoliciesNamespacedGVR).Namespace(agent.Namespace).Create(ctx, pol, metav1.CreateOptions{}); err != nil {
-		return fmt.Errorf("k8s: kernel.enforce: create the run's TracingPolicyNamespaced: %w", err)
+	for try := 1; ; try++ {
+		_, err := d.enforceDyn.Resource(tracingPoliciesNamespacedGVR).Namespace(agent.Namespace).Create(ctx, pol, metav1.CreateOptions{})
+		if err == nil {
+			return nil
+		}
+		if !apierrors.IsAlreadyExists(err) || try >= enforceCreateTries {
+			return fmt.Errorf("k8s: kernel.enforce: create the run's TracingPolicyNamespaced: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("k8s: kernel.enforce: create the run's TracingPolicyNamespaced: %w", ctx.Err())
+		case <-time.After(enforceCreateWait):
+		}
 	}
-	return nil
 }
 
 // enforcePolicy is the run's TracingPolicyNamespaced. One kprobe on the exec check, two selectors: the sentinel,
@@ -268,4 +324,22 @@ func bootKernelEnforce(ctx context.Context, cs kubernetes.Interface, d *Driver) 
 	}
 	d.enforceDyn = dyn
 	return nil
+}
+
+// enforcedSessionRefusal is why an Attach or ExecStream into container of pod is refused, or nil. On a pod under
+// kernel.enforce only the agent's own container, while it runs, is watched: its gate is PID 1 there, and a lost
+// policy ends everything in it. The main container has no watch, so a session is refused there, before the agent
+// starts and after it ends.
+func enforcedSessionRefusal(pod *corev1.Pod, container string) error {
+	if !enforcedPod(pod) || container == execContainerName && agentContainerRunning(pod) {
+		return nil
+	}
+	return errKernelEnforceSession
+}
+
+// agentContainerRunning reports whether the agent's exec container is running.
+func agentContainerRunning(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.EphemeralContainerStatuses, func(cs corev1.ContainerStatus) bool {
+		return cs.Name == execContainerName && cs.State.Running != nil
+	})
 }

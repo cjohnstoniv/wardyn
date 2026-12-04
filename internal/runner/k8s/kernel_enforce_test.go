@@ -9,22 +9,23 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/enforcegate"
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -184,11 +185,17 @@ func TestKernelEnforce_AttachCheckIsTheFirstInitContainer(t *testing.T) {
 		t.Fatalf("init containers = %v, want %s first", initNames(pod), enforceCheckName)
 	}
 	check := pod.Spec.InitContainers[0]
-	if check.Image != spec.Image || !slices.Equal(check.Command, []string{"sh", "-c", enforceCheckScript}) {
-		t.Errorf("check = %s %v", check.Image, check.Command)
+	want := []string{enforceVerifier, "check", "-sentinel", enforceSentinelPath, "-install", enforceBinDir}
+	if check.Image != d.cfg.ProxyImage || !slices.Equal(check.Command, want) {
+		t.Errorf("check = %s %v, want the verifier from the proxy image", check.Image, check.Command)
 	}
-	if !hasMount(check.VolumeMounts, enforceSentinelDir) || !hasMount(pod.Spec.Containers[0].VolumeMounts, enforceSentinelDir) {
-		t.Error("the sentinel is not mounted in the check and the main container")
+	for _, dir := range []string{enforceSentinelDir, enforceBinDir} {
+		if !hasMount(check.VolumeMounts, dir) || !hasMount(pod.Spec.Containers[0].VolumeMounts, dir) {
+			t.Errorf("%s is not mounted in the check and the main container", dir)
+		}
+	}
+	if sel := pod.Spec.NodeSelector[corev1.LabelArchStable]; sel != enforcegate.QualifiedArch {
+		t.Errorf("node selector %s = %q, want %q: an enforced pod lands only on the qualified architecture", corev1.LabelArchStable, sel, enforcegate.QualifiedArch)
 	}
 	vol := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == enforceVolumeName })
 	if vol < 0 || pod.Spec.Volumes[vol].Secret == nil || pod.Spec.Volumes[vol].Secret.SecretName != secretName(spec.RunID) {
@@ -206,8 +213,8 @@ func TestKernelEnforce_AttachCheckIsTheFirstInitContainer(t *testing.T) {
 	}
 }
 
-// The agent's own container checks the policy before the agent's command and watches it after: Exec wraps the
-// command, outermost.
+// The agent's own container checks the policy before the agent's command and watches it after: Exec runs the command
+// under the installed gate, outermost.
 func TestKernelEnforce_ExecWrapsTheAgentCommand(t *testing.T) {
 	d, cs, _ := enforceRig(t, Config{})
 	sb, err := d.CreateSandbox(context.Background(), enforceSpec())
@@ -222,7 +229,8 @@ func TestKernelEnforce_ExecWrapsTheAgentCommand(t *testing.T) {
 		t.Fatalf("%d ephemeral containers", len(pod.Spec.EphemeralContainers))
 	}
 	cmd := pod.Spec.EphemeralContainers[0].Command
-	if len(cmd) < 6 || !slices.Equal(cmd[:4], []string{"sh", "-c", enforceAgentScript, "wardyn-enforce"}) || !slices.Equal(cmd[len(cmd)-2:], []string{"agent-run", "task"}) {
+	gate := []string{enforceBinDir + "/" + enforcegate.BinaryName, "gate", "-sentinel", enforceSentinelPath, "--"}
+	if len(cmd) < 7 || !slices.Equal(cmd[:5], gate) || !slices.Equal(cmd[len(cmd)-2:], []string{"agent-run", "task"}) {
 		t.Errorf("command = %q", cmd)
 	}
 }
@@ -241,7 +249,7 @@ func TestKernelEnforce_OffLeavesTheRunAsItWas(t *testing.T) {
 		t.Errorf("%d policies for a run without kernel.enforce", n)
 	}
 	pod, _ := cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
-	if enforcedPod(pod) || slices.Contains(initNames(pod), enforceCheckName) || slices.Contains(pod.Spec.EphemeralContainers[0].Command, enforceAgentScript) {
+	if enforcedPod(pod) || slices.Contains(initNames(pod), enforceCheckName) || slices.Contains(pod.Spec.EphemeralContainers[0].Command, "gate") {
 		t.Error("a run without kernel.enforce was changed")
 	}
 }
@@ -259,9 +267,14 @@ func TestKernelEnforce_RefusedBeforeAnythingExists(t *testing.T) {
 		{"interactive", Config{}, func(s *runner.SandboxSpec) { s.Interactive = true }},
 		{"extras", Config{}, func(s *runner.SandboxSpec) { s.Containers = []runner.ExtraContainer{{Name: "db", Image: "postgres"}} }},
 		{"held", Config{}, func(s *runner.SandboxSpec) { s.GateAgent = true }},
+		{"arm64-only image", Config{}, func(s *runner.SandboxSpec) { s.ImageArches = []string{"arm64"} }},
+		{"no proxy image", Config{}, func(s *runner.SandboxSpec) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs, dyn := enforceRig(t, tc.cfg)
+			if tc.name == "no proxy image" {
+				d.cfg.ProxyImage = ""
+			}
 			spec := enforceSpec()
 			tc.edit(&spec)
 			if _, err := d.CreateSandbox(context.Background(), spec); err == nil || !strings.Contains(err.Error(), "kernel.enforce") {
@@ -310,69 +323,67 @@ func TestKernelEnforce_BootRefusals(t *testing.T) {
 	}
 }
 
-// The two scripts on a real /bin/sh, with the sentinel path pointed at a file the test controls: a denial is status
-// 126 with "not permitted"; anything else is not one. Sensor loss stops the run: a denial that stops while the agent
-// runs kills it and the container exits 99.
-func TestKernelEnforce_ScriptsOnARealShell(t *testing.T) {
-	dir := t.TempDir()
-	sentinel := filepath.Join(dir, "sentinel")
-	setSentinel := func(denied bool) {
-		body := "#!/bin/sh\nexit 0\n"
-		if denied {
-			body = "#!/bin/sh\necho \"sh: x: Operation not permitted\" >&2\nexit 126\n"
-		}
-		tmp := sentinel + ".new"
-		if err := os.WriteFile(tmp, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(tmp, sentinel); err != nil {
-			t.Fatal(err)
-		}
+// A policy of the same name left by an earlier attempt is waited out, a bounded time, and never replaced.
+func TestKernelEnforce_AttachWaitsOutAnEarlierPolicy(t *testing.T) {
+	rig := func(refuse int) (*Driver, *int) {
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{tracingPoliciesNamespacedGVR: "TracingPolicyNamespacedList"})
+		n := 0
+		dyn.PrependReactor("create", tracingPoliciesNamespacedGVR.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+			if n < refuse {
+				n++
+				return true, nil, apierrors.NewAlreadyExists(tracingPoliciesNamespacedGVR.GroupResource(), "earlier")
+			}
+			return false, nil, nil
+		})
+		return &Driver{enforceDyn: dyn}, &n
 	}
-	script := func(s string) string {
-		s = strings.Replace(s, "s="+enforceSentinelDir+"/"+groundtruth.EnforceSentinelName, "s="+sentinel, 1)
-		return strings.ReplaceAll(s, `-ge `+enforceAttachSecs+` ]`, `-ge 2 ]`)
-	}
-	run := func(s string, args ...string) (int, string) {
-		cmd := exec.Command("/bin/sh", append([]string{"-c", script(s), "wardyn-enforce"}, args...)...)
-		out, err := cmd.CombinedOutput()
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return ee.ExitCode(), string(out)
-		}
-		if err != nil {
-			t.Fatalf("run: %v", err)
-		}
-		return 0, string(out)
-	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testNamespace, UID: "pod-uid"}}
+	spec := runner.SandboxSpec{RunID: uuid.New(), KernelEnforce: true}
 
-	setSentinel(true)
-	if code, out := run(enforceCheckScript); code != 0 {
-		t.Errorf("check with a denial: exit %d (%s), want 0", code, out)
+	d, n := rig(1)
+	if err := d.attachEnforcePolicy(context.Background(), spec, pod); err != nil || *n != 1 {
+		t.Errorf("one AlreadyExists: err %v after %d refusals, want nil after 1", err, *n)
 	}
-	if code, out := run(enforceAgentScript, "sh", "-c", "exit 7"); code != 7 {
-		t.Errorf("agent exit passes through: exit %d (%s), want 7", code, out)
+	d, _ = rig(1 << 30)
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	if err := d.attachEnforcePolicy(ctx, spec, pod); err == nil {
+		t.Error("a policy that never goes: attached, want an error")
 	}
-	setSentinel(false)
-	if code, out := run(enforceCheckScript); code != 1 || !strings.Contains(out, "the run is refused") {
-		t.Errorf("check without a denial: exit %d (%s), want 1 and a refusal", code, out)
-	}
-	if code, out := run(enforceAgentScript, "sh", "-c", "echo agent-ran"); code != 1 || strings.Contains(out, "agent-ran") {
-		t.Errorf("agent without a denial: exit %d (%s), want 1 and the agent never run", code, out)
-	}
+}
 
-	setSentinel(true)
-	go func() {
-		time.Sleep(1500 * time.Millisecond)
-		setSentinel(false)
-	}()
-	start := time.Now()
-	code, out := run(enforceAgentScript, "sleep", "60")
-	if code != 99 || !strings.Contains(out, "stopped taking effect") {
-		t.Errorf("loss mid-run: exit %d (%s), want 99", code, out)
+// On an enforced pod a session runs only in the agent's container while it runs; elsewhere, and on a pod without
+// kernel.enforce, nothing changes.
+func TestKernelEnforce_SessionOnlyInTheWatchedContainer(t *testing.T) {
+	pod := func(enforced bool, agent *corev1.ContainerState) *corev1.Pod {
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{}}}
+		if enforced {
+			p.Labels[labelKernelEnforce] = "true"
+		}
+		if agent != nil {
+			p.Status.EphemeralContainerStatuses = []corev1.ContainerStatus{{Name: execContainerName, State: *agent}}
+		}
+		return p
 	}
-	if el := time.Since(start); el > 20*time.Second {
-		t.Errorf("loss mid-run took %s to stop the agent", el)
+	running := &corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	ended := &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
+	for _, tc := range []struct {
+		name      string
+		pod       *corev1.Pod
+		container string
+		refused   bool
+	}{
+		{"enforced, agent running", pod(true, running), execContainerName, false},
+		{"enforced, before the agent", pod(true, nil), mainContainerName, true},
+		{"enforced, agent ended", pod(true, ended), mainContainerName, true},
+		{"enforced, agent ended, its container named", pod(true, ended), execContainerName, true},
+		{"enforced, main while the agent runs", pod(true, running), mainContainerName, true},
+		{"not enforced, main", pod(false, nil), mainContainerName, false},
+	} {
+		if err := enforcedSessionRefusal(tc.pod, tc.container); (err != nil) != tc.refused {
+			t.Errorf("%s: %v, want refused = %v", tc.name, err, tc.refused)
+		}
 	}
 }
 
@@ -386,4 +397,68 @@ func initNames(pod *corev1.Pod) []string {
 		out = append(out, c.Name)
 	}
 	return out
+}
+
+// A multi-architecture image is placed on the qualified architecture only; an image that does not list it is refused
+// (above). The constraint is required, so a cluster of several architectures never schedules it elsewhere.
+func TestKernelEnforce_PlacedOnTheQualifiedArchOnly(t *testing.T) {
+	spec := enforceSpec()
+	spec.ImageArches = []string{"arm64", "amd64"}
+	if got := enforceArches(spec); !slices.Equal(got, []string{enforcegate.QualifiedArch}) {
+		t.Errorf("arches = %v", got)
+	}
+	spec.KernelEnforce = false
+	if got := enforceArches(spec); !slices.Equal(got, spec.ImageArches) {
+		t.Errorf("not enforced: arches = %v, want the image's", got)
+	}
+}
+
+// Loss is the runner's to act on: the agent's container exiting ExitLost, or the run's policy gone, deletes the pod
+// and ends Wait with ExitLost. A pod with its policy in place, or not under kernel.enforce, is left alone.
+func TestKernelEnforce_LossDeletesThePod(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		exit       int32
+		dropPolicy bool
+		lost       bool
+	}{{"agent exited lost", enforcegate.ExitLost, false, true}, {"policy deleted", -1, true, true}, {"policy in place", -1, false, false}, {"agent exited 1", 1, false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs, dyn := enforceRig(t, Config{})
+			sb, err := d.CreateSandbox(context.Background(), enforceSpec())
+			if err != nil {
+				t.Fatalf("CreateSandbox: %v", err)
+			}
+			if _, err := d.Exec(context.Background(), sb.Ref, []string{"agent-run"}); err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			pod, _ := cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
+			if tc.exit >= 0 {
+				pod.Status.EphemeralContainerStatuses = []corev1.ContainerStatus{{Name: execContainerName,
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: tc.exit}}}}
+			}
+			if tc.dropPolicy {
+				if err := dyn.Resource(tracingPoliciesNamespacedGVR).Namespace(testNamespace).Delete(context.Background(),
+					groundtruth.EnforcePolicyPrefix+pod.Labels[labelRun], metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, lost := d.enforceLost(context.Background(), testNamespace, pod)
+			if lost != tc.lost || lost && code != enforcegate.ExitLost {
+				t.Fatalf("lost, code = %v, %d; want %v", lost, code, tc.lost)
+			}
+			_, err = cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
+			if gone := apierrors.IsNotFound(err); gone != tc.lost {
+				t.Errorf("pod deleted = %v, want %v (%v)", gone, tc.lost, err)
+			}
+		})
+	}
+	d, cs, _ := enforceRig(t, Config{})
+	sb, err := d.CreateSandbox(context.Background(), testSandboxSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, _ := cs.CoreV1().Pods(testNamespace).Get(context.Background(), sb.Ref, metav1.GetOptions{})
+	if _, lost := d.enforceLost(context.Background(), testNamespace, pod); lost {
+		t.Error("a pod not under kernel.enforce read as lost")
+	}
 }

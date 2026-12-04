@@ -6,6 +6,8 @@ package groundtruth
 import (
 	"fmt"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 // enforceLine is one process_kprobe from a Wardyn enforcement policy, in Tetragon's JSON export shape.
@@ -51,13 +53,14 @@ func TestEnforce_SigkillRecordsKilledAfterNeverBlocked(t *testing.T) {
 }
 
 // Any other action from a Wardyn policy enforced nothing and is dropped; an Override from someone else's policy on
-// the same hook is not Wardyn's enforcement and is not recorded as one.
+// the same hook, or from another run's policy on a run's pod, is not that run's enforcement and is not recorded.
 func TestEnforce_OnlyWardynOverrideAndKillMap(t *testing.T) {
 	m := enforceMapper()
 	for _, tc := range []struct{ policy, action string }{
 		{EnforcePolicyPrefix + knownRun.String(), "KPROBE_ACTION_POST"},
 		{EnforcePolicyPrefix + knownRun.String(), ""},
 		{"operator-policy", "KPROBE_ACTION_OVERRIDE"},
+		{EnforcePolicyPrefix + uuid.New().String(), "KPROBE_ACTION_OVERRIDE"}, // another run's policy on this run's pod
 	} {
 		if ev, ok := m.MapLine(enforceLine(tc.policy, tc.action)); ok {
 			t.Errorf("%s/%s mapped to %q, want dropped", tc.policy, tc.action, ev.Action)

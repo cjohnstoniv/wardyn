@@ -266,11 +266,12 @@ rules:
 {{- end }}
 {{- if (.Values.k8s.kernelEnforce | default dict).enabled }}
   # kernel.enforce: on (k8s.kernelEnforce.enabled): each such run's agent pod gets its own Tetragon
-  # TracingPolicyNamespaced, owned by the pod, so the garbage collector removes it and wardynd needs no delete, get or
-  # list. The chart installs no Tetragon and no CRD (internal/runner/k8s/kernel_enforce.go).
+  # TracingPolicyNamespaced, owned by the pod, so the garbage collector removes it and wardynd needs no delete or
+  # list; get reads it while the run waits, and a policy gone ends the run. The chart installs no Tetragon and no CRD
+  # (internal/runner/k8s/kernel_enforce.go).
   - apiGroups: ["cilium.io"]
     resources: ["tracingpoliciesnamespaced"]
-    verbs: ["create"]
+    verbs: ["create", "get"]
 {{- end }}
 {{- if include "wardyn.serviceWrites" . }}
   # Services with no selector, and the one EndpointSlice Wardyn writes for each, in two cases. With

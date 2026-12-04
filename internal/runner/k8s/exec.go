@@ -308,6 +308,9 @@ func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
 			if !slices.ContainsFunc(pod.Spec.EphemeralContainers, func(ec corev1.EphemeralContainer) bool { return ec.Name == execContainerName }) {
 				return 0, fmt.Errorf("k8s: exec wait: no agent exec tracked for ref %q (Exec not called?)", ref)
 			}
+			if code, lost := d.enforceLost(ctx, ns, pod); lost { // kernel.enforce's policy is lost: the pod is deleted
+				return code, nil
+			}
 			if st, done := terminalExecStatus(pod, execContainerName); done {
 				if st.ExitCode != nil {
 					return *st.ExitCode, nil
@@ -351,9 +354,9 @@ func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
 			continue
 		}
 		resync := podWatchLongResync
-		if d.cfg.AgentSandbox {
-			// With the agent-sandbox backend the verdict also rests on the Sandbox (agentPodReplaced), and a
-			// Sandbox change rings no pod bell.
+		if d.cfg.AgentSandbox || enforcedPod(pod) {
+			// With the agent-sandbox backend the verdict also rests on the Sandbox (agentPodReplaced), and under
+			// kernel.enforce on the run's policy (enforceLost): a change of either rings no pod bell.
 			resync = execWaitPollInterval
 		}
 		if err := b.sleep(ctx, execWaitPollInterval, resync); err != nil {

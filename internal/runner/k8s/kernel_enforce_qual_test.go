@@ -63,7 +63,7 @@ func (q *qualRig) check(name string, err error) {
 }
 
 func TestTetragonEnforceQual(t *testing.T) {
-	for _, v := range []string{"QUAL_GLIBC_IMAGE", "QUAL_MUSL_IMAGE", "QUAL_EVIDENCE_DIR", "QUAL_TETRAGON_NAMESPACE"} {
+	for _, v := range []string{"QUAL_GLIBC_IMAGE", "QUAL_MUSL_IMAGE", "QUAL_VERIFIER_IMAGE", "QUAL_EVIDENCE_DIR", "QUAL_TETRAGON_NAMESPACE"} {
 		if os.Getenv(v) == "" {
 			t.Fatalf("%s is unset: run scripts/kind-tetragon-enforce-qual.sh", v)
 		}
@@ -85,17 +85,21 @@ func TestTetragonEnforceQual(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ev.Close()
-	q := &qualRig{t: t, d: &Driver{clientset: cs, restConfig: cfg, enforceDyn: dyn}, cs: cs, dyn: dyn, evidence: ev}
+	q := &qualRig{t: t, d: &Driver{clientset: cs, restConfig: cfg, enforceDyn: dyn,
+		cfg: Config{KernelEnforce: true, ProxyImage: os.Getenv("QUAL_VERIFIER_IMAGE")}}, cs: cs, dyn: dyn, evidence: ev}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
 	if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: qualNS}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
+	shIdle := []string{"sh", "-c", "sleep 3600"}
 	neighbour := q.neighbourPod(ctx, os.Getenv("QUAL_GLIBC_IMAGE"))
-	glibc := q.targetPod(ctx, "glibc", os.Getenv("QUAL_GLIBC_IMAGE"))
-	musl := q.targetPod(ctx, "musl", os.Getenv("QUAL_MUSL_IMAGE"))
-	if glibc == nil || musl == nil || neighbour == nil {
+	glibc := q.targetPod(ctx, "glibc", os.Getenv("QUAL_GLIBC_IMAGE"), shIdle)
+	musl := q.targetPod(ctx, "musl", os.Getenv("QUAL_MUSL_IMAGE"), shIdle)
+	// An image with no shell at all: the verifier image, whose /agent is the qualification's agent.
+	noshell := q.targetPod(ctx, "noshell", os.Getenv("QUAL_VERIFIER_IMAGE"), []string{"/agent", "idle"})
+	if glibc == nil || musl == nil || noshell == nil || neighbour == nil {
 		t.Fatal("a qualification pod did not start; see checks.txt")
 	}
 
@@ -106,14 +110,27 @@ func TestTetragonEnforceQual(t *testing.T) {
 	q.check("neighbour-sentinel-runs", q.wantRuns(ctx, neighbour, enforceSentinelDir+"/"+groundtruth.EnforceSentinelName))
 	q.check("selected-plain-exec-runs", q.wantRuns(ctx, glibc, "/bin/true"))
 
+	// The run's own proxy, a pod of the same run under the proxy component, is not selected.
+	if proxy := q.sameRunProxyPod(ctx, glibc); proxy != nil {
+		q.check("same-run-proxy-loader-runs", q.wantRuns(ctx, proxy, "/lib64/ld-linux-x86-64.so.2 /bin/true"))
+		q.check("same-run-proxy-sentinel-runs", q.wantRuns(ctx, proxy, enforceSentinelPath))
+	}
+
 	// The ingest's mapping, on Tetragon's real export.
 	q.check("recorded-blocked", q.recorded(ctx, glibc))
 
-	// Sensor loss: the policy deleted, then Tetragon restarted, each stop a wrapped agent.
-	q.check("loss-policy-deleted-stops-agent", q.lossStopsAgent(ctx, glibc, "agent-1", func() error {
-		return dyn.Resource(tracingPoliciesNamespacedGVR).Namespace(qualNS).Delete(ctx, groundtruth.EnforcePolicyPrefix+glibc.Labels[labelRun], metav1.DeleteOptions{})
-	}))
-	q.check("loss-tetragon-restart-stops-agent", q.lossStopsAgent(ctx, musl, "agent-1", func() error {
+	// Sensor loss: the policy deleted, then Tetragon restarted, each stop a gated agent.
+	// The glibc agent first tries to stop its gate (PID 1 of its container) and kills every other process it can
+	// see, as an agent could a watchdog of its own; the no-shell agent runs a descendant; the musl agent just runs.
+	deletePolicy := func(pod *corev1.Pod) func() error {
+		return func() error {
+			return dyn.Resource(tracingPoliciesNamespacedGVR).Namespace(qualNS).Delete(ctx, groundtruth.EnforcePolicyPrefix+pod.Labels[labelRun], metav1.DeleteOptions{})
+		}
+	}
+	q.check("loss-policy-deleted-after-agent-attacks-stops-agent", q.lossStopsAgent(ctx, glibc, "agent-1", []string{"sh", "-c", qualAttackingAgent}, deletePolicy(glibc)))
+	q.check("loss-policy-deleted-runner-deletes-pod", q.runnerTearsDown(ctx, glibc))
+	q.check("loss-policy-deleted-noshell-descendant-stops-agent", q.lossStopsAgent(ctx, noshell, "agent-1", []string{"/agent"}, deletePolicy(noshell)))
+	q.check("loss-tetragon-restart-stops-agent", q.lossStopsAgent(ctx, musl, "agent-1", []string{"sh", "-c", "echo agent-started; exec sleep 600"}, func() error {
 		return q.restartTetragon(ctx, musl.Spec.NodeName)
 	}))
 	if q.failed {
@@ -122,15 +139,14 @@ func TestTetragonEnforceQual(t *testing.T) {
 }
 
 // targetPod is a selected pod: the driver's enforceAgentPod and attachEnforcePolicy, after its Secret.
-func (q *qualRig) targetPod(ctx context.Context, name, image string) *corev1.Pod {
+func (q *qualRig) targetPod(ctx context.Context, name, image string, mainCmd []string) *corev1.Pod {
 	runID := uuid.New()
 	spec := runner.SandboxSpec{RunID: runID, Image: image, KernelEnforce: true, Resources: runner.Resources{CPUMillis: 100, MemoryMiB: 64}}
 	if err := q.sentinelSecret(ctx, runID); err != nil {
 		q.check("target-"+name+"-secret", err)
 		return nil
 	}
-	pod := q.basePod(runID, image)
-	enforceAgentPod(pod, spec)
+	pod := q.d.enforceAgentPod(q.basePod(runID, image, mainCmd), spec)
 	created, err := q.cs.CoreV1().Pods(qualNS).Create(ctx, pod, metav1.CreateOptions{})
 	if err == nil {
 		err = q.d.attachEnforcePolicy(ctx, spec, created)
@@ -152,8 +168,7 @@ func (q *qualRig) neighbourPod(ctx context.Context, image string) *corev1.Pod {
 		q.check("neighbour-secret", err)
 		return nil
 	}
-	pod := q.basePod(runID, image)
-	enforceAgentPod(pod, runner.SandboxSpec{RunID: runID, Image: image, KernelEnforce: true})
+	pod := q.d.enforceAgentPod(q.basePod(runID, image, []string{"sh", "-c", "sleep 3600"}), runner.SandboxSpec{RunID: runID, Image: image, KernelEnforce: true})
 	pod.Spec.InitContainers = nil // no check: nothing selects this pod
 	if _, err := q.cs.CoreV1().Pods(qualNS).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 		q.check("neighbour-start", err)
@@ -164,7 +179,43 @@ func (q *qualRig) neighbourPod(ctx context.Context, image string) *corev1.Pod {
 	return got
 }
 
-func (q *qualRig) basePod(runID uuid.UUID, image string) *corev1.Pod {
+// sameRunProxyPod is a pod of target's run under the proxy component, with the run's sentinel mounted: the run's
+// policy selects only its agent pod, so nothing here is denied.
+func (q *qualRig) sameRunProxyPod(ctx context.Context, target *corev1.Pod) *corev1.Pod {
+	runID, _ := uuid.Parse(target.Labels[labelRun])
+	pod := q.basePod(runID, target.Spec.Containers[0].Image, []string{"sh", "-c", "sleep 3600"})
+	pod.Name, pod.Labels = "wardyn-proxy-qual", wardynLabels(runID, componentProxy, nil)
+	pod.Spec.Volumes = target.Spec.Volumes
+	pod.Spec.Containers[0].VolumeMounts = target.Spec.Containers[0].VolumeMounts
+	if _, err := q.cs.CoreV1().Pods(qualNS).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		q.check("same-run-proxy-start", err)
+		return nil
+	}
+	got, err := q.waitRunning(ctx, pod.Name)
+	q.check("same-run-proxy-start", err)
+	return got
+}
+
+// runnerTearsDown reads pod after its policy was deleted, as Wait does, and wants the runner to report the loss and
+// delete the pod.
+func (q *qualRig) runnerTearsDown(ctx context.Context, pod *corev1.Pod) error {
+	live, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if code, lost := q.d.enforceLost(ctx, qualNS, live); !lost || code != 99 {
+		return fmt.Errorf("enforceLost = %d, %v; want 99, true", code, lost)
+	}
+	for i := 0; i < 30; i++ {
+		if _, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{}); err != nil {
+			return nil
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return fmt.Errorf("pod %s still exists 60s after the runner's delete", pod.Name)
+}
+
+func (q *qualRig) basePod(runID uuid.UUID, image string, cmd []string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: agentPodName(runID), Namespace: qualNS, Labels: wardynLabels(runID, componentAgent, nil)},
 		Spec: corev1.PodSpec{
@@ -172,15 +223,14 @@ func (q *qualRig) basePod(runID uuid.UUID, image string) *corev1.Pod {
 			AutomountServiceAccountToken: boolPtr(false),
 			Containers: []corev1.Container{{
 				Name: mainContainerName, Image: image, ImagePullPolicy: corev1.PullNever,
-				Command: []string{"sh", "-c", "sleep 3600"}, SecurityContext: agentSecurityContext(),
+				Command: cmd, SecurityContext: agentSecurityContext(),
 			}},
 		},
 	}
 }
 
 func (q *qualRig) sentinelSecret(ctx context.Context, runID uuid.UUID) error {
-	data := map[string][]byte{}
-	addEnforceSentinel(data, runner.SandboxSpec{KernelEnforce: true})
+	data := addEnforceSentinel(nil, runner.SandboxSpec{KernelEnforce: true})
 	_, err := q.cs.CoreV1().Secrets(qualNS).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName(runID), Namespace: qualNS}, Data: data}, metav1.CreateOptions{})
 	return err
 }
@@ -323,16 +373,21 @@ func (q *qualRig) restartTetragon(ctx context.Context, node string) error {
 	return q.cs.CoreV1().Pods(tp.Namespace).Delete(ctx, tp.Name, metav1.DeleteOptions{})
 }
 
-// lossStopsAgent starts a wrapped agent (the driver's enforceCmd) in an ephemeral container, as Exec does, waits for
+// qualAttackingAgent sends KILL and STOP to PID 1 (the gate) and KILL to every other process but itself, then
+// says it started and sleeps.
+const qualAttackingAgent = `kill -KILL 1; kill -STOP 1; for p in /proc/[0-9]*; do q=${p#/proc/}; ` +
+	`[ "$q" = $$ ] || [ "$q" = 1 ] || kill -KILL "$q" 2>/dev/null; done; echo agent-started; exec sleep 600`
+
+// lossStopsAgent starts a gated agent (the driver's enforceCmd) in an ephemeral container, as Exec does, waits for
 // it to run, applies loss, and wants the container to exit 99 within 60s.
-func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name string, loss func() error) error {
+func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name string, agent []string, loss func() error) error {
 	live, err := q.cs.CoreV1().Pods(qualNS).Get(ctx, pod.Name, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
 	live.Spec.EphemeralContainers = append(live.Spec.EphemeralContainers, corev1.EphemeralContainer{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
 		Name: name, Image: live.Spec.Containers[0].Image, ImagePullPolicy: corev1.PullNever,
-		Command:         enforceCmd([]string{"sh", "-c", "echo agent-started; sleep 600"}),
+		Command:         enforceCmd(agent),
 		VolumeMounts:    live.Spec.Containers[0].VolumeMounts,
 		SecurityContext: agentSecurityContext(),
 	}})
@@ -358,7 +413,7 @@ func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name stri
 			return err
 		}
 		if s.Terminated != nil {
-			return fmt.Errorf("the wrapped agent ended before the loss: exit %d %s", s.Terminated.ExitCode, s.Terminated.Message)
+			return fmt.Errorf("the gated agent ended before the loss: exit %d %s", s.Terminated.ExitCode, s.Terminated.Message)
 		}
 		if s.Running != nil {
 			logs, _ := q.cs.CoreV1().Pods(qualNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: name}).DoRaw(ctx)
@@ -367,7 +422,7 @@ func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name stri
 		time.Sleep(2 * time.Second)
 	}
 	if !running {
-		return fmt.Errorf("the wrapped agent never started (its attach check did not pass)")
+		return fmt.Errorf("the gated agent never started (its attach check did not pass)")
 	}
 	if err := loss(); err != nil {
 		return fmt.Errorf("apply the loss: %w", err)
@@ -379,11 +434,11 @@ func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name stri
 		}
 		if t := s.Terminated; t != nil {
 			if t.ExitCode != 99 {
-				return fmt.Errorf("the wrapped agent exited %d, want 99", t.ExitCode)
+				return fmt.Errorf("the gated agent exited %d, want 99", t.ExitCode)
 			}
 			return nil
 		}
 		time.Sleep(2 * time.Second)
 	}
-	return fmt.Errorf("the wrapped agent still runs 60s after the loss")
+	return fmt.Errorf("the gated agent still runs 60s after the loss")
 }

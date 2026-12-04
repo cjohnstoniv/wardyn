@@ -168,7 +168,7 @@ func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 	if d.cfg.ImagePullSecret != "" {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
-	placement, err := d.placement.withArches(spec.ImageArches)
+	placement, err := d.placement.withArches(enforceArches(spec))
 	if err != nil {
 		return err
 	}
@@ -325,10 +325,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// MANAGED FILES ride it too: not because the content is secret, but
 	// because a Secret volume is the only projection here that lands a file
 	// root-owned and read-only in a directory the agent can't replace.
-	for k, v := range managedFileSecretData(spec.ManagedFiles) {
+	for k, v := range addEnforceSentinel(managedFileSecretData(spec.ManagedFiles), spec) {
 		secretData[k] = v
 	}
-	addEnforceSentinel(secretData, spec)
 	sec := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName(spec.RunID),
@@ -450,8 +449,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if runtimeClassName != "" {
 		agentPod.Spec.RuntimeClassName = &runtimeClassName
 	}
-	enforceAgentPod(agentPod, spec)
-	if err := d.placeAgentPod(agentPod, spec); err != nil {
+	if err := d.placeAgentPod(d.enforceAgentPod(agentPod, spec), spec); err != nil {
 		return fail(err)
 	}
 	preferNode(agentPod, warmNode)
@@ -475,9 +473,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			return runner.Sandbox{}, err // createHeldAgent cleaned up
 		}
 		fail = d.gatedFail(ctx, spec.RunID, held)
-	} else if created, err := d.createPod(ctx, spec.RunID, componentAgent, agentPod); err != nil {
-		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
-	} else if err := d.attachEnforcePolicy(ctx, spec, created); err != nil {
+	} else if err := d.createAgentPod(ctx, spec, agentPod); err != nil {
 		return fail(err)
 	}
 

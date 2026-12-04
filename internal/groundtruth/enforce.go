@@ -71,6 +71,9 @@ func (m *Mapper) mapEnforce(p *TetragonProcess, e *TetragonProcessKprobe, node s
 	}
 	path := kprobePath(e)
 	runID, correlation := m.correlate(p)
+	if runID != nil && e.PolicyName != EnforcePolicyPrefix+runID.String() {
+		return types.AuditEvent{}, false // a run's pod answers only to its own policy; another's is not its enforcement
+	}
 	data := EventData{
 		Stream:      Stream,
 		Subtype:     SubtypeEnforce,

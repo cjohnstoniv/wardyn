@@ -6,6 +6,9 @@ package api
 import (
 	"context"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/enforcegate"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -44,4 +47,21 @@ func (s *Server) kernelEnforceRefused(ctx context.Context, run types.AgentRun, p
 		mustJSON(map[string]any{"reason": reasonKernelEnforceRefused})))
 	s.failAndRevoke(context.WithoutCancel(ctx), run.ID, types.RunPending, why)
 	return true
+}
+
+// kernelEnforceLostExit is the agent's exit code when its run's Tetragon policy stopped taking effect. The gate
+// reports an agent's own exit of that code as 1, so on a run started under kernel.enforce: on it names only a loss.
+const kernelEnforceLostExit = enforcegate.ExitLost
+
+// withKernelEnforceLost adds reason kernel_enforce_lost to a run.complete row's data when the agent exited
+// kernelEnforceLostExit on a run whose recorded sandbox spec carried kernel.enforce: on. A spec that cannot be read
+// adds nothing.
+func (s *Server) withKernelEnforceLost(ctx context.Context, runID uuid.UUID, data map[string]any) map[string]any {
+	if data["exit_code"] != kernelEnforceLostExit {
+		return data
+	}
+	if rec, err := s.loadRunSandboxSpec(ctx, runID); err == nil && rec.KernelEnforce {
+		data["reason"] = reasonKernelEnforceLost
+	}
+	return data
 }

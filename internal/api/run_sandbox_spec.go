@@ -57,6 +57,7 @@ type runSandboxSpecRecord struct {
 	AgentPolicy      runSandboxSpecAgentPolicy   `json:"agent_policy"`
 	Resident         bool                        `json:"resident"`
 	MCPToken         bool                        `json:"mcp_token"`
+	KernelEnforce    bool                        `json:"kernel_enforce,omitempty"` // kernel.enforce: on; such a run never moves
 }
 
 // runSandboxSpecAgentPolicy is what dispatch decided about Claude Code's managed settings, without the document:
@@ -93,8 +94,9 @@ func runSandboxSpecFor(spec runner.SandboxSpec, resident []residentValue, orgCon
 		OrgConfigKeys: slices.Clone(orgConfigKeys),
 		AgentPolicy:   runSandboxSpecAgentPolicy{Path: ap.path, Bytes: ap.bytes, Hold: ap.hold, Locked: ap.locked, ToolRules: ap.toolRules},
 		// A binding exists only where dispatch minted a harness's MCP token.
-		MCPToken: len(spec.ProxyConfig.MCPBindings) > 0,
-		Resident: len(resident) > 0,
+		MCPToken:      len(spec.ProxyConfig.MCPBindings) > 0,
+		Resident:      len(resident) > 0,
+		KernelEnforce: spec.KernelEnforce,
 	}
 	for k := range spec.SecretEnv {
 		// Codex's MCP map is the one secret key that is not a resident credential: its token is MCPToken's.

@@ -3,7 +3,8 @@
 
 package api
 
-// The reason of kernel.enforce's dispatch refusal (run_kernel_enforce.go).
+// The reasons of kernel.enforce: its dispatch refusal and its loss mid-run (run_kernel_enforce.go).
 const (
 	reasonKernelEnforceRefused = "kernel_enforce_refused" // kernel.enforce: on cannot be honoured where the run would start; it was not started
+	reasonKernelEnforceLost    = "kernel_enforce_lost"    // the run's Tetragon policy stopped taking effect, and the run was stopped
 )

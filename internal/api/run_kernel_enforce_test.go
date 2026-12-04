@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -27,6 +28,8 @@ func TestDispatch_KernelEnforceRefusedWhereItCannotBeHonoured(t *testing.T) {
 		{"CC2", func(_ *Server, r *types.AgentRun) { r.ConfinementClass = types.CC2 }, true},
 		{"CC3", func(_ *Server, r *types.AgentRun) { r.ConfinementClass = types.CC3 }, true},
 		{"Linux VM", func(_ *Server, r *types.AgentRun) { r.MachineKind = types.MachineLinuxVM }, true},
+		{"macOS VM", func(_ *Server, r *types.AgentRun) { r.MachineKind = types.MachineMacOSVM }, true},
+		{"Windows VM", func(_ *Server, r *types.AgentRun) { r.MachineKind = types.MachineWindowsVM }, true},
 		{"Docker executor", func(s *Server, _ *types.AgentRun) { s.cfg.RunnerTarget = "docker" }, true},
 		{"enforce switch off", func(s *Server, _ *types.AgentRun) { s.cfg.KernelEnforceK8s = false }, true},
 		{"no Kubernetes sensor", func(s *Server, _ *types.AgentRun) { s.cfg.GroundtruthK8sSensor = false }, true},
@@ -81,6 +84,74 @@ func TestKernelEnforceRefusal_NotAskedNeverRefuses(t *testing.T) {
 	for _, k := range []*types.KernelControls{nil, {}, {Enforce: types.KernelEnforceOff}} {
 		if why := s.kernelEnforceRefusal(types.AgentRun{ConfinementClass: types.CC3}, types.RunPolicySpec{Kernel: k}); why != "" {
 			t.Errorf("kernel %+v: refused %q", k, why)
+		}
+	}
+}
+
+// Every value the refusal reads, one at a time from a run that qualifies: the class (each named class, empty and an
+// unknown one), every machine kind, the executor, both switches, and a runner or runner pool.
+func TestKernelEnforceRefusal_EveryValue(t *testing.T) {
+	rid, pool := uuid.New(), uuid.New()
+	on := types.RunPolicySpec{Kernel: &types.KernelControls{Enforce: types.KernelEnforceOn}}
+	cases := []struct {
+		name    string
+		edit    func(*Server, *types.AgentRun)
+		refused bool
+	}{
+		{"k8s CC1 container", func(*Server, *types.AgentRun) {}, false},
+		{"CC2", func(_ *Server, r *types.AgentRun) { r.ConfinementClass = types.CC2 }, true},
+		{"CC3", func(_ *Server, r *types.AgentRun) { r.ConfinementClass = types.CC3 }, true},
+		{"empty class", func(_ *Server, r *types.AgentRun) { r.ConfinementClass = "" }, true},
+		{"unknown class", func(_ *Server, r *types.AgentRun) { r.ConfinementClass = "CC9" }, true},
+		{"Linux VM", func(_ *Server, r *types.AgentRun) { r.MachineKind = types.MachineLinuxVM }, true},
+		{"macOS VM", func(_ *Server, r *types.AgentRun) { r.MachineKind = types.MachineMacOSVM }, true},
+		{"Windows VM", func(_ *Server, r *types.AgentRun) { r.MachineKind = types.MachineWindowsVM }, true},
+		{"empty machine kind", func(_ *Server, r *types.AgentRun) { r.MachineKind = "" }, false},
+		{"Docker executor", func(s *Server, _ *types.AgentRun) { s.cfg.RunnerTarget = "docker" }, true},
+		{"no executor named", func(s *Server, _ *types.AgentRun) { s.cfg.RunnerTarget = "" }, true},
+		{"enforce switch off", func(s *Server, _ *types.AgentRun) { s.cfg.KernelEnforceK8s = false }, true},
+		{"no Kubernetes sensor", func(s *Server, _ *types.AgentRun) { s.cfg.GroundtruthK8sSensor = false }, true},
+		{"runner", func(_ *Server, r *types.AgentRun) { r.RunnerID = &rid }, true},
+		{"runner pool", func(_ *Server, r *types.AgentRun) { r.RunnerPoolID = &pool }, true},
+	}
+	for _, tc := range cases {
+		s := &Server{}
+		s.cfg.RunnerTarget, s.cfg.KernelEnforceK8s, s.cfg.GroundtruthK8sSensor = "k8s", true, true
+		run := types.AgentRun{ConfinementClass: types.CC1, MachineKind: types.MachineContainer}
+		tc.edit(s, &run)
+		if why := s.kernelEnforceRefusal(run, on); (why != "") != tc.refused {
+			t.Errorf("%s: refusal %q, want refused = %v", tc.name, why, tc.refused)
+		}
+	}
+}
+
+// The run's sandbox spec record carries kernel.enforce: on; a run that has it never moves (move_kernel_enforce); and
+// its agent's exit 99, on such a run only, is recorded as the policy lost (kernel_enforce_lost).
+func TestKernelEnforce_RecordMoveAndLoss(t *testing.T) {
+	if rec := runSandboxSpecFor(runner.SandboxSpec{KernelEnforce: true}, nil, nil, runAgentPolicy{}); !rec.KernelEnforce {
+		t.Error("the sandbox spec record dropped kernel.enforce")
+	}
+	_, refusal, err := (&Server{}).moveCapsRefusal(context.Background(), types.AgentRun{}, runSandboxSpecRecord{KernelEnforce: true}, moveDest{})
+	if err != nil || refusal == nil || refusal.reason != reasonMoveKernelEnforce {
+		t.Errorf("move of an enforced run: refusal %v, err %v; want %s", refusal, err, reasonMoveKernelEnforce)
+	}
+
+	f := newKnownSecretFixture(t)
+	f.srv.cfg.Store = &sandboxSpecStore{proxyConfigStore: f.ps, specs: map[uuid.UUID][]byte{}}
+	enforced, plain := uuid.New(), uuid.New()
+	for id, on := range map[uuid.UUID]bool{enforced: true, plain: false} {
+		if err := f.srv.storeRunSandboxSpec(context.Background(), id, runSandboxSpecRecord{KernelEnforce: on}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		run  uuid.UUID
+		exit int
+		lost bool
+	}{{enforced, 99, true}, {enforced, 1, false}, {plain, 99, false}, {uuid.New(), 99, false}} {
+		data := f.srv.withKernelEnforceLost(context.Background(), tc.run, map[string]any{"exit_code": tc.exit})
+		if (data["reason"] == reasonKernelEnforceLost) != tc.lost {
+			t.Errorf("exit %d on run %v: data %v, want lost = %v", tc.exit, tc.run, data, tc.lost)
 		}
 	}
 }

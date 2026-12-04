@@ -16,7 +16,7 @@ helm upgrade wardyn deploy/helm/wardyn --reuse-values \
   --set k8s.kernelEnforce.enabled=true
 ```
 
-`k8s.kernelEnforce.enabled` sets `WARDYN_K8S_KERNEL_ENFORCE` ([ENV.md](../ENV.md)) and grants the runs Role `create` on `tracingpoliciesnamespaced.cilium.io`. The chart refuses to render it without `groundtruth.k8s.enabled`. Boot refuses it when the cluster does not serve the CRD, or when wardynd may not create the policy in a runs namespace. `wardyn-runnerd` refuses to boot with it.
+`k8s.kernelEnforce.enabled` sets `WARDYN_K8S_KERNEL_ENFORCE` ([ENV.md](../ENV.md)) and grants the runs Role `create` and `get` on `tracingpoliciesnamespaced.cilium.io`. The chart refuses to render it without `groundtruth.k8s.enabled`. Boot refuses it when the cluster does not serve the CRD, or when wardynd may not create the policy in a runs namespace. `wardyn-runnerd` refuses to boot with it.
 
 Then a policy asks for it, as any other policy field ([POLICIES.md](../POLICIES.md)):
 
@@ -42,13 +42,21 @@ A neighbouring pod, in the same namespace, is never selected.
 
 ## The attach check
 
-Tetragon reports no status for a policy, so Wardyn checks the outcome. The run's Secret carries a small script, projected read-only at `/run/wardyn-enforce/wardyn-enforce-sentinel`, and the run's policy refuses its exec without posting an event.
+Tetragon reports no status for a policy, so Wardyn checks the outcome. The run's Secret carries a sentinel file, projected read-only at `/run/wardyn-enforce/wardyn-enforce-sentinel`, and the run's policy refuses its exec without posting an event. Every check runs Wardyn's own verifier, `wardyn-enforce`, which ships in the wardyn-proxy image. No check runs the run's image or its shell, and each reports by exit code.
 
-- The agent pod's first init container, `wardyn-enforce-check`, runs the sentinel until the exec is refused. If it is not refused within 120 seconds the init container fails, and the run fails before its main container starts.
-- The agent's own container runs the same check before the agent starts, so the agent never starts unenforced.
-- While the agent runs, a watchdog tries the sentinel every 2 seconds. When the exec stops being refused (the policy deleted, Tetragon stopped or restarted with its sensors unloaded), the watchdog kills the agent and the container exits 99, which ends the run.
+- The agent pod's first init container, `wardyn-enforce-check`, runs the verifier from the wardyn-proxy image until the sentinel's exec is refused with `EPERM`. If it is not refused within 120 seconds the init container fails, and the run fails before anything from the run's image starts. It then copies the verifier into the pod.
+- The agent runs under that copy, `wardyn-enforce gate`, as PID 1 of the agent's container, with the agent as its child. The gate runs the same check for that container before the agent starts, so the agent never starts unenforced, in an image with no shell too.
+- No process in the container can kill or stop PID 1, and when it exits everything left in the container goes with it.
+- While the agent runs, the gate tries the sentinel every 2 seconds. When the exec stops being refused (the policy deleted, Tetragon stopped or restarted with its sensors unloaded), it kills the agent and the container exits 99. An agent's own exit 99 is reported as 1, so 99 names only a loss.
+- The runner acts on a loss as well: while the run waits it reads the run's policy each second, and when the agent exits 99 or the policy is gone it deletes the agent pod. The run ends with `reason` `kernel_enforce_lost` on its `run.complete` row. While wardynd is down, the gate's own stop still holds.
+- A terminal session or exec runs only in the agent's container while it runs. Into the pod's main container, before the agent starts or after it ends, it is refused.
+- A run under `kernel.enforce: on` is never moved (`move_kernel_enforce`).
 
-The policy is owned by the agent pod, so Kubernetes deletes it with the pod.
+The policy is owned by the agent pod, so Kubernetes deletes it with the pod. A policy of the same name left by an earlier attempt is waited out for up to 10 seconds, never replaced.
+
+## Architecture
+
+The action is qualified on x86_64 (`amd64`) only. An enforced pod carries a required node selector for `kubernetes.io/arch: amd64`, so on a cluster with nodes of several architectures it is placed on an amd64 node or not at all. A run whose image does not run on amd64 is refused before anything of it exists, and the verifier refuses on any other architecture.
 
 ## Direct loader exec denied
 
@@ -57,7 +65,8 @@ An exec of a dynamic loader at its usual name (`/ld-linux-x86-64.so.2` or `/ld-m
 What it does not do:
 
 - It does not prevent loader use. Running a dynamically linked program loads the loader without that exec, and a copy of the loader under another name, or a loader mapped by hand, is not matched.
-- It names x86_64 loaders only. On an arm64 node it refuses nothing, since no qualification runs on an arm64 kernel.
+- It names x86_64 loaders only, and an enforced pod runs only on an amd64 node (above).
+- It matches the loader names glibc 2.34 and later install. An image with an older glibc, whose loader is `ld-2.xx.so` with `ld-linux-x86-64.so.2` a link to it, is not matched: the exec resolves to the older name.
 
 ## Recording
 
