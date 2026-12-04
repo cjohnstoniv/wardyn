@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -28,8 +29,9 @@ const deriveBaseLog = "derive-base.log"
 
 // macOSVMBases is the other bases' state. dir is the setting as the caller resolved it (err: it could not be read);
 // asked is the derivation last started ("<name> <stamp> <digest>") and starting says one is being
-// started; failed holds, per base, the key a derivation ended at with the base still not current; warned
-// is the last error logged. All but start are under macOSVMs.mu.
+// started; failed holds, per base, the key a derivation ended at with the base still not current (a guest
+// refusal that no retry changes is also kept on disk, macos_vm_bases_failed.go); warned is the last error
+// logged. All but start are under macOSVMs.mu.
 type macOSVMBases struct {
 	dir      string
 	err      error
@@ -37,6 +39,9 @@ type macOSVMBases struct {
 	starting bool
 	failed   map[string]string
 	warned   string
+	// logOff is the size of deriveBaseLog when the derivation last started: what the helper wrote after it is
+	// that derivation's.
+	logOff int64
 	// start starts a derivation (tests replace it); nil is startDerive under the serve's ctx.
 	start func(v macvm.BaseVariant, man macvm.Manifest) error
 }
@@ -84,7 +89,10 @@ func (m *macOSVMs) offerBases(vs []macvm.BaseVariant, stamp string, man macvm.Ma
 		d := runnerwire.MacVMDerivedBase{Name: v.Name, State: runnerwire.MacVMDerivedRebuilding, Items: len(v.List.Items)}
 		m.mu.Lock()
 		failed := b.failed[v.Name] == key
+		logOff := b.logOff
 		m.mu.Unlock()
+		refusal, refused := m.derivedFailureFor(v.Name, key)
+		failed = failed || refused
 		switch {
 		case macvm.VariantCurrent(dir, stamp, digest):
 			vm, _ := macvm.ReadManifest(dir)
@@ -100,13 +108,10 @@ func (m *macOSVMs) offerBases(vs []macvm.BaseVariant, stamp string, man macvm.Ma
 			// Its derivation from this Standard ended, and the base is still not current.
 			d.State = runnerwire.MacVMDerivedFailed
 			if !failed {
-				slog.Warn("macOS VM bases: a derivation from Standard failed; see "+deriveBaseLog, "base", v.Name)
-				m.mu.Lock()
-				if b.failed == nil {
-					b.failed = map[string]string{}
-				}
-				b.failed[v.Name] = key
-				m.mu.Unlock()
+				refusal, refused = m.derivationEnded(v.Name, key, logOff)
+			}
+			if refused {
+				d.Reason = refusal.text()
 			}
 		case next < 0 && !m.runsOn(dir):
 			next = i
@@ -120,6 +125,29 @@ func (m *macOSVMs) offerBases(vs []macvm.BaseVariant, stamp string, man macvm.Ma
 		m.deriveNext(vs[next], vs[next].Name+" "+stamp+" "+vs[next].List.Digest(), man)
 	}
 	return out
+}
+
+// derivationEnded records that the derivation of the base named name, started at key, ended with the base still
+// not current: not derived again from this Standard, and when the guest refused an item for good, that refusal
+// is kept on disk (logOff is the derivation log's size when it started).
+func (m *macOSVMs) derivationEnded(name, key string, logOff int64) (derivedFailure, bool) {
+	b := &m.bases
+	slog.Warn("macOS VM bases: a derivation from Standard failed; see "+deriveBaseLog, "base", name)
+	m.mu.Lock()
+	if b.failed == nil {
+		b.failed = map[string]string{}
+	}
+	b.failed[name] = key
+	m.mu.Unlock()
+	item, why, ok := terminalFailure(failureSince(filepath.Join(m.layout.Root, deriveBaseLog), logOff))
+	if !ok {
+		return derivedFailure{}, false
+	}
+	f := derivedFailure{Key: key, Item: m.scrubError(item), Reason: m.scrubError(why)}
+	if err := m.keepDerivedFailure(name, f); err != nil {
+		slog.Warn("macOS VM bases: the refusal could not be kept; it is tried again after a restart", "base", name, "error", err.Error())
+	}
+	return f, true
 }
 
 // deriveNext starts v's derivation in the background (startJob waits for the helper's claim), marking it
@@ -137,8 +165,12 @@ func (m *macOSVMs) deriveNext(v macvm.BaseVariant, key string, man macvm.Manifes
 			return m.startDerive(context.WithoutCancel(ctx), v, man)
 		}
 	}
+	var off int64
+	if fi, err := os.Stat(filepath.Join(m.layout.Root, deriveBaseLog)); err == nil {
+		off = fi.Size()
+	}
 	m.mu.Lock()
-	b.starting = true
+	b.starting, b.logOff = true, off
 	m.mu.Unlock()
 	go func() {
 		err := start(v, man)
