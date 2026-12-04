@@ -4,8 +4,11 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +36,7 @@ func TestPushForgeRulesetCachedEvidenceIsNotARead(t *testing.T) {
 	if len(reads) != 1 || len(ev) != 1 {
 		t.Fatalf("first push: read rows %d, evidence rows %d, want 1 and 1\n%s", len(reads), len(ev), r.decisions)
 	}
-	if !strings.Contains(reads[0].Cause, "3 GETs attempted") || reads[0].Request.Method != http.MethodGet {
+	if !strings.Contains(reads[0].Cause, "3 GETs sent") || reads[0].Request.Method != http.MethodGet {
 		t.Errorf("read row = %+v", reads[0])
 	}
 	if !strings.Contains(ev[0].Cause, "by this push's read") {
@@ -66,7 +69,7 @@ func TestPushForgeRulesetNegativeReadIsAccounted(t *testing.T) {
 	out, err := r.push()
 	r.wantAllowed(t, out, err)
 	reads := readRows(r)
-	if len(reads) != 1 || !strings.Contains(reads[0].Cause, "2 GETs attempted") || strings.Contains(reads[0].Cause, "incomplete") {
+	if len(reads) != 1 || !strings.Contains(reads[0].Cause, "2 GETs sent") || strings.Contains(reads[0].Cause, "incomplete") {
 		t.Errorf("negative read rows = %+v\n%s", reads, r.decisions)
 	}
 	if len(evidenceRows(r)) != 0 {
@@ -83,7 +86,7 @@ func TestPushForgeRulesetPartialFailureIsAccounted(t *testing.T) {
 	out, err := r.push()
 	r.wantAllowed(t, out, err)
 	reads := readRows(r)
-	if len(reads) != 1 || !strings.Contains(reads[0].Cause, "3 GETs attempted") || !strings.Contains(reads[0].Cause, "failed") || !strings.Contains(reads[0].Cause, "ruleset 77") {
+	if len(reads) != 1 || !strings.Contains(reads[0].Cause, "3 GETs sent") || !strings.Contains(reads[0].Cause, "failed") || !strings.Contains(reads[0].Cause, "ruleset 77") {
 		t.Errorf("partial failure read rows = %+v\n%s", reads, r.decisions)
 	}
 	if len(evidenceRows(r)) != 0 {
@@ -110,10 +113,16 @@ func TestPushForgeRulesetIncompleteReadIsUnknown(t *testing.T) {
 			1 + maxForgeRulesets, "more than 10 active push rulesets exist", "10 inspected"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			logs := captureSlog(t)
 			r := rulesetRun(t, true, tc.rf)
 			r.editMain(t, name)
 			out, err := r.push()
 			r.wantAllowed(t, out, err)
+			// The operator log says what the audit row says: unknown, not "backed by nothing".
+			if l := logs.String(); !strings.Contains(l, "no inspected forge push ruleset was observed to back the deny paths") ||
+				!strings.Contains(l, "the rest are unknown") || strings.Contains(l, "no forge push ruleset backs the deny paths") {
+				t.Errorf("operator log contradicts the graded evidence:\n%s", l)
+			}
 			if n := tc.rf.askedCount(); n != tc.wantAsk {
 				t.Errorf("ruleset requests = %d, want %d (the cap bounds the reads)", n, tc.wantAsk)
 			}
@@ -130,5 +139,55 @@ func TestPushForgeRulesetIncompleteReadIsUnknown(t *testing.T) {
 				t.Errorf("an incomplete read must be graded unknown: %q", c)
 			}
 		})
+	}
+}
+
+// recordDirect runs the evidence step on its own, with the forge reader the broker lane builds, so a
+// refusal that would also stop the push's own comparison can be tested without a push.
+func recordDirect(t *testing.T, r *forgeRun) {
+	t.Helper()
+	forge := &forgeRepo{p: r.p, repo: "octocat/hello-world", token: func(context.Context) (string, error) { return "T", nil }}
+	req := httptest.NewRequest(http.MethodPost, "https://"+githubAPIHost+"/octocat/hello-world.git/git-receive-pack", nil)
+	r.p.recordForgeRulesets(req, forge, &pushRuleSet{}, []string{".github/workflows/**"}, slog.String("subject", "test"))
+}
+
+// A read refused locally before any request goes out (here: the host is a run-identity gateway route, so
+// the credentialed read is not sent) submitted nothing upstream, so it writes no GET row, produces no
+// evidence and is not cached. The per-operation work budget still counts the attempt; the read count on
+// the row is the requests submitted to the transport (sent), 0 here and 3 for the same read unrefused.
+func TestPushForgeRulesetLocalRefusalIsNotAGet(t *testing.T) {
+	logs := captureSlog(t)
+	rf := &rulesetForge{repo: rfPrivate, list: rfList, push: rfPushRuleset("")}
+	r := rulesetRun(t, true, rf)
+	r.p.gatewayRoutes = []GatewayIdentityRoute{{Host: githubAPIHost, Port: 443, ProviderID: "prov-1", Audience: "aud"}}
+	recordDirect(t, r)
+	if n := rf.askedCount(); n != 0 {
+		t.Fatalf("the forge was asked %d times; the read must be refused before any request", n)
+	}
+	if rows := readRows(r); len(rows) != 0 {
+		t.Errorf("a read refused locally wrote a GET row: %+v", rows)
+	}
+	if len(evidenceRows(r)) != 0 {
+		t.Errorf("a refused read produced evidence\n%s", r.decisions)
+	}
+	if _, cached := r.p.forgeRulesets.fresh("octocat/hello-world", time.Now()); cached {
+		t.Errorf("a refused read was cached")
+	}
+	if l := logs.String(); !strings.Contains(l, "forge push rulesets not read") || !strings.Contains(l, "sent=0") {
+		t.Errorf("the operator log must say the read was not made and sent none:\n%s", l)
+	}
+
+	// The same read with no route submits its three requests, and the row counts exactly those.
+	r2 := rulesetRun(t, true, &rulesetForge{repo: rfPrivate, list: rfList, push: rfPushRuleset("")})
+	recordDirect(t, r2)
+	if rows := readRows(r2); len(rows) != 1 || !strings.Contains(rows[0].Cause, "3 GETs sent") {
+		t.Errorf("control read rows = %+v", rows)
+	}
+
+	// The reader counts on its own copy, so the comparison's read budget is untouched.
+	f := &forgeRepo{p: r2.p, repo: "octocat/hello-world", token: func(context.Context) (string, error) { return "T", nil }}
+	rd, err := f.readRulesets(context.Background(), time.Now())
+	if err != nil || rd.sent != 3 || f.reads != 0 || f.submitted != 0 {
+		t.Errorf("a reader's own copy counts apart: sent=%d err=%v, caller reads=%d submitted=%d", rd.sent, err, f.reads, f.submitted)
 	}
 }

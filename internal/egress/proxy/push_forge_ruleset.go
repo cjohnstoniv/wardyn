@@ -62,8 +62,10 @@ type forgeRulesetRead struct {
 	rulesets   []forgerules.Ruleset
 	// incomplete says why the read did not cover every ruleset; "" when it did.
 	incomplete string
-	// reads is how many GETs the read made, counted when it failed part way too.
-	reads int
+	// sent is how many GETs were submitted to the upstream transport, counted when the read failed part
+	// way too. A read refused locally before any request was built (an unsigned-identity host, a
+	// target the proxy will not dial, a credential that could not be had) is not counted.
+	sent int
 }
 
 // forgeRulesetCache holds the last successful read for each repository.
@@ -101,19 +103,26 @@ func (p *Proxy) recordForgeRulesets(r *http.Request, forge *forgeRepo, rules *pu
 	if !cached {
 		var err error
 		rd, err = forge.readRulesets(ctx, p.now())
-		// The GETs this push made are accounted whatever they found: a positive, a negative or a failure
-		// writes the same kind of row. A cached read made none and writes none.
+		// The GETs this push submitted are accounted whatever they found: a positive, a negative or a
+		// failure writes the same kind of row. A cached read made none and writes none, and neither
+		// does a read refused locally before any request went out (the log line below says so).
 		p.emitRulesetRead(r, rd, err)
 		if err != nil {
 			slog.InfoContext(r.Context(), "wardyn-proxy: forge push rulesets not read; Wardyn's own push rules decide alone",
-				slog.String("run_id", p.runID.String()), subject, slog.String("reason", err.Error()), slog.Int("reads", rd.reads))
+				slog.String("run_id", p.runID.String()), subject, slog.String("reason", err.Error()), slog.Int("sent", rd.sent))
 			return
 		}
 		p.forgeRulesets.put(forge.repo, rd)
 	}
 	ev := forgerules.GradeRead(rd.visibility, rd.rulesets, deny, rd.incomplete)
 	if !ev.Verified() {
-		slog.InfoContext(r.Context(), "wardyn-proxy: no forge push ruleset backs the deny paths; Wardyn's own push rules decide alone",
+		// The operator log says what the graded evidence says: an incomplete read observed no match among
+		// the inspected rulesets and leaves the rest unknown; only a complete one leaves them Wardyn's alone.
+		msg := "wardyn-proxy: no forge push ruleset backs the deny paths; Wardyn's own push rules decide alone"
+		if ev.Incomplete != "" {
+			msg = "wardyn-proxy: no inspected forge push ruleset was observed to back the deny paths and the read was incomplete, so the rest are unknown; Wardyn's own push rules decide alone"
+		}
+		slog.InfoContext(r.Context(), msg,
 			slog.String("run_id", p.runID.String()), subject, slog.Any("not_counted", ev.Skipped), slog.Int("unbacked", len(ev.Unbacked)),
 			slog.Int("unknown", len(ev.Unknown)), slog.String("incomplete", ev.Incomplete))
 		if ev.Incomplete == "" || len(ev.Unknown) == 0 {
@@ -127,20 +136,21 @@ func (p *Proxy) recordForgeRulesets(r *http.Request, forge *forgeRepo, rules *pu
 	p.sink.emit(row)
 }
 
-// emitRulesetRead writes the forge-read row for the GETs one fresh read made, on success or failure.
+// emitRulesetRead writes the forge-read row for the GETs one fresh read submitted upstream, on success
+// or failure. A read refused locally before any request went out sent none and writes no row.
 func (p *Proxy) emitRulesetRead(r *http.Request, rd forgeRulesetRead, err error) {
-	if rd.reads == 0 {
+	if rd.sent == 0 {
 		return
 	}
 	row := decisionLog(egress.Request{RunID: p.runID, Host: githubAPIHost, Port: 443,
 		Method: http.MethodGet, Time: p.now(), Relayed: p.relayLane(r.Context())}, egress.Allow, ruleSourceGitForgeRead)
 	switch {
 	case err != nil:
-		row.Cause = fmt.Sprintf("read GitHub's push rulesets for this push (%d GETs attempted) and the read failed: %s", rd.reads, err)
+		row.Cause = fmt.Sprintf("read GitHub's push rulesets for this push (%d GETs sent) and the read failed: %s", rd.sent, err)
 	case rd.incomplete != "":
-		row.Cause = fmt.Sprintf("read GitHub's push rulesets for this push (%d GETs attempted), incomplete: %s", rd.reads, rd.incomplete)
+		row.Cause = fmt.Sprintf("read GitHub's push rulesets for this push (%d GETs sent), incomplete: %s", rd.sent, rd.incomplete)
 	default:
-		row.Cause = fmt.Sprintf("read GitHub's push rulesets for this push (%d GETs attempted)", rd.reads)
+		row.Cause = fmt.Sprintf("read GitHub's push rulesets for this push (%d GETs sent)", rd.sent)
 	}
 	p.sink.emit(row)
 }
@@ -202,15 +212,15 @@ type (
 )
 
 // readRulesets reads the repository's visibility and every active push-target ruleset: GETs only.
-// It counts its reads apart from the forge's own comparison (which decides its own forge-read row),
+// It counts its reads (and, apart, the requests it submitted) apart from the forge's own comparison (which decides its own forge-read row),
 // and returns the count even when it fails part way, so the push's read accounting never depends on
 // the outcome. At most 2 + maxForgeRulesets GETs, far inside maxForgeReads. includes_parents is true,
 // since organisation-level rulesets 404 without it. Only the first list page is read, and only the
 // first maxForgeRulesets push rulesets in full: past either, the read says it is incomplete.
 func (f *forgeRepo) readRulesets(ctx context.Context, now time.Time) (rd forgeRulesetRead, err error) {
 	own := *f
-	own.reads = 0
-	defer func() { rd.reads = own.reads }()
+	own.reads, own.submitted = 0, 0
+	defer func() { rd.sent = own.submitted }()
 	base := "/repos/" + f.repo
 	var repo ghRepoVisibility
 	if status, _, err := own.getHeader(ctx, base, &repo); err != nil || status != http.StatusOK {

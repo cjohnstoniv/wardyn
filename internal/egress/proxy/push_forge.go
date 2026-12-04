@@ -116,8 +116,12 @@ type forgeRepo struct {
 	// token is the lane's own credential lookup.
 	token func(context.Context) (string, error)
 
-	tok           string
-	reads         int
+	tok   string
+	reads int
+	// submitted counts the requests handed to the upstream transport: the reads that reached the
+	// network layer, as opposed to reads (the work budget), which also counts a read refused locally
+	// before any request was built.
+	submitted     int
 	defaultBranch string
 	// listings caches tree listings by tree id; a content address, so one
 	// cache serves every base.
@@ -580,6 +584,7 @@ func (f *forgeRepo) read(ctx context.Context, host, path string, authorize func(
 	}
 	// roundTripUpstream, not the transport: the forge host may speak HTTP/2
 	// unasked, and a bodyless GET is always resendable over the fallback.
+	f.submitted++
 	resp, err := f.p.roundTripUpstream(req)
 	if err != nil {
 		return 0, none, err
