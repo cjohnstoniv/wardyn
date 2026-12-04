@@ -138,12 +138,15 @@ func installSelf(dst string) error {
 // this package's tests run the gate elsewhere.
 var requirePID1 = true
 
-// forwarded are the signals gate passes to the agent. As PID 1 it is sent nothing it has no handler for.
+// forwarded are the signals gate passes to the agent. As PID 1 it is sent nothing it has no handler for; a signal the
+// Go runtime handles by crashing (SIGSEGV and its kind) ends the gate with exit 2, and the container with it, which
+// fails closed.
 var forwarded = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGWINCH}
 
 // Gate checks the policy is enforcing in this container, then runs argv as its child with this process's stdin,
 // stdout, stderr and environment, and default signal dispositions. It stays the parent: as PID 1 of the agent's
-// container no process there can kill or stop it, and its exit ends every process left in the container. It reaps
+// container, KILL and STOP from there never reach it (ptrace can, where the node allows it), and its exit ends
+// every process left in the container. It reaps
 // every orphan, passes forwarded signals on, and every interval checks the policy. The agent ending ends it with the
 // agent's status (ExitLost reported as 1, a signal as 128 plus its number); a check that fails kills the agent and
 // exits ExitLost. The runner, seeing ExitLost, deletes the pod.

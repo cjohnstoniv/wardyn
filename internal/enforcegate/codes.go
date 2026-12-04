@@ -3,7 +3,9 @@
 
 package enforcegate
 
-// Exit codes. ExitLost is the only code that names a lost policy: an agent's own exit of it is reported as 1.
+// Exit codes. An agent's own exit of ExitLost is reported as 1, but ExitLost does not prove a loss: a check that
+// cannot run (an agent of the same user lowering this process's open-file limit, say) counts as one, which fails
+// closed.
 const (
 	ExitAttached    = 0
 	ExitFailed      = 1

@@ -250,7 +250,7 @@ export const FIELD_HELP = {
   kernel: {
     what: "In-kernel enforcement on the run's agent pod. A layer below can only turn it on.",
     values:
-      "enforce: on | off. on asks for enforcement by Tetragon: Kubernetes, class CC1 only, with the deployment's WARDYN_K8S_KERNEL_ENFORCE on. A run that cannot have it is refused, never started without it. Omitted or off: none asked for.",
+      "enforce: on | off. on asks for enforcement by Tetragon: Kubernetes, class CC1 only, amd64 nodes, with the deployment's WARDYN_K8S_KERNEL_ENFORCE on. Tested on Kubernetes 1.37.0 with Tetragon v1.8.0; it assumes nodes keep ptrace from the agent. A run that cannot have it is refused, never started without it. Omitted or off: none asked for.",
     doc: "kernel",
     snippet: { enforce: "on" },
   },

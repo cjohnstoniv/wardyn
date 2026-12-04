@@ -172,8 +172,9 @@ func enforceCmd(argv []string) []string {
 // enforceLost reports whether an enforced run's policy is lost, with the exit code Wait then reports. Lost is the
 // agent's container exiting enforcegate.ExitLost, or the run's policy gone from the API (a read that fails any
 // other way is not a loss; the gate in the pod still checks). A pod not under kernel.enforce is never lost. A lost
-// pod is torn down by the runner (enforceTeardown) before lost is reported; err is set only when ctx ends first,
-// and the loss, read again from the cluster, is acted on by the next Wait.
+// pod is torn down by the runner (enforceTeardown) before lost is reported; err is set only when ctx ends first.
+// The next Wait acts on the loss only while the pod exists: a delete that completes in between ends the run with
+// no kernel_enforce_lost reason.
 func (d *Driver) enforceLost(ctx context.Context, ns string, pod *corev1.Pod) (code int, lost bool, err error) {
 	if pod == nil || !enforcedPod(pod) || d.enforceDyn == nil {
 		return 0, false, nil

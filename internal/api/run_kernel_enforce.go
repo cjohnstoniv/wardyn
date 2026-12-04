@@ -49,8 +49,8 @@ func (s *Server) kernelEnforceRefused(ctx context.Context, run types.AgentRun, p
 	return true
 }
 
-// kernelEnforceLostExit is the agent's exit code when its run's Tetragon policy stopped taking effect. The gate
-// reports an agent's own exit of that code as 1, so on a run started under kernel.enforce: on it names only a loss.
+// kernelEnforceLostExit is the agent's exit code when its run's Tetragon policy stopped taking effect, or its check
+// could not run, which fails closed. The gate reports an agent's own exit of that code as 1.
 const kernelEnforceLostExit = enforcegate.ExitLost
 
 // withKernelEnforceLost adds reason kernel_enforce_lost to a run.complete row's data when the agent exited
