@@ -46,6 +46,12 @@ type recoveryManifest struct {
 	AuditSpool     recoverySpool      `json:"audit_spool"`
 	Recordings     recoveryRecordings `json:"recordings"`
 	Drives         []recoveryDrive    `json:"drives"`
+	// DriveHomesNamed says Drives lists every home the drives' allocations and run holds name (expectedHomes),
+	// staged or not. It is not a claim that every home is known. A manifest without it cannot pass the drives check.
+	DriveHomesNamed bool `json:"drive_homes_named,omitempty"`
+	// DriveHomesUnread says, in fixed words, which of drive_object_holds and the team drives switch could not be
+	// read, with DriveHomesNamed false. The error itself went to stderr.
+	DriveHomesUnread string `json:"drive_homes_unread,omitempty"`
 }
 
 // recoveryKeys is the key configuration the set was taken under, as fingerprints and counts only
@@ -189,13 +195,14 @@ func createRecoveryManifest(ctx context.Context, in manifestSources) error {
 	if err != nil {
 		return err
 	}
-	recordings, drives, err := stageFiles(ctx, s.pool, root, in.RecordingStore)
+	recordings, drives, unread, err := stageFiles(ctx, s.pool, root, in.RecordingStore)
 	if err != nil {
 		return refusedTo("write the manifest", "%v", err)
 	}
 	m := recoveryManifest{
 		Manifest: recoveryManifestVersion, SetID: uuid.NewString(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		WardyndVersion: version.Version, Source: src, Snapshot: snap, Keys: keys, AuditSpool: spool, Recordings: recordings, Drives: drives,
+		DriveHomesNamed: unread == "", DriveHomesUnread: unread,
 	}
 	body, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

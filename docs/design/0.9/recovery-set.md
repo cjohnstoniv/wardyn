@@ -66,7 +66,8 @@ It amends the lane brief where the code disagrees with it ([§1.2](#12-amendment
 | `keys` | Fingerprints and row counts per key class ([§4.1](#41-what-the-set-holds)) | Any identity, key, token, wrapped key or value |
 | `audit_spool` | Basename (empty when `WARDYN_AUDIT_SPOOL` is unset, and then verify and rehearse compare no spool files); per file `present` or `absent`, size, `sha256` | File contents |
 | `recordings` | Store kind; under `fs`, entry count and tree digest | Recording contents |
-| `drives` | Per object: drive id, home, backend, object name, `staged` or `not_in_set`, entry count, tree digest | Subject, file contents |
+| `drives` | Per object: drive id, home, backend, object name, `staged` or `not_in_set`, entry count, tree digest. Each home the database names in its allocations and run holds (allocations, a member drive's own home, objects runs held) is listed, `not_in_set` when it has no directory | Subject, file contents |
+| `drive_homes_named` | `true` when `drives` lists every home its allocations and run holds name; absent, with `drive_homes_unread` saying why, when the holds or the team drives switch could not be read. Not a claim that every home is known | |
 
 ### 2.3 Tree digest
 
@@ -205,7 +206,9 @@ The rehearsal refuses, exit `3`, before reading any row, when any check below ho
 
 ### 7.3 Report and exit codes
 
-The report is JSON on stdout: `set_id`, `verdict`, and one entry per check with `result`, counts and failing references. It holds no value, path contents or credential.
+The report is JSON on stdout: `set_id`, `verdict`, `backend_coverage`, and one entry per check with `result`, counts and failing references. It holds no value, path contents or credential.
+
+- The drives check proves the drive homes the database names in its allocations and run holds, not every home the backend holds. Its `backend_coverage` is always `unknown`, also beside the verdict; a backend volume inventory is planned for 0.11.1.
 
 | Exit | Verdict | Meaning |
 |---|---|---|
@@ -213,7 +216,7 @@ The report is JSON on stdout: `set_id`, `verdict`, and one entry per check with 
 | `1` | | Could not run: bad flags, unreadable manifest, target unreachable or its connection dropped |
 | `3` | `refused` | A target, pairing, version or audit refusal; nothing was decrypted |
 | `4` | `fail` | At least one check failed |
-| `5` | `incomplete` | Every check that ran passed, and some item was `not_in_set` ([OD-R5](#11-owner-rulings-2026-10-10)) |
+| `5` | `incomplete` | Every check that ran passed, and some item was `not_in_set` ([OD-R5](#11-owner-rulings-2026-10-10)), or the manifest has no `drive_homes_named` |
 
 - Exit `2` is Go's `flag` parse error. Verify uses `0`, `1` and `3`.
 
