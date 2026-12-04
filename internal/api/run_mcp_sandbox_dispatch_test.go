@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -50,9 +51,20 @@ type mcpDispatchStore struct {
 	putErr    func() error // when set, PutRunProxyConfig fails with what it answers
 	site      types.SiteConfig
 	siteErr   error // when set, GetSiteConfig fails with it
+	// inMCPCreate, when set, answers each GetSiteConfig made from within createRunMCPSandboxes (dispatch's MCP
+	// creation), counted in mcpCreateSiteReads, in place of site and siteErr; every other read answers as before.
+	siteMu             sync.Mutex
+	inMCPCreate        func() (types.SiteConfig, error)
+	mcpCreateSiteReads int
 }
 
 func (s *mcpDispatchStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
+	s.siteMu.Lock()
+	defer s.siteMu.Unlock()
+	if s.inMCPCreate != nil && strings.Contains(string(debug.Stack()), ").createRunMCPSandboxes(") {
+		s.mcpCreateSiteReads++
+		return s.inMCPCreate()
+	}
 	return s.site, s.siteErr
 }
 

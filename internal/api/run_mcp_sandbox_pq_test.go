@@ -296,3 +296,40 @@ func TestMCPReviveFencesFromTheRowsReadBeforeSuccess(t *testing.T) {
 		t.Fatalf("edit with its rows unread: refusal %+v, want 503 %s", rerr, reasonReviveOwnerAuthorityUnreadable)
 	}
 }
+
+// At dispatch an MCP server's sandbox takes the run's own post-quantum setting as its proxy was rendered, and
+// reads the site no second time: under a site of require for the run's own render, a read of the site from within
+// the MCP creation (createRunMCPSandboxes) would answer report, or fail, yet none is made, and the server's row
+// is sealed under require and its proxy rendered with require.
+func TestMCPDispatchTakesTheRunsOwnPostQuantumSetting(t *testing.T) {
+	for name, again := range map[string]func() (types.SiteConfig, error){
+		"site read again would answer report": func() (types.SiteConfig, error) { return types.SiteConfig{}, nil },
+		"site read again would fail":          func() (types.SiteConfig, error) { return types.SiteConfig{}, errors.New("database unavailable") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMCPDispatchFixture(t)
+			f.srv.cfg.ProxyImage = runner.ReleaseProxyRepo + ":" + postQuantumProxyRelease
+			f.st.site = mcpPQRequireSite
+			f.st.siteMu.Lock()
+			f.st.inMCPCreate = again
+			f.st.siteMu.Unlock()
+			f.dispatch()
+			f.st.siteMu.Lock()
+			reads := f.st.mcpCreateSiteReads
+			f.st.siteMu.Unlock()
+			if reads != 0 {
+				t.Errorf("%d site reads during the MCP creation, want none", reads)
+			}
+			if f.sbx.count("create") != 1 || f.sealedPQ(t) != proxy.PostQuantumRequire {
+				t.Fatalf("creates %d, sealed %q; want the server made and sealed under require", f.sbx.count("create"), f.sealedPQ(t))
+			}
+			var cfg proxy.Config
+			if err := json.Unmarshal(f.lastMCPSpec().ProxyConfig, &cfg); err != nil || cfg.TLSPostQuantum != proxy.PostQuantumRequire {
+				t.Errorf("the server's proxy rendered %q (%v), want require", cfg.TLSPostQuantum, err)
+			}
+			if got := f.agentSpec().ProxyConfig.TLSPostQuantum; got != proxy.PostQuantumRequire {
+				t.Errorf("the run's own proxy rendered %q, want require", got)
+			}
+		})
+	}
+}
