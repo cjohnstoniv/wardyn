@@ -204,3 +204,5 @@ abd0b81e0776bd3d8a0eff5c06e1354ef6ceb4be:docs/POST-QUANTUM.md:generic-api-key:82
 9e436900c2d5ca750539fba93825a58ddb75f3be:internal/auditsign/testdata/fips_hybrid_fixture.json:generic-api-key:3
 # Content scan rule tests: a synthetic 40-hex commit id that a Sourcegraph token rule must not match.
 0c5347f4f582ccc42ec80f2872c705a3f23d0fe4:internal/contentscan/gitleaks_rules_test.go:sourcegraph-access-token:396
+# Assistant build-file scan tests: a go.sum sample's module checksum, not a key.
+c86c6dae8b57c872507e83345e9202f3b55eb026:internal/assistant/testdata/buildfiles/go.sum.sample:generic-api-key:7

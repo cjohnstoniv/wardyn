@@ -378,3 +378,11 @@ func TestValidateRecordingOutput(t *testing.T) {
 		t.Error("an unknown value at dispatch started on a runner that cannot take recording-only")
 	}
 }
+
+// TestSidecarPolicyDropsRecordingOutput: the proxy is never sent where a recorded run's output is kept (a previous
+// proxy refuses the key).
+func TestSidecarPolicyDropsRecordingOutput(t *testing.T) {
+	if got := sidecarPolicy(types.RunPolicySpec{RecordingOutput: types.RecordingOutputOnly}, dispatchParams{}); got.RecordingOutput != "" {
+		t.Fatalf("sidecar policy carries recording_output %q", got.RecordingOutput)
+	}
+}

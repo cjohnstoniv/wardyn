@@ -404,5 +404,8 @@ func sidecarPolicy(policy types.RunPolicySpec, p dispatchParams) types.RunPolicy
 	// In-kernel enforcement is the control plane's to arrange on the run's pod, never the proxy's, and a previous
 	// release's proxy refuses the key.
 	policy.Kernel = nil
+	// Where a recorded run's output is kept is the recorder's and the control plane's, never the proxy's, and a
+	// previous release's proxy refuses the key.
+	policy.RecordingOutput = ""
 	return policy
 }

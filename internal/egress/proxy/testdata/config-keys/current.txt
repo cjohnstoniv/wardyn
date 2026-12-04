@@ -242,6 +242,7 @@ policy.push_rules.max_file_size_mib
 policy.push_rules.max_inspect_pack_mib
 policy.push_rules.require_review_paths
 policy.recording
+policy.recording_output
 policy.refuse_ip_literals
 policy.resources
 policy.resources.cpu_millis
