@@ -143,6 +143,9 @@ func newProxy(opts Options) *Proxy {
 			p.sink.layerName = l.Name
 		}
 	}
+	if v, ok := evaluator.(policyVersioned); ok && p.sink != nil {
+		p.sink.policyVersion = v.PolicyVersion()
+	}
 	// directDial dials the vetted IP carried on the request context and never
 	// re-resolves — the ORIGINAL behavior, and the ONLY behavior of the
 	// control-plane transport (which must never traverse the corp proxy).

@@ -58,6 +58,9 @@ type decisionSink struct {
 	// layer and layerName are the policy layer a Wardyn refusal names (Proxy attribution);
 	// set once before the proxy serves.
 	layer, layerName string
+	// policyVersion is the engine and bundle of a proxy running an evaluator that has one (opaEvaluator), "" for
+	// the builtin (stampPolicyVersion).
+	policyVersion string
 	// candidateRev is the revision of the run's candidate allowlist, "" when it has none (candidate.go).
 	candidateRev string
 
@@ -119,6 +122,20 @@ func (s *decisionSink) takesTrace() bool {
 	return true
 }
 
+// takesPolicyVersion reports whether the sink's reader keeps a version-3 record, the one that carries policy_version.
+// The control plane's own endpoint always does. A runner's sink does once the connected runner's accept says it keeps
+// version-3 records; below that the field goes unwritten, as a span id does, because a spool record is strict-decoded
+// and an older organisation would refuse it for good. The local spool never does, as for takesTrace.
+func (s *decisionSink) takesPolicyVersion() bool {
+	switch {
+	case s == nil || s.local != nil:
+		return false
+	case s.remote != nil:
+		return s.remote.readerV.Load() >= 3
+	}
+	return true
+}
+
 // emit queues a decision log without blocking. If the buffer is full the
 // record is dropped and the drop counter is incremented. The record is
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
@@ -134,6 +151,7 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 	}
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
+	s.stampPolicyVersion(&log)
 	s.mirror(log)
 	if s.remote != nil {
 		s.remote.emit(log)

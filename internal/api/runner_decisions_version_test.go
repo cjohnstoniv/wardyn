@@ -57,13 +57,13 @@ func ingestVersioned(t *testing.T, runID uuid.UUID, data []byte) (*versionIngest
 	return fake, err
 }
 
-// A record a later release wrote (version 3, with a top-level field and a decision field this build does not know)
+// A record a later release wrote (the version after this build's, with a top-level field and a decision field this build does not know)
 // is the transient errSpoolRecordAhead: no refusal row, nothing stored, and the link replays it. The strict decode
 // alone would have refused the same bytes for good.
 func TestRunnerDecisions_FutureRecordIsTransient(t *testing.T) {
 	runID := uuid.New()
 	m := baseRecord(t, runID)
-	m["v"], m["future"] = 3, map[string]any{"x": 1}
+	m["v"], m["future"] = runnerspool.RecordVersion+1, map[string]any{"x": 1}
 	m["decision"].(map[string]any)["future_field"] = "FUTUREMARKER"
 	data := mustJSON(m)
 	fake, err := ingestVersioned(t, runID, data)
@@ -78,6 +78,21 @@ func TestRunnerDecisions_FutureRecordIsTransient(t *testing.T) {
 	dec.DisallowUnknownFields()
 	if dec.Decode(new(runnerspool.Record)) == nil {
 		t.Fatal("the strict decode took the later record: the test no longer shows the version check matters")
+	}
+}
+
+// A record that carries a policy version is version 3: a body declaring 3 is stored, and one declaring 2 is refused
+// for good, since its fields need more than it says.
+func TestRunnerDecisions_PolicyVersionNeedsRecordVersion3(t *testing.T) {
+	runID := uuid.New()
+	for v, stored := range map[int]bool{3: true, 2: false} {
+		m := baseRecord(t, runID)
+		m["v"] = v
+		m["decision"].(map[string]any)["policy_version"] = "opa:wardyn-egress/1+0123456789ab"
+		fake, err := ingestVersioned(t, runID, mustJSON(m))
+		if stored && (err != nil || len(fake.ingested) != 1) || !stored && (!errors.Is(err, errSpoolShape) || len(fake.ingested) != 0) {
+			t.Fatalf("v%d: err %v, %d stored; want stored %v", v, err, len(fake.ingested), stored)
+		}
 	}
 }
 

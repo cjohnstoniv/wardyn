@@ -211,6 +211,8 @@ var proxySidecarEnvKnobNames = []string{
 	"WARDYN_MODEL_USAGE",
 	// The proxy's shorter bound on serving a last-good injected credential past its lease (inject.go).
 	"WARDYN_PROXY_STALE_CREDENTIAL_MAX",
+	// The engine behind the egress host and method verdict: builtin (unset) or opa. The proxy reads it at start.
+	"WARDYN_POLICY_EVALUATOR",
 }
 
 // ProxySidecarEnvKnobNames returns a COPY of the knob-name list: exported for the

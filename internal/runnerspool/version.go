@@ -15,11 +15,20 @@ import (
 
 // RecordVersion is the newest spool record version this build writes, reads and replays. Version 1 (v omitted) is
 // every record before call spans; version 2 adds a call record (egress.CallEnded, DecisionLog.Call) or a span id
-// (DecisionLog.SpanID). A reader never decodes, hashes or sends a record above the version it may handle.
-const RecordVersion = 2
+// (DecisionLog.SpanID); version 3 adds the policy version (DecisionLog.PolicyVersion). A reader never decodes,
+// hashes or sends a record above the version it may handle.
+const RecordVersion = 3
 
-// RecordVersionOf is the version a record holding d needs: 2 for a call record or a span id, else 1.
+// TraceRecordVersion is the version a call record or a span id needs: the least an organisation must store for a
+// runner's proxy to write call spans.
+const TraceRecordVersion = 2
+
+// RecordVersionOf is the version a record holding d needs: 3 for a policy version, 2 for a call record or a span
+// id, else 1.
 func RecordVersionOf(d egress.DecisionLog) int {
+	if d.PolicyVersion != "" {
+		return 3
+	}
 	if d.Decision == egress.CallEnded || d.Call != nil || d.SpanID != "" {
 		return 2
 	}

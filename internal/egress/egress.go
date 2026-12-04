@@ -152,6 +152,11 @@ type DecisionLog struct {
 	// llm:usage), sent once the answer has been relayed. It is not an egress
 	// decision: the call's own allow row was sent before the answer.
 	Usage *ModelUsage `json:"usage,omitempty"`
+	// PolicyVersion is the engine and Rego bundle version ("opa:wardyn-egress/1+<digest of the bundle>") of a proxy
+	// that runs the embedded OPA engine (WARDYN_POLICY_EVALUATOR=opa), on each egress decision row it writes. It
+	// names the bundle the proxy was started with, whichever layer decided the row. Empty on every row of a
+	// proxy on the builtin evaluator.
+	PolicyVersion string `json:"policy_version,omitempty"`
 	// ModelTunnel marks the allow of a CONNECT the proxy tunnelled opaquely to a model host: a model call it
 	// could not read, whether or not content inspection is on. Absent on every other row.
 	ModelTunnel bool `json:"model_tunnel,omitempty"`
