@@ -1856,6 +1856,19 @@ So an entry a pattern matches is judged one of two ways:
 > - No comparison can be made there, so an entry that reaches anything the repository already has — `infra/**` against an existing `infra/`, or `Makefile` — refuses every push, including one that never touches it.
 > - The run's risk grade says so (`push_rules`, `deny_paths on <host>`) before the first push does.
 
+**GitHub push rulesets as evidence (verify only).**
+
+- An operator can author a GitHub push ruleset with a `file_path_restriction` rule so GitHub itself refuses the paths `deny_paths` names. Wardyn never writes one. It only reads, and only with `WARDYN_PUSH_FORGE_RULESETS=on` ([ENV](ENV.md)).
+- With that switch, a brokered GitHub push under `deny_paths` reads the repository's visibility and push rulesets with the run's own credential (cached for a minute; a failed read is not cached).
+- A `deny_paths` entry counts as backed only when all of these hold:
+  - the repository is private or internal, since GitHub has no push rulesets elsewhere;
+  - a ruleset that targets pushes is active, lists no bypass actor, and reports `current_user_can_bypass` `never`, so no pusher is exempt, a fork's included;
+  - the entry is plain (letters, digits, `._-+@~=,`, `*`, and `**` as a whole segment) and the ruleset's `restricted_file_paths` spells it exactly (a trailing `/` reads as `/**`).
+- The ruleset id then rides the run's `brokered:git:forge-read` row, in the row's `cause`.
+- Only `deny_paths` maps. `require_review_paths` holds stay Wardyn's, and nothing here creates or changes a ruleset: a `manage` mode would be a Wardyn-built reconciler, and it is not built.
+- The pack parser stays the enforcing path, so the evidence changes no outcome. An entry that is not plain, a ruleset with a bypass actor, a public repository, a failed or stale read and any push after the read are all Wardyn's own decision alone.
+- This compares spellings against what GitHub reports. It does not run GitHub's matcher, and it has not been shown against a live repository: the evidence says what GitHub's API listed, not that GitHub refused a push.
+
 **What these rules do not stop.**
 
 - **Building on an older commit of the default branch keeps what that commit held at a denied path.**

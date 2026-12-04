@@ -211,6 +211,8 @@ var proxySidecarEnvKnobNames = []string{
 	"WARDYN_MODEL_USAGE",
 	// The proxy's shorter bound on serving a last-good injected credential past its lease (inject.go).
 	"WARDYN_PROXY_STALE_CREDENTIAL_MAX",
+	// Opt in to reading the forge's push rulesets as evidence on the push row (proxy/push_forge_ruleset.go).
+	"WARDYN_PUSH_FORGE_RULESETS",
 }
 
 // ProxySidecarEnvKnobNames returns a COPY of the knob-name list: exported for the

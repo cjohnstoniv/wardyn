@@ -136,6 +136,8 @@ var errGlobBudget = errors.New("the push_rules pattern list is too large to eval
 type pushRuleSet struct {
 	// deny holds each deny_paths entry split into segments.
 	deny [][]string
+	// denyPaths is the same entries as written, for the forge-ruleset evidence (push_forge_ruleset.go).
+	denyPaths []string
 	// review holds each require_review_paths entry, split the same way.
 	review [][]string
 	// hold is how long a push a review rule matches waits for its decision.
@@ -180,6 +182,7 @@ func compilePushRules(s *types.PushRulesSpec) *pushRuleSet {
 	rs.denyAll = s.DenyAll
 	rs.holdUnattended = s.HoldUnattended == types.HoldUnattendedHold
 	rs.deny = rs.compile(s.DenyPaths)
+	rs.denyPaths = s.DenyPaths
 	rs.review = rs.compile(s.RequireReviewPaths)
 	return rs
 }
@@ -418,6 +421,7 @@ func (p *Proxy) applyPushRules(w http.ResponseWriter, r *http.Request, body io.R
 		p.refusePush(w, r, subject, deny, ruleSourceGitPushDenyAll, http.StatusForbidden, pushDenyAllRefusal)
 		return nil, noRelease, false
 	}
+	p.recordForgeRulesets(r, forge, rules, rules.denyPaths, subject)
 	buf, review, release, ok := p.inspectPush(w, r, rules, body, subject, deny, forge)
 	if !ok {
 		return nil, noRelease, false
