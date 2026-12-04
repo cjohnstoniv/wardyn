@@ -28,7 +28,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Template fields, extra gateway headers and image records refuse the same formats as before plus one pinned list
   of providers' prefixed tokens (GitLab, Anthropic, OpenAI, npm, PyPI, SendGrid and others). A value stored before
   this release that the old catalog accepted and a prefixed token matches is now refused when it is next saved, and an extra gateway header at proxy start;
-  the keyword-then-value and generic rules never refuse a stored field.
+  the keyword-then-value and generic rules never refuse a stored field. 32 or more placeholder tokens of one
+  pinned format in a single span are refused too, so a real token cannot hide behind them.
 
 ## [0.11.0-rc.12] — 2026-12-03
 

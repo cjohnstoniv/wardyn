@@ -242,7 +242,9 @@ func (r *gitleaksRule) hasKeyword(lower string) bool {
 
 // firstHit returns the span of the first candidate of the rule that survives its entropy floor and
 // the global and rule allowlists, judged the way gitleaks judges a finding. The span is the secret
-// itself (its capture group), never wider than the match.
+// itself (its capture group), never wider than the match. When all maxGitleaksCandidates candidates
+// are excused it still reports a hit, and the span is the last look-alike tried, not a real token's
+// offset.
 func (g *gitleaksSet) firstHit(r *gitleaksRule, text, lower string) (int, int, bool) {
 	cands := r.candidates(text, lower)
 	lastStart, lastEnd := 0, 0
