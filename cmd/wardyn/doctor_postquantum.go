@@ -53,6 +53,8 @@ func postQuantumStages(ctx context.Context, c *sdk.Client, connected bool) []doc
 // algorithmClass says plainly what class the link's certificate or signature algorithm is.
 func algorithmClass(l types.PostQuantumLink) string {
 	switch {
+	case l.Disabled:
+		return "disabled"
 	case l.HybridCapable:
 		return "hybrid-capable"
 	case l.Classical == nil:

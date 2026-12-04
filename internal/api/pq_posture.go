@@ -23,7 +23,7 @@ func (s *Server) mountPostQuantumRoutes(securityOps chi.Router) {
 
 // handlePostQuantumPosture (securityOps) lists every Wardyn link with its configured policy, how its key
 // exchange is observed and what authenticates it (pqposture.Links, the one place those facts live), and the
-// group this replica saw on the connection that carried the request. It probes nothing and changes nothing.
+// group this replica saw on the connection that reached it (the client's own, or an ingress's hop: it cannot tell). It probes nothing and changes nothing.
 func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request) {
 	egressRequire := false
 	if s.cfg.Store != nil {
@@ -39,10 +39,14 @@ func (s *Server) handlePostQuantumPosture(w http.ResponseWriter, r *http.Request
 	for i, g := range groups {
 		names[i] = hoptls.GroupName(g)
 	}
-	requestGroup := ""
+	req := pqposture.Request{TLS: r.TLS != nil}
 	if r.TLS != nil && r.TLS.CurveID != 0 {
-		requestGroup = hoptls.GroupName(r.TLS.CurveID)
+		req.Group = hoptls.GroupName(r.TLS.CurveID)
 	}
-	links := pqposture.Links(names, egressRequire, s.cfg.SSHPostQuantum, fips140.Enforced(), fips140.Enabled(), r.TLS == nil)
-	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, r.TLS != nil, requestGroup))
+	links := pqposture.Links(pqposture.Deployment{
+		HybridGroups: names, EgressRequire: egressRequire, SSHMode: s.cfg.SSHPostQuantum,
+		SSHEnabled:   s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
+		FIPSEnforced: fips140.Enforced(), FIPSEnabled: fips140.Enabled(), Request: req,
+	})
+	writeJSON(w, http.StatusOK, pqposture.NewPosture(links, req))
 }

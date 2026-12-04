@@ -18,6 +18,9 @@ type PostQuantumLink struct {
 	CertAuth      string `json:"cert_auth"`
 	Classical     *bool  `json:"classical"`
 	HybridCapable bool   `json:"hybrid_capable,omitempty"`
+	// Disabled is set on a link this deployment does not run (the SSH gateway when it is off); its other
+	// fields then say so and carry no key-exchange class.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // PostQuantumGroup is one key-exchange group this replica saw negotiated. Link is a link ID, Group is the
