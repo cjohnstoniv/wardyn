@@ -3263,6 +3263,20 @@ jobs:
         with:
           path: ${{ github.workspace }}/.cache/trivy
           key: cache-trivy-${{ steps.cache-date.outputs.date }}
+      # The -fips image's frozen Go Cryptographic Module (the GOFIPS140 pin in
+      # TRIVY_BUILD_ARGS) has no ML-DSA, so a replica built from it signs audit
+      # checkpoint/2 only and checks only the Ed25519 half of a checkpoint/3.
+      # The audit signing packages' tests run under that module here, in the
+      # Dockerfile's own builder image, so the build the image ships is tested.
+      # Last, and run whatever the scan found, so neither hides the other.
+      - name: Audit checkpoint signing tests on the frozen FIPS module
+        if: ${{ !cancelled() && env.TRIVY_IMAGE == 'wardynd-fips' }}
+        run: |
+          go_image="$(grep -o 'golang:[^ ]*-alpine@sha256:[0-9a-f]*' "$TRIVY_DOCKERFILE" | head -n1)"
+          pin="$(sed -n 's/.*GOFIPS140=\([^ ]*\).*/\1/p' <<<"$TRIVY_BUILD_ARGS")"
+          if [ -z "$go_image" ] || [ -z "$pin" ]; then echo "::error::no golang builder image or GOFIPS140 pin found"; exit 1; fi
+          docker run --rm -v "$PWD:/src:ro" -w /src -e GOFIPS140="$pin" -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
+            -e GOFLAGS=-buildvcs=false "$go_image" go test -count=1 ./internal/auditsign/ ./internal/auditreceipt/
 
   # Built with the pin, so the scanned image is the published one and the
   # Dockerfile's own GOFIPS140 check runs on every PR.

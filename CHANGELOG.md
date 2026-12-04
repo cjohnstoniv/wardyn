@@ -39,6 +39,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **`egress.tls.post_quantum: require`** (`PUT /governance/egress-baseline`, field `tls_post_quantum`) refuses every origin the proxy cannot see negotiate a hybrid group: opaque CONNECT tunnels before their dial (`policy:post-quantum`), classical origins during their handshake and plain-HTTP origins before their dial, each with a 403 and a `policy:post-quantum` row. Only hosts the proxy terminates stay reachable over CONNECT. The default, `report`, only records. A runner older than this release is refused such a run. The setting binds an MCP server's own sandbox proxy too; a proxy older than this release refuses that config, so the sandbox does not start.
 - **The SSH gateway names its key exchanges**: `mlkem768x25519-sha256` first, and no X25519 exchange under `GODEBUG=fips140=only`, where a client that picked one used to fail its handshake. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses it at boot. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
 - **`GET /post-quantum/posture` and a Post-quantum section in `wardyn doctor`** list each Wardyn link with its configured policy, how its key-exchange group is observed and its certificate or signature algorithm, flagged when classical. The audit checkpoints and the Azure key wrap are listed as capabilities. It reads nothing but what the process already knows, and needs the administrator or `security_admin` tier.
+- **Hybrid audit checkpoints.** Audit checkpoints can now be signed with Ed25519 and ML-DSA-87 together (FIPS 204, Go's `crypto/mldsa`). Such a checkpoint is `wardyn-audit-checkpoint/3`: it names its algorithm set in the signed bytes, carries both signatures over those bytes, and is signed under a hybrid kid. A new boot key, `wardyn-audit-receipt-hybrid-key`, holds the ML-DSA-87 seed. The first start makes it, endorsed by the Ed25519 key already pinned. Every rotation makes a new pair, endorsed by the outgoing key and, once that key has a pair, by the pair's ML-DSA-87 half too. `/3` is written only while every live replica can sign it, which each replica reports in `audit_signer_capabilities` (migration `0465`). FIPS replicas sign `/2` only. `wardyn audit keys` serves `wardyn-audit-keys/2` once a hybrid key exists, and `--pinned <file>` writes the download only if it extends the earlier file. `wardyn audit verify --require-hybrid-from <seq>` fails a `/2` written after a `/3` (`hybrid_required`). Use it only for checkpoints written once `WARDYN_AUDIT_REQUIRE_HYBRID` is set on every replica. A hybrid kid never validates a `/2` (`alg_mismatch`). `WARDYN_AUDIT_REQUIRE_HYBRID` signs no `/2` at all, and is refused at boot in FIPS mode. `checkpoint/2` and `keys/1` stay readable.
 
 ### Fixed
 
@@ -63,10 +64,18 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Template fields, extra gateway headers and image records refuse the same formats as before plus one pinned list
   of providers' prefixed tokens (GitLab, Anthropic, OpenAI, npm, PyPI, SendGrid and others). A value stored before
   this release that the old catalog accepted and a prefixed token matches is now refused when it is next saved, and an extra gateway header at proxy start;
-  the keyword-then-value and generic rules never refuse a stored field. 32 or more placeholder tokens of one
-  pinned format in a single span are refused too, so a real token cannot hide behind them.
+  the keyword-then-value and generic rules never refuse a stored field. A real token behind any number of
+  placeholder tokens up to 4096 of one rule in a single span is found at its own position; a span with more than
+  a rule can judge is refused by those fields, and a prompt scan records it as an incomplete rule pass
+  (`scan_incomplete` and `incomplete_rules` on the `llm.scan.*` row, `skip_reason` `rule_scan_incomplete`) that
+  follows `on_scanner_error`, never as a clean span. The rule-file importer stops on any key, type or selector it
+  does not evaluate, so a gitleaks upgrade that adds a predicate cannot be dropped silently.
 - **Links between Wardyn components require a hybrid post-quantum key exchange.** wardynd's internal listener, each proxy's control calls, the proxy's decision-sink session with `wardyn-runnerd` and a replica's peer dial offer `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` (in Go's FIPS mode the two `SecP` groups only) and refuse a peer that negotiates none, naming the refusal. Runners and proxies from v0.10.1 on offer them by default; a peer built with an explicit classical-only group list is refused.
 - **The SSH gateway no longer offers `diffie-hellman-group14-sha1`.** Its key-exchange list is now explicit: `mlkem768x25519-sha256`, `curve25519-sha256`, the NIST curves and `diffie-hellman-group14-sha256`.
+
+### Before you upgrade
+
+- **Update `wardyn` before you verify a hybrid checkpoint.** An older `wardyn audit verify` fails every `wardyn-audit-checkpoint/3` with `bad_statement` and refuses a `wardyn-audit-keys/2` file. An 0.11.0-rc.12 replica writes no capability row, so while one is live every checkpoint stays `/2`. One that holds no database session when a `/3` is written stops signing at that row (`foreign_row`). So does a rollback to 0.11.0-rc.12 once a `/3` exists. Its Ed25519 key row is unchanged and still loads.
 
 ## [0.11.0-rc.12] — 2026-12-03
 

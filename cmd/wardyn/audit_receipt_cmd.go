@@ -199,18 +199,34 @@ func auditCheckpointsCmd(client clientFn) *cobra.Command {
 
 // auditKeysCmd downloads the public keys checkpoints are signed with.
 func auditKeysCmd(client clientFn) *cobra.Command {
-	var outPath string
+	var outPath, pinnedPath string
 	cmd := &cobra.Command{
 		Use:   "keys",
 		Short: "Download the public keys audit checkpoints are signed with (security admin; stdout unless -o)",
 		Long: "Download the public keys, current and previous. Save the file now, somewhere the control plane cannot\n" +
 			"change: `wardyn audit verify --keys` trusts only what this file lists, and a file fetched after an\n" +
-			"incident is only as good as the control plane that served it.",
+			"incident is only as good as the control plane that served it. With --pinned, the download is written\n" +
+			"only if it extends that earlier file: every pinned key unchanged, and every new key a hybrid key the\n" +
+			"pinned file's key endorsed (or that key's Ed25519 half). Otherwise exit 1 names each problem.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var pinned auditreceipt.Keys
+			if pinnedPath != "" {
+				if err := readKeysFile(pinnedPath, &pinned); err != nil {
+					return usageError(fmt.Errorf("pinned keys file: %w", err))
+				}
+			}
 			keys, err := client().AuditReceiptKeys(cmd.Context())
 			if err != nil {
 				return err
+			}
+			if pinnedPath != "" {
+				if problems := auditreceipt.CheckKeysExtend(pinned, keys); len(problems) > 0 {
+					for _, p := range problems {
+						fmt.Fprintf(cmd.ErrOrStderr(), "FAIL %s\n", termLine(p))
+					}
+					return &exitError{code: verifyExitFailed, err: fmt.Errorf("audit keys: the downloaded keys do not extend %s (%d problem(s)); nothing was written", pinnedPath, len(problems))}
+				}
 			}
 			raw, err := marshalAudit(keys)
 			if err != nil {
@@ -226,6 +242,7 @@ func auditKeysCmd(client clientFn) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&outPath, "output", "o", "", "write the keys here instead of stdout")
+	cmd.Flags().StringVar(&pinnedPath, "pinned", "", "a keys file saved earlier: write the download only if it extends that file")
 	return cmd
 }
 
@@ -235,6 +252,7 @@ func auditKeysCmd(client clientFn) *cobra.Command {
 func auditVerifyCmd() *cobra.Command {
 	var keysPath string
 	var asJSON bool
+	var requireHybridFrom int64
 	cmd := &cobra.Command{
 		Use:   "verify <bundle>",
 		Short: "Check a receipt or checkpoint export offline against pinned keys",
@@ -242,7 +260,10 @@ func auditVerifyCmd() *cobra.Command {
 			"from `wardyn audit keys`. Nothing is fetched. Exit 0: every receipted row is what was signed. Exit 1:\n" +
 			"a check failed (the line names the seq and the reason). Exit 2: bad usage, the bundle or keys could not be read, or the report could not be written.\n" +
 			"Exit 3: nothing failed, but some events were served without host detail for your role, so they are\n" +
-			"linked into the signed list and their content was not checked: the first line says how many.",
+			"linked into the signed list and their content was not checked: the first line says how many.\n" +
+			"--require-hybrid-from <seq> fails, as hybrid_required, every Ed25519-only checkpoint (checkpoint/2)\n" +
+			"covering that seq or later, and every one after a hybrid checkpoint (checkpoint/3) in the file: a\n" +
+			"downgrade. Pass the first seq of the first checkpoint/3 you saved off-box.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
@@ -251,18 +272,18 @@ func auditVerifyCmd() *cobra.Command {
 			if keysPath == "" {
 				return usageError(errors.New("--keys is required: the public keys pinned from `wardyn audit keys`; a bundle never vouches for its own key"))
 			}
-			var keys auditreceipt.Keys
-			if err := readJSONFile(keysPath, &keys); err != nil {
-				return usageError(fmt.Errorf("keys file: %w", err))
+			if requireHybridFrom < 0 {
+				return usageError(errors.New("--require-hybrid-from is a seq, 1 or more (0 is off)"))
 			}
-			if keys.Format != auditreceipt.KeysFormat {
-				return usageError(fmt.Errorf("keys file: format %q is not %q", keys.Format, auditreceipt.KeysFormat))
+			var keys auditreceipt.Keys
+			if err := readKeysFile(keysPath, &keys); err != nil {
+				return usageError(fmt.Errorf("keys file: %w", err))
 			}
 			var b auditreceipt.Bundle
 			if err := readJSONFile(args[0], &b); err != nil {
 				return usageError(fmt.Errorf("bundle: %w", err))
 			}
-			rep := auditreceipt.VerifyBundle(b, keys)
+			rep := auditreceipt.VerifyBundleWith(b, keys, auditreceipt.VerifyOptions{RequireHybridFrom: requireHybridFrom})
 			var writeErr error
 			if asJSON {
 				writeErr = emitJSON(cmd.OutOrStdout(), rep)
@@ -292,8 +313,21 @@ func auditVerifyCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&keysPath, "keys", "", "public keys file from `wardyn audit keys`, saved where the control plane cannot change it")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the full report as JSON")
+	cmd.Flags().Int64Var(&requireHybridFrom, "require-hybrid-from", 0, "fail every Ed25519-only checkpoint covering this seq or later, or after a hybrid one (0: off)")
 	usageExitsTwo(cmd)
 	return cmd
+}
+
+// readKeysFile reads a keys file from `wardyn audit keys`: keys/1 (Ed25519 keys) or keys/2 (each key naming its
+// algorithm set, hybrid keys included).
+func readKeysFile(path string, keys *auditreceipt.Keys) error {
+	if err := readJSONFile(path, keys); err != nil {
+		return err
+	}
+	if keys.Format != auditreceipt.KeysFormat && keys.Format != auditreceipt.KeysFormatHybrid {
+		return fmt.Errorf("format %q is neither %q nor %q", keys.Format, auditreceipt.KeysFormat, auditreceipt.KeysFormatHybrid)
+	}
+	return nil
 }
 
 func readJSONFile(path string, v any) error {
@@ -324,7 +358,11 @@ func printVerifyReport(out io.Writer, rep auditreceipt.Report) error {
 		case c.Inclusion:
 			state = "signature and hash list checked"
 		}
-		fmt.Fprintf(w, "checkpoint %d seq %d-%d kid %.8s: %s\n", i, c.SeqLo, c.SeqHi, termLine(c.Kid), state)
+		alg := ""
+		if c.AlgSet == auditreceipt.AlgHybrid {
+			alg = " (" + c.AlgSet + ")"
+		}
+		fmt.Fprintf(w, "checkpoint %d seq %d-%d kid %.8s%s: %s\n", i, c.SeqLo, c.SeqHi, termLine(c.Kid), alg, state)
 	}
 	for _, e := range rep.Events {
 		state := "FAILED"

@@ -411,7 +411,7 @@ func run() error {
 	ticks := sweephealth.New(db.NewSweepTicks(pool), holder, nil)
 	health := storehealth.New(time.Now, orZero(f.outage.lapseRecoveryGrace))
 	go health.Run(rootCtx, st.Ping)
-	receiptKeys, checkpointStatus := startAuditCheckpoints(rootCtx, *f.auditCheckpointInterval, bootKeys, st, maskedRec)
+	receiptKeys, checkpointStatus := startAuditCheckpoints(rootCtx, *f.auditCheckpointInterval, *f.auditRequireHybrid, bootKeys, st, maskedRec)
 	// Nil unless WARDYN_AUDIT_SINKS has an otlp_metrics block; started after the workers below.
 	otlpMetrics := newOTLPMetrics(*f.auditSinks)
 	// Each audit sink's export redaction on this replica: one audit row, and the gauge's digests.
