@@ -373,15 +373,7 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		}
 		method = runnerwire.MethodCreateVM
 	}
-	var registered *outputSink
-	if spec.ExecOutput != nil {
-		s.mu.Lock()
-		if s.outputs[spec.RunID] == nil {
-			registered = &outputSink{writer: spec.ExecOutput}
-			s.outputs[spec.RunID] = registered
-		}
-		s.mu.Unlock()
-	}
+	registered := s.registerOutput(spec)
 	if judgedSendHook != nil {
 		judgedSendHook()
 	}

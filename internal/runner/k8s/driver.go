@@ -446,20 +446,7 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		return nil, err
 	}
 	if cfg.RunnerID != "" {
-		if cfg.Evidence == nil {
-			return nil, errors.New("k8s: runner mode requires an evidence store")
-		}
-		if cfg.HardDeny == nil {
-			return nil, errors.New("k8s: runner mode requires the proxy hard deny")
-		}
-		// Design K1 §3.4 item 1: only an enforced canary verdict boots a runner.
-		if cfg.AllowUnenforcedNetPol || cfg.AckAmbientDefaultDeny {
-			return nil, errRunnerNetPolOverride
-		}
-		if cfg.Arch == "" {
-			return nil, errors.New("k8s: runner mode requires an arch")
-		}
-		if placement, err = placement.withArch(cfg.Arch); err != nil {
+		if placement, err = runnerModePlacement(cfg, placement); err != nil {
 			return nil, err
 		}
 	}
@@ -523,6 +510,25 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	// The first read: logs a refusal once, at Info.
 	d.refreshGatedStart(ctx)
 	return d, nil
+}
+
+// runnerModePlacement refuses a runner-mode Config that lacks what a runner needs, then pins
+// placement to the runner's arch.
+func runnerModePlacement(cfg Config, placement Placement) (Placement, error) {
+	if cfg.Evidence == nil {
+		return placement, errors.New("k8s: runner mode requires an evidence store")
+	}
+	if cfg.HardDeny == nil {
+		return placement, errors.New("k8s: runner mode requires the proxy hard deny")
+	}
+	// Design K1 §3.4 item 1: only an enforced canary verdict boots a runner.
+	if cfg.AllowUnenforcedNetPol || cfg.AckAmbientDefaultDeny {
+		return placement, errRunnerNetPolOverride
+	}
+	if cfg.Arch == "" {
+		return placement, errors.New("k8s: runner mode requires an arch")
+	}
+	return placement.withArch(cfg.Arch)
 }
 
 // logWarnUnenforcedNetPolOptOut is the loud, unmissable warning the
