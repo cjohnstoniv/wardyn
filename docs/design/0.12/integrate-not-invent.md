@@ -66,7 +66,8 @@ Names are used nominatively; no endorsement by or of any project is implied.
 ### Today
 
 - wardynd signs a checkpoint over new chained audit rows every `1m` by default (`WARDYN_AUDIT_CHECKPOINT_INTERVAL`), with the Ed25519 key `wardyn-audit-receipt-key` ([`cmd/wardynd/main.go#secretAuditReceiptKey`](../../../cmd/wardynd/main.go)), signed by [`internal/auditsign`](../../../internal/auditsign).
-- The statement is Wardyn's own JSON format, `wardyn-audit-checkpoint/2`, chained by the previous statement's hash ([`internal/auditreceipt/statement.go#Statement`](../../../internal/auditreceipt/statement.go)).
+- The statement is Wardyn's own JSON format, `wardyn-audit-checkpoint/2`, chained by the previous statement's hash ([`internal/auditreceipt/statement.go#Statement`](../../../internal/auditreceipt/statement.go)). That hash is `StatementHash`, the sha256 of the statement's exact text ([`internal/auditreceipt/statement.go#StatementHash`](../../../internal/auditreceipt/statement.go)).
+- As of v0.11.0-rc.12 (2026-12-03), `/2` is signed with Ed25519 only. This record reads that baseline. A change to the signing algorithm after rc.12 would change this section, not its design.
 
 > [!WARNING]
 > The control plane holds the signing key, so whoever holds it can still sign rewritten rows. Earlier statements copied off-box are the control ([THREAT-MODEL.md](../../../threatmodel/THREAT-MODEL.md)).
@@ -78,14 +79,30 @@ Names are used nominatively; no endorsement by or of any project is implied.
 | Semantic | Why it is open |
 |---|---|
 | Only statement hashes enter the log, never audit rows | Audit rows are the organisation's data; a public log would also publish volume and timing |
+| The signed statement stays byte-for-byte what is signed today | The log leaf is the statement's hash, so a statement that carried its own inclusion proof would change the bytes it is the hash of: the proof cannot sit inside the leaf it proves |
 | A witness the control-plane operator does not run cosigns each log checkpoint | A log embedded in wardynd (Tessera is a Go library) has the same holder as the key, so it closes nothing alone |
-| `wardyn audit verify` refuses a statement missing from the log, and a split view | The verifier reads Wardyn's statement format only |
+| `wardyn audit verify` refuses a statement missing from the log, and a split view | The verifier reads Wardyn's statement format only. One valid inclusion path proves membership in one tree and nothing about a second; split-view detection needs the trust policy and consistency evidence below |
 | Who runs the log and the witnesses, and what happens when they are down | A log outage must not silently skip or weaken a checkpoint |
+
+### Where the proof lives
+
+- The leaf is the hash of the signed statement, so the statement is immutable: no new field, no new format version for the log.
+- The inclusion proof and the witnessed log head are attached to the outer receipt that carries the statement and its signature (`auditreceipt.Bundle`), beside it and outside the signed bytes.
+- A receipt without them still verifies exactly as today. A verifier told to require the log refuses a receipt that lacks them.
+
+### Checkpoint trust policy
+
+Before any claim about split views, the verifier would need all of this, each part demonstrated:
+
+- A log public key, or a witness key set and a threshold, that the verifier holds from outside the control plane and outside the log operator. A head the log serves about itself is not evidence.
+- A witnessed head: the log head, signed by at least the threshold of those witnesses, that the receipt's proof is checked against.
+- Consistency evidence: a consistency proof (RFC 9162 sections 2.1.3 and 2.1.4) from the last head the verifier saw to the head in this receipt, so a log that shows two verifiers different histories is caught. The verifier keeps the last head it accepted.
+- A refusal when any part is missing, stale beyond a stated age, or signed by too few witnesses. Membership in one tree is the only claim without them.
 
 ### Migration
 
 - Receipts signed before the change keep verifying under the pinned keys, unchanged.
-- A new statement format version would carry the log inclusion proof; the old version stays readable.
+- The statement format stays `wardyn-audit-checkpoint/2`; the old receipts stay readable because nothing in the statement changes.
 
 ## 3. An LLM gateway in the model path
 
@@ -223,6 +240,7 @@ All read on 2026-12-03.
 - Envoy `ext_authz` API, `failure_mode_allow`: <https://github.com/envoyproxy/envoy/blob/v1.40.2/api/envoy/extensions/filters/http/ext_authz/v3/ext_authz.proto>
 - Tessera README: <https://github.com/transparency-dev/tessera/blob/v1.0.4/README.md>
 - Rekor v2 README: <https://github.com/sigstore/rekor-tiles/blob/v2.4.8/README.md>
+- Certificate Transparency Version 2.0, Merkle audit and consistency proofs (RFC 9162 sections 2.1.3 and 2.1.4): <https://www.rfc-editor.org/rfc/rfc9162#section-2.1.3>
 - KasmVNC README: <https://github.com/kasmtech/KasmVNC/blob/v1.5.2/README.md>
 - passt README: <https://passt.top/passt/tree/README.md?h=2026_10_02.cba3570>
 - Dex SAML connector: <https://github.com/dexidp/website/blob/main/content/docs/connectors/saml.md>
