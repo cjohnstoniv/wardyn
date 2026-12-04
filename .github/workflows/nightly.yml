@@ -1020,19 +1020,41 @@ jobs:
       # without this (found on this job's first real run, 2026-09-28).
       - name: Pre-pull busybox (the subfake containers' base image)
         run: docker pull busybox:latest
+      # The -tags docker internal/api test compile, on its own step so it has its own limit and a measured peak
+      # (scripts/ci-api-prebuild.sh); the step below finds it in the build cache. On 2026-12-04 (nightly run
+      # 47376684556, #4546) the test step ran to the job's 40 minutes with its log lost, so the compile could not be
+      # told from the test. Cold -tags docker compiles in the logs: 10 minutes here, 16.3 minutes in ci.yml's
+      # conformance job (CI 47376624326, one worker). 20 minutes covers the slower one with 3.7 to spare.
+      - name: Prebuild internal/api's docker-tagged tests with one worker
+        timeout-minutes: 20
+        env:
+          GOMAXPROCS: "2"
+          # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: see ci.yml's go job.
+          GOMEMLIMIT: "8GiB"
+          # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        run: scripts/ci-api-prebuild.sh 1 -tags docker
+      # timeout-minutes 14 and go test -timeout 5m (it was 300s already; it covers the test binary only, not the
+      # compile or link). The prebuild above leaves the compile in the cache, so this step is a link
+      # (2.5 GB peak without DWARF, per the script) plus the test: the margin is 14 - 5 = 9 minutes. It does not
+      # cover a cold compile of 10 to 16 minutes; if the cache missed, the step timeout arrives before the test's own
+      # panic and the stacks are lost, but the step still ends with its log and the report below uploads. Worst
+      # case for the job: about 5 minutes of setup + 20 + 14 stays under its 40.
       - name: Hermetic per-person subscription test (real Docker + real Postgres)
+        timeout-minutes: 14
         env:
           WARDYN_TEST_DOCKER: "1"
           WARDYN_TEST_PG: postgres://postgres:wardyn@localhost:5432/wardyn?sslmode=disable
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         shell: bash
         run: |
           mkdir -p test/reports/go
-          go test -tags docker -count=1 -v -timeout 300s ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+          go test -tags docker -count=1 -v -timeout 5m ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

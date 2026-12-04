@@ -88,8 +88,12 @@ jobs:
         env:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
-          # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
+          # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
+          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
+          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
+          # is expected, not measured, and the step's vmstat lines are what will show it.
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
@@ -233,8 +237,12 @@ jobs:
         env:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
-          # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
+          # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
+          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
+          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
+          # is expected, not measured, and the step's vmstat lines are what will show it.
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
@@ -265,7 +273,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
           # The prebuild's settings: cmd/wardyn imports internal/api, the job's memory peak.
-          GOMEMLIMIT: "10GiB"
+          GOMEMLIMIT: "8GiB"
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: |
           set -euo pipefail
@@ -423,8 +431,12 @@ jobs:
         env:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
-          # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
+          # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
+          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
+          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
+          # is expected, not measured, and the step's vmstat lines are what will show it.
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
