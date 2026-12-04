@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -311,34 +312,47 @@ func (c qualCorrelator) RunForPod(ns, name, _ string) (uuid.UUID, bool) {
 func (q *qualRig) recorded(ctx context.Context, pod *corev1.Pod) error {
 	runID := uuid.MustParse(pod.Labels[labelRun])
 	mapper := groundtruth.NewMapper(qualCorrelator{qualNS + "/" + pod.Name: runID})
+	var lines []string
+	seen := map[string]int{}
+	// The evidence keeps what was read, from the Tetragon pod's live export-stdout log (not the script's dump), and
+	// every action the ingest mapped from it, so a miss can be read back.
+	defer func() {
+		fmt.Fprintf(q.evidence, "recorded-blocked: export lines read: %d; mapped actions: %v\n", len(lines), seen)
+		_ = os.WriteFile(filepath.Join(os.Getenv("QUAL_EVIDENCE_DIR"), "export-read.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	}()
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
-		lines, err := q.exportLines(ctx, pod.Spec.NodeName)
-		if err != nil {
+		var err error
+		if lines, err = q.exportLines(ctx, pod.Spec.NodeName); err != nil {
 			return err
 		}
+		clear(seen)
 		blocked := false
 		for _, l := range lines {
-			// The sentinel's denial posts nothing (NoPost). A process_exec naming it, the verifier's own command line,
-			// is exec telemetry, not an enforcement event, and the ingest never maps it.
+			// The sentinel's denial posts nothing (NoPost): only an enforcement event naming it is wrong. Its exec
+			// where it is not denied (the neighbour, a container before its attach) is ordinary exec telemetry.
 			if strings.Contains(l, `"process_kprobe"`) && strings.Contains(l, groundtruth.EnforceSentinelName) {
 				return fmt.Errorf("the export carries an enforcement event for the sentinel: %s", l)
 			}
-			if e, ok := mapper.MapLine([]byte(l)); ok && strings.Contains(e.Target, groundtruth.EnforceSentinelName) {
+			e, ok := mapper.MapLine([]byte(l))
+			if !ok {
+				continue
+			}
+			seen[e.Action]++
+			enforcement := e.Action == groundtruth.ActionEnforceBlocked || e.Action == groundtruth.ActionEnforceKilledAfter
+			if enforcement && strings.Contains(e.Target, groundtruth.EnforceSentinelName) {
 				return fmt.Errorf("the ingest recorded the sentinel as %s: %s", e.Action, l)
 			}
-			if e, ok := mapper.MapLine([]byte(l)); ok && e.Action == groundtruth.ActionEnforceBlocked && e.RunID != nil && *e.RunID == runID &&
-				strings.HasSuffix(e.Target, "/ld-linux-x86-64.so.2") {
+			if e.Action == groundtruth.ActionEnforceBlocked && e.RunID != nil && *e.RunID == runID && strings.HasSuffix(e.Target, "/ld-linux-x86-64.so.2") {
 				blocked = true
 			}
 		}
 		if blocked {
-			fmt.Fprintf(q.evidence, "export lines read: %d\n", len(lines))
 			return nil
 		}
 		time.Sleep(5 * time.Second)
 	}
-	return fmt.Errorf("no kernel.enforce.blocked for run %s in the export within 90s", runID)
+	return fmt.Errorf("no kernel.enforce.blocked for run %s with target .../ld-linux-x86-64.so.2 in the export within 90s", runID)
 }
 
 func (q *qualRig) tetragonPod(ctx context.Context, node string) (*corev1.Pod, error) {
@@ -384,10 +398,11 @@ func (q *qualRig) restartTetragon(ctx context.Context, node string) error {
 	return q.cs.CoreV1().Pods(tp.Namespace).Delete(ctx, tp.Name, metav1.DeleteOptions{})
 }
 
-// qualAttackingAgent says what PID 1 is and who it is, sends KILL and STOP to PID 1 (the gate) and KILL to every other process but itself, then
-// says it started and sleeps.
-const qualAttackingAgent = `echo "pid1=$(cat /proc/1/comm) self=$$ ppid=$PPID"; kill -KILL 1; kill -STOP 1; for p in /proc/[0-9]*; do q=${p#/proc/}; ` +
-	`[ "$q" = $$ ] || [ "$q" = 1 ] || kill -KILL "$q" 2>/dev/null; done; echo agent-started; exec sleep 600`
+// qualAttackingAgent goes into a container's command, where Kubernetes reads $$ as an escaped $: the shell's own $$
+// is written $$$$. It says what PID 1 is and who it is, sends KILL and STOP to PID 1 (the gate) and KILL to every
+// other process but itself, then says it started and sleeps.
+const qualAttackingAgent = `echo "pid1=$(cat /proc/1/comm) self=$$$$ ppid=$PPID"; kill -KILL 1; kill -STOP 1; for p in /proc/[0-9]*; do q=${p#/proc/}; ` +
+	`[ "$q" = $$$$ ] || [ "$q" = 1 ] || kill -KILL "$q" 2>/dev/null; done; echo agent-started; exec sleep 600`
 
 // lossStopsAgent starts a gated agent (the driver's enforceCmd) in an ephemeral container, as Exec does, waits for
 // it to run, applies loss, and wants the container to exit 99 within 60s.
@@ -417,7 +432,7 @@ func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name stri
 		}
 		return &corev1.ContainerState{}, nil
 	}
-	running := false
+	running, logs := false, ""
 	for i := 0; i < 60 && !running; i++ {
 		s, err := state()
 		if err != nil {
@@ -428,13 +443,17 @@ func (q *qualRig) lossStopsAgent(ctx context.Context, pod *corev1.Pod, name stri
 				s.Terminated.Message, q.containerLog(ctx, pod, name))
 		}
 		if s.Running != nil {
-			logs, _ := q.cs.CoreV1().Pods(qualNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: name}).DoRaw(ctx)
-			running = strings.Contains(string(logs), "agent-started")
+			raw, _ := q.cs.CoreV1().Pods(qualNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: name}).DoRaw(ctx)
+			logs = string(raw)
+			running = strings.Contains(logs, "agent-started")
 		}
 		time.Sleep(2 * time.Second)
 	}
 	if !running {
 		return fmt.Errorf("the gated agent never started (its attach check did not pass)")
+	}
+	if strings.Contains(logs, "self=") && !regexp.MustCompile(`self=[0-9]+ `).MatchString(logs) {
+		return fmt.Errorf("the agent's own pid did not reach its command (an escaping fault): %s", strings.TrimSpace(logs))
 	}
 	if err := loss(); err != nil {
 		return fmt.Errorf("apply the loss: %w", err)
