@@ -31,6 +31,15 @@ import (
 // own egress.call.end row (TestDecisionEvents_CallEndRow) and rides no decision row.
 var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true, "candidate": true, "call": true}
 
+// decisionLogFieldsFromHelper are the JSON fields decisionEvents writes by calling a DecisionLog method that sets the
+// keys itself, so the key's name is not spelled in decisionEvents: the tag maps to the call the guard requires there.
+// agent_tls_group and origin_tls_group are written by TLSAuditFields (egress/tls_evidence.go), the method the runner
+// spool replay (store.runnerDecisionEvents) calls too, so a decision from a runner carries them the same way.
+var decisionLogFieldsFromHelper = map[string]string{
+	"agent_tls_group":  "dl.TLSAuditFields(fields)",
+	"origin_tls_group": "dl.TLSAuditFields(fields)",
+}
+
 // TestHandlePostDecisionCarriesEveryDecisionLogField pins decisionEvents'
 // CLOSED map[string]any literal (internal_decisions_batch.go) to egress.DecisionLog's actual
 // field set BY JSON TAG, reflectively — nothing pinned this before this lane
@@ -48,6 +57,12 @@ func TestHandlePostDecisionCarriesEveryDecisionLogField(t *testing.T) {
 			continue
 		}
 		if decisionLogFieldsNotIngested[tag] {
+			continue
+		}
+		if call, ok := decisionLogFieldsFromHelper[tag]; ok {
+			if !strings.Contains(src, call) {
+				t.Errorf("egress.DecisionLog.%s (json %q) is carried by %s, which decisionEvents no longer calls", f.Name, tag, call)
+			}
 			continue
 		}
 		if !strings.Contains(src, `"`+tag+`"`) {
