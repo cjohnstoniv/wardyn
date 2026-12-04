@@ -13,6 +13,7 @@
 | Approved mock prompts and mocks | The `*-prompt.md` and `*-mock/` pairs for governance, user drives, workspace providers, people access, Azure DevOps Entra, available-to, model providers, permissioning and UI sandboxes, and [model-access-prompt.md](model-access-prompt.md) | Current while a doc or test names the note, otherwise a record |
 | Release designs | [0.8/PLAN.md](0.8/PLAN.md) and its `0.8.6-*.md` notes, [0.9/PLAN.md](0.9/PLAN.md) and its notes, [hybrid-0.8.md](hybrid-0.8.md), [member-role-desktop.md](member-role-desktop.md) | Record |
 | The organisation runner design | [0.9/k8s-runnerd.md](0.9/k8s-runnerd.md), linked from the Kubernetes runner guide | Current |
+| Held integrations | [0.12/integrate-not-invent.md](0.12/integrate-not-invent.md): components that stay out until their semantics and migration are shown | Current |
 | Rounds and prototypes | `089-mock`, [ui-batch2-mock.md](ui-batch2-mock.md), [ui-batch3-mock.md](ui-batch3-mock.md), `console-residue-0.8-prompt.md` with its mock, `first-contact-prototype` | Record |
 
 ## Rules for a note
