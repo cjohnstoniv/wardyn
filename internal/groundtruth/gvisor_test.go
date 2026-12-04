@@ -345,6 +345,18 @@ func TestIsGvisorStream(t *testing.T) {
 			t.Errorf("%s: %v, want %v", data, got, want)
 		}
 	}
+	// A reserved coverage action is the stream's whatever its data says; a point action shares the host sensor's name
+	// and goes by its data.
+	for _, data := range []string{``, `{"stream":"ebpf"}`, `{}`, `x`, `{"stream":"gvisor"}`} {
+		for _, action := range []string{ActionGvisorMonitorConnect, ActionGvisorMonitorDrop, ActionGvisorMonitorDisconnect} {
+			if !IsGvisorStream(&types.AuditEvent{Action: action, Data: json.RawMessage(data)}) {
+				t.Errorf("%s with data %q is not the stream", action, data)
+			}
+		}
+	}
+	if IsGvisorStream(&types.AuditEvent{Action: ActionProcessExec, Data: json.RawMessage(`{"stream":"ebpf"}`)}) {
+		t.Error("a host exec was taken for the stream")
+	}
 }
 
 // A run keeps a gVisor row only as a coverage row of the receiver's exact shape; every row the receiver writes passes,
@@ -372,6 +384,18 @@ func TestGvisorCoverageKeepsRun(t *testing.T) {
 		return ev
 	}
 	none := func(*types.AuditEvent) {}
+	// The outcome is bound to the action: live succeeds, partial and lost fail.
+	words := map[string]string{ActionGvisorMonitorConnect: GvisorCoverageLive, ActionGvisorMonitorDrop: GvisorCoveragePartial, ActionGvisorMonitorDisconnect: GvisorCoverageLost}
+	for action, want := range map[string]string{ActionGvisorMonitorConnect: "success", ActionGvisorMonitorDrop: "failure", ActionGvisorMonitorDisconnect: "failure"} {
+		for _, outcome := range []string{"success", "failure", "denied", ""} {
+			ev := types.AuditEvent{Action: action, RunID: &run, Target: run.String(), Outcome: outcome}
+			ev.Data, _ = json.Marshal(map[string]any{"stream": "gvisor", "subtype": "coverage", "container_id": testContainer,
+				"binding": "claimed", "correlation": "mapped", "coverage": words[action]})
+			if got := GvisorCoverageKeepsRun(&ev); got != (outcome == want) {
+				t.Errorf("%s with outcome %q: keeps run %v, want %v", action, outcome, got, outcome == want)
+			}
+		}
+	}
 	for name, ev := range map[string]types.AuditEvent{
 		"extra key":        mut(none, "path", "/x"),
 		"case-variant key": mut(none, "Argv", "x"),
@@ -385,6 +409,7 @@ func TestGvisorCoverageKeepsRun(t *testing.T) {
 		"stream":           mut(none, "stream", "ebpf"),
 		"target":           mut(func(e *types.AuditEvent) { e.Target = "other" }, "", nil),
 		"outcome":          mut(func(e *types.AuditEvent) { e.Outcome = "denied" }, "", nil),
+		"outcome flipped":  mut(func(e *types.AuditEvent) { e.Outcome = "success" }, "", nil), // drop is a failure row
 		"no run":           mut(func(e *types.AuditEvent) { e.RunID = nil }, "", nil),
 		"action":           mut(func(e *types.AuditEvent) { e.Action = ActionProcessExec }, "", nil),
 		"action case":      mut(func(e *types.AuditEvent) { e.Action = "kernel.Gvisor_monitor.drop" }, "", nil),

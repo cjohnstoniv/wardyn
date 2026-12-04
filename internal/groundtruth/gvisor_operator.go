@@ -25,11 +25,14 @@ import (
 // claimedContainerID is the one shape a claimed container id may take: a full Docker container id.
 var claimedContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// gvisorCoverageActions maps each coverage action to the coverage word it carries.
-var gvisorCoverageActions = map[string]string{
-	ActionGvisorMonitorConnect:    GvisorCoverageLive,
-	ActionGvisorMonitorDrop:       GvisorCoveragePartial,
-	ActionGvisorMonitorDisconnect: GvisorCoverageLost,
+// gvisorCoverage is what the receiver writes for one coverage action: the coverage word and the outcome.
+type gvisorCoverage struct{ word, outcome string }
+
+// gvisorCoverageActions maps each coverage action to what the receiver writes for it (GvisorCoverageEventUnattributed).
+var gvisorCoverageActions = map[string]gvisorCoverage{
+	ActionGvisorMonitorConnect:    {GvisorCoverageLive, "success"},
+	ActionGvisorMonitorDrop:       {GvisorCoveragePartial, "failure"},
+	ActionGvisorMonitorDisconnect: {GvisorCoverageLost, "failure"},
 }
 
 // gvisorCoverageKeys are the only keys a coverage row's data may hold to keep its run.
@@ -38,10 +41,15 @@ var gvisorCoverageKeys = []string{"stream", "subtype", "container_id", "binding"
 // gvisorReasons are the reasons a reduced row may keep: the ingest's own downgrade reasons.
 var gvisorReasons = []string{"run_id_not_found", "namespace_not_runs", "run_ended", "gvisor_unattributed"}
 
-// IsGvisorStream reports whether ev's data names the gVisor stream. The key `stream` is read exactly (a decode
+// IsGvisorStream reports whether ev belongs to the gVisor stream. A reserved coverage action (kernel.gvisor_monitor.*)
+// does, whatever its data says, or whether it has any: no other sender writes one, so a missing or inconsistent stream
+// marker cannot take such a row out of the stream's checks. Otherwise it is the row's data that names the stream. The key `stream` is read exactly (a decode
 // that folds case would read {"stream":"gvisor","Stream":"ebpf"} as ebpf while every raw byte is stored), and a
 // row carrying any other spelling of that key is taken for the stream: nothing but the stream's own sender writes one.
 func IsGvisorStream(ev *types.AuditEvent) bool {
+	if _, reserved := gvisorCoverageActions[ev.Action]; reserved {
+		return true
+	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(ev.Data, &m) != nil {
 		return false
@@ -75,12 +83,12 @@ func UnknownGvisorAction(ev *types.AuditEvent) bool {
 }
 
 // GvisorCoverageKeepsRun is the allow-list under which a gVisor stream row keeps a run: a coverage row, naming a run,
-// with the receiver's exact shape. Its action is one of the three coverage actions and its coverage word agrees; its
-// target is the run's id; its data holds only the keys the receiver writes, with subtype coverage, binding claimed or
+// with the receiver's exact shape. Its action is one of the three coverage actions, and its coverage word and outcome
+// are the ones the receiver writes for it (live succeeds; partial and lost fail); its target is the run's id; its data holds only the keys the receiver writes, with subtype coverage, binding claimed or
 // docker, correlation mapped, a full container id, and counts that are numbers. Anything else is reduced.
 func GvisorCoverageKeepsRun(ev *types.AuditEvent) bool {
-	word, ok := gvisorCoverageActions[ev.Action]
-	if !ok || ev.RunID == nil || ev.Target != ev.RunID.String() || (ev.Outcome != "success" && ev.Outcome != "failure") {
+	cov, ok := gvisorCoverageActions[ev.Action]
+	if !ok || ev.RunID == nil || ev.Target != ev.RunID.String() || ev.Outcome != cov.outcome {
 		return false
 	}
 	var m map[string]json.RawMessage
@@ -106,7 +114,7 @@ func GvisorCoverageKeepsRun(ev *types.AuditEvent) bool {
 	}
 	b := str("binding")
 	return str("stream") == StreamGvisor && str("subtype") == "coverage" && str("correlation") == string(CorrelationMapped) &&
-		str("coverage") == word && (b == GvisorBindingClaimed || b == GvisorBindingDocker) && claimedContainerID.MatchString(str("container_id"))
+		str("coverage") == cov.word && (b == GvisorBindingClaimed || b == GvisorBindingDocker) && claimedContainerID.MatchString(str("container_id"))
 }
 
 // ReduceGvisorRow reduces a gVisor stream row to an operator-level row unless it keeps its run under

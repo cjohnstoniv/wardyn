@@ -159,3 +159,75 @@ func TestGroundtruthGvisorUnknownActionRefused(t *testing.T) {
 		t.Errorf("%d rows recorded from refused batches", n)
 	}
 }
+
+// TestGroundtruthGvisorReservedActionsNeedTheirShape: the three coverage actions are the gVisor stream's whatever the
+// data's stream marker says. Through the ingest, a row with each keeps its run only with the receiver's exact tuple
+// (action, outcome, coverage word, binding, container id, target); a missing, empty or inconsistent marker, or an
+// outcome other than the one the receiver writes for the action, is reduced to bounded operator data with no run.
+func TestGroundtruthGvisorReservedActionsNeedTheirShape(t *testing.T) {
+	now := time.Now().UTC()
+	h := newHarness(t)
+	runID := uuid.New()
+	cfg := baseTestConfig(h, &nodeSensorStore{run: types.AgentRun{ID: runID, State: types.RunRunning,
+		CreatedAt: now.Add(-time.Hour), UpdatedAt: now}})
+	cfg.Now = func() time.Time { return now }
+	cfg.MaskRegistry = secretmask.NewRegistry()
+	type tuple struct{ action, coverage, outcome string }
+	tuples := []tuple{
+		{groundtruth.ActionGvisorMonitorConnect, groundtruth.GvisorCoverageLive, "success"},
+		{groundtruth.ActionGvisorMonitorDrop, groundtruth.GvisorCoveragePartial, "failure"},
+		{groundtruth.ActionGvisorMonitorDisconnect, groundtruth.GvisorCoverageLost, "failure"},
+	}
+	row := func(tp tuple, data, outcome string) types.AuditEvent {
+		ev := types.AuditEvent{Action: tp.action, RunID: &runID, Target: runID.String(), Outcome: outcome}
+		if data != "" { // an empty RawMessage does not marshal: no data is sent as none
+			ev.Data = json.RawMessage(data)
+		}
+		return ev
+	}
+	good := func(tp tuple) string {
+		return `{"stream":"gvisor","subtype":"coverage","container_id":"` + gvTestClaimed + `","binding":"claimed","correlation":"mapped","coverage":"` + tp.coverage + `"}`
+	}
+	var events []types.AuditEvent
+	for _, tp := range tuples {
+		events = append(events, row(tp, good(tp), tp.outcome))
+		for _, data := range []string{
+			strings.Replace(good(tp), `"stream":"gvisor"`, `"stream":"ebpf"`, 1), // inconsistent marker
+			strings.Replace(good(tp), `"stream":"gvisor",`, ``, 1),               // missing marker
+			``, `{}`, // no data
+			strings.Replace(good(tp), `"coverage":"`+tp.coverage+`"`, `"coverage":"other"`, 1),
+		} {
+			events = append(events, row(tp, data, tp.outcome))
+		}
+		for _, o := range []string{"success", "failure", "denied", ""} {
+			if o != tp.outcome {
+				events = append(events, row(tp, good(tp), o)) // an outcome the receiver never writes for this action
+			}
+		}
+	}
+	postBatch(t, h, New(cfg), events...)
+
+	got := h.audit.snapshot()
+	if len(got) != len(events) {
+		t.Fatalf("recorded %d rows of %d", len(got), len(events))
+	}
+	kept := 0
+	for i, ev := range got {
+		var ed groundtruth.EventData
+		_ = json.Unmarshal(ev.Data, &ed)
+		if ev.RunID != nil {
+			kept++
+			if ed.Stream != groundtruth.StreamGvisor || ev.Target != runID.String() || !strings.Contains(string(ev.Data), `"coverage"`) {
+				t.Errorf("row %d (%s) kept its run with data %s", i, ev.Action, ev.Data)
+			}
+			continue
+		}
+		if ed.Stream != groundtruth.StreamGvisor || ed.Correlation != groundtruth.CorrelationUnmapped || ed.Reason != "gvisor_unattributed" ||
+			ev.Target != "" || strings.Contains(string(ev.Data), `"coverage"`) {
+			t.Errorf("row %d (%s) reduced to %s target %q", i, ev.Action, ev.Data, ev.Target)
+		}
+	}
+	if kept != 3 {
+		t.Errorf("%d rows kept a run, want the three valid tuples", kept)
+	}
+}
