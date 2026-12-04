@@ -155,7 +155,8 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 	}
 	// The launch keeps no model-provider choice, so an Azure-gated run is asked about with the default
 	// proxy envelope here; its create was asked with the Azure one, and the quota's admission decides.
-	if s.runFit(ctx, types.RunPolicySpec{Resources: launch.Resources}, time.Duration(launch.LifetimeCapSec)*time.Second, false, false).refusal != "" {
+	// A run a registered runner may take is not asked (queueRoom.fitJudged).
+	if room.fitJudged() && s.runFit(ctx, types.RunPolicySpec{Resources: launch.Resources}, time.Duration(launch.LifetimeCapSec)*time.Second, false, false).refusal != "" {
 		return store.QueueVerdict{}, nil
 	}
 	return store.QueueVerdict{Admit: true, Runners: room.runners, Remotes: room.remotes, Needs: room.needs}, nil
@@ -217,6 +218,11 @@ type queueRoom struct {
 	// size while a runner has room for another run, holds only itself.
 	ownerWide bool
 }
+
+// fitJudged reports whether the quota fit judges the run's start: no registered runner can take it, so it
+// starts on one of this control plane's own executors, or, with no candidate at all, its start ends it. A
+// run a registered runner may take could start there, which this quota does not hold, so its fit is unknown.
+func (r queueRoom) fitJudged() bool { return len(r.runners) == 0 }
 
 // queueRunnerFree reports whether one of the owner's candidate targets in the pool can take a run now.
 // The candidates are the ones the start's fold would keep, by the fold's own filters, each then held to

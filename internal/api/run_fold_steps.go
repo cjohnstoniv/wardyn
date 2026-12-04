@@ -659,14 +659,31 @@ func (s *Server) stepRunCap(f *runFold, rec *foldRecorder) bool {
 // advisories join the door's warnings. The quota's own admission stays the
 // authority on a race. A run that waits for a slot is refused only when no quota
 // could ever hold it: it may fit once other runs finish, and promotion asks again.
+// A run bound for a registered runner is not asked: that quota is not where it
+// runs, and the runner's own admission and limits decide (onOwnExecutor).
 func (s *Server) stepRunFit(f *runFold, rec *foldRecorder) bool {
-	if f.promoted {
+	if f.promoted || !f.onOwnExecutor() {
 		return true
 	}
 	var refused bool
 	f.fitWarnings, refused = s.refuseRunFit(f.w, f.r, s.runFitSpec(f.spec, f.mainDrive), f.enforced, f.req.MachineKind, time.Duration(f.end.capSec)*time.Second,
 		runProxyAzure(f.mpChoice, f.harnessChoices), f.queued)
 	return !refused
+}
+
+// onOwnExecutor reports whether the run goes to one of this control plane's own executors, the only
+// substrates the quota fit reads (Orchestrator.CheckFit). The placement is the unpooled request's, or the
+// kind its pool decided (poolTarget.placement). A run that waits is bound at its start, where the pool's
+// registered runners are candidates again unless the local-eligibility step ruled them out (noLocal).
+func (f *runFold) onOwnExecutor() bool {
+	p := requestPlacement(*f.req)
+	if f.place.pooled {
+		p = f.place.placement
+		if f.queued && f.place.runnersOffered && !f.place.noLocal {
+			return false
+		}
+	}
+	return remotePlacement(p)
 }
 
 // stepPlacementDenied is the deny_placements door for an unpooled request: one
