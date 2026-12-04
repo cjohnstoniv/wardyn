@@ -65,8 +65,8 @@ type ProxyManifest struct {
 // whether its media type is an image manifest's; Attestation is true only for an entry positively recognised as an
 // attestation about an image (see imageadmit.IndexEntry), which no platform pulls.
 type ProxyChild struct {
-	Digest, OS, Arch   string
-	Image, Attestation bool
+	Digest, OS, Arch, Variant string
+	Image, Attestation        bool
 }
 
 // ManifestFetch reads the manifest or index repo (a repository without tag or digest) holds at digest, never a layer.
@@ -79,7 +79,7 @@ type ProxyProof struct {
 	Tag            string // ProofRuleTag
 	ManifestDigest string // the image's manifest or index digest, for the digest rules
 	ConfigDigest   string // ProofRuleConfigDigest: the release config digest(s) the image holds, comma separated
-	Platform       string // ProofRuleConfigDigest: the platform proven, "" for every platform the index lists
+	Platform       string // ProofRuleConfigDigest: the platform the index had to list ("" when the node is not known); the proof covers every image it lists, so it is kept for the whole image
 }
 
 // Fields are the proof as log attributes.
@@ -146,10 +146,10 @@ func ProxyImageNeedsContentProof(v, image string) bool {
 // ProveProxyImage proves image is release v's proxy image, by the first rule that holds: the release repository's tag,
 // a stamped manifest or index digest, or a digest pinned image whose config digest, read through fetch, is one this
 // build was stamped with. platform is the one the image will be pulled on ("linux/arm64": the runner's engine or its
-// node, never the host this binary happens to run on). For an index, the one entry for that platform is read and must
-// hold a stamped config; an index with none or several for it is refused. With platform "" (the node is not known) every
-// entry of the index is read and each must hold one, so whichever platform pulls it gets the release's content. Every
-// manifest read must hash to the digest asked for. A content proof is kept for ProxyImageProven. A tag-only reference,
+// node, never the host this binary happens to run on), or "" when the node is not known. For an index every runnable
+// entry is read and must hold a stamped config (a runtime may pick any entry its own platform matching allows, an arm64
+// variant fallback among them), so the proof is of the whole image; with a platform the index must also list it. An
+// index with a platform twice (variant included) or an entry with none is refused. Every manifest read must hash to the digest asked for. A content proof is kept for ProxyImageProven. A tag-only reference,
 // an unreachable registry, another config and a build with no stamp each return a *ProxyProofError and keep nothing:
 // unproven fails closed. The proof is in addition to the engine's own check of what it pulls, not instead of it.
 func ProveProxyImage(ctx context.Context, v, image, platform string, fetch ManifestFetch) (ProxyProof, error) {
@@ -204,7 +204,9 @@ func ProveProxyImage(ctx context.Context, v, image, platform string, fetch Manif
 }
 
 // proxyConfigsHeld returns the config digests the image top names, each of them in configs. An index must list 1 to
-// maxProxyIndexEntries images; for a platform, the one entry for it is read, else (platform "") every entry is.
+// maxProxyIndexEntries images, none with the same os, architecture and variant. Every one of them is read and must hold
+// a stamped config, so the proof covers the whole image, whichever entry a runtime picks. With a platform, the index
+// must also list it.
 func proxyConfigsHeld(top ProxyManifest, platform string, configs []string, read func(string) (ProxyManifest, error)) ([]string, error) {
 	check := func(m ProxyManifest) (string, error) {
 		if !slices.Contains(configs, m.Config) {
@@ -238,26 +240,20 @@ func proxyConfigsHeld(top ProxyManifest, platform string, configs []string, read
 	}
 	seen := map[string]bool{}
 	for _, c := range runnable {
-		if p := c.OS + "/" + c.Arch; seen[p] {
-			return nil, &ProxyProofError{ProofCauseAmbiguous, fmt.Sprintf("the index has more than one entry for %s", p)}
+		// The variant is part of the platform: a runtime picks among entries for one architecture by variant.
+		if k := c.OS + "/" + c.Arch + "/" + c.Variant; seen[k] {
+			return nil, &ProxyProofError{ProofCauseAmbiguous, fmt.Sprintf("the index has more than one entry for %s", k)}
 		} else {
-			seen[p] = true
+			seen[k] = true
 		}
 	}
-	chosen := runnable
-	if platform != "" {
-		chosen = nil
-		for _, c := range runnable {
-			if c.OS+"/"+c.Arch == platform {
-				chosen = append(chosen, c)
-			}
-		}
-		if len(chosen) != 1 {
-			return nil, &ProxyProofError{ProofCausePlatform, "the index has no entry for " + platform}
-		}
+	// Whichever entry a runtime's own platform matching picks (an arm64 variant fallback, say) must be the release's, so
+	// every runnable entry is read, whatever the node is. A node's platform must be listed too.
+	if platform != "" && !slices.ContainsFunc(runnable, func(c ProxyChild) bool { return c.OS+"/"+c.Arch == platform }) {
+		return nil, &ProxyProofError{ProofCausePlatform, "the index has no entry for " + platform}
 	}
 	var held []string
-	for _, child := range chosen {
+	for _, child := range runnable {
 		m, err := read(child.Digest)
 		if err != nil {
 			return nil, err
@@ -292,6 +288,8 @@ type ProxyProofWatch struct {
 	Fetch    ManifestFetch
 	// OnProven runs once when a registry read proved the image by its config; a runner sends its caps again.
 	OnProven func()
+	// Prove judges the image after its manifests are read; nil is ProveProxyImage. A test supplies its own.
+	Prove func(ctx context.Context, v, image, platform string, fetch ManifestFetch) (ProxyProof, error)
 	// Retry is the first wait between reads of an unreachable registry (default one minute); it doubles to ten.
 	Retry time.Duration
 }
@@ -317,7 +315,11 @@ func proofAttemptFor(ctx context.Context, w ProxyProofWatch) (attempt func() (re
 	return func() (retry bool) {
 		actx, cancel := context.WithTimeout(ctx, proofAttempt)
 		defer cancel()
-		p, err := ProveProxyImage(actx, w.Version, w.Image, w.Platform, w.Fetch)
+		prove := w.Prove
+		if prove == nil {
+			prove = ProveProxyImage
+		}
+		p, err := prove(actx, w.Version, w.Image, w.Platform, w.Fetch)
 		var pe *ProxyProofError
 		switch {
 		case ctx.Err() != nil:

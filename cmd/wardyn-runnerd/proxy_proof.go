@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/imageadmit"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -54,16 +55,46 @@ func proofPlatform(ctx context.Context, arch string) string {
 // image's reads (runner.ProxyProver).
 var proxyProver runner.ProxyProver
 
-// proveProxyImage proves image by content when that can still prove it (runner.ProxyImageNeedsContentProof): a mirror
-// that pushed the release image again keeps its config digest, which this binary was stamped with. The registry read
-// runs off the caller's path and again while the registry is unreachable, until ctx (the runner's lifetime) ends or
-// the runner moves to another image; changed marks the caps unsent once it proved the image still in use, so the next
-// send names the settings the image loads. The proof, or the cause that stopped it, is logged (runner.StartProxyProof).
-// arch is the sandbox node's architecture, "" for the Docker engine's.
+// proofNeeded and proofProve are swapped in tests: whether a registry read can still prove image, and the judgement the
+// read feeds (nil is runner.ProveProxyImage).
+var (
+	proofNeeded = runner.ProxyImageNeedsContentProof
+	proofProve  func(ctx context.Context, v, image, platform string, fetch runner.ManifestFetch) (runner.ProxyProof, error)
+	proofRetry  time.Duration // the first wait between reads of an unreachable registry; 0 is the runner's default
+)
+
+// proveProxyImage is called for every image the runner comes to use, so the proof of an earlier image never outlives it.
+// It ends the proof in flight first. Then, when content can still prove image (runner.ProxyImageNeedsContentProof: a
+// mirror that pushed the release image again keeps its config digest, which this binary was stamped with), it starts one:
+// the registry read runs off the caller's path and again while the registry is unreachable, until ctx (the runner's
+// lifetime) ends or the runner moves to another image; changed marks the caps unsent once it proved the image still in
+// use, so the next send names the settings the image loads. An empty reference, the release's tag, a stamped digest and
+// an image already proven need no proof and leave none running. The proof, or the cause that stopped it, is logged
+// (runner.StartProxyProof). arch is the sandbox node's architecture, "" for the Docker engine's.
 func proveProxyImage(ctx context.Context, image, arch string, changed func()) {
 	own := buildVersion()
-	if !runner.ProxyImageNeedsContentProof(own, image) {
+	if !proofNeeded(own, image) {
+		proxyProver.Stop()
 		return
 	}
-	proxyProver.Start(ctx, runner.ProxyProofWatch{Version: own, Image: image, Platform: proofPlatform(ctx, arch), Fetch: proofManifests(), OnProven: changed})
+	proxyProver.Start(ctx, runner.ProxyProofWatch{Version: own, Image: image, Platform: proofPlatform(ctx, arch), Fetch: proofManifests(), OnProven: changed, Prove: proofProve, Retry: proofRetry})
+}
+
+// proxyImageSetter wraps the driver's set of the sidecar image so that a change also sends the caps again: watch
+// takes the hook that marks them unsent (runtimeExtras.netPolWatch), apply is the set followOrgProxyImage calls.
+// A change made before the hook is known is sent with the first caps. The change also proves the new image by content
+// when it can (proveProxyImage), for as long as ctx, the runner's lifetime, lasts.
+func proxyImageSetter(ctx context.Context, set func(string)) (watch func(func()), apply func(string)) {
+	var changed func()
+	return func(f func()) { changed = f }, func(image string) {
+		set(image)
+		proveProxyImage(ctx, image, "", func() {
+			if changed != nil {
+				changed()
+			}
+		})
+		if changed != nil {
+			changed()
+		}
+	}
 }

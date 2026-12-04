@@ -29,7 +29,7 @@ func RegistryManifests(c *imageadmit.RegistryClient) ManifestFetch {
 func ProxyManifestOf(shape imageadmit.ImageShape) ProxyManifest {
 	out := ProxyManifest{Digest: shape.Digest, Config: shape.Config}
 	for _, e := range shape.Entries {
-		out.Children = append(out.Children, ProxyChild{Digest: e.Digest, OS: e.OS, Arch: e.Arch, Image: e.Image, Attestation: e.Attestation})
+		out.Children = append(out.Children, ProxyChild{Digest: e.Digest, OS: e.OS, Arch: e.Arch, Variant: e.Variant, Image: e.Image, Attestation: e.Attestation})
 	}
 	return out
 }

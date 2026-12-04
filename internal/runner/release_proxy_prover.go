@@ -20,6 +20,18 @@ type ProxyProver struct {
 	cancel  context.CancelFunc
 }
 
+// Stop ends the proof in flight, if any: the image now in use needs none (an empty reference, the release's tag, a
+// digest the stamp proves, an image already proven). Its reads end and nothing it finds later is acted on.
+func (p *ProxyProver) Stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cancel != nil {
+		p.cancel()
+	}
+	p.gen++
+	p.image, p.running, p.cancel = "", false, nil
+}
+
 // Start proves w.Image as StartProxyProof does, in the background, for as long as ctx (the runner's lifetime) lasts
 // and the image is still the one last started. w.OnProven runs only while that is so.
 func (p *ProxyProver) Start(ctx context.Context, w ProxyProofWatch) {

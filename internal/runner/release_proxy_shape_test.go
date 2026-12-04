@@ -123,6 +123,14 @@ func TestProveProxyImage_ThroughTheRegistryShape(t *testing.T) {
 		{"a platform-less entry is seen though the node's platform has an entry", "linux/arm64", ProofCauseUnreadable, func(s shapeRegistry) {
 			s.put(repushIdx, typeIndex, mustBody(index(entry(repushAmd, typeManifest, linuxAmd, nil), entry(repushArm(), typeManifest, linuxArm, nil), entry(other, typeManifest, nil, nil))))
 		}},
+		{"an arm64 variant entry that is not the release's is seen though the node pulls the other", "linux/arm64", ProofCauseNotRelease, func(s shapeRegistry) {
+			s.put(repushIdx, typeIndex, mustBody(index(entry(repushArm(), typeManifest, plat{"os": "linux", "architecture": "arm64", "variant": "v8"}, nil),
+				entry(other, typeManifest, plat{"os": "linux", "architecture": "arm64", "variant": "v9"}, nil))))
+		}},
+		{"two entries for one architecture and variant", "linux/arm64", ProofCauseAmbiguous, func(s shapeRegistry) {
+			v8 := plat{"os": "linux", "architecture": "arm64", "variant": "v8"}
+			s.put(repushIdx, typeIndex, mustBody(index(entry(repushArm(), typeManifest, v8, nil), entry(repushAmd, typeManifest, v8, nil))))
+		}},
 		{"an index of only attestations lists no image", "linux/arm64", ProofCauseUnreadable, func(s shapeRegistry) {
 			s.put(repushIdx, typeIndex, mustBody(index(entry(dg("9"), typeManifest, unknown, attType))))
 		}},

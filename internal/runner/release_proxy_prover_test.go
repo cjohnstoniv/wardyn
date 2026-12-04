@@ -118,6 +118,11 @@ func TestProxyProver_NoStaleMark(t *testing.T) {
 	if provenA.Load() != 0 {
 		t.Errorf("the replaced image's late answer marked the caps %d times", provenA.Load())
 	}
+	// The late answer is a true statement about exactly that image string, which is what the proof is kept under, so
+	// keeping it is correct: it changes nothing for the image now in use, and holds if the runner returns to it.
+	if ProxyImageProven(proofVersion, mirrorRepo+"@"+dgA) != proofVersion {
+		t.Error("a late proof of the replaced image was not kept under that image")
+	}
 }
 
 // TestProxyProver_EndsWithTheRunner: the runner's own context ends every read of an unreachable registry.

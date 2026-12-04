@@ -50,7 +50,7 @@ func TestImageConfigs(t *testing.T) {
 	shape, err = c.ImageConfigs(ctx, mustRef(t, host(srv)+"/team/app@"+sum(idx)))
 	want := []IndexEntry{
 		{Digest: amd, OS: "linux", Arch: "amd64", Image: true},
-		{Digest: arm, OS: "linux", Arch: "arm64", Image: true},
+		{Digest: arm, OS: "linux", Arch: "arm64", Variant: "v8", Image: true},
 		{Digest: sum([]byte("att")), OS: "unknown", Arch: "unknown", Image: true, Attestation: true},
 	}
 	if err != nil || shape.Digest != sum(idx) || shape.Config != "" || !slices.Equal(shape.Entries, want) {

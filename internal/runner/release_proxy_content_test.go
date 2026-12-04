@@ -71,13 +71,21 @@ func proofCause(t *testing.T, err error) string {
 
 const mirrorRepo = "mirror.example/team/wardyn-proxy"
 
-// kids lists index entries as "os/arch=digest".
+// kids lists index entries as "os/arch=digest" or "os/arch/variant=digest".
 func kids(entries ...string) []ProxyChild {
 	var out []ProxyChild
 	for _, e := range entries {
 		plat, d, _ := strings.Cut(e, "=")
-		os, arch, _ := strings.Cut(plat, "/")
-		out = append(out, ProxyChild{Digest: d, OS: os, Arch: arch, Image: true})
+		parts := strings.SplitN(plat, "/", 3)
+		c := ProxyChild{Digest: d, Image: true}
+		c.OS = parts[0]
+		if len(parts) > 1 {
+			c.Arch = parts[1]
+		}
+		if len(parts) > 2 {
+			c.Variant = parts[2]
+		}
+		out = append(out, c)
 	}
 	return out
 }
@@ -258,8 +266,10 @@ func TestProxyImageNeedsContentProof(t *testing.T) {
 	}
 }
 
-// TestProveProxyImage_Platform: an index is proven for the platform that pulls it, not for the others it lists and
-// not for the computer running this binary; with the platform unknown every entry must be the release's.
+// TestProveProxyImage_Platform: an index is proven whole. Every runnable entry must hold a stamped config, because a
+// runtime's own platform matching (an arm64 variant fallback, say) may pick any of them, and the node's platform, when
+// known, must be listed. A platform twice with its variant included, or an entry with none, is refused. Not the
+// computer running this binary's platform.
 func TestProveProxyImage_Platform(t *testing.T) {
 	other := dg("7")
 	idx := func(entries ...string) *fakeRegistry {
@@ -268,21 +278,30 @@ func TestProveProxyImage_Platform(t *testing.T) {
 			repushAmd: {Config: cfgAmd}, repushArm(): {Config: cfgArm}, other: {Config: cfgOther},
 		}}
 	}
-	mixed := idx("linux/amd64="+repushAmd, "linux/arm64="+other)     // amd64 is the release's, arm64 is not
-	flipped := idx("linux/amd64="+other, "linux/arm64="+repushArm()) // the reverse
+	both := idx("linux/amd64="+repushAmd, "linux/arm64="+repushArm()) // every entry is the release's
+	mixed := idx("linux/amd64="+repushAmd, "linux/arm64="+other)      // amd64 is the release's, arm64 is not
+	flipped := idx("linux/amd64="+other, "linux/arm64="+repushArm())  // the reverse
+	variants := idx("linux/arm64/v8="+repushArm(), "linux/arm64/v9="+other)
 	cases := []struct {
 		name, platform, cause string
 		reg                   *fakeRegistry
 	}{
-		{"the node's platform is the release's", "linux/amd64", "", mixed},
-		{"the node's platform is not, though the other entry is", "linux/arm64", ProofCauseNotRelease, mixed},
-		{"the other node is the release's", "linux/arm64", "", flipped},
-		{"platform unknown, one entry is not", "", ProofCauseNotRelease, mixed},
-		{"platform unknown, every entry is", "", "", idx("linux/amd64="+repushAmd, "linux/arm64="+repushArm())},
-		{"no entry for the node's platform", "linux/s390x", ProofCausePlatform, mixed},
-		{"two entries for the node's platform", "linux/amd64", ProofCauseAmbiguous, idx("linux/amd64="+repushAmd, "linux/amd64="+other)},
-		{"an entry with no platform, platform unknown", "", ProofCauseUnreadable, idx("=" + repushAmd)},
-		{"an entry for another os", "linux/amd64", ProofCausePlatform, idx("windows/amd64=" + repushAmd)},
+		{"every entry is the release's, node amd64", "linux/amd64", "", both},
+		{"every entry is the release's, node arm64", "linux/arm64", "", both},
+		{"every entry is the release's, node unknown", "", "", both},
+		{"one entry is not: node is the release's one", "linux/amd64", ProofCauseNotRelease, mixed},
+		{"one entry is not: node is the other one", "linux/arm64", ProofCauseNotRelease, mixed},
+		{"one entry is not: node unknown", "", ProofCauseNotRelease, mixed},
+		{"the reverse, node amd64", "linux/amd64", ProofCauseNotRelease, flipped},
+		{"the reverse, node arm64", "linux/arm64", ProofCauseNotRelease, flipped},
+		{"an arm64 variant a runtime could fall back to is not the release's", "linux/arm64", ProofCauseNotRelease, variants},
+		{"two arm64 variants, both the release's", "linux/arm64", "", idx("linux/arm64/v8="+repushArm(), "linux/arm64/v9="+repushAmd)},
+		{"the node's platform is not listed", "linux/s390x", ProofCausePlatform, both},
+		{"an entry for another os only", "linux/amd64", ProofCausePlatform, idx("windows/amd64=" + repushAmd)},
+		{"a platform twice", "linux/amd64", ProofCauseAmbiguous, idx("linux/amd64="+repushAmd, "linux/amd64="+repushArm())},
+		{"a platform twice, node unknown", "", ProofCauseAmbiguous, idx("linux/amd64="+repushAmd, "linux/amd64="+repushArm())},
+		{"a platform and variant twice", "linux/arm64", ProofCauseAmbiguous, idx("linux/arm64/v8="+repushArm(), "linux/arm64/v8="+repushAmd)},
+		{"an entry with no platform", "", ProofCauseUnreadable, idx("=" + repushAmd)},
 	}
 	for _, c := range cases {
 		stampedProof(t)
@@ -290,6 +309,9 @@ func TestProveProxyImage_Platform(t *testing.T) {
 		if c.cause == "" {
 			if err != nil || p.Platform != c.platform || p.Rule != ProofRuleConfigDigest {
 				t.Errorf("%s: proof %+v, err %v", c.name, p, err)
+			}
+			if ProxyImageProven(proofVersion, mirrorRepo+"@"+repushIdx) != proofVersion {
+				t.Errorf("%s: proven, yet nothing was kept", c.name)
 			}
 			continue
 		}

@@ -23,7 +23,7 @@ var ErrManifestShape = errors.New("unsupported manifest shape")
 // the attestation-manifest reference type on an entry whose platform is unknown/unknown. Every other entry can be
 // pulled for the platform it names (none, if it names none).
 type IndexEntry struct {
-	Digest, OS, Arch string
+	Digest, OS, Arch, Variant string
 	// Image is true when the entry's media type is an image manifest's; an entry of another type (an index, say) is not
 	// something this check reads.
 	Image       bool
@@ -65,7 +65,7 @@ func ConfigShape(m *Manifest) (ImageShape, error) {
 			}
 			e := IndexEntry{Digest: d.Digest, Image: isManifestType(d.MediaType)}
 			if d.Platform != nil {
-				e.OS, e.Arch = d.Platform.OS, d.Platform.Architecture
+				e.OS, e.Arch, e.Variant = d.Platform.OS, d.Platform.Architecture, d.Platform.Variant
 			}
 			e.Attestation = d.Annotations[attestationReferenceType] == attestationManifest && e.OS == "unknown" && e.Arch == "unknown"
 			out.Entries = append(out.Entries, e)
