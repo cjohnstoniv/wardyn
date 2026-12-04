@@ -89,7 +89,7 @@ const (
 // (audit_events.data is JSONB, so this needs no schema change); deliberately
 // small and stable so SIEM rules can rely on it.
 type EventData struct {
-	Stream      string   `json:"stream"`                 // always Stream ("ebpf")
+	Stream      string   `json:"stream"`                 // Stream ("ebpf") from the host sensor, StreamGvisor from gVisor runtime monitoring
 	Subtype     Subtype  `json:"subtype"`                // fine-grained kernel-event kind
 	CgroupID    uint64   `json:"cgroup_id,omitempty"`    // kernel cgroup id of the observed process (0 if unknown)
 	ContainerID string   `json:"container_id,omitempty"` // (truncated) container id the event was attributed to

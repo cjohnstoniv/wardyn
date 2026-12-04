@@ -277,44 +277,133 @@ func TestReduceGvisorRow(t *testing.T) {
 	const secret = "run-only-value"
 	run := uuid.New()
 	hostile := func(action, dst string) types.AuditEvent {
-		d, _ := json.Marshal(map[string]any{"stream": StreamGvisor, "subtype": "x", "pid": 7, "loader": true, "container_id": secret,
-			"claimed_container": testContainer, "argv": []string{secret}, "arguments": secret, "path": secret, "dst": dst, "reason": secret})
+		d, _ := json.Marshal(map[string]any{"stream": StreamGvisor, "subtype": secret, "pid": 7, "loader": true, "container_id": secret,
+			"claimed_container": testContainer, "argv": []string{secret}, "arguments": secret, "path": secret, "dst": dst, "reason": secret,
+			"binding": secret, "exec_id": secret})
 		return types.AuditEvent{Action: action, RunID: &run, Target: secret, Outcome: secret, Data: d}
 	}
 	for name, tc := range map[string]struct {
-		action, dst, wantDst string
-		loader               bool
+		action, dst, wantDst, wantSubtype string
+		loader                            bool
 	}{
-		"exec":          {ActionProcessExec, "", "", true},
-		"file":          {ActionFileWrite, "", "", false},
-		"connect":       {ActionNetworkConnect, "10.0.0.1:443", "10.0.0.1:443", false},
-		"connect v6":    {ActionNetworkConnect, "[::1]:8080", "[::1]:8080", false},
-		"connect name":  {ActionNetworkConnect, secret + ":443", "", false},
-		"connect port":  {ActionNetworkConnect, "10.0.0.1:" + secret, "", false},
-		"connect zone":  {ActionNetworkConnect, "[fe80::1%eth0]:80", "", false},
-		"connect noprt": {ActionNetworkConnect, "10.0.0.1", "", false},
+		"exec":           {ActionProcessExec, "", "", "process_exec", true},
+		"file":           {ActionFileWrite, "", "", "file_write", false},
+		"coverage":       {ActionGvisorMonitorDrop, "", "", "coverage", false}, // a free-text subtype is replaced by the one the action fixes
+		"connect":        {ActionNetworkConnect, "10.0.0.1:443", "10.0.0.1:443", "network_connect", false},
+		"connect v6":     {ActionNetworkConnect, "[::1]:8080", "[::1]:8080", "network_connect", false},
+		"connect upper":  {ActionNetworkConnect, "[2001:DB8::A]:80", "[2001:db8::a]:80", "network_connect", false},
+		"connect mapped": {ActionNetworkConnect, "[::FFFF:A9FE:A9FE]:80", "169.254.169.254:80", "network_connect", false},
+		"connect max":    {ActionNetworkConnect, "10.0.0.1:65535", "10.0.0.1:65535", "network_connect", false},
+		"connect zero":   {ActionNetworkConnect, "10.0.0.1:0", "10.0.0.1:0", "network_connect", false},
+		"port 65536":     {ActionNetworkConnect, "10.0.0.1:65536", "", "network_connect", false},
+		"port 080":       {ActionNetworkConnect, "10.0.0.1:080", "", "network_connect", false},
+		"port sign":      {ActionNetworkConnect, "10.0.0.1:+80", "", "network_connect", false},
+		"port text":      {ActionNetworkConnect, "10.0.0.1:" + secret, "", "network_connect", false},
+		"host text":      {ActionNetworkConnect, secret + ":443", "", "network_connect", false},
+		"ip leading 0":   {ActionNetworkConnect, "010.0.0.1:443", "", "network_connect", false},
+		"zone":           {ActionNetworkConnect, "[fe80::1%eth0]:80", "", "network_connect", false},
+		"no port":        {ActionNetworkConnect, "10.0.0.1", "", "network_connect", false},
 	} {
 		ev := hostile(tc.action, tc.dst)
-		ReduceGvisorRow(&ev, "gvisor_unattributed")
+		if !ReduceGvisorRow(&ev, "gvisor_unattributed") {
+			t.Errorf("%s: not reduced", name)
+		}
 		d := eventData(t, ev.Data)
-		if ev.RunID != nil || ev.Target != tc.wantDst || d.Dst != tc.wantDst || d.Loader != tc.loader || d.Pid != 7 ||
-			d.ClaimedContainer != testContainer || d.Reason != "gvisor_unattributed" || d.Correlation != CorrelationUnmapped ||
+		if ev.RunID != nil || ev.Target != tc.wantDst || d.Dst != tc.wantDst || d.Loader != tc.loader || d.Pid != 7 || string(d.Subtype) != tc.wantSubtype ||
+			d.ClaimedContainer != testContainer || d.Reason != "gvisor_unattributed" || d.Correlation != CorrelationUnmapped || d.Binding != "" ||
 			ev.Outcome != "failure" || strings.Contains(string(ev.Data)+ev.Target, secret) {
 			t.Errorf("%s: %+v data %s", name, ev, ev.Data)
 		}
 	}
-	for action, want := range map[string]bool{ActionProcessExec: true, ActionNetworkConnect: true, ActionFileWrite: true, "kernel.gvisor_monitor.drop": false} {
-		ev := hostile(action, "")
-		if got := IsGvisorOperatorRow(&ev); got != want {
-			t.Errorf("%s with a run: operator row %v, want %v", action, got, want)
-		}
-		ev.RunID = nil
-		if !IsGvisorOperatorRow(&ev) {
-			t.Errorf("%s with no run: not an operator row", action)
+	// A reason of the ingest's own list is kept on a row it left run-less; any other is dropped.
+	for reason, want := range map[string]string{"run_id_not_found": "run_id_not_found", "run_ended": "run_ended", secret: ""} {
+		d, _ := json.Marshal(map[string]any{"stream": StreamGvisor, "reason": reason, "container_id": testContainer, "binding": "docker"})
+		ev := types.AuditEvent{Action: ActionGvisorMonitorConnect, Outcome: "success", Data: d}
+		ReduceGvisorRow(&ev, "")
+		if got := eventData(t, ev.Data); got.Reason != want || got.ClaimedContainer != testContainer || got.Binding != "docker" {
+			t.Errorf("reason %q: %s", reason, ev.Data)
 		}
 	}
-	host := types.AuditEvent{Action: ActionProcessExec, Data: json.RawMessage(`{"stream":"ebpf"}`)}
-	if IsGvisorOperatorRow(&host) {
-		t.Error("a host sensor row was taken for the gVisor stream")
+}
+
+// IsGvisorStream reads `stream` by its exact key, and takes any other spelling of that key for the stream.
+func TestIsGvisorStream(t *testing.T) {
+	for data, want := range map[string]bool{
+		`{"stream":"gvisor"}`:                 true,
+		`{"stream":"gvisor","Stream":"ebpf"}`: true,
+		`{"stream":"ebpf","Stream":"gvisor"}`: true,
+		`{"STREAM":"gvisor"}`:                 true,
+		`{"stream":"ebpf"}`:                   false,
+		`{"stream":"Gvisor"}`:                 false,
+		`{"stream":"gvisor "}`:                false,
+		`{"stream":7}`:                        false,
+		`{"subtype":"process_exec"}`:          false,
+		`not json`:                            false,
+		``:                                    false,
+	} {
+		if got := IsGvisorStream(&types.AuditEvent{Data: json.RawMessage(data)}); got != want {
+			t.Errorf("%s: %v, want %v", data, got, want)
+		}
+	}
+}
+
+// A run keeps a gVisor row only as a coverage row of the receiver's exact shape; every row the receiver writes passes,
+// and each deviation is reduced. An action outside the six is unknown.
+func TestGvisorCoverageKeepsRun(t *testing.T) {
+	run := uuid.New()
+	for _, coverage := range []string{GvisorCoverageLive, GvisorCoveragePartial, GvisorCoverageLost} {
+		for _, binding := range []string{GvisorBindingClaimed, GvisorBindingDocker} {
+			ev := GvisorCoverageEventUnattributed(run, testContainer, coverage, 5, 3, binding)
+			if !GvisorCoverageKeepsRun(&ev) || ReduceGvisorRow(&ev, "x") || ev.RunID == nil {
+				t.Errorf("%s/%s: the receiver's own row was reduced: %s", coverage, binding, ev.Data)
+			}
+		}
+	}
+	ok := func() types.AuditEvent { return GvisorCoverageEvent(run, testContainer, GvisorCoveragePartial, 5) }
+	mut := func(f func(*types.AuditEvent), key string, val any) types.AuditEvent {
+		ev := ok()
+		var m map[string]any
+		_ = json.Unmarshal(ev.Data, &m)
+		if key != "" {
+			m[key] = val
+		}
+		ev.Data, _ = json.Marshal(m)
+		f(&ev)
+		return ev
+	}
+	none := func(*types.AuditEvent) {}
+	for name, ev := range map[string]types.AuditEvent{
+		"extra key":        mut(none, "path", "/x"),
+		"case-variant key": mut(none, "Argv", "x"),
+		"subtype":          mut(none, "subtype", "process_exec"),
+		"binding":          mut(none, "binding", "other"),
+		"correlation":      mut(none, "correlation", "unmapped"),
+		"coverage word":    mut(none, "coverage", "live"), // the action is drop
+		"container id":     mut(none, "container_id", "short"),
+		"count text":       mut(none, "dropped_total", "5"),
+		"count negative":   mut(none, "unattributed_total", -1),
+		"stream":           mut(none, "stream", "ebpf"),
+		"target":           mut(func(e *types.AuditEvent) { e.Target = "other" }, "", nil),
+		"outcome":          mut(func(e *types.AuditEvent) { e.Outcome = "denied" }, "", nil),
+		"no run":           mut(func(e *types.AuditEvent) { e.RunID = nil }, "", nil),
+		"action":           mut(func(e *types.AuditEvent) { e.Action = ActionProcessExec }, "", nil),
+		"action case":      mut(func(e *types.AuditEvent) { e.Action = "kernel.Gvisor_monitor.drop" }, "", nil),
+		"not json":         mut(func(e *types.AuditEvent) { e.Data = json.RawMessage("x") }, "", nil),
+	} {
+		if GvisorCoverageKeepsRun(&ev) {
+			t.Errorf("%s: kept a run", name)
+		}
+	}
+	for action, want := range map[string]bool{ActionProcessExec: false, ActionNetworkConnect: false, ActionFileWrite: false,
+		ActionGvisorMonitorConnect: false, ActionGvisorMonitorDrop: false, ActionGvisorMonitorDisconnect: false,
+		"kernel.Process.Exec": true, "kernel.process.exec ": true, "kernel.gvisor_monitor.x": true, "kernel.anything": true} {
+		ev := types.AuditEvent{Action: action, Data: json.RawMessage(`{"stream":"gvisor"}`)}
+		if got := UnknownGvisorAction(&ev); got != want {
+			t.Errorf("%s: unknown %v, want %v", action, got, want)
+		}
+		ev.Data = json.RawMessage(`{"stream":"ebpf"}`)
+		if UnknownGvisorAction(&ev) {
+			t.Errorf("%s: a host row is taken for an unknown gVisor action", action)
+		}
 	}
 }

@@ -231,8 +231,8 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		// Enforce the kernel.* namespace (fail closed): the host sensor may only
 		// write kernel-prefixed events. This prevents a compromised sensor from
 		// forging egress./credential./identity./policy. events.
-		if !strings.HasPrefix(ev.Action, groundtruth.KernelActionPrefix) {
-			writeErrorReason(w, http.StatusBadRequest, reasonGroundtruthActionNotKernel, "action must use the kernel. prefix")
+		if !strings.HasPrefix(ev.Action, groundtruth.KernelActionPrefix) || groundtruth.UnknownGvisorAction(ev) {
+			writeErrorReason(w, http.StatusBadRequest, reasonGroundtruthActionNotKernel, "action must be a kernel. action the sender may write")
 			return
 		}
 		if reduceGvisorRow(ev) { // a gVisor stream's rows: operator-level, no sender text
@@ -287,7 +287,7 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		// A heartbeat carries counts and a node name, never a run's data. It
 		// stays as the sensor sent it for the health write in phase 2; the
 		// masking recorder masks its row.
-		if ev.Action != groundtruth.ActionSensorHeartbeat {
+		if ev.Action != groundtruth.ActionSensorHeartbeat && !reduceGvisorRow(ev) { // again: a downgrade may have cleared its run
 			s.maskGroundtruthEvent(ev, maskRun, func() bool { return corpusFresh() && runCovered(maskRun) })
 		}
 	}

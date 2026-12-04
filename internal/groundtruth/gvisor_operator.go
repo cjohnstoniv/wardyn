@@ -8,44 +8,123 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // A gVisor stream's rows are operator-level: no run, so the masking that is specific to a run's own secrets cannot
 // apply to them, and the Sentry that wrote the strings in a point is not trusted. They therefore carry no free text
-// from the sender, here at the source and again at ingest (the same function): only the event kind, numeric ids, a
-// validated container id as claimed_container, and a destination that is a parsed IP and port.
+// from the sender, here at the source and again at ingest (the same functions): only the event kind, numeric ids, a
+// validated container id as claimed_container, and a destination that is a parsed IP and port. The one exception is
+// a run's coverage row, which the receiver writes from its own state: it keeps its run only when it has exactly the
+// shape the receiver writes (an allow-list, GvisorCoverageKeepsRun).
 
 // claimedContainerID is the one shape a claimed container id may take: a full Docker container id.
 var claimedContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// IsGvisorOperatorRow reports whether ev is a row of the gVisor stream that must be operator-level: a point row
-// (exec, connect, file write) whether or not it names a run, and any other row of the stream with no run. A coverage
-// row of a run is not one.
-func IsGvisorOperatorRow(ev *types.AuditEvent) bool {
-	var s struct {
-		Stream string `json:"stream"`
+// gvisorCoverageActions maps each coverage action to the coverage word it carries.
+var gvisorCoverageActions = map[string]string{
+	ActionGvisorMonitorConnect:    GvisorCoverageLive,
+	ActionGvisorMonitorDrop:       GvisorCoveragePartial,
+	ActionGvisorMonitorDisconnect: GvisorCoverageLost,
+}
+
+// gvisorCoverageKeys are the only keys a coverage row's data may hold to keep its run.
+var gvisorCoverageKeys = []string{"stream", "subtype", "container_id", "binding", "correlation", "coverage", "dropped_total", "unattributed_total"}
+
+// gvisorReasons are the reasons a reduced row may keep: the ingest's own downgrade reasons.
+var gvisorReasons = []string{"run_id_not_found", "namespace_not_runs", "run_ended", "gvisor_unattributed"}
+
+// IsGvisorStream reports whether ev's data names the gVisor stream. The key `stream` is read exactly (a decode
+// that folds case would read {"stream":"gvisor","Stream":"ebpf"} as ebpf while every raw byte is stored), and a
+// row carrying any other spelling of that key is taken for the stream: nothing but the stream's own sender writes one.
+func IsGvisorStream(ev *types.AuditEvent) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(ev.Data, &m) != nil {
+		return false
 	}
-	if json.Unmarshal(ev.Data, &s) != nil || s.Stream != StreamGvisor {
+	for k, v := range m {
+		switch {
+		case k == "stream":
+			var s string
+			if json.Unmarshal(v, &s) == nil && s == StreamGvisor {
+				return true
+			}
+		case strings.EqualFold(k, "stream"):
+			return true
+		}
+	}
+	return false
+}
+
+// UnknownGvisorAction reports whether ev is a gVisor stream row whose action is none of the six the stream writes
+// (exec, connect, file write and the three coverage rows). The ingest refuses it: an action is text too.
+func UnknownGvisorAction(ev *types.AuditEvent) bool {
+	if !IsGvisorStream(ev) {
 		return false
 	}
 	switch ev.Action {
 	case ActionProcessExec, ActionNetworkConnect, ActionFileWrite:
-		return true
+		return false
 	}
-	return ev.RunID == nil
+	_, coverage := gvisorCoverageActions[ev.Action]
+	return !coverage
 }
 
-// ReduceGvisorRow rewrites ev as an operator-level row holding only bounded, validated fields: the run is cleared,
-// the target is the destination of a connect (a parsed IP and port) and empty otherwise, and the data keeps the
-// stream, the kind, the pid, the loader flag of an exec, claimed_container when it is a full container id, and
-// correlation unmapped. Argv, arguments, paths, binary names, the actor's strings and every other field the sender
-// set are dropped, whatever they hold. reason, when set, says why the row lost a run the sender named.
-func ReduceGvisorRow(ev *types.AuditEvent, reason string) {
+// GvisorCoverageKeepsRun is the allow-list under which a gVisor stream row keeps a run: a coverage row, naming a run,
+// with the receiver's exact shape. Its action is one of the three coverage actions and its coverage word agrees; its
+// target is the run's id; its data holds only the keys the receiver writes, with subtype coverage, binding claimed or
+// docker, correlation mapped, a full container id, and counts that are numbers. Anything else is reduced.
+func GvisorCoverageKeepsRun(ev *types.AuditEvent) bool {
+	word, ok := gvisorCoverageActions[ev.Action]
+	if !ok || ev.RunID == nil || ev.Target != ev.RunID.String() || (ev.Outcome != "success" && ev.Outcome != "failure") {
+		return false
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(ev.Data, &m) != nil {
+		return false
+	}
+	str := func(k string) string {
+		var s string
+		_ = json.Unmarshal(m[k], &s)
+		return s
+	}
+	for k := range m {
+		if !slices.Contains(gvisorCoverageKeys, k) {
+			return false
+		}
+	}
+	for _, k := range []string{"dropped_total", "unattributed_total"} {
+		if raw, present := m[k]; present {
+			if _, err := strconv.ParseUint(string(raw), 10, 64); err != nil {
+				return false
+			}
+		}
+	}
+	b := str("binding")
+	return str("stream") == StreamGvisor && str("subtype") == "coverage" && str("correlation") == string(CorrelationMapped) &&
+		str("coverage") == word && (b == GvisorBindingClaimed || b == GvisorBindingDocker) && claimedContainerID.MatchString(str("container_id"))
+}
+
+// ReduceGvisorRow reduces a gVisor stream row to an operator-level row unless it keeps its run under
+// GvisorCoverageKeepsRun, and says whether it did. A reduced row has no run, and its target is the destination of a
+// connect (a parsed IP and port) and empty otherwise. Its data keeps the stream, the kind the action fixes, the pid,
+// the loader flag of an exec, claimed_container when it is a full container id, a coverage row's binding when it is
+// claimed or docker, correlation unmapped, and a reason from the ingest's own list. Argv, arguments, paths, binary
+// names and every other field the sender set are dropped, whatever they hold. reason, when set, says why the row lost
+// a run the sender named.
+func ReduceGvisorRow(ev *types.AuditEvent, reason string) (reduced bool) {
+	if GvisorCoverageKeepsRun(ev) {
+		return false
+	}
 	var in EventData
 	_ = json.Unmarshal(ev.Data, &in)
+	if reason == "" && slices.Contains(gvisorReasons, in.Reason) {
+		reason = in.Reason
+	}
 	out := EventData{Stream: StreamGvisor, Correlation: CorrelationUnmapped, Pid: in.Pid, Reason: reason}
 	switch ev.Action {
 	case ActionProcessExec:
@@ -55,20 +134,27 @@ func ReduceGvisorRow(ev *types.AuditEvent, reason string) {
 	case ActionFileWrite:
 		out.Subtype = SubtypeFileWrite
 	default:
-		if in.Subtype == "coverage" {
-			out.Subtype = in.Subtype
+		out.Subtype = "coverage"
+		if in.Binding == GvisorBindingClaimed || in.Binding == GvisorBindingDocker {
+			out.Binding = in.Binding
 		}
 	}
-	if claimedContainerID.MatchString(in.ClaimedContainer) {
-		out.ClaimedContainer = in.ClaimedContainer
+	for _, id := range []string{in.ClaimedContainer, in.ContainerID} {
+		if claimedContainerID.MatchString(id) {
+			out.ClaimedContainer = id
+			break
+		}
 	}
 	ev.RunID, ev.Target, ev.Data = nil, out.Dst, out.marshal()
 	if ev.Outcome != "success" {
 		ev.Outcome = "failure"
 	}
+	return true
 }
 
-// validDestination returns dst in canonical "ip:port" form, or "" when it is not an IP address and a port number.
+// validDestination returns dst as the source writes it, "ip:port" with an IPv4-mapped address unmapped, or "" when it
+// is not exactly that: a literal IP address with no zone and a port that is a canonical number from 0 to 65535 (no
+// sign, no leading zero).
 func validDestination(dst string) string {
 	host, port, err := net.SplitHostPort(dst)
 	if err != nil {
@@ -76,8 +162,8 @@ func validDestination(dst string) string {
 	}
 	ip, err := netip.ParseAddr(host)
 	n, perr := strconv.ParseUint(port, 10, 16)
-	if err != nil || perr != nil || ip.Zone() != "" {
+	if err != nil || perr != nil || ip.Zone() != "" || strconv.FormatUint(n, 10) != port {
 		return ""
 	}
-	return net.JoinHostPort(ip.String(), strconv.FormatUint(n, 10))
+	return net.JoinHostPort(ip.Unmap().String(), port)
 }

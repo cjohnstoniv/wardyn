@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -16,16 +17,35 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+const (
+	gvTestSecret  = "alphaBravoCharlieDelta"
+	gvTestClaimed = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+)
+
+// gvHostile is a gVisor stream row that carries the value in every field a sender controls, plus extra data keys.
+func gvHostile(action, subtype string, run *uuid.UUID, extra map[string]any) types.AuditEvent {
+	m := map[string]any{
+		"stream": groundtruth.StreamGvisor, "subtype": subtype, "pid": 42, "loader": true, "correlation": "mapped",
+		"container_id": "id-" + gvTestSecret, "claimed_container": gvTestClaimed, "argv": []string{"/bin/" + gvTestSecret, "--p=" + gvTestSecret},
+		"arguments": "--password=" + gvTestSecret, "path": "/etc/" + gvTestSecret, "dst": "10.0.0.1:443", "reason": gvTestSecret,
+		"node": gvTestSecret, "pod": "ns/" + gvTestSecret, "binding": gvTestSecret, "exec_id": gvTestSecret,
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	data, _ := json.Marshal(m)
+	return types.AuditEvent{Action: action, RunID: run, ActorType: types.ActorHuman, Actor: gvTestSecret,
+		Target: "/bin/" + gvTestSecret, Outcome: gvTestSecret, Data: data}
+}
+
 // TestGroundtruthGvisorRowsCarryNoSenderText: a gVisor stream's rows are operator-level, so the run's own masking
-// values cannot cover them. A value that only the run's manifest masks (here the registry holds it for the run and
-// the shared corpus is healthy and empty) must not reach the recorded target or data through any field of a stream
-// row: the binary path, the arguments, a file path, a connect target or a free-text field, whether the row names a
-// run, a run the store does not have, or none. The host sensor's run-bound exec, in the same batch, is unchanged: kept
-// on its run and masked with the run's values.
+// values cannot cover them. A value that only the run's manifest masks (the registry holds it for the run, and the
+// shared corpus is healthy and empty) must not reach the recorded target or data through any field of a stream row,
+// whatever the row's action, its spelling of `stream`, or its run: one it names, one the store does not have, one a
+// downgrade clears, or none. The one row that keeps a run is a coverage row of the receiver's exact shape. The host
+// sensor's run-bound exec in the same batch is unchanged: kept on its run and masked with the run's values.
 func TestGroundtruthGvisorRowsCarryNoSenderText(t *testing.T) {
 	t.Setenv("WARDYN_K8S_NAMESPACE", "wardyn-runs")
-	const secret = "alphaBravoCharlieDelta"
-	const claimed = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	now := time.Now().UTC()
 	h := newHarness(t)
 	runID := uuid.New()
@@ -33,35 +53,31 @@ func TestGroundtruthGvisorRowsCarryNoSenderText(t *testing.T) {
 		CreatedAt: now.Add(-time.Hour), UpdatedAt: now}})
 	cfg.Now = func() time.Time { return now }
 	cfg.MaskRegistry = secretmask.NewRegistry()
-	if err := cfg.MaskRegistry.Add(runID, []byte(secret)); err != nil {
+	if err := cfg.MaskRegistry.Add(runID, []byte(gvTestSecret)); err != nil {
 		t.Fatalf("register secret: %v", err)
 	}
 	stranger := uuid.New()
-	hostile := func(action, subtype string, run *uuid.UUID) types.AuditEvent {
-		data, _ := json.Marshal(map[string]any{
-			"stream": groundtruth.StreamGvisor, "subtype": subtype, "pid": 42, "loader": true, "correlation": "mapped",
-			"container_id": "id-" + secret, "claimed_container": claimed, "argv": []string{"/bin/" + secret, "--p=" + secret},
-			"arguments": "--password=" + secret, "path": "/etc/" + secret, "dst": "10.0.0.1:443", "reason": secret,
-			"node": secret, "pod": "ns/" + secret, "binding": secret,
-		})
-		return types.AuditEvent{Action: action, RunID: run, ActorType: types.ActorHuman, Actor: secret,
-			Target: "/bin/" + secret, Outcome: secret, Data: data}
-	}
-	badClaim := hostile(groundtruth.ActionProcessExec, "process_exec", nil)
-	badClaim.Data = json.RawMessage(strings.Replace(string(badClaim.Data), claimed, secret, 1))
+	badClaim := gvHostile(groundtruth.ActionProcessExec, "process_exec", nil, map[string]any{"claimed_container": gvTestSecret})
 	host := types.AuditEvent{Action: groundtruth.ActionProcessExec, RunID: &runID, Target: "/usr/bin/mysql", Outcome: "success"}
 	host.Data, _ = json.Marshal(groundtruth.EventData{Stream: groundtruth.Stream, Subtype: groundtruth.SubtypeProcessExec,
 		Correlation: groundtruth.CorrelationMapped, Node: "node-a", Pod: "wardyn-runs/wardyn-agent-" + runID.String(),
-		Argv: []string{"/usr/bin/mysql"}, Arguments: "--password=" + secret + " --host db"})
-	connect := hostile(groundtruth.ActionNetworkConnect, "network_connect", &runID)
+		Argv: []string{"/usr/bin/mysql"}, Arguments: "--password=" + gvTestSecret + " --host db"})
+	honest := groundtruth.GvisorCoverageEvent(runID, gvTestClaimed, groundtruth.GvisorCoveragePartial, 3)
+	honestGone := groundtruth.GvisorCoverageEvent(stranger, gvTestClaimed, groundtruth.GvisorCoverageLost, 0)
 	postBatch(t, h, New(cfg),
-		hostile(groundtruth.ActionProcessExec, "process_exec", nil),    // names no run
-		hostile(groundtruth.ActionProcessExec, "process_exec", &runID), // names the run
-		hostile(groundtruth.ActionFileWrite, "file_write", &stranger),  // names a run the store lacks
-		connect, badClaim, host,
-		hostile("kernel.gvisor_monitor.drop", "coverage", nil)) // a run-less row of the stream
+		gvHostile(groundtruth.ActionProcessExec, "process_exec", nil, nil),    // names no run
+		gvHostile(groundtruth.ActionProcessExec, "process_exec", &runID, nil), // names the run
+		gvHostile(groundtruth.ActionFileWrite, "file_write", &stranger, nil),  // names a run the store lacks
+		gvHostile(groundtruth.ActionNetworkConnect, "network_connect", &runID, nil),
+		badClaim, host,
+		gvHostile("kernel.gvisor_monitor.drop", "coverage", nil, nil),       // run-less coverage row
+		gvHostile("kernel.gvisor_monitor.drop", "coverage", &stranger, nil), // names a run the store lacks: its downgrade clears it
+		gvHostile("kernel.gvisor_monitor.drop", "coverage", &runID, nil),    // names the run, not the receiver's shape
+		gvHostile(groundtruth.ActionProcessExec, "process_exec", &runID, map[string]any{"Stream": "ebpf"}),
+		gvHostile(groundtruth.ActionProcessExec, "process_exec", nil, map[string]any{"stream": "ebpf", "STREAM": "gvisor"}),
+		honest, honestGone)
 
-	gv, seen := 0, 0
+	gv, seen, kept := 0, 0, 0
 	for _, ev := range h.audit.snapshot() {
 		var ed groundtruth.EventData
 		if err := json.Unmarshal(ev.Data, &ed); err != nil {
@@ -70,7 +86,7 @@ func TestGroundtruthGvisorRowsCarryNoSenderText(t *testing.T) {
 		if ed.Stream != groundtruth.StreamGvisor {
 			if ev.Target == "/usr/bin/mysql" {
 				seen++
-				if ev.RunID == nil || *ev.RunID != runID || strings.Contains(string(ev.Data), secret) ||
+				if ev.RunID == nil || *ev.RunID != runID || strings.Contains(string(ev.Data), gvTestSecret) ||
 					!strings.Contains(string(ev.Data), "<secret-hidden>") {
 					t.Errorf("the host sensor's run-bound exec changed: run=%v data=%s", ev.RunID, ev.Data)
 				}
@@ -78,30 +94,68 @@ func TestGroundtruthGvisorRowsCarryNoSenderText(t *testing.T) {
 			continue
 		}
 		gv++
-		if ev.RunID != nil || strings.Contains(ev.Target, secret) || strings.Contains(string(ev.Data), secret) ||
-			strings.Contains(ev.Outcome, secret) || strings.Contains(ev.Actor, secret) {
-			t.Errorf("%s: run=%v target=%q outcome=%q data=%s: a stream row carries a run or the value", ev.Action, ev.RunID, ev.Target, ev.Outcome, ev.Data)
+		if strings.Contains(ev.Target, gvTestSecret) || strings.Contains(string(ev.Data), gvTestSecret) ||
+			strings.Contains(ev.Outcome, gvTestSecret) || strings.Contains(ev.Actor, gvTestSecret) {
+			t.Errorf("%s: target=%q outcome=%q data=%s: a stream row carries the value", ev.Action, ev.Target, ev.Outcome, ev.Data)
+		}
+		if ev.RunID != nil { // only the receiver's own coverage row keeps its run
+			kept++
+			if *ev.RunID != runID || ev.Action != groundtruth.ActionGvisorMonitorDrop || ev.Target != runID.String() ||
+				!strings.Contains(string(ev.Data), `"dropped_total":3`) {
+				t.Errorf("%s kept run %v: data %s", ev.Action, ev.RunID, ev.Data)
+			}
+			continue
 		}
 		if ed.Correlation != groundtruth.CorrelationUnmapped || len(ed.Argv) != 0 || ed.Arguments != "" || ed.Path != "" ||
-			ed.ContainerID != "" || ed.Node != "" || ed.Pod != "" || ed.Binding != "" {
+			ed.ContainerID != "" || ed.Node != "" || ed.Pod != "" || ed.ExecID != "" || (ed.Binding != "" && ed.Binding != groundtruth.GvisorBindingClaimed) {
 			t.Errorf("%s: data %s keeps a field outside the bounded set", ev.Action, ev.Data)
 		}
 	}
-	if gv != 6 || seen != 1 {
-		t.Fatalf("recorded %d stream rows and %d host rows, want 6 and 1", gv, seen)
+	if gv != 12 || seen != 1 || kept != 1 {
+		t.Fatalf("recorded %d stream rows (%d kept a run) and %d host rows, want 12, 1 and 1", gv, kept, seen)
 	}
+	var sawGone, sawConnect bool
 	for _, ev := range h.audit.snapshot() {
 		var ed groundtruth.EventData
 		_ = json.Unmarshal(ev.Data, &ed)
 		switch {
 		case ed.Stream == groundtruth.StreamGvisor && ev.Action == groundtruth.ActionNetworkConnect:
+			sawConnect = true
 			if ev.Target != "10.0.0.1:443" || ed.Dst != "10.0.0.1:443" {
 				t.Errorf("connect kept target %q dst %q, want the parsed destination", ev.Target, ed.Dst)
 			}
-		case ed.Stream == groundtruth.StreamGvisor && ev.Action == groundtruth.ActionProcessExec && ed.ClaimedContainer == claimed:
-			if ed.Pid != 42 || ed.Subtype != groundtruth.SubtypeProcessExec {
-				t.Errorf("exec kept pid %d subtype %q", ed.Pid, ed.Subtype)
+		case ed.Stream == groundtruth.StreamGvisor && ev.Action == groundtruth.ActionGvisorMonitorDisconnect:
+			// An honest row of a run the store no longer has: run-less, and still saying what it was and why.
+			sawGone = true
+			if ev.RunID != nil || ed.Reason != "run_id_not_found" || ed.ClaimedContainer != gvTestClaimed || ed.Binding != groundtruth.GvisorBindingClaimed {
+				t.Errorf("a purged run's coverage row: run=%v data=%s", ev.RunID, ev.Data)
 			}
 		}
+	}
+	if !sawGone || !sawConnect {
+		t.Errorf("missing rows: purged run's coverage %v, connect %v", sawGone, sawConnect)
+	}
+}
+
+// TestGroundtruthGvisorUnknownActionRefused: an action is text too, so a row of the gVisor stream whose action is
+// none of the six the stream writes is refused, however the action is spelled or the stream is written.
+func TestGroundtruthGvisorUnknownActionRefused(t *testing.T) {
+	h := newHarness(t)
+	srv := New(baseTestConfig(h, &nodeSensorStore{}))
+	for name, ev := range map[string]types.AuditEvent{
+		"case-folded action": gvHostile("kernel.Process.Exec", "process_exec", nil, nil),
+		"trailing space":     gvHostile("kernel.process.exec ", "process_exec", nil, nil),
+		"another action":     gvHostile("kernel."+gvTestSecret, "process_exec", nil, nil),
+		"another monitor":    gvHostile("kernel.gvisor_monitor.extra", "coverage", nil, nil),
+		"stream spelled":     gvHostile("kernel.anything", "x", nil, map[string]any{"stream": "ebpf", "Stream": "gvisor"}),
+	} {
+		body, _ := json.Marshal(groundtruthBatch{Events: []types.AuditEvent{ev}})
+		w := do(t, srv, http.MethodPost, "/api/v1/internal/groundtruth", h.mintGroundtruthToken(t), string(body))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: code %d, want 400", name, w.Code)
+		}
+	}
+	if n := len(h.audit.snapshot()); n != 0 {
+		t.Errorf("%d rows recorded from refused batches", n)
 	}
 }
