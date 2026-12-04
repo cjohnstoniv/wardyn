@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.13] — 2026-12-04
+
 ### Added
 
 - **A post-quantum page**, [docs/POST-QUANTUM.md](docs/POST-QUANTUM.md): one row per link with its configured policy, the evidence observed for it and the classical parts that remain, the FIPS limits, the policy knobs and an FAQ. A parity test fails when the page and the posture list name different links.
