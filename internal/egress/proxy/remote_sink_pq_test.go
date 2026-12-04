@@ -39,6 +39,7 @@ func TestPQSkew_DecisionSinkClientRefusesAClassicalRunner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = ln.Close() })
 		go func() {
 			c, err := ln.Accept()
 			if err != nil {
@@ -56,7 +57,6 @@ func TestPQSkew_DecisionSinkClientRefusesAClassicalRunner(t *testing.T) {
 		c := tls.Client(raw, sinkPinConfig(pin))
 		err = c.Handshake()
 		_ = raw.Close()
-		_ = ln.Close()
 		if tc.hybrid {
 			if err != nil || !hoptls.IsHybrid(c.ConnectionState().CurveID) {
 				t.Fatalf("default runner: err %v", err)

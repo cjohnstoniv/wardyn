@@ -41,7 +41,8 @@ for pair in "k8s.userNamespaces.enabled=true:WARDYN_K8S_USER_NAMESPACES" "k8s.re
 done
 
 render --set k8s.readNamespaceLabels=true >"$TMP/rbac.out"
-grep -A3 'resources: \["namespaces"\]' "$TMP/rbac.out" | grep -q 'resourceNames: \["wardyn-runs"\]' || die "readNamespaceLabels: the namespaces rule is not limited to the runs namespace by name"
-grep -A3 'resources: \["namespaces"\]' "$TMP/rbac.out" | grep -q 'verbs: \["get"\]' || die "readNamespaceLabels: the namespaces rule is not get alone"
+nsrule="$(grep -A3 'resources: \["namespaces"\]' "$TMP/rbac.out" || true)"
+grep -q 'resourceNames: \["wardyn-runs"\]' <<<"$nsrule" || die "readNamespaceLabels: the namespaces rule is not limited to the runs namespace by name"
+grep -q 'verbs: \["get"\]' <<<"$nsrule" || die "readNamespaceLabels: the namespaces rule is not get alone"
 ok "readNamespaceLabels: get on the runs namespace by name, nothing wider"
 echo "helm pod hardening gate: PASS"
