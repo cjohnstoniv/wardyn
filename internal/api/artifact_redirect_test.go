@@ -269,7 +269,7 @@ func TestArtifactBaseURLs_GoSumDBOptOutStaysOnTheLastGoRow(t *testing.T) {
 		{From: "https://proxy.golang.org", To: "https://art.corp/api/go/go-remote", Ecosystem: "go"},
 		{From: "https://sum.golang.org", To: "https://art.corp/api/go/sumdb", Ecosystem: "go", GoChecksumDBOff: true},
 	}}
-	_, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc))
+	_, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), "")
 	if env["GOPROXY"] != "https://art.corp/api/go/go-remote" || env["GOSUMDB"] != "off" {
 		t.Errorf("env = %v, want GOPROXY from the proxy row and GOSUMDB=off from the last go row", env)
 	}
@@ -375,7 +375,7 @@ func TestGoRedirect_ChecksumDBStaysOnUnlessTheMirrorOptsOut(t *testing.T) {
 	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{
 		{From: "https://proxy.golang.org/", To: "https://go-mirror.corp/repo", Ecosystem: "go"},
 	}}
-	_, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc))
+	_, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), "")
 	if want := "sum.golang.org https://go-mirror.corp/repo/sumdb/sum.golang.org"; env["GOSUMDB"] != want {
 		t.Errorf("GOSUMDB = %q, want %q", env["GOSUMDB"], want)
 	}
@@ -384,7 +384,7 @@ func TestGoRedirect_ChecksumDBStaysOnUnlessTheMirrorOptsOut(t *testing.T) {
 	}
 
 	sc.EgressRedirects[0].GoChecksumDBOff = true
-	_, env = hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc))
+	_, env = hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), "")
 	if env["GOSUMDB"] != "off" {
 		t.Errorf("opted-out GOSUMDB = %q, want off", env["GOSUMDB"])
 	}

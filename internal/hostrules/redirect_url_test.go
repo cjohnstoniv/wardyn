@@ -81,7 +81,7 @@ func TestEmitArtifactConfig_SkipsRefusedBase(t *testing.T) {
 		"pip":   "https://mirror.corp/pypi?token=SENTINEL",
 		"go":    "https://mirror.corp/go#SENTINEL",
 		"cargo": "https://mirror.corp/api/cargo/",
-	}, false)
+	}, false, "")
 	if got, want := len(files), 1; got != want {
 		t.Fatalf("files = %v, want only the cargo config", files)
 	}

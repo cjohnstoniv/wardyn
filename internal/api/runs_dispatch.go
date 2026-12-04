@@ -258,7 +258,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	adoRun := adoDecision.run
 	adoInject := adoRun.rowID != ""
 
-	artifactPlan := s.planArtifactRedirection(ctx, run, siteCfg, siteCfgErr, p.RedirectProbe, adoRun, adoInject, &policy, sandboxEnv)
+	artifactPlan := s.planArtifactRedirection(ctx, run, siteCfg, siteCfgErr, p.RedirectProbe, adoRun, adoInject, &policy, sandboxEnv, proxyURL)
 	// Apple's background boot hosts are denied quietly on a macOS VM, so the guest's first minutes raise
 	// no approval (run_macos_egress.go). A deny only: no allowed domain is added.
 	policy.DeniedDomains = appendMacOSBootDenials(run.MachineKind, policy)
@@ -885,10 +885,12 @@ func dispatchSecretEnvKeys(envSecretKeys []string, llm llmTransport) []string {
 
 // planArtifactRedirection is dispatch's artifact-repository redirection phase: with the site config read, it
 // substitutes the corp mirror for the public registry hosts in policy's egress, denies each network-only
-// redirect's From host, plans the redirect and puts its per-tool config in sandboxEnv. policy and sandboxEnv
-// are changed in place. A failed site-config read (siteCfgErr) plans nothing and returns the zero plan.
+// redirect's From host, plans the redirect and puts its per-tool config, which names the run's proxy at proxyURL,
+// in sandboxEnv. policy and sandboxEnv are changed in place. A failed site-config read (siteCfgErr) plans
+// nothing and returns the zero plan.
 func (s *Server) planArtifactRedirection(ctx context.Context, run types.AgentRun, siteCfg types.SiteConfig, siteCfgErr error,
 	probe *types.EgressRedirect, adoRun adoEntraRun, adoInject bool, policy *types.RunPolicySpec, sandboxEnv map[string]string,
+	proxyURL string,
 ) artifactRedirectPlan {
 	var artifactPlan artifactRedirectPlan
 	if siteCfgErr != nil {
@@ -904,7 +906,7 @@ func (s *Server) planArtifactRedirection(ctx context.Context, run types.AgentRun
 	// (GAP-EGRESS-4); deny beats allow-all in the proxy's evaluator.
 	policy.DeniedDomains = appendNetworkRedirectDenials(policy.DeniedDomains, siteCfg)
 	planCfg, planDomains := redirectPlanScope(siteCfg, preDomains, probe)
-	artifactPlan = s.planArtifactRedirect(ctx, run, planCfg, planDomains, resolvedLaneHosts(adoRun, adoInject))
+	artifactPlan = s.planArtifactRedirect(ctx, run, planCfg, planDomains, resolvedLaneHosts(adoRun, adoInject), proxyURL)
 	for k, v := range artifactPlan.env {
 		sandboxEnv[k] = v
 	}

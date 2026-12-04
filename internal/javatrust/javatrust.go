@@ -194,10 +194,23 @@ var proxyProps = []string{"-Dhttp.proxy", "-Dhttps.proxy", "-Dhttp.nonProxyHosts
 // (hex digits, : and ., kept in its brackets, which the JVM reads as the address), and the port is digits: the options
 // are split on spaces, and ShExport parses the URL the same way.
 func ProxyOptions(proxyURL string) string {
+	host, port, ok := ProxyHostPort(proxyURL)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("-Dhttp.proxyHost=%s -Dhttp.proxyPort=%s -Dhttps.proxyHost=%s -Dhttps.proxyPort=%s "+
+		"-Dhttp.nonProxyHosts=%s", host, port, host, port, NonProxyHosts)
+}
+
+// NonProxyHosts is the hosts ProxyOptions leaves direct, in the JVM's | form, which Maven's settings.xml reads too.
+const NonProxyHosts = "localhost|127.0.0.1|::1|wardyn-proxy"
+
+// ProxyHostPort is the host and port ProxyOptions names for proxyURL, and ok=false where ProxyOptions is "".
+func ProxyHostPort(proxyURL string) (host, port string, ok bool) {
 	s := strings.TrimSpace(proxyURL)
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
 	s = strings.TrimRight(s, "/")
-	host, port := s, "3128"
+	host, port = s, "3128"
 	bracket := strings.HasPrefix(s, "[")
 	if i := strings.LastIndex(s, ":"); i >= 0 && (!bracket || !strings.HasSuffix(s, "]") && strings.Contains(s, "]:")) {
 		host, port = s[:i], s[i+1:]
@@ -208,10 +221,9 @@ func ProxyOptions(proxyURL string) string {
 		hostOK = strings.Contains(inner, ":") && allIn(inner, "0123456789abcdefABCDEF:.")
 	}
 	if !hostOK || !allIn(port, "0123456789") {
-		return ""
+		return "", "", false
 	}
-	return fmt.Sprintf("-Dhttp.proxyHost=%s -Dhttp.proxyPort=%s -Dhttps.proxyHost=%s -Dhttps.proxyPort=%s "+
-		"-Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy", host, port, host, port)
+	return host, port, true
 }
 
 // allIn reports whether s is not empty and every byte of it is in set.

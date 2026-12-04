@@ -450,23 +450,68 @@ seed_claude_onboarding() {
 # before any clone/install so npm/pip/cargo/maven/nuget pull from the corp mirror
 # (go rides GOPROXY/GOSUMDB env, set directly on the sandbox). Paths are a fixed,
 # control-plane-generated set; reject any "../" defensively (never sandbox input).
-# No-op when the var is unset.
+# WARDYN_ARTIFACT_DEFAULTS_B64 has the same records, each created only where the
+# path does not exist yet and never replaced: a proxies-only ~/.m2/settings.xml,
+# so Maven reaches Maven Central through wardyn-proxy without touching the
+# image's or the user's own settings.
+# It runs second, so a mirror's settings.xml from the first set is kept.
+# No-op when both are unset.
 install_artifact_config() {
-    [[ -n "${WARDYN_ARTIFACT_CONFIG_B64:-}" ]] || return 0
-    local relpath b64 dst
+    write_home_records "${WARDYN_ARTIFACT_CONFIG_B64:-}" overwrite
+    write_home_records "${WARDYN_ARTIFACT_DEFAULTS_B64:-}" default
+}
+
+write_home_records() {
+    local records=$1 mode=$2 relpath b64 dst tmp
+    [[ -n "$records" ]] || return 0
     while IFS=$'\t' read -r relpath b64; do
         [[ -n "$relpath" && -n "$b64" ]] || continue
         case "$relpath" in
             /*|*..*) echo "agent-run: skipping unsafe artifact-config path: $relpath" >&2; continue ;;
         esac
         dst="${HOME}/${relpath}"
-        mkdir -p "$(dirname "$dst")"
-        if printf '%s' "$b64" | base64 -d > "$dst" 2>/dev/null; then
+        if ! mkdir -p "$(dirname "$dst")" 2>/dev/null; then
+            echo "agent-run: WARNING failed to write artifact ${mode} ${relpath}" >&2
+            continue
+        fi
+        if [[ $mode == default ]]; then
+            if tmp=$(prepare_home_default "$dst" "$b64"); then
+                install_home_default "$tmp" "$dst"
+            else
+                echo "agent-run: WARNING failed to write artifact default ${relpath}" >&2
+            fi
+        elif printf '%s' "$b64" | base64 -d > "$dst" 2>/dev/null; then
             chmod 0644 "$dst"
         else
             echo "agent-run: WARNING failed to write artifact config ${relpath}" >&2
         fi
-    done <<< "$WARDYN_ARTIFACT_CONFIG_B64"
+    done <<< "$records"
+}
+
+# prepare_home_default writes a default's whole content to a private temp file in
+# dst's directory and prints its path, so the install below is one link or rename.
+prepare_home_default() {
+    local dst=$1 b64=$2 tmp
+    tmp=$(mktemp "$(dirname "$dst")/.wardyn-default.XXXXXX") || return 1
+    if printf '%s' "$b64" | base64 -d > "$tmp" 2>/dev/null && chmod 0644 "$tmp"; then
+        printf '%s\n' "$tmp"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# install_home_default puts tmp at dst only if nothing has that name: ln -T creates
+# dst itself, never a link inside a directory dst names, and fails if any file,
+# directory or symlink holds the name, even one that appeared after the temp file
+# was written. What is there stays. tmp is removed, and a failure that leaves
+# nothing at dst is reported.
+install_home_default() {
+    local tmp=$1 dst=$2
+    if [[ ! -d "$dst" ]] && ! ln -T "$tmp" "$dst" 2>/dev/null && [[ ! -e "$dst" && ! -L "$dst" ]]; then
+        echo "agent-run: WARNING failed to write artifact default ${dst#"$HOME"/}" >&2
+    fi
+    rm -f "$tmp"
 }
 
 # ── AWS SSO session (containerized `aws sso login`) ──────────────────────────

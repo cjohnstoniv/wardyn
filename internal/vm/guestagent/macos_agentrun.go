@@ -287,6 +287,7 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 		}
 	}
 	a.homeRecords("artifact", a.Env["WARDYN_ARTIFACT_CONFIG_B64"], 0o644)
+	a.homeDefaults(a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"])
 	a.homeRecords("aws-sso", a.Env["WARDYN_AWS_SSO_CONFIG_B64"], 0o600)
 	a.homeRecords("azure-cli", a.Env["WARDYN_AZURE_CLI_CONFIG_B64"], 0o600)
 	a.homeRecords("kubectl", a.Env["WARDYN_KUBECTL_CONFIG_B64"], 0o600)
@@ -318,6 +319,71 @@ func cmpOr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// homeDefaults installs the "<home-relative path>\t<base64>" defaults as agent-run-lib.sh's install_home_default
+// does: each only where HOME has nothing at the path, and never over what is there.
+func (a *AgentRun) homeDefaults(records string) {
+	home := a.Env["HOME"]
+	for _, line := range strings.Split(records, "\n") {
+		rel, b64, _ := strings.Cut(line, "\t")
+		if rel == "" || b64 == "" {
+			continue
+		}
+		if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
+			a.say("skipping unsafe artifact-default path: " + rel)
+			continue
+		}
+		dst := filepath.Join(home, rel)
+		b, err := base64.StdEncoding.DecodeString(b64)
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(dst), 0o755)
+		}
+		var tmp string
+		if err == nil {
+			tmp, err = prepareDefault(dst, b)
+		}
+		if err == nil {
+			err = installDefault(tmp, dst)
+		}
+		if err != nil {
+			a.say("WARNING failed to write artifact default " + rel)
+		}
+	}
+}
+
+// prepareDefault writes b whole to a private temp file in dst's directory, so installDefault is one link or rename.
+func prepareDefault(dst string, b []byte) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(dst), ".wardyn-default.*")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o644)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// installDefault puts tmp at dst only if nothing has that name: link(2) creates dst itself and fails if any
+// file, directory or symlink holds the name, even one that appeared after the Lstat. What is there stays.
+// tmp is removed.
+func installDefault(tmp, dst string) error {
+	defer os.Remove(tmp)
+	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := os.Link(tmp, dst); !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 // homeRecords writes the "<home-relative path>\t<base64>" lines the control plane sends for a component's

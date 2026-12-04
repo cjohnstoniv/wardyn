@@ -24,12 +24,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// mavenProxyOpts builds the MAVEN_OPTS JVM proxy sysprops that route Maven
-// through the wardyn-proxy sidecar. Maven (unlike npm/pip/cargo/go/git) ignores
-// HTTP(S)_PROXY env, so without these it resolves Maven Central directly and
-// fails "Unknown host" in the gatewayless sandbox. It is javatrust.ProxyOptions,
-// the string Wardyn's shells also put in JAVA_TOOL_OPTIONS beside the trust
-// store, so the JVMs Maven and Gradle fork get it too. "" if unparseable.
+// mavenProxyOpts builds the MAVEN_OPTS and GRADLE_OPTS JVM proxy sysprops that
+// send the build JVM's own Java HTTP calls through the wardyn-proxy sidecar.
+// With Maven 3.9's native transport, Maven's downloads did not use them; they
+// use the proxy its settings.xml names (hostrules.MavenProxySettings). It is javatrust.ProxyOptions, the string
+// Wardyn's shells also put in JAVA_TOOL_OPTIONS beside the trust store, so the
+// JVMs Maven and Gradle fork get it too. "" if unparseable.
 func mavenProxyOpts(proxyURL string) string { return javatrust.ProxyOptions(proxyURL) }
 
 // resolveUpstreamProxyURL resolves the operator-wide site-config upstream/corp

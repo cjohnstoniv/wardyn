@@ -56,7 +56,7 @@ func TestPlanArtifactRedirect_ToGatewayRefused(t *testing.T) {
 		},
 	}
 	run := types.AgentRun{ID: uuid.New()}
-	plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.example.com"}, nil)
+	plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.example.com"}, nil, "")
 	if len(plan.injections) != 0 {
 		t.Fatalf("a redirect To the gateway must not author an injection, got %+v", plan.injections)
 	}
@@ -75,7 +75,7 @@ func TestPlanArtifactRedirect_ToPublicProviderRefused(t *testing.T) {
 		{From: "registry.example.com", To: "api.anthropic.com", TokenSecretRef: "corp-token"},
 	}}
 	run := types.AgentRun{ID: uuid.New()}
-	plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.example.com"}, nil)
+	plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.example.com"}, nil, "")
 	if len(plan.injections) != 0 {
 		t.Fatalf("a redirect To api.anthropic.com must not author an injection, got %+v", plan.injections)
 	}
@@ -123,7 +123,7 @@ func TestPlanArtifactRedirect_ToBedrockHostRefused(t *testing.T) {
 				}}}
 			}
 			run := types.AgentRun{ID: uuid.New()}
-			plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.example.com"}, nil)
+			plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.example.com"}, nil, "")
 			if tc.refused {
 				if len(plan.injections) != 0 {
 					t.Fatalf("a redirect To %q must not author an injection, got %+v", tc.to, plan.injections)
@@ -150,7 +150,7 @@ func TestPlanArtifactRedirect_UnrelatedToStillPlans(t *testing.T) {
 		{From: "registry.npmjs.org", To: "artifactory.corp", TokenSecretRef: "corp-token", Ecosystem: "npm"},
 	}}
 	run := types.AgentRun{ID: uuid.New()}
-	plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.npmjs.org"}, nil)
+	plan := s.planArtifactRedirect(context.Background(), run, sc, []string{"registry.npmjs.org"}, nil, "")
 	if len(plan.injections) != 1 {
 		t.Fatalf("an unrelated redirect must still plan an injection, got %+v", plan.injections)
 	}
@@ -193,7 +193,7 @@ func TestPlanArtifactRedirect_SecondPortOfATokenHostIsAudited(t *testing.T) {
 				{From: "a.example.com", To: "mirror.corp.example", TokenSecretRef: "corp-token"},
 				{From: "b.example.com", To: tc.second, TokenSecretRef: "corp-token"},
 			}}
-			plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"a.example.com", "b.example.com"}, nil)
+			plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"a.example.com", "b.example.com"}, nil, "")
 			if len(plan.injections) != 1 {
 				t.Fatalf("injections = %d, want the first redirect's alone", len(plan.injections))
 			}
@@ -267,7 +267,7 @@ func TestPlanArtifactRedirect_SecretListFailureIsNotAMissingSecret(t *testing.T)
 	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{
 		{From: "registry.example.com", To: "mirror.corp.example", TokenSecretRef: "corp-token"},
 	}}
-	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"registry.example.com"}, nil)
+	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"registry.example.com"}, nil, "")
 	if len(plan.injections) != 0 {
 		t.Fatalf("no token may inject when the store cannot be listed, got %+v", plan.injections)
 	}

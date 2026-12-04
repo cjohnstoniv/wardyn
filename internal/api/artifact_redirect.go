@@ -260,14 +260,16 @@ func artifactGoSumDBOff(sc types.SiteConfig) bool {
 // run, nil when it does not resolve. A redirect whose target is one of them is
 // applied without its token (laneCarriesHost): the lane carries that host's
 // credential, and a host carries one.
-func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, sc types.SiteConfig, preDomains, laneHosts []string) artifactRedirectPlan {
+//
+// proxyURL is the run's proxy as the sandbox names it; Maven's settings.xml carries it.
+func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, sc types.SiteConfig, preDomains, laneHosts []string, proxyURL string) artifactRedirectPlan {
 	var plan artifactRedirectPlan
 	if len(sc.EgressRedirects) == 0 {
 		return plan
 	}
 	have := artifactRunHostSet(preDomains)
 	s.auditInertRedirects(ctx, run, sc, have)
-	files, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc))
+	files, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), proxyURL)
 	if len(env) > 0 {
 		plan.env = env
 	}

@@ -168,7 +168,7 @@ func TestPlanArtifactRedirection_LegacyRedirectKeepsPublicRegistryOff(t *testing
 	policy := types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org", "pypi.org", "github.com"}}
 	env := map[string]string{}
 	run := types.AgentRun{ID: uuid.New()}
-	plan := s.planArtifactRedirection(context.Background(), run, sc, nil, nil, adoEntraRun{}, false, &policy, env)
+	plan := s.planArtifactRedirection(context.Background(), run, sc, nil, nil, adoEntraRun{}, false, &policy, env, "")
 
 	for _, d := range policy.AllowedDomains {
 		if strings.Contains(d, "npmjs.org") || strings.Contains(d, "mirror.corp") {
@@ -285,7 +285,7 @@ func TestPlanArtifactRedirection_InertEcosystemRowDeniedUnderAllowAll(t *testing
 	verdict := func(sc types.SiteConfig, spec types.RunPolicySpec, host string) egress.HostVerdict {
 		t.Helper()
 		s, _ := newVetoRedirectServer("corp-token")
-		s.planArtifactRedirection(context.Background(), types.AgentRun{ID: uuid.New()}, sc, nil, nil, adoEntraRun{}, false, &spec, map[string]string{})
+		s.planArtifactRedirection(context.Background(), types.AgentRun{ID: uuid.New()}, sc, nil, nil, adoEntraRun{}, false, &spec, map[string]string{}, "")
 		v, err := proxy.NewBuiltinEvaluator(spec).EvaluateHost(context.Background(), egress.Request{Host: host, Port: 443})
 		if err != nil {
 			t.Fatal(err)

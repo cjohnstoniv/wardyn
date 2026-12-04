@@ -169,7 +169,7 @@ func TestEmitEnvAsCode_MirrorConfigIsWhereEachToolReadsIt(t *testing.T) {
 			}
 			if tc.file != "" {
 				want = []string{tc.file}
-				src, _ := hostrules.EmitArtifactConfig(bases, false)
+				src, _ := hostrules.EmitArtifactConfig(bases, false, "")
 				for _, content := range src {
 					if files[tc.file] != content {
 						t.Errorf("%s = %q, want the generator's %q", tc.file, files[tc.file], content)
