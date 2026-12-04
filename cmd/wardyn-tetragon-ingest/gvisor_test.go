@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -478,5 +479,41 @@ func TestListenGvisor_AbsoluteCleanPathOnly(t *testing.T) {
 			_ = ln.Close()
 			t.Errorf("%q was accepted", p)
 		}
+	}
+}
+
+// The sweep retries a failed list (Docker not up yet) until one succeeds, then writes its lost.
+func TestGvisorReceiver_StartupSweepRetriesList(t *testing.T) {
+	listened := time.Now()
+	run := uuid.New()
+	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: run}}
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var got []types.AuditEvent
+	r := &gvisorReceiver{corr: corr, tick: time.Millisecond,
+		emit: func(ev types.AuditEvent) { mu.Lock(); got = append(got, ev); mu.Unlock() },
+		traced: func(context.Context) ([]tracedContainer, error) {
+			if calls.Add(1) < 3 {
+				return nil, os.ErrNotExist
+			}
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: listened.Add(-time.Minute)}}, nil
+		}}
+	r.sweep(context.Background(), listened)
+	if calls.Load() != 3 || len(got) != 1 || got[0].Action != groundtruth.ActionGvisorMonitorDisconnect {
+		t.Fatalf("calls %d, rows %s; want 3 calls and one lost", calls.Load(), actionsOf(got))
+	}
+}
+
+// An inspect that exits non-zero (a container gone between list and inspect) keeps the lines it printed; an error
+// that is not an exit is the list's failure.
+func TestInspectedTraced_KeepsLinesOnExitError(t *testing.T) {
+	exitErr := exec.Command("sh", "-c", "exit 1").Run()
+	out := []byte(gvContainer + " runsc-trace true 2026-12-03T10:00:00Z\n")
+	cs, err := inspectedTraced(context.Background(), out, exitErr)
+	if err != nil || len(cs) != 1 || cs[0].ID != gvContainer {
+		t.Fatalf("exit error: %+v, %v", cs, err)
+	}
+	if _, err := inspectedTraced(context.Background(), out, os.ErrNotExist); err == nil {
+		t.Fatal("a non-exit error was ignored")
 	}
 }

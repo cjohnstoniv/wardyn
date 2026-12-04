@@ -53,7 +53,7 @@ The switch is off by default. A run reads it at dispatch. If the site config can
 | `CC2` container anywhere else | Refused: Kubernetes, a runner older than this release, or a Docker host without `runsc-trace` |
 | `CC1`, `CC3` and every VM | Not asked |
 
-The runner selects `runsc-trace` by that exact name, whatever runtime the `CC2` pin names, and refuses the run when it is absent. A refused run fails with `gvisor_monitor_unavailable`. A moved run keeps the ask: it lands on `runsc-trace` or the move is refused.
+The runner selects `runsc-trace` by that exact name, whatever runtime the `CC2` pin names, and refuses the run when it is absent. A refused run fails with `gvisor_monitor_unavailable`. A moved run keeps the ask: it lands on `runsc-trace`, or the move fails with `move_create_failed`, its message naming the cause.
 
 ### Kubernetes
 
@@ -74,7 +74,7 @@ On Kubernetes the agent is an ephemeral container in the run's pod, so the `cont
 - The dropped count is runsc's own. It rides on every message, and `runsc trace list` prints the same counter. Set `WARDYN_GVISOR_RUNSC_ROOT` to the runtime's state root, with `runsc` on the receiver's `PATH`, to poll it every `30 s` as well.
 - A connection belongs to the first container it names. A point naming another container, or none, is dropped and counted in the heartbeat's `dropped_unmapped`.
 - A file write is a successful `open` for writing of a sensitive path, the host sensor's list.
-- runsc's sink never reconnects. A receiver that stops writes `lost` for each connection it holds. One that starts writes `lost` for each running `runsc-trace` container of a run that started before it listened: that run stays unmonitored until it ends.
+- runsc's sink never reconnects. A receiver that stops writes `lost` for each connection it holds. One that starts writes `lost` for each running `runsc-trace` container of a run that started before it listened: that run stays unmonitored until it ends. A graceful restart can write `lost` twice for one container, once at the stop and once at the next start: treat repeats as one.
 
 | A row | Proves | Does not prove |
 |---|---|---|
