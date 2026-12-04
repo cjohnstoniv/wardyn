@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,8 +40,11 @@ func TestGvisorMonitorLive(t *testing.T) {
 
 	// ignore_setup_error false: with no receiver listening, runsc refuses to start the container.
 	_ = os.Remove(socket)
+	// The refusal must be runsc's own, naming the sink it could not reach, so an unrelated Docker error is no proof.
 	if out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--runtime=runsc-trace", "busybox:latest", "true").CombinedOutput(); err == nil {
 		t.Fatalf("a runsc-trace container started with no receiver listening: %s", out)
+	} else if !strings.Contains(string(out), socket) {
+		t.Fatalf("a runsc-trace container with no receiver failed, but not on its sink %s: %v: %s", socket, err, out)
 	}
 
 	corr := newDockerCorrelator(nil, nil, time.Second)
@@ -161,13 +163,16 @@ func TestGvisorMonitorLive(t *testing.T) {
 // runscRootFor finds the runsc state root Docker keeps the container under: the one where trace list answers.
 func runscRootFor(ctx context.Context, t *testing.T, cid string) string {
 	t.Helper()
-	dirs, _ := filepath.Glob("/run/docker/runtime-*/moby")
-	more, _ := filepath.Glob("/var/run/docker/runtime-*/moby")
-	for _, d := range append(dirs, more...) {
+	// /run/docker is root's alone, so the test user lists it through sudo; a glob of its own finds nothing.
+	out, err := exec.CommandContext(ctx, "sudo", "-n", "sh", "-c", "ls -d /run/docker/runtime-*/moby").CombinedOutput()
+	if err != nil {
+		t.Fatalf("list the runsc state roots under /run/docker: %v: %s", err, out)
+	}
+	for _, d := range strings.Fields(string(out)) {
 		if exec.CommandContext(ctx, "sudo", "-n", "runsc", "--root", d, "trace", "list", cid).Run() == nil {
 			return d
 		}
 	}
-	t.Fatalf("no runsc state root under /run/docker/runtime-*/moby answers trace list for %s", cid)
+	t.Fatalf("no runsc state root of %q answers trace list for %s", strings.Fields(string(out)), cid)
 	return ""
 }

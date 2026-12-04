@@ -52,6 +52,7 @@ func TestConformanceK8sUserNamespaces(t *testing.T) {
 			t.Fatalf("k8s.New with user namespaces: %v, want a boot or the typed refusal", err)
 		}
 		if os.Getenv("WARDYN_TEST_K8S_USERNS") == "require" {
+			logUserNSProbeEvidence(t, cs, ns)
 			t.Fatalf("this cluster was expected to qualify user namespaces: %v", err)
 		}
 		t.Logf("this cluster does not qualify user namespaces, and boot refused as it must: %v", err)
@@ -146,6 +147,32 @@ func hostUsersString(p *corev1.Pod) string {
 		return "true"
 	}
 	return "false"
+}
+
+// logUserNSProbeEvidence logs what the cluster said about the probe pods that gave no verdict: each node's kernel and
+// container runtime, and the events of every probe pod in ns (the pods are gone; their events outlive them).
+func logUserNSProbeEvidence(t *testing.T, cs kubernetes.Interface, ns string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{}); err == nil {
+		for _, n := range nodes.Items {
+			t.Logf("node %s: kernel %s, runtime %s, kubelet %s", n.Name, n.Status.NodeInfo.KernelVersion,
+				n.Status.NodeInfo.ContainerRuntimeVersion, n.Status.NodeInfo.KubeletVersion)
+		}
+	} else {
+		t.Logf("list nodes: %v", err)
+	}
+	evs, err := cs.CoreV1().Events(ns).List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.kind=Pod"})
+	if err != nil {
+		t.Logf("list events: %v", err)
+		return
+	}
+	for _, e := range evs.Items {
+		if strings.HasPrefix(e.InvolvedObject.Name, "wardyn-userns-probe-") {
+			t.Logf("probe pod %s: %s %s: %s", e.InvolvedObject.Name, e.Type, e.Reason, e.Message)
+		}
+	}
 }
 
 func cmpOr(a, b string) string {
