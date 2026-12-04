@@ -338,10 +338,14 @@ type Driver struct {
 	metricsRead func(ctx context.Context, namespace, labelSelector string) ([]byte, error)
 
 	// execOutputs maps a sandbox ref to its SandboxSpec.ExecOutput (an
-	// io.Writer), which Exec streams the agent container's log into. The one
-	// in-memory state here: the buffer it feeds is in memory too, so a
+	// io.Writer), which Exec streams the agent container's log into. In-memory
+	// state, with execEnds: the buffer it feeds is in memory too, so a
 	// restarted wardynd has neither.
 	execOutputs sync.Map
+	// execEnds maps a sandbox ref to the channel its exec log copy pauses on (execLogStream.runEnd), which Wait closes
+	// when it returns, so the copy's final read starts at once. In memory like execOutputs, and only for as long as
+	// the copy runs.
+	execEnds sync.Map
 
 	// olderProxyWarned says once that the proxy image is older than proxyReadyRelease.
 	olderProxyWarned sync.Once

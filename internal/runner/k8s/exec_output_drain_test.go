@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -382,5 +383,83 @@ func TestExecLogStream_BacksOffReadsThatEndAtOnce(t *testing.T) {
 				t.Errorf("wait %v, want %v", s.wait, tc.wantWait)
 			}
 		})
+	}
+}
+
+// When the run's Wait returns, a copy paused at its longest wait, with a live pod watch that does not ring, starts its
+// final read at once: well inside the 5 s its owner waits for the copy to end.
+func TestExecLogStream_ReadsAtOnceWhenTheRunEnds(t *testing.T) {
+	s, _ := scriptedLog(t, []logRead{{"", nil}}, "exited")
+	watch := &nsPodWatch{}
+	watch.live.Store(true)
+	end := make(chan struct{})
+	s.bell, s.runEnd, s.wait = &podBell{ns: watch, ring: make(chan struct{}, 1)}, end, podWatchLongResync
+	time.AfterFunc(50*time.Millisecond, func() { close(end) })
+	start := time.Now()
+	if out, err := io.ReadAll(s); err != nil || len(out) != 0 {
+		t.Fatalf("read %q, %v; want the empty log, nil", out, err)
+	}
+	if took := time.Since(start); took >= 5*time.Second {
+		t.Fatalf("the final read started %v after the pause began, past the owner's 5 s wait", took)
+	}
+}
+
+// With the pod watch down (a driver newWithClient builds has none, as when a hop that ends every follow at once ends
+// the watch too) and every follow ending at once, a run that finishes is still read to its end: Wait, which sees the
+// exit, starts the copy's final read at once, and the copy ends clean with the whole log.
+func TestExec_AFinishedRunIsReadWithThePodWatchDown(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+	setPodStatus(t, cs, testNamespace, ref, execRunning)
+	var mu sync.Mutex
+	log := "before\n"
+	cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return true, &runtime.Unknown{Raw: []byte(log)}, nil
+	})
+	out := &drainSpyBuffer{}
+	d.execOutputs.Store(ref, out)
+	if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	time.Sleep(3 * time.Second) // follows that end at once, the pause between them grown to its cap
+	mu.Lock()
+	log = "before\nthe answer\n"
+	mu.Unlock()
+	setPodStatus(t, cs, testNamespace, ref, execExited)
+	if _, err := d.Wait(t.Context(), ref); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	waited := time.Now()
+	if err := out.waitEnded(t); err != nil {
+		t.Fatalf("drain ended with %v, want nil: the log was read whole", err)
+	}
+	if took := time.Since(waited); took >= 5*time.Second {
+		t.Fatalf("the drain ended %v after Wait returned, past the owner's 5 s wait", took)
+	}
+	if out.String() != "before\nthe answer\n" {
+		t.Errorf("tail holds %q, want the whole log once", out.String())
+	}
+}
+
+// An accepted exec whose pod is deleted before its log is first read may have run and written output: the copy ends
+// errExecPodGone, which its owner reads as incomplete, not clean.
+func TestExec_APodGoneBeforeTheFirstReadIsIncomplete(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+	out := &drainSpyBuffer{}
+	d.execOutputs.Store(ref, out)
+	if _, err := d.Exec(context.Background(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if err := cs.CoreV1().Pods(testNamespace).Delete(t.Context(), ref, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.waitEnded(t); !errors.Is(err, errExecPodGone) {
+		t.Fatalf("drain ended with %v, want errExecPodGone", err)
 	}
 }

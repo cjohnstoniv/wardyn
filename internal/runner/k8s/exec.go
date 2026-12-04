@@ -160,10 +160,11 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 // deleted. Best-effort: a container that never starts, a pod that vanishes or
 // a refused log read leaves the tail as far as it got. The log read needs
 // `get` on pods/log in the runs namespace. It returns nil when the log was read
-// to its end, or when there was none to read (the container never starts, or
-// the pod is gone before its log is read), and the error that cut the read
-// short otherwise, a pod deleted before its log was read to its end included:
-// the tail's owner reads that as an incomplete capture. A container that has exited is
+// to its end, or when there was none to read (the container never starts), and
+// the error that cut the read short otherwise: the tail's owner reads that as
+// an incomplete capture. A pod deleted before its log was read to its end,
+// before the first read included, is errExecPodGone: the exec was accepted, so
+// it may have run and written output. A container that has exited is
 // read to its end without following, as RecoverOutput reads it, and a follow
 // that ends early is resumed (execLogStream). A recorded exec's log is read
 // through copyExecLog.
@@ -172,11 +173,13 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 	pods := d.clientset.CoreV1().Pods(ns)
 	b := d.podBell(ns, ref)
 	defer b.stop()
+	runEnd, drop := d.execEnd(ref)
+	defer drop()
 	for errs := 0; ; {
 		pod, err := pods.Get(ctx, ref, metav1.GetOptions{})
 		if err != nil {
 			if isNotFound(err) {
-				return nil
+				return errExecPodGone
 			}
 			if errs++; errs >= execWaitMaxProbeErrors {
 				return err
@@ -198,7 +201,7 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 			slog.Warn("wardynd: exec output tail: could not follow the agent's log", slog.String("ref", ref), slog.Any("err", err))
 			return err
 		}
-		log := newExecLogStream(ctx, pods, ref, b, rc, follow)
+		log := newExecLogStream(ctx, pods, ref, b, rc, follow, runEnd)
 		defer log.close()
 		err = copyExecLog(w, log, execRecorded(pod))
 		switch {
@@ -210,6 +213,27 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 		return err
 	}
 }
+
+// execEnd registers the channel Wait closes for ref (wakeExecCopy) and returns it, with the func that drops it once the
+// copy is done.
+func (d *Driver) execEnd(ref string) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	d.execEnds.Store(ref, ch)
+	return ch, func() { d.execEnds.CompareAndDelete(ref, ch) }
+}
+
+// wakeExecCopy closes the channel ref's log copy pauses on, if one is registered: Wait has seen the exec exit (or
+// given up), so the copy's final read starts at once, inside its owner's drain wait. It needs no pod watch.
+func (d *Driver) wakeExecCopy(ref string) {
+	if ch, ok := d.execEnds.LoadAndDelete(ref); ok {
+		close(ch.(chan struct{}))
+	}
+}
+
+// execLogUnwatchedWait caps the pause between log reads while the pod watch is not live, below the 5 s its owner
+// waits for the copy to end: no change of the pod ends the pause then, and a hop that ends every follow at once ends
+// the watch too.
+const execLogUnwatchedWait = 2 * time.Second
 
 // execLogMaxFailedReads bounds the log reads in a row that cannot be opened, or that end in an error with nothing new
 // read, before a read opens again.
@@ -246,19 +270,21 @@ type execLogStream struct {
 	failed int
 	wait   time.Duration
 	opened time.Time
+	// runEnd is closed when the run's Wait returns (wakeExecCopy); nil once it has ended a pause.
+	runEnd <-chan struct{}
 	// closed, which copyExecLog sets for a recorded exec, reports whether the recorder's closing line was copied.
 	closed func() bool
 }
 
 // newExecLogStream is the log of the agent exec container in pods' pod ref, whose first read, rc, is open.
-func newExecLogStream(ctx context.Context, pods corev1client.PodInterface, ref string, bell *podBell, rc io.ReadCloser, follow bool) *execLogStream {
+func newExecLogStream(ctx context.Context, pods corev1client.PodInterface, ref string, bell *podBell, rc io.ReadCloser, follow bool, runEnd <-chan struct{}) *execLogStream {
 	return &execLogStream{
 		ctx: ctx,
 		logs: func(follow bool) (io.ReadCloser, error) {
 			return pods.GetLogs(ref, &corev1.PodLogOptions{Container: execContainerName, Follow: follow}).Stream(ctx)
 		},
 		pod:  func() (*corev1.Pod, error) { return pods.Get(ctx, ref, metav1.GetOptions{}) },
-		bell: bell, rc: rc, follow: follow, wait: execWaitPollInterval, opened: time.Now(),
+		bell: bell, rc: rc, follow: follow, wait: execWaitPollInterval, opened: time.Now(), runEnd: runEnd,
 		sum: sha256.New(),
 	}
 }
@@ -303,9 +329,8 @@ func (s *execLogStream) resume() error {
 			return s.cut
 		}
 		// Not at once: an exited container shows on the pod a moment after its log ends, and the log keeps what a cut
-		// follow has not read yet. A change of the pod ends the wait; without the pod watch it is wait, so reads that
-		// end at once are not made, and the log hashed again, every second.
-		if err := s.bell.sleep(s.ctx, s.wait, s.wait); err != nil {
+		// follow has not read yet.
+		if err := s.pause(); err != nil {
 			return err
 		}
 		pod, err := s.pod()
@@ -332,6 +357,27 @@ func (s *execLogStream) resume() error {
 			s.ended(false, false)
 		}
 	}
+}
+
+// pause waits before the next read: wait, at most execLogUnwatchedWait while the pod watch is not live, so reads that
+// end at once are not made, and the log hashed again, every second. A change of the pod ends it early, as does, once,
+// the end of the run's Wait (runEnd), so the final read starts at once.
+func (s *execLogStream) pause() error {
+	d := s.wait
+	if s.bell.ns == nil || !s.bell.ns.live.Load() {
+		d = min(d, execLogUnwatchedWait)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	case <-s.bell.ring:
+	case <-s.runEnd:
+		s.runEnd = nil
+	case <-t.C:
+	}
+	return nil
 }
 
 // ended counts a read that ended: one that brought bytes, or stayed open podWatchLongResync or longer, resets the
@@ -448,7 +494,9 @@ func recordCmd(runID uuid.UUID, argv []string) []string {
 // exit code. Restart-safe by construction: every poll reads live from the
 // apiserver, carrying no in-memory exec-id map to lose across a wardynd
 // restart (unlike docker's agentExecs map). Errors if Exec was never called for ref.
+// When it returns, the log copy of ref starts its final read at once (wakeExecCopy).
 func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
+	defer d.wakeExecCopy(ref)
 	// Each read is live from the apiserver. Between reads it sleeps on the pod's bell: a change of the pod wakes it at
 	// once, and while the pod watch is live the timer is podWatchLongResync.
 	ns, err := d.refNamespace(ctx, ref)
