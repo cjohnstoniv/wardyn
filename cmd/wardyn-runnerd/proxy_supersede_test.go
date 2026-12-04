@@ -203,3 +203,60 @@ func TestProveProxyImageKeepsTheProofThatJustProvedIt(t *testing.T) {
 		t.Errorf("the caps were marked %d times, want once: a second caller ended the proof before it marked them", marks.Load())
 	}
 }
+
+// TestProveProxyImageReadsTheImageInsideTheLock: a caller's getter has loaded the image in use (O) and is held there
+// when the organisation moves the runner to X. The caller was holding the lock, so X's step waits for it and decides
+// last; X's proof is the one left reading. A getter read before the lock would let the caller start O's proof after X's
+// and take it away.
+func TestProveProxyImageReadsTheImageInsideTheLock(t *testing.T) {
+	hex := func(c string) string { return strings.Repeat(c, 64) }
+	imgO, imgX := "mirror.example/old/wardyn-proxy@sha256:"+hex("a"), "mirror.example/new/wardyn-proxy@sha256:"+hex("b")
+	swapProofHooks(t)
+	engineArch = func(context.Context) string { return "amd64" }
+	var mu sync.Mutex
+	reads := map[string]int{}
+	readsOf := func(i string) int { mu.Lock(); defer mu.Unlock(); return reads[i] }
+	proofNeeded = func(_, image string) bool { return image != "" }
+	proofProve = func(_ context.Context, _, image, _ string, _ runner.ManifestFetch) (runner.ProxyProof, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[image]++
+		return runner.ProxyProof{}, &runner.ProxyProofError{Cause: runner.ProofCauseUnreachable, Detail: "connection refused"}
+	}
+	var inUse atomic.Value
+	inUse.Store(imgO)
+	current := func() string { return inUse.Load().(string) }
+	loaded, release := make(chan struct{}), make(chan struct{})
+	slow := func() string { // loads the image in use, then is held before it returns it
+		v := current()
+		close(loaded)
+		<-release
+		return v
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	watch, apply := proxyImageSetter(ctx, current, func(s string) { inUse.Store(s) })
+	watch(func() {})
+
+	done, moved := make(chan struct{}), make(chan struct{})
+	go func() { proveProxyImage(ctx, slow, "", func() {}); close(done) }()
+	<-loaded
+	go func() { apply(imgX); close(moved) }()
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+	<-done
+	<-moved
+	deadline := time.Now().Add(5 * time.Second)
+	for readsOf(imgX) < 3 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if readsOf(imgX) < 3 {
+		t.Fatalf("the image in use (X) was read %d times: the caller that loaded O started its proof last", readsOf(imgX))
+	}
+	time.Sleep(50 * time.Millisecond)
+	o1 := readsOf(imgO)
+	time.Sleep(100 * time.Millisecond)
+	if o2 := readsOf(imgO); o2 > o1 {
+		t.Errorf("the image the runner moved off (O) was read again: %d -> %d", o1, o2)
+	}
+}
