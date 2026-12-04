@@ -61,7 +61,8 @@ setup_fail() { echo "kind-tetragon-enforce-qual: setup: $*" >&2; diagnose; echo 
 
 [[ "$(printf '%s\n' "${KIND_NODE_IMAGE}" | grep -c .)" == 1 ]] || setup_fail "deploy/base-images.txt does not pin exactly one kindest/node:v1.37.0 image"
 for bin in docker kind kubectl helm go; do command -v "${bin}" >/dev/null || setup_fail "${bin} not on PATH"; done
-if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then setup_fail "a kind cluster named ${CLUSTER} already exists"; fi
+existing_clusters="$(kind get clusters 2>/dev/null || true)"
+if grep -qx "${CLUSTER}" <<<"${existing_clusters}"; then setup_fail "a kind cluster named ${CLUSTER} already exists"; fi
 
 finish() {
   kubectl -n "${TG_NS}" logs -l app.kubernetes.io/name=tetragon -c export-stdout --tail=-1 --prefix >"${EVIDENCE}/tetragon-export.log" 2>&1 || true
