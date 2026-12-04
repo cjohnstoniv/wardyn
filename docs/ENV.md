@@ -693,7 +693,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - `wardynd -rewrap` moves every such row onto `WARDYN_AZURE_KEK_KEY`, in the one all-or-nothing transaction every `-rewrap` is: an interruption moves no row, and a second run moves none. It then says the previous pair can be unset.
 - Set together with `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS`; boot refuses it without `WARDYN_AZURE_KEK_KEY` and `WARDYN_AZURE_KEK_SIGNING_KEY`, or when both name the current pair. Each previous key is proven at boot like the current one, under its own audience: the previous pair may be in a Key Vault while the current one is in a Managed HSM, or the reverse.
 - Backups taken before the migration stay wrapped under the previous pair; restoring one needs that pair back.
-- One previous pair, and it moves the credential pair only: the platform pair (`WARDYN_AZURE_KEK_KEY_PLATFORM`) has no RSA-to-oct move yet and stays RSA. Chart: `kek.azurekv.keyPrevious` and `kek.azurekv.signingKeyPrevious`, off by default.
+- One previous pair, and it moves the credential pair only: the platform pair (`WARDYN_AZURE_KEK_KEY_PLATFORM`) has no RSA-to-oct move yet and stays RSA; an oct-HSM platform pair is not refused, but no previous-key move or qualification covers it. Chart: `kek.azurekv.keyPrevious` and `kek.azurekv.signingKeyPrevious`, off by default.
 - Not live-qualified by the project; the operator qualifies it. See [operations/secrets-and-keys.md](operations/secrets-and-keys.md) → "Key service: Azure Key Vault without RSA".
 
 ### `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS`

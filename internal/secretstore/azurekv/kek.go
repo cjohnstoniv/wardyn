@@ -347,7 +347,8 @@ func (k *KEK) hmacSign(ctx context.Context, sv string, msg []byte) ([]byte, erro
 
 // hmacBound reports whether b's HS256 tag is the vault's for msg. The check is
 // a sign call, so a tag that failed is remembered for missTTL: a forged row
-// costs the vault one sign, not one per read.
+// costs the vault one sign, not one per read, while the table has room: at
+// maxMisses live entries a new forged tag is neither remembered nor evicts one.
 func (k *KEK) hmacBound(ctx context.Context, b wrap, msg []byte) (bool, error) {
 	h := sha256.Sum256(append(append([]byte(b.sv), msg...), b.sig...))
 	now := k.now()

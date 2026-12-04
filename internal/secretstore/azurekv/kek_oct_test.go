@@ -449,3 +449,39 @@ func TestClient_LinkGroupKeepsTheWeakest(t *testing.T) {
 		t.Fatalf("hybrid only: linkGroup = (%q, %v); want hybrid", g, h)
 	}
 }
+
+// At maxMisses live remembered tags a new forged tag is neither remembered nor
+// evicts one: each read of it is its own sign call, and the table stays at the
+// bound with its entries intact.
+func TestKEKOct_BadTagTableIsBounded(t *testing.T) {
+	f := octFake(t, "octsign")
+	k := newFakeKEK(t, f)
+	bind := kek.Bind("alice", "pat")
+	fs := wrapFields(t, kektest.Wrap(t, k, kektest.DEK(t), bind))
+	forged := kek.Encode(blobLabelOct, fs[1], fs[2], fs[3], string(make([]byte, len(fs[4]))))
+	until := time.Now().Add(time.Hour)
+	k.mu.Lock()
+	clear(k.badTags) // boot's own probe may have left a tag
+	for i := range maxMisses {
+		var h [32]byte
+		h[0], h[1] = byte(i), byte(i>>8)
+		h[31] = 0xff
+		k.badTags[h] = until
+	}
+	k.mu.Unlock()
+	f.resetCalls()
+	for range 3 {
+		if _, err := k.Unwrap(t.Context(), forged, bind); !errors.Is(err, kek.ErrCorrupt) {
+			t.Fatalf("forged Unwrap = %v; want kek.ErrCorrupt", err)
+		}
+	}
+	if n := f.cryptoCalls("sign"); n != 3 {
+		t.Fatalf("at the bound, 3 reads of a new forged tag made %d sign calls; want 3 (not remembered)", n)
+	}
+	k.mu.Lock()
+	n := len(k.badTags)
+	k.mu.Unlock()
+	if n != maxMisses {
+		t.Fatalf("the table holds %d tags; want it held at %d with no eviction", n, maxMisses)
+	}
+}
