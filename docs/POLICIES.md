@@ -1856,6 +1856,14 @@ So an entry a pattern matches is judged one of two ways:
 > - No comparison can be made there, so an entry that reaches anything the repository already has — `infra/**` against an existing `infra/`, or `Makefile` — refuses every push, including one that never touches it.
 > - The run's risk grade says so (`push_rules`, `deny_paths on <host>`) before the first push does.
 
+**GitHub push rulesets as evidence (verify only).**
+
+- With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `deny_paths` reads the repository's push rulesets with the run's own credential. Wardyn writes none.
+- A `deny_paths` entry counts only when the repository is private or internal and an active push ruleset spells it in `file_path_restriction`, in plain syntax and with a trailing `/` read as `/**`. That ruleset must list an empty `bypass_actors` and report `current_user_can_bypass` `never`.
+- A hit puts the ruleset id in the `cause` of the run's `brokered:git:forge-read` row.
+- The pack parser still decides every push. A public repository, a missing `bypass_actors` field, a failed or slow read (3 seconds at most) and `require_review_paths` leave Wardyn's rules alone.
+- This compares spellings and has not been shown on a live repository.
+
 **What these rules do not stop.**
 
 - **Building on an older commit of the default branch keeps what that commit held at a denied path.**

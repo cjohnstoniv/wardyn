@@ -30,6 +30,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   run is refused, never started or moved untraced, where `runsc-trace` is not registered, on Kubernetes and on an older
   runner (reason `gvisor_monitor_unavailable`). A receiver restart writes `lost` for the runs it can no longer hear.
   See [gVisor runtime monitoring](docs/operations/gvisor-runtime-monitoring.md).
+- **A GitHub push ruleset can show up as evidence on a push.** With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `push_rules.deny_paths` reads the repository's push rulesets (read only; Wardyn writes none) and, when an active ruleset with an empty, visible bypass list on a private or internal repository spells a `deny_paths` entry in its `file_path_restriction` rule, puts the ruleset id on the push's `brokered:git:forge-read` row. The pack parser still decides every push. The setup checklist's ref-ruleset detail also names such a ruleset.
 
 ### Defaults changed by this upgrade
 

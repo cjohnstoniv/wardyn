@@ -2860,6 +2860,7 @@ Other changes:
 | `WARDYN_GIT_APPROVAL_TIMEOUT` | duration | `120s` | how long the proxy's git broker waits per request, queued behind another or for a `wait_for_review` approval, before failing; an unparseable or non-positive value keeps the default. Set it on wardynd: both container runners forward it to every proxy sidecar. |
 | `WARDYN_POLICY_EVALUATOR` | enum | `builtin` | the engine behind the host and method verdict: `builtin` or `opa`, the [embedded OPA engine](PLUGGABILITY.md#egress-policy-the-embedded-opa-engine). Other values stop the proxy starting. Rows then carry `policy_version`. A remote runner reads its own. Forwarded to every proxy sidecar. |
 | `WARDYN_PROXY_STALE_CREDENTIAL_MAX` | duration | `15m` | how long past its lease the proxy adds an injected credential's last good value while wardynd does not answer; never past the credential's own expiry. `0` adds none; longer or invalid keeps `15m`. Forwarded to every proxy sidecar. |
+| `WARDYN_PUSH_FORGE_RULESETS` | `on` | (unset = off) | Reads a GitHub repository's push rulesets for each push under `deny_paths`, and records a ruleset that spells an entry on the push's `forge-read` row. Read only. See POLICIES.md. |
 
 ### `WARDYN_PROXY_CONFIG_STDIN`
 

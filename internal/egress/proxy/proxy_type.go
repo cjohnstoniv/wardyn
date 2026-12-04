@@ -282,6 +282,8 @@ type Proxy struct {
 	gatewayCert    *gatewayCertHolder
 	// pushHolds is the held-push state (push_hold.go).
 	pushHolds pushHolds
+	// forgeRulesets caches each repository's push-ruleset read (push_forge_ruleset.go).
+	forgeRulesets forgeRulesetCache
 	// attribution is Options.Attribution: the policy named in a policy-decided
 	// refusal, nil when there is none to name.
 	attribution *policyref.Ref

@@ -346,6 +346,7 @@ services:
       WARDYN_PROXY_STALE_CREDENTIAL_MAX: "${WARDYN_PROXY_STALE_CREDENTIAL_MAX:-}"
       WARDYN_MODEL_USAGE: "${WARDYN_MODEL_USAGE:-}"
       WARDYN_POLICY_EVALUATOR: "${WARDYN_POLICY_EVALUATOR:-}"
+      WARDYN_PUSH_FORGE_RULESETS: "${WARDYN_PUSH_FORGE_RULESETS:-}"
       # Empty falls back to wardynd's 5m default, so the line is inert until set in .env.
       WARDYN_MIGRATE_TIMEOUT: "${WARDYN_MIGRATE_TIMEOUT:-}"
       # Empty takes wardynd's default, on. Set off in .env to keep every attach on the relay.

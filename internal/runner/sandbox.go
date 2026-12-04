@@ -213,6 +213,8 @@ var proxySidecarEnvKnobNames = []string{
 	"WARDYN_PROXY_STALE_CREDENTIAL_MAX",
 	// The engine behind the egress host and method verdict: builtin (unset) or opa. The proxy reads it at start.
 	"WARDYN_POLICY_EVALUATOR",
+	// Opt in to reading the forge's push rulesets as evidence on the push row (proxy/push_forge_ruleset.go).
+	"WARDYN_PUSH_FORGE_RULESETS",
 }
 
 // ProxySidecarEnvKnobNames returns a COPY of the knob-name list: exported for the
