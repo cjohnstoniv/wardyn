@@ -43,8 +43,8 @@ func (p *parser) anthropicLine(l []byte) {
 	}
 	if bytes.Equal(data, []byte("[DONE]")) {
 		// A gateway that frames every stream as a chat stream ends it with this sentinel after
-		// message_stop: it is the end of the stream, not a malformed event, and the usage already read stands.
-		p.ended = true
+		// message_stop: it is no event, not a malformed one, and the usage already read stands. Like the
+		// Responses meter's, it sets no state of its own: a stream with no usage before it stays stream_cut.
 		return
 	}
 	var ev struct {

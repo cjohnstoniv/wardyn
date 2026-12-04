@@ -124,7 +124,7 @@ processors:
 - The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
 - The root span starts at dispatch, once the run's masking is complete, not at create. A run that ends before then
   gets its root span when it ends, with no caller link.
-- `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` carry no `correlation_id`: it is free text, kept
+- `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` carry no `correlation_id` (a known limit): it is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`), kept
   off rows labelled `mask_scope: globals_only` ([`correlation_id`](../sdk.md#scheduled-runs)).
 - Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
   `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's

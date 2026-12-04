@@ -307,7 +307,7 @@ func TestLocalPlacement_LaptopLocalModel(t *testing.T) {
 		switch {
 		case tc.admit && (ref != nil || !j.personOwned):
 			t.Errorf("%s: refusal %+v, person-owned %v: want it admitted at a person's own runner only", tc.name, ref, j.personOwned)
-		case !tc.admit && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.Contains(ref.body.Error, "through its own gateway")):
+		case !tc.admit && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.Contains(ref.body.Error, "to a local model server")):
 			t.Errorf("%s: refusal %+v, want placement_credential on ProxyConfig.LLMUpstreams", tc.name, ref)
 		}
 	}
