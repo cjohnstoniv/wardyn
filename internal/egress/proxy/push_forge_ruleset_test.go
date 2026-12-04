@@ -70,6 +70,9 @@ const (
 	rfBypasser = `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}`
 )
 
+// rfHidden is the ruleset as GitHub returns it to a reader without write access: no bypass_actors field.
+const rfHidden = `{"id":77,"name":"paths","target":"push","enforcement":"active","current_user_can_bypass":"never","rules":[{"type":"file_path_restriction","parameters":{"restricted_file_paths":[".github/workflows/**"]}}]}`
+
 func rfPushRuleset(bypass string) string { return strings.Replace(rfRuleset, "%s", bypass, 1) }
 
 // rulesetRun is a governed run on the GitHub App lane whose forge answers the ruleset reads.
@@ -106,7 +109,7 @@ func TestPushForgeRulesetIsEvidenceNotTheDecision(t *testing.T) {
 		t.Fatalf("evidence rows = %d, want one\n%s", len(rows), r.decisions)
 	}
 	if d := rows[0]; d.Decision != egress.Allow || d.Request.Host != githubAPIHost ||
-		!strings.Contains(d.Cause, "ruleset 77") || !strings.Contains(d.Cause, ".github/workflows/**") || !strings.Contains(d.Cause, "Wardyn's own push rules still decide") {
+		!strings.Contains(d.Cause, "ruleset 77 spells") || !strings.Contains(d.Cause, ".github/workflows/**") || !strings.Contains(d.Cause, "Wardyn's own push rules still decide") {
 		t.Errorf("evidence row = %+v", d)
 	}
 
@@ -140,8 +143,9 @@ func TestPushForgeRulesetUnrelatedContributor(t *testing.T) {
 		push     string
 		wantRows int
 	}{
-		"no bypass actor": {rfPushRuleset(""), 1},
-		"bypass actor":    {rfPushRuleset(rfBypasser), 0},
+		"no bypass actor":                {rfPushRuleset(""), 1},
+		"bypass actor":                   {rfPushRuleset(rfBypasser), 0},
+		"bypass_actors absent (unknown)": {rfHidden, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := rulesetRun(t, true, &rulesetForge{repo: rfPrivate, list: rfList, push: tc.push})
@@ -211,5 +215,37 @@ func TestForgeRulesetCacheIsNeverStale(t *testing.T) {
 	}
 	if _, ok := c.fresh("o/other", at); ok {
 		t.Errorf("another repository's read must not serve")
+	}
+}
+
+// Evidence never noticeably holds a push: a read past forgeRulesetWait records nothing and the push
+// proceeds on Wardyn's own decision.
+func TestPushForgeRulesetSlowReadDoesNotHoldThePush(t *testing.T) {
+	old := forgeRulesetWait
+	forgeRulesetWait = 150 * time.Millisecond
+	t.Cleanup(func() { forgeRulesetWait = old })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	r := rulesetRun(t, true, &rulesetForge{repo: rfPrivate, list: rfList, push: rfPushRuleset("")})
+	inner := r.forge.apiHook
+	r.forge.apiHook = func(w http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.Path, "/rulesets") {
+			select {
+			case <-req.Context().Done():
+			case <-release:
+			}
+			return true
+		}
+		return inner(w, req)
+	}
+	r.editMain(t, "slow")
+	start := time.Now()
+	out, err := r.push()
+	r.wantAllowed(t, out, err)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("push took %v with the ruleset read stalled; the read is bounded to %v", d, forgeRulesetWait)
+	}
+	if len(evidenceRows(r)) != 0 {
+		t.Errorf("a timed-out read produced evidence\n%s", r.decisions)
 	}
 }

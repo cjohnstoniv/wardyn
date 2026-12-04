@@ -10,7 +10,7 @@ import (
 )
 
 func active(id int64, paths ...string) Ruleset {
-	return Ruleset{ID: id, Name: "paths", Target: "push", Enforcement: "active", CanBypass: "never", FilePaths: paths}
+	return Ruleset{ID: id, Name: "paths", Target: "push", Enforcement: "active", BypassKnown: true, CanBypass: "never", FilePaths: paths}
 }
 
 // A ruleset with a bypass actor exempts that actor, so it does not bind "every pusher" and backs nothing.
@@ -26,6 +26,12 @@ func TestGradeUnrelatedContributor(t *testing.T) {
 	e := Grade("private", []Ruleset{exempt}, deny)
 	if e.Verified() || len(e.RulesetIDs) != 0 || !strings.Contains(strings.Join(e.Skipped, ";"), "bypass actor") {
 		t.Fatalf("a ruleset with a bypass actor must back nothing and say why: %+v", e)
+	}
+	// GitHub leaves bypass_actors out for a reader without write access: absent is unknown, not empty.
+	hidden := bound
+	hidden.BypassKnown = false
+	if e := Grade("private", []Ruleset{hidden}, deny); e.Verified() || !strings.Contains(strings.Join(e.Skipped, ";"), "bypass_actors") {
+		t.Fatalf("a ruleset whose bypass_actors GitHub did not return must back nothing and say why: %+v", e)
 	}
 	// An org admin's own read can report always/exempt even with an empty list; absent is unverifiable.
 	for _, mode := range []string{"always", "exempt", "pull_request", ""} {
@@ -86,9 +92,14 @@ func TestGradeOnlyDeniesMapAndUnrepresentableStayUnbacked(t *testing.T) {
 	if want := []string{"a[bc]/**", "not-in-ruleset/**", "a**b/c"}; !slices.Equal(e.Unbacked, want) {
 		t.Errorf("unbacked = %v, want %v (a character class or an embedded ** is not compared, and a missing pattern is Wardyn's alone)", e.Unbacked, want)
 	}
-	// Trailing-slash spelling reads as /** the way the policy reads it.
+	// Only the normalised form counts: a trailing slash reads as /**, and the entry as written is no spelling.
 	if e := Grade("private", []Ruleset{active(5, "infra/**")}, []string{"infra/"}); !e.Verified() {
 		t.Errorf("infra/ must read as infra/**: %+v", e)
+	}
+	for _, c := range []struct{ spelled, deny string }{{"secrets/", "secrets/"}, {"/x/**", "/x/**"}, {"/x/**", "x/**"}} {
+		if e := Grade("private", []Ruleset{active(5, c.spelled)}, []string{c.deny}); e.Verified() {
+			t.Errorf("a ruleset spelling %q must not back %q: %+v", c.spelled, c.deny, e)
+		}
 	}
 }
 

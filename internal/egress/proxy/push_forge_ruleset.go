@@ -8,7 +8,7 @@ package proxy
 // An operator can author a push ruleset (file_path_restriction) that makes GitHub itself refuse the
 // paths a run's push_rules.deny_paths names, for every pusher, forks included. Wardyn writes
 // nothing to GitHub: with WARDYN_PUSH_FORGE_RULESETS=on the broker READS the repository's
-// visibility and push rulesets with the lane's own credential (three kinds of GET) and, when a
+// visibility and push rulesets with the lane's own credential (three kinds of GET, bounded to forgeRulesetWait) and, when a
 // ruleset provably backs a deny pattern (internal/forgerules), records its id on the run's
 // forge-read row.
 //
@@ -41,6 +41,10 @@ const (
 	// maxForgeRulesets bounds the push rulesets read for one repository, one request each.
 	maxForgeRulesets = 10
 )
+
+// forgeRulesetWait bounds the whole evidence read. Evidence must never noticeably hold a push, so a
+// slow GitHub costs the push this much at most and then Wardyn's own rules decide alone. A var for tests.
+var forgeRulesetWait = 3 * time.Second
 
 // forgeRulesetRead is one repository's rulesets as read at a time.
 type forgeRulesetRead struct {
@@ -78,7 +82,7 @@ func (p *Proxy) recordForgeRulesets(r *http.Request, forge *forgeRepo, rules *pu
 	if forge == nil || forge.ado != nil || rules == nil || len(deny) == 0 || os.Getenv(envPushForgeRulesets) != "on" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), forgeReadWait)
+	ctx, cancel := context.WithTimeout(r.Context(), forgeRulesetWait)
 	defer cancel()
 	rd, ok := p.forgeRulesets.fresh(forge.repo, p.now())
 	if !ok {
@@ -109,7 +113,7 @@ func rulesetCause(ev forgerules.Evidence) string {
 	for i, id := range ev.RulesetIDs {
 		ids[i] = fmt.Sprintf("%d", id)
 	}
-	s := fmt.Sprintf("GitHub push ruleset %s also refuses %d of the run's deny_paths (%s)", strings.Join(ids, ", "), len(ev.Backed), strings.Join(ev.Backed, ", "))
+	s := fmt.Sprintf("GitHub push ruleset %s spells %d of the run's deny_paths (%s) in its file_path_restriction rule", strings.Join(ids, ", "), len(ev.Backed), strings.Join(ev.Backed, ", "))
 	if len(ev.Unbacked) > 0 {
 		s += fmt.Sprintf("; %d more are Wardyn's rules alone", len(ev.Unbacked))
 	}
@@ -128,13 +132,13 @@ type (
 		Enforcement string `json:"enforcement"`
 	}
 	ghRulesetFull struct {
-		ID                   int64            `json:"id"`
-		Name                 string           `json:"name"`
-		Target               string           `json:"target"`
-		Enforcement          string           `json:"enforcement"`
-		BypassActors         []map[string]any `json:"bypass_actors"`
-		CurrentUserCanBypass string           `json:"current_user_can_bypass"`
-		Rules                []ghRulesetRule  `json:"rules"`
+		ID                   int64             `json:"id"`
+		Name                 string            `json:"name"`
+		Target               string            `json:"target"`
+		Enforcement          string            `json:"enforcement"`
+		BypassActors         *[]map[string]any `json:"bypass_actors"`
+		CurrentUserCanBypass string            `json:"current_user_can_bypass"`
+		Rules                []ghRulesetRule   `json:"rules"`
 	}
 	ghRulesetRule struct {
 		Type       string `json:"type"`
@@ -177,7 +181,10 @@ func (f *forgeRepo) readRulesets(ctx context.Context, now time.Time) (forgeRules
 			return forgeRulesetRead{}, readFailure(fmt.Sprintf("ruleset %d", s.ID), status, err)
 		}
 		g := forgerules.Ruleset{ID: s.ID, Name: full.Name, Target: full.Target, Enforcement: full.Enforcement,
-			BypassActors: len(full.BypassActors), CanBypass: full.CurrentUserCanBypass}
+			CanBypass: full.CurrentUserCanBypass}
+		if full.BypassActors != nil { // absent or null is unknown, not empty
+			g.BypassKnown, g.BypassActors = true, len(*full.BypassActors)
+		}
 		for _, rule := range full.Rules {
 			if rule.Type == "file_path_restriction" {
 				g.FilePaths = append(g.FilePaths, rule.Parameters.RestrictedFilePaths...)

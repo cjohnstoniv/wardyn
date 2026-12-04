@@ -36,6 +36,9 @@ type Ruleset struct {
 	Name        string
 	Target      string // "push" is the only target file_path_restriction exists on
 	Enforcement string // "active" is the only enforcing value
+	// BypassKnown is whether GitHub returned a bypass_actors field at all. It leaves the field out for
+	// a reader without write access to the ruleset, and an absent list must not read as an empty one.
+	BypassKnown bool
 	// BypassActors is how many bypass actors the ruleset lists. Any exempts someone from it.
 	BypassActors int
 	// CanBypass is current_user_can_bypass as GitHub reported it; "" when absent.
@@ -122,6 +125,8 @@ func unusable(rs Ruleset) string {
 		return "it does not target pushes"
 	case rs.Enforcement != "active":
 		return fmt.Sprintf("its enforcement is %q, not active", rs.Enforcement)
+	case !rs.BypassKnown:
+		return "GitHub did not return its bypass_actors, so whether someone is exempt is unknown"
 	case rs.BypassActors > 0:
 		return "it lists a bypass actor, so some pusher is exempt from it"
 	case rs.CanBypass != "never":
@@ -130,20 +135,17 @@ func unusable(rs Ruleset) string {
 	return ""
 }
 
-// backedBy reports the ruleset whose restricted path spells deny exactly. A deny entry reads as the
-// policy reads it (types.DenyPathSegments: a leading "/" dropped, a trailing "/" meaning "/**"), and
-// either that reading or the entry as written may be what the ruleset spells.
+// backedBy reports the ruleset whose restricted path spells deny exactly as the policy reads it
+// (types.DenyPathSegments: a leading "/" dropped, a trailing "/" meaning "/**"). The entry as
+// written does not count by itself: "secrets/" or "/x/**" is not a spelling GitHub's matcher is
+// known to read the same way.
 func backedBy(spellings map[string]int64, deny string) (int64, bool) {
 	norm, ok := Normalize(deny)
 	if !ok {
 		return 0, false
 	}
-	for _, s := range []string{deny, norm} {
-		if id, hit := spellings[s]; hit {
-			return id, true
-		}
-	}
-	return 0, false
+	id, hit := spellings[norm]
+	return id, hit
 }
 
 // Normalize is a deny entry as the policy reads it, and false when the entry is not plain enough to

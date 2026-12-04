@@ -1858,16 +1858,11 @@ So an entry a pattern matches is judged one of two ways:
 
 **GitHub push rulesets as evidence (verify only).**
 
-- An operator can author a GitHub push ruleset with a `file_path_restriction` rule so GitHub itself refuses the paths `deny_paths` names. Wardyn never writes one. It only reads, and only with `WARDYN_PUSH_FORGE_RULESETS=on` ([ENV](ENV.md)).
-- With that switch, a brokered GitHub push under `deny_paths` reads the repository's visibility and push rulesets with the run's own credential (cached for a minute; a failed read is not cached).
-- A `deny_paths` entry counts as backed only when all of these hold:
-  - the repository is private or internal, since GitHub has no push rulesets elsewhere;
-  - a ruleset that targets pushes is active, lists no bypass actor, and reports `current_user_can_bypass` `never`, so no pusher is exempt, a fork's included;
-  - the entry is plain (letters, digits, `._-+@~=,`, `*`, and `**` as a whole segment) and the ruleset's `restricted_file_paths` spells it exactly (a trailing `/` reads as `/**`).
-- The ruleset id then rides the run's `brokered:git:forge-read` row, in the row's `cause`.
-- Only `deny_paths` maps. `require_review_paths` holds stay Wardyn's, and nothing here creates or changes a ruleset: a `manage` mode would be a Wardyn-built reconciler, and it is not built.
-- The pack parser stays the enforcing path, so the evidence changes no outcome. An entry that is not plain, a ruleset with a bypass actor, a public repository, a failed or stale read and any push after the read are all Wardyn's own decision alone.
-- This compares spellings against what GitHub reports. It does not run GitHub's matcher, and it has not been shown against a live repository: the evidence says what GitHub's API listed, not that GitHub refused a push.
+- With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `deny_paths` reads the repository's push rulesets with the run's own credential. Wardyn writes none.
+- A `deny_paths` entry counts only when the repository is private or internal and an active push ruleset spells it in `file_path_restriction`, in plain syntax and with a trailing `/` read as `/**`. That ruleset must list an empty `bypass_actors` and report `current_user_can_bypass` `never`.
+- A hit puts the ruleset id in the `cause` of the run's `brokered:git:forge-read` row.
+- The pack parser still decides every push. A public repository, a missing `bypass_actors` field, a failed or slow read (3 seconds at most) and `require_review_paths` leave Wardyn's rules alone.
+- This compares spellings and has not been shown on a live repository.
 
 **What these rules do not stop.**
 

@@ -62,7 +62,9 @@ func readPushRulesets(ctx context.Context, c *gh.Client, owner, repo string) (st
 		if err != nil {
 			return "", nil, err
 		}
-		g := forgerules.Ruleset{ID: s.GetID(), Name: rs.Name, Target: "push", Enforcement: string(rs.Enforcement), BypassActors: len(rs.BypassActors)}
+		g := forgerules.Ruleset{ID: s.GetID(), Name: rs.Name, Target: "push", Enforcement: string(rs.Enforcement),
+			// GitHub leaves the field out for a reader without write access; a nil slice is unknown, not empty.
+			BypassKnown: rs.BypassActors != nil, BypassActors: len(rs.BypassActors)}
 		if m := rs.CurrentUserCanBypass; m != nil {
 			g.CanBypass = string(*m)
 		}

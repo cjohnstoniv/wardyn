@@ -106,6 +106,8 @@ func TestVerifyRefRuleset_FilePathReadFailsSoft(t *testing.T) {
 	}{
 		{"bypass actor", filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush,
 			push: strings.Replace(pushOK, `"bypass_actors":[]`, `"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]`, 1)}, "bypass actor"},
+		{"bypass_actors absent", filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush,
+			push: strings.Replace(pushOK, `"bypass_actors":[],`, ``, 1)}, "bypass_actors"},
 		{"public repository", filePathForge{repo: `{"private":false,"visibility":"public"}`, list: listPush, push: pushOK}, "private and internal repositories only"},
 		{"listing unreadable", filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush, push: pushOK, listStatus: 500}, ""},
 	}
