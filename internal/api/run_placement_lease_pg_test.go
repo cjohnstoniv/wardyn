@@ -524,6 +524,10 @@ func TestPG_RunnerLease_ExecutionGenerationEndToEnd(t *testing.T) {
 	if len(f.fake.Created) != 0 {
 		t.Fatal("an unleased create reached the substrate")
 	}
+	// Restamp run, so its margin is spent on the leased path only, not on the refused create above.
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET token_renewed_at = now() - $2::interval WHERE id = $1`, run.ID, (identity.RunTokenLapseAfter - margin).String()); err != nil {
+		t.Fatal(err)
+	}
 	g1, err := f.srv.leaseRunOnRunner(f.ctx, run)
 	if err != nil || g1.generation == uuid.Nil {
 		t.Fatalf("lease = %+v, %v", g1, err)
