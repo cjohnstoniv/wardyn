@@ -10,6 +10,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -371,8 +372,57 @@ func TestUserNSVerdictExpiry(t *testing.T) {
 	if _, ok := u.get(claim); !ok {
 		t.Error("a fresh failed verdict is not held")
 	}
+	u.set(base, userNSVerdict{why: "cancelled", transient: true})
+	if v, _ := u.get(base); v.why == "cancelled" {
+		t.Error("a transient verdict was kept")
+	}
 	u.v[claim] = userNSVerdict{ok: true, at: old}
 	if v, ok := u.get(claim); !ok || !v.ok {
 		t.Error("a passed verdict expired")
+	}
+}
+
+// K-3: concurrent cold dispatches of one storage class share one probe, and a dispatch cancelled mid-probe leaves no
+// kept verdict, so the next run probes again instead of the class being refused for the retry window.
+func TestClassVerdictSingleFlightAndCancel(t *testing.T) {
+	d, cs := userNSRunDriver(t, true)
+	installUserNSProbeReactor(t, cs, 0, true, "")
+	key := userNSKey{ns: testNamespace, class: "fast-block", claim: true, managed: true}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if v := d.classVerdict(context.Background(), key); !v.ok {
+				t.Errorf("verdict %+v", v)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := probePodCreates(cs); n != 1 {
+		t.Errorf("probes = %d, want 1 shared", n)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	armed := true
+	cs.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		ga, ok := action.(clienttesting.GetAction)
+		if !armed || !ok || !strings.HasPrefix(ga.GetName(), "wardyn-userns-probe-") {
+			return false, nil, nil
+		}
+		armed = false
+		cancel() // the dispatch is cancelled while the probe pod has no verdict yet
+		obj, err := cs.Tracker().Get(podsGVR, action.GetNamespace(), ga.GetName())
+		return true, obj, err
+	})
+	other := userNSKey{ns: testNamespace, class: "other", claim: true, managed: true}
+	if v := d.classVerdict(cancelled, other); v.ok {
+		t.Errorf("a cancelled dispatch got %+v", v)
+	}
+	if _, ok := d.userNS.get(other); ok {
+		t.Error("a cancelled dispatch's verdict was kept")
+	}
+	if v := d.classVerdict(context.Background(), other); !v.ok {
+		t.Errorf("the next run did not probe afresh: %+v", v)
 	}
 }

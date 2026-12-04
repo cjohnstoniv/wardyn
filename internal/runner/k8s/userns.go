@@ -61,6 +61,9 @@ type userNSVerdict struct {
 	ok  bool
 	why string
 	at  time.Time // when it was recorded; a failed verdict past userNSRetryAfter reads as absent
+	// transient marks a failure that says nothing about the cluster (a cancelled dispatch, a read error on the probe
+	// pod): it is returned to the run that hit it and never kept.
+	transient bool
 }
 
 // userNSKey names what a probe qualified: a namespace with no claim, or a claim of one storage class ("" is the
@@ -77,8 +80,25 @@ type userNSKey struct {
 // userNSVerdicts is the driver's record of its probes. Boot writes the namespaces' own; a run's drive adds its
 // storage class's the first time one asks, and the verdict then stands until restart.
 type userNSVerdicts struct {
-	mu sync.Mutex
-	v  map[userNSKey]userNSVerdict
+	mu     sync.Mutex
+	v      map[userNSKey]userNSVerdict
+	flight map[userNSKey]*sync.Mutex // one probe at a time per key, so concurrent cold dispatches share it
+}
+
+// lockKey takes k's single-flight lock and returns its release. A waiter then finds the verdict the holder kept.
+func (u *userNSVerdicts) lockKey(k userNSKey) func() {
+	u.mu.Lock()
+	if u.flight == nil {
+		u.flight = map[userNSKey]*sync.Mutex{}
+	}
+	m := u.flight[k]
+	if m == nil {
+		m = &sync.Mutex{}
+		u.flight[k] = m
+	}
+	u.mu.Unlock()
+	m.Lock()
+	return m.Unlock
 }
 
 func (u *userNSVerdicts) get(k userNSKey) (userNSVerdict, bool) {
@@ -92,6 +112,9 @@ func (u *userNSVerdicts) get(k userNSKey) (userNSVerdict, bool) {
 }
 
 func (u *userNSVerdicts) set(k userNSKey, v userNSVerdict) {
+	if v.transient {
+		return
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.v == nil {
@@ -210,14 +233,16 @@ func (d *Driver) probeUserNS(ctx context.Context, ns string, claim *string, mana
 		_, err := d.clientset.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
 		return err
 	}); err != nil {
-		return userNSVerdict{why: fmt.Sprintf("create the probe pod: %v", err)}
+		return userNSVerdict{why: fmt.Sprintf("create the probe pod: %v", err), transient: ctx.Err() != nil}
 	}
 	var out userNSVerdict
+	var readErr error
 	b := d.podBell(ns, name)
 	defer b.stop()
 	err := pollUntil(ctx, b, k8sPollInterval, userNSProbeTimeout, func(pollCtx context.Context) (bool, error) {
 		got, gerr := d.clientset.CoreV1().Pods(ns).Get(pollCtx, name, metav1.GetOptions{})
 		if gerr != nil {
+			readErr = gerr
 			return false, gerr
 		}
 		v, done := userNSRead(got)
@@ -225,7 +250,7 @@ func (d *Driver) probeUserNS(ctx context.Context, ns string, claim *string, mana
 		return done, nil
 	})
 	if err != nil {
-		return userNSVerdict{why: fmt.Sprintf("the probe pod gave no verdict within %s: %v", userNSProbeTimeout, err)}
+		return userNSVerdict{why: fmt.Sprintf("the probe pod gave no verdict within %s: %v", userNSProbeTimeout, err), transient: ctx.Err() != nil || readErr != nil}
 	}
 	return out
 }
@@ -263,17 +288,25 @@ func (d *Driver) userNSFor(ctx context.Context, ns string, enforced types.Confin
 			return false, err
 		}
 		managed := spec.Drives[i].Backend.Kind() == types.DriveKindManaged
-		key := userNSKey{ns: ns, class: class, claim: true, managed: managed}
-		v, ok := d.userNS.get(key)
-		if !ok {
-			v = d.probeUserNS(ctx, ns, &class, managed)
-			d.userNS.set(key, v)
-		}
+		v := d.classVerdict(ctx, userNSKey{ns: ns, class: class, claim: true, managed: managed})
 		if !v.ok {
 			return false, fmt.Errorf("k8s: %w: drive %q uses storage class %q: %s", ErrUserNamespacesUnqualified, spec.Drives[i].DriveName, class, v.why)
 		}
 	}
 	return true, nil
+}
+
+// classVerdict is the kept verdict for one storage class, probing it if there is none. Concurrent cold dispatches of
+// the same class share one probe: the others wait on it, then read what it kept. A transient failure is not kept.
+func (d *Driver) classVerdict(ctx context.Context, key userNSKey) userNSVerdict {
+	unlock := d.userNS.lockKey(key)
+	defer unlock()
+	if v, ok := d.userNS.get(key); ok {
+		return v
+	}
+	v := d.probeUserNS(ctx, key.ns, &key.class, key.managed)
+	d.userNS.set(key, v)
+	return v
 }
 
 // driveClaimClass is the storage class a drive's claim comes from: a managed claim's own ("" the cluster default),
