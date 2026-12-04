@@ -235,6 +235,7 @@ func mcpSandboxSpecSetKnob(spec *RunPolicySpec) string {
 		{"harness_inner_walls", spec.HarnessInnerWalls != nil},
 		{"desktop", spec.Desktop != nil},
 		{"recording", spec.Recording != ""},
+		{"recording_output", spec.RecordingOutput != ""},
 	} {
 		if k.set {
 			return k.name

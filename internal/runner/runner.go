@@ -58,6 +58,10 @@ type Capabilities struct {
 	UntaintedPools       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass nodes the runner's own placement may also use, read at boot
 	Hardening            PodHardening             `json:"-"`                             // the substrates' host-level hardening state (userns, Pod Security), for the setup status; never on the wire
 	AnyNodeClasses       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass sets no scheduling, so their pods run on any node with the runtime, read at boot
+
+	// RecordingOnly: every substrate keeps a recorded run's terminal output out of its container log when
+	// SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly). AND-aggregated, false fail-closed.
+	RecordingOnly bool `json:"recording_only,omitempty"`
 }
 
 // SandboxSpec is everything a driver needs to create one governed sandbox.
@@ -145,6 +149,10 @@ type SandboxSpec struct {
 	// and the substrate records by its own setting, as before; a substrate never records past its own
 	// setting either way (RecordWithin).
 	Record *bool `json:"record,omitempty"`
+	// RecordingOnly asks that a recorded run's terminal output reach no container log: the recording keeps it alone
+	// (types.RecordingOutputOnly). Dispatch sends it only to a target whose facts say RecordingOnly; a runner that
+	// predates it would ignore it, so it is never sent one.
+	RecordingOnly bool `json:"recording_only,omitempty"`
 	// MachineKind is the sandbox's kind; empty is a container. A substrate that cannot start the kind
 	// refuses the create before creating anything, never falls back to a container.
 	MachineKind types.MachineKind `json:"machine_kind,omitempty"`

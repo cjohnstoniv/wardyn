@@ -463,3 +463,38 @@ func TestRun_StdoutAskedClosedStdoutEndsOnlyTheCopy(t *testing.T) {
 		t.Fatalf("delivered log = %q (err %v), want the task's output", b, err)
 	}
 }
+
+// Under -recording-only nothing the agent writes reaches stdout or stderr, whatever WARDYN_REC_STDOUT asks: the
+// delivered recording alone holds it, on the asciinema path and on the plain-log fallback.
+func TestRun_RecordingOnlyKeepsStdoutAndStderrEmpty(t *testing.T) {
+	for _, tc := range []struct{ name, asciinema, agent, want string }{
+		{"asciinema", "", "true", "first"},
+		{"log fallback", "definitely-not-a-real-binary-xyz", "printf 'hello\\n'; printf 'oops\\n' >&2", "hello\noops\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := tc.asciinema
+			if bin == "" {
+				bin = writeCopyStub(t)
+			}
+			outDir := t.TempDir()
+			c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1"},
+				"-recording-only", "-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", bin,
+				"-out-dir", outDir, "--", "sh", "-c", tc.agent)
+			out, err := io.ReadAll(pipe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finishRec(t, c, stderr)
+			if len(out) != 0 || strings.Contains(stderr.String(), "hello") || strings.Contains(stderr.String(), "oops") {
+				t.Fatalf("stdout = %q, stderr = %q; want nothing of the agent's", out, stderr.String())
+			}
+			ext := ".cast"
+			if tc.asciinema != "" {
+				ext = ".log"
+			}
+			if b, err := os.ReadFile(filepath.Join(outDir, "run-1"+ext)); err != nil || !strings.Contains(string(b), tc.want) {
+				t.Fatalf("recording = %q (%v), want it to hold %q", b, err, tc.want)
+			}
+		})
+	}
+}

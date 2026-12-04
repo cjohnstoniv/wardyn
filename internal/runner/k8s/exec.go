@@ -106,15 +106,24 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 	}
 
 	cmd, env := argv, main.Env
+	recordingOnly := recordingOnlyPod(pod)
+	if recordingOnly && !d.recordsPod(pod) { // unrecorded, the agent's stdout would be the container log itself
+		return "", errRecordingOnlyUnrecorded
+	}
 	if d.recordsPod(pod) {
 		runID := uuid.Nil
 		if id, perr := uuid.Parse(pod.Labels[labelRun]); perr == nil {
 			runID = id
 		}
-		cmd = recordCmd(runID, argv)
+		cmd = recordCmd(runID, argv, recordingOnly)
 		// The ephemeral container's stdout is its log, not a terminal: wardyn-rec copies what it records there and
-		// copyExecLog reads it. A clone, so the main container's env is never appended to; last, so it wins a duplicate.
-		env = append(slices.Clone(main.Env), corev1.EnvVar{Name: types.RecorderStdoutEnv, Value: "1"})
+		// copyExecLog reads it. A clone, so the main container's env is never appended to; last, so it wins a duplicate,
+		// the image's own value included. A recording-only run's is "0": no copy, whatever the image or main.Env set.
+		ask := "1"
+		if recordingOnly {
+			ask = "0"
+		}
+		env = append(slices.Clone(main.Env), corev1.EnvVar{Name: types.RecorderStdoutEnv, Value: ask})
 	}
 	if enforcedPod(pod) { // outermost: the policy is checked in this container before anything of the agent's runs
 		cmd = enforceCmd(cmd)
@@ -148,7 +157,8 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 	if _, err := d.clientset.CoreV1().Pods(ns).UpdateEphemeralContainers(ctx, ref, podCopy, metav1.UpdateOptions{}); err != nil {
 		return "", fmt.Errorf("k8s: exec: add ephemeral container: %w", err)
 	}
-	if w, ok := d.execOutputs.Load(ref); ok {
+	// A recording-only run's output is read from its recording alone: its log is never copied.
+	if w, ok := d.execOutputs.Load(ref); ok && !recordingOnly {
 		endDrain := runner.BeginOutputDrain(w.(io.Writer))
 		go func() { endDrain(d.followExecOutput(ns, ref, w.(io.Writer))) }()
 	}
@@ -482,12 +492,17 @@ func findContainer(containers []corev1.Container, name string) (corev1.Container
 // doesn't fails Exec closed via the normal container-start error path
 // (parity with docker). The conformance suite's own agent image
 // (deploy/kind/Dockerfile.conformance-agent) exercises this path for real.
-func recordCmd(runID uuid.UUID, argv []string) []string {
+func recordCmd(runID uuid.UUID, argv []string, recordingOnly bool) []string {
 	uploadURL := ""
 	if runID != uuid.Nil {
 		uploadURL = fmt.Sprintf("http://wardyn-proxy:%d/wardyn/v1/recordings/%s", runner.ProxyListenPort, runID)
 	}
-	return runner.RecorderArgv("/tmp", "", uploadURL, runID, argv)
+	cmd := runner.RecorderArgv("/tmp", "", uploadURL, runID, argv)
+	if recordingOnly {
+		// A wardyn-rec that predates the flag refuses it and runs nothing, rather than pass the output through.
+		cmd = slices.Insert(cmd, 1, "-recording-only")
+	}
+	return cmd
 }
 
 // Wait blocks until the ephemeral exec Exec added terminates and returns its

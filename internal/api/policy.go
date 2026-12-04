@@ -251,6 +251,9 @@ func validatePolicySpecWalls(spec types.RunPolicySpec) error {
 	if err := validateRecordingLevel(spec.Recording); err != nil {
 		return err
 	}
+	if err := validateRecordingOutput(spec.Recording, spec.RecordingOutput); err != nil {
+		return err
+	}
 	if err := validateDataOut(spec.DataOut); err != nil {
 		return err
 	}

@@ -244,6 +244,9 @@ type RunPolicySpec struct {
 	// nothing, and the organisation's level applies (types.RecordingChoice). A ceiling's level is a
 	// minimum: a policy under it may record more, never less.
 	Recording RecordingLevel `json:"recording,omitempty"`
+	// RecordingOutput is where a recorded run's terminal output is kept (RecordingOutput); empty is stream. A
+	// ceiling's recording-only is a minimum: a policy under it may not stream.
+	RecordingOutput RecordingOutput `json:"recording_output,omitempty"`
 	// DataOut is the run's rule for content leaving it (docs/POLICIES.md#data_out). "" is allowed.
 	DataOut TransferRule `json:"data_out,omitempty"`
 	// LocalFolders are the walls for folders from a person's computer (docs/POLICIES.md#local_folders). nil is none.

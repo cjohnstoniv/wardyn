@@ -947,14 +947,18 @@ func clampOutage(out *types.RunPolicySpec, ceiling types.RunPolicySpec, warns []
 	return append(warns, "outage terms narrowed: operator policy sets a shorter allowance, strict, or ends unattended runs")
 }
 
-// clampRecording raises a proposal's recording level to the ceiling's: a ceiling's level is a minimum,
-// so a policy under it may record more, never less. An unset proposal takes the ceiling's level.
+// clampRecording raises a proposal's recording level, and its output to recording-only, to the ceiling's: a
+// ceiling's is a minimum, so a policy under it may record more, never less. An unset proposal takes the ceiling's.
 func clampRecording(out *types.RunPolicySpec, ceiling types.RunPolicySpec, warns []string) []string {
 	raised := out.Recording.AtLeast(ceiling.Recording)
 	if raised != out.Recording && out.Recording != "" {
 		warns = append(warns, fmt.Sprintf("recording raised from %q to operator minimum %q", out.Recording, raised))
 	}
 	out.Recording = raised
+	if o := out.RecordingOutput.AtLeast(ceiling.RecordingOutput); o != out.RecordingOutput && out.RecordingOutput != "" {
+		warns = append(warns, fmt.Sprintf("recording_output raised from %q to operator minimum %q", out.RecordingOutput, o))
+	}
+	out.RecordingOutput = out.RecordingOutput.AtLeast(ceiling.RecordingOutput)
 	return warns
 }
 

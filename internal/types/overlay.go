@@ -51,6 +51,7 @@ type CeilingOverlay struct {
 	Desktop                 *DesktopControls       `json:"desktop,omitempty"`
 	Outage                  *OutageControls        `json:"outage,omitempty"`
 	Recording               *RecordingLevel        `json:"recording,omitempty"`
+	RecordingOutput         *RecordingOutput       `json:"recording_output,omitempty"`
 	DataOut                 *TransferRule          `json:"data_out,omitempty"`
 	LocalFolders            *LocalFolderRules      `json:"local_folders,omitempty"`
 	Kernel                  *KernelControls        `json:"kernel,omitempty"`

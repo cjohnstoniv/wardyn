@@ -75,7 +75,7 @@ func (s *Server) byoiSelftest(ctx context.Context, run types.AgentRun, ref strin
 		if !ok {
 			return s.byoiSelftestExit(ctx, run, 0, runner.ErrSelftestUnsupported, failClosed)
 		}
-		code, err := st.Selftest(execution.selftest().bind(ctx), ref)
+		code, err := st.Selftest(recordingOnlyCall(execution.selftest().bind(ctx), run), ref)
 		return s.byoiSelftestExit(ctx, run, code, err, failClosed)
 	}
 	if _, xerr := s.cfg.Runner.Exec(ctx, ref, runner.SelftestArgv()); xerr != nil {

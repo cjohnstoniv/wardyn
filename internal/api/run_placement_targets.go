@@ -100,7 +100,8 @@ func (s *Server) placementDemand(ctx context.Context, in placementInput) (placem
 	if err != nil {
 		return placementDemand{}, runServerError("read runner limits", err)
 	}
-	d := placementDemand{floor: in.floor, reqCC: in.reqCC, reqCCOK: in.reqCCOK, baseline: in.baseline, fits: fits, inputs: len(in.req.Inputs) > 0}
+	d := placementDemand{floor: in.floor, reqCC: in.reqCC, reqCCOK: in.reqCCOK, baseline: in.baseline, fits: fits, inputs: len(in.req.Inputs) > 0,
+		recordingOnly: recordingOnlyDemand(in.floor, in.ceiling)}
 	advertised := s.advertisedConfinement(ctx, *in.req)
 	// The org default barrier is left out ("") on purpose: it is chosen only from the advertised set,
 	// so it never changes whether the resulting class is enforced.
@@ -376,5 +377,6 @@ func (s *Server) executorFacts(ctx context.Context, executor string) (runner.Tar
 	_, keeps := s.cfg.Runner.(runner.SandboxEnder)
 	return runner.TargetFacts{Classes: caps.ConfinementClasses, EphemeralDiskEnforcement: caps.EphemeralDiskEnforcement,
 		KeepsEnded: keeps, UserDrives: caps.UserDrives, Records: caps.SessionRecording, ExecOutputUncaptured: caps.ExecOutputUncaptured,
-		StagesInputs: runner.SubstrateStagesInputs(executor), ExecLessClasses: runner.ExecLessOf(caps.Resolved)}, true
+		RecordingOnly: caps.SessionRecording && caps.RecordingOnly, StagesInputs: runner.SubstrateStagesInputs(executor),
+		ExecLessClasses: runner.ExecLessOf(caps.Resolved)}, true
 }

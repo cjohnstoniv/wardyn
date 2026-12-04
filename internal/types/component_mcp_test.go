@@ -295,6 +295,7 @@ func TestComponentMCP_SandboxSpecAlwaysEmptyKnobs(t *testing.T) {
 		"harness_inner_walls":       func(s *types.RunPolicySpec) { s.HarnessInnerWalls = &types.HarnessInnerWalls{} },
 		"desktop":                   func(s *types.RunPolicySpec) { s.Desktop = &types.DesktopControls{} },
 		"recording":                 func(s *types.RunPolicySpec) { s.Recording = "terminal" },
+		"recording_output":          func(s *types.RunPolicySpec) { s.RecordingOutput = types.RecordingOutputOnly },
 	} {
 		spec := &types.RunPolicySpec{AllowedDomains: []string{"docs.example.com"}}
 		set(spec)

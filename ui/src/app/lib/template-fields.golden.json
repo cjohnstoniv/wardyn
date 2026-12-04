@@ -63,6 +63,7 @@
       "desktop",
       "outage",
       "recording",
+      "recording_output",
       "data_out",
       "local_folders",
       "kernel"
@@ -583,6 +584,14 @@
       "omitted": "unset_optional",
       "empty": "same_as_omitted",
       "meaning": "The organisation's recording level applies. Keystrokes are never recorded.",
+      "section": "run_wide"
+    },
+    {
+      "name": "recording_output",
+      "part": "access_rules",
+      "omitted": "unset_optional",
+      "empty": "same_as_omitted",
+      "meaning": "The run's terminal output streams to its stored output as it runs. A template can only keep it in the recording alone.",
       "section": "run_wide"
     },
     {

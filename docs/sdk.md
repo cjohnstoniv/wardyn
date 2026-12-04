@@ -294,7 +294,8 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   `pane_snapshot` for an interactive run's last screen, or `recording` for recovered
   asciicast output.
   The runner that served the run decides between `stdout` and `recording`:
-  only a recorded run on a Kubernetes runner older than 0.11.0-rc.12 reads `recording`; a recorded run with an older
+  only a recorded run on a Kubernetes runner older than 0.11.0-rc.12, or one whose policy sets
+  [`recording_output: recording-only`](POLICIES.md#recording_output), reads `recording`; a recorded run with an older
   agent image on a newer runner reads an empty, incomplete `stdout` (OPERATIONS.md "Run output"). A recorded run
   whose `stdout` ends incomplete reads `recording` once a recording that begins with all of it and goes on fills it.
   `pane_snapshot` and `recording` keep the recording's owner-or-operator privacy gate,
@@ -1858,6 +1859,7 @@ The rest reach the wire only through
 | `model_not_listed` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview` (422): the body's `model` is not one of the models the run's chosen provider lists, the provider lists none, or no provider serves the run (`provider_models.go`). Leave `model` unset for the harness's default. |
 | `kernel_enforce_lost` | Not an HTTP body: `data.reason` on a run's `run.complete` `failure` row when the run's enforcement check was lost (its agent exited 99, or its policy was gone) and its pod was deleted: fail-closed evidence, not proof the policy was removed. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
 | `kernel_enforce_refused` | Not an HTTP body: `data.reason` on a run's `run.dispatch` `failure` row when its policy asks for `kernel.enforce: on` and the run cannot have it (not CC1, a VM, a runner or the Docker substrate, a run with run inputs, or a deployment without `WARDYN_K8S_KERNEL_ENFORCE` and the Kubernetes sensor). The run fails before anything is created and is never started without it. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
+| `recording_only_refused` | Not an HTTP body: `data.reason` on a run's `run.create` `failure` row when its policy asks for `recording_output: recording-only` and the run cannot have it: it would not be recorded, it is a VM, or its target does not keep terminal output out of its container logs (the Docker substrate, a runner older than the setting, or one started with `--recording-store off`). The run fails before anything is created and is never started streaming. Also a 409 on a revive of a run that streams once its owner's profile requires `recording-only`. See [recording output](POLICIES.md#recording_output). |
 | `guest_sensor_batch_invalid` | `POST /internal/guest-sensor` and `/internal/guest-sensor/silence` (400): the body is not the run proxy's four-field batch or silence notice. Only a run's own proxy calls these doors; the in-guest sensor sends through that proxy, never here. |
 | `guest_sensor_batch_too_large` | `POST /internal/guest-sensor` (413): the batch holds more events than one batch may. The proxy splits batches; a caller that sees this is not the run's proxy. |
 | `guest_sensor_action_refused` | `POST /internal/guest-sensor` (400): an event's action is not one of the four host sensor actions an in-guest sensor may send. Nothing in the batch is recorded. |

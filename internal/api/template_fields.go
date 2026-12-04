@@ -303,6 +303,8 @@ var templatePolicyRules = []TemplateFieldRule{
 		"The harness's own walls are what its lane and autonomy level give."),
 	carriedField("recording", partRules, templateOmitOptional, templateEmptySame,
 		"The organisation's recording level applies. Keystrokes are never recorded."),
+	carriedField("recording_output", partRules, templateOmitOptional, templateEmptySame,
+		"The run's terminal output streams to its stored output as it runs. A template can only keep it in the recording alone."),
 	carriedField("data_out", partRules, templateOmitOptional, templateEmptySame,
 		"Content may leave the run as the organisation and the person's own walls allow. A template can only make the rule stricter."),
 	carriedField("outage", partRules, templateOmitOptional, templateEmptySame,
@@ -383,7 +385,7 @@ var templateNestedCarried = map[string]string{
 	"CeilingOverlay": "allowed_domains denied_domains allow_all_egress refuse_ip_literals first_use_approval first_use_hold_seconds max_holds " +
 		"allowed_methods host_rules min_confinement_class eligible_grants auto_stop_after_sec workspace_mounts workspace_repos llm_inspection " +
 		"ui_apps resources tool_rules git_push_any_branch push_rules azure_devops_capabilities github_capabilities harness_inner_walls desktop " +
-		"outage recording data_out local_folders kernel",
+		"outage recording recording_output data_out local_folders kernel",
 	"ComponentMCPSandbox":       "policy",
 	"ComponentMCPSandboxPolicy": "mode overlay spec",
 }

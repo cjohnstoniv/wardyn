@@ -41,6 +41,10 @@ type ClassSupport struct {
 	// SessionRecording. A runner that predates it records by its own setting whatever the org asks,
 	// so the org treats it as one that does not record on its word (TargetFacts.Records).
 	RecordPerRun bool
+	// RecordingOnly says the substrate keeps a recorded run's terminal output out of every container log when
+	// SandboxSpec.RecordingOnly asks. A runner that predates it lacks the field, so it reads false and the org never
+	// sends it such a run (runner.TargetFacts.RecordingOnly).
+	RecordingOnly bool
 	// UserDrives and ManagedFiles are CONJUNCTION-aggregated (read BEFORE
 	// routing, unlike every OR-merged flag above): can this substrate BIND a
 	// member's user drive / deliver a root-owned file; false fail-closed.

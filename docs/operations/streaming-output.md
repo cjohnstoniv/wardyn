@@ -28,7 +28,7 @@ It refuses a run that `GET /runs/{id}/output` refuses, with the same answer, and
 | Answer | When |
 |---|---|
 | `409` `run_output_interactive` | The run is interactive. |
-| `409` `run_output_not_captured` | The run's runner reports that it keeps no stdout of its own, as a Kubernetes runner older than 0.11.0-rc.12 does under the session recorder. |
+| `409` `run_output_not_captured` | The run keeps no stdout of its own: its runner is a Kubernetes runner older than 0.11.0-rc.12 under the session recorder, or its policy sets [`recording_output: recording-only`](../POLICIES.md#recording_output). |
 | `409` `run_output_not_kept` | A live run with no tail on this replica and no chunk store behind it, as with `WARDYN_RUN_OUTPUT_PERSIST=off` on another replica. |
 | `400` `run_output_cursor_invalid` | The cursor is not `<generation>:<offset>`. |
 | `422` `event_stream_cap` | The caller already holds 32 streams. The cap is shared with the events stream. |

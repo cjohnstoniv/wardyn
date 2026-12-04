@@ -70,6 +70,7 @@ var meetRules = map[string]meetRule{
 	"outage.strict":                    {"false", "OR"},
 	"outage.unattended":                {"keep", "end on either side: end"},
 	"recording":                        {"the organisation's level", "the higher level; a lower overlay is a widening"},
+	"recording_output":                 {"stream", "recording-only on either side: recording-only; a streaming overlay over a recording-only base is a widening"},
 	"kernel.enforce":                   {"off", "on on either side: on; an overlay without it over a base with it is a widening"},
 	"data_out":                         {"allowed", "the stricter value; a looser overlay is a widening; blocked also denies drives, kept machines and pushes"},
 	"local_folders":                    {"no walls", "deny bools OR; caps the smaller positive; patterns union; an overlay's omitted field inherits, and only a cap above the base's is a widening"},

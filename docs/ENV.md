@@ -3027,7 +3027,7 @@ Other changes:
 | Variable | Type | Default | Notes |
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
-| `WARDYN_REC_STDOUT` | 1 | (unset) | set by the Kubernetes runner on a recorded task exec: wardyn-rec writes the line "wardyn-rec: terminal output follows" and then the terminal output it records to its stdout, the container's log. Not operator configuration |
+| `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec: `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows"; a [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`. Not operator configuration |
 
 ## `internal/envbuild` (devcontainer builder, invoked by `wardynd`)
 

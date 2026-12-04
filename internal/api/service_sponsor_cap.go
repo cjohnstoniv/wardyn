@@ -449,6 +449,8 @@ func (c ownerCeiling) withSponsorDenies(sc governanceCeiling) ownerCeiling {
 			c.requiredImageSigners = append(slices.Clone(c.requiredImageSigners), n)
 		}
 	}
+	// The sponsor's recording_output floor binds as at create (composer.OverlayOf): the stricter of the two.
+	c.recordingOutput = c.recordingOutput.AtLeast(sc.Spec.RecordingOutput)
 	return c
 }
 

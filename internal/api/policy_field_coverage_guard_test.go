@@ -85,6 +85,8 @@ var runPolicySpecCoverage = map[string]policyFieldCoverage{
 		why: "closed effect enum, name charset/length, count cap; a proposal may narrow the ceiling's rules and never widen them"},
 	"Recording": {validated: true, clamped: true,
 		why: "closed levels (validateRecordingLevel), none of them keystrokes; raised to the ceiling's level (clampRecording), since a ceiling's level is a minimum. The organisation's level and lock apply at dispatch (types.RecordingChoice)"},
+	"RecordingOutput": {validated: true, clamped: true,
+		why: "closed values (validateRecordingOutput): stream, recording-only or empty, and recording-only never under a recording level of off; recording-only only narrows, so a ceiling's turns the proposal recording-only (clampRecording) and dispatch raises the run to it again. Dispatch refuses a run that cannot have it, and the run never starts streaming"},
 	"DataOut": {validated: true, clamped: true,
 		why: "closed values (validateDataOut); the stricter of the proposal's and the ceiling's rule stands (clampDataOut), and an unset rule reads as allowed. The doors that hold content in read the sealed value at the run"},
 	"LocalFolders": {validated: true, clamped: true,

@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -198,7 +197,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.netPolRefusal(ns); err != nil { // the canary's live verdict; running sandboxes are untouched
 		return runner.Sandbox{}, err
 	}
-	if err := cmp.Or(d.kernelEnforceRefusal(spec), d.checkRunInputsImage(spec), d.checkADOCLIImage(spec.ProxyConfig.ADOGrant.CLITenant() != ""),
+	if err := cmp.Or(d.kernelEnforceRefusal(spec), recordingOnlyRefusal(spec, d.cfg.Record), d.checkRunInputsImage(spec), d.checkADOCLIImage(spec.ProxyConfig.ADOGrant.CLITenant() != ""),
 		d.checkPostQuantumImage(spec.ProxyConfig.TLSPostQuantum != "")); err != nil { // before anything exists
 		return runner.Sandbox{}, err
 	}
@@ -462,7 +461,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	d.enforceAgentPod(agentPod, spec) // after placement, which replaces the pod's labels, so its mark stays
 	requireNodes(agentPod, userNS.nodes)
 	preferNode(agentPod, warmNode)
-	agentPod.Labels[labelRecord] = strconv.FormatBool(spec.RecordWithin(d.cfg.Record))
+	if err := stampRecording(agentPod, spec, d.cfg.Record); err != nil {
+		return fail(err)
+	}
 	if err := d.runnerPodSpec(agentPod, componentAgent, ""); err != nil {
 		return fail(err)
 	}

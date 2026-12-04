@@ -94,3 +94,33 @@ func TestRecordingChoiceFloor(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordingOutputValidAndAtLeast: only empty, stream and recording-only are valid; recording-only only narrows;
+// and a value that is not valid, on either side, reads as recording-only, so it never streams.
+func TestRecordingOutputValidAndAtLeast(t *testing.T) {
+	const typo RecordingOutput = "recording_only"
+	for _, o := range []RecordingOutput{"", RecordingOutputStream, RecordingOutputOnly} {
+		if !o.Valid() {
+			t.Errorf("%q is not valid", o)
+		}
+	}
+	for _, o := range []RecordingOutput{typo, "Stream", "on"} {
+		if o.Valid() {
+			t.Errorf("%q is valid", o)
+		}
+	}
+	for _, tc := range []struct{ o, floor, want RecordingOutput }{
+		{"", "", ""},
+		{RecordingOutputStream, "", RecordingOutputStream},
+		{"", RecordingOutputStream, ""},
+		{"", RecordingOutputOnly, RecordingOutputOnly},
+		{RecordingOutputStream, RecordingOutputOnly, RecordingOutputOnly},
+		{RecordingOutputOnly, "", RecordingOutputOnly},
+		{typo, "", RecordingOutputOnly},
+		{"", typo, RecordingOutputOnly},
+	} {
+		if got := tc.o.AtLeast(tc.floor); got != tc.want {
+			t.Errorf("%q.AtLeast(%q) = %q, want %q", tc.o, tc.floor, got, tc.want)
+		}
+	}
+}

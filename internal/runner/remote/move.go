@@ -97,6 +97,9 @@ func (s *Substrate) ImportSandbox(ctx context.Context, spec runner.SandboxSpec, 
 	if err := s.offersClass(c.Support, spec.ConfinementClass); err != nil {
 		return fail(runner.ErrMoveCreate, err)
 	}
+	if err := refuseRecordingOnly(c, spec); err != nil {
+		return fail(runner.ErrMoveCreate, err)
+	}
 	if judgedSendHook != nil {
 		judgedSendHook()
 	}

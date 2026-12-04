@@ -475,6 +475,9 @@ var moveSpecFields = map[string]moveFieldClass{
 	// In-kernel enforcement is fixed on the run's pod at its create: a destination that would change it refuses, and
 	// a run that has it is refused before this (moveCapsRefusal, move_kernel_enforce).
 	"Kernel": moveFieldRefuse,
+	// Where the output is kept is fixed on the run's pod at its create: a destination that would change it refuses, and
+	// one that cannot keep a recording-only run's output out of its logs refuses before this (moveRecordRefusal).
+	"RecordingOutput": moveFieldRefuse,
 }
 
 // moveNarrowing is what the destination's policy dst, with the owner's current denies, does to the run's policy
@@ -666,8 +669,8 @@ func moveCeilingLayer(reason string) string {
 }
 
 // moveRecordRefusal is the destination judgement's terms on the recorded spec alone: a folder bound to another
-// runner, a prewrapped image's architectures, the run's class, and a drive the destination does not re-attach
-// (moveDestDrives). orgTarget is the substrate the organisation's runners dispatch to.
+// runner, a prewrapped image's architectures, the run's class, a recording-only run on a destination that does not
+// keep its output out of its logs, and a drive the destination does not re-attach (moveDestDrives). orgTarget is the substrate the organisation's runners dispatch to.
 func moveRecordRefusal(rec runSandboxSpecRecord, run types.AgentRun, d moveDest, caps runner.Capabilities, orgTarget string) *moveRefusal {
 	for _, m := range rec.Mounts {
 		if m.BoundRunner != "" && (!d.local() || m.BoundRunner != d.RunnerID.String()) {
@@ -681,6 +684,9 @@ func moveRecordRefusal(rec runSandboxSpecRecord, run types.AgentRun, d moveDest,
 	}
 	if !slices.Contains(caps.ConfinementClasses, moveClass(rec)) {
 		return refuseMoveAt(reasonMoveDestinationRefused, "confinement", fmt.Sprintf("The destination does not enforce the run's class %s.", moveClass(rec)))
+	}
+	if run.RecordingOutput == types.RecordingOutputOnly && !caps.RecordingOnly {
+		return refuseMoveAt(reasonMoveDestinationRefused, "recording_output", "The destination cannot keep this run's output in its recording only.")
 	}
 	_, ref := moveDestDrives(rec, run, d, orgTarget)
 	return ref
