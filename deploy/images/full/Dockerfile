@@ -182,17 +182,23 @@ RUN install -d -o agent -g agent /home/agent/go /home/agent/.cache /home/agent/.
 # Maven proxy: Maven does not read the sandbox's HTTP(S)_PROXY, and with Maven
 # 3.9's native transport its downloads did not use the JVM proxy properties in
 # MAVEN_OPTS either, while the sandbox has no direct egress (only the
-# wardyn-proxy sidecar). Maven's global settings (MAVEN_HOME's conf, which the
-# Debian package links to /etc/maven) name the default proxy for http and for
-# https (in that observed case an https mirror needed the https entry). The
-# user's ~/.m2/settings.xml stays theirs: Maven merges it over this file by
-# proxy id, so a run's own default there (hostrules.MavenProxySettings, same
-# ids) wins where the sandbox proxy URL is not wardyn-proxy:3128. Loopback
-# stays direct so jsoup's local integration-test server isn't proxied.
-RUN install -d -o agent -g agent /home/agent/.m2 && \
+# wardyn-proxy sidecar). The default proxy, for http and for https (in that
+# observed case an https mirror needed the https entry), goes into the packaged
+# global settings (MAVEN_HOME's conf, which the Debian package links to
+# /etc/maven): two entries added inside its one <proxies> element, the rest of
+# the file kept, including the maven-default-http-blocker mirror that refuses
+# plain-http repositories. The build fails if the file is not shaped as
+# expected. The user's ~/.m2/settings.xml stays theirs: Maven merges it over
+# this file by proxy id, so a run's own default there
+# (hostrules.MavenProxySettings, same ids) wins where the sandbox proxy URL is
+# not wardyn-proxy:3128. Loopback stays direct so jsoup's local
+# integration-test server isn't proxied.
+RUN install -d -o agent -g agent /home/agent/.m2
+RUN set -eu; \
+    f="$(readlink -f /usr/share/maven/conf/settings.xml)"; \
+    [ "$(grep -c '^ *<proxies> *$' "$f")" = 1 ] || { echo "$f does not hold exactly one <proxies> line" >&2; exit 1; }; \
+    before="$(wc -l < "$f")"; \
     printf '%s\n' \
-      '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">' \
-      '  <proxies>' \
       '    <proxy>' \
       '      <id>wardyn-http</id><active>true</active>' \
       '      <protocol>http</protocol><host>wardyn-proxy</host><port>3128</port>' \
@@ -202,9 +208,12 @@ RUN install -d -o agent -g agent /home/agent/.m2 && \
       '      <id>wardyn-https</id><active>true</active>' \
       '      <protocol>https</protocol><host>wardyn-proxy</host><port>3128</port>' \
       '      <nonProxyHosts>localhost|127.0.0.1|::1|wardyn-proxy</nonProxyHosts>' \
-      '    </proxy>' \
-      '  </proxies>' \
-      '</settings>' > /usr/share/maven/conf/settings.xml
+      '    </proxy>' > /tmp/wardyn-proxies.xml; \
+    sed -i '/^ *<proxies> *$/r /tmp/wardyn-proxies.xml' "$f"; \
+    rm /tmp/wardyn-proxies.xml; \
+    [ "$(wc -l < "$f")" = "$((before + 10))" ] || { echo "$f did not grow by exactly the two proxy entries" >&2; exit 1; }; \
+    [ "$(grep -c '<id>maven-default-http-blocker</id>' "$f")" = 1 ] || { echo "$f lacks the maven-default-http-blocker mirror" >&2; exit 1; }; \
+    [ "$(grep -cE '<id>wardyn-https?</id>' "$f")" = 2 ] || { echo "$f does not hold the two wardyn proxy entries" >&2; exit 1; }
 # These MUST match dispatch's own toolchain env (buildBaseSandboxEnv,
 # internal/api/runs_dispatch_mounts.go) byte-for-byte: a login shell (exec task
 # mode's `/bin/sh -lc`, sourced above) re-exports every one of these AFTER

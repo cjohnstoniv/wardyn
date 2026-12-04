@@ -6,6 +6,9 @@ package hostrules
 import (
 	"encoding/xml"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,8 +18,10 @@ import (
 type mvnSettings struct {
 	Proxies []mvnProxy `xml:"proxies>proxy"`
 	Mirrors []struct {
+		ID       string `xml:"id"`
 		MirrorOf string `xml:"mirrorOf"`
 		URL      string `xml:"url"`
+		Blocked  bool   `xml:"blocked"`
 	} `xml:"mirrors>mirror"`
 	Servers *struct{} `xml:"servers"`
 }
@@ -150,38 +155,110 @@ func TestMavenProxySettings_ProxiesOnly(t *testing.T) {
 	}
 }
 
-// The full image bakes its proxy default into Maven's global settings, never the user's ~/.m2/settings.xml, with the
-// proxies and ids of the file dispatch generates for the default proxy, so a run's user-level default overrides it by id.
-func TestMavenSettings_FullImageBakesTheSameProxies(t *testing.T) {
+// stockSettings is shaped like a packaged global settings.xml: proxies only in comments, an empty <proxies> element
+// and Maven's http blocker mirror.
+const stockSettings = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- licence header -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+  <!-- proxies
+   | a list of proxies
+   |-->
+  <proxies>
+    <!-- proxy
+    <proxy><id>optional</id></proxy>
+    -->
+  </proxies>
+  <servers>
+  </servers>
+  <mirrors>
+    <mirror>
+      <id>maven-default-http-blocker</id>
+      <mirrorOf>external:http:*</mirrorOf>
+      <url>http://0.0.0.0/</url>
+      <blocked>true</blocked>
+    </mirror>
+  </mirrors>
+</settings>
+`
+
+// fullImageMavenStep is the full image's RUN step that adds the proxy default to Maven's global settings, as a bash
+// script editing settings and writing its temp file in dir.
+func fullImageMavenStep(t *testing.T, settings, dir string) string {
+	t.Helper()
 	b, err := os.ReadFile("../../deploy/images/full/Dockerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "'</settings>' > /usr/share/maven/conf/settings.xml") ||
-		strings.Contains(string(b), "> /home/agent/.m2/settings.xml") {
-		t.Error("the full image must bake its Maven proxy into /usr/share/maven/conf/settings.xml, not ~/.m2/settings.xml")
-	}
-	// The file is printf'd one quoted line at a time: '<settings ...>' \ through '</settings>' > ~/.m2/settings.xml.
-	var doc strings.Builder
-	for _, line := range strings.Split(string(b), "\n") {
-		l := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), `\`))
-		if doc.Len() == 0 && !strings.HasPrefix(l, `'<settings`) {
-			continue
-		}
-		if strings.HasPrefix(l, `'</settings>'`) {
-			doc.WriteString("</settings>")
+	// The step is the RUN after the one that makes ~/.m2.
+	var step []string
+	_, rest, _ := strings.Cut(string(b), "RUN install -d -o agent -g agent /home/agent/.m2\n")
+	for _, line := range strings.Split(rest, "\n") {
+		step = append(step, line)
+		if !strings.HasSuffix(line, `\`) {
 			break
 		}
-		doc.WriteString(strings.Trim(l, "'") + "\n")
 	}
-	baked := parseMvn(t, doc.String())
+	script := strings.Join(step, "\n")
+	if !strings.Contains(script, "/usr/share/maven/conf/settings.xml") || strings.Contains(string(b), "> /home/agent/.m2/settings.xml") {
+		t.Fatal("the full image must add its Maven proxy to /usr/share/maven/conf/settings.xml, not write ~/.m2/settings.xml")
+	}
+	script = strings.TrimPrefix(script, "RUN ")
+	script = strings.ReplaceAll(script, "/usr/share/maven/conf/settings.xml", settings)
+	return strings.ReplaceAll(script, "/tmp/wardyn-proxies.xml", filepath.Join(dir, "proxies.xml"))
+}
+
+// The full image adds its proxy default inside the packaged global settings' one <proxies> element, with the
+// proxies and ids of the file dispatch generates for the default proxy, so a run's user-level default overrides it by
+// id. Every packaged line stays, Maven's http blocker mirror among them, and a file not shaped as expected fails the
+// build.
+func TestMavenSettings_FullImageKeepsPackagedGlobalSettings(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not found")
+	}
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.xml")
+	run := func(content string) (string, error) {
+		if err := os.WriteFile(settings, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("bash", "-c", fullImageMavenStep(t, settings, dir)).CombinedOutput()
+		b, _ := os.ReadFile(settings)
+		if err != nil {
+			t.Logf("step output: %s", out)
+		}
+		return string(b), err
+	}
+	got, err := run(stockSettings)
+	if err != nil {
+		t.Fatalf("the step failed on a stock file: %v", err)
+	}
+	s := parseMvn(t, got)
 	gen := parseMvn(t, MavenProxySettings("http://wardyn-proxy:3128"))
-	if len(baked.Proxies) != len(gen.Proxies) {
-		t.Fatalf("baked proxies %+v, generated %+v", baked.Proxies, gen.Proxies)
+	if len(s.Proxies) != len(gen.Proxies) {
+		t.Fatalf("baked proxies %+v, generated %+v", s.Proxies, gen.Proxies)
 	}
 	for i := range gen.Proxies {
-		if baked.Proxies[i] != gen.Proxies[i] {
-			t.Errorf("baked proxy %+v, generated %+v", baked.Proxies[i], gen.Proxies[i])
+		if s.Proxies[i] != gen.Proxies[i] {
+			t.Errorf("baked proxy %+v, generated %+v", s.Proxies[i], gen.Proxies[i])
+		}
+	}
+	if len(s.Mirrors) != 1 || s.Mirrors[0].ID != "maven-default-http-blocker" || !s.Mirrors[0].Blocked {
+		t.Errorf("the http blocker mirror did not survive: %+v", s.Mirrors)
+	}
+	lines := strings.Split(got, "\n")
+	at := slices.Index(lines, "  <proxies>")
+	if at < 0 || len(lines) != len(strings.Split(stockSettings, "\n"))+10 ||
+		strings.Join(slices.Delete(slices.Clone(lines), at+1, at+11), "\n") != stockSettings {
+		t.Errorf("the packaged file was not kept line for line around the two entries:\n%s", got)
+	}
+
+	for name, bad := range map[string]string{
+		"two <proxies> lines": strings.Replace(stockSettings, "  <servers>", "  <proxies>\n  </proxies>\n  <servers>", 1),
+		"no <proxies> line":   strings.Replace(stockSettings, "  <proxies>\n", "", 1),
+		"no blocker mirror":   strings.Replace(stockSettings, "maven-default-http-blocker", "other", 1),
+	} {
+		if got, err := run(bad); err == nil {
+			t.Errorf("%s: the step succeeded and left:\n%s", name, got)
 		}
 	}
 }
