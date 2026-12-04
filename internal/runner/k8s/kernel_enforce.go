@@ -129,14 +129,13 @@ func enforceArches(spec runner.SandboxSpec) []string {
 	return []string{enforcegate.QualifiedArch}
 }
 
-// enforceAgentPod marks the agent pod, projects the sentinel and the verifier's directory into the main container
+// enforceAgentPod projects the sentinel and the verifier's directory into the main container
 // (an ephemeral container copies its mounts) and puts the attach check first among the init containers, ahead of
 // anything that runs the image's code. The check runs the verifier from the wardyn-proxy image. It returns pod.
 func (d *Driver) enforceAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) *corev1.Pod {
 	if !spec.KernelEnforce {
 		return pod
 	}
-	pod.Labels[labelKernelEnforce] = "true"
 	mode := int32(0o555)
 	vols := []corev1.Volume{
 		{Name: enforceVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{

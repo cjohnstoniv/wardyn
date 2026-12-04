@@ -86,10 +86,14 @@ func createdPolicies(t *testing.T, dyn *dynamicfake.FakeDynamicClient) []*unstru
 // Override only where the in-kernel selector scopes to one run: the policy is namespaced, selects exactly the run's
 // agent pod by podSelector, and is owned by that pod.
 func TestKernelEnforce_PolicySelectsOneRunsAgentPod(t *testing.T) {
-	d, _, dyn := enforceRig(t, Config{})
+	d, cs, dyn := enforceRig(t, Config{})
 	spec := enforceSpec()
 	if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
+	}
+	// The created pod keeps the mark Exec and Wait gate on, past the placement that replaces its labels.
+	if pod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), agentPodName(spec.RunID), metav1.GetOptions{}); err != nil || !enforcedPod(pod) {
+		t.Fatalf("agent pod labels %v (%v): want the kernel.enforce mark", pod.GetLabels(), err)
 	}
 	pols := createdPolicies(t, dyn)
 	if len(pols) != 1 {
