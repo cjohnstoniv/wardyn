@@ -22,9 +22,12 @@ ref="\$4"; d="\${ref#*@}"
 [ "\$MODE" = down ] && exit 1
 case "\$d" in
   $IDX)
-    m='{"platform":{"os":"linux","architecture":"amd64"},"digest":"$AMD"},{"platform":{"os":"linux","architecture":"arm64"},"digest":"$ARM"},{"platform":{"os":"unknown","architecture":"unknown"},"digest":"$(h 9)"}'
+    m='{"platform":{"os":"linux","architecture":"amd64"},"digest":"$AMD"},{"platform":{"os":"linux","architecture":"arm64"},"digest":"$ARM"},{"platform":{"os":"unknown","architecture":"unknown"},"annotations":{"vnd.docker.reference.type":"attestation-manifest"},"digest":"$(h 9)"}'
     [ "\$MODE" = oneplatform ] && m='{"platform":{"os":"linux","architecture":"amd64"},"digest":"$AMD"}'
     [ "\$MODE" = threeplatforms ] && m="\$m"',{"platform":{"os":"linux","architecture":"s390x"},"digest":"$S390"}'
+    [ "\$MODE" = dupamd64 ] && m='{"platform":{"os":"linux","architecture":"amd64"},"digest":"$AMD"},{"platform":{"os":"linux","architecture":"amd64"},"digest":"$ARM"}'
+    [ "\$MODE" = wrongarch ] && m='{"platform":{"os":"linux","architecture":"amd64"},"digest":"$AMD"},{"platform":{"os":"linux","architecture":"s390x"},"digest":"$S390"}'
+    [ "\$MODE" = plainunknown ] && m="\$m"',{"platform":{"os":"unknown","architecture":"unknown"},"digest":"$(h 8)"}'
     echo "{\"manifests\":[\$m]}" ;;
   $AMD) echo '{"config":{"digest":"$CAMD"}}' ;;
   $ARM) if [ "\$MODE" = noconfig ]; then echo '{"config":{}}'; else echo '{"config":{"digest":"$CARM"}}'; fi ;;
@@ -48,6 +51,9 @@ proxy_config_digests=$CAMD,$CARM"
 check "a platform with no config digest fails loudly" noconfig "$IDX" 1 ""
 check "one linux platform fails" oneplatform "$IDX" 1 ""
 check "three linux platforms fail" threeplatforms "$IDX" 1 ""
+check "two amd64 entries and no arm64 fail" dupamd64 "$IDX" 1 ""
+check "an amd64 entry and a wrong architecture fail" wrongarch "$IDX" 1 ""
+check "an unknown platform that is not an attestation fails" plainunknown "$IDX" 1 ""
 check "an index that is not a digest fails" ok "latest" 1 ""
 check "an empty index digest fails" ok "" 1 ""
 check "an unreadable registry fails" down "$IDX" 1 ""

@@ -44,12 +44,13 @@ func (e runtimeExtras) effectiveProxyImage() string {
 
 // proxyImageSetter wraps the driver's set of the sidecar image so that a change also sends the caps again: watch
 // takes the hook that marks them unsent (runtimeExtras.netPolWatch), apply is the set followOrgProxyImage calls.
-// A change made before the hook is known is sent with the first caps.
-func proxyImageSetter(set func(string)) (watch func(func()), apply func(string)) {
+// A change made before the hook is known is sent with the first caps. The change also proves the new image by content
+// when it can (proveProxyImage), for as long as ctx, the runner's lifetime, lasts.
+func proxyImageSetter(ctx context.Context, set func(string)) (watch func(func()), apply func(string)) {
 	var changed func()
 	return func(f func()) { changed = f }, func(image string) {
 		set(image)
-		proveProxyImage(context.Background(), image, "", func() {
+		proveProxyImage(ctx, image, "", func() {
 			if changed != nil {
 				changed()
 			}

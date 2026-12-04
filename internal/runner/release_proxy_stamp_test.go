@@ -51,6 +51,34 @@ func TestServerGivesAnADORunItsSignInOnAPinnedMirror(t *testing.T) {
 	}
 }
 
+// TestServerStampProvesOnlyTheProxyImagesOwnDigests: wardynd, stamped with the release's proxy image digests, proves the
+// released proxy image pinned by any of its manifest digests (what egress.tls.post_quantum: require asks of the server
+// through ProxyImageLoads); the same image on a build that was not stamped is not proven; and a digest that is not the
+// proxy image's own (an image config's, another component's) proves nothing.
+func TestServerStampProvesOnlyTheProxyImagesOwnDigests(t *testing.T) {
+	stampedProof(t)
+	pq := "0.11.0-rc.12"
+	for _, d := range []string{testIdx, testAmd, testArm} {
+		image := ReleaseProxyRepo + "@" + d
+		if !ProxyImageLoads(proofVersion, image, pq) || ProxyImageProven(proofVersion, image) != proofVersion {
+			t.Errorf("the released proxy image %s was not proven by the stamp", image)
+		}
+	}
+	for name, d := range map[string]string{"an image config's digest": cfgAmd, "another component's digest": dg("e")} {
+		if image := ReleaseProxyRepo + "@" + d; ProxyImageLoads(proofVersion, image, pq) || ProxyImageProven(proofVersion, image) != "" {
+			t.Errorf("%s proved the proxy image", name)
+		}
+		if !ProxyImageNeedsContentProof(proofVersion, ReleaseProxyRepo+"@"+d) {
+			t.Errorf("%s is not left to a registry read", name)
+		}
+	}
+	releaseProxyDigests, releaseProxyConfigDigests = "", ""
+	ClearProxyProofs()
+	if image := ReleaseProxyRepo + "@" + testIdx; ProxyImageLoads(proofVersion, image, pq) {
+		t.Error("a build with no stamp proved the proxy image by digest")
+	}
+}
+
 // TestLdflagsStampLands is the check that the names the Dockerfiles and release.yml pass to -ldflags -X are these
 // variables: CI-less, run with the stamp on the go test command line, as in the lane's CHECKS:
 //

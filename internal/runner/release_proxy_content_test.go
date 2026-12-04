@@ -77,7 +77,7 @@ func kids(entries ...string) []ProxyChild {
 	for _, e := range entries {
 		plat, d, _ := strings.Cut(e, "=")
 		os, arch, _ := strings.Cut(plat, "/")
-		out = append(out, ProxyChild{Digest: d, OS: os, Arch: arch})
+		out = append(out, ProxyChild{Digest: d, OS: os, Arch: arch, Image: true})
 	}
 	return out
 }

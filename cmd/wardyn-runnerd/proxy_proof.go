@@ -50,17 +50,20 @@ func proofPlatform(ctx context.Context, arch string) string {
 	return "linux/" + arch
 }
 
+// proxyProver is the one proof of the proxy image in flight: moving the runner to another image ends the earlier
+// image's reads (runner.ProxyProver).
+var proxyProver runner.ProxyProver
+
 // proveProxyImage proves image by content when that can still prove it (runner.ProxyImageNeedsContentProof): a mirror
 // that pushed the release image again keeps its config digest, which this binary was stamped with. The registry read
-// runs off the caller's path and again while the registry is unreachable; changed marks the caps unsent once it
-// proved the image, so the next send names the settings the image loads. The proof, or the cause that stopped it, is
-// logged (runner.StartProxyProof). arch is the sandbox node's architecture, "" for the Docker engine's.
+// runs off the caller's path and again while the registry is unreachable, until ctx (the runner's lifetime) ends or
+// the runner moves to another image; changed marks the caps unsent once it proved the image still in use, so the next
+// send names the settings the image loads. The proof, or the cause that stopped it, is logged (runner.StartProxyProof).
+// arch is the sandbox node's architecture, "" for the Docker engine's.
 func proveProxyImage(ctx context.Context, image, arch string, changed func()) {
 	own := buildVersion()
 	if !runner.ProxyImageNeedsContentProof(own, image) {
 		return
 	}
-	go func() {
-		runner.StartProxyProof(ctx, runner.ProxyProofWatch{Version: own, Image: image, Platform: proofPlatform(ctx, arch), Fetch: proofManifests(), OnProven: changed})
-	}()
+	proxyProver.Start(ctx, runner.ProxyProofWatch{Version: own, Image: image, Platform: proofPlatform(ctx, arch), Fetch: proofManifests(), OnProven: changed})
 }

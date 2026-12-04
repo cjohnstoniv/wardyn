@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/imageadmit"
 )
 
 // A mirror that pulls the release proxy image and pushes it again may write a new manifest: another digest for the
@@ -59,8 +61,13 @@ type ProxyManifest struct {
 	Children []ProxyChild
 }
 
-// ProxyChild is an image an index lists, with the platform the index says it is for ("" when it says none).
-type ProxyChild struct{ Digest, OS, Arch string }
+// ProxyChild is an entry of an index, with the platform the index says it is for ("" when it says none). Image is
+// whether its media type is an image manifest's; Attestation is true only for an entry positively recognised as an
+// attestation about an image (see imageadmit.IndexEntry), which no platform pulls.
+type ProxyChild struct {
+	Digest, OS, Arch   string
+	Image, Attestation bool
+}
 
 // ManifestFetch reads the manifest or index repo (a repository without tag or digest) holds at digest, never a layer.
 // The digest it returns is the one the bytes hash to.
@@ -170,6 +177,11 @@ func ProveProxyImage(ctx context.Context, v, image, platform string, fetch Manif
 	repo = proxyImageRepo(repo)
 	read := func(d string) (ProxyManifest, error) {
 		m, err := fetch(ctx, repo, d)
+		if errors.Is(err, imageadmit.ErrManifestShape) || errors.Is(err, imageadmit.ErrDigestMismatch) {
+			// The registry answered, with something that is not the manifest or not one this check reads: reading it
+			// again will not change that.
+			return m, &ProxyProofError{ProofCauseUnreadable, err.Error()}
+		}
 		if err != nil {
 			return m, &ProxyProofError{ProofCauseUnreachable, err.Error()}
 		}
@@ -201,33 +213,51 @@ func proxyConfigsHeld(top ProxyManifest, platform string, configs []string, read
 		return m.Config, nil
 	}
 	if top.Config != "" {
+		if len(top.Children) != 0 {
+			return nil, &ProxyProofError{ProofCauseUnreadable, "the manifest names both a config and index entries"}
+		}
 		c, err := check(top)
 		return []string{c}, err
 	}
-	if n := len(top.Children); n == 0 || n > maxProxyIndexEntries {
-		return nil, &ProxyProofError{ProofCauseUnreadable, fmt.Sprintf("the index lists %d images; a copy of the release image lists 1 to %d", n, maxProxyIndexEntries)}
+	// Every entry is looked at before any is set aside, so a platform listed twice or an entry with no platform is seen
+	// whatever the node is. Only an entry known to be an attestation is not an image a node could pull.
+	var runnable []ProxyChild
+	for _, c := range top.Children {
+		switch {
+		case c.Attestation:
+		case !c.Image:
+			return nil, &ProxyProofError{ProofCauseUnreadable, "the index lists " + c.Digest + ", which is not an image manifest"}
+		case c.OS == "" || c.Arch == "":
+			return nil, &ProxyProofError{ProofCauseUnreadable, "the index lists " + c.Digest + " with no platform"}
+		default:
+			runnable = append(runnable, c)
+		}
 	}
-	chosen := top.Children
+	if n := len(runnable); n == 0 || n > maxProxyIndexEntries || len(top.Children) > 2*maxProxyIndexEntries {
+		return nil, &ProxyProofError{ProofCauseUnreadable, fmt.Sprintf("the index lists %d images among %d entries; a copy of the release image lists 1 to %d images", n, len(top.Children), maxProxyIndexEntries)}
+	}
+	seen := map[string]bool{}
+	for _, c := range runnable {
+		if p := c.OS + "/" + c.Arch; seen[p] {
+			return nil, &ProxyProofError{ProofCauseAmbiguous, fmt.Sprintf("the index has more than one entry for %s", p)}
+		} else {
+			seen[p] = true
+		}
+	}
+	chosen := runnable
 	if platform != "" {
 		chosen = nil
-		for _, c := range top.Children {
+		for _, c := range runnable {
 			if c.OS+"/"+c.Arch == platform {
 				chosen = append(chosen, c)
 			}
 		}
 		if len(chosen) != 1 {
-			cause := ProofCausePlatform
-			if len(chosen) > 1 {
-				cause = ProofCauseAmbiguous
-			}
-			return nil, &ProxyProofError{cause, fmt.Sprintf("the index has %d entries for %s", len(chosen), platform)}
+			return nil, &ProxyProofError{ProofCausePlatform, "the index has no entry for " + platform}
 		}
 	}
 	var held []string
 	for _, child := range chosen {
-		if child.OS == "" || child.Arch == "" {
-			return nil, &ProxyProofError{ProofCauseUnreadable, "the index lists " + child.Digest + " with no platform"}
-		}
 		m, err := read(child.Digest)
 		if err != nil {
 			return nil, err
@@ -274,12 +304,24 @@ func StartProxyProof(ctx context.Context, w ProxyProofWatch) {
 	if w.Image == "" {
 		return
 	}
-	attempt := func() (retry bool) {
+	attempt := proofAttemptFor(ctx, w)
+	if !attempt() || ctx.Err() != nil {
+		return
+	}
+	go retryProof(ctx, w.Retry, attempt)
+}
+
+// proofAttemptFor is one read-and-judge of w.Image, bounded by proofAttempt; it says whether another read could help.
+// A read that ctx cut short says nothing: the image it was for is no longer the one in use, or the process is ending.
+func proofAttemptFor(ctx context.Context, w ProxyProofWatch) (attempt func() (retry bool)) {
+	return func() (retry bool) {
 		actx, cancel := context.WithTimeout(ctx, proofAttempt)
 		defer cancel()
 		p, err := ProveProxyImage(actx, w.Version, w.Image, w.Platform, w.Fetch)
 		var pe *ProxyProofError
 		switch {
+		case ctx.Err() != nil:
+			return false
 		case err == nil:
 			slog.InfoContext(ctx, "the proxy image is proven to be this release's", append([]any{"image", w.Image}, p.Fields()...)...)
 			if w.OnProven != nil && p.Rule == ProofRuleConfigDigest {
@@ -297,26 +339,25 @@ func StartProxyProof(ctx context.Context, w ProxyProofWatch) {
 			return false
 		}
 	}
-	if !attempt() || ctx.Err() != nil {
-		return
+}
+
+// retryProof runs attempt again, each wait doubling from first (default a minute) to ten, until it says stop or ctx ends.
+func retryProof(ctx context.Context, first time.Duration, attempt func() bool) {
+	wait := first
+	if wait <= 0 {
+		wait = proofRetryFirst
 	}
-	go func() {
-		wait := w.Retry
-		if wait <= 0 {
-			wait = proofRetryFirst
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
 		}
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			if !attempt() {
-				return
-			}
-			wait = min(wait*2, proofRetryMax)
+		if !attempt() {
+			return
 		}
-	}()
+		wait = min(wait*2, proofRetryMax)
+	}
 }
 
 func causeOf(err error) string {

@@ -17,15 +17,19 @@ func RegistryManifests(c *imageadmit.RegistryClient) ManifestFetch {
 		if err != nil {
 			return ProxyManifest{}, err
 		}
-		d, config, children, err := c.ImageConfigs(ctx, ref)
-		out := ProxyManifest{Digest: d, Config: config}
-		for _, c := range children {
-			child := ProxyChild{Digest: c.Digest}
-			if c.Platform != nil {
-				child.OS, child.Arch = c.Platform.OS, c.Platform.Architecture
-			}
-			out.Children = append(out.Children, child)
+		shape, err := c.ImageConfigs(ctx, ref)
+		if err != nil {
+			return ProxyManifest{}, err
 		}
-		return out, err
+		return ProxyManifestOf(shape), nil
 	}
+}
+
+// ProxyManifestOf is shape as ProveProxyImage reads it; every index entry is kept, attestations marked, none dropped.
+func ProxyManifestOf(shape imageadmit.ImageShape) ProxyManifest {
+	out := ProxyManifest{Digest: shape.Digest, Config: shape.Config}
+	for _, e := range shape.Entries {
+		out.Children = append(out.Children, ProxyChild{Digest: e.Digest, OS: e.OS, Arch: e.Arch, Image: e.Image, Attestation: e.Attestation})
+	}
+	return out
 }
