@@ -33,7 +33,9 @@ At boot, with the setting on, Wardyn creates one throwaway probe pod in each run
 - A pod with `hostUsers: false` is held to the nodes its probes passed on, by required node affinity on the node's name (`matchFields` `metadata.name`, since the hostname label can differ), one term per node, added to every term of the placement. The agent pod and a moved run's helper pod take their own identity's node, the proxy pod the boot probe's. User-namespaced runs therefore schedule on those nodes only. Probing every eligible node is planned for 0.11.1.
 - With `k8s.readNodes` on, a pass whose node is gone or cordoned is dropped and probed again at the next run. Without it the runner cannot see nodes and holds one node per identity until wardynd restarts; restart to re-probe. A pod whose node is gone stays Pending rather than land on an unqualified one, and a drive already bound to another node or zone cannot be used with it.
 - A moved run (a move import) takes the same decision and hardening as a new run, and its replacement proxy follows its agent.
-- A kept run's replacement proxy takes the setting its agent has.
+- A kept run's replacement proxy takes the setting its agent has. A namespace whose boot probe passed and whose later probe is refused or has expired is probed again on the next create, import or revive.
+- A kept run's agent stays pinned to the node it was created on, since a revive rebuilds the pod from the Sandbox's template. If that node is replaced, a revive pins the new proxy to a qualified node but not the agent, which stays Pending.
+- Without `k8s.readNodes`, a pod pinned to a gone node reads as waiting for room, and with a capacity wait set it waits that full period before the start fails. With it, a pod that no node's placement allows is not counted as waiting for room, so only the start timeout applies.
 
 The setup status shows `k8s_user_namespaces` once the probe has passed.
 

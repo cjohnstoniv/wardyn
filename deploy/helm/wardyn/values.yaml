@@ -754,7 +754,8 @@ k8s:
   # a probe pod in each runs namespace shows that the cluster honours it (Kubernetes 1.30+ with the
   # UserNamespacesSupport gate, GA in 1.36; containerd 2.0+ with runc 1.2+ or CRI-O with crun, on Linux 6.3+, and
   # idmapped mounts on the node's filesystem), and refuses a run whose drive's storage class fails its own probe.
-  # CC2 and CC3 runs are unchanged. Not offered with the SPIRE mount (k8s.spiffe).
+  # Every user-namespaced run is held to one node, the qualified one, until more nodes are probed. CC2 and CC3 runs are
+  # unchanged. Not offered with the SPIRE mount (k8s.spiffe).
   userNamespaces:
     enabled: false
   # A read-only root filesystem (WARDYN_K8S_READONLY_ROOT), applied only to an agent image verified to run that way,

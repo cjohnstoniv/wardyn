@@ -217,7 +217,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_K8S_IMAGE_PULL_SECRET` | string | (unset) | optional pre-existing Secret name threaded onto `imagePullSecrets` for every pod the `k8s` substrate creates (agent, proxy, and the boot-time egress canary) (`-tags k8s`) |
 | `WARDYN_K8S_READ_NODES` | bool | off | list the cluster's nodes so preflight and create can warn that no node a run may be placed on is large enough for one of its pods (`-tags k8s`); boot measures the cluster from them. Needs `list` on `nodes`. [Details](#wardyn_k8s_read_nodes) |
 | `WARDYN_K8S_USER_NAMESPACES` | bool | off | CC1 agent and proxy pods run with `hostUsers: false` after a boot probe; a failed probe refuses to boot (`-tags k8s`). Chart: `k8s.userNamespaces.enabled`. [Details](#wardyn_k8s_user_namespaces) |
-| `WARDYN_K8S_READONLY_ROOT` | bool | off | a read-only root filesystem on the agent images verified for it (`-tags k8s`). Chart: `k8s.readOnlyRoot.enabled`. [Details](#wardyn_k8s_readonly_root) |
+| `WARDYN_K8S_READONLY_ROOT` | bool | off | a read-only root filesystem on the agent images verified for it (none in this release) (`-tags k8s`). Chart: `k8s.readOnlyRoot.enabled`. [Details](#wardyn_k8s_readonly_root) |
 | `WARDYN_K8S_READ_NAMESPACE_LABELS` | bool | off | read the runs namespace's Pod Security labels for the setup status (`-tags k8s`). Chart: `k8s.readNamespaceLabels`. [Details](#wardyn_k8s_read_namespace_labels) |
 | `WARDYN_K8S_CONTROL_PLANE_NAMESPACE` | string | (unset) | the namespace of wardynd's own pods: with the labels below, the only peer a No network run's proxy pod may reach (`-tags k8s`). The chart sets it. [Details](#wardyn_k8s_control_plane_namespace) |
 | `WARDYN_K8S_CONTROL_PLANE_POD_LABELS` | `k=v,k=v` | (unset) | wardynd's pod labels for that peer. The chart sets its selector labels and `app.kubernetes.io/component=control-plane`. Set both or neither. |
@@ -937,7 +937,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_K8S_USER_NAMESPACES`
 
-- Off by default (`-tags k8s`). On, boot probes each runs namespace and refuses to start if the probe fails. A run whose drive storage class fails its own probe is refused. CC1 only. Refused beside `WARDYN_K8S_SPIFFE_CSI_DRIVER`.
+- Off by default (`-tags k8s`). On, boot probes each runs namespace and refuses to start if the probe fails. A run whose drive storage class fails its own probe is refused. Every user-namespaced run is held to one node, the qualified one. CC1 only. Refused beside `WARDYN_K8S_SPIFFE_CSI_DRIVER`.
 - Requirements, the probe and the refusals: [Pod hardening](operations/k8s-pod-hardening.md#user-namespaces).
 
 ### `WARDYN_K8S_READONLY_ROOT`
