@@ -80,7 +80,8 @@ type SinkFrame struct {
 	Usage bool `json:"usage,omitempty"`
 	// accept: the runner replays DNS query rows (run.dns.query). As Usage.
 	DNS bool `json:"dns,omitempty"`
-	// accept: the newest record body version this runner persists without loss (runnerspool.RecordVersion). Absent
+	// accept: the newest record body version this runner persists without loss (runnerspool.RecordVersion), capped at
+	// what its organisation stores, so a proxy writes nothing the organisation's replay would hold. Absent
 	// (an older runner) reads as 1: such a runner decodes a body into its own types and would drop newer fields, so
 	// the proxy sends it no record above version 1. An older proxy ignores it.
 	RecordVersion int `json:"record_version,omitempty"`

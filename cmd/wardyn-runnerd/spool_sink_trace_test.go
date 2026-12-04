@@ -41,12 +41,39 @@ func TestSpoolSink_AcceptTraceFollowsOrg(t *testing.T) {
 	}
 }
 
+// An accept names the version the organisation stores, up to what this build keeps, so a proxy writes a version-3
+// field (the TLS groups, policy_version) only to an organisation that stores version 3.
 func TestSpoolSink_AcceptNamesRecordVersion(t *testing.T) {
-	for _, org := range []int{0, 1, 2} {
+	for org, want := range map[int]int{0: 1, 1: 1, 2: 2, 3: 3, runnerspool.RecordVersion + 1: runnerspool.RecordVersion} {
 		h := newSinkHarness(t)
-		if acc := h.acceptAt(org); acc.RecordVersion != runnerspool.RecordVersion {
-			t.Fatalf("organisation version %d: accept record_version %d, want %d", org, acc.RecordVersion, runnerspool.RecordVersion)
+		if acc := h.acceptAt(org); acc.RecordVersion != want {
+			t.Fatalf("organisation version %d: accept record_version %d, want %d", org, acc.RecordVersion, want)
 		}
+	}
+}
+
+// A session accepted while the organisation stores version 2 is ended when it starts storing version 3, so the proxy
+// reconnects to an accept that lets it write the TLS groups, and again when it falls back.
+func TestSpoolSink_RenegotiatesRecordVersionBothWays(t *testing.T) {
+	h := newSinkHarness(t)
+	h.sink.org.Set(2)
+	ended := 0
+	c := h.dial(h.key, inst)
+	for _, org := range []int{3, 2} {
+		if acc := mustRead(t, c, proxy.FrameAccept); acc.RecordVersion != 5-org {
+			t.Fatalf("accept names record_version %d, want %d", acc.RecordVersion, 5-org)
+		}
+		mustRead(t, c, proxy.FrameGrant)
+		h.sink.org.Set(org)
+		if f, err := read(t, c); err == nil {
+			t.Fatalf("the session stayed open when the organisation moved to %d: %+v", org, f)
+		}
+		ended++
+		h.waitEnded(ended)
+		c = h.dial(h.key, inst)
+	}
+	if acc := mustRead(t, c, proxy.FrameAccept); acc.RecordVersion != 2 {
+		t.Fatalf("accept names record_version %d, want 2", acc.RecordVersion)
 	}
 }
 
@@ -139,8 +166,8 @@ func TestSpoolSink_EndsTraceSessionsWhenOrgDrops(t *testing.T) {
 	}
 	granted.waitEnded(1)
 	cg = granted.dial(granted.key, inst)
-	if acc := mustRead(t, cg, proxy.FrameAccept); acc.Trace || acc.RecordVersion != runnerspool.RecordVersion {
-		t.Fatalf("reconnect accept = %+v, want no trace and record_version %d", acc, runnerspool.RecordVersion)
+	if acc := mustRead(t, cg, proxy.FrameAccept); acc.Trace || acc.RecordVersion != 1 {
+		t.Fatalf("reconnect accept = %+v, want no trace and record_version 1", acc)
 	}
 	mustRead(t, cg, proxy.FrameGrant)
 
@@ -214,8 +241,8 @@ func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
 	c := h.dial(h.key, inst)
 	acc := mustRead(t, c, proxy.FrameAccept)
 	mustRead(t, c, proxy.FrameGrant)
-	if acc.Trace || acc.RecordVersion != runnerspool.RecordVersion {
-		t.Fatalf("accept = %+v, want no trace and record_version %d", acc, runnerspool.RecordVersion)
+	if acc.Trace || acc.RecordVersion != 1 {
+		t.Fatalf("accept = %+v, want no trace and record_version 1", acc)
 	}
 	b := body(h, 2, false, false)
 	var rb map[string]any
@@ -245,8 +272,8 @@ func TestSpoolSink_RenegotiatesTraceBothWays(t *testing.T) {
 		c := h.dial(h.key, inst)
 		acc := mustRead(t, c, proxy.FrameAccept)
 		mustRead(t, c, proxy.FrameGrant)
-		if acc.Trace != want || acc.RecordVersion != runnerspool.RecordVersion {
-			t.Fatalf("accept = %+v, want trace %v and record_version %d", acc, want, runnerspool.RecordVersion)
+		if wantV := map[bool]int{false: 1, true: 2}[want]; acc.Trace != want || acc.RecordVersion != wantV {
+			t.Fatalf("accept = %+v, want trace %v and record_version %d", acc, want, wantV)
 		}
 		return c, acc.Gen
 	}

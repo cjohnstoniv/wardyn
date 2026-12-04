@@ -123,9 +123,10 @@ func (s *decisionSink) takesTrace() bool {
 }
 
 // takesV3 reports whether the sink's reader keeps a version-3 record, the one that carries policy_version and the TLS
-// groups. The control plane's own endpoint always does. A runner's sink does once the connected runner's accept says
-// it keeps version-3 records; below that the fields go unwritten, as a span id does, because a spool record is
-// strict-decoded and an older organisation would refuse it for good. The local spool never does, as for takesTrace.
+// groups. The control plane's own endpoint always does. A runner's sink does once the connected runner's accept names
+// version 3, which it does only while the runner's organisation stores it; below that the fields go unwritten, as a
+// span id does, because a spool record is strict-decoded and an older organisation would refuse it for good. The local
+// spool never does, as for takesTrace.
 func (s *decisionSink) takesV3() bool {
 	switch {
 	case s == nil || s.local != nil:
