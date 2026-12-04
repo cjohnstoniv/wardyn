@@ -627,6 +627,12 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	if srv.def.MCP == nil || srv.def.MCP.Launch == nil {
 		return mcpBuilt{}, errors.New("the server has no command")
 	}
+	// Unread, egress.tls.post_quantum is unknown, so nothing is built; read before the mint, so a failed read
+	// mints no token, and a store error, so the watcher tries the restart again.
+	site, err := s.siteConfigForDispatch(ctx)
+	if err != nil {
+		return mcpBuilt{}, fmt.Errorf("%w: read the site config: %w", errMCPSandboxStore, err)
+	}
 	tok, err := s.mintMCPSandboxToken(ctx, run)
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("mint the MCP proxy's token: %w", err)
@@ -634,10 +640,6 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	caCert, caKey, err := generateRunCA(s.cfg.Now())
 	if err != nil {
 		return mcpBuilt{}, fmt.Errorf("make the MCP proxy's CA: %w", err)
-	}
-	site, err := s.siteConfigForDispatch(ctx) // unread, egress.tls.post_quantum is unknown, so nothing is built
-	if err != nil {
-		return mcpBuilt{}, fmt.Errorf("read the site config: %w", err)
 	}
 	cfgJSON, err := s.renderMCPProxyConfig(run, pol.spec, tok.Token, caCert, caKey, relaySHA, own, site.EgressPostQuantum())
 	if err != nil {

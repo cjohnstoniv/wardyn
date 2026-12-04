@@ -107,6 +107,21 @@ func (p *Proxy) answerPQRefusal(w http.ResponseWriter, shape errShape, err error
 	return true
 }
 
+// noteOwnSendPQRefusal writes the policy:post-quantum row for a send of the proxy's own that require refused
+// (the AWS sign-in portal, a forge read, a token revoke): no sandbox request carries that error to
+// failUpstream, so the row is written here, once per refused connection. A caller that answers a sandbox for
+// it does so through answerPQRefusal with no seen row.
+func (p *Proxy) noteOwnSendPQRefusal(req *http.Request, err error) {
+	var pq *pqOriginRefusal
+	if p.sink == nil || req.Context().Value(proxyOwnSend{}) == nil || !errors.As(err, &pq) {
+		return
+	}
+	host, port := splitHostPort(req.URL.Host, defaultPortForScheme(req.URL.Scheme))
+	log := decisionLog(p.reqOf(req, host, port), egress.Deny, ruleSourcePostQuantum)
+	log.Cause, log.OriginTLSGroup = pq.Error(), pq.group
+	p.sink.emit(log)
+}
+
 type tlsEvidenceKey struct{}
 
 // withTLSEvidence gives one request inside a terminated tunnel its own evidence, seeded with the tunnel's

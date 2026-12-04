@@ -315,6 +315,9 @@ func (s *Server) restartMCPSandbox(ctx context.Context, run types.AgentRun, key 
 	srv := servers[j]
 	srv.rank = id.Rank // the rank dispatch gave it, which its rows keep once an earlier component leaves the snapshot
 	rc, err := s.prepareMCPRecreate(ctx, run, b, srv, row, grants, w)
+	if errors.Is(err, errMCPSandboxStore) {
+		return err // a failed read (the site config) lasts no longer than the store's trouble: the row stays, and the watcher tries again
+	}
 	if err != nil {
 		wctx, cancel := mcpReviveWriteContext(ctx)
 		defer cancel()
