@@ -24,7 +24,8 @@ import (
 )
 
 // memRunOutputs is store.RunOutputStore over a map, in front of any other
-// store: the contract's tombstone, pending/final and gap rules, with a switch to
+// store: the contract's tombstone, pending/final and gap rules (a complete
+// stdout also replaces a recording row of its mask scope), with a switch to
 // make the next final writes fail. The Postgres behaviour of the same rules is
 // pinned in run_output_final_pg_test.go.
 type memRunOutputs struct {
@@ -79,7 +80,8 @@ func (m *memRunOutputs) SaveFinalRunOutput(_ context.Context, o store.RunOutput)
 		m.failSave--
 		return false, errors.New("postgres is down")
 	}
-	if r, ok := m.rows[o.RunID]; ok && r.CapturedAt != nil && !(r.Source == "stdout" && r.CaptureGap) {
+	if r, ok := m.rows[o.RunID]; ok && r.CapturedAt != nil && !(r.Source == "stdout" && r.CaptureGap) &&
+		!(r.Source == recordingOutputSource && !r.CaptureGap && o.Source == "stdout" && !o.Incomplete && !o.CaptureGap && o.MaskScope == r.MaskScope) {
 		return false, nil
 	}
 	now := time.Now()
