@@ -264,8 +264,9 @@ func noProxyFor(proxyURL string) string {
 // buildBaseSandboxEnv assembles dispatchRun's baseline non-secret sandbox
 // env (invariant 1: the run token never appears here): proxy routing, the
 // toolchain-fidelity env the run's workspaces actually need (needs — Go's
-// tempdir/cache redirect, the JVM proxy sysprops Maven/Gradle need because
-// they ignore HTTP(S)_PROXY; nil needs = no workspace context, full set), and
+// tempdir/cache redirect, the JVM proxy sysprops and Maven's proxies-only
+// settings.xml, since JVMs ignore HTTP(S)_PROXY; nil needs = no workspace
+// context, full set), and
 // git commit attribution carrying the sub/act delegation chain. Every later
 // phase in dispatchRun only adds to this map, never removes from it.
 func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNeeds) map[string]string {

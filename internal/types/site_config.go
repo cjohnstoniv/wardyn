@@ -363,7 +363,7 @@ type InternalHost struct {
 // to To (From's host dropped from egress, To's host allowed), with an
 // optional token injected proxy-side for To's host. From/To share one
 // validation discipline — keep any future change
-// there in sync, since workspacescan.EmitArtifactConfig relies on it for raw
+// there in sync, since hostrules.EmitArtifactConfig relies on it for raw
 // string interpolation into .npmrc/settings.xml/etc.
 type EgressRedirect struct {
 	// From is the public/upstream URL or host being redirected away from.
