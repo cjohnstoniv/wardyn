@@ -19,7 +19,8 @@ func testHybrid(t *testing.T, b byte, endorser ed25519.PrivateKey) (ed25519.Priv
 	edPriv, _ := testKey(b)
 	ml, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), bytes.Repeat([]byte{b}, mldsa.PrivateKeySize))
 	if err != nil {
-		t.Fatalf("mldsa key: %v", err)
+		// A FIPS 140-3 module v1.0.0 build has no ML-DSA; auditsign's TestFIPS_StandardBuildFixture covers it.
+		t.Skipf("ML-DSA-87 is unavailable in this build: %v", err)
 	}
 	ed := edPriv.Public().(ed25519.PublicKey)
 	pubML := ml.PublicKey().Bytes()

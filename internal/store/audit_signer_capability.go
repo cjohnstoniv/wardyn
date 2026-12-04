@@ -13,7 +13,7 @@ import (
 // capability row (0465), and whether every live replica can sign layout 3.
 type AuditSignerCapabilities interface {
 	AnnounceAuditSigner(ctx context.Context, replica, algSet string) error
-	AuditSignersAllHybrid(ctx context.Context, fresh time.Duration, capable []string) (bool, error)
+	AuditSignersAllHybrid(ctx context.Context, fresh time.Duration, capable []string) (all, starting bool, err error)
 }
 
 var _ AuditSignerCapabilities = PG{}
@@ -39,20 +39,28 @@ func (s PG) AnnounceAuditSigner(ctx context.Context, replica, algSet string) err
 // another role's application name to a role without pg_read_all_stats. A replica holding no connection at
 // that instant is not seen: an earlier-release replica in that state latches on the layout 3 row as a foreign
 // one when it next reads, which stops its signing and alarms.
-func (s PG) AuditSignersAllHybrid(ctx context.Context, fresh time.Duration, capable []string) (bool, error) {
-	var all bool
-	err := s.Pool.QueryRow(ctx, `
+//
+// When not all are capable, starting reports whether every replica that is not has no row at all and its
+// oldest session began within fresh: a replica that has not written its first row yet. A session of another
+// role may show no start time to a role without pg_read_all_stats; such a replica is not starting.
+func (s PG) AuditSignersAllHybrid(ctx context.Context, fresh time.Duration, capable []string) (all, starting bool, err error) {
+	err = s.Pool.QueryRow(ctx, `
 		WITH live AS (
-			SELECT DISTINCT substring(application_name FROM '^wardynd/[^/]+/(.+)$') AS replica
+			SELECT substring(application_name FROM '^wardynd/[^/]+/(.+)$') AS replica, min(backend_start) AS since
 			  FROM pg_stat_activity
 			 WHERE datname = current_database()
-			   AND application_name ~ '^wardynd/[^/]+/[A-Za-z0-9][A-Za-z0-9._-]*$')
-		SELECT count(*) > 0
-		       AND COALESCE(bool_and(COALESCE(c.alg_set = ANY($1) AND c.seen_at > now() - make_interval(secs => $2), false)), false)
-		  FROM live LEFT JOIN audit_signer_capabilities c ON c.replica = live.replica`,
-		capable, fresh.Seconds()).Scan(&all)
+			   AND application_name ~ '^wardynd/[^/]+/[A-Za-z0-9][A-Za-z0-9._-]*$'
+			 GROUP BY 1),
+		v AS (
+			SELECT COALESCE(c.alg_set = ANY($1) AND c.seen_at > now() - make_interval(secs => $2), false) AS ok,
+			       COALESCE(c.replica IS NULL AND live.since > now() - make_interval(secs => $2), false) AS starting
+			  FROM live LEFT JOIN audit_signer_capabilities c ON c.replica = live.replica)
+		SELECT count(*) > 0 AND COALESCE(bool_and(ok), false),
+		       count(*) > 0 AND NOT COALESCE(bool_and(ok), false) AND COALESCE(bool_and(ok OR starting), false)
+		  FROM v`,
+		capable, fresh.Seconds()).Scan(&all, &starting)
 	if err != nil {
-		return false, fmt.Errorf("store: read the audit signer capability rows: %w", err)
+		return false, false, fmt.Errorf("store: read the audit signer capability rows: %w", err)
 	}
-	return all, nil
+	return all, starting, nil
 }

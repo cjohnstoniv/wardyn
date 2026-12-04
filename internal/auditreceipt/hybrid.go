@@ -59,7 +59,10 @@ type Endorsement struct {
 	Fingerprint string `json:"fingerprint"`
 	// EndorsedBy is the kid of the Ed25519 key that signs this endorsement.
 	EndorsedBy string `json:"endorsed_by"`
-	EndorsedAt string `json:"endorsed_at"`
+	// EndorsedByHybrid is the kid of the endorser's own hybrid pair, which also signs these bytes with its
+	// ML-DSA-87 half; absent when the endorser has no pair (its first pair, or an Ed25519-only install).
+	EndorsedByHybrid string `json:"endorsed_by_hybrid,omitempty"`
+	EndorsedAt       string `json:"endorsed_at"`
 }
 
 // Bytes is the endorsement's one encoding.
@@ -86,8 +89,9 @@ func ParseEndorsement(text string) (Endorsement, error) {
 		return Endorsement{}, errors.New("endorsement: not in its canonical encoding")
 	case e.AlgSet != AlgHybrid:
 		return Endorsement{}, fmt.Errorf("endorsement: alg_set %q, want %q", e.AlgSet, AlgHybrid)
-	case !isLowerHex(e.Kid, 32) || !isLowerHex(e.EndorsedBy, 32) || !isLowerHex(e.Fingerprint, 64):
-		return Endorsement{}, errors.New("endorsement: kid, endorsed_by or fingerprint is not lower-case hex of its length")
+	case !isLowerHex(e.Kid, 32) || !isLowerHex(e.EndorsedBy, 32) || !isLowerHex(e.Fingerprint, 64) ||
+		(e.EndorsedByHybrid != "" && !isLowerHex(e.EndorsedByHybrid, 32)):
+		return Endorsement{}, errors.New("endorsement: kid, endorsed_by, endorsed_by_hybrid or fingerprint is not lower-case hex of its length")
 	}
 	if _, err := time.Parse(time.RFC3339Nano, e.EndorsedAt); err != nil {
 		return Endorsement{}, fmt.Errorf("endorsement: endorsed_at: %w", err)
@@ -118,7 +122,8 @@ func checkKeyShape(k PublicKey, format string) error {
 
 // checkEndorsement reports why hybrid key k's endorsement does not hold, or nil: its text must name k, and its
 // signature verify with the Ed25519 key it names as endorser, from signers. An unretired hybrid key endorsed by
-// a retired key is refused: the endorser is treated as stolen.
+// a retired key is refused: the endorser is treated as stolen. When signers also hold a hybrid pair of that
+// endorser, the endorsement must carry that pair's ML-DSA-87 signature too (checkEndorsementMLDSA).
 func checkEndorsement(k PublicKey, signers map[string]PublicKey) error {
 	e, err := ParseEndorsement(k.Endorsement)
 	if err != nil {
@@ -135,6 +140,32 @@ func checkEndorsement(k PublicKey, signers map[string]PublicKey) error {
 		return fmt.Errorf("hybrid key %q: endorser %s is retired (treated as possibly stolen)", k.Kid, e.EndorsedBy)
 	case !ed25519.Verify(by.PublicKey, []byte(k.Endorsement), k.EndorsementSignature):
 		return fmt.Errorf("hybrid key %q: the endorsement signature does not verify with %s", k.Kid, e.EndorsedBy)
+	}
+	return checkEndorsementMLDSA(k, e, by, signers)
+}
+
+// checkEndorsementMLDSA: an endorser that already has a hybrid pair in signers endorses with both halves, so a
+// forger of its Ed25519 key alone cannot introduce a pair of their own. The endorsement must name one of the
+// endorser's pairs (never k itself) as endorsed_by_hybrid, and that pair's ML-DSA-87 signature over the same
+// bytes must verify. With no such pair in signers there is no ML-DSA key to hold it to, and only the Ed25519
+// signature counts. Where ML-DSA is unavailable the check fails closed.
+func checkEndorsementMLDSA(k PublicKey, e Endorsement, by PublicKey, signers map[string]PublicKey) error {
+	isPair := func(h PublicKey) bool {
+		return h.Kid != k.Kid && h.Alg() == AlgHybrid && bytes.Equal(h.PublicKey, by.PublicKey)
+	}
+	paired := false
+	for _, h := range signers {
+		paired = paired || isPair(h)
+	}
+	if !paired {
+		return nil
+	}
+	h, ok := signers[e.EndorsedByHybrid]
+	switch {
+	case !ok || !isPair(h):
+		return fmt.Errorf("hybrid key %q: endorser %s has a pinned hybrid pair, and the endorsement is not signed by it", k.Kid, e.EndorsedBy)
+	case !VerifyMLDSA87(h.PublicKeyMLDSA, []byte(k.Endorsement), k.EndorsementSignatureMLDSA):
+		return fmt.Errorf("hybrid key %q: the endorsement's ML-DSA-87 signature does not verify with %s", k.Kid, e.EndorsedByHybrid)
 	}
 	return nil
 }

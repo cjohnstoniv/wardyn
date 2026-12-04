@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -63,11 +64,14 @@ func TestAuditCheckpoints_HybridColumnsRoundTrip(t *testing.T) {
 }
 
 // labelledConn opens a connection to pool's database whose application name is label, as a wardynd replica's
-// connections are labelled.
-func labelledConn(t *testing.T, pool *pgxpool.Pool, label string) {
+// connections are labelled; with user set, it connects as that role (password "p").
+func labelledConn(t *testing.T, pool *pgxpool.Pool, user, label string) {
 	t.Helper()
 	cc := pool.Config().ConnConfig.Copy()
 	cc.RuntimeParams["application_name"] = label
+	if user != "" {
+		cc.User, cc.Password = user, "p"
+	}
 	conn, err := pgx.ConnectConfig(context.Background(), cc)
 	if err != nil {
 		t.Fatalf("connect as %s: %v", label, err)
@@ -77,47 +81,115 @@ func labelledConn(t *testing.T, pool *pgxpool.Pool, label string) {
 
 // TestAuditSignerCapabilities_EveryLiveReplica: layout 3 is allowed only when every live server replica (a
 // wardynd/<version>/<replica> session) has a fresh row naming the hybrid set or none. No live replica, a live
-// replica with no row (an earlier release), one naming Ed25519 (a FIPS replica) and a stale row all say no.
+// replica with no row (an earlier release), one naming Ed25519 (a FIPS replica) and a stale row all say no. A
+// live replica with no row and a young session is starting; one with a stale row is not.
 func TestAuditSignerCapabilities_EveryLiveReplica(t *testing.T) {
 	pool := chainProbeDB(t)
 	ctx := context.Background()
 	pg := store.NewPG(pool)
 	capable := []string{"ed25519+ml-dsa-87", "none"}
-	all := func(what string, want bool) {
+	all := func(what string, want, wantStarting bool) {
 		t.Helper()
-		got, err := pg.AuditSignersAllHybrid(ctx, time.Minute, capable)
-		if err != nil || got != want {
-			t.Fatalf("%s: AuditSignersAllHybrid = %v, %v; want %v", what, got, err, want)
+		got, starting, err := pg.AuditSignersAllHybrid(ctx, time.Minute, capable)
+		if err != nil || got != want || starting != wantStarting {
+			t.Fatalf("%s: AuditSignersAllHybrid = %v, starting %v, %v; want %v, starting %v", what, got, starting, err, want, wantStarting)
 		}
 	}
-	all("no live replica", false)
+	all("no live replica", false, false)
 
-	labelledConn(t, pool, "wardynd/0.11.0-rc.13/replica-a")
-	all("a live replica with no row", false)
+	labelledConn(t, pool, "", "wardynd/0.11.0-rc.13/replica-a")
+	all("a live replica with no row yet, just started", false, true)
 	if err := pg.AnnounceAuditSigner(ctx, "replica-a", "ed25519+ml-dsa-87"); err != nil {
 		t.Fatal(err)
 	}
-	all("the one live replica is hybrid", true)
+	all("the one live replica is hybrid", true, false)
 
-	labelledConn(t, pool, "wardynd/0.11.0-rc.12/replica-old")
-	all("an earlier-release replica writes no row", false)
+	labelledConn(t, pool, "", "wardynd/0.11.0-rc.12/replica-old")
+	all("a just-started replica that has written no row", false, true)
 	if err := pg.AnnounceAuditSigner(ctx, "replica-old", "ed25519"); err != nil {
 		t.Fatal(err)
 	}
-	all("a replica that signs Ed25519 only", false)
+	all("a replica that signs Ed25519 only", false, false)
 	if err := pg.AnnounceAuditSigner(ctx, "replica-old", "none"); err != nil {
 		t.Fatal(err)
 	}
-	all("a replica that signs nothing", true)
+	all("a replica that signs nothing", true, false)
 
 	if _, err := pool.Exec(ctx, `UPDATE audit_signer_capabilities SET seen_at = now() - interval '2 minutes' WHERE replica = 'replica-a'`); err != nil {
 		t.Fatal(err)
 	}
-	all("a stale row", false)
+	all("a stale row", false, false)
 
-	labelledConn(t, pool, "wardynd-migrate/0.11.0-rc.13")
+	labelledConn(t, pool, "", "wardynd-migrate/0.11.0-rc.13")
 	if err := pg.AnnounceAuditSigner(ctx, "replica-a", "ed25519+ml-dsa-87"); err != nil {
 		t.Fatal(err)
 	}
-	all("a tool session is not a replica", true)
+	all("a tool session is not a replica", true, false)
+}
+
+// TestAuditSignerCapabilities_SeesAnotherRolesReplica: the capability read run by an ordinary role (no
+// superuser, no pg_read_all_stats) still sees a replica whose session belongs to another role, as on an install
+// whose replicas connect as different roles: that replica, with no row, holds layout 3 back until its row says
+// hybrid.
+func TestAuditSignerCapabilities_SeesAnotherRolesReplica(t *testing.T) {
+	pool := chainProbeDB(t)
+	ctx := context.Background()
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	reader, other := "wardyn_cap_reader_"+suffix, "wardyn_cap_other_"+suffix
+	for _, q := range []string{
+		`CREATE ROLE ` + reader + ` LOGIN NOSUPERUSER PASSWORD 'p'`,
+		`CREATE ROLE ` + other + ` LOGIN NOSUPERUSER PASSWORD 'p'`,
+		`GRANT SELECT ON audit_signer_capabilities TO ` + reader,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	// Registered before the sessions below, so they close first.
+	t.Cleanup(func() {
+		c := context.Background()
+		_, _ = pool.Exec(c, `REVOKE ALL ON audit_signer_capabilities FROM `+reader)
+		_, _ = pool.Exec(c, `DROP ROLE IF EXISTS `+reader)
+		_, _ = pool.Exec(c, `DROP ROLE IF EXISTS `+other)
+	})
+	if pgScalarBool(t, pool, `SELECT pg_has_role($1::name, 'pg_read_all_stats'::name, 'USAGE')`, reader) {
+		t.Fatal("the reader role can read every session's details; the test proves nothing")
+	}
+	cfg := pool.Config()
+	cfg.ConnConfig.User, cfg.ConnConfig.Password = reader, "p"
+	cfg.ConnConfig.RuntimeParams["application_name"] = "wardynd/0.11.0-rc.13/replica-reader"
+	readerPool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(readerPool.Close)
+	pg, rd := store.NewPG(pool), store.NewPG(readerPool)
+	if err := pg.AnnounceAuditSigner(ctx, "replica-reader", "ed25519+ml-dsa-87"); err != nil {
+		t.Fatal(err)
+	}
+	read := func(what string, want bool) {
+		t.Helper()
+		got, starting, err := rd.AuditSignersAllHybrid(ctx, time.Minute, []string{"ed25519+ml-dsa-87", "none"})
+		if err != nil || got != want {
+			t.Fatalf("%s: AuditSignersAllHybrid as %s = %v, %v; want %v", what, reader, got, err, want)
+		}
+		t.Logf("%s: starting %v (another role's session start time may be hidden from the reader)", what, starting)
+	}
+	read("only the reader's own replica", true)
+
+	labelledConn(t, pool, other, "wardynd/0.11.0-rc.13/replica-other")
+	read("another role's replica with no row", false)
+	if err := pg.AnnounceAuditSigner(ctx, "replica-other", "ed25519+ml-dsa-87"); err != nil {
+		t.Fatal(err)
+	}
+	read("another role's replica is hybrid", true)
+}
+
+func pgScalarBool(t *testing.T, pool *pgxpool.Pool, q string, args ...any) bool {
+	t.Helper()
+	var b bool
+	if err := pool.QueryRow(context.Background(), q, args...).Scan(&b); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return b
 }

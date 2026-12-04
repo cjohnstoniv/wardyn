@@ -100,8 +100,17 @@ func (secrets bootKeyStore) rotateAuditReceipt(ctx context.Context, rec audit.Re
 	if err := rec.Record(ctx, ev); err != nil {
 		audit.LogWriteFailure(ctx, ev, err)
 	}
-	slog.Info("wardynd: audit receipt key rotated. Start wardynd, then save the public keys again with wardyn audit keys --pinned <the file you saved before> and keep them where wardynd cannot change them.",
+	hint := "Start wardynd, then save the public keys again with wardyn audit keys --pinned <the file you saved before> and keep them where wardynd cannot change them."
+	if retirePrevious || rotated.HybridKeyID() == "" {
+		// No hybrid pair endorsed by the outgoing key vouches for the new key: an Ed25519-only rotation (a FIPS
+		// build, or one without ML-DSA) or a retiring one.
+		hint = "Start wardynd, then save the public keys again with wardyn audit keys and keep them where wardynd cannot change them. " +
+			"wardyn audit keys --pinned refuses this rotation, because no hybrid pair endorsed by the outgoing key vouches for the new key: " +
+			"compare the new key's fingerprint below with the file's out of band before you save it."
+	}
+	slog.Info("wardynd: audit receipt key rotated. "+hint,
 		slog.String("kid", rotated.KeyID()),
+		slog.String("fingerprint", rotated.PublicKeys()[0].Fingerprint),
 		slog.String("hybrid_kid", rotated.HybridKeyID()),
 		slog.String("replaced_kid", old.KeyID()),
 		slog.Bool("retired_previous", retirePrevious),

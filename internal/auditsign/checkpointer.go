@@ -279,7 +279,7 @@ func (s *Signer) signOne(ctx context.Context) bool {
 	if len(rows) == 1 && chained && s.isAnnouncement(ctx, latest, rows[0]) {
 		return false
 	}
-	hybrid, proceed := s.useHybrid(ctx)
+	hybrid, proceed := s.useHybrid(ctx, chained && latest.AlgSet == auditreceipt.AlgHybrid)
 	if !proceed {
 		return false
 	}
@@ -323,15 +323,21 @@ func (s *Signer) signOne(ctx context.Context) bool {
 }
 
 // useHybrid reports whether this checkpoint is layout 3 (the key can sign it and every live replica can too),
-// and whether to sign at all: with RequireHybrid, nothing is signed while layout 3 cannot be.
-func (s *Signer) useHybrid(ctx context.Context) (hybrid, proceed bool) {
+// and whether to sign at all: with RequireHybrid, nothing is signed while layout 3 cannot be. After a layout 3
+// checkpoint (afterHybrid), a tick where the only replicas holding it back are starting ones (a session younger
+// than CapabilityFresh and no row yet) signs nothing: such a replica writes its row at once, and a layout 2
+// written meanwhile would follow a layout 3 for no reason.
+func (s *Signer) useHybrid(ctx context.Context, afterHybrid bool) (hybrid, proceed bool) {
 	if s.Key.CanSignHybrid() && s.Capability != nil {
-		all, err := s.Capability.AllHybrid(ctx, CapabilityFresh)
-		if err != nil {
+		all, starting, err := s.Capability.AllHybrid(ctx, CapabilityFresh)
+		switch {
+		case err != nil:
 			slog.WarnContext(ctx, "wardynd: audit checkpoint: could not read the replicas' signing capability; signing layout 2", slog.Any("err", err))
-		}
-		if err == nil && all {
+		case all:
 			return true, true
+		case starting && afterHybrid:
+			slog.InfoContext(ctx, "wardynd: audit checkpoint: a starting replica has not written its signing capability row yet; trying next tick")
+			return false, false
 		}
 	}
 	if s.RequireHybrid {

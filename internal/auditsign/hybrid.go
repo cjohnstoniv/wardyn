@@ -24,7 +24,9 @@ import (
 //
 // A pair is introduced endorsed by an Ed25519 key a verifier already pinned: at first start, by the current
 // key it pairs with; at a rotation, by the outgoing key (or, with -retire-previous, by the new key, since the
-// outgoing one is treated as stolen). The endorsement travels in the key file (auditreceipt.CheckKeysExtend).
+// outgoing one is treated as stolen). When the outgoing key has a pair of its own, that pair signs the same
+// endorsement with its ML-DSA-87 half too. The endorsement travels in the key file
+// (auditreceipt.CheckKeysExtend).
 
 // HybridFormat names the hybrid secret's stored value.
 const HybridFormat = "wardyn-audit-hybrid-key/1"
@@ -33,6 +35,14 @@ const HybridFormat = "wardyn-audit-hybrid-key/1"
 // current one: a rotation by a wardynd that does not know the hybrid key. The pair still verifies the
 // checkpoints it signed; nothing is signed with it until the next rotation makes a new pair.
 var ErrHybridStale = errors.New("audit receipt hybrid key: paired with a replaced Ed25519 key; rotate the audit receipt key to pair a new one")
+
+// endorsed is a pair's endorsement and its signatures: Ed25519 by the endorsing key, and ML-DSA-87 by that
+// key's own pair when it had one (auditreceipt.Endorsement.EndorsedByHybrid).
+type endorsed struct {
+	Endorsement               string `json:"endorsement"`
+	EndorsementSignature      []byte `json:"endorsement_signature"`
+	EndorsementSignatureMLDSA []byte `json:"endorsement_signature_mldsa,omitempty"`
+}
 
 type hybridFile struct {
 	Format   string           `json:"format"`
@@ -43,32 +53,29 @@ type hybridFile struct {
 // hybridCurrent is the current pair. PublicKeyMLDSA is kept beside the seed so a replica that cannot derive it
 // (a FIPS 140-3 module without ML-DSA) still knows the pair's kid.
 type hybridCurrent struct {
-	Seed                 []byte    `json:"seed"`
-	PublicKeyMLDSA       []byte    `json:"public_key_mldsa"`
-	EdKid                string    `json:"ed_kid"`
-	CreatedAt            time.Time `json:"created_at"`
-	Endorsement          string    `json:"endorsement"`
-	EndorsementSignature []byte    `json:"endorsement_signature"`
+	Seed           []byte    `json:"seed"`
+	PublicKeyMLDSA []byte    `json:"public_key_mldsa"`
+	EdKid          string    `json:"ed_kid"`
+	CreatedAt      time.Time `json:"created_at"`
+	endorsed
 }
 
 // previousHybrid is a replaced pair's public halves. It is retired exactly when its Ed25519 half is.
 type previousHybrid struct {
-	PublicKey            []byte    `json:"public_key"`
-	PublicKeyMLDSA       []byte    `json:"public_key_mldsa"`
-	Kid                  string    `json:"kid"`
-	CreatedAt            time.Time `json:"created_at"`
-	ReplacedAt           time.Time `json:"replaced_at"`
-	Endorsement          string    `json:"endorsement"`
-	EndorsementSignature []byte    `json:"endorsement_signature"`
+	PublicKey      []byte    `json:"public_key"`
+	PublicKeyMLDSA []byte    `json:"public_key_mldsa"`
+	Kid            string    `json:"kid"`
+	CreatedAt      time.Time `json:"created_at"`
+	ReplacedAt     time.Time `json:"replaced_at"`
+	endorsed
 }
 
 type hybridKey struct {
-	sk             *mldsa.PrivateKey // nil where ML-DSA is unavailable: the kid is still known
-	pubML          []byte
-	kid            string
-	created        time.Time
-	endorsement    string
-	endorsementSig []byte
+	sk      *mldsa.PrivateKey // nil where ML-DSA is unavailable: the kid is still known
+	pubML   []byte
+	kid     string
+	created time.Time
+	endorsed
 }
 
 // mldsaAvailable reports whether this build can use ML-DSA at all (a FIPS 140-3 module v1.0.0 build cannot).
@@ -84,10 +91,12 @@ func HybridCapable() bool { return mldsaAvailable() && !fips140.Enabled() }
 // NewHybrid makes the hybrid secret's first value: a new ML-DSA-87 key paired with k's current Ed25519 key and
 // endorsed by it. It refuses where HybridCapable is false.
 func NewHybrid(k *Key, now time.Time) ([]byte, error) {
-	return newHybridFile(k, k, []previousHybrid{}, now)
+	return newHybridFile(k, k, nil, []previousHybrid{}, now)
 }
 
-func newHybridFile(pair, endorser *Key, previous []previousHybrid, now time.Time) ([]byte, error) {
+// newHybridFile makes a pair for pair's current Ed25519 key, endorsed by endorser's Ed25519 key and, when
+// endorserPair is not nil (the outgoing key's own pair), by its ML-DSA-87 half too.
+func newHybridFile(pair, endorser *Key, endorserPair *hybridKey, previous []previousHybrid, now time.Time) ([]byte, error) {
 	if !HybridCapable() {
 		return nil, errors.New("audit receipt hybrid key: ML-DSA-87 is unavailable in this build or FIPS mode is on")
 	}
@@ -104,11 +113,22 @@ func newHybridFile(pair, endorser *Key, previous []previousHybrid, now time.Time
 		Format: auditreceipt.EndorsementFormat, Kid: auditreceipt.HybridKeyID(pair.PublicKey(), pubML), AlgSet: auditreceipt.AlgHybrid,
 		Fingerprint: auditreceipt.HybridFingerprint(pair.PublicKey(), pubML), EndorsedBy: endorser.KeyID(), EndorsedAt: now.UTC().Format(time.RFC3339Nano),
 	}
+	if endorserPair != nil {
+		e.EndorsedByHybrid = endorserPair.kid
+	}
 	text := e.Bytes()
+	en := endorsed{Endorsement: string(text), EndorsementSignature: endorser.Sign(text)}
+	if endorserPair != nil {
+		if endorserPair.sk == nil {
+			return nil, errors.New("audit receipt hybrid key: the outgoing pair cannot sign its endorsement here")
+		}
+		if en.EndorsementSignatureMLDSA, err = endorserPair.sk.Sign(nil, text, &mldsa.Options{}); err != nil {
+			return nil, fmt.Errorf("audit receipt hybrid key: %w", err)
+		}
+	}
 	return json.Marshal(hybridFile{
-		Format: HybridFormat,
-		Current: hybridCurrent{Seed: seed, PublicKeyMLDSA: pubML, EdKid: pair.KeyID(), CreatedAt: now.UTC(),
-			Endorsement: string(text), EndorsementSignature: endorser.Sign(text)},
+		Format:   HybridFormat,
+		Current:  hybridCurrent{Seed: seed, PublicKeyMLDSA: pubML, EdKid: pair.KeyID(), CreatedAt: now.UTC(), endorsed: en},
 		Previous: previous,
 	})
 }
@@ -143,7 +163,7 @@ func (k *Key) AttachHybrid(raw []byte) error {
 		return errors.New("audit receipt hybrid key: the current pair's seed, public key or Ed25519 key is not one this install holds")
 	}
 	h := &hybridKey{pubML: cur.PublicKeyMLDSA, kid: auditreceipt.HybridKeyID(edPub, cur.PublicKeyMLDSA), created: cur.CreatedAt,
-		endorsement: cur.Endorsement, endorsementSig: cur.EndorsementSignature}
+		endorsed: cur.endorsed}
 	if seen[h.kid] {
 		return fmt.Errorf("audit receipt hybrid key: kid %s appears twice", h.kid)
 	}
@@ -160,7 +180,7 @@ func (k *Key) AttachHybrid(raw []byte) error {
 	k.hybridPrev = f.Previous
 	if cur.EdKid != k.kid {
 		k.hybridPrev = append([]previousHybrid{{PublicKey: edPub, PublicKeyMLDSA: h.pubML, Kid: h.kid, CreatedAt: h.created,
-			ReplacedAt: replaced, Endorsement: h.endorsement, EndorsementSignature: h.endorsementSig}}, k.hybridPrev...)
+			ReplacedAt: replaced, endorsed: h.endorsed}}, k.hybridPrev...)
 		return ErrHybridStale
 	}
 	k.hybrid = h
@@ -194,13 +214,14 @@ func RotateWithHybrid(edRaw, hybridRaw []byte, retirePrevious bool, now time.Tim
 	prev := append([]previousHybrid{}, old.hybridPrev...)
 	if h := old.hybrid; h != nil {
 		prev = append([]previousHybrid{{PublicKey: old.PublicKey(), PublicKeyMLDSA: h.pubML, Kid: h.kid, CreatedAt: h.created,
-			ReplacedAt: now.UTC(), Endorsement: h.endorsement, EndorsementSignature: h.endorsementSig}}, prev...)
+			ReplacedAt: now.UTC(), endorsed: h.endorsed}}, prev...)
 	}
-	endorser := old
+	// The outgoing key endorses with its pair too, when it has one; a retired outgoing key endorses nothing.
+	endorser, endorserPair := old, old.hybrid
 	if retirePrevious {
-		endorser = next
+		endorser, endorserPair = next, nil
 	}
-	hybridNext, err = newHybridFile(next, endorser, prev, now)
+	hybridNext, err = newHybridFile(next, endorser, endorserPair, prev, now)
 	return edNext, hybridNext, err
 }
 
@@ -284,20 +305,20 @@ func (k *Key) VerifyStatement(st auditreceipt.Statement, msg, sig, sigML []byte)
 // hybridPublicKeys are the key-file entries of the current pair and every previous one.
 func (k *Key) hybridPublicKeys() (current, previous []auditreceipt.PublicKey) {
 	if h := k.hybrid; h != nil {
-		current = append(current, hybridEntry(k.PublicKey(), h.pubML, h.created, nil, false, h.endorsement, h.endorsementSig))
+		current = append(current, hybridEntry(k.PublicKey(), h.pubML, h.created, nil, false, h.endorsed))
 	}
 	for _, p := range k.hybridPrev {
 		replaced := p.ReplacedAt
 		previous = append(previous, hybridEntry(p.PublicKey, p.PublicKeyMLDSA, p.CreatedAt, &replaced,
-			k.Retired(auditreceipt.KeyID(p.PublicKey)), p.Endorsement, p.EndorsementSignature))
+			k.Retired(auditreceipt.KeyID(p.PublicKey)), p.endorsed))
 	}
 	return current, previous
 }
 
 // hybridEntry is a pair's key-file entry; its PEM is the Ed25519 half's, for a check of that half by hand.
-func hybridEntry(ed, ml []byte, created time.Time, replaced *time.Time, retired bool, endorsement string, sig []byte) auditreceipt.PublicKey {
+func hybridEntry(ed, ml []byte, created time.Time, replaced *time.Time, retired bool, en endorsed) auditreceipt.PublicKey {
 	e := publicKey(ed, created, replaced, retired)
 	e.Kid, e.AlgSet, e.PublicKeyMLDSA, e.Fingerprint = auditreceipt.HybridKeyID(ed, ml), auditreceipt.AlgHybrid, ml, auditreceipt.HybridFingerprint(ed, ml)
-	e.Endorsement, e.EndorsementSignature = endorsement, sig
+	e.Endorsement, e.EndorsementSignature, e.EndorsementSignatureMLDSA = en.Endorsement, en.EndorsementSignature, en.EndorsementSignatureMLDSA
 	return e
 }

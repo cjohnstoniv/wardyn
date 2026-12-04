@@ -158,9 +158,11 @@ type PublicKey struct {
 	// PublicKeyMLDSA is a hybrid key's raw ML-DSA-87 public key; PublicKey is then its Ed25519 half.
 	PublicKeyMLDSA []byte `json:"public_key_mldsa,omitempty"`
 	// Endorsement is a hybrid key's endorsement statement, and EndorsementSignature the Ed25519 signature over
-	// its exact bytes by the key it names as endorsed_by.
-	Endorsement          string `json:"endorsement,omitempty"`
-	EndorsementSignature []byte `json:"endorsement_signature,omitempty"`
+	// its exact bytes by the key it names as endorsed_by. EndorsementSignatureMLDSA is the ML-DSA-87 signature
+	// over the same bytes by the pair it names as endorsed_by_hybrid, when the endorser had one.
+	Endorsement               string `json:"endorsement,omitempty"`
+	EndorsementSignature      []byte `json:"endorsement_signature,omitempty"`
+	EndorsementSignatureMLDSA []byte `json:"endorsement_signature_mldsa,omitempty"`
 }
 
 // Alg is the key's algorithm set; a keys/1 entry is Ed25519.

@@ -168,7 +168,7 @@ func (c signerCapability) Announce(ctx context.Context, algSet string) error {
 	return c.s.AnnounceAuditSigner(ctx, c.replica, algSet)
 }
 
-func (c signerCapability) AllHybrid(ctx context.Context, fresh time.Duration) (bool, error) {
+func (c signerCapability) AllHybrid(ctx context.Context, fresh time.Duration) (all, starting bool, err error) {
 	return c.s.AuditSignersAllHybrid(ctx, fresh, []string{auditreceipt.AlgHybrid, auditsign.CapNone})
 }
 

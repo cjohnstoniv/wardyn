@@ -22,8 +22,9 @@ type Capability interface {
 	// Announce records this replica's capability, seen now.
 	Announce(ctx context.Context, algSet string) error
 	// AllHybrid reports whether every live server replica has a row seen within fresh naming AlgHybrid or
-	// CapNone.
-	AllHybrid(ctx context.Context, fresh time.Duration) (bool, error)
+	// CapNone (all), and else whether every replica that has not is starting: no row, and its oldest session
+	// younger than fresh.
+	AllHybrid(ctx context.Context, fresh time.Duration) (all, starting bool, err error)
 }
 
 // CapNone is the capability of a replica that signs no checkpoint (signing off, or no key): it cannot write a
