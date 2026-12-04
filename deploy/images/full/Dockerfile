@@ -179,19 +179,20 @@ RUN install -d -o agent -g agent /home/agent/go /home/agent/.cache /home/agent/.
       /home/agent/.cache/go-build /home/agent/.cache/gotmp /home/agent/.cache/go/mod \
       /home/agent/.cache/npm
 
-# Maven proxy: unlike npm/pip/cargo/go/git, Maven does NOT honor the sandbox's
-# HTTP(S)_PROXY env vars, nor the JVM proxy properties in MAVEN_OPTS — it
-# resolves Maven Central directly and fails "Unknown host repo.maven.apache.org"
-# because the sandbox has no direct egress (only the wardyn-proxy sidecar). A
-# user-level settings.xml routes Maven's repository traffic through the proxy.
-# Maven picks a proxy by the repository's protocol, so an https repository needs
-# the https entry. The entries match the file dispatch generates
-# (hostrules.MavenProxySettings), which replaces this one when a Maven mirror is
-# configured; loopback stays direct so jsoup's local integration-test server
-# isn't proxied.
+# Maven proxy: Maven does not read the sandbox's HTTP(S)_PROXY, and with Maven
+# 3.9's native transport its downloads did not use the JVM proxy properties in
+# MAVEN_OPTS either, while the sandbox has no direct egress (only the
+# wardyn-proxy sidecar). This user-level settings.xml names the proxy for http
+# and for https (in that observed case an https mirror needed the https entry).
+# It matches the file dispatch generates (hostrules.MavenProxySettings), and its
+# wardyn-default mark lets a run's proxy default replace it, because the sandbox
+# proxy URL is configurable. A configured Maven mirror's file replaces it
+# outright. Loopback stays direct so jsoup's local integration-test server isn't
+# proxied.
 RUN install -d -o agent -g agent /home/agent/.m2 && \
     printf '%s\n' \
       '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">' \
+      '  <!-- wardyn-default -->' \
       '  <proxies>' \
       '    <proxy>' \
       '      <id>wardyn-http</id><active>true</active>' \

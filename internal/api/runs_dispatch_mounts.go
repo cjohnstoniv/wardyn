@@ -356,14 +356,14 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 		env["GOMODCACHE"] = "/home/agent/.cache/go/mod"
 	}
 	if needs == nil || needs.jvmTools {
-		// MAVEN_OPTS: the JVM proxy sysprops reach the JVM Maven runs in, its
-		// plugins' own Java HTTP calls and the JVMs it forks, but not Maven's
-		// downloads: Maven ignores HTTP(S)_PROXY and those sysprops alike and
-		// takes its proxy from settings.xml alone. So Maven's proxy rides
-		// settings.xml: the mirror's generated file carries it
-		// (hostrules.EmitArtifactConfig), and with no mirror agent-run writes
-		// WARDYN_ARTIFACT_DEFAULTS_B64's proxies-only ~/.m2/settings.xml for
-		// Maven Central, only where the image has none of its own.
+		// MAVEN_OPTS: the JVM proxy sysprops reach the JVM Maven runs in and
+		// the JVMs it forks. With Maven 3.9's native transport, Maven's own
+		// downloads did not use them; they used the proxy in settings.xml. So
+		// Maven's proxy also rides settings.xml: the mirror's generated file
+		// carries it (hostrules.EmitArtifactConfig), and with no mirror
+		// agent-run writes WARDYN_ARTIFACT_DEFAULTS_B64's proxies-only
+		// ~/.m2/settings.xml for Maven Central, only where the image has none
+		// of its own or only Wardyn's (javatrust.MavenDefaultMark).
 		// GRADLE_OPTS: Gradle is the same JVM-networking case — java.net's proxy
 		// selector reads the same sysprops, so the exact same opts string.
 		// NOT covered here (need image/build-time FILE config, not env): apt

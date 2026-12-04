@@ -180,3 +180,19 @@ func TestMavenSettings_FullImageBakesTheSameProxies(t *testing.T) {
 		}
 	}
 }
+
+// Only a proxies-only file carries the wardyn-default mark, so a run's default may replace it but never a mirror's
+// file. The full image's baked file and agent-run-lib.sh's check use the same mark.
+func TestMavenSettings_DefaultMark(t *testing.T) {
+	if !strings.Contains(MavenProxySettings("http://wardyn-proxy:3128"), javatrust.MavenDefaultMark) {
+		t.Error("the proxies-only file lacks the wardyn-default mark")
+	}
+	if doc := EmitArtifactConfigMaven(t, "http://wardyn-proxy:3128"); strings.Contains(doc, javatrust.MavenDefaultMark) {
+		t.Errorf("a mirror's file carries the wardyn-default mark:\n%s", doc)
+	}
+	for _, rel := range []string{"../../deploy/images/full/Dockerfile", "../../deploy/images/common/agent-run-lib.sh"} {
+		if b, err := os.ReadFile(rel); err != nil || !strings.Contains(string(b), javatrust.MavenDefaultMark) {
+			t.Errorf("%s does not use the wardyn-default mark %q (%v)", rel, javatrust.MavenDefaultMark, err)
+		}
+	}
+}

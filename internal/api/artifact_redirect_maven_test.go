@@ -14,8 +14,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A Maven mirror's settings.xml, as the run receives it, names the run's proxy for http and https: Maven takes
-// its proxy from settings.xml alone, and an https mirror is reached only through an https entry.
+// A Maven mirror's settings.xml, as the run receives it, names the run's proxy for http and https: with
+// Maven 3.9's native transport, downloads used only the settings.xml proxy, and an https mirror an https entry.
 func TestPlanArtifactRedirect_MavenSettingsCarryTheRunProxy(t *testing.T) {
 	s := &Server{cfg: Config{Now: time.Now}}
 	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{{

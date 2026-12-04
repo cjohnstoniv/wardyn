@@ -362,11 +362,12 @@ func genAgentsMD(p WorkspaceProfile) string {
 				"auto-create it: `mkdir -p $GOTMPDIR`.\n")
 		}
 		if slices.Contains(p.PackageManagers, "maven") {
-			b.WriteString("- **Maven proxy**: Maven downloads only through a `<proxy>` in its `settings.xml`, and ignores " +
-				"`HTTP_PROXY`/`HTTPS_PROXY` and the JVM proxy properties in `MAVEN_OPTS`. Inside a Wardyn-governed run, the " +
-				"platform writes the in-sandbox proxy into `~/.m2/settings.xml` for `http` and `https`, unless the image " +
-				"already has that file and no Maven mirror is configured. Outside Wardyn, configure your own " +
-				"`~/.m2/settings.xml` `<proxy>`/`<mirror>` if `mvn` can't reach repo.maven.apache.org.\n")
+			b.WriteString("- **Maven proxy**: Maven does not read `HTTP_PROXY`/`HTTPS_PROXY`, and with Maven 3.9's native " +
+				"transport its downloads did not use the JVM proxy properties in `MAVEN_OPTS` either; an https repository " +
+				"needed an `https` `<proxy>` in `settings.xml`. Inside a Wardyn-governed run, the platform writes the " +
+				"in-sandbox proxy into `~/.m2/settings.xml` for `http` and `https`, unless the image already has that file " +
+				"and no Maven mirror is configured. Outside Wardyn, configure your own `~/.m2/settings.xml` " +
+				"`<proxy>`/`<mirror>` if `mvn` can't reach repo.maven.apache.org.\n")
 		}
 		b.WriteString("\n")
 	}

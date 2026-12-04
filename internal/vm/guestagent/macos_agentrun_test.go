@@ -9,12 +9,17 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // launchRig is one launch with its process boundary recorded: what it would exec, every helper it ran,
@@ -280,27 +285,88 @@ func TestAgentRunHomeRecords(t *testing.T) {
 	}
 }
 
-// The defaults land only where HOME has no file yet: the image's own settings stay, and so does a mirror's
-// config sent for the same path.
+// The defaults land only where HOME has no file yet, or Wardyn's own marked file: the image's own settings stay,
+// a symlink stays, and so does a mirror's config sent for the same path.
 func TestAgentRunHomeDefaultsNeverReplace(t *testing.T) {
+	marked := "<settings>" + javatrust.MavenDefaultMark + "old proxy</settings>"
 	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec",
 		"WARDYN_ARTIFACT_CONFIG_B64": homeRecord(".npmrc", "mirror"),
 		"WARDYN_ARTIFACT_DEFAULTS_B64": homeRecord(".m2/settings.xml", "proxies") + "\n" + homeRecord(".npmrc", "default") +
-			"\n" + homeRecord(".m2/new.xml", "proxies"),
+			"\n" + homeRecord(".m2/new.xml", "proxies") + "\n" + homeRecord(".m2/marked.xml", "proxies") +
+			"\n" + homeRecord(".m2/link.xml", "proxies"),
 	})
-	if err := os.MkdirAll(filepath.Join(r.home, ".m2"), 0o755); err != nil {
-		t.Fatal(err)
+	for rel, c := range map[string]string{".m2/settings.xml": "image", ".m2/marked.xml": marked, ".m2/target.xml": marked} {
+		writeHome(t, r.home, rel, c)
 	}
-	if err := os.WriteFile(filepath.Join(r.home, ".m2/settings.xml"), []byte("image"), 0o644); err != nil {
+	if err := os.Symlink("target.xml", filepath.Join(r.home, ".m2/link.xml")); err != nil {
 		t.Fatal(err)
 	}
 	if code := r.a.Main([]string{"true"}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	for rel, want := range map[string]string{".m2/settings.xml": "image", ".npmrc": "mirror", ".m2/new.xml": "proxies"} {
+	for rel, want := range map[string]string{".m2/settings.xml": "image", ".npmrc": "mirror", ".m2/new.xml": "proxies",
+		".m2/marked.xml": "proxies", ".m2/target.xml": marked} {
 		if b, _ := os.ReadFile(filepath.Join(r.home, rel)); string(b) != want {
 			t.Errorf("%s = %q, want %q", rel, b, want)
 		}
+	}
+	if st, err := os.Lstat(filepath.Join(r.home, ".m2/link.xml")); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink was replaced: %v %v", st, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(r.home, ".m2/.wardyn-default.*")); len(left) != 0 {
+		t.Errorf("temp files left: %v", left)
+	}
+}
+
+func writeHome(t *testing.T, home, rel, content string) {
+	t.Helper()
+	p := filepath.Join(home, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// installDefault is create-only at the filesystem: a file that appears after prepareDefault stays, and of
+// several writers racing for one path exactly one lands, whole.
+func TestInstallDefault_CreateOnly(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "settings.xml")
+	tmp, err := prepareDefault(dst, []byte("default"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHome(t, dir, "settings.xml", "appeared")
+	if err := installDefault(tmp, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "appeared" {
+		t.Errorf("a file that appeared before install became %q", b)
+	}
+
+	race := filepath.Join(dir, "race.xml")
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tmp, err := prepareDefault(race, []byte(fmt.Sprintf("writer %02d", i)))
+			if err == nil {
+				err = installDefault(tmp, race)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if b, _ := os.ReadFile(race); !regexp.MustCompile(`^writer \d\d$`).Match(b) {
+		t.Errorf("racing writers left %q", b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".wardyn-default.*")); len(left) != 0 {
+		t.Errorf("temp files left: %v", left)
 	}
 }
 

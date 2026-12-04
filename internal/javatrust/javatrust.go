@@ -205,6 +205,11 @@ func ProxyOptions(proxyURL string) string {
 // NonProxyHosts is the hosts ProxyOptions leaves direct, in the JVM's | form, which Maven's settings.xml reads too.
 const NonProxyHosts = "localhost|127.0.0.1|::1|wardyn-proxy"
 
+// MavenDefaultMark is the comment in a proxies-only ~/.m2/settings.xml Wardyn writes (and the full image bakes). The
+// proxy URL is configurable (WARDYN_SANDBOX_PROXY_URL), so a run's default replaces an existing file only when it
+// carries this mark: never the image's own file, and never a mirror's file, which has no mark.
+const MavenDefaultMark = "<!-- wardyn-default -->"
+
 // ProxyHostPort is the host and port ProxyOptions names for proxyURL, and ok=false where ProxyOptions is "".
 func ProxyHostPort(proxyURL string) (host, port string, ok bool) {
 	s := strings.TrimSpace(proxyURL)

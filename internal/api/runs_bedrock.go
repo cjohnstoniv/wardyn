@@ -26,8 +26,8 @@ import (
 
 // mavenProxyOpts builds the MAVEN_OPTS and GRADLE_OPTS JVM proxy sysprops that
 // send the build JVM's own Java HTTP calls through the wardyn-proxy sidecar.
-// Maven's downloads ignore them and use the proxy its settings.xml names
-// (hostrules.MavenProxySettings). It is javatrust.ProxyOptions, the string
+// With Maven 3.9's native transport, Maven's downloads did not use them; they
+// use the proxy its settings.xml names (hostrules.MavenProxySettings). It is javatrust.ProxyOptions, the string
 // Wardyn's shells also put in JAVA_TOOL_OPTIONS beside the trust store, so the
 // JVMs Maven and Gradle fork get it too. "" if unparseable.
 func mavenProxyOpts(proxyURL string) string { return javatrust.ProxyOptions(proxyURL) }

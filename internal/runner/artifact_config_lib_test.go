@@ -7,15 +7,17 @@ package runner_test
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
 
 // install_artifact_config writes a mirror's config over what is there, and WARDYN_ARTIFACT_DEFAULTS_B64's
-// proxies-only ~/.m2/settings.xml only where the image has none: never over the image's own user settings,
-// and never in $MAVEN_HOME/conf, whose global settings Maven merges with the user file.
+// proxies-only ~/.m2/settings.xml only where the image has none or only Wardyn's marked file: never over the
+// image's own user settings, and never in $MAVEN_HOME/conf, whose global settings Maven merges with the user file.
 func TestInstallArtifactConfig_DefaultsNeverReplaceSettings(t *testing.T) {
 	const imageUser, imageGlobal, mirror, defaults = "<settings>image user</settings>", "<settings>image global</settings>",
 		"<settings>mirror and proxy</settings>", "<settings>proxies only</settings>"
@@ -29,6 +31,7 @@ func TestInstallArtifactConfig_DefaultsNeverReplaceSettings(t *testing.T) {
 		{"the image's own file stays", "", imageUser, imageUser},
 		{"a mirror's file replaces the image's and outranks the defaults", record(mirror), imageUser, mirror},
 		{"a mirror's file with no image file", record(mirror), "", mirror},
+		{"Wardyn's marked file is replaced", "", "<settings><!-- wardyn-default -->old proxy</settings>", defaults},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, mavenHome := t.TempDir(), t.TempDir()
@@ -58,5 +61,58 @@ func TestInstallArtifactConfig_DefaultsNeverReplaceSettings(t *testing.T) {
 				t.Errorf("$MAVEN_HOME/conf/settings.xml = %q, want the image's own", b)
 			}
 		})
+	}
+}
+
+// libRun runs script after sourcing the real agent-run-lib.sh, as agent-run does.
+func libRun(t *testing.T, env []string, script string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", "set -euo pipefail\nsource "+repoFile(t, "deploy/images/common/agent-run-lib.sh")+"\n"+script)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, env...)
+	return cmd
+}
+
+// The default install is create-only at the filesystem: a file or symlink that appears after the temp file is
+// written stays, and of several writers racing for one path exactly one lands, whole.
+func TestInstallHomeDefault_CreateOnly(t *testing.T) {
+	dir := t.TempDir()
+	b64 := base64.StdEncoding.EncodeToString([]byte("default"))
+	script := `tmp=$(prepare_home_default "$D/settings.xml" ` + b64 + `)
+printf appeared > "$D/settings.xml"
+ln -s settings.xml "$D/link.xml"
+install_home_default "$tmp" "$D/settings.xml"
+tmp=$(prepare_home_default "$D/link.xml" ` + b64 + `)
+install_home_default "$tmp" "$D/link.xml"
+`
+	if out, err := libRun(t, []string{"D=" + dir}, script).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "settings.xml")); string(b) != "appeared" {
+		t.Errorf("a file that appeared before install became %q", b)
+	}
+	if st, err := os.Lstat(filepath.Join(dir, "link.xml")); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink was replaced: %v %v", st, err)
+	}
+
+	race := filepath.Join(dir, "race.xml")
+	var cmds []*exec.Cmd
+	for i := range 8 {
+		content := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("writer %02d", i)))
+		cmd := libRun(t, []string{"D=" + dir}, `install_home_default "$(prepare_home_default "$D/race.xml" `+content+`)" "$D/race.xml"`)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmds = append(cmds, cmd)
+	}
+	for _, cmd := range cmds {
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}
+	if b, _ := os.ReadFile(race); !regexp.MustCompile(`^writer \d\d$`).Match(b) {
+		t.Errorf("racing writers left %q", b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".wardyn-default.*")); len(left) != 0 {
+		t.Errorf("temp files left: %v", left)
 	}
 }

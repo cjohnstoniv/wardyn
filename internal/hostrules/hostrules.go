@@ -85,8 +85,8 @@ var artifactEcosystems = []string{"npm", "pip", "cargo", "maven", "go", "nuget"}
 //
 // Output is URL-ONLY, no secret: a registry token is injected proxy-side, never written to
 // a committable/readable config file. Maven's settings.xml also carries the run's proxy
-// (mavenSettings): Maven downloads through the proxy settings.xml names and ignores the
-// JVM proxy properties MAVEN_OPTS sets. GOPRIVATE is deliberately NOT set (it would route modules to direct VCS and defeat the corp GOPROXY).
+// (mavenSettings): with Maven 3.9's native transport, downloads did not use the JVM proxy
+// properties MAVEN_OPTS sets. GOPRIVATE is deliberately NOT set (it would route modules to direct VCS and defeat the corp GOPROXY).
 //
 // Injection safety: base URLs come from site-config, which validateSiteConfig already
 // rejects if they contain shell/XML metacharacters, so embedding base verbatim into
@@ -139,13 +139,17 @@ func MavenProxySettings(proxyURL string) string {
 
 // mavenSettings is a self-contained ~/.m2/settings.xml: a mirror-of-* pointing at the corp
 // base URL when base is set, and the run's proxy when proxyURL names one, with no
-// credentials (a registry token is injected proxy-side). Maven picks a proxy by the
-// repository URL's protocol, so there is one entry for http and one for https; host, port
-// and nonProxyHosts are the ones javatrust.ProxyOptions gives the JVM.
+// credentials (a registry token is injected proxy-side). With Maven 3.9's native transport
+// an https mirror needed an https entry, so there is one entry for http and one for https;
+// host, port and nonProxyHosts are the ones javatrust.ProxyOptions gives the JVM. A
+// proxies-only file carries javatrust.MavenDefaultMark, so a later run's default may replace it.
 func mavenSettings(base, proxyURL string) string {
 	var b strings.Builder
 	b.WriteString(`<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">` + "\n")
 	if host, port, ok := javatrust.ProxyHostPort(proxyURL); ok {
+		if base == "" {
+			b.WriteString("  " + javatrust.MavenDefaultMark + "\n")
+		}
 		b.WriteString("  <proxies>\n")
 		for _, protocol := range []string{"http", "https"} {
 			fmt.Fprintf(&b, `    <proxy>

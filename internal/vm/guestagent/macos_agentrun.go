@@ -21,6 +21,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // The macOS guest's run launcher, /usr/local/bin/agent-run: the guest agent's own binary, reached by that
@@ -287,7 +289,7 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 		}
 	}
 	a.homeRecords("artifact", a.Env["WARDYN_ARTIFACT_CONFIG_B64"], 0o644)
-	a.homeRecords("artifact", absentRecords(a.Env["HOME"], a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"]), 0o644)
+	a.homeDefaults(a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"])
 	a.homeRecords("aws-sso", a.Env["WARDYN_AWS_SSO_CONFIG_B64"], 0o600)
 	a.homeRecords("azure-cli", a.Env["WARDYN_AZURE_CLI_CONFIG_B64"], 0o600)
 	a.homeRecords("kubectl", a.Env["WARDYN_KUBECTL_CONFIG_B64"], 0o600)
@@ -321,17 +323,73 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// absentRecords is the records whose path does not exist under home yet: defaults that never replace
-// a file the image or the run's own config already put there.
-func absentRecords(home, records string) string {
-	var keep []string
+// homeDefaults installs the "<home-relative path>\t<base64>" defaults agent-run-lib.sh's install_home_default
+// does: each only where HOME has nothing at the path, or a regular file carrying javatrust.MavenDefaultMark.
+func (a *AgentRun) homeDefaults(records string) {
+	home := a.Env["HOME"]
 	for _, line := range strings.Split(records, "\n") {
-		rel, _, _ := strings.Cut(line, "\t")
-		if _, err := os.Lstat(filepath.Join(home, rel)); rel != "" && errors.Is(err, os.ErrNotExist) {
-			keep = append(keep, line)
+		rel, b64, _ := strings.Cut(line, "\t")
+		if rel == "" || b64 == "" {
+			continue
+		}
+		if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
+			a.say("skipping unsafe artifact-default path: " + rel)
+			continue
+		}
+		dst := filepath.Join(home, rel)
+		b, err := base64.StdEncoding.DecodeString(b64)
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(dst), 0o755)
+		}
+		var tmp string
+		if err == nil {
+			tmp, err = prepareDefault(dst, b)
+		}
+		if err == nil {
+			err = installDefault(tmp, dst)
+		}
+		if err != nil {
+			a.say("WARNING failed to write artifact default " + rel)
 		}
 	}
-	return strings.Join(keep, "\n")
+}
+
+// prepareDefault writes b whole to a private temp file in dst's directory, so installDefault is one link or rename.
+func prepareDefault(dst string, b []byte) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(dst), ".wardyn-default.*")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o644)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// installDefault puts tmp at dst without replacing what is there: a hard link creates dst only if no file or
+// symlink has that name, even one that appeared after prepareDefault. A regular file carrying
+// javatrust.MavenDefaultMark is Wardyn's own and is replaced by a rename; anything else stays. tmp is removed.
+func installDefault(tmp, dst string) error {
+	defer os.Remove(tmp)
+	err := os.Link(tmp, dst)
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if st, lerr := os.Lstat(dst); lerr != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	if b, rerr := os.ReadFile(dst); rerr == nil && bytes.Contains(b, []byte(javatrust.MavenDefaultMark)) {
+		return os.Rename(tmp, dst)
+	}
+	return nil
 }
 
 // homeRecords writes the "<home-relative path>\t<base64>" lines the control plane sends for a component's
