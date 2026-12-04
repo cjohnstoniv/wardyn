@@ -325,7 +325,7 @@ func (d *Driver) bootUserNS(ctx context.Context) error {
 			d.userNS.authorise(ns)
 		}
 		if !v.ok {
-			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_USER_NAMESPACES is on and %w: %w", ErrUserNamespacesUnqualified, d.inNamespace(ns, errors.New(v.why)))
+			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_USER_NAMESPACES is on and %w: namespace %s: %s", ErrUserNamespacesUnqualified, ns, v.why)
 		}
 	}
 	slog.Info("wardynd: k8s user namespaces qualified: CC1 agent and proxy pods run with hostUsers=false", slog.Any("namespaces", d.cfg.Namespaces))

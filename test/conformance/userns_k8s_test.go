@@ -55,6 +55,7 @@ func TestConformanceK8sUserNamespaces(t *testing.T) {
 			logUserNSProbeEvidence(t, cs, ns)
 			t.Fatalf("this cluster was expected to qualify user namespaces: %v", err)
 		}
+		logUserNSProbeEvidence(t, cs, ns)
 		t.Logf("this cluster does not qualify user namespaces, and boot refused as it must: %v", err)
 		userNSOffStaysOff(t, cs, ns, cfg)
 		return

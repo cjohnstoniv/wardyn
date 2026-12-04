@@ -193,10 +193,17 @@ func TestKernelEnforce_AttachCheckIsTheFirstInitContainer(t *testing.T) {
 	if check.Image != d.cfg.ProxyImage || !slices.Equal(check.Command, want) {
 		t.Errorf("check = %s %v, want the verifier from the proxy image", check.Image, check.Command)
 	}
+	// Read-only everywhere, except the verifier's directory in the check, which installs the gate binary there.
 	for _, dir := range []string{enforceSentinelDir, enforceBinDir} {
-		if !hasMount(check.VolumeMounts, dir) || !hasMount(pod.Spec.Containers[0].VolumeMounts, dir) {
-			t.Errorf("%s is not mounted in the check and the main container", dir)
+		if !hasMount(pod.Spec.Containers[0].VolumeMounts, dir) {
+			t.Errorf("%s is not mounted read-only in the main container", dir)
 		}
+	}
+	if !hasMount(check.VolumeMounts, enforceSentinelDir) {
+		t.Errorf("%s is not mounted read-only in the check", enforceSentinelDir)
+	}
+	if !slices.ContainsFunc(check.VolumeMounts, func(m corev1.VolumeMount) bool { return m.MountPath == enforceBinDir && !m.ReadOnly }) {
+		t.Errorf("%s is not mounted writable in the check, which installs the gate there", enforceBinDir)
 	}
 	if sel := pod.Spec.NodeSelector[corev1.LabelArchStable]; sel != enforcegate.QualifiedArch {
 		t.Errorf("node selector %s = %q, want %q: an enforced pod lands only on the qualified architecture", corev1.LabelArchStable, sel, enforcegate.QualifiedArch)

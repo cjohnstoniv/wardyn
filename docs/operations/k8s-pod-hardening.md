@@ -22,7 +22,7 @@ CC2 and CC3 runs, VM runs, MCP server sandboxes, warm-pool placeholders and the 
 
 ### How Wardyn qualifies it
 
-The project has not qualified user namespaces on a live cluster. On its kind test clusters the runtime cannot mount `/sys` in a pod's user namespace (`operation not permitted`), so the probe fails there and boot is refused, as it must be. Qualify them on your own nodes with the probe below.
+The project has not qualified user namespaces on a live cluster. On the kind cluster of its `conformance-k8s` CI job (Kubernetes 1.37.0) the runtime could not mount `/sys` in a pod's user namespace (`operation not permitted`), so the probe failed and boot was refused, as it must be. Qualify them on your own nodes with the probe below.
 
 At boot, with the setting on, Wardyn creates one throwaway probe pod in each runs namespace, with the deployment's own placement (`k8s.sandbox.*`) and the default runtime. It asks for `hostUsers: false`, mounts a disk emptyDir, a memory emptyDir and a downward-API volume, and runs `wardyn-proxy -userns-probe`, which exits 0 only if its uid and gid maps are a user namespace's and every writable volume takes a write. The pod is deleted afterwards.
 

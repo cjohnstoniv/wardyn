@@ -228,6 +228,7 @@ func TestCreateSandbox_UserNamespaces(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs := userNSRunDriver(t, tc.on)
 			spec := testSandboxSpec()
+			spec.Resources = runner.Resources{CPUMillis: 1000, MemoryMiB: 1024} // room for the two extras beside the agent
 			spec.Containers = twoExtras()
 			if tc.image != "" {
 				spec.Image = tc.image
