@@ -218,7 +218,7 @@
   - The port rule, host rules, private-IP guard, first-use approval, IP vetting and credential injection stay in the proxy.
 - The Rego bundle ([`egress.rego`](../internal/egress/opa/egress.rego)) is compiled in, versioned and fixed at proxy start. A running proxy takes only deny-only narrowing, so it has no reload.
   - Each decision row carries `policy_version`: the bundle version and a digest of its bytes. A builtin proxy's rows have none.
-  - Upgrade wardynd before setting the selector: an older control plane can refuse a row with a field it does not know.
+  - It is spool record version 3. A runner that keeps less gets none; a runner holds such a row until its organisation stores it.
 - The live deny list is read first, by the builtin's code. An evaluation that fails, is cancelled or gives no verdict is a deny (`policy:evaluator-error`).
 - The engine runs in the proxy process, with no server and no network. OPA is Apache-2.0 ([licence](https://github.com/open-policy-agent/opa/blob/v1.22.4/LICENSE)); the name implies no endorsement.
 

@@ -200,7 +200,7 @@ func newSpoolSink(opts spoolSinkOptions) *spoolSink {
 // under the same lock, after Set has stored it, so none keeps a grant it should not have.
 func (s *spoolSink) renegotiateTrace() {
 	s.mu.Lock()
-	eligible := s.org.Get() >= runnerspool.RecordVersion
+	eligible := s.org.Get() >= runnerspool.TraceRecordVersion
 	var stale []net.Conn
 	for _, r := range s.runs {
 		if r.sess != nil && r.sess.trace != eligible {
@@ -362,7 +362,7 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		return
 	}
 	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, drainCh: make(chan runnerspool.Drained, 1), epoch: epoch,
-		trace: s.org.Get() >= runnerspool.RecordVersion}
+		trace: s.org.Get() >= runnerspool.TraceRecordVersion}
 	old := r.sess
 	r.sess = ss
 	s.mu.Unlock()
@@ -370,7 +370,7 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		old.conn.Close() // superseded: its gen is fenced in the manifest already
 	}
 	_ = c.SetDeadline(time.Time{})
-	// RecordVersion is a build fact, whatever the organisation stores: this runner keeps a version-2 body, and its
+	// RecordVersion is a build fact, whatever the organisation stores: this runner keeps a body of every version this build knows, and its
 	// replay holds one an older organisation cannot store. Trace also needs the organisation to store it.
 	accept := proxy.SinkFrame{T: proxy.FrameAccept, Seq: acc.Seq, Usage: true, DNS: true, RecordVersion: runnerspool.RecordVersion, Trace: ss.trace}
 	if ss.send(accept) != nil || ss.send(grantFrame(acc.Grant, ss.epoch)) != nil {
