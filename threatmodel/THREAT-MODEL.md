@@ -2505,7 +2505,7 @@ These risks are **not closed by v1 Wardyn**.
         - The bind names the vault host and both key names but not the install, so two Wardyn databases on the same vault and key names accept each other's rows for the same `(owned_by, name)`.
         - That is (a)'s restored row, restored from another install.
         - A shared vault is fine; shared key names are not.
-      - **RSA and ECDSA are not quantum-resistant:** a database backup taken now could have its data keys unwrapped by a future adversary who can factor the public modulus.
+      - **The RSA wrap is exposed to a future quantum adversary, and the ES256 binding is classical:** a database backup taken now could have its data keys unwrapped by a future adversary who can factor the public modulus.
         - The local key and Transit (AES-256) do not have this exposure.
         - **An opt-in oct-HSM wrap removes the RSA** (`wardyn/kek/azurekv/v2`): a new wrap holds no RSA, and `kek_wrap_quantum_vulnerable` stays until no RSA row remains and the link is observed hybrid. Not live-qualified by the project; the operator qualifies it.
         - **The binding keeps its ES256 or HS256 signature**, an integrity check, not the data key's confidentiality. Backups taken before a migration stay RSA-wrapped, and the plaintext data key crosses TLS to the key service, which wardynd observes but does not control.
@@ -4859,6 +4859,16 @@ production deployments. Requires a registered KVM microVM runtime — `kata*` (p
 | Attribution that distinguishes agent from human | ID, AU 🟢 **[shipped]** | Insider hiding behind agent identity |
 | Tamper-evident audit export | AU 🟢 **[shipped]**: Postgres log + PTY replay, eBPF/Tetragon ground-truth stream (detection-only; honestly degradable via `/healthz`; CC3/Kata host-blind gap surfaced as `kernel.sensor.bypass`) | In-sandbox log tampering; audit vendor lock-in |
 | Fail-closed fleet policy | Audited policy changes (`policy.create/update/delete`) 🟢 **[shipped]**; narrow-only managed settings (`disableBypassPermissionsMode`) 🟢 **[shipped]** for hold runs | Policy disablement before malicious action |
+
+### Crypto agility
+
+- **Algorithms are named in what Wardyn writes**, so a primitive can change without a silent downgrade, and a reader can refuse what it does not know.
+  - Audit checkpoints name their algorithm set inside the signed bytes (`wardyn-audit-checkpoint/3`). A hybrid key never validates an Ed25519-only `/2`, and `wardyn audit verify --require-hybrid-from` fails a `/2` written after a `/3`, from the file alone.
+  - The Azure key wrap is a versioned envelope (`v1` RSA, `v2` A256KW) with its own signature label, and a build that does not know a version refuses the row.
+  - Links between Wardyn components take their key-exchange groups from one helper, and refuse a peer that negotiates none of the hybrid groups, by name.
+- **What does not move with it:** certificates stay classical, the Azure row binding stays ES256 or HS256, and an ingress, an opaque CONNECT tunnel and the agent's own TLS stack are outside Wardyn's key exchange.
+- A FIPS build cannot sign ML-DSA, because the pinned Go module snapshot has none, so it writes Ed25519-only checkpoints.
+- The per-link table, the policy knobs and the FIPS limits are in [POST-QUANTUM.md](../docs/POST-QUANTUM.md).
 
 ### No resident secrets
 
