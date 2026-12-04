@@ -636,13 +636,13 @@ func drivesCheck(set rehearseSet, root *os.Root) rehearseCheck {
 
 // driveHomesNotNamed is the drives check's detail for a manifest an older release took, which does not say it lists
 // every drive home the database names.
-const driveHomesNotNamed = "the manifest does not say it lists every drive home the database names (an older release took it); take the manifest again with this release"
+const driveHomesNotNamed = "the manifest does not say it lists every drive home its allocations and run holds name (an older release took it); take the manifest again with this release"
 
 // driveHomesNotNamedDetail is why the manifest may leave out a home the database names, "" when it says it does not.
 func driveHomesNotNamedDetail(set rehearseSet) string {
 	switch {
 	case set.DriveHomesUnread != "":
-		return "the drive homes could not all be read when the manifest was taken (" + set.DriveHomesUnread + "), so a home the database names may be left out; take the manifest again"
+		return "the drive homes could not all be read when the manifest was taken (" + set.DriveHomesUnread + "), so a home its allocations and run holds name may be left out; take the manifest again"
 	case !set.DriveHomesNamed:
 		return driveHomesNotNamed
 	}
