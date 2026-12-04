@@ -743,6 +743,9 @@ const (
 // remote.ProxySettingError): the run.create failure row's reason, and the revive's.
 const reasonRunnerProxySetting = "runner_proxy_setting_unsupported"
 
+// egress.tls.post_quantum: require on a proxy not proven to enforce it: dispatch, revive, move (409), MCP sandbox.
+const reasonPostQuantumProxyUnproven = "post_quantum_proxy_unproven"
+
 // A run's gateway identity (internal_gateway_identity.go): the provider no longer matches what the run was
 // dispatched with, so the mint or the revive is refused and a new run is the way on; and a check or the
 // signing key that could not be read just now, on a mint or on the save that turns identity on.

@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 )
@@ -105,6 +107,25 @@ func (p *Proxy) answerPQRefusal(w http.ResponseWriter, shape errShape, err error
 	}
 	p.writeEgressDenyLLM(w, shape, host, port, &log)
 	return true
+}
+
+// noteOwnSendPQRefusal writes the policy:post-quantum row for a send of the proxy's own that require refused
+// (the AWS sign-in portal, a forge read, a token revoke): no sandbox request carries that error to
+// failUpstream, so the row is written here, once per refused connection. A caller that answers a sandbox for
+// it does so through answerPQRefusal with no seen row.
+func (p *Proxy) noteOwnSendPQRefusal(req *http.Request, err error) {
+	var pq *pqOriginRefusal
+	if p.sink == nil || req.Context().Value(proxyOwnSend{}) == nil || !errors.As(err, &pq) {
+		return
+	}
+	host, port := splitHostPort(req.URL.Host, defaultPortForScheme(req.URL.Scheme))
+	r := p.reqOf(req, host, port)
+	// The send rides the sandbox request's context, but its reservation and call span stay that request's: the row
+	// it writes later is still admitted, and this one belongs to no call.
+	r.AuditReservation, r.Call = uuid.Nil, nil
+	log := decisionLog(r, egress.Deny, ruleSourcePostQuantum)
+	log.Cause, log.OriginTLSGroup = pq.Error(), pq.group
+	p.sink.emit(log)
 }
 
 type tlsEvidenceKey struct{}

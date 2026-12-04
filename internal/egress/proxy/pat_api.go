@@ -245,6 +245,7 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 	} else {
 		resp, err = d.rt.RoundTrip(out)
 	}
+	noteOriginTLS(out, resp) // roundTripUpstream records it for the doors on the egress transport
 	return p.traceAnswer(out, resp, err), err
 }
 

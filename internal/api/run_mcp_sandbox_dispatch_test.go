@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -49,10 +50,27 @@ type mcpDispatchStore struct {
 	proxyCfg  []byte
 	putErr    func() error // when set, PutRunProxyConfig fails with what it answers
 	site      types.SiteConfig
+	siteErr   error // when set, GetSiteConfig fails with it
+	// inMCPCreate, when set, answers each GetSiteConfig made from within createRunMCPSandboxes (dispatch's MCP
+	// creation), counted in mcpCreateSiteReads, in place of site and siteErr; every other read answers as before.
+	siteMu             sync.Mutex
+	inMCPCreate        func() (types.SiteConfig, error)
+	mcpCreateSiteReads int
 }
 
 func (s *mcpDispatchStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
-	return s.site, nil
+	s.siteMu.Lock()
+	defer s.siteMu.Unlock()
+	if s.inMCPCreate != nil && inMCPCreateFrame() {
+		s.mcpCreateSiteReads++
+		return s.inMCPCreate()
+	}
+	return s.site, s.siteErr
+}
+
+// inMCPCreateFrame reports whether the caller runs inside createRunMCPSandboxes, dispatch's MCP creation.
+func inMCPCreateFrame() bool {
+	return strings.Contains(string(debug.Stack()), ").createRunMCPSandboxes(")
 }
 
 // The restart and revive paths find these by assertion, so a signature drift would read as "not kept".
@@ -153,14 +171,16 @@ func mcpFilesDef() types.ComponentDefinition {
 }
 
 type mcpDispatchFixture struct {
-	srv   *Server
-	st    *mcpDispatchStore
-	fr    *fakeRunner
-	sbx   *mcpSandboxerFake
-	audit *syncAudit
-	run   types.AgentRun
-	p     dispatchParams
-	keyID uuid.UUID // the header key's grant
+	srv     *Server
+	st      *mcpDispatchStore
+	fr      *fakeRunner
+	sbx     *mcpSandboxerFake
+	audit   *syncAudit
+	run     types.AgentRun
+	p       dispatchParams
+	keyID   uuid.UUID // the header key's grant
+	pqFloor string    // the post-quantum floor a revive sealed, carried into its MCP phase (revivePhase)
+	fence   mcpFence  // the MCP rows that revive read before its success (revivePhase)
 }
 
 // newMCPDispatchFixture is a run with one server that starts from a command, and the agent's own env secret,

@@ -17,6 +17,8 @@ const (
 	reasonMCPSandboxRunEnded       = "mcp_sandbox_run_ended"       // a Restart or Stop of an MCP server on a run that is not live: ended, lost, kept, paused with its agent stopped, containment pending or cut on this replica (409)
 	reasonMCPSandboxStarting       = "mcp_sandbox_starting"        // a Restart of an MCP server that is still starting (409): nothing was killed
 	reasonMCPSandboxUnavailable    = "mcp_sandbox_unavailable"     // a Restart whose read or write of the run's MCP servers failed (503)
+	// A Restart of an MCP server whose kept sandbox config cannot be opened (409): nothing was killed or created.
+	reasonMCPSandboxConfigUnreadable = "mcp_sandbox_config_unreadable"
 	// An MCP proxy's token names no live server row of its run (403), or a grant its row does not hold. An
 	// auth.fail reason, so its line carries no comment: TestAuthFailedReasonEnumIsDocumented reads it bare.
 	reasonMCPSandboxUnknown = "mcp_sandbox_unknown"
@@ -44,6 +46,9 @@ const (
 	// PROPOSED: these sentences are not in the approved strings yet; they wait on the owner's review.
 	mcpSandboxStartingSentence    = "<server> is still starting. Restart it once it is ready."
 	mcpSandboxUnavailableSentence = "The run's MCP servers could not be read just now. Try again."
+	// mcpSandboxConfigUnreadableSentence is the Restart answer for a server whose kept sandbox config cannot be opened.
+	// PROPOSED: this sentence is not in the approved strings yet; it waits on the owner's review.
+	mcpSandboxConfigUnreadableSentence = "<server> was not restarted: its kept sandbox config can't be read. Stop it, or end the run."
 	// mcpHostReachableSentence is the dispatch refusal on a runner whose MCP sandboxes would be reachable from
 	// its host (runner.ErrMCPSandboxHostReachable).
 	// PROPOSED: this sentence is not in the approved strings yet; it waits on the owner's review.

@@ -135,13 +135,15 @@ func (d *Driver) replaceInputs(ctx context.Context, ns string, runID uuid.UUID, 
 		ADOGrant        struct {
 			CLITenantID string `json:"cli_tenant_id"`
 		} `json:"ado_grant"`
+		TLSPostQuantum string `json:"tls_post_quantum"`
 	}
 	if err := json.Unmarshal(cfgJSON, &c); err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, fmt.Errorf("k8s: keep: read the proxy config: %w", err)
 	}
 	// A config that serves run inputs or signs the Azure CLI in is refused here, before the Secret is written or the pod touched, when the image
 	// the replacement would start on is not one known to serve them.
-	if err := cmp.Or(d.checkRunInputsImage(runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{RunInputs: c.RunInputs}}), d.checkADOCLIImage(c.ADOGrant.CLITenantID != "")); err != nil {
+	if err := cmp.Or(d.checkRunInputsImage(runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{RunInputs: c.RunInputs}}), d.checkADOCLIImage(c.ADOGrant.CLITenantID != ""),
+		d.checkPostQuantumImage(c.TLSPostQuantum != "")); err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, err
 	}
 	spec := runner.SandboxSpec{RunID: runID, ProxyConfig: runner.ProxyConfig{ControlPlaneURL: c.ControlPlaneURL, NoNetwork: c.NoNetwork}}

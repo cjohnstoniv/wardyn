@@ -53,12 +53,14 @@ type kubeOpts struct {
 	caPEM       bool // the grant carries the API server's own certificate as its CA bundle
 	trustCA     bool // the egress transport skips verification (the other harnesses' default)
 	allowed     []string
+	pqRequire   bool          // egress.tls.post_quantum: require
+	groups      []tls.CurveID // the API server's key-exchange groups (nil: Go's defaults)
 }
 
 func newKubeHarness(t *testing.T, o kubeOpts) *kubeHarness {
 	t.Helper()
 	h := &kubeHarness{}
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.seen = append(h.seen, r.Method+" "+r.RequestURI+" "+r.Header.Get("Authorization"))
 		b, _ := io.ReadAll(r.Body)
@@ -66,6 +68,8 @@ func newKubeHarness(t *testing.T, o kubeOpts) *kubeHarness {
 		h.mu.Unlock()
 		_, _ = io.WriteString(w, `{"kind":"PodList","items":[]}`)
 	}))
+	upstream.TLS = &tls.Config{CurvePreferences: o.groups}
+	upstream.StartTLS()
 	t.Cleanup(upstream.Close)
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		h.minted.Add(1)
@@ -108,15 +112,16 @@ func newKubeHarness(t *testing.T, o kubeOpts) *kubeHarness {
 	}
 	buf := &bytes.Buffer{}
 	h.p = newProxy(Options{
-		RunID:           uuid.New(),
-		Policy:          CompilePolicy(types.RunPolicySpec{AllowedDomains: o.allowed}),
-		Injector:        inj,
-		Sink:            &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
-		Resolver:        publicResolver{},
-		Dial:            redirectDial(upstreamAddr(upstream)),
-		RunToken:        newTokenSource("RUNTOK"),
-		TLSClientConfig: tlsCfg,
-		KubeAPI:         grant,
+		RunID:              uuid.New(),
+		Policy:             CompilePolicy(types.RunPolicySpec{AllowedDomains: o.allowed}),
+		Injector:           inj,
+		Sink:               &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
+		Resolver:           publicResolver{},
+		Dial:               redirectDial(upstreamAddr(upstream)),
+		RunToken:           newTokenSource("RUNTOK"),
+		TLSClientConfig:    tlsCfg,
+		KubeAPI:            grant,
+		PostQuantumRequire: o.pqRequire,
 	})
 	h.log = func() string {
 		_ = h.p.sink.close(context.Background())
