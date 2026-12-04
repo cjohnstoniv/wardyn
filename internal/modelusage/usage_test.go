@@ -93,6 +93,11 @@ func TestAnthropicStreamGatewayRelayWithDone(t *testing.T) {
 	expect(t, runAllChunks(t, ShapeAnthropicMessages, Options{Stream: true}, []byte(s)), Usage{Model: "m", Input: 7, Output: 4, State: StateCounted})
 }
 
+// A stream that carried no usage before [DONE] reads as cut, the same as the Responses meter's.
+func TestAnthropicDoneAloneIsStreamCut(t *testing.T) {
+	expect(t, run(ShapeAnthropicMessages, Options{Stream: true}, []byte("data: [DONE]\n\n"), 0), Usage{State: StateUncounted, Reason: ReasonStreamCut})
+}
+
 // [DONE] before the output figure arrived is not a parse error; it is a cut stream with what was read.
 func TestAnthropicDoneBeforeDeltaIsPartial(t *testing.T) {
 	s := `data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":7,"output_tokens":1}}}` + "\n\ndata: [DONE]\n\n"

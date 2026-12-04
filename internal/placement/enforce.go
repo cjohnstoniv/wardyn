@@ -241,16 +241,35 @@ func gatewayIdentityDetail(routes []proxy.GatewayIdentityRoute) string {
 }
 
 // gatewayRefusal is the refusal of a model gateway's address or headers on a runner. The address is the
-// organisation's network and is never sent, so the sentence names the vendor hosts the run would reach,
-// not the gateway, and says where the run can go instead.
-func gatewayRefusal(field string, vendors []string) *Refusal {
+// organisation's network and is never sent, so the sentence names the vendor hosts the run would reach, not the
+// gateway, and says where the run can go instead. gateway holds the hosts routed through a gateway and
+// localModel the hosts routed to a local model server: only when every host is the latter can the
+// allow_on_laptop_runners flag remedy it, and only on a person's own runner.
+func gatewayRefusal(p LocalPlan, field string, gateway, localModel []string) *Refusal {
+	vendors := slices.Sorted(slices.Values(append(slices.Clone(gateway), localModel...)))
 	via := ""
 	if len(vendors) > 0 {
 		via = " (" + strings.Join(vendors, ", ") + ")"
 	}
-	r := refuse(ReasonPlacementCredential, field, "Your organisation sends this run's model calls"+via+" through its own gateway, "+
-		"which is not sent to a person's own runner, so it runs only on your organisation's remote-hosted runners. "+
-		"Run this on a remote-hosted runner, or ask an administrator for a model provider that calls the vendor directly.")
+	runnerKind := "a runner of this kind"
+	switch p.OwnerKind {
+	case types.RunnerOwnerPerson:
+		runnerKind = "a person's own runner"
+	case types.RunnerOwnerOrg:
+		runnerKind = "a self-hosted runner"
+	}
+	detail := "Your organisation sends this run's model calls" + via + " through its own gateway, which is not sent to " + runnerKind +
+		", so it runs only on your organisation's remote-hosted runners. " +
+		"Run this on a remote-hosted runner, or ask an administrator for a model provider that calls the vendor directly."
+	if len(gateway) == 0 && len(localModel) > 0 {
+		detail = "Your organisation sends this run's model calls" + via + " to a local model server, which is not sent to " + runnerKind + ". "
+		if p.OwnerKind == types.RunnerOwnerPerson {
+			detail += "Ask an administrator to turn on allow_on_laptop_runners for that server, or run this on a remote-hosted runner."
+		} else {
+			detail += "Run this on a remote-hosted runner."
+		}
+	}
+	r := refuse(ReasonPlacementCredential, field, detail)
 	r.named = true
 	return r
 }
@@ -335,14 +354,19 @@ var gates = map[string]func(LocalPlan) *Refusal{
 		if len(p.Spec.ProxyConfig.GatewayIdentity) > 0 {
 			return nil
 		}
-		var vendors []string
+		var gateway, localModel []string
 		for _, vendor := range slices.Sorted(maps.Keys(p.Spec.ProxyConfig.LLMUpstreams)) {
-			if !laptopLocalModel(p, p.Spec.ProxyConfig.LLMUpstreams[vendor]) {
-				vendors = append(vendors, vendor)
+			base := p.Spec.ProxyConfig.LLMUpstreams[vendor]
+			switch _, isModel := p.Spec.ProxyConfig.LocalModels[base]; {
+			case laptopLocalModel(p, base):
+			case isModel:
+				localModel = append(localModel, vendor)
+			default:
+				gateway = append(gateway, vendor)
 			}
 		}
-		if len(vendors) > 0 {
-			return gatewayRefusal("ProxyConfig.LLMUpstreams", vendors)
+		if len(gateway)+len(localModel) > 0 {
+			return gatewayRefusal(p, "ProxyConfig.LLMUpstreams", gateway, localModel)
 		}
 		return nil
 	},
@@ -366,7 +390,7 @@ var gates = map[string]func(LocalPlan) *Refusal{
 			return nil
 		}
 		if len(p.Spec.ProxyConfig.LLMHeaders) > 0 {
-			return gatewayRefusal("ProxyConfig.LLMHeaders", nil)
+			return gatewayRefusal(p, "ProxyConfig.LLMHeaders", nil, nil)
 		}
 		return nil
 	},

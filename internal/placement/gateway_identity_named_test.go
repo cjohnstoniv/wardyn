@@ -9,6 +9,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // A run that carries identity routes is refused by the gateway identity gate, which names the server or
@@ -69,5 +70,37 @@ func TestLocalEligibility_GatewayRefusalIsPlain(t *testing.T) {
 	_, r = LocalEligibility(LocalPlan{Spec: runner.SandboxSpec{ProxyConfig: cfg}})
 	if r == nil || r.Field != "ProxyConfig.LLMHeaders" || !strings.Contains(r.Sentence(), "remote-hosted runner") || strings.Contains(r.Sentence(), "gw.corp.example") {
 		t.Fatalf("headers refusal %v", r)
+	}
+}
+
+// The gateway sentence names the kind of runner it was judged for, and a local model server's names the flag
+// that admits it only where the flag can: a person's own runner.
+func TestLocalEligibility_GatewayRefusalByRunnerAndModel(t *testing.T) {
+	gw := runner.ProxyConfig{LLMUpstreams: map[string]string{"api.anthropic.com": "https://gw.corp.example/v1"}}
+	for owner, want := range map[types.RunnerOwnerKind]string{
+		types.RunnerOwnerPerson: "a person's own runner",
+		types.RunnerOwnerOrg:    "a self-hosted runner",
+		"":                      "a runner of this kind",
+	} {
+		_, r := LocalEligibility(LocalPlan{OwnerKind: owner, Spec: runner.SandboxSpec{ProxyConfig: gw}})
+		if r == nil || !strings.Contains(r.Sentence(), "not sent to "+want+",") || strings.Contains(r.Sentence(), "allow_on_laptop_runners") {
+			t.Errorf("owner %q: sentence %v, want a gateway sentence for %q", owner, r, want)
+		}
+	}
+	for _, tc := range []struct {
+		owner types.RunnerOwnerKind
+		flag  bool
+		want  string
+		flagd bool
+	}{
+		{types.RunnerOwnerPerson, false, "a person's own runner", true},
+		{types.RunnerOwnerOrg, false, "a self-hosted runner", false},
+		{types.RunnerOwnerOrg, true, "a self-hosted runner", false},
+	} {
+		_, r := LocalEligibility(laptopModelPlan(tc.flag, tc.owner))
+		if r == nil || !strings.Contains(r.Sentence(), "local model server") || strings.Contains(r.Sentence(), "own gateway") ||
+			!strings.Contains(r.Sentence(), "not sent to "+tc.want+".") || strings.Contains(r.Sentence(), "allow_on_laptop_runners") != tc.flagd {
+			t.Errorf("owner %q flag %v: sentence %v", tc.owner, tc.flag, r)
+		}
 	}
 }
