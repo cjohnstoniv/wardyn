@@ -150,11 +150,16 @@ func TestMavenProxySettings_ProxiesOnly(t *testing.T) {
 	}
 }
 
-// The full image's baked ~/.m2/settings.xml has the same proxies as the file dispatch generates for the default proxy.
+// The full image bakes its proxy default into Maven's global settings, never the user's ~/.m2/settings.xml, with the
+// proxies and ids of the file dispatch generates for the default proxy, so a run's user-level default overrides it by id.
 func TestMavenSettings_FullImageBakesTheSameProxies(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/images/full/Dockerfile")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "'</settings>' > /usr/share/maven/conf/settings.xml") ||
+		strings.Contains(string(b), "> /home/agent/.m2/settings.xml") {
+		t.Error("the full image must bake its Maven proxy into /usr/share/maven/conf/settings.xml, not ~/.m2/settings.xml")
 	}
 	// The file is printf'd one quoted line at a time: '<settings ...>' \ through '</settings>' > ~/.m2/settings.xml.
 	var doc strings.Builder
@@ -177,22 +182,6 @@ func TestMavenSettings_FullImageBakesTheSameProxies(t *testing.T) {
 	for i := range gen.Proxies {
 		if baked.Proxies[i] != gen.Proxies[i] {
 			t.Errorf("baked proxy %+v, generated %+v", baked.Proxies[i], gen.Proxies[i])
-		}
-	}
-}
-
-// Only a proxies-only file carries the wardyn-default mark, so a run's default may replace it but never a mirror's
-// file. The full image's baked file and agent-run-lib.sh's check use the same mark.
-func TestMavenSettings_DefaultMark(t *testing.T) {
-	if !strings.Contains(MavenProxySettings("http://wardyn-proxy:3128"), javatrust.MavenDefaultMark) {
-		t.Error("the proxies-only file lacks the wardyn-default mark")
-	}
-	if doc := EmitArtifactConfigMaven(t, "http://wardyn-proxy:3128"); strings.Contains(doc, javatrust.MavenDefaultMark) {
-		t.Errorf("a mirror's file carries the wardyn-default mark:\n%s", doc)
-	}
-	for _, rel := range []string{"../../deploy/images/full/Dockerfile", "../../deploy/images/common/agent-run-lib.sh"} {
-		if b, err := os.ReadFile(rel); err != nil || !strings.Contains(string(b), javatrust.MavenDefaultMark) {
-			t.Errorf("%s does not use the wardyn-default mark %q (%v)", rel, javatrust.MavenDefaultMark, err)
 		}
 	}
 }

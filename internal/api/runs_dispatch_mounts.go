@@ -363,7 +363,7 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 		// carries it (hostrules.EmitArtifactConfig), and with no mirror
 		// agent-run writes WARDYN_ARTIFACT_DEFAULTS_B64's proxies-only
 		// ~/.m2/settings.xml for Maven Central, only where the image has none
-		// of its own or only Wardyn's (javatrust.MavenDefaultMark).
+		// of its own.
 		// GRADLE_OPTS: Gradle is the same JVM-networking case — java.net's proxy
 		// selector reads the same sysprops, so the exact same opts string.
 		// NOT covered here (need image/build-time FILE config, not env): apt

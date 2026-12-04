@@ -141,15 +141,12 @@ func MavenProxySettings(proxyURL string) string {
 // base URL when base is set, and the run's proxy when proxyURL names one, with no
 // credentials (a registry token is injected proxy-side). With Maven 3.9's native transport
 // an https mirror needed an https entry, so there is one entry for http and one for https;
-// host, port and nonProxyHosts are the ones javatrust.ProxyOptions gives the JVM. A
-// proxies-only file carries javatrust.MavenDefaultMark, so a later run's default may replace it.
+// host, port and nonProxyHosts are the ones javatrust.ProxyOptions gives the JVM. The ids
+// are the full image's global settings' ones, so Maven merges this file over those by id.
 func mavenSettings(base, proxyURL string) string {
 	var b strings.Builder
 	b.WriteString(`<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">` + "\n")
 	if host, port, ok := javatrust.ProxyHostPort(proxyURL); ok {
-		if base == "" {
-			b.WriteString("  " + javatrust.MavenDefaultMark + "\n")
-		}
 		b.WriteString("  <proxies>\n")
 		for _, protocol := range []string{"http", "https"} {
 			fmt.Fprintf(&b, `    <proxy>

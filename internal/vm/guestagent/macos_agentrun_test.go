@@ -18,8 +18,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // launchRig is one launch with its process boundary recorded: what it would exec, every helper it ran,
@@ -285,33 +283,44 @@ func TestAgentRunHomeRecords(t *testing.T) {
 	}
 }
 
-// The defaults land only where HOME has no file yet, or Wardyn's own marked file: the image's own settings stay,
-// a symlink stays, and so does a mirror's config sent for the same path.
+// The defaults land only where HOME has nothing at the path: the image's or user's own settings stay, customised
+// or not, a symlink stays, a directory or a symlink to one gets nothing inside, and a mirror's config sent for the
+// same path stays.
 func TestAgentRunHomeDefaultsNeverReplace(t *testing.T) {
-	marked := "<settings>" + javatrust.MavenDefaultMark + "old proxy</settings>"
+	custom := "<settings><profiles><profile><id>mine</id></profile></profiles></settings>"
 	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec",
 		"WARDYN_ARTIFACT_CONFIG_B64": homeRecord(".npmrc", "mirror"),
 		"WARDYN_ARTIFACT_DEFAULTS_B64": homeRecord(".m2/settings.xml", "proxies") + "\n" + homeRecord(".npmrc", "default") +
-			"\n" + homeRecord(".m2/new.xml", "proxies") + "\n" + homeRecord(".m2/marked.xml", "proxies") +
-			"\n" + homeRecord(".m2/link.xml", "proxies"),
+			"\n" + homeRecord(".m2/new.xml", "proxies") + "\n" + homeRecord(".m2/custom.xml", "proxies") +
+			"\n" + homeRecord(".m2/link.xml", "proxies") + "\n" + homeRecord(".m2/dir", "proxies") +
+			"\n" + homeRecord(".m2/dirlink", "proxies"),
 	})
-	for rel, c := range map[string]string{".m2/settings.xml": "image", ".m2/marked.xml": marked, ".m2/target.xml": marked} {
+	for rel, c := range map[string]string{".m2/settings.xml": "image", ".m2/custom.xml": custom, ".m2/target.xml": custom} {
 		writeHome(t, r.home, rel, c)
 	}
-	if err := os.Symlink("target.xml", filepath.Join(r.home, ".m2/link.xml")); err != nil {
-		t.Fatal(err)
+	for _, err := range []error{os.Symlink("target.xml", filepath.Join(r.home, ".m2/link.xml")),
+		os.Mkdir(filepath.Join(r.home, ".m2/dir"), 0o755), os.Mkdir(filepath.Join(r.home, ".m2/real"), 0o755),
+		os.Symlink("real", filepath.Join(r.home, ".m2/dirlink"))} {
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if code := r.a.Main([]string{"true"}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	for rel, want := range map[string]string{".m2/settings.xml": "image", ".npmrc": "mirror", ".m2/new.xml": "proxies",
-		".m2/marked.xml": "proxies", ".m2/target.xml": marked} {
+		".m2/custom.xml": custom, ".m2/target.xml": custom} {
 		if b, _ := os.ReadFile(filepath.Join(r.home, rel)); string(b) != want {
 			t.Errorf("%s = %q, want %q", rel, b, want)
 		}
 	}
 	if st, err := os.Lstat(filepath.Join(r.home, ".m2/link.xml")); err != nil || st.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("the symlink was replaced: %v %v", st, err)
+	}
+	for _, d := range []string{".m2/dir", ".m2/real"} {
+		if ents, err := os.ReadDir(filepath.Join(r.home, d)); err != nil || len(ents) != 0 {
+			t.Errorf("a directory target %s got %v (%v)", d, ents, err)
+		}
 	}
 	if left, _ := filepath.Glob(filepath.Join(r.home, ".m2/.wardyn-default.*")); len(left) != 0 {
 		t.Errorf("temp files left: %v", left)

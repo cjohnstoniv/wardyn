@@ -21,8 +21,6 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 // The macOS guest's run launcher, /usr/local/bin/agent-run: the guest agent's own binary, reached by that
@@ -323,8 +321,8 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// homeDefaults installs the "<home-relative path>\t<base64>" defaults agent-run-lib.sh's install_home_default
-// does: each only where HOME has nothing at the path, or a regular file carrying javatrust.MavenDefaultMark.
+// homeDefaults installs the "<home-relative path>\t<base64>" defaults as agent-run-lib.sh's install_home_default
+// does: each only where HOME has nothing at the path, and never over what is there.
 func (a *AgentRun) homeDefaults(records string) {
 	home := a.Env["HOME"]
 	for _, line := range strings.Split(records, "\n") {
@@ -374,20 +372,16 @@ func prepareDefault(dst string, b []byte) (string, error) {
 	return f.Name(), nil
 }
 
-// installDefault puts tmp at dst without replacing what is there: a hard link creates dst only if no file or
-// symlink has that name, even one that appeared after prepareDefault. A regular file carrying
-// javatrust.MavenDefaultMark is Wardyn's own and is replaced by a rename; anything else stays. tmp is removed.
+// installDefault puts tmp at dst only if nothing has that name: link(2) creates dst itself and fails if any
+// file, directory or symlink holds the name, even one that appeared after the Lstat. What is there stays.
+// tmp is removed.
 func installDefault(tmp, dst string) error {
 	defer os.Remove(tmp)
-	err := os.Link(tmp, dst)
-	if !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	if st, lerr := os.Lstat(dst); lerr != nil || !st.Mode().IsRegular() {
+	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if b, rerr := os.ReadFile(dst); rerr == nil && bytes.Contains(b, []byte(javatrust.MavenDefaultMark)) {
-		return os.Rename(tmp, dst)
+	if err := os.Link(tmp, dst); !errors.Is(err, os.ErrExist) {
+		return err
 	}
 	return nil
 }

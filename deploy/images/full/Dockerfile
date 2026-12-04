@@ -182,17 +182,16 @@ RUN install -d -o agent -g agent /home/agent/go /home/agent/.cache /home/agent/.
 # Maven proxy: Maven does not read the sandbox's HTTP(S)_PROXY, and with Maven
 # 3.9's native transport its downloads did not use the JVM proxy properties in
 # MAVEN_OPTS either, while the sandbox has no direct egress (only the
-# wardyn-proxy sidecar). This user-level settings.xml names the proxy for http
-# and for https (in that observed case an https mirror needed the https entry).
-# It matches the file dispatch generates (hostrules.MavenProxySettings), and its
-# wardyn-default mark lets a run's proxy default replace it, because the sandbox
-# proxy URL is configurable. A configured Maven mirror's file replaces it
-# outright. Loopback stays direct so jsoup's local integration-test server isn't
-# proxied.
+# wardyn-proxy sidecar). Maven's global settings (MAVEN_HOME's conf, which the
+# Debian package links to /etc/maven) name the default proxy for http and for
+# https (in that observed case an https mirror needed the https entry). The
+# user's ~/.m2/settings.xml stays theirs: Maven merges it over this file by
+# proxy id, so a run's own default there (hostrules.MavenProxySettings, same
+# ids) wins where the sandbox proxy URL is not wardyn-proxy:3128. Loopback
+# stays direct so jsoup's local integration-test server isn't proxied.
 RUN install -d -o agent -g agent /home/agent/.m2 && \
     printf '%s\n' \
       '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">' \
-      '  <!-- wardyn-default -->' \
       '  <proxies>' \
       '    <proxy>' \
       '      <id>wardyn-http</id><active>true</active>' \
@@ -205,8 +204,7 @@ RUN install -d -o agent -g agent /home/agent/.m2 && \
       '      <nonProxyHosts>localhost|127.0.0.1|::1|wardyn-proxy</nonProxyHosts>' \
       '    </proxy>' \
       '  </proxies>' \
-      '</settings>' > /home/agent/.m2/settings.xml && \
-    chown agent:agent /home/agent/.m2/settings.xml
+      '</settings>' > /usr/share/maven/conf/settings.xml
 # These MUST match dispatch's own toolchain env (buildBaseSandboxEnv,
 # internal/api/runs_dispatch_mounts.go) byte-for-byte: a login shell (exec task
 # mode's `/bin/sh -lc`, sourced above) re-exports every one of these AFTER

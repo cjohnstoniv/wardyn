@@ -450,11 +450,10 @@ seed_claude_onboarding() {
 # before any clone/install so npm/pip/cargo/maven/nuget pull from the corp mirror
 # (go rides GOPROXY/GOSUMDB env, set directly on the sandbox). Paths are a fixed,
 # control-plane-generated set; reject any "../" defensively (never sandbox input).
-# WARDYN_ARTIFACT_DEFAULTS_B64 has the same records, each installed only where
-# the path does not exist yet, or holds a regular file carrying the
-# wardyn-default mark (javatrust.MavenDefaultMark: the full image's baked file,
-# an earlier run's default): a proxies-only ~/.m2/settings.xml, so Maven reaches
-# Maven Central through wardyn-proxy without replacing the image's own settings.
+# WARDYN_ARTIFACT_DEFAULTS_B64 has the same records, each created only where the
+# path does not exist yet and never replaced: a proxies-only ~/.m2/settings.xml,
+# so Maven reaches Maven Central through wardyn-proxy without touching the
+# image's or the user's own settings.
 # It runs second, so a mirror's settings.xml from the first set is kept.
 # No-op when both are unset.
 install_artifact_config() {
@@ -499,16 +498,13 @@ prepare_home_default() {
     return 1
 }
 
-# install_home_default puts tmp at dst without replacing what is there: ln creates
-# dst only if no file or symlink has that name, even one that appeared after the
-# temp file was written. A regular file carrying the wardyn-default mark is
-# Wardyn's own and is replaced by a rename. Anything else stays. tmp is removed.
+# install_home_default puts tmp at dst only if nothing has that name: ln -T creates
+# dst itself, never a link inside a directory dst names, and fails if any file,
+# directory or symlink holds the name, even one that appeared after the temp file
+# was written. What is there stays. tmp is removed.
 install_home_default() {
     local tmp=$1 dst=$2
-    if ! ln "$tmp" "$dst" 2>/dev/null && [[ -f "$dst" && ! -L "$dst" ]] \
-        && grep -qF '<!-- wardyn-default -->' "$dst" 2>/dev/null; then
-        mv -f "$tmp" "$dst" && return 0
-    fi
+    [[ -d "$dst" ]] || ln -T "$tmp" "$dst" 2>/dev/null || :
     rm -f "$tmp"
 }
 

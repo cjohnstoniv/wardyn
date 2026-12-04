@@ -16,8 +16,8 @@ import (
 )
 
 // install_artifact_config writes a mirror's config over what is there, and WARDYN_ARTIFACT_DEFAULTS_B64's
-// proxies-only ~/.m2/settings.xml only where the image has none or only Wardyn's marked file: never over the
-// image's own user settings, and never in $MAVEN_HOME/conf, whose global settings Maven merges with the user file.
+// proxies-only ~/.m2/settings.xml only where there is none: never over the image's or the user's own user settings,
+// customised or not, and never in $MAVEN_HOME/conf, whose global settings Maven merges with the user file.
 func TestInstallArtifactConfig_DefaultsNeverReplaceSettings(t *testing.T) {
 	const imageUser, imageGlobal, mirror, defaults = "<settings>image user</settings>", "<settings>image global</settings>",
 		"<settings>mirror and proxy</settings>", "<settings>proxies only</settings>"
@@ -31,7 +31,8 @@ func TestInstallArtifactConfig_DefaultsNeverReplaceSettings(t *testing.T) {
 		{"the image's own file stays", "", imageUser, imageUser},
 		{"a mirror's file replaces the image's and outranks the defaults", record(mirror), imageUser, mirror},
 		{"a mirror's file with no image file", record(mirror), "", mirror},
-		{"Wardyn's marked file is replaced", "", "<settings><!-- wardyn-default -->old proxy</settings>", defaults},
+		{"a user's customised file stays", "", "<settings><profiles><profile><id>mine</id></profile></profiles></settings>",
+			"<settings><profiles><profile><id>mine</id></profile></profiles></settings>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, mavenHome := t.TempDir(), t.TempDir()
@@ -80,9 +81,13 @@ func TestInstallHomeDefault_CreateOnly(t *testing.T) {
 	script := `tmp=$(prepare_home_default "$D/settings.xml" ` + b64 + `)
 printf appeared > "$D/settings.xml"
 ln -s settings.xml "$D/link.xml"
+mkdir "$D/dir" "$D/real"
+ln -s real "$D/dirlink"
 install_home_default "$tmp" "$D/settings.xml"
-tmp=$(prepare_home_default "$D/link.xml" ` + b64 + `)
-install_home_default "$tmp" "$D/link.xml"
+for name in link.xml dir dirlink; do
+    tmp=$(prepare_home_default "$D/$name" ` + b64 + `)
+    install_home_default "$tmp" "$D/$name"
+done
 `
 	if out, err := libRun(t, []string{"D=" + dir}, script).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -92,6 +97,11 @@ install_home_default "$tmp" "$D/link.xml"
 	}
 	if st, err := os.Lstat(filepath.Join(dir, "link.xml")); err != nil || st.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("the symlink was replaced: %v %v", st, err)
+	}
+	for _, d := range []string{"dir", "real"} {
+		if ents, err := os.ReadDir(filepath.Join(dir, d)); err != nil || len(ents) != 0 {
+			t.Errorf("a directory target %s got %v (%v)", d, ents, err)
+		}
 	}
 
 	race := filepath.Join(dir, "race.xml")
