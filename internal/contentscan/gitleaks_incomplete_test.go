@@ -68,8 +68,8 @@ func TestGitleaksTruncationIsNotANegative(t *testing.T) {
 
 	var fs []Finding
 	incomplete := regexSecretDetector{}.scanIncomplete(Span{FieldPath: "leaf", Text: text}, &fs)
-	if !slices.Equal(incomplete, []string{"gitlab-pat"}) {
-		t.Fatalf("incomplete rules = %v, want [gitlab-pat]", incomplete)
+	if len(incomplete) != 1 || incomplete[0].name != "gitlab-pat" || incomplete[0].severity != SevHigh {
+		t.Fatalf("incomplete rules = %+v, want gitlab-pat at high", incomplete)
 	}
 	for _, f := range fs {
 		if f.Detector == "regex:gitlab-pat" {
@@ -88,12 +88,30 @@ func TestGitleaksTruncationIsNotANegative(t *testing.T) {
 	if !res.ScanIncomplete || !res.Skipped || res.SkipReason != "rule_scan_incomplete" || !slices.Equal(res.IncompleteRules, []string{"gitlab-pat"}) {
 		t.Errorf("result does not say the scan was incomplete: %+v", res)
 	}
-	if eng.ShouldBlock(res) {
-		t.Error("an incomplete rule pass must keep the fail-open default")
-	}
-	eng.failOpen = false
 	if !eng.ShouldBlock(res) {
+		t.Error("a decoy flood ahead of a real token must block when the incomplete rule is at or above block_min_severity, whatever on_scanner_error says")
+	}
+	if !eng.failOpen {
+		t.Fatal("the fixture must run under the default fail-open policy")
+	}
+
+	// Below the threshold the pass is an ordinary skip: fail-open by default, closed under on_scanner_error=block.
+	above := patternsEngine(t, "block", "critical")
+	resAbove, _, _ := above.ScanRequest(ChannelGeneric, leafBody([]string{text}))
+	if !resAbove.ScanIncomplete || above.ShouldBlock(resAbove) {
+		t.Errorf("an incomplete high rule under block_min_severity critical must keep the fail-open default: %+v", resAbove)
+	}
+	above.failOpen = false
+	if !above.ShouldBlock(resAbove) {
 		t.Error("an incomplete rule pass must block when the policy fails closed")
+	}
+
+	// Alert mode keeps its behaviour: the flag is recorded and nothing blocks.
+	alert := patternsEngine(t, "alert", "high")
+	resAlert, _, _ := alert.ScanRequest(ChannelGeneric, leafBody([]string{text}))
+	alert.failOpen = false
+	if !resAlert.ScanIncomplete || alert.ShouldBlock(resAlert) {
+		t.Errorf("alert mode must record the incomplete pass and never block: %+v", resAlert)
 	}
 
 	// A skip reason that arrived first keeps the slot, and the flag still carries the truncation.

@@ -6,6 +6,7 @@ package contentscan
 import (
 	_ "embed"
 	"fmt"
+	"math"
 	"regexp"
 	"regexp/syntax"
 	"sort"
@@ -161,6 +162,14 @@ func compileGitleaks(src string) (*gitleaksSet, error) {
 		if err != nil {
 			return nil, fmt.Errorf("rule %s: %w", tr.id, err)
 		}
+		// gitleaks refuses a secret group its regex does not have; an import that kept one would judge the
+		// whole match instead, and a non-finite entropy floor would excuse or flag everything.
+		if tr.secretGroup > re.NumSubexp() {
+			return nil, fmt.Errorf("rule %s: secretGroup %d, but the regex has %d groups", tr.id, tr.secretGroup, re.NumSubexp())
+		}
+		if math.IsNaN(tr.entropy) || math.IsInf(tr.entropy, 0) {
+			return nil, fmt.Errorf("rule %s: entropy %v is not a finite number", tr.id, tr.entropy)
+		}
 		rule := gitleaksRule{
 			id: tr.id, name: tr.id, re: re, keywords: tr.keywords, entropy: tr.entropy,
 			group: tr.secretGroup, severity: ruleSeverity[tr.id], refusal: refusal[tr.id],
@@ -250,6 +259,13 @@ func (r *gitleaksRule) hasKeyword(lower string) bool {
 	return false
 }
 
+// incompleteRule names a rule whose pass was cut short by its bounds, as the findings of the same rule
+// name it (the aliased name, not the gitleaks id), with the severity a hit of it would carry.
+type incompleteRule struct {
+	name     string
+	severity Severity
+}
+
 // hitState is how a rule's pass over one span ended. hitIncomplete is not a detector's negative: the
 // rule still had candidates (or line work) the bounds did not allow it to judge.
 type hitState int
@@ -292,16 +308,20 @@ func (g *gitleaksSet) judge(r *gitleaksRule, text string, m []int, work *int) (s
 // maxGitleaksCandidates are all excused it judges the rest of the span, bounded as the constants say;
 // a pass cut short by a bound returns hitIncomplete.
 func (g *gitleaksSet) firstHit(r *gitleaksRule, text, lower string) (int, int, hitState) {
-	work := 0
 	cands := r.candidates(text, lower, maxGitleaksCandidates)
-	judged := 0
+	judged, work := 0, 0
 	for pass := 0; ; pass++ {
 		for _, m := range cands[judged:] {
-			if work > maxGitleaksLineWork {
+			// The line-work bound applies to the deep pass only: the first maxGitleaksCandidates are always
+			// judged, as they were before the deep pass existed.
+			if pass > 0 && work > maxGitleaksLineWork {
 				return 0, 0, hitIncomplete
 			}
 			if start, end, ok := g.judge(r, text, m, &work); ok {
 				return start, end, hitFound
+			}
+			if pass == 0 {
+				work = 0
 			}
 		}
 		judged = len(cands)
@@ -336,10 +356,9 @@ func lineAround(text string, start, end int) string {
 }
 
 // scan calls fn once per rule that has a surviving hit in text, with the span of the hit; fn returns
-// false to stop. refusalOnly limits it to the pinned refusal rules. It returns the ids of the rules
-// whose pass was incomplete (see hitIncomplete) and found no hit: their result is "not fully
-// examined", not a negative.
-func (g *gitleaksSet) scan(text string, refusalOnly bool, fn func(r *gitleaksRule, start, end int) bool) (incomplete []string) {
+// false to stop. refusalOnly limits it to the pinned refusal rules. It returns the rules whose pass was
+// incomplete (see hitIncomplete) and found no hit: their result is "not fully examined", not a negative.
+func (g *gitleaksSet) scan(text string, refusalOnly bool, fn func(r *gitleaksRule, start, end int) bool) (incomplete []incompleteRule) {
 	lower := asciiLower(text)
 	for i := range g.rules {
 		r := &g.rules[i]
@@ -349,7 +368,7 @@ func (g *gitleaksSet) scan(text string, refusalOnly bool, fn func(r *gitleaksRul
 		start, end, state := g.firstHit(r, text, lower)
 		switch {
 		case state == hitIncomplete:
-			incomplete = append(incomplete, r.id)
+			incomplete = append(incomplete, incompleteRule{name: r.name, severity: r.severity})
 		case state == hitFound && !fn(r, start, end):
 			return incomplete
 		}

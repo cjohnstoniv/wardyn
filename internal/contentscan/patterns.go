@@ -55,10 +55,7 @@ func MatchSecretFormat(text string) (string, bool) {
 	if name == "" && len(incomplete) > 0 {
 		// A refusal caller fails closed: a rule that could not finish judging this text (more
 		// look-alikes than its bounds allow) refuses it under that rule's name, as the cap always did.
-		name = incomplete[0]
-		if alias, ok := gitleaksAlias[name]; ok {
-			name = alias
-		}
+		name = incomplete[0].name
 	}
 	return name, name != ""
 }
@@ -68,9 +65,9 @@ type regexSecretDetector struct{}
 
 func (d regexSecretDetector) Scan(s Span, dst *[]Finding) { d.scanIncomplete(s, dst) }
 
-// scanIncomplete is Scan, and also returns the ids of the vendored rules that could not finish judging
+// scanIncomplete is Scan, and also returns the vendored rules that could not finish judging
 // the span (see hitState): the engine records them as an incomplete scan, which is not a clean span.
-func (regexSecretDetector) scanIncomplete(s Span, dst *[]Finding) []string {
+func (regexSecretDetector) scanIncomplete(s Span, dst *[]Finding) []incompleteRule {
 	path := maskFormats(s.FieldPath)
 	first := len(*dst)
 	emit := func(name string, start, end int, sev Severity) {

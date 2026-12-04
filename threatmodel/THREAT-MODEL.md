@@ -3763,6 +3763,11 @@ Claude sign-in's token, each the person's own on their model provider.
   - Findings below `block_min_severity` past the cap are dropped from the report, so a high-finding-count body's decision log is truncated, not complete.
   - The truncation is stated on the wire (`findings_capped`, `findings_past_cap`, `findings_total` on the scan summary) and recorded even when an earlier skip reason (`span_oversize`, `scan_budget`) already claimed `skip_reason`.
   - Only the reporting truncation itself fails **open** by default (honoring `on_scanner_error=block` like every other skip reason above) — enforcement of an already-detected qualifying finding never does.
+- A rule's own **candidate and line-work bounds** (`rule_scan_incomplete`) bound the CPU one rule spends on one span of look-alikes:
+  - the first 32 candidates of a rule are always judged, and the rest of the span is judged up to 4096 candidates and 8 MiB of line text, so a real token behind any number of look-alikes inside those bounds is found at its own position.
+  - A span that outruns them is recorded `scan_incomplete`, with the rules named in `incomplete_rules`, never as a clean negative and never as a finding on an excused look-alike.
+  - Under `mode=block`, an incomplete rule whose severity is at or above `block_min_severity` blocks whatever `on_scanner_error` says, so an agent cannot buy a forward by flooding a span with look-alikes ahead of the real secret; that holds for every incomplete rule, not only the 16 the audit row names.
+  - An incomplete rule below `block_min_severity`, and any incomplete pass under `mode=alert`, fail **open** by default and honor `on_scanner_error=block` like every other skip reason above.
 - **Walled-garden coverage (`inspect_forward_egress`, `classified_markers`):** inspection extends to the GENERIC plaintext-HTTP forward path (custom connectors) and to MCP/JSON-RPC bodies via the generic walker, and operator `classified_markers` flag proprietary-content egress.
   - But an **HTTPS** connector tunnels via opaque CONNECT and is **uninspected** unless MITM-eligible (`isMITMHost`, [`internal/egress/proxy/mitm.go`](../internal/egress/proxy/mitm.go)).
   - So most non-LLM HTTPS egress stays opaque (a `MITM-all-egress` mode is a deliberate future option, gated on cert-pinning / non-HTTP-over-443 risks).

@@ -173,6 +173,9 @@ type Result struct {
 	// proxy copies both onto egress.ScanSummary and the audit row. No JSON tag on the flag.
 	ScanIncomplete  bool     `json:"-"`
 	IncompleteRules []string `json:"incomplete_rules,omitempty"`
+	// incompleteSeverity is the highest severity among the incomplete rules: the level of what the
+	// scan could not rule out. ShouldBlock compares it with block_min_severity.
+	incompleteSeverity Severity
 }
 
 // maxIncompleteRules bounds how many rule ids a Result names; ScanIncomplete still says more existed.
@@ -181,19 +184,23 @@ const maxIncompleteRules = 16
 // incompleteReporter is a detector that can say a span was not fully judged. scanIncomplete is Scan
 // plus the ids of the rules that could not finish.
 type incompleteReporter interface {
-	scanIncomplete(span Span, dst *[]Finding) []string
+	scanIncomplete(span Span, dst *[]Finding) []incompleteRule
 }
 
 // noteIncomplete records an incomplete rule pass on res: the flag, the (bounded, de-duplicated) rule
-// ids, and Skipped{rule_scan_incomplete} unless an earlier skip reason already holds the slot.
-func noteIncomplete(res *Result, rules []string) {
+// names, the highest severity among them, and Skipped{rule_scan_incomplete} unless an earlier skip
+// reason already holds the slot.
+func noteIncomplete(res *Result, rules []incompleteRule) {
 	res.ScanIncomplete = true
-	for _, id := range rules {
-		if len(res.IncompleteRules) >= maxIncompleteRules {
-			break
+	for _, r := range rules {
+		if severityRank(r.severity) > severityRank(res.incompleteSeverity) {
+			res.incompleteSeverity = r.severity
 		}
-		if !slices.Contains(res.IncompleteRules, id) {
-			res.IncompleteRules = append(res.IncompleteRules, id)
+		if len(res.IncompleteRules) >= maxIncompleteRules {
+			continue
+		}
+		if !slices.Contains(res.IncompleteRules, r.name) {
+			res.IncompleteRules = append(res.IncompleteRules, r.name)
 		}
 	}
 	if !res.Skipped {
@@ -569,6 +576,12 @@ func (e *Engine) ShouldBlock(res Result) bool {
 		if severityRank(f.Severity) >= severityRank(e.blockMin) {
 			return true
 		}
+	}
+	// A rule that could not finish judging a span, and whose hit would have blocked, is not a skip an
+	// operator's on_scanner_error may wave through: an agent could otherwise buy a forward by flooding
+	// the span with look-alikes ahead of the real secret, as the findings cap is built not to allow.
+	if res.ScanIncomplete && severityRank(res.incompleteSeverity) >= severityRank(e.blockMin) {
+		return true
 	}
 	if res.Skipped && !e.failOpen &&
 		(res.SkipReason == "parse_error" || res.SkipReason == "span_oversize" ||

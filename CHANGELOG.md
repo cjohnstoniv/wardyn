@@ -32,7 +32,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   placeholder tokens up to 4096 of one rule in a single span is found at its own position; a span with more than
   a rule can judge is refused by those fields, and a prompt scan records it as an incomplete rule pass
   (`scan_incomplete` and `incomplete_rules` on the `llm.scan.*` row, `skip_reason` `rule_scan_incomplete`) that
-  follows `on_scanner_error`, never as a clean span. The rule-file importer stops on any key, type or selector it
+  blocks in block mode when the rule's severity is at or above `block_min_severity` (whatever `on_scanner_error` says) and otherwise follows `on_scanner_error`, never as a clean span. The rule-file importer stops on any key, type or selector it
   does not evaluate, so a gitleaks upgrade that adds a predicate cannot be dropped silently.
 
 ## [0.11.0-rc.12] — 2026-12-03
