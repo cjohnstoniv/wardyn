@@ -42,7 +42,9 @@ func TestSSHGateway_SyncOpenFollowsTheLiveSessions(t *testing.T) {
 	}
 	_ = in.Close()
 	_ = sess.Wait()
-	waitForAudit(t, f.h.audit, f.run.ID, "ssh.sync.transfer", "failure")
+	if waitForAudit(t, f.h.audit, f.run.ID, "ssh.sync.transfer", "failure") == nil {
+		t.Fatal("the refused sync wrote no ssh.sync.transfer failure row")
+	}
 	if got := f.h.srv.runSyncOpenView(f.run.ID).Open; len(got) != 0 {
 		t.Fatalf("a refused sync is listed as open: %v", got)
 	}
