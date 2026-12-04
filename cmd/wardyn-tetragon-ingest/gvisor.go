@@ -142,15 +142,23 @@ func (r *gvisorReceiver) shutdown() {
 
 // sweep writes lost, once at start, for each running runsc-trace container that maps to a run, started before the
 // receiver listened, and holds no connection to it: its sandbox's sink was set up against an earlier receiver
-// (or none) and never reconnects. It waits the grace first, so the container index has caught up.
+// (or none) and never reconnects. It waits the grace first, so the container index has caught up, and retries the
+// list with backoff (from tick, doubling, at most gvisorPollEvery) until one succeeds: Docker may not be up yet.
 func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 	if r.traced == nil || sleepCtx(ctx, r.grace) {
 		return
 	}
-	cs, err := r.traced(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep could not list containers", slog.Any("err", err))
-		return
+	var cs []tracedContainer
+	for wait := r.tick; ; wait = min(2*wait, gvisorPollEvery) {
+		var err error
+		if cs, err = r.traced(ctx); err == nil {
+			break
+		}
+		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep could not list containers; retrying",
+			slog.Any("err", err), slog.Duration("in", wait))
+		if sleepCtx(ctx, wait) {
+			return
+		}
 	}
 	n := 0
 	for _, c := range cs {
@@ -462,8 +470,18 @@ func dockerTraced(ctx context.Context) ([]tracedContainer, error) {
 	args := append([]string{"inspect", "--format", "{{.Id}} {{.HostConfig.Runtime}} {{.State.Running}} {{.State.StartedAt}}"},
 		strings.Fields(string(ids))...)
 	out, err := exec.CommandContext(ctx, "docker", args...).Output()
-	if err != nil {
+	return inspectedTraced(ctx, out, err)
+}
+
+// inspectedTraced reads docker inspect's answer. A container that exited between the list and the inspect makes
+// inspect exit non-zero while it still prints the others, so an exit error keeps the lines it printed.
+func inspectedTraced(ctx context.Context, out []byte, err error) ([]tracedContainer, error) {
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
 		return nil, fmt.Errorf("docker inspect: %w", err)
+	}
+	if err != nil {
+		slog.InfoContext(ctx, "wardyn-tetragon-ingest: docker inspect skipped a container that is gone", slog.Any("err", err))
 	}
 	return parseTracedInspect(out), nil
 }
