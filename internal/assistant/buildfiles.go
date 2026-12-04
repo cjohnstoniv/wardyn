@@ -99,7 +99,7 @@ func HeldBack(eng *contentscan.Engine, text string) bool {
 	}
 	flagged := func(body string) bool {
 		res, _, err := eng.ScanRequest(contentscan.ChannelGeneric, []byte(body))
-		return err != nil || len(res.Findings) > 0 || res.Skipped || eng.ShouldBlock(res)
+		return err != nil || res.Skipped || eng.ShouldBlock(res)
 	}
 	if flagged(text) {
 		return true
