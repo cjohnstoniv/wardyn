@@ -79,7 +79,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/gitpack"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -533,9 +532,8 @@ func (p *Proxy) inspectPush(w http.ResponseWriter, r *http.Request, rules *pushR
 		fctx, fcancel := context.WithTimeout(r.Context(), forgeReadWait)
 		why := forge.forRule(adoClears.noObjects).held(fctx, absent.Commands)
 		fcancel()
-		if forge != nil && forge.reads > 0 {
-			p.sink.emit(decisionLog(egress.Request{RunID: p.runID, Host: forge.apiHost(), Port: 443,
-				Method: http.MethodGet, Time: p.now(), Relayed: p.relayLane(r.Context())}, egress.Allow, ruleSourceGitForgeRead))
+		if forge != nil && forge.submitted > 0 {
+			p.emitForgeRead(r, forge)
 		}
 		if why != "" {
 			p.refusePush(w, r, subject, deny, ruleSourceGitPackBlind, http.StatusUnsupportedMediaType,
@@ -683,14 +681,13 @@ func (p *Proxy) claimedEntries(r *http.Request, claim func([]gitpack.Change) ([]
 			}
 		}
 	}
-	if forge != nil && forge.reads > 0 {
-		p.sink.emit(decisionLog(egress.Request{RunID: p.runID, Host: forge.apiHost(), Port: 443,
-			Method: http.MethodGet, Time: p.now(), Relayed: p.relayLane(r.Context())}, egress.Allow, ruleSourceGitForgeRead))
+	if forge != nil && forge.submitted > 0 {
+		p.emitForgeRead(r, forge)
 		slog.InfoContext(r.Context(), "wardyn-proxy: git push content rules read the forge",
 			slog.String("run_id", p.runID.String()),
 			subject,
 			slog.Int("still_matched", len(hits)+len(left)),
-			slog.Int("forge_reads", forge.reads))
+			slog.Int("forge_reads", forge.reads), slog.Int("forge_sent", forge.submitted))
 	}
 	return hits, left, why, nil
 }

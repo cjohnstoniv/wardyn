@@ -19,8 +19,11 @@ import (
 type rulesetForge struct {
 	repo, list, push string
 	listStatus       int
-	mu               sync.Mutex
-	asked            []string
+	// pushStatus, when set, is the status every ruleset detail answers; link is the list's Link header.
+	pushStatus int
+	link       string
+	mu         sync.Mutex
+	asked      []string
 }
 
 func (rf *rulesetForge) hook(w http.ResponseWriter, r *http.Request) bool {
@@ -43,8 +46,15 @@ func (rf *rulesetForge) hook(w http.ResponseWriter, r *http.Request) bool {
 			w.WriteHeader(rf.listStatus)
 			return true
 		}
+		if rf.link != "" {
+			w.Header().Set("Link", rf.link)
+		}
 		body = rf.list
-	case rest == "/rulesets/77" && r.URL.Query().Get("includes_parents") == "true":
+	case strings.HasPrefix(rest, "/rulesets/") && r.URL.Query().Get("includes_parents") == "true":
+		if rf.pushStatus != 0 {
+			w.WriteHeader(rf.pushStatus)
+			return true
+		}
 		body = rf.push
 	default:
 		http.NotFound(w, r)
@@ -86,15 +96,25 @@ func rulesetRun(t *testing.T, on bool, rf *rulesetForge) *forgeRun {
 	return r
 }
 
-// evidenceRows are the forge-read rows that carry a ruleset sentence.
-func evidenceRows(r *forgeRun) (rows []egress.DecisionLog) {
+// rulesetRowsOf are the decision rows of one rule source whose cause holds sub.
+func rulesetRowsOf(r *forgeRun, source, sub string) (rows []egress.DecisionLog) {
 	for _, line := range strings.Split(strings.TrimSpace(r.decisions.String()), "\n") {
 		var d egress.DecisionLog
-		if json.Unmarshal([]byte(line), &d) == nil && d.RuleSource == ruleSourceGitForgeRead && strings.Contains(d.Cause, "push ruleset") {
+		if json.Unmarshal([]byte(line), &d) == nil && d.RuleSource == source && strings.Contains(d.Cause, sub) {
 			rows = append(rows, d)
 		}
 	}
 	return rows
+}
+
+// evidenceRows are the policy evidence rows: what a push's ruleset read, or a cached one, observed.
+func evidenceRows(r *forgeRun) []egress.DecisionLog {
+	return rulesetRowsOf(r, ruleSourceGitForgeRuleset, "")
+}
+
+// readRows are the forge-read rows for the GETs a push made to read the rulesets.
+func readRows(r *forgeRun) []egress.DecisionLog {
+	return rulesetRowsOf(r, ruleSourceGitForgeRead, "push rulesets for this push")
 }
 
 // The ruleset id is evidence on the push row, and nothing else changes: the same push the pack parser
@@ -109,7 +129,7 @@ func TestPushForgeRulesetIsEvidenceNotTheDecision(t *testing.T) {
 		t.Fatalf("evidence rows = %d, want one\n%s", len(rows), r.decisions)
 	}
 	if d := rows[0]; d.Decision != egress.Allow || d.Request.Host != githubAPIHost ||
-		!strings.Contains(d.Cause, "ruleset 77 spells") || !strings.Contains(d.Cause, ".github/workflows/**") || !strings.Contains(d.Cause, "Wardyn's own push rules still decide") {
+		!strings.Contains(d.Cause, "ruleset 77 on octocat/hello-world spells") || d.Request.Method != "" || !strings.Contains(d.Cause, ".github/workflows/**") || !strings.Contains(d.Cause, "Wardyn's own push rules still decide") {
 		t.Errorf("evidence row = %+v", d)
 	}
 

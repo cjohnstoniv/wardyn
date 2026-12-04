@@ -114,3 +114,37 @@ func TestDescribe(t *testing.T) {
 		t.Errorf("a private repository with no ruleset says nothing, got %q", got)
 	}
 }
+
+// A read that did not cover every ruleset cannot call an unspelled pattern "Wardyn's rules alone": it
+// is unknown, the positive evidence stays, and the description says the read was incomplete.
+func TestGradeIncompleteReadIsUnknownNotUnbacked(t *testing.T) {
+	deny := []string{".github/workflows/**", "infra/**"}
+	rs := []Ruleset{active(7, ".github/workflows/**")}
+
+	complete := GradeRead("private", rs, deny, "")
+	if !slices.Equal(complete.Unbacked, []string{"infra/**"}) || len(complete.Unknown) != 0 || complete.Incomplete != "" {
+		t.Fatalf("a complete read leaves the unspelled pattern Wardyn's alone: %+v", complete)
+	}
+	partial := GradeRead("private", rs, deny, "only the first page of 100 rulesets was read")
+	if !partial.Verified() || !slices.Equal(partial.Backed, []string{".github/workflows/**"}) {
+		t.Errorf("an incomplete read keeps what it did observe: %+v", partial)
+	}
+	if len(partial.Unbacked) != 0 || !slices.Equal(partial.Unknown, []string{"infra/**"}) || partial.Inspected != 1 {
+		t.Errorf("an incomplete read must grade the rest unknown, not unbacked: %+v", partial)
+	}
+	// Nothing observed and the read incomplete: not verified, and described as unknown, not as none.
+	none := GradeRead("private", nil, deny, "more than 10 active push rulesets exist and only the first 10 were read")
+	if none.Verified() || len(none.Unbacked) != 0 || len(none.Unknown) != 2 {
+		t.Errorf("incomplete read with no rulesets: %+v", none)
+	}
+	if d := Describe(none); !strings.Contains(d, "was observed among the 0 inspected") || !strings.Contains(d, "unknown") || strings.Contains(d, "restricts file paths for every pusher (") {
+		t.Errorf("Describe of an incomplete negative: %q", d)
+	}
+	if d := Describe(partial); !strings.Contains(d, "read was incomplete") {
+		t.Errorf("Describe of an incomplete positive: %q", d)
+	}
+	// A public repository has no push rulesets whatever was left unread.
+	if e := GradeRead("public", nil, deny, "only the first page"); e.Incomplete != "" || len(e.Unbacked) != 2 || len(e.Unknown) != 0 {
+		t.Errorf("public repository: %+v", e)
+	}
+}

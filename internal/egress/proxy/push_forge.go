@@ -116,8 +116,12 @@ type forgeRepo struct {
 	// token is the lane's own credential lookup.
 	token func(context.Context) (string, error)
 
-	tok           string
-	reads         int
+	tok   string
+	reads int
+	// submitted counts the requests handed to the upstream transport: the reads that reached the
+	// network layer, as opposed to reads (the work budget), which also counts a read refused locally
+	// before any request was built.
+	submitted     int
 	defaultBranch string
 	// listings caches tree listings by tree id; a content address, so one
 	// cache serves every base.
@@ -520,7 +524,13 @@ func (f *forgeRepo) treeEntries(ctx context.Context, tree string) ([]ghTreeEntry
 
 // get reads one GitHub API path into v and reports the status.
 func (f *forgeRepo) get(ctx context.Context, path string, v any) (int, error) {
-	status, _, err := f.read(ctx, githubAPIHost, path, func(ctx context.Context, req *http.Request) error {
+	status, _, err := f.getHeader(ctx, path, v)
+	return status, err
+}
+
+// getHeader is get that also returns the response headers (never nil).
+func (f *forgeRepo) getHeader(ctx context.Context, path string, v any) (int, http.Header, error) {
+	status, hdr, err := f.read(ctx, githubAPIHost, path, func(ctx context.Context, req *http.Request) error {
 		if f.tok == "" {
 			tok, err := f.token(ctx)
 			if err != nil {
@@ -537,7 +547,7 @@ func (f *forgeRepo) get(ctx context.Context, path string, v any) (int, error) {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		return nil
 	}, v)
-	return status, err
+	return status, hdr, err
 }
 
 // apiHost is the host this reader's requests go to, for the audit row.
@@ -574,6 +584,7 @@ func (f *forgeRepo) read(ctx context.Context, host, path string, authorize func(
 	}
 	// roundTripUpstream, not the transport: the forge host may speak HTTP/2
 	// unasked, and a bodyless GET is always resendable over the fallback.
+	f.submitted++
 	resp, err := f.p.roundTripUpstream(req)
 	if err != nil {
 		return 0, none, err
