@@ -65,7 +65,7 @@ The exact action strings are checklist item 5. A missing one fails boot or the f
 ## What stays out of reach
 
 - **The platform pair has no RSA-to-oct move yet.** There is one previous pair, and it moves the credential pair: rows, principal keys and domain keys.
-- A platform pair stays RSA. An oct-HSM platform pair is not refused, but no previous-key move or qualification step covers it.
+- A platform pair stays RSA. An oct-HSM platform wrapping key is not refused, but no previous-key move or qualification step covers it. The platform signing key is EC P-256 only.
 - Boot keys under a platform pair stay RSA-wrapped, so `kek_wrap_quantum_vulnerable` stays on while they are.
 - **Backups taken before the move stay RSA-wrapped.** Restoring one needs the previous pair back. Keep the old key until the last such backup is retired or destroyed.
 - **The plaintext data key crosses TLS to the key service**, on a wrap and on an unwrap. wardynd records the key-exchange group of the connection that carried each wrap or unwrap, and keeps the weakest. The identity provider's connections and key reads do not count, and a slot with no wrap or unwrap yet shows no group. Go offers the hybrid X25519MLKEM768 by default, and the service decides. Only the link is observed, not the vault's inside.

@@ -731,7 +731,9 @@ func (k *KEK) signingVersion(ctx context.Context, sv string) (*sigKey, error) {
 		if len(k.misses) >= maxMisses {
 			maps.DeleteFunc(k.misses, func(_ string, m miss) bool { return !now.Before(m.until) })
 		}
-		k.misses[sv] = miss{until: now.Add(missTTL), err: err}
+		if len(k.misses) < maxMisses {
+			k.misses[sv] = miss{until: now.Add(missTTL), err: err}
+		}
 		return nil, err
 	}
 	k.pubs[sv] = sk
@@ -767,7 +769,7 @@ func (k *KEK) crypt(ctx context.Context, name, version, op, alg string, in []byt
 		}
 		// A data key came back over this connection: only now is it the link a
 		// plaintext data key crossed.
-		k.c.noteGroup(m.group)
+		k.c.complete(m)
 	}
 	return b, nil
 }

@@ -4,13 +4,19 @@
 package azurekv
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -419,7 +425,9 @@ func TestKEKOct_LinkGroupIsTheDataKeyConnection(t *testing.T) {
 		{"a short unwrap over a hybrid vault stays unobserved", hybrid, hybrid, "short", "unwrapkey", true, false, false},
 		{"a refused unwrap over a classical vault is kept (weaker)", classical, hybrid, "refused", "unwrapkey", true, true, false},
 		{"sign over a hybrid vault records nothing", hybrid, hybrid, "ok", "sign", true, false, false},
+		{"sign over a classical vault records nothing", classical, classical, "ok", "sign", true, false, false},
 		{"a key read over a hybrid vault records nothing", hybrid, hybrid, "ok", "get", true, false, false},
+		{"a key read over a classical vault records nothing", classical, classical, "ok", "get", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vault, idp := newTLSLink(t, tc.vault, tc.mode), newTLSLink(t, tc.idp, "ok")
@@ -469,6 +477,265 @@ func TestKEKOct_LinkGroupIsTheDataKeyConnection(t *testing.T) {
 	k := newFakeKEK(t, f)
 	if g, h := k.LinkGroup(); g != "" || h {
 		t.Fatalf("LinkGroup over plain loopback http = (%q, %v); want unobserved", g, h)
+	}
+}
+
+// vaultOnConns is a TLS vault whose Nth connection negotiates the group
+// groups(N), whose wrapkey and unwrapkey drop the connection without answering
+// for the first dropFirst attempts, and then answers a well-formed data key.
+type vaultOnConns struct {
+	srv                  *httptest.Server
+	conns, attempts      atomic.Int32
+	dropFirst            int32
+	http2Seen, proxyHits atomic.Int32
+}
+
+func newVaultOnConns(t *testing.T, http2 bool, dropFirst int32, groups func(n int32) []tls.CurveID) *vaultOnConns {
+	t.Helper()
+	v := &vaultOnConns{dropFirst: dropFirst}
+	v.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/token"):
+			_, _ = w.Write([]byte(`{"access_token":"t","token_type":"Bearer","expires_in":3600}`))
+		case strings.HasSuffix(r.URL.Path, "/wrapkey") || strings.HasSuffix(r.URL.Path, "/unwrapkey"):
+			if r.ProtoMajor == 2 {
+				v.http2Seen.Add(1)
+			}
+			if v.attempts.Add(1) <= v.dropFirst {
+				if hj, ok := w.(http.Hijacker); ok {
+					c, _, _ := hj.Hijack()
+					_ = c.Close()
+				} else {
+					panic(http.ErrAbortHandler) // HTTP/2: reset the stream and the plaintext is still sent
+				}
+				return
+			}
+			n := 32
+			if strings.HasSuffix(r.URL.Path, "/wrapkey") {
+				n = 40
+			}
+			kid := "https://" + r.Host + strings.TrimSuffix(strings.TrimSuffix(r.URL.Path, "/unwrapkey"), "/wrapkey")
+			_, _ = w.Write([]byte(`{"kid":"` + kid + `","value":"` + base64.RawURLEncoding.EncodeToString(make([]byte, n)) + `"}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	base := &tls.Config{}
+	v.srv.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		cfg := base.Clone()
+		cfg.Certificates = v.srv.TLS.Certificates
+		cfg.CurvePreferences = groups(v.conns.Add(1))
+		if http2 {
+			cfg.NextProtos = []string{"h2", "http/1.1"}
+		} else {
+			cfg.NextProtos = []string{"http/1.1"}
+		}
+		return cfg, nil
+	}}
+	v.srv.EnableHTTP2 = http2
+	v.srv.StartTLS()
+	t.Cleanup(v.srv.Close)
+	return v
+}
+
+// kekAgainst is a KEK for a vault that is the only TLS server it talks to: the
+// token is preset, so no identity connection exists at all.
+func kekAgainst(t *testing.T, v *vaultOnConns) *KEK {
+	t.Helper()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: v.srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, err := newKEK(KEKConfig{
+		Key: v.srv.URL + "/keys/" + fakeWrapKey, SigningKey: v.srv.URL + "/keys/" + fakeSignKey,
+		Auth: AuthManagedIdentity, CACertFile: ca, Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.c.token, k.c.refreshAt = "t", time.Now().Add(time.Hour)
+	k.c.backoff = time.Millisecond
+	return k
+}
+
+func dekCall(k *KEK, op string) error {
+	_, err := k.crypt(context.Background(), fakeWrapKey, strings.Repeat("a", 32), op, "A256KW", make([]byte, 32))
+	return err
+}
+
+// A key-carrying connection is recorded when it is obtained, not when an answer
+// arrives. The rule is asymmetric: a classical group sticks at once, for a wrap
+// or an unwrap, survives a lost answer and a retry over a better connection,
+// and is never overridden by a later hybrid one; a hybrid group counts only once
+// the call completed (a wrap answered, an unwrap returned a validated key), so
+// a handshake whose call never finished is no evidence.
+//
+// op x first connection x answers lost x retry connection -> recorded group:
+//
+//	wrap   classical  1 lost  hybrid     -> classical   (sticks)
+//	unwrap classical  1 lost  hybrid     -> classical   (sticks)
+//	wrap   classical  all     -         -> classical   (plaintext went out)
+//	wrap   hybrid     1 lost  hybrid     -> hybrid      (the retry completed)
+//	unwrap hybrid     1 lost  hybrid     -> hybrid      (the retry returned a key)
+//	wrap   hybrid     all     -         -> unobserved  (handshake alone)
+//	unwrap hybrid     all     -         -> unobserved
+func TestKEKOct_LinkGroupSurvivesALostAnswer(t *testing.T) {
+	hybrid, classical := []tls.CurveID(nil), []tls.CurveID{tls.CurveP256}
+	const all = 1000
+	for _, tc := range []struct {
+		name       string
+		op         string
+		first      []tls.CurveID
+		dropFirst  int32
+		wantErr    bool
+		observed   bool
+		wantHybrid bool
+	}{
+		{"wrap, classical then hybrid, first answer lost", "wrapkey", classical, 1, false, true, false},
+		{"unwrap, classical then hybrid, first answer lost", "unwrapkey", classical, 1, false, true, false},
+		{"wrap, classical, every answer lost", "wrapkey", classical, all, true, true, false},
+		{"unwrap, classical, every answer lost", "unwrapkey", classical, all, true, true, false},
+		{"wrap, hybrid, first answer lost, retried hybrid", "wrapkey", hybrid, 1, false, true, true},
+		{"unwrap, hybrid, first answer lost, retried hybrid", "unwrapkey", hybrid, 1, false, true, true},
+		{"wrap, hybrid, every answer lost: a handshake is no evidence", "wrapkey", hybrid, all, true, false, false},
+		{"unwrap, hybrid, every answer lost", "unwrapkey", hybrid, all, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newVaultOnConns(t, false, tc.dropFirst, func(n int32) []tls.CurveID {
+				if n == 1 {
+					return tc.first
+				}
+				return hybrid
+			})
+			k := kekAgainst(t, v)
+			err := dekCall(k, tc.op)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("%s: error = %v; want an error: %v", tc.op, err, tc.wantErr)
+			}
+			if v.attempts.Load() < 1 || (tc.dropFirst == 1 && v.conns.Load() < 2) {
+				t.Fatalf("the vault saw %d attempts on %d connections; want the lost answer retried on a new connection", v.attempts.Load(), v.conns.Load())
+			}
+			g, h := k.LinkGroup()
+			if (g != "") != tc.observed || h != tc.wantHybrid {
+				t.Fatalf("LinkGroup = (%q, %v); want observed %v, hybrid %v", g, h, tc.observed, tc.wantHybrid)
+			}
+			// A classical group is never overridden by a later hybrid one in this process.
+			if tc.observed && !tc.wantHybrid {
+				v.dropFirst, v.attempts = 0, atomic.Int32{}
+				v.conns.Store(10)
+				if err := dekCall(k, "wrapkey"); err != nil {
+					t.Fatal(err)
+				}
+				if g2, h2 := k.LinkGroup(); h2 || g2 != g {
+					t.Fatalf("after a later hybrid wrap LinkGroup = (%q, %v); want the classical %q to stick", g2, h2, g)
+				}
+			}
+		})
+	}
+}
+
+// The hook sees the connection through a CONNECT proxy, and on an HTTP/2
+// connection that an earlier call (a key read) already opened and the wrap
+// reuses.
+func TestKEKOct_LinkGroupThroughAProxyAndOnAReusedHTTP2Connection(t *testing.T) {
+	classical := []tls.CurveID{tls.CurveP256}
+	t.Run("CONNECT proxy", func(t *testing.T) {
+		v := newVaultOnConns(t, false, 1, func(int32) []tls.CurveID { return classical })
+		k := kekAgainst(t, v)
+		var proxied atomic.Int32
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect {
+				http.Error(w, "connect only", http.StatusMethodNotAllowed)
+				return
+			}
+			proxied.Add(1)
+			up, err := net.Dial("tcp", r.Host)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			down, _, _ := w.(http.Hijacker).Hijack()
+			_, _ = down.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+			go func() { _, _ = io.Copy(up, down); _ = up.Close() }()
+			go func() { _, _ = io.Copy(down, up); _ = down.Close() }()
+		}))
+		defer proxy.Close()
+		pu, _ := url.Parse(proxy.URL)
+		k.c.http.Transport.(*http.Transport).Proxy = http.ProxyURL(pu)
+		if err := dekCall(k, "wrapkey"); err != nil {
+			t.Fatal(err)
+		}
+		if proxied.Load() == 0 {
+			t.Fatal("the call did not go through the proxy")
+		}
+		if g, h := k.LinkGroup(); g == "" || h {
+			t.Fatalf("LinkGroup through a proxy = (%q, %v); want the classical group recorded", g, h)
+		}
+	})
+	t.Run("reused HTTP/2 connection", func(t *testing.T) {
+		v := newVaultOnConns(t, true, 0, func(int32) []tls.CurveID { return classical })
+		k := kekAgainst(t, v)
+		_, _, _ = k.getKey(t.Context(), fakeWrapKey, "") // opens the connection; records nothing
+		if g, _ := k.LinkGroup(); g != "" {
+			t.Fatalf("LinkGroup after a key read = %q; want unobserved", g)
+		}
+		if err := dekCall(k, "wrapkey"); err != nil {
+			t.Fatal(err)
+		}
+		if v.http2Seen.Load() == 0 || v.conns.Load() != 1 {
+			t.Fatalf("wrapkey arrived over HTTP/2: %d, connections: %d; want HTTP/2 on one reused connection", v.http2Seen.Load(), v.conns.Load())
+		}
+		if g, h := k.LinkGroup(); g == "" || h {
+			t.Fatalf("LinkGroup on a reused connection = (%q, %v); want the classical group recorded", g, h)
+		}
+	})
+}
+
+// A TLS connection that reports no key-exchange group is classical, and a plain
+// connection reports nothing.
+func TestClient_LinkGroupNoGroupIsClassical(t *testing.T) {
+	c := &client{}
+	c.noteGroup(tls.X25519MLKEM768)
+	c.noteGroup(0)
+	if g, h := c.linkGroup(); h || g == "" {
+		t.Fatalf("after a hybrid then an unreported group: (%q, %v); want classical, observed", g, h)
+	}
+	p := &client{}
+	p.dekTrace(&dekOp{op: "wrapkey"}).GotConn(httptrace.GotConnInfo{Conn: &net.TCPConn{}})
+	if g, h := p.linkGroup(); g != "" || h {
+		t.Fatalf("a non-TLS connection recorded (%q, %v); want unobserved", g, h)
+	}
+}
+
+// A v2 row whose wrapping version is a generic oct key is unknown, not clear:
+// the label and even a symmetric key type prove no HSM custody. And the tables
+// that remember refusals stay at their bound however many bad versions come.
+func TestKEKOct_ClassifyWrapGenericOctAndBoundedMisses(t *testing.T) {
+	f := octFake(t, "p256")
+	k := newFakeKEK(t, f)
+	w := kektest.Wrap(t, k, kektest.DEK(t), kek.Bind("alice", "pat"))
+	f.rotateKey(fakeWrapKey)
+	fresh := newFakeKEK(t, f)
+	f.mu.Lock()
+	f.keys[strings.ToLower(fakeWrapKey)].versions[0].kind = "octgeneric"
+	f.mu.Unlock()
+	if got := fresh.ClassifyWrap(t.Context(), w); got != kek.WrapUnknown {
+		t.Fatalf("ClassifyWrap(a v2 row on a generic oct version) = %v; want WrapUnknown", got)
+	}
+	fs := wrapFields(t, w)
+	for i := range maxMisses + 100 {
+		bad := kek.Encode(blobLabelOct, fmt.Sprintf("%032x", i+1), fs[2], fs[3], fs[4])
+		if got := fresh.ClassifyWrap(t.Context(), bad); got != kek.WrapUnknown {
+			t.Fatalf("ClassifyWrap(a version naming no key) = %v; want WrapUnknown", got)
+		}
+		// The signing-version table: a wrap naming a signing version the vault refuses.
+		_, _ = fresh.Unwrap(t.Context(), kek.Encode(blobLabelOct, fs[1], fmt.Sprintf("%032x", i+1), fs[3], fs[4]), kek.Bind("alice", "pat"))
+	}
+	fresh.mu.Lock()
+	defer fresh.mu.Unlock()
+	if len(fresh.wvMiss) > maxMisses || len(fresh.misses) > maxMisses {
+		t.Fatalf("after %d bad versions the wrapping-version table holds %d and the signing-version table %d; want each at most %d", maxMisses+100, len(fresh.wvMiss), len(fresh.misses), maxMisses)
 	}
 }
 

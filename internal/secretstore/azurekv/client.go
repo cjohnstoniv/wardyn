@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strconv"
@@ -85,11 +86,13 @@ type client struct {
 	mu        sync.Mutex
 	token     string
 	refreshAt time.Time
-	// group is the weakest key-exchange group negotiated on any connection to
-	// the vault since boot (the Entra and IMDS connections are not it): a
-	// classical group once seen stays, so a later hybrid handshake cannot hide
-	// it. 0 while none is observed: plain loopback http, or no call made yet.
-	group tls.CurveID
+	// group is the weakest key-exchange group of any connection that carried a
+	// wrapkey or unwrapkey to the vault since boot (the Entra and IMDS
+	// connections, key reads and signs are not it): a classical group once seen
+	// stays, so a later hybrid handshake cannot hide it. groupSeen is false
+	// while none is observed: plain loopback http, or no data-key call yet.
+	group     tls.CurveID
+	groupSeen bool
 
 	refreshMu   sync.Mutex // serialises token fetches; guards lastFetched
 	lastFetched time.Time
@@ -259,29 +262,81 @@ func hybridGroup(g tls.CurveID) bool {
 type dekOpKey struct{}
 
 type dekOp struct {
-	op    string
+	op string
+	mu sync.Mutex
+	// group is the weakest group any attempt's connection negotiated; seen is
+	// false while none was a TLS connection.
 	group tls.CurveID
+	seen  bool
 }
 
-// noteGroup records a negotiated group, keeping the weakest seen: a classical
-// group replaces a hybrid one and is never replaced by a hybrid one.
-func (c *client) noteGroup(g tls.CurveID) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if g != 0 && (c.group == 0 || (hybridGroup(c.group) && !hybridGroup(g))) {
-		c.group = g
+// dekTrace watches the connection a wrapkey or unwrapkey attempt uses, the
+// moment it is obtained and before the request body is written. The rule is
+// asymmetric. A classical group is recorded at once: the plaintext data key goes
+// out on a wrap's connection, and comes back on an unwrap's, whether or not an
+// answer ever arrives, and a lost answer is retried on a connection that may
+// negotiate better. A hybrid group is only remembered on the call, and counts
+// when the call completes (see dekOp.complete): a handshake alone is no
+// evidence. The connection is the transport's own *tls.Conn, so this holds
+// through a CONNECT proxy and on a reused HTTP/2 connection alike. A plain-http
+// connection has no group and records nothing.
+func (c *client) dekTrace(m *dekOp) *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		tc, ok := info.Conn.(*tls.Conn)
+		if !ok {
+			return
+		}
+		// A negotiated TLS connection with no key-exchange group reported
+		// (CurveID 0) is classical: it is a TLS link, and not a hybrid one.
+		g := tc.ConnectionState().CurveID
+		m.mu.Lock()
+		if !m.seen || (hybridGroup(m.group) && !hybridGroup(g)) {
+			m.group, m.seen = g, true
+		}
+		m.mu.Unlock()
+		if !hybridGroup(g) {
+			c.noteGroup(g)
+		}
+	}}
+}
+
+// complete counts the weakest group the call's connections negotiated, once
+// the call has completed: a wrap when any answer arrived, an unwrap when a
+// validated data key came back (KEK.crypt). A weaker group was already recorded
+// at its connection, so this adds only a hybrid one, and only on that evidence.
+func (c *client) complete(m *dekOp) {
+	m.mu.Lock()
+	g, seen := m.group, m.seen
+	m.mu.Unlock()
+	if seen {
+		c.noteGroup(g)
 	}
 }
 
-// linkGroup is the weakest key-exchange group any connection to the vault has
-// negotiated since boot, and whether it is hybrid (a post-quantum KEM beside a
-// classical exchange). "" when no TLS connection to the vault has been observed.
+// noteGroup records a negotiated group, keeping the weakest seen: a classical
+// group (an unreported one included) replaces a hybrid one and is never
+// replaced by a hybrid one, for the life of the process.
+func (c *client) noteGroup(g tls.CurveID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.groupSeen || (hybridGroup(c.group) && !hybridGroup(g)) {
+		c.group, c.groupSeen = g, true
+	}
+}
+
+// linkGroup is the weakest key-exchange group of any connection that carried a
+// wrapkey or unwrapkey to the vault since boot, and whether it is hybrid (a
+// post-quantum KEM beside a classical exchange). "" when none has been observed;
+// a TLS connection that reported no group reads as classical.
 func (c *client) linkGroup() (string, bool) {
 	c.mu.Lock()
-	g := c.group
+	g, seen := c.group, c.groupSeen
 	c.mu.Unlock()
-	if g == 0 {
+	switch {
+	case !seen:
 		return "", false
+	case g == 0:
+		return "unreported", false
 	}
 	return g.String(), hybridGroup(g)
 }
@@ -486,27 +541,21 @@ func (c *client) sendOnce(ctx context.Context, hc *http.Client, build func(conte
 	if err != nil {
 		return 0, nil, http.Header{}, err
 	}
+	// Only the connection a wrapkey or unwrapkey uses to the vault counts: it
+	// is the one a plaintext data key crosses. The identity provider's token
+	// exchange shares this client but not that connection, and a sign or a key
+	// read moves no data key. The trace records the connection before the body
+	// is written, so a lost answer cannot hide it.
+	if m, _ := ctx.Value(dekOpKey{}).(*dekOp); m != nil && hc == c.http && strings.EqualFold(req.URL.Host, c.host) {
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), c.dekTrace(m)))
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, nil, http.Header{}, err
 	}
 	defer resp.Body.Close()
-	// Only the connection a wrapkey or unwrapkey used to the vault counts: it
-	// is the one a plaintext data key crosses. The identity provider's token
-	// exchange shares this client but not that connection, and a sign or a key
-	// read moves no data key.
-	if m, _ := ctx.Value(dekOpKey{}).(*dekOp); m != nil && resp.TLS != nil && hc == c.http && strings.EqualFold(req.URL.Host, c.host) {
-		g := resp.TLS.CurveID
-		if m.group == 0 || (hybridGroup(m.group) && !hybridGroup(g)) {
-			m.group = g
-		}
-		// A wrap sent the plaintext whatever the answer, so its connection
-		// counts at once. An unwrap's counts only once the key service has
-		// returned a validated data key (KEK.crypt), except a classical group,
-		// which only ever makes the posture weaker and so is kept at once.
-		if m.op == "wrapkey" || !hybridGroup(g) {
-			c.noteGroup(g)
-		}
+	if m, _ := ctx.Value(dekOpKey{}).(*dekOp); m != nil && m.op == "wrapkey" && hc == c.http && strings.EqualFold(req.URL.Host, c.host) {
+		c.complete(m) // a wrap's plaintext went out and an answer came back
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

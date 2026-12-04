@@ -435,7 +435,7 @@ kek:
     # signingKey naming the new pair; unset both once -rewrap reports 0 rows. One
     # previous pair, and it moves the credential pair only: the platform pair
     # (keyPlatform) has no RSA-to-oct move yet and stays RSA; an oct-HSM platform
-    # pair is not refused, but no previous-key move or qualification covers it.
+    # wrapping key is not refused, but no previous-key move or qualification covers it.
     keyPrevious: ""
     signingKeyPrevious: ""
   awskms:
