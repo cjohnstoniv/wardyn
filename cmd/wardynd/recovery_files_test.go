@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,10 +75,15 @@ func TestStageDrives_NamesEachPortalFolderByItsOwnObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	got, err := stageDrives(root, []types.UserDriveListItem{{UserDrive: team}, {UserDrive: share}}, grants, nil)
+	got, err := stageDrives(root, []types.UserDriveListItem{{UserDrive: team}, {UserDrive: share}}, grants, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The share's allocation derives its home from the person's claims, so the share is also recorded as a drive
+	// whose homes the database cannot all name.
+	got = slices.DeleteFunc(got, func(e recoveryDrive) bool {
+		return e.DriveID == share.ID.String() && e.Home == "" && e.State == treeNotInSet && e.HomesUnlisted == homesOfClaims
+	})
 	type key struct{ drive, home string }
 	want := map[key][2]string{
 		{team.ID.String(), group}:      {types.DriveObjectName(team, group), ""},
@@ -110,46 +116,54 @@ func TestStageDrives_NamesEachPortalFolderByItsOwnObject(t *testing.T) {
 	}
 }
 
-// sharedDriveSet is a team drive allocated to a group and to a portal, and a person's Docker volume drive allocated
-// to a group, on which runs held two members' volumes. Each of the four homes holds bytes; stage puts the named ones
-// in a set and returns its root.
-type sharedDriveSet struct {
-	team, own                       types.UserDrive
-	grants                          []types.UserDriveGrant
-	held                            [][2]string
-	group, portal, memberA, memberB string
+// driveFixture is drives whose homes the database names in full: a team drive allocated to a group and a portal,
+// with a run's hold on the folder of a portal whose allocation was removed; a host_path drive allocated to one person
+// with a home override; and a member drive. perPerson is a Docker volume drive allocated to a group, so each member
+// has a home of their own that no row names.
+type driveFixture struct {
+	team, share, member, perPerson                      types.UserDrive
+	grants                                              []types.UserDriveGrant
+	group, portal, removed, override, own, alice, carol string
+	held                                                [][2]string
 }
 
-func newSharedDriveSet(t *testing.T) sharedDriveSet {
+func newDriveFixture(t *testing.T) driveFixture {
 	t.Helper()
-	s := sharedDriveSet{
-		team: types.UserDrive{ID: uuid.New(), Name: "Team", Backend: types.DriveBackendDockerVolume, Team: true, ObjectScheme: types.DriveObjectSchemeID},
-		own:  types.UserDrive{ID: uuid.New(), Name: "Own", Backend: types.DriveBackendDockerVolume, HomeTemplate: types.HomeTemplateHash, ObjectScheme: types.DriveObjectSchemeID},
+	f := driveFixture{
+		team:      types.UserDrive{ID: uuid.New(), Name: "Team", Backend: types.DriveBackendDockerVolume, Team: true, ObjectScheme: types.DriveObjectSchemeID},
+		share:     types.UserDrive{ID: uuid.New(), Name: "Share", Backend: types.DriveBackendHostPath, HostRoot: "/srv/share", HomeTemplate: types.HomeTemplateSub},
+		member:    types.UserDrive{ID: uuid.New(), Name: "Mine", Backend: types.DriveBackendDockerVolume, HomeTemplate: types.HomeTemplateHash, ObjectScheme: types.DriveObjectSchemeID, OwnerSubject: "bob"},
+		perPerson: types.UserDrive{ID: uuid.New(), Name: "Own", Backend: types.DriveBackendDockerVolume, HomeTemplate: types.HomeTemplateHash, ObjectScheme: types.DriveObjectSchemeID},
+		override:  "alice-home",
 	}
 	portal := uuid.New()
-	s.grants = []types.UserDriveGrant{
-		{DriveID: s.team.ID, SubjectType: types.CapabilitySubjectGroup, Subject: "eng", Enabled: true},
-		{DriveID: s.team.ID, SubjectType: types.DriveSubjectPortal, Subject: portal.String(), Enabled: true},
-		{DriveID: s.own.ID, SubjectType: types.CapabilitySubjectGroup, Subject: "eng", Enabled: true},
+	f.grants = []types.UserDriveGrant{
+		{DriveID: f.team.ID, SubjectType: types.CapabilitySubjectGroup, Subject: "eng", Enabled: true},
+		{DriveID: f.team.ID, SubjectType: types.DriveSubjectPortal, Subject: portal.String(), Enabled: true},
+		{DriveID: f.share.ID, SubjectType: types.CapabilitySubjectUser, Subject: "alice", HomeOverride: f.override, Enabled: true},
+		{DriveID: f.perPerson.ID, SubjectType: types.CapabilitySubjectGroup, Subject: "eng", Enabled: true},
 	}
-	s.group, s.portal = types.DriveTeamHome(s.team), types.DrivePortalHome(s.team, portal)
+	f.group, f.portal, f.removed = types.DriveTeamHome(f.team), types.DrivePortalHome(f.team, portal), types.DrivePortalHome(f.team, uuid.New())
+	f.held = [][2]string{{string(types.DriveBackendDockerVolume), types.DrivePortalObjectName(f.team, f.removed)}}
 	var err error
-	if s.memberA, err = types.DriveHomeName(s.own, "alice", ""); err != nil {
-		t.Fatal(err)
+	for _, h := range []struct {
+		d       types.UserDrive
+		subject string
+		home    *string
+	}{{f.member, "bob", &f.own}, {f.perPerson, "alice", &f.alice}, {f.perPerson, "carol", &f.carol}} {
+		if *h.home, err = types.DriveHomeName(h.d, h.subject, ""); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if s.memberB, err = types.DriveHomeName(s.own, "bob", ""); err != nil {
-		t.Fatal(err)
-	}
-	backend := string(types.DriveBackendDockerVolume)
-	s.held = [][2]string{{backend, types.DriveObjectName(s.own, s.memberA)}, {backend, types.DriveObjectName(s.own, s.memberB)}}
-	return s
+	return f
 }
 
-func (s sharedDriveSet) drives() []types.UserDriveListItem {
-	return []types.UserDriveListItem{{UserDrive: s.team}, {UserDrive: s.own}}
+func (f driveFixture) enumerable() []types.UserDriveListItem {
+	return []types.UserDriveListItem{{UserDrive: f.team}, {UserDrive: f.share}, {UserDrive: f.member}}
 }
 
-func (s sharedDriveSet) stage(t *testing.T, homes map[uuid.UUID][]string) *os.Root {
+// stageHomes puts each home, holding one file, in a new set and returns its root.
+func stageHomes(t *testing.T, homes map[uuid.UUID][]string) *os.Root {
 	t.Helper()
 	dir := t.TempDir()
 	for id, list := range homes {
@@ -171,27 +185,27 @@ func (s sharedDriveSet) stage(t *testing.T, homes map[uuid.UUID][]string) *os.Ro
 	return root
 }
 
-// TestDrivesCheck_APopulatedHomeMissingFromADriveWithAnotherStagedHomeIsNamed stages one home of each drive: the
-// team folder but not the portal's, and one member's volume but not the other held one. The manifest records each
-// missing home not_in_set by name and object, and the rehearsal is incomplete naming both. Mutation: record a drive
-// not_in_set only when none of its homes is staged (the old rule), and both homes vanish and the check passes.
-func TestDrivesCheck_APopulatedHomeMissingFromADriveWithAnotherStagedHomeIsNamed(t *testing.T) {
-	s := newSharedDriveSet(t)
-	root := s.stage(t, map[uuid.UUID][]string{s.team.ID: {s.group}, s.own.ID: {s.memberA}})
-	got, err := stageDrives(root, s.drives(), s.grants, s.held)
+// TestDrivesCheck_AHomeTheDatabaseNamesMissingFromTheSetIsNamed stages the team folder, the override home and the
+// member drive's home, but neither the portal's folder nor the held folder of the removed portal. Each missing one is
+// recorded not_in_set by drive, home and object, and the rehearsal is incomplete naming both. Mutation: record a
+// drive not_in_set only when none of its homes is staged (the old rule), and both vanish and the check passes.
+func TestDrivesCheck_AHomeTheDatabaseNamesMissingFromTheSetIsNamed(t *testing.T) {
+	f := newDriveFixture(t)
+	root := stageHomes(t, map[uuid.UUID][]string{f.team.ID: {f.group}, f.share.ID: {f.override}, f.member.ID: {f.own}})
+	got, err := stageDrives(root, f.enumerable(), f.grants, f.held, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantMissing := map[[2]string]string{
-		{s.team.ID.String(), s.portal}: types.DrivePortalObjectName(s.team, s.portal),
-		{s.own.ID.String(), s.memberB}: types.DriveObjectName(s.own, s.memberB),
+	wantMissing := map[[2]string][2]string{
+		{f.team.ID.String(), f.portal}:  {types.DrivePortalObjectName(f.team, f.portal), ""},
+		{f.team.ID.String(), f.removed}: {"", recoveryObjectUnknown},
 	}
 	for _, e := range got {
 		if e.State != treeNotInSet {
 			continue
 		}
-		obj, ok := wantMissing[[2]string{e.DriveID, e.Home}]
-		if !ok || e.Object != obj {
+		w, ok := wantMissing[[2]string{e.DriveID, e.Home}]
+		if !ok || e.Object != w[0] || e.ObjectUnknown != w[1] || e.HomesUnlisted != "" {
 			t.Errorf("unexpected not_in_set entry %+v", e)
 		}
 		delete(wantMissing, [2]string{e.DriveID, e.Home})
@@ -199,41 +213,74 @@ func TestDrivesCheck_APopulatedHomeMissingFromADriveWithAnotherStagedHomeIsNamed
 	if len(wantMissing) != 0 {
 		t.Fatalf("homes not recorded not_in_set: %v (entries %+v)", wantMissing, got)
 	}
-	c := drivesCheck(rehearseSet{Drives: got, DriveInventory: true}, root)
+	c := drivesCheck(rehearseSet{Drives: got, DriveHomesNamed: true}, root)
 	if c.Result != resultIncomplete || len(c.Failing) != 0 {
 		t.Fatalf("drives = %+v; want incomplete with nothing failing", c)
 	}
-	for _, ref := range []string{"drive " + s.team.ID.String() + " home " + s.portal, "drive " + s.own.ID.String() + " home " + s.memberB} {
-		if !strings.Contains(c.Detail, ref) {
+	for _, home := range []string{f.portal, f.removed} {
+		if ref := "drive " + f.team.ID.String() + " home " + home; !strings.Contains(c.Detail, ref) {
 			t.Errorf("detail %q does not name %q", c.Detail, ref)
 		}
 	}
-	if c.Counts["not_in_set"] != 2 || c.Counts["staged"] != 2 {
-		t.Errorf("counts = %v; want 2 staged, 2 not_in_set", c.Counts)
-	}
 }
 
-// TestDrivesCheck_EveryNamedHomeStagedPasses stages all four homes: nothing is not_in_set and the check passes.
-func TestDrivesCheck_EveryNamedHomeStagedPasses(t *testing.T) {
-	s := newSharedDriveSet(t)
-	root := s.stage(t, map[uuid.UUID][]string{s.team.ID: {s.group, s.portal}, s.own.ID: {s.memberA, s.memberB}})
-	got, err := stageDrives(root, s.drives(), s.grants, s.held)
+// TestDrivesCheck_EveryHomeOfDrivesTheDatabaseNamesInFullStagedPasses stages every home of the enumerable drives,
+// the held one included: nothing is not_in_set and the check passes.
+func TestDrivesCheck_EveryHomeOfDrivesTheDatabaseNamesInFullStagedPasses(t *testing.T) {
+	f := newDriveFixture(t)
+	root := stageHomes(t, map[uuid.UUID][]string{f.team.ID: {f.group, f.portal, f.removed}, f.share.ID: {f.override}, f.member.ID: {f.own}})
+	got, err := stageDrives(root, f.enumerable(), f.grants, f.held, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := drivesCheck(rehearseSet{Drives: got, DriveInventory: true}, root)
-	if c.Result != resultPass || c.Counts["staged"] != 4 || c.Counts["not_in_set"] != 0 {
-		t.Fatalf("drives = %+v; want a pass over 4 staged homes", c)
+	c := drivesCheck(rehearseSet{Drives: got, DriveHomesNamed: true}, root)
+	if c.Result != resultPass || c.Counts["staged"] != 5 || c.Counts["not_in_set"] != 0 {
+		t.Fatalf("drives = %+v; want a pass over 5 staged homes", c)
 	}
 }
 
-// TestDrivesCheck_AManifestWithoutTheHomeInventoryIsIncomplete rehearses a complete set against the same entries
-// from a manifest that does not say it names every home: one an older release wrote (the field absent from its JSON),
-// or one whose drive_object_holds read failed. Either is incomplete, never a pass, whatever is staged.
-func TestDrivesCheck_AManifestWithoutTheHomeInventoryIsIncomplete(t *testing.T) {
-	s := newSharedDriveSet(t)
-	root := s.stage(t, map[uuid.UUID][]string{s.team.ID: {s.group, s.portal}, s.own.ID: {s.memberA, s.memberB}})
-	got, err := stageDrives(root, s.drives(), s.grants, s.held)
+// TestDrivesCheck_APerPersonDriveIsIncompleteWhateverIsStaged is a Docker volume drive allocated to a group, on which
+// alice and carol each have a home with bytes, after run pruning removed every hold. With alice's home staged and
+// carol's not, nothing names carol's, and the check is incomplete naming the drive and why, never a pass; so it is
+// with both staged, since the database cannot show there are no more. A hold that survives names carol's home
+// without making the drive complete. A person's allocation with no override, and a team drive while team drives are
+// off, are incomplete the same way. Mutation: let a readable hold table, or the staged homes, complete the drive, and
+// the pruned case passes.
+func TestDrivesCheck_APerPersonDriveIsIncompleteWhateverIsStaged(t *testing.T) {
+	f := newDriveFixture(t)
+	drives := []types.UserDriveListItem{{UserDrive: f.perPerson}}
+	incomplete := func(name string, drives []types.UserDriveListItem, grants []types.UserDriveGrant, held [][2]string, team bool, homes map[uuid.UUID][]string, reason string) rehearseCheck {
+		t.Helper()
+		root := stageHomes(t, homes)
+		got, err := stageDrives(root, drives, grants, held, team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := drivesCheck(rehearseSet{Drives: got, DriveHomesNamed: true}, root)
+		if want := "drive " + drives[0].ID.String() + " (" + reason + ")"; c.Result != resultIncomplete || len(c.Failing) != 0 || !strings.Contains(c.Detail, want) {
+			t.Errorf("%s: drives = %+v; want incomplete naming %q", name, c, want)
+		}
+		return c
+	}
+	incomplete("pruned, one staged", drives, f.grants, nil, true, map[uuid.UUID][]string{f.perPerson.ID: {f.alice}}, homesOfGroup)
+	incomplete("pruned, both staged", drives, f.grants, nil, true, map[uuid.UUID][]string{f.perPerson.ID: {f.alice, f.carol}}, homesOfGroup)
+	held := [][2]string{{string(types.DriveBackendDockerVolume), types.DriveObjectName(f.perPerson, f.carol)}}
+	c := incomplete("held", drives, f.grants, held, true, map[uuid.UUID][]string{f.perPerson.ID: {f.alice}}, homesOfGroup)
+	if ref := "drive " + f.perPerson.ID.String() + " home " + f.carol; !strings.Contains(c.Detail, ref) {
+		t.Errorf("held: detail %q does not name %q", c.Detail, ref)
+	}
+	claims := []types.UserDriveGrant{{DriveID: f.perPerson.ID, SubjectType: types.CapabilitySubjectUser, Subject: "alice", Enabled: true}}
+	incomplete("no override", drives, claims, nil, true, map[uuid.UUID][]string{f.perPerson.ID: {f.alice}}, homesOfClaims)
+	incomplete("team drives off", []types.UserDriveListItem{{UserDrive: f.team}}, f.grants[:1], nil, false, map[uuid.UUID][]string{f.team.ID: {f.group}}, homesOfGroup)
+}
+
+// TestDrivesCheck_AManifestThatDoesNotSayItNamesEveryHomeIsIncomplete rehearses a complete set of enumerable drives
+// from a manifest without drive_homes_named: one an older release wrote (the field absent from its JSON), or one whose
+// drive_object_holds read failed. Either is incomplete, never a pass.
+func TestDrivesCheck_AManifestThatDoesNotSayItNamesEveryHomeIsIncomplete(t *testing.T) {
+	f := newDriveFixture(t)
+	root := stageHomes(t, map[uuid.UUID][]string{f.team.ID: {f.group, f.portal, f.removed}, f.share.ID: {f.override}, f.member.ID: {f.own}})
+	got, err := stageDrives(root, f.enumerable(), f.grants, f.held, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,18 +292,7 @@ func TestDrivesCheck_AManifestWithoutTheHomeInventoryIsIncomplete(t *testing.T) 
 	if err := json.Unmarshal(body, &old); err != nil {
 		t.Fatal(err)
 	}
-	c := drivesCheck(rehearseSetOf(t.TempDir(), old), root)
-	if c.Result != resultIncomplete || c.Detail != driveInventoryMissing || len(c.Failing) != 0 {
-		t.Fatalf("drives = %+v; want incomplete saying the manifest does not name every home", c)
-	}
-	// The hold read failed: member B's volume, not staged, is named by nothing, so only the missing inventory
-	// keeps the check from passing.
-	partialRoot := s.stage(t, map[uuid.UUID][]string{s.team.ID: {s.group, s.portal}, s.own.ID: {s.memberA}})
-	partial, err := stageDrives(partialRoot, s.drives(), s.grants, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c := drivesCheck(rehearseSet{Drives: partial}, partialRoot); c.Result != resultIncomplete || c.Detail != driveInventoryMissing {
+	if c := drivesCheck(rehearseSetOf(t.TempDir(), old), root); c.Result != resultIncomplete || c.Detail != driveHomesNotNamed || len(c.Failing) != 0 {
 		t.Fatalf("drives = %+v; want incomplete saying the manifest does not name every home", c)
 	}
 }

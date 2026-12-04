@@ -69,6 +69,9 @@ type recoveryDrive struct {
 	Object  string `json:"object,omitempty"`
 	// ObjectUnknown is set, with Object empty, when the staged home's object cannot be named for certain.
 	ObjectUnknown string `json:"object_unknown,omitempty"`
+	// HomesUnlisted is set, on a drive's not_in_set entry with Home empty, when the database cannot name every
+	// home of the drive: it says why, and the drive can never pass.
+	HomesUnlisted string `json:"homes_unlisted,omitempty"`
 	recoveryTree
 }
 
@@ -148,9 +151,9 @@ func treeOf(root *os.Root, rel string) (recoveryTree, error) {
 	return recoveryTree{State: treeStaged, Entries: d.Entries, TreeSHA256: d.SHA256}, nil
 }
 
-// stageFiles records the recordings and drive entries for the set behind root. inventoried is false when the drive
-// entries may not name every home (heldDriveObjects).
-func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordingStore string) (rec recoveryRecordings, out []recoveryDrive, inventoried bool, err error) {
+// stageFiles records the recordings and drive entries for the set behind root. homesNamed is false when the drive
+// entries may leave out a home the database names (heldDriveObjects).
+func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordingStore string) (rec recoveryRecordings, out []recoveryDrive, homesNamed bool, err error) {
 	rec = recoveryRecordings{Store: recordingStore}
 	if recordingStore != "pg" && recordingStore != "fs" && recordingStore != "off" {
 		return rec, nil, false, fmt.Errorf("WARDYN_RECORDING_STORE is %q; it must be pg, fs or off", recordingStore)
@@ -170,14 +173,14 @@ func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordin
 	if err != nil {
 		return rec, nil, false, fmt.Errorf("list drive allocations: %w", err)
 	}
-	held, inventoried := heldDriveObjects(ctx, pool)
-	out, err = stageDrives(root, drives, grants, held)
-	return rec, out, inventoried, err
+	held, named := heldDriveObjects(ctx, pool)
+	out, err = stageDrives(root, drives, grants, held, teamDrivesOn(ctx, pool))
+	return rec, out, named, err
 }
 
 // heldDriveObjects lists, as {backend, object}, every drive object a run recorded a hold on when it was dispatched
-// with it (drive_object_holds). ok is false when the table cannot be read: the manifest then says its drive list may
-// not name every home, and the rehearsal cannot pass.
+// with it (drive_object_holds). ok is false when the table cannot be read: the manifest then does not say it lists
+// every home the database names, and the rehearsal cannot pass.
 func heldDriveObjects(ctx context.Context, pool *pgxpool.Pool) (held [][2]string, ok bool) {
 	rows, err := pool.Query(ctx, `SELECT DISTINCT backend, object_name FROM drive_object_holds ORDER BY 1, 2`)
 	if err != nil {
@@ -191,18 +194,34 @@ func heldDriveObjects(ctx context.Context, pool *pgxpool.Pool) (held [][2]string
 	return held, err == nil
 }
 
-// expectedHomes is every home of each drive, by drive id, that the database names: each portal allocation's folder on
-// a drive that can hold one, the team folder of a team drive allocated to a group, a person's allocation's home
-// override, a member drive's own home, and the home of each object a run held (heldDriveObjects). A home a person's
-// subject derives on a group allocation is named only by a hold, since the database lists no group's members.
-func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGrant, held [][2]string) map[string]map[string]bool {
-	out := map[string]map[string]bool{}
-	add := func(d types.UserDrive, home string) {
+// driveHomes is what the database says of one drive's homes: the ones it names, and, when it cannot name them all,
+// why (unlisted). A drive with unlisted set can never pass the drives check, whatever is staged.
+type driveHomes struct {
+	named    map[string]bool
+	unlisted string
+}
+
+// The reasons a drive's homes cannot all be named from durable rows. Each says why coverage cannot be proved.
+const (
+	homesOfGroup  = "a group allocation gives each member a home of their own, and the database lists no members, so coverage cannot be proved from the database"
+	homesOfClaims = "a person's allocation without a home override derives the home from sign-in claims the database does not hold, so coverage cannot be proved from the database"
+)
+
+// expectedHomes is, by drive id, every home the database names and whether that is all of them. Named are each portal
+// allocation's folder on a drive that can hold one, the team folder of a team drive allocated to a group while team
+// drives are on, a person's allocation's home override, a member drive's own home, and the home of each object a run
+// held (heldDriveObjects). A hold adds a home and never completes a drive: holds cover only reclaimable objects and go
+// with their runs. A drive that resolves per person (not a team drive, or team drives off) and has a group allocation
+// or a person's allocation with no override is unlisted. Allocations removed since leave no row, so their homes are
+// named only by a hold.
+func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGrant, held [][2]string, teamDrives bool) map[string]*driveHomes {
+	out := map[string]*driveHomes{}
+	at := func(d types.UserDrive) *driveHomes {
 		id := d.ID.String()
 		if out[id] == nil {
-			out[id] = map[string]bool{}
+			out[id] = &driveHomes{named: map[string]bool{}}
 		}
-		out[id][home] = true
+		return out[id]
 	}
 	byID := map[uuid.UUID]types.UserDrive{}
 	for _, item := range drives {
@@ -212,33 +231,44 @@ func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGra
 			continue
 		}
 		if d.Team {
-			add(d, types.DriveTeamHome(d))
+			at(d).named[types.DriveTeamHome(d)] = true
 		} else if home, err := types.DriveHomeName(d, d.OwnerSubject, ""); err == nil {
-			add(d, home)
+			at(d).named[home] = true
 		}
 	}
 	for driveID, homes := range portalHomes(drives, grants) {
 		if d := byID[driveID]; drivePortalCapable(d) {
 			for home := range homes {
-				add(d, home)
+				at(d).named[home] = true
 			}
 		}
 	}
 	for _, g := range grants {
 		d, ok := byID[g.DriveID]
+		if !ok || g.SubjectType == types.DriveSubjectPortal {
+			continue
+		}
+		h := at(d)
 		switch {
-		case !ok:
-		case d.Team && g.SubjectType == types.CapabilitySubjectGroup:
-			add(d, types.DriveTeamHome(d))
-		case !d.Team && g.SubjectType == types.CapabilitySubjectUser && strings.TrimSpace(g.HomeOverride) != "":
+		case d.Team && teamDrives:
+			if g.SubjectType == types.CapabilitySubjectGroup {
+				h.named[types.DriveTeamHome(d)] = true
+			}
+		case g.SubjectType != types.CapabilitySubjectUser:
+			h.unlisted = homesOfGroup
+		case strings.TrimSpace(g.HomeOverride) == "":
+			if h.unlisted == "" {
+				h.unlisted = homesOfClaims
+			}
+		default:
 			if home, err := types.DriveHomeName(d, "", g.HomeOverride); err == nil {
-				add(d, home)
+				h.named[home] = true
 			}
 		}
 	}
-	for _, h := range held {
+	for _, hold := range held {
 		for _, d := range byID {
-			if string(d.Backend) != h[0] || !types.DriveObjectNamedByWardyn(d.Backend) {
+			if string(d.Backend) != hold[0] || !types.DriveObjectNamedByWardyn(d.Backend) {
 				continue
 			}
 			prefixes := []string{types.DriveObjectName(d, "")}
@@ -246,8 +276,8 @@ func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGra
 				prefixes = append(prefixes, types.DrivePortalObjectName(d, ""))
 			}
 			for _, p := range prefixes {
-				if home, found := strings.CutPrefix(h[1], p); found && validSegment(home) {
-					add(d, home)
+				if home, found := strings.CutPrefix(hold[1], p); found && validSegment(home) {
+					at(d).named[home] = true
 				}
 			}
 		}
@@ -255,11 +285,22 @@ func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGra
 	return out
 }
 
+// teamDrivesOn reads the site's team drives switch (storage.user_drive.team_drives). A switch that cannot be read is
+// off, which names fewer homes and so never passes more.
+func teamDrivesOn(ctx context.Context, pool *pgxpool.Pool) bool {
+	sc, err := store.PG{Pool: pool}.GetSiteConfig(ctx)
+	if err != nil || sc.WorkspaceProviders == nil || sc.WorkspaceProviders.Storage == nil || sc.WorkspaceProviders.Storage.UserDrive == nil {
+		return false
+	}
+	return sc.WorkspaceProviders.Storage.UserDrive.TeamDrives
+}
+
 // stageDrives digests every drives/<drive id>/<home> directory in the set, and names each home's object
 // from the drive and its allocations (stagedDriveObject). Each home the database names (expectedHomes) that has
-// no directory in the set is recorded not_in_set by its home, and a drive with no home either way is recorded
-// not_in_set as a whole, so the rehearsal cannot pass without saying so.
-func stageDrives(root *os.Root, drives []types.UserDriveListItem, grants []types.UserDriveGrant, held [][2]string) ([]recoveryDrive, error) {
+// no directory in the set is recorded not_in_set by its home. A drive whose homes the database cannot all name, or
+// that has no home either way, is recorded not_in_set as a whole, with HomesUnlisted saying why for the first, so
+// the rehearsal cannot pass without saying so.
+func stageDrives(root *os.Root, drives []types.UserDriveListItem, grants []types.UserDriveGrant, held [][2]string, teamDrives bool) ([]recoveryDrive, error) {
 	byID := map[string]types.UserDrive{}
 	for _, d := range drives {
 		byID[d.ID.String()] = d.UserDrive
@@ -269,7 +310,7 @@ func stageDrives(root *os.Root, drives []types.UserDriveListItem, grants []types
 	if err != nil {
 		return nil, err
 	}
-	expected := expectedHomes(drives, grants, held)
+	expected := expectedHomes(drives, grants, held, teamDrives)
 	var out []recoveryDrive
 	staged := map[string]bool{}
 	stagedHome := map[[2]string]bool{}
@@ -290,15 +331,19 @@ func stageDrives(root *os.Root, drives []types.UserDriveListItem, grants []types
 	}
 	for _, d := range drives {
 		id := d.ID.String()
-		missing := slices.Sorted(maps.Keys(expected[id]))
+		h := expected[id]
+		if h == nil {
+			h = &driveHomes{}
+		}
+		missing := slices.Sorted(maps.Keys(h.named))
 		missing = slices.DeleteFunc(missing, func(home string) bool { return stagedHome[[2]string{id, home}] })
 		for _, home := range missing {
 			e := recoveryDrive{DriveID: id, Home: home, Backend: string(d.Backend), recoveryTree: recoveryTree{State: treeNotInSet}}
 			e.Object, e.ObjectUnknown = stagedDriveObject(d.UserDrive, home, portals[d.ID])
 			out = append(out, e)
 		}
-		if !staged[id] && len(expected[id]) == 0 {
-			out = append(out, recoveryDrive{DriveID: id, Backend: string(d.Backend), recoveryTree: recoveryTree{State: treeNotInSet}})
+		if h.unlisted != "" || (!staged[id] && len(h.named) == 0) {
+			out = append(out, recoveryDrive{DriveID: id, Backend: string(d.Backend), HomesUnlisted: h.unlisted, recoveryTree: recoveryTree{State: treeNotInSet}})
 		}
 	}
 	return out, nil
@@ -547,8 +592,8 @@ func compareTree(name string, root *os.Root, rel string, want recoveryTree) stri
 
 // drivesCheck compares each staged drive object's tree with the manifest's, and fails on any drive object
 // in the set that the manifest has no entry for. An object that was not in the set when the manifest was
-// taken, or a manifest that does not say it names every home (DriveInventory), makes the check incomplete,
-// never a pass.
+// taken, a drive whose homes the database cannot all name (HomesUnlisted), or a manifest that does not say it
+// lists every home the database names (DriveHomesNamed), makes the check incomplete, never a pass.
 func drivesCheck(set rehearseSet, root *os.Root) rehearseCheck {
 	c := rehearseCheck{Name: "drives", Result: resultPass, Counts: map[string]int{"staged": 0, "not_in_set": 0}}
 	var missing []string
@@ -559,6 +604,9 @@ func drivesCheck(set rehearseSet, root *os.Root) rehearseCheck {
 			ref := "drive " + d.DriveID
 			if d.Home != "" {
 				ref += " home " + d.Home
+			}
+			if d.HomesUnlisted != "" {
+				ref += " (" + d.HomesUnlisted + ")"
 			}
 			missing = append(missing, ref)
 			continue
@@ -581,17 +629,18 @@ func drivesCheck(set rehearseSet, root *os.Root) rehearseCheck {
 		c.Result = resultFail
 	case len(missing) > 0:
 		c.Result, c.Detail = resultIncomplete, "not in the set: "+strings.Join(missing, ", ")
-		if !set.DriveInventory {
-			c.Detail += "; " + driveInventoryMissing
+		if !set.DriveHomesNamed {
+			c.Detail += "; " + driveHomesNotNamed
 		}
-	case !set.DriveInventory:
-		c.Result, c.Detail = resultIncomplete, driveInventoryMissing
+	case !set.DriveHomesNamed:
+		c.Result, c.Detail = resultIncomplete, driveHomesNotNamed
 	}
 	return c
 }
 
-// driveInventoryMissing is the drives check's detail when the manifest does not say it names every drive home.
-const driveInventoryMissing = "the manifest does not say it names every drive home (it was taken by an older release, or drive_object_holds could not be read); take the manifest again with this release"
+// driveHomesNotNamed is the drives check's detail when the manifest does not say it lists every drive home the
+// database names.
+const driveHomesNotNamed = "the manifest does not say it lists every drive home the database names (it was taken by an older release, or drive_object_holds could not be read); take the manifest again with this release"
 
 // unlistedObjects names every drives/<drive id>/<home> directory in the set that the manifest has no entry
 // for: bytes that were added, or moved in, after the manifest was taken.

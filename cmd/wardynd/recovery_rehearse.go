@@ -65,8 +65,8 @@ type rehearseSet struct {
 	// Recordings and Drives are the manifest's staged-file entries, which the set's directories must equal.
 	Recordings recoveryRecordings
 	Drives     []recoveryDrive
-	// DriveInventory is the manifest's: Drives names every home the database named, staged or not.
-	DriveInventory bool
+	// DriveHomesNamed is the manifest's: Drives lists every home the database named, staged or not.
+	DriveHomesNamed bool
 }
 
 type rehearseCheck struct {

@@ -46,9 +46,10 @@ type recoveryManifest struct {
 	AuditSpool     recoverySpool      `json:"audit_spool"`
 	Recordings     recoveryRecordings `json:"recordings"`
 	Drives         []recoveryDrive    `json:"drives"`
-	// DriveInventory says Drives names every home the database names (expectedHomes), staged or not. A manifest
-	// without it cannot pass the drives check.
-	DriveInventory bool `json:"drive_inventory,omitempty"`
+	// DriveHomesNamed says Drives lists every home the database names (expectedHomes), staged or not, and marks
+	// each drive whose homes it cannot all name. It is not a claim that every home is known. A manifest without it
+	// cannot pass the drives check.
+	DriveHomesNamed bool `json:"drive_homes_named,omitempty"`
 }
 
 // recoveryKeys is the key configuration the set was taken under, as fingerprints and counts only
@@ -192,14 +193,14 @@ func createRecoveryManifest(ctx context.Context, in manifestSources) error {
 	if err != nil {
 		return err
 	}
-	recordings, drives, inventoried, err := stageFiles(ctx, s.pool, root, in.RecordingStore)
+	recordings, drives, homesNamed, err := stageFiles(ctx, s.pool, root, in.RecordingStore)
 	if err != nil {
 		return refusedTo("write the manifest", "%v", err)
 	}
 	m := recoveryManifest{
 		Manifest: recoveryManifestVersion, SetID: uuid.NewString(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		WardyndVersion: version.Version, Source: src, Snapshot: snap, Keys: keys, AuditSpool: spool, Recordings: recordings, Drives: drives,
-		DriveInventory: inventoried,
+		DriveHomesNamed: homesNamed,
 	}
 	body, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
