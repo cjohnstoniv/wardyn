@@ -428,11 +428,29 @@ func (d *Driver) AgentStatus(ctx context.Context, ref, agentExecID string) (runn
 	return runner.Status{State: types.RunStopped, Message: "agent exec not found"}, nil
 }
 
+// execFailure words how a terminated exec container failed, as the Docker runner words it
+// (statusFromInspect), and is "" for an exit 0.
+func execFailure(t *corev1.ContainerStateTerminated) string {
+	switch {
+	case t.Reason == "OOMKilled":
+		return "OOM killed"
+	case t.ExitCode == 137:
+		return "exit code 137 (killed by signal 9)"
+	case t.ExitCode != 0:
+		return fmt.Sprintf("exit code %d", t.ExitCode)
+	}
+	return ""
+}
+
 func terminalExecStatus(pod *corev1.Pod, execID string) (runner.Status, bool) {
 	for _, cs := range pod.Status.EphemeralContainerStatuses {
 		if cs.Name == execID && cs.State.Terminated != nil {
 			code := int(cs.State.Terminated.ExitCode)
-			return runner.Status{State: types.RunStopped, ExitCode: &code}, true
+			st := runner.Status{State: types.RunStopped, ExitCode: &code}
+			if why := execFailure(cs.State.Terminated); why != "" {
+				st.State, st.Message, st.FailureHint = types.RunFailed, why, why
+			}
+			return st, true
 		}
 	}
 	// Eviction or node loss can terminate the pod without an updated exec

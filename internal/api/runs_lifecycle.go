@@ -221,9 +221,10 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		// kill-switch revocation ("including failure"), free the sandbox (auditing
 		// a failed teardown), and settle the workspace/record run. The boot
 		// reconciler runs the IDENTICAL sequence via finalizeRunTail. A non-zero exit
-		// carries no reason of its own; the agent's recording may (noteModelAccessFromRecording).
+		// carries no reason of its own; the agent's recording may (noteModelAccessFromRecording), else the driver's (stampAgentExitHint).
 		if terminal == types.RunFailed {
 			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteModelAccessFromRecording(ctx, runID) })
+			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.stampAgentExitHint(ctx, runID, ref, agentExecID, exitCode) })
 		}
 		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, s.withKernelEnforceLost(ctx, runID, map[string]any{
 			"exit_code": exitCode, "state": terminal,
