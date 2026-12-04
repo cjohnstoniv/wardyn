@@ -7,14 +7,18 @@ package k8s
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -255,5 +259,96 @@ func TestExec_AnUnrecordedFollowEndsOnceTheContainerHasExited(t *testing.T) {
 	}
 	if opts := asked(); len(opts) < 3 || !opts[0].Follow || opts[len(opts)-1].Follow {
 		t.Errorf("log reads %+v, want follows while it ran and a last read, not followed, once it exited", opts)
+	}
+}
+
+// logRead is one read of the exec container's log: body, then err (io.EOF when nil).
+type logRead struct {
+	body string
+	err  error
+}
+
+func (r logRead) open() io.ReadCloser {
+	if r.err == nil {
+		return io.NopCloser(strings.NewReader(r.body))
+	}
+	return io.NopCloser(io.MultiReader(strings.NewReader(r.body), &failingReader{r.err}))
+}
+
+// scriptedLog is an execLogStream whose first read is reads[0], already open, and whose later reads are the rest, the
+// last repeating; its pod reads answer pods in turn, the last repeating: "running", "exited" or "gone". Every wait
+// ends at once. follows reports whether each later read followed the log.
+func scriptedLog(t *testing.T, reads []logRead, pods ...string) (s *execLogStream, follows func() []bool) {
+	ring := make(chan struct{})
+	close(ring)
+	var asked []bool
+	np := 0
+	s = &execLogStream{
+		ctx: t.Context(),
+		logs: func(follow bool) (io.ReadCloser, error) {
+			asked = append(asked, follow)
+			return reads[min(len(asked), len(reads)-1)].open(), nil
+		},
+		pod: func() (*corev1.Pod, error) {
+			state := pods[min(np, len(pods)-1)]
+			np++
+			pod := &corev1.Pod{}
+			switch state {
+			case "gone":
+				return nil, apierrors.NewNotFound(corev1.Resource("pods"), "agent")
+			case "exited":
+				execExited(&pod.Status)
+			default:
+				execRunning(&pod.Status)
+			}
+			return pod, nil
+		},
+		bell: &podBell{ring: ring}, rc: reads[0].open(), follow: true, wait: execWaitPollInterval,
+		sum: sha256.New(), last: lastBytes{max: execLogEndCheck},
+	}
+	return s, func() []bool { return slices.Clone(asked) }
+}
+
+// An unrecorded exec's log read as one stream: a follow that a hop resets again and again in a silence is opened again
+// each time; an exited container's log the kubelet rotated, which holds only its newest file, ends the copy when it
+// ends with the last bytes copied and has moved otherwise; a log read again with other bytes before an identical last
+// window has moved; and a pod deleted before its exited log is read to its end ends the copy in an error.
+func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
+	reset := errors.New("stream reset")
+	window := strings.Repeat("w", execLogEndCheck+1)
+	cut := func(body string) logRead { return logRead{body, reset} }
+	for _, tc := range []struct {
+		name        string
+		reads       []logRead
+		pods        []string
+		wantOut     string
+		wantErr     error
+		wantFollows []bool
+	}{
+		{"six error cuts in a silence", []logRead{cut("before\n"), cut("before\n"), cut("before\n"), cut("before\n"),
+			cut("before\n"), cut("before\n"), {"before\nthe answer\n", nil}},
+			[]string{"running", "running", "running", "running", "running", "running", "exited"},
+			"before\nthe answer\n", nil, []bool{true, true, true, true, true, true, false}},
+		{"a rotated exited log that ends as the copy did", []logRead{{"early output\nthe answer\n", nil}, {"the answer\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false}},
+		{"a rotated exited log that goes past the copy", []logRead{{"early output\nthe answer\n", nil}, {"and more\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false}},
+		{"other early bytes before the same last window", []logRead{{"AAAA" + window, nil}, {"BBBB" + window + "after\n", nil}},
+			[]string{"running"}, "AAAA" + window, errExecLogMoved, []bool{true}},
+		{"a pod gone after the follow ended", []logRead{{"before\n", nil}}, []string{"gone"}, "before\n", errExecPodGone, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, follows := scriptedLog(t, tc.reads, tc.pods...)
+			out, err := io.ReadAll(s)
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("read ended with %v, want %v", err, tc.wantErr)
+			}
+			if string(out) != tc.wantOut {
+				t.Errorf("read %q, want %q", out, tc.wantOut)
+			}
+			if got := follows(); !slices.Equal(got, tc.wantFollows) {
+				t.Errorf("later reads followed %v, want %v", got, tc.wantFollows)
+			}
+		})
 	}
 }

@@ -527,7 +527,13 @@ func (s *Server) retryPersistOutput(e *execOutputTail, st store.RunOutputStore, 
 			return
 		case <-time.After(backoff):
 		}
-		if s.tryPersistOutput(base, e, st, &row) != persistFailed {
+		switch s.tryPersistOutput(base, e, st, &row) {
+		case persistDone:
+			if row.Incomplete {
+				s.fillStdoutFromRecording(base, st, row)
+			}
+			return
+		case persistKept, persistStop:
 			return
 		}
 		backoff = min(backoff*2, runOutputRetryMax)

@@ -4,7 +4,9 @@
 package store_test
 
 import (
+	"crypto/sha256"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,42 +124,53 @@ func TestPG_RecordingOutputCannotReplaceIndependentFinalOrLoseBetterRecording(t 
 	}
 }
 
-// Direct stdout that came out incomplete is filled from the recording only by a row that holds more: one that begins
-// with every byte of it and goes on, or one truncated itself. A shorter row, one of other bytes, a gap, or any row over
-// truncated stdout leaves it, and a complete stdout that lands while the recording is read is never replaced.
+// Direct stdout that came out incomplete is filled from the recording only by a row of its mask scope that continues
+// it (Continues, the digest of the stdout the recording's output was read to begin with) and holds more: a longer row
+// that begins with it, or one truncated itself. A row that does not continue it, a shorter row, one of other bytes or
+// of another scope, a gap, or any row over truncated stdout leaves it; a complete stdout that lands while the
+// recording is read is never replaced; and a complete stdout that lands after the fill replaces the recording row.
 func TestPG_RecordingOutputFillsIncompleteStdoutOnlyWithMore(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	pg := store.NewPG(pool)
-	cut := func(text string) func(uuid.UUID) store.RunOutput {
-		return func(id uuid.UUID) store.RunOutput { r := recordingRow(id, text); r.Truncated = true; return r }
+	stdout := []byte("before\n")
+	sum := sha256.Sum256(stdout)
+	other := sha256.Sum256([]byte("other\n"))
+	row := func(text string, truncated bool, continues []byte) func(uuid.UUID) store.RunOutput {
+		return func(id uuid.UUID) store.RunOutput {
+			r := recordingRow(id, text)
+			r.Truncated, r.Continues = truncated, continues
+			return r
+		}
 	}
-	whole := func(text string) func(uuid.UUID) store.RunOutput {
-		return func(id uuid.UUID) store.RunOutput { return recordingRow(id, text) }
-	}
+	long := strings.Repeat("the answer\n", 1<<10) // above the output limit given below: kept as its last 64 bytes
 	for _, tc := range []struct {
 		name                  string
 		incomplete, truncated bool
+		scope                 string
 		row                   func(uuid.UUID) store.RunOutput
 		want, source          string
 	}{
-		{"a recording that goes on", true, false, whole("before\nthe answer\n"), "before\nthe answer\n", "recording"},
-		{"a truncated recording", true, false, cut("the answer\n"), "the answer\n", "recording"},
-		{"a shorter recording", true, false, whole("befo"), "before\n", "stdout"},
-		{"a recording of other bytes", true, false, whole("other bytes, and more\n"), "before\n", "stdout"},
-		{"a recording gap", true, false, func(id uuid.UUID) store.RunOutput {
+		{"a recording that goes on", true, false, "", row("before\nthe answer\n", false, sum[:]), "before\nthe answer\n", "recording"},
+		{"a truncated recording that continues it", true, false, "", row(long[len(long)-64:], true, sum[:]), long[len(long)-64:], "recording"},
+		{"a truncated recording that does not", true, false, "", row(long[len(long)-64:], true, other[:]), "before\n", "stdout"},
+		{"a truncated recording read to no stdout", true, false, "", row(long[len(long)-64:], true, nil), "before\n", "stdout"},
+		{"a shorter recording", true, false, "", row("befo", false, sum[:]), "before\n", "stdout"},
+		{"a recording of other bytes", true, false, "", row("other bytes, and more\n", false, sum[:]), "before\n", "stdout"},
+		{"a recording of another mask scope", true, false, "run", row("before\nthe answer\n", false, sum[:]), "before\n", "stdout"},
+		{"a recording gap", true, false, "", func(id uuid.UUID) store.RunOutput {
 			return store.RunOutput{RunID: id, Source: "recording", CaptureGap: true, Incomplete: true}
 		}, "before\n", "stdout"},
-		{"truncated stdout", true, true, whole("before\nthe answer\n"), "before\n", "stdout"},
-		{"complete stdout", false, false, whole("before\nthe answer\n"), "before\n", "stdout"},
+		{"truncated stdout", true, true, "", row("before\nthe answer\n", false, sum[:]), "before\n", "stdout"},
+		{"complete stdout", false, false, "", row("before\nthe answer\n", false, sum[:]), "before\n", "stdout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := persistRun(t, t.Context(), pool, newRun(types.RunCompleted)).ID
 			claim := queuedRecordingClaim(t, pg, id)
-			if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: "stdout", Output: []byte("before\n"),
-				Incomplete: tc.incomplete, Truncated: tc.truncated}); err != nil {
+			if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: "stdout", Output: stdout,
+				Incomplete: tc.incomplete, Truncated: tc.truncated, MaskScope: tc.scope}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pg.SaveRecordingRunOutput(t.Context(), claim, tc.row(id), 0, "run", 1<<20); err != nil {
+			if _, err := pg.SaveRecordingRunOutput(t.Context(), claim, tc.row(id), 0, "run", 64); err != nil {
 				t.Fatal(err)
 			}
 			row, _, err := pg.GetRunOutput(t.Context(), id)
@@ -169,6 +182,25 @@ func TestPG_RecordingOutputFillsIncompleteStdoutOnlyWithMore(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a complete capture after the fill", func(t *testing.T) {
+		for _, scope := range []string{"", "run"} {
+			id := persistRun(t, t.Context(), pool, newRun(types.RunCompleted)).ID
+			claim := queuedRecordingClaim(t, pg, id)
+			if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: "stdout", Output: stdout, Incomplete: true}); err != nil {
+				t.Fatal(err)
+			}
+			if saved, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, row("before\nthe answer\n", false, sum[:])(id), 0, "run", 1<<20)); err != nil || !saved {
+				t.Fatalf("fill: saved=%v err=%v", saved, err)
+			}
+			wctx, rep := store.WithReplacedIncomplete(t.Context())
+			stored, err := pg.SaveFinalRunOutput(wctx, store.RunOutput{RunID: id, Source: "stdout", Output: []byte("before\nthe answer\n"), MaskScope: scope})
+			got, _, gerr := pg.GetRunOutput(t.Context(), id)
+			if replaces := scope == ""; err != nil || gerr != nil || stored != replaces || rep.Replaced != replaces ||
+				(got.Source == "stdout") != replaces || got.Incomplete == replaces {
+				t.Fatalf("scope %q: stored=%v replaced=%v err=%v, row %+v %v; want the complete row only over a recording row of its scope", scope, stored, rep.Replaced, err, got, gerr)
+			}
+		}
+	})
 }
 
 func TestPG_RecordingOutputErasureIsSourceSpecificAndSurvivesRetentionAndRunDeletion(t *testing.T) {

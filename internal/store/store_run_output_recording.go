@@ -209,8 +209,8 @@ func recordingOutputCovered(ctx context.Context, tx pgx.Tx, o RunOutput) error {
 // saveRecordingOutputRow writes o, with o's source: a recording's row, or, in place of a recording that gave no
 // bytes, the run's chunks as stdout. A capture gap goes only over a pending row, and a row without bytes never
 // replaces a stdout gap that holds some. Direct stdout that came out incomplete, and holds all it captured (not
-// truncated), is replaced only by a recording row that holds more: one truncated itself, or one that begins with
-// every byte of it and goes on.
+// truncated), is replaced only by a recording row of its mask scope whose output was read to begin with every byte of
+// it (o.Continues, its digest) and holds more: one truncated itself, or one longer that begins with it here too.
 func saveRecordingOutputRow(ctx context.Context, tx pgx.Tx, o RunOutput, retention time.Duration) (bool, error) {
 	if o.Output == nil {
 		o.Output = []byte{}
@@ -231,11 +231,13 @@ func saveRecordingOutputRow(ctx context.Context, tx pgx.Tx, o RunOutput, retenti
 				AND (octet_length(run_outputs.output) = 0 OR octet_length(EXCLUDED.output) > 0))
 				OR (EXCLUDED.source='recording' AND run_outputs.source='stdout' AND run_outputs.incomplete
 					AND NOT run_outputs.capture_gap AND NOT run_outputs.truncated
+					AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope
+					AND sha256(run_outputs.output) = $10::bytea
 					AND (EXCLUDED.truncated OR octet_length(EXCLUDED.output) > octet_length(run_outputs.output)
 						AND substring(EXCLUDED.output FROM 1 FOR octet_length(run_outputs.output)) = run_outputs.output)))))
 			AND EXISTS (SELECT 1 FROM agent_runs WHERE id=$1 AND NOT interactive
 				AND ($6::double precision <= 0 OR ended_at IS NULL OR ended_at >= clock_timestamp() - make_interval(secs => $6)))`,
-		o.RunID, o.Output, o.Truncated, o.CaptureGap, o.MaskScope, retention.Seconds(), o.Source, o.CaptureGen, o.TotalBytes)
+		o.RunID, o.Output, o.Truncated, o.CaptureGap, o.MaskScope, retention.Seconds(), o.Source, o.CaptureGen, o.TotalBytes, o.Continues)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}

@@ -8,8 +8,10 @@ package k8s
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"slices"
@@ -159,8 +161,9 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 // a refused log read leaves the tail as far as it got. The log read needs
 // `get` on pods/log in the runs namespace. It returns nil when the log was read
 // to its end, or when there was none to read (the container never starts, or
-// the pod is gone), and the error that cut the read short otherwise: the tail's
-// owner reads that as an incomplete capture. A container that has exited is
+// the pod is gone before its log is read), and the error that cut the read
+// short otherwise, a pod deleted before its log was read to its end included:
+// the tail's owner reads that as an incomplete capture. A container that has exited is
 // read to its end without following, as RecoverOutput reads it, and a follow
 // that ends early is resumed (execLogStream). A recorded exec's log is read
 // through copyExecLog.
@@ -195,55 +198,74 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 			slog.Warn("wardynd: exec output tail: could not follow the agent's log", slog.String("ref", ref), slog.Any("err", err))
 			return err
 		}
-		log := &execLogStream{ctx: ctx, pods: pods, ref: ref, bell: b, rc: rc, follow: follow, wait: execWaitPollInterval}
+		log := newExecLogStream(ctx, pods, ref, b, rc, follow)
 		defer log.close()
 		err = copyExecLog(w, log, execRecorded(pod))
 		switch {
 		case errors.Is(err, errRecorderNoStdout):
 			slog.Warn(noStdoutWarning, slog.String("ref", ref))
-		case errors.Is(err, errRecorderCutShort), errors.Is(err, errExecLogMoved):
+		case errors.Is(err, errRecorderCutShort), errors.Is(err, errExecLogMoved), errors.Is(err, errExecPodGone):
 			slog.Warn("wardynd: exec output tail: "+err.Error(), slog.String("ref", ref))
 		}
 		return err
 	}
 }
 
-// execLogResumeCheck is how many of the last bytes read a log read again must hold just before where it resumes: a
-// log that does not is no longer the one read before.
-const execLogResumeCheck = 4 << 10
+// execLogEndCheck is how many of the last bytes copied an exited container's log, read again shorter than what was
+// copied from it, must end with for the copy to have reached the log's end.
+const execLogEndCheck = 4 << 10
 
-// execLogMaxFailedReads bounds the log reads in a row that fail, or cannot be opened, with nothing new read.
+// execLogMaxFailedReads bounds the log reads in a row that cannot be opened, or that end in an error with nothing new
+// read, before a read opens again.
 const execLogMaxFailedReads = 5
 
 // errExecLogMoved is a log read again that no longer holds what was read from it before: the kubelet rotated it.
 var errExecLogMoved = errors.New("k8s: the agent exec container's log no longer holds the output already read from it (the kubelet rotated it), so its copy cannot resume")
 
+// errExecPodGone is a pod deleted after a log read ended and before its exited container's log was read to its end:
+// what the agent wrote after that read may be missing.
+var errExecPodGone = errors.New("k8s: the agent pod was deleted before its exec container's log was read to its end")
+
 // execLogStream is the agent exec container's log as one stream, however many log reads it takes. A follow ends when
 // the kubelet has read the log to its end after the container exited, but also when the API server, the kubelet or a
 // hop between them closes or cuts it while the container runs on, as a follow with nothing to send for minutes can
-// be. That end is not the log's: the log is read again from its start, which the kubelet keeps for the pod's life,
-// past the bytes already read. It answers io.EOF only at the log's end: a read of the exited container's log that
-// ended cleanly, a read that ended once the recorder's closing line was copied (closed), or a pod gone after a clean
-// end.
+// be. That end is not the log's: the log is read again from its start, and the bytes already read are skipped once
+// their digest matches what was copied. It answers io.EOF only at the log's end: a read of the exited container's log
+// that ended cleanly, or a read that ended once the recorder's closing line was copied (closed).
 type execLogStream struct {
-	ctx  context.Context
-	pods corev1client.PodInterface
-	ref  string
+	ctx context.Context
+	// logs opens a read of the exec container's log, followed or not; pod reads the agent pod.
+	logs func(follow bool) (io.ReadCloser, error)
+	pod  func() (*corev1.Pod, error)
 	bell *podBell
 	rc   io.ReadCloser
 	// follow is whether rc follows the log; cut is how rc ended, once it has.
 	follow bool
 	cut    error
-	// read counts the log's bytes read, and from the count when rc opened; last is the last of them, at most
-	// execLogResumeCheck.
+	// read counts the log's bytes read, and from the count when rc opened; sum is the digest of all of them, and
+	// last keeps the last execLogEndCheck of them.
 	read, from int64
-	last       []byte
+	sum        hash.Hash
+	last       lastBytes
 	// failed counts the reads in a row that failed with nothing new read; wait is the pause before the next read,
 	// doubled while reads bring nothing new.
 	failed int
 	wait   time.Duration
 	// closed, which copyExecLog sets for a recorded exec, reports whether the recorder's closing line was copied.
 	closed func() bool
+}
+
+// newExecLogStream is the log of the agent exec container in pods' pod ref, whose first read, rc, is open.
+func newExecLogStream(ctx context.Context, pods corev1client.PodInterface, ref string, bell *podBell, rc io.ReadCloser, follow bool) *execLogStream {
+	return &execLogStream{
+		ctx: ctx,
+		logs: func(follow bool) (io.ReadCloser, error) {
+			return pods.GetLogs(ref, &corev1.PodLogOptions{Container: execContainerName, Follow: follow}).Stream(ctx)
+		},
+		pod:  func() (*corev1.Pod, error) { return pods.Get(ctx, ref, metav1.GetOptions{}) },
+		bell: bell, rc: rc, follow: follow, wait: execWaitPollInterval,
+		sum: sha256.New(), last: lastBytes{max: execLogEndCheck},
+	}
 }
 
 func (s *execLogStream) Read(p []byte) (int, error) {
@@ -269,10 +291,8 @@ func (s *execLogStream) close() { _ = s.rc.Close() }
 
 func (s *execLogStream) took(b []byte) {
 	s.read += int64(len(b))
-	s.last = append(s.last, b...)
-	if over := len(s.last) - execLogResumeCheck; over > 0 {
-		s.last = s.last[over:]
-	}
+	_, _ = s.sum.Write(b)
+	_, _ = s.last.Write(b)
 }
 
 // resume opens the read after the one that ended (s.cut), past the bytes already read, or answers why there is none:
@@ -293,13 +313,10 @@ func (s *execLogStream) resume() error {
 		if err := s.bell.sleep(s.ctx, execWaitPollInterval, s.wait); err != nil {
 			return err
 		}
-		pod, err := s.pods.Get(s.ctx, s.ref, metav1.GetOptions{})
+		pod, err := s.pod()
 		switch {
 		case isNotFound(err):
-			if clean {
-				return io.EOF
-			}
-			return s.cut
+			return errExecPodGone
 		case err != nil:
 			if errs++; errs >= execWaitMaxProbeErrors {
 				return err
@@ -313,10 +330,10 @@ func (s *execLogStream) resume() error {
 			return nil
 		case errors.Is(err, errExecLogMoved):
 			return err
-		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		case errors.Is(err, io.EOF):
 			s.ended(false, true) // a follow that ended before it caught up
 		default:
-			s.cut, clean = err, false
+			s.cut = err
 			s.ended(false, false)
 		}
 	}
@@ -335,29 +352,48 @@ func (s *execLogStream) ended(progress, clean bool) {
 	s.wait = min(2*s.wait, podWatchLongResync)
 }
 
-// open starts a read of the log, following it or not, and reads past the bytes already read; the last of them must
-// read the same again.
+// open starts a read of the log, following it or not, and skips the bytes already read once their digest matches
+// what was copied; a read that opens ends the failed reads. The kubelet keeps only a log's newest file after it
+// rotates it, so an exited container's log shorter than what was copied has been read to its end when it ends with
+// the last bytes copied, and has moved otherwise.
 func (s *execLogStream) open(follow bool) error {
-	rc, err := s.pods.GetLogs(s.ref, &corev1.PodLogOptions{Container: execContainerName, Follow: follow}).Stream(s.ctx)
+	rc, err := s.logs(follow)
 	if err != nil {
 		return err
 	}
-	again := make([]byte, len(s.last))
-	if _, err = io.CopyN(io.Discard, rc, s.read-int64(len(s.last))); err == nil {
-		_, err = io.ReadFull(rc, again)
-	}
+	again, end := sha256.New(), &lastBytes{max: execLogEndCheck}
+	n, err := io.CopyN(io.MultiWriter(again, end), rc, s.read)
 	switch {
-	case err == nil && !bytes.Equal(again, s.last):
+	case err == nil && !bytes.Equal(again.Sum(nil), s.sum.Sum(nil)):
 		err = errExecLogMoved
-	case !follow && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)):
-		err = errExecLogMoved // the exited container's whole log is shorter than what was read from it
+	case !follow && errors.Is(err, io.EOF):
+		if n == 0 || !bytes.HasSuffix(s.last.b, end.b) {
+			err = errExecLogMoved
+			break
+		}
+		_ = rc.Close()
+		rc, err = io.NopCloser(bytes.NewReader(nil)), nil
 	}
 	if err != nil {
 		_ = rc.Close()
 		return err
 	}
-	s.rc, s.follow, s.cut, s.from = rc, follow, nil, s.read
+	s.rc, s.follow, s.cut, s.from, s.failed = rc, follow, nil, s.read, 0
 	return nil
+}
+
+// lastBytes keeps the last max bytes written to it.
+type lastBytes struct {
+	max int
+	b   []byte
+}
+
+func (l *lastBytes) Write(p []byte) (int, error) {
+	l.b = append(l.b, p...)
+	if over := len(l.b) - l.max; over > 0 {
+		l.b = l.b[over:]
+	}
+	return len(p), nil
 }
 
 // execContainerNeverStarts reports whether the agent exec container sits in a

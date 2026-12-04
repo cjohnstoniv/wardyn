@@ -56,7 +56,7 @@ func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) err
 			if err != nil {
 				return err
 			}
-			log := &execLogStream{ctx: ctx, pods: pods, ref: ref, bell: bell, rc: rc, follow: follow, wait: execWaitPollInterval}
+			log := newExecLogStream(ctx, pods, ref, bell, rc, follow)
 			defer log.close()
 			return copyExecLog(w, log, execRecorded(pod))
 		}

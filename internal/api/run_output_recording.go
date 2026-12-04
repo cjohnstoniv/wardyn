@@ -5,8 +5,11 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"log/slog"
 	"time"
 
@@ -225,7 +228,7 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 		if err != nil || !ok {
 			return err
 		}
-		row, reason := s.readRecordingOutput(ctx, run.ID)
+		row, reason := s.readRecordingOutput(ctx, run.ID, stdoutToContinue(ctx, st, run.ID))
 		switch reason {
 		case "recording_over_budget":
 			return errRecordingOutputOverBudget
@@ -282,7 +285,10 @@ func recordingOutputGap(runID uuid.UUID) store.RunOutput {
 	return store.RunOutput{RunID: runID, Source: recordingOutputSource, Incomplete: true, CaptureGap: true}
 }
 
-func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID) (store.RunOutput, string) {
+// readRecordingOutput reads run's recording into its masked output row, or answers a gap and its reason. stdout, when
+// not nil, is the run's direct stdout that came out incomplete (stdoutToContinue): a row whose masked output begins
+// with every byte of it and holds more carries its digest (Continues), which the store asks of a row that replaces it.
+func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdout []byte) (store.RunOutput, string) {
 	gap := recordingOutputGap(runID)
 	if !s.maskCovered(ctx, runID) {
 		return gap, "mask_uncovered"
@@ -290,7 +296,8 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID) (stor
 	tail := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
 	tail.gen = s.takeCaptureGen(ctx, runID)
 	tail.sink = &tailSink{ring: &tail.ring}
-	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: tail.sink, guard: s.maskGuard(runID)}
+	begins := &prefixCheck{want: stdout}
+	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins), guard: s.maskGuard(runID)}
 	readCtx, cancel := context.WithTimeout(ctx, s.outputRecoverWait())
 	defer cancel()
 	done := make(chan error, 1)
@@ -351,11 +358,45 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID) (stor
 		}
 		return gap, "recording_unavailable"
 	}
-	return store.RunOutput{
+	row := store.RunOutput{
 		RunID: runID, Output: out, Truncated: truncated, Source: recordingOutputSource,
 		Incomplete: true, MaskScope: s.liveMaskScope(false),
-	}, ""
+	}
+	// A truncated row has lost its start, so the check is the stream's; the bytes the seal released last never pass
+	// it, and a stdout that reaches into them is not shown continued.
+	if stdout != nil && (truncated && begins.held() || !truncated && len(out) > len(stdout) && bytes.HasPrefix(out, stdout)) {
+		sum := sha256.Sum256(stdout)
+		row.Continues = sum[:]
+	}
+	return row, ""
 }
+
+// stdoutToContinue is the bytes of run's final row when that row is direct stdout that came out incomplete, which a
+// recording row replaces only when it continues them (readRecordingOutput); nil for any other row, or none.
+func stdoutToContinue(ctx context.Context, st store.RunOutputStore, runID uuid.UUID) []byte {
+	row, found, err := st.GetRunOutput(ctx, runID)
+	if err != nil || !found || row.CapturedAt == nil || row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated {
+		return nil
+	}
+	return append([]byte{}, row.Output...)
+}
+
+// prefixCheck follows what is written to it against want: held reports that it began with all of want.
+type prefixCheck struct {
+	want []byte
+	n    int
+	diff bool
+}
+
+func (p *prefixCheck) Write(b []byte) (int, error) {
+	if k := min(len(b), len(p.want)-p.n); k > 0 && !p.diff {
+		p.diff = !bytes.Equal(b[:k], p.want[p.n:p.n+k])
+	}
+	p.n += len(b)
+	return len(b), nil
+}
+
+func (p *prefixCheck) held() bool { return !p.diff && p.n >= len(p.want) }
 
 // repairRecordingOutput runs only for a caller that may read recovered command output: a
 // recordingReader, or an issuer portal's grant for its own person's non-interactive run. A cooldown

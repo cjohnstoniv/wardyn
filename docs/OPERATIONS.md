@@ -104,8 +104,8 @@ copy is permanent.
     0.11.0-rc.12 Kubernetes, recorded or not.
   - A recorded run on a Kubernetes runner older than 0.11.0-rc.12, this deployment's or an organisation's, reads
     `source: "recording"`: that runner keeps no stdout under the session recorder.
-  - A recorded run whose stdout ends `incomplete` reads `source: "recording"` once a recording holding all of it and
-    more fills the row.
+  - A recorded run whose stdout ends `incomplete` reads `source: "recording"` once a recording that begins with all
+    of it and goes on fills the row.
   - A run not recorded (`not_recorded` set) reads its tail, unless a runner older than per-run recording
     records anyway.
   - When the run's own runner's capabilities cannot be obtained, through this replica or the replica that holds its session
