@@ -1860,7 +1860,9 @@ So an entry a pattern matches is judged one of two ways:
 
 - With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `deny_paths` reads the repository's push rulesets with the run's own credential. Wardyn writes none.
 - A `deny_paths` entry counts only when the repository is private or internal and an active push ruleset spells it in `file_path_restriction`, in plain syntax and with a trailing `/` read as `/**`. That ruleset must list an empty `bypass_actors` and report `current_user_can_bypass` `never`.
-- A hit puts the ruleset id in the `cause` of the run's `brokered:git:forge-read` row.
+- A hit puts the repository, the ruleset id and the time it was observed in the `cause` of a `brokered:git:forge-ruleset` row on the push. That row is evidence, not a request: it says whether this push made the read or reused an earlier one (a read is reused for one minute).
+- The GETs a push actually makes are the `brokered:git:forge-read` row's, written whether the read found a ruleset, found none or failed part way. A push served from the reused read makes none and writes none. The read is at most two GETs plus one per push ruleset, and no more than 10 rulesets are fetched in full.
+- The read covers the first page of 100 rulesets and the first 10 active push rulesets. Past either, the read is incomplete: the row says no match was observed among the inspected rulesets and that the other entries are unknown, never that Wardyn's rules alone cover them.
 - The pack parser still decides every push. A public repository, a missing `bypass_actors` field, a failed or slow read (3 seconds at most) and `require_review_paths` leave Wardyn's rules alone.
 - This compares spellings and has not been shown on a live repository.
 

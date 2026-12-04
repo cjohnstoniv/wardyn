@@ -520,7 +520,13 @@ func (f *forgeRepo) treeEntries(ctx context.Context, tree string) ([]ghTreeEntry
 
 // get reads one GitHub API path into v and reports the status.
 func (f *forgeRepo) get(ctx context.Context, path string, v any) (int, error) {
-	status, _, err := f.read(ctx, githubAPIHost, path, func(ctx context.Context, req *http.Request) error {
+	status, _, err := f.getHeader(ctx, path, v)
+	return status, err
+}
+
+// getHeader is get that also returns the response headers (never nil).
+func (f *forgeRepo) getHeader(ctx context.Context, path string, v any) (int, http.Header, error) {
+	status, hdr, err := f.read(ctx, githubAPIHost, path, func(ctx context.Context, req *http.Request) error {
 		if f.tok == "" {
 			tok, err := f.token(ctx)
 			if err != nil {
@@ -537,7 +543,7 @@ func (f *forgeRepo) get(ctx context.Context, path string, v any) (int, error) {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		return nil
 	}, v)
-	return status, err
+	return status, hdr, err
 }
 
 // apiHost is the host this reader's requests go to, for the audit row.

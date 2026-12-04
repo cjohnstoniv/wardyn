@@ -22,6 +22,10 @@
 //
 // Everything else (an unrepresentable pattern, a read that failed, a ruleset with a bypass actor,
 // a require_review_paths hold) is left to Wardyn's own decision.
+//
+// A read can be incomplete: the first page of the rulesets list, or the cap on rulesets fetched in
+// full, may have left rulesets unseen. Then a pattern no inspected ruleset spells is UNKNOWN, not
+// "Wardyn's rules alone": the result says there was no observed match among the inspected rulesets.
 package forgerules
 
 import (
@@ -53,8 +57,13 @@ type Evidence struct {
 	// no deny list was given), in ascending order.
 	RulesetIDs []int64
 	// Backed are the deny patterns a usable ruleset also refuses; Unbacked the rest, which only
-	// Wardyn's own decision covers.
-	Backed, Unbacked []string
+	// Wardyn's own decision covers. When the read was incomplete the rest are Unknown instead, and
+	// Unbacked stays empty: a ruleset that was not read may back them.
+	Backed, Unbacked, Unknown []string
+	// Incomplete says why the read did not cover every ruleset ("" when it did). Inspected is how many
+	// rulesets were read in full.
+	Incomplete string
+	Inspected  int
 	// Skipped says, per ruleset or for the repository, why something does not count.
 	Skipped []string
 	// Usable are the usable rulesets' restricted paths, for a deny-list-free description.
@@ -67,10 +76,18 @@ func (e Evidence) Verified() bool { return len(e.Backed) > 0 }
 // Grade grades rulesets for a repository of the given visibility ("private", "internal", "public";
 // "" is unknown) against deny, the run's deny_paths. deny may be nil to grade the rulesets alone.
 func Grade(visibility string, rulesets []Ruleset, deny []string) Evidence {
-	var e Evidence
+	return GradeRead(visibility, rulesets, deny, "")
+}
+
+// GradeRead is Grade for a read that may not have covered every ruleset: incomplete is the reason it
+// did not ("" for a complete read). A repository whose visibility rules push rulesets out is graded
+// the same either way, since no ruleset could apply.
+func GradeRead(visibility string, rulesets []Ruleset, deny []string, incomplete string) Evidence {
+	e := Evidence{Incomplete: incomplete, Inspected: len(rulesets)}
 	if visibility != "private" && visibility != "internal" {
 		e.Skipped = append(e.Skipped, fmt.Sprintf("the repository is %s, and GitHub push rulesets apply to private and internal repositories only", cmpUnknown(visibility)))
 		e.Unbacked = slices.Clone(deny)
+		e.Incomplete = "" // no ruleset could apply, so what was not read changes nothing
 		return e
 	}
 	spellings := map[string]int64{}
@@ -93,7 +110,11 @@ func Grade(visibility string, rulesets []Ruleset, deny []string) Evidence {
 	for _, d := range deny {
 		id, ok := backedBy(spellings, d)
 		if !ok {
-			e.Unbacked = append(e.Unbacked, d)
+			if incomplete != "" {
+				e.Unknown = append(e.Unknown, d)
+			} else {
+				e.Unbacked = append(e.Unbacked, d)
+			}
 			continue
 		}
 		e.Backed = append(e.Backed, d)
@@ -179,6 +200,14 @@ func plainRune(r rune) bool {
 // say about file paths for this repository, from a grading with no deny list.
 func Describe(e Evidence) string {
 	if len(e.Usable) == 0 {
+		if e.Incomplete != "" {
+			// Not a negative: only the rulesets that were read are known to restrict nothing.
+			why := ""
+			if len(e.Skipped) > 0 {
+				why = " (" + strings.Join(e.Skipped, "; ") + ")"
+			}
+			return fmt.Sprintf("No GitHub push ruleset restricting file paths for every pusher was observed among the %d inspected%s, but the read was incomplete (%s), so whether another exists is unknown.", e.Inspected, why, e.Incomplete)
+		}
 		if len(e.Skipped) == 0 {
 			return ""
 		}
@@ -188,6 +217,10 @@ func Describe(e Evidence) string {
 	for _, rs := range e.Usable {
 		parts = append(parts, fmt.Sprintf("%d (%s)", rs.ID, strings.Join(rs.FilePaths, ", ")))
 	}
-	return "GitHub push ruleset(s) " + strings.Join(parts, "; ") + " restrict file paths for every pusher: active, no bypass actor, current_user_can_bypass \"never\". " +
+	out := "GitHub push ruleset(s) " + strings.Join(parts, "; ") + " restrict file paths for every pusher: active, no bypass actor, current_user_can_bypass \"never\". " +
 		"Wardyn only reads these; its own push_rules still decide every push, and a pattern counts as backed only when a ruleset spells it exactly the same."
+	if e.Incomplete != "" {
+		out += " The read was incomplete (" + e.Incomplete + "), so other rulesets may exist that were not seen."
+	}
+	return out
 }

@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
-- **A GitHub push ruleset can show up as evidence on a push.** With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `push_rules.deny_paths` reads the repository's push rulesets (read only; Wardyn writes none) and, when an active ruleset with an empty, visible bypass list on a private or internal repository spells a `deny_paths` entry in its `file_path_restriction` rule, puts the ruleset id on the push's `brokered:git:forge-read` row. The pack parser still decides every push. The setup checklist's ref-ruleset detail also names such a ruleset.
+- **A GitHub push ruleset can show up as evidence on a push.** With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `push_rules.deny_paths` reads the repository's push rulesets (read only; Wardyn writes none) and, when an active ruleset with an empty, visible bypass list on a private or internal repository spells a `deny_paths` entry in its `file_path_restriction` rule, puts the ruleset id, the repository and the time it was observed on a `brokered:git:forge-ruleset` row for the push. The GETs a push makes to read them stay on its `brokered:git:forge-read` row, written whether they found a ruleset, found none or failed, and a push served from a read reused within a minute makes none. A read that covers only the first page of 100 rulesets or the first 10 push rulesets is recorded as incomplete: no match was observed among the inspected rulesets, and the other entries are unknown, not Wardyn's rules alone. The pack parser still decides every push. The setup checklist's ref-ruleset detail also names such a ruleset.
 
 ## [0.11.0-rc.12] — 2026-12-03
 
