@@ -420,7 +420,9 @@ func (k *keepDriver) importedAgentPod(spec runner.SandboxSpec, plan importPlan, 
 	// The same hardening a create applies, decided in importPlan like createPreflight's: a moved run is no weaker than a new one.
 	k.hardenAgentPod(pod, plan.userNS, spec.Image)
 	requireNodes(pod, plan.userNS.nodes)
-	pod.Labels[labelRecord] = strconv.FormatBool(spec.RecordWithin(k.cfg.Record))
+	if err := stampRecording(pod, spec, k.cfg.Record); err != nil {
+		return nil, err
+	}
 	if err := k.runnerPodSpec(pod, componentAgent, ""); err != nil {
 		return nil, err
 	}

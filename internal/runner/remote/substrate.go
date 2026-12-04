@@ -210,6 +210,7 @@ func (s *Substrate) Advertised() (runner.TargetFacts, bool) {
 	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), InputsWithheld: InputsWithheld(c), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
 		EphemeralDiskEnforcement: c.Support.EphemeralDiskEnforcement, KeepsEnded: !c.EndsUnkept, UserDrives: c.Support.UserDrives,
 		Records: c.Support.SessionRecording && c.Support.RecordPerRun, RecordsUnasked: c.Support.SessionRecording && !c.Support.RecordPerRun,
+		RecordingOnly:  c.Support.SessionRecording && c.Support.RecordPerRun && c.Support.RecordingOnly,
 		RunsNamespaces: slices.Clone(c.RunsNamespaces), StagesInputs: c.StageInputs && slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs), ExecLessClasses: runner.ExecLessOf(c.Support.Resolved)}, true
 }
 

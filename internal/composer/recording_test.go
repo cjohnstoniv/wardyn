@@ -88,3 +88,44 @@ func TestRecordingMeet(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordingOutputNarrowsOnly: a ceiling's recording-only turns a streaming or unset proposal recording-only, and
+// a proposal may choose recording-only under a ceiling that streams; Leq and the meet agree.
+func TestRecordingOutputNarrowsOnly(t *testing.T) {
+	const stream, only = types.RecordingOutputStream, types.RecordingOutputOnly
+	for _, tc := range []struct{ proposed, ceiling, want types.RecordingOutput }{
+		{"", "", ""},
+		{only, "", only},
+		{only, stream, only},
+		{"", only, only},
+		{stream, only, only},
+		{stream, stream, stream},
+	} {
+		out, warns := Clamp(types.RunPolicySpec{MinConfinementClass: types.CC2, RecordingOutput: tc.proposed},
+			types.RunPolicySpec{MinConfinementClass: types.CC2, RecordingOutput: tc.ceiling}, types.GovernanceLimits{})
+		if out.RecordingOutput != tc.want {
+			t.Errorf("Clamp(%q under %q) = %q, want %q", tc.proposed, tc.ceiling, out.RecordingOutput, tc.want)
+		}
+		if raised := tc.proposed == stream && tc.want == only; raised != (len(warns) == 1) {
+			t.Errorf("Clamp(%q under %q) warned %q", tc.proposed, tc.ceiling, warns)
+		}
+		a := types.RunPolicySpec{MinConfinementClass: types.CC2, RecordingOutput: tc.proposed}
+		b := types.RunPolicySpec{MinConfinementClass: types.CC2, RecordingOutput: tc.ceiling}
+		if got, want := Leq(a, b, types.GovernanceLimits{}, types.GovernanceLimits{}), tc.want == tc.proposed || tc.want == ""; got != want {
+			t.Errorf("Leq(%q, %q) = %v, want %v", tc.proposed, tc.ceiling, got, want)
+		}
+		base := Authority{Ceiling: types.RunPolicySpec{MinConfinementClass: types.CC2, RecordingOutput: tc.ceiling}}
+		over := tc.proposed
+		got, mw, err := ApplyOverlay(base, Overlay{Ceiling: types.CeilingOverlay{RecordingOutput: &over}})
+		switch widens := tc.ceiling == only && over != only; {
+		case tc.proposed == "":
+			if err == nil {
+				t.Errorf("meet(%q, empty) = %q, want a refusal", tc.ceiling, got.Ceiling.RecordingOutput)
+			}
+		case err != nil || got.Ceiling.RecordingOutput != tc.want:
+			t.Errorf("meet(%q, %q) = %q, %v; want %q", tc.ceiling, over, got.Ceiling.RecordingOutput, err, tc.want)
+		case widens != (len(mw) == 1):
+			t.Errorf("meet(%q, %q) warned %q", tc.ceiling, over, mw)
+		}
+	}
+}

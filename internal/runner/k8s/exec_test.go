@@ -160,7 +160,7 @@ func TestExec_RecordFollowsStoreSelection(t *testing.T) {
 // (never-uploaded) cast rather than failing Exec outright — mirrors
 // docker's own tolerance for an unresolvable run id label.
 func TestRecordCmd_UnresolvableRunID(t *testing.T) {
-	got := recordCmd(uuid.Nil, []string{"/usr/local/bin/agent-run", "task"})
+	got := recordCmd(uuid.Nil, []string{"/usr/local/bin/agent-run", "task"}, false)
 	for _, arg := range got {
 		if strings.Contains(arg, "-upload-url") || strings.Contains(arg, "http://") {
 			t.Errorf("recordCmd(uuid.Nil, ...) = %v, want no upload URL when the run id is unresolvable", got)

@@ -33,6 +33,9 @@ type TargetFacts struct {
 	// Records: the target records a run its organisation asks it to (Capabilities.SessionRecording,
 	// and for a self-hosted runner one that takes the per-run SandboxSpec.Record).
 	Records bool
+	// RecordingOnly: the target records a run its organisation asks it to and keeps its terminal output out of
+	// every container log when SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly).
+	RecordingOnly bool
 	// StagesInputs: the target mounts a run's inputs volume and stages them before the task (SandboxSpec.InputBytes).
 	// A registered runner says so in Caps.StageInputs; an executor of this deployment is true, and the checks that
 	// govern its eligibility stay with the server (run_inputs.go).

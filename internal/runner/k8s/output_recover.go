@@ -21,6 +21,11 @@ import (
 
 var _ runner.OutputRecoverer = (*Driver)(nil)
 
+// errRecordingOnlyOutput is RecoverOutput's answer for a recording-only run: its container log holds none of its
+// output, which its recording alone keeps. The control plane reads such a run's output from the recording and never
+// asks; an empty read here would pass for a run that printed nothing.
+var errRecordingOnlyOutput = errors.New("k8s: this run's output is kept in its recording alone; read it from there")
+
 // RecoverOutput implements runner.OutputRecoverer: it reads the agent exec
 // container's log from its first byte into w. The kubelet keeps that log for as
 // long as the pod lives, which is what makes the output recoverable here. A
@@ -30,7 +35,8 @@ var _ runner.OutputRecoverer = (*Driver)(nil)
 // (execLogStream). A pod that is gone is runner.ErrSandboxGone; a pod
 // that never got the exec container has no output, which is an empty read.
 // ctx bounds the whole read, the wait for a container that has not started yet
-// included. A recorded exec's log is read through copyExecLog.
+// included. A recorded exec's log is read through copyExecLog. A recording-only run's
+// pod is errRecordingOnlyOutput.
 func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) error {
 	ns, err := d.refNamespace(ctx, ref)
 	if err != nil {
@@ -46,6 +52,9 @@ func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) err
 			return runner.ErrSandboxGone
 		case err != nil:
 			return err
+		}
+		if recordingOnlyPod(pod) {
+			return errRecordingOnlyOutput
 		}
 		if !hasExecContainer(pod) || execContainerNeverStarts(pod) {
 			return nil

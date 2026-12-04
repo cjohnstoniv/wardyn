@@ -50,6 +50,7 @@ var leqRules = map[string]string{
 	"outage.strict":                    "a strict where b is",
 	"outage.unattended":                "a ends unattended runs where b does",
 	"recording":                        "a records at least what b does",
+	"recording_output":                 "a keeps the output in the recording only where b does",
 	"kernel.enforce":                   "a enforces in the kernel where b does",
 	"data_out":                         "a is at least as strict as b, unset read as allowed",
 	"local_folders":                    "a is at least as strict as b, an omitted field read as no wall",

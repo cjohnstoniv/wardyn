@@ -378,7 +378,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	locals := o.locals()
 	drives := len(locals) > 0
 	managed := len(locals) > 0
-	extras, gated := len(locals) > 0, len(locals) > 0
+	extras, gated, recOnly := len(locals) > 0, len(locals) > 0, len(locals) > 0
 	var gatedRefusals []string // each substrate's reason it cannot hold, prefixed with its name
 	var enforcement types.StorageEnforcement
 	var mcpKinds []types.MachineKind // intersected: one executor without a kind takes it from all (mcp_sandbox.go)
@@ -417,7 +417,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 		caps.Hardening = mergeHardening(caps.Hardening, cs.Hardening)
 		drives = drives && cs.UserDrives
 		managed = managed && cs.ManagedFiles
-		extras, gated = extras && cs.ExtraContainers, gated && cs.GatedStart
+		extras, gated, recOnly = extras && cs.ExtraContainers, gated && cs.GatedStart, recOnly && cs.RecordingOnly && cs.SessionRecording
 		if cs.GatedStartRefusal != "" {
 			gatedRefusals = append(gatedRefusals, s.Name()+": "+cs.GatedStartRefusal)
 		}
@@ -428,7 +428,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	}
 	caps.UserDrives = drives
 	caps.ManagedFiles = managed
-	caps.ExtraContainers, caps.GatedStart = extras, gated
+	caps.ExtraContainers, caps.GatedStart, caps.RecordingOnly = extras, gated, recOnly
 	caps.GatedStartRefusal = strings.Join(gatedRefusals, "; ")
 	caps.MCPSandboxKinds = mcpKinds
 	caps.EphemeralDiskEnforcement = enforcement
@@ -489,7 +489,7 @@ func (o *Orchestrator) ExecutorFacts(ctx context.Context, executor string) (runn
 	}
 	_, keeps := sub.(runner.SandboxEnder)
 	return runner.TargetFacts{Classes: slices.Clone(cs.Classes), EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement,
-		KeepsEnded: keeps, UserDrives: cs.UserDrives, Records: cs.SessionRecording, ExecOutputUncaptured: cs.ExecOutputUncaptured, GPU: maps.Clone(cs.GPU), StagesInputs: runner.SubstrateStagesInputs(sub.Name()), ExecLessClasses: runner.ExecLessOf(cs.Resolved)}, true
+		KeepsEnded: keeps, UserDrives: cs.UserDrives, Records: cs.SessionRecording, RecordingOnly: cs.SessionRecording && cs.RecordingOnly, ExecOutputUncaptured: cs.ExecOutputUncaptured, GPU: maps.Clone(cs.GPU), StagesInputs: runner.SubstrateStagesInputs(sub.Name()), ExecLessClasses: runner.ExecLessOf(cs.Resolved)}, true
 }
 
 // MeasureExecutor implements runner.ExecutorMeasurer: what one configured executor has, when its

@@ -233,6 +233,13 @@ export const FIELD_HELP = {
     doc: "recording",
     snippet: "terminal",
   },
+  recording_output: {
+    what: "Where a recorded run's terminal output is kept. A ceiling's recording-only is a minimum: a policy under it never streams.",
+    values:
+      "stream | recording-only. Omitted: stream, the output copied to the agent's container log and streamed. recording-only keeps it out of every container log and serves it from the recording; only a recorded container run on Kubernetes can have it, and any other run is refused.",
+    doc: "recording_output",
+    snippet: "recording-only",
+  },
   data_out: {
     what: "The run's rule for content leaving it. A layer above can only make it stricter.",
     values:

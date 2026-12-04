@@ -349,6 +349,19 @@ func TestMovePolicyNarrowsOrRefuses(t *testing.T) {
 	if ref := moveRecordRefusal(runSandboxSpecRecord{ImageArches: []string{"amd64"}}, types.AgentRun{}, local, caps, "docker"); ref == nil || ref.layer != "image_arch" {
 		t.Errorf("image built for another architecture: %+v, want layer image_arch", ref)
 	}
+	// A recording-only run moves only where its output stays out of the logs, and is sent so there.
+	only := types.AgentRun{RecordingOutput: types.RecordingOutputOnly}
+	if ref := moveRecordRefusal(runSandboxSpecRecord{}, only, local, caps, "docker"); ref == nil || ref.layer != "recording_output" {
+		t.Errorf("recording-only run to a destination without it: %+v, want layer recording_output", ref)
+	}
+	keeps := caps
+	keeps.RecordingOnly = true
+	if ref := moveRecordRefusal(runSandboxSpecRecord{}, only, local, keeps, "docker"); ref != nil {
+		t.Errorf("recording-only run to a destination with it: %+v, want none", ref)
+	}
+	if spec := moveSandboxSpec(only, runSandboxSpecRecord{}, local, moveDestPlan{}); !spec.RecordingOnly {
+		t.Error("a recording-only run's destination spec does not ask for it")
+	}
 	team := runSandboxSpecRecord{Drives: []types.DriveMount{{DriveName: "team-notes", Team: true}}}
 	if ref := moveRecordRefusal(team, types.AgentRun{}, local, caps, "docker"); ref == nil || ref.layer != "drive" {
 		t.Errorf("team drive to a runner: %+v, want layer drive", ref)

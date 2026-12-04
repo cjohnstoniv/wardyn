@@ -230,7 +230,8 @@ type AgentRun struct {
 	VMMachine *VMMachine `json:"vm_machine,omitempty"`
 	// RecordingLevel is the level the run is recorded at, resolved once at dispatch with NotRecorded
 	// (RecordingChoice); empty for a run dispatched before the level existed, which reads as terminal.
-	RecordingLevel RecordingLevel `json:"recording_level,omitempty"`
+	RecordingLevel  RecordingLevel  `json:"recording_level,omitempty"`
+	RecordingOutput RecordingOutput `json:"recording_output,omitempty"` // resolved once at dispatch (applyRecordingOutput); empty is stream
 	// ImageArches are the architectures the run's prewrapped image was checked on, recorded when its
 	// image resolved; nil for any other image. Dispatch places the run by these, never by the catalog.
 	ImageArches []string `json:"-"`

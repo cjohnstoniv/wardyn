@@ -264,11 +264,14 @@ func (m *meeter) validatePresence(ov Overlay) {
 	m.validateConfinementFloors(ov.Limits.ConfinementFloors)
 }
 
-// validateEnumFields refuses an unknown value in the recording, kernel,
+// validateEnumFields refuses an unknown value in the recording, recording output, kernel,
 // harness inner walls and desktop fields, in that order.
 func (m *meeter) validateEnumFields(c types.CeilingOverlay) {
 	if c.Recording != nil && (*c.Recording == "" || !c.Recording.Valid()) {
 		m.fail(ReasonOverlayInvalid, "recording", "%q is not a recording level (off, terminal or screen_actions)", *c.Recording)
+	}
+	if c.RecordingOutput != nil && (*c.RecordingOutput == "" || !c.RecordingOutput.Valid()) {
+		m.fail(ReasonOverlayInvalid, "recording_output", "%q is not a recording output (stream or recording-only)", *c.RecordingOutput)
 	}
 	if k := c.Kernel; k != nil && !k.Enforce.Valid() {
 		m.fail(ReasonOverlayInvalid, "kernel", "enforce %q is not a kernel value (on, off or empty)", k.Enforce)

@@ -114,6 +114,9 @@ func run(args []string) error {
 		*runToken = v
 	}
 	contract := fs.Bool("contract", false, "print the image contract line and exit (a pre-wrapped image's registration check)")
+	// A wardyn-rec older than this flag refuses it and runs nothing, so a recording-only run never starts on a recorder
+	// that would pass its output through.
+	recordingOnly := fs.Bool("recording-only", false, "keep the agent's terminal output in the recording alone: none of it reaches stdout or stderr, whatever "+types.RecorderStdoutEnv+" asks")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -135,7 +138,7 @@ func run(args []string) error {
 	}
 
 	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
-	copyOut := takeStdoutAsk()
+	copyOut := takeStdoutAsk() && !*recordingOnly
 	if copyOut {
 		// A stdout whose reader has gone makes a write fail with EPIPE instead of killing wardyn-rec with SIGPIPE, so a
 		// lost log consumer ends only the copy, never the task, its recording or the delivery. Notify, not Ignore: a
@@ -153,7 +156,7 @@ func run(args []string) error {
 		if err := removeStaleRecording(cast); err != nil {
 			return err
 		}
-		if *outDir == "" && *uploadURL == "" && !copyOut {
+		if *outDir == "" && *uploadURL == "" && !copyOut && !*recordingOnly {
 			// No delivery and no copy: original fast-path — exec asciinema directly.
 			return execAsciinema(path, cast, agentArgv)
 		}
@@ -161,6 +164,9 @@ func run(args []string) error {
 		// writes its marker line before the uploader starts (startStdoutCopy waits for it, within a bound), so no other
 		// line of this process can land ahead of it.
 		recStdout, finishCopy := io.Writer(os.Stdout), func() {}
+		if *recordingOnly {
+			recStdout = nil // the null device: asciinema writes the output it records to a terminal stdout
+		}
 		if copyOut {
 			recStdout, finishCopy = nil, startStdoutCopy(cast, os.Stdout)
 		}
@@ -184,6 +190,9 @@ func run(args []string) error {
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	log := logFile(*castDir, *runID)
 	agentOut, agentErr, finishCopy := io.Writer(os.Stdout), io.Writer(os.Stderr), func() {}
+	if *recordingOnly {
+		agentOut, agentErr = nil, nil // the log alone
+	}
 	if copyOut {
 		// In copy mode the agent writes only to the log and the copy's own goroutine moves the log to stdout
 		// (startLogCopy), so a stdout nobody reads holds back neither the recording nor its delivery. A previous call's

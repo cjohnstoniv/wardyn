@@ -69,6 +69,7 @@
 | `outage` | `OutageControls` | omitted = the site's allowance (one hour unless an admin raised it), not strict, unattended runs kept | How long a run's network keeps serving while Wardyn cannot be reached, and what happens then. A policy can only shorten the site's allowance. See [below](#outage--outagecontrols). |
 | `harness_inner_walls` | `HarnessInnerWalls` | omitted = what the harness and lane give | The harness's own walls inside Wardyn's: its `sandbox_mode` and where its `approvals` happen. Only adds walls; a looser choice refuses the run. See [below](#harness_inner_walls--harnessinnerwalls). |
 | `recording` | `string` | omitted = the organisation's level (`terminal` unless it sets one) | How much of the run is recorded: `off`, `terminal` or `screen_actions` (a desktop's screen and an action log). A ceiling's level is a minimum. `WARDYN_RECORDING_STORE=off` still records nothing. Keystrokes are never recorded at any level. See [below](#recording). |
+| `recording_output` | `string` | omitted = `stream` | Where a recorded run's terminal output is kept: `stream` or `recording-only`. A ceiling's `recording-only` is a minimum. See [below](#recording_output). |
 | `data_out` | `string` | omitted = allowed | Content leaving the run: `allowed`, `review` or `blocked`. See [below](#data_out). |
 | `local_folders` | `LocalFolderRules` | omitted = no walls | Walls for folders from a person's computer: `deny_remote`, `deny_pull`, `max_push_mib`, `max_pull_mib`, `deny`. See [below](#local_folders). |
 | `kernel` | `KernelControls` | omitted = none asked for | `{"enforce": "on"}` asks for [kernel enforcement](operations/kubernetes-kernel-enforce.md). See [below](#kernel). |
@@ -1712,6 +1713,20 @@ Residual: a rule constrains requests addressed to its host name, not every route
 - Keystrokes are never recorded. No value names them, and the desktop relay never reads the browser's side of the stream.
 - The level is resolved once at dispatch and kept on the run as `recording_level`; a run resolved to `off` is `not_recorded: policy_off`.
 - A take over keeps no screen frames until the hand back, on every replica and after a restart. After a `wardynd` restart during a take over, the earlier `desktop.recording.pause` row has no matching resume; the new process writes and closes its own.
+
+## `recording_output`
+
+- `stream` (omitted): as in 0.11.0-rc.12. On Kubernetes `wardyn-rec` copies the terminal output to the agent's container log, and `GET /runs/{id}/output` streams it as `source` `stdout`.
+- `recording-only`: no copy reaches the container log, so the node's log, `pods/log` and cluster log collectors see none of the terminal output.
+  - `GET /runs/{id}/output` serves it from the run's recording: `source` `recording`, under the recording's grant, erasure and mask rules.
+  - It reads `incomplete`, since a recording never vouches the output whole. A missing or erased recording is a `capture_gap`.
+  - It covers terminal output the launcher routes through `wardyn-rec`, in supported runs; not what the agent writes to a file or the network.
+- Supported: a recorded container run on Kubernetes, on the server's cluster or a Kubernetes runner that advertises it.
+  - Any other run fails at dispatch, `recording_only_refused`, before anything is created: Docker, a VM, an older runner, one with `--recording-store off`, a run not recorded.
+  - A move goes only to a destination that advertises it.
+  - `wardyn-rec` runs with `-recording-only`; one older than the flag refuses it and runs nothing.
+  - `recording: off` cannot set it.
+- A ceiling's `recording-only` is a minimum, applied at create and again at dispatch. The run keeps it as `recording_output` for every later read.
 
 ## `harness_inner_walls` — `HarnessInnerWalls`
 

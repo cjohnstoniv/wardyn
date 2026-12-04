@@ -105,6 +105,13 @@ func (m *meeter) meetNarrowOnly(o types.CeilingOverlay) {
 		}
 		c.Recording = c.Recording.AtLeast(*o.Recording)
 	}
+	if o.RecordingOutput != nil {
+		// recording-only only narrows: an overlay that streams under a base that does not is a widening.
+		if c.RecordingOutput == types.RecordingOutputOnly && *o.RecordingOutput != types.RecordingOutputOnly {
+			m.widen("recording_output", "the base keeps the output in the recording only, and an overlay may not stream it")
+		}
+		c.RecordingOutput = c.RecordingOutput.AtLeast(*o.RecordingOutput)
+	}
 	if o.Kernel != nil {
 		// "on" only narrows: either layer asking for it keeps it, and an overlay that does not is looser than a base that does.
 		if c.Kernel.EnforceOn() && o.Kernel.Enforce != types.KernelEnforceOn {

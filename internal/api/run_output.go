@@ -683,8 +683,14 @@ func (s *Server) interactiveNothingKept(run types.AgentRun, reader bool) string 
 // recording path the deployment would use and a run that is not recorded keeps
 // its tail. known is false only when this deployment's executor cannot be
 // asked: the answer is then neither "captured" nor "uncaptured". A run that
-// printed nothing on a runner that captures still reads as complete.
+// printed nothing on a runner that captures still reads as complete. A recorded
+// recording-only run (types.RecordingOutputOnly, stored at dispatch) is uncaptured
+// whatever its runner says: no copy of its output reaches a log, and its
+// recording alone holds it.
 func (s *Server) execOutputCapture(ctx context.Context, run types.AgentRun) (uncaptured, known bool) {
+	if run.RecordingOutput == types.RecordingOutputOnly && run.NotRecorded == "" {
+		return true, true
+	}
 	switch {
 	case run.RunnerID != nil:
 		if pc, err := s.runnerStreamCapabilities(ctx, *run.RunnerID); err == nil {

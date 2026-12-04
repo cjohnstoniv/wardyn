@@ -180,3 +180,28 @@ func (c RecordingChoice) FloorSource() RecordingFloorSource {
 	}
 	return ""
 }
+
+// RecordingOutput is where a recorded run's terminal output is kept (docs/POLICIES.md#recording_output). Empty is
+// stream.
+type RecordingOutput string
+
+const (
+	// RecordingOutputStream copies the output to the agent's container log as it runs, and its stored output streams.
+	RecordingOutputStream RecordingOutput = "stream"
+	// RecordingOutputOnly keeps the output out of the container log: the run's output is read from its recording
+	// alone. Only a Kubernetes target that advertises it takes such a run (runner.TargetFacts.RecordingOnly).
+	RecordingOutputOnly RecordingOutput = "recording-only"
+)
+
+// Valid reports whether o is empty, stream or recording-only.
+func (o RecordingOutput) Valid() bool {
+	return o == "" || o == RecordingOutputStream || o == RecordingOutputOnly
+}
+
+// AtLeast is recording-only when o or floor is: recording-only only narrows.
+func (o RecordingOutput) AtLeast(floor RecordingOutput) RecordingOutput {
+	if floor == RecordingOutputOnly {
+		return floor
+	}
+	return o
+}

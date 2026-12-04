@@ -43,7 +43,7 @@ func moveSandboxSpec(run types.AgentRun, rec runSandboxSpecRecord, d moveDest, p
 		RunID: run.ID, Image: rec.Image, ImageArches: slices.Clone(rec.ImageArches), ConfinementClass: rec.ConfinementClass,
 		MachineKind: rec.MachineKind, Env: maps.Clone(rec.Env), Mounts: slices.Clone(rec.Mounts), Drives: slices.Clone(plan.Drives),
 		UserMountRoots: slices.Clone(rec.UserMountRoots), UserWritable: rec.UserWritable, Interactive: rec.Interactive,
-		Resources: rec.Resources, GvisorMonitor: rec.GvisorMonitor,
+		Resources: rec.Resources, GvisorMonitor: rec.GvisorMonitor, RecordingOnly: run.RecordingOutput == types.RecordingOutputOnly,
 		// The run's labels, as dispatch sets them: a Kubernetes destination finds its pod by them.
 		Labels: map[string]string{"wardyn.run": run.ID.String(), "wardyn.agent": run.Agent},
 	}
