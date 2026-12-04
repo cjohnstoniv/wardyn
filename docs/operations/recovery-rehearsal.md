@@ -70,7 +70,7 @@ On Compose and the managed desktop, run the verbs with `docker compose run --rm 
 | `1` | | The run could not start or finish: bad flags, an unreadable set or manifest, an unreachable scratch database, or a read or connection that failed, which can happen after the begin row |
 | `3` | `refused` | A target, pairing or version refusal, an unknown manifest version, an unreachable live database, or a begin row that could not be written; nothing was decrypted |
 | `4` | `fail` | At least one check failed |
-| `5` | `incomplete` | Every check that ran passed, and some drive or recordings tree was not in the set |
+| `5` | `incomplete` | Every check that ran passed, and some drive home or recordings tree was not in the set, or the manifest was taken by a release before 0.11.0-rc.13 |
 
 - The report lists each check with counts and failing references, such as a drive id and home. It holds no credential value.
 - A refusal names the first check that stopped the run.
@@ -137,7 +137,7 @@ spec:
 | Audit chain | Every audit row's hash chain verifies | |
 | Key use | The keys in this process open every `secrets` row (pre-envelope rows included) and every live principal key. Unwrapping through Vault Transit or Azure Key Vault is the code path in use; this release's tests do not exercise it | Values held in an external store, counted `external` and never read. The run masking records, which it does not open (see below) |
 | Recordings | Each recording that begins like an asciicast parses, and under `fs` the tree equals the manifest's. One that does not is counted as a plain log, not parsed; an empty one, or one starting with a NUL byte, fails | That a recording is the one a person remembers; that a plain log, or a cast damaged at its start so that it reads as one, is whole |
-| Drives | Each staged drive object equals the manifest's digest, and no drive object is in the set that the manifest does not list | Homes that were never staged: the manifest records the homes in the set, and a drive with none |
+| Drives | Each staged drive object equals the manifest's digest, and no unlisted drive object is in the set. Each home the database names is in the set; one that is not is listed, and the verdict is `incomplete` | A home the database does not name: a person's home on a group allocation, unless a kept run held its volume or claim. That a listed home ever held bytes |
 
 - The run masking records are sealed under principal keys. The rehearsal does not read them: wardynd opens each as it loads it, and refuses to relay or store a run's output while it cannot open that run's record.
 - The verdict does not look for rows in the target that the manifest does not describe, except later audit rows (pairing) and extra stored secrets (counted per key class). The manifest is the only reference ([residual](../design/0.9/recovery-set.md#10-residuals-and-threat-model-delta) (a)).
