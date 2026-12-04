@@ -319,12 +319,15 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 		return nil, err
 	}
 	if p.pqRequire && req.URL.Scheme != "https" {
-		return nil, &connectStageError{&pqOriginRefusal{group: egress.TLSGroupPlaintext}} // before any byte: the dial never starts
+		err = &connectStageError{&pqOriginRefusal{group: egress.TLSGroupPlaintext}} // before any byte: the dial never starts
+		p.noteOwnSendPQRefusal(req, err)
+		return nil, err
 	}
 	p.stampTrace(req, false)
 	callOf(req.Context()).Sent(p.now())
 	defer func() {
 		noteOriginTLS(req, resp)
+		p.noteOwnSendPQRefusal(req, err)
 		resp = p.traceAnswer(req, resp, err)
 	}()
 	if isExactSend(req) {
