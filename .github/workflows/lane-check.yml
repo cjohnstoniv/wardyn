@@ -90,9 +90,10 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
           # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
-          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
-          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
-          # is expected, not measured, and the step's vmstat lines are what will show it.
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
@@ -239,9 +240,10 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
           # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
-          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
-          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
-          # is expected, not measured, and the step's vmstat lines are what will show it.
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
@@ -433,9 +435,10 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
           # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
-          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
-          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
-          # is expected, not measured, and the step's vmstat lines are what will show it.
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.

@@ -1034,7 +1034,14 @@ jobs:
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-        run: scripts/ci-api-prebuild.sh 1 -tags docker
+        # The report file is made here and the prebuild's output goes into it from the first line, so a prebuild that
+        # fails or times out still leaves its vmstat and compile output for the upload step below. pipefail keeps the
+        # script's exit status through tee.
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p test/reports/go
+          scripts/ci-api-prebuild.sh 1 -tags docker 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
       # timeout-minutes 14 and go test -timeout 5m (it was 300s already; it covers the test binary only, not the
       # compile or link). The prebuild above leaves the compile in the cache, so this step is a link
       # (2.5 GB peak without DWARF, per the script) plus the test: the margin is 14 - 5 = 9 minutes. It does not
@@ -1053,8 +1060,9 @@ jobs:
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         shell: bash
         run: |
+          set -o pipefail
           mkdir -p test/reports/go
-          go test -tags docker -count=1 -v -timeout 5m ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+          go test -tags docker -count=1 -v -timeout 5m ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee -a test/reports/go/provider-subscription-docker-pg.log
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

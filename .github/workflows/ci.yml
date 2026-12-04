@@ -349,9 +349,10 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
           # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
-          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
-          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
-          # is expected, not measured, and the step's vmstat lines are what will show it.
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
@@ -559,9 +560,10 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
           # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
-          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
-          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
-          # is expected, not measured, and the step's vmstat lines are what will show it.
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
@@ -2313,9 +2315,10 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
           # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
-          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
-          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
-          # is expected, not measured, and the step's vmstat lines are what will show it.
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
@@ -3036,9 +3039,10 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
           # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
-          # eight minutes and 4 GB of swap at the end, and five hosted runners were lost to it. The limit is the one
-          # setting that has measurably lowered this peak (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak
-          # is expected, not measured, and the step's vmstat lines are what will show it.
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
@@ -3585,9 +3589,10 @@ jobs:
           # A soft limit makes staticcheck collect harder before that; empty (unset) for the other gates.
           # 10GiB is a soft limit per Go process, below the runner's 16 GB. 8GiB since 2026-12-04: the passes that
           # finished (CI 47363809538, 47376624326) still sat at 157-175 MB free with 1.8-2.9 GB of swap and up to 81%
-          # iowait, and staticcheck-docker and staticcheck-tagless each lost the runner once. That is the internal/api
-          # compile in the prebuild below, which the go jobs' prebuilds measure at 15.3-15.6 GB; the lower limit and
-          # the two workers below are expected to lower it, not measured. The analysis after it left 4.9-11 GB free
+          # iowait, and staticcheck-docker and staticcheck-tagless each lost the runner once (the cause of those
+          # disconnects is not established). The memory pressure is in the internal/api compile in the prebuild below,
+          # which the go jobs' prebuilds measure at 15.3-15.6 GB; the lower limit and the two workers below are
+          # expected to lower it, not measured. The analysis after it left 4.9-11 GB free
           # in the tagless pass, so it has room under 8GiB, and a pass has 60 minutes against 23-30 warm.
           GOMEMLIMIT: ${{ startsWith(matrix.gate, 'staticcheck') && '8GiB' || '' }}
           # The prebuild's go list runs one package at a time (-p 1), and cmd/go then gives the compiler as many backend
