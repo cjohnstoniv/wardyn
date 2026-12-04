@@ -104,10 +104,22 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 
+	// Read the operator-wide site-config ONCE per dispatch. Both consumers below
+	// (artifact redirection here + the upstream/corp proxy near ProxyConfig) share
+	// this snapshot, so a concurrent admin PUT /api/v1/site-config can never compose
+	// a single run from two different snapshots (e.g. new SCM hosts with stale
+	// artifact overrides). Store is guaranteed non-nil in dispatch (the run-state
+	// CAS transitions below are called unconditionally).
+	// ONE retry on a failed read (siteConfigForDispatch): this read decides WHOSE
+	// model credential the run may use, and a
+	// failed read is refused downstream rather than degraded — correct for an
+	// unreadable roster, needlessly harsh for one dropped pool connection.
+	// The gVisor monitoring ask below is decided from this same snapshot, so one read decides every site setting of the run.
+	siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)
 	// The host sensor's blind spots (CC3 everywhere, CC2 under the Kubernetes
 	// sensor, and every VM), recorded by wardynd itself; see recordSensorBypass.
 	guestToken, guestProxyKey := s.guestSensorSecrets(ctx, run)
-	gvisorMonitor := s.gvisorMonitorRequested(ctx, run)
+	gvisorMonitor := s.gvisorMonitorRequested(run, siteCfg, siteCfgErr)
 	s.recordSensorBypass(ctx, run, guestToken != "", gvisorMonitor)
 
 	// Sandbox env: non-secret values only (invariant 1). The run token never
@@ -225,17 +237,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// author a proxy-side injection so the token is added on the wire (the sandbox
 	// never holds it). No-op when no override is configured. Read once here (the
 	// one composition layer every run — agent/verify/record/scan — funnels through).
-	// Read the operator-wide site-config ONCE per dispatch. Both consumers below
-	// (artifact redirection here + the upstream/corp proxy near ProxyConfig) share
-	// this snapshot, so a concurrent admin PUT /api/v1/site-config can never compose
-	// a single run from two different snapshots (e.g. new SCM hosts with stale
-	// artifact overrides). Store is guaranteed non-nil in dispatch (the run-state
-	// CAS transitions below are called unconditionally).
-	// ONE retry on a failed read (siteConfigForDispatch): this read decides WHOSE
-	// model credential the run may use, and a
-	// failed read is refused downstream rather than degraded — correct for an
-	// unreadable roster, needlessly harsh for one dropped pool connection.
-	siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)
+	// The snapshot read above (before the sensor bypass) is refused below (refuseEgressPosture) when it failed.
 	if s.refuseEgressPosture(ctx, run, siteCfg, siteCfgErr) { // unread on any placement, or require on an unproven proxy
 		return
 	}
