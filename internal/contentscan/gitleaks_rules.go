@@ -21,10 +21,11 @@ import (
 //go:embed gitleaks/gitleaks.toml
 var gitleaksTOML string
 
-// maxGitleaksCandidates bounds how many matches of one rule in one span are tried before the rule
-// gives up, so a span of near-misses cannot turn one rule into an unbounded loop. The scan's own
-// byte limits (defaultMaxScanBytes) still bound the regex itself. ponytail: a real secret behind this
-// many allowlisted look-alikes in a single span is missed; raise the bound if one is ever seen.
+// maxGitleaksCandidates bounds how many matches of one rule in one span are tried, so a span of
+// near-misses cannot turn one rule into an unbounded loop. The scan's own byte limits
+// (defaultMaxScanBytes) still bound the regex itself. When all of that many candidates are excused,
+// the rule reports the last one rather than giving up: a real token cannot hide behind decoys, and a
+// span with that many look-alikes is worth a finding on its own.
 const maxGitleaksCandidates = 32
 
 // gitleaksAlias maps a gitleaks rule id to the id Wardyn's own catalog has always used for the same
@@ -85,7 +86,7 @@ var refusalRuleIDs = []string{
 	"shopify-custom-access-token", "shopify-private-app-access-token", "shopify-shared-secret",
 	"slack-app-token", "slack-bot-token", "slack-config-access-token", "slack-config-refresh-token",
 	"slack-legacy-bot-token", "slack-legacy-token", "slack-legacy-workspace-token", "slack-user-token",
-	"slack-webhook-url", "sourcegraph-access-token", "stripe-access-token", "vault-batch-token",
+	"slack-webhook-url", "stripe-access-token", "vault-batch-token",
 }
 
 // gitleaksRule is one compiled rule from the vendored file.
@@ -243,7 +244,9 @@ func (r *gitleaksRule) hasKeyword(lower string) bool {
 // the global and rule allowlists, judged the way gitleaks judges a finding. The span is the secret
 // itself (its capture group), never wider than the match.
 func (g *gitleaksSet) firstHit(r *gitleaksRule, text, lower string) (int, int, bool) {
-	for _, m := range r.candidates(text, lower) {
+	cands := r.candidates(text, lower)
+	lastStart, lastEnd := 0, 0
+	for _, m := range cands {
 		start, end := m[0], m[1]
 		if r.group > 0 && 2*r.group+1 < len(m) && m[2*r.group] >= 0 {
 			start, end = m[2*r.group], m[2*r.group+1]
@@ -255,6 +258,7 @@ func (g *gitleaksSet) firstHit(r *gitleaksRule, text, lower string) (int, int, b
 				}
 			}
 		}
+		lastStart, lastEnd = start, end
 		secret := text[start:end]
 		if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
 			continue
@@ -265,6 +269,9 @@ func (g *gitleaksSet) firstHit(r *gitleaksRule, text, lower string) (int, int, b
 			continue
 		}
 		return start, end, true
+	}
+	if len(cands) >= maxGitleaksCandidates {
+		return lastStart, lastEnd, true
 	}
 	return 0, 0, false
 }

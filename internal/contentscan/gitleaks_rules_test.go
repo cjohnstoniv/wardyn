@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"testing"
 )
@@ -344,5 +345,84 @@ func TestGitleaksFindingIsContentFree(t *testing.T) {
 		if strings.Contains(f.FieldPath, mixed(20)) {
 			t.Errorf("field path %q carries the key's secret", f.FieldPath)
 		}
+	}
+}
+
+// literalChars is the fewest fixed characters any way of matching the expression must contain: a
+// concatenation adds its parts (the parser factors "fm1a_|fm2_" into "fm" plus a choice, so a run of
+// literals is not one node), an alternation takes its weakest branch, and a character class adds none.
+func literalChars(re *syntax.Regexp) int {
+	switch re.Op {
+	case syntax.OpLiteral:
+		return len(re.Rune)
+	case syntax.OpCapture, syntax.OpPlus:
+		return literalChars(re.Sub[0])
+	case syntax.OpRepeat:
+		if re.Min < 1 {
+			return 0
+		}
+		return literalChars(re.Sub[0])
+	case syntax.OpConcat:
+		total := 0
+		for _, s := range re.Sub {
+			total += literalChars(s)
+		}
+		return total
+	case syntax.OpAlternate:
+		least := -1
+		for _, s := range re.Sub {
+			if n := literalChars(s); least < 0 || n < least {
+				least = n
+			}
+		}
+		return max(least, 0)
+	}
+	return 0
+}
+
+// TestGitleaksRefusalRulesEveryAlternativeHasALiteral: a rule with one alternative that is only a
+// character class (sourcegraph's bare 40-hex form) would refuse a git SHA, so each alternative of each
+// pinned rule must carry a literal. The case that prompted the check is also pinned directly.
+func TestGitleaksRefusalRulesEveryAlternativeHasALiteral(t *testing.T) {
+	for _, id := range refusalRuleIDs {
+		parsed, err := syntax.Parse(ruleByID(t, id).re.String(), syntax.Perl)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if n := literalChars(parsed); n < 3 {
+			t.Errorf("pinned rule %s has an alternative with only %d fixed characters (no literal prefix): %s", id, n, ruleByID(t, id).re.String())
+		}
+	}
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	for _, text := range []string{sha, "https://sourcegraph.com/github.com/acme/app@" + sha, "commit " + sha} {
+		if name, found := MatchSecretFormat(text); found {
+			t.Errorf("MatchSecretFormat(%q) = %q: a git SHA is not a credential", text, name)
+		}
+		if got := maskFormats("refs." + text); got != "refs."+text {
+			t.Errorf("maskFormats hid a git SHA: %q", got)
+		}
+	}
+}
+
+// TestGitleaksDecoysCannotHideAToken: a span of look-alikes that every allowlist and entropy check
+// excuses, followed by a real token, still yields a finding once the candidate bound is reached; a few
+// look-alikes alone do not.
+func TestGitleaksDecoysCannotHideAToken(t *testing.T) {
+	decoy := cat("glpat", "-", strings.Repeat("a", 20)) // below the rule's entropy floor
+	real := cat("glpat", "-", mixed(20))
+	few := strings.Repeat(decoy+" ", 5)
+	many := strings.Repeat(decoy+" ", maxGitleaksCandidates+8)
+	has := func(text string) bool { return detectorSet(scanText(text))["regex:gitlab-pat"] != "" }
+	if has(few) {
+		t.Error("five excused look-alikes must not be a finding")
+	}
+	if !has(few + real) {
+		t.Error("a real token after a few decoys must be found")
+	}
+	if !has(many) {
+		t.Error("more look-alikes than the candidate bound must be reported, not silently passed")
+	}
+	if !has(many + real) {
+		t.Error("a real token behind more decoys than the candidate bound was missed")
 	}
 }

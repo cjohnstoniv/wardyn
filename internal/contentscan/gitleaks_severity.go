@@ -113,10 +113,10 @@ var ruleSeverity = map[string]Severity{
 	"slack-legacy-workspace-token":                SevHigh,
 	"slack-user-token":                            SevHigh,
 	"slack-webhook-url":                           SevHigh,
-	"sourcegraph-access-token":                    SevHigh,
 	"stripe-access-token":                         SevHigh,
 	"vault-batch-token":                           SevHigh,
 	// jwt and info
+	"sourcegraph-access-token":           SevInfo,
 	"1password-secret-key":               SevInfo,
 	"adafruit-api-key":                   SevInfo,
 	"adobe-client-id":                    SevInfo,
