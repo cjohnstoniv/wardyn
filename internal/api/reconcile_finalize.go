@@ -62,7 +62,8 @@ func (s *Server) reconcileFinalizeStranded(ctx context.Context, runID uuid.UUID,
 }
 
 // casRunStateStranded is casRunState for a stranded end: with a snapshot, and a store that can hold the write
-// to it, the end lands only on that snapshot. Otherwise it is casRunState.
+// to it, the end lands only on that snapshot. Otherwise it is casRunStateExit. An end held to a snapshot saw no exit
+// (no caller passes both), so that write carries none.
 func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from, to types.RunState, snap *strandedSnapshot, exit *int) (bool, error) {
 	ender, ok := s.cfg.Store.(runStrandedEnder)
 	if snap == nil || !ok {

@@ -4,7 +4,9 @@
 package runnerwire
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -693,6 +695,17 @@ type AgentExit struct {
 	// Reason is how the runner's driver read a failed exit, as a closed word the server words itself
 	// (types.AgentExitReason.Hint); absent from a runner that does not send one, and for an exit 0.
 	Reason types.AgentExitReason `json:"reason,omitempty"`
+}
+
+// ReceiptHash names the receipt both ends compare: the organisation's stored payload_hash and the runner's check of a
+// retirement against it. It is the SHA-256 of the receipt's JSON without Reason, which a runner sends only to an
+// organisation that says it reads one, so one exit has one hash whichever way it was delivered, and a hash an older
+// organisation stored for the receipt it was sent is the same.
+func (e AgentExit) ReceiptHash() string {
+	e.Reason = ""
+	b, _ := json.Marshal(e)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Lease is the LEASE payload, sent after each renew or extend.

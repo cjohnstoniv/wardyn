@@ -6,6 +6,8 @@ package offline
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -155,5 +157,37 @@ func TestReplayedExitFollowsTheCurrentOrganisationAfterARollback(t *testing.T) {
 	}
 	if got := decodeLegacyExit(t, second); got.Code != 137 {
 		t.Errorf("delivery to the older organisation carried code %d, want 137", got.Code)
+	}
+}
+
+// The organisation attests a run's exit by the hash of the receipt it stored, which leaves the reason out (a receipt
+// an older organisation stored without one hashes the same), so a retirement carrying that hash is accepted for a
+// run whose stored receipt has a reason, and one with a different exit is not.
+func TestRetirementMatchesAnExitStoredWithAReason(t *testing.T) {
+	gen := uuid.New()
+	exit := runnerwire.AgentExit{Generation: gen, ExecID: "exec", Ref: "runner:r/x", Code: 137, ObservedAt: time.Now().UTC().Truncate(time.Second), Reason: types.ExitOOMKilled}
+	// What an older organisation hashes: the receipt it was sent, which has no reason.
+	legacy, err := json.Marshal(legacyAgentExit{Generation: gen, ExecID: exit.ExecID, Ref: exit.Ref, Code: exit.Code, ObservedAt: exit.ObservedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(legacy)
+	want := hex.EncodeToString(sum[:])
+	if got := exitDigest(&exit); got != want {
+		t.Fatalf("exitDigest of an exit stored with a reason = %s, want the reason-less hash %s", got, want)
+	}
+	now := time.Now()
+	run := localRun{Generation: gen, ExecID: exit.ExecID, Exit: &exit, ProxyStoppedAt: &now,
+		Containment: &types.RunnerMutationFailure{ID: uuid.New(), Generation: gen, Operation: string(types.RunnerActionKill), Contained: true}}
+	action := func(hash string) runnerwire.PendingAction {
+		return runnerwire.PendingAction{Retirement: &types.RunnerRetirement{ID: uuid.New(), Generation: gen, ExecID: exit.ExecID, ExitHash: hash, Spool: types.RunnerSpoolReceipt{SpoolID: uuid.New()}}}
+	}
+	if err := retirementProof(action(want), run); err != nil {
+		t.Errorf("a retirement with the reason-less hash was refused: %v", err)
+	}
+	other := exit
+	other.Code = 3
+	if err := retirementProof(action(exitDigest(&other)), run); err == nil {
+		t.Error("a retirement with another exit's hash was accepted")
 	}
 }

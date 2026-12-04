@@ -5,8 +5,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -128,12 +126,8 @@ func runnerExitAccepted(ctx context.Context, tx pgx.Tx, runID, generation uuid.U
 
 func runnerExitHash(exit runnerwire.AgentExit) ([]byte, string) {
 	b, _ := json.Marshal(exit)
-	// The hash names the receipt without its reason, which a runner sends only to an organisation that says it reads
-	// one: the same exit, delivered to an older organisation without it and again to this one with it, is one receipt.
-	exit.Reason = ""
-	id, _ := json.Marshal(exit)
-	sum := sha256.Sum256(id)
-	return b, hex.EncodeToString(sum[:])
+	// The hash names the receipt without its reason (AgentExit.ReceiptHash), as the runner's retirement check does.
+	return b, exit.ReceiptHash()
 }
 
 // RetryRunnerExitTail holds the run-operation lock over validation, destructive

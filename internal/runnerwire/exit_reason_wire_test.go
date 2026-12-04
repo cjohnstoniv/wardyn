@@ -5,6 +5,8 @@ package runnerwire
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"testing"
 	"time"
@@ -40,5 +42,28 @@ func TestAgentExitReasonCompatibility(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"session_id":"s","exit_reason":true}`), &ok); err != nil || !ok.ExitReason {
 		t.Errorf("AUTH_OK with exit_reason reads %v (%v), want true", ok.ExitReason, err)
+	}
+}
+
+// The receipt hash leaves the reason out and is otherwise the hash of the receipt's JSON as it was before the
+// reason existed, so a hash stored earlier still matches.
+func TestAgentExitReceiptHashIgnoresTheReason(t *testing.T) {
+	exit := AgentExit{Generation: uuid.New(), ExecID: "e", Ref: "r", Code: 137, ObservedAt: time.Now().UTC()}
+	b, err := json.Marshal(exit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	want := hex.EncodeToString(sum[:])
+	if got := exit.ReceiptHash(); got != want {
+		t.Errorf("hash of an exit with no reason = %s, want %s", got, want)
+	}
+	exit.Reason = types.ExitOOMKilled
+	if got := exit.ReceiptHash(); got != want {
+		t.Errorf("hash of the same exit with a reason = %s, want %s", got, want)
+	}
+	exit.Code = 3
+	if got := exit.ReceiptHash(); got == want {
+		t.Error("another exit has the same hash")
 	}
 }
