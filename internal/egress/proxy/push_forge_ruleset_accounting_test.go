@@ -14,6 +14,19 @@ import (
 	"time"
 )
 
+// rfBranchPage is a rulesets list of n branch-target rulesets (ids 200 up), and the push ruleset 77 as the
+// last entry when withPush is set and n leaves room for it.
+func rfBranchPage(n int, withPush bool) string {
+	items := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		items = append(items, fmt.Sprintf(`{"id":%d,"target":"branch","enforcement":"active"}`, 200+i))
+	}
+	if withPush {
+		items[n-1] = `{"id":77,"target":"push","enforcement":"active"}`
+	}
+	return "[" + strings.Join(items, ",") + "]"
+}
+
 // rfManyPush is a rulesets list of n active push rulesets, ids 70 up.
 func rfManyPush(n int) string {
 	items := make([]string, n)
@@ -109,6 +122,8 @@ func TestPushForgeRulesetIncompleteReadIsUnknown(t *testing.T) {
 	}{
 		"list has a next page": {&rulesetForge{repo: rfPrivate, list: rfNoPush, push: rfPushRuleset(""),
 			link: `<https://api.github.com/repositories/1/rulesets?page=2>; rel="next"`}, 1, "only the first page of 100 rulesets was read", "0 inspected"},
+		"a full page of 100 with no Link header": {&rulesetForge{repo: rfPrivate, list: rfBranchPage(forgeRulesetsPerPage, false), push: rfPushRuleset("")},
+			1, "only the first page of 100 rulesets was read", "0 inspected"},
 		"more push rulesets than the read cap": {&rulesetForge{repo: rfPrivate, list: rfManyPush(maxForgeRulesets + 1), push: rfPushRuleset(rfBypasser)},
 			1 + maxForgeRulesets, "more than 10 active push rulesets exist", "10 inspected"},
 	} {
@@ -135,7 +150,7 @@ func TestPushForgeRulesetIncompleteReadIsUnknown(t *testing.T) {
 				t.Fatalf("evidence rows = %d, want the unknown recorded\n%s", len(ev), r.decisions)
 			}
 			c := ev[0].Cause
-			if !strings.Contains(c, "no observed match among the") || !strings.Contains(c, tc.wantSeen) || !strings.Contains(c, "1 more are unknown") || strings.Contains(c, "more are Wardyn's rules alone") {
+			if !strings.Contains(c, "no observed match among the") || !strings.Contains(c, tc.wantSeen) || !strings.Contains(c, "for the run's 1 deny_paths; they are unknown, not Wardyn's rules alone") || strings.Contains(c, "more are") || strings.Contains(c, "of the run's deny_paths") {
 				t.Errorf("an incomplete read must be graded unknown: %q", c)
 			}
 		})
@@ -245,5 +260,30 @@ func TestADOPushLocalRefusalWritesNoGetRow(t *testing.T) {
 	}
 	if rows := r.finish(t); strings.Contains(rows, ruleSourceGitForgeRead) {
 		t.Errorf("a push whose every read was refused locally wrote a GET row:\n%s", rows)
+	}
+}
+
+// A page one short of full is the whole list: the read is complete, so what no ruleset spells is
+// Wardyn's rules alone (no evidence row) and a ruleset on the page backs its pattern with no unknown.
+func TestPushForgeRulesetShortPageIsComplete(t *testing.T) {
+	short := forgeRulesetsPerPage - 1
+	r := rulesetRun(t, true, &rulesetForge{repo: rfPrivate, list: rfBranchPage(short, false), push: rfPushRuleset("")})
+	r.editMain(t, "short negative")
+	out, err := r.push()
+	r.wantAllowed(t, out, err)
+	if reads := readRows(r); len(reads) != 1 || strings.Contains(reads[0].Cause, "incomplete") {
+		t.Errorf("a 99-item page read is complete: %+v", reads)
+	}
+	if len(evidenceRows(r)) != 0 {
+		t.Errorf("a complete negative read produced evidence\n%s", r.decisions)
+	}
+
+	r = rulesetRun(t, true, &rulesetForge{repo: rfPrivate, list: rfBranchPage(short, true), push: rfPushRuleset("")})
+	r.editMain(t, "short positive")
+	out, err = r.push()
+	r.wantAllowed(t, out, err)
+	ev := evidenceRows(r)
+	if len(ev) != 1 || !strings.Contains(ev[0].Cause, "ruleset 77 on octocat/hello-world spells") || strings.Contains(ev[0].Cause, "unknown") {
+		t.Errorf("a complete 99-item read backs the pattern with nothing unknown: %+v", ev)
 	}
 }

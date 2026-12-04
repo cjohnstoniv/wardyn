@@ -167,9 +167,11 @@ func rulesetCause(repo string, ev forgerules.Evidence, observed time.Time, cache
 	if len(ev.Backed) > 0 {
 		s = fmt.Sprintf("GitHub push ruleset %s on %s spells %d of the run's deny_paths (%s) in its file_path_restriction rule", strings.Join(ids, ", "), repo, len(ev.Backed), strings.Join(ev.Backed, ", "))
 	} else {
-		s = fmt.Sprintf("no observed match among the %d inspected GitHub push rulesets on %s for %d of the run's deny_paths", ev.Inspected, repo, len(ev.Unknown))
+		s = fmt.Sprintf("no observed match among the %d inspected GitHub push rulesets on %s for the run's %d deny_paths", ev.Inspected, repo, len(ev.Unknown))
 	}
 	switch {
+	case len(ev.Unknown) > 0 && len(ev.Backed) == 0:
+		s += fmt.Sprintf("; they are unknown, not Wardyn's rules alone, because the read was incomplete (%s)", ev.Incomplete)
 	case len(ev.Unknown) > 0:
 		s += fmt.Sprintf("; %d more are unknown, not Wardyn's rules alone, because the read was incomplete (%s)", len(ev.Unknown), ev.Incomplete)
 	case len(ev.Unbacked) > 0:

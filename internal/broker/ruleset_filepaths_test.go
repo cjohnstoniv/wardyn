@@ -143,7 +143,18 @@ func TestVerifyRefRuleset_FilePathReadIncompleteIsUnknown(t *testing.T) {
 	for i := range many {
 		many[i] = fmt.Sprintf(`{"id":%d,"name":"p","target":"push","enforcement":"active"}`, 70+i)
 	}
+	page := func(n int, withPush bool) string {
+		items := []string{`{"id":1,"name":"refs","target":"branch","enforcement":"active"}`}
+		for i := 1; i < n; i++ {
+			items = append(items, fmt.Sprintf(`{"id":%d,"name":"b","target":"branch","enforcement":"active"}`, 200+i))
+		}
+		if withPush {
+			items[n-1] = `{"id":77,"name":"paths","target":"push","enforcement":"active"}`
+		}
+		return "[" + strings.Join(items, ",") + "]"
+	}
 	cases := map[string]filePathForge{
+		"a full page of 100 with no Link header": {repo: `{"private":true,"visibility":"private"}`, list: page(rulesetsPerPage, false), push: pushOK},
 		"next page": {repo: `{"private":true,"visibility":"private"}`, list: `[{"id":1,"name":"refs","target":"branch","enforcement":"active"}]`,
 			push: pushOK, link: `<https://api.github.com/repositories/1/rulesets?page=2>; rel="next"`},
 		"more push rulesets than the cap": {repo: `{"private":true,"visibility":"private"}`,
@@ -163,5 +174,26 @@ func TestVerifyRefRuleset_FilePathReadIncompleteIsUnknown(t *testing.T) {
 				t.Errorf("an incomplete read was reported as a known absence:\n%s", detail)
 			}
 		})
+	}
+}
+
+// A page one short of full is the whole list: with the push ruleset on it the sentence is the plain
+// positive one and says nothing was left unread.
+func TestVerifyRefRuleset_FilePathReadShortPageIsComplete(t *testing.T) {
+	items := []string{`{"id":1,"name":"refs","target":"branch","enforcement":"active"}`}
+	for i := 1; i < rulesetsPerPage-2; i++ {
+		items = append(items, fmt.Sprintf(`{"id":%d,"name":"b","target":"branch","enforcement":"active"}`, 200+i))
+	}
+	items = append(items, `{"id":77,"name":"paths","target":"push","enforcement":"active"}`)
+	if len(items) != rulesetsPerPage-1 {
+		t.Fatalf("fixture has %d rulesets, want %d", len(items), rulesetsPerPage-1)
+	}
+	f := filePathForge{repo: `{"private":true,"visibility":"private"}`, list: "[" + strings.Join(items, ",") + "]", push: pushOK}
+	confined, detail, err := f.serve(t).VerifyRefRuleset(context.Background(), "acme/widgets")
+	if err != nil || !confined {
+		t.Fatalf("verdict = %v, %v", confined, err)
+	}
+	if !strings.Contains(detail, "77 (.github/workflows/**, infra/**)") || strings.Contains(detail, "incomplete") {
+		t.Errorf("a 99-item page is a complete read:\n%s", detail)
 	}
 }
