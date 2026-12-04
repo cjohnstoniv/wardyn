@@ -303,19 +303,20 @@ func scriptedLog(t *testing.T, reads []logRead, pods ...string) (s *execLogStrea
 			}
 			return pod, nil
 		},
-		bell: &podBell{ring: ring}, rc: reads[0].open(), follow: true, wait: execWaitPollInterval,
-		sum: sha256.New(), last: lastBytes{max: execLogEndCheck},
+		bell: &podBell{ring: ring}, rc: reads[0].open(), follow: true, wait: execWaitPollInterval, opened: time.Now(),
+		sum: sha256.New(),
 	}
 	return s, func() []bool { return slices.Clone(asked) }
 }
 
 // An unrecorded exec's log read as one stream: a follow that a hop resets again and again in a silence is opened again
-// each time; an exited container's log the kubelet rotated, which holds only its newest file, ends the copy when it
-// ends with the last bytes copied and has moved otherwise; a log read again with other bytes before an identical last
-// window has moved; and a pod deleted before its exited log is read to its end ends the copy in an error.
+// each time; an exited container's log read again whole ends the copy complete; one the kubelet rotated, which holds
+// only its newest file, has moved, even when it ends as the copy did; a log read again with other bytes before an
+// identical last window has moved; and a pod deleted before its exited log is read to its end ends the copy in an
+// error.
 func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
 	reset := errors.New("stream reset")
-	window := strings.Repeat("w", execLogEndCheck+1)
+	window := strings.Repeat("w", 4<<10+1)
 	cut := func(body string) logRead { return logRead{body, reset} }
 	for _, tc := range []struct {
 		name        string
@@ -329,9 +330,11 @@ func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
 			cut("before\n"), cut("before\n"), {"before\nthe answer\n", nil}},
 			[]string{"running", "running", "running", "running", "running", "running", "exited"},
 			"before\nthe answer\n", nil, []bool{true, true, true, true, true, true, false}},
-		{"a rotated exited log that ends as the copy did", []logRead{{"early output\nthe answer\n", nil}, {"the answer\n", nil}},
+		{"an exited log read again whole", []logRead{{"early output\nthe answer\n", nil}, {"early output\nthe answer\n", nil}},
 			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false}},
-		{"a rotated exited log that goes past the copy", []logRead{{"early output\nthe answer\n", nil}, {"and more\n", nil}},
+		{"a rotated exited log that ends as the copy did", []logRead{{"early output\nthe answer\n", nil}, {"the answer\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false}},
+		{"a repeated footer after other output", []logRead{{"early output\nthe answer\n", nil}, {"new output\nthe answer\n", nil}},
 			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false}},
 		{"other early bytes before the same last window", []logRead{{"AAAA" + window, nil}, {"BBBB" + window + "after\n", nil}},
 			[]string{"running"}, "AAAA" + window, errExecLogMoved, []bool{true}},
@@ -348,6 +351,35 @@ func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
 			}
 			if got := follows(); !slices.Equal(got, tc.wantFollows) {
 				t.Errorf("later reads followed %v, want %v", got, tc.wantFollows)
+			}
+		})
+	}
+}
+
+// Reads that end at once with nothing new double the wait before the next, up to podWatchLongResync, so a hop that
+// ends every follow is not read, and the log hashed again, every second; a read that stayed open podWatchLongResync
+// or longer, as a follow through a silence does, starts the wait again.
+func TestExecLogStream_BacksOffReadsThatEndAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		first    string
+		lasted   bool
+		pods     []string
+		wantWait time.Duration
+	}{
+		{"three follows that end at once", "before\n", false, []string{"running", "running", "running", "exited"}, 8 * execWaitPollInterval},
+		{"after a follow that stayed open", "", true, []string{"running", "exited"}, 2 * execWaitPollInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := scriptedLog(t, []logRead{{tc.first, nil}}, tc.pods...)
+			if tc.lasted {
+				s.opened = time.Now().Add(-podWatchLongResync)
+			}
+			if out, err := io.ReadAll(s); err != nil || string(out) != tc.first {
+				t.Fatalf("read %q, %v; want %q, nil", out, err, tc.first)
+			}
+			if s.wait != tc.wantWait {
+				t.Errorf("wait %v, want %v", s.wait, tc.wantWait)
 			}
 		})
 	}
