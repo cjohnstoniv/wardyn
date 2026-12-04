@@ -106,15 +106,15 @@ func TestVerifyRefRuleset_ReportsFilePathRulesetsReadOnly(t *testing.T) {
 func TestVerifyRefRuleset_FilePathReadFailsSoft(t *testing.T) {
 	cases := []struct {
 		name string
-		f    filePathForge
+		f    *filePathForge
 		want string // "" means the sentence is absent
 	}{
-		{"bypass actor", filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush,
+		{"bypass actor", &filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush,
 			push: strings.Replace(pushOK, `"bypass_actors":[]`, `"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]`, 1)}, "bypass actor"},
-		{"bypass_actors absent", filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush,
+		{"bypass_actors absent", &filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush,
 			push: strings.Replace(pushOK, `"bypass_actors":[],`, ``, 1)}, "bypass_actors"},
-		{"public repository", filePathForge{repo: `{"private":false,"visibility":"public"}`, list: listPush, push: pushOK}, "private and internal repositories only"},
-		{"listing unreadable", filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush, push: pushOK, listStatus: 500}, ""},
+		{"public repository", &filePathForge{repo: `{"private":false,"visibility":"public"}`, list: listPush, push: pushOK}, "private and internal repositories only"},
+		{"listing unreadable", &filePathForge{repo: `{"private":true,"visibility":"private"}`, list: listPush, push: pushOK, listStatus: 500}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -153,7 +153,7 @@ func TestVerifyRefRuleset_FilePathReadIncompleteIsUnknown(t *testing.T) {
 		}
 		return "[" + strings.Join(items, ",") + "]"
 	}
-	cases := map[string]filePathForge{
+	cases := map[string]*filePathForge{
 		"a full page of 100 with no Link header": {repo: `{"private":true,"visibility":"private"}`, list: page(rulesetsPerPage, false), push: pushOK},
 		"next page": {repo: `{"private":true,"visibility":"private"}`, list: `[{"id":1,"name":"refs","target":"branch","enforcement":"active"}]`,
 			push: pushOK, link: `<https://api.github.com/repositories/1/rulesets?page=2>; rel="next"`},
