@@ -58,6 +58,9 @@ type decisionSink struct {
 	// layer and layerName are the policy layer a Wardyn refusal names (Proxy attribution);
 	// set once before the proxy serves.
 	layer, layerName string
+	// policyVersion is the engine and bundle of a proxy running an evaluator that has one (opaEvaluator), "" for
+	// the builtin (stampPolicyVersion).
+	policyVersion string
 	// candidateRev is the revision of the run's candidate allowlist, "" when it has none (candidate.go).
 	candidateRev string
 
@@ -134,6 +137,7 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 	}
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
+	s.stampPolicyVersion(&log)
 	s.mirror(log)
 	if s.remote != nil {
 		s.remote.emit(log)

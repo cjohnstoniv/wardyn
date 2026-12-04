@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **An embedded OPA egress engine, off by default.** `WARDYN_POLICY_EVALUATOR=opa` makes each proxy decide a host's verdict and whether a method passes with a Rego bundle compiled into it, evaluated in the proxy process. The port rule, host rules, the private-IP guard, first-use approval and credential injection stay as they are, and unset or `builtin` changes nothing. The bundle is fixed when the proxy starts and its version is on every decision row it writes (`policy_version`), a field an older control plane can refuse, so upgrade wardynd before setting it. A live egress deny is read first, and an evaluation that fails or gives no answer is denied.
+
 ## [0.11.0-rc.12] — 2026-12-03
 
 ### Defaults changed by this upgrade

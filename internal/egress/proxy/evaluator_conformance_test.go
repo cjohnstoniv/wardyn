@@ -19,3 +19,14 @@ func TestBuiltinEvaluator_Conformance(t *testing.T) {
 		return proxy.NewBuiltinEvaluator(spec)
 	})
 }
+
+// The embedded OPA evaluator must pass the same suite as the builtin.
+func TestOPAEvaluator_Conformance(t *testing.T) {
+	evaluatortest.RunConformance(t, func(spec types.RunPolicySpec) egress.Evaluator {
+		ev, err := proxy.NewOPAEvaluator(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	})
+}

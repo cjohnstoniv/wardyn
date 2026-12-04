@@ -69,6 +69,17 @@ func (p *Proxy) markCandidate(log *egress.DecisionLog, host string, port int) {
 	log.Candidate = &egress.CandidateVerdict{Rev: p.candidate.rev, Verdict: verdict}
 }
 
+// stampPolicyVersion names the engine and bundle a proxy running OPA was started with on every egress decision
+// row it writes, whichever layer decided the row, at the one sink every row passes. A DNS query, a model usage
+// row, a call-end record and the upstream proxy hop's start-up row are not egress decisions, so they carry none.
+func (s *decisionSink) stampPolicyVersion(log *egress.DecisionLog) {
+	if s.policyVersion == "" || log.PolicyVersion != "" || log.DNS != nil || log.Usage != nil || log.Call != nil ||
+		log.RuleSource == egress.RuleSourceUpstreamProxy {
+		return
+	}
+	log.PolicyVersion = s.policyVersion
+}
+
 // stampCandidate labels an allow no host check decided (a broker's) as brokered, at the one sink every row
 // passes. A candidate labels an allow and never changes the verdict. A DNS query, a model usage row and the
 // upstream proxy hop's start-up row are not egress decisions, so they carry no verdict.
