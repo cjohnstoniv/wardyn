@@ -797,19 +797,6 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	s.startAgentsOrIdle(ctx, run, p.Harnesses, sb.Ref, p.Image, p.Interactive, execution, auditAgentPolicy, onPrepared)
 }
 
-// runResources is the runner's reservation for run: the settled policy limits, the soft-disk mark
-// settleMainDrive returned, the run's GPU, and a pod deadline that follows the run's own cap.
-func (s *Server) runResources(ctx context.Context, run types.AgentRun, rl *types.ResourceLimits, diskSoft bool) runner.Resources {
-	resources := resourceLimitsToRunner(rl)
-	resources.DiskMiBSoft = diskSoft
-	resources.GPU = run.GPU
-	if run.LifetimeCapAt != nil {
-		// The run pods' deadline follows this run's own cap, not a driver-wide one (podLifetimeCap).
-		resources.LifetimeCap = s.podLifetimeCap(ctx, *run.LifetimeCapAt)
-	}
-	return resources
-}
-
 // admitAndStampPolicy is sandboxCreateAdmitted, then what must hold before dispatch writes the
 // run.policy.resolve row. The host marks are set now, not at the snapshot: the file_secret
 // placeholders and the placement classification are the last writers of the proxy config, and the
