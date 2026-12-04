@@ -397,21 +397,34 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
 
 - **Storage.** One secret-store row, `wardyn-audit-receipt-key`, made on first start unless `WARDYN_AUDIT_CHECKPOINT_INTERVAL` is `0`. A row that cannot be decrypted or parsed is never replaced.
 - **Public keys.** `wardyn audit keys` lists the current key and every previous one. Save the file where the control plane cannot change it; `wardyn audit verify` trusts only that file.
-- **The hybrid key.** A second row, `wardyn-audit-receipt-hybrid-key`, holds the ML-DSA-87 seed of the hybrid key (Ed25519 + ML-DSA-87) that signs `wardyn-audit-checkpoint/3`. It is a separate row because an earlier release reads the Ed25519 row strictly, and an extra field there would break that replica and a rollback. It is made on the first start of a replica that can sign hybrid, endorsed by the current Ed25519 key, and never by a FIPS replica. A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced: that replica signs `/2` and logs one ERROR, and the next rotation makes a new pair. Back it up with the other boot keys. Without it, checkpoints are `/2` until a rotation makes a new pair. [Hybrid checkpoints](../OPERATIONS.md#signed-checkpoints-and-receipts) covers when `/3` is written.
+- **The hybrid key.** A second row, `wardyn-audit-receipt-hybrid-key`, holds the ML-DSA-87 seed of the hybrid key (Ed25519 + ML-DSA-87) that signs `wardyn-audit-checkpoint/3`.
+  - It is a separate row because an earlier release reads the Ed25519 row strictly, and an extra field there would break that replica and a rollback.
+  - It is made on the first start of a replica that can sign hybrid, endorsed by the current Ed25519 key, and never by a FIPS replica.
+  - A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced: that replica signs `/2` and logs one ERROR, and the next rotation makes a new pair.
+  - Back it up with the other boot keys. Without it, checkpoints are `/2` until a rotation makes a new pair.
+  - [Hybrid checkpoints](../OPERATIONS.md#signed-checkpoints-and-receipts) covers when `/3` is written.
 
 ### Rotating the key
 
 `wardynd -rotate-audit-receipt-key` is a **maintenance mode, not a server start**.
 
 1. Stop every replica. Without `WARDYN_HA` the mode refuses while a daemon holds the single-instance lock. With it no lock can tell, so this step is yours.
-2. Run the mode. It makes a new current key, keeps the replaced key's public half forever, writes a `secret.rekey` audit row and exits. With no key row it refuses, and it never makes a first key. Where the build can sign hybrid, it also makes a new hybrid pair for the new key, endorsed by the outgoing key and by the outgoing pair's ML-DSA-87 half, and keeps the replaced pair's public halves. A hybrid row that cannot be read is a refusal, and nothing is written. If the hybrid row's write fails after the Ed25519 row's, the mode says so. Checkpoints are then `/2` until the next rotation.
-3. Start `wardynd`, then run `wardyn audit keys --pinned <the file you saved before> -o <new file>`. It writes the new file only if it extends the old one. It refuses every rotation that made no hybrid pair, which is every rotation on a FIPS install (`-fips` image, or `GODEBUG=fips140=on`), since no pair endorsed by the outgoing key vouches for the new key. There, run `wardyn audit keys -o <new file>`, and compare the new key's fingerprint with the `fingerprint` the rotation logged, out of band, before you save the file.
+2. Run the mode. It makes a new current key, keeps the replaced key's public half forever, writes a `secret.rekey` audit row and exits. With no key row it refuses, and it never makes a first key.
+   - Where the build can sign hybrid, it also makes a new hybrid pair for the new key.
+   - The pair is endorsed by the outgoing key and by the outgoing pair's ML-DSA-87 half, and the mode keeps the replaced pair's public halves.
+   - A hybrid row that cannot be read is a refusal, and nothing is written.
+   - If the hybrid row's write fails after the Ed25519 row's, the mode says so. Checkpoints are then `/2` until the next rotation.
+3. Start `wardynd`, then run `wardyn audit keys --pinned <the file you saved before> -o <new file>`. It writes the new file only if it extends the old one.
+   - It refuses every rotation that made no hybrid pair, which is every rotation on a FIPS install (`-fips` image, or `GODEBUG=fips140=on`), since no pair endorsed by the outgoing key vouches for the new key.
+   - There, run `wardyn audit keys -o <new file>`, and compare the new key's fingerprint with the `fingerprint` the rotation logged, out of band, before you save the file.
 
 Checkpoints signed by the replaced key keep verifying, so earlier receipts stay good against a key file that lists it.
 
 ### If the key is stolen
 
-`wardynd -rotate-audit-receipt-key -retire-previous` is the same mode, and marks the replaced key retired, with the hybrid pair that used it. The new pair is endorsed by the new key, not the retired one, so `wardyn audit keys --pinned` refuses the new file: compare the new key's fingerprint out of band before you save it. Unlike an ordinary rotation, where the old key stays valid, a retired key fails every receipt whose checkpoint it signed with `key_retired`, genuine ones from before the theft included. Fetch the key set again to enforce the retirement; fetching a receipt again does not re-sign it, so those receipts stay unverifiable. Your off-box copies of earlier statements are the evidence for that history.
+`wardynd -rotate-audit-receipt-key -retire-previous` is the same mode, and marks the replaced key retired, with the hybrid pair that used it. The new pair is endorsed by the new key, not the retired one, so `wardyn audit keys --pinned` refuses the new file: compare the new key's fingerprint out of band before you save it.
+
+Unlike an ordinary rotation, where the old key stays valid, a retired key fails every receipt whose checkpoint it signed with `key_retired`, genuine ones from before the theft included. Fetch the key set again to enforce the retirement; fetching a receipt again does not re-sign it, so those receipts stay unverifiable. Your off-box copies of earlier statements are the evidence for that history.
 
 - **What a thief can do.** Forge checkpoints that verify against a key file listing the stolen key, and so cover a rewrite. Retiring it ends that for every verifier that fetches the new file.
 - **A forged checkpoint.** One that reaches the log after wardynd started is logged, counted as `foreign_row` and never chained to; a new genesis starts at the chain head. A forgery already there at the signer's first read after start is chained to. Rows between a late forged checkpoint and the new genesis are not covered by a receipt.
