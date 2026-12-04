@@ -159,20 +159,22 @@ func TestPQRequire_ClassicalOriginRefusedBeforeAnyByte(t *testing.T) {
 	srv := httptest.NewServer(p)
 	defer srv.Close()
 	tc := pqAgent(t, srv.URL, caPEM, nil)
-	if code := pqPost(t, tc, bufio.NewReader(tc)); code == http.StatusOK {
-		t.Fatal("a classical origin answered under require")
+	// A policy refusal, never the 502 an SDK retries blindly.
+	if code := pqPost(t, tc, bufio.NewReader(tc)); code != http.StatusForbidden {
+		t.Fatalf("a classical origin under require: status %d, want 403", code)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("the classical origin served %d request(s) under require", hits.Load())
 	}
-	found := false
+	var denies []egress.DecisionLog
 	for _, d := range pqRows(p) {
-		if d.Decision == egress.Deny && strings.Contains(d.Cause, "post_quantum is require") {
-			found = true
+		if d.Decision == egress.Deny {
+			denies = append(denies, d)
 		}
 	}
-	if !found {
-		t.Fatal("no deny row names the post-quantum refusal")
+	if len(denies) != 1 || denies[0].RuleSource != ruleSourcePostQuantum || denies[0].OriginTLSGroup != "X25519" ||
+		denies[0].AgentTLSGroup != "X25519MLKEM768" || !strings.Contains(denies[0].Cause, "post_quantum is require") {
+		t.Fatalf("deny rows = %+v, want one policy:post-quantum row with origin_tls_group X25519", denies)
 	}
 
 	hybridUp, hybridHits := pqUpstream(t, nil)
@@ -268,8 +270,17 @@ func TestPQRequire_PlaintextOriginRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode == http.StatusOK || cu.reached {
-		t.Fatalf("plain origin under require: status %d, reached %v", resp.StatusCode, cu.reached)
+	if resp.StatusCode != http.StatusForbidden || cu.reached {
+		t.Fatalf("plain origin under require: status %d, reached %v; want 403 and no connection", resp.StatusCode, cu.reached)
+	}
+	var denies []egress.DecisionLog
+	for _, d := range pqRows(p) {
+		if d.Decision == egress.Deny {
+			denies = append(denies, d)
+		}
+	}
+	if len(denies) != 1 || denies[0].RuleSource != ruleSourcePostQuantum || denies[0].OriginTLSGroup != egress.TLSGroupPlaintext {
+		t.Fatalf("deny rows = %+v, want one policy:post-quantum row with origin_tls_group plaintext", denies)
 	}
 }
 
