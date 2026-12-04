@@ -470,7 +470,10 @@ write_home_records() {
             /*|*..*) echo "agent-run: skipping unsafe artifact-config path: $relpath" >&2; continue ;;
         esac
         dst="${HOME}/${relpath}"
-        mkdir -p "$(dirname "$dst")"
+        if ! mkdir -p "$(dirname "$dst")" 2>/dev/null; then
+            echo "agent-run: WARNING failed to write artifact ${mode} ${relpath}" >&2
+            continue
+        fi
         if [[ $mode == default ]]; then
             if tmp=$(prepare_home_default "$dst" "$b64"); then
                 install_home_default "$tmp" "$dst"
@@ -501,10 +504,13 @@ prepare_home_default() {
 # install_home_default puts tmp at dst only if nothing has that name: ln -T creates
 # dst itself, never a link inside a directory dst names, and fails if any file,
 # directory or symlink holds the name, even one that appeared after the temp file
-# was written. What is there stays. tmp is removed.
+# was written. What is there stays. tmp is removed, and a failure that leaves
+# nothing at dst is reported.
 install_home_default() {
     local tmp=$1 dst=$2
-    [[ -d "$dst" ]] || ln -T "$tmp" "$dst" 2>/dev/null || :
+    if [[ ! -d "$dst" ]] && ! ln -T "$tmp" "$dst" 2>/dev/null && [[ ! -e "$dst" && ! -L "$dst" ]]; then
+        echo "agent-run: WARNING failed to write artifact default ${dst#"$HOME"/}" >&2
+    fi
     rm -f "$tmp"
 }
 

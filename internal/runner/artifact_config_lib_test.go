@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -124,5 +125,20 @@ done
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, ".wardyn-default.*")); len(left) != 0 {
 		t.Errorf("temp files left: %v", left)
+	}
+}
+
+// A default that cannot make its directory (~/.m2 a dangling symlink to a cache volume not mounted) is reported and
+// skipped; the run goes on.
+func TestInstallArtifactConfig_UnwritableDefaultDirWarns(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Symlink("/nonexistent-cache/m2", filepath.Join(home, ".m2")); err != nil {
+		t.Fatal(err)
+	}
+	record := ".m2/settings.xml\t" + base64.StdEncoding.EncodeToString([]byte("<settings/>"))
+	out, err := libRun(t, []string{"HOME=" + home, "WARDYN_ARTIFACT_DEFAULTS_B64=" + record},
+		"install_artifact_config\necho SURVIVED\n").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "SURVIVED") || !strings.Contains(string(out), "WARNING failed to write artifact default .m2/settings.xml") {
+		t.Errorf("err %v, output %q; want a warning and the run going on", err, out)
 	}
 }

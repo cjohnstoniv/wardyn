@@ -28,6 +28,7 @@
     "REQUESTS_CA_BUNDLE": "/tmp/wardyn/ca-bundle.pem",
     "SSH_ASKPASS": "",
     "SSL_CERT_FILE": "/tmp/wardyn/ca-bundle.pem",
+    "WARDYN_ARTIFACT_DEFAULTS_B64": ".m2/settings.xml\tPHNldHRpbmdzIHhtbG5zPSJodHRwOi8vbWF2ZW4uYXBhY2hlLm9yZy9TRVRUSU5HUy8xLjAuMCI+CiAgPHByb3hpZXM+CiAgICA8cHJveHk+CiAgICAgIDxpZD53YXJkeW4taHR0cDwvaWQ+CiAgICAgIDxhY3RpdmU+dHJ1ZTwvYWN0aXZlPgogICAgICA8cHJvdG9jb2w+aHR0cDwvcHJvdG9jb2w+CiAgICAgIDxob3N0PndhcmR5bi1wcm94eTwvaG9zdD4KICAgICAgPHBvcnQ+MzEyODwvcG9ydD4KICAgICAgPG5vblByb3h5SG9zdHM+bG9jYWxob3N0fDEyNy4wLjAuMXw6OjF8d2FyZHluLXByb3h5PC9ub25Qcm94eUhvc3RzPgogICAgPC9wcm94eT4KICAgIDxwcm94eT4KICAgICAgPGlkPndhcmR5bi1odHRwczwvaWQ+CiAgICAgIDxhY3RpdmU+dHJ1ZTwvYWN0aXZlPgogICAgICA8cHJvdG9jb2w+aHR0cHM8L3Byb3RvY29sPgogICAgICA8aG9zdD53YXJkeW4tcHJveHk8L2hvc3Q+CiAgICAgIDxwb3J0PjMxMjg8L3BvcnQ+CiAgICAgIDxub25Qcm94eUhvc3RzPmxvY2FsaG9zdHwxMjcuMC4wLjF8OjoxfHdhcmR5bi1wcm94eTwvbm9uUHJveHlIb3N0cz4KICAgIDwvcHJveHk+CiAgPC9wcm94aWVzPgo8L3NldHRpbmdzPgo=",
     "WARDYN_AWS_SSO_CONFIG_B64": {
       ".aws/config": "[sso-session wardyn]\nsso_start_url = https://acme.awsapps.com/start\nsso_region = eu-west-1\nsso_registration_scopes = sso:account:access\n\n[profile wardyn]\nsso_session = wardyn\nsso_account_id = 123456789012\nsso_role_name = ReadOnly\noutput = json\nregion = eu-west-2\n",
       ".aws/sso/cache/ed312478287f89a712b8130e60a9eadc09b4215f.json": "{\"accessToken\":\"wardyn-proxy-injected\",\"expiresAt\":\"\u003ctime\u003e\",\"region\":\"eu-west-1\",\"startUrl\":\"https://acme.awsapps.com/start\"}"

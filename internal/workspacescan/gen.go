@@ -366,7 +366,8 @@ func genAgentsMD(p WorkspaceProfile) string {
 				"transport its downloads did not use the JVM proxy properties in `MAVEN_OPTS` either; an https repository " +
 				"needed an `https` `<proxy>` in `settings.xml`. Inside a Wardyn-governed run, the platform writes the " +
 				"in-sandbox proxy into `~/.m2/settings.xml` for `http` and `https`, unless the image already has that file " +
-				"and no Maven mirror is configured. Outside Wardyn, configure your own `~/.m2/settings.xml` " +
+				"and no Maven mirror is configured; with no mirror, an image built on an agent-base older than 0.11.0-rc.13 " +
+				"gets no such file. Outside Wardyn, configure your own `~/.m2/settings.xml` " +
 				"`<proxy>`/`<mirror>` if `mvn` can't reach repo.maven.apache.org.\n")
 		}
 		b.WriteString("\n")
