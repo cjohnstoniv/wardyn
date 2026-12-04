@@ -162,7 +162,12 @@ func (d *Driver) replaceInputs(ctx context.Context, ns string, runID uuid.UUID, 
 		return proxyPodInputs{}, nil, proxyPolicies{}, err
 	}
 	if userNS {
+		// Qualified again, or refused here, before the revive changes anything: the replacement is held to a node that
+		// passed, and a failed probe leaves the run as it was for the next try.
 		d.refreshBoot(ctx, ns)
+		if _, err := d.proxyNodes(ns); err != nil {
+			return proxyPodInputs{}, nil, proxyPolicies{}, err
+		}
 	}
 	return proxyPodInputs{
 		RunID: runID, Namespace: ns, Deadline: deadline, ControlPlaneURL: c.ControlPlaneURL,

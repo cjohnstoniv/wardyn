@@ -92,6 +92,25 @@ type userNSVerdicts struct {
 	mu     sync.Mutex
 	v      map[userNSKey]userNSVerdict
 	flight map[userNSKey]*sync.Mutex // one probe at a time per key, so concurrent cold dispatches share it
+	// booted is the namespaces whose boot probe passed: the operator's setting was qualified there once. It is kept apart
+	// from v, the latest probe's result, which a lost node, a transient failure or an expiry may empty. A booted
+	// namespace with no (or an expired) verdict is probed again, and refused while that fails.
+	booted map[string]bool
+}
+
+func (u *userNSVerdicts) authorise(ns string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.booted == nil {
+		u.booted = map[string]bool{}
+	}
+	u.booted[ns] = true
+}
+
+func (u *userNSVerdicts) authorised(ns string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.booted[ns]
 }
 
 // lockKey takes k's single-flight lock and returns its release. A waiter then finds the verdict the holder kept.
@@ -302,6 +321,9 @@ func (d *Driver) bootUserNS(ctx context.Context) error {
 	for _, ns := range d.cfg.Namespaces {
 		v := d.probeUserNS(ctx, userNSKey{ns: ns}, nil, nil)
 		d.userNS.set(userNSKey{ns: ns}, v)
+		if v.ok {
+			d.userNS.authorise(ns)
+		}
 		if !v.ok {
 			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_USER_NAMESPACES is on and %w: %w", ErrUserNamespacesUnqualified, d.inNamespace(ns, errors.New(v.why)))
 		}
@@ -326,11 +348,16 @@ func (d *Driver) userNSFor(ctx context.Context, ns string, enforced types.Confin
 		return userNSPlan{}, nil
 	}
 	boot := userNSKey{ns: ns}
-	if v, ok := d.userNS.get(boot); !ok || !v.ok {
+	if !d.userNS.authorised(ns) {
 		return userNSPlan{}, fmt.Errorf("k8s: %w: namespace %q was not qualified at boot", ErrUserNamespacesUnqualified, ns)
 	}
+	// Absent, expired or lost-node: probed again here. The run is refused while that fails, and the next one tries again.
 	if v := d.liveVerdict(ctx, boot, nil); !v.ok || len(v.nodes) == 0 {
-		return userNSPlan{}, fmt.Errorf("k8s: %w: namespace %q has no qualified node for the proxy pod", ErrUserNamespacesUnqualified, ns)
+		why := v.why
+		if v.ok {
+			why = "the probe qualified no node"
+		}
+		return userNSPlan{}, fmt.Errorf("k8s: %w: namespace %q has no qualified node for the proxy pod: %s", ErrUserNamespacesUnqualified, ns, why)
 	}
 	base := userNSKey{ns: ns, rc: runtimeClassName, arches: strings.Join(spec.ImageArches, ",")}
 	bv := d.liveVerdict(ctx, base, nil)
@@ -492,10 +519,10 @@ func (d *Driver) driveClaimClass(ctx context.Context, ns string, drive *types.Dr
 	return *claim.Spec.StorageClassName, nil
 }
 
-// refreshBoot re-probes the namespace's boot verdict when node reads show its node is gone, so a replacement proxy is
-// pinned to a node that exists. It does nothing where the namespace has no boot verdict.
+// refreshBoot gives a replacement proxy a current boot verdict: absent, expired or on a lost node, it is probed again,
+// so the proxy is pinned to a node that exists. A namespace that did not pass its boot probe is left alone.
 func (d *Driver) refreshBoot(ctx context.Context, ns string) {
-	if _, ok := d.userNS.get(userNSKey{ns: ns}); ok {
+	if d.userNS.authorised(ns) {
 		d.liveVerdict(ctx, userNSKey{ns: ns}, nil)
 	}
 }

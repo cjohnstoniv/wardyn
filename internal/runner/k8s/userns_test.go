@@ -6,6 +6,7 @@
 package k8s
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -15,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
@@ -161,6 +164,9 @@ func TestBootUserNS(t *testing.T) {
 	if v, ok := d.userNS.get(userNSKey{ns: testNamespace}); !ok || !v.ok || probePodCreates(cs) != 1 {
 		t.Fatalf("qualified: verdict %+v ok=%v, probes=%d", v, ok, probePodCreates(cs))
 	}
+	if !d.userNS.authorised(testNamespace) {
+		t.Fatal("qualified: the namespace is not authorised for user namespaces after a passing boot probe")
+	}
 	if left, _ := cs.CoreV1().Pods(testNamespace).List(context.Background(), metav1.ListOptions{}); len(left.Items) != 0 {
 		t.Fatalf("%d pods outlived the probe", len(left.Items))
 	}
@@ -188,6 +194,7 @@ func userNSRunDriver(t *testing.T, on bool) (*Driver, *fake.Clientset) {
 	d.cfg.UserNamespaces = on // set after boot: the boot probe has its own test
 	if on {
 		d.userNS.set(userNSKey{ns: testNamespace}, userNSVerdict{ok: true, nodes: []string{"node-a"}})
+		d.userNS.authorise(testNamespace)
 	}
 	installProxyIPReactor(t, cs, "10.244.0.12")
 	installPodContainersReactor(t, cs, nil)
@@ -758,5 +765,165 @@ func TestRequireNodesOneTermPerNode(t *testing.T) {
 		if len(terms[i].MatchFields) != 1 || len(terms[i].MatchFields[0].Values) != 1 || terms[i].MatchFields[0].Values[0] != want || len(terms[i].MatchExpressions) != 1 {
 			t.Errorf("term %d = %+v", i, terms[i])
 		}
+	}
+}
+
+// bootNodeLostRig is the rig the recovery cases share: a qualified boot verdict on node-a, node reads on, node-a gone
+// (not ready) and node-b ready. probeFails makes every probe pod's create fail with a transient error while true.
+func bootNodeLostRig(t *testing.T, d *Driver, cs *fake.Clientset) (probeFails *bool) {
+	t.Helper()
+	d.cfg.ReadNodes = true
+	for name, ready := range map[string]bool{"node-a": false, "node-b": true} {
+		st := corev1.ConditionFalse
+		if ready {
+			st = corev1.ConditionTrue
+		}
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: st}}}}
+		if _, err := cs.CoreV1().Nodes().Create(context.Background(), n, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.userNS.set(userNSKey{ns: testNamespace}, userNSVerdict{ok: true, nodes: []string{"node-a"}})
+	d.userNS.authorise(testNamespace)
+	fails := true
+	cs.PrependReactor("create", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if p, ok := a.(clienttesting.CreateAction).GetObject().(*corev1.Pod); ok && fails && strings.HasPrefix(p.Name, "wardyn-userns-probe-") {
+			return true, nil, errors.New("connection reset by peer")
+		}
+		return false, nil, nil
+	})
+	return &fails
+}
+
+func agentPodExists(cs *fake.Clientset, spec runner.SandboxSpec) bool {
+	_, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), agentPodName(spec.RunID), metav1.GetOptions{})
+	return err == nil
+}
+
+// K-3: a namespace that passed its boot probe is never stranded by its latest probe. Through CreateSandbox, each
+// (boot authorised, latest verdict) pair is one action:
+//
+//	authorised  absent/expired        probe again; a pass runs, a refusal or a transient failure refuses this run
+//	authorised  pass, node live       use it, no probe
+//	authorised  pass, node lost       drop it, probe again (with node reads)
+//	authorised  transient             nothing kept: the next run probes again
+//	authorised  refused, fresh        refuse without a probe, until it is 10 minutes old
+//	authorised  refused, expired      probe again
+//	not authorised, any               refuse, nothing created
+func TestCreateSandbox_UserNamespacesRecoverFromALostBootNode(t *testing.T) {
+	boot := userNSKey{ns: testNamespace}
+	t.Run("node lost, transient replacement failure, then a later create re-probes and runs", func(t *testing.T) {
+		d, cs := userNSRunDriver(t, true)
+		fails := bootNodeLostRig(t, d, cs)
+		installAgentRunningReactor(t, cs)
+		installUserNSProbeReactorOn(t, cs, 0, true, "", "node-b")
+		spec := testSandboxSpec()
+		if _, err := d.CreateSandbox(context.Background(), spec); !errors.Is(err, ErrUserNamespacesUnqualified) || agentPodExists(cs, spec) {
+			t.Fatalf("first create: err=%v agent exists=%v, want the refusal and nothing created", err, agentPodExists(cs, spec))
+		}
+		if _, held := d.userNS.get(boot); held {
+			t.Fatal("a transient failure was kept")
+		}
+		*fails = false
+		spec.RunID = uuid.New()
+		if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
+			t.Fatalf("the create after the failure: %v", err)
+		}
+		agent, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), agentPodName(spec.RunID), metav1.GetOptions{})
+		if err != nil || hostUsers(agent) != "false" || !slices.Equal(requiredNodeNames(agent), []string{"node-b"}) {
+			t.Fatalf("agent pod (err %v) hostUsers=%s nodes=%v, want false on node-b", err, hostUsers(agent), requiredNodeNames(agent))
+		}
+	})
+	t.Run("a fresh success needs no probe", func(t *testing.T) {
+		d, cs := userNSRunDriver(t, true)
+		installAgentRunningReactor(t, cs)
+		installUserNSProbeReactor(t, cs, 0, true, "")
+		if _, err := d.CreateSandbox(context.Background(), testSandboxSpec()); err != nil || probePodCreates(cs) != 0 {
+			t.Fatalf("err=%v probes=%d", err, probePodCreates(cs))
+		}
+	})
+	t.Run("a refusal stands while fresh and is retried once it is dated", func(t *testing.T) {
+		d, cs := userNSRunDriver(t, true)
+		*bootNodeLostRig(t, d, cs) = false
+		installAgentRunningReactor(t, cs)
+		installUserNSProbeReactorOn(t, cs, 1, true, "the node cannot", "node-b") // the replacement probe is refused
+		spec := testSandboxSpec()
+		if _, err := d.CreateSandbox(context.Background(), spec); !errors.Is(err, ErrUserNamespacesUnqualified) {
+			t.Fatalf("refused probe: err=%v", err)
+		}
+		probes := probePodCreates(cs)
+		spec.RunID = uuid.New()
+		if _, err := d.CreateSandbox(context.Background(), spec); !errors.Is(err, ErrUserNamespacesUnqualified) || probePodCreates(cs) != probes {
+			t.Fatalf("fresh refusal: err=%v probes %d -> %d, want refused with no new probe", err, probes, probePodCreates(cs))
+		}
+		// The window passes, and the cluster now qualifies: the next create probes again and runs.
+		d.userNS.mu.Lock()
+		v := d.userNS.v[boot]
+		v.at = time.Now().Add(-2 * userNSRetryAfter)
+		d.userNS.v[boot] = v
+		d.userNS.mu.Unlock()
+		installUserNSProbeReactorOn(t, cs, 0, true, "", "node-b")
+		spec.RunID = uuid.New()
+		if _, err := d.CreateSandbox(context.Background(), spec); err != nil || probePodCreates(cs) != probes+1 {
+			t.Fatalf("expired refusal: err=%v probes %d -> %d, want one new probe and a run", err, probes, probePodCreates(cs))
+		}
+	})
+	t.Run("not authorised at boot refuses with nothing created", func(t *testing.T) {
+		d, cs := userNSRunDriver(t, true)
+		d.userNS = userNSVerdicts{}
+		installUserNSProbeReactor(t, cs, 0, true, "")
+		spec := testSandboxSpec()
+		if _, err := d.CreateSandbox(context.Background(), spec); !errors.Is(err, ErrUserNamespacesUnqualified) || probePodCreates(cs) != 0 || agentPodExists(cs, spec) {
+			t.Fatalf("err=%v probes=%d", err, probePodCreates(cs))
+		}
+	})
+}
+
+// K-3: the same recovery through a move import.
+func TestMoveImport_UserNamespacesRecoverFromALostBootNode(t *testing.T) {
+	k, cs, _, _ := importRig(t)
+	k.cfg.UserNamespaces = true
+	fails := bootNodeLostRig(t, k.Driver, cs)
+	installUserNSProbeReactorOn(t, cs, 0, true, "", "node-b")
+	spec := importSpec()
+	_, set := workStream(t)
+	if _, _, err := k.ImportSandbox(context.Background(), spec, set, 1<<20, &bytes.Buffer{}); !errors.Is(err, ErrUserNamespacesUnqualified) {
+		t.Fatalf("first import: err = %v, want the refusal", err)
+	}
+	*fails = false
+	stream, set := workStream(t)
+	if _, _, err := k.ImportSandbox(context.Background(), spec, set, 1<<20, stream); err != nil {
+		t.Fatalf("the import after the failure: %v", err)
+	}
+}
+
+// K-3: and through a proxy revive: the replacement proxy follows its agent's hostUsers: false, is refused while the
+// boot node cannot be re-qualified, and is pinned to the new node once it can.
+func TestReplaceProxy_UserNamespacesRecoverFromALostBootNode(t *testing.T) {
+	k, cs, dyn, ref := keptRun(t)
+	obj, err := dyn.Tracker().Get(sandboxesGVR, testNamespace, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := obj.(*unstructured.Unstructured).DeepCopy()
+	if err := unstructured.SetNestedField(sb.Object, false, "spec", "podTemplate", "spec", "hostUsers"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dyn.Tracker().Update(sandboxesGVR, sb, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	k.cfg.UserNamespaces = true
+	fails := bootNodeLostRig(t, k.Driver, cs)
+	installUserNSProbeReactorOn(t, cs, 0, true, "", "node-b")
+	if _, err := k.ReplaceProxyHashedAt(context.Background(), ref, replaceCfg, 0); !errors.Is(err, ErrUserNamespacesUnqualified) {
+		t.Fatalf("first replace: err = %v, want the refusal", err)
+	}
+	*fails = false
+	if _, err := k.ReplaceProxyHashedAt(context.Background(), ref, replaceCfg, 0); err != nil {
+		t.Fatalf("the replace after the failure: %v", err)
+	}
+	proxy := storedProxyPod(t, cs)
+	if hostUsers(proxy) != "false" || !slices.Equal(requiredNodeNames(proxy), []string{"node-b"}) {
+		t.Fatalf("replacement proxy hostUsers=%s nodes=%v, want false on node-b", hostUsers(proxy), requiredNodeNames(proxy))
 	}
 }
