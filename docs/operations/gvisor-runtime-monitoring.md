@@ -43,7 +43,7 @@ gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI p
 3. Run `wardyn-tetragon-ingest` with `WARDYN_GVISOR_MONITOR_SOCKET=/run/wardyn-gvisor/monitor.sock`, the socket's directory mounted from the host. Make that directory `0700`: whoever can connect can write points. The receiver makes the socket `0600`.
 4. Send `"features": {"gvisor_monitor": {"enabled": true}}` in `PUT /site-config`.
 
-Upgrade `wardynd` before `wardyn-tetragon-ingest`. `wardynd` refuses a whole batch that holds a gVisor action it does not know, and the receiver counts a refused batch as dropped and does not send it again, so a newer receiver in front of an older `wardynd` loses every row in that batch.
+Upgrade `wardynd` before `wardyn-tetragon-ingest`. A `wardynd` from before this release checks only the `kernel.` prefix: it accepts gVisor rows without this release's checks and reduction, and stores them as the receiver sent them. Later, a `wardynd` that holds the gVisor stream to its actions refuses a whole batch holding one it does not know. The receiver counts a refused batch as dropped and does not send it again, so a newer receiver in front of it loses every row in that batch.
 
 The switch is off by default. A run reads it at dispatch. If the site config cannot be read then, the switch reads off for that run, as the guest sensor's does, and wardynd logs it.
 
