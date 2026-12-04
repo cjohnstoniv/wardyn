@@ -49,6 +49,9 @@ type RunOutput struct {
 	// RecordingErased is independent of found: its durable source fence remains
 	// after the derived row is deleted, without hiding unrelated stdout/panes.
 	RecordingErased bool
+	// Continues, on a recording row, is the sha256 of the incomplete direct stdout the recording's output was read to
+	// begin with, byte for byte: SaveRecordingRunOutput replaces only that stdout. Never stored.
+	Continues []byte
 }
 
 // RunOutputStore is the run-output record. Optional like RunWatcherLeaser: the
@@ -65,8 +68,9 @@ type RunOutputStore interface {
 	RefreshRunOutputClaim(ctx context.Context, runID uuid.UUID) error
 	// SaveFinalRunOutput writes the run's final row (output, flags and
 	// mask_scope as given), replacing a pending or stdout capture-gap row, or an
-	// incomplete stdout row when this one is a complete stdout capture of the
-	// same mask scope. The database stamps captured_at, later than the replaced
+	// incomplete stdout row, or a recording row that is not a gap, when this one
+	// is a complete stdout capture of the same mask scope; that replacement owes
+	// the repair audit. The database stamps captured_at, later than the replaced
 	// row's, so each write's stamp names it. It reports whether it stored the
 	// row: false, with a nil error, when the run's row is already final and this
 	// write may not replace it, so nothing changed.
@@ -113,9 +117,9 @@ type RunOutputStore interface {
 	ClaimRecordingRunOutput(ctx context.Context, runID uuid.UUID, retention, staleAfter time.Duration) (RecordingOutputClaim, bool, error)
 	// SaveRecordingRunOutput accepts only the current claim/generation and never
 	// replaces complete direct stdout or a pane snapshot; direct stdout that came
-	// out incomplete, not truncated, gives way only to a recording row that holds
-	// more (truncated itself, or beginning with every byte of it and going on).
-	// It consumes the claim.
+	// out incomplete, not truncated, gives way only to a recording row of the same
+	// mask scope that continues it (o.Continues) and holds more (truncated itself,
+	// or longer). It consumes the claim.
 	// When o has no bytes (a capture gap, or a recording that held none), the
 	// run's ordinary chunks are stored in its place, in the same transaction, as
 	// an incomplete stdout capture gap with chunkScope and their last limit bytes
@@ -213,6 +217,7 @@ func (s PG) SaveFinalRunOutput(ctx context.Context, o RunOutput) (bool, error) {
 			WHERE run_outputs.captured_at IS NULL
 			   OR (run_outputs.capture_gap AND run_outputs.source = 'stdout')
 			   OR (run_outputs.source='stdout' AND run_outputs.incomplete AND NOT run_outputs.capture_gap AND EXCLUDED.source='stdout' AND NOT EXCLUDED.incomplete AND NOT EXCLUDED.capture_gap AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope)
+			   OR (run_outputs.source='recording' AND NOT run_outputs.capture_gap AND EXCLUDED.source='stdout' AND NOT EXCLUDED.incomplete AND NOT EXCLUDED.capture_gap AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope)
 			RETURNING captured_at`,
 			o.RunID, body, o.Truncated, o.Incomplete, o.CaptureGap, o.Source, o.MaskScope, deref(o.CaptureGen), deref(o.TotalBytes))
 		var capturedAt time.Time

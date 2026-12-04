@@ -522,7 +522,8 @@ func TestRecordingOutput_EmptyRecordingOverChunksIsAuditedFromChunks(t *testing.
 }
 
 // A recorded run whose captured stdout came out incomplete is filled from its recording, uploaded before the run's
-// output is finalised or after, when the recording holds every byte the stdout does and more. The row is then the
+// output is finalised or after, or at an authorised read, when the recording begins with every byte the stdout holds
+// and goes on. The row is then the
 // recording's: GET serves the answer, final and incomplete (never vouched whole), and the recovery is audited, with no
 // content. A recording that holds less, other bytes or none, or does not decode, leaves the stdout as it was, and a
 // complete stdout is never replaced.
@@ -602,6 +603,25 @@ func TestRecordingOutput_FillsIncompleteStdout(t *testing.T) {
 		f, _ := finish(t, true)
 		f.srv.FinishRunOutput(t.Context(), f.run.ID)
 		wantRead(t, f, before, "stdout", true)
+	})
+	t.Run("the read door fills a row no upload did", func(t *testing.T) {
+		fs, err := recording.NewFSStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs := &outputRecordingStore{Store: fs}
+		f := newOutputFixture(t, func(c *Config) { c.RecordingStore = rs })
+		f.st.mu.Lock()
+		f.st.state = types.RunCompleted
+		f.st.mu.Unlock()
+		f.run.State = types.RunCompleted
+		now := time.Now()
+		f.mem.mu.Lock()
+		f.mem.rows[f.run.ID] = store.RunOutput{RunID: f.run.ID, Source: "stdout", Output: []byte(before), Incomplete: true,
+			MaskScope: f.srv.liveMaskScope(false), CapturedAt: &now, ClaimedAt: now}
+		f.mem.mu.Unlock()
+		saveOutputCast(t, rs, f.run.ID, answered)
+		wantRead(t, f, before+"the answer\n", recordingOutputSource, true)
 	})
 	t.Run("complete stdout", func(t *testing.T) {
 		f, rs := finish(t, false)

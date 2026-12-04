@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"time"
 
@@ -85,7 +86,7 @@ func (m *memRunOutputs) ClaimRecordingRunOutput(ctx context.Context, id uuid.UUI
 // SaveRecordingRunOutput keeps PG's rules without a chunk table: recordingUncovered answers a row with bytes as the
 // coverage check does, recordingGapChunks stands for the run's ordinary live chunks (stored, then gone, in place of a
 // row without bytes, only over a pending row or none), a row without bytes never replaces a stdout gap with some, and
-// incomplete direct stdout gives way only to a recording row that holds more.
+// incomplete direct stdout gives way only to a recording row of its mask scope that continues it and holds more.
 func (m *memRunOutputs) SaveRecordingRunOutput(ctx context.Context, claim store.RecordingOutputClaim, o store.RunOutput, retention time.Duration, _ string, _ int) (store.RecordingSaved, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -131,9 +132,10 @@ func (m *memRunOutputs) SaveRecordingRunOutput(ctx context.Context, claim store.
 	if o.CaptureGap && final || empty && final && prior.Source == "stdout" && prior.CaptureGap && len(prior.Output) != 0 {
 		return store.RecordingSavedNone, nil
 	}
-	if final && prior.Source == "stdout" && !prior.CaptureGap && (prior.Truncated ||
+	if sum := sha256.Sum256(prior.Output); final && prior.Source == "stdout" && !prior.CaptureGap && (prior.Truncated ||
+		prior.MaskScope != o.MaskScope || !bytes.Equal(o.Continues, sum[:]) ||
 		!o.Truncated && (len(o.Output) <= len(prior.Output) || !bytes.HasPrefix(o.Output, prior.Output))) {
-		return store.RecordingSavedNone, nil // incomplete direct stdout gives way only to a recording that holds more
+		return store.RecordingSavedNone, nil // incomplete direct stdout gives way only to a recording that continues it
 	}
 	o.Output = append([]byte{}, o.Output...)
 	o.CapturedAt, o.ClaimedAt, o.Incomplete = &now, now, true
