@@ -63,7 +63,7 @@ func TestPostQuantumPosture_ForwardedRequestIsNotThePublicLeg(t *testing.T) {
 	req.Header.Set("X-Forwarded-For", "203.0.113.9")
 	req.AddCookie(ssoSession(t, "sub-s", "s@corp.example", oidc.RoleSecurityAdmin))
 	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
+	panicFails(t, srv.Handler()).ServeHTTP(w, req)
 	var got pqposture.Posture
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 		t.Fatalf("code %d body %s", w.Code, w.Body.String())
