@@ -314,7 +314,8 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
           # One worker: no second compile or link runs beside the api one, here beside the agent images in docker.
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
@@ -892,7 +893,8 @@ jobs:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           # The same GOFLAGS as the suite below; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: scripts/ci-api-prebuild.sh 1 -tags docker -covermode=atomic -coverpkg=./...
@@ -906,7 +908,8 @@ jobs:
           WARDYN_TEST_REPORT_SKIP: TestOutageRecover_ServerDocker_Docker
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           # the relay test runs the proxy image built above (cmd/wardyn-runnerd/relay_docker_live_test.go)
           WARDYN_TEST_PROXY_IMAGE: wardyn/wardyn-proxy:local
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
@@ -968,8 +971,9 @@ jobs:
       packages: read
     # 40, not 20: the docker-tagged internal/api test compile alone took 10 minutes
     # of a green 12-minute run, and two candidate nightlies on 2026-12-01 ran out of
-    # 20 minutes before the test binary started.
-    timeout-minutes: 40
+    # 20 minutes before the test binary started. 45 since 2026-12-04 (#4546): the prebuild step below is limited to
+    # 20 minutes and the test step to 14, about 5 minutes of setup beside them, so the step limits fit under it.
+    timeout-minutes: 45
     services:
       postgres:
         image: ghcr.io/cjohnstoniv/base-images:library-postgres-17-a426e44bac0b@sha256:a426e44bac0b759c95894d68e1a0ac03ecc20b619f498a91aae373bf06d8508d
@@ -1020,19 +1024,52 @@ jobs:
       # without this (found on this job's first real run, 2026-09-28).
       - name: Pre-pull busybox (the subfake containers' base image)
         run: docker pull busybox:latest
+      # The -tags docker internal/api test compile, on its own step so it has its own limit and a measured peak
+      # (scripts/ci-api-prebuild.sh); the step below finds it in the build cache. On 2026-12-04 (nightly run
+      # 47376684556, #4546) the test step ran to the job's 40 minutes with its log lost, so the compile could not be
+      # told from the test. Cold -tags docker compiles in the logs: 10 minutes here, 16.3 minutes in ci.yml's
+      # conformance job (CI 47376624326, one worker). 20 minutes covers the slower one with 3.7 to spare.
+      - name: Prebuild internal/api's docker-tagged tests with one worker
+        timeout-minutes: 20
+        env:
+          GOMAXPROCS: "2"
+          # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: see ci.yml's go job.
+          GOMEMLIMIT: "8GiB"
+          # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        # The report file is made here and the prebuild's output goes into it from the first line, so a prebuild that
+        # fails or times out still leaves its vmstat and compile output for the upload step below. pipefail keeps the
+        # script's exit status through tee.
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p test/reports/go
+          scripts/ci-api-prebuild.sh 1 -tags docker 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+      # timeout-minutes 14 and go test -timeout 5m (it was 300s already; it covers the test binary only, not the
+      # compile or link). The prebuild above leaves the compile in the cache, so this step is a link
+      # (2.5 GB peak without DWARF, per the script) plus the test: the margin is 14 - 5 = 9 minutes. It does not
+      # cover a cold compile of 10 to 16 minutes; if the cache missed, the step timeout arrives before the test's own
+      # panic and the stacks are lost, but the step still ends with its log and the report below uploads. Worst
+      # case for the job: about 5 minutes of setup + 20 + 14 is 39 of its 45. The command is wrapped in
+      # `timeout -s QUIT -k 30s 12m`: a hang in the go command or the link, which go test's -timeout does not cover,
+      # gets SIGQUIT at 12 minutes (the go command and the test binary each dump their goroutine stacks into the
+      # log) and SIGKILL 30 seconds later, 2 minutes before the step's own limit. pipefail keeps timeout's status.
       - name: Hermetic per-person subscription test (real Docker + real Postgres)
+        timeout-minutes: 14
         env:
           WARDYN_TEST_DOCKER: "1"
           WARDYN_TEST_PG: postgres://postgres:wardyn@localhost:5432/wardyn?sslmode=disable
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         shell: bash
         run: |
+          set -o pipefail
           mkdir -p test/reports/go
-          go test -tags docker -count=1 -v -timeout 300s ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+          timeout -s QUIT -k 30s 12m go test -tags docker -count=1 -v -timeout 5m ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee -a test/reports/go/provider-subscription-docker-pg.log
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -2998,7 +3035,8 @@ jobs:
           # Once per merge tree the check vets the tree under three tag sets and builds internal/api's tests for its
           # AST guards: the same soft heap limit as the prebuilds, and internal/api compiles and links without DWARF
           # (scripts/ci-api-prebuild.sh has the figures).
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: ./scripts/nightly-migration-merge-check.sh --check-only "$RUNNER_TEMP/prs.json"
 

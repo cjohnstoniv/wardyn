@@ -670,11 +670,12 @@ staticcheck: staticcheck-tagless staticcheck-docker staticcheck-k8s ## Static an
 # swapped for 20 of their 37 minutes, with the analysis after it using about 4 GB. This compiles internal/api and
 # what it imports first, one worker, through the same `go list` the loader runs, so the loader finds it all in the
 # build cache. It runs without -e, so a failed compile stops here with its error. The same packages, tags and checks
-# run. CI gives both steps the same GOFLAGS (a different value is another cache key).
+# run. CI gives both steps the same GOFLAGS (a different value is another cache key). STATICCHECK_PREBUILD_PROCS, when
+# set, is the compile's GOMAXPROCS: at -p 1 cmd/go gives the compiler a backend worker per P, and CI sets 2 to hold its peak down.
 comma := ,
 define staticcheck_prebuild
 @echo "Compiling internal/api first, one worker..."
-go list -export -deps -test -compiled -find=false -pgo=off -buildvcs=false -p 1 $(1) -f '{{.ImportPath}}' ./internal/api/ >/dev/null
+env $${STATICCHECK_PREBUILD_PROCS:+GOMAXPROCS=$$STATICCHECK_PREBUILD_PROCS} go list -export -deps -test -compiled -find=false -pgo=off -buildvcs=false -p 1 $(1) -f '{{.ImportPath}}' ./internal/api/ >/dev/null
 endef
 
 # One target per tag set, so CI can give each whole-tree pass a runner of its own: the three in one job
