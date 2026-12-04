@@ -27,7 +27,7 @@ func TestPQSkew_SpoolSinkRefusesAClassicalProxy(t *testing.T) {
 		groups []tls.CurveID
 		hybrid bool
 	}{{nil, true}, {[]tls.CurveID{tls.X25519, tls.CurveP256}, false}} {
-		srvErr, cs := sinkHandshake(t, s.tls, &tls.Config{
+		cs, srvErr := sinkHandshake(t, s.tls, &tls.Config{
 			InsecureSkipVerify: true, //nolint:gosec // the test checks the server's group refusal, not its key
 			NextProtos:         []string{proxy.SinkALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: tc.groups,
 		})
@@ -43,7 +43,7 @@ func TestPQSkew_SpoolSinkRefusesAClassicalProxy(t *testing.T) {
 	}
 }
 
-func sinkHandshake(t *testing.T, srv, cli *tls.Config) (error, tls.ConnectionState) {
+func sinkHandshake(t *testing.T, srv, cli *tls.Config) (tls.ConnectionState, error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -69,5 +69,5 @@ func sinkHandshake(t *testing.T, srv, cli *tls.Config) (error, tls.ConnectionSta
 	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
 	c := tls.Client(raw, cli)
 	_ = c.Handshake()
-	return <-done, c.ConnectionState()
+	return c.ConnectionState(), <-done
 }

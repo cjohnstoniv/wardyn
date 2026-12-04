@@ -737,7 +737,7 @@ func TestGvisorReceiver_TwoSandboxesAndAClaimedContainer(t *testing.T) {
 	liar := h.dial(t) // claims container A, which a holds
 	send(t, liar, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
 	send(t, liar, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/liar"))
-	evs = h.waitFor(t, "the held run marked partial", func(evs []types.AuditEvent) bool {
+	h.waitFor(t, "the held run marked partial", func(evs []types.AuditEvent) bool {
 		ok, _, n := partialOf(t, evs)
 		return ok && n >= 1
 	})

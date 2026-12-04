@@ -484,10 +484,10 @@ func TestKEKOct_LinkGroupIsTheDataKeyConnection(t *testing.T) {
 // groups(N), whose wrapkey and unwrapkey drop the connection without answering
 // for the first dropFirst attempts, and then answers a well-formed data key.
 type vaultOnConns struct {
-	srv                  *httptest.Server
-	conns, attempts      atomic.Int32
-	dropFirst            int32
-	http2Seen, proxyHits atomic.Int32
+	srv             *httptest.Server
+	conns, attempts atomic.Int32
+	dropFirst       int32
+	http2Seen       atomic.Int32
 }
 
 func newVaultOnConns(t *testing.T, http2 bool, dropFirst int32, groups func(n int32) []tls.CurveID) *vaultOnConns {
