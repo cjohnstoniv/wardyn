@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/google/uuid"
 
@@ -16,7 +17,8 @@ import (
 // does not ask). It is honoured only by the server's own Kubernetes executor with WARDYN_K8S_KERNEL_ENFORCE on and
 // the Kubernetes sensor running, and only where the host sensor sees the run: any sensorBypassReason (CC2, CC3, every
 // VM) refuses it, since Tetragon's hooks never see inside such a guest. A runner, or the Docker executor, would start
-// the run without it, so they refuse it too.
+// the run without it, so they refuse it too. So does a run with inputs (run.InputCount), which are staged by an exec
+// into the sandbox that enforcement refuses.
 func (s *Server) kernelEnforceRefusal(run types.AgentRun, policy types.RunPolicySpec) string {
 	if !policy.Kernel.EnforceOn() {
 		return ""
@@ -32,14 +34,30 @@ func (s *Server) kernelEnforceRefusal(run types.AgentRun, policy types.RunPolicy
 		return "kernel.enforce: on runs only on a Kubernetes executor, and this server's executor is not one."
 	case run.RunnerID != nil || run.RunnerPoolID != nil:
 		return "kernel.enforce: on runs only on the server's own Kubernetes cluster, not on a runner."
+	case run.InputCount > 0:
+		return "kernel.enforce: on does not cover run inputs, which are staged by an exec into the sandbox."
 	}
 	return ""
 }
 
 // kernelEnforceRefused fails, before anything is claimed or written, a run whose kernel.enforce: on cannot be
-// honoured: it is never started without it.
+// honoured: it is never started without it. Only such a run reads its input count, which runInputsPlaceable keeps on
+// run later; a count that cannot be read refuses.
 func (s *Server) kernelEnforceRefused(ctx context.Context, run types.AgentRun, p dispatchParams) bool {
-	why := s.kernelEnforceRefusal(run, p.Policy)
+	why := ""
+	if p.Policy.Kernel.EnforceOn() {
+		if ris, ok := s.runInputStore(); ok {
+			n, err := ris.RunInputCount(ctx, run.ID)
+			if err != nil {
+				slog.ErrorContext(ctx, "wardynd: the run's input count could not be read", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+				why = "kernel.enforce: on needs the run's inputs read, and they could not be."
+			}
+			run.InputCount = n
+		}
+	}
+	if why == "" {
+		why = s.kernelEnforceRefusal(run, p.Policy)
+	}
 	if why == "" {
 		return false
 	}

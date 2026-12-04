@@ -6,11 +6,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -113,6 +115,8 @@ func TestKernelEnforceRefusal_EveryValue(t *testing.T) {
 		{"no Kubernetes sensor", func(s *Server, _ *types.AgentRun) { s.cfg.GroundtruthK8sSensor = false }, true},
 		{"runner", func(_ *Server, r *types.AgentRun) { r.RunnerID = &rid }, true},
 		{"runner pool", func(_ *Server, r *types.AgentRun) { r.RunnerPoolID = &pool }, true},
+		{"run inputs", func(_ *Server, r *types.AgentRun) { r.InputCount = 2 }, true},
+		{"no run inputs", func(_ *Server, r *types.AgentRun) { r.InputCount = 0 }, false},
 	}
 	for _, tc := range cases {
 		s := &Server{}
@@ -153,5 +157,54 @@ func TestKernelEnforce_RecordMoveAndLoss(t *testing.T) {
 		if (data["reason"] == reasonKernelEnforceLost) != tc.lost {
 			t.Errorf("exit %d on run %v: data %v, want lost = %v", tc.exit, tc.run, data, tc.lost)
 		}
+	}
+}
+
+// inputCountStore answers a run's input count with n, or with err.
+type inputCountStore struct {
+	*dispatchTestStore
+	store.RunInputStore
+	n   int
+	err error
+}
+
+func (f inputCountStore) RunInputCount(context.Context, uuid.UUID) (int, error) { return f.n, f.err }
+
+// A kernel.enforce: on run with inputs, or whose input count cannot be read, is refused at dispatch with a
+// kernel_enforce_refused row before the sandbox is created; one without inputs, and a run that does not ask, are not
+// refused for them, and the latter never reads the count.
+func TestDispatch_KernelEnforceRefusedForRunInputs(t *testing.T) {
+	on := &types.KernelControls{Enforce: types.KernelEnforceOn}
+	for _, tc := range []struct {
+		name    string
+		kernel  *types.KernelControls
+		n       int
+		err     error
+		refused bool
+	}{
+		{"inputs", on, 2, nil, true},
+		{"no inputs", on, 0, nil, false},
+		{"count unreadable", on, 0, errors.New("db down"), true},
+		{"not asked, inputs", nil, 2, nil, false},
+		{"not asked, count unreadable", nil, 0, errors.New("db down"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunPending)
+			srv.cfg.RunnerTarget, srv.cfg.KernelEnforceK8s, srv.cfg.GroundtruthK8sSensor = "k8s", true, true
+			srv.cfg.Store = inputCountStore{dispatchTestStore: st, n: tc.n, err: tc.err}
+			p := dispatchParams{Policy: types.RunPolicySpec{Kernel: tc.kernel}}
+			if got := srv.kernelEnforceRefused(context.Background(), run, p); got != tc.refused {
+				t.Fatalf("refused = %v, want %v", got, tc.refused)
+			}
+			row := false
+			for _, ev := range audit.snapshot() {
+				var d map[string]any
+				_ = json.Unmarshal(ev.Data, &d)
+				row = row || ev.Action == "run.dispatch" && d["reason"] == reasonKernelEnforceRefused
+			}
+			if row != tc.refused {
+				t.Errorf("kernel_enforce_refused row = %v, want %v", row, tc.refused)
+			}
+		})
 	}
 }

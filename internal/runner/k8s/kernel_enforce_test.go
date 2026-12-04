@@ -280,6 +280,7 @@ func TestKernelEnforce_RefusedBeforeAnythingExists(t *testing.T) {
 		{"interactive", Config{}, func(s *runner.SandboxSpec) { s.Interactive = true }},
 		{"extras", Config{}, func(s *runner.SandboxSpec) { s.Containers = []runner.ExtraContainer{{Name: "db", Image: "postgres"}} }},
 		{"held", Config{}, func(s *runner.SandboxSpec) { s.GateAgent = true }},
+		{"run inputs", Config{}, func(s *runner.SandboxSpec) { s.ProxyConfig.RunInputs, s.InputBytes = true, 1<<20 }},
 		{"arm64-only image", Config{}, func(s *runner.SandboxSpec) { s.ImageArches = []string{"arm64"} }},
 		{"no proxy image", Config{}, func(s *runner.SandboxSpec) {}},
 	} {
