@@ -294,7 +294,11 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 		return gap, "mask_uncovered"
 	}
 	tail := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
-	tail.gen = s.takeCaptureGen(ctx, runID)
+	if stdout == nil {
+		// A fill (stdout set) moves no generation: a stream goes on serving the committed stdout row until a recording
+		// row replaces it (outputStream.servableRow).
+		tail.gen = s.takeCaptureGen(ctx, runID)
+	}
 	tail.sink = &tailSink{ring: &tail.ring}
 	begins := &prefixCheck{want: stdout}
 	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins), guard: s.maskGuard(runID)}
