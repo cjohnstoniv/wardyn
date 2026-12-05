@@ -25,6 +25,7 @@ const (
 
 // errRecordingOnlyRestart is a recording-only run's revive refused at its restart: its runner no longer says it keeps
 // the run's output out of every container log (a downgraded runner, or one restarted with recording off).
+//lint:ignore ST1005 the text is the sentence the refused person reads, as the dispatch refusal's is
 var errRecordingOnlyRestart = errors.New(recordingOnlyTargetMsg)
 
 // reviveBelowRecordingOutput refuses, before anything restarts, the revive of a run whose kept mode is below its owner's
