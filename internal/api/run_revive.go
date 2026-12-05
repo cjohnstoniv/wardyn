@@ -262,10 +262,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	sealPerEntryRules(cfg, layers) // the restriction's push and tool rules, in the form the config carries
 	// A restriction can add review paths to a run stored without any, so the removal hold is raised here and
 	// the runner's settings are checked again for it, before the claim. It is never lowered.
-	if raiseRevivedPushHoldRemovals(s.cfg.PushHoldRemovals, cfg) {
-		if rerr := s.reviveProxySettingRunnerRefusal(run, cfg); rerr != nil {
-			return reviveResult{}, rerr
-		}
+	if rerr := s.reviveRaisedHoldRefusal(run, cfg); rerr != nil {
+		return reviveResult{}, rerr
 	}
 	reassertDenyAllPushes(cfg, layers) // before revivePATNarrowing reads it
 	re, rerr := reassertProxyCeiling(run, cfg, c, layers, edits...)
@@ -273,7 +271,9 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		s.auditReviveCeilingRefusal(ctx, run, rerr, actorType, actor)
 		return reviveResult{}, rerr
 	}
-	adoGate := cfg.ADOGrant // the organisation's, after the ceiling kept or withdrew the lane and before a laptop copy drops it
+	// adoGate: the organisation's, after the ceiling kept or withdrew the lane and before a laptop copy drops it.
+	// pqFloor: the post-quantum floor the revive sealed, copied out so the MCP phase is handed no part of the sealed config.
+	adoGate, pqFloor := cfg.ADOGrant, cfg.TLSPostQuantum
 	imageMark, rerr := s.reviveImageRefusals(ctx, run, c.requiredImageSigners, actorType, actor)
 	if rerr != nil {
 		return reviveResult{}, rerr
@@ -281,7 +281,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	if rerr := s.reviveOwnerRecheck(ctx, run, cfg, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
-	if rerr := s.reviveMCPSandboxRefusal(ctx, run, rebooted, len(edits) > 0, actorType, actor); rerr != nil {
+	fence, rerr := s.reviveMCPSandboxRefusal(ctx, run, rebooted, len(edits) > 0, actorType, actor) // the MCP rows, read before success
+	if rerr != nil {
 		return reviveResult{}, rerr
 	}
 	if rerr := s.reviveCapPrecheck(ctx, run, rebooted); rerr != nil {
@@ -389,14 +390,14 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			return reviveResult{}, rerr
 		}
 	}
-	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, data, actorType, actor)
+	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, pqFloor, fence, data, actorType, actor)
 	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
 }
 
 // reviveSucceeded is a successful revive's last steps, in this order: this replica's lease-ended mark and
-// lost cut cleared, the proxy release recorded, the run.revive success row, then the run's MCP servers.
+// lost cut cleared, the proxy release recorded, the run.revive success row, then the run's MCP servers under the floor it sealed.
 func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.RunReviver, run types.AgentRun, gen int,
-	rebooted, edit bool, data map[string]any, actorType types.ActorType, actor string) {
+	rebooted, edit bool, pq string, fence mcpFence, data map[string]any, actorType types.ActorType, actor string) {
 	s.leaseEnded.Delete(run.ID)
 	s.lostCuts.Delete(run.ID) // only a revive that succeeded clears this replica's cut
 	if err := reviver.SetRunProxyRelease(ctx, run.ID, version.Version); err != nil {
@@ -408,7 +409,7 @@ func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.Run
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "success", mustJSON(data)))
 	// The run's MCP servers last, on a bound of their own: nothing of theirs changes the revive's answer.
 	mcpCtx, endMCP := reviveMCPContext(ctx, lockCtx)
-	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit)
+	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit, pq, fence) // pq: the floor the revive sealed
 	endMCP()
 }
 
@@ -602,7 +603,7 @@ func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver,
 	if !keepScrub { // an egress edit's fallback revive keeps the stored setting (liveEgressEdit.keepStoredScrub)
 		s.raiseRevivedScrub(run, cfg, grants) // before the runner check below, which refuses a raised scrub on an old runner
 	}
-	return cfg, old, s.reviveProxySettingRunnerRefusal(run, cfg)
+	return cfg, old, s.reviveEgressPosture(ctx, run, s.reviveADOSignIn(run, cfg)) // raises the post-quantum floor first
 }
 
 // rescopeRevivedPATGrants is scopePATGrants over the allowlist entries whose grant row still exists.

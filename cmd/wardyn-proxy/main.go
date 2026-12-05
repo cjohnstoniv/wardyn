@@ -83,6 +83,7 @@ func main() {
 	// The move helper's modes, whose flags are in move_helper.go: wardynd's Kubernetes driver reads and writes a moved
 	// run's files with them. It exits when one is named.
 	exitIfMoveHelper()
+	exitIfUserNSProbe()
 
 	if *egressCanary != "" {
 		conn, err := net.DialTimeout("tcp", *egressCanary, egressCanaryTimeout)

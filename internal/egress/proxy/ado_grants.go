@@ -16,6 +16,19 @@ type ADOGrantConfig struct {
 	Organization string                `json:"organization"`
 	Capabilities []adoscope.Capability `json:"capabilities"`
 	Hosts        []string              `json:"hosts"`
+	// CLITenantID is the tenant the run's Azure CLI is signed in to for Azure DevOps (internal/api's
+	// signInADOAzureCLI). Set, the proxy admits the Entra host by this key alone, with no allowed_domains entry,
+	// and the door answers that tenant's OpenID configuration there and refuses every other request
+	// (azure_arm_door.go). Omitempty: an older proxy refuses the key.
+	CLITenantID string `json:"cli_tenant_id,omitempty"`
+}
+
+// CLITenant is g's CLITenantID; nil-safe. The runner drivers read it to check the image they start.
+func (g *ADOGrantConfig) CLITenant() string {
+	if g == nil {
+		return ""
+	}
+	return g.CLITenantID
 }
 
 // adoGrantsByHost is the run's grant indexed by host; nil == no host gated.

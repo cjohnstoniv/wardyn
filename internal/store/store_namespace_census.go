@@ -156,6 +156,8 @@ var namespaceCensusExempt = map[string]string{
 	"inbound_trusts.subject":                    "an outside provider's sub claim, matched as bytes; never a Wardyn principal",
 	"portal_issuers.created_by":                 "the admin who bound the issuer; this table is the registry the census consults",
 	"run_clone_status.repos":                    "a run's own repository folders and clone outcomes; no person list",
+	"run_agent_config_status.requested":         "a run's own in-sandbox drive paths; no person list",
+	"run_agent_config_status.drives":            "a run's own in-sandbox drive paths and install counts; no person list",
 	"run_support_grants.owner_email":            "an email address; a principal is never stored in it",
 	"run_mcp_sandboxes.reserved":                "an MCP sandbox's CPU and memory; never a principal",
 	"runner_drains.created_by":                  "the administrator who drained a runner; it confers and restricts nothing about that person",

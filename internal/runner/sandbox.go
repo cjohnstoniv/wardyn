@@ -129,8 +129,9 @@ const ExecCAWait = `if [ "${SSL_CERT_FILE:-}" = /tmp/wardyn/ca-bundle.pem ] && {
 fi
 ` + ExecJavaTrust
 
-// ExecJavaTrust is the part of ExecCAWait that adds -Djavax.net.ssl.trustStore to JAVA_TOOL_OPTIONS (javatrust.ShExport):
-// the same text install_mitm_ca and attach-bashrc.sh carry, so every Wardyn shell exports the one store the same way.
+// ExecJavaTrust is the part of ExecCAWait that adds -Djavax.net.ssl.trustStore, with the run's proxy properties, to
+// JAVA_TOOL_OPTIONS (javatrust.ShExport): the same text install_mitm_ca and attach-bashrc.sh carry, so every Wardyn
+// shell exports the one store the same way.
 // With an idle builder advertised in WARDYN_JAVA_IDLE it waits, at most 15 s, for this start's build; it never waits
 // for the CA files, and with no advertisement it never waits at all.
 const ExecJavaTrust = javatrust.ShExport
@@ -210,6 +211,10 @@ var proxySidecarEnvKnobNames = []string{
 	"WARDYN_MODEL_USAGE",
 	// The proxy's shorter bound on serving a last-good injected credential past its lease (inject.go).
 	"WARDYN_PROXY_STALE_CREDENTIAL_MAX",
+	// The engine behind the egress host and method verdict: builtin (unset) or opa. The proxy reads it at start.
+	"WARDYN_POLICY_EVALUATOR",
+	// Opt in to reading the forge's push rulesets as evidence on the push row (proxy/push_forge_ruleset.go).
+	"WARDYN_PUSH_FORGE_RULESETS",
 }
 
 // ProxySidecarEnvKnobNames returns a COPY of the knob-name list: exported for the
@@ -318,6 +323,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		PortRule:             pc.PortRule,
 		EgressCandidate:      pc.EgressCandidate,
 		NoNetwork:            pc.NoNetwork,
+		TLSPostQuantum:       pc.TLSPostQuantum,
 	}
 	if pc.DesktopSignins {
 		cfg.SigninListen = ":" + strconv.Itoa(SigninListenPort)
@@ -358,9 +364,11 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		ProviderNames:       c.ProviderNames,
 		AliasOrigins:        c.AliasOrigins,
 		NoNetwork:           c.NoNetwork,
+		TLSPostQuantum:      c.TLSPostQuantum,
 		PushHoldRemovals:    c.PushHoldRemovals,
 		RunInputs:           c.RunInputs,
 		Outage:              c.Outage,
 		Trace:               c.Trace,
+		ADOGrant:            c.ADOGrant,
 	}
 }

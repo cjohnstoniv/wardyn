@@ -138,7 +138,7 @@ func TestKEK_BootRefusesUnfitKeys(t *testing.T) {
 		{name: "signing key in another vault", cfg: func(c *KEKConfig) { c.SigningKey = "https://other.vault.azure.net/keys/sig" }, want: "same vault"},
 		{name: "versioned key id", cfg: func(c *KEKConfig) { c.Key += "/0123456789abcdef0123456789abcdef" }, want: "versionless"},
 		{name: "not a key id", cfg: func(c *KEKConfig) { c.Key = strings.Replace(c.Key, "/keys/", "/secrets/", 1) }, want: "not a key identifier"},
-		{name: "managed HSM", cfg: func(c *KEKConfig) { c.Key = "https://pool.managedhsm.azure.net/keys/k" }, want: "Managed HSM"},
+		{name: "managed HSM key beside a vault signing key", cfg: func(c *KEKConfig) { c.Key = "https://pool.managedhsm.azure.net/keys/k" }, want: "same vault"},
 		{name: "sovereign cloud", cfg: func(c *KEKConfig) { c.Key = "https://kv.vault.azure.cn/keys/k" }, want: "*.vault.azure.net"},
 		{name: "plain http", cfg: func(c *KEKConfig) { c.Key = "http://kv.vault.azure.net/keys/k" }, want: "plain http://"},
 		{name: "unreachable", prep: func(f *fakeKV) { f.force = slices.Repeat([]int{http.StatusServiceUnavailable}, 100) }, want: "503"},
@@ -218,10 +218,10 @@ func TestKEK_BlobFormat(t *testing.T) {
 		t.Fatalf("WrapVersion = (%q, %v); want %q", got, err, wv+"/"+sv)
 	}
 	f.resetCalls()
-	_, err := k.Unwrap(t.Context(), kek.Encode("wardyn/kek/azurekv/v2", fs[1], fs[2], fs[3], fs[4]), bind)
-	kektest.Definitive(t, "Unwrap of a v2 wrap", err)
+	_, err := k.Unwrap(t.Context(), kek.Encode("wardyn/kek/azurekv/v3", fs[1], fs[2], fs[3], fs[4]), bind)
+	kektest.Definitive(t, "Unwrap of a v3 wrap", err)
 	if !strings.Contains(err.Error(), "newer wardynd") || errors.Is(err, kek.ErrCorrupt) {
-		t.Fatalf("Unwrap of a v2 wrap = %v; want the newer-wardynd refusal, not kek.ErrCorrupt", err)
+		t.Fatalf("Unwrap of a v3 wrap = %v; want the newer-wardynd refusal, not kek.ErrCorrupt", err)
 	}
 	_, err = k.Unwrap(t.Context(), append(w, 0, 0, 0, 0), bind)
 	kektest.Definitive(t, "Unwrap of a wrap with trailing bytes", err)

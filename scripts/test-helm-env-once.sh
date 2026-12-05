@@ -96,6 +96,28 @@ render -f "$ALLON" -f "$TMP/k8s.yaml" >"$TMP/k8s.out"
 once "k8s.enabled plus an extraEnv WARDYN_RUNNER: the chart value" "$TMP/k8s.out" WARDYN_RUNNER k8s
 once "k8s.enabled plus an env WARDYN_K8S_NAMESPACE: the chart value" "$TMP/k8s.out" WARDYN_K8S_NAMESPACE "$(value "$TMP/allon.out" WARDYN_K8S_NAMESPACE)"
 
+# The previous key pair is off by default and, when set, renders each of its three variables once.
+AZ=("${BASAL[@]}" --set kek.provider=azurekv --set secretStore.azure.vaultUrl=https://v.vault.azure.net --set secretStore.azure.tenantId=t
+  --set secretStore.azure.clientId=c --set kek.azurekv.key=https://v.vault.azure.net/keys/new --set kek.azurekv.signingKey=https://v.vault.azure.net/keys/news)
+render "${AZ[@]}" >"$TMP/azoff.out"
+[[ -z "$(names "$TMP/azoff.out" | grep -x 'WARDYN_AZURE_.*_PREVIOUS' || true)" ]] || die "a previous-pair variable renders by default"
+ok "previous key pair: off by default"
+render "${AZ[@]}" --set kek.azurekv.keyPrevious=https://v.vault.azure.net/keys/old --set kek.azurekv.signingKeyPrevious=https://v.vault.azure.net/keys/olds \
+  --set secretStore.azure.clientIdPrevious=p >"$TMP/azprev.out"
+once "previous key pair: wrapping key" "$TMP/azprev.out" WARDYN_AZURE_KEK_KEY_PREVIOUS https://v.vault.azure.net/keys/old
+once "previous key pair: signing key" "$TMP/azprev.out" WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS https://v.vault.azure.net/keys/olds
+once "previous key pair: client id" "$TMP/azprev.out" WARDYN_AZURE_CLIENT_ID_PREVIOUS p
+refuses() { # <label> <message fragment> <helm args>
+  local label=$1 want=$2 out
+  shift 2
+  if out="$(render "$@" 2>&1)"; then die "$label: the render was not refused"; fi
+  grep -qF -- "$want" <<<"$out" || die "$label: refused, but not with \"$want\": $(head -c 300 <<<"$out")"
+  ok "$label: refused"
+}
+refuses "previous wrapping key without its signing key" "keyPrevious and kek.azurekv.signingKeyPrevious are set together" "${AZ[@]}" --set kek.azurekv.keyPrevious=https://v.vault.azure.net/keys/old
+refuses "previous client id without a previous pair" "clientIdPrevious needs" "${AZ[@]}" --set secretStore.azure.clientIdPrevious=p
+refuses "previous pair equal to the current pair" "name the current pair" "${AZ[@]}" --set kek.azurekv.keyPrevious=https://V.vault.azure.net/keys/NEW --set kek.azurekv.signingKeyPrevious=https://v.vault.azure.net/keys/news
+
 render "${BASAL[@]}" >"$TMP/default.out"
 render "${BASAL[@]}" --set 'extraEnv[0].name=WARDYN_ENV_ONCE_PROBE' --set 'extraEnv[0].value=x' >"$TMP/probe.out"
 [[ "$(names "$TMP/probe.out")" == "$(names "$TMP/default.out")"$'\n'WARDYN_ENV_ONCE_PROBE ]] \

@@ -39,8 +39,8 @@ func saveBodyWith(scope, group, name, kind, intent string) string {
 // exactly these.
 func TestTemplatePolicyKeysArePinned(t *testing.T) {
 	want := []string{"allow_all_egress", "allowed_domains", "allowed_methods", "data_out", "denied_domains", "eligible_grants",
-		"first_use_approval", "first_use_hold_seconds", "harness_inner_walls", "host_rules", "llm_inspection", "local_folders", "max_holds", "outage", "recording",
-		"refuse_ip_literals"}
+		"first_use_approval", "first_use_hold_seconds", "harness_inner_walls", "host_rules", "kernel", "llm_inspection", "local_folders", "max_holds", "outage", "recording",
+		"recording_output", "refuse_ip_literals"}
 	got := templatePolicyKeys()
 	slices.Sort(got)
 	if !slices.Equal(got, want) {

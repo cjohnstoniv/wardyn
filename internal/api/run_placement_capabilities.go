@@ -123,7 +123,7 @@ func (s *Server) runnerStreamCapabilities(ctx context.Context, id uuid.UUID) (pl
 			NetworkPolicyAcknowledged: cs.NetworkPolicyAcknowledged, SessionRecording: cs.SessionRecording,
 			UserDrives: cs.UserDrives, ManagedFiles: cs.ManagedFiles, ExtraContainers: cs.ExtraContainers, GatedStart: cs.GatedStart,
 			EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement, Freeze: cs.Freeze,
-			ExecOutputUncaptured: cs.ExecOutputUncaptured, NetworkPolicyCheck: cs.NetworkPolicyCheck,
+			ExecOutputUncaptured: cs.ExecOutputUncaptured, NetworkPolicyCheck: cs.NetworkPolicyCheck, RecordingOnly: cs.SessionRecording && cs.RecordPerRun && cs.RecordingOnly,
 		},
 		Source: types.RunEvidenceRunnerAsserted, Capacity: reported.Capacity, AllowedRoots: reported.AllowedRoots, impl: ep.sub,
 	}, nil
@@ -200,7 +200,7 @@ func intersectCapabilities(sets ...placementCaps) placementCaps {
 	out := placementCaps{Source: types.RunEvidenceSubstrate, Capabilities: runner.Capabilities{
 		Driver: sets[0].Driver, Resolved: map[types.ConfinementClass]string{}, Freeze: map[types.ConfinementClass]bool{},
 		StructuralEgress: true, NetworkPolicy: true, NetworkPolicyAcknowledged: true, SessionRecording: true,
-		UserDrives: true, ManagedFiles: true, ExtraContainers: true, GatedStart: true, EphemeralDiskEnforcement: sets[0].EphemeralDiskEnforcement,
+		UserDrives: true, ManagedFiles: true, ExtraContainers: true, GatedStart: true, EphemeralDiskEnforcement: sets[0].EphemeralDiskEnforcement, RecordingOnly: true,
 	}}
 	for _, c := range sets[0].ConfinementClasses {
 		if every(sets, func(s placementCaps) bool { return slices.Contains(s.ConfinementClasses, c) }) {
@@ -218,7 +218,7 @@ func intersectCapabilities(sets ...placementCaps) placementCaps {
 		out.UserDrives = out.UserDrives && s.UserDrives
 		out.ManagedFiles = out.ManagedFiles && s.ManagedFiles
 		out.ExtraContainers, out.GatedStart = out.ExtraContainers && s.ExtraContainers, out.GatedStart && s.GatedStart
-		out.ExecOutputUncaptured = out.ExecOutputUncaptured || s.ExecOutputUncaptured
+		out.ExecOutputUncaptured, out.RecordingOnly = out.ExecOutputUncaptured || s.ExecOutputUncaptured, out.RecordingOnly && s.RecordingOnly
 		if diskEnforcementRank(s.EphemeralDiskEnforcement) < diskEnforcementRank(out.EphemeralDiskEnforcement) {
 			out.EphemeralDiskEnforcement = s.EphemeralDiskEnforcement
 		}

@@ -18,6 +18,9 @@ type GroundtruthSensorConfig struct {
 	// records the CC3 gap only, exactly as before, and keeps the sensor's own
 	// WARDYN_GROUNDTRUTH_BLIND_RUNS list.
 	GroundtruthK8sSensor bool
+	// KernelEnforceK8s is WARDYN_K8S_KERNEL_ENFORCE, read by the Kubernetes executor and here: dispatch refuses
+	// kernel.enforce: on unless it is set (kernelEnforceRefusal).
+	KernelEnforceK8s bool
 }
 
 // sensorBypassReason is why the host sensor cannot see a run, or "" when it can.
@@ -28,9 +31,12 @@ type GroundtruthSensorConfig struct {
 // deployment (the long-standing behaviour); CC2 only where the Kubernetes sensor
 // runs, which is where it replaces a static list.
 //
-// The reason reads only the run and the control plane's switch, never where the run
+// A CC2 run that asks for gVisor runtime monitoring gets the gVisor reason on every
+// deployment: the host stays blind to it, and the gVisor stream is recorded apart.
+//
+// The reason reads only the run and the control plane's switches, never where the run
 // runs: a CC2 container run on a registered runner still gets the gVisor reason.
-func sensorBypassReason(run types.AgentRun, k8sSensor bool) string {
+func sensorBypassReason(run types.AgentRun, k8sSensor, gvisorMonitor bool) string {
 	switch {
 	case run.MachineKind == types.MachineLinuxVM:
 		return "linux-vm-host-ebpf-blind"
@@ -40,7 +46,7 @@ func sensorBypassReason(run types.AgentRun, k8sSensor bool) string {
 		return "windows-vm-host-ebpf-blind"
 	case run.ConfinementClass == types.CC3:
 		return "cc3-kata-host-ebpf-blind"
-	case run.ConfinementClass == types.CC2 && k8sSensor:
+	case run.ConfinementClass == types.CC2 && (k8sSensor || gvisorMonitor):
 		return "cc2-gvisor-host-ebpf-blind"
 	}
 	return ""
@@ -51,19 +57,38 @@ func sensorBypassReason(run types.AgentRun, k8sSensor bool) string {
 // the gap is visible whether or not an operator listed the run anywhere. Same
 // data shape as the sensor's own bypass event (reason, run_id), so downstream
 // correlation reads both alike, plus guest_sensor: "requested" when the run was
-// minted an in-guest sensor token, else "off". The row is written either way: the
-// host stays blind, and the in-guest stream is the weaker one.
-func (s *Server) recordSensorBypass(ctx context.Context, run types.AgentRun, guestSensor bool) {
-	reason := sensorBypassReason(run, s.cfg.GroundtruthK8sSensor)
+// minted an in-guest sensor token, else "off", and gvisor_monitor: "requested"
+// when the run asks for gVisor runtime monitoring, else "off". The row is written
+// either way: the host stays blind, and the in-guest and gVisor streams are the
+// weaker ones, with their coverage on rows of their own.
+func (s *Server) recordSensorBypass(ctx context.Context, run types.AgentRun, guestSensor, gvisorMonitor bool) {
+	reason := sensorBypassReason(run, s.cfg.GroundtruthK8sSensor, gvisorMonitor)
 	if reason == "" {
 		return
 	}
-	requested := "off"
-	if guestSensor {
-		requested = "requested"
-	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "kernel.sensor.bypass",
 		run.ID.String(), "success", mustJSON(map[string]any{
-			"reason": reason, "run_id": run.ID.String(), "guest_sensor": requested,
+			"reason": reason, "run_id": run.ID.String(), "guest_sensor": requestedOrOff(guestSensor),
+			"gvisor_monitor": requestedOrOff(gvisorMonitor),
 		})))
+}
+
+// requestedOrOff is a sensor's word on the bypass row.
+func requestedOrOff(requested bool) string {
+	if requested {
+		return "requested"
+	}
+	return "off"
+}
+
+// gvisorMonitorRequested says whether run asks for gVisor runtime monitoring: features.gvisor_monitor is on in the
+// dispatch's site configuration snapshot (sc, err: the one read that decides the gVisor ask and the posture check) and the
+// run is a Wall-tier (CC2) container. The substrate then runs it under the traced runtime or refuses it
+// (runner.ErrGvisorMonitorUnavailable). An unread snapshot asks for nothing, but never reaches a start: the dispatch
+// refuses an unread site configuration on every placement (refuseEgressPosture).
+func (s *Server) gvisorMonitorRequested(run types.AgentRun, sc types.SiteConfig, err error) bool {
+	if run.ConfinementClass != types.CC2 || run.MachineKind.Normalize() != "" || s.cfg.Store == nil || err != nil {
+		return false
+	}
+	return siteFeatureOn(sc, featureGvisorMonitor)
 }

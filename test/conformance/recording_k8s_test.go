@@ -115,6 +115,7 @@ func TestRecordingK8s(t *testing.T) {
 	startHopFakeK8s(t, restCfg, cs, ns, agentImage, ca, host, uuid.New(), token)
 
 	var runID uuid.UUID
+	out := &execOutput{} // the recorded exec's output as the driver's log follow delivers it
 	conformance.CheckRecordingCapability(t, r, conformance.RecordingOptions{
 		Options: conformance.Options{
 			SandboxImage: agentImage,
@@ -131,9 +132,18 @@ func TestRecordingK8s(t *testing.T) {
 				ControlPlaneCAPEM: string(ca.CertPEM),
 				Policy:            types.RunPolicySpec{MinConfinementClass: types.CC1},
 			}
+			spec.ExecOutput = out
 			runID = spec.RunID
 		},
 		RecordingProbe: func(t *testing.T, _ string) {
+			// The image has no asciinema, so wardyn-rec copies the agent's output itself; the driver drops the
+			// recorder's own first line, which is not the run's output.
+			waitFor(t, 60*time.Second, "the recorded exec's output in the driver's tail", func() bool {
+				return strings.Contains(out.String(), "wardyn-rec-canary\n")
+			})
+			if strings.Contains(out.String(), types.RecorderStdoutLine) {
+				t.Fatalf("the recorder's own line reached the run's output: %q", out.String())
+			}
 			want := "hopfake: recording run=" + runID.String()
 			logs := waitForHopfakeLog(t, cs, ns, host, want, 90*time.Second)
 			for line := range strings.SplitSeq(logs, "\n") {

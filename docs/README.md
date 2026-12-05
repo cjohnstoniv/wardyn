@@ -21,6 +21,7 @@
 | Run it locally and watch the boundary hold | [TRY-IT.md](TRY-IT.md) |
 | Answer a vendor security questionnaire: what leaves the box | [DATA-FLOW.md](DATA-FLOW.md) |
 | Verify a release artifact (cosign signatures, SBOM attestations) | [VERIFY.md](VERIFY.md) |
+| Know which links use hybrid post-quantum key exchange (ML-KEM) and signatures (ML-DSA), and what stays classical | [POST-QUANTUM.md](POST-QUANTUM.md) |
 | Answer a data-subject request: what Wardyn retains | [OPERATIONS.md](OPERATIONS.md#retention-erasure-and-gdpr--a-residual-not-a-solved-problem) |
 | State an export-control classification (ECCN, EAR) for a procurement form | [EXPORT.md](EXPORT.md) |
 | Know how Wardyn is built: AI-written code under a human maintainer | [HOW-WARDYN-IS-BUILT.md](HOW-WARDYN-IS-BUILT.md) |
@@ -67,6 +68,7 @@
 | Let an agent-sandbox controller make the agent pods | [operations/kubernetes-agent-sandbox.md](operations/kubernetes-agent-sandbox.md) |
 | Keep warm placeholder pods so runs can start on a node with the image pulled (experimental) | [operations/kubernetes-warm-pools.md](operations/kubernetes-warm-pools.md) |
 | See which run and person a Kubernetes kernel-sensor alert belongs to | [operations/kubernetes-ground-truth.md](operations/kubernetes-ground-truth.md) |
+| Refuse direct loader exec in the kernel with Tetragon (opt-in, CC1 on Kubernetes; tested on Kubernetes 1.37.0, Tetragon v1.8.0, amd64; nodes must keep ptrace from the agent) | [operations/kubernetes-kernel-enforce.md](operations/kubernetes-kernel-enforce.md) |
 | Set up as a security admin: a first-setup checklist | [operations/security-admin-setup.md](operations/security-admin-setup.md) |
 | Monitor a deployment: metrics, health and audit sinks | [operations/monitoring.md](operations/monitoring.md) |
 | Rotate the age key, or use an external key store | [operations/secrets-and-keys.md](operations/secrets-and-keys.md) |

@@ -43,8 +43,8 @@
 
 > [!WARNING]
 > **Not every seam is registry-backed, and this rule used to claim they all were.**
-> - `egress.Evaluator` has a real interface AND a conformance suite, but **no registry, no selector env var, and exactly one implementation** — the only override is an in-process `Options.Evaluator` field that nothing outside tests sets.
-> - `/healthz` correspondingly reports `policy_engine: {selected: "builtin"}` with no `available` list.
+> - `egress.Evaluator` has a real interface AND a conformance suite and two implementations, `builtin` and the embedded OPA engine, but **no registry**: the selector is `WARDYN_POLICY_EVALUATOR` (`builtin` or `opa`), read by each `wardyn-proxy` at start.
+> - `/healthz` reports `policy_engine: {selected: "builtin"}` with no `available` list: that is wardynd's own seam. A proxy running OPA says so on its decision rows (`policy_version`).
 > - An interface plus a conformance suite is a real head start on pluggability.
 > - It is not the same thing as a swappable seam, and the difference is exactly what this document exists to keep straight.
 
@@ -101,7 +101,7 @@
 ### Ingress / egress controls
 
 - **Split, and the halves differ.**
-- The *decision* is a seam — `egress.Evaluator`, with a conformance suite — but it has one implementation and no selector (see §1).
+- The *decision* is a seam — `egress.Evaluator`, with a conformance suite — with two implementations and an env selector, no registry (see [the standard](#1-the-standard) and [the embedded OPA engine](#egress-policy-the-embedded-opa-engine)).
 - The *enforcement point*, the `wardyn-proxy` sidecar, is **not** swappable:
   - a replacement would have to reimplement credential minting, the approval channel, recording upload, the git broker, the LLM routes, decision-log streaming, run-token handling and the MITM CA.
 - There is no published contract for that, and there should not be one yet.
@@ -199,8 +199,8 @@
 | Secret store | `secretstore.Store` (0.7: `For(owner)` is part of the interface — per-principal namespacing, not a `pg`-only feature); store mode adds `secretstore.External`, the backend a pointer row names | `pg` (envelope-encrypted Postgres rows) | **Vault** store mode (the organisation's Vault holds every value; OpenBao is a supported endpoint) | `vaultkv`, `azurekv` and the key that wraps a `pg` row; see [below](#secret-store-registered-alternates). | `secretstore/secretstoretest`, run against `pg`, `vaultkv` on a fake Vault, `azurekv` on a fake Key Vault, and live Vault OSS and OpenBao (`WARDYN_TEST_VAULT`) | shipped |
 | Key-encryption key | `kek.KEK`: wraps and unwraps each `pg` row's data key; see [below](#key-encryption-key-interface). | `local` (derived from `WARDYN_AGE_KEY`) | **Vault Transit** (the key never leaves Vault and every unwrap is in its audit log), or store mode above, which needs no KEK at all | `transit`, `azurekv` and `awskms`; see [below](#key-encryption-key-registered-alternates). | `kek` golden vectors; `secretstore/secretstoretest` run through `pg` under a fake Transit; live Vault OSS and OpenBao (`WARDYN_TEST_VAULT`) | shipped (selected by `WARDYN_KEK`, not the component registry: a KEK is a part of the `pg` store, not a store) |
 | Recording | `recording.Store` | `pg` (`fs` via `WARDYN_RECORDING_STORE=fs`) | `pg` (readable from any process, unlike `fs`; object storage optional at scale). More than one replica is opt-in via `ha.enabled` ([docs/OPERATIONS.md](OPERATIONS.md)) | `fs`; S3/GCS object store (planned) | `recording/recordingtest` | shipped |
-| Egress policy | `egress.Evaluator` | `builtin` (RunPolicySpec) | **OPA/Rego** | `opa` / `cedar` (planned) | `egress/evaluatortest` | shipped (seam); evaluator alternates planned |
-| LLM gateway | none — the route is hard-wired in [`internal/egress/proxy/local_routes.go`](../internal/egress/proxy/local_routes.go) (no swap point) | `direct` (pinned-IP RoundTrip) | LiteLLM / Portkey / Envoy AI GW behind wardyn-proxy | external gateway (planned) | — (nothing to conform to) | no seam yet; external gateway planned |
+| Egress policy | `egress.Evaluator` | `builtin` (RunPolicySpec) | **OPA/Rego** | `opa` (embedded, `WARDYN_POLICY_EVALUATOR=opa`; [below](#egress-policy-the-embedded-opa-engine)); `cedar` (planned) | `egress/evaluatortest` | shipped (seam and `opa`); `cedar` planned |
+| LLM gateway | none — the route is hard-wired in [`internal/egress/proxy/local_routes.go`](../internal/egress/proxy/local_routes.go) (no swap point) | `direct` (pinned-IP RoundTrip) | LiteLLM / Portkey / Envoy AI GW behind wardyn-proxy | an in-path gateway is held in a [design record](design/0.12/integrate-not-invent.md#3-an-llm-gateway-in-the-model-path), not scheduled | — (nothing to conform to) | no seam; held, not scheduled |
 | Interactive access lane | none — the browser terminal (`Runner.Attach`), the SSH gateway ([`internal/api/sshgateway.go`](../internal/api/sshgateway.go)) and the UI-sandbox relay ([`internal/api/uigateway.go`](../internal/api/uigateway.go) over `runner.ExecSession`) are three hard-wired lanes, not implementations of one interface | browser terminal; `ssh`/sftp/`-L` and the `ui_apps` relay both off unless their listener env var is set | same (each lane is opt-in per deployment) | Apps ride the **image**, not a seam; see [below](#interactive-access-lane-registered-alternates). | `test/conformance`'s `ExecStreamLoopbackRelay`, the one layer these lanes share; see [below](#interactive-access-lane-conformance). | no seam yet; native lane exploratory |
 | Git provider kinds | none, and deliberately not one — `GitProviderKind` ([`internal/types/workspace_provider.go`](../internal/types/workspace_provider.go)) is a **CLOSED set**: `github` and `azure_devops`, enumerated in `ClosedGitProviderKinds`, with `ClosedGitLanes` (`app`/`pat`/`ssh`) closed beside it | both kinds ship; a row's `base_urls` cover the self-hosted variants (GHES, ADO Server) of the SAME two kinds over HTTPS | same — a new forge FAMILY is a code change, not a configuration one | none, by construction | — (nothing to conform to) | no seam, on purpose; see [below](#git-provider-kinds-seam-status). |
 | Run-level custom components | none, and deliberately not one — `ComponentKind` ([`internal/types/component.go`](../internal/types/component.go)) is a closed vocabulary; the one open kind, `custom`, is data (a `ComponentDefinition`), not code | no component exists until an admin or a person defines one | same — a component names hosts and secrets, and a new delivery mode is a code change | none, by construction | — (nothing to conform to) | no seam, on purpose; see [below](#run-level-custom-components-seam-status). |
@@ -210,6 +210,18 @@
 
 - All recommended-prod candidates are Apache-2.0 / permissive, self-hostable, and CNCF-graduated/incubating where available (SPIRE, OPA, Tetragon, Cilium), OpenInfra-Foundation-governed (Kata Containers), or LF-governed (OpenBao).
 - None are built in this effort — each is a documented row with a seam (or a planned one) and a conformance contract ready to hold it.
+
+### Egress policy: the embedded OPA engine
+
+- `WARDYN_POLICY_EVALUATOR=opa` runs the embedded OPA engine in each `wardyn-proxy` that starts with it; unset or `builtin` is unchanged, and any other value stops the proxy starting.
+- OPA decides the host verdict and whether the method passes, nothing else.
+  - The port rule, host rules, private-IP guard, first-use approval, IP vetting and credential injection stay in the proxy.
+- The Rego bundle ([`egress.rego`](../internal/egress/opa/egress.rego)) is compiled in, versioned and fixed at proxy start. A running proxy takes only deny-only narrowing, so it has no reload.
+  - Each decision row carries `policy_version`: the bundle version and a digest of its bytes. A builtin proxy's rows have none.
+  - It is spool record version 3. A runner writes none until its organisation stores version 3, so upgrade the organisation first.
+  - To roll wardynd back below 0.11.0-rc.13, follow [runner-offline.md](runner-offline.md): a builtin proxy also writes version-3 records, so the selector alone is not enough.
+- The live deny list is read first, by the builtin's code. An evaluation that fails, is cancelled or gives no verdict is a deny (`policy:evaluator-error`).
+- The engine runs in the proxy process, with no server and no network. OPA is Apache-2.0 ([licence](https://github.com/open-policy-agent/opa/blob/v1.22.4/LICENSE)); the name implies no endorsement.
 
 ### Sandbox / confinement: registered alternates
 
@@ -302,4 +314,5 @@
 - [EXTENDING.md](EXTENDING.md#extension-points) lists each seam's interface, registry and test package, including the closed sets (model provider kinds, credential classes) that have no seam.
 - `Store.For(owner)` is part of the secret-store contract: `RunConformance`'s `owner_*` cases hold an alternate to the fallback and isolation rules `pg` implements.
 - `WARDYN_CONFINEMENT_MAP` in `cmd/wardynd` maps a confinement class to a substrate and runtime.
-- Planned impls (seams ready, alternates not built): the non-OCI VMM `Substrate` (SmolVM/Firecracker), OPA/Cedar evaluator, an external LLM gateway.
+- Planned impls (seams ready, alternates not built): the non-OCI VMM `Substrate` (SmolVM/Firecracker), a Cedar evaluator. An in-path LLM gateway is held in the design record below, not scheduled.
+- Held in a design record, not built: an Envoy data plane, an audit transparency log, an in-path LLM gateway, KasmVNC, passt, default SPIRE and production Dex. See [Integrate, do not invent](design/0.12/integrate-not-invent.md).

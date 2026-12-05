@@ -4,6 +4,7 @@
 package azurekv
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -67,6 +68,9 @@ type fakeKV struct {
 	// the answer reaches wardynd: a test holds a caller there to replay an
 	// interleaving.
 	after func(r *http.Request)
+	// setID, when set, rewrites the id a Set Secret answer carries
+	// (name and version are the real ones).
+	setID func(name, version string) string
 
 	// keys are the Key Vault keys (fakekeys_test.go), by lowercase name;
 	// keyOps logs each crypto call as "<op> <alg>"; shortUnwrap makes
@@ -74,6 +78,12 @@ type fakeKV struct {
 	keys        map[string]*fakeKey
 	keyOps      []string
 	shortUnwrap bool
+	// rbacDeny refuses "<key>/<op>" (op get, wrapkey, unwrapkey, sign) with
+	// 403 ForbiddenByRbac, as a role that lacks that data action is refused.
+	rbacDeny map[string]bool
+	// scope is the token scope the exchange accepts ("" = Key Vault's);
+	// lastScope is the scope the last exchange asked for.
+	scope, lastScope string
 }
 
 type kvSecret struct {
@@ -215,6 +225,7 @@ func (f *fakeKV) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	f.exchanges++
 	f.lastAssertion = r.PostForm.Get("client_assertion")
+	f.lastScope = r.PostForm.Get("scope")
 	if len(f.tokenForce) > 0 {
 		a := f.tokenForce[0]
 		f.tokenForce = f.tokenForce[1:]
@@ -227,7 +238,7 @@ func (f *fakeKV) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.PostForm.Get("grant_type") != "client_credentials" ||
 		r.PostForm.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" ||
-		r.PostForm.Get("scope") != "https://vault.azure.net/.default" || r.PostForm.Get("client_id") != f.client {
+		r.PostForm.Get("scope") != cmp.Or(f.scope, "https://vault.azure.net/.default") || r.PostForm.Get("client_id") != f.client {
 		kvReply(w, 400, map[string]any{"error": "invalid_request", "error_description": "malformed exchange"})
 		return
 	}
@@ -386,6 +397,9 @@ func (f *fakeKV) set(w http.ResponseWriter, r *http.Request, name string) {
 	s.versions = append(s.versions, v)
 	m := f.item(name, v, true)
 	m["value"] = v.value
+	if f.setID != nil {
+		m["id"] = f.setID(name, v.id)
+	}
 	kvReply(w, 200, m)
 }
 

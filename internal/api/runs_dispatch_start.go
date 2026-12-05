@@ -101,7 +101,7 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 			return
 		}
 		argv := agentTaskArgv(run, harnesses)
-		execID, xerr := s.cfg.Runner.Exec(execution.bind(ctx), ref, argv)
+		execID, xerr := s.cfg.Runner.Exec(recordingOnlyCall(execution.bind(ctx), run), ref, argv)
 		if xerr == nil {
 			xerr = s.bindRunnerExecution(ctx, execution, execID)
 		}
@@ -375,4 +375,17 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun)
 	}
 	s.finalizeRunTail(ctx, run.ID, run.SandboxRef, "run.reconcile", "success",
 		map[string]any{"to": string(types.RunFailed), "reason": macPrepInterruptedMsg})
+}
+
+// runResources is the runner's reservation for run: the settled policy limits, the soft-disk mark
+// settleMainDrive returned, the run's GPU, and a pod deadline that follows the run's own cap.
+func (s *Server) runResources(ctx context.Context, run types.AgentRun, rl *types.ResourceLimits, diskSoft bool) runner.Resources {
+	resources := resourceLimitsToRunner(rl)
+	resources.DiskMiBSoft = diskSoft
+	resources.GPU = run.GPU
+	if run.LifetimeCapAt != nil {
+		// The run pods' deadline follows this run's own cap, not a driver-wide one (podLifetimeCap).
+		resources.LifetimeCap = s.podLifetimeCap(ctx, *run.LifetimeCapAt)
+	}
+	return resources
 }

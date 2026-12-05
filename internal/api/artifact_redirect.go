@@ -206,9 +206,14 @@ func artifactBaseURLs(sc types.SiteConfig) map[string]string {
 func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
 	out := map[string]types.EgressRedirect{}
 	indexed := map[string]bool{}
+	inert := map[string]bool{}
 	for _, r := range sc.EgressRedirects {
 		if r.Ecosystem == "" {
 			continue // network-only: no per-tool config file
+		}
+		if unsafeRedirectReason(r) != "" {
+			inert[r.Ecosystem] = true // an inert row leaves its ecosystem without a mirror, not with a sibling's
+			continue
 		}
 		isIndex := false
 		if hosts := hostrules.PublicRegistryHosts(r.Ecosystem); len(hosts) > 0 {
@@ -218,6 +223,9 @@ func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
 			continue
 		}
 		out[r.Ecosystem], indexed[r.Ecosystem] = r, isIndex || indexed[r.Ecosystem]
+	}
+	for eco := range inert {
+		delete(out, eco)
 	}
 	return out
 }
@@ -252,13 +260,16 @@ func artifactGoSumDBOff(sc types.SiteConfig) bool {
 // run, nil when it does not resolve. A redirect whose target is one of them is
 // applied without its token (laneCarriesHost): the lane carries that host's
 // credential, and a host carries one.
-func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, sc types.SiteConfig, preDomains, laneHosts []string) artifactRedirectPlan {
+//
+// proxyURL is the run's proxy as the sandbox names it; Maven's settings.xml carries it.
+func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, sc types.SiteConfig, preDomains, laneHosts []string, proxyURL string) artifactRedirectPlan {
 	var plan artifactRedirectPlan
 	if len(sc.EgressRedirects) == 0 {
 		return plan
 	}
 	have := artifactRunHostSet(preDomains)
-	files, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc))
+	s.auditInertRedirects(ctx, run, sc, have)
+	files, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), proxyURL)
 	if len(env) > 0 {
 		plan.env = env
 	}
@@ -297,6 +308,9 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 	for i, r := range sc.EgressRedirects {
 		if r.TokenSecretRef == "" && r.TokenIntegrationRef == "" {
 			continue // no token configured for this redirect
+		}
+		if unsafeRedirectReason(r) != "" {
+			continue // inert: no token goes to a host this row names (auditInertRedirects says so)
 		}
 		// Scope: inject the corp token only for a run that actually
 		// reaches the public host this redirect fronts — never a run whose reviewed
@@ -418,7 +432,7 @@ func secondPortTokenRedirects(sc types.SiteConfig, have map[string]bool) map[int
 	first := map[string]int{}
 	var out map[int]int
 	for i, r := range sc.EgressRedirects {
-		if (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || !artifactRedirectApplies(r, have) {
+		if (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || unsafeRedirectReason(r) != "" || !artifactRedirectApplies(r, have) {
 			continue
 		}
 		host := strings.ToLower(hostrules.HostOf(r.To))
@@ -517,4 +531,21 @@ func encodeArtifactConfig(files map[string]string) string {
 		b.WriteString(base64.StdEncoding.EncodeToString([]byte(files[p])))
 	}
 	return b.String()
+}
+
+// auditInertRedirects records, for each stored redirect that is inert (unsafeRedirectReason) and in scope for
+// the run, one denied run.artifact.redirect row: the ecosystem, which endpoint and why, never the URL. The run
+// goes on without the row's mirror, config or token, and its public hosts are denied (substituteArtifactEgress and appendNetworkRedirectDenials).
+func (s *Server) auditInertRedirects(ctx context.Context, run types.AgentRun, sc types.SiteConfig, have map[string]bool) {
+	for _, r := range sc.EgressRedirects {
+		why := unsafeRedirectReason(r)
+		if why == "" || !artifactRedirectApplies(r, have) {
+			continue
+		}
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.artifact.redirect",
+			run.ID.String(), "denied", mustJSON(map[string]any{
+				"ecosystem": r.Ecosystem, "reason": "stored_redirect_url_refused", "endpoint": why,
+				"detail": "the stored redirect is not used because its " + why + "; the public registry is denied until the redirect is saved again without userinfo, query string or fragment",
+			})))
+	}
 }

@@ -33,7 +33,7 @@ func (d *Driver) createImported(ctx context.Context, spec runner.SandboxSpec) (r
 		return runner.Sandbox{}, "", nil, fmt.Errorf("docker: info: %w", err)
 	}
 	info := infoRes.Info
-	runtimeName, _, err := resolveRuntime(spec.ConfinementClass, info, d.cfg.ConfinementRuntimes)
+	runtimeName, err := resolveSpecRuntime(spec, info, d.cfg.ConfinementRuntimes)
 	if err != nil {
 		return runner.Sandbox{}, "", nil, err
 	}

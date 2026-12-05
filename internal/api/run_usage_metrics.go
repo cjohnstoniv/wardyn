@@ -100,7 +100,7 @@ func (s *Server) writeRunUsage(ctx context.Context, w io.Writer) {
 		types.RunUsageCPUBuckets, func(class, source string) types.RunUsageAggregate {
 			return by[key{types.RunUsageMetricCPU, class, source}]
 		})
-	writeUsageHistogram(w, "wardyn_run_memory_working_set_peak_bytes", "Peak working-set memory of a run's sandbox, one observation per run after its end, by confinement class and where the reading came from. Aggregate across replicas with max(), never sum().",
+	writeUsageHistogram(w, "wardyn_run_memory_working_set_peak_bytes", "Peak working-set memory of a run's sandbox, one observation per run after its end, by confinement class and where the reading came from. A run with no complete memory reading is left out. Aggregate across replicas with max(), never sum().",
 		types.RunUsageMemoryBuckets, func(class, source string) types.RunUsageAggregate {
 			return by[key{types.RunUsageMetricMemory, class, source}]
 		})

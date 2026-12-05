@@ -74,6 +74,9 @@ type runPlacement struct {
 	// mountRunner is the one runner the run's workspace folders are bound to (boundMountsRunner), nil for
 	// none; a launch that waits keeps it for the queue's verdict.
 	mountRunner *uuid.UUID
+	// runnersOffered: the pool offers this run a registered runner (kindTargets' local kind), whatever kind
+	// it decided. A run that waits may be bound to one at its start (queueRunnerFree).
+	runnersOffered bool
 }
 
 // placementInput is what the fold knows of the run when it resolves where it goes.
@@ -190,7 +193,11 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 		if err := probeFailure(kinds); err != nil {
 			return runPlacement{}, runError(http.StatusServiceUnavailable, reasonRunnerCapabilitiesUnavailable, loggedMsg(ctx, "runner capabilities unavailable", err))
 		}
-		return runPlacement{}, targetRefusal(decision.Refusal, row.Pool.Name, pool.Scope)
+		var all []poolTarget
+		for _, kind := range kindOrder {
+			all = append(all, offered[kind].targets...)
+		}
+		return runPlacement{}, withInputsHint(targetRefusal(decision.Refusal, row.Pool.Name, pool.Scope), decision.Refusal, demand, all)
 	}
 	var choices []client.RunnerPoolChoice
 	if f.dryDoor {
@@ -203,7 +210,8 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 	remoteOffered := decision.Filled && decision.Placement == types.PlacementLocal && len(offers[types.PlacementRemote].Targets) > 0
 	return runPlacement{pooled: true, pool: pool, row: row.Pool, placement: decision.Placement, filled: decision.Filled, remoteOffered: remoteOffered,
 		eligible: picked, targets: chosen.targets, orgBarrier: org.Barrier, choices: choices, limits: chosen.limits, applied: chosen.applied,
-		waitsForRoom: waits, runnersFull: (capped || waits) && len(picked) > 0 && !slices.ContainsFunc(picked, func(t poolTarget) bool { return !t.full }), sitePref: sitePref}, nil
+		waitsForRoom: waits, runnersFull: (capped || waits) && len(picked) > 0 && !slices.ContainsFunc(picked, func(t poolTarget) bool { return !t.full }), sitePref: sitePref,
+		runnersOffered: len(kinds[types.PlacementLocal]) > 0}, nil
 }
 
 // resolveRunPool picks the run's pool from the caller's catalogue: the pool the request names, else the
@@ -484,7 +492,7 @@ func (s *Server) offerKind(ctx context.Context, f placementInput, pool types.Run
 			case why == placement.ReasonRunnerAtCapacity:
 				return kindOffer{targets: targets, reason: why, limits: limits, applied: applied}, nil
 			case why != "":
-				return kindOffer{}, targetRefusal(why, pool.Name, pool.Scope)
+				return kindOffer{}, withInputsHint(targetRefusal(why, pool.Name, pool.Scope), why, demand, targets[i:i+1])
 			}
 		}
 	}
@@ -850,6 +858,22 @@ func targetRefusal(reason placement.Reason, pool string, scope types.RunnerPoolS
 	return runError(reason.Status(), string(reason), "This run cannot be placed in "+pool+".")
 }
 
+// withInputsHint adds to a placement_capability refusal of a run with inputs why a runner in targets that stages them
+// withholds them: its proxy image is not provably its release's (TargetFacts.InputsWithheld), the cause the generic
+// sentence does not name. The runner itself is not named.
+func withInputsHint(ref *runRefusal, reason placement.Reason, d placementDemand, targets []poolTarget) *runRefusal {
+	if reason != placement.ReasonPlacementCapability || !d.inputs {
+		return ref
+	}
+	for _, t := range targets {
+		if t.facts.InputsWithheld != "" && !t.facts.StagesInputs {
+			ref.body.Error += " Inputs are withheld on a runner here: " + t.facts.InputsWithheld + "."
+			return ref
+		}
+	}
+	return ref
+}
+
 // placementDemand is what the run asks of its target, held against each candidate's own facts.
 type placementDemand struct {
 	floor    types.RunPolicySpec
@@ -868,6 +892,9 @@ type placementDemand struct {
 	// requireRecording refuses a target that does not record a run on its organisation's word: the
 	// organisation or the pool requires recording.
 	requireRecording bool
+	// recordingOnly: the run keeps its output in its recording only (recordingOnlyDemand), which a target takes only
+	// when it advertises it (TargetFacts.RecordingOnly); dispatch and the runner's own session check it again.
+	recordingOnly bool
 	// fits is each runner's declared limits and In use, by target id (runnerFits).
 	fits map[string]runnerFit
 }
@@ -928,6 +955,9 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 	}
 	if d.requireRecording && !t.facts.Records {
 		return placement.ReasonRunnerRecordingOff
+	}
+	if d.recordingOnly && !t.facts.RecordingOnly {
+		return placement.ReasonPlacementCapability
 	}
 	return d.fitRefusal(t)
 }

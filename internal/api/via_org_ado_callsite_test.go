@@ -138,7 +138,7 @@ func TestClassifyLocalDispatch_JudgesTheDispatchedSpecAndSealsItsGate(t *testing
 // laptop copy (which drops it), and stores the row with it.
 func TestReviveRunProxy_ReadsTheGateBetweenTheCeilingAndTheLaptopCopy(t *testing.T) {
 	src := declSource(t, "run_revive.go", "reviveRunProxy")
-	if !inOrder(src, "reassertProxyCeiling(", "adoGate := cfg.ADOGrant", "s.reviveOwnerRecheck(ctx, run, cfg,",
+	if !inOrder(src, "reassertProxyCeiling(", "adoGate, pqFloor := cfg.ADOGrant, cfg.TLSPostQuantum", "s.reviveOwnerRecheck(ctx, run, cfg,",
 		"revivedStoredConfig(ctx, run, cfg, corpus, adoGate,") {
 		t.Error("reviveRunProxy does not read the gate between the ceiling and the owner recheck, or stores the row without it")
 	}

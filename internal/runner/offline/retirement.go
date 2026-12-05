@@ -5,9 +5,6 @@ package offline
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -24,9 +21,7 @@ func exitDigest(exit *runnerwire.AgentExit) string {
 	if exit == nil {
 		return ""
 	}
-	b, _ := json.Marshal(exit)
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
+	return exit.ReceiptHash()
 }
 
 // retireRun runs under actionMu and mu. Kill is already irreversible and

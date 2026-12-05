@@ -37,6 +37,37 @@ func (d *Driver) checkRunInputsImage(spec runner.SandboxSpec) error {
 	return nil
 }
 
+// errADOCLIProxyImage refuses a run whose Azure CLI is signed in for Azure DevOps when the proxy image its sidecar
+// would start on is not one known to load that key (Config.ADOCLIProxyOK).
+var errADOCLIProxyImage = errors.New("k8s: this runner's proxy image cannot serve the Azure CLI sign-in")
+
+// checkADOCLIImage is checkRunInputsImage's rule for the Azure CLI sign-in's key (signsIn: the config sets
+// ado_grant.cli_tenant_id), under Config.ADOCLIProxyOK, on the one image every sidecar starts on.
+func (d *Driver) checkADOCLIImage(signsIn bool) error {
+	if !signsIn || d.cfg.RunnerID == "" && d.cfg.ADOCLIProxyOK == nil {
+		return nil
+	}
+	if d.cfg.ADOCLIProxyOK == nil || !d.cfg.ADOCLIProxyOK(d.cfg.ProxyImage) {
+		return errADOCLIProxyImage
+	}
+	return nil
+}
+
+// errPostQuantumProxyImage refuses a run under egress.tls.post_quantum: require when the proxy image its sidecar would
+// start on is not one known to enforce it on every origin (Config.ADOCLIProxyOK proves every key of this release).
+var errPostQuantumProxyImage = errors.New("k8s: this runner's proxy image cannot enforce egress.tls.post_quantum: require")
+
+// checkPostQuantumImage is checkADOCLIImage's rule for tls_post_quantum (require: the config sets it).
+func (d *Driver) checkPostQuantumImage(require bool) error {
+	if !require || d.cfg.RunnerID == "" && d.cfg.ADOCLIProxyOK == nil {
+		return nil
+	}
+	if d.cfg.ADOCLIProxyOK == nil || !d.cfg.ADOCLIProxyOK(d.cfg.ProxyImage) {
+		return errPostQuantumProxyImage
+	}
+	return nil
+}
+
 // inputsVolume is the run's inputs volume: a memory-backed emptyDir sized to the inputs rounded up to a MiB plus one
 // for the manifest, mounted at runner.InputsMount. Nothing for a run without inputs. The memory counts against the
 // pod's memory limit, which is why it is sized to what the run was given and no more.

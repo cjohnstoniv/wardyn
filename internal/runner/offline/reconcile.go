@@ -268,6 +268,26 @@ func (m *Manager) SetOrgSpoolVersion(v int) {
 	m.heldLogged = nil // each connect logs each held run once
 }
 
+// SetOrgExitReason records whether the organisation's AUTH_OK named on this connect says it reads AgentExit.Reason.
+// Every send of an exit takes the answer of the connection it goes out on, so a receipt stored with a reason that is
+// replayed to an organisation that does not read one (an older one, or one rolled back to) goes without it.
+func (m *Manager) SetOrgExitReason(reads bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.orgExitReason = reads
+}
+
+// exitForOrg is exit as the organisation this process last connected to can read it: its reason only when it said it
+// reads one. The stored receipt is never changed.
+func (m *Manager) exitForOrg(exit runnerwire.AgentExit) runnerwire.AgentExit {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.orgExitReason {
+		exit.Reason = ""
+	}
+	return exit
+}
+
 // orgSpoolVersion is the organisation's spool record version as this process last heard it, never above this
 // build's: 1 until the first connect.
 func (m *Manager) orgSpoolVersion() int {
@@ -410,7 +430,7 @@ func (m *Manager) replayRun(ctx context.Context, id uuid.UUID, send func(context
 	if r.Exit == nil || r.ExitAcked {
 		return nil
 	}
-	b, err := json.Marshal(r.Exit)
+	b, err := json.Marshal(m.exitForOrg(*r.Exit))
 	if err != nil {
 		return err
 	}

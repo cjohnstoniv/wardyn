@@ -439,7 +439,7 @@ func TestRunAsciinemaForwardsTermination(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, err := runAsciinema(fake, filepath.Join(dir, "r.cast"), []string{"true"})
+		code, err := runAsciinema(fake, filepath.Join(dir, "r.cast"), []string{"true"}, os.Stdout)
 		done <- result{code, err}
 	}()
 	select {
@@ -458,7 +458,7 @@ func TestRunAsciinemaForwardsTermination(t *testing.T) {
 
 // The no-asciinema fallback reports a signal-killed agent the same way: 128+signal, never -1 (255 at exit).
 func TestRecordToLogReportsASignalKilledAgentAs128PlusSignal(t *testing.T) {
-	code, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"})
+	code, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"}, os.Stdout, os.Stderr)
 	if err != nil {
 		t.Fatalf("recordToLog: %v", err)
 	}

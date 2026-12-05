@@ -58,6 +58,9 @@ type decisionSink struct {
 	// layer and layerName are the policy layer a Wardyn refusal names (Proxy attribution);
 	// set once before the proxy serves.
 	layer, layerName string
+	// policyVersion is the engine and bundle of a proxy running an evaluator that has one (opaEvaluator), "" for
+	// the builtin (stampPolicyVersion).
+	policyVersion string
 	// candidateRev is the revision of the run's candidate allowlist, "" when it has none (candidate.go).
 	candidateRev string
 
@@ -119,6 +122,33 @@ func (s *decisionSink) takesTrace() bool {
 	return true
 }
 
+// takesV3 reports whether the sink's reader keeps a version-3 record, the one that carries policy_version and the TLS
+// groups. The control plane's own endpoint always does. A runner's sink does once the connected runner's accept says
+// both that it keeps version 3 and that its organisation stores it: the organisation's replay holds a record it cannot
+// store, and every record behind it. A runner that names no organisation version (an older one) never does. Below
+// that the fields go unwritten, as a span id does, because a spool record is strict-decoded and an older organisation
+// would refuse it for good. The local spool never does, as for takesTrace.
+func (s *decisionSink) takesV3() bool {
+	switch {
+	case s == nil || s.local != nil:
+		return false
+	case s.remote != nil:
+		return s.remote.readerV.Load() >= 3 && s.remote.orgV.Load() >= 3
+	}
+	return true
+}
+
+// stampTLS gives a row the control plane reads its TLS groups, and one a runner spools when the reader takes
+// version 3. Below that, and on the local spool, they come off the record: it would need a version the reader does
+// not keep.
+func (s *decisionSink) stampTLS(log *egress.DecisionLog) {
+	if !s.takesV3() {
+		log.AgentTLSGroup, log.OriginTLSGroup = "", ""
+		return
+	}
+	log.Request.TLS.Stamp(log)
+}
+
 // emit queues a decision log without blocking. If the buffer is full the
 // record is dropped and the drop counter is incremented. The record is
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
@@ -132,8 +162,10 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 		}
 		log.SpanID = ""
 	}
+	s.stampTLS(&log)
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
+	s.stampPolicyVersion(&log)
 	s.mirror(log)
 	if s.remote != nil {
 		s.remote.emit(log)

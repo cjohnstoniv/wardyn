@@ -457,6 +457,7 @@ var provenanceExclusions = []string{
 	"ui/public/THIRD-PARTY-NOTICES.txt",
 	"scripts/third-party-notices.sh",
 	"deploy/images/vm-linux/third_party/",
+	"internal/contentscan/gitleaks/",
 }
 
 var foreignCopyright = regexp.MustCompile(`Copyright [0-9(]`)

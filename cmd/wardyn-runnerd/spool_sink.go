@@ -34,6 +34,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runneractivity"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 )
@@ -74,7 +75,8 @@ type spoolSink struct {
 	// endVM is set only when Linux VM sandboxes are on (EndVMsOnFullSpool).
 	endVM func(ctx context.Context, runID uuid.UUID) (isVM bool, err error)
 	// org is the record version the organisation stores, as its last AUTH_OK said (RunnerHooks.SpoolVersion): an
-	// accept grants a proxy call spans (Trace) only while it covers version 2.
+	// accept grants a proxy call spans (Trace) only while it covers version 2, and names it (OrgRecordVersion) so a
+	// proxy writes a version-3 field only to an organisation that stores one.
 	org orgSpoolVersion
 
 	handlers sync.WaitGroup // the session goroutines Serve started
@@ -107,6 +109,7 @@ type sinkSession struct {
 	wmu        sync.Mutex
 	drainCh    chan runnerspool.Drained
 	trace      bool // its accept granted call spans: ended when the organisation's version no longer gives that grant
+	orgV       int  // the organisation's version its accept named (orgVersion): ended when it moves
 }
 
 func (ss *sinkSession) send(f proxy.SinkFrame) error {
@@ -186,24 +189,29 @@ func newSpoolSink(opts spoolSinkOptions) *spoolSink {
 			pin = hex.EncodeToString(sum[:])
 		}
 	}
-	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: &tls.Config{
+	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: hoptls.RequireHybrid(&tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{proxy.SinkALPN}, Certificates: []tls.Certificate{opts.Cert},
-	}}
-	s.org.onChange = func(int, int) { s.renegotiateTrace() }
+	})}
+	s.org.onChange = func(int, int) { s.renegotiate() }
 	return s
 }
 
-// renegotiateTrace closes every live session whose grant of call spans differs from the one the organisation's
-// version now gives: a granted session once the version no longer covers call spans, and an ungranted one once it
-// does. Each proxy reconnects, its unacknowledged records resend unchanged, and its new accept carries the new grant,
-// so new calls resume after an organisation returns to version 2. A session accepted concurrently reads the version
-// under the same lock, after Set has stored it, so none keeps a grant it should not have.
-func (s *spoolSink) renegotiateTrace() {
+// orgVersion is the record version the organisation stores, capped at what this build keeps: what an accept names
+// as OrgRecordVersion.
+func (s *spoolSink) orgVersion() int { return min(runnerspool.RecordVersion, s.org.Get()) }
+
+// renegotiate closes every live session whose accept no longer matches the organisation's version: its grant of call
+// spans (a granted session once the version no longer covers call spans, and an ungranted one once it does) or the
+// version it named. Each proxy reconnects, its unacknowledged records resend unchanged, and its new accept carries
+// the new grant, so new calls resume after an organisation returns to version 2, and the TLS groups stop or resume
+// as it falls below or returns to version 3. A session accepted concurrently reads the version under the same lock,
+// after Set has stored it, so none keeps a grant it should not have.
+func (s *spoolSink) renegotiate() {
 	s.mu.Lock()
-	eligible := s.org.Get() >= runnerspool.RecordVersion
+	eligible, orgV := s.org.Get() >= runnerspool.TraceRecordVersion, s.orgVersion()
 	var stale []net.Conn
 	for _, r := range s.runs {
-		if r.sess != nil && r.sess.trace != eligible {
+		if r.sess != nil && (r.sess.trace != eligible || r.sess.orgV != orgV) {
 			stale = append(stale, r.sess.conn)
 		}
 	}
@@ -362,7 +370,7 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		return
 	}
 	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, drainCh: make(chan runnerspool.Drained, 1), epoch: epoch,
-		trace: s.org.Get() >= runnerspool.RecordVersion}
+		trace: s.org.Get() >= runnerspool.TraceRecordVersion, orgV: s.orgVersion()}
 	old := r.sess
 	r.sess = ss
 	s.mu.Unlock()
@@ -370,9 +378,9 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		old.conn.Close() // superseded: its gen is fenced in the manifest already
 	}
 	_ = c.SetDeadline(time.Time{})
-	// RecordVersion is a build fact, whatever the organisation stores: this runner keeps a version-2 body, and its
-	// replay holds one an older organisation cannot store. Trace also needs the organisation to store it.
-	accept := proxy.SinkFrame{T: proxy.FrameAccept, Seq: acc.Seq, Usage: true, DNS: true, RecordVersion: runnerspool.RecordVersion, Trace: ss.trace}
+	// RecordVersion is a build fact, whatever the organisation stores: this runner keeps a body of every version this build knows, and its
+	// replay holds one an older organisation cannot store. Trace and OrgRecordVersion carry what the organisation stores.
+	accept := proxy.SinkFrame{T: proxy.FrameAccept, Seq: acc.Seq, Usage: true, DNS: true, RecordVersion: runnerspool.RecordVersion, OrgRecordVersion: ss.orgV, Trace: ss.trace}
 	if ss.send(accept) != nil || ss.send(grantFrame(acc.Grant, ss.epoch)) != nil {
 		s.ended(ss)
 		return

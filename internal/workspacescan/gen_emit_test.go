@@ -169,7 +169,7 @@ func TestEmitEnvAsCode_MirrorConfigIsWhereEachToolReadsIt(t *testing.T) {
 			}
 			if tc.file != "" {
 				want = []string{tc.file}
-				src, _ := hostrules.EmitArtifactConfig(bases, false)
+				src, _ := hostrules.EmitArtifactConfig(bases, false, "")
 				for _, content := range src {
 					if files[tc.file] != content {
 						t.Errorf("%s = %q, want the generator's %q", tc.file, files[tc.file], content)
@@ -196,5 +196,28 @@ func TestEmitEnvAsCode_MirrorConfigIsWhereEachToolReadsIt(t *testing.T) {
 				t.Errorf("AGENTS.md has the Maven step %q = %v, want %v:\n%s", mavenStep, got, tc.eco == "maven", files["AGENTS.md"])
 			}
 		})
+	}
+}
+
+// An artifact base with userinfo, a query string or a fragment is not exported, in any file or in the
+// devcontainer's env; a good base beside them is exported as before.
+func TestEmitEnvAsCode_RefusedArtifactBaseNotExported(t *testing.T) {
+	p := WorkspaceProfile{Languages: []string{"Go"}, Confidence: "high", Source: "deterministic"}
+	files, err := EmitEnvAsCode(p, map[string]string{
+		"npm":   "https://SENTINEL-USER:SENTINEL-PASS@mirror.corp/npm",
+		"pip":   "https://mirror.corp/pypi?token=SENTINEL",
+		"go":    "https://mirror.corp/go#SENTINEL",
+		"nuget": "https://mirror.corp/api/nuget/v3/index.json",
+	}, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, c := range files {
+		if strings.Contains(c, "SENTINEL") || strings.Contains(c, "PIP_INDEX_URL") || strings.Contains(c, "GOPROXY") {
+			t.Errorf("%s carries a refused base: %q", path, c)
+		}
+	}
+	if !strings.Contains(files["NuGet.Config"], `value="https://mirror.corp/api/nuget/v3/index.json"`) {
+		t.Errorf("the good nuget base was not exported unchanged: %q", files["NuGet.Config"])
 	}
 }

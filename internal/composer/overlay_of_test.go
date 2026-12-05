@@ -92,7 +92,7 @@ func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
 		"git_push_any_branch": c.GitPushAnyBranch == nil, "host_rules": c.HostRules == nil,
 		"azure_devops_capabilities": c.AzureDevOpsCapabilities == nil, "github_capabilities": c.GitHubCapabilities == nil,
 		"min_confinement_class": c.MinConfinementClass == nil, "llm_inspection": c.LLMInspection == nil, "recording": c.Recording == nil,
-		"data_out": c.DataOut == nil, "desktop": c.Desktop == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,
+		"recording_output": c.RecordingOutput == nil, "data_out": c.DataOut == nil, "desktop": c.Desktop == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,
 		"harness_inner_walls": c.HarnessInnerWalls == nil, "resources.disk_mib": c.Resources.DiskMiB == nil,
 		"max_concurrent_runs": l.MaxConcurrentRuns == nil, "max_cpu_millis": l.MaxCPUMillis == nil, "max_memory_mib": l.MaxMemoryMiB == nil,
 		"max_ephemeral_disk_mib": l.MaxEphemeralDiskMiB == nil, "max_drive_size_mib": l.MaxDriveSizeMiB == nil, "max_end_ahead_sec": l.MaxEndAheadSec == nil,

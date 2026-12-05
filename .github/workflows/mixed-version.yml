@@ -77,7 +77,8 @@ jobs:
         env:
           WARDYN_TEST_REPORT_SPLIT_BIN: ${{ runner.temp }}/v0101-prebuilt/api.test
           GOMAXPROCS: "2"
-          GOMEMLIMIT: 10GiB
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: 8GiB
           GOFLAGS: -gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w
         run: |
           mkdir -p "$RUNNER_TEMP/v0101-prebuilt"

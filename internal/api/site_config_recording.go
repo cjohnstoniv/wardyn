@@ -4,6 +4,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -21,6 +22,18 @@ func validateSiteRecording(r *types.SiteRecording) error {
 func validateRecordingLevel(l types.RecordingLevel) error {
 	if !l.Valid() {
 		return fmt.Errorf("recording: %q is not a recording level (off, terminal or screen_actions)", l)
+	}
+	return nil
+}
+
+// validateRecordingOutput refuses a policy's recording_output that is not a value, and recording-only under a
+// recording level of off: the recording would be the output's only home, and there would be none.
+func validateRecordingOutput(level types.RecordingLevel, o types.RecordingOutput) error {
+	switch {
+	case !o.Valid():
+		return fmt.Errorf("recording_output: %q is not a recording output (stream or recording-only)", o)
+	case o == types.RecordingOutputOnly && level == types.RecordingOff:
+		return errors.New("recording_output: recording-only keeps the output in the run's recording, so recording cannot be off")
 	}
 	return nil
 }

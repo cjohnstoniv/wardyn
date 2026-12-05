@@ -14,6 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import type { StorageProviders } from "../../../lib/api/providers";
 import { MEMBER_DRIVES, PROVIDERS } from "../../../lib/workspace-providers-copy";
 import { DRIVES } from "../../../lib/user-drives-copy";
+import { AGENT_CONFIG } from "../../wardyn/copy/agent-config";
 import { NR_FILES } from "../../wardyn/copy/new-run/files";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { StorageTab } from "./storage-tab";
@@ -165,6 +166,47 @@ describe("StorageTab", () => {
       expect(screen.getByRole("switch", { name: MEMBER_DRIVES.FIELD_ENABLED })).toBeDisabled();
       expect(screen.getByLabelText(MEMBER_DRIVES.FIELD_MAX)).toBeDisabled();
       expect(screen.getByLabelText(MEMBER_DRIVES.FIELD_MAX)).toHaveValue(3);
+    });
+  });
+
+  describe("agent config from drives (storage.user_drive.no_agent_config)", () => {
+    const sw = () => screen.getByRole("switch", { name: AGENT_CONFIG.SWITCH });
+
+    it("is on by default, in the Drive ceiling, with its hint tied to the switch", () => {
+      render(<Harness initial={{}} enforcement="filesystem" />);
+      expect(sw()).toBeChecked();
+      expect(screen.getByText(AGENT_CONFIG.SWITCH_HINT)).toBeInTheDocument();
+      expect(sw()).toHaveAttribute("aria-describedby", screen.getByText(AGENT_CONFIG.SWITCH_HINT).id);
+    });
+
+    it("off writes no_agent_config, on drops it, and neither touches the other drive fields", async () => {
+      let latest: StorageProviders = {};
+      render(<Harness initial={{ user_drive: { max_size_mib: 512, member_create: { enabled: true, max_per_person: 2 } } }} enforcement="filesystem" onStorage={(s) => (latest = s)} />);
+      await userEvent.click(sw());
+      expect(latest.user_drive).toEqual({ max_size_mib: 512, member_create: { enabled: true, max_per_person: 2 }, no_agent_config: true });
+      expect(sw()).not.toBeChecked();
+      await userEvent.click(sw());
+      expect(latest.user_drive?.no_agent_config).toBeUndefined();
+      expect(latest.user_drive?.max_size_mib).toBe(512);
+    });
+
+    it("reads off from a stored no_agent_config", () => {
+      render(<Harness initial={{ user_drive: { no_agent_config: true } }} enforcement="filesystem" />);
+      expect(sw()).not.toBeChecked();
+    });
+
+    it("is greyed out while user drives are off, and for a non-operator", () => {
+      const { unmount } = render(<Harness initial={{ user_drive: { disabled: true } }} enforcement="filesystem" />);
+      expect(sw()).toBeDisabled();
+      unmount();
+      render(
+        <MemoryRouter>
+          <OperatorProvider operator={false}>
+            <StorageTab storage={{}} onChange={vi.fn()} enforcement="filesystem" operator={false} />
+          </OperatorProvider>
+        </MemoryRouter>,
+      );
+      expect(sw()).toBeDisabled();
     });
   });
 

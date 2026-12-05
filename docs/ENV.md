@@ -150,11 +150,14 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_VAULT_TRANSIT_KEY` | string | (unset) | the Transit key (type `aes256-gcm96`) that wraps data keys (flag `-vault-transit-key`); required with `WARDYN_KEK=transit`. [Details](#wardyn_vault_transit_key) |
 | `WARDYN_VAULT_TRANSIT_KEY_PLATFORM` | string | (unset) | a second Transit key (type `aes256-gcm96`, same `WARDYN_VAULT_TRANSIT_MOUNT`) that wraps wardynd's own signing, session and SSH host keys (flag `-vault-transit-key-platform`, chart `secretStore.vault.transitKeyPlatform`). Empty = one key for both. [Details](#wardyn_vault_transit_key_platform) |
 | `WARDYN_AWS_KMS_KEY` | string | (unset) | the full ARN of the symmetric AWS KMS key that wraps data keys (flag `-aws-kms-key`, chart `kek.awskms.key`). Required with `WARDYN_KEK=awskms`; an alias or a bare key id refuses boot. [Details](#wardyn_aws_kms_key) |
-| `WARDYN_AZURE_KEK_KEY` | string | (unset) | the versionless id of the Key Vault RSA 3072 or 4096 key that wraps data keys (flag `-azure-kek-key`, chart `kek.azurekv.key`). Required with `WARDYN_KEK=azurekv`. [Details](#wardyn_azure_kek_key) |
-| `WARDYN_AZURE_KEK_SIGNING_KEY` | string | (unset) | the versionless id of the EC P-256 key that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`). Required whenever `WARDYN_AZURE_KEK_KEY` is set. [Details](#wardyn_azure_kek_signing_key) |
+| `WARDYN_AZURE_KEK_KEY` | string | (unset) | the versionless id of the Key Vault or Managed HSM key that wraps data keys: an RSA 3072 or 4096 key, or an oct-HSM AES-256 key (flag `-azure-kek-key`, chart `kek.azurekv.key`). Required with `WARDYN_KEK=azurekv`. [Details](#wardyn_azure_kek_key) |
+| `WARDYN_AZURE_KEK_SIGNING_KEY` | string | (unset) | the versionless id of the EC P-256 key (ES256) that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`). Required whenever `WARDYN_AZURE_KEK_KEY` is set. [Details](#wardyn_azure_kek_signing_key) |
 | `WARDYN_AZURE_KEK_KEY_PLATFORM` | string | (unset) | a second Key Vault RSA 3072 or 4096 key that wraps wardynd's own signing, session and SSH host keys (flag `-azure-kek-key-platform`, chart `kek.azurekv.keyPlatform`); empty = one key pair for both. [Details](#wardyn_azure_kek_key_platform) |
 | `WARDYN_AZURE_KEK_SIGNING_KEY_PLATFORM` | string | (unset) | the versionless id of the EC P-256 key that signs every wrap that key makes (flag `-azure-kek-signing-key-platform`, chart `kek.azurekv.signingKeyPlatform`). Required whenever `WARDYN_AZURE_KEK_KEY_PLATFORM` is set. [Details](#wardyn_azure_kek_signing_key_platform) |
 | `WARDYN_AZURE_CLIENT_ID_PLATFORM` | string | (unset) | client id of the second Entra identity wardynd reaches the platform key pair as (flag `-azure-client-id-platform`, chart `secretStore.azure.clientIdPlatform`); required whenever `WARDYN_AZURE_KEK_KEY_PLATFORM` is set. [Details](#wardyn_azure_client_id_platform) |
+| `WARDYN_AZURE_KEK_KEY_PREVIOUS` | string | (unset) | the key `WARDYN_AZURE_KEK_KEY` replaced, read-only, so rows under it stay readable until `wardynd -rewrap` moves them (flag `-azure-kek-key-previous`). Not live-qualified by the project; the operator qualifies it. [Details](#wardyn_azure_kek_key_previous) |
+| `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS` | string | (unset) | the signing key that signed the previous key's wraps (flag `-azure-kek-signing-key-previous`). Required with `WARDYN_AZURE_KEK_KEY_PREVIOUS`. [Details](#wardyn_azure_kek_signing_key_previous) |
+| `WARDYN_AZURE_CLIENT_ID_PREVIOUS` | string | (unset) | client id of the Entra identity that reaches the previous pair (flag `-azure-client-id-previous`, chart `secretStore.azure.clientIdPrevious`); empty = `WARDYN_AZURE_CLIENT_ID`. [Details](#wardyn_azure_client_id_previous) |
 | `WARDYN_AZURE_KV_URL` | string | (unset) | Azure Key Vault base URL for the `azurekv` store, `https://<vault>.vault.azure.net` (flag `-azure-kv-url`); `http://` is refused except to a loopback host. [Details](#wardyn_azure_kv_url) |
 | `WARDYN_AZURE_AUTH` | string | `workload-identity` | how wardynd gets its Entra token (flag `-azure-auth`): `workload-identity` exchanges a projected Kubernetes token for one (a federated credential, no client secret); `managed-identity` asks a VM's instance metadata service, never through a proxy. There is no client-secret option, by design |
 | `WARDYN_AZURE_TENANT_ID` | string | (unset) | Entra tenant id (flag `-azure-tenant-id`); required with `workload-identity` |
@@ -216,11 +219,15 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_K8S_NAMESPACE` | string | the pod's own namespace (read from `/var/run/secrets/kubernetes.io/serviceaccount/namespace`), else `default` | Kubernetes namespace the `k8s` substrate (`-tags k8s`) creates every sandbox's Secret/NetworkPolicies/pods in |
 | `WARDYN_K8S_IMAGE_PULL_SECRET` | string | (unset) | optional pre-existing Secret name threaded onto `imagePullSecrets` for every pod the `k8s` substrate creates (agent, proxy, and the boot-time egress canary) (`-tags k8s`) |
 | `WARDYN_K8S_READ_NODES` | bool | off | list the cluster's nodes so preflight and create can warn that no node a run may be placed on is large enough for one of its pods (`-tags k8s`); boot measures the cluster from them. Needs `list` on `nodes`. [Details](#wardyn_k8s_read_nodes) |
+| `WARDYN_K8S_USER_NAMESPACES` | bool | off | CC1 agent and proxy pods run with `hostUsers: false` after a boot probe; a failed probe refuses to boot (`-tags k8s`). Chart: `k8s.userNamespaces.enabled`. [Details](#wardyn_k8s_user_namespaces) |
+| `WARDYN_K8S_READONLY_ROOT` | bool | off | a read-only root filesystem on the agent images verified for it (none in this release) (`-tags k8s`). Chart: `k8s.readOnlyRoot.enabled`. [Details](#wardyn_k8s_readonly_root) |
+| `WARDYN_K8S_READ_NAMESPACE_LABELS` | bool | off | read the runs namespace's Pod Security labels for the setup status (`-tags k8s`). Chart: `k8s.readNamespaceLabels`. [Details](#wardyn_k8s_read_namespace_labels) |
 | `WARDYN_K8S_CONTROL_PLANE_NAMESPACE` | string | (unset) | the namespace of wardynd's own pods: with the labels below, the only peer a No network run's proxy pod may reach (`-tags k8s`). The chart sets it. [Details](#wardyn_k8s_control_plane_namespace) |
 | `WARDYN_K8S_CONTROL_PLANE_POD_LABELS` | `k=v,k=v` | (unset) | wardynd's pod labels for that peer. The chart sets its selector labels and `app.kubernetes.io/component=control-plane`. Set both or neither. |
 | `WARDYN_K8S_SPIFFE_CSI_DRIVER` | string | (unset) | experimental, for spire (`-tags k8s`, server mode): the CSI driver each proxy pod mounts read-only at `/spiffe-workload-api`. Set with the account below or not at all; `wardyn-runnerd` refuses either. |
 | `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT` | string | (unset) | the service account every proxy pod runs as when the CSI driver is set; the agent pod stays on `default`. Under spire it must equal the `k8s:sa:` selector. |
 | `WARDYN_K8S_RUN_SERVICE` | bool | on | each server run gets its own Service and EndpointSlice, so its agent starts beside its proxy (`-tags k8s`). Off: the agent starts once its proxy is Ready, keep refuses to boot. Chart: `k8s.runService.enabled`. [Details](#wardyn_k8s_run_service) |
+| `WARDYN_K8S_KERNEL_ENFORCE` | bool | off | opt-in Tetragon enforcement for `kernel.enforce: on` runs (`-tags k8s`, server only). Tested on Kubernetes 1.37.0 with Tetragon v1.8.0, amd64 only; assumes nodes keep ptrace from the agent; leave it off where that cannot be verified. Chart: `k8s.kernelEnforce.enabled`. [Details](operations/kubernetes-kernel-enforce.md) |
 | `WARDYN_K8S_AGENT_SANDBOX` | bool | off | the `k8s` substrate makes each run's agent pod through an agent-sandbox `Sandbox` (`-tags k8s`); server mode only, refused under `wardyn-runnerd`. Chart: `k8s.agentSandbox.enabled`. [Details](#wardyn_k8s_agent_sandbox) |
 | `WARDYN_K8S_AGENT_SANDBOX_KEEP` | bool | off | experimental: on the agent-sandbox backend, keeps an ended interactive `claude-code` or `codex-cli` run whose work folder is a kept drive, for revive (`-tags k8s`). Needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.keep.enabled`. [Details](#wardyn_k8s_agent_sandbox_keep) |
 | `WARDYN_K8S_AGENT_SANDBOX_TEMPLATE` | string | empty | experimental: a `SandboxTemplate` in each runs namespace whose `sandbox-template.wardyn.dev/` annotations the agent pod takes; needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.template`. [Details](#wardyn_k8s_agent_sandbox_template) |
@@ -313,6 +320,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_AUTOSTOP_INTERVAL` | duration | `1m` | lifecycle reaper scan interval; 0 disables (flag `-autostop-interval`) |
 | `WARDYN_AUDIT_COALESCE_WINDOW` | duration | `5m` | Fold identical consecutive `auth.fail` audit rows into the first row plus one new summary row; `0` disables the folding (flag `-audit-coalesce-window`). [Details](#wardyn_audit_coalesce_window) |
 | `WARDYN_AUDIT_CHECKPOINT_INTERVAL` | duration | `1m` | How often wardynd signs a checkpoint over new audit rows with the boot key `wardyn-audit-receipt-key`, made on first start. `0` turns signing off; 1s to 9s is refused at boot (flag `-audit-checkpoint-interval`) |
+| `WARDYN_AUDIT_REQUIRE_HYBRID` | bool | `false` | Sign no Ed25519-only audit checkpoint (`wardyn-audit-checkpoint/2`). Signing waits while no hybrid checkpoint can be written. Refused at boot in FIPS mode (flag `-audit-require-hybrid`; [details](#wardyn_audit_require_hybrid)) |
 | `WARDYN_SCAN_AI_ADVISOR` | bool | `false` | opt-in advisory AI workspace-scan fallback (flag `-scan-ai-advisor`); the resident `claude` CLI runs with no tools or MCP servers, so it must accept `--tools` and `--strict-mcp-config` |
 | `WARDYN_REQUIRE_OPERATOR_SET_EGRESS` | bool | `true` (**on since 0.7**) | Gate an `egress:<host>` workspace requirement the same way a `secret:<name>` one is gated: only `operator_set` provenance is auto-added at launch (flag `-require-operator-set-egress`). [Details](#wardyn_require_operator_set_egress) |
 | `WARDYN_GIT_PAT_BROKER` | string | `on` | Never-resident `git_pat` lane: `on` (default since 0.7) mints a non-GitHub forge's PAT proxy-side, so the credential never enters the sandbox; only the literal `off` disables it (flag `-git-pat-broker`). [Details](#wardyn_git_pat_broker) |
@@ -398,6 +406,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SSH_MAX_SESSIONS_PER_RUN` | int | `8` | most concurrent SSH channels one run may hold, a `POST /runs/{id}/exec` command counting as one, 1 to 64 (flag `-ssh-max-sessions-per-run`); boot refuses others. [Details](#wardyn_ssh_max_sessions_per_run) |
 | `WARDYN_SSH_CHANNELS` | string | (unset: all four) | comma list of the SSH channel kinds the gateway serves: `shell`, `exec`, `sftp`, `forward` (flag `-ssh-channels`); unset (or empty) serves all four; boot refuses an unknown name or an empty item. [Details](#wardyn_ssh_channels) |
 | `WARDYN_SSH_TICKETS` | bool | off | lets a person reach a run over the SSH gateway with no registered key: the CLI's SSH commands and `wardyn sync` take a 30-second single-use ticket for `GET /runs/{id}/ssh` (flag `-ssh-tickets`); needs `WARDYN_SSH_LISTEN`; boot refuses it without. [Details](#wardyn_ssh_tickets) |
+| `WARDYN_SSH_POST_QUANTUM` | string | `report` | SSH gateway key exchanges (flag `-ssh-post-quantum`). `report` offers `mlkem768x25519-sha256` first. `require` offers it alone; a FIPS build refuses it at boot. See [Post-quantum key exchange](operations/secrets-and-keys.md#post-quantum-key-exchange-on-wardyns-links) |
 | `WARDYN_SSH_TICKET` | string | (unset) | not daemon env: the CLI sets it only in ssh(1)'s child environment for `wardyn run ssh-proxy`, which unsets it at once, before it dials; never set it yourself; see [SSH.md](SSH.md#ssh-tickets) |
 | `WARDYN_FORWARD_READY` | string | (unset) | not daemon env: `wardyn run forward` sets it only in ssh(1)'s child environment, an address on 127.0.0.1 and a one-attempt token, for the `wardyn run forward-ready` LocalCommand; never set it yourself; see [Long forwards](operations/ssh-443-only.md#long-forwards) |
 | `WARDYN_SYNC_DIR` | path | `/home/agent/work` | not daemon env: an SSH `env` request read only by the `wardyn-sync` subsystem; see [SSH.md](SSH.md) |
@@ -430,7 +439,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_UI_SANDBOX_SESSION_TTL` | duration | `8h` | how long a UI-sandbox relay session stays usable (flag `-ui-sandbox-session-ttl`); shortening this binds the cookies already in browsers. [Details](#wardyn_ui_sandbox_session_ttl) |
 | `WARDYN_UI_SANDBOX_STRIP_COOKIES` | string | (unset) | inbound cookie policy for the UI-sandbox gateway (flag `-ui-sandbox-strip-cookies`): `allow:<names>` forwards only the listed cookies, `deny:<names>` strips them. Unset forwards every cookie except `wardyn_*`. [Details](#wardyn_ui_sandbox_strip_cookies) |
 | `WARDYN_METRICS_LISTEN` | string | (unset) | dedicated metrics listener address (flag `-metrics-listen`); empty means off. Set, it serves `GET /metrics` in plain HTTP with no credential, and boot refuses an address shared with another listener (`validateMetricsListenConfig`, [`cmd/wardynd/boot_metrics.go`](../cmd/wardynd/boot_metrics.go)). [Details](#wardyn_metrics_listen) |
-| `WARDYN_REGISTRY_AUTH_FILE` | string (path) | (unset) | Docker `config.json`-shaped registry credentials for [image signature checks](operations/image-signature-checks.md) (No flag; [`image_admission.go`](../cmd/wardynd/image_admission.go)); unset is anonymous. Re-read on change. A bad file or `credsStore`/`credHelpers` refuses boot. Helm: `imageAdmission.registryAuthSecret`. |
+| `WARDYN_REGISTRY_AUTH_FILE` | string (path) | (unset) | Docker `config.json`-shaped registry credentials for [image signature checks](operations/image-signature-checks.md), wardynd's boot-time [proxy image proof](../cmd/wardynd/proxy_proof.go) and the [runner's](runner-registration.md#a-proxy-image-mirror). Unset is anonymous. Re-read on change. A bad file or `credsStore`/`credHelpers` refuses wardynd's boot; a runner only warns. Helm: `imageAdmission.registryAuthSecret`. |
 | `WARDYN_TRUSTED_CA_FILE` | string (path) | (unset) | path to a PEM bundle of additional trusted roots, additive to the system roots (flag `-trusted-ca-file`; `loadTrustedCA`, [`cmd/wardynd/trusted_ca.go`](../cmd/wardynd/trusted_ca.go)); a missing or unparseable file refuses boot; a group- or world-writable one warns. [Details](#wardyn_trusted_ca_file) (or `runnerd.json` field `trusted_ca_file`) (lock: `lock_security_settings`) |
 | `WARDYN_TRUSTED_CA_REFUSE_WRITABLE` | bool | `false` | refuse boot, instead of warning, when `WARDYN_TRUSTED_CA_FILE` is group- or world-writable (flag `-trusted-ca-refuse-writable`). [Details](#wardyn_trusted_ca_refuse_writable) |
 | `WARDYN_UPSTREAM_PROXY` | string (URL) | (unset) | **`wardyn-runnerd serve`** (flag `--upstream-proxy`): this runner's own corporate upstream proxy, `http://[user:pass@]host[:port]`, that every run's proxy chains its egress through. Checked at startup with the proxy's own rule; never sent to the organisation. [Details](#wardyn_upstream_proxy) (or `runnerd.json` field `upstream_proxy`) |
@@ -446,6 +455,13 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_DEMO_VIDEO_BASE_URL` | string (URL) | (unset) | operator-run mirror base URL re-pointing the Getting Started demo episodes (flag `-demo-video-base-url`; `ValidateDemoVideoBaseURL`, [`internal/api/llm_gateway.go`](../internal/api/llm_gateway.go)) for an air-gapped deployment; unset downloads from GitHub directly. [Details](#wardyn_demo_video_base_url) |
 | `WARDYN_CLI_ARTIFACT_BASE` | string (URL) | (unset) | internal mirror of the release assets, published on the anonymous `/healthz` as `cli_artifact_base` (flag `-cli-artifact-base`; `ValidateCLIArtifactBase`, [`internal/api/cli_artifact_base.go`](../internal/api/cli_artifact_base.go)). The console's install line and `wardyn runner setup` fetch from it; unset publishes nothing. [Details](#wardyn_cli_artifact_base) |
 | `WARDYN_ORG_CA_FINGERPRINTS` | string (CSV) | (unset) | SHA-256 fingerprints of the organisation's CA certificates, published on the anonymous `/healthz` as `org_ca_fingerprints` (flag `-org-ca-fingerprints`; `ParseOrgCAFingerprints`, [`internal/api/org_ca_fingerprints.go`](../internal/api/org_ca_fingerprints.go)) for people to compare with what `wardyn ca add` prints; unset publishes none. [Details](#wardyn_org_ca_fingerprints) |
+
+### `WARDYN_AUDIT_REQUIRE_HYBRID`
+
+- While a hybrid Ed25519+ML-DSA-87 checkpoint cannot be written, signing waits and counts `hybrid_unavailable`.
+- A hybrid checkpoint cannot be written while a replica of an earlier release or a FIPS replica is live.
+- It also cannot be written while this replica's hybrid key `wardyn-audit-receipt-hybrid-key` is unusable.
+- It is refused at boot in FIPS mode, where a replica signs Ed25519 only.
 
 ### `WARDYN_ADMIN_TOKEN`
 
@@ -645,16 +661,18 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AZURE_KEK_KEY`
 
-- The versionless id, `https://<vault>.vault.azure.net/keys/<name>`, of the Key Vault RSA 3072 or 4096 key, `key_ops` wrapKey and unwrapKey only, not exportable, that wraps data keys (flag `-azure-kek-key`, chart `kek.azurekv.key`).
+- The versionless id, `https://<vault>.vault.azure.net/keys/<name>` or `https://<hsm>.managedhsm.azure.net/keys/<name>`, of the key, `key_ops` wrapKey and unwrapKey only, not exportable, that wraps data keys (flag `-azure-kek-key`, chart `kek.azurekv.key`).
+- An RSA 3072 or 4096 key (the `azurekv/v1` wrap) or an oct-HSM AES-256 key (kty `oct-HSM`, a generic `oct` key is refused; the `azurekv/v2` wrap, with no RSA); the key's type picks the wrap. The oct-HSM wrap is opt-in and **not live-qualified by the project; the operator qualifies it**: [operations/azure-oct-hsm-kek.md](operations/azure-oct-hsm-kek.md).
+- A Managed HSM host asks Entra for the Managed HSM audience; a Key Vault host asks for the Key Vault one. An RSA key on a Managed HSM is accepted.
 - Required with `WARDYN_KEK=azurekv`; set with `WARDYN_KEK=local`, it only reads the rows sealed under it, which is how `wardynd -rewrap` moves them back to the local key.
 - Not together with `WARDYN_VAULT_TRANSIT_KEY*`.
-- Public-cloud Key Vault only: a Managed HSM or sovereign-cloud host, a version segment, or `http://` to a non-loopback host refuses boot.
+- Public-cloud Key Vault or Managed HSM only: a sovereign-cloud host, a version segment, or `http://` to a non-loopback host refuses boot.
 - Each write reads the latest version, so a rotation applies at once.
 - Its row `kek_id` is `azurekv-key:<vault-host>/<key>/<signing-key>`.
 
 ### `WARDYN_AZURE_KEK_SIGNING_KEY`
 
-- The versionless id of the EC P-256 key, `key_ops` sign and verify only, not exportable, in the same vault as `WARDYN_AZURE_KEK_KEY`, that signs every wrap it makes (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`).
+- The versionless id of the EC P-256 key (ES256 only; an oct key is refused), `key_ops` sign and verify only, not exportable, in the same vault as `WARDYN_AZURE_KEK_KEY`. It signs every wrap (flag `-azure-kek-signing-key`, chart `kek.azurekv.signingKey`), checked locally before any unwrap.
 - A wrap that does not verify for its row is refused without an `unwrapkey` call (the signing key's public version may still cost one read).
 - Required whenever `WARDYN_AZURE_KEK_KEY` is set.
 
@@ -680,6 +698,20 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Its role assignment covers the platform keys alone.
 - Under `workload-identity` it needs its own federated credential trusting the same service account; both identities exchange the same projected token.
 
+### `WARDYN_AZURE_KEK_KEY_PREVIOUS`
+
+- The versionless id of the key `WARDYN_AZURE_KEK_KEY` replaced (flag `-azure-kek-key-previous`), read-only: nothing is wrapped under it, and a row sealed under it opens by its exact `kek_id`.
+- `wardynd -rewrap` moves every such row onto `WARDYN_AZURE_KEK_KEY` in one all-or-nothing transaction. Set it together with `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS`, beside the current pair.
+- One previous pair, for the credential pair only; chart `kek.azurekv.keyPrevious`, off by default. Not live-qualified by the project; the operator qualifies it: [operations/azure-oct-hsm-kek.md](operations/azure-oct-hsm-kek.md).
+
+### `WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS`
+
+- The versionless id of the signing key that signed the wraps `WARDYN_AZURE_KEK_KEY_PREVIOUS` made (flag `-azure-kek-signing-key-previous`), in the same vault. Chart `kek.azurekv.signingKeyPrevious`.
+
+### `WARDYN_AZURE_CLIENT_ID_PREVIOUS`
+
+- Client id of the Entra identity wardynd reaches the previous pair as. Its role covers that pair alone: read and unwrap, no wrap.
+
 ### `WARDYN_AZURE_KV_URL`
 
 - Azure Key Vault base URL for the `azurekv` store, `https://<vault>.vault.azure.net` (flag `-azure-kv-url`); `http://` is refused except to a loopback host.
@@ -703,7 +735,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Recording store seam — `pg` (Postgres-backed, visible to every replica), `fs` (legacy per-pod on-disk store) or `off` (no recording, no replay) (flag `-recording-store`).
 - Recording is **on** with the default `pg`: every PTY asciicast is persisted into the control-plane database, and `WARDYN_RECORDING_RETENTION_DAYS` defaults to keep-forever.
 - **The off switch is `WARDYN_RECORDING_STORE=off`** (what the Helm chart ships when `persistence.enabled=false`).
-- Turning a store on moves the output of runs on this deployment's Kubernetes runner from `source` `stdout` to `recording`, since the session recorder leaves no stdout to keep; a laptop run on Docker keeps `stdout` (OPERATIONS.md "Run output").
+- Turning a store on keeps every run's output as `source` `stdout`: on Kubernetes the session recorder copies what it records to the container's log (OPERATIONS.md "Run output").
 - An EMPTY env value keeps the compiled default here as everywhere (0.7), so the pre-0.7.1 recipe `fs` + `WARDYN_RECORDING_DIR=""` disables nothing — it kept `./data/recordings` and crash-looped the stock chart on its read-only root FS.
 
 ### `WARDYN_RECORDING_RETENTION_DAYS`
@@ -749,7 +781,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_EXEC_OUTPUT_TAIL`
 
 - Keep the last `WARDYN_RUN_OUTPUT_TAIL_BYTES` of every non-interactive run's combined stdout/stderr, in wardynd's memory while the run lives and, with `WARDYN_RUN_OUTPUT_PERSIST` on, in Postgres once it ends (the managed-harness sign-in run keeps none.
-- On Kubernetes with recordings on there is no direct stdout to keep: once such a run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, the available recording is recovered into a masked tail marked `source` `recording` and always `incomplete`. An issuer portal's grant also reads that tail of its own person's non-interactive run.
+- On Kubernetes with recordings on, the session recorder copies the run's terminal output to the container's log, which is kept as any run's stdout.
+- A runner that reports no stdout instead has the recording recovered once the run ends, with `WARDYN_RUN_OUTPUT_PERSIST` on, into a masked tail marked `source` `recording` and always `incomplete`. An issuer portal's grant also reads that tail of its own person's non-interactive run.
 - Or a `capture_gap` when the recording is missing, invalid or cannot be proven masked, and only the run's owner or an operator is served it.
 - A read while the run is live, with persistence off, or by a caller who may see the run but is neither, answers `409` (`run_output_not_captured`)).
 - With persistence off, the owner or an operator reading an ended run whose recording never arrived gets `409` (`run_output_not_kept`).
@@ -930,6 +963,19 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Boot refuses under `wardyn-runnerd`, beside `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` or `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, and when wardynd lacks a needed verb.
 - Boot also refuses when the cluster does not serve `agents.x-k8s.io/v1beta1` `sandboxes`. With a platform template set, it refuses too when the cluster does not serve `extensions.agents.x-k8s.io/v1beta1` `sandboxtemplates`. It warns when a group it reads also serves, or prefers, another version ([details](operations/kubernetes-agent-sandbox.md#when-the-api-changes)).
 - Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI, and at CC3 under Kata by the hand-run sandbox qualification ([supported versions](operations/kubernetes-agent-sandbox.md#supported-versions)). Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
+
+### `WARDYN_K8S_USER_NAMESPACES`
+
+- Off by default (`-tags k8s`). On, boot probes each runs namespace and refuses to start if the probe fails. A run whose drive storage class fails its own probe is refused. Each user-namespaced pod is pinned to its own qualified node. CC1 only. Refused beside `WARDYN_K8S_SPIFFE_CSI_DRIVER`.
+- Requirements, the probe and the refusals: [Pod hardening](operations/k8s-pod-hardening.md#user-namespaces).
+
+### `WARDYN_K8S_READONLY_ROOT`
+
+- Off by default (`-tags k8s`). Applies only to the agent images Wardyn lists as verified; any other image is unchanged. The list and its writable paths: [Pod hardening](operations/k8s-pod-hardening.md#read-only-root-filesystem).
+
+### `WARDYN_K8S_READ_NAMESPACE_LABELS`
+
+- Off by default (`-tags k8s`). Reads the runs namespace's Pod Security labels for the setup status. Needs `get` on the namespace. A denied read shows as unreadable. See [Pod hardening](operations/k8s-pod-hardening.md#pod-security-level).
 
 ### `WARDYN_K8S_AGENT_SANDBOX_KEEP`
 
@@ -2455,6 +2501,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - It is PKCS12 with no password, and holds the JDK's own default trust (`jssecacerts` if the image has one, else `cacerts`) plus every certificate in `mitm-ca.pem` (this run's CA, `WARDYN_TRUSTED_CA_FILE` and a runner's own bundle).
 - It holds trusted certificates only: a JDK store with a key entry gets no Wardyn store.
 - `agent-run`, `wardyn exec` and SSH commands and attach shells then add `-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12` to `JAVA_TOOL_OPTIONS`, after any value the image or the run set; a JVM prints `Picked up JAVA_TOOL_OPTIONS` on stderr.
+- Beside it they add the run's proxy: `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and `-Dhttp.nonProxyHosts`, the values `MAVEN_OPTS` and `GRADLE_OPTS` carry.
+- So a JVM that Maven or Gradle forks, such as a test fork, also uses the proxy. Java ignores `HTTPS_PROXY`.
+- If `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` already names a proxy property, Wardyn adds none of its own.
 - To turn this off for the whole deployment, set `WARDYN_SANDBOX_JAVA_TRUST=false` on the server: no sandbox builds a store and `JAVA_TOOL_OPTIONS` is left as the image and the run set it, on every substrate.
 - The setting is read when a run starts; runs already started, moved or revived keep the value they started with.
 - To use your own trust store, name it anywhere: on the `java` command line, or as any `-Djavax.net.ssl.trustStore...` option in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`.
@@ -2467,6 +2516,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A launcher of your own that replaces `agent-run` without sourcing `agent-run-lib.sh` gets the file but not the variable; add the lines `ExecJavaTrust` in [`internal/runner/sandbox.go`](../internal/runner/sandbox.go) holds.
 - On a laptop runner whose own bundle rides only the mounted file (over 64 KiB with the organisation's), the Java store lacks that bundle.
 - A library that resets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` (a vendored `certifi`, a client that sets its own bundle) trusts only what that bundle holds, and the run's CA is not in it.
+- If an SDK replaces the CA bundle when it is imported, clients that use the replacement can report a certificate verification error. For a credential-injected host, the run's egress audit shows `builtin:tunnel-failed` with a cause beginning `client tls handshake (sandbox to wardyn-proxy)`.
 - For such a library, point it at `/tmp/wardyn/ca-bundle.pem` (the system roots plus the CA), or add `/tmp/wardyn/mitm-ca.pem` to the bundle it uses.
 - Deno's `DENO_CERT` is not set for you.
 - Per-toolchain table: [deploy/images/README.md](../deploy/images/README.md).
@@ -2833,7 +2883,9 @@ Other changes:
 | `WARDYN_GIT_BROKER_ENFORCE_BRANCH_NS` | enum, optionally scoped | (unset = **App on, PAT off**) | push branch-namespace confinement on BOTH brokered git lanes: a `git-receive-pack` may update only refs under `refs/heads/wardyn/<run-id>/` (403 otherwise). A bare value sets the App lane only; mixed or unrecognized values fail CLOSED. [Details](#wardyn_git_broker_enforce_branch_ns) |
 | `WARDYN_CREDENTIAL_REAUTH_TIMEOUT` | duration | `600s` | how long the proxy **HOLDS** a request while the credential's owner signs in again, instead of failing it. Clamped to `[10s, 1800s]`; unparseable or non-positive values keep the default. [Details](#wardyn_credential_reauth_timeout) |
 | `WARDYN_GIT_APPROVAL_TIMEOUT` | duration | `120s` | how long the proxy's git broker waits per request, queued behind another or for a `wait_for_review` approval, before failing; an unparseable or non-positive value keeps the default. Set it on wardynd: both container runners forward it to every proxy sidecar. |
+| `WARDYN_POLICY_EVALUATOR` | enum | `builtin` | the engine behind the host and method verdict: `builtin` or `opa`, the [embedded OPA engine](PLUGGABILITY.md#egress-policy-the-embedded-opa-engine). Other values stop the proxy starting. Rows then carry `policy_version`. A remote runner reads its own. Forwarded to every proxy sidecar. |
 | `WARDYN_PROXY_STALE_CREDENTIAL_MAX` | duration | `15m` | how long past its lease the proxy adds an injected credential's last good value while wardynd does not answer; never past the credential's own expiry. `0` adds none; longer or invalid keeps `15m`. Forwarded to every proxy sidecar. |
+| `WARDYN_PUSH_FORGE_RULESETS` | `on` | (unset = off) | Reads a GitHub repository's push rulesets for each push under `deny_paths`, and records a ruleset that spells an entry on a `brokered:git:forge-ruleset` row (the GETs made are the `forge-read` row's). Read only. See POLICIES.md. |
 
 ### `WARDYN_PROXY_CONFIG_STDIN`
 
@@ -2927,6 +2979,8 @@ Other changes:
 | `WARDYN_GROUNDTRUTH_GUEST_ENDPOINT` | URL | (unset) | `guest` source only: the run proxy's route, `http://<host>:<port>/wardyn/v1/guest-sensor`, with no user info, query or fragment. Required with `WARDYN_GROUNDTRUTH_SOURCE=guest`: anything else refuses start (flag `-guest-endpoint`) |
 | `WARDYN_GROUNDTRUTH_GUEST_READY_FILE` | path | (unset) | `guest` source only: a file written once, mode `0600`, after the control plane answers 2xx to a batch holding the start probe (flag `-guest-ready-file`) |
 | `WARDYN_NODE_NAME` | string | (unset) | `k8s` source only: this sensor's node (downward API `spec.nodeName`), carried on the heartbeat and on events whose export line has no `node_name` (flag `-node-name`) |
+| `WARDYN_GVISOR_MONITOR_SOCKET` | path | (unset) | `docker` source only: the socket `runsc-trace`'s remote sink connects to ([gVisor runtime monitoring](operations/gvisor-runtime-monitoring.md)); unset is off (flag `-gvisor-socket`) |
+| `WARDYN_GVISOR_RUNSC_ROOT` | path | (unset) | the `runsc-trace` state root to poll `runsc trace list` in for the dropped count; unset is off (flag `-gvisor-runsc-root`) |
 
 ### `WARDYN_CONTROL_PLANE_CA_FILE`
 
@@ -2973,6 +3027,7 @@ Other changes:
 | Variable | Type | Default | Notes |
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
+| `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec: `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows"; a [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`. Not operator configuration |
 
 ## `internal/envbuild` (devcontainer builder, invoked by `wardynd`)
 
@@ -3001,6 +3056,7 @@ Other changes:
 | `WARDYN_INPUTS_DIR` | string | (unset) | a run created with [run inputs](operations/run-inputs.md) gets the folder the server staged them in, in the run's memory volume, `/run/wardyn-inputs/<run id>`. Wardyn sets it; user env cannot |
 | `WARDYN_START_FOLDER` | string | (unset) | the run's `start_folder`: a folder inside one attachment, or `image_default` for the image's own directory. `agent-run` fails rather than start elsewhere |
 | `WARDYN_USER_DRIVE` | string (`<target>:ro\|rw`) | (unset) | the run's USER DRIVE, present ONLY when one is mounted: the in-container target and the mode. An ANNOUNCEMENT, never the mechanism: the mount is made by the runner (`applyUserDriveEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)). [Details](#wardyn_user_drive) |
+| `WARDYN_AGENT_CONFIG_DIRS` | string (CSV) | (unset) | the in-sandbox paths of the drives a run takes agent config from, in drive order. `wardyn-agent-config` (`agent-run`'s `layer_agent_config`; the macOS guest in process) installs their `.claude`, `.codex` and `.agents/skills` entries under what is in place. Set at create ([`internal/api/run_agent_config.go`](../internal/api/run_agent_config.go)) |
 | `WARDYN_SSH_GRANTS` 🔒 | string (JSON) | (unset) | brokered SSH grants |
 | `WARDYN_MITM_CA_PEM` | string (PEM bundle) | (unset) | CA certificate(s) the sandbox trusts: the per-run TLS-MITM CA when active, with the operator's `WARDYN_TRUSTED_CA_FILE` bundle appended when configured (`runner.InstallSandboxTrustedCA`, [`internal/runner/trusted_ca.go`](../internal/runner/trusted_ca.go)). [Details](#wardyn_mitm_ca_pem) |
 | `WARDYN_MITM_CA_P12` | string (base64) | (unset) | the run's CA certificates as a password-less PKCS #12, public certificates only, for the JDK trust store ([details](#wardyn_mitm_ca_pem)). Also the store's bundle identity. Set by the runner or VM guest, never by an operator |
@@ -3045,9 +3101,10 @@ Other changes:
 | `WARDYN_SCAN_ONLY` | bool | (unset) | scan-only run flag |
 | `WARDYN_ASSISTANT` | bool | (unset) | `1` marks the run of an assistant session, set by dispatch only, never on a workspace or source run (`applyDispatchModeEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)) |
 | `WARDYN_ARTIFACT_CONFIG_B64` 🔒 | base64 | (unset) | artifact config blob |
+| `WARDYN_ARTIFACT_DEFAULTS_B64` | base64 | (unset) | artifact config written only where absent: Maven's proxy |
 | `WARDYN_CLAUDE_MANAGED_B64` 🔒 | base64 | (unset) | managed Claude credential blob |
 | `WARDYN_AWS_SSO_CONFIG_B64` | base64 | (unset) | captured AWS SSO session as a synthetic `~/.aws`, materialized by `agent-run`. Always a placeholder in plain env with no token; the sign-in token stays at the proxy. The resident form that made it a secret was removed in 0.10.0 |
-| `WARDYN_AZURE_CLI_CONFIG_B64` | base64 | (unset) | an Azure CLI component's generated `~/.azure`, materialized by `agent-run`: the profile listing its subscriptions and a token cache whose access token is an inert placeholder. It carries no credential (`authorAzureCLI`, [`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)) |
+| `WARDYN_AZURE_CLI_CONFIG_B64` | base64 | (unset) | the `~/.azure` an Azure CLI component or an Azure DevOps Services run gets, materialized by `agent-run` on Linux and macOS: a profile (its subscriptions, else one tenant-level account) and a token cache of inert placeholders. No credential ([`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)) |
 | `WARDYN_KUBECTL_CONFIG_B64` | base64 | (unset) | a kubectl component's generated `~/.kube/config`, materialized by `agent-run`: the API server, the run's own CA and an inert token. It carries no credential (`authorKubectlCLI`, [`internal/api/cli_kubectl.go`](../internal/api/cli_kubectl.go)) |
 | `WARDYN_AWS_SSO_ACCOUNT_ID` | string | (unset) | the AWS account a sign-in in the **container-login** sandbox may capture, seeded from the agent roster row's `sso_account_id`. Set together with the role below, or not at all. [Details](#wardyn_aws_sso_account_id) |
 | `WARDYN_AWS_SSO_ROLE_NAME` | string | (unset) | the IAM role the same sign-in may capture, seeded from the roster row's `sso_role_name` and verified in the pinned account. Set together with the account above. [Details](#wardyn_aws_sso_role_name) |

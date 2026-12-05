@@ -554,6 +554,8 @@ type Config struct {
 	KEKRequired bool
 	// SecretLocalRows counts the stored credential rows and principal keys still wrapped by the local key (nil: the store keeps no such count); with KEKRequired and a key service, /setup/status shows kek_local_rows while it is above zero.
 	SecretLocalRows func(context.Context) (int, error)
+	// SecretWrapPosture reads how the stored data-key wraps and the links to the key services are secured (nil: the store reports none); with a key service that reports one, /setup/status shows kek_wrap_quantum_vulnerable until no RSA wrap remains and every link is observed hybrid.
+	SecretWrapPosture func(context.Context) (KEKWrapPosture, error)
 	// PlatformKeySeparate: the boot keys have a key of their own: WARDYN_PLATFORM_KEY_FILE in local mode only
 	// (under a key service the file counts for nothing), the platform key (and identity) of the key service
 	// otherwise. False shows platform_split as a warning (§2.13 c).
@@ -719,6 +721,9 @@ type Config struct {
 	SSHMaxSessionsPerRun int
 	SSHChannels          map[string]bool // WARDYN_SSH_CHANNELS: the kinds served; nil = all (sshChannelOn)
 	SSHTickets           bool            // WARDYN_SSH_TICKETS: GET /runs/{id}/ssh and the ssh-* ticket purposes (sshgateway_ticket.go); off by default
+	// SSHPostQuantum is WARDYN_SSH_POST_QUANTUM: report (default) or require, which offers only the hybrid key
+	// exchange (pqposture.SSHKeyExchanges); cmd/wardynd refuses require on a FIPS build.
+	SSHPostQuantum string
 	// SSHMaxConnections (WARDYN_SSH_MAX_CONNECTIONS) bounds established gateway connections, SSHMaxHandshakes
 	// (WARDYN_SSH_MAX_HANDSHAKES) the handshakes in progress, SSHMaxHandshakesPerSource (WARDYN_SSH_MAX_HANDSHAKES_PER_SOURCE)
 	// one address's share of them and SSHMaxConnectionsPerPrincipal (WARDYN_SSH_MAX_CONNECTIONS_PER_PRINCIPAL) one person's connections; 0 is the default.

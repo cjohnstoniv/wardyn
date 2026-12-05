@@ -41,6 +41,9 @@ func newProxy(opts Options) *Proxy {
 	if now == nil {
 		now = time.Now
 	}
+	if opts.PostQuantumRequire {
+		opts.TLSClientConfig = requireHybridOrigin(opts.TLSClientConfig)
+	}
 	res := opts.Resolver
 	if res == nil {
 		res = netResolver{}
@@ -79,7 +82,7 @@ func newProxy(opts Options) *Proxy {
 		llmUpstreams[vendor] = llmUpstream{host: host, port: port, prefix: strings.TrimSuffix(u.Path, "/"), tls: u.Scheme == "https"}
 		gatewayVendor[hostKey(host)] = vendor
 	}
-	mitm := buildMITMTables(opts.MITMHosts, patGrants, opts.GitHubAPI, opts.AzureARM, opts.AWSSigV4, opts.KubeAPI)
+	mitm := buildMITMTables(opts.MITMHosts, patGrants, opts.GitHubAPI, opts.AzureARM, opts.AzureLoginTenant, opts.AWSSigV4, opts.KubeAPI)
 	p := &Proxy{
 		runID:                opts.RunID,
 		policy:               opts.Policy,
@@ -121,6 +124,7 @@ func newProxy(opts Options) *Proxy {
 		pushHolds:            pushHolds{unattended: opts.Unattended},
 		scrubResponses:       opts.ScrubResponses,
 		noNetwork:            opts.NoNetwork,
+		pqRequire:            opts.PostQuantumRequire,
 		canonicalPushRepos:   opts.CanonicalPushRepos,
 		pushHoldRemovals:     opts.PushHoldRemovals,
 		runInputs:            opts.RunInputs,
@@ -142,6 +146,9 @@ func newProxy(opts Options) *Proxy {
 		if l.Layer == policyref.LayerUnit {
 			p.sink.layerName = l.Name
 		}
+	}
+	if v, ok := evaluator.(policyVersioned); ok && p.sink != nil {
+		p.sink.policyVersion = v.PolicyVersion()
 	}
 	// directDial dials the vetted IP carried on the request context and never
 	// re-resolves — the ORIGINAL behavior, and the ONLY behavior of the
@@ -383,6 +390,10 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 	// Under push_rules.deny_all, a code host no door serves (push_deny_all_forge.go).
 	if log := p.pushDenyAllForgeDeny(req, host, gate.verdict); log != nil {
 		return egress.Deny, "", log
+	}
+	// The Entra host of an Azure DevOps run's Azure CLI sign-in: admitted by its door's key, never dialled.
+	if log := p.azureLoginDoorAdmit(req, gate); log != nil {
+		return egress.Allow, "", log
 	}
 	verdict, portDryRun := gate.verdict, gate.portDryRun
 	// approvalID records whether (and via which approval) this request's verdict
@@ -642,8 +653,9 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 // resumed from its ask (decideConnect), never the stage header alone.
 func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, port int, target string, log *egress.DecisionLog, count func(net.Conn) net.Conn, relayed bool) {
 	// A provider's listed address is never an opaque tunnel, whether or not the host reads as a model host:
-	// its list could not be held inside one (refuseOpaqueProviderTunnel).
-	if p.refuseOpaqueProviderTunnel(w, r, host, port) {
+	// its list could not be held inside one (refuseOpaqueProviderTunnel). Under egress.tls.post_quantum:
+	// require no opaque tunnel opens: the proxy cannot see the key exchange inside one.
+	if p.refuseOpaqueProviderTunnel(w, r, host, port) || p.refuseOpaqueUnderPQRequire(w, r, host, port) {
 		return
 	}
 	hj, ok := w.(http.Hijacker)
@@ -694,6 +706,7 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 	}
 	// Tunnel dial succeeded: NOW record the allow.
 	if log != nil {
+		log.AgentTLSGroup, log.OriginTLSGroup = egress.TLSGroupUnknown, egress.TLSGroupUnknown // negotiated end to end
 		p.emitDialledAllow(*log, host)
 	}
 

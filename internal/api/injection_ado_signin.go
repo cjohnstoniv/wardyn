@@ -261,7 +261,7 @@ func (s *Server) noteADOBootFailure(ctx context.Context, runID uuid.UUID, hint s
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
-	if err != nil || (isTerminalRunState(run.State) && !(run.State == types.RunFailed && run.FailureHint == "")) {
+	if err != nil || (isTerminalRunState(run.State) && !(run.State == types.RunFailed && (run.FailureHint == "" || types.IsDriverExitHint(run.FailureHint)))) {
 		return
 	}
 	if err := setter.SetRunFailureHint(ctx, runID, hint); err != nil {

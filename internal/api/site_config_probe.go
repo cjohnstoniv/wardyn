@@ -936,6 +936,11 @@ func (s *Server) handleTestSiteConfigRedirect(w http.ResponseWriter, r *http.Req
 		writeErrorReason(w, http.StatusNotFound, reasonEgressRedirectNotFound, "no egress_redirects entry with that from")
 		return
 	}
+	if why := unsafeRedirectReason(red); why != "" {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonEgressRedirectUnsafeURL,
+			"this redirect is not used because its "+why+"; save it again without userinfo, query string or fragment")
+		return
+	}
 	if s.cfg.Runner == nil {
 		writeJSON(w, http.StatusOK, noRunnerResponse)
 		return

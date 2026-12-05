@@ -346,7 +346,7 @@ const (
 	reasonSiteConfigRequestInvalid          = "site_config_request_invalid"            // the PUT body did not decode
 	reasonSiteConfigIntegrationsViaOwnRoute = "site_config_integrations_via_own_route" // integrations were named inline instead of through their own endpoints
 	reasonSiteConfigInvalid                 = "site_config_invalid"                    // the submitted config fails one of validateAgentProviders/validateSiteConfig/validateModelProviders/validateDefaultProviders/validateModelProviderImagePrereqs
-	reasonSiteConfigStale                   = "site_config_stale"                      // If-Match does not match the current site-config ETag
+	reasonSiteConfigStale                   = "site_config_stale"                      // If-Match does not match the current site-config ETag, or (with no If-Match) a stored redirect row the body keeps was changed by another writer since the read
 	reasonSiteConfigEgressViaOwnRoute       = "site_config_egress_via_own_route"       // a changed egress block was named inline instead of through PUT /governance/egress-baseline
 	reasonSiteConfigRecordingViaOwnRoute    = "site_config_recording_via_own_route"    // a changed recording block was named inline instead of through PUT /governance/recording
 	reasonSiteConfigRunnersViaOwnRoute      = "site_config_runners_via_own_route"      // a changed runners.enabled was named inline instead of through PUT /runners/settings
@@ -423,6 +423,7 @@ const (
 	reasonSiteConfigProbeURLInvalid     = "site_config_probe_url_invalid"     // the probe target is not a plain http(s) URL
 	reasonEgressRedirectFromRequired    = "egress_redirect_from_required"     // an egress-redirect edit named no `from`
 	reasonEgressRedirectNotFound        = "egress_redirect_not_found"         // no egress_redirects entry matches `from`
+	reasonEgressRedirectUnsafeURL       = "egress_redirect_unsafe_url"        // the stored redirect has userinfo, a query string or a fragment, so it is not used
 
 	// PUT/POST /governance/{profiles,assignments} and the preview routes.
 	reasonGovernanceUnitRequestInvalid = "governance_unit_request_invalid" // the profile body did not decode
@@ -743,6 +744,9 @@ const (
 // remote.ProxySettingError): the run.create failure row's reason, and the revive's.
 const reasonRunnerProxySetting = "runner_proxy_setting_unsupported"
 
+// egress.tls.post_quantum: require on a proxy not proven to enforce it: dispatch, revive, move (409), MCP sandbox.
+const reasonPostQuantumProxyUnproven = "post_quantum_proxy_unproven"
+
 // A run's gateway identity (internal_gateway_identity.go): the provider no longer matches what the run was
 // dispatched with, so the mint or the revive is refused and a new run is the way on; and a check or the
 // signing key that could not be read just now, on a mint or on the save that turns identity on.
@@ -762,6 +766,10 @@ const (
 // or a revive refused before its claim for the same port (sandboxCreateFailure, proxySettingRunnerRefusal,
 // remote.LocalModelPortError): the run.create failure row's reason.
 const reasonRunnerLocalModelPort = "runner_local_model_port_not_allowed"
+
+// A run refused at create because it asks for gVisor runtime monitoring and where it was placed has no traced gVisor
+// runtime (sandboxCreateFailure, runner.ErrGvisorMonitorUnavailable): the run.create failure row's reason.
+const reasonGvisorMonitorUnavailable = "gvisor_monitor_unavailable"
 
 // A request with no session and no bearer on a deployment with single sign-on and no admin token
 // (sessionRejectionResponse): the caller has to sign in.
@@ -850,7 +858,7 @@ const (
 	reasonRunOutputNotKept       = "run_output_not_kept"       // no output is kept for the run (one never captured, or one still being captured)
 	reasonRunOutputExpired       = "run_output_expired"        // the tail outlived WARDYN_EXEC_OUTPUT_TAIL_TTL, or the run ended past WARDYN_RUN_OUTPUT_RETENTION_DAYS
 	reasonRunOutputErased        = "run_output_erased"         // the run's output was erased (404)
-	reasonRunOutputNotCaptured   = "run_output_not_captured"   // the runner cannot capture a run's output (Kubernetes under the recorder); the recording has it
+	reasonRunOutputNotCaptured   = "run_output_not_captured"   // the run's runner reports it cannot capture a run's output; the recording may have it
 )
 
 // GET /runs/{id}/sign-in (run_sign_in.go).
@@ -961,17 +969,6 @@ const (
 	reasonSupportGrantNotFound = "support_grant_not_found" // 404: no such open help request on this run, or it was already answered, ended or lapsed
 	reasonSupportRequestBad    = "support_request_invalid" // 400: the doors, reason or minutes are not what the route reads
 	reasonSupportUnavailable   = "support_unavailable"     // 503: the support grant store is not available here, or could not be read
-)
-
-// Port forwarding over the organisation (attach_forward.go): GET /runs/{id}/attach/forward.
-const (
-	reasonRunForwardOff            = "run_forward_off"             // 409: the switch is off, or the operator left forward out of WARDYN_SSH_CHANNELS
-	reasonRunForwardTicketRequired = "run_forward_ticket_required" // 400: the request carries no attach ticket; every forward needs one
-	reasonRunForwardInvalid        = "run_forward_invalid"         // 400: port is not a whole number from 1 to 65535
-	reasonRunForwardPortRefused    = "run_forward_port_refused"    // 403: a macOS VM's Screen Sharing ports (5900-5909)
-	reasonRunForwardUnavailable    = "run_forward_unavailable"     // 409: the run cannot take a forward now: no runner, not running, ended, or paused and not resumed
-	reasonRunForwardBusy           = "run_forward_busy"            // 429: the run already holds its most SSH channels, commands and forwards
-	reasonRunForwardFailed         = "run_forward_failed"          // 502: the runner could not start the relay
 )
 
 const reasonGPUUnknown = "gpu_unknown" // 400: gpu is not "nvidia" or "render"

@@ -304,6 +304,7 @@ func (s *Server) revokedRunKillTail(ctx context.Context, k store.RunnerKilledRun
 	defer cancel()
 	s.metrics.runTerminal(types.RunKilled)
 	s.runEvents.moved(k.ID, k.From, types.RunKilled)
+	s.runTraceRootUndispatched(k.ID, k.From, types.RunKilled)
 	s.cancelCreate(k.ID)
 	s.cancelRunApprovals(ctx, k.ID)
 	killData := s.killTeardownTail(ctx, types.AgentRun{ID: k.ID}, actorType, by,

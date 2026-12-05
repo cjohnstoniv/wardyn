@@ -102,7 +102,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	sub, err := docker.New(docker.Config{RunnerID: identity.RunnerID.String(), ProxyImage: opts.proxyImage, InternalNetwork: opts.network, Record: record,
 		ControlPlaneRelay: relay.Ensure, LocalModelRelay: relay, TrustedCAPEM: opts.trustedCA, TrustedCAFile: opts.trustedCAPath, UpstreamProxyURL: opts.upstreamProxy,
 		DecisionSink: sinkAdapter{s: sink.spoolSink, url: sink.proxyURL}, Evidence: ev,
-		ProxyServesAnyPeer: docker.ProxyServesAnyPeerFromEnv(), UserDriveHostRoots: driveRoots, RunInputsProxyOK: runInputsProxyImage,
+		ProxyServesAnyPeer: docker.ProxyServesAnyPeerFromEnv(), UserDriveHostRoots: driveRoots, RunInputsProxyOK: runInputsProxyImage, ADOCLIProxyOK: traceProxyImage,
 		ProxyPeersOnlyByDefault: docker.ProxyPeersOnlyByDefaultFromEnv(), PeersOnlyFallback: opts.offline.peersOnlyChanged,
 		RunSubnetPool: runSubnets, RunSubnetBits: runSubnetBits, AllowHostReachableRunNetwork: docker.AllowHostReachableRunNetworkFromEnv()})
 	if err != nil {
@@ -114,7 +114,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	}
 	extras := sink.extras(sub, ev)
 	extras.runInputsImage = sub.ProxyImage
-	watchImage, setImage := proxyImageSetter(sub.SetProxyImage)
+	watchImage, setImage := proxyImageSetter(ctx, sub.ProxyImage, sub.SetProxyImage)
 	extras.netPolWatch = watchImage
 	watch := newRelayWatch(relayReprobe(relay), opts.offline.secretsOrNil())
 	watch.onChange = opts.offline.relayChanged
@@ -607,6 +607,7 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 			return manager.Replay(ctx, peer)
 		},
 		SpoolVersion: cmp.Or(extra.orgSpool, &orgSpoolVersion{}).connectHook(manager.SetOrgSpoolVersion), // each connect, before the replay
+		ExitReason:   manager.SetOrgExitReason,                                                           // each connect, before the replay
 		Online: func(peer *runnerwire.Peer, resumed bool) {
 			caps.online.Store(peer)
 			manager.Online(peer)

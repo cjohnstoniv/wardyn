@@ -10,8 +10,8 @@ import (
 
 // orgSpoolVersion is the spool record version runnerd's organisation stores, as its last AUTH_OK in this process
 // said: 1 until the first connect, so a runner that starts offline grants no call spans. The sink's accept and the
-// replay read it; onChange runs whenever it changes, so a live proxy session whose grant of call spans no longer
-// matches is ended and reconnects to the grant the new version gives, in either direction.
+// replay read it; onChange runs whenever it changes, so a live proxy session whose grant of call spans or named
+// version no longer matches is ended and reconnects to the accept the new version gives, in either direction.
 type orgSpoolVersion struct {
 	v        atomic.Int32
 	onChange func(from, to int)

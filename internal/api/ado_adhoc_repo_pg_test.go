@@ -358,7 +358,7 @@ func TestPG_TheLanesAuditRowsAreStored(t *testing.T) {
 		types.EgressRedirect{From: "https://pypi.org/simple/", TokenSecretRef: "model-tok", To: "https://api.anthropic.com/pypi/"},
 		types.EgressRedirect{From: "https://proxy.golang.org/", Ecosystem: "go", TokenSecretRef: "absent-tok", To: "https://mirror.corp/go/"})
 	run := types.AgentRun{ID: uuid.New()}
-	srv.planArtifactRedirect(ctx, run, sc, []string{"registry.npmjs.org", "pypi.org", "proxy.golang.org"}, adoEntraHosts("contoso"))
+	srv.planArtifactRedirect(ctx, run, sc, []string{"registry.npmjs.org", "pypi.org", "proxy.golang.org"}, adoEntraHosts("contoso"), "")
 	rows := audit.find("run.artifact.redirect")
 	if len(rows) != 3 {
 		t.Fatalf("run.artifact.redirect rows = %+v, want the model-host veto, the lane host and the unresolved token", rows)

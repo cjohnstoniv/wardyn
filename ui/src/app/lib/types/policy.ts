@@ -124,7 +124,7 @@ export interface LLMInspectionSpec {
   on_scanner_error?: string;
   require_inspectable_llm?: boolean;
   intercept_tls?: boolean;
-  // "low" (default) | "medium" | "high" | "critical".
+  // "info" | "low" (default) | "medium" | "high" | "critical".
   block_min_severity?: string;
 }
 
@@ -363,10 +363,20 @@ export interface RunPolicySpec {
   // How much of a run is recorded (mirrors Go's RunPolicySpec.Recording). Absent chooses nothing:
   // the organisation's level applies. A ceiling's level is a minimum. Keystrokes are never recorded.
   recording?: RecordingLevel;
+  // Where a recorded run's terminal output is kept (mirrors Go's RunPolicySpec.RecordingOutput). Absent is stream.
+  // recording-only keeps it out of every container log; a ceiling's recording-only is a minimum.
+  recording_output?: "stream" | "recording-only";
   // The run's rule for content leaving it (mirrors Go's RunPolicySpec.DataOut). Absent is allowed.
   data_out?: "allowed" | "review" | "blocked";
   // The walls for folders from a person's computer (mirrors Go's RunPolicySpec.LocalFolders). Absent is none.
   local_folders?: LocalFolderRules;
+  // In-kernel enforcement on the run's agent pod (mirrors Go's RunPolicySpec.Kernel). Absent asks for none.
+  kernel?: KernelControls;
+}
+
+// Mirrors Go's types.KernelControls. "on" only narrows: a layer below can turn it on, never off.
+export interface KernelControls {
+  enforce?: "on" | "off";
 }
 
 // review (download only): each download waits for a person's yes on that file (Go's types.TransferReview).

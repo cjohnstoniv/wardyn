@@ -70,8 +70,7 @@ type appendsBeforeGap struct {
 
 func (a *appendsBeforeGap) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if a.landed.CompareAndSwap(false, true) {
-		// A writer of no generation is refused once the run has one (a recovery from the recording takes one first), so
-		// the launcher's chunk is a write of the run's current capture.
+		// The launcher's chunk is a write of the run's current capture (none here: a writer of no generation).
 		gen, err := a.RunOutputCaptureGen(ctx, runID)
 		if err != nil {
 			return store.GapRowNone, err

@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/cjohnstoniv/wardyn/internal/agentpolicy"
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/macvm"
 	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
 	"github.com/cjohnstoniv/wardyn/internal/macvm/macvmtest"
@@ -388,6 +389,33 @@ func TestMacVMCreateAndTeardown(t *testing.T) {
 	debts, _ := r.c.Ledger.Debts()
 	if len(counted)+len(debts) != 0 {
 		t.Fatalf("entry left after teardown: %+v %+v", counted, debts)
+	}
+}
+
+// A macOS VM create fixes no proxy image (startProxy reads one pair), so the proxy container is created from the image
+// the sign-in check answered for, even when the driver's image moves as the check answers.
+func TestMacVMCreate_ADOCLISignInStartsTheImageItChecked(t *testing.T) {
+	r := newMacRig(t)
+	release := r.d.cfg.ProxyImage
+	var saw []string
+	r.d.cfg.ADOCLIProxyOK = func(img string) bool {
+		saw = append(saw, img)
+		r.d.SetProxyImage("ghcr.io/acme/wardyn-proxy:9.9.9") // an image move between the check and the start
+		return img == release
+	}
+	spec := macSpec()
+	spec.ProxyConfig.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "11111111-2222-3333-4444-555555555555"}
+	if _, err := r.d.CreateSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(saw) == 0 || slices.ContainsFunc(saw, func(img string) bool { return img != release }) {
+		t.Fatalf("the predicate saw %q, want only %q", saw, release)
+	}
+	r.f.fakeDocker.mu.Lock()
+	c := r.f.containers[proxyContainerName(spec.RunID)]
+	r.f.fakeDocker.mu.Unlock()
+	if c == nil || c.cfg.Image != release {
+		t.Fatalf("the proxy container %+v, want one created from %s", c, release)
 	}
 }
 

@@ -314,7 +314,8 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
           # One worker: no second compile or link runs beside the api one, here beside the agent images in docker.
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
@@ -347,6 +348,41 @@ jobs:
           docker network rm wardyn-internal 2>/dev/null || true
           export WARDYN_BUILD_GOMODCACHE="$(go env GOMODCACHE)"
           make test-e2e-live 2>&1 | tee test/reports/e2e/cc2-task-e2e.log
+      # gVisor runtime monitoring (features.gvisor_monitor, docs/operations/gvisor-runtime-monitoring.md): register the
+      # traced runtime runsc-trace with a static trace session whose remote sink is the receiver's socket, with
+      # ignore_setup_error false, then run the receiver's live test against it (refused while nothing listens, live,
+      # a mapped exec, runsc trace list parsed, lost when the session is deleted from the running container). Last,
+      # because it restarts dockerd.
+      - name: gVisor runtime monitoring receiver against runsc-trace
+        env:
+          WARDYN_TEST_GVISOR_MONITOR: "1"
+          WARDYN_TEST_GVISOR_SOCKET: /run/wardyn-gvisor/monitor.sock
+        shell: bash # pipefail — see the e2e-live job above
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /run/wardyn-gvisor
+          sudo install -d -m 0755 /etc/wardyn
+          sudo tee /etc/wardyn/gvisor-trace.json >/dev/null <<'JSON'
+          {
+            "trace_session": {
+              "name": "Default",
+              "points": [
+                {"name": "container/start", "context_fields": ["container_id"]},
+                {"name": "sentry/execve", "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/connect/enter", "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/openat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/open/exit", "context_fields": ["container_id", "group_id"]},
+                {"name": "syscall/creat/exit", "optional_fields": ["fd_path"], "context_fields": ["container_id", "group_id"]}
+              ],
+              "sinks": [
+                {"name": "remote", "config": {"endpoint": "/run/wardyn-gvisor/monitor.sock"}, "ignore_setup_error": false}
+              ]
+            }
+          }
+          JSON
+          sudo /usr/local/bin/runsc install --runtime=runsc-trace -- --pod-init-config=/etc/wardyn/gvisor-trace.json
+          sudo systemctl restart docker
+          docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc-trace")' >/dev/null
+          go test -count=1 -run '^TestGvisorMonitorLive$' -v ./cmd/wardyn-tetragon-ingest/ 2>&1 | tee test/reports/e2e/cc2-gvisor-monitor.log
       - name: Upload CC2 results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -682,6 +718,73 @@ jobs:
           path: ci-artifacts-ai-gateway/
           if-no-files-found: error
 
+  # The kernel.enforce qualification (scripts/kind-tetragon-enforce-qual.sh; lane-check.yml tetragon-qual runs the same
+  # script): a one-node kind cluster with Tetragon v1.8.0 on this runner's kernel, the driver's own policy, attach check
+  # and agent wrapper, a neighbouring pod unaffected. Not judged by a release yet (scripts/test-repo-guards.sh
+  # NOTIFY_EXEMPT, with its date), so it skips under scope=candidate.
+  kind-tetragon-enforce-qual:
+    if: inputs.scope != 'candidate'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      # The containerd image store (Docker 29's default on ubuntu-26.04) keeps a pulled image's index with only this
+      # runner's platform, and `kind load` imports with --all-platforms, which then fails (the first tetragon-qual run).
+      # The classic store loads a pulled image, as sandbox-qual's same step does. Before the mirror prime and the pulls.
+      - name: Switch dockerd to the classic image store
+        run: |
+          set -euo pipefail
+          conf=/etc/docker/daemon.json
+          sudo test -s "$conf" || echo '{}' | sudo tee "$conf" >/dev/null
+          sudo python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.setdefault("features",{})["containerd-snapshotter"]=False; json.dump(d,open(p,"w"),indent=2)' "$conf"
+          sudo cat "$conf"
+          sudo systemctl restart docker
+          status="$(docker info -f '{{.DriverStatus}}')"
+          echo "DriverStatus: ${status}"
+          if grep -q 'io.containerd.snapshotter' <<<"${status}"; then
+            echo "::error title=kind-tetragon-enforce-qual::dockerd still uses the containerd image store" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
+        uses: ./.github/actions/base-image-mirror
+        with:
+          prime: '/library/(alpine:3\.24|debian:trixie-slim)@'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          # The helm the repo pins (kind-agent-sandbox-qual.sh HELM_IMAGE alpine/helm:3.17.2).
+          version: v3.17.2
+      - uses: ./.github/actions/kind-binary
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: "true"
+          # Its post-job cleanup removes kind-registry, which install_only never makes.
+          ignore_failed_clean: "true"
+      - name: Run the kernel.enforce qualification
+        timeout-minutes: 45
+        env:
+          WARDYN_TEST_TETRAGON_QUAL: "1"
+          QUAL_EVIDENCE_DIR: ${{ runner.temp }}/tetragon-qual-evidence
+        run: |
+          rc=0
+          bash scripts/kind-tetragon-enforce-qual.sh || rc=$?
+          result="$(cat "${QUAL_EVIDENCE_DIR}/RESULT" 2>/dev/null || echo none)"
+          echo "kind-tetragon-enforce-qual: exit ${rc}, RESULT ${result}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${rc}" != 0 ] || [ "${result}" != PASS ]; then
+            echo "::error::the kernel.enforce qualification did not pass (exit ${rc}, RESULT ${result}): see the evidence"
+            exit 1
+          fi
+      - name: Upload the evidence bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tetragon-qual-evidence
+          path: ${{ runner.temp }}/tetragon-qual-evidence
+          if-no-files-found: error
+
   # Real-Docker envbuild/runner smoke test (the "E" / envbuild workstream).
   # The PR-time ci.yml `build` job already runs `make test-report-docker` (via
   # cover-check) with WARDYN_TEST_DOCKER unset, so its real-Docker-gated cases
@@ -790,7 +893,8 @@ jobs:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           # The same GOFLAGS as the suite below; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: scripts/ci-api-prebuild.sh 1 -tags docker -covermode=atomic -coverpkg=./...
@@ -804,7 +908,8 @@ jobs:
           WARDYN_TEST_REPORT_SKIP: TestOutageRecover_ServerDocker_Docker
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           # the relay test runs the proxy image built above (cmd/wardyn-runnerd/relay_docker_live_test.go)
           WARDYN_TEST_PROXY_IMAGE: wardyn/wardyn-proxy:local
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
@@ -866,8 +971,9 @@ jobs:
       packages: read
     # 40, not 20: the docker-tagged internal/api test compile alone took 10 minutes
     # of a green 12-minute run, and two candidate nightlies on 2026-12-01 ran out of
-    # 20 minutes before the test binary started.
-    timeout-minutes: 40
+    # 20 minutes before the test binary started. 45 since 2026-12-04 (#4546): the prebuild step below is limited to
+    # 20 minutes and the test step to 14, about 5 minutes of setup beside them, so the step limits fit under it.
+    timeout-minutes: 45
     services:
       postgres:
         image: ghcr.io/cjohnstoniv/base-images:library-postgres-17-a426e44bac0b@sha256:a426e44bac0b759c95894d68e1a0ac03ecc20b619f498a91aae373bf06d8508d
@@ -918,19 +1024,52 @@ jobs:
       # without this (found on this job's first real run, 2026-09-28).
       - name: Pre-pull busybox (the subfake containers' base image)
         run: docker pull busybox:latest
+      # The -tags docker internal/api test compile, on its own step so it has its own limit and a measured peak
+      # (scripts/ci-api-prebuild.sh); the step below finds it in the build cache. On 2026-12-04 (nightly run
+      # 47376684556, #4546) the test step ran to the job's 40 minutes with its log lost, so the compile could not be
+      # told from the test. Cold -tags docker compiles in the logs: 10 minutes here, 16.3 minutes in ci.yml's
+      # conformance job (CI 47376624326, one worker). 20 minutes covers the slower one with 3.7 to spare.
+      - name: Prebuild internal/api's docker-tagged tests with one worker
+        timeout-minutes: 20
+        env:
+          GOMAXPROCS: "2"
+          # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: see ci.yml's go job.
+          GOMEMLIMIT: "8GiB"
+          # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        # The report file is made here and the prebuild's output goes into it from the first line, so a prebuild that
+        # fails or times out still leaves its vmstat and compile output for the upload step below. pipefail keeps the
+        # script's exit status through tee.
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p test/reports/go
+          scripts/ci-api-prebuild.sh 1 -tags docker 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+      # timeout-minutes 14 and go test -timeout 5m (it was 300s already; it covers the test binary only, not the
+      # compile or link). The prebuild above leaves the compile in the cache, so this step is a link
+      # (2.5 GB peak without DWARF, per the script) plus the test: the margin is 14 - 5 = 9 minutes. It does not
+      # cover a cold compile of 10 to 16 minutes; if the cache missed, the step timeout arrives before the test's own
+      # panic and the stacks are lost, but the step still ends with its log and the report below uploads. Worst
+      # case for the job: about 5 minutes of setup + 20 + 14 is 39 of its 45. The command is wrapped in
+      # `timeout -s QUIT -k 30s 12m`: a hang in the go command or the link, which go test's -timeout does not cover,
+      # gets SIGQUIT at 12 minutes (the go command and the test binary each dump their goroutine stacks into the
+      # log) and SIGKILL 30 seconds later, 2 minutes before the step's own limit. pipefail keeps timeout's status.
       - name: Hermetic per-person subscription test (real Docker + real Postgres)
+        timeout-minutes: 14
         env:
           WARDYN_TEST_DOCKER: "1"
           WARDYN_TEST_PG: postgres://postgres:wardyn@localhost:5432/wardyn?sslmode=disable
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         shell: bash
         run: |
+          set -o pipefail
           mkdir -p test/reports/go
-          go test -tags docker -count=1 -v -timeout 300s ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+          timeout -s QUIT -k 30s 12m go test -tags docker -count=1 -v -timeout 5m ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee -a test/reports/go/provider-subscription-docker-pg.log
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1194,9 +1333,110 @@ jobs:
   # agent-claude-code is not a row here: it is never published (release.yml's `images`
   # matrix says why), so it needs no staging, and agent-claude-code-native below
   # builds each architecture on a runner of that architecture instead of emulating arm64.
+  # The proxy image is staged before the images that carry its digests, in a job of its own: a matrix row cannot
+  # wait on another row. Its steps are buildx-smoke's, and guard 16 compares its build step with release.yml's.
+  proxy-image:
+    name: multi-arch build (${{ matrix.name }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    outputs:
+      proxy_digests: ${{ steps.digests.outputs.proxy_digests }}
+      proxy_config_digests: ${{ steps.digests.outputs.proxy_config_digests }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # attest-build-provenance's OIDC token
+      attestations: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: wardyn-proxy
+            dockerfile: deploy/compose/Dockerfile.proxy
+            build-args: ""
+            stage: "true"
+            gomod: "true"
+    steps:
+      - name: Pull Docker Hub images through mirror.gcr.io (Docker Hub 429s)
+        run: |
+          command -v dockerd >/dev/null || exit 0
+          f=/etc/docker/daemon.json
+          cur='{}'; [ -s "$f" ] && cur="$(sudo cat "$f")"
+          printf '%s' "$cur" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee "$f" >/dev/null
+          # A SIGHUP reload resets the host-gateway address, so restart, then bring back any service container.
+          running="$(docker ps -q)"; sudo systemctl restart docker
+          [ -z "$running" ] || docker start $running >/dev/null
+          docker info --format '{{.RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The image builds read the module set this job already downloaded (the Go
+      # Dockerfiles' `gomodcache` build context) instead of each re-fetching every module
+      # from the proxy inside buildx, where one proxy stream error failed a whole build
+      # (#3469). The cache is this job's own fresh `go mod download` of the checked-out
+      # go.mod/go.sum, so it carries nothing the tree did not ask for, and each build runs
+      # `go mod verify` over it. release.yml keeps its cold fetch (DECISIONS-010.md:1137).
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.gomod == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fill the Go module cache for the image builds
+        id: gomod
+        if: matrix.gomod == 'true'
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do go mod download && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done
+          echo "dir=$(go env GOMODCACHE)/cache/download" >> "$GITHUB_OUTPUT"
+      - name: Build both platforms (pushed to staging on a dispatch, discarded otherwise)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true' }}
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          build-args: ${{ matrix.build-args }}
+          build-contexts: ${{ matrix.gomod == 'true' && format('gomodcache={0}', steps.gomod.outputs.dir) || '' }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          tags: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}:run-${{ github.run_id }}
+          # No cache-from or cache-to: a cached apt-get layer would ship stale Debian packages.
+      # The staged index's digest, each linux platform's manifest and each platform image's config digest, for the
+      # staged images built after this job (wardynd, wardynd-fips, wardyn-runnerd), which stamp them so they can prove a
+      # mirror's copy of the proxy image is the release's. The job fails if any platform's config digest is missing.
+      # A scheduled run pushes nothing, so those builds carry none.
+      - id: digests
+        name: List the staged proxy image's digests
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        env:
+          INDEX: ${{ steps.build.outputs.digest }}
+        run: bash scripts/proxy-image-digests.sh ghcr.io/cjohnstoniv/staging/wardyn-proxy "$INDEX" >> "$GITHUB_OUTPUT"
+      - name: Attest the staged digest's build provenance
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+
   buildx-smoke:
     name: multi-arch build (${{ matrix.name }})
     runs-on: ubuntu-26.04
+    needs: proxy-image
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1214,6 +1454,8 @@ jobs:
             build-args: |
               GO_BUILD_TAGS=docker,k8s
               RELEASE_BUILD=true
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
             stage: "true"
             gomod: "true"
           # The same recipe with the Go Cryptographic Module pinned to the
@@ -1225,17 +1467,16 @@ jobs:
               GO_BUILD_TAGS=docker,k8s
               RELEASE_BUILD=true
               GOFIPS140=v1.0.0-c2097c7c
-            stage: "true"
-            gomod: "true"
-          - name: wardyn-proxy
-            dockerfile: deploy/compose/Dockerfile.proxy
-            build-args: ""
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
             stage: "true"
             gomod: "true"
           - name: wardyn-runnerd
             dockerfile: deploy/compose/Dockerfile.runnerd
             build-args: |
               RELEASE_BUILD=true
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
             stage: "true"
             gomod: "true"
           - name: agent-base
@@ -2794,7 +3035,8 @@ jobs:
           # Once per merge tree the check vets the tree under three tag sets and builds internal/api's tests for its
           # AST guards: the same soft heap limit as the prebuilds, and internal/api compiles and links without DWARF
           # (scripts/ci-api-prebuild.sh has the figures).
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: ./scripts/nightly-migration-merge-check.sh --check-only "$RUNNER_TEMP/prs.json"
 
@@ -3670,7 +3912,7 @@ jobs:
           if-no-files-found: error
 
   notify-new-lanes:
-    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind]
+    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, proxy-image, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind]
     # main only: a workflow_dispatch on any other branch must not post to the main-health issue.
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04

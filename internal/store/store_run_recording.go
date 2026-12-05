@@ -22,6 +22,11 @@ func (s PG) SetRunRecordingLevel(ctx context.Context, id uuid.UUID, l types.Reco
 	return s.execRun(ctx, "set run recording level", `UPDATE agent_runs SET recording_level=$2 WHERE id=$1`, id, string(l))
 }
 
+// SetRunRecordingOutput writes where the run's terminal output is kept, as its dispatch resolved it.
+func (s PG) SetRunRecordingOutput(ctx context.Context, id uuid.UUID, o types.RecordingOutput) error {
+	return s.execRun(ctx, "set run recording output", `UPDATE agent_runs SET recording_output=$2 WHERE id=$1`, id, string(o))
+}
+
 // SetRunRecordingOff writes a dispatch's off decision in one statement: the level and its
 // not_recorded policy_off land together or not at all.
 func (s PG) SetRunRecordingOff(ctx context.Context, id uuid.UUID) error {

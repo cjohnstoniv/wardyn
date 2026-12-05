@@ -1,0 +1,12 @@
+Rule data: config/gitleaks.toml, byte-for-byte as published.
+Project:   gitleaks (https://github.com/gitleaks/gitleaks), Copyright (c) 2019 Zachary Rice, MIT licence (LICENSE, beside this file).
+Release:   v8.30.1
+Archive:   https://github.com/gitleaks/gitleaks/archive/refs/tags/v8.30.1.tar.gz
+           sha256 e90fb266d75837e75894c778bf594ab8e2787f12dce5a62651f21b893eaf9abb
+Files:     gitleaks.toml sha256 e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf
+           LICENSE       sha256 e3884b252b3bfc045e55be43a34d1e80da070bc6f804ac95bf4660e97d62ebc6
+
+Wardyn compiles these rules into internal/contentscan (gitleaks_*.go). It does not link
+the gitleaks module. To upgrade, replace gitleaks.toml and LICENSE from a newer v8 tag,
+update this file, and run `go test ./internal/contentscan/`: the severity-table test names
+every rule that needs a decision.

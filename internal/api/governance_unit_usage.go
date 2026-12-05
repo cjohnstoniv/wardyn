@@ -161,7 +161,7 @@ func unitModelUsageViews(asked uuid.UUID, units []uuid.UUID, names map[uuid.UUID
 	return out
 }
 
-// nameUsageProviders gives each line the first provider, in the site's order, whose address its host is;
+// nameUsageProviders gives each line the first of providers, in their order, whose address its host is;
 // a line no provider serves keeps the host as its name.
 func nameUsageProviders(v *ModelUsageView, providers []types.ModelProvider) {
 	for i := range v.ByModel {

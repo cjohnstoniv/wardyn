@@ -230,7 +230,8 @@ type AgentRun struct {
 	VMMachine *VMMachine `json:"vm_machine,omitempty"`
 	// RecordingLevel is the level the run is recorded at, resolved once at dispatch with NotRecorded
 	// (RecordingChoice); empty for a run dispatched before the level existed, which reads as terminal.
-	RecordingLevel RecordingLevel `json:"recording_level,omitempty"`
+	RecordingLevel  RecordingLevel  `json:"recording_level,omitempty"`
+	RecordingOutput RecordingOutput `json:"recording_output,omitempty"` // resolved once at dispatch (applyRecordingOutput); empty is stream
 	// ImageArches are the architectures the run's prewrapped image was checked on, recorded when its
 	// image resolved; nil for any other image. Dispatch places the run by these, never by the catalog.
 	ImageArches []string `json:"-"`
@@ -302,7 +303,11 @@ type AgentRun struct {
 	// AutoStopAfterSec is the run's idle auto-stop cap, frozen at create so the reaper works with no policy_id to JOIN. 0 = never; <0 = explicit never.
 	AutoStopAfterSec int    `json:"auto_stop_after_sec,omitempty"`
 	AgentExecID      string `json:"agent_exec_id,omitempty"` // docker exec id, so the crash reconciler can check agent liveness across a wardynd restart
-	FailureHint      string `json:"failure_hint,omitempty"`  // operator-facing reason a run FAILED before the agent started; display-only
+	FailureHint      string `json:"failure_hint,omitempty"`  // operator-facing reason a run FAILED (a start failure, or why its agent ended); display-only
+	// ExitCode is the code the agent process was seen to exit with, stored by the same write that moved the run to
+	// its terminal state; nil for a run still going and for one that ended with no exit of the agent's own seen (a kill, a
+	// vanished sandbox, a driver's stand-in code, a lost kernel policy on the server's own cluster, or a policy record that could not be read). 0 is a clean exit, not absent.
+	ExitCode *int `json:"exit_code,omitempty"`
 	// StatusDetail is what the substrate says this run awaits while STARTING, and a lifetime end reason ("lifetime: end_reached", "lifetime: max_lifetime_reached") on a run KILLED at its end or its maximum; blanked on leaving STARTING except a TERMINAL failure reason or a lifetime end reason (kept for postmortem).
 	StatusDetail string `json:"status_detail,omitempty"`
 	StatusReason string `json:"status_reason,omitempty"` // reason token parsed out of StatusDetail, derived at read, never stored
@@ -393,6 +398,8 @@ type AgentRun struct {
 	// InputSubstrate is the local substrate the run was placed on before it was claimed, read with InputCount (never
 	// stored or sent): staging compares it with the substrate that holds the sandbox actually created.
 	InputSubstrate string `json:"-"`
+	// TraceDropCause is why dispatch starts this traced run without call tracing, "" if it carries it; never stored or sent.
+	TraceDropCause string `json:"-"`
 	// CapInputs are what the create decided EndsAt and LifetimeCapAt from, carried to the insert, which decides
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.
@@ -915,83 +922,3 @@ type PersonList struct {
 // of at most 64 MiB (128 GiB) and a replay or list render at 2048 reads. The
 // control plane refuses a higher part (413), and the proxy never forwards one.
 const RecordingMaxParts = 2048
-
-// RunLocalFolder is a run's folder on the person's computer, which reaches a remote sandbox by
-// `wardyn sync` or through their runner. Name is how that computer names it (its base name), for the messages that
-// refer to it; RemoteDir is where in the sandbox it lands. A run that has one does not start its
-// agent until the first sync of that folder into RemoteDir has completed.
-//
-// RunnerID, when set, names the person's own folder-only runner that holds the folder at Path, an
-// absolute path on that computer: Wardyn then seeds the folder through that runner itself, with no
-// `wardyn sync` (run_computer_folder.go). Direction is ComputerFolderBoth (the sandbox's changes come
-// back when the run ends) or ComputerFolderIn (a copy in only).
-type RunLocalFolder struct {
-	Name      string     `json:"name"`
-	RemoteDir string     `json:"remote_dir,omitempty"`
-	RunnerID  *uuid.UUID `json:"runner_id,omitempty"`
-	Path      string     `json:"path,omitempty"`
-	Direction string     `json:"direction,omitempty"`
-}
-
-// RunLocalFolder.Direction values.
-const (
-	ComputerFolderBoth = "both"
-	ComputerFolderIn   = "in"
-)
-
-// RunLocalFolderStatus is what Wardyn knows of the passes a runner made for a run's computer folder
-// (0198): the first sync in, and the one that brought the sandbox's changes back. Both are nil until
-// that pass ends.
-type RunLocalFolderStatus struct {
-	Seed *FolderPassRecord `json:"seed,omitempty"`
-	Back *FolderPassRecord `json:"back,omitempty"`
-	// Resume is set while a pass back that was cut short keeps the run's sandbox for a later
-	// sweep to resume it.
-	Resume *FolderResume `json:"resume,omitempty"`
-	// Gen is the record's generation: a pass back's owner moves it on before its pass and writes the
-	// record only at the generation it moved it to, so a stale owner's write cannot land. Absent is 0.
-	Gen int `json:"gen,omitempty"`
-	// Settled is the latest generation whose pass the runner answered for, or that sent nothing.
-	Settled int `json:"settled,omitempty"`
-	// GenAt is when the record was moved to Gen, so when that generation's pass was sent at the
-	// earliest. Absent (a record from before it) is not taken as long ago: the first pass back that
-	// finds it absent stamps it, and the wait for an unanswered pass runs from there.
-	GenAt time.Time `json:"gen_at,omitzero"`
-}
-
-// FolderResume is a pass back kept for a resume: Stalled counts the cut passes in a row that
-// saved nothing, and Unsynced is the sandbox's changed files the latest pass that counted them
-// had not brought back.
-type FolderResume struct {
-	Stalled  int `json:"stalled"`
-	Unsynced int `json:"unsynced,omitempty"`
-	// Counted is set when Unsynced came from a runner's counting cut: a count of zero that is not
-	// set is a count nobody made. Paths names those files (at most 50, as the runner sent them);
-	// a count with no names keeps its count and has no list.
-	Counted bool     `json:"counted,omitempty"`
-	Paths   []string `json:"paths,omitempty"`
-}
-
-// FolderPassRecord is one pass as the runner counted it. Error is set when it did not complete.
-type FolderPassRecord struct {
-	At      time.Time       `json:"at"`
-	Files   int             `json:"files"`
-	Bytes   int64           `json:"bytes"`
-	Refused []FolderRefusal `json:"refused"`
-	Error   string          `json:"error,omitempty"`
-	// GivenUpAt is when the sandbox's keep ended with changes not yet back: the record is final from
-	// then, and no pass runs again. GivenUpCount is the count of those changes, nil when nobody
-	// counted them; GivenUpPaths names up to 50 of them and GivenUpPathsMore says how many more the
-	// count has. GivenUpAudited is set once the run.folder.transfer given_up row was written.
-	GivenUpAt        *time.Time `json:"given_up_at,omitempty"`
-	GivenUpCount     *int       `json:"given_up_count,omitempty"`
-	GivenUpPaths     []string   `json:"given_up_paths,omitempty"`
-	GivenUpPathsMore int        `json:"given_up_paths_more,omitempty"`
-	GivenUpAudited   bool       `json:"given_up_audited,omitempty"`
-}
-
-// FolderRefusal is one path a pass refused and why.
-type FolderRefusal struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
-}

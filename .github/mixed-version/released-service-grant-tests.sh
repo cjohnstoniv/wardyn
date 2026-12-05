@@ -103,8 +103,8 @@ if [ -n "${API_TEST_BIN:-}" ]; then
 else
 	phase build the api test binary
 	# The compile is the job's memory peak: two workers, a soft heap limit and internal/api without DWARF, as ci.yml's
-	# prebuild sets them (scripts/ci-api-prebuild.sh has the measured figures).
-	GOMAXPROCS=2 GOMEMLIMIT=10GiB GOFLAGS="-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w" \
+	# prebuild sets them, with 8GiB (scripts/ci-api-prebuild.sh has the measured figures).
+	GOMAXPROCS=2 GOMEMLIMIT=8GiB GOFLAGS="-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w" \
 		go test -race -c -p 2 -o "$BIN/api.test" ./internal/api/
 fi
 phase run ${TESTS[*]}

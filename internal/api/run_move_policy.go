@@ -16,6 +16,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/agentpolicy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -283,12 +284,19 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 	tooOld := func(msg string) (runner.Capabilities, *moveRefusal, error) {
 		return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveRunnerTooOld, msg), nil
 	}
+	if rec.KernelEnforce { // its policy is fixed on its pod, and only the server's own cluster can honour it
+		return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveKernelEnforce, "A run under kernel.enforce: on cannot be moved."), nil
+	}
 	if run.RunnerID != nil {
 		if c, ok := s.moveRunnerCaps(*run.RunnerID); !ok || !c.MoveState {
 			return tooOld("The run's runner cannot move a run: it is offline, or its wardyn-runnerd is older than 0.11.0.")
 		}
 	} else if _, ok := s.cfg.Runner.(runner.StateExporter); !ok {
 		return tooOld("This server's executor cannot export a run's files.")
+	}
+	floor, rf, err := s.movePQFloor(ctx, run) // the post-quantum setting the moved proxy carries, read before anything stops
+	if rf != nil || err != nil {
+		return runner.Capabilities{}, rf, err
 	}
 	var caps runner.Capabilities
 	if d.local() {
@@ -303,11 +311,11 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 			return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveDestinationSubstrate,
 				"The destination runner's substrate cannot hold a moved run before it starts."), nil
 		}
-		if setting, err := s.moveProxySettingMissing(ctx, run, c); err != nil || setting != "" {
+		if setting, err := s.moveProxySettingMissing(ctx, run, c, floor); err != nil || setting != "" {
 			if err != nil {
 				return runner.Capabilities{}, nil, err
 			}
-			return tooOld("The destination runner's wardyn-runnerd is too old for " + setting + "; upgrade it.")
+			return tooOld(moveProxySettingSentence(c, setting))
 		}
 		pc, err := s.runnerStreamCapabilities(ctx, *d.RunnerID)
 		if err != nil {
@@ -323,6 +331,9 @@ func (s *Server) moveCapsRefusal(ctx context.Context, run types.AgentRun, rec ru
 			return runner.Capabilities{}, nil, err
 		}
 		caps = c
+		if rf := s.moveServerPQRefusal(floor); rf != nil {
+			return runner.Capabilities{}, rf, nil
+		}
 	}
 	if isExecLess(caps, moveClass(rec)) {
 		return runner.Capabilities{}, refuseMove(http.StatusConflict, reasonMoveDestinationSubstrate,
@@ -339,24 +350,34 @@ func moveClass(rec runSandboxSpecRecord) types.ConfinementClass {
 	return rec.ConfinementClass
 }
 
-// moveProxySettingMissing names the first proxy setting the run's stored config sets that the runner's caps do not
-// carry, as a create refuses one; "" when there is none.
-func (s *Server) moveProxySettingMissing(ctx context.Context, run types.AgentRun, c runnerwire.Caps) (string, error) {
+// moveProxySettingMissing names the first proxy setting the run's stored config, at the post-quantum floor pq
+// (movePQFloor), sets that the runner's caps do not carry, as a create refuses one; "" when there is none.
+func (s *Server) moveProxySettingMissing(ctx context.Context, run types.AgentRun, c runnerwire.Caps, pq string) (string, error) {
 	spec, err := s.moveStoredSpec(ctx, run)
 	if err != nil {
 		return "", err
 	}
+	spec.ProxyConfig.TLSPostQuantum = pq
 	return missingProxySetting(spec.ProxyConfig, c), nil
 }
 
-// missingProxySetting names the first setting pc sets that caps c does not carry; "" when there is none.
+// missingProxySetting names the first setting pc sets that caps c does not carry (Caps.Carries); "" when there is none.
 func missingProxySetting(pc runner.ProxyConfig, c runnerwire.Caps) string {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
-		if !slices.Contains(c.ProxySettings, setting) {
+		if !c.Carries(setting) {
 			return setting
 		}
 	}
 	return ""
+}
+
+// moveProxySettingSentence is the refusal of a move onto a runner whose caps c do not carry setting: its
+// wardyn-runnerd's version, or, for an image-gated setting on a current runner, its proxy image.
+func moveProxySettingSentence(c runnerwire.Caps, setting string) string {
+	if e := remote.NewProxySettingError(c, setting); e.ProxyImage {
+		return "The destination runner cannot take this run, because " + e.Error() + "."
+	}
+	return "The destination runner's wardyn-runnerd is too old for " + setting + "; upgrade it."
 }
 
 // moveStoredSpec is the run's stored proxy config as a spec, the input a local revive classifies.
@@ -451,6 +472,12 @@ var moveSpecFields = map[string]moveFieldClass{
 	// Walls on folders from a person's computer are kept by the control plane's doors; like DataOut, a destination
 	// that would change them refuses.
 	"LocalFolders": moveFieldRefuse,
+	// In-kernel enforcement is fixed on the run's pod at its create: a destination that would change it refuses, and
+	// a run that has it is refused before this (moveCapsRefusal, move_kernel_enforce).
+	"Kernel": moveFieldRefuse,
+	// Where the output is kept is fixed on the run's pod at its create: a destination that would change it refuses, and
+	// one that cannot keep a recording-only run's output out of its logs refuses before this (moveRecordRefusal).
+	"RecordingOutput": moveFieldRefuse,
 }
 
 // moveNarrowing is what the destination's policy dst, with the owner's current denies, does to the run's policy
@@ -642,8 +669,8 @@ func moveCeilingLayer(reason string) string {
 }
 
 // moveRecordRefusal is the destination judgement's terms on the recorded spec alone: a folder bound to another
-// runner, a prewrapped image's architectures, the run's class, and a drive the destination does not re-attach
-// (moveDestDrives). orgTarget is the substrate the organisation's runners dispatch to.
+// runner, a prewrapped image's architectures, the run's class, a recording-only run on a destination that does not
+// keep its output out of its logs, and a drive the destination does not re-attach (moveDestDrives). orgTarget is the substrate the organisation's runners dispatch to.
 func moveRecordRefusal(rec runSandboxSpecRecord, run types.AgentRun, d moveDest, caps runner.Capabilities, orgTarget string) *moveRefusal {
 	for _, m := range rec.Mounts {
 		if m.BoundRunner != "" && (!d.local() || m.BoundRunner != d.RunnerID.String()) {
@@ -657,6 +684,9 @@ func moveRecordRefusal(rec runSandboxSpecRecord, run types.AgentRun, d moveDest,
 	}
 	if !slices.Contains(caps.ConfinementClasses, moveClass(rec)) {
 		return refuseMoveAt(reasonMoveDestinationRefused, "confinement", fmt.Sprintf("The destination does not enforce the run's class %s.", moveClass(rec)))
+	}
+	if run.RecordingOutput == types.RecordingOutputOnly && !caps.RecordingOnly {
+		return refuseMoveAt(reasonMoveDestinationRefused, "recording_output", "The destination cannot keep this run's output in its recording only.")
 	}
 	_, ref := moveDestDrives(rec, run, d, orgTarget)
 	return ref

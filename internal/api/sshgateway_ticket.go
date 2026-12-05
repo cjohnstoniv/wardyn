@@ -249,6 +249,7 @@ func (s *Server) sshTicketServerConfig(r *http.Request, signer ssh.Signer, runID
 		},
 		MaxAuthTries: sshMaxAuthTries,
 	}
+	cfg.KeyExchanges = s.sshKeyExchanges()
 	cfg.AddHostKey(signer)
 	return cfg
 }

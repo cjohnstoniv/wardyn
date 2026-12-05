@@ -179,7 +179,7 @@ func TestDoctorJSONCarriesTheStagesAndNoToken(t *testing.T) {
 	for _, s := range got.Stages {
 		names = append(names, s.Name)
 	}
-	if want := "org-url,dns,proxy,tls,healthz,identity,runner"; strings.Join(names, ",") != want {
+	if want := "org-url,dns,proxy,tls,healthz,identity,runner,post-quantum"; strings.Join(names, ",") != want {
 		t.Errorf("stages = %v, want %s", names, want)
 	}
 	if strings.Contains(out, doctorToken) {

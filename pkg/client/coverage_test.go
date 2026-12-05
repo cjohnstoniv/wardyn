@@ -117,7 +117,7 @@ var (
 // parity in both directions.
 func routeFamilies() map[string][]string {
 	return map[string][]string{
-		"runs":        {"CreateRun", "CreateRunWith", "Preflight", "GetRun", "ListGrants", "ListGrantsPage", "KillRun", "PauseRun", "ResumeRun", "EditRunEgress", "ExecRun", "SynthesizeProfile", "GetRecording", "RunFiles", "RunEvents", "RunOutput", "RunOutputStream", "RunSignIn", "GetRunPolicy", "GetRunSyncRules", "GetRunAllowedModels", "GetRunWallPreset", "RunContainment", "RecordRunNode", "OpenMacWindow", "GetMacWindow", "OpenLocalWindow", "GetRunMachine", "RequestSupport", "SupportStatus", "AcceptSupport", "DeclineSupport", "EndSupport"},
+		"runs":        {"CreateRun", "CreateRunWith", "Preflight", "GetRun", "ListGrants", "ListGrantsPage", "KillRun", "PauseRun", "ResumeRun", "EditRunEgress", "ExecRun", "SynthesizeProfile", "GetRecording", "RunFiles", "RunEvents", "RunOutput", "RunOutputStream", "RunSignIn", "GetRunPolicy", "GetRunSyncRules", "GetRunAllowedModels", "GetRunWallPreset", "GetRunAgentConfigLoad", "RunContainment", "RecordRunNode", "OpenMacWindow", "GetMacWindow", "OpenLocalWindow", "GetRunMachine", "RequestSupport", "SupportStatus", "AcceptSupport", "DeclineSupport", "EndSupport"},
 		"runs.list":   {"ListRuns", "ListRunsPage"},
 		"run-inputs":  {"UploadRunInput", "DeleteRunInput"},
 		"approvals":   {"ListApprovals", "ListApprovalsPage", "ListApprovalsDecidable", "Approve", "Deny"},
@@ -140,6 +140,7 @@ func routeFamilies() map[string][]string {
 		"approval-counts": {"GetApprovalCounts", "PutApprovalCounts"},
 		"gov.requests":    {"ListGovernanceRequests", "RequestElevation", "RequestImage", "ApproveGovernanceRequest", "RejectGovernanceRequest"},
 		"setup":           {"SetupStatus"},
+		"post-quantum":    {"PostQuantumPosture"},
 		"identity":        {"Me"},
 		"health":          {"Healthz"},
 		"sessions":        {"RevokeSessions"},

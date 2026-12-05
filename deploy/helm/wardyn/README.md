@@ -372,6 +372,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
   - Default `true`.
   - Set `false` when a platform team provisions equivalent RBAC out-of-band (e.g. GitOps-managed roles on a managed cluster) and would rather this chart not manage its own copy;
     - you are then responsible for granting `serviceAccount.name` the exact verbs documented below.
+- `k8s.kernelEnforce.enabled`: Tetragon enforcement for `kernel.enforce: on` runs; default `false`. Tested on Kubernetes 1.37.0 with Tetragon v1.8.0, amd64 nodes only. Its loss guarantee assumes nodes keep ptrace from the agent; leave it off where that cannot be verified. See [kernel enforcement](../../../docs/operations/kubernetes-kernel-enforce.md).
 - `k8s.runService.enabled`: give each run its own Service and EndpointSlice (`WARDYN_K8S_RUN_SERVICE`).
   - Default `true`: the agent pod starts beside its proxy and reaches it at the Service's address.
   - Set `false` to start the agent pod once its proxy pod is Ready, reaching that pod's IP, as in 0.11.0-rc.3. With `k8s.mcpOwnSandbox.enabled` off too, the Role has no `services` or `endpointslices` rule and the chart renders no run Service admission policy. An install with `k8s.rbac.create=false` that may not create cluster-scoped objects then needs neither. `watch` on `pods` stays optional.
@@ -406,6 +407,9 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `k8s.sandbox.{nodeSelector,tolerations,affinity,priorityClassName,podAnnotations,podLabels}`: where every sandbox pod goes (`WARDYN_K8S_SANDBOX_PLACEMENT`).
   - The agent pod, the proxy pod and the boot-time canary all take it; the top-level `nodeSelector`, `affinity` and `tolerations` place wardynd only.
   - wardynd refuses to boot, naming the key, on a reserved label (`wardyn.managed`, `wardyn.run-id`, `wardyn.component`) or on any `kubernetes.io/` or `k8s.io/` annotation or label except `cluster-autoscaler.kubernetes.io/safe-to-evict`, which is never set by default.
+- `k8s.userNamespaces.enabled` (`WARDYN_K8S_USER_NAMESPACES`, default `false`): CC1 agent and proxy pods use `hostUsers: false` after a boot probe, and each such pod is pinned to its own qualified node. See [Pod hardening](../../../docs/operations/k8s-pod-hardening.md).
+- `k8s.readOnlyRoot.enabled` (`WARDYN_K8S_READONLY_ROOT`, default `false`): a read-only root on the agent images verified for it (none in this release).
+- `k8s.readNamespaceLabels` (`WARDYN_K8S_READ_NAMESPACE_LABELS`, default `false`): adds `get` on the runs namespace, by name, for the setup status's Pod Security row.
 - `k8s.readNodes` (`WARDYN_K8S_READ_NODES`, default `false`): adds `list` on `nodes` to the ClusterRole so preflight and create can warn that no node a run may be placed on is large enough.
   - It compares a run's requests to node size, honouring `k8s.sandbox.*`, never to free capacity: pods of other namespaces are invisible to wardynd, and the scheduler stays the authority.
   - It also shortens a start wait.
@@ -1146,6 +1150,7 @@ uiSandbox:
 | `auth.ssoOnly` | `false` | Makes SSO the only way into the console (`WARDYN_SSO_ONLY`). The chart refuses to render it beside `auth.adminToken`, `WARDYN_LOCAL_MODE` or `WARDYN_USER_DESKTOP`, and without `WARDYN_OIDC_ISSUER` |
 | `secretStore.backend` | `pg` | Where credentials are sealed: Postgres under the age key (`pg`), or Vault (`vaultkv`) or Azure Key Vault (`azurekv`). `secretStore.vault.*` or `secretStore.azure.*` holds the connection. See [Secrets and keys](../../../docs/operations/secrets-and-keys.md) |
 | `kek.provider` | `local` | The key service that wraps data keys: `local`, `transit`, `azurekv` or `awskms`. `kek.required` refuses writes without one, `kek.principalKeys` seals each person's credentials under their own key, and `kek.transit.*`, `kek.azurekv.*` and `kek.awskms.*` configure the service |
+| `kek.azurekv.keyPrevious`, `kek.azurekv.signingKeyPrevious`, `secretStore.azure.clientIdPrevious` | unset | Off by default. The key pair `kek.azurekv.key` replaced, read-only, for an RSA to oct-HSM move (not live-qualified by the project; the operator qualifies it). See [the move](../../../docs/operations/azure-oct-hsm-kek.md) |
 | `maxConcurrentRuns` | `0` | Caps non-terminal runs across the deployment (`WARDYN_MAX_CONCURRENT_RUNS`); `0` is unlimited. A create past it is `422` |
 | `trustedProxies` | `""` | CIDR list of reverse proxies whose `X-Forwarded-For` names the client (`WARDYN_TRUSTED_PROXIES`); empty trusts none |
 | `goMemLimit` | `"400MiB"` | Go soft memory limit (`GOMEMLIMIT`); keep it near 80% of `resources.limits.memory` |

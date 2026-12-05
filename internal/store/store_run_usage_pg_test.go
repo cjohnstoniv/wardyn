@@ -347,6 +347,35 @@ func TestUsageObserve_ExactlyOnce(t *testing.T) {
 	}
 }
 
+// A run whose readings were never complete, such as one that ended before its first full reading, keeps a zero
+// peak: it reads memory_unmeasured, and its observation adds its CPU and nothing to the memory histogram.
+func TestUsageObserve_UnmeasuredMemory(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	r := owedUsageRun(t, pg)
+	incomplete := runner.SandboxUsage{Parts: []runner.UsagePart{usagePart("c1", 4, time.Now(), 9<<20)}, Origin: "docker"}
+	if ok, err := pg.ApplyRunUsage(ctx, r.ID, usageRef, incomplete, true); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if g, err := pg.GetRun(ctx, r.ID); err != nil || g.Usage == nil || !g.Usage.MemoryUnmeasured || g.Usage.PeakMemoryBytes != 0 ||
+		g.Usage.CPUSeconds != 4 || !g.Usage.Final {
+		t.Fatalf("the run reads %+v, %v; want 4 s, final, memory unmeasured", g.Usage, err)
+	}
+	if ok, err := pg.ObserveRunUsage(ctx, r.ID); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if c := aggCount(t, pg, types.RunUsageMetricCPU, "CC2", types.RunUsageSourceCgroup); c != 1 {
+		t.Errorf("cpu aggregate count %d, want 1", c)
+	}
+	if c := aggCount(t, pg, types.RunUsageMetricMemory, "CC2", types.RunUsageSourceCgroup); c != 0 {
+		t.Errorf("memory aggregate count %d, want 0: a zero peak is no measurement", c)
+	}
+	if c := aggCount(t, pg, types.RunUsageMetricUnmeasured, "CC2", ""); c != 0 {
+		t.Errorf("unmeasured count %d, want 0: the run has a reading", c)
+	}
+}
+
 // A failure after the flip and before the upsert rolls both back, so the run stays owed and is counted once by the next
 // sweep, and a commit is counted and never again.
 func TestUsageObserve_CrashBoundary(t *testing.T) {

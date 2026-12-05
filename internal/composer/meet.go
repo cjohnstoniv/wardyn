@@ -235,18 +235,7 @@ func (m *meeter) validatePresence(ov Overlay) {
 			seen[r.Tool] = true
 		}
 	}
-	if c.Recording != nil && (*c.Recording == "" || !c.Recording.Valid()) {
-		m.fail(ReasonOverlayInvalid, "recording", "%q is not a recording level (off, terminal or screen_actions)", *c.Recording)
-	}
-	if w := c.HarnessInnerWalls; w != nil && !validInnerWalls(*w) {
-		m.fail(ReasonOverlayInvalid, "harness_inner_walls", "sandbox_mode %q or approvals %q is not a value a policy may choose", w.SandboxMode, w.Approvals)
-	}
-	if d := c.Desktop; d != nil {
-		// Every direction named, so the meet guard sees each one judged.
-		if err := types.ValidateDesktopControls(&types.DesktopControls{PasteIn: d.PasteIn, CopyOut: d.CopyOut, Upload: d.Upload, Download: d.Download}); err != nil {
-			m.fail(ReasonOverlayInvalid, "desktop", "%v", err)
-		}
-	}
+	m.validateEnumFields(c)
 	m.validateOutage(c.Outage)
 	if d := c.DataOut; d != nil && !types.ValidDataOut(*d) {
 		m.fail(ReasonOverlayInvalid, "data_out", "data_out: %q is not a rule; want allowed, review or blocked", *d)
@@ -273,6 +262,29 @@ func (m *meeter) validatePresence(ov Overlay) {
 		}
 	}
 	m.validateConfinementFloors(ov.Limits.ConfinementFloors)
+}
+
+// validateEnumFields refuses an unknown value in the recording, recording output, kernel,
+// harness inner walls and desktop fields, in that order.
+func (m *meeter) validateEnumFields(c types.CeilingOverlay) {
+	if c.Recording != nil && (*c.Recording == "" || !c.Recording.Valid()) {
+		m.fail(ReasonOverlayInvalid, "recording", "%q is not a recording level (off, terminal or screen_actions)", *c.Recording)
+	}
+	if c.RecordingOutput != nil && (*c.RecordingOutput == "" || !c.RecordingOutput.Valid()) {
+		m.fail(ReasonOverlayInvalid, "recording_output", "%q is not a recording output (stream or recording-only)", *c.RecordingOutput)
+	}
+	if k := c.Kernel; k != nil && !k.Enforce.Valid() {
+		m.fail(ReasonOverlayInvalid, "kernel", "enforce %q is not a kernel value (on, off or empty)", k.Enforce)
+	}
+	if w := c.HarnessInnerWalls; w != nil && !validInnerWalls(*w) {
+		m.fail(ReasonOverlayInvalid, "harness_inner_walls", "sandbox_mode %q or approvals %q is not a value a policy may choose", w.SandboxMode, w.Approvals)
+	}
+	if d := c.Desktop; d != nil {
+		// Every direction named, so the meet guard sees each one judged.
+		if err := types.ValidateDesktopControls(&types.DesktopControls{PasteIn: d.PasteIn, CopyOut: d.CopyOut, Upload: d.Upload, Download: d.Download}); err != nil {
+			m.fail(ReasonOverlayInvalid, "desktop", "%v", err)
+		}
+	}
 }
 
 // validateConfinementFloors refuses a floor that names no known confinement class.

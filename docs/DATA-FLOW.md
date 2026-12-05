@@ -80,7 +80,7 @@ The [assistant](ASSISTANT.md) is off until a super admin turns it on. These are 
   - The first message carries the records the person was shown in the preview, and the model call goes through that run's proxy ([`internal/api/assistant_context.go#Server.assistantInputs`](../internal/api/assistant_context.go)).
 - **The server's build-file read.** For a repository draft, wardynd reads root files from a fixed list. The repository is one in the person's workspace, and the read goes through that workspace's existing repository access ([`internal/api/assistant_build_files.go#Server.repoBuildFiles`](../internal/api/assistant_build_files.go)).
   - The files are held on the session until the person confirms them.
-  - Before then, each file passes a scan for well-known secret formats, and a file that matches is held back ([`internal/assistant/buildfiles.go#HeldBack`](../internal/assistant/buildfiles.go)).
+  - Before then, each file is scanned for well-known secret formats; a blocking match (not `info`) holds a file back ([`internal/assistant/buildfiles.go#HeldBack`](../internal/assistant/buildfiles.go)).
   - The scan matches known secret formats only. A secret in any other format is not caught, and it is sent once the person confirms.
   - The confirmation lists each file's name and size, not its contents, so it is not a check for secrets ([`internal/api/assistant_build_files.go#assistantBuildFilesEvent`](../internal/api/assistant_build_files.go)).
 

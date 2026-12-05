@@ -167,6 +167,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"run_revive_image.go:reviveContainersAdmission":            {1, "V: each extra container's image admission re-asked at revive by the owner's authority, as reviveImageAdmission; the boundary floor check runs at revive"},
 	"setup.go:handleSetupStatus":                               {3, "authz-only: setup rows"},
 	"setup_checks_kek.go:kekLocalRows":                         {1, "authz-only: setup rows"},
+	"setup_checks_kek.go:kekWrapQuantum":                       {1, "authz-only: setup rows"},
 	"setup_checks_keys.go:keyCustodyRows":                      {1, "authz-only: setup rows"},
 	"setup_claude_signin_image.go:claudeSignInImageRows":       {1, "authz-only: setup rows"},
 	"setup_integrations.go:handleListIntegrations":             {1, "authz-only: a list"},

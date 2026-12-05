@@ -356,7 +356,8 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// The two things provider admission ADMITTED rather than refused; see
 	// repoSourceWarnings.
 	warnings = append(warnings, s.repoSourceWarnings(ctx, runID, spec, req)...)
-	warnings = append(warnings, f.fitWarnings...)
+	// The fit warnings, then whether its runner will start it without call tracing (dispatchTraceDrop).
+	warnings = append(append(warnings, f.fitWarnings...), s.traceDropWarning(created)...)
 	// The end as stored: the insert decides it again on the database's clock (store stampRunTimes).
 	warnings = append(append(warnings, f.end.warnings(created)...), serviceCreateWarnings(run)...)
 

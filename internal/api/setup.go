@@ -189,6 +189,7 @@ type SetupFeatures struct {
 	OrgRunnerDrives       bool `json:"org_runner_drives,omitempty"`
 	GuestKernelSensor     bool `json:"guest_kernel_sensor,omitempty"`
 	RunTracing            bool `json:"run_tracing,omitempty"`
+	GvisorMonitor         bool `json:"gvisor_monitor,omitempty"`
 	// PreviewMaxVisibility is features.preview_urls.max_visibility while preview URLs are on: private (also an absent
 	// value), org or public.
 	PreviewMaxVisibility string `json:"preview_max_visibility,omitempty"`
@@ -266,6 +267,8 @@ type SetupRunner struct {
 	anyNodeClasses []types.ConfinementClass
 	// gatedStartRefusal is why the in-process substrate cannot hold an agent pod; never on the wire.
 	gatedStartRefusal string
+	// hardening is the substrates' user namespace and Pod Security state; never on the wire.
+	hardening runner.PodHardening
 }
 
 // SetupSandboxStart is how long a Kubernetes sandbox has to start, and how much longer one that no
@@ -325,6 +328,8 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 	}
 	// k8s_isolated_pool and k8s_class_any_node: where barrier pods and general pods can share nodes. Never Blocking.
 	checks = append(checks, s.classPoolRows(ctx, rnr.untaintedPools, rnr.anyNodeClasses)...)
+	// k8s_pod_security, k8s_user_namespaces and docker_userns_remap: the host-level hardening the substrate reports. Never Blocking.
+	checks = append(checks, podHardeningRows(rnr.hardening)...)
 	// k8s_gated_start: extras refused at create while the readback hold is on. Never Blocking.
 	if chk, ok := gatedStartCheck(s.cfg.StartAfterReadback, rnr.gatedStartRefusal); ok {
 		checks = append(checks, chk)
@@ -448,6 +453,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		checks = append(checks, chk)
 	}
 	checks = append(checks, s.kekLocalRows(ctx)...)
+	checks = append(checks, s.kekWrapQuantum(ctx)...)
 	checks = append(checks, s.keyCustodyRows(ctx)...)
 	checks = append(checks, hostProxyCheck(hostProxy, plat.Containerized && !setup.HostProxySeeded()))
 
@@ -754,6 +760,7 @@ func setupRunnerInfo(ctx context.Context, rn runner.Runner) (SetupRunner, string
 	out.untaintedPools = c.UntaintedPools
 	out.anyNodeClasses = c.AnyNodeClasses
 	out.gatedStartRefusal = c.GatedStartRefusal
+	out.hardening = c.Hardening
 	return out, k8sNetpolVerdict(out.Driver, c)
 }
 

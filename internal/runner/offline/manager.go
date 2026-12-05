@@ -76,6 +76,9 @@ type Manager struct {
 	// as 1; heldLogged is each run whose held replay was logged since that connect. Both guarded by mu.
 	orgSpoolV  int
 	heldLogged map[uuid.UUID]bool
+	// orgExitReason is whether the organisation's last AUTH_OK said it reads AgentExit.Reason (SetOrgExitReason);
+	// false until the first connect. Guarded by mu.
+	orgExitReason bool
 	// replayTicks and replaySend replace the replay loop's 1 s ticker and the peer's EventsAck, and
 	// replayTick runs at the start of each of its passes, as tick does for Run: test seams, nil in use.
 	replayTicks <-chan time.Time

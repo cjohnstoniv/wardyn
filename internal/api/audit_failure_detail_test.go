@@ -52,6 +52,7 @@ func TestWithFinalizeStepNamesTheFailingStep(t *testing.T) {
 		step, why string
 	}{
 		{"drain", map[string]any{"drain": true, "incomplete": true}, "drain", "a driver's output copy did not end inside the drain barrier"},
+		{"copy error", map[string]any{"copy_error": true, "incomplete": true}, "copy", "a driver's output copy ended in an error before the output's end"},
 		{"persist outranks drain", map[string]any{"drain": true, "persist_failing": true}, "persist", "the final output row could not be written to the store after its inline retries; the retry loop carries on"},
 		{"late write", map[string]any{"incomplete": true, "late_write": true}, "late_write", "output arrived after the final row was committed, so the row was marked incomplete"},
 		{"gap keeps its reason", map[string]any{"capture_gap": true, "reason": "sandbox_gone"}, "capture", "sandbox_gone"},

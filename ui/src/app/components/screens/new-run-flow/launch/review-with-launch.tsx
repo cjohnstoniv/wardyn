@@ -37,7 +37,7 @@ export function ReviewWithLaunch(props: NewRunScreenProps) {
   };
   return (
     <>
-      <ReviewScreen {...props} ownDriveIds={ownDriveIds} onLaunch={() => setNaming(true)} />
+      <ReviewScreen {...props} ownDriveIds={ownDriveIds} driveCatalogue={catalogue} onLaunch={() => setNaming(true)} />
       {naming && <NameRunDialog open onOpenChange={setNaming} onCreated={created} onScheduled={scheduled} pending={pending} go={props.go} />}
     </>
   );

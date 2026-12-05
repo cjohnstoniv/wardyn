@@ -87,6 +87,8 @@ var proxySettingOfField = map[string]string{
 	"RunInputs": ProxySettingRunInputs,
 	// Dropped, the run's calls get no trace context and no span id: the run's trace misses them unseen.
 	"Trace": ProxySettingTrace,
+	// Dropped, the run's proxy forwards to classical and unobservable origins under egress.tls.post_quantum: require.
+	"TLSPostQuantum": ProxySettingTLSPostQuantum,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.
@@ -105,6 +107,8 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingInjectionPathPrefixes: "Injection",
 	// Dropped, an older proxy refuses the rule's port without prefixes, or gives the alias hosts no credential.
 	ProxySettingInjectionAliasHosts: "Injection",
+	// Dropped, an older proxy has no Entra door, and the cached sign-in fails closed.
+	ProxySettingADOCLITenant: "ADOGrant",
 }
 
 // proxyFieldExemptions maps each post-v0.9.8 field left ungated to why a runner
@@ -295,6 +299,7 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
 	fixtures[ProxySettingInjectionAliasHosts] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
 		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", AliasHosts: []string{"gw-apps.corp.example"}, Port: 443, RequireTLS: true}}}}
+	fixtures[ProxySettingADOCLITenant] = runner.ProxyConfig{ADOGrant: &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "11111111-2222-3333-4444-555555555555"}}
 	fixtures[ProxySettingLocalModelRelay] = runner.ProxyConfig{LocalModels: map[string]types.LocalModelSettings{
 		"http://host.docker.internal:11434": {Models: []string{"m"}, AllowOnLaptopRunners: true},
 	}}
@@ -327,6 +332,17 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 				t.Errorf("the stored config reads back %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestProxySettingsSet_ADOCLITenant(t *testing.T) {
+	gate := &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}}
+	if got := ProxySettingsSet(runner.ProxyConfig{ADOGrant: gate}); len(got) != 0 {
+		t.Errorf("a gate without the field names %v, want none", got)
+	}
+	gate.CLITenantID = "11111111-2222-3333-4444-555555555555"
+	if got := ProxySettingsSet(runner.ProxyConfig{ADOGrant: gate}); !slices.Equal(got, []string{ProxySettingADOCLITenant}) {
+		t.Errorf("a gate with the field names %v, want [%s]", got, ProxySettingADOCLITenant)
 	}
 }
 

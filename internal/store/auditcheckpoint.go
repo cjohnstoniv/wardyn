@@ -19,15 +19,18 @@ import (
 const AuditCheckpointMaxRows = 10000
 
 // AuditCheckpoint is one stored signed checkpoint: the exact statement bytes that were signed, the Ed25519
-// signature over them, and the signing key's id. The statement's own fields are read with
-// auditreceipt.ParseStatement; the columns here are what the table indexes.
+// signature over them, and the signing key's id. A layout 3 checkpoint also carries its algorithm set and its
+// ML-DSA-87 signature over the same bytes (both "" and nil for layout 2, stored NULL). The statement's own
+// fields are read with auditreceipt.ParseStatement; the columns here are what the table indexes.
 type AuditCheckpoint struct {
-	SeqLo     int64
-	SeqHi     int64
-	Kid       string
-	Statement string
-	Signature []byte
-	CreatedAt time.Time
+	SeqLo          int64
+	SeqHi          int64
+	Kid            string
+	Statement      string
+	Signature      []byte
+	CreatedAt      time.Time
+	AlgSet         string
+	SignatureMLDSA []byte
 }
 
 // CheckpointRow is one row a checkpoint covers: its position and its stored row_hash, re-hashed and
@@ -179,11 +182,11 @@ func (s PG) AuditChainHead(ctx context.Context) (int64, string, error) {
 	return seq, hash, nil
 }
 
-const auditCheckpointCols = `seq_lo, seq_hi, kid, statement, signature, created_at`
+const auditCheckpointCols = `seq_lo, seq_hi, kid, statement, signature, created_at, COALESCE(alg_set, ''), signature_mldsa`
 
 func scanAuditCheckpoint(r pgx.Row) (AuditCheckpoint, error) {
 	var c AuditCheckpoint
-	err := r.Scan(&c.SeqLo, &c.SeqHi, &c.Kid, &c.Statement, &c.Signature, &c.CreatedAt)
+	err := r.Scan(&c.SeqLo, &c.SeqHi, &c.Kid, &c.Statement, &c.Signature, &c.CreatedAt, &c.AlgSet, &c.SignatureMLDSA)
 	return c, err
 }
 
@@ -193,11 +196,15 @@ func scanAuditCheckpoint(r pgx.Row) (AuditCheckpoint, error) {
 // inserted carries no valid one. The conflict needs no UPDATE grant, which the app role does not hold.
 func (s PG) InsertAuditCheckpoint(ctx context.Context, cp AuditCheckpoint) (AuditCheckpoint, error) {
 	var seqLo int64
+	var sigML []byte // nil is NULL: a layout 2 checkpoint stores neither hybrid column
+	if cp.AlgSet != "" {
+		sigML = cp.SignatureMLDSA
+	}
 	err := s.Pool.QueryRow(ctx, `
-		INSERT INTO audit_checkpoints (seq_lo, seq_hi, kid, statement, signature)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO audit_checkpoints (seq_lo, seq_hi, kid, statement, signature, alg_set, signature_mldsa)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7)
 		ON CONFLICT DO NOTHING
-		RETURNING seq_lo`, cp.SeqLo, cp.SeqHi, cp.Kid, cp.Statement, cp.Signature).Scan(&seqLo)
+		RETURNING seq_lo`, cp.SeqLo, cp.SeqHi, cp.Kid, cp.Statement, cp.Signature, cp.AlgSet, sigML).Scan(&seqLo)
 	if err == nil {
 		return AuditCheckpoint{}, nil
 	}

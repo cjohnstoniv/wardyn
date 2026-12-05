@@ -87,7 +87,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-rec ./
  && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-git-helper ./cmd/wardyn-git-helper \
  && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-scan ./cmd/wardyn-scan \
  && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-toolgate ./cmd/wardyn-toolgate \
- && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-assist ./cmd/wardyn-assist
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-assist ./cmd/wardyn-assist \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/wardyn-agent-config ./cmd/wardyn-agent-config
 
 # ── Stage 2: agent runtime ────────────────────────────────────────────────────
 FROM node:24-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea
@@ -452,6 +453,8 @@ COPY --from=builder /out/wardyn-scan       /usr/local/bin/wardyn-scan
 COPY --from=builder /out/wardyn-toolgate   /usr/local/bin/wardyn-toolgate
 # wardyn-assist: the governed assistant run's relay and its read-only tool server.
 COPY --from=builder /out/wardyn-assist     /usr/local/bin/wardyn-assist
+# wardyn-agent-config: installs a run's agent config from its drives (agent-run's layer_agent_config).
+COPY --from=builder /out/wardyn-agent-config /usr/local/bin/wardyn-agent-config
 # wardyn: the in-sandbox `wardyn needs-you <reason>` ("Needs you" takeover request), run by wardyn-toolgate.
 COPY deploy/images/common/wardyn-in-sandbox /usr/local/bin/wardyn
 

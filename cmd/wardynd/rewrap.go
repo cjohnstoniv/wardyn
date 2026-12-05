@@ -93,6 +93,10 @@ func rewrapMode(f *bootFlags) error {
 	if err != nil {
 		return err
 	}
+	previous, err := buildPreviousKEKs(ctx, f.vault, f.azure, *f.trustedCAFile)
+	if err != nil {
+		return err
+	}
 	connCtx, cancelConn := context.WithTimeout(ctx, rekeyConnectTimeout)
 	defer cancelConn()
 	pool, err := db.Connect(connCtx, *f.dsn, toolDBOption("rewrap"))
@@ -119,7 +123,7 @@ func rewrapMode(f *bootFlags) error {
 	}
 
 	d := secretstore.Deps{
-		Pool: pool, AgeIdentity: optionalIdentity(id), PlatformIdentity: optionalIdentity(platform), KEK: svc, KEKWrites: writes, KeyDomains: domains,
+		Pool: pool, AgeIdentity: optionalIdentity(id), PlatformIdentity: optionalIdentity(platform), KEK: svc, KEKWrites: writes, KeyDomains: domains, PreviousKEKs: previous,
 	}
 	d = withPlatformKEK(d, platformSvc, retire)
 	d.AdoptBootKeys = *f.rewrapAdoptBootKeys
@@ -169,6 +173,10 @@ func rewrapKeys(ctx context.Context, rec audit.Recorder, d secretstore.Deps) err
 	}
 	if d.PlatformKEK != nil && !d.PlatformKEKWrites {
 		fmt.Fprintf(os.Stdout, "no boot key is wrapped under %s any more; unset WARDYN_VAULT_TRANSIT_KEY_PLATFORM (or WARDYN_AZURE_KEK_KEY_PLATFORM, WARDYN_AZURE_KEK_SIGNING_KEY_PLATFORM and WARDYN_AZURE_CLIENT_ID_PLATFORM) and restart every replica\n", d.PlatformKEK.ID())
+	}
+	for _, p := range d.PreviousKEKs {
+		fmt.Fprintf(os.Stdout, "no row is wrapped under %s any more; unset WARDYN_AZURE_KEK_KEY_PREVIOUS, WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS and WARDYN_AZURE_CLIENT_ID_PREVIOUS and restart every replica. "+
+			"A database backup taken before this run still holds rows wrapped under it, and restoring one needs that pair back\n", p.ID())
 	}
 	if res.PlatformKeyVersion != "" {
 		fmt.Fprintf(os.Stdout, "every boot key is wrapped under %s\n", retireStep(res.PlatformKeyService, res.PlatformKeyVersion))

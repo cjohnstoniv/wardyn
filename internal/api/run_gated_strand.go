@@ -128,10 +128,11 @@ func (s *Server) endGatedStart(ctx context.Context, runID uuid.UUID, ref, execID
 	case cur.State != types.RunStarting:
 		return gatedEndObsolete
 	}
-	applied, err := s.casRunStateStranded(lctx, runID, types.RunStarting, types.RunFailed, &strandedSnapshot{ref: ref, execID: execID})
+	applied, err := s.casRunStateStranded(lctx, runID, types.RunStarting, types.RunFailed, &strandedSnapshot{ref: ref, execID: execID}, nil)
 	if err != nil || !applied {
 		return gatedEndBusy
 	}
+	s.runTraceRootStranded(lctx, cur)
 	// The failure hint and the tail, as reconcileFinalizeWith writes them for a FAILED end.
 	reason := gatedStartInterrupted(gateState)
 	if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {

@@ -130,6 +130,9 @@ n_ui=$(jq '[.[][]] | length' "$tmp/ui.json")
 [ "$n_ui" -ge 1 ] || { echo "ERROR: examined 0 production UI packages — is ui/node_modules installed? Failing closed."; exit 1; }
 
 rm -rf "$tmp/out"; mkdir -p "$tmp/out/go" "$tmp/out/npm" "$tmp/out/common"
+# In-tree components that ship a third-party licence text of their own (listed in the index below).
+mkdir -p "$tmp/out/in-tree/gitleaks"
+cp internal/contentscan/gitleaks/LICENSE "$tmp/out/in-tree/gitleaks/LICENSE"
 cp -r "$tmp/gotexts/." "$tmp/out/go/" 2>/dev/null || true
 # go-licenses save nests under the module path; drop our own module.
 rm -rf "$tmp/out/go/github.com/cjohnstoniv/wardyn"
@@ -251,6 +254,7 @@ done < <( { cut -d, -f3 "$tmp/go.csv"; jq -r '.[][] | .license // empty' "$tmp/u
   echo "|---|---|---|"
   echo "| \`ui/src/app/components/ui/\` | shadcn/ui — https://ui.shadcn.com | MIT, Copyright (c) 2023 shadcn |"
   echo "| \`ui/e2e/demo/assets/player/\` | asciinema-player 3.16.0 | Apache-2.0 |"
+  echo "| \`internal/contentscan/gitleaks/\` | gitleaks v8.30.1 rule data (\`config/gitleaks.toml\`, unmodified) — https://github.com/gitleaks/gitleaks | MIT, Copyright (c) 2019 Zachary Rice; text in \`licenses/texts/in-tree/gitleaks/LICENSE\` |"
   echo
   echo "## Components invoked as separate processes, not linked"
   echo

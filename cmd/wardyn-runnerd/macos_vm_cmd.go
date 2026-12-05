@@ -381,6 +381,10 @@ func (st macOSVMStatus) writeText(out io.Writer) {
 	}
 	for _, b := range st.Bases {
 		fmt.Fprintf(out, "other base %s: %s", b.Name, b.State)
+		if b.State == runnerwire.MacVMDerivedFailed && b.Reason != "" {
+			fmt.Fprintf(out, " \u2014 %s\n  %s\n", b.Reason, failedBaseHint)
+			continue
+		}
 		if b.Reason != "" {
 			fmt.Fprintf(out, ": %s", b.Reason)
 		}
@@ -401,6 +405,9 @@ func (st macOSVMStatus) writeText(out io.Writer) {
 		fmt.Fprintf(out, "disk held for ended logins' VMs until they log in again: %d GB\n", st.HeldDiskBytes>>30)
 	}
 }
+
+// failedBaseHint follows a failed other base's reason in status: what to change, and what happens then.
+const failedBaseHint = "Fix that in the base's install list (macos_vm_bases_dir); runnerd tries the base again, once, when its list or the guest agent changes."
 
 // macOSVMSetupWindow is the short name of the setup-by-hand window the helper opens (internal/macvm wardynScreenShow):
 // the window's title is it.

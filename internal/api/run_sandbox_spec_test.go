@@ -227,3 +227,27 @@ func wantMoveRefusal(t *testing.T, rec runSandboxSpecRecord, reason, layer strin
 		t.Errorf("moveRefusal = %q %q, want %q %q", r, l, reason, layer)
 	}
 }
+
+// A monitored run's record keeps its ask for the traced gVisor runtime through the sealed JSON, and the move's spec
+// carries it, so the destination runs it on runsc-trace or refuses the import. An unmonitored run keeps none.
+func TestMoveDest_KeepsGvisorMonitor(t *testing.T) {
+	run := types.AgentRun{ID: uuid.New()}
+	for _, want := range []bool{true, false} {
+		rec := runSandboxSpecFor(runner.SandboxSpec{Image: "img", ConfinementClass: types.CC2, GvisorMonitor: want}, nil, nil, runAgentPolicy{})
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back runSandboxSpecRecord
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		spec := moveSandboxSpec(run, back, moveDest{Placement: types.PlacementRemote}, moveDestPlan{})
+		if spec.GvisorMonitor != want || strings.Contains(string(raw), "gvisor_monitor") != want {
+			t.Errorf("monitor %v: move spec %v, record %s", want, spec.GvisorMonitor, raw)
+		}
+		if err := runner.CheckImportSpec(spec); err != nil {
+			t.Errorf("monitor %v: the importer refuses the move spec: %v", want, err)
+		}
+	}
+}

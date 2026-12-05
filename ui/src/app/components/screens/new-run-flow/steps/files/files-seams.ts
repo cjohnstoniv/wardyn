@@ -15,6 +15,7 @@ import type { PreflightResult } from "../../../../../lib/types/preflight";
 import type { LimitSource, RunnerPoolChoice, RunnerPoolRunType } from "../../../../../lib/types/runner-pools";
 import type { Workspace } from "../../../../../lib/types/workspaces";
 import { PROVIDERS } from "../../../../../lib/workspace-providers-copy";
+import { DRIVE_AGENT_CONFIG_OFF } from "../../../../wardyn/copy/agent-config";
 import type { CreateRunWire } from "../../draft/intent-to-wire";
 import { useDraftIdentity, useIntentChecks } from "../../draft/use-intent-checks";
 
@@ -111,8 +112,9 @@ export function readMainDrive(pre: FilesPreflight | null, runType: RunnerPoolRun
  * The run's preflight through the shared checks hook, which fences every answer by identity and auth
  * generation and sends nothing while `body` is null. The last answer of the current identity is kept
  * across edits, so what the step shows never falls back to a local guess while a newer one is asked.
+ * `agentConfigOff` is true once a check of this visit was refused because the organisation turned agent config from drives off.
  */
-export function useFilesPreflight(body: CreateRunWire | null): FilesPreflight | null {
+export function useFilesPreflight(body: CreateRunWire | null): { result: FilesPreflight | null; agentConfigOff: boolean } {
   const identity = useDraftIdentity();
   const checks = useIntentChecks({
     body, selectionKey: "", identity, externalRevision: "", sourceRefreshPending: false,
@@ -121,5 +123,9 @@ export function useFilesPreflight(body: CreateRunWire | null): FilesPreflight | 
   const identityKey = `${identity.principal}|${identity.authGeneration}`;
   const last = React.useRef<{ key: string; result: FilesPreflight } | null>(null);
   if (checks.preflightResult) last.current = { key: identityKey, result: checks.preflightResult as FilesPreflight };
-  return last.current?.key === identityKey ? last.current.result : null;
+  // The organisation's switch for agent config from drives is learned only from a refusal of a draft that marks one, so it
+  // is kept for the visit: clearing the mark ends the refusal, not the switch.
+  const off = React.useRef(false);
+  if (checks.preflightError !== null && checks.preflightReason === DRIVE_AGENT_CONFIG_OFF) off.current = true;
+  return { result: last.current?.key === identityKey ? last.current.result : null, agentConfigOff: off.current };
 }

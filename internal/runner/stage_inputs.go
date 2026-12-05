@@ -41,13 +41,13 @@ func ReleaseProxyImage(v string) string {
 	return ""
 }
 
-// RunInputsProxyImage reports whether image is exactly build v's published proxy image: the release repository, this
-// release's tag, and no digest. Only that image is known to serve run inputs; a mirror, a digest pin, a custom
-// repository or a development build is not, whatever its tag says. wardyn-runnerd decides with it, and the conformance
-// suite holds a candidate to it.
+// RunInputsProxyImage reports whether image is provably build v's own release proxy image (ProxyImageProven): the
+// release repository at this release's tag, a copy pinned to a digest the release workflow stamped into this build, or a
+// copy pinned to a digest whose image config is one it stamped (a mirror that pushed the image again).
+// Only that image is known to serve run inputs; a later release, a mirror or custom repository by tag, another digest
+// or a development build is not. wardyn-runnerd decides with it, and the conformance suite holds a candidate to it.
 func RunInputsProxyImage(v, image string) bool {
-	want := ReleaseProxyImage(v)
-	return want != "" && image == want
+	return ReleaseVersion.MatchString(v) && ProxyImageProven(v, image) == v
 }
 
 // StageInputsArgv is the one staging command: a POSIX sh script, the run's id and its input count. The org and a

@@ -497,8 +497,8 @@ func (s PG) SetRunAgentExecID(ctx context.Context, id uuid.UUID, execID string) 
 }
 
 // SetRunFailureHint scoped-writes ONLY failure_hint — the one-line operator
-// reason a run FAILED before its agent started, known only at the failure site
-// (failAndRevoke). Best-effort at the call site; ErrNotFound when no row matched.
+// reason a run FAILED (a start failure, or why its agent ended), known only at the
+// failure site (failAndRevoke). Best-effort at the call site; ErrNotFound when no row matched.
 func (s PG) SetRunFailureHint(ctx context.Context, id uuid.UUID, hint string) error {
 	return s.execRun(ctx, "set run failure hint",
 		`UPDATE agent_runs SET failure_hint=$1, updated_at=now() WHERE id=$2`, hint, id)
@@ -556,7 +556,7 @@ const runInsertOnlyCols = `local_folder, vm_machine, wall_preset, image_admissio
 
 const runCols = runInsertCols + `, failure_hint, status_detail, lost_at, lost_reason, containment_error, containment_error_at, ended_at, paused_at, paused_reason, active_at, end_tightened_at, admitted_at, not_recorded, vm_machine, recording_level, image_arches, service_status, wall_preset, policy_digest, image_admission, ` +
 	`COALESCE(proxy_addr, '') AS proxy_addr, data_out, portal_drives, launch_governed, ` +
-	`usage_cpu_seconds, usage_peak_memory_bytes, usage_source, usage_sampled_at, usage_final, usage_overflow`
+	`usage_cpu_seconds, usage_peak_memory_bytes, usage_source, usage_sampled_at, usage_final, usage_overflow, exit_code, recording_output`
 
 // scanRun is the ONE reader for runCols. A new column is appended to
 // runInsertCols/runCols and to the end of this Scan — appending is the one edit
@@ -567,6 +567,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 	var limitsRaw, wallsRaw, vmMachineRaw, serviceRaw, serviceStatusRaw, wallPresetRaw, imageAdmissionRaw, viaActorRaw []byte
 	var containmentErr, dataOut *string
 	var usage runUsageCols
+	var recordingOutput string
 	err := row.Scan(
 		&r.ID, &r.CreatedAt, &r.UpdatedAt, &r.CreatedBy, &r.Agent, &r.Repo, &r.Task,
 		&r.PolicyID, &cc, &state,
@@ -579,7 +580,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 		&r.FailureHint, &r.StatusDetail, &r.LostAt, &lostReason, &containmentErr, &r.ContainmentErrorAt, &r.EndedAt,
 		&r.PausedAt, &pausedReason, &r.ActiveAt, &r.EndTightenedAt, &r.AdmittedAt, &notRecorded, &vmMachineRaw, &recordingLevel, &r.ImageArches, &serviceStatusRaw,
 		&wallPresetRaw, &r.PolicyDigest, &imageAdmissionRaw, &r.ProxyAddr, &dataOut, &r.PortalDrives, &r.LaunchGoverned,
-		&usage.cpu, &usage.peak, &usage.source, &usage.sampledAt, &usage.final, &usage.overflow,
+		&usage.cpu, &usage.peak, &usage.source, &usage.sampledAt, &usage.final, &usage.overflow, &r.ExitCode, &recordingOutput,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.AgentRun{}, ErrNotFound
@@ -600,6 +601,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 	r.LifetimeCapSource = types.LimitSource(capSource)
 	r.RunnerPoolSelection, r.NotRecorded = types.RunnerPoolSelection(poolSelection), types.RunNotRecorded(notRecorded)
 	r.RecordingLevel = types.RecordingLevel(recordingLevel)
+	r.RecordingOutput = types.RecordingOutput(recordingOutput)
 	if containmentErr != nil {
 		r.ContainmentError = *containmentErr
 	}

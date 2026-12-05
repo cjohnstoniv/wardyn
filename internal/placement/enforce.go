@@ -240,6 +240,40 @@ func gatewayIdentityDetail(routes []proxy.GatewayIdentityRoute) string {
 		" only on your organisation's remote-hosted runners. Remove " + them + " from this run, or run this on a remote-hosted runner."
 }
 
+// gatewayRefusal is the refusal of a model gateway's address or headers on a runner. The address is the
+// organisation's network and is never sent, so the sentence names the vendor hosts the run would reach, not the
+// gateway, and says where the run can go instead. gateway holds the hosts routed through a gateway and
+// localModel the hosts routed to a local model server: only when every host is the latter can the
+// allow_on_laptop_runners flag remedy it, and only on a person's own runner.
+func gatewayRefusal(p LocalPlan, field string, gateway, localModel []string) *Refusal {
+	vendors := slices.Sorted(slices.Values(append(slices.Clone(gateway), localModel...)))
+	via := ""
+	if len(vendors) > 0 {
+		via = " (" + strings.Join(vendors, ", ") + ")"
+	}
+	runnerKind := "a runner of this kind"
+	switch p.OwnerKind {
+	case types.RunnerOwnerPerson:
+		runnerKind = "a person's own runner"
+	case types.RunnerOwnerOrg:
+		runnerKind = "a self-hosted runner"
+	}
+	detail := "Your organisation sends this run's model calls" + via + " through its own gateway, which is not sent to " + runnerKind +
+		", so it runs only on your organisation's remote-hosted runners. " +
+		"Run this on a remote-hosted runner, or ask an administrator for a model provider that calls the vendor directly."
+	if len(gateway) == 0 && len(localModel) > 0 {
+		detail = "Your organisation sends this run's model calls" + via + " to a local model server, which is not sent to " + runnerKind + ". "
+		if p.OwnerKind == types.RunnerOwnerPerson {
+			detail += "Ask an administrator to turn on allow_on_laptop_runners for that server, or run this on a remote-hosted runner."
+		} else {
+			detail += "Run this on a remote-hosted runner."
+		}
+	}
+	r := refuse(ReasonPlacementCredential, field, detail)
+	r.named = true
+	return r
+}
+
 // plural is noun for one name, nouns for more.
 func plural(noun string, names []string) string {
 	if len(names) > 1 {
@@ -320,10 +354,19 @@ var gates = map[string]func(LocalPlan) *Refusal{
 		if len(p.Spec.ProxyConfig.GatewayIdentity) > 0 {
 			return nil
 		}
-		for _, u := range p.Spec.ProxyConfig.LLMUpstreams {
-			if !laptopLocalModel(p, u) {
-				return refuse(ReasonPlacementCredential, "ProxyConfig.LLMUpstreams", "credential variant has no permitted local rule")
+		var gateway, localModel []string
+		for _, vendor := range slices.Sorted(maps.Keys(p.Spec.ProxyConfig.LLMUpstreams)) {
+			base := p.Spec.ProxyConfig.LLMUpstreams[vendor]
+			switch _, isModel := p.Spec.ProxyConfig.LocalModels[base]; {
+			case laptopLocalModel(p, base):
+			case isModel:
+				localModel = append(localModel, vendor)
+			default:
+				gateway = append(gateway, vendor)
 			}
+		}
+		if len(gateway)+len(localModel) > 0 {
+			return gatewayRefusal(p, "ProxyConfig.LLMUpstreams", gateway, localModel)
 		}
 		return nil
 	},
@@ -347,7 +390,7 @@ var gates = map[string]func(LocalPlan) *Refusal{
 			return nil
 		}
 		if len(p.Spec.ProxyConfig.LLMHeaders) > 0 {
-			return refuse(ReasonPlacementCredential, "ProxyConfig.LLMHeaders", "credential variant has no permitted local rule")
+			return gatewayRefusal(p, "ProxyConfig.LLMHeaders", nil, nil)
 		}
 		return nil
 	},

@@ -70,10 +70,11 @@ func placedFileValues(files []runner.ManagedFile, by []types.GrantSpec, rows []t
 	return out
 }
 
-// keepFinalRunProxyConfig stores the proxy config again once the file_secret files
-// have joined the spec: their values are in the corpus and their placeholders in
-// the injections, and a revive rebuilds the proxy from the stored row alone. false
-// means the run has been failed.
+// keepFinalRunProxyConfig stores the proxy config before any proxy holds it (dispatch's
+// first store, through keepPreCreateRows), and again once the file_secret files have
+// joined the spec: their values are in the corpus and their placeholders in the
+// injections, and a revive rebuilds the proxy from the stored row alone. false means
+// the run has been failed.
 func (s *Server) keepFinalRunProxyConfig(ctx context.Context, run types.AgentRun, pc runner.ProxyConfig, stopLease func()) bool {
 	err := s.keepRunProxyConfig(ctx, run.ID, pc)
 	if err == nil {

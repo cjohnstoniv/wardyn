@@ -399,6 +399,13 @@ func narrowOracle(ctx context.Context, run types.AgentRun, stored []byte, cfg *p
 		return slices.Contains(edit.remove, strings.ToLower(strings.TrimSpace(d)))
 	})
 	unionCeilingDenies(&model.Policy, slices.Concat(edit.remove, edit.deny))
+	// The Azure CLI sign-in's key is the one change the running proxy keeps, and only where its policy refuses the
+	// door per request: a deny naming the Entra host with no port or 443, which evaluate applies before the key admits
+	// the door's CONNECT. A deny of the host on another port alone clears the key by the host-wide rule while the
+	// running proxy would still open the door on 443, so the key stays in model and the edit is refused.
+	if full.ADOGrant != nil && model.ADOGrant != nil && slices.ContainsFunc(model.Policy.DeniedDomains, namesLoginDoor) {
+		model.ADOGrant.CLITenantID = full.ADOGrant.CLITenantID
+	}
 
 	jf, ferr := json.Marshal(full)
 	jm, merr := json.Marshal(model)

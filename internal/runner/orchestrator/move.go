@@ -88,6 +88,10 @@ func (o *Orchestrator) importOn(ctx context.Context, sub substrate.Substrate, sp
 	if !ok {
 		return runner.Sandbox{}, runner.CarriedManifest{}, fmt.Errorf("%w: %s cannot take a moved run", runner.ErrMoveCreate, sub.Name())
 	}
+	// A moved run keeps what its create was refused without: a held agent, and the traced gVisor runtime.
+	if err := o.refuseUnfit(ctx, sub, spec); err != nil {
+		return runner.Sandbox{}, runner.CarriedManifest{}, fmt.Errorf("%w: %w", runner.ErrMoveCreate, err)
+	}
 	sb, m, err := imp.ImportSandbox(ctx, spec, set, maxBytes, carried)
 	if err != nil {
 		return runner.Sandbox{}, runner.CarriedManifest{}, err

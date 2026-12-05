@@ -244,10 +244,15 @@ type RunPolicySpec struct {
 	// nothing, and the organisation's level applies (types.RecordingChoice). A ceiling's level is a
 	// minimum: a policy under it may record more, never less.
 	Recording RecordingLevel `json:"recording,omitempty"`
+	// RecordingOutput is where a recorded run's terminal output is kept (RecordingOutput); empty is stream. A
+	// ceiling's recording-only is a minimum: a policy under it may not stream.
+	RecordingOutput RecordingOutput `json:"recording_output,omitempty"`
 	// DataOut is the run's rule for content leaving it (docs/POLICIES.md#data_out). "" is allowed.
 	DataOut TransferRule `json:"data_out,omitempty"`
 	// LocalFolders are the walls for folders from a person's computer (docs/POLICIES.md#local_folders). nil is none.
 	LocalFolders *LocalFolderRules `json:"local_folders,omitempty"`
+	// Kernel is the run's in-kernel controls (docs/POLICIES.md#kernel). Nil asks for none.
+	Kernel *KernelControls `json:"kernel,omitempty"`
 }
 
 // HarnessInnerWalls is a harness's own walls inside the sandbox. On a policy each field is a choice
@@ -519,6 +524,10 @@ func (s RunPolicySpec) Clone() RunPolicySpec {
 		out.PushRules = &pr
 	}
 	out.LocalFolders = s.LocalFolders.Clone()
+	if s.Kernel != nil {
+		k := *s.Kernel
+		out.Kernel = &k
+	}
 	return out
 }
 
@@ -606,7 +615,8 @@ type LLMInspectionSpec struct {
 	// sandbox trusts only the CA's PUBLIC cert. Adds a CA trust dependency inside the sandbox. Off by default.
 	InterceptTLS bool `json:"intercept_tls,omitempty"`
 	// BlockMinSeverity is the minimum finding severity that triggers a block in
-	// "block" mode ("low"|"medium"|"high"|"critical"; "" => low).
+	// "block" mode ("info"|"low"|"medium"|"high"|"critical"; "" => low). "info" also blocks the
+	// report-only findings of the generic secret rules, which no lower setting reaches.
 	BlockMinSeverity string `json:"block_min_severity,omitempty"`
 }
 

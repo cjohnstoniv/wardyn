@@ -1,0 +1,73 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// stampAgentExitHint gives a run whose agent exited non-zero the driver's reason for it (an out-of-memory kill, or the
+// exit code), as its failure hint. The hint is the driver's: a status whose exit code is not the one Wait returned
+// describes some other exit, and a hint the run already has (a model-access line from its recording) is kept.
+func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, agentExecID string, exitCode int) {
+	setter, ok := s.cfg.Store.(runFailureHintSetter)
+	if !ok {
+		return
+	}
+	st, err := s.probeAgent(ctx, ref, agentExecID)
+	if err != nil || st.FailureHint == "" || st.ExitCode == nil || *st.ExitCode != exitCode {
+		return
+	}
+	if cur, err := s.getRunHeld(ctx, runID); err != nil || cur.FailureHint != "" {
+		return
+	}
+	if err := setter.SetRunFailureHint(ctx, runID, st.FailureHint); err != nil {
+		slog.WarnContext(ctx, "wardynd: could not persist the agent exit failure hint",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+	}
+}
+
+// runStateExitUpdater is the optional store write that ends a run and stores the agent's exit code in the same
+// statement (store.PG.UpdateRunStateIfExit).
+type runStateExitUpdater interface {
+	UpdateRunStateIfExit(ctx context.Context, id uuid.UUID, from, to types.RunState, exit *int) (bool, error)
+}
+
+// updateRunStateIfExit is Store.UpdateRunStateIf that carries the agent's exit code, when there is one and the store
+// can write it with the move. A store that cannot is UpdateRunStateIf: the run then reads no exit code.
+func (s *Server) updateRunStateIfExit(ctx context.Context, runID uuid.UUID, from, to types.RunState, exit *int) (bool, error) {
+	if up, ok := s.cfg.Store.(runStateExitUpdater); ok && exit != nil {
+		return up.UpdateRunStateIfExit(ctx, runID, from, to, exit)
+	}
+	return s.cfg.Store.UpdateRunStateIf(ctx, runID, from, to)
+}
+
+// agentExitOf is the exit code a run's end may store, and whether the end was the run's kernel policy being lost.
+// Only an exit the agent's own process made is stored. A negative code is a driver's stand-in for an exit never seen
+// (Kubernetes reports -1 for a pod that vanished). kernelEnforceLostExit is Wardyn's own code for a lost policy on a
+// run with kernel.enforce on, and the agent's only on one without: the run's sandbox spec record says which, and a
+// record that cannot be read proves neither, so such an exit is stored as no code. Any other code is the agent's.
+func (s *Server) agentExitOf(ctx context.Context, runID uuid.UUID, code int) (exit *int, policyLost bool) {
+	switch {
+	case code < 0:
+		return nil, false
+	case code != kernelEnforceLostExit:
+		return &code, false
+	}
+	var rec runSandboxSpecRecord
+	var err error
+	heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { rec, err = s.loadRunSandboxSpec(ctx, runID) })
+	switch {
+	case err != nil:
+		return nil, false
+	case rec.KernelEnforce:
+		return nil, true
+	}
+	return &code, false
+}

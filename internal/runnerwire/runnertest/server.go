@@ -25,6 +25,9 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// TraceProxyImage is the proxy image PublishCaps says the runner proved trace on.
+const TraceProxyImage = "ghcr.io/cjohnstoniv/wardyn-proxy:0.11.0-rc.12"
+
 // Server is the runner end of one session.
 type Server struct {
 	Peer     *runnerwire.Peer
@@ -63,14 +66,14 @@ func Serve(ctx context.Context, conn runnerwire.Conn, runnerID string, sub subst
 }
 
 // PublishCaps sends the `caps` event: the backing substrate's classes plus the
-// capacity and roots given, and every run proxy setting, as a current runner does.
+// capacity and roots given, and every run proxy setting with the image it proved trace on, as a current runner does.
 func (s *Server) PublishCaps(ctx context.Context, capacity placement.Capacity, roots []string, version string) error {
 	cs, err := s.sub.Classes(ctx)
 	if err != nil {
 		return err
 	}
 	data, err := json.Marshal(runnerwire.Caps{Support: cs, Capacity: capacity, AllowedRoots: roots, Version: version, ProxySettings: runnerwire.ProxySettings,
-		ProxyFence: !s.Legacy, FolderPassOnce: !s.Legacy, ProxyNarrow: !s.Legacy && s.Narrow != nil})
+		TraceProxyImage: TraceProxyImage, ProxyFence: !s.Legacy, FolderPassOnce: !s.Legacy, ProxyNarrow: !s.Legacy && s.Narrow != nil})
 	if err != nil {
 		return err
 	}

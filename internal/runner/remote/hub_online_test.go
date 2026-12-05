@@ -70,6 +70,14 @@ func TestHubOnlineIsReadyOnALivePeerAndGoawayAllEndsIt(t *testing.T) {
 	}
 	close(gate)
 	waitOnline(t, ctx, link)
+	// The link reads online when the peer does; the hub also needs the session's READY recorded, a moment later.
+	for !hub.Online(row.ID) {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the runner never read online at the hub after its READY: %v", ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
 	if !hub.Online(row.ID) || hub.Online(uuid.New()) {
 		t.Fatalf("online(runner)=%v online(other)=%v", hub.Online(row.ID), hub.Online(uuid.New()))
 	}

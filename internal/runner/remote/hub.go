@@ -863,6 +863,8 @@ func (h *Hub) orgChoices(ctx context.Context, ok *runnerwire.AuthOK, current typ
 	}
 	// A build fact: this organisation stores every spool record version this build writes.
 	ok.SpoolVersion = runnerspool.RecordVersion
+	// Another: this organisation's agent_exit decoder knows AgentExit.Reason.
+	ok.ExitReason = true
 }
 
 // deviceCertAnswer is DeviceCert's answer, nil when none is set or it could not be read: AUTH_OK then says no, and

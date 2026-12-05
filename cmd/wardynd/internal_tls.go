@@ -96,7 +96,7 @@ func loadHopTLS(ctx context.Context, secrets bootKeyStore, controlURL string) (*
 	}
 	return &hopTLS{
 		caPEM:  string(ca.CertPEM),
-		server: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13},
+		server: hoptls.RequireHybrid(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}),
 	}, nil
 }
 

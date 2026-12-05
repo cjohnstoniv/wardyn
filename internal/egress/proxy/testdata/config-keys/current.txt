@@ -1,10 +1,12 @@
 activity_ignore_hosts
 ado_grant
 ado_grant.capabilities
+ado_grant.cli_tenant_id
 ado_grant.hosts
 ado_grant.organization
 ado_grants
 ado_grants.capabilities
+ado_grants.cli_tenant_id
 ado_grants.hosts
 ado_grants.organization
 alias_origins
@@ -198,6 +200,8 @@ policy.host_rules.rules.effect
 policy.host_rules.rules.host
 policy.host_rules.rules.methods
 policy.host_rules.rules.paths
+policy.kernel
+policy.kernel.enforce
 policy.llm_inspection
 policy.llm_inspection.block_min_severity
 policy.llm_inspection.classified_markers
@@ -238,6 +242,7 @@ policy.push_rules.max_file_size_mib
 policy.push_rules.max_inspect_pack_mib
 policy.push_rules.require_review_paths
 policy.recording
+policy.recording_output
 policy.refuse_ip_literals
 policy.resources
 policy.resources.cpu_millis
@@ -310,6 +315,7 @@ runner_local_models
 scrub_responses
 self_lapse
 signin_listen
+tls_post_quantum
 trace
 trace.export_spans
 trace.spool_calls

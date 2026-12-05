@@ -80,6 +80,7 @@ if [[ "${1:-}" == "--idle" ]]; then
     dispatch_repo_clones
     close_ssh_agent  # this image signs in over SSH for nothing; close the proxy's agent
     resolve_workdir
+    layer_agent_config
     mkdir -p "$HOME/.wardyn"
     printf '%s\n' "$workdir" > "$HOME/.wardyn/workdir"
     : > "$HOME/.wardyn/prep-done"
@@ -104,7 +105,13 @@ if [[ "${WARDYN_TASK_MODE:-}" == "exec" ]] \
     dispatch_repo_clones
     close_ssh_agent  # this image signs in over SSH for nothing; close the proxy's agent
     resolve_workdir
+    layer_agent_config
     cd "$workdir"
+elif [[ "${WARDYN_TASK_MODE:-}" == "exec" && -n "${WARDYN_AGENT_CONFIG_DIRS:-}" ]]; then
+    # Neither, but a drive's agent config is asked for: it is taken with ~/work as the start folder, and the
+    # command still runs where the launcher put it.
+    : "${HOME:=/home/agent}"; export HOME
+    layer_agent_config
 fi
 maybe_exec_task_mode "${1:-}"
 cat >&2 <<'MSG'

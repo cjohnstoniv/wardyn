@@ -31,6 +31,15 @@ import (
 // own egress.call.end row (TestDecisionEvents_CallEndRow) and rides no decision row.
 var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true, "candidate": true, "call": true}
 
+// decisionLogFieldsFromHelper are the JSON fields decisionEvents writes by calling a DecisionLog method that sets the
+// keys itself, so the key's name is not spelled in decisionEvents: the tag maps to the call the guard requires there.
+// agent_tls_group and origin_tls_group are written by TLSAuditFields (egress/tls_evidence.go), the method the runner
+// spool replay (store.runnerDecisionEvents) calls too, so a decision from a runner carries them the same way.
+var decisionLogFieldsFromHelper = map[string]string{
+	"agent_tls_group":  "dl.TLSAuditFields(fields)",
+	"origin_tls_group": "dl.TLSAuditFields(fields)",
+}
+
 // TestHandlePostDecisionCarriesEveryDecisionLogField pins decisionEvents'
 // CLOSED map[string]any literal (internal_decisions_batch.go) to egress.DecisionLog's actual
 // field set BY JSON TAG, reflectively — nothing pinned this before this lane
@@ -48,6 +57,12 @@ func TestHandlePostDecisionCarriesEveryDecisionLogField(t *testing.T) {
 			continue
 		}
 		if decisionLogFieldsNotIngested[tag] {
+			continue
+		}
+		if call, ok := decisionLogFieldsFromHelper[tag]; ok {
+			if !strings.Contains(src, call) {
+				t.Errorf("egress.DecisionLog.%s (json %q) is carried by %s, which decisionEvents no longer calls", f.Name, tag, call)
+			}
 			continue
 		}
 		if !strings.Contains(src, `"`+tag+`"`) {
@@ -122,6 +137,40 @@ func TestDecisionIngest_CauseAndViaLandInTheAuditRow(t *testing.T) {
 	}
 	if data["via"] != "direct" {
 		t.Errorf("audit event data[\"via\"] = %v, want %q", data["via"], "direct")
+	}
+}
+
+// TestDecisionIngest_TLSGroupsLandInTheAuditRow: the guard above accepts agent_tls_group and origin_tls_group on
+// decisionEvents' call of TLSAuditFields, so this drives a decision carrying both through the real ingest and reads the
+// persisted row: each leg's group is written, and a row about neither leg writes neither key.
+func TestDecisionIngest_TLSGroupsLandInTheAuditRow(t *testing.T) {
+	h := newHarness(t)
+	tok := h.mintRunToken(t, uuid.New())
+	for name, c := range map[string]struct{ agent, origin string }{
+		"both legs":   {"X25519", "X25519MLKEM768"},
+		"neither leg": {"", ""},
+	} {
+		body, err := json.Marshal(egress.DecisionLog{
+			Request: egress.Request{Host: "t.example", Port: 443, Method: http.MethodGet}, Decision: egress.Allow,
+			RuleSource: egress.RuleSourcePolicyAllowed, AgentTLSGroup: c.agent, OriginTLSGroup: c.origin,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := do(t, h.srv, http.MethodPost, "/api/v1/internal/decisions", tok, string(body)); w.Code >= 300 {
+			t.Fatalf("%s: post decision: code = %d; body=%s", name, w.Code, w.Body.String())
+		}
+		events := h.audit.snapshot()
+		var data map[string]any
+		if err := json.Unmarshal(events[len(events)-1].Data, &data); err != nil {
+			t.Fatalf("%s: decode data: %v", name, err)
+		}
+		for key, want := range map[string]string{"agent_tls_group": c.agent, "origin_tls_group": c.origin} {
+			got, has := data[key]
+			if (want == "") == has || (has && got != want) {
+				t.Errorf("%s: data[%q] = %v (present %v), want %q", name, key, got, has, want)
+			}
+		}
 	}
 }
 

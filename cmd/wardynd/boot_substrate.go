@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 
@@ -102,6 +103,7 @@ func buildRunnerFromFlags(f *bootFlags, refs orchestrator.RefStore, driveHostRoo
 		}
 		return nil, "", fmt.Errorf("-runner %q failed to start: %w", *f.runnerSel, err)
 	}
+	startProxyProof(*f.proxyImage, os.Getenv)
 	slog.Info("wardynd: runner enabled", slog.String("substrate", sub.Name()), slog.String("proxy_image", *f.proxyImage))
 	return orchestrator.New(sub).WithRefStore(refs), sub.Name(), nil
 }

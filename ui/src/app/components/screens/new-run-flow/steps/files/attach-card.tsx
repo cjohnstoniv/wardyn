@@ -7,11 +7,12 @@
 // appears, its branch or access, Edit and Remove; open, what happens to it and
 // what it is stored on.
 
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Layers } from "lucide-react";
 import { Button } from "../../../../ui/button";
 import { cn } from "../../../../ui/utils";
 import { InfoTip } from "../../../../wardyn/info-tip";
 import { Chip } from "../../../../wardyn/primitives";
+import { AGENT_CONFIG } from "../../../../wardyn/copy/agent-config";
 import { NR_FILES } from "../../../../wardyn/copy/new-run/files";
 import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
 import type { FileItem } from "./file-items";
@@ -69,12 +70,19 @@ export function AttachCard({ item, open, onToggle, onEdit, onRemove }: {
                 {NR_FILES.STARTS_HERE}
               </span>
             )}
+            {item.agentConfig && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-border-strong bg-muted px-[7px] py-[3px] text-[10px] font-semibold leading-[1.3] text-foreground">
+                <Layers aria-hidden="true" className="size-[11px]" />
+                {AGENT_CONFIG.CHIP}
+              </span>
+            )}
           </span>
         </button>
         <span className="min-w-0 truncate text-muted-foreground max-[760px]:pl-[60px] max-[760px]:[grid-area:path] max-[520px]:pl-[29px] max-[520px]:whitespace-normal">
           {/* One line, cut with an ellipsis, until the phone layout lets it wrap after "/". */}
           {item.path && <PathText path={guest(item.path)} className="whitespace-nowrap [&_wbr]:hidden max-[520px]:whitespace-normal max-[520px]:[&_wbr]:inline" />}
           {item.sharedWith && <small className="block truncate text-xs">{item.sharedWith}</small>}
+          {item.agentConfig && item.othersWrite && <small className="block whitespace-normal text-xs text-warning">{AGENT_CONFIG.TEAM_WRITERS}</small>}
           {item.onMac && <small title={item.onMac} className="block whitespace-normal text-xs">{`${NR_FILES.STORED_ON}: ${item.onMac}`}</small>}
         </span>
         <span className="min-w-0 whitespace-nowrap max-[760px]:justify-self-end max-[760px]:pr-2.5 max-[760px]:[grid-area:access]">{access}</span>

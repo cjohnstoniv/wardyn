@@ -109,6 +109,38 @@ func TestLocalEligibility_ADOResidentUnchangedByViaOrg(t *testing.T) {
 	}
 }
 
+// The Azure CLI sign-in's tenant follows the gate: a via_org plan is stripped of the gate and with it the key (so the proxy
+// admits no Entra host), and a runner_resident plan keeps it.
+func TestLocalEligibility_ADOCLITenantFollowsTheGate(t *testing.T) {
+	const entra = "login.microsoftonline.com"
+	t.Run("via_org", func(t *testing.T) {
+		p, _ := viaOrgADOPlan(adoViaOrgOrigin, viaOrgADOPolicy)
+		p.Spec.ProxyConfig.ADOGrant.CLITenantID = "t"
+		spec, r := LocalEligibility(p)
+		if r != nil {
+			t.Fatalf("refused: %+v, want admitted", r)
+		}
+		if spec.ProxyConfig.ADOGrant != nil {
+			t.Errorf("stripped ADOGrant = %+v, want nil", spec.ProxyConfig.ADOGrant)
+		}
+		if slices.ContainsFunc(spec.ProxyConfig.Policy.AllowedDomains, func(d string) bool { return strings.HasPrefix(d, entra) }) {
+			t.Errorf("allowed domains %v list %s", spec.ProxyConfig.Policy.AllowedDomains, entra)
+		}
+	})
+	t.Run("resident", func(t *testing.T) {
+		resident := DeliveryPolicy{Classes: map[string]ClassPolicy{ClassADOMintedPAT: {Mode: ModeRunnerResident}}}
+		p, _ := viaOrgADOPlan(CredentialOrigin{Class: ClassBrokered, Delivery: ClassADOMintedPAT, ResidentOptIn: true}, resident)
+		p.Spec.ProxyConfig.ADOGrant.CLITenantID = "t"
+		spec, r := LocalEligibility(p)
+		if r != nil {
+			t.Fatalf("refused: %+v, want admitted", r)
+		}
+		if got := spec.ProxyConfig.ADOGrant; got == nil || got.CLITenantID != "t" {
+			t.Errorf("ADOGrant = %+v, want CLITenantID \"t\"", got)
+		}
+	})
+}
+
 // The policy's doors, Validate and CheckBuildable: a global via_org row is accepted, require_posture is allowed on it, and
 // a per-trust override is refused.
 func TestDeliveryPolicy_ADOViaOrg(t *testing.T) {

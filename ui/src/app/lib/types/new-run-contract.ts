@@ -345,6 +345,7 @@ export interface StartFolder {
 export interface DriveAttachment {
   drive_id: string;
   read_only?: boolean;
+  agent_config?: boolean;
 }
 
 /** One repository a workspace selection clones (pkg/client.RepoSelection); "" ref = the source's own. */
@@ -364,6 +365,8 @@ export interface RunAttachment {
   name: string;
   target: string;
   read_only: boolean;
+  /** A drive whose agent config the run installs when it starts. */
+  agent_config?: boolean;
   starts_here: boolean;
 }
 

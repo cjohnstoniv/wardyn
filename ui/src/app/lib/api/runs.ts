@@ -108,7 +108,7 @@ export type RunWireInput = (Partial<AgentRun> | CreateRunInput) & {
   // own identity, so this flag can only ever ask for storage already granted.
   // read_only NARROWS a writable allocation; false is a no-op the server
   // refuses as a widening, so buildSpec omits it rather than sending it.
-  drive?: { enabled: boolean; read_only?: boolean };
+  drive?: { enabled: boolean; read_only?: boolean; agent_config?: boolean };
   // #542/#526 — this run's chosen model provider (CreateRunRequest.ModelProvider).
   model_provider?: string;
   // The components this run carries (CreateRunRequest.Components, #1914): a

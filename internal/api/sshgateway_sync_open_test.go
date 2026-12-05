@@ -42,9 +42,19 @@ func TestSSHGateway_SyncOpenFollowsTheLiveSessions(t *testing.T) {
 	}
 	_ = in.Close()
 	_ = sess.Wait()
-	waitForAudit(t, f.h.audit, f.run.ID, "ssh.sync.transfer", "failure")
+	if waitForAudit(t, f.h.audit, f.run.ID, "ssh.sync.transfer", "failure") == nil {
+		t.Fatal("the refused sync wrote no ssh.sync.transfer failure row")
+	}
 	if got := f.h.srv.runSyncOpenView(f.run.ID).Open; len(got) != 0 {
 		t.Fatalf("a refused sync is listed as open: %v", got)
+	}
+	// The refused channel's sync slot comes back when the server's channel handler returns, which can be after the
+	// client's Wait; without this wait the two sessions below can meet the run's cap of two.
+	for i := 0; i < 200 && f.syncHeld() != 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := f.syncHeld(); got != 0 {
+		t.Fatalf("%d sync slots still held after the refused session ended", got)
 	}
 
 	_, in1, out1, err := f.openSync(t, map[string]string{"WARDYN_SYNC_DIR": "/home/agent/b"})

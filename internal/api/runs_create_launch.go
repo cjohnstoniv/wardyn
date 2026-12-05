@@ -56,8 +56,10 @@ type createRunLaunch struct {
 	// startFolder is the run's one working directory (stepWorkspaces): "" keeps
 	// the sandbox's own choice.
 	startFolder string
-	runToken    string
-	created     types.AgentRun
+	// agentConfigDirs is WARDYN_AGENT_CONFIG_DIRS for this run (agentConfigDirs), "" for none.
+	agentConfigDirs string
+	runToken        string
+	created         types.AgentRun
 	// comps is the component gate's decision; dispatch takes its own half of it.
 	comps runComponents
 	// overridden: the run's person edited the New Run cards (policy_source.overrides_diff).
@@ -90,7 +92,7 @@ func (f *runFold) launch(req createRunRequest, spec types.RunPolicySpec, ceiling
 	spec, harnessRules := applyHarnessToolRules(spec, req.Tools, toolLaneDefault(req))
 	return createRunLaunch{
 		req: req, spec: spec, ceiling: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade), gw: gw,
-		wsRefs: f.wsRefs, driveMounts: f.driveMounts, memberDrives: memberDriveOwners(f.drives), portalDrives: portalDriveMounts(f.drives, created.CreatedVia), ephemeralDirs: f.ephemeralDirs, startFolder: f.startFolder,
+		wsRefs: f.wsRefs, driveMounts: f.driveMounts, memberDrives: memberDriveOwners(f.drives), portalDrives: portalDriveMounts(f.drives, created.CreatedVia), ephemeralDirs: f.ephemeralDirs, startFolder: f.startFolder, agentConfigDirs: agentConfigDirs(f.drives),
 		runToken: runToken, created: created, comps: f.comps, overridden: f.source.overridden(), provenance: f.source.knobs, localFolderLayers: f.source.localFolderLayers, pushSets: f.pushSets,
 		harnessRules: harnessRules, harnesses: f.harnesses, mainDrive: f.mainDrive.decision(),
 		signinImageUngranted: f.signinImageUngranted, machine: f.machine,
@@ -178,7 +180,7 @@ func (s *Server) finishCreateRunLaunch(ctx context.Context, l createRunLaunch) {
 			SeedAutoTools:      l.req.SeedAutoTools,
 			ToolApprovals:      l.req.ToolApprovals,
 			EphemeralDirs:      l.ephemeralDirs,
-			ExtraEnv:           startFolderEnv(l.startFolder),
+			ExtraEnv:           l.extraEnv(),
 			Toolchains:         runToolchainNeeds(l.wsRefs),
 			// The member's own persistent storage, already resolved and narrowed
 			// at create (stepDrive) — empty unless this run asked for it.

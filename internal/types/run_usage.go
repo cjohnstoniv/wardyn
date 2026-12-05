@@ -23,23 +23,35 @@ var RunUsageSources = []string{RunUsageSourceCgroup, RunUsageSourceMetricsAPI, R
 
 // RunUsage is what a run's sandbox has used, measured by its substrate from outside it (runner.UsageSampler).
 // CPUSeconds is cumulative CPU time; PeakMemoryBytes the highest complete working-set reading. Source "runner" is
-// a remote runner's own report. Final is true when a reading was written at teardown.
+// a remote runner's own report. Final is true when a reading was written at teardown. MemoryUnmeasured is true
+// when no complete reading had any working set, such as a run that ended before its first full reading: its
+// PeakMemoryBytes of 0 is no measurement.
 type RunUsage struct {
-	CPUSeconds      float64   `json:"cpu_seconds"`
-	PeakMemoryBytes int64     `json:"peak_memory_bytes"`
-	Source          string    `json:"source"`
-	SampledAt       time.Time `json:"sampled_at"`
-	Final           bool      `json:"final"`
-	Partial         bool      `json:"partial,omitempty"` // instances beyond the per-run cap were not counted
+	CPUSeconds       float64   `json:"cpu_seconds"`
+	PeakMemoryBytes  int64     `json:"peak_memory_bytes"`
+	Source           string    `json:"source"`
+	SampledAt        time.Time `json:"sampled_at"`
+	Final            bool      `json:"final"`
+	Partial          bool      `json:"partial,omitempty"` // instances beyond the per-run cap were not counted
+	MemoryUnmeasured bool      `json:"memory_unmeasured,omitempty"`
 }
 
 // MarshalJSON rounds cpu_seconds to a millisecond. The run keeps it unrounded so that many small readings add up
-// exactly; only what is served is rounded.
+// exactly; only what is served is rounded. A zero peak is served as memory_unmeasured with no peak_memory_bytes,
+// so no reader shows it as a measured 0.
 func (u RunUsage) MarshalJSON() ([]byte, error) {
 	type plain RunUsage
 	p := plain(u)
 	p.CPUSeconds = math.Round(p.CPUSeconds*1000) / 1000
-	return json.Marshal(p)
+	p.MemoryUnmeasured = p.MemoryUnmeasured || p.PeakMemoryBytes <= 0
+	var peak *int64
+	if !p.MemoryUnmeasured {
+		peak = &p.PeakMemoryBytes
+	}
+	return json.Marshal(struct {
+		plain
+		PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"` // shadows plain's
+	}{p, peak})
 }
 
 // RunUsageCounter is what was last folded in for one instance: its cumulative CPU counter (nil for a rate

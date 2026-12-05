@@ -19,6 +19,7 @@ import { NR_TEMPLATES } from "../../../wardyn/copy/new-run/templates";
 import { WALL_PRESETS } from "../../../wardyn/copy/wall-presets";
 import { SERVICE_FORM_ERRORS as SE } from "../../../wardyn/copy/run-service";
 import { WALL_PRESET_REASON } from "../../../../lib/api/wall-presets";
+import { DRIVE_AGENT_CONFIG_OFF } from "../../../wardyn/copy/agent-config";
 import { DRIVE_REFUSAL_REASON } from "../../../../lib/drive-refusals";
 import type { ElevationOffer } from "../../../../lib/types/governance-requests";
 import type { SetupItem } from "../../../../lib/types/preflight";
@@ -186,7 +187,7 @@ export function buildBlockers(input: BlockerInput): Blocker[] {
   ) {
     const { reason, field: named = "" } = input.refusal;
     // The field the refusal names marks its Review group when Review shows that field (machine_kind, resources).
-    const field = (groupOfPath(named) && named) || (FIELD_OF_REASON as Record<string, string | undefined>)[reason];
+    const field = (groupOfPath(named) && named) || (FIELD_OF_REASON as Record<string, string | undefined>)[reason] || (reason === DRIVE_AGENT_CONFIG_OFF ? "drives" : undefined);
     out.push({ id: "refusal", kind: "refusal", text: input.refusal.text, to: locationOfHome(homeOfRefusal(reason, named)), ...(field && { field }), ...(input.refusalFixes?.length && { fixes: input.refusalFixes }) });
   }
   for (const item of input.setupItems) {

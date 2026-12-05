@@ -86,7 +86,7 @@ func newRehearseRig(t *testing.T) *rehearseRig {
 	rg.set = rehearseSet{
 		ID: uuid.NewString(), Dir: t.TempDir(), Source: dsnIdentity{Host: "source.invalid", Port: 5432, Database: "wardyn"},
 		AgeRecipient: rg.id.Recipient().String(), KeyClasses: keyClasses(t, targetPool), Spool: recoverySpool{Basename: "spool.jsonl"},
-		Recordings: recoveryRecordings{Store: "pg"},
+		Recordings: recoveryRecordings{Store: "pg"}, DriveHomesNamed: true,
 	}
 	rg.set.Migration, err = db.NewestMigration()
 	if err != nil {
@@ -248,8 +248,8 @@ func TestRehearse_RightKeyPassesAndLeavesTheTargetUnchanged(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("rehearse = %v\n%s", r.err, r.out)
 	}
-	if r.report.Verdict != resultPass || !r.report.VerdictRecorded {
-		t.Fatalf("report = %+v; want pass with the verdict recorded", r.report)
+	if r.report.Verdict != resultPass || !r.report.VerdictRecorded || r.report.BackendCoverage != backendCoverageUnknown {
+		t.Fatalf("report = %+v; want pass with the verdict recorded and backend coverage unknown", r.report)
 	}
 	use, _ := r.check("key use")
 	if use.Counts["opened"] != 2 || use.Counts["converts_on_first_boot"] != 1 || use.Counts["external"] != 1 {
@@ -261,6 +261,9 @@ func TestRehearse_RightKeyPassesAndLeavesTheTargetUnchanged(t *testing.T) {
 	rows := rg.auditRows()
 	if len(rows) != 2 || !strings.HasPrefix(rows[0], actionRehearseBeg+" success") || !strings.HasPrefix(rows[1], actionRehearseDone+" success") {
 		t.Fatalf("audit rows on live = %v; want the begin row then the verdict row", rows)
+	}
+	if !strings.Contains(rows[1], `"backend_coverage": "unknown"`) {
+		t.Errorf("verdict row = %s; want backend_coverage unknown in its data", rows[1])
 	}
 	sink, err := os.ReadFile(rg.sinkPath)
 	if err != nil || !strings.Contains(string(sink), actionRehearseBeg) || !strings.Contains(string(sink), actionRehearseDone) {

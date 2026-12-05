@@ -12,6 +12,7 @@ import type { PolicyRef } from "../api/health";
 import type { RunPolicyWallPreset } from "./run-policy-wall-preset";
 import type { RunPolicyReadback } from "./policy-readback";
 import type { PolicyContact } from "./site";
+import type { RunAgentConfigLoad } from "./run-agent-config-load";
 import type { RunWallPreset } from "./wall-presets";
 import type { Experience, RunOverrides } from "./new-run-contract";
 import type { HarnessInnerWalls, RecordingLevel, RunPolicySpec } from "./policy";
@@ -125,11 +126,13 @@ export interface ExtraContainer {
 // What a run's sandbox has used, read from outside it (internal/types/run_usage.go).
 export interface RunUsage {
   cpu_seconds: number;
-  peak_memory_bytes: number;
+  /** Absent when memory_unmeasured: no complete reading had any working set, so there is no peak to show. */
+  peak_memory_bytes?: number;
   source: string;
   sampled_at: string;
   final: boolean;
   partial?: boolean;
+  memory_unmeasured?: boolean;
 }
 
 export interface AgentRun {
@@ -189,6 +192,9 @@ export interface AgentRun {
   // The level the run is recorded at (Go: AgentRun.RecordingLevel), resolved with not_recorded.
   // Absent: terminal, or a run dispatched before levels.
   recording_level?: RecordingLevel;
+  // Where the run's terminal output is kept (Go: AgentRun.RecordingOutput), resolved once at dispatch: "recording-only"
+  // reads its output from its recording alone. Absent: stream.
+  recording_output?: "recording-only";
   // The runner pool the run was admitted into, and how it was chosen (Go:
   // AgentRun.RunnerPool*), written once at create. A pool is a label, never
   // admission: the run goes to the exact runner in runner_id (self-hosted) or
@@ -306,6 +312,9 @@ export interface AgentRun {
   // any non-FAILED run. Distinct from RecordRun.failure_hint in
   // ./workspaces.ts (a different failure arm on a different resource).
   failure_hint?: string;
+  // The code the agent process was seen to exit with (internal/types/types.go's AgentRun.ExitCode, migration 0466).
+  // Absent for a run still going and for one that ended with no exit of the agent's own seen; 0 is a clean exit.
+  exit_code?: number;
   // What the SUBSTRATE says this run is waiting on while it is STARTING, in the
   // substrate's own "<component>: <Reason>[: <message>]" words
   // ("agent: ImagePullBackOff: …", "pod: Unschedulable: …",
@@ -635,6 +644,9 @@ export interface RunDetail extends AgentRun {
   machine?: RunMachine; // the kept machine the run keeps or resumed (GET /runs/{id} only); absent for a run that keeps none
   kept_copy_out?: boolean; // whether this caller may copy work out of this kept run now (GET /runs/{id} only)
   desktop_watermark?: { who: string; run: string; required: boolean }; // who is viewing and whether the organisation requires the watermark (GET /runs/{id}, desktop runs only)
+  // Each drive the run asked agent config of, in its drive order, and what the sandbox reported (GET /runs/{id} only);
+  // absent for a run that asked for none. See RunAgentConfigLoad.
+  agent_config_load?: RunAgentConfigLoad[];
 }
 
 // GET /runs/{id}'s macos (runMacOSView, internal/api/run_macos_view.go): whether the Mac's Screen Sharing

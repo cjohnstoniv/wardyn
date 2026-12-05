@@ -131,7 +131,8 @@ jobs:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"

@@ -4,10 +4,11 @@
 package runnerwire
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -75,6 +76,11 @@ type (
 		// Absent (an older organisation) reads as 1: the runner then sends it no record above version 1, holds
 		// those it has, and grants no proxy call spans. Re-sent on every connect; an older runner ignores it.
 		SpoolVersion int `json:"spool_version,omitempty"`
+		// ExitReason says the organisation reads AgentExit.Reason. An organisation from before it refuses an
+		// agent_exit event with a field it does not know, so a runner sends the reason only on a connection whose
+		// AUTH_OK says this, and drops it from a stored receipt it replays to any other. Absent (an older
+		// organisation) or false: no reason is sent. Re-sent on every connect; an older runner ignores it.
+		ExitReason bool `json:"exit_reason,omitempty"`
 	}
 	// Reason is the payload of REVOKED and GOAWAY.
 	Reason struct {
@@ -231,6 +237,9 @@ type Caps struct {
 	// proxy (0.10 on). An older runner rebuilds the proxy config without them, so the org refuses a
 	// create that sets one the runner does not name; absent reads as none.
 	ProxySettings []string `json:"proxy_settings,omitempty"`
+	// TraceProxyImage is the proxy image the runner proved trace on, sent with trace in ProxySettings (0.11.0-rc.12 on);
+	// a traced create names it back (runner.SandboxSpec.TraceProxyImage). Without it a runner carries no trace (Carries).
+	TraceProxyImage string `json:"trace_proxy_image,omitempty"`
 	// RunsNamespaces are the Kubernetes namespaces a k8s runner places run pods in, the first being
 	// its default. The org sends a create naming a namespace only to a runner that lists it, and a
 	// pool member pinned to a namespace is eligible only on such a runner. Absent (an older runner,
@@ -329,6 +338,16 @@ const (
 	// trace context and writes no span id, and the run's trace silently misses the run's calls. A runner names it only
 	// when its run proxies' image knows the key: a proxy image older than the key refuses the whole config.
 	ProxySettingTrace = "trace"
+	// ProxySettingADOCLITenant is ado_grant.cli_tenant_id, a field inside ado_grant: a runner that predates it
+	// decodes the grant without it, and its proxy has no Entra door for the Azure CLI's cached sign-in. A runner
+	// names it only when its run proxies' image knows the key, by trace's rule, and its driver re-checks the image
+	// it starts; the org signs the CLI in only on a runner that names it, and refuses a create that sets it on one
+	// that does not.
+	ProxySettingADOCLITenant = "ado_cli_tenant"
+	// ProxySettingTLSPostQuantum is tls_post_quantum, the organisation's egress.tls.post_quantum: require. Dropped by
+	// an older runner, the run's proxy would forward to classical and unobservable origins, so such a runner is
+	// refused the run. A runner names it only when its run proxies' image knows the key, by trace's rule.
+	ProxySettingTLSPostQuantum = "tls_post_quantum"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -346,54 +365,6 @@ func LocalModelRelayNeeded(pc runner.ProxyConfig) bool {
 		}
 	}
 	return false
-}
-
-// ProxySettings is every run proxy setting this build's runner carries through to its proxy, in the
-// order ProxySettingsSet tests them.
-var ProxySettings = []string{
-	ProxySettingAWSSigV4, ProxySettingScrubResponses, ProxySettingVM, ProxySettingPortRule, ProxySettingLocalModels,
-	ProxySettingKubeAPI, ProxySettingCanonicalRepos, ProxySettingGatewayIdentity, ProxySettingGitPushWithheld,
-	ProxySettingForgeHosts, ProxySettingAllowedModels, ProxySettingAWSSigV4Gateways, ProxySettingMCPApproveEach,
-	ProxySettingMCPSendOnce, ProxySettingLLMHeaders, ProxySettingNoNetwork, ProxySettingRefuseIPLiterals,
-	ProxySettingHostRules, ProxySettingPushHoldRemovals, ProxySettingOutage, ProxySettingEgressCandidate,
-	ProxySettingProviderModels,
-	ProxySettingInjectionPathPrefixes,
-	ProxySettingInferencePaths,
-	ProxySettingProviderDeployments,
-	ProxySettingInjectionAliasHosts,
-	ProxySettingAliasOrigins,
-	ProxySettingRunInputs,
-	ProxySettingTrace,
-}
-
-// ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
-// Nothing sets VM yet (the Docker driver will, where the desktop relay starts), so the org leaves it false; its gate stays.
-func ProxySettingsSet(pc runner.ProxyConfig) []string {
-	var out []string
-	for i, on := range []bool{pc.AWSSigV4 != nil, pc.ScrubResponses, pc.VM, pc.PortRule != "", len(pc.LocalModels) != 0, pc.KubeAPI != nil, pc.CanonicalPushRepos, len(pc.GatewayIdentity) != 0, len(pc.GitPushWithheld) != 0, len(pc.ForgeHosts) != 0, pc.ModelLimit != nil,
-		pc.AWSSigV4 != nil && len(pc.AWSSigV4.Gateways) != 0,
-		pc.MCPApproveEach != nil,
-		pc.MCPApproveEach != nil && pc.MCPApproveEach.SendOnce,
-		len(pc.LLMHeaders) != 0,
-		pc.NoNetwork,
-		pc.Policy.RefuseIPLiterals && pc.Policy.AllowAllEgress,
-		len(pc.Policy.HostRules) != 0,
-		pc.PushHoldRemovals,
-		pc.Outage != nil,
-		pc.EgressCandidate != nil,
-		len(pc.ProviderModels) != 0,
-		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 }),
-		len(pc.InferencePaths) != 0,
-		len(pc.ProviderDeployments) != 0,
-		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.AliasHosts) != 0 }),
-		len(pc.AliasOrigins) != 0,
-		pc.RunInputs,
-		pc.Trace != nil} {
-		if on {
-			out = append(out, ProxySettings[i])
-		}
-	}
-	return out
 }
 
 // VMCaps is the machine a runner's Linux VM sandboxes get: the versioned machine type, the named CPU
@@ -589,8 +560,8 @@ type MacVMBase struct {
 
 // MacVMDerivedBase is one of a Mac's other bases: Name is the operator's, State MacVMDerived*, Items how
 // many items its own install list adds to Standard's, and Progress the percent done while it is rebuilt.
-// Reason is, for a base that failed because its install list cannot be read, why, scrubbed as the base's
-// error is; absent otherwise.
+// Reason is, for a failed base, why: its list cannot be read, or the guest refused an item for good (the item,
+// then its words); scrubbed and bounded as the base's error is; absent otherwise.
 // GuestOS, Harnesses, CreatedAt and BuildVersion are its own manifest's, read as Standard's are for the
 // caps; state ready only. CreatedAt is Standard's prepare, which a derived base's clone keeps.
 type MacVMDerivedBase struct {
@@ -721,6 +692,20 @@ type AgentExit struct {
 	Ref        string    `json:"ref"`
 	Code       int       `json:"code"`
 	ObservedAt time.Time `json:"observed_at"`
+	// Reason is how the runner's driver read a failed exit, as a closed word the server words itself
+	// (types.AgentExitReason.Hint); absent from a runner that does not send one, and for an exit 0.
+	Reason types.AgentExitReason `json:"reason,omitempty"`
+}
+
+// ReceiptHash names the receipt both ends compare: the organisation's stored payload_hash and the runner's check of a
+// retirement against it. It is the SHA-256 of the receipt's JSON without Reason, which a runner sends only to an
+// organisation that says it reads one, so one exit has one hash whichever way it was delivered, and a hash an older
+// organisation stored for the receipt it was sent is the same.
+func (e AgentExit) ReceiptHash() string {
+	e.Reason = ""
+	b, _ := json.Marshal(e)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Lease is the LEASE payload, sent after each renew or extend.

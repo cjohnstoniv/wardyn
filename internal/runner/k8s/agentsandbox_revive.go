@@ -132,13 +132,18 @@ func (d *Driver) replaceInputs(ctx context.Context, ns string, runID uuid.UUID, 
 		AzureGates      []json.RawMessage `json:"azure_gates"`
 		NoNetwork       bool              `json:"no_network"`
 		RunInputs       bool              `json:"run_inputs"`
+		ADOGrant        struct {
+			CLITenantID string `json:"cli_tenant_id"`
+		} `json:"ado_grant"`
+		TLSPostQuantum string `json:"tls_post_quantum"`
 	}
 	if err := json.Unmarshal(cfgJSON, &c); err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, fmt.Errorf("k8s: keep: read the proxy config: %w", err)
 	}
-	// A config that serves run inputs is refused here, before the Secret is written or the pod touched, when the image
+	// A config that serves run inputs or signs the Azure CLI in is refused here, before the Secret is written or the pod touched, when the image
 	// the replacement would start on is not one known to serve them.
-	if err := d.checkRunInputsImage(runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{RunInputs: c.RunInputs}}); err != nil {
+	if err := cmp.Or(d.checkRunInputsImage(runner.SandboxSpec{ProxyConfig: runner.ProxyConfig{RunInputs: c.RunInputs}}), d.checkADOCLIImage(c.ADOGrant.CLITenantID != ""),
+		d.checkPostQuantumImage(c.TLSPostQuantum != "")); err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, err
 	}
 	spec := runner.SandboxSpec{RunID: runID, ProxyConfig: runner.ProxyConfig{ControlPlaneURL: c.ControlPlaneURL, NoNetwork: c.NoNetwork}}
@@ -154,9 +159,21 @@ func (d *Driver) replaceInputs(ctx context.Context, ns string, runID uuid.UUID, 
 	if err != nil {
 		return proxyPodInputs{}, nil, proxyPolicies{}, err
 	}
+	userNS, err := d.agentUserNS(ctx, ns, runID)
+	if err != nil {
+		return proxyPodInputs{}, nil, proxyPolicies{}, err
+	}
+	if userNS {
+		// Qualified again, or refused here, before the revive changes anything: the replacement is held to a node that
+		// passed, and a failed probe leaves the run as it was for the next try.
+		d.refreshBoot(ctx, ns)
+		if _, err := d.proxyNodes(ns); err != nil {
+			return proxyPodInputs{}, nil, proxyPolicies{}, err
+		}
+	}
 	return proxyPodInputs{
 		RunID: runID, Namespace: ns, Deadline: deadline, ControlPlaneURL: c.ControlPlaneURL,
-		Azure: len(c.AzureGates) > 0, Labels: extra, CPPin: pin,
+		Azure: len(c.AzureGates) > 0, Labels: extra, CPPin: pin, UserNS: userNS,
 	}, egress, pols, nil
 }
 

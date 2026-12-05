@@ -44,6 +44,25 @@ func (rg *rehearseRig) addDrive() types.UserDrive {
 	return d
 }
 
+// holdDriveObject records that a run in the rig's target database was dispatched with object of backend.
+func (rg *rehearseRig) holdDriveObject(backend types.DriveBackend, object string) {
+	rg.t.Helper()
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, rg.targetDSN)
+	if err != nil {
+		rg.t.Fatal(err)
+	}
+	defer pool.Close()
+	run := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO agent_runs(id, created_by, agent, repo, confinement_class, state, spiffe_id, runner_target)
+		VALUES($1, 'alice', 'claude-code', 'https://example.invalid/repo', 'CC2', 'STARTING', 'spiffe://test/run', 'docker')`, run); err != nil {
+		rg.t.Fatal(err)
+	}
+	if err := (store.PG{Pool: pool}).HoldDriveObject(ctx, backend, object, run); err != nil {
+		rg.t.Fatal(err)
+	}
+}
+
 // addCasts stores recordings in the rig's target database.
 func (rg *rehearseRig) addCasts(casts map[string]string) {
 	rg.t.Helper()
@@ -243,6 +262,73 @@ func TestRecoveryFiles_ADriveMissingFromTheSetGivesIncompleteExitFive(t *testing
 	}
 	if r.report.Verdict != resultIncomplete {
 		t.Errorf("verdict = %q", r.report.Verdict)
+	}
+}
+
+// TestRecoveryFiles_AHomeARunHeldMissingFromTheSetGivesIncompleteNamingIt reads drive_object_holds through the
+// manifest: a run held one home of the drive and another home is staged, so the held one is named not in the set.
+// The report shows backend coverage unknown on the drives check and beside the verdict.
+func TestRecoveryFiles_AHomeARunHeldMissingFromTheSetGivesIncompleteNamingIt(t *testing.T) {
+	rg := newRehearseRig(t)
+	d := rg.addDrive()
+	staged, held := "d-0123456789abcdef", "d-fedcba9876543210"
+	rg.holdDriveObject(d.Backend, types.DriveObjectName(d, held))
+	dir := rg.stagedSetWith("pg", func(dir string) { stage(t, dir, filepath.Join("drives", d.ID.String(), staged, "f"), "x") })
+	r := rg.runSet(dir)
+	requireExit(t, r.err, exitRehearseIncomplete)
+	c, _ := r.check("drives")
+	if ref := "drive " + d.ID.String() + " home " + held; c.Result != resultIncomplete || !strings.Contains(c.Detail, ref) || c.BackendCoverage != backendCoverageUnknown {
+		t.Errorf("drives = %+v; want incomplete naming %q with backend coverage unknown", c, ref)
+	}
+	if r.report.BackendCoverage != backendCoverageUnknown {
+		t.Errorf("report backend_coverage = %q, want %q", r.report.BackendCoverage, backendCoverageUnknown)
+	}
+}
+
+// TestRecoveryFiles_AnUnreadableTeamDrivesSwitchGivesIncompleteQuotingIt takes the manifest while the site config
+// cannot be read, with a team drive allocated to a group and another of its homes staged. The team folder would be
+// named only while team drives are on, so the manifest records why it could not tell, and the rehearsal, run once the
+// site config reads again, is incomplete quoting it. Mutation: read the failure as team drives off, and the staged
+// home alone passes.
+func TestRecoveryFiles_AnUnreadableTeamDrivesSwitchGivesIncompleteQuotingIt(t *testing.T) {
+	rg := newRehearseRig(t)
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, rg.targetDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg := store.PG{Pool: pool}
+	d, err := pg.UpsertUserDrive(ctx, types.UserDrive{
+		Name: "team-folder", Backend: types.DriveBackendDockerVolume, HomeTemplate: types.HomeTemplateHash,
+		ObjectScheme: types.DriveObjectSchemeID, Reclaim: types.DriveReclaimRetain, Team: true,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.AddUserDriveGrant(ctx, types.UserDriveGrant{DriveID: d.ID, SubjectType: types.CapabilitySubjectGroup, Subject: "eng", Enabled: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO site_config (config) VALUES ('{"workspace_providers": "unreadable"}'::jsonb)
+		ON CONFLICT (singleton) DO UPDATE SET config = EXCLUDED.config`); err != nil {
+		t.Fatal(err)
+	}
+	pool.Close() // the rehearsal refuses a target that has another client
+	dir := rg.stagedSetWith("pg", func(dir string) {
+		stage(t, dir, filepath.Join("drives", d.ID.String(), "d-0123456789abcdef", "f"), "x")
+	})
+	pool, err = db.Connect(ctx, rg.targetDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM site_config`); err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	r := rg.runSet(dir)
+	requireExit(t, r.err, exitRehearseIncomplete)
+	c, _ := r.check("drives")
+	if c.Result != resultIncomplete || !strings.Contains(c.Detail, teamSwitchUnread) || len(c.Failing) != 0 {
+		t.Errorf("drives = %+v; want incomplete quoting the unreadable team drives switch", c)
 	}
 }
 

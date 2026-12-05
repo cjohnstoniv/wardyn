@@ -498,6 +498,8 @@ func (p *Proxy) serveAWSSigV4(w http.ResponseWriter, r *http.Request, host strin
 	switch {
 	case err != nil && r.Context().Err() != nil:
 		return // the client hung up; nothing was refused
+	case err != nil && p.answerPQRefusal(w, p.shapeOfHost(host), err, nil, host, port):
+		return // egress.tls.post_quantum refused the sign-in portal: its own send wrote the row (noteOwnSendPQRefusal)
 	case err != nil:
 		slog.Warn("proxy: the AWS role credentials for re-signing could not be obtained", "host", host, "err", err)
 		p.refuseAWSSigV4(w, r, host, port, scope, awsSigV4Credentials, adoControlPlaneRefusal(err,

@@ -234,6 +234,10 @@ func upstreamProxyFor(ctx context.Context, cfg *Config, maskKey uuid.UUID) (*ups
 func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.Writer, hooks serverHooks) (*Server, error) {
 	pol := CompilePolicy(cfg.Policy)
 	pol.live.set(cfg.LiveDenies)
+	evaluator, err := evaluatorFor(os.Getenv(PolicyEvaluatorEnv), pol, cfg.Policy)
+	if err != nil {
+		return nil, fmt.Errorf("policy evaluator: %w", err)
+	}
 	// Beside the compile, not inside it: CompilePolicy is a pure function with
 	// several callers, and this is a once-per-boot report about the policy
 	// this sidecar was actually dispatched.
@@ -336,6 +340,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	p := newProxy(Options{
 		RunID:                cfg.RunID,
 		Policy:               pol,
+		Evaluator:            evaluator,
 		Approval:             ap,
 		Injector:             inj,
 		Sink:                 sink,
@@ -351,6 +356,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		AzureGates:           cfg.AzureGates,
 		GitHubAPI:            cfg.GitHubAPI,
 		AzureARM:             cfg.AzureARM,
+		AzureLoginTenant:     cfg.ADOGrant.CLITenant(),
 		AWSSigV4:             cfg.AWSSigV4,
 		KubeAPI:              cfg.KubeAPI,
 		ControlPlaneURL:      cfg.ControlPlaneURL,
@@ -370,6 +376,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		Unattended:           cfg.Unattended,
 		ScrubResponses:       cfg.ScrubResponses,
 		NoNetwork:            cfg.NoNetwork,
+		PostQuantumRequire:   cfg.TLSPostQuantum == PostQuantumRequire,
 		CanonicalPushRepos:   cfg.CanonicalPushRepos,
 		PushHoldRemovals:     cfg.PushHoldRemovals,
 		RunInputs:            cfg.RunInputs,

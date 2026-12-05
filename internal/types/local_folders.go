@@ -3,7 +3,12 @@
 
 package types
 
-import "slices"
+import (
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // LocalFolderRules are the organisation's walls for folders from a person's computer (#2990): whether one may go
 // to a run that is not on that computer, whether the sandbox's changes may come back, the most one sync session
@@ -101,3 +106,83 @@ func smallerCap(a, b int) int {
 func capAtMost(a, b int) bool { return b <= 0 || (a > 0 && a <= b) }
 
 func capRaises(o, base int) bool { return o > 0 && base > 0 && o > base }
+
+// RunLocalFolder is a run's folder on the person's computer, which reaches a remote sandbox by
+// `wardyn sync` or through their runner. Name is how that computer names it (its base name), for the messages that
+// refer to it; RemoteDir is where in the sandbox it lands. A run that has one does not start its
+// agent until the first sync of that folder into RemoteDir has completed.
+//
+// RunnerID, when set, names the person's own folder-only runner that holds the folder at Path, an
+// absolute path on that computer: Wardyn then seeds the folder through that runner itself, with no
+// `wardyn sync` (run_computer_folder.go). Direction is ComputerFolderBoth (the sandbox's changes come
+// back when the run ends) or ComputerFolderIn (a copy in only).
+type RunLocalFolder struct {
+	Name      string     `json:"name"`
+	RemoteDir string     `json:"remote_dir,omitempty"`
+	RunnerID  *uuid.UUID `json:"runner_id,omitempty"`
+	Path      string     `json:"path,omitempty"`
+	Direction string     `json:"direction,omitempty"`
+}
+
+// RunLocalFolder.Direction values.
+const (
+	ComputerFolderBoth = "both"
+	ComputerFolderIn   = "in"
+)
+
+// RunLocalFolderStatus is what Wardyn knows of the passes a runner made for a run's computer folder
+// (0198): the first sync in, and the one that brought the sandbox's changes back. Both are nil until
+// that pass ends.
+type RunLocalFolderStatus struct {
+	Seed *FolderPassRecord `json:"seed,omitempty"`
+	Back *FolderPassRecord `json:"back,omitempty"`
+	// Resume is set while a pass back that was cut short keeps the run's sandbox for a later
+	// sweep to resume it.
+	Resume *FolderResume `json:"resume,omitempty"`
+	// Gen is the record's generation: a pass back's owner moves it on before its pass and writes the
+	// record only at the generation it moved it to, so a stale owner's write cannot land. Absent is 0.
+	Gen int `json:"gen,omitempty"`
+	// Settled is the latest generation whose pass the runner answered for, or that sent nothing.
+	Settled int `json:"settled,omitempty"`
+	// GenAt is when the record was moved to Gen, so when that generation's pass was sent at the
+	// earliest. Absent (a record from before it) is not taken as long ago: the first pass back that
+	// finds it absent stamps it, and the wait for an unanswered pass runs from there.
+	GenAt time.Time `json:"gen_at,omitzero"`
+}
+
+// FolderResume is a pass back kept for a resume: Stalled counts the cut passes in a row that
+// saved nothing, and Unsynced is the sandbox's changed files the latest pass that counted them
+// had not brought back.
+type FolderResume struct {
+	Stalled  int `json:"stalled"`
+	Unsynced int `json:"unsynced,omitempty"`
+	// Counted is set when Unsynced came from a runner's counting cut: a count of zero that is not
+	// set is a count nobody made. Paths names those files (at most 50, as the runner sent them);
+	// a count with no names keeps its count and has no list.
+	Counted bool     `json:"counted,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+}
+
+// FolderPassRecord is one pass as the runner counted it. Error is set when it did not complete.
+type FolderPassRecord struct {
+	At      time.Time       `json:"at"`
+	Files   int             `json:"files"`
+	Bytes   int64           `json:"bytes"`
+	Refused []FolderRefusal `json:"refused"`
+	Error   string          `json:"error,omitempty"`
+	// GivenUpAt is when the sandbox's keep ended with changes not yet back: the record is final from
+	// then, and no pass runs again. GivenUpCount is the count of those changes, nil when nobody
+	// counted them; GivenUpPaths names up to 50 of them and GivenUpPathsMore says how many more the
+	// count has. GivenUpAudited is set once the run.folder.transfer given_up row was written.
+	GivenUpAt        *time.Time `json:"given_up_at,omitempty"`
+	GivenUpCount     *int       `json:"given_up_count,omitempty"`
+	GivenUpPaths     []string   `json:"given_up_paths,omitempty"`
+	GivenUpPathsMore int        `json:"given_up_paths_more,omitempty"`
+	GivenUpAudited   bool       `json:"given_up_audited,omitempty"`
+}
+
+// FolderRefusal is one path a pass refused and why.
+type FolderRefusal struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}

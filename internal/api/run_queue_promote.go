@@ -155,7 +155,8 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 	}
 	// The launch keeps no model-provider choice, so an Azure-gated run is asked about with the default
 	// proxy envelope here; its create was asked with the Azure one, and the quota's admission decides.
-	if s.runFit(ctx, types.RunPolicySpec{Resources: launch.Resources}, time.Duration(launch.LifetimeCapSec)*time.Second, false, false).refusal != "" {
+	// A run a registered runner may take is not asked (queueRoom.fitJudged).
+	if room.fitJudged() && s.runFit(ctx, types.RunPolicySpec{Resources: launch.Resources}, time.Duration(launch.LifetimeCapSec)*time.Second, false, false).refusal != "" {
 		return store.QueueVerdict{}, nil
 	}
 	return store.QueueVerdict{Admit: true, Runners: room.runners, Remotes: room.remotes, Needs: room.needs}, nil
@@ -217,6 +218,11 @@ type queueRoom struct {
 	// size while a runner has room for another run, holds only itself.
 	ownerWide bool
 }
+
+// fitJudged reports whether the quota fit judges the run's start: no registered runner can take it, so it
+// starts on one of this control plane's own executors, or, with no candidate at all, its start ends it. A
+// run a registered runner may take could start there, which this quota does not hold, so its fit is unknown.
+func (r queueRoom) fitJudged() bool { return len(r.runners) == 0 }
 
 // queueRunnerFree reports whether one of the owner's candidate targets in the pool can take a run now.
 // The candidates are the ones the start's fold would keep, by the fold's own filters, each then held to
@@ -286,34 +292,15 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	if err != nil {
 		return out, err
 	}
+	recordingOnly, err := s.queueRecordingOnly(ctx, req, launch, in.ceiling)
+	if err != nil {
+		return out, err
+	}
 	demand := placementDemand{reqCC: in.reqCC, reqCCOK: in.reqCCOK, orgBarrier: org.Barrier, fits: fits, inputs: len(req.Inputs) > 0,
-		requireRecording: runnerRecordingDemand(requireRecording, types.MachineKind(req.MachineKind))}
+		requireRecording: runnerRecordingDemand(requireRecording, types.MachineKind(req.MachineKind)), recordingOnly: recordingOnly}
 	out.needs = map[string]types.RunnerAmounts{}
 	out.pool, out.fits = row.Pool.Name, fits
-	online := false
-	for _, t := range slices.Concat(kinds[types.PlacementLocal], kinds[types.PlacementRemote]) {
-		if demand.refusal(t) != "" || (out.pinned && t.id != req.RunnerID) {
-			continue
-		}
-		online = true
-		out.candidates = append(out.candidates, t)
-		f := demand.fits[t.id]
-		var need types.RunnerAmounts
-		if launch.Unbound != nil && f.limits != nil {
-			need = startSizeOn(*launch.Unbound, f.limits)
-		}
-		if t.full || runnerpool.Fits(f.limits, f.used, need) != runnerpool.FitOK {
-			continue
-		}
-		if launch.Unbound != nil {
-			out.needs[t.id] = need
-		}
-		if t.runnerID == nil {
-			out.remotes = append(out.remotes, t.executor)
-		} else {
-			out.runners = append(out.runners, *t.runnerID)
-		}
-	}
+	online := out.addCandidates(slices.Concat(kinds[types.PlacementLocal], kinds[types.PlacementRemote]), demand, req.RunnerID, launch.Unbound)
 	switch {
 	case !online:
 		out.wait = runnerpool.WaitNoRunnerFree
@@ -325,6 +312,38 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	// same queueHoldKey) can start here.
 	out.ownerWide = out.wait != "" && !out.pinned && !roomForARun(targets, fits)
 	return out, nil
+}
+
+// addCandidates adds to r each of targets that meets demand and, for a pinned run, is the runner it names,
+// and then each of those with room for the size the run would start with there (startSizeOn of unbound) as
+// a runner or remote-hosted runner the run may be bound to. It reports whether any target met demand: an
+// online runner the run could go to.
+func (r *queueRoom) addCandidates(targets []poolTarget, demand placementDemand, runnerID string, unbound *types.RunnerAmounts) bool {
+	online := false
+	for _, t := range targets {
+		if demand.refusal(t) != "" || (r.pinned && t.id != runnerID) {
+			continue
+		}
+		online = true
+		r.candidates = append(r.candidates, t)
+		f := demand.fits[t.id]
+		var need types.RunnerAmounts
+		if unbound != nil && f.limits != nil {
+			need = startSizeOn(*unbound, f.limits)
+		}
+		if t.full || runnerpool.Fits(f.limits, f.used, need) != runnerpool.FitOK {
+			continue
+		}
+		if unbound != nil {
+			r.needs[t.id] = need
+		}
+		if t.runnerID == nil {
+			r.remotes = append(r.remotes, t.executor)
+		} else {
+			r.runners = append(r.runners, *t.runnerID)
+		}
+	}
+	return online
 }
 
 // roomForARun reports whether one of targets is online, serves its namespace and has room for a run of

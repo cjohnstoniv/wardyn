@@ -270,6 +270,26 @@ type SiteEgress struct {
 	// Exact lowercase hostnames only: no wildcard, scheme, port or IP. It grades;
 	// it never allows — a host must still pass allowed_domains.
 	BaselineHosts []string `json:"baseline_hosts,omitempty"`
+	// TLS is the organisation's egress TLS policy; nil is the default (report).
+	TLS *SiteEgressTLS `json:"tls,omitempty"`
+}
+
+// SiteEgressTLS is SiteEgress.TLS.
+type SiteEgressTLS struct {
+	// PostQuantum is egress.tls.post_quantum: report (the default; stored as empty) records each egress
+	// leg's key-exchange group; require makes every run's proxy, and each of its MCP sandboxes' proxies,
+	// refuse an origin it cannot see negotiate a hybrid post-quantum group, which leaves only the hosts the
+	// proxy terminates reachable over CONNECT.
+	// A governance write, like BaselineHosts: lifting it lowers what the proxy refuses.
+	PostQuantum string `json:"post_quantum,omitempty"`
+}
+
+// EgressPostQuantum is sc's egress.tls.post_quantum, "" for the default (report).
+func (sc SiteConfig) EgressPostQuantum() string {
+	if sc.Egress == nil || sc.Egress.TLS == nil {
+		return ""
+	}
+	return sc.Egress.TLS.PostQuantum
 }
 
 // SiteBranding is SiteConfig.Branding. LogoPath is an absolute path on the
@@ -343,7 +363,7 @@ type InternalHost struct {
 // to To (From's host dropped from egress, To's host allowed), with an
 // optional token injected proxy-side for To's host. From/To share one
 // validation discipline — keep any future change
-// there in sync, since workspacescan.EmitArtifactConfig relies on it for raw
+// there in sync, since hostrules.EmitArtifactConfig relies on it for raw
 // string interpolation into .npmrc/settings.xml/etc.
 type EgressRedirect struct {
 	// From is the public/upstream URL or host being redirected away from.

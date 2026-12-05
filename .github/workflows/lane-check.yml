@@ -5,6 +5,7 @@ name: Lane check
 # Dispatch only, on a lane/* branch: `gh workflow run lane-check.yml --ref lane/<name>`. GitHub dispatches a workflow
 # only once its file is on the default branch, and runs the copy on the dispatched ref. Caches are restored, never saved.
 # With `-f sandbox_qual=true` the three jobs above are skipped and only sandbox-qual runs (the agent-sandbox qualification).
+# With `-f tetragon_qual=true` they are skipped too and tetragon-qual runs (the kernel.enforce qualification).
 on:
   workflow_dispatch:
     inputs:
@@ -12,13 +13,17 @@ on:
         description: Run only the agent-sandbox qualification (scripts/kind-agent-sandbox-qual.sh) instead of the go and Postgres jobs
         type: boolean
         default: false
+      tetragon_qual:
+        description: Run only the kernel.enforce qualification (scripts/kind-tetragon-enforce-qual.sh) instead of the go and Postgres jobs
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# The qualification has its own group, so a go and Postgres dispatch and a qualification dispatch on one lane never cancel each other.
+# Each qualification has its own group, so a go and Postgres dispatch and a qualification dispatch on one lane never cancel each other.
 concurrency:
-  group: lane-check-${{ inputs.sandbox_qual && 'sandbox-qual-' || '' }}${{ github.ref }}
+  group: lane-check-${{ inputs.sandbox_qual && 'sandbox-qual-' || '' }}${{ inputs.tetragon_qual && 'tetragon-qual-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -27,7 +32,7 @@ env:
 jobs:
   lint:
     name: go (lint)
-    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
@@ -83,8 +88,13 @@ jobs:
         env:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
-          # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
+          # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
@@ -146,7 +156,7 @@ jobs:
 
   unit:
     name: go (unit)
-    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
     runs-on: ubuntu-26.04
     # 120, the cap of ci.yml's go matrix (its longest leg, go (k8s), took 55.2 minutes; its unit leg 54.3; lane runs so far 37.4).
     timeout-minutes: 120
@@ -228,8 +238,13 @@ jobs:
         env:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
-          # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
+          # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
@@ -260,7 +275,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
           # The prebuild's settings: cmd/wardyn imports internal/api, the job's memory peak.
-          GOMEMLIMIT: "10GiB"
+          GOMEMLIMIT: "8GiB"
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: |
           set -euo pipefail
@@ -325,7 +340,7 @@ jobs:
 
   pg:
     name: test-pg-shard (${{ matrix.shard }})
-    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -418,8 +433,13 @@ jobs:
         env:
           GOMAXPROCS: "2"
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
-          # its starting-heap boost. It cannot hold a compile below its live heap.
-          GOMEMLIMIT: "10GiB"
+          # its starting-heap boost. It cannot hold a compile below its live heap. 8GiB, not 10: on 2026-12-04 (CI
+          # 47376624326) this compile still reached a 15.3-15.6 GB maximum resident set at 10GiB, with 0.2 GB free for
+          # eight minutes and 4 GB of swap at the end. Five hosted runners were lost during these jobs; the cause of
+          # those disconnects is not established. The limit is the one setting that has measurably lowered this peak
+          # (scripts/ci-api-prebuild.sh), so it is lowered; the lower peak is expected, not measured, and the step's
+          # vmstat lines are what will show it.
+          GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
@@ -598,4 +618,83 @@ jobs:
           fi
           if [ "${line}" = KATA-UNAVAILABLE ]; then
             echo "::notice title=sandbox-qual::KATA-UNAVAILABLE: CC2 kept"
+          fi
+
+  # ── tetragon-qual: the kernel.enforce qualification on the hosted runner's kernel ──
+  # scripts/kind-tetragon-enforce-qual.sh makes a one-node kind cluster, installs Tetragon v1.8.0 (chart and images pinned)
+  # and runs TestTetragonEnforceQual against it: the attach check, "direct loader exec denied" in the selected pod and not
+  # in a neighbour, the blocked row through the ingest mapper, and a wrapped agent stopped when the policy or Tetragon
+  # goes. Only `-f tetragon_qual=true` runs it; nightly.yml runs the same script. Success is exit 0 with RESULT PASS.
+  tetragon-qual:
+    name: tetragon-qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && inputs.tetragon_qual
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      # The containerd image store (Docker 29's default on ubuntu-26.04) keeps a pulled image's index with only this
+      # runner's platform, and `kind load` imports with --all-platforms, which then fails (the first tetragon-qual run).
+      # The classic store loads a pulled image, as sandbox-qual's same step does. Before the mirror prime and the pulls.
+      - name: Switch dockerd to the classic image store
+        run: |
+          set -euo pipefail
+          conf=/etc/docker/daemon.json
+          sudo test -s "$conf" || echo '{}' | sudo tee "$conf" >/dev/null
+          sudo python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.setdefault("features",{})["containerd-snapshotter"]=False; json.dump(d,open(p,"w"),indent=2)' "$conf"
+          sudo cat "$conf"
+          sudo systemctl restart docker
+          status="$(docker info -f '{{.DriverStatus}}')"
+          echo "DriverStatus: ${status}"
+          if grep -q 'io.containerd.snapshotter' <<<"${status}"; then
+            echo "::error title=tetragon-qual::dockerd still uses the containerd image store" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
+        uses: ./.github/actions/base-image-mirror
+        with:
+          prime: '/library/(alpine:3\.24|debian:trixie-slim)@'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          # The helm the repo pins (kind-agent-sandbox-qual.sh HELM_IMAGE alpine/helm:3.17.2).
+          version: v3.17.2
+      - uses: ./.github/actions/kind-binary
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: "true"
+          # Its post-job cleanup removes kind-registry, which install_only never makes.
+          ignore_failed_clean: "true"
+      - name: Run the kernel.enforce qualification
+        id: qual
+        timeout-minutes: 45
+        env:
+          WARDYN_TEST_TETRAGON_QUAL: "1"
+          QUAL_EVIDENCE_DIR: ${{ runner.temp }}/tetragon-qual-evidence
+        run: |
+          rc=0
+          bash scripts/kind-tetragon-enforce-qual.sh || rc=$?
+          echo "rc=${rc}" >> "$GITHUB_OUTPUT"
+          echo "kind-tetragon-enforce-qual.sh exited ${rc}"
+      - name: Upload the evidence bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tetragon-qual-evidence
+          path: ${{ runner.temp }}/tetragon-qual-evidence
+          if-no-files-found: error
+      - name: Turn the script's exit code into the job's result
+        if: always()
+        env:
+          QUAL_RC: ${{ steps.qual.outputs.rc }}
+          EVIDENCE: ${{ runner.temp }}/tetragon-qual-evidence
+        run: |
+          result="$(cat "${EVIDENCE}/RESULT" 2>/dev/null || echo none)"
+          echo "tetragon-qual: exit ${QUAL_RC:-none}, RESULT ${result}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -f "${EVIDENCE}/checks.txt" ] && sed 's/^/    /' "${EVIDENCE}/checks.txt" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${QUAL_RC:-}" != 0 ] || [ "${result}" != PASS ]; then
+            echo "::error title=tetragon-qual::the qualification did not pass (exit ${QUAL_RC:-none}, RESULT ${result})"
+            exit 1
           fi
