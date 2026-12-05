@@ -44,7 +44,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 - It is built with `GOFIPS140=v1.0.0-c2097c7c`. That Go cryptographic module snapshot holds ML-KEM and no ML-DSA: the snapshot's source archive has no `mldsa` file and six `mlkem` files (checked in Go 1.27.4's `lib/fips140`).
 - So a FIPS replica writes Ed25519-only `checkpoint/2` rows. It reads a hybrid checkpoint's Ed25519 half only.
 - TLS between Wardyn peers drops the `X25519MLKEM768` group whenever Go's FIPS mode is on (`GODEBUG=fips140=on`, the `-fips` image's default, or `only`): only the two `SecP` groups are used.
-- The gateway offers what x/crypto registers in the running process. `GODEBUG=fips140=on`: `mlkem768x25519-sha256` and the three `ecdh-sha2-nistp*` exchanges: x/crypto registers no plain `curve25519-sha256` or `diffie-hellman-group14-sha256` in FIPS mode. `GODEBUG=fips140=only`: the three `ecdh-sha2-nistp*` exchanges.
+- The gateway offers its configured list, filtered by x/crypto. `GODEBUG=fips140=on`: `mlkem768x25519-sha256` and the three `ecdh-sha2-nistp*` exchanges: x/crypto registers no plain `curve25519-sha256` or `diffie-hellman-group14-sha256` in FIPS mode. `GODEBUG=fips140=only`: the three `ecdh-sha2-nistp*` exchanges.
 - `WARDYN_AUDIT_REQUIRE_HYBRID` and `WARDYN_SSH_POST_QUANTUM=require` are refused at boot on a FIPS build.
 - Wardyn itself holds no FIPS certification. See [Secrets and keys](operations/secrets-and-keys.md) for what the module snapshot is and what was exercised.
 
