@@ -19,31 +19,18 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// mavenProxyOpts builds the MAVEN_OPTS JVM proxy sysprops that route Maven
-// through the wardyn-proxy sidecar. Maven (unlike npm/pip/cargo/go/git) ignores
-// HTTP(S)_PROXY env, so without these it resolves Maven Central directly and
-// fails "Unknown host" in the gatewayless sandbox. proxyURL is "http://host:port".
-// nonProxyHosts excludes loopback + the proxy itself. Returns "" if unparseable.
-func mavenProxyOpts(proxyURL string) string {
-	s := strings.TrimSpace(proxyURL)
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
-	s = strings.TrimRight(s, "/")
-	host, port := s, "3128"
-	if i := strings.LastIndex(s, ":"); i >= 0 {
-		host, port = s[:i], s[i+1:]
-	}
-	if host == "" {
-		return ""
-	}
-	return fmt.Sprintf(
-		"-Dhttp.proxyHost=%s -Dhttp.proxyPort=%s -Dhttps.proxyHost=%s -Dhttps.proxyPort=%s "+
-			"-Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy",
-		host, port, host, port)
-}
+// mavenProxyOpts builds the MAVEN_OPTS and GRADLE_OPTS JVM proxy sysprops that
+// send the build JVM's own Java HTTP calls through the wardyn-proxy sidecar.
+// With Maven 3.9's native transport, Maven's downloads did not use them; they
+// use the proxy its settings.xml names (hostrules.MavenProxySettings). It is javatrust.ProxyOptions, the string
+// Wardyn's shells also put in JAVA_TOOL_OPTIONS beside the trust store, so the
+// JVMs Maven and Gradle fork get it too. "" if unparseable.
+func mavenProxyOpts(proxyURL string) string { return javatrust.ProxyOptions(proxyURL) }
 
 // resolveUpstreamProxyURL resolves the operator-wide site-config upstream/corp
 // proxy to a URL for ProxyConfig.UpstreamProxyURL, preferring the plain

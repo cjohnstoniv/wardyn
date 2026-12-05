@@ -16,7 +16,7 @@
 //
 //   - runs (/api/v1/runs):               CreateRun, CreateRunWith, Preflight, GetRun, ListRuns, ListRunsPage,
 //     ListGrants, ListGrantsPage, KillRun, PauseRun, ResumeRun, EditRunEgress, ExecRun, SynthesizeProfile, GetRecording, RunFiles, RunEvents, RunOutput, RunOutputStream,
-//     RunSignIn, GetRunPolicy, GetRunSyncRules, GetRunAllowedModels, GetRunWallPreset, RunContainment, RecordRunNode,
+//     RunSignIn, GetRunPolicy, GetRunSyncRules, GetRunAllowedModels, GetRunWallPreset, GetRunAgentConfigLoad, RunContainment, RecordRunNode,
 //     OpenMacWindow, GetMacWindow, OpenLocalWindow, GetRunMachine, and a help session on a run (/api/v1/runs/{id}/support): RequestSupport,
 //     SupportStatus, AcceptSupport, DeclineSupport, EndSupport
 //   - run inputs (/api/v1/run-inputs):   UploadRunInput, DeleteRunInput
@@ -60,6 +60,8 @@
 //   - governance requests (/api/v1/governance/requests): ListGovernanceRequests, RequestElevation,
 //     RequestImage, ApproveGovernanceRequest, RejectGovernanceRequest
 //   - setup (/api/v1/setup):             SetupStatus, ConnectManagedSubscription, DisconnectManagedSubscription
+//   - post-quantum posture (/api/v1/post-quantum): PostQuantumPosture — each link's configured policy, observed group and
+//     certificate algorithm (security tier)
 //   - identity (/api/v1/me):             Me — and, on the same prefix, ListSSHKeys/
 //     ListSSHKeysPage/AddSSHKey/DeleteSSHKey (/api/v1/me/ssh-keys). The rest of
 //     /api/v1/me is NOT wrapped: see below.

@@ -112,6 +112,21 @@ type BaseImageCheck struct {
 // contract's version (deploy/images/README.md, Image contract).
 const ImageContractLine = "wardyn image contract 1"
 
+// RecorderStdoutEnv, set to "1" on a recorded exec, asks wardyn-rec to copy the terminal output it records to its own
+// stdout. The Kubernetes runner sets it: an ephemeral container's stdout is its log, not a terminal, and asciinema
+// writes nothing to a stdout that is not one.
+const RecorderStdoutEnv = "WARDYN_REC_STDOUT"
+
+// RecorderStdoutLine is the first line wardyn-rec writes to stdout when RecorderStdoutEnv asks for the copy. A reader
+// drops it and takes what follows as the run's output; a recorded exec's log that does not open with it came from a
+// wardyn-rec that makes no copy.
+const RecorderStdoutLine = "wardyn-rec: terminal output follows"
+
+// RecorderStdoutEndLine is the last line wardyn-rec writes to stdout, after the copy, and only when the copy read the
+// recorded cast to its end without error. A reader drops it; a log that opened with RecorderStdoutLine but does not end
+// with this line was cut short (a cast that did not decode, or a recorder that stopped), so its output is incomplete.
+const RecorderStdoutEndLine = "wardyn-rec: terminal output ends"
+
 // ImageContractTools are the runner tools an image must carry in /usr/local/bin for the runner to exec,
 // record, verify and broker git into it: the wrap COPYs them in (envbuild's requiredTools), and a prewrapped
 // image's registration check looks for them.

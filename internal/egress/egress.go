@@ -58,6 +58,9 @@ type Request struct {
 	// after the request was first sent upstream carry its id (DecisionLog.SpanID). Nil when the run is not traced,
 	// its sink takes no call records, or the row is not about one sandbox request.
 	Call *CallSpan `json:"-"`
+	// TLS is the key-exchange evidence of the connections this request crossed, proxy-local and never sent:
+	// the sink lifts it into DecisionLog.AgentTLSGroup and OriginTLSGroup. Nil outside a terminated tunnel.
+	TLS *TLSEvidence `json:"-"`
 }
 
 // DecisionLog is the structured record streamed to the control plane for
@@ -152,12 +155,24 @@ type DecisionLog struct {
 	// llm:usage), sent once the answer has been relayed. It is not an egress
 	// decision: the call's own allow row was sent before the answer.
 	Usage *ModelUsage `json:"usage,omitempty"`
+	// PolicyVersion is the engine and Rego bundle version ("opa:wardyn-egress/1+<digest of the bundle>") of a proxy
+	// that runs the embedded OPA engine (WARDYN_POLICY_EVALUATOR=opa), on each egress decision row it writes. It
+	// names the bundle the proxy was started with, whichever layer decided the row. Empty on every row of a
+	// proxy on the builtin evaluator.
+	PolicyVersion string `json:"policy_version,omitempty"`
 	// ModelTunnel marks the allow of a CONNECT the proxy tunnelled opaquely to a model host: a model call it
 	// could not read, whether or not content inspection is on. Absent on every other row.
 	ModelTunnel bool `json:"model_tunnel,omitempty"`
 	// DNS, when non-nil, makes this row one DNS query from the run's sandbox,
 	// written as run.dns.query and never as an egress decision.
 	DNS *DNSQuery `json:"dns,omitempty"`
+	// AgentTLSGroup and OriginTLSGroup are the key-exchange groups negotiated on the two legs of this request's
+	// connections, each as crypto/tls names it (X25519MLKEM768, X25519, ...), TLSGroupPlaintext for a leg without
+	// TLS, or TLSGroupUnknown for a leg the proxy did not observe (a tunnel it did not terminate, an https response with
+	// no TLS state). Absent on rows about no connection, and on a runner spool record below version 3: its digest is
+	// fixed by what older runners replay.
+	AgentTLSGroup  string `json:"agent_tls_group,omitempty"`
+	OriginTLSGroup string `json:"origin_tls_group,omitempty"`
 }
 
 // The verdicts of a candidate allowlist on an allowed request.
@@ -277,7 +292,7 @@ type ScanSummary struct {
 	Action     string        `json:"action"`                // "alert" | "block" | "skip" | "bypass" | "fail"
 	Channel    string        `json:"channel,omitempty"`     // e.g. "anthropic.messages"
 	Skipped    bool          `json:"skipped,omitempty"`     // a span/the body was not fully scanned
-	SkipReason string        `json:"skip_reason,omitempty"` // "span_oversize" | "parse_error" | "sidecar_error" | "sidecar_call_cap" | "body_oversize" | "uninspected_channel" | "findings_capped" | "deferred_to_gateway"
+	SkipReason string        `json:"skip_reason,omitempty"` // "span_oversize" | "parse_error" | "sidecar_error" | "sidecar_call_cap" | "body_oversize" | "uninspected_channel" | "findings_capped" | "rule_scan_incomplete" | "deferred_to_gateway"
 	Findings   []ScanFinding `json:"findings,omitempty"`
 	// FindingsCapped and FindingsPastCap put the per-request findings cap ON
 	// THE WIRE, since Findings above carries at most the cap's worth of rows
@@ -290,6 +305,13 @@ type ScanSummary struct {
 	FindingsCapped  bool `json:"findings_capped,omitempty"`
 	FindingsPastCap int  `json:"findings_past_cap,omitempty"`
 	FindingsTotal   int  `json:"findings_total,omitempty"`
+
+	// ScanIncomplete and IncompleteRules say a detector rule could not finish judging a span (it
+	// outran its candidate or line-work bound): the absence of a finding for those rules is "not fully
+	// examined", never a detector's negative. SkipReason holds only the first reason, so the flag
+	// is separate, as FindingsCapped is. Rule ids only, never matched content.
+	ScanIncomplete  bool     `json:"scan_incomplete,omitempty"`
+	IncompleteRules []string `json:"incomplete_rules,omitempty"`
 
 	// DeferredTo is the model provider whose gateway checks this prompt itself: the proxy
 	// looked only for the run's own secret values, or, with no such check on the policy,

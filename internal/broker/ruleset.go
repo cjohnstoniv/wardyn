@@ -73,6 +73,11 @@ const refRevokeTimeout = 3 * time.Second
 //   - INSIDE the namespace neither "creation" nor "update" may be in force,
 //     or the ruleset would refuse the run's own pushes.
 //
+// The detail also reports, read only, any GitHub push ruleset that restricts file paths for every
+// pusher (file_path_restriction: active, no bypass actor, current_user_can_bypass "never", on a
+// private or internal repository), via internal/forgerules. It never changes the verdict, and Wardyn
+// never writes a ruleset: the operator authors it, and the push rules in the proxy keep deciding.
+//
 // Limits, stated because the caller grades security on this answer: it samples
 // named branches and does not prove every include or exclude pattern; the
 // bypass field's behavior for a GitHub App token is unconfirmed, so an absent
@@ -140,10 +145,19 @@ func (m *githubMinter) VerifyRefRuleset(ctx context.Context, repo string) (bool,
 			"%s: the ruleset is also in force inside the run namespace (probed refs/heads/%s), so it would refuse the run's own pushes. Add %s to the ruleset's ref_name.exclude.",
 			repo, refProbeInside, refNamespaceGlob), nil
 	}
+	note := filePathNote(ctx, c, owner, name)
 	return true, fmt.Sprintf(
 		"%s: at the sampled branches refs/heads/%s, refs/heads/%s and refs/heads/%s outside %s, creation, update and deletion are restricted, nothing is in force at refs/heads/%s inside it, and every ruleset behind those rules reports current_user_can_bypass \"never\". "+
 			"This checks those named branches, not every name the ruleset's patterns could leave open. Branches only — a branch ruleset does not bound refs/tags/*, so a leaked token can still create, move or delete tags.",
-		repo, refProbeOutside, refProbeOutsideTwo, refProbeOutsideNested, refNamespaceGlob, refProbeInside), nil
+		repo, refProbeOutside, refProbeOutsideTwo, refProbeOutsideNested, refNamespaceGlob, refProbeInside) + noteSuffix(note), nil
+}
+
+// noteSuffix is the file-path sentence set off from the verdict, or nothing.
+func noteSuffix(note string) string {
+	if note == "" {
+		return ""
+	}
+	return " File paths (read only, not part of this verdict): " + note
 }
 
 // refRuleState is what one rules/branches read tells the verifier: which of

@@ -104,7 +104,7 @@ func validateLLMInspection(spec types.RunPolicySpec) error {
 		return fmt.Errorf("llm_inspection.on_scanner_error: must be \"pass\" or \"block\"")
 	}
 	switch strings.ToLower(strings.TrimSpace(li.BlockMinSeverity)) {
-	case "", "low", "medium", "high", "critical":
+	case "", "info", "low", "medium", "high", "critical":
 	default:
 		return fmt.Errorf("llm_inspection.block_min_severity: unknown severity %q", li.BlockMinSeverity)
 	}

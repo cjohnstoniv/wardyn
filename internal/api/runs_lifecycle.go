@@ -67,25 +67,8 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		base = context.Background()
 	}
 	go func() {
-		// Runner completion is generation-bound durable evidence. The receipt
-		// worker owns the transition; Wait/reconcile must not race its CAS.
-		if s.cfg.Store != nil {
-			run, err := s.cfg.Store.GetRun(base, runID)
-			if err != nil { // one more read, after a short pause, before the 90 s lease sweep has to finish the run
-				select {
-				case <-time.After(completionWatcherReadRetryDelay):
-				case <-base.Done():
-				}
-				run, err = s.cfg.Store.GetRun(base, runID)
-			}
-			if err != nil {
-				slog.WarnContext(base, "wardynd: completion watcher not started; the lease sweep will finish the run",
-					slog.String("run_id", runID.String()), slog.Any("err", err))
-				return
-			}
-			if run.Placement == types.PlacementLocal && run.RunnerID != nil {
-				return
-			}
+		if !s.completionWatcherOwnsRun(base, runID) {
+			return
 		}
 
 		// Contain a panic in the detached watcher (e.g. a driver Wait bug) so it
@@ -201,7 +184,11 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		}
 		// KILLED-race guard: transition ONLY from RUNNING. If a kill/stop already
 		// moved the run to a terminal state, applied is false and we leave it be.
-		applied, uerr := s.casRunStateHeld(ctx, runID, types.RunRunning, terminal)
+		// The exit the run stores is the one this end saw, moved with the state in one write: never a driver's
+		// stand-in, and never the code Wardyn gives an agent whose kernel policy was lost (kernelEnforceLostExit),
+		// which is its own and has its own reason. exit is nil too when the policy record cannot be read.
+		exit, lost := s.agentExitOf(ctx, runID, exitCode)
+		applied, uerr := s.casRunStateExitHeld(ctx, runID, types.RunRunning, terminal, exit)
 		if uerr != nil {
 			s.recordAuditHeld(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.complete",
 				runID.String(), "failure", mustJSON(map[string]any{
@@ -221,14 +208,43 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		// kill-switch revocation ("including failure"), free the sandbox (auditing
 		// a failed teardown), and settle the workspace/record run. The boot
 		// reconciler runs the IDENTICAL sequence via finalizeRunTail. A non-zero exit
-		// carries no reason of its own; the agent's recording may (noteModelAccessFromRecording).
+		// carries no reason of its own; the agent's recording may (noteModelAccessFromRecording), else the driver's (stampAgentExitHint).
+		data := map[string]any{"exit_code": exitCode, "state": terminal}
+		if lost {
+			data["reason"] = reasonKernelEnforceLost
+		}
 		if terminal == types.RunFailed {
 			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteModelAccessFromRecording(ctx, runID) })
+			if exit != nil {
+				heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.stampAgentExitHint(ctx, runID, ref, agentExecID, exitCode) })
+			}
 		}
-		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, map[string]any{
-			"exit_code": exitCode, "state": terminal,
-		})
+		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, data)
 	}()
+}
+
+// completionWatcherOwnsRun reports whether the completion watcher should watch the run. A local run on a
+// runner is not this watcher's: runner completion is generation-bound durable evidence, the receipt worker
+// owns the transition, and Wait or reconcile must not race its CAS. A run that cannot be read after one retry
+// is left to the lease sweep, with a warning. With no store every run is the watcher's.
+func (s *Server) completionWatcherOwnsRun(base context.Context, runID uuid.UUID) bool {
+	if s.cfg.Store == nil {
+		return true
+	}
+	run, err := s.cfg.Store.GetRun(base, runID)
+	if err != nil { // one more read, after a short pause, before the 90 s lease sweep has to finish the run
+		select {
+		case <-time.After(completionWatcherReadRetryDelay):
+		case <-base.Done():
+		}
+		run, err = s.cfg.Store.GetRun(base, runID)
+	}
+	if err != nil {
+		slog.WarnContext(base, "wardynd: completion watcher not started; the lease sweep will finish the run",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+		return false
+	}
+	return run.Placement != types.PlacementLocal || run.RunnerID == nil
 }
 
 // casRunState is the one place this package issues a run's state CAS: it delegates to
@@ -243,11 +259,16 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 // the same run twice. An end of a RUNNING run holds the run's start lock around the CAS alone (FenceRunStarts), so
 // it never lands between a command start's last read and the start.
 func (s *Server) casRunState(ctx context.Context, runID uuid.UUID, from, to types.RunState) (bool, error) {
+	return s.casRunStateExit(ctx, runID, from, to, nil)
+}
+
+// casRunStateExit is casRunState for an end that saw the agent's exit, which the move stores with it (updateRunStateIfExit).
+func (s *Server) casRunStateExit(ctx context.Context, runID uuid.UUID, from, to types.RunState, exit *int) (bool, error) {
 	release := func() {}
 	if from == types.RunRunning && to.IsTerminal() {
 		release = s.FenceRunStarts(ctx, runID)
 	}
-	applied, err := s.cfg.Store.UpdateRunStateIf(ctx, runID, from, to)
+	applied, err := s.updateRunStateIfExit(ctx, runID, from, to, exit)
 	release()
 	s.runStateMoved(runID, from, to, applied)
 	return applied, err
@@ -260,6 +281,7 @@ func (s *Server) runStateMoved(runID uuid.UUID, from, to types.RunState, applied
 	}
 	if applied {
 		s.runEvents.moved(runID, from, to)
+		s.runTraceRootUndispatched(runID, from, to)
 		// A run that held a slot in its pool has freed it: a waiting run may start.
 		if to.IsTerminal() && !from.IsTerminal() && from != types.RunQueued {
 			s.kickQueue()

@@ -222,19 +222,7 @@ func validatePolicySpecMode(spec types.RunPolicySpec, strict, resolveMounts bool
 	if err := validateToolRules(spec.ToolRules); err != nil {
 		return err
 	}
-	if err := validateHarnessInnerWalls(spec.HarnessInnerWalls); err != nil {
-		return err
-	}
-	if err := validateDesktopControls(spec.Desktop); err != nil {
-		return err
-	}
-	if err := validateRecordingLevel(spec.Recording); err != nil {
-		return err
-	}
-	if err := validateDataOut(spec.DataOut); err != nil {
-		return err
-	}
-	if err := validateLocalFolders(spec.LocalFolders); err != nil {
+	if err := validatePolicySpecWalls(spec); err != nil {
 		return err
 	}
 	if err := validateUIApps(spec.UIApps); err != nil {
@@ -250,6 +238,32 @@ func validatePolicySpecMode(spec types.RunPolicySpec, strict, resolveMounts bool
 		return err
 	}
 	return validateADOCapabilities(spec.AzureDevOpsCapabilities)
+}
+
+// validatePolicySpecWalls bounds the closed-value controls of a policy, split from validatePolicySpecMode to keep it under the complexity cap.
+func validatePolicySpecWalls(spec types.RunPolicySpec) error {
+	if err := validateHarnessInnerWalls(spec.HarnessInnerWalls); err != nil {
+		return err
+	}
+	if err := validateDesktopControls(spec.Desktop); err != nil {
+		return err
+	}
+	if err := validateRecordingLevel(spec.Recording); err != nil {
+		return err
+	}
+	if err := validateRecordingOutput(spec.Recording, spec.RecordingOutput); err != nil {
+		return err
+	}
+	if err := validateDataOut(spec.DataOut); err != nil {
+		return err
+	}
+	if err := validateLocalFolders(spec.LocalFolders); err != nil {
+		return err
+	}
+	if spec.Kernel != nil && !spec.Kernel.Enforce.Valid() {
+		return fmt.Errorf("kernel.enforce %q is not a kernel value; want on, off or empty", spec.Kernel.Enforce)
+	}
+	return nil
 }
 
 // validateResources refuses a negative size. Zero means "the deployment's default" and every positive

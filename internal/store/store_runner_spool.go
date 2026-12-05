@@ -304,6 +304,10 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 	if d.GatewayCallID != "" {
 		data["gateway_call_id"] = d.GatewayCallID
 	}
+	if d.PolicyVersion != "" {
+		data["policy_version"] = d.PolicyVersion
+	}
+	d.TLSAuditFields(data)
 	if tracectx.ValidSpanID(d.SpanID) && d.SpanID != runSpan {
 		data["span_id"], data["evidence_source"] = d.SpanID, types.RunEvidenceRunnerAsserted
 	}

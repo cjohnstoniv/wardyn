@@ -86,6 +86,9 @@ func (s *Store) pkReader(domain, kekID string) (kek.KEK, error) {
 		case !ok:
 			return nil, fmt.Errorf("pg secretstore: key domain %q is not declared in WARDYN_KEY_DOMAINS_FILE", domain)
 		case kekID != k.ID():
+			if p := s.previousKEK(kekID); p != nil {
+				return p, nil
+			}
 			return nil, fmt.Errorf("pg secretstore: a principal key in key domain %q is sealed under key %q, which that domain no longer reaches (it names %q)", domain, kekID, k.ID())
 		}
 		return k, nil
@@ -95,6 +98,9 @@ func (s *Store) pkReader(domain, kekID string) (kek.KEK, error) {
 		return s.service, nil
 	case s.kek != nil && kekID == s.kek.ID():
 		return s.kek, nil
+	}
+	if p := s.previousKEK(kekID); p != nil {
+		return p, nil
 	}
 	return nil, fmt.Errorf("pg secretstore: a principal key is sealed under key %q, which this wardynd is not configured to reach (WARDYN_KEK and WARDYN_AGE_KEY name the keys)", kekID)
 }

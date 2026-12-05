@@ -64,11 +64,15 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 	}
 	tctx, cancel := teardownCtxWithin(ctx, budget)
 	defer cancel()
-	// The usage read goes before the lock and hold checks below, so a slow read can only make them say no; the lines
-	// from lockLost to StopSandbox stay adjacent. Its write waits for the stop decision (settleRunUsage).
+	// The usage and agent config reads go before the lock and hold checks below, so a slow read can only make them
+	// say no; the lines from lockLost to StopSandbox stay adjacent. The usage write waits for the stop decision
+	// (settleRunUsage).
 	var endUsage *runner.SandboxUsage
 	if stops && s.usageOn() {
 		endUsage = s.teardownUsageSample(tctx, ref)
+	}
+	if stops {
+		s.readAgentConfigBeforeTeardown(tctx, runID, ref) // bounded, as the usage read is
 	}
 	teardownOK := false
 	lost := stops && lockLost(tctx) // asked once: a lock lost between two asks would skip the stop silently

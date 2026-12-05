@@ -34,6 +34,7 @@ const (
 	featureRunInputs             siteFeatureKey = "run_inputs"
 	featureGuestKernelSensor     siteFeatureKey = "guest_kernel_sensor"
 	featureRunTracing            siteFeatureKey = "run_tracing"
+	featureGvisorMonitor         siteFeatureKey = "gvisor_monitor"
 )
 
 // siteFeatureRow is one key: its Go field in types.SiteFeatureSwitches and the feature as a refusal names it.
@@ -56,6 +57,7 @@ var siteFeatureRows = []siteFeatureRow{
 	{featureRunInputs, "RunInputs", "inputs to a run by reference"},
 	{featureGuestKernelSensor, "GuestKernelSensor", "the kernel sensor inside Linux VM sandboxes"},
 	{featureRunTracing, "RunTracing", "run tracing"},
+	{featureGvisorMonitor, "GvisorMonitor", "gVisor runtime monitoring"},
 }
 
 // siteFeatureHook is what a feature registers for its key.
@@ -273,6 +275,7 @@ func siteFeatureFlags(f SetupFeatures, sc types.SiteConfig, ok bool) SetupFeatur
 	f.OrgRunnerDrives = siteFeatureOn(sc, featureOrgRunnerDrives)
 	f.GuestKernelSensor = siteFeatureOn(sc, featureGuestKernelSensor)
 	f.RunTracing = siteFeatureOn(sc, featureRunTracing)
+	f.GvisorMonitor = siteFeatureOn(sc, featureGvisorMonitor)
 	if f.PreviewURLs = siteFeatureOn(sc, featurePreviewURLs); f.PreviewURLs {
 		f.PreviewMaxVisibility = "private" // an absent ceiling reads private
 		if p := siteFeatureSettings(sc).PreviewURLs; p != nil && p.MaxVisibility == "org" {

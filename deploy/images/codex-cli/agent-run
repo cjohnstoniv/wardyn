@@ -324,6 +324,7 @@ if [[ "${1:-}" == "--idle" || "${1:-}" == "--revive" ]]; then
     configure_git_broker_insteadof; configure_git_pat_broker_insteadof  # route granted repos/hosts through the brokers (credentials stay proxy-side)
     dispatch_repo_clones
     resolve_workdir  # prefer the cloned repo dir as the attach landing dir
+    layer_agent_config
     # Attach-readiness markers (see attach-bashrc.sh): ~/.bashrc waits for prep-done
     # then cd's into workdir, so a mid-clone attach never shows an empty ~/work.
     mkdir -p "$HOME/.wardyn"
@@ -479,6 +480,7 @@ dispatch_repo_clones
 # Prefer a cloned/discovered repo workspace if one exists below ~/work; falls
 # back to ~/work when no .git is found (see resolve_workdir in agent-run-lib.sh).
 resolve_workdir
+layer_agent_config
 
 cd "$workdir"
 

@@ -1,6 +1,6 @@
 # Wardyn Published Threat Model
 
-**Version:** v2 (tracks the shipped codebase; last reviewed at v0.11.0-rc.11). Published alongside the codebase.
+**Version:** v2 (tracks the shipped codebase; last reviewed at v0.11.0-rc.13). Published alongside the codebase.
 
 This document states what Wardyn defends, what it does not, and for each load-bearing control the bypass class that defeats it. Report a claim the code does not support under [SECURITY.md](../SECURITY.md).
 
@@ -1317,9 +1317,9 @@ ADMIN pre-authorized** —
 - Two kinds: a **share** the platform already mounts (a host path on Docker, an admin-provisioned
   claim on Kubernetes) and a **managed** object Wardyn creates per person (a Docker named volume,
   a dynamic PVC).
-- **The request carries drive ids and a flag, never a path.**
-  - `CreateRunRequest.Drives` is a list of `DriveAttachment{DriveID, ReadOnly}` (`pkg/client`), each id from the caller's own catalogue (`GET /me/drives`).
-  - The older single `Drive` is still `DriveSelection{Enabled, ReadOnly}`: no name, no directory, no size, no source.
+- **The request carries drive ids and flags, never a path.**
+  - `CreateRunRequest.Drives` is a list of `DriveAttachment{DriveID, ReadOnly, AgentConfig}` (`pkg/client`), each id from the caller's own catalogue (`GET /me/drives`).
+  - The older single `Drive` is still `DriveSelection{Enabled, ReadOnly, AgentConfig}`: no name, no directory, no size, no source.
   - Neither names a path. The server derives each mount path from the drive it resolved.
   - Each `drives[]` id is authorized through the caller's own grant on THAT drive (`authorizeRequestDrives`, `reachableDrives`, [`internal/api/run_drives.go`](../internal/api/run_drives.go)).
     - An id the caller's grants do not reach is refused `drive_not_found` in the same bytes whether it is another person's drive or names nothing.
@@ -1343,6 +1343,13 @@ ADMIN pre-authorized** —
     ([`internal/types/governance.go`](../internal/types/governance.go)) refuses the mount for every
     member under that profile as an audited `403` (`userDriveDoorRefusal` — `authz.denied`, reason
     `governance_unit`, target `runs.drive`, no new `reason` enum value).
+- **Agent config from a drive is per attachment, visible, audited, and copied, never mounted.**
+  - `agent_config` makes the harness load a drive's skills, commands, agents and memory files. Whoever may attach the drive may set it, a preset, template, portal or service included. It is checked after the drive's own authorization, so the portal's uniform denial is unchanged.
+  - Its instruction sources are the drive's writers (agents of runs that mount it writable included) and the author of the preset or template. The preview's `attachments[].agent_config`, the launch intent, `run.create` and `run.agent_config.load` show which drives loaded. A loaded entry runs under the same walls, tool gate and managed settings.
+  - The installer (`internal/agentconfig`) opens every name from its folder's handle without following links. It refuses links, special files, any read error, and more than 8192 entries, 16 deep, 128 MiB or 60 seconds. It installs into the home's own harness folders without replacing anything, and never reads credentials or settings.
+  - A shared template or preset with the flag lets every writer of that drive change what its runs load, after the template was written.
+  - The organisation switch `no_agent_config` is read at create and at the queue's start, not on move or revive. It is not containment.
+  - What `run.agent_config.load` says was installed is the sandbox's own report. The agent's user writes `~/.wardyn/agent-config.json` in its own home and can rewrite it before the server reads it. The server decodes it strictly and keeps only paths the run asked for, but cannot prove an install. A run whose file never decodes is recorded `not_reported` at its end, with the last read's reason.
 - **Read-only is TOP-LEVEL on a runtime that does not declare `rro`.**
   - A bind's `ro` reaches SUBMOUNTS only where the runtime declares the OCI recursive read-only
     mount option, and the daemon refuses the create outright for one that does not.
@@ -2498,8 +2505,10 @@ These risks are **not closed by v1 Wardyn**.
         - The bind names the vault host and both key names but not the install, so two Wardyn databases on the same vault and key names accept each other's rows for the same `(owned_by, name)`.
         - That is (a)'s restored row, restored from another install.
         - A shared vault is fine; shared key names are not.
-      - **RSA and ECDSA are not quantum-resistant:** a database backup taken now could have its data keys unwrapped by a future adversary who can factor the public modulus.
+      - **The RSA wrap is exposed to a future quantum adversary, and the ES256 binding is classical:** a database backup taken now could have its data keys unwrapped by a future adversary who can factor the public modulus.
         - The local key and Transit (AES-256) do not have this exposure.
+        - **An opt-in oct-HSM wrap removes the RSA** (`wardyn/kek/azurekv/v2`): a new wrap holds no RSA, and `kek_wrap_quantum_vulnerable` stays until no RSA or unclassifiable row remains, the inventory read succeeds, and the link is observed hybrid (wardynd sees only its own TLS session, so behind a TLS-terminating proxy that is the hop to the proxy). Not live-qualified by the project; the operator qualifies it.
+        - **The binding keeps its ES256 signature**, checked locally before any unwrap, an integrity check, not the data key's confidentiality. Backups taken before a migration stay RSA-wrapped, and the plaintext data key crosses TLS to the key service, which wardynd observes but does not control.
       - (a) holds unchanged: a restored row opens until its wrapping-key version is disabled in Key Vault.
     - (e) **Crypto-erasure (`WARDYN_PRINCIPAL_KEYS=on`, envelope enc_version 3, 0.8.6)** narrows (b) for the rows it covers, and for no others.
       - A person's credential written with it on has its data key under that person's own `cred` principal key.
@@ -3211,6 +3220,7 @@ These risks are **not closed by v1 Wardyn**.
     - The sign-in is stored sealed in the person's namespace as `wardyn-cli-<component id>-entra`, a name the secrets API, the broker and the injection sink reserve. Each resolve re-checks the run's owner, that the run still carries the component, and that the live row pins the same subscriptions, access and tenant.
     - The door judges method and path, never the query or the body: a path under one of the component's subscriptions, or one of three tenant-level reads; `read` admits GET and HEAD only. A segment holding `;`, `?`, `#` or `%` is refused, and so is a method-override header.
     - Only `login.microsoftonline.com` is terminated, to answer the tenant's public OpenID document; Entra's other hosts stay governed by the run's policy alone. A long-running operation whose polling address is another host is refused there, so a write can read as failed while it runs.
+    - An Azure DevOps Services run gets the same profile and cache shape with an Azure DevOps placeholder, and that door's `login.microsoftonline.com` half alone, admitted by its grant key with no allowlist entry. A placement, ceiling or layer that withholds the grant or the host drops the key. It is never set via_org, or behind a proxy image not known to load it; a runner's driver re-checks the image it starts [0.11].
     - The sign-in starts at `GET /api/v1/components-entra/signin?component=<id>`, a navigable link, so a cross-site page can start a capture for the signed-in person, bound to that person. No console door starts it.
     - **Under a ceiling that denies Resource Manager [0.9.3].** When the owner's governance ceiling denies `management.azure.com`, dispatch withholds the door with its credential and takes back the allowlist entries the lane opened (`closeWithheld`, [`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)).
       - A revive under such a ceiling is refused `409` `revive_ceiling_denies_azure_cli` and leaves the proxy as it was (`azureCLIReviveRefusal`). The door is exact-host, unlike the GitHub door's family rule (#64 (o)).
@@ -3545,7 +3555,7 @@ exactly these terms.
 - "Prevents/blocks data exfiltration to the model," "exfil-proof," or "DLP." An agent can encode / split-across-turns / encrypt around any scanner — residual #1 STANDS.
 - "Detects all secrets and PII."
   - The detectors are: declared known-secret VALUES and the values placed in the run (exact, whole value, default),
-  - an OPT-IN regex catalog of well-known secret FORMATS (`detect_secret_patterns`; high precision, can FP on example keys),
+  - an OPT-IN regex catalog of well-known secret FORMATS (`detect_secret_patterns`, gitleaks v8 rules; can FP on examples),
   - an OPT-IN Shannon-entropy detector (`detect_entropy`; high-FP in code, pure-hex skipped, medium severity so `block_min_severity` can exclude it),
   - an OPT-IN regex/Luhn PII detector (`detect_pii`; ≈60-70% recall = high false-negative — visibility, NEVER a control),
   - and an OPT-IN out-of-process sidecar (`detector_sidecar_url`; e.g. an unmodified Presidio analyzer with `detector_sidecar_format: presidio` — fail-open by default, fail-closed under `on_scanner_error=block`).
@@ -3755,6 +3765,11 @@ Claude sign-in's token, each the person's own on their model provider.
   - Findings below `block_min_severity` past the cap are dropped from the report, so a high-finding-count body's decision log is truncated, not complete.
   - The truncation is stated on the wire (`findings_capped`, `findings_past_cap`, `findings_total` on the scan summary) and recorded even when an earlier skip reason (`span_oversize`, `scan_budget`) already claimed `skip_reason`.
   - Only the reporting truncation itself fails **open** by default (honoring `on_scanner_error=block` like every other skip reason above) — enforcement of an already-detected qualifying finding never does.
+- A rule's own **candidate and line-work bounds** (`rule_scan_incomplete`) bound the CPU one rule spends on one span of look-alikes:
+  - the first 32 candidates of a rule are always judged, and the rest of the span is judged up to 4096 candidates and 8 MiB of line text, so a real token behind any number of look-alikes inside those bounds is found at its own position.
+  - A span that outruns them is recorded `scan_incomplete`, with the rules named in `incomplete_rules`, never as a clean negative and never as a finding on an excused look-alike.
+  - Under `mode=block`, an incomplete rule whose severity is at or above `block_min_severity` blocks whatever `on_scanner_error` says, so an agent cannot buy a forward by flooding a span with look-alikes ahead of the real secret; that holds for every incomplete rule, not only the 16 the audit row names.
+  - An incomplete rule below `block_min_severity`, and any incomplete pass under `mode=alert`, fail **open** by default and honor `on_scanner_error=block` like every other skip reason above.
 - **Walled-garden coverage (`inspect_forward_egress`, `classified_markers`):** inspection extends to the GENERIC plaintext-HTTP forward path (custom connectors) and to MCP/JSON-RPC bodies via the generic walker, and operator `classified_markers` flag proprietary-content egress.
   - But an **HTTPS** connector tunnels via opaque CONNECT and is **uninspected** unless MITM-eligible (`isMITMHost`, [`internal/egress/proxy/mitm.go`](../internal/egress/proxy/mitm.go)).
   - So most non-LLM HTTPS egress stays opaque (a `MITM-all-egress` mode is a deliberate future option, gated on cert-pinning / non-HTTP-over-443 risks).
@@ -4849,6 +4864,16 @@ production deployments. Requires a registered KVM microVM runtime — `kata*` (p
 | Attribution that distinguishes agent from human | ID, AU 🟢 **[shipped]** | Insider hiding behind agent identity |
 | Tamper-evident audit export | AU 🟢 **[shipped]**: Postgres log + PTY replay, eBPF/Tetragon ground-truth stream (detection-only; honestly degradable via `/healthz`; CC3/Kata host-blind gap surfaced as `kernel.sensor.bypass`) | In-sandbox log tampering; audit vendor lock-in |
 | Fail-closed fleet policy | Audited policy changes (`policy.create/update/delete`) 🟢 **[shipped]**; narrow-only managed settings (`disableBypassPermissionsMode`) 🟢 **[shipped]** for hold runs | Policy disablement before malicious action |
+
+### Crypto agility
+
+- **Algorithms are named in what Wardyn writes**, so a primitive can change without a silent downgrade, and a reader can refuse what it does not know.
+  - Audit checkpoints name their algorithm set inside the signed bytes (`wardyn-audit-checkpoint/3`). A hybrid key never validates an Ed25519-only `/2`, and `wardyn audit verify --require-hybrid-from` fails a `/2` written after a `/3`, from the file alone.
+  - The Azure key wrap is a versioned envelope (`v1` RSA, `v2` A256KW) with its own signature label, and a build that does not know a version refuses the row.
+  - Links between Wardyn components take their key-exchange groups from one helper, and refuse a peer that negotiates none of the hybrid groups, by name.
+- **What does not move with it:** certificates stay classical, the Azure row binding stays ES256 or HS256, and an ingress, an opaque CONNECT tunnel and the agent's own TLS stack are outside Wardyn's key exchange.
+- A FIPS build cannot sign ML-DSA, because the pinned Go module snapshot has none, so it writes Ed25519-only checkpoints.
+- The per-link table, the policy knobs and the FIPS limits are in [POST-QUANTUM.md](../docs/POST-QUANTUM.md).
 
 ### No resident secrets
 

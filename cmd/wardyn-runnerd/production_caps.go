@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -113,6 +114,9 @@ func (c *capsReporter) send(ctx context.Context, peer *runnerwire.Peer, reprobe,
 	caps.ViaOrgADO = true
 	image := c.extra.effectiveProxyImage() // one read of the image for run_inputs, stage_inputs and trace
 	caps.ProxySettings, caps.AllowedRoots, caps.LocalModelPorts = c.extra.proxySettings(image), c.extra.driveRoots, c.extra.localModelPorts
+	if slices.Contains(caps.ProxySettings, runnerwire.ProxySettingTrace) {
+		caps.TraceProxyImage = image // the image trace was proven on: a traced create names it back, and the sidecar starts on it
+	}
 	caps.StageInputs = c.dispatcher.StagesInputs() && runInputsProxyImage(image)
 	caps.LinuxVM, caps.WindowsVM, caps.MacOSVM, caps.LocalAttach = c.extra.linuxVM, c.extra.windowsVM, c.extra.macOSVM.current(), c.hasLocal
 	caps.LocalWindow = c.hasLocal && c.extra.linuxVM != nil
@@ -176,6 +180,7 @@ func (c *capsReporter) netPolChanged() {
 // health and audit see a re-check's verdict mid-session. With no session the caps are only marked
 // unsent, and the next session sends them.
 func (c *capsReporter) resendNetPol(ctx context.Context) {
+	proveProxyImage(ctx, c.extra.effectiveProxyImage, c.extra.arch, c.netPolChanged) // a mirror's copy proven by content marks the caps unsent
 	for {
 		select {
 		case <-ctx.Done():

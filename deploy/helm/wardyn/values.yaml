@@ -66,7 +66,7 @@ ha:
 #
 # /readyz adds a 3-second Postgres ping and takes the pod out of the Service while
 # it fails. It was added in 0.6, and the empty
-# image.tag above resolves to .Chart.AppVersion, which is 0.11.0-rc.11 — so the default
+# image.tag above resolves to .Chart.AppVersion, which is 0.11.0-rc.13 — so the default
 # image serves it. An image.tag PINNED at or below 0.5.0 does not: a probe set to
 # /readyz there 404s forever and the rollout hangs. `helm upgrade --reuse-values`
 # keeps the previous release's path, /readyz for a release installed before 0.10.4.
@@ -336,6 +336,11 @@ secretStore:
     # differ from clientId. Under workload identity it needs its own federated
     # credential trusting the same service account. Empty = one identity.
     clientIdPlatform: ""
+    # Optional, with kek.azurekv.keyPrevious: the client id of the Entra identity
+    # that reaches the previous key pair; empty = clientId. Its role covers the
+    # previous pair alone (read and unwrap, no wrap). Under workload identity it
+    # needs its own federated credential trusting the same service account.
+    clientIdPrevious: ""
     # Entra authority host; empty = the public cloud's.
     authorityHost: ""
     # Start of every secret name (empty = the release namespace). Fixed once
@@ -422,6 +427,17 @@ kek:
     # as keyPlatform, that signs every wrap keyPlatform makes. Set together with
     # keyPlatform; a key other than signingKey.
     signingKeyPlatform: ""
+    # Optional, off by default, for a move between key pairs (an RSA pair to the
+    # oct-HSM pair, which is not live-qualified by the project; the operator
+    # qualifies it: docs/operations/azure-oct-hsm-kek.md). The versionless ids of the wrapping and signing keys
+    # that key and signingKey replaced, read-only, so rows under them stay
+    # readable until `wardynd -rewrap` moves them. Set together, with key and
+    # signingKey naming the new pair; unset both once -rewrap reports 0 rows. One
+    # previous pair, and it moves the credential pair only: the platform pair
+    # (keyPlatform) has no RSA-to-oct move yet and stays RSA; an oct-HSM platform
+    # wrapping key is not refused, but no previous-key move or qualification covers it.
+    keyPrevious: ""
+    signingKeyPrevious: ""
   awskms:
     # Full ARN, arn:<partition>:kms:<region>:<account>:key/<id>, of the symmetric
     # AWS KMS key that wraps data keys; an alias or a bare key id refuses boot.
@@ -653,6 +669,15 @@ k8s:
   # any other value that is not true or false stops the render.
   runService:
     enabled: true
+  # In-kernel enforcement for runs whose policy asks for kernel.enforce: on (WARDYN_K8S_KERNEL_ENFORCE). Opt-in, off by
+  # default. Each such CC1 run's agent pod gets its own Tetragon TracingPolicyNamespaced, checked to be enforcing before
+  # anything of the run starts. Needs Tetragon (its CRD) on the cluster, which the chart does not install, and
+  # groundtruth.k8s.enabled, so what it enforces is recorded. The runner Role then grants create on
+  # tracingpoliciesnamespaced.cilium.io. Tested on Kubernetes 1.37.0 with Tetragon v1.8.0, amd64 nodes only; the loss
+  # guarantee assumes nodes keep ptrace from the agent (kernel.yama.ptrace_scope 1 or above, no CAP_SYS_PTRACE): leave
+  # it off where that cannot be verified. See docs/operations/kubernetes-kernel-enforce.md.
+  kernelEnforce:
+    enabled: false
   # MCP servers that start from a command (transport: stdio), each in a sandbox of its own (WARDYN_MCP_OWN_SANDBOX).
   # The organisation's Local MCP servers setting must be on too. Each such server and its proxy get a Service with no
   # selector and an EndpointSlice, whatever runService says, so the runner Role keeps its services and endpointslices
@@ -744,6 +769,24 @@ k8s:
   # wardynd measure the cluster at boot (the nodes' allocatable CPU, memory and ephemeral storage) and propose
   # the cluster runner's limits; without either it sets none (deploy/kind/quickstart.sh turns it on for that).
   readNodes: false
+  # Let wardynd read the Pod Security labels of the runs namespace (WARDYN_K8S_READ_NAMESPACE_LABELS), which adds a
+  # `get` on that one namespace (resourceNames) to the ClusterRole, so the setup status can name the level. The chart
+  # never creates or labels the runs namespace: its level is yours. Wardyn's pods meet `restricted`, and the proxy
+  # pod's one sysctl is allowed there (docs/operations/k8s-pod-hardening.md). Off, the setup status says it did not look.
+  readNamespaceLabels: false
+  # User namespaces (WARDYN_K8S_USER_NAMESPACES): a CC1 run's agent pod and proxy pod ask for hostUsers: false. Off by
+  # default, and off renders exactly what the chart rendered before this key existed. On, wardynd refuses to boot unless
+  # a probe pod in each runs namespace shows that the cluster honours it (Kubernetes 1.30+ with the
+  # UserNamespacesSupport gate, GA in 1.36; containerd 2.0+ with runc 1.2+ or CRI-O with crun, on Linux 6.3+, and
+  # idmapped mounts on the node's filesystem), and refuses a run whose drive's storage class fails its own probe.
+  # Each user-namespaced pod is pinned to its own qualified node, until more nodes are probed. CC2 and CC3 runs are
+  # unchanged. Not offered with the SPIRE mount (k8s.spiffe).
+  userNamespaces:
+    enabled: false
+  # A read-only root filesystem (WARDYN_K8S_READONLY_ROOT), applied only to an agent image verified to run that way,
+  # with that image's writable mounts. Off by default, and any other image is unchanged either way.
+  readOnlyRoot:
+    enabled: false # no shipped image is verified for it in this release, so it changes no pod yet
   # Create each run's agent pod through a kubernetes-sigs/agent-sandbox `Sandbox`
   # object instead of directly (WARDYN_K8S_AGENT_SANDBOX). Off by default, and off renders exactly what the
   # chart rendered before this key existed: no extra RBAC, no extra policy, no extra env. On adds a

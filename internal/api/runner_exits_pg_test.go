@@ -286,3 +286,45 @@ func TestRunnerExitPG_AFolderPassPastTheDeadlineStillCompletesTheExit(t *testing
 	}
 	srv.WaitBackground()
 }
+
+// One failed exit meets an organisation from before AgentExit.Reason (its receipt names no reason), and then the
+// same runner once the organisation is upgraded (the same receipt, with the reason). The first is accepted and keeps
+// the code; the second is the same receipt, not a conflicting one: it is acknowledged and changes nothing.
+func TestRunnerExitPG_ReasonAddedByAnUpgradedOrganisationIsTheSameReceipt(t *testing.T) {
+	pool, cfg, rn, run, exit, _ := runnerExitAPIFixture(t)
+	ctx := t.Context()
+	st := cfg.Store.(store.PG)
+	srv := New(cfg)
+	exit.Code = 137
+	legacy := runnerwire.Event{Kind: runnerwire.EventAgentExit, RunID: &run.ID, Data: mustJSON(map[string]any{
+		"generation": exit.Generation, "exec_id": exit.ExecID, "ref": exit.Ref, "code": exit.Code, "observed_at": exit.ObservedAt,
+	})}
+	for range 2 { // the first delivery's ack was lost
+		if err := srv.ExitFromRunner(ctx, rn.ID, legacy); err != nil {
+			t.Fatalf("an older runner's receipt: %v", err)
+		}
+	}
+	if err := st.BindRunnerExecution(ctx, rn.ID, run.ID, exit.Generation, exit.ExecID); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SweepRunnerExits(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetRun(ctx, run.ID)
+	if err != nil || got.State != types.RunFailed || got.ExitCode == nil || *got.ExitCode != 137 || got.FailureHint != "" {
+		t.Fatalf("run after the older receipt = %v exit %v hint %q (%v); want FAILED, 137, no reason", got.State, got.ExitCode, got.FailureHint, err)
+	}
+	exit.Reason = types.ExitOOMKilled
+	withReason := runnerwire.Event{Kind: runnerwire.EventAgentExit, RunID: &run.ID, Data: mustJSON(exit)}
+	if err := srv.ExitFromRunner(ctx, rn.ID, withReason); err != nil {
+		t.Fatalf("the same receipt with a reason, after the upgrade: %v", err)
+	}
+	if err := srv.SweepRunnerExits(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertRunnerExitPhase(t, pool, run.ID, true, true, 1)
+	if again, _ := st.GetRun(ctx, run.ID); again.ExitCode == nil || *again.ExitCode != 137 {
+		t.Errorf("exit code after the upgrade = %v, want 137 kept", again.ExitCode)
+	}
+	srv.WaitBackground()
+}

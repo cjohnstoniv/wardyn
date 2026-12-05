@@ -63,8 +63,10 @@
       "desktop",
       "outage",
       "recording",
+      "recording_output",
       "data_out",
-      "local_folders"
+      "local_folders",
+      "kernel"
     ],
     "ComponentCLI": [
       "kind",
@@ -134,11 +136,13 @@
     ],
     "DriveAttachment": [
       "drive_id",
-      "read_only"
+      "read_only",
+      "agent_config"
     ],
     "DriveSelection": [
       "enabled",
-      "read_only"
+      "read_only",
+      "agent_config"
     ],
     "GitPATOverride": [
       "host",
@@ -173,6 +177,9 @@
       "component",
       "tool_rules",
       "default_effect"
+    ],
+    "KernelControls": [
+      "enforce"
     ],
     "LLMInspectionSpec": [
       "mode",
@@ -580,6 +587,14 @@
       "section": "run_wide"
     },
     {
+      "name": "recording_output",
+      "part": "access_rules",
+      "omitted": "unset_optional",
+      "empty": "same_as_omitted",
+      "meaning": "The run's terminal output streams to its stored output as it runs. A template can only keep it in the recording alone.",
+      "section": "run_wide"
+    },
+    {
       "name": "data_out",
       "part": "access_rules",
       "omitted": "unset_optional",
@@ -601,6 +616,14 @@
       "omitted": "unset_optional",
       "empty": "same_as_omitted",
       "meaning": "No walls for folders from a person's computer beyond the organisation's. A template can only add walls.",
+      "section": "run_wide"
+    },
+    {
+      "name": "kernel",
+      "part": "access_rules",
+      "omitted": "unset_optional",
+      "empty": "same_as_omitted",
+      "meaning": "No in-kernel enforcement is asked for beyond the organisation's. A template can only turn it on.",
       "section": "run_wide"
     },
     {

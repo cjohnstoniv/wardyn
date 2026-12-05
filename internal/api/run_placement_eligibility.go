@@ -125,6 +125,32 @@ func remoteInsteadMsg(pool string) string {
 	return "To run it on a remote-hosted runner in " + pool + " instead, launch it with placement remote."
 }
 
+// addRemoteInstead appends how to run a refused run on a remote-hosted runner, to a sent 4xx and to a
+// denial decision (status 0), which is written from the decision's sentence (the reason's own when it has
+// none). A decision that hides its cause or answers with another reason keeps its body, and a server error says nothing.
+func (f *runRefusal) addRemoteInstead(pool string) {
+	if f == nil {
+		return
+	}
+	if f.status == 0 && f.decision != nil && f.err == nil && f.drive == nil {
+		d := f.decision
+		if d.Effect == authz.EffectHidden || d.WireReason != "" {
+			return
+		}
+		sentence := d.Sentence
+		if ref, ok := authz.Lookup(d.Reason); ok && sentence == "" {
+			sentence = ref.Sentence
+		}
+		if sentence != "" {
+			d.Sentence = sentence + " " + remoteInsteadMsg(pool)
+		}
+		return
+	}
+	if f.status >= http.StatusBadRequest && f.status < http.StatusInternalServerError {
+		f.body.Error += " " + remoteInsteadMsg(pool)
+	}
+}
+
 // localUnpooledMsg is the refusal of a local run that no pool of the person's own places: a run reaches a
 // person's own runner only through one of their own pools.
 const localUnpooledMsg = "Your own runner is not available to this run: a local run goes to a pool of your own runners. Choose one, or create one in My pools and add your runner to it."

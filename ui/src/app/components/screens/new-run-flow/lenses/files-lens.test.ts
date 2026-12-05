@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import type { RunIntent } from "../draft/run-intent";
 import { intentToWire } from "../draft/intent-to-wire";
 import {
-  attachDrive, attachFolder, attachWorkspace, chooseNothing, clearNothing, commitSize, detachDrive, excludeRepo, filesIssues, includeRepo, liftLegacyDrive,
-  mainDriveMiB, mibToGibText, parseGiB, parseSize, sizeField, repoIncluded, setDriveReadOnly, setMainDrive, setRepoRef, setStartsAtDrive, setStartsHere,
+  attachDrive, attachFolder, attachWorkspace, chooseNothing, clearAgentConfig, clearNothing, commitSize, detachDrive, excludeRepo, filesIssues, includeRepo, liftLegacyDrive,
+  mainDriveMiB, mibToGibText, parseGiB, parseSize, sizeField, repoIncluded, setDriveAgentConfig, setDriveReadOnly, setMainDrive, setRepoRef, setStartsAtDrive, setStartsHere,
   setStartSubpath, setWorkspaceReadOnly, setWorkspaceTarget, startsAt,
 } from "./files-lens";
 
@@ -189,6 +189,57 @@ describe("drives[] from the catalogue", () => {
     expect(filesIssues(one, {})).toEqual([]);
     expect(filesIssues(attachDrive(BASE, SHARE, undefined), {}).map((i) => i.code)).toEqual(["starts_here_required"]);
     expect(chooseNothing(one).drives).toBeUndefined();
+  });
+
+  describe("the agent config mark survives every rewrite of a drive entry", () => {
+    const marked: RunIntent = { ...BASE, drives: [{ drive_id: SHARE, agent_config: true }] };
+
+    it("liftLegacyDrive carries the older drive's mark into drives[]", () => {
+      const next = liftLegacyDrive({ ...BASE, drive: { enabled: true, read_only: true, agent_config: true } }, LEGACY);
+      expect(next.drives).toEqual([{ drive_id: LEGACY, read_only: true, agent_config: true }]);
+      expect(liftLegacyDrive({ ...BASE, drive: { enabled: true } }, LEGACY).drives).toEqual([{ drive_id: LEGACY }]);
+    });
+
+    it("attachDrive keeps the mark of a drive attached again, and of the older drive it lifts", () => {
+      expect(attachDrive(marked, SHARE, LEGACY).drives).toEqual([{ drive_id: SHARE, agent_config: true }]);
+      expect(attachDrive(marked, SHARE, LEGACY, true).drives).toEqual([{ drive_id: SHARE, read_only: true, agent_config: true }]);
+      const lifted = attachDrive({ ...BASE, drive: { enabled: true, agent_config: true } }, SHARE, LEGACY);
+      expect(lifted.drives).toEqual([{ drive_id: LEGACY, agent_config: true }, { drive_id: SHARE }]);
+    });
+
+    it("attachDrive sets or clears the mark when it is told to", () => {
+      expect(attachDrive(BASE, SHARE, LEGACY, false, true).drives).toEqual([{ drive_id: SHARE, agent_config: true }]);
+      expect(attachDrive(marked, SHARE, LEGACY, false, false).drives).toEqual([{ drive_id: SHARE }]);
+    });
+
+    it("setDriveReadOnly keeps the mark both ways, and on the older drive it lifts", () => {
+      const narrowed = setDriveReadOnly(marked, SHARE, true, LEGACY);
+      expect(narrowed.drives).toEqual([{ drive_id: SHARE, read_only: true, agent_config: true }]);
+      expect(setDriveReadOnly(narrowed, SHARE, false, LEGACY).drives).toEqual([{ drive_id: SHARE, agent_config: true }]);
+      const old = setDriveReadOnly({ ...BASE, drive: { enabled: true, agent_config: true } }, LEGACY, true, LEGACY);
+      expect(old.drives).toEqual([{ drive_id: LEGACY, read_only: true, agent_config: true }]);
+    });
+
+    it("setDriveAgentConfig marks and unmarks one drive, keeping its access and the others", () => {
+      const two: RunIntent = { ...BASE, drives: [{ drive_id: SHARE, read_only: true }, { drive_id: LEGACY }] };
+      const on = setDriveAgentConfig(two, SHARE, true, LEGACY);
+      expect(on.drives).toEqual([{ drive_id: SHARE, read_only: true, agent_config: true }, { drive_id: LEGACY }]);
+      expect(setDriveAgentConfig(on, SHARE, false, LEGACY).drives).toEqual(two.drives);
+      expect(setDriveAgentConfig(BASE, SHARE, true, LEGACY)).toBe(BASE);
+      neverBoth(setDriveAgentConfig({ ...BASE, drive: { enabled: true } }, LEGACY, true, LEGACY));
+    });
+
+    it("clearAgentConfig takes every mark off and keeps the drives, their access and the rest of the draft", () => {
+      const two: RunIntent = { ...BASE, drives: [{ drive_id: SHARE, read_only: true, agent_config: true }, { drive_id: LEGACY, agent_config: true }, { drive_id: "x" }] };
+      expect(clearAgentConfig(two).drives).toEqual([{ drive_id: SHARE, read_only: true }, { drive_id: LEGACY }, { drive_id: "x" }]);
+      expect(clearAgentConfig({ ...BASE, drive: { enabled: true, read_only: true, agent_config: true } }).drive).toEqual({ enabled: true, read_only: true });
+      expect(clearAgentConfig(BASE)).toEqual(BASE);
+    });
+
+    it("reaches the wire on the drive's entry", () => {
+      const body = intentToWire(marked).body as Record<string, unknown>;
+      expect(body.drives).toEqual([{ drive_id: SHARE, agent_config: true }]);
+    });
   });
 
   it("reaches the wire as drives[] and never beside drive", () => {

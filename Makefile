@@ -554,7 +554,7 @@ test-envbuild-integration: ## Real-daemon envbuild push/pull smoke test (needs D
 	tools_dir="$$(mktemp -d)"; \
 	trap 'docker rm -f wardyn-envbuild-registry >/dev/null 2>&1 || true; rm -rf "$$tools_dir"' EXIT; \
 	echo "==> staging runner tools into $$tools_dir"; \
-	go build -o "$$tools_dir/" ./cmd/wardyn-rec ./cmd/wardyn-git-helper; \
+	go build -o "$$tools_dir/" ./cmd/wardyn-rec ./cmd/wardyn-git-helper ./cmd/wardyn-agent-config; \
 	cp deploy/images/claude-code/agent-run "$$tools_dir/agent-run"; \
 	cp deploy/images/common/agent-run-lib.sh "$$tools_dir/agent-run-lib.sh"; \
 	chmod +x "$$tools_dir/agent-run" "$$tools_dir/agent-run-lib.sh"; \
@@ -670,11 +670,12 @@ staticcheck: staticcheck-tagless staticcheck-docker staticcheck-k8s ## Static an
 # swapped for 20 of their 37 minutes, with the analysis after it using about 4 GB. This compiles internal/api and
 # what it imports first, one worker, through the same `go list` the loader runs, so the loader finds it all in the
 # build cache. It runs without -e, so a failed compile stops here with its error. The same packages, tags and checks
-# run. CI gives both steps the same GOFLAGS (a different value is another cache key).
+# run. CI gives both steps the same GOFLAGS (a different value is another cache key). STATICCHECK_PREBUILD_PROCS, when
+# set, is the compile's GOMAXPROCS: at -p 1 cmd/go gives the compiler a backend worker per P, and CI sets 2 to hold its peak down.
 comma := ,
 define staticcheck_prebuild
 @echo "Compiling internal/api first, one worker..."
-go list -export -deps -test -compiled -find=false -pgo=off -buildvcs=false -p 1 $(1) -f '{{.ImportPath}}' ./internal/api/ >/dev/null
+env $${STATICCHECK_PREBUILD_PROCS:+GOMAXPROCS=$$STATICCHECK_PREBUILD_PROCS} go list -export -deps -test -compiled -find=false -pgo=off -buildvcs=false -p 1 $(1) -f '{{.ImportPath}}' ./internal/api/ >/dev/null
 endef
 
 # One target per tag set, so CI can give each whole-tree pass a runner of its own: the three in one job
@@ -791,6 +792,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-runner-limits.sh
 	./scripts/test-service-supervisor.sh
 	./scripts/test-clone-state.sh
+	./scripts/test-agent-config-layer.sh
 	./scripts/test-stage-agent-binary.sh
 	./scripts/test-doc-form.sh
 	./scripts/test-doc-links.sh
@@ -926,6 +928,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	./scripts/test-helm-warm-pools.sh
 	./scripts/test-helm-groundtruth.sh
 	./scripts/test-helm-spire.sh
+	./scripts/test-helm-pod-hardening.sh
 	./scripts/test-helm-env-once.sh
 	./scripts/test-helm-ingress-ports.sh
 	helm lint ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true

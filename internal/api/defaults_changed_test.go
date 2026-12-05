@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -109,6 +110,22 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{},
 			off: upgradeEstate{JavaTrustOff: true},
 		},
+		"sandbox_java_proxy": {
+			on:  upgradeEstate{},
+			off: upgradeEstate{JavaTrustOff: true},
+		},
+		"run_trace_drop": {
+			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
+			off: upgradeEstate{Site: traceSite(true)},
+		},
+		"k8s_recorded_output_stdout": {
+			on:  upgradeEstate{K8sRunners: 1, ClaimedRunners: 1, RecordingStoreOn: true},
+			off: upgradeEstate{K8sRunners: 1, ClaimedRunners: 1},
+		},
+		"run_trace_proxy_image": {
+			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1, ClaimedRC11Runners: 1},
+			off: upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
@@ -136,6 +153,35 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			if d.Name == name && d.Applies(e) {
 				t.Errorf("%s: applies without its prerequisite: %+v", name, e)
 			}
+		}
+	}
+}
+
+// The recorded-output change reaches an estate that records and runs Kubernetes either as the server's own executor or
+// on a claimed Kubernetes runner; recording alone, or a claimed runner that is not Kubernetes, does not reach it.
+func TestDefaultChanges_RecordedOutputStdoutReachesEitherKubernetes(t *testing.T) {
+	for name, c := range map[string]struct {
+		e    upgradeEstate
+		want bool
+	}{
+		"the server's executor and recording":        {upgradeEstate{K8sExecutor: true, RecordingStoreOn: true}, true},
+		"a claimed Kubernetes runner and recording":  {upgradeEstate{K8sRunners: 1, ClaimedRunners: 1, RecordingStoreOn: true}, true},
+		"the server's executor, recording off":       {upgradeEstate{K8sExecutor: true}, false},
+		"a claimed Kubernetes runner, recording off": {upgradeEstate{K8sRunners: 1, ClaimedRunners: 1}, false},
+		"a claimed runner that is not Kubernetes":    {upgradeEstate{ClaimedRunners: 1, RecordingStoreOn: true}, false},
+		"recording alone":                            {upgradeEstate{RecordingStoreOn: true}, false},
+	} {
+		found := false
+		for _, d := range defaultChanges {
+			if d.Name == "k8s_recorded_output_stdout" {
+				found = true
+				if got := d.Applies(c.e); got != c.want {
+					t.Errorf("%s: applies = %v, want %v", name, got, c.want)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("no k8s_recorded_output_stdout entry")
 		}
 	}
 }
@@ -482,6 +528,101 @@ func TestDefaultsChangedRow_SecretPlaceholderSwitches(t *testing.T) {
 			if rowShows(detail, n) {
 				t.Errorf("%s: row %q, want no %s", c.name, detail, n)
 			}
+		}
+	}
+}
+
+// The recorded-output entry reaches a deployment through a claimed runner whose last caps say it ends its sandbox unkept
+// (a Kubernetes substrate), counted by upgradeEstate from the runner's own caps, in the registry's own words; a claimed
+// runner this server holds no caps for (offline, or on another replica) may be one, so it is shown under the conditional
+// note instead; a claimed runner that keeps its sandbox and a revoked one that ends unkept count for nothing.
+func TestDefaultsChangedRow_RecordedOutputReachesAClaimedKubernetesRunner(t *testing.T) {
+	kube, plain, revoked, silent := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	var registryText string
+	for _, d := range defaultChanges {
+		if d.Name == "k8s_recorded_output_stdout" {
+			registryText = d.Changed
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		runners []types.Runner
+		want    bool
+		note    bool // shown under k8sUnreportedRunnerNote rather than as the known case
+	}{
+		{"a claimed runner that ends unkept", []types.Runner{{ID: kube, State: types.RunnerClaimed}}, true, false},
+		{"beside others that do not", []types.Runner{{ID: plain, State: types.RunnerClaimed}, {ID: kube, State: types.RunnerClaimed}}, true, false},
+		{"beside one with no caps held", []types.Runner{{ID: silent, State: types.RunnerClaimed}, {ID: kube, State: types.RunnerClaimed}}, true, false},
+		{"only a runner that keeps its sandbox", []types.Runner{{ID: plain, State: types.RunnerClaimed}}, false, false},
+		{"only a revoked runner that ends unkept", []types.Runner{{ID: revoked, State: types.RunnerRevoked}}, false, false},
+		{"only a runner with no caps held", []types.Runner{{ID: silent, State: types.RunnerClaimed}}, true, true},
+	} {
+		f := &upgradeFake{
+			runners:    c.runners,
+			restricted: map[string]map[string]bool{},
+			origin:     store.UpgradeOrigin{Recorded: true, Previous: "0.11.0-rc.11"},
+		}
+		s := &Server{cfg: Config{Store: f, RecordingStore: fsRecordingStore(t)}}
+		seedRunnerCaps(t, s, kube, runnerwire.Caps{EndsUnkept: true})
+		seedRunnerCaps(t, s, plain, runnerwire.Caps{MachineName: "build-mac"})
+		seedRunnerCaps(t, s, revoked, runnerwire.Caps{EndsUnkept: true})
+		var detail string
+		for _, chk := range s.upgradeChecks(context.Background(), types.SiteConfig{}) {
+			if chk.ID == "defaults_changed" {
+				detail = chk.Detail
+			}
+		}
+		if got := rowShows(detail, "k8s_recorded_output_stdout"); got != c.want {
+			t.Errorf("%s: k8s_recorded_output_stdout shown = %v, want %v (row %q)", c.name, got, c.want, detail)
+		}
+		if !c.want {
+			continue
+		}
+		known := "k8s_recorded_output_stdout: " + registryText
+		conditional := "k8s_recorded_output_stdout: " + k8sUnreportedRunnerNote + " " + registryText
+		if c.note && !strings.Contains(detail, conditional) {
+			t.Errorf("%s: row %q, want the entry under the conditional note", c.name, detail)
+		}
+		if !c.note && (!strings.Contains(detail, known) || strings.Contains(detail, k8sUnreportedRunnerNote)) {
+			t.Errorf("%s: row %q, want the entry in the registry's own words", c.name, detail)
+		}
+	}
+}
+
+// A claimed runner this server holds no caps for is shown the recorded-output entry under the conditional note only where
+// recording is on, and the registry's own text is left as it was.
+func TestDefaultChanges_RecordedOutputUnreportedRunnerIsConditional(t *testing.T) {
+	var registryText string
+	for _, d := range defaultChanges {
+		if d.Name == "k8s_recorded_output_stdout" {
+			registryText = d.Changed
+		}
+	}
+	for name, c := range map[string]struct {
+		e    upgradeEstate
+		want string // the entry's Changed, "" for not shown
+	}{
+		"an unreported runner and recording": {upgradeEstate{UnreportedRunners: 1, ClaimedRunners: 1, RecordingStoreOn: true},
+			k8sUnreportedRunnerNote + " " + registryText},
+		"an unreported runner, recording off": {upgradeEstate{UnreportedRunners: 1, ClaimedRunners: 1}, ""},
+		"an unreported runner beside a Kubernetes one": {upgradeEstate{UnreportedRunners: 1, K8sRunners: 1, ClaimedRunners: 2, RecordingStoreOn: true},
+			registryText},
+		"the server's executor and an unreported runner": {upgradeEstate{UnreportedRunners: 1, K8sExecutor: true, ClaimedRunners: 1, RecordingStoreOn: true},
+			registryText},
+	} {
+		got := ""
+		for _, d := range changedDefaults(defaultChanges, "0.11.0-rc.11", c.e) {
+			if d.Name == "k8s_recorded_output_stdout" {
+				got = d.Changed
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: entry text = %q, want %q", name, got, c.want)
+		}
+	}
+	for _, d := range defaultChanges {
+		if d.Name == "k8s_recorded_output_stdout" && d.Changed != registryText {
+			t.Fatalf("the registry's text changed to %q", d.Changed)
 		}
 	}
 }

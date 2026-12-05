@@ -7,6 +7,7 @@
 // Keys are the template field registry's request names and every policy name
 // as `inline_policy.<name>`; a registry row without a home fails its test.
 
+import { DRIVE_AGENT_CONFIG_OFF } from "../../../wardyn/copy/agent-config";
 import { KEPT_MACHINE_REASON, type KeptMachineReason } from "../../../../lib/kept-machine-refusals";
 import type { ComponentGateReason, ImageAdmissionReason, NewRunReason, PlacementReason, WorkspaceDoorReason } from "../../../../lib/new-run-refusals";
 import type { RunModeReason } from "../../../../lib/run-mode-refusals";
@@ -26,7 +27,7 @@ const policy = (names: string) => names.split(" ").map((n) => `inline_policy.${n
 
 const POLICY_REVIEW = "allowed_domains denied_domains allow_all_egress first_use_approval first_use_hold_seconds max_holds " +
   "allowed_methods host_rules eligible_grants tool_rules harness_inner_walls git_push_any_branch push_rules azure_devops_capabilities github_capabilities";
-const POLICY_DOCUMENT = "auto_stop_after_sec ui_apps desktop llm_inspection recording data_out outage local_folders refuse_ip_literals min_confinement_class workspace_mounts workspace_repos resources";
+const POLICY_DOCUMENT = "auto_stop_after_sec ui_apps desktop llm_inspection recording recording_output data_out outage local_folders kernel refuse_ip_literals min_confinement_class workspace_mounts workspace_repos resources";
 
 /**
  * Policy rows go to Review, never to Tools and access: that step writes only
@@ -64,7 +65,7 @@ export const REVIEW_GROUP_OF_FIELD: Record<string, ReviewGroupId> = {
     policy("min_confinement_class")),
   ...groups("work", "workspaces drive drives start_folder no_repositories_or_drives keep_work_folder repo workspace_id inputs " + policy("workspace_mounts workspace_repos")),
   ...groups("tools", "tools startup components model_provider model integration_id seed_auto_tools tool_approvals wall_preset " + policy("desktop")),
-  ...groups("access", "overrides policy_id inline_policy " + policy(`${POLICY_REVIEW} llm_inspection recording data_out outage local_folders refuse_ip_literals`)),
+  ...groups("access", "overrides policy_id inline_policy " + policy(`${POLICY_REVIEW} llm_inspection recording recording_output data_out outage local_folders kernel refuse_ip_literals`)),
   ...groups("limits", "resources ends_after_sec no_end " + policy("resources auto_stop_after_sec")),
 };
 
@@ -155,7 +156,8 @@ export const HOME_OF_REFUSAL_FIELD: Record<string, FieldHome> = {
 export const NO_NETWORK_NEEDS_EGRESS = "no_network_needs_egress";
 
 /** A refusal's step: its field's, when the console knows that field, else its reason's. */
-export const homeOfRefusal = (reason: string, field = ""): FieldHome => HOME_OF_REFUSAL_FIELD[field] ?? (reason === NO_NETWORK_NEEDS_EGRESS ? "tools" : homeOfReason(reason));
+export const homeOfRefusal = (reason: string, field = ""): FieldHome =>
+  HOME_OF_REFUSAL_FIELD[field] ?? (reason === NO_NETWORK_NEEDS_EGRESS ? "tools" : reason === DRIVE_AGENT_CONFIG_OFF ? "files" : homeOfReason(reason));
 
 /** A document path's home: the longest known subpath, else its top-level field (or `inline_policy.<name>`). */
 export function homeOfPath(path: string): FieldHome | undefined {

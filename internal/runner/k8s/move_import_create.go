@@ -46,6 +46,7 @@ type importPlan struct {
 	carry, reattach                  []types.DriveMount
 	runtimeClassName, runtimeHandler string
 	enforced                         types.ConfinementClass
+	userNS                           userNSPlan // the run's user namespaces and the nodes they qualified, as a create's
 }
 
 // importPlan checks spec and set before anything is created. Every carried root that the set does not leave out whole
@@ -97,7 +98,11 @@ func (k *keepDriver) importPlan(ctx context.Context, spec runner.SandboxSpec, se
 	if err != nil {
 		return importPlan{}, err
 	}
-	return importPlan{ns: ns, carry: carry, reattach: reattach, runtimeClassName: rcName, runtimeHandler: handler, enforced: enforced}, nil
+	userNS, err := k.userNSFor(ctx, ns, enforced, rcName, spec)
+	if err != nil {
+		return importPlan{}, err
+	}
+	return importPlan{ns: ns, carry: carry, reattach: reattach, runtimeClassName: rcName, runtimeHandler: handler, enforced: enforced, userNS: userNS}, nil
 }
 
 // carryDrives is the drives set's roots are written into: for each root the set does not leave out whole, the drive
@@ -181,11 +186,8 @@ func (k *keepDriver) importInto(ctx context.Context, spec runner.SandboxSpec, se
 	}
 	// The helper takes the run's RuntimeClass and placement as importedAgentPod sets them, so the claims it binds
 	// first are on nodes the run can use.
-	run := &corev1.Pod{}
-	if plan.runtimeClassName != "" {
-		run.Spec.RuntimeClassName = &plan.runtimeClassName
-	}
-	if err := k.placeAgentPod(run, spec); err != nil {
+	run, err := k.helperRunPod(spec, plan)
+	if err != nil {
 		return fail(runner.ErrMoveCreate, err)
 	}
 	m, err := k.importFiles(ctx, moveHelper{ns: ns, runID: runID, claims: claims, run: run}, set, maxBytes, rd)
@@ -346,6 +348,22 @@ func (k *keepDriver) createImportedSandbox(ctx context.Context, spec runner.Sand
 	return nil
 }
 
+// helperRunPod is the run's placement the move helper inherits (inheritRunPlacement): the RuntimeClass, the
+// deployment's placement and, with user namespaces, the qualified nodes the agent pod is held to. The helper is the
+// first consumer of the carry claims, so on node-local or zonal first-consumer storage it must bind them where the
+// pinned agent pod will run.
+func (k *keepDriver) helperRunPod(spec runner.SandboxSpec, plan importPlan) (*corev1.Pod, error) {
+	run := &corev1.Pod{}
+	if plan.runtimeClassName != "" {
+		run.Spec.RuntimeClassName = &plan.runtimeClassName
+	}
+	if err := k.placeAgentPod(run, spec); err != nil {
+		return nil, err
+	}
+	requireNodes(run, plan.userNS.nodes)
+	return run, nil
+}
+
 // importedAgentPod is CreateSandbox's agent pod for a moved run, owned by the run's Service and pinned to its address.
 // It is built as a create builds it; a create's warm node and claim re-check do not apply to a pod that is never
 // started here.
@@ -399,7 +417,12 @@ func (k *keepDriver) importedAgentPod(spec runner.SandboxSpec, plan importPlan, 
 	if err := k.placeAgentPod(pod, spec); err != nil {
 		return nil, err
 	}
-	pod.Labels[labelRecord] = strconv.FormatBool(spec.RecordWithin(k.cfg.Record))
+	// The same hardening a create applies, decided in importPlan like createPreflight's: a moved run is no weaker than a new one.
+	k.hardenAgentPod(pod, plan.userNS, spec.Image)
+	requireNodes(pod, plan.userNS.nodes)
+	if err := stampRecording(pod, spec, k.cfg.Record); err != nil {
+		return nil, err
+	}
 	if err := k.runnerPodSpec(pod, componentAgent, ""); err != nil {
 		return nil, err
 	}

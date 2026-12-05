@@ -113,6 +113,10 @@ disclose them — but a *more severe than documented* instance is in scope):
 - Any control the threat model tags as building or planned rather than shipped —
   report *design* concerns via a normal issue, not this process.
 
+## Post-quantum cryptography
+
+- Which links use hybrid post-quantum key exchange, which signatures are hybrid, and what stays classical is stated link by link in [docs/POST-QUANTUM.md](docs/POST-QUANTUM.md).
+
 ## Published residual risk (lives in the threat model)
 
 - Two disclosures live in [`threatmodel/THREAT-MODEL.md` §5](threatmodel/THREAT-MODEL.md) with the other residual risks:

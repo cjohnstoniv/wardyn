@@ -75,7 +75,7 @@ The preview, **What will be sent**, shows the records Wardyn adds to the first m
   - a unit's admins, a run's owner, a change's proposer, and the people and e-mail addresses a change names.
 - A name written in other text, such as a template's first line, is not recognised and is sent as written. The mapping goes to your browser with the preview.
 - **Build files** come from a repository in your workspace, through that workspace's existing repository access. Only root files from a fixed list are read: container and dev setup files, toolchain pins, manifests and lockfiles. The Settings card shows the list.
-- A scan for well-known secret formats runs on each file, and a file that matches is held back. The scan finds known formats only, so a secret in any other format is not caught and is sent once you confirm.
+- A scan for well-known secret formats runs on each file; a match at a blocking level holds the file back. Report-only (`info`) matches do not, so such a secret, or one in no known format, is sent once you confirm.
 - The confirmation lists each file's name and size, not its contents. It is not a check for secrets.
 - A file over 64 KiB, or one that would take the files past 256 KiB, is skipped and named as skipped. You have ten minutes to confirm before the session ends.
 - What you type in the chat is sent as you type it.

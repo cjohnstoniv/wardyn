@@ -5,7 +5,9 @@
 # ci-api-prebuild.sh <workers> [go test build flags...]: compiles internal/api's test binary once, so the job's next
 # step finds it in the build cache, and measures it. That compile is the memory peak of every job that builds it:
 # its largest single process reached 15.4-15.6 GB of a 16 GB hosted runner with no heap limit (about 21-22 GB
-# counting swap), and 12.9-14.4 GB with GOMEMLIMIT=10GiB, which the callers set. GNU time's maximum resident set is
+# counting swap), and 12.9-14.4 GB with GOMEMLIMIT=10GiB when that was measured. The callers now set 8GiB, because
+# on 2026-12-04 the compile reached 15.3-15.6 GB at 10GiB; the 8GiB peak is expected to be lower, not yet measured.
+# GNU time's maximum resident set is
 # that one process's peak, not the sum of the processes; it goes to the log and to a notice whether the compile
 # passes or fails. vmstat writes memory to the log every 15 s, which a runner lost mid-step still leaves. Last, the
 # count of internal/api compiles left for the next step: 0 means the cache holds them all.

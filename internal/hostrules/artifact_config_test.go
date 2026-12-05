@@ -22,7 +22,7 @@ func TestEmitArtifactConfig_PerEcosystemSyntax(t *testing.T) {
 		"go":    "https://artifactory.corp/api/go/go-remote",
 		"nuget": "https://artifactory.corp/api/nuget/nuget-remote/v3/index.json",
 	}
-	files, env := EmitArtifactConfig(bases, false)
+	files, env := EmitArtifactConfig(bases, false, "")
 
 	// npm .npmrc
 	if got, want := files[".npmrc"], "registry=https://artifactory.corp/api/npm/npm-remote/\n"; got != want {
@@ -45,7 +45,7 @@ func TestEmitArtifactConfig_PerEcosystemSyntax(t *testing.T) {
 			t.Errorf("cargo config.toml missing %q; got:\n%s", sub, cargo)
 		}
 	}
-	// maven settings.xml — mirrorOf * + url; NO wardyn-proxy (proxy rides MAVEN_OPTS), NO <servers> token
+	// maven settings.xml — mirrorOf * + url; NO wardyn-proxy (no proxy URL given here), NO <servers> token
 	mvn := files[".m2/settings.xml"]
 	for _, sub := range []string{
 		"<mirrorOf>*</mirrorOf>",
@@ -56,7 +56,7 @@ func TestEmitArtifactConfig_PerEcosystemSyntax(t *testing.T) {
 		}
 	}
 	if strings.Contains(mvn, "wardyn-proxy") || strings.Contains(mvn, "<servers>") {
-		t.Errorf("maven settings.xml must be mirrors-only (no proxy/servers); got:\n%s", mvn)
+		t.Errorf("maven settings.xml with no proxy URL must be mirrors-only (no proxy/servers); got:\n%s", mvn)
 	}
 	// nuget NuGet.Config — clear + add
 	ng := files[".nuget/NuGet/NuGet.Config"]
@@ -87,7 +87,7 @@ func TestEmitArtifactConfig_PerEcosystemSyntax(t *testing.T) {
 // TestEmitArtifactConfig_PartialAndEmpty: only configured ecosystems emit; empty
 // input yields nil maps; unknown keys are skipped; no secret leaks.
 func TestEmitArtifactConfig_PartialAndEmpty(t *testing.T) {
-	files, env := EmitArtifactConfig(nil, false)
+	files, env := EmitArtifactConfig(nil, false, "")
 	if files != nil || env != nil {
 		t.Errorf("empty input must yield nil maps; got files=%v env=%v", files, env)
 	}
@@ -96,7 +96,7 @@ func TestEmitArtifactConfig_PartialAndEmpty(t *testing.T) {
 		"npm":     "https://corp/npm/",
 		"unknown": "https://corp/x/",
 		"go":      "  ", // whitespace-only base is skipped
-	}, false)
+	}, false, "")
 	if len(files) != 1 {
 		t.Fatalf("want exactly the npm file, got %v", files)
 	}
@@ -110,11 +110,11 @@ func TestEmitArtifactConfig_PartialAndEmpty(t *testing.T) {
 
 // TestEmitArtifactConfig_GoChecksumDBOptOut: the per-mirror opt-out is the only way to GOSUMDB=off.
 func TestEmitArtifactConfig_GoChecksumDBOptOut(t *testing.T) {
-	_, env := EmitArtifactConfig(map[string]string{"go": "https://go-mirror.corp/repo/"}, true)
+	_, env := EmitArtifactConfig(map[string]string{"go": "https://go-mirror.corp/repo/"}, true, "")
 	if env["GOSUMDB"] != "off" || env["GOPROXY"] != "https://go-mirror.corp/repo/" {
 		t.Errorf("opted-out env = %v, want GOSUMDB=off with the mirror as GOPROXY", env)
 	}
-	_, env = EmitArtifactConfig(map[string]string{"go": "https://go-mirror.corp/repo/"}, false)
+	_, env = EmitArtifactConfig(map[string]string{"go": "https://go-mirror.corp/repo/"}, false, "")
 	if want := "sum.golang.org https://go-mirror.corp/repo/sumdb/sum.golang.org"; env["GOSUMDB"] != want {
 		t.Errorf("default env GOSUMDB = %q, want %q (one slash between the mirror and /sumdb/)", env["GOSUMDB"], want)
 	}
@@ -123,7 +123,7 @@ func TestEmitArtifactConfig_GoChecksumDBOptOut(t *testing.T) {
 // A cargo index URL is emitted with exactly one trailing slash, whether or not the configured base has one.
 func TestEmitArtifactConfig_CargoIndexEndsInOneSlash(t *testing.T) {
 	for _, base := range []string{"https://artifactory.corp/api/cargo/index", "https://artifactory.corp/api/cargo/index/", "https://artifactory.corp/api/cargo/index//"} {
-		files, _ := EmitArtifactConfig(map[string]string{"cargo": base}, false)
+		files, _ := EmitArtifactConfig(map[string]string{"cargo": base}, false, "")
 		if want := `index = "sparse+https://artifactory.corp/api/cargo/index/"`; !strings.Contains(files[".cargo/config.toml"], want) {
 			t.Errorf("base %q: config.toml = %q, want it to contain %s", base, files[".cargo/config.toml"], want)
 		}

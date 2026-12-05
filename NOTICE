@@ -49,6 +49,14 @@ text ships alongside the fonts in the built console and in
 licenses/texts/common/OFL-1.1.txt. Reserved Font Names may not be reused by
 derived works.
 
+Secret-detection rules
+----------------------
+internal/contentscan/gitleaks/gitleaks.toml is the rule file of gitleaks v8.30.1
+(https://github.com/gitleaks/gitleaks), MIT licensed, Copyright (c) 2019 Zachary
+Rice, vendored unmodified and compiled into Wardyn's own content scanner; the
+gitleaks module is not a dependency. Its licence text is kept beside it, in
+internal/contentscan/gitleaks/LICENSE, and ships in licenses/texts/in-tree/gitleaks/LICENSE.
+
 Console UI primitives
 ---------------------
 The primitives under ui/src/app/components/ui/ are derived from shadcn/ui, MIT

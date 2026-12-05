@@ -513,12 +513,20 @@ func TestPG_RunnerLease_ExecutionGenerationEndToEnd(t *testing.T) {
 	run := f.localRun(t, identity.RunTokenLapseAfter-margin)
 	local := "fake-" + run.ID.String()
 
-	// (a) The runner refuses a create no lease authorizes; leased, the create succeeds.
-	if err := f.create(t, &run); err == nil || !strings.Contains(err.Error(), "lease") {
+	// (a) The runner refuses a create no lease authorizes; leased, the create succeeds. The refused create names a
+	// run no row holds: the server's READY re-lease (releaseRunnerLeases, started when the fixture connects) leases
+	// every live run it lists whenever its goroutine runs, so run itself may already be leased here.
+	unleased := run
+	unleased.ID = uuid.New()
+	if err := f.create(t, &unleased); err == nil || !strings.Contains(err.Error(), "runner create requires a live initial lease") {
 		t.Fatalf("create with no lease = %v, want the runner's lease refusal", err)
 	}
 	if len(f.fake.Created) != 0 {
 		t.Fatal("an unleased create reached the substrate")
+	}
+	// Restamp run, so its margin is spent on the leased path only, not on the refused create above.
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET token_renewed_at = now() - $2::interval WHERE id = $1`, run.ID, (identity.RunTokenLapseAfter - margin).String()); err != nil {
+		t.Fatal(err)
 	}
 	g1, err := f.srv.leaseRunOnRunner(f.ctx, run)
 	if err != nil || g1.generation == uuid.Nil {

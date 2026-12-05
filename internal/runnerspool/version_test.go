@@ -65,11 +65,11 @@ func overwrite(t *testing.T, s *Spool, seq int64, b []byte) {
 	}
 }
 
-// laterRecord is record seq as a later release would write it: version 3, a top-level field and a decision field
+// laterRecord is record seq as a later release would write it: version 4, a top-level field and a decision field
 // this build does not know, and a hash over those bytes, which this build's digest cannot reproduce.
 func laterRecord(t *testing.T, spoolID, runID uuid.UUID, seq int64) []byte {
 	t.Helper()
-	rec := map[string]any{"spool_id": spoolID, "seq": seq, "hash": "", "v": 3, "future": map[string]any{"x": 1},
+	rec := map[string]any{"spool_id": spoolID, "seq": seq, "hash": "", "v": 4, "future": map[string]any{"x": 1},
 		"decision": map[string]any{"request": map[string]any{"RunID": runID, "Host": "example.test", "Time": time.Now().UTC().Format(time.RFC3339)},
 			"decision": "allow", "rule_source": "policy:allowed", "future_field": "FUTUREMARKER"}}
 	return rehash(t, rec)
@@ -199,6 +199,88 @@ func TestSpool_RecordVersion(t *testing.T) {
 	}
 	if RecordVersionOf(decision(id)) != 1 || RecordVersionOf(spanDecision(id)) != 2 || RecordVersionOf(callDecision(id)) != 2 {
 		t.Fatal("RecordVersionOf disagrees with the records written")
+	}
+}
+
+// A policy version makes a record version 3, written with its v and held from an organisation that stores less.
+func TestSpool_PolicyVersionIsRecordVersion3(t *testing.T) {
+	s, dir, id := testSpool(t)
+	d := decision(id)
+	d.PolicyVersion = "opa:wardyn-egress/1+0123456789ab"
+	if RecordVersionOf(d) != 3 || RecordVersion != 3 {
+		t.Fatalf("RecordVersionOf = %d, RecordVersion = %d, want 3", RecordVersionOf(d), RecordVersion)
+	}
+	appendAll(t, s, decision(id), d)
+	if v, err := RecordVersionOfBytes(files(t, dir)[recordName(2)]); err != nil || v != 3 {
+		t.Fatalf("seq 2 is version %d %v, want 3", v, err)
+	}
+	seqs, err := replaySeqs(s, 2)
+	if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, []int64{1}) {
+		t.Fatalf("ReplayVersion(2) = %v %v, want row 1 and ErrRecordAhead: an organisation at 2 is not sent it", seqs, err)
+	}
+	if seqs, err := replaySeqs(s, 3); err != nil || !slices.Equal(seqs, []int64{2}) {
+		t.Fatalf("ReplayVersion(3) = %v %v, want row 2", seqs, err)
+	}
+}
+
+// A TLS group on either leg makes a record version 3 and survives the write: the fields ride the version that
+// carries them, and a record with only a group is held from an organisation that stores less.
+func TestSpool_TLSGroupsAreRecordVersion3(t *testing.T) {
+	s, dir, id := testSpool(t)
+	agent, origin := decision(id), decision(id)
+	agent.AgentTLSGroup, origin.OriginTLSGroup = "X25519MLKEM768", egress.TLSGroupPlaintext
+	if RecordVersionOf(agent) != 3 || RecordVersionOf(origin) != 3 || RecordVersionOf(decision(id)) != 1 {
+		t.Fatalf("RecordVersionOf = %d/%d/%d, want 3/3/1", RecordVersionOf(agent), RecordVersionOf(origin), RecordVersionOf(decision(id)))
+	}
+	both := decision(id)
+	both.AgentTLSGroup, both.OriginTLSGroup = "X25519", "SecP256r1MLKEM768"
+	appendAll(t, s, both)
+	b := files(t, dir)[recordName(1)]
+	if v, err := RecordVersionOfBytes(b); err != nil || v != 3 {
+		t.Fatalf("record is version %d %v, want 3", v, err)
+	}
+	rows, err := s.After(context.Background(), 0, 10)
+	if err != nil || len(rows) != 1 || !rows[0].ValidHash() || rows[0].V != 3 ||
+		rows[0].Decision.AgentTLSGroup != "X25519" || rows[0].Decision.OriginTLSGroup != "SecP256r1MLKEM768" {
+		t.Fatalf("round trip = %+v, %v", rows, err)
+	}
+	if _, err := replaySeqs(s, 2); !errors.Is(err, ErrRecordAhead) {
+		t.Fatalf("ReplayVersion(2) = %v, want ErrRecordAhead", err)
+	}
+	if seqs, err := replaySeqs(s, 3); err != nil || !slices.Equal(seqs, []int64{1}) {
+		t.Fatalf("ReplayVersion(3) = %v %v, want row 1: held across the reconnect until the organisation stores version 3", seqs, err)
+	}
+}
+
+// A version-3 record already spooled keeps its place when the organisation drops to version 2: the replay delivers the
+// rows before it and holds there, the records written afterwards keep their sequence, and once the organisation
+// stores version 3 again everything from the held record on is delivered in order.
+func TestSpool_V3BacklogHoldsAcrossOrgRollover(t *testing.T) {
+	s, dir, id := testSpool(t)
+	held := decision(id)
+	held.AgentTLSGroup = "X25519MLKEM768"
+	appendAll(t, s, decision(id), held, spanDecision(id), decision(id)) // seq 2 was written while the organisation stored 3
+	for pass := range 2 {
+		seqs, err := replaySeqs(s, 2)
+		want := []int64{1}
+		if pass == 1 {
+			want = nil // row 1 is acknowledged: nothing moves until the organisation can take row 2
+		}
+		if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, want) {
+			t.Fatalf("pass %d: ReplayVersion(2) = %v %v, want %v and ErrRecordAhead", pass, seqs, err, want)
+		}
+	}
+	got := files(t, dir)
+	for seq, v := range map[int64]int{2: 3, 3: 2} {
+		if rv, err := RecordVersionOfBytes(got[recordName(seq)]); err != nil || rv != v {
+			t.Fatalf("seq %d is version %d %v, want %d: the records after the held one keep their own sequence", seq, rv, err, v)
+		}
+	}
+	if got[recordName(4)] == nil {
+		t.Fatal("a record written after the rollover is missing")
+	}
+	if seqs, err := replaySeqs(s, 3); err != nil || !slices.Equal(seqs, []int64{2, 3, 4}) {
+		t.Fatalf("ReplayVersion(3) = %v %v, want 2, 3 and 4 in order", seqs, err)
 	}
 }
 
@@ -472,15 +554,15 @@ func TestSpool_UnderDeclaredVersionFails(t *testing.T) {
 	}
 }
 
-// ReplayVersion never reads above this build's own version, whatever its caller asks: a version-3 record is held.
+// ReplayVersion never reads above this build's own version, whatever its caller asks: a version-4 record is held.
 func TestSpool_ReplayVersionBoundedByBuild(t *testing.T) {
 	s, dir, id := testSpool(t)
 	appendAll(t, s, decision(id), decision(id))
 	b := laterRecord(t, manifestOf(t, s).SpoolID, id, 2)
 	overwrite(t, s, 2, b)
-	seqs, err := replaySeqs(s, 3)
+	seqs, err := replaySeqs(s, 4)
 	if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, []int64{1}) {
-		t.Fatalf("replay at 3 = %v %v, want seq 1 then the hold", seqs, err)
+		t.Fatalf("replay at 4 = %v %v, want seq 1 then the hold", seqs, err)
 	}
 	if got := files(t, dir)[recordName(2)]; !bytes.Equal(got, b) {
 		t.Fatal("the held record changed or went")

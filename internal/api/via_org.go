@@ -572,6 +572,7 @@ func viaOrgADOGate(gate *proxy.ADOGrantConfig, adoHosts []string) *proxy.ADOGran
 		return nil
 	}
 	out := *gate
+	out.CLITenantID = "" // the run's Entra door is the laptop proxy's, never the organisation engine's
 	out.Capabilities = slices.Clone(gate.Capabilities)
 	out.Hosts = slices.DeleteFunc(slices.Clone(gate.Hosts), func(h string) bool {
 		return !slices.ContainsFunc(adoHosts, func(a string) bool { return hostEqual(a, h) })

@@ -194,3 +194,15 @@ da41fe4070c69541c0210cae1145a0c869448586:internal/api/provider_service_grant_rev
 599a9841aacc8c0bb8217a5e6ad5ba967a379128:cmd/wardynd/audit_sink_redaction_test.go:generic-api-key:15
 599a9841aacc8c0bb8217a5e6ad5ba967a379128:internal/store/audit_sink_redact_pg_test.go:generic-api-key:37
 599a9841aacc8c0bb8217a5e6ad5ba967a379128:internal/audit/sinks/redact_test.go:generic-api-key:33
+# Proxy proof tests: a registry auth of base64 "user:secret", a made-up login for a fake mirror.
+26a6fad17b22ec154b32faff8ff78f61316ca7e8:cmd/wardyn-runnerd/proxy_proof_test.go:generic-api-key:61
+26a6fad17b22ec154b32faff8ff78f61316ca7e8:cmd/wardyn-runnerd/proxy_proof_test.go:generic-api-key:72
+# The post-quantum page names the SSH key exchange mlkem768x25519-sha256, an algorithm name.
+abd0b81e0776bd3d8a0eff5c06e1354ef6ceb4be:docs/POST-QUANTUM.md:generic-api-key:82
+# FIPS hybrid audit fixture: Ed25519 and ML-DSA-87 keys made once for the test (internal/auditsign/hybrid_test.go fipsFixture); they sign nothing real.
+9e436900c2d5ca750539fba93825a58ddb75f3be:internal/auditsign/testdata/fips_hybrid_fixture.json:generic-api-key:2
+9e436900c2d5ca750539fba93825a58ddb75f3be:internal/auditsign/testdata/fips_hybrid_fixture.json:generic-api-key:3
+# Content scan rule tests: a synthetic 40-hex commit id that a Sourcegraph token rule must not match.
+0c5347f4f582ccc42ec80f2872c705a3f23d0fe4:internal/contentscan/gitleaks_rules_test.go:sourcegraph-access-token:396
+# Assistant build-file scan tests: a go.sum sample's module checksum, not a key.
+c86c6dae8b57c872507e83345e9202f3b55eb026:internal/assistant/testdata/buildfiles/go.sum.sample:generic-api-key:7

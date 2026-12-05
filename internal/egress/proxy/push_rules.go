@@ -79,7 +79,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/gitpack"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -136,6 +135,8 @@ var errGlobBudget = errors.New("the push_rules pattern list is too large to eval
 type pushRuleSet struct {
 	// deny holds each deny_paths entry split into segments.
 	deny [][]string
+	// denyPaths is the same entries as written, for the forge-ruleset evidence (push_forge_ruleset.go).
+	denyPaths []string
 	// review holds each require_review_paths entry, split the same way.
 	review [][]string
 	// hold is how long a push a review rule matches waits for its decision.
@@ -180,6 +181,7 @@ func compilePushRules(s *types.PushRulesSpec) *pushRuleSet {
 	rs.denyAll = s.DenyAll
 	rs.holdUnattended = s.HoldUnattended == types.HoldUnattendedHold
 	rs.deny = rs.compile(s.DenyPaths)
+	rs.denyPaths = s.DenyPaths
 	rs.review = rs.compile(s.RequireReviewPaths)
 	return rs
 }
@@ -418,6 +420,7 @@ func (p *Proxy) applyPushRules(w http.ResponseWriter, r *http.Request, body io.R
 		p.refusePush(w, r, subject, deny, ruleSourceGitPushDenyAll, http.StatusForbidden, pushDenyAllRefusal)
 		return nil, noRelease, false
 	}
+	p.recordForgeRulesets(r, forge, rules, rules.denyPaths, subject)
 	buf, review, release, ok := p.inspectPush(w, r, rules, body, subject, deny, forge)
 	if !ok {
 		return nil, noRelease, false
@@ -529,9 +532,8 @@ func (p *Proxy) inspectPush(w http.ResponseWriter, r *http.Request, rules *pushR
 		fctx, fcancel := context.WithTimeout(r.Context(), forgeReadWait)
 		why := forge.forRule(adoClears.noObjects).held(fctx, absent.Commands)
 		fcancel()
-		if forge != nil && forge.reads > 0 {
-			p.sink.emit(decisionLog(egress.Request{RunID: p.runID, Host: forge.apiHost(), Port: 443,
-				Method: http.MethodGet, Time: p.now(), Relayed: p.relayLane(r.Context())}, egress.Allow, ruleSourceGitForgeRead))
+		if forge != nil && forge.submitted > 0 {
+			p.emitForgeRead(r, forge)
 		}
 		if why != "" {
 			p.refusePush(w, r, subject, deny, ruleSourceGitPackBlind, http.StatusUnsupportedMediaType,
@@ -679,14 +681,13 @@ func (p *Proxy) claimedEntries(r *http.Request, claim func([]gitpack.Change) ([]
 			}
 		}
 	}
-	if forge != nil && forge.reads > 0 {
-		p.sink.emit(decisionLog(egress.Request{RunID: p.runID, Host: forge.apiHost(), Port: 443,
-			Method: http.MethodGet, Time: p.now(), Relayed: p.relayLane(r.Context())}, egress.Allow, ruleSourceGitForgeRead))
+	if forge != nil && forge.submitted > 0 {
+		p.emitForgeRead(r, forge)
 		slog.InfoContext(r.Context(), "wardyn-proxy: git push content rules read the forge",
 			slog.String("run_id", p.runID.String()),
 			subject,
 			slog.Int("still_matched", len(hits)+len(left)),
-			slog.Int("forge_reads", forge.reads))
+			slog.Int("forge_reads", forge.reads), slog.Int("forge_sent", forge.submitted))
 	}
 	return hits, left, why, nil
 }

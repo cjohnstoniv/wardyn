@@ -41,6 +41,10 @@ type ClassSupport struct {
 	// SessionRecording. A runner that predates it records by its own setting whatever the org asks,
 	// so the org treats it as one that does not record on its word (TargetFacts.Records).
 	RecordPerRun bool
+	// RecordingOnly says the substrate keeps a recorded run's terminal output out of every container log when
+	// SandboxSpec.RecordingOnly asks. A runner that predates it lacks the field, so it reads false and the org never
+	// sends it such a run (runner.TargetFacts.RecordingOnly).
+	RecordingOnly bool
 	// UserDrives and ManagedFiles are CONJUNCTION-aggregated (read BEFORE
 	// routing, unlike every OR-merged flag above): can this substrate BIND a
 	// member's user drive / deliver a root-owned file; false fail-closed.
@@ -56,6 +60,9 @@ type ClassSupport struct {
 	// Never on the wire: a runner's caps carry ClassSupport whole (hostCaps), and the reason names namespaces and
 	// API errors, so it stays with the substrate that wrote it.
 	GatedStartRefusal string `json:"-"`
+	// GvisorMonitor says the substrate runs a SandboxSpec.GvisorMonitor spec under the traced gVisor runtime: a
+	// Docker host with runsc-trace registered. Absent elsewhere and on an older runner, which refuses such a spec.
+	GvisorMonitor bool
 	// EphemeralDiskEnforcement names what binds runner.Resources.DiskMiB —
 	// `filesystem`, `eviction`, or `none`/empty. Aggregated as the WEAKEST.
 	EphemeralDiskEnforcement types.StorageEnforcement
@@ -68,6 +75,9 @@ type ClassSupport struct {
 	// AnyNodeClasses are the pinned classes whose RuntimeClass sets no scheduling, so their pods run on any
 	// node with the runtime (k8s, read at boot). OR-merged; absent on an older runner.
 	AnyNodeClasses []types.ConfinementClass
+	// Hardening is the substrate's host-level hardening state for the setup status (runner.PodHardening): the Pod
+	// Security labels of a Kubernetes runs namespace, and user namespace state. Merged across substrates.
+	Hardening runner.PodHardening
 	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes here (runner.MCPSandboxer).
 	// INTERSECTED across substrates, like UserDrives: absent means none.
 	MCPSandboxKinds []types.MachineKind

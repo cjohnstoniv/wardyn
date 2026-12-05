@@ -57,6 +57,9 @@ type RunnerHooks struct {
 	// SpoolVersion, when set, is told on every connect the organisation's AUTH_OK spool version, 1 when absent. It
 	// runs before the replay that precedes READY.
 	SpoolVersion func(int)
+	// ExitReason, when set, is told on every connect whether the organisation's AUTH_OK says it reads
+	// AgentExit.Reason (false from an organisation that does not say). It runs before the replay that precedes READY.
+	ExitReason func(bool)
 	// StreamOffline releases per-connection PTY/exec resources, not sandboxes.
 	StreamOffline func(*Peer)
 	// ConnectFailed, when set, is told each error that ended a connection attempt or a session, except
@@ -325,6 +328,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 	if c.cfg.Hooks.SpoolVersion != nil {
 		c.cfg.Hooks.SpoolVersion(max(ok.SpoolVersion, 1))
+	}
+	if c.cfg.Hooks.ExitReason != nil {
+		c.cfg.Hooks.ExitReason(ok.ExitReason)
 	}
 	c.session, c.ready = ok.SessionID, false
 	c.prior, c.authOKs = c.authOKs, c.authOKs+1

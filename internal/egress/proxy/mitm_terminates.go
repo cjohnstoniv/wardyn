@@ -26,13 +26,15 @@ type mitmSet struct {
 	ports  map[string]int
 	viaOrg map[string]bool
 	rules  map[string]bool
+	// azureLoginOnly: the door is the Entra half its key admits (loginDoorAdmits)
+	azureLoginOnly bool
 }
 
 // mitmSetOf compiles the set the proxy built from this config: the tables newProxy builds
 // (buildMITMTables), the via_org hosts, and each host a host rule set names, as Policy.namesRuleHost
 // reads them. A host only a sealed outer set names has no interception entry, so it is any port.
 func (c *Config) mitmSetOf() mitmSet {
-	t := buildMITMTables(c.MITMHosts, canonicalPATGrants(c.PATGrants), c.GitHubAPI, c.AzureARM, c.AWSSigV4, c.KubeAPI)
+	t := buildMITMTables(c.MITMHosts, canonicalPATGrants(c.PATGrants), c.GitHubAPI, c.AzureARM, c.ADOGrant.CLITenant(), c.AWSSigV4, c.KubeAPI)
 	viaOrg := make(map[string]bool, len(c.ViaOrgRoutes))
 	for _, r := range c.ViaOrgRoutes {
 		viaOrg[hostKey(r.Host)] = true
@@ -43,7 +45,7 @@ func (c *Config) mitmSetOf() mitmSet {
 			rules[r.Host] = true
 		}
 	}
-	return mitmSet{ca: c.MITMCACertPEM != "" && c.MITMCAKeyPEM != "", llm: c.MITMLLM, hosts: t.hosts, ports: t.ports, viaOrg: viaOrg, rules: rules}
+	return mitmSet{ca: c.MITMCACertPEM != "" && c.MITMCAKeyPEM != "", llm: c.MITMLLM, hosts: t.hosts, ports: t.ports, viaOrg: viaOrg, rules: rules, azureLoginOnly: t.arm != nil && !t.arm.resourceManager}
 }
 
 func (m mitmSet) portAllowed(host string, port int) bool {
@@ -154,7 +156,7 @@ func (c *Config) TerminatedHosts() []string {
 }
 
 // TerminatedOutside lists, in TerminatedHosts order, the hosts the run's proxy would open on a port no
-// allowed_domains entry names for them: a via_org host (ServeHTTP routes it before any policy decision),
+// allowed_domains entry names for them: a via_org host (ServeHTTP routes it before any policy decision), the Entra host of an Azure DevOps grant's CLI sign-in where the proxy's own decision admits it by key (loginDoorAdmits),
 // or a terminated host the proxy's own CONNECT decision (gateConnect) does not refuse there, so one it
 // admits or holds for first-use approval and opens once approved. A host the proxy refuses on every such
 // port (a denied host, a host the allowlist lacks when it asks nobody, a port the port rule closes) is not
@@ -177,7 +179,8 @@ func (c *Config) TerminatedOutside(allowed []string) []string {
 				return false
 			}
 			req := egress.Request{Host: host, Port: port, Method: http.MethodConnect}
-			return m.viaOrg[host] || gateConnect(context.Background(), req, gate, pol, portRule).outcome(canAsk) != connectRefuse
+			cg := gateConnect(context.Background(), req, gate, pol, portRule)
+			return m.viaOrg[host] || loginDoorAdmits(m.azureLoginOnly, req, cg) || cg.outcome(canAsk) != connectRefuse
 		}) {
 			out = append(out, t.String())
 		}

@@ -145,7 +145,7 @@ func TestMacOSVMUnreadableBasesFileIsFailedWithReason(t *testing.T) {
 	}
 	var out strings.Builder
 	macOSVMStatus{State: runnerwire.MacVMBaseReady, Bases: got}.writeText(&out)
-	if !strings.Contains(out.String(), "other base rc9: failed: ") || !strings.Contains(out.String(), "version 0 is not 1") {
+	if !strings.Contains(out.String(), "other base rc9: failed \u2014 ") || !strings.Contains(out.String(), "version 0 is not 1") {
 		t.Fatalf("status text:\n%s", out.String())
 	}
 }

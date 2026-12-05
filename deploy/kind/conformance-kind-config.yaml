@@ -13,3 +13,10 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 networking:
   disableDefaultCNI: true
+# UserNamespacesSupport: the K-3 user namespace case (test/conformance/userns_k8s_test.go) probes this cluster. The gate
+# is on by default from Kubernetes 1.33 and GA in 1.36, so naming it changes nothing there; on an older node it turns
+# the field on. The gate is locked GA from 1.36 (the pinned node image, deploy/base-images.txt): delete this line when a
+# node image drops the gate. The probe does not qualify on kind (runc cannot mount sysfs in a pod's user namespace),
+# so CI does not set WARDYN_TEST_K8S_USERNS=require and the case proves the boot refusal instead.
+featureGates:
+  UserNamespacesSupport: true

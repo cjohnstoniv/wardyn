@@ -22,6 +22,7 @@ type SiteFeatureSwitches struct {
 	RunInputs             *RunInputsFeature             `json:"run_inputs,omitempty"`
 	GuestKernelSensor     *GuestKernelSensorFeature     `json:"guest_kernel_sensor,omitempty"`
 	RunTracing            *RunTracingFeature            `json:"run_tracing,omitempty"`
+	GvisorMonitor         *GvisorMonitorFeature         `json:"gvisor_monitor,omitempty"`
 }
 
 // OrgSitesFeature is features.org_sites: sites that group runner pools and drives.
@@ -98,5 +99,11 @@ type GuestKernelSensorFeature struct {
 // RunTracingFeature is features.run_tracing: each new run gets its own W3C trace, which its proxy propagates and the
 // otlp sink exports.
 type RunTracingFeature struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// GvisorMonitorFeature is features.gvisor_monitor: each Wall-tier (CC2) container run on Docker runs under the
+// operator's traced gVisor runtime (runsc-trace), whose trace session streams to the ground-truth receiver.
+type GvisorMonitorFeature struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }

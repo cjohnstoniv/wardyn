@@ -69,8 +69,10 @@
 | `outage` | `OutageControls` | omitted = the site's allowance (one hour unless an admin raised it), not strict, unattended runs kept | How long a run's network keeps serving while Wardyn cannot be reached, and what happens then. A policy can only shorten the site's allowance. See [below](#outage--outagecontrols). |
 | `harness_inner_walls` | `HarnessInnerWalls` | omitted = what the harness and lane give | The harness's own walls inside Wardyn's: its `sandbox_mode` and where its `approvals` happen. Only adds walls; a looser choice refuses the run. See [below](#harness_inner_walls--harnessinnerwalls). |
 | `recording` | `string` | omitted = the organisation's level (`terminal` unless it sets one) | How much of the run is recorded: `off`, `terminal` or `screen_actions` (a desktop's screen and an action log). A ceiling's level is a minimum. `WARDYN_RECORDING_STORE=off` still records nothing. Keystrokes are never recorded at any level. See [below](#recording). |
+| `recording_output` | `string` | omitted = `stream` | Where a recorded run's terminal output is kept: `stream` or `recording-only`. A ceiling's `recording-only` is a minimum. See [below](#recording_output). |
 | `data_out` | `string` | omitted = allowed | Content leaving the run: `allowed`, `review` or `blocked`. See [below](#data_out). |
 | `local_folders` | `LocalFolderRules` | omitted = no walls | Walls for folders from a person's computer: `deny_remote`, `deny_pull`, `max_push_mib`, `max_pull_mib`, `deny`. See [below](#local_folders). |
+| `kernel` | `KernelControls` | omitted = none asked for | `{"enforce": "on"}` asks for [kernel enforcement](operations/kubernetes-kernel-enforce.md). See [below](#kernel). |
 | `git_push_any_branch` | `bool` | `false` | Turns OFF branch-namespace confinement (default **ON**) for this run's brokered pushes on every brokered lane; operator-authored, never agent-settable. See [`git_push_any_branch`](#git_push_any_branch). |
 | `push_rules` | `PushRulesSpec` | omitted = **no content rules** | Content rules for brokered git pushes on every broker lane and the Azure DevOps REST door ([details](#push_rules--pushrulesspec)). With `deny_all`, a run holding an `ssh_key`, or a `git_pat` while the git token broker is off, is refused at start. |
 | `azure_devops_capabilities` | `[]string` | omitted = the provider row's `default_profile` | This run's Azure DevOps capabilities on the per-person (Entra) lane, chosen only within the row's `capability_ceiling`; unknown or unpermitted choices are refused. See [`azure_devops_capabilities`](#azure_devops_capabilities). |
@@ -1540,6 +1542,14 @@ Walls for folders from a person's computer (#2990): `wardyn sync` folders and co
 - Audit: `run.local_folder.deny`, with the `wall`, its `layer`, the unit `name` and `locked`, is written by the sync channel (its `deny_pull` guard, `deny_remote` and its size limits), a computer-folder pass's size limits, and the bring-back under `deny_pull`.
 - A refusal at create, preflight or preview answers 422 `local_folder_walled` and writes no audit row.
 
+## `kernel`
+
+In-kernel controls for the run. A layer below can only turn enforcement on, never off.
+
+| Field | Type | Default | What it asks for |
+|---|---|---|---|
+| `enforce` | `KernelEnforce` | omitted = none | `on` asks for Tetragon's in-kernel enforcement on the run's agent pod: Kubernetes, CC1 only, with `WARDYN_K8S_KERNEL_ENFORCE` on. A run that cannot have it is refused, never started without it. `off` asks for none. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
+
 ## `tool_rules` — `[]ToolRule`
 
 - `tool_approvals` has two settings: `auto` runs every tool with no gate at all, and `hold` routes **every** gated call to a human. `tool_rules` sets an effect per tool.
@@ -1704,6 +1714,21 @@ Residual: a rule constrains requests addressed to its host name, not every route
 - The level is resolved once at dispatch and kept on the run as `recording_level`; a run resolved to `off` is `not_recorded: policy_off`.
 - A take over keeps no screen frames until the hand back, on every replica and after a restart. After a `wardynd` restart during a take over, the earlier `desktop.recording.pause` row has no matching resume; the new process writes and closes its own.
 
+## `recording_output`
+
+- `stream` (omitted): as in 0.11.0-rc.12. On Kubernetes `wardyn-rec` copies the terminal output to the agent's container log, and `GET /runs/{id}/output` streams it as `source` `stdout`.
+- `recording-only`: no copy reaches the container log, so the node's log, `pods/log` and cluster log collectors see none of the terminal output.
+  - For a task run, `GET /runs/{id}/output` serves it from the run's recording: `source` `recording`, under the recording's grant, erasure and mask rules. An interactive run's terminal is its session, and its recording gives no output here.
+  - It reads `incomplete`, since a recording never vouches the output whole. A missing recording is a `capture_gap`; an erased one answers 410 `recording_erased`.
+  - It covers terminal output the launcher routes through `wardyn-rec`, in supported runs; not what the agent writes to a file or the network.
+- Supported: a recorded container run on Kubernetes, on the server's cluster or a Kubernetes runner that advertises it.
+  - Any other run fails at dispatch, `recording_only_refused`, before anything is created: Docker, a VM, an older runner, one with `--recording-store off`, a run not recorded.
+  - Placement passes over a runner that does not advertise it. A move or a revive goes only to a runner that still does, judged again on the runner's own session.
+  - A run that streams is not revived once its owner's profile, or a capped service's sponsor's, requires `recording-only` (`recording_only_refused`).
+  - `wardyn-rec` runs with `-recording-only`; one older than the flag refuses it and runs nothing.
+  - `recording: off` cannot set it.
+- A ceiling's `recording-only` is a minimum, applied at create and again at dispatch. The run keeps it as `recording_output` for every later read.
+
 ## `harness_inner_walls` — `HarnessInnerWalls`
 
 **What it is.**
@@ -1855,6 +1880,16 @@ So an entry a pattern matches is judged one of two ways:
 >
 > - No comparison can be made there, so an entry that reaches anything the repository already has — `infra/**` against an existing `infra/`, or `Makefile` — refuses every push, including one that never touches it.
 > - The run's risk grade says so (`push_rules`, `deny_paths on <host>`) before the first push does.
+
+**GitHub push rulesets as evidence (verify only).**
+
+- With `WARDYN_PUSH_FORGE_RULESETS=on`, a brokered GitHub push under `deny_paths` reads the repository's push rulesets with the run's own credential. Wardyn writes none.
+- A `deny_paths` entry counts only when the repository is private or internal and an active push ruleset spells it in `file_path_restriction`, in plain syntax and with a trailing `/` read as `/**`. That ruleset must list an empty `bypass_actors` and report `current_user_can_bypass` `never`.
+- A hit puts the repository, the ruleset id and the time it was observed in the `cause` of a `brokered:git:forge-ruleset` row on the push. That row is evidence, not a request: it says whether this push made the read or reused an earlier one (a read is reused for one minute).
+- The GETs a push actually makes are the `brokered:git:forge-read` row's, written whether the read found a ruleset, found none or failed part way. A push served from the reused read makes none and writes none. The read is at most two GETs plus one per push ruleset, and no more than 10 rulesets are fetched in full.
+- The read covers the first page of 100 rulesets and the first 10 active push rulesets. Past either, the read is incomplete: the row says no match was observed among the inspected rulesets and that the other entries are unknown, never that Wardyn's rules alone cover them.
+- The pack parser still decides every push. A public repository, a missing `bypass_actors` field, a failed or slow read (3 seconds at most) and `require_review_paths` leave Wardyn's rules alone.
+- This compares spellings and has not been shown on a live repository.
 
 **What these rules do not stop.**
 
@@ -2051,7 +2086,7 @@ So an entry a pattern matches is judged one of two ways:
 | `workspace_secret_names` | `[]string` | `[]` | Operator-declared secret **names**, resolved against the at-rest secret store; a reserved platform-internal name is refused at write time. See [`workspace_secret_names`](#workspace_secret_names). |
 | `workspace_secret_values` | `[]string` | `[]` | **Not settable on a policy write** — populated internally by dispatch from `workspace_secret_names` and, with `detect_secrets` on, the placed `env_secret` and `file_secret` values, only in memory, only for the proxy sidecar. |
 | `detect_secrets` | `bool` | `false` | Exact match against the resolved `workspace_secret_names` corpus and every `env_secret` and `file_secret` value placed in the run. See [Placed secrets](#placed-secrets). |
-| `detect_secret_patterns` | `bool` | `false` | Regex catalog of well-known secret *formats* (AWS/GitHub/Slack/Google keys, PEM, JWTs, Stripe). Higher precision than entropy; false-positives on example keys in code. |
+| `detect_secret_patterns` | `bool` | `false` | Regex catalog of well-known secret *formats*, Wardyn's and gitleaks v8's; the generic ones are report-only (`info`). Higher precision than entropy; false-positives on example keys. |
 | `detect_entropy` | `bool` | `false` | Shannon-entropy detector. High false-positive rate in code; emits medium severity so a strict `block_min_severity` can exclude it. |
 | `detect_pii` | `bool` | `false` | Regex/Luhn PII detector. Best-effort visibility signal, never a control. |
 | `detector_sidecar_url` | `string` | (unset) | Out-of-process detector URL the proxy POSTs each span to; its host must also be in this same policy's `allowed_domains` (or `allow_all_egress`). See [`detector_sidecar_url`](#detector_sidecar_url). |
@@ -2063,7 +2098,7 @@ So an entry a pattern matches is judged one of two ways:
 | `on_scanner_error` | `string` | `pass` | `pass` (fail-open, the request still flows) or `block` (fail-closed in block mode). |
 | `require_inspectable_llm` | `bool` | `false` | Refuse to schedule a run whose resolved LLM transport is opaque: Bedrock, SigV4 or bearer. A Claude subscription is inspectable, on a route-through host too. Requires `intercept_tls` — only TLS-MITM gives a runtime guarantee. Default only warns. |
 | `intercept_tls` | `bool` | `false` | Opt the run into TLS-MITM of opaque CONNECT tunnels to known LLM hosts, making the subscription-OAuth path inspectable. |
-| `block_min_severity` | `string` | `low` | Minimum finding severity that blocks in `block` mode: `low`, `medium`, `high`, `critical`. |
+| `block_min_severity` | `string` | `low` | Minimum finding severity that blocks in `block` mode: `info`, `low`, `medium`, `high`, `critical`. `info` also blocks report-only findings. |
 
 - `workspace_secret_values`: Never stored, never read back, never logged (a stray value is redacted to a count wherever the spec is otherwise echoed). Values shorter than the masking floor are ignored.
 - Rerouting keys: a model call whose body carries `fallbacks`, `models`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override` or `preset` is refused in `block` and logged in `alert` (`scan:reroute-keys`), before the scan and on the Responses routes. A body that cannot be read for them is refused in `block` and logged as `unparsable` in `alert`. A route set to `inspection: gateway` is not checked.

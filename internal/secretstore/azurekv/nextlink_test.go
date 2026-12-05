@@ -113,6 +113,12 @@ func virtualStore(t *testing.T, f *fakeKV) *Store {
 	t.Helper()
 	s := newFakeStore(t, f, func(c *Config) { c.VaultURL = "https://" + virtualVault })
 	s.c.http.Transport = mapVault{f: f, next: s.c.http.Transport}
+	// A write is confirmed only by an id on this vault (confirmWrite): the fake answers with the virtual origin.
+	f.mu.Lock()
+	f.setID = func(name, version string) string {
+		return "https://" + virtualVault + "/secrets/" + name + "/" + version
+	}
+	f.mu.Unlock()
 	return s
 }
 

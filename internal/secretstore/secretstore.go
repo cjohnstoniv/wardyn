@@ -152,6 +152,8 @@ var PlatformNames = map[string]bool{
 	"wardyn-gateway-client-ca": true,
 	// The audit checkpoint signing key (cmd/wardynd's loadOrCreateAuditReceiptKey).
 	"wardyn-audit-receipt-key": true,
+	// The ML-DSA-87 half of the hybrid audit checkpoint key (cmd/wardynd's attachAuditReceiptHybridKey).
+	"wardyn-audit-receipt-hybrid-key": true,
 	// The runner peer key (cmd/wardynd's loadRunnerPeer).
 	"wardyn-runner-peer-key": true,
 	// The hybrid laptop's org device credential (cmd/wardynd's bootHybrid).

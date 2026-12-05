@@ -464,7 +464,13 @@ func applyDriveToPod(pod *corev1.Pod, drive *types.DriveMount, i int, runtimeHan
 	if spec.SecurityContext == nil {
 		spec.SecurityContext = &corev1.PodSecurityContext{}
 	}
+	fs := managedDrivePodContext()
+	spec.SecurityContext.FSGroup, spec.SecurityContext.FSGroupChangePolicy = fs.FSGroup, fs.FSGroupChangePolicy
+}
+
+// managedDrivePodContext is the pod-level context a managed drive's pod carries (applyDriveToPod), kept in one place
+// so the user namespace probe for a drive's storage class runs under exactly the context a run does.
+func managedDrivePodContext() *corev1.PodSecurityContext {
 	policy := corev1.FSGroupChangeOnRootMismatch
-	spec.SecurityContext.FSGroup = int64Ptr(driveFSGroup)
-	spec.SecurityContext.FSGroupChangePolicy = &policy
+	return &corev1.PodSecurityContext{FSGroup: int64Ptr(driveFSGroup), FSGroupChangePolicy: &policy}
 }

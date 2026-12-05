@@ -258,6 +258,18 @@ https://<your-wardyn-address>/api/v1/scm/azure-devops/callback
   - and Wardyn stores the grant sealed in that person's own namespace.
 - Where consent was not captured there, the **Connect Azure DevOps** door in Settings does the same through a redirect to Azure DevOps' own login.
 - From then on, their clones and their Azure DevOps REST calls are authorised as *them*, not as a shared account.
+- On an Azure DevOps Services run in a Linux or macOS sandbox, the Azure CLI is signed in too: `az account show` answers with one tenant-level account in the row's tenant.
+  - `az rest --resource 499b84ac-1321-427f-aa17-267ca6975798 --url https://dev.azure.com/<org>/...` is authorised as the person, under the same request check as any other REST call.
+  - The CLI's token cache holds an inert placeholder. On `login.microsoftonline.com` the proxy answers the tenant's public sign-in document and refuses every token request; on the organisation's hosts it adds the person's credential.
+  - No allowlist entry opens `login.microsoftonline.com`: the proxy admits it for that door alone and never connects to it. The run's host marks list it as opened outside the allowlist.
+  - A run that also attaches an Azure CLI component keeps that component's profile, with Azure DevOps added to its cache.
+  - With the sign-in on, the run never reaches Microsoft's real sign-in page. No first-use approval is asked for `login.microsoftonline.com`, and an in-sandbox `az login` or a desktop browser sign-in to Microsoft gets the proxy's refusal.
+  - There is no Azure CLI sign-in in these cases:
+    - the run's policy allows or denies `login.microsoftonline.com` (by name or a `*.` wildcard), or allows all egress;
+    - the owner's governance profile or the Wardyn boundary denies `login.microsoftonline.com`, or allows a list that lacks it on port 443;
+    - the organisation relays the run's Azure DevOps token (`via_org`);
+    - the run's runner does not advertise support;
+    - the server's proxy image is not proven Wardyn's 0.11.0-rc.12 or later image (a mirror proves by digest or content).
 - A run's credential covers an onboarded workspace's repositories and the run's own `repo` alike.
   - It never covers `devcontainer_repo`, which the server clones.
   - `inline_policy.workspace_repos` naming a repository that is not onboarded is still refused.
@@ -366,7 +378,7 @@ That has two consequences:
 - A super admin opts a connection in with `entra.runner_resident` on `PUT /workspace-providers`. It is off by default and audited on `workspace_provider.write`.
   - Under `WARDYN_GOVERNANCE_SECOND_HUMAN` a policy change waits for a second person.
 - **Where the token is.** The runner's proxy fetches it from the organisation over the runner's relay, as on the cluster, and renews it before expiry. It is held only in the memory of the runner's proxy, on the person's own computer, at most `pat_max_hours` (default 8): never on disk or in the keystore. Root on that computer can read it.
-  - The sandbox's environment holds only the inert placeholder (`AZURE_DEVOPS_EXT_PAT`); the proxy adds the token to requests on the way out. A host that echoes request headers can return it to the sandbox ([residuals](CREDENTIALS.md#residuals)).
+  - The sandbox holds only inert placeholders (`AZURE_DEVOPS_EXT_PAT` and the Azure CLI's token cache); the proxy adds the token to requests on the way out. A host that echoes request headers can return it to the sandbox ([residuals](CREDENTIALS.md#residuals)).
   - `entra.runner_resident_sandbox` (needs `runner_resident`) has no effect in this version. It is stored and audited, and no run reads it: off or on, the sandbox sees the same placeholder and the token is not put in it.
   - Posture: the class has no requirement of its own. The `ado_minted_pat` row of the delivery policy, global or per `by_trust`, may carry `require_posture` with `mdm_managed`, `disk_encrypted` and `os_min` per OS. Every fetch judges it against the posture the runner reports. A runner that reports no posture fails every posture requirement. A run with a confinement floor is refused (`runner_posture_unmet`).
 - Write access is as on the cluster: read by default; `code_write` and pull requests through the capability approval.

@@ -91,3 +91,50 @@ func TestRecordFlag_OldRunnerDoesNotRecordOnTheOrgsWord(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordingOnly_OnlyARunnerThatAdvertisesIt: a recording-only run goes only to a runner whose caps say it keeps
+// the output out of its container logs. An older runner, which lacks the field and would copy the output anyway,
+// and a runner that does not record, read false; the ask is on the wire only when set.
+func TestRecordingOnly_OnlyARunnerThatAdvertisesIt(t *testing.T) {
+	cc1 := []types.ConfinementClass{types.CC1}
+	for _, tc := range []struct {
+		name    string
+		support substrate.ClassSupport
+		want    bool
+	}{
+		{"runner older than recording-only", substrate.ClassSupport{Classes: cc1, SessionRecording: true, RecordPerRun: true}, false},
+		{"runner older than per-run recording", substrate.ClassSupport{Classes: cc1, SessionRecording: true, RecordingOnly: true}, false},
+		{"new runner, --recording-store off", substrate.ClassSupport{Classes: cc1, RecordPerRun: true, RecordingOnly: true}, false},
+		{"new runner, recording on", substrate.ClassSupport{Classes: cc1, SessionRecording: true, RecordPerRun: true, RecordingOnly: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := runnertest.NewRig(t, rid)
+			data, err := json.Marshal(runnerwire.Caps{Support: tc.support})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.Sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+			if f, ok := rig.Sub.Advertised(); !ok || f.RecordingOnly != tc.want {
+				t.Fatalf("Advertised = %+v, %v; want RecordingOnly %v", f, ok, tc.want)
+			}
+		})
+	}
+	stream, _ := json.Marshal(runnerwire.CreateSandboxArgs{Spec: runner.SandboxSpec{RunID: uuid.New()}})
+	only, _ := json.Marshal(runnerwire.CreateSandboxArgs{Spec: runner.SandboxSpec{RunID: uuid.New(), RecordingOnly: true}})
+	if bytes.Contains(stream, []byte(`"recording_only"`)) || !bytes.Contains(only, []byte(`"recording_only":true`)) {
+		t.Fatalf("creates = %s and %s, want recording_only only on the second", stream, only)
+	}
+	// The create is judged on the session's caps (refuseRecordingOnly), so this runner reports that it records only.
+	rig := runnertest.NewRig(t, rid)
+	c, _ := rig.Sub.Caps()
+	c.Support.SessionRecording, c.Support.RecordPerRun, c.Support.RecordingOnly = true, true, true
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.Sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+	create(t, rig, func(s *runner.SandboxSpec) { s.RecordingOnly = true })
+	if got := rig.Fake.Created[len(rig.Fake.Created)-1]; !got.RecordingOnly {
+		t.Fatalf("recording_only on the runner = false, sent true")
+	}
+}

@@ -56,15 +56,19 @@ type Capabilities struct {
 	ExecOutputUncaptured bool                     `json:"-"`
 	NetworkPolicyCheck   NetPolCheck              `json:"network_policy_check,omitzero"` // the k8s canary's live verdict and the time of the check that produced it; the worst across substrates
 	UntaintedPools       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass nodes the runner's own placement may also use, read at boot
+	Hardening            PodHardening             `json:"-"`                             // the substrates' host-level hardening state (userns, Pod Security), for the setup status; never on the wire
 	AnyNodeClasses       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass sets no scheduling, so their pods run on any node with the runtime, read at boot
+
+	// RecordingOnly: every substrate keeps a recorded run's terminal output out of its container log when
+	// SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly). AND-aggregated, false fail-closed.
+	RecordingOnly bool `json:"recording_only,omitempty"`
 }
 
 // SandboxSpec is everything a driver needs to create one governed sandbox.
 type SandboxSpec struct {
 	RunID uuid.UUID
-	// RunnerID, when set, routes the create to the substrate of that registered
-	// runner (named "runner:<id>"); empty means the cluster. It is a routing
-	// carrier for the orchestrator, not something a substrate reads.
+	// RunnerID, when set, routes the create to the substrate of that registered runner (named "runner:<id>"); empty
+	// means the cluster. It is a routing carrier for the orchestrator, not something a substrate reads.
 	RunnerID string
 	// RunnerMaxRuns is that runner's max_runs when the create was sent: the runner refuses a create past
 	// it, a backstop to the control plane's own count. 0 sets no bound.
@@ -85,8 +89,7 @@ type SandboxSpec struct {
 	// holding pods/get); docker passes them as container env, readable only
 	// through the daemon socket — the same trust boundary as the run token.
 	SecretEnv map[string]string
-	// ProxyConfig wires the L0 path: the sandbox's only egress is the
-	// wardyn-proxy sidecar identified here.
+	// ProxyConfig wires the L0 path: the sandbox's only egress is the wardyn-proxy sidecar identified here.
 	ProxyConfig ProxyConfig
 	Resources   Resources         // hard caps (cgroups / ResourceQuota)
 	Labels      map[string]string // attached for attestation selectors and audit
@@ -117,6 +120,9 @@ type SandboxSpec struct {
 	// GateAgent asks for the agent pod held until ReleaseGate; CreateSandbox then returns without waiting for it.
 	// Omitted when false. A substrate that cannot hold refuses (ErrGatedStartUnsupported); an older runner is never sent it.
 	GateAgent bool `json:"gate_agent,omitempty"`
+	// GvisorMonitor asks for the run under the traced gVisor runtime (gvisor_monitor.go). Omitted when false.
+	GvisorMonitor bool `json:"gvisor_monitor,omitempty"`
+	KernelEnforce bool `json:"kernel_enforce,omitempty"` // kernel.enforce: on; only the server's own Kubernetes driver honours it, and dispatch refuses the run on any other target, so no other driver is sent it.
 	// OnWaiting, non-nil, reports WHY the sandbox isn't up yet, each time the
 	// reason CHANGES. Called SYNCHRONOUSLY on CreateSandbox's own goroutine
 	// (must not block). Call NotifyWaiting, never the field.
@@ -143,6 +149,10 @@ type SandboxSpec struct {
 	// and the substrate records by its own setting, as before; a substrate never records past its own
 	// setting either way (RecordWithin).
 	Record *bool `json:"record,omitempty"`
+	// RecordingOnly asks that a recorded run's terminal output reach no container log: the recording keeps it alone
+	// (types.RecordingOutputOnly). Dispatch sends it only to a target whose facts say RecordingOnly; a runner that
+	// predates it would ignore it, so it is never sent one.
+	RecordingOnly bool `json:"recording_only,omitempty"`
 	// MachineKind is the sandbox's kind; empty is a container. A substrate that cannot start the kind
 	// refuses the create before creating anything, never falls back to a container.
 	MachineKind types.MachineKind `json:"machine_kind,omitempty"`
@@ -164,6 +174,8 @@ type SandboxSpec struct {
 	// the base allows. Only dispatch sets it, from the run's stored mode (types.AgentRun.BackgroundOnly),
 	// never from a request or a run token. Every other sandbox ignores it.
 	DesktopViewOnly bool `json:"desktop_view_only,omitempty"`
+	// TraceProxyImage is the proxy image a traced run's sidecar starts on: the one the session it is sent on proved trace on.
+	TraceProxyImage string `json:"trace_proxy_image,omitempty"` // see trace_hold.go
 }
 
 // RecordWithin is whether this run is recorded on a substrate whose own setting is ceiling.
@@ -298,8 +310,8 @@ type ProxyConfig struct {
 	// approve_each, so an older proxy refuses the config and the run does not start on it.
 	MCPApproveEach      *proxy.MCPApproveEachConfig `json:"mcp_approve_each,omitempty"`
 	ActivityIgnoreHosts []string                    `json:"activity_ignore_hosts,omitempty"` // proxy.Config.ActivityIgnoreHosts: hosts whose allowed requests are not activity
-	// NoNetwork is proxy.Config.NoNetwork: a run launched with the no-network wall preset.
-	NoNetwork bool `json:"no_network,omitempty"`
+	NoNetwork           bool                        `json:"no_network,omitempty"`            // proxy.Config.NoNetwork: a run launched with the no-network wall preset
+	TLSPostQuantum      string                      `json:"tls_post_quantum,omitempty"`      // proxy.Config.TLSPostQuantum: require, or "" for report
 	// Outage is the run's outage terms (#4082); nil for the default ones, so an older proxy never sees the key.
 	Outage *proxy.OutageConfig `json:"outage,omitempty"`
 	// Trace is proxy.Config.Trace: set only for a traced run, so an older proxy never sees the key.
@@ -359,8 +371,7 @@ type AttachOptions struct {
 	Observer bool
 }
 
-// Session is a live, bidirectional interactive PTY stream into a RUNNING
-// sandbox, opened by Runner.Attach.
+// Session is a live, bidirectional interactive PTY stream into a RUNNING sandbox, opened by Runner.Attach.
 //
 // SECURITY (invariant 3): runs INSIDE the existing sandbox, bounded by the
 // same L0 confinement envelope as the agent; opens NO new network path.
@@ -896,21 +907,6 @@ type ImageDescriber interface {
 type ImageRemover interface {
 	ImageRemove(ctx context.Context, ref string) error // a ref already absent is NOT an error
 }
-
-// ErrDriveUntouched marks a refusal a DriveReclaimer made before it changed anything: nothing was deleted, and the
-// object is as it was. A caller that issued a delete under a claim may then give the claim up. It rides beside the
-// refusal's own sentinel (see Untouched) and is never answered for a refusal that may have changed something, nor
-// by a Mac, whose answer crosses the wire without it.
-var ErrDriveUntouched = errors.New("runner: the drive's storage was not touched")
-
-// untouched is err that also answers errors.Is(ErrDriveUntouched); its text is err's.
-type untouched struct{ err error }
-
-func (u untouched) Error() string   { return u.err.Error() }
-func (u untouched) Unwrap() []error { return []error{u.err, ErrDriveUntouched} }
-
-// Untouched marks err, a refusal made before anything changed, as ErrDriveUntouched too.
-func Untouched(err error) error { return untouched{err} }
 
 // Containment-pending kinds (a k8s runner, design K1 §3.1 Q2): StopProxy could not prove the proxy
 // stopped, and the run's other pod is either proven stopped (agent_only) or also past its delete

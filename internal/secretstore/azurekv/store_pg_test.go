@@ -8,6 +8,7 @@ package azurekv
 // WARDYN_TEST_PG; each test gets its own throwaway database.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -512,6 +513,46 @@ func TestMigrate_BothWaysLeavesNothingBehind(t *testing.T) {
 	f.mu.Unlock()
 	if live+soft != 0 {
 		t.Fatalf("Key Vault still holds %d live and %d deleted secrets after moving back", live, soft)
+	}
+}
+
+// A write the vault answers 404 is no copy: the migration aborts and the row
+// keeps its local ciphertext, its version and its revision.
+func TestMigrate_AnUnconfirmedWriteLeavesTheLocalRowAlone(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	id, _ := age.GenerateX25519Identity()
+	ctx := t.Context()
+	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := local.For("alice").Put(ctx, "pat", []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
+	type rowState struct {
+		version int16
+		rev     int64
+		ct      []byte
+	}
+	state := func() (r rowState) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT enc_version, value_rev, ciphertext FROM secrets WHERE owned_by='alice' AND name='pat'`).Scan(&r.version, &r.rev, &r.ct); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	before := state()
+	forceNextWrite(f, http.StatusNotFound)
+	if res, err := local.(*secretstorepg.Store).Migrate(ctx, Name, func(string, string) {}); err == nil {
+		t.Fatalf("Migrate with the write answered 404 = (%+v, nil); want an abort", res)
+	}
+	if after := state(); after.version != before.version || after.rev != before.rev || !bytes.Equal(after.ct, before.ct) {
+		t.Fatalf("row after the unconfirmed write = (version %d, rev %d), was (%d, %d); want it unchanged", after.version, after.rev, before.version, before.rev)
+	}
+	if got, err := local.For("alice").Get(ctx, "pat"); err != nil || string(got) != "v1" {
+		t.Fatalf("Get = (%q, %v), want v1 from the local row", got, err)
 	}
 }
 

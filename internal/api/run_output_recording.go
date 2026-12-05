@@ -5,8 +5,11 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"log/slog"
 	"time"
 
@@ -59,6 +62,51 @@ func (s *Server) recordingOutputEnabledNow(ctx context.Context, run types.AgentR
 	return known && uncaptured, err
 }
 
+// recordingFillsStdoutNow is recordingOutputEnabledNow for a recorded run whose runner captured its stdout: whether
+// row, the run's final row, is a direct stdout capture that came out incomplete, which the run's recording may fill.
+// The store keeps the recording's output in its place only when it holds every byte the row does and more
+// (store.RunOutputStore.SaveRecordingRunOutput), as a recording row: incomplete, never vouched whole. The bool and
+// the error are as recordingOutputEnabledNow's.
+func (s *Server) recordingFillsStdoutNow(ctx context.Context, run types.AgentRun, row store.RunOutput) (bool, error) {
+	if row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated ||
+		s.cfg.RecordingStore == nil || s.cfg.ExecOutputTailOff || s.runOutputStore() == nil ||
+		run.Interactive || runIsUnrecordable(run) || run.NotRecorded != "" {
+		return false, nil
+	}
+	expired, err := s.runOutputExpiredNow(ctx, run)
+	return !expired, err
+}
+
+// fillStdoutFromRecording follows a direct stdout capture just stored incomplete (row) with the recovery a capture
+// gap waiting on a recording runs (finalizeRecordingOutput), when the run's recording may fill it
+// (recordingFillsStdoutNow). A recording not uploaded yet is read when its upload commits (uploadedRecordingOutput).
+func (s *Server) fillStdoutFromRecording(ctx context.Context, st store.RunOutputStore, row store.RunOutput) {
+	if s.cfg.Store == nil || s.cfg.RecordingStore == nil {
+		return
+	}
+	run, err := s.cfg.Store.GetRun(ctx, row.RunID)
+	if err != nil {
+		return
+	}
+	if fill, err := s.recordingFillsStdoutNow(ctx, run, row); fill && err == nil {
+		_ = s.finalizeRecordingOutput(ctx, st, run) // logged inside; a failure leaves the work durable for the sweep
+	}
+}
+
+// stdoutAwaitsRecording is whether run has ended with its captured stdout stored incomplete, a row its recording may
+// fill (recordingFillsStdoutNow). A row that cannot be read answers false, and the read door's repair asks again.
+func (s *Server) stdoutAwaitsRecording(ctx context.Context, run types.AgentRun) bool {
+	if !run.State.IsTerminal() {
+		return false
+	}
+	row, found, err := s.readStoredRunOutputMeta(ctx, run.ID)
+	if err != nil || !found || row.CapturedAt == nil {
+		return false
+	}
+	fill, err := s.recordingFillsStdoutNow(ctx, run, row)
+	return fill && err == nil
+}
+
 // uploadedRecordingOutput runs only after the cast commit. The durable work
 // record precedes the receipt; a crash between those stores remains an
 // unacknowledged upload, repairable by an authorized missing/gap output read.
@@ -77,8 +125,9 @@ func (s *Server) uploadedRecordingOutput(ctx context.Context, runID uuid.UUID) e
 	}
 	// The runner never withholds a receipt: one that cannot be asked owes
 	// nothing here, like one that captures. The cast is kept, and the run's end
-	// or an authorized read asks the runner again.
-	if uncaptured, _ := s.execOutputCapture(ctx, run); !uncaptured {
+	// or an authorized read asks the runner again. A run whose captured stdout
+	// was stored incomplete before this upload owes the recovery that may fill it.
+	if uncaptured, _ := s.execOutputCapture(ctx, run); !uncaptured && !s.stdoutAwaitsRecording(ctx, run) {
 		return nil
 	}
 	st := s.runOutputStore()
@@ -179,7 +228,7 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 		if err != nil || !ok {
 			return err
 		}
-		row, reason := s.readRecordingOutput(ctx, run.ID)
+		row, reason := s.readRecordingOutput(ctx, run.ID, stdoutToContinue(ctx, st, run.ID))
 		switch reason {
 		case "recording_over_budget":
 			return errRecordingOutputOverBudget
@@ -236,15 +285,20 @@ func recordingOutputGap(runID uuid.UUID) store.RunOutput {
 	return store.RunOutput{RunID: runID, Source: recordingOutputSource, Incomplete: true, CaptureGap: true}
 }
 
-func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID) (store.RunOutput, string) {
+// readRecordingOutput reads run's recording into its masked output row, or answers a gap and its reason. stdout, when
+// not nil, is the run's direct stdout that came out incomplete (stdoutToContinue): a row whose masked output begins
+// with every byte of it and holds more carries its digest (Continues), which the store asks of a row that replaces it.
+func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdout []byte) (store.RunOutput, string) {
 	gap := recordingOutputGap(runID)
 	if !s.maskCovered(ctx, runID) {
 		return gap, "mask_uncovered"
 	}
+	// The tail is private and takes no capture generation: a new one would leave the run's stored stdout and its
+	// chunks behind the stream's authority (outputStream.servableRow), and no reader of this tail asks for one.
 	tail := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
-	tail.gen = s.takeCaptureGen(ctx, runID)
 	tail.sink = &tailSink{ring: &tail.ring}
-	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: tail.sink, guard: s.maskGuard(runID)}
+	begins := &prefixCheck{want: stdout}
+	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins), guard: s.maskGuard(runID)}
 	readCtx, cancel := context.WithTimeout(ctx, s.outputRecoverWait())
 	defer cancel()
 	done := make(chan error, 1)
@@ -305,21 +359,62 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID) (stor
 		}
 		return gap, "recording_unavailable"
 	}
-	return store.RunOutput{
+	row := store.RunOutput{
 		RunID: runID, Output: out, Truncated: truncated, Source: recordingOutputSource,
 		Incomplete: true, MaskScope: s.liveMaskScope(false),
-	}, ""
+	}
+	// A truncated row has lost its start, so the check is the stream's; the bytes the seal released last never pass
+	// it, and a stdout that reaches into them is not shown continued.
+	if stdout != nil && (truncated && begins.held() || !truncated && len(out) > len(stdout) && bytes.HasPrefix(out, stdout)) {
+		sum := sha256.Sum256(stdout)
+		row.Continues = sum[:]
+	}
+	return row, ""
 }
+
+// stdoutToContinue is the bytes of run's final row when that row is direct stdout that came out incomplete, which a
+// recording row replaces only when it continues them (readRecordingOutput); nil for any other row, or none.
+func stdoutToContinue(ctx context.Context, st store.RunOutputStore, runID uuid.UUID) []byte {
+	row, found, err := st.GetRunOutput(ctx, runID)
+	if err != nil || !found || row.CapturedAt == nil || row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated {
+		return nil
+	}
+	return append([]byte{}, row.Output...)
+}
+
+// prefixCheck follows what is written to it against want: held reports that it began with all of want.
+type prefixCheck struct {
+	want []byte
+	n    int
+	diff bool
+}
+
+func (p *prefixCheck) Write(b []byte) (int, error) {
+	if k := min(len(b), len(p.want)-p.n); k > 0 && !p.diff {
+		p.diff = !bytes.Equal(b[:k], p.want[p.n:p.n+k])
+	}
+	p.n += len(b)
+	return len(b), nil
+}
+
+func (p *prefixCheck) held() bool { return !p.diff && p.n >= len(p.want) }
 
 // repairRecordingOutput runs only for a caller that may read recovered command output: a
 // recordingReader, or an issuer portal's grant for its own person's non-interactive run. A cooldown
 // bounds rereads of unchanged gaps, including a lost upload receipt on restart.
 func (s *Server) repairRecordingOutput(ctx context.Context, run types.AgentRun, row store.RunOutput, found bool) (store.RunOutput, bool, error) {
-	if !run.State.IsTerminal() || found && row.CapturedAt != nil && !row.CaptureGap {
+	if !run.State.IsTerminal() {
 		return row, found, nil
 	}
-	// The read door rebuilds no output on a guess: a window it cannot judge is the read's error (a 500).
-	on, err := s.recordingOutputEnabledNow(ctx, run)
+	// The read door rebuilds no output on a guess: a window it cannot judge is the read's error (a 500). A final row
+	// is read again from the recording only when it is captured stdout that came out incomplete.
+	var on bool
+	var err error
+	if found && row.CapturedAt != nil && !row.CaptureGap {
+		on, err = s.recordingFillsStdoutNow(ctx, run, row)
+	} else {
+		on, err = s.recordingOutputEnabledNow(ctx, run)
+	}
 	if !on {
 		return row, found, nil
 	}

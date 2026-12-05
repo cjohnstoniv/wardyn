@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -168,7 +167,7 @@ func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 	if d.cfg.ImagePullSecret != "" {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
-	placement, err := d.placement.withArches(spec.ImageArches)
+	placement, err := d.placement.withArches(enforceArches(spec))
 	if err != nil {
 		return err
 	}
@@ -198,7 +197,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.netPolRefusal(ns); err != nil { // the canary's live verdict; running sandboxes are untouched
 		return runner.Sandbox{}, err
 	}
-	if err := d.checkRunInputsImage(spec); err != nil { // before anything exists
+	if err := cmp.Or(d.kernelEnforceRefusal(spec), recordingOnlyRefusal(spec, d.cfg.Record), d.checkRunInputsImage(spec), d.checkADOCLIImage(spec.ProxyConfig.ADOGrant.CLITenant() != ""),
+		d.checkPostQuantumImage(spec.ProxyConfig.TLSPostQuantum != "")); err != nil { // before anything exists
 		return runner.Sandbox{}, err
 	}
 
@@ -213,6 +213,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// A No network run's proxy pod reaches only Wardyn: the plan that says how is made before anything
 	// exists (a PVC included), so a refusal is returned bare, with nothing to tear down.
 	proxyEgress, cpPin, err := d.proxyEgressPlan(ctx, spec)
+	if err != nil {
+		return runner.Sandbox{}, err
+	}
+	userNS, err := d.userNSFor(ctx, ns, enforced, runtimeClassName, spec)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -325,7 +329,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// MANAGED FILES ride it too: not because the content is secret, but
 	// because a Secret volume is the only projection here that lands a file
 	// root-owned and read-only in a directory the agent can't replace.
-	for k, v := range managedFileSecretData(spec.ManagedFiles) {
+	for k, v := range addEnforceSentinel(managedFileSecretData(spec.ManagedFiles), spec) {
 		secretData[k] = v
 	}
 	sec := &corev1.Secret{
@@ -356,6 +360,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		RunID: spec.RunID, Namespace: ns, SecretName: secretName(spec.RunID),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: spec.ProxyConfig.ControlPlaneURL,
 		Azure: len(spec.ProxyConfig.AzureGates) > 0, Labels: withClassLabel(spec.Labels, spec.ConfinementClass), CPPin: cpPin,
+		UserNS: userNS.on,
 	})
 	if err != nil {
 		return fail(err)
@@ -445,6 +450,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		applyDriveToPod(agentPod, &spec.Drives[i], i, runtimeHandler)
 	}
 	shareWorkFolder(agentPod, spec, keptWork)
+	d.hardenAgentPod(agentPod, userNS, spec.Image)
 	addExtraContainers(agentPod, spec, d.withRunnerTrustedCA(spec.Env))
 	if runtimeClassName != "" {
 		agentPod.Spec.RuntimeClassName = &runtimeClassName
@@ -452,8 +458,12 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.placeAgentPod(agentPod, spec); err != nil {
 		return fail(err)
 	}
+	d.enforceAgentPod(agentPod, spec) // after placement, which replaces the pod's labels, so its mark stays
+	requireNodes(agentPod, userNS.nodes)
 	preferNode(agentPod, warmNode)
-	agentPod.Labels[labelRecord] = strconv.FormatBool(spec.RecordWithin(d.cfg.Record))
+	if err := stampRecording(agentPod, spec, d.cfg.Record); err != nil {
+		return fail(err)
+	}
 	if err := d.runnerPodSpec(agentPod, componentAgent, ""); err != nil {
 		return fail(err)
 	}
@@ -473,8 +483,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			return runner.Sandbox{}, err // createHeldAgent cleaned up
 		}
 		fail = d.gatedFail(ctx, spec.RunID, held)
-	} else if _, err := d.createPod(ctx, spec.RunID, componentAgent, agentPod); err != nil {
-		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
+	} else if err := d.createAgentPod(ctx, spec, agentPod); err != nil {
+		return fail(err)
 	}
 
 	// (5b) With the run's Service and no extra container: its EndpointSlice names the proxy pod once it has its IP; then
@@ -835,36 +845,6 @@ var unknownProxyConfigField = regexp.MustCompile(`unknown field \\?"([^"\\\n]{1,
 
 func protoPtr(p corev1.Protocol) *corev1.Protocol          { return &p }
 func intOrStrPtr(v intstr.IntOrString) *intstr.IntOrString { return &v }
-
-// cloudMetadataAddr is the link-local instance-metadata address on every
-// major cloud. SECURITY: the proxy netpol's egress carves it out so a
-// compromised proxy can't reach node/instance credentials.
-const cloudMetadataAddr = "169.254.169.254/32"
-
-// azureWireServerAddr is Azure's WireServer and host agent plugin address, carved out with
-// cloudMetadataAddr. It also serves Azure DNS, which the proxy reaches only through CoreDNS.
-const azureWireServerAddr = "168.63.129.16/32"
-
-// notMetadataIPBlock is 0.0.0.0/0 except the cloud-metadata addresses, shared
-// by the proxy netpol's DNS and general egress rules so they can't drift
-// apart. IPv4-only.
-func notMetadataIPBlock() *networkingv1.IPBlock {
-	return &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{cloudMetadataAddr, azureWireServerAddr}}
-}
-
-// clusterDNSPeer selects the cluster DNS pods: CoreDNS in kube-system, which
-// carries k8s-app=kube-dns on kind, EKS, GKE and AKS. The two labels are fixed
-// here because the driver config has no DNS namespace or label setting; a
-// cluster that runs DNS elsewhere is not covered by this peer. The
-// kubernetes.io/metadata.name label is set automatically from Kubernetes 1.21;
-// on an older cluster the peer matches nothing and the address-range peer
-// still applies.
-func clusterDNSPeer() networkingv1.NetworkPolicyPeer {
-	return networkingv1.NetworkPolicyPeer{
-		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}},
-		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}},
-	}
-}
 
 // isNotFound reports whether err is a k8s "not found" API error, so
 // Stop/Kill stay idempotent on an already-gone sandbox.

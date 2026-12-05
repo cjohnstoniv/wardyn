@@ -70,6 +70,11 @@ type Config struct {
 	// the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by wardyn-runnerd; this
 	// server's own driver leaves it nil and trusts its configured image.
 	RunInputsProxyOK func(image string) bool
+	// ADOCLIProxyOK says whether the proxy image is known to load the Azure CLI sign-in's key
+	// (ado_grant.cli_tenant_id). CreateSandbox and a proxy replace refuse a run that sets it when this is false for
+	// ProxyImage, the one image every sidecar starts on, or nil on a runner (RunnerID set). Set only by
+	// wardyn-runnerd; this server's own driver leaves it nil and trusts its configured image.
+	ADOCLIProxyOK func(image string) bool
 	// ImagePullSecret optionally names a pre-existing Secret (imagePullSecrets)
 	// threaded onto every pod this substrate creates.
 	ImagePullSecret string
@@ -128,6 +133,10 @@ type Config struct {
 	// EndpointSlice, so the runs Role needs neither. The agent pod starts after its proxy pod is Ready and pins that
 	// pod's IP, as a runner's does. Keep needs the Service (checkAgentSandboxKeep). The zero value keeps the Service.
 	RunServiceOff bool
+	// KernelEnforce is WARDYN_K8S_KERNEL_ENFORCE (off by default, server mode only): a kernel.enforce: on run's agent
+	// pod gets its own Tetragon TracingPolicyNamespaced, its attach checked before start (kernel_enforce.go). Off
+	// refuses every such run and builds no client for it.
+	KernelEnforce bool
 	// AgentSandboxBeforeUngate is a test seam: called with the pod's namespace and name after the
 	// read-back passed and before the gate is removed, while the pod is still unscheduled. Nil in
 	// production; an error refuses the run.
@@ -140,6 +149,22 @@ type Config struct {
 	WarmPriorityClass string
 	// SPIFFE is the SPIRE Workload API mount for proxy pods (config.go); zero mounts nothing.
 	SPIFFE SPIFFEMount
+	// UserNamespaces is WARDYN_K8S_USER_NAMESPACES (off by default): a CC1 run's agent pod and its proxy pod ask for
+	// hostUsers: false, after a boot probe has shown that the cluster honours it and a probe per drive storage class
+	// has shown its volume type does (userns.go). A probe that fails refuses to boot, and a run it fails is refused.
+	UserNamespaces bool
+	// ReadOnlyRoot is WARDYN_K8S_READONLY_ROOT (off by default): the agent container of a run on an image in
+	// readOnlyRootImages gets readOnlyRootFilesystem and that image's writable mounts. Any other image is unchanged
+	// (readonly_root.go).
+	ReadOnlyRoot bool
+	// ReadOnlyRootTestImages is a test seam, never read from the environment or the chart: exact image references (a
+	// kind-loaded tag has no digest) that the conformance suite has run read-only, each with its writable paths. The
+	// shipped list (readOnlyRootImages) is empty and takes only digests.
+	ReadOnlyRootTestImages map[string][]string
+	// ReadNamespaceLabels is WARDYN_K8S_READ_NAMESPACE_LABELS (off by default): read each runs namespace's Pod Security
+	// labels (a `get` on the namespace, which the chart grants only under k8s.readNamespaceLabels) so the setup status
+	// can name the level (pod_security.go). Off or denied, the status says it did not look.
+	ReadNamespaceLabels bool
 
 	// Runner mode (wardyn-runnerd, design K1 §3). Only runnerd sets these; with RunnerID empty every
 	// one is ignored and server mode is unchanged.
@@ -252,11 +277,17 @@ type Driver struct {
 	cfg        Config
 	// dynamic serves only agents.x-k8s.io Sandboxes; nil unless Config.AgentSandbox.
 	dynamic dynamic.Interface
+	// enforceDyn serves only cilium.io TracingPolicyNamespaced; nil unless Config.KernelEnforce.
+	enforceDyn dynamic.Interface
 	// placement is cfg.SandboxPlacement, parsed and validated once at construction.
 	placement Placement
 	// untaintedPools are the pinned classes whose nodes the runner's own placement may also use (boot's
 	// readUntaintedPools); Classes reports them for the setup status. Set once at boot.
 	untaintedPools []types.ConfinementClass
+	// userNS holds the user-namespace probes' verdicts (userns.go); empty while Config.UserNamespaces is off.
+	userNS userNSVerdicts
+	// pss is the cached read of the runs namespaces' Pod Security labels (pod_security.go).
+	pss podSecurityCache
 	// anyNodeClasses are the pinned classes whose RuntimeClass sets no scheduling, so their pods run on any
 	// node with the runtime (boot's checkClassPlacement); Classes reports them for the setup status.
 	anyNodeClasses []types.ConfinementClass
@@ -307,10 +338,14 @@ type Driver struct {
 	metricsRead func(ctx context.Context, namespace, labelSelector string) ([]byte, error)
 
 	// execOutputs maps a sandbox ref to its SandboxSpec.ExecOutput (an
-	// io.Writer), which Exec streams the agent container's log into. The one
-	// in-memory state here: the buffer it feeds is in memory too, so a
+	// io.Writer), which Exec streams the agent container's log into. In-memory
+	// state, with execEnds: the buffer it feeds is in memory too, so a
 	// restarted wardynd has neither.
 	execOutputs sync.Map
+	// execEnds maps a sandbox ref to the channel its exec log copy pauses on (execLogStream.runEnd), which Wait closes
+	// when it returns, so the copy's final read starts at once. In memory like execOutputs, and only for as long as
+	// the copy runs.
+	execEnds sync.Map
 
 	// olderProxyWarned says once that the proxy image is older than proxyReadyRelease.
 	olderProxyWarned sync.Once
@@ -399,6 +434,9 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	if cfg.AgentSandboxKeep && cfg.RunServiceOff {
 		return nil, errKeepNeedsRunService
 	}
+	if cfg.UserNamespaces && cfg.SPIFFE.enabled() {
+		return nil, errUserNSSPIFFE
+	}
 	cfg.withDefaults()
 	if cfg.ProxyImage == "" {
 		return nil, errProxyImageUnset
@@ -412,20 +450,7 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		return nil, err
 	}
 	if cfg.RunnerID != "" {
-		if cfg.Evidence == nil {
-			return nil, errors.New("k8s: runner mode requires an evidence store")
-		}
-		if cfg.HardDeny == nil {
-			return nil, errors.New("k8s: runner mode requires the proxy hard deny")
-		}
-		// Design K1 §3.4 item 1: only an enforced canary verdict boots a runner.
-		if cfg.AllowUnenforcedNetPol || cfg.AckAmbientDefaultDeny {
-			return nil, errRunnerNetPolOverride
-		}
-		if cfg.Arch == "" {
-			return nil, errors.New("k8s: runner mode requires an arch")
-		}
-		if placement, err = placement.withArch(cfg.Arch); err != nil {
+		if placement, err = runnerModePlacement(cfg, placement); err != nil {
 			return nil, err
 		}
 	}
@@ -436,6 +461,11 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		}
 	}
 	d := &Driver{clientset: cs, restConfig: restCfg, cfg: cfg, dynamic: dyn, placement: placement, apiserverHostPort: hostPort, now: time.Now}
+	if cfg.KernelEnforce {
+		if err := bootKernelEnforce(ctx, cs, d); err != nil {
+			return nil, err
+		}
+	}
 	selectors, anyNode, err := d.checkClassPlacement(ctx)
 	if err != nil {
 		return nil, err
@@ -478,9 +508,31 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 			return nil, err
 		}
 	}
+	if err := d.bootUserNS(ctx); err != nil {
+		return nil, err
+	}
 	// The first read: logs a refusal once, at Info.
 	d.refreshGatedStart(ctx)
 	return d, nil
+}
+
+// runnerModePlacement refuses a runner-mode Config that lacks what a runner needs, then pins
+// placement to the runner's arch.
+func runnerModePlacement(cfg Config, placement Placement) (Placement, error) {
+	if cfg.Evidence == nil {
+		return placement, errors.New("k8s: runner mode requires an evidence store")
+	}
+	if cfg.HardDeny == nil {
+		return placement, errors.New("k8s: runner mode requires the proxy hard deny")
+	}
+	// Only an enforced canary verdict boots a runner.
+	if cfg.AllowUnenforcedNetPol || cfg.AckAmbientDefaultDeny {
+		return placement, errRunnerNetPolOverride
+	}
+	if cfg.Arch == "" {
+		return placement, errors.New("k8s: runner mode requires an arch")
+	}
+	return placement.withArch(cfg.Arch)
 }
 
 // logWarnUnenforcedNetPolOptOut is the loud, unmissable warning the
@@ -562,6 +614,7 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		MCPSandboxKinds: d.mcpSandboxKinds(netPol),
 		UntaintedPools:  d.untaintedPools,
 		AnyNodeClasses:  d.anyNodeClasses,
+		Hardening:       d.hardening(ctx),
 		// Exec (exec.go's recordCmd) wraps the ephemeral-container argv with
 		// wardyn-rec via the masked brokered proxy upload — the only path
 		// this substrate supports, since mounts (and shared-volume delivery)
@@ -569,11 +622,12 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Record=false substrate never advertises an upload it won't perform.
 		SessionRecording: d.cfg.Record,
 		RecordPerRun:     true, // the pod's labelRecord, within Config.Record (recordsPod)
-		// Under the recorder the exec's container log is empty: wardyn-rec runs
-		// asciinema, which writes nothing to a stdout that is not a TTY, so
-		// followExecOutput would copy nothing and the run would read as a
-		// complete, empty capture. The output is in the run's recording.
-		ExecOutputUncaptured: d.cfg.Record,
+		// A recording-only run's pod carries labelRecordOutput: its exec asks wardyn-rec for no copy, wardyn-rec runs with
+		// -recording-only, and its log is never read (Exec, RecoverOutput). Only a recorded run can be one.
+		RecordingOnly: d.cfg.Record,
+		// ExecOutputUncaptured stays false under the recorder: Exec asks wardyn-rec to copy what it records to the exec's
+		// stdout, its container log (types.RecorderStdoutEnv), and copyExecLog reads it. An image whose wardyn-rec makes
+		// no copy leaves an incomplete capture (errRecorderNoStdout), never a complete, empty one.
 		// This substrate binds a member's drive: ensureDrivePVC creates/adopts
 		// the claim and applyDriveToPod attaches it. True only while that path
 		// exists — TestCreateSandbox_MountsAUserDrive pins the two together,

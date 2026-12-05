@@ -3,7 +3,7 @@
 # docs/EXTENDING.md 979 adds 142 over 837, measured (rc.9 Mac docs): the layer diagram and where the macOS VM lane fits.
 docs/EXTENDING.md=968 share=5 # -11 (docs fix), measured: the layer figure came out
 # docs/design/README.md 221 measured (rc.8 E5): the index of design notes and the rule for telling a current one from a record.
-docs/design/README.md=221 share=1
+docs/design/README.md=236 share=1 # 236 measured (+15: the held integrations row); earlier: 221
 # docs/operations/high-availability.md 549 measured (rc.8 E5): blockers B1 to B11, each with its state, and the verdict to keep one replica with registered runners.
 # docs/operations/high-availability.md 1071 adds 522 over 549, measured (rc.9 Mac docs): running one replica, what a restart does, the health endpoints and what to watch.
 # docs/operations/high-availability.md 1095 adds 24 over 1071, measured: finish a rollout before reviving a run (B7).
@@ -13,4 +13,4 @@ docs/design/README.md=221 share=1
 # docs/operations/high-availability.md 1636 measured (+316: the database section, the hung database, readiness with several replicas and the closed watcher row)
 # docs/operations/high-availability.md 1694 adds 58 over 1636, measured: /healthz gives up its Postgres reads after half a second and still answers
 # docs/operations/high-availability.md 1840 adds 146 over 1694, measured: a replica that does not hold a runner session passes its calls to the one that does; the doors and residuals
-docs/operations/high-availability.md=2473 share=6 # 2473 measured (+80: the mixed-version events in order); earlier: 2393 measured (+278: the exact request slots and the mixed-version approval consequences for B5 and B7); earlier: 2115 measured (+7: keep one replica without the internal TLS listener); earlier: 2108 measured (+40: which doors the two-replica tests cover, and the internal TLS listener the peer door needs); earlier: 2068 adds 228 over 1840, measured: the window input residual, a runner that lists online while its holder is unreachable, what to check, and the exact clock limit
+docs/operations/high-availability.md=2495 share=6 # 2495 measured (+22: two links to the control-plane outage page); earlier: 2473 measured (+80: the mixed-version events in order); earlier: 2393 measured (+278: the exact request slots and the mixed-version approval consequences for B5 and B7); earlier: 2115 measured (+7: keep one replica without the internal TLS listener); earlier: 2108 measured (+40: which doors the two-replica tests cover, and the internal TLS listener the peer door needs); earlier: 2068 adds 228 over 1840, measured: the window input residual, a runner that lists online while its holder is unreachable, what to check, and the exact clock limit

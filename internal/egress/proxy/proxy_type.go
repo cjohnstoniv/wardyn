@@ -282,6 +282,8 @@ type Proxy struct {
 	gatewayCert    *gatewayCertHolder
 	// pushHolds is the held-push state (push_hold.go).
 	pushHolds pushHolds
+	// forgeRulesets caches each repository's push-ruleset read (push_forge_ruleset.go).
+	forgeRulesets forgeRulesetCache
 	// attribution is Options.Attribution: the policy named in a policy-decided
 	// refusal, nil when there is none to name.
 	attribution *policyref.Ref
@@ -324,6 +326,7 @@ type Proxy struct {
 	maxTunnels  int32
 	meterOff    bool // Config.DisableModelUsage: no model-token metering; the zero value meters
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
+	pqRequire   bool // Config.TLSPostQuantum is require (post_quantum.go)
 	// trace is the run's trace id and runSpanID its run span (tracectx.RunSpanID), both "" for an untraced run.
 	trace, runSpanID string
 }

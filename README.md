@@ -25,7 +25,7 @@
 **Your own machine** — no SSO; the installer mints an admin token and prints where to read it (`grep WARDYN_ADMIN_TOKEN ~/.wardyn/.env`), rather than into your scrollback:
 
 ```sh
-curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.11.0-rc.11/install.sh | sh
+curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.11.0-rc.13/install.sh | sh
 ```
 
 - Cosign-signed, not tip-of-`main` — the script installs its own release (`WARDYN_VERSION` overrides).
@@ -177,6 +177,7 @@ wardyn setup status   # what's configured + the next command per unmet check
 ## Security posture
 
 - What Wardyn does **not** defend against is published in full ([THREAT-MODEL.md](threatmodel/THREAT-MODEL.md)).
+- Which links use hybrid post-quantum key exchange (X25519MLKEM768) and hybrid ML-DSA audit checkpoints, and what stays classical: [docs/POST-QUANTUM.md](docs/POST-QUANTUM.md).
 - Wardyn keeps credentials out of the sandbox wherever it can broker them, and names the kinds that enter ([SECURITY.md](SECURITY.md#which-credentials-enter-the-sandbox)).
 - Notable residuals:
   - **The model-API channel is an unavoidable data-exit path.**

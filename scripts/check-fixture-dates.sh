@@ -127,6 +127,12 @@ declare -A ALLOWLIST=(
   # Not-started row's bounds; its state comes from the fixture, not the date.
   ["ui/src/app/components/screens/audit-retention.test.tsx"]=18 # +3: three ISO literals in the drop-dialog tests (the mid-day cutover and its partition bound, and the midnight cutover); display data, never compared to the clock
   ["ui/e2e/audit-retention.spec.ts"]=1 # the mid-day cutoff the drop question must print exactly; display data, never compared to the clock
+  ["cmd/wardyn-runnerd/macos_vm_bases_failed_test.go"]=1 # injected clock only: the base ledger's clock starts here and the test reads it back, never compared to the wall clock
+  ["cmd/wardyn-tetragon-ingest/gvisor_test.go"]=3 # passthrough only: docker inspect's started-at text parsed as given (the year is checked), never compared to the clock
+  ["cmd/wardyn/audit_receipt_hybrid_cmd_test.go"]=2 # passthrough only: the created time a key is minted with and a checkpoint statement's signed_at, signed or printed as given, never compared to the clock
+  ["internal/api/audit_receipt_hybrid_test.go"]=1 # passthrough only: the created time a key is minted with, served back as given, never compared to the clock
+  ["internal/auditreceipt/hybrid_test.go"]=1 # passthrough only: an endorsement's endorsed_at, signed as given, never compared to the clock
+  ["internal/egress/proxy/push_forge_ruleset_test.go"]=1 # injected instants only: the cache read's time, from which every freshness check is offset, never compared to the wall clock
   ["ui/src/app/components/screens/runners/remote-runner-drawer.test.tsx"]=2 # passthrough only: the runner fixture's created_at and updated_at, never compared to the clock
   ["internal/api/access_test.go"]=1
   ["internal/api/ado_entra_test.go"]=1

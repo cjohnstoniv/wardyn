@@ -590,6 +590,22 @@ func (sink *outputSink) detach(st *runnerwire.Stream) {
 	sink.mu.Unlock()
 }
 
+// registerOutput starts the run's output sink when it has none yet, and returns the sink this call
+// made (nil when the spec has no ExecOutput or an earlier try of the create already registered one).
+func (s *Substrate) registerOutput(spec runner.SandboxSpec) *outputSink {
+	if spec.ExecOutput == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.outputs[spec.RunID] != nil {
+		return nil
+	}
+	registered := &outputSink{writer: spec.ExecOutput}
+	s.outputs[spec.RunID] = registered
+	return registered
+}
+
 // setSinkRef names the sandbox sink is for, which puts it under the sink check, and starts the check's loop if it
 // is not running.
 func (s *Substrate) setSinkRef(sink *outputSink, ref string) {

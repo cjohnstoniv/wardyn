@@ -207,9 +207,10 @@ func (s *Substrate) Advertised() (runner.TargetFacts, bool) {
 	// A capacity the runner did not report (either size zero or absent) is unknown, never zero: placement
 	// then holds no candidate to it.
 	advertised := c.CPUMillisMax > 0 && c.MemoryMiBMax > 0
-	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
+	return runner.TargetFacts{Classes: slices.Clone(c.Support.Classes), InputsWithheld: InputsWithheld(c), CapacityAdvertised: advertised, CPUMillisMax: c.CPUMillisMax, MemoryMiBMax: c.MemoryMiBMax,
 		EphemeralDiskEnforcement: c.Support.EphemeralDiskEnforcement, KeepsEnded: !c.EndsUnkept, UserDrives: c.Support.UserDrives,
 		Records: c.Support.SessionRecording && c.Support.RecordPerRun, RecordsUnasked: c.Support.SessionRecording && !c.Support.RecordPerRun,
+		RecordingOnly:  recordsOnly(c),
 		RunsNamespaces: slices.Clone(c.RunsNamespaces), StagesInputs: c.StageInputs && slices.Contains(c.ProxySettings, runnerwire.ProxySettingRunInputs), ExecLessClasses: runner.ExecLessOf(c.Support.Resolved)}, true
 }
 
@@ -324,6 +325,9 @@ func checkVMCaps(c runnerwire.Caps, spec runner.SandboxSpec) error {
 // CreateSandbox sends the spec minus OnWaiting and ExecOutput. `waiting` events
 // call spec.NotifyWaiting on this goroutine, in order, before it returns.
 func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (runner.Sandbox, error) {
+	if spec.KernelEnforce { // only the server's own Kubernetes driver enforces it; a runner would start without it
+		return runner.Sandbox{}, runnerwire.Refuse("kernel.enforce: on runs only on the server's own Kubernetes cluster, not on a runner")
+	}
 	if s.opts.Dispatch != nil {
 		if err := s.opts.Dispatch(ctx); err != nil {
 			return runner.Sandbox{}, err
@@ -337,6 +341,9 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 	if err := s.offersClass(c.Support, spec.ConfinementClass); err != nil {
 		return runner.Sandbox{}, err
 	}
+	if err := refuseRecordingOnly(c, spec); err != nil {
+		return runner.Sandbox{}, err
+	}
 	if len(spec.Containers) > 0 && !c.Support.ExtraContainers {
 		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
 	}
@@ -347,7 +354,7 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 	if spec.ProxyConfig.GuestSensorToken != "" {
 		guestSensorDropped = dropUnofferedGuestSensor(c, &spec)
 	}
-	if err := CheckProxySettings(c, spec.ProxyConfig); err != nil {
+	if err := holdTrace(ctx, c, &spec); err != nil { // then CheckProxySettings
 		return runner.Sandbox{}, err
 	}
 	if err := checkInputBytes(c, spec); err != nil {
@@ -370,15 +377,7 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		}
 		method = runnerwire.MethodCreateVM
 	}
-	var registered *outputSink
-	if spec.ExecOutput != nil {
-		s.mu.Lock()
-		if s.outputs[spec.RunID] == nil {
-			registered = &outputSink{writer: spec.ExecOutput}
-			s.outputs[spec.RunID] = registered
-		}
-		s.mu.Unlock()
-	}
+	registered := s.registerOutput(spec)
 	if judgedSendHook != nil {
 		judgedSendHook()
 	}
@@ -444,19 +443,64 @@ func (s *Substrate) offersClass(cs substrate.ClassSupport, class types.Confineme
 // ProxySettingError refuses a CreateSandbox whose spec sets a run proxy setting
 // the runner does not name in Caps.ProxySettings: an older runner would start
 // the run's proxy without it.
-type ProxySettingError struct{ Setting string }
+type ProxySettingError struct {
+	Setting string
+	// ProxyImage: the runner's release names Setting, and this runner withholds it because its proxy image is not
+	// provably a release image that loads the key (proxyImageGated), so upgrading wardyn-runnerd does not help.
+	ProxyImage bool
+	// DigestPin: the runner's wardyn-runnerd carries release digests (ProxyDigestRelease or later), so naming a mirror's copy by
+	// the release digest is a remedy it accepts. Meaningful only with ProxyImage.
+	DigestPin bool
+}
+
+// ProxyDigestRelease is the first release whose standalone and macOS wardyn-runnerd carries the release proxy digests, so
+// accepts a mirror's copy named by digest. An earlier runner refuses any digest.
+const ProxyDigestRelease = "0.11.0-rc.12"
+
+// ProxyDigestPin reports whether a runner at version carries release digests (ProxyDigestRelease or later).
+func ProxyDigestPin(version string) bool { return runner.ReleaseAtLeast(version, ProxyDigestRelease) }
 
 func (e *ProxySettingError) Error() string {
+	if e.ProxyImage {
+		// Only a released standalone or macOS wardyn-runnerd at ProxyDigestRelease or later carries release digests, so the
+		// digest pin is offered for those alone; an earlier runner is told to upgrade, or to name the release image by tag.
+		if e.DigestPin {
+			return "this runner's proxy image cannot carry " + e.Setting + ": its wardyn-runnerd is current, but Wardyn cannot prove the image " +
+				"is the runner's release proxy image (name " + runner.ReleaseProxyRepo + " by tag, or, on a released standalone or macOS runner, " +
+				"a mirror's copy by the release digest)"
+		}
+		return "this runner's proxy image cannot carry " + e.Setting + ": Wardyn cannot prove the image is the runner's release proxy image " +
+			"(name " + runner.ReleaseProxyRepo + " by tag, or upgrade its wardyn-runnerd to " + ProxyDigestRelease +
+			" or later to name a mirror's copy by digest)"
+	}
 	return "this runner's wardyn-runnerd is too old for " + e.Setting + "; upgrade it"
 }
 
-// CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not name, or a laptop
+// proxyImageGated is each run proxy setting a runner names only while its proxy image provably loads the key
+// (runner.ProxyImageLoads, runner.RunInputsProxyImage), with the first release whose runner names it.
+var proxyImageGated = map[string]string{
+	runnerwire.ProxySettingRunInputs:      "0.11.0-rc.11",
+	runnerwire.ProxySettingTrace:          "0.11.0-rc.11",
+	runnerwire.ProxySettingADOCLITenant:   "0.11.0-rc.12",
+	runnerwire.ProxySettingTLSPostQuantum: "0.11.0-rc.13",
+}
+
+// NewProxySettingError is the refusal of setting on a runner whose caps c do not carry it (Caps.Carries). A runner at or
+// after the release that introduced an image-gated setting, and that names other settings, withholds it for its proxy
+// image; one that names it and still does not carry it (trace with no proven image, an rc.11 runner) is too old.
+func NewProxySettingError(c runnerwire.Caps, setting string) *ProxySettingError {
+	first, gated := proxyImageGated[setting]
+	image := gated && len(c.ProxySettings) > 0 && runner.ReleaseAtLeast(c.Version, first) && !slices.Contains(c.ProxySettings, setting)
+	return &ProxySettingError{Setting: setting, ProxyImage: image, DigestPin: image && ProxyDigestPin(c.Version)}
+}
+
+// CheckProxySettings refuses a proxy config that sets a run proxy setting caps c does not carry, or a laptop
 // local model on a port c does not allow. An unset setting is never checked. A create (the spec) and a revive
 // (runner.ProxySettingsOf of its stored config) both run it, and so does the org before a revive's claim.
 func CheckProxySettings(c runnerwire.Caps, pc runner.ProxyConfig) error {
 	for _, setting := range runnerwire.ProxySettingsSet(pc) {
-		if !slices.Contains(c.ProxySettings, setting) {
-			return &ProxySettingError{Setting: setting}
+		if !c.Carries(setting) {
+			return NewProxySettingError(c, setting)
 		}
 	}
 	if !runnerwire.LocalModelRelayNeeded(pc) {
@@ -509,7 +553,7 @@ func (s *Substrate) Exec(ctx context.Context, ref string, argv []string) (string
 		return "", err
 	}
 	var res runnerwire.ExecResult
-	if err := s.call(ctx, runnerwire.MethodExec, runnerwire.ExecArgs{Ref: ref, Argv: argv, ExecutionGeneration: generation}, &res); err != nil {
+	if err := s.callFor(ctx, runnerwire.MethodExec, runnerwire.ExecArgs{Ref: ref, Argv: argv, ExecutionGeneration: generation}, &res); err != nil {
 		return "", err
 	}
 	return res.ExecID, nil
@@ -530,7 +574,7 @@ func (s *Substrate) Selftest(ctx context.Context, ref string) (int, error) {
 		return 0, err
 	}
 	var res runnerwire.SelftestResult
-	if err := s.call(ctx, runnerwire.MethodSelftest, runnerwire.SelftestArgs{Ref: ref, ExecutionGeneration: generation}, &res); err != nil {
+	if err := s.callFor(ctx, runnerwire.MethodSelftest, runnerwire.SelftestArgs{Ref: ref, ExecutionGeneration: generation}, &res); err != nil {
 		return 0, err
 	}
 	return res.ExitCode, nil
@@ -699,7 +743,7 @@ func (s *Substrate) StartSandbox(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	return s.call(ctx, runnerwire.MethodStart, runnerwire.RefArgs{Ref: ref, ExecutionGeneration: generation}, nil)
+	return s.callFor(ctx, runnerwire.MethodStart, runnerwire.RefArgs{Ref: ref, ExecutionGeneration: generation}, nil)
 }
 
 func (s *Substrate) CanReplaceProxy(ctx context.Context, ref string) error {

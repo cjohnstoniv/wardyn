@@ -36,6 +36,27 @@ func (s PG) UpdateRunStateIf(ctx context.Context, id uuid.UUID, fromState, toSta
 	return tag.RowsAffected() > 0, nil
 }
 
+// UpdateRunStateIfExit is UpdateRunStateIf that also stores exit, the exit code the agent was seen to make, in the
+// same statement when the move lands on a terminal state: the run never reads ended without it, and a crash or a
+// failed write after the move cannot lose it. A nil exit is UpdateRunStateIf exactly. The first code stands (a run
+// whose revive cleared its code takes the next), and a move to a live state stores none.
+func (s PG) UpdateRunStateIfExit(ctx context.Context, id uuid.UUID, fromState, toState types.RunState, exit *int) (bool, error) {
+	if exit == nil || fromState == types.RunQueued {
+		return s.UpdateRunStateIf(ctx, id, fromState, toState)
+	}
+	tag, err := s.execRunWrite(ctx,
+		`UPDATE agent_runs SET state=$1, updated_at=now(), ended_at=CASE WHEN $4 THEN COALESCE(ended_at, now()) ELSE ended_at END,
+		 exit_code=CASE WHEN $4 THEN COALESCE(exit_code, $5) ELSE exit_code END,
+		 usage_unobserved = usage_unobserved OR ($3='STARTING' AND $1='RUNNING')
+		 WHERE id=$2 AND state=$3`,
+		string(toState), id, string(fromState), toState.IsTerminal(), *exit,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: conditional update run state with exit: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // EndUnstartedRun is UpdateRunStateIf for the end of a run that never started: the same conditional statement, and
 // in it the claim on the drive the run kept (keptDriveHoldSQL), so the run reads as ended and its drive is hidden
 // from every other run in one commit and the cleanup that follows finishes that claim. Only the two callers that end

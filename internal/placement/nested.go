@@ -29,7 +29,8 @@ var nestedFields = map[reflect.Type][]string{
 		// listener with the relay token's digest, never the token. Neither is a credential. RelayScrubValues is the
 		// same proxy's list of its MCP server's own secret values, to scrub from answers; a run's proxy is refused it.
 		// EgressCandidate is the unit's candidate allowlist: it labels allowed requests and carries no credential.
-		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace"),
+		// TLSPostQuantum is the organisation's egress.tls.post_quantum: it only refuses origins and carries no credential.
+		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace TLSPostQuantum"),
 	reflect.TypeFor[proxy.OutageConfig]():              strings.Fields("AllowanceS Strict"),
 	reflect.TypeFor[proxy.TraceConfig]():               strings.Fields("TraceID ExportSpans SpoolCalls"),
 	reflect.TypeFor[proxy.EgressCandidateConfig]():     strings.Fields("Revision AllowedDomains"),
@@ -63,7 +64,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[egress.InjectionRule]():       strings.Fields("Host Header SecretName Format RequireTLS PinPath PinQuery PinRoutes PathPrefixes Port AliasHosts Placeholder"),
 	reflect.TypeFor[egress.PinRoute]():            strings.Fields("Method Path"),
 	reflect.TypeFor[policyref.Ref]():              strings.Fields("Source Name Owner Email RequestURL RequestText Overridden Layer Locked"),
-	reflect.TypeFor[proxy.ADOGrantConfig]():       strings.Fields("Organization Capabilities Hosts"),
+	reflect.TypeFor[proxy.ADOGrantConfig]():       strings.Fields("Organization Capabilities Hosts CLITenantID"),
 	reflect.TypeFor[proxy.AzureGateConfig]():      strings.Fields("Host Route Models BodyCap"),
 	reflect.TypeFor[proxy.GitHubAPIGrant]():       strings.Fields("Capabilities Repos Grants"),
 	reflect.TypeFor[proxy.AzureARMGrant]():        strings.Fields("TenantID Subscriptions Write"),
@@ -88,7 +89,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.PushRulesSpec]():        strings.Fields("DenyPaths MaxInspectPackMiB RequireReviewPaths HoldSeconds DenyNewExecutables MaxFileSizeMiB DenyAll HoldUnattended"),
 	reflect.TypeFor[types.ResourceLimits]():       strings.Fields("CPUMillis MemoryMiB PidsLimit DiskMiB"),
 	reflect.TypeFor[types.RunPolicySpec](): strings.Fields("AllowedDomains DeniedDomains AllowAllEgress RefuseIPLiterals FirstUseApproval FirstUseHoldSeconds MaxHolds AllowedMethods HostRules MinConfinementClass EligibleGrants AutoStopAfterSec " +
-		"WorkspaceMounts WorkspaceRepos LLMInspection UIApps Resources ToolRules GitPushAnyBranch PushRules AzureDevOpsCapabilities GitHubCapabilities HarnessInnerWalls Desktop Recording DataOut Outage LocalFolders"),
+		"WorkspaceMounts WorkspaceRepos LLMInspection UIApps Resources ToolRules GitPushAnyBranch PushRules AzureDevOpsCapabilities GitHubCapabilities HarnessInnerWalls Desktop Recording DataOut Outage LocalFolders Kernel RecordingOutput"),
 	reflect.TypeFor[types.ToolRule]():          strings.Fields("Tool Effect"),
 	reflect.TypeFor[types.HostRuleSet]():       strings.Fields("Rules"),
 	reflect.TypeFor[types.HostRule]():          strings.Fields("Host Methods Paths Effect"),
@@ -98,6 +99,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.HarnessInnerWalls](): strings.Fields("SandboxMode Approvals"),
 	reflect.TypeFor[types.DesktopControls]():   strings.Fields("PasteIn CopyOut Upload Download"),
 	reflect.TypeFor[types.OutageControls]():    strings.Fields("AllowanceMinutes Strict Unattended"),
+	reflect.TypeFor[types.KernelControls]():    strings.Fields("Enforce"),
 	reflect.TypeFor[types.UIApp]():             strings.Fields("Name Port Path Inbound Callers Kind"),
 	reflect.TypeFor[types.WorkspaceMount]():    strings.Fields("Source Target ReadOnly"),
 	reflect.TypeFor[types.WorkspaceRepo]():     strings.Fields("Repo Target Ref"),

@@ -258,7 +258,7 @@ var (
 		"LLMUpstreams", "LLMChannelHosts", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",
 		"PushHoldRemovals", "Attribution", "PushRuleSets", "PushRuleBase", "HarnessToolRules", "MCPBindings", "VM", "PortRule",
 		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "ProviderModels", "AliasOrigins", "ProviderDeployments", "ProviderNames", "MCPApproveEach", "ActivityIgnoreHosts", "NoNetwork", "Outage", "RunInputs",
-		"Trace", "InferencePaths", "GuestSensorToken", "GuestSensorProxyKey"}
+		"Trace", "InferencePaths", "GuestSensorToken", "GuestSensorProxyKey", "TLSPostQuantum"}
 )
 
 // Every field of runner.ProxyConfig is classified, so a new one cannot be left out of proxyMayHoldCredential unnoticed:

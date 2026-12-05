@@ -468,6 +468,10 @@ type Config struct {
 	// (policy:no-network) and no egress dial is made, while the proxy's own control-plane calls go on.
 	// An older proxy refuses the key, so such a run never starts on one.
 	NoNetwork bool `json:"no_network,omitempty"`
+	// TLSPostQuantum is the organisation's egress.tls.post_quantum when it is require (PostQuantumRequire):
+	// the proxy refuses every origin it cannot see negotiate a hybrid key exchange. Absent for report. An older
+	// proxy refuses the key, so such a run never starts on one.
+	TLSPostQuantum string `json:"tls_post_quantum,omitempty"`
 	// Outage is the run's outage terms (#4082): how long the proxy keeps serving without reaching the control plane,
 	// and whether it then ends instead of pausing. Absent for the default terms: one hour, not strict.
 	Outage *OutageConfig `json:"outage,omitempty"`
@@ -499,6 +503,8 @@ func (c *Config) validateRunTerms() error {
 		return fmt.Errorf("outage.allowance_s %d is outside 1800 to 86400", c.Outage.AllowanceS)
 	case c.Trace != nil && !tracectx.ValidTraceID(c.Trace.TraceID):
 		return errors.New("trace.trace_id is not 32 lowercase hex digits")
+	case c.TLSPostQuantum != "" && c.TLSPostQuantum != PostQuantumReport && c.TLSPostQuantum != PostQuantumRequire:
+		return fmt.Errorf("tls_post_quantum %q is not report or require", c.TLSPostQuantum)
 	}
 	return nil
 }

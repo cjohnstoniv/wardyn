@@ -150,32 +150,44 @@ func TestTargetOverlapRefusalAgreesWithPairwise(t *testing.T) {
 }
 
 // TestTargetOverlapRefusalLargeListIsFast pins the cost of a long target list
-// (a policy may carry many mounts). It times a list and one four times as long
-// in the same process: linear growth costs about 4x, the pairwise check 16x.
-// The best of several runs is compared against a 10x bound, so runner load
-// shifts both sides and does not trip it, and only a quadratic regression does.
+// (a policy may carry many mounts) to linear growth. One check of a list is timed
+// against 16 checks of a list a sixteenth as long, the same number of targets: a
+// linear check takes about as long for both, a quadratic one 16 times as long for
+// the long list. The two timings are the same length and taken in turn, so runner
+// load and garbage collection fall on both alike; a short timing against a long
+// one did not share them, and a list four times as long took 11.7 times as long
+// on a loaded runner. The best of nine of each is held to 5 times: measured
+// outside CI the ratio is about 1 (up to 2.2 on two CPUs shared with busy loops
+// and an allocating heap); it is 14 for a check without its limit on
+// single-carrier mounts and 17 for the pairwise check.
 func TestTargetOverlapRefusalLargeListIsFast(t *testing.T) {
-	const n = 4750
-	timeList := func(size int) time.Duration {
+	const n, k = 1200, 16
+	list := func(size int) []runTarget {
 		var targets []runTarget
 		for i := 0; i < size; i++ {
 			targets = append(targets, folders(fmt.Sprint(i), fmt.Sprintf("/home/agent/%d", i))...)
 		}
-		targets = append(targets, folders("last", "/home/agent/7/inner")...)
-		best := time.Duration(1<<63 - 1)
-		for run := 0; run < 5; run++ {
-			start := time.Now()
-			got := targetOverlapRefusal(targets)
-			best = min(best, time.Since(start))
-			if got == nil || got.body.Reason != reasonWorkspaceTargetOverlap {
-				t.Fatalf("%d targets: refusal = %+v, want %s", size, got, reasonWorkspaceTargetOverlap)
-			}
-		}
-		return best
+		return append(targets, folders("last", "/home/agent/7/inner")...)
 	}
-	small, large := timeList(n), timeList(4*n)
-	if large > 10*small {
-		t.Fatalf("%d targets took %v but %d took %v: grows faster than linearly", 4*n, large, n, small)
+	check := func(targets []runTarget) {
+		if got := targetOverlapRefusal(targets); got == nil || got.body.Reason != reasonWorkspaceTargetOverlap {
+			t.Fatalf("%d targets: refusal = %+v, want %s", len(targets), got, reasonWorkspaceTargetOverlap)
+		}
+	}
+	short, long := list(n), list(k*n)
+	bestShort, bestLong := time.Hour, time.Hour
+	for range 9 {
+		start := time.Now()
+		for range k {
+			check(short)
+		}
+		bestShort = min(bestShort, time.Since(start))
+		start = time.Now()
+		check(long)
+		bestLong = min(bestLong, time.Since(start))
+	}
+	if bestLong > 5*bestShort {
+		t.Fatalf("one check of %d targets took %v but %d checks of %d took %v: grows faster than linearly", len(long), bestLong, k, len(short), bestShort)
 	}
 }
 

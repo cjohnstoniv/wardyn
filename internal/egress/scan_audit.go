@@ -48,6 +48,11 @@ func ScanAudit(sc *ScanSummary, host string) (action, outcome string, data json.
 		"findings_past_cap": sc.FindingsPastCap,
 		"findings":          findings,
 	}
+	if sc.ScanIncomplete {
+		// Present only when true, so a truncated rule pass is distinguishable from a rule's negative.
+		fields["scan_incomplete"] = true
+		fields["incomplete_rules"] = sc.IncompleteRules
+	}
 	if sc.DeferredTo != "" {
 		fields["deferred_to"] = sc.DeferredTo // the provider whose gateway checks the prompt
 	}

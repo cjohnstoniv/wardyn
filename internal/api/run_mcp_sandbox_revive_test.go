@@ -95,7 +95,7 @@ func (f *mcpDispatchFixture) revivePhase(t *testing.T, ctx, lock context.Context
 	stop := context.AfterFunc(lock, loseWith)
 	defer stop()
 	loseWith() // lost already: the phase starts ended, as whileLockHeld hands it back
-	f.srv.reviveMCPSandboxes(mcpCtx, f.current(), 0, rebooted, edit)
+	f.srv.reviveMCPSandboxes(mcpCtx, f.current(), 0, rebooted, edit, f.pqFloor, f.fence)
 }
 
 func (f *mcpDispatchFixture) revive(t *testing.T, rebooted, edit bool) {
@@ -124,7 +124,7 @@ func TestReviveAfterOutageRecreatesMCPSandboxes(t *testing.T) {
 	before := f.st.mcpRowsMem.all()
 	first := f.lastMCPSpec()
 	f.loseRows()
-	if rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin"); rerr != nil {
+	if _, rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin"); rerr != nil {
 		t.Fatalf("refusal %+v with the switch on", rerr)
 	}
 	f.revive(t, false, false)
@@ -154,7 +154,7 @@ func TestReviveAfterOutageRecreatesMCPSandboxes(t *testing.T) {
 		f := newMCPReviveFixture(t, false)
 		f.loseRows()
 		t.Setenv(envMCPOwnSandbox, "")
-		rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin")
+		_, rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin")
 		if rerr == nil || rerr.status != http.StatusUnprocessableEntity || rerr.reason != reasonComponentDefinitionInvalid ||
 			rerr.msg != mcpSandboxSentence(mcpReviveOffSentence, "files", "") {
 			t.Fatalf("refusal %+v, want the switch-off refusal naming files", rerr)
@@ -167,7 +167,7 @@ func TestReviveAfterOutageRecreatesMCPSandboxes(t *testing.T) {
 		f := newMCPReviveFixture(t, false)
 		f.loseRows()
 		f.st.site = types.SiteConfig{UpstreamProxyURL: "http://proxy.corp.test:3128"}
-		rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin")
+		_, rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin")
 		if rerr == nil || rerr.reason != reasonMCPOwnSandboxUnsupported {
 			t.Fatalf("refusal %+v, want the upstream proxy refusal", rerr)
 		}
@@ -175,7 +175,7 @@ func TestReviveAfterOutageRecreatesMCPSandboxes(t *testing.T) {
 	t.Run("all up, not rebooted: no refusal and no re-create", func(t *testing.T) {
 		f := newMCPReviveFixture(t, false)
 		t.Setenv(envMCPOwnSandbox, "")
-		if rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin"); rerr != nil {
+		if _, rerr := f.srv.reviveMCPSandboxRefusal(context.Background(), f.current(), false, false, types.ActorHuman, "admin"); rerr != nil {
 			t.Fatalf("refusal %+v of a revive that re-creates nothing", rerr)
 		}
 		t.Setenv(envMCPOwnSandbox, "on")
@@ -598,7 +598,7 @@ func TestLiveEditStopLeavesAFailedRow(t *testing.T) {
 		return n
 	}
 	k0, k1 := kills("kill:0"), kills("kill:1")
-	f.srv.failMCPEditRest(ctx, f.current(), rest, servers, b, true)
+	f.srv.failMCPEditRest(ctx, f.current(), rest, servers, b, true, "")
 	failures := map[string]int{}
 	for _, ev := range f.audit.eventsFor(f.run.ID, "run.mcp_sandbox.create") {
 		if ev.Outcome == "failure" {

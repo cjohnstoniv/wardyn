@@ -47,6 +47,9 @@ import { useLoaded } from "../steps/shape/use-loaded";
 import { StepShell, useAnnounce } from "../steps/step-shell";
 import { BLOCKERS_ID, BlockerList } from "./blocker-list";
 import { mcpRefusalFixes } from "./mcp-refusal-fix";
+import { agentConfigRefusal, markedDrives } from "./agent-config";
+import { AgentConfigLine } from "./agent-config-line";
+import type { MeDriveCatalogue } from "../../../../lib/api/me-drives";
 import { buildBlockers, groupsBlockedBy, missingSetup } from "./blockers";
 import { WallsApplyLine } from "../steps/tools/totals";
 import { chosenPreset, presetUnavailable } from "../steps/tools/wall-preset-picker";
@@ -85,6 +88,8 @@ export interface ReviewScreenProps extends NewRunScreenProps {
   onLaunch?: () => void;
   /** Seam: DS3-S2 `GET /me/drives`. The saver's own drives, left out of a shared template. */
   ownDriveIds?: ReadonlySet<string>;
+  /** The person's drive catalogue, for the names and the team drives of the drives that load agent config. */
+  driveCatalogue?: MeDriveCatalogue | null;
 }
 
 function setupTitle(intent: ReturnType<typeof useNewRunDraft>["intent"]): string | undefined {
@@ -114,7 +119,7 @@ function SetupMark({ tone }: { tone: keyof typeof MARK_TONE }) {
   );
 }
 
-export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScreenProps) {
+export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalogue }: ReviewScreenProps) {
   const draft = useNewRunDraft();
   const dispatch = useNewRunDispatch();
   const announce = useAnnounce();
@@ -166,7 +171,11 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
   // The unit the run is picked to run in, read again at each check: an offer, a waiting request or an approval changes the blocker.
   const runIn = useRunIn();
   // A credential refusal is not a blocker: Launch's own refusal opens the provider's sign-in door.
-  const refusal = checks.preflightError === null || checks.preflightRefusal ? null : { text: checks.preflightError, reason: checks.preflightReason, field: checks.preflightField };
+  const refused = checks.preflightError === null || checks.preflightRefusal ? null : { text: checks.preflightError, reason: checks.preflightReason, field: checks.preflightField };
+  // The drives that load agent config, and the organisation's switch for it: when it is off Review says which drives and offers to unmark them.
+  const marked = markedDrives(draft, { attachments: pre?.attachments, catalogue: driveCatalogue });
+  const offered = agentConfigRefusal(refused, marked);
+  const refusal = refused && offered.text ? { ...refused, text: offered.text } : refused;
   const inputs = {
     issues,
     runIn: runInBlocker(draft.intent.run_in, runIn.choices, runIn.list),
@@ -180,7 +189,7 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
     refusal,
     gatewayOff: isServer(draft.intent) && gateway.on === false,
     setupItems: missingSetup(pre ?? (checks.preflightRefusal && { setup_items: checks.preflightRefusal.setupItems }), checks.preview.result),
-    refusalFixes: mcpRefusalFixes(refusal, pre?.access ?? checks.preview.result?.access, draft.intent),
+    refusalFixes: [...mcpRefusalFixes(refusal, pre?.access ?? checks.preview.result?.access, draft.intent), ...offered.fixes],
     wallPreset: presetId && presetId !== "open" ? { name: presetName, unavailable: presetGone } : undefined,
   };
   // An answer the server gave for this draft that is now over a minute old, as against no answer yet.
@@ -282,6 +291,16 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
       )}
       {view === "pretty" && presetId && presetId !== "open" && (presetGone || chosen) && <WallPresetLine name={presetName} audience={presetAudience} unavailable={presetGone} go={go} />}
       {view === "pretty" && <WallsApplyLine walls={walls} />}
+      {view === "pretty" && (
+        <AgentConfigLine
+          drives={marked}
+          onChange={() => {
+            // Files opens the first marked drive's Edit.
+            dispatch({ type: "guided", patch: { openEditDrive: marked[0].id } });
+            go({ screen: "step", step: "files" });
+          }}
+        />
+      )}
       {view === "pretty" ? (
         <div className="grid items-start gap-3.5 lg:grid-cols-[minmax(0,1.7fr)_minmax(280px,0.8fr)]">
           {/* #3044: Review's groups are flat rows in the one section card the guided steps use. A blocker that names a
@@ -320,6 +339,7 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
           hasBlockers={hard.length > 0}
           publish={publish}
           ownDriveIds={ownDriveIds}
+          markedFor={(intent) => markedDrives({ ...draft, intent }, { attachments: pre?.attachments, catalogue: driveCatalogue })}
           startLeftOut={draft.guided.startLeftOut}
           onSaved={saved}
         />

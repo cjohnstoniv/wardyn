@@ -39,7 +39,9 @@ func doctorCmd(client func() *sdk.Client) *cobra.Command {
 name resolution, the proxy route, the TLS handshake (the issuer presented and which trust store verified it),
 /healthz and the server version, and who /api/v1/me says you are. When a runner is installed on this computer, its
 own stages follow (its engine, proxy image and relay), then whether the organisation parked any of its exit
-receipts. A failing stage names the setting that fixes it.
+receipts, then, for an administrator or security administrator, one line per link on its post-quantum posture (what it is
+configured to do, where its key-exchange group is observed, and its certificate algorithm, flagged when classical). A
+failing stage names the setting that fixes it.
 
 Names are shown, values are not: no token, password or proxy credential appears in either format. doctor changes
 no setting. Like every command that calls the server, it renews a saved sign-in whose access token is spent, and
@@ -61,8 +63,10 @@ otherwise; --json prints the same stages as data.`,
 			if aerr != nil {
 				report.Stages = append([]doctor.Stage{doctor.FailStage("cli-ca", aerr.Error(), "", caHint(aerr))}, report.Stages...)
 			}
+			connected := report.OK()
 			report.Stages = append(report.Stages, runnerStages(cmd.Context(), net.ServerVersion)...)
 			report.Stages = append(report.Stages, parkedExitStages(cmd.Context(), c)...)
+			report.Stages = append(report.Stages, postQuantumStages(cmd.Context(), c, connected)...)
 			report = report.Scrubbed()
 			write := report.WriteText
 			if asJSON {

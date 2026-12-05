@@ -10,6 +10,7 @@ import * as React from "react";
 import { nonNegativeInt } from "../../../lib/format";
 import type { StorageProviders } from "../../../lib/api/providers";
 import type { StorageEnforcement } from "../../../lib/api/drives";
+import { AGENT_CONFIG } from "../../wardyn/copy/agent-config";
 import { MEMBER_DRIVES, PROVIDERS } from "../../../lib/workspace-providers-copy";
 import { Field, fieldHintId, Switch } from "../../wardyn/form-primitives";
 import { Input } from "../../ui/input";
@@ -28,6 +29,8 @@ const UNIT_WORD: Record<SizeUnit, string> = { GiB: NR_SHARED.GIB("").trim(), MiB
 // The member-drive size: GiB with one decimal from 0.1 GiB up, whole MiB under
 // it (the New Run main drive's rule), and the exact MiB whenever the text does
 // not say the stored size.
+const AGENT_CONFIG_SWITCH_ID = "provider-agent-config";
+
 function DriveSizeField({ mib, onChange, disabled }: { mib: number | undefined; onChange: (mib: number | undefined) => void; disabled: boolean }) {
   const [typed, setTyped] = React.useState<{ text: string; unit: SizeUnit } | null>(null);
   const stored = mib && mib > 0 ? mib : undefined;
@@ -182,6 +185,18 @@ export function StorageTab({
               onChange={(size_mib) => setMemberCreate({ size_mib })}
             />
           )}
+        </div>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          {/* Off when the deployment offers no drives: there is nothing to load from. */}
+          <Field label={AGENT_CONFIG.SWITCH} htmlFor={AGENT_CONFIG_SWITCH_ID} hint={AGENT_CONFIG.SWITCH_HINT}>
+            <Switch
+              checked={!userDrive.no_agent_config}
+              disabled={!operator || !!userDrive.disabled}
+              label={AGENT_CONFIG.SWITCH}
+              describedBy={fieldHintId(AGENT_CONFIG_SWITCH_ID)}
+              onChange={(checked) => setUserDrive({ no_agent_config: checked ? undefined : true })}
+            />
+          </Field>
         </div>
         <div className="mt-4">
           <UserDrivesCard />

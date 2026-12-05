@@ -5,8 +5,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -54,12 +52,7 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 	if err != nil {
 		return false, err
 	}
-	if current.RunnerID != runnerID || current.Generation != exit.Generation || current.ExecID != exit.ExecID || run.SandboxRef != exit.Ref {
-		return false, ErrRunnerExecutionRefused
-	}
-	// LOST is kept metadata, not a second state enum. Only a headless local
-	// outage leaves an agent whose later real exit may finish this incarnation.
-	if run.State != types.RunRunning || (run.LostAt != nil && (run.Interactive || run.LostReason != types.LostOutage)) {
+	if runnerExitRefused(run, current, runnerID, exit) {
 		return false, ErrRunnerExecutionRefused
 	}
 	terminal, outcome := types.RunCompleted, "success"
@@ -79,7 +72,22 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 	if err := InsertAuditEventTx(ctx, tx, &ev); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET state=$2,updated_at=clock_timestamp(),ended_at=$3 WHERE id=$1`, runID, terminal, arrival); err != nil {
+	// The exit lands with the terminal write, so the run never reads ended without it. A negative code is a stand-in
+	// for an exit never seen, not the agent's, and stays unknown. The hint is the server's own wording of the
+	// runner's closed reason, and only fills an empty one.
+	// A runner's 99 is its agent's own: kernel.enforce is refused for a run on a runner (kernelEnforceRefusal), so no
+	// such run has Wardyn's lost-policy code.
+	var code *int
+	if exit.Code >= 0 {
+		code = &exit.Code
+	}
+	hint := ""
+	if terminal == types.RunFailed {
+		hint = exit.Reason.Hint(exit.Code)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET state=$2,updated_at=clock_timestamp(),ended_at=$3,exit_code=$4,
+		failure_hint=CASE WHEN $5 <> '' AND failure_hint = '' THEN $5 ELSE failure_hint END WHERE id=$1`,
+		runID, terminal, arrival, code, hint); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO runner_execution_exits(run_id,generation,runner_id,payload,payload_hash,accepted_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT(run_id,generation) DO UPDATE SET accepted_at=EXCLUDED.accepted_at`, runID, exit.Generation, runnerID, payload, hash); err != nil {
@@ -92,6 +100,16 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 		_ = s.SIEM.Emit(context.WithoutCancel(ctx), ev)
 	}
 	return true, nil
+}
+
+// runnerExitRefused reports whether an exit may not end the run: it must come from the runner, generation,
+// exec and sandbox the run holds now, and the run must still be RUNNING. LOST is kept metadata, not a second
+// state enum. Only a headless local outage leaves an agent whose later real exit may finish this incarnation.
+func runnerExitRefused(run types.AgentRun, current RunnerExecution, runnerID uuid.UUID, exit runnerwire.AgentExit) bool {
+	if current.RunnerID != runnerID || current.Generation != exit.Generation || current.ExecID != exit.ExecID || run.SandboxRef != exit.Ref {
+		return true
+	}
+	return run.State != types.RunRunning || (run.LostAt != nil && (run.Interactive || run.LostReason != types.LostOutage))
 }
 
 func runnerExitAccepted(ctx context.Context, tx pgx.Tx, runID, generation uuid.UUID, hash string) (bool, error) {
@@ -113,8 +131,8 @@ func runnerExitAccepted(ctx context.Context, tx pgx.Tx, runID, generation uuid.U
 
 func runnerExitHash(exit runnerwire.AgentExit) ([]byte, string) {
 	b, _ := json.Marshal(exit)
-	sum := sha256.Sum256(b)
-	return b, hex.EncodeToString(sum[:])
+	// The hash names the receipt without its reason (AgentExit.ReceiptHash), as the runner's retirement check does.
+	return b, exit.ReceiptHash()
 }
 
 // RetryRunnerExitTail holds the run-operation lock over validation, destructive

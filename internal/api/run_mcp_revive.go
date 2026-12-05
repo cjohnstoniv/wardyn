@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -24,19 +25,25 @@ import (
 // revive, and by any revive when its row is not ready with a live sandbox (every row a loss ended): that
 // revive meets the dispatch re-check, the switch and the organisation's setting (a site config that cannot be
 // read reads as off), the site's upstream proxy and the runner's MCP sandbox kinds, and is refused naming the
-// server. A live egress edit is not a revive and is never refused here: its MCP phase ends a server it
-// cannot re-create.
-func (s *Server) reviveMCPSandboxRefusal(ctx context.Context, run types.AgentRun, rebooted, edit bool, actorType types.ActorType, actor string) *reviveError {
+// server. A live egress edit is not a revive and is refused here only when the run's MCP rows cannot be read: its
+// MCP phase ends a server it cannot re-create. Either way the rows read are the fence the MCP phase fails closed
+// from when it cannot read them after the success (mcpFence).
+func (s *Server) reviveMCPSandboxRefusal(ctx context.Context, run types.AgentRun, rebooted, edit bool, actorType types.ActorType,
+	actor string) (mcpFence, *reviveError) {
 	if edit {
-		return nil
+		rows, err := s.reviveMCPRows(ctx, run.ID)
+		if err != nil {
+			return mcpFence{}, reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "read the run's MCP servers", err))
+		}
+		return s.mcpFenceOf(rows), nil
 	}
 	comps, err := s.runComponentSnapshot(ctx, run.ID)
 	if err != nil {
-		return reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run's components", err))
+		return mcpFence{}, reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run's components", err))
 	}
 	rows, err := s.reviveMCPRows(ctx, run.ID)
 	if err != nil {
-		return reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "read the run's MCP servers", err))
+		return mcpFence{}, reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "read the run's MCP servers", err))
 	}
 	for _, rc := range comps {
 		if !rc.Definition.LocalMCP() && (!rc.Erased || len(rc.MCPHarnesses) == 0) {
@@ -51,20 +58,40 @@ func (s *Server) reviveMCPSandboxRefusal(ctx context.Context, run types.AgentRun
 			if sc, err := s.cfg.Store.GetSiteConfig(ctx); mcpOwnSandboxOff(sc, err) {
 				sentence = mcpReviveOffSentence
 			}
-			return s.refuseMCPRevive(ctx, run, actorType, actor, reasonComponentDefinitionInvalid, mcpSandboxSentence(sentence, mcpSlug(rc.Name), ""))
+			return mcpFence{}, s.refuseMCPRevive(ctx, run, actorType, actor, reasonComponentDefinitionInvalid, mcpSandboxSentence(sentence, mcpSlug(rc.Name), ""))
 		}
 		if rc.Erased || (!rebooted && s.mcpRowLive(ctx, run, rows[i])) {
 			continue
 		}
 		site, siteErr := s.cfg.Store.GetSiteConfig(ctx)
 		if mcpOwnSandboxOff(site, siteErr) {
-			return s.refuseMCPRevive(ctx, run, actorType, actor, reasonComponentDefinitionInvalid, mcpSandboxSentence(mcpReviveOffSentence, rows[i].ServerKey, ""))
+			return mcpFence{}, s.refuseMCPRevive(ctx, run, actorType, actor, reasonComponentDefinitionInvalid, mcpSandboxSentence(mcpReviveOffSentence, rows[i].ServerKey, ""))
 		}
 		if reason, sentence := s.mcpDispatchRefusal(ctx, run, len(rows), rows[i].ServerKey, site, siteErr); reason != "" {
-			return s.refuseMCPRevive(ctx, run, actorType, actor, reason, sentence)
+			return mcpFence{}, s.refuseMCPRevive(ctx, run, actorType, actor, reason, sentence)
 		}
 	}
-	return nil
+	return s.mcpFenceOf(rows), nil
+}
+
+// mcpFence is the run's MCP rows as a revive read them before its success (reviveMCPSandboxRefusal), each with
+// the post-quantum setting its kept config was made with (pq, by index; unknown when its seal is missing or cannot
+// be read): what the MCP phase fails closed from when it cannot read the rows after the success
+// (mcpPhaseRowsUnread). No row of the run is missing from it, as rows are inserted only at dispatch
+// (createRunMCPSandboxes); a row remade since keeps a setting no lower than the one held here, since a remake
+// never lowers it (mcpPolicyAgain), and one remade after the seal starts from the sealed floor (mcpLiveBase).
+type mcpFence struct {
+	rows []store.RunMCPSandbox
+	pq   []mcpPQOf
+}
+
+func (s *Server) mcpFenceOf(rows []store.RunMCPSandbox) mcpFence {
+	f := mcpFence{rows: rows, pq: make([]mcpPQOf, len(rows))}
+	for i, row := range rows {
+		cfg, err := s.openMCPProxyConfig(row)
+		f.pq[i] = mcpPQOf{made: cfg.TLSPostQuantum, madeKnown: err == nil}
+	}
+	return f
 }
 
 // refuseMCPRevive writes the revive's denied row and answers it 422 with reason and sentence.
@@ -135,20 +162,22 @@ func (s *Server) mcpReviveRecreates(ctx context.Context, run types.AgentRun, row
 // start, or a kept write that errors, fails that server alone and kills what ran of it; a
 // false keep ends that row (superseded); a cut on this replica at a generation not older than gen ends every
 // row (lost) and stops the phase, as does the phase's bound or a lost lock. An edit's phase that stops early
-// fails closed (failMCPEditRest). A row whose component is gone from the run's snapshot is ended
-// (superseded), as a restart ends it. The run and the revive's answer are never changed by it. A server the
-// dispatch re-check now refuses is not re-created: an edit that narrowed it ends it, as no wider sandbox may
-// keep running.
-func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, gen int, rebooted, edit bool) {
+// fails closed (failMCPEditRest), as does any phase under a sealed require. pq is the post-quantum floor the
+// revive sealed: every up row made under less is made again under it, or, when the site cannot be read now, ended
+// or killed and failed. A row whose component is gone from the run's snapshot is ended (superseded), as a
+// restart ends it. The run and the revive's answer are never changed by it. A server the dispatch re-check now
+// refuses is not re-created: an edit that narrowed it ends it, as no wider sandbox may keep running.
+func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, gen int, rebooted, edit bool, pq string, fence mcpFence) {
 	st, _, ok := s.mcpSandboxSeams()
 	if !ok {
 		return
 	}
 	rows, err := st.ListRunMCPSandboxes(mcpCtx, run.ID)
-	if err != nil || len(rows) == 0 {
-		if err != nil {
-			slog.WarnContext(mcpCtx, "wardynd: a revive could not read the run's MCP servers", slog.String("run_id", run.ID.String()), slog.Any("err", err))
-		}
+	if err != nil {
+		s.mcpPhaseRowsUnread(mcpCtx, run, pq, fence, err)
+		return
+	}
+	if len(rows) == 0 {
 		return
 	}
 	b, servers, w, err := s.mcpLiveBase(mcpCtx, run)
@@ -165,11 +194,16 @@ func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, 
 		}
 		return
 	}
+	b.runPQ = cmp.Or(pq, b.runPQ) // a row remade here starts from the floor the revive sealed, never below it
 	site, siteErr := s.cfg.Store.GetSiteConfig(mcpCtx)
 	reason, _ := s.mcpDispatchRefusal(mcpCtx, run, len(rows), rows[0].ServerKey, site, siteErr)
+	siteFloor := "" // a failed read adds nothing, and lowers nothing: the sealed floor holds alone
+	if siteErr == nil {
+		siteFloor = pqColdFloor("", site)
+	}
 	for k, row := range rows {
 		if mcpCtx.Err() != nil {
-			s.failMCPEditRest(mcpCtx, run, rows[k:], servers, b, edit)
+			s.failMCPEditRest(mcpCtx, run, rows[k:], servers, b, edit, pq)
 			return
 		}
 		i := slices.IndexFunc(servers, func(m mcpServer) bool { return m.ordinal == row.Ordinal })
@@ -184,7 +218,9 @@ func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, 
 			s.failMCPRecreate(mcpCtx, run, row, mcpFailCreate, err) // its policy is unknown: nothing of it keeps running
 			continue
 		}
-		if !s.mcpReviveRecreates(mcpCtx, run, row, pol.spec.Digest(), rebooted, edit) {
+		// A sandbox made under less than the sealed floor (or the site's, when read) is made again, whatever its policy.
+		raised := mcpRowUp(row) && pol.pq.short(cmp.Or(pol.pq.stored, pq, siteFloor))
+		if !raised && !s.mcpReviveRecreates(mcpCtx, run, row, pol.spec.Digest(), rebooted, edit) {
 			continue
 		}
 		if reason != "" {
@@ -194,20 +230,21 @@ func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, 
 			continue
 		}
 		if !s.reviveMCPRow(mcpCtx, run, servers[i], row, b, grants, w, gen) {
-			s.failMCPEditRest(mcpCtx, run, rows[k:], servers, b, edit)
+			s.failMCPEditRest(mcpCtx, run, rows[k:], servers, b, edit, pq)
 			return
 		}
 	}
 }
 
-// failMCPEditRest is an edit's MCP phase that stopped before rest (its bound, a lost lock, a reopen that
-// errored or a cut): each row of rest still up, read again, whose policy the edit changed, or whose policy
-// cannot be derived now, is killed and failed (failMCPRecreate), so no server keeps running on the policy the
-// edit narrowed. A row read again as failed or stopped is left: the phase's own steps failed or ended it, and
-// a failed row whose sandbox still runs is the watcher's to kill. A revive's phase that
-// stops leaves the rows not reached as the loss left them.
-func (s *Server) failMCPEditRest(mcpCtx context.Context, run types.AgentRun, rest []store.RunMCPSandbox, servers []mcpServer, b mcpPolicyBase, edit bool) {
-	if !edit || len(rest) == 0 {
+// failMCPEditRest is the MCP phase that stopped before rest (its bound, a lost lock, a reopen that errored or a
+// cut): each row of rest still up, read again, that may not stay (mcpRestMayStay) is killed and failed
+// (failMCPRecreate), so no server keeps running on the policy an edit narrowed or under less than the post-quantum
+// floor pq the revive sealed. A row read again as failed or stopped is left: the phase's own steps failed or ended
+// it, and a failed row whose sandbox still runs is the watcher's to kill. A revive's phase with no edit and no
+// sealed floor that stops leaves the rows not reached as the loss left them.
+func (s *Server) failMCPEditRest(mcpCtx context.Context, run types.AgentRun, rest []store.RunMCPSandbox, servers []mcpServer,
+	b mcpPolicyBase, edit bool, pq string) {
+	if (!edit && pq == "") || len(rest) == 0 {
 		return
 	}
 	st, _, _ := s.mcpSandboxSeams()
@@ -221,12 +258,68 @@ func (s *Server) failMCPEditRest(mcpCtx context.Context, run types.AgentRun, res
 				continue // ended, or failed already (the phase's own failed create): no second kill or failure row
 			}
 		}
-		if i := slices.IndexFunc(servers, func(m mcpServer) bool { return m.ordinal == row.Ordinal }); i >= 0 {
-			if pol, perr := s.mcpPolicyAgain(wctx, b, servers[i], row); perr == nil && pol.spec.Digest() == row.PolicyDigest {
-				continue
-			}
+		if s.mcpRestMayStay(wctx, b, servers, row, edit, pq) {
+			continue
 		}
 		s.failMCPRecreate(mcpCtx, run, row, mcpFailCreate, errMCPEditStopped)
+	}
+}
+
+// mcpRestMayStay reports whether an up row of a stopped phase's rest may keep running: its sandbox made under the
+// sealed floor pq (its seal read, so a row with none or one that cannot be read may not), and under an edit its
+// policy derived again with the digest it runs under.
+func (s *Server) mcpRestMayStay(ctx context.Context, b mcpPolicyBase, servers []mcpServer, row store.RunMCPSandbox, edit bool, pq string) bool {
+	if cfg, err := s.openMCPProxyConfig(row); (mcpPQOf{made: cfg.TLSPostQuantum, madeKnown: err == nil}).short(pq) {
+		return false
+	}
+	if !edit {
+		return true
+	}
+	i := slices.IndexFunc(servers, func(m mcpServer) bool { return m.ordinal == row.Ordinal })
+	if i < 0 {
+		return false
+	}
+	pol, err := s.mcpPolicyAgain(ctx, b, servers[i], row)
+	return err == nil && pol.spec.Digest() == row.PolicyDigest
+}
+
+// mcpPhaseRowsUnread is the phase whose read of the run's MCP rows failed (a phase that starts stopped among them):
+// under a sealed require the rows are read once more off the phase's bound, and every up row made under less is
+// failed (failMCPEditRest), so none outlives the floor the revive sealed. When that read fails too, the rows the
+// revive read before its success are fenced instead (fenceMCPRows).
+func (s *Server) mcpPhaseRowsUnread(mcpCtx context.Context, run types.AgentRun, pq string, fence mcpFence, err error) {
+	slog.WarnContext(mcpCtx, "wardynd: a revive could not read the run's MCP servers", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+	if pq == "" {
+		return
+	}
+	st, _, _ := s.mcpSandboxSeams()
+	wctx, cancel := mcpReviveWriteContext(mcpCtx)
+	rows, err := st.ListRunMCPSandboxes(wctx, run.ID)
+	cancel()
+	if err != nil {
+		s.fenceMCPRows(mcpCtx, run, pq, fence, err)
+		return
+	}
+	s.failMCPEditRest(mcpCtx, run, rows, nil, mcpPolicyBase{}, false, pq)
+}
+
+// fenceMCPRows fails closed from the fence, with no read of the run's rows: each row that was up before the
+// success and made under less than pq (or with a setting no one can tell) has its sandbox killed under the name the
+// fence's rows give it (mcpSandboxIDIn, not mcpSandboxIDOf, which reads them), goes failed if still up
+// (FailMCPSandboxIfUp, one conditional write), and gets a create failure row. A row made under pq is left.
+func (s *Server) fenceMCPRows(mcpCtx context.Context, run types.AgentRun, pq string, fence mcpFence, err error) {
+	st, m, _ := s.mcpSandboxSeams()
+	wctx, cancel := mcpReviveWriteContext(mcpCtx)
+	defer cancel()
+	for i, row := range fence.rows {
+		if !mcpRowUp(row) || !fence.pq[i].short(pq) {
+			continue
+		}
+		slog.WarnContext(mcpCtx, "wardynd: a revive fenced an MCP server's sandbox made under less than its post-quantum floor",
+			slog.String("run_id", run.ID.String()), slog.String("server", row.ServerKey), slog.Any("err", err))
+		_ = m.KillMCPSandbox(wctx, mcpSandboxIDIn(run, fence.rows, row))
+		_, _ = st.FailMCPSandboxIfUp(wctx, run.ID, row.Ordinal, mcpFailCreate)
+		s.auditMCPSandboxCreate(wctx, row, "failure", mcpFailCreate)
 	}
 }
 

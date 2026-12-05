@@ -13,6 +13,8 @@
 # step, each as the uid wardynd uses:
 #   0. the image carries no /usr/bin/Xwayland (deleted at build; the package
 #      stays as cage's hard Depends);
+#   0b. the image carries no mbedtls TLS library (libmbedtls21): the
+#      sign-in scan's mbedtls exception (.trivyignore.novnc-signin) rests on it;
 #   1. pid 1 is stopped from outside and pause-agent stops and proves the rest;
 #   2. the person's display starts without Xwayland and opens no X socket
 #      (wlroots refuses an Xwayland server it cannot find); its VNC and noVNC
@@ -81,6 +83,11 @@ docker exec -d -u 0 "$C" python3 /run/fakeproxy.py
 # 0. No X server binary in the image.
 root test ! -e /usr/bin/Xwayland || fail "/usr/bin/Xwayland is present in the image"
 pass "the image carries no /usr/bin/Xwayland"
+
+# 0b. The mbedtls exception in .trivyignore.novnc-signin holds only while the TLS library is absent.
+root sh -c 'for f in /usr/lib/*/libmbedtls.so*; do [ -e "$f" ] && exit 1; done; ! dpkg-query -W -f="\${Status}" libmbedtls21 2>/dev/null | grep -q "ok installed"' \
+	|| fail "libmbedtls21 is in the image: the sign-in scan's mbedtls exception no longer holds; ask the owner for a fresh decision"
+pass "the image carries no mbedtls TLS library"
 
 # 1. The agent's own process, then the pause.
 docker exec -d -u 1000:1000 "$C" sleep 1000

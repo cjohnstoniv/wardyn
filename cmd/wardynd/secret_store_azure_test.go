@@ -23,6 +23,7 @@ func testExternalFlags(vaultAddr, kvURL string) (vaultFlags, azureFlags) {
 		federatedTokenFile: strp("/nonexistent"), authorityHost: strp("https://login.microsoftonline.com"), prefix: strp("wardyn"),
 		purge: strp("auto"), maxVersions: &maxV, kekKey: strp(""), kekSigningKey: strp(""),
 		kekKeyPlatform: strp(""), kekSigningKeyPlatform: strp(""), clientIDPlatform: strp(""),
+		kekKeyPrevious: strp(""), kekSigningKeyPrevious: strp(""), clientIDPrevious: strp(""),
 	}
 	return v, az
 }

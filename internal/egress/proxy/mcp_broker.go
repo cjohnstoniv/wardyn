@@ -637,8 +637,8 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 // and vets its address (egressTarget). On a refusal it answers w and reports false.
 func (x *mcpExchange) vetTarget(w http.ResponseWriter) (string, bool) {
 	p, s := x.p, x.server
-	// Only an explicit deny stops it here: the builtin evaluator is the only one wired, and it answers
-	// allow or deny, so a verdict that needs a decision cannot reach this check.
+	// Only an explicit deny stops it here: this check does not hold an unknown host for approval, so an
+	// evaluator's unknown verdict (the builtin's and OPA's alike) passes it, and the host is still vetted below.
 	if verdict, err := p.evaluator.EvaluateHost(x.r.Context(), x.req); err != nil || verdict == egress.VerdictDeny {
 		x.deny(w, "policy:denied", "this MCP server's host is blocked for this run", http.StatusForbidden)
 		return "", false

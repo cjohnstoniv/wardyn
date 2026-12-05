@@ -85,10 +85,17 @@ func ceilingOverlayOf(c types.RunPolicySpec) types.CeilingOverlay {
 	if c.Recording != "" {
 		o.Recording = &c.Recording
 	}
+	if c.RecordingOutput != "" {
+		o.RecordingOutput = &c.RecordingOutput
+	}
 	if c.DataOut != "" {
 		o.DataOut = &c.DataOut
 	}
 	o.LocalFolders = c.LocalFolders.Clone()
+	if c.Kernel != nil {
+		k := *c.Kernel
+		o.Kernel = &k
+	}
 	return o
 }
 

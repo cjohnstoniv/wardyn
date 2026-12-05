@@ -89,7 +89,7 @@ const (
 // (audit_events.data is JSONB, so this needs no schema change); deliberately
 // small and stable so SIEM rules can rely on it.
 type EventData struct {
-	Stream      string   `json:"stream"`                 // always Stream ("ebpf")
+	Stream      string   `json:"stream"`                 // Stream ("ebpf") from the host sensor, StreamGvisor from gVisor runtime monitoring
 	Subtype     Subtype  `json:"subtype"`                // fine-grained kernel-event kind
 	CgroupID    uint64   `json:"cgroup_id,omitempty"`    // kernel cgroup id of the observed process (0 if unknown)
 	ContainerID string   `json:"container_id,omitempty"` // (truncated) container id the event was attributed to
@@ -107,11 +107,20 @@ type EventData struct {
 	// never named. Flagged, not blocked.
 	Loader bool `json:"loader,omitempty"`
 	// Pid, ExecID and ParentExecID are Tetragon's process id and exec ids: the ids rebuild a process tree.
-	Pid          uint32      `json:"pid,omitempty"`
-	ExecID       string      `json:"exec_id,omitempty"`
-	ParentExecID string      `json:"parent_exec_id,omitempty"`
-	Correlation  Correlation `json:"correlation"`      // "mapped" or "unmapped"
-	Reason       string      `json:"reason,omitempty"` // free-form explanation for sensor.blind / failure cases
+	Pid          uint32 `json:"pid,omitempty"`
+	ExecID       string `json:"exec_id,omitempty"`
+	ParentExecID string `json:"parent_exec_id,omitempty"`
+	// ClaimedContainer is the container id a gVisor sink's own message named: the sandbox's claim, not verified
+	// against anything independent. A gVisor event is operator-level, never a row of a run, and carries it here.
+	ClaimedContainer string `json:"claimed_container,omitempty"`
+	// Binding says how a gVisor coverage row's run was found: "claimed" (the sink named the container, and Docker maps
+	// that container to the run) or "docker" (Docker alone, with no stream involved). Never proof of which sandbox.
+	Binding     string      `json:"binding,omitempty"`
+	Correlation Correlation `json:"correlation"`      // "mapped" or "unmapped"
+	Reason      string      `json:"reason,omitempty"` // free-form explanation for sensor.blind / failure cases
+	// Policy and Message are an enforcement row's TracingPolicy name and the action's message (kernel.enforce.*).
+	Policy  string `json:"policy,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // MarshalData serialises d for an AuditEvent.Data field, folding in the error

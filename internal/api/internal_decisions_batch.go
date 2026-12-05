@@ -277,6 +277,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	if dl.PortRule != "" {
 		fields["port_rule"] = dl.PortRule
 	}
+	// The engine and bundle of a proxy running OPA; absent on a builtin proxy's rows.
+	if dl.PolicyVersion != "" {
+		fields["policy_version"] = dl.PolicyVersion
+	}
 	// The unit's candidate allowlist's revision and this allow's verdict (egress.DecisionLog.Candidate); absent on
 	// a run whose unit has none, and on every row that is not an allow.
 	if dl.Candidate != nil {
@@ -296,6 +300,8 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	}
 	// Whose refusal a deny was ("refusal", egress.Refusal); absent on an unclassified row.
 	dl.Refusal.AuditFields(fields)
+	// The key-exchange group of each leg of the request's connections; absent on a row about none.
+	dl.TLSAuditFields(fields)
 	if dl.MatchedRule != "" {
 		fields["matched_rule"] = dl.MatchedRule // the tool_rules key behind a policy:tool-* row
 	}

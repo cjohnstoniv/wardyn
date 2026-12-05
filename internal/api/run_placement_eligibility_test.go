@@ -270,7 +270,7 @@ func TestLocalPlacement_GatewayKeyLaneRefused(t *testing.T) {
 		req := createRunRequest{Placement: placement.Local, Agent: "claude-code", ModelProvider: p.ID}
 		_, ref := f.srv.localPlacementRefusal(r, req, true, types.ResolvedRunnerPool{}, nil, nil, types.RunPolicySpec{}, governanceCeiling{}, runComponents{}, nil, nil, composer.Baseline{})
 		switch {
-		case tc.refused && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.HasPrefix(ref.body.Error, "ProxyConfig.LLMUpstreams: ")):
+		case tc.refused && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.Contains(ref.body.Error, "through its own gateway")):
 			t.Errorf("%s: refusal %+v, want placement_credential on ProxyConfig.LLMUpstreams", tc.name, ref)
 		case !tc.refused && ref != nil:
 			t.Errorf("%s: refusal %+v, want it admitted", tc.name, ref)
@@ -307,7 +307,7 @@ func TestLocalPlacement_LaptopLocalModel(t *testing.T) {
 		switch {
 		case tc.admit && (ref != nil || !j.personOwned):
 			t.Errorf("%s: refusal %+v, person-owned %v: want it admitted at a person's own runner only", tc.name, ref, j.personOwned)
-		case !tc.admit && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.HasPrefix(ref.body.Error, "ProxyConfig.LLMUpstreams: ")):
+		case !tc.admit && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.Contains(ref.body.Error, "to a local model server")):
 			t.Errorf("%s: refusal %+v, want placement_credential on ProxyConfig.LLMUpstreams", tc.name, ref)
 		}
 	}
@@ -344,7 +344,7 @@ func TestLocalPlacement_SecondHarnessGatewayRefused(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(ctx)
 		_, ref := f.srv.localPlacementRefusal(r, req, true, types.ResolvedRunnerPool{}, nil, nil, types.RunPolicySpec{}, governanceCeiling{}, runComponents{}, nil, nil, composer.Baseline{})
 		switch {
-		case tc.refused && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.HasPrefix(ref.body.Error, "ProxyConfig.LLMUpstreams: ")):
+		case tc.refused && (ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || !strings.Contains(ref.body.Error, "through its own gateway")):
 			t.Errorf("%s: refusal %+v, want placement_credential on ProxyConfig.LLMUpstreams", tc.name, ref)
 		case !tc.refused && ref != nil:
 			t.Errorf("%s: refusal %+v, want it admitted", tc.name, ref)

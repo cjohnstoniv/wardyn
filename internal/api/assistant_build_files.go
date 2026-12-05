@@ -159,7 +159,7 @@ func (s *Server) githubRepoFiles(ctx context.Context, ghRepo string) (assistantR
 // assistantScanRepoFiles is read's files after the secret scan and the size caps: the ones to send, with their
 // text; and the names of those too large, and of those held back. The engine is built here, once, from
 // assistant.BuildFilesScanSpec; one that comes back nil would scan nothing, so it is a server error and nothing
-// is sent. A file with any finding, a scan that failed, or a scan that did not cover the whole file is held back.
+// is sent. A file with a finding at the blocking severity, a scan that failed, or a scan that did not cover the whole file is held back.
 func assistantScanRepoFiles(read []broker.File) (send []assistant.File, skipped, held []string, ref *assistantRefusal) {
 	eng, err := contentscan.NewEngine(assistant.BuildFilesScanSpec(), nil)
 	if err != nil || eng == nil {

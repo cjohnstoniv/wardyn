@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Layers } from "lucide-react";
 import { Chip } from "../../../../wardyn/primitives";
+import { AGENT_CONFIG } from "../../../../wardyn/copy/agent-config";
 import { NR_FILES } from "../../../../wardyn/copy/new-run/files";
 import { NR_REVIEW } from "../../../../wardyn/copy/new-run/review";
 import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
@@ -36,6 +38,7 @@ export function AttachmentRow({ a, refNotChecked, macOS = false }: { a: RunAttac
           {a.ref && <Chip>{a.ref}</Chip>}
           <Chip>{a.read_only ? NR_FILES.ACCESS_READ : NR_FILES.ACCESS_EDIT}</Chip>
           {a.starts_here && <Chip>{NR_FILES.STARTS_HERE}</Chip>}
+          {a.agent_config && <Chip><Layers aria-hidden="true" className="mr-1 inline size-3" />{AGENT_CONFIG.REVIEW_CHIP}</Chip>}
         </span>
       </div>
       {refNotChecked && (

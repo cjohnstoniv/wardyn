@@ -233,6 +233,13 @@ export const FIELD_HELP = {
     doc: "recording",
     snippet: "terminal",
   },
+  recording_output: {
+    what: "Where a recorded run's terminal output is kept. A ceiling's recording-only is a minimum: a policy under it never streams.",
+    values:
+      "stream | recording-only. Omitted: stream, the output copied to the agent's container log and streamed. recording-only keeps it out of every container log and serves it from the recording; only a recorded container run on Kubernetes can have it, and any other run is refused.",
+    doc: "recording_output",
+    snippet: "recording-only",
+  },
   data_out: {
     what: "The run's rule for content leaving it. A layer above can only make it stricter.",
     values:
@@ -246,5 +253,12 @@ export const FIELD_HELP = {
       "deny_remote: true, not allowed for a run on another machine. deny_pull: true, changes in the sandbox don't sync back to your computer. max_push_mib, max_pull_mib: 1 to 1048576 MiB per session. deny: patterns skipped by wardyn sync and the runner. Omitted: no walls beyond the organisation's.",
     doc: "local_folders",
     snippet: { deny_pull: true },
+  },
+  kernel: {
+    what: "In-kernel enforcement on the run's agent pod. A layer below can only turn it on.",
+    values:
+      "enforce: on | off. on asks for enforcement by Tetragon: Kubernetes, class CC1 only, amd64 nodes, with the deployment's WARDYN_K8S_KERNEL_ENFORCE on. Tested on Kubernetes 1.37.0 with Tetragon v1.8.0; it assumes nodes keep ptrace from the agent, so leave it off where that cannot be verified. A run that cannot have it is refused, never started without it. Omitted or off: none asked for.",
+    doc: "kernel",
+    snippet: { enforce: "on" },
   },
 } satisfies Record<keyof RunPolicySpec, FieldHelp>;

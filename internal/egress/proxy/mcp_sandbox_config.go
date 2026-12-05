@@ -55,12 +55,13 @@ type MCPRelayInboundConfig struct {
 // Every other field must be its zero value. A field added to Config later is
 // refused here until it is classified (TestMCPSandboxConfigAllowlist).
 // ControlPlanePeerID is the run's own SPIFFE ID, which the MCP proxy presents
-// as its client certificate as the run's proxy does.
+// as its client certificate as the run's proxy does. TLSPostQuantum is the
+// organisation's egress.tls.post_quantum, which binds this proxy's origins too.
 var mcpSandboxConfigFields = []string{
 	"RunID", "ControlPlaneURL", "ControlPlaneCAPEM", "ControlPlanePeerID", "RunToken", "ControlPlaneAudience", "Policy",
 	"LiveDenies", "Injection", "Listen", "DecisionBufferSize", "DecisionSpoolDir", "MITMCACertPEM",
 	"MITMCAKeyPEM", "MITMHosts", "TrustedCAPEM", "HardDeny", "ScrubResponses", "MCPRelayInbound",
-	"RelayScrubValues",
+	"RelayScrubValues", "TLSPostQuantum",
 }
 
 // mcpSandbox reports whether this is an MCP sandbox's proxy.

@@ -700,7 +700,7 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 			if st.ExitCode != nil && *st.ExitCode == 0 {
 				final = types.RunCompleted
 			}
-			s.reconcileFinalizeHint(ctx, run.ID, final, run.SandboxRef, "reconciled after watcher lease expired", st.FailureHint)
+			s.reconcileFinalizeExit(ctx, run.ID, final, run.SandboxRef, "reconciled after watcher lease expired", st)
 			finalized++
 			continue
 		}
@@ -930,7 +930,7 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 				if st.ExitCode != nil && *st.ExitCode == 0 {
 					final = types.RunCompleted
 				}
-				s.reconcileFinalizeHint(ctx, runID, final, ref, "reconciled exit", st.FailureHint)
+				s.reconcileFinalizeExit(ctx, runID, final, ref, "reconciled exit", st)
 				return
 			}
 		}

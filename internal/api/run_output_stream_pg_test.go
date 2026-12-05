@@ -338,6 +338,60 @@ func TestRunOutputStream_TakeoverLowerClock_pg(t *testing.T) {
 	}
 }
 
+// rowReadFails is the Postgres store whose read of the run's final row fails, as in a database blip.
+type rowReadFails struct{ store.PG }
+
+func (rowReadFails) GetRunOutput(context.Context, uuid.UUID) (store.RunOutput, bool, error) {
+	return store.RunOutput{}, false, errors.New("the final row could not be read")
+}
+
+// A recording read that could not read the stored stdout, and replaces nothing, moves no capture generation: the
+// incomplete stdout row stays the stream's source.
+func TestRunOutputStream_RecordingReadKeepsTheGeneration_pg(t *testing.T) {
+	p := newStreamPG(t)
+	pg := store.NewPG(p.l.pool)
+	gen, err := pg.NextRunOutputCapture(t.Context(), p.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := int64(5)
+	p.run = p.l.recordingRunEnded(p.run)
+	if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: p.run.ID, Source: "stdout", Output: []byte("kept\n"),
+		Incomplete: true, MaskScope: maskScopeRun, CaptureGen: &gen, TotalBytes: &total}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.b.srv.finalizeRecordingOutput(t.Context(), rowReadFails{pg}, p.run); err != nil {
+		t.Fatal(err)
+	}
+	at := strconv.FormatInt(gen, 10) + ":5"
+	frames := p.open(t, p.tb, "").drain()
+	if len(frames) != 2 || frames[0].line(t).Text != "kept\n" || frames[0].id != at || frames[1].end(t).Cursor != at {
+		t.Fatalf("frames = %+v, want the stored row's line and an end at %s", frames, at)
+	}
+}
+
+// With no final row, a recording that gives no output leaves the run's live chunks as its row with their capture
+// generation and offsets, so a stream resumes on them.
+func TestRunOutputStream_ChunksInPlaceOfAnEmptyRecordingResume_pg(t *testing.T) {
+	p := newStreamPG(t)
+	writeExecOutput(t, p.a.srv.openExecOutput(p.run, false), "one\n", "two\n")
+	p.chunkEnd(t, 1, 8)
+	forgetTail(p.a, p.run.ID)
+	p.run = p.l.recordingRunEnded(p.run)
+	pg := store.NewPG(p.l.pool)
+	if err := p.b.srv.finalizeRecordingOutput(t.Context(), pg, p.run); err != nil {
+		t.Fatal(err)
+	}
+	row, found, err := pg.GetRunOutput(t.Context(), p.run.ID)
+	if err != nil || !found || row.Source != "stdout" || row.CaptureGen == nil || *row.CaptureGen != 1 || row.TotalBytes == nil || *row.TotalBytes != 8 {
+		t.Fatalf("row = %+v found=%v err=%v, want the chunks as stdout at generation 1, total 8", row, found, err)
+	}
+	frames := p.open(t, p.tb, "1:4").drain()
+	if len(frames) != 2 || frames[0].line(t).Text != "two\n" || frames[0].id != "1:8" || frames[1].event != "end" {
+		t.Fatalf("frames = %+v, want only the second line, resumed at 1:4", frames)
+	}
+}
+
 // A generation-1 tail that stays alive and keeps appending after another replica took generation 2 is fenced: a
 // stream on either replica serves only generation 2, and a cursor on 2 is never moved back to 1.
 func TestRunOutputStream_SupersededWriterAlive_pg(t *testing.T) {

@@ -419,6 +419,7 @@ func (p *Proxy) mitmConnect(w http.ResponseWriter, r *http.Request, host string,
 		served = tlsConn
 	}
 	_ = clientConn.SetDeadline(time.Time{})
+	agentGroup := agentTLSGroup(served)
 	// Otherwise the client speaks plaintext and `served` stays raw; the same strip-inject-forward
 	// path runs below either way, via a real http.Server for correct framing/keep-alive/timeouts.
 	// Serve returns as soon as the one-conn listener's second Accept fails, while the conn is still
@@ -430,7 +431,7 @@ func (p *Proxy) mitmConnect(w http.ResponseWriter, r *http.Request, host string,
 		// Every inner request's context derives from this, so a relayed CONNECT's inner requests are Relayed too.
 		BaseContext: func(net.Listener) context.Context { return base },
 		Handler: http.HandlerFunc(func(rw http.ResponseWriter, rr *http.Request) {
-			p.serveMITMRequest(rw, rr, host, port)
+			p.serveMITMRequest(rw, withTLSEvidence(rr, agentGroup), host, port)
 		}),
 		ConnState: func(_ net.Conn, st http.ConnState) {
 			if st == http.StateClosed || st == http.StateHijacked {

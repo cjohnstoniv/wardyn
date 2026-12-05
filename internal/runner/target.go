@@ -33,10 +33,17 @@ type TargetFacts struct {
 	// Records: the target records a run its organisation asks it to (Capabilities.SessionRecording,
 	// and for a self-hosted runner one that takes the per-run SandboxSpec.Record).
 	Records bool
+	// RecordingOnly: the target records a run its organisation asks it to and keeps its terminal output out of
+	// every container log when SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly).
+	RecordingOnly bool
 	// StagesInputs: the target mounts a run's inputs volume and stages them before the task (SandboxSpec.InputBytes).
 	// A registered runner says so in Caps.StageInputs; an executor of this deployment is true, and the checks that
 	// govern its eligibility stay with the server (run_inputs.go).
 	StagesInputs bool
+	// InputsWithheld: why a registered runner withholds run inputs for its proxy image, as a sentence about that image
+	// (remote.InputsWithheld): it names neither stage_inputs nor run_inputs, though its release names run_inputs and it
+	// names other proxy settings. Empty when it takes them, names no proxy settings, or predates run_inputs.
+	InputsWithheld string
 	// ExecLessClasses: the classes whose runtime runs the task as the container's only process (krun), where nothing can
 	// be staged beside it (ExecLessOf). A run with inputs is not placed on a target at one of them.
 	ExecLessClasses []types.ConfinementClass

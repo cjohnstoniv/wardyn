@@ -167,8 +167,15 @@ func leqPosture(a, b types.RunPolicySpec) bool {
 		leqDesktop(a.Desktop, b.Desktop) &&
 		leqOutage(a.Outage, b.Outage) &&
 		a.Recording.Rank() >= b.Recording.Rank() &&
+		a.RecordingOutput.AtLeast(b.RecordingOutput) == a.RecordingOutput &&
+		leqKernel(a.Kernel, b.Kernel) &&
 		leqDataOut(a.DataOut, b.DataOut) &&
 		a.LocalFolders.AtLeastAsStrict(b.LocalFolders)
+}
+
+// leqKernel holds when a enforces in the kernel wherever b does: "on" is the stricter value.
+func leqKernel(a, b *types.KernelControls) bool {
+	return b == nil || b.Enforce != types.KernelEnforceOn || a != nil && a.Enforce == types.KernelEnforceOn
 }
 
 // leqDesktop holds when no desktop direction of a is looser than b's (allowed < review < blocked,

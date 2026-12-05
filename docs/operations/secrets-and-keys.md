@@ -175,7 +175,8 @@ Exercised under `GODEBUG=fips140=only` on a kind cluster, with Transit custody a
 
 - boot, with all four boot keys wrapped by Transit, and `/healthz`;
 - the Kubernetes runner substrate, and an interactive run reaching `RUNNING` with its proxy sidecar;
-- the SSH gateway's handshake: it negotiates `ecdh-sha2-nistp256`, an `ssh-ed25519` host key, `aes128-ctr` and `hmac-sha2-256-etm@openssh.com`, and an unauthenticated client then gets the normal `Permission denied (publickey)`.
+- the SSH gateway's handshake, with a client that did not offer `mlkem768x25519-sha256`: it negotiates `ecdh-sha2-nistp256`, an `ssh-ed25519` host key, `aes128-ctr` and `hmac-sha2-256-etm@openssh.com`, and an unauthenticated client then gets the normal `Permission denied (publickey)`.
+- under `only`, x/crypto's X25519 step errors instead of falling back, so a client that picks an X25519 exchange fails its handshake. From 0.11 the gateway leaves both X25519 exchanges out under `only`.
 
 > [!NOTE]
 > That is not a coverage claim. These were not run under `only`, so nothing is claimed for them: SSO and OIDC sign-in, the built-in TLS listener, Azure Key Vault, AWS KMS, store mode and session recording. The one path that exercise found refused is age's X25519, above.
@@ -282,6 +283,40 @@ fi
 - With `WARDYN_PLATFORM_KEY_FILE` set (below), the rotation moves only the rows under the age key — the boot keys under the platform key stay as they are.
 - Rows sealed under Vault Transit (below) hold nothing under the age key either, and a rotation leaves them alone.
 
+## Post-quantum key exchange on Wardyn's links
+
+**Links between Wardyn components require a hybrid post-quantum key exchange.**
+
+- These are wardynd's internal listener, each proxy's decision-sink session with `wardyn-runnerd`, and a replica's dial to another replica.
+- Both ends offer `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`; in Go's FIPS mode only the two `SecP` groups.
+- A peer that offers none is refused in the handshake, and the new side logs `Wardyn-to-Wardyn links require a hybrid post-quantum key exchange`.
+- Runners and proxies from v0.10.1 on offer the hybrids by default, so they keep connecting.
+- Certificates on these links stay classical (ECDSA P-256).
+
+**Egress records the group of each leg.**
+
+- A terminated tunnel's rows carry `agent_tls_group` (the sandbox client's group, or `plaintext`) and `origin_tls_group` (the answering origin connection's group). Each request records its own connection's groups.
+- An opaque CONNECT tunnel's rows carry `unknown` for both, and so does an https leg whose response shows no TLS state.
+- A runner-hosted run's spooled rows carry both from spool record version 3, once the runner's organisation stores it.
+- A public API behind a TLS-terminating ingress (`WARDYN_TLS_TERMINATED`) is `unknown` too.
+
+**`egress.tls.post_quantum: require` refuses what the proxy cannot see negotiate a hybrid.** The default is `report`, which only records.
+
+- Set it with `PUT /governance/egress-baseline`, field `tls_post_quantum` (`report` or `require`), the same governance write as `baseline_hosts`. A write that omits the field keeps the stored setting; only an explicit `report` lowers it.
+- Under `require`, an opaque CONNECT tunnel is refused before its dial, so no byte reaches the origin (`policy:post-quantum`). **Only hosts the proxy terminates stay reachable over CONNECT.**
+- A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Each is answered with a 403 and a `policy:post-quantum` row whose `origin_tls_group` is the origin's group (`plaintext` for plain HTTP), never a retryable 502.
+- The cluster API door (a `kubectl` row) is covered: its own transport, with the cluster's CA, is refused or recorded the same way.
+- A runner older than this release, or one whose proxy image it cannot prove, is refused such a run.
+- The server's own proxy image must be a release tag of this release or later, or a proxy digest its release build was stamped with (`post_quantum_proxy_unproven`). A mirror's copy is proven only by such a digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
+- A revive, a move or an MCP restart raises a run stored under `report` to `require` when the organisation requires it now; it never lowers one. A live egress edit that remakes the run's proxy is a revive, refused the same way.
+- An MCP server's own sandbox has its own proxy, and the setting binds it too; a proxy older than this release refuses that config, so the sandbox does not start.
+
+**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
+
+**Where each link stands.** `GET /post-quantum/posture` (administrator or `security_admin`) lists every link above, then the audit checkpoints and the Azure key wrap. Each entry gives its configured policy, how its group is observed, its certificate or signature algorithm and whether that algorithm is classical, and the response adds the group this replica saw on the request itself.
+
+`wardyn doctor` prints the same list as its Post-quantum section, one line per link, and one skip line to anyone without that tier. The group this replica saw belongs to the `wardynd-connection` row, the connection that reached wardynd, which behind an ingress is the ingress's hop. The client's own connection (`public-api`) stays `unknown`. A gateway that is off reads `disabled`.
+
 ## The AI gateway identity key
 
 The key that signs the short-lived token an AI gateway verifies to learn which person, run and runner a model call belongs to. The token format is `1`. The key set's address is stable; a move is announced a minor release ahead.
@@ -367,6 +402,13 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
 
 - **Storage.** One secret-store row, `wardyn-audit-receipt-key`, made on first start unless `WARDYN_AUDIT_CHECKPOINT_INTERVAL` is `0`. A row that cannot be decrypted or parsed is never replaced.
 - **Public keys.** `wardyn audit keys` lists the current key and every previous one. Save the file where the control plane cannot change it; `wardyn audit verify` trusts only that file.
+- **The hybrid key.** A second row, `wardyn-audit-receipt-hybrid-key`, holds the ML-DSA-87 seed of the hybrid key (Ed25519 + ML-DSA-87) that signs `wardyn-audit-checkpoint/3`.
+  - It is a separate row because an earlier release reads the Ed25519 row strictly, and an extra field there would break that replica and a rollback.
+  - It is made on the first start of a replica that can sign hybrid, endorsed by the current Ed25519 key, and never by a FIPS replica.
+  - A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced, and that replica logs one ERROR. In the default mode it signs `/2`. With `WARDYN_AUDIT_REQUIRE_HYBRID` it signs nothing, waits, and counts `hybrid_unavailable`.
+  - The two causes recover differently. A row that cannot be read must be made readable again (restore it) before a rotation can run, because the rotation refuses and writes nothing. A readable row whose pair names a replaced Ed25519 key is replaced by the next rotation, which makes a new pair.
+  - Back it up with the other boot keys, since a row that cannot be read stops hybrid signing until it is restored.
+  - [Hybrid checkpoints](../OPERATIONS.md#signed-checkpoints-and-receipts) covers when `/3` is written.
 
 ### Rotating the key
 
@@ -374,18 +416,26 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
 
 1. Stop every replica. Without `WARDYN_HA` the mode refuses while a daemon holds the single-instance lock. With it no lock can tell, so this step is yours.
 2. Run the mode. It makes a new current key, keeps the replaced key's public half forever, writes a `secret.rekey` audit row and exits. With no key row it refuses, and it never makes a first key.
-3. Start `wardynd`, then run `wardyn audit keys` again and save the file.
+   - Where the build can sign hybrid, it also makes a new hybrid pair for the new key.
+   - The pair is endorsed by the outgoing key and by the outgoing pair's ML-DSA-87 half, and the mode keeps the replaced pair's public halves.
+   - A hybrid row that cannot be read is a refusal, and nothing is written. Restore the row, then run the mode again.
+   - If the hybrid row's write fails after the Ed25519 row's, the mode says so, and the stored pair names the replaced key. Until the next rotation makes a new pair, the default mode signs `/2`, and `WARDYN_AUDIT_REQUIRE_HYBRID` signs nothing and counts `hybrid_unavailable`.
+3. Start `wardynd`, then run `wardyn audit keys --pinned <the file you saved before> -o <new file>`. It writes the new file only if it extends the old one.
+   - It refuses every rotation that made no hybrid pair, which is every rotation on a FIPS install (`-fips` image, or `GODEBUG=fips140=on`), since no pair endorsed by the outgoing key vouches for the new key.
+   - There, run `wardyn audit keys -o <new file>`, and compare the new key's fingerprint with the `fingerprint` the rotation logged, out of band, before you save the file.
 
 Checkpoints signed by the replaced key keep verifying, so earlier receipts stay good against a key file that lists it.
 
 ### If the key is stolen
 
-`wardynd -rotate-audit-receipt-key -retire-previous` is the same mode, and marks the replaced key retired. Unlike an ordinary rotation, where the old key stays valid, a retired key fails every receipt whose checkpoint it signed with `key_retired`, genuine ones from before the theft included. Fetch the key set again to enforce the retirement; fetching a receipt again does not re-sign it, so those receipts stay unverifiable. Your off-box copies of earlier statements are the evidence for that history.
+`wardynd -rotate-audit-receipt-key -retire-previous` is the same mode, and marks the replaced key retired, with the hybrid pair that used it. The new pair is endorsed by the new key, not the retired one, so `wardyn audit keys --pinned` refuses the new file: compare the new key's fingerprint out of band before you save it.
+
+Unlike an ordinary rotation, where the old key stays valid, a retired key fails every receipt whose checkpoint it signed with `key_retired`, genuine ones from before the theft included. Fetch the key set again to enforce the retirement; fetching a receipt again does not re-sign it, so those receipts stay unverifiable. Your off-box copies of earlier statements are the evidence for that history.
 
 - **What a thief can do.** Forge checkpoints that verify against a key file listing the stolen key, and so cover a rewrite. Retiring it ends that for every verifier that fetches the new file.
 - **A forged checkpoint.** One that reaches the log after wardynd started is logged, counted as `foreign_row` and never chained to; a new genesis starts at the chain head. A forgery already there at the signer's first read after start is chained to. Rows between a late forged checkpoint and the new genesis are not covered by a receipt.
 
-To find the row, read the audit log for action `secret.rekey` with target `wardyn-audit-receipt-key`. Its `actor` is `wardyn/rotate-audit-receipt-key`; its data holds `kid`, `replaced_kid` and `retired_previous`.
+To find the row, read the audit log for action `secret.rekey` with target `wardyn-audit-receipt-key`. Its `actor` is `wardyn/rotate-audit-receipt-key`; its data holds `kid`, `replaced_kid` and `retired_previous`, and `hybrid_kid` when the rotation made a hybrid pair.
 
 ## Separating the platform keys
 
@@ -533,7 +583,7 @@ With `WARDYN_KEK=azurekv`, each stored credential is still sealed in Postgres (A
 - The database alone decrypts nothing. The database plus the Entra identity wardynd uses for `unwrapkey` does, while its token or secret is valid.
 - Once no row is sealed under the age key and `WARDYN_AGE_KEY` is unset, that identity is the only other thing needed.
 - Wardyn's boot keys are wrapped the same way, under the same keys unless you set a platform pair (see "A second key pair and a second identity" below).
-- Public-cloud Key Vault only: a Managed HSM or sovereign-cloud vault is refused at boot, by name.
+- Public-cloud Key Vault or Managed HSM (RSA, or the opt-in oct-HSM key: [azure-oct-hsm-kek.md](azure-oct-hsm-kek.md)); a sovereign-cloud vault is refused at boot, by name.
 
 > [!WARNING]
 > Either way, **do not restart wardynd during a Key Vault outage**.
@@ -629,6 +679,13 @@ A row still wrapped under a disabled wrapping version is refused, naming the row
   - A second run moves nothing. Then unset the three platform settings and restart every replica.
 
 **When Key Vault is unavailable.** Throttling (429), a 5xx or an unreachable vault is *transient* (the sink answers 503). A 401, a 403, a deleted key or version, or a wrap that does not verify for its row is *definitive*.
+
+## Key service: Azure Key Vault without RSA
+
+> [!WARNING]
+> **Not live-qualified by the project; the operator qualifies it.** Keep the RSA pair above until you have run the checklist.
+
+An opt-in oct-HSM AES-256 wrapping key leaves no RSA in a new wrap. Setup, role, move and checklist: [Azure Key Vault key wrap without RSA](azure-oct-hsm-kek.md).
 
 ## Key service: AWS KMS
 

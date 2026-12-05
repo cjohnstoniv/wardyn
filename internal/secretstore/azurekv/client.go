@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strconv"
@@ -40,9 +41,15 @@ const (
 const (
 	// apiVersion is the Key Vault data-plane API version (design §2.3a.3).
 	apiVersion = "2025-07-01"
-	// scope and resource name Key Vault to Entra (v2 endpoint, and IMDS).
-	scope    = "https://vault.azure.net/.default"
-	resource = "https://vault.azure.net"
+	// scope and resource name Key Vault to Entra (v2 endpoint, and IMDS);
+	// hsmScope and hsmResource name Managed HSM, whose data plane is its own
+	// audience: a Key Vault token is refused there, and the reverse.
+	scope       = "https://vault.azure.net/.default"
+	resource    = "https://vault.azure.net"
+	hsmScope    = "https://managedhsm.azure.net/.default"
+	hsmResource = "https://managedhsm.azure.net"
+	// hsmSuffix is the host suffix of a Managed HSM.
+	hsmSuffix = ".managedhsm.azure.net"
 	// imdsURL is the managed-identity endpoint every Azure VM serves. It is
 	// link-local plain HTTP by design and is never sent through a proxy.
 	imdsURL = "http://169.254.169.254/metadata/identity/oauth2/token"
@@ -73,9 +80,19 @@ type client struct {
 	imds               string
 	imdsHTTP           *http.Client
 
+	// hsm: the token's audience is Managed HSM, not Key Vault.
+	hsm bool
+
 	mu        sync.Mutex
 	token     string
 	refreshAt time.Time
+	// group is the weakest key-exchange group of any connection that carried a
+	// wrapkey or unwrapkey to the vault since boot (the Entra and IMDS
+	// connections, key reads and signs are not it): a classical group once seen
+	// stays, so a later hybrid handshake cannot hide it. groupSeen is false
+	// while none is observed: plain loopback http, or no data-key call yet.
+	group     tls.CurveID
+	groupSeen bool
 
 	refreshMu   sync.Mutex // serialises token fetches; guards lastFetched
 	lastFetched time.Time
@@ -88,7 +105,9 @@ type kvError struct {
 	op        string
 	status    int
 	code, msg string
-	cause     error
+	// inner is the answer's innererror code (ForbiddenByRbac, KeyDisabled).
+	inner string
+	cause error
 }
 
 func (e *kvError) Error() string {
@@ -173,7 +192,7 @@ func newClient(cfg Config) (*client, error) {
 	c := &client{
 		base: base, host: strings.ToLower(base.Host), timeout: cfg.Timeout, backoff: 200 * time.Millisecond,
 		auth: cfg.Auth, tenant: cfg.TenantID, clientID: cfg.ClientID, federatedTokenFile: cfg.FederatedTokenFile,
-		imds: imdsURL,
+		imds: imdsURL, hsm: cfg.hsm || strings.HasSuffix(strings.ToLower(base.Hostname()), hsmSuffix),
 	}
 	if c.timeout <= 0 {
 		c.timeout = 5 * time.Second
@@ -212,6 +231,114 @@ func newClient(cfg Config) (*client, error) {
 	tr.TLSClientConfig = tlsCfg
 	c.http = &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return c, nil
+}
+
+func (c *client) scope() string {
+	if c.hsm {
+		return hsmScope
+	}
+	return scope
+}
+
+func (c *client) resource() string {
+	if c.hsm {
+		return hsmResource
+	}
+	return resource
+}
+
+func hybridGroup(g tls.CurveID) bool {
+	switch g {
+	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024:
+		return true
+	}
+	return false
+}
+
+// dekOpKey marks a context as carrying a wrapkey or unwrapkey call, the
+// operations whose connection a plaintext data key crosses. Its value is the
+// call's dekOp, which holds the weakest group the call's connections
+// negotiated until the caller decides it counts.
+type dekOpKey struct{}
+
+type dekOp struct {
+	op string
+	mu sync.Mutex
+	// group is the weakest group any attempt's connection negotiated; seen is
+	// false while none was a TLS connection.
+	group tls.CurveID
+	seen  bool
+}
+
+// dekTrace watches the connection a wrapkey or unwrapkey attempt uses, the
+// moment it is obtained and before the request body is written. The rule is
+// asymmetric. A classical group is recorded at once: the plaintext data key goes
+// out on a wrap's connection, and comes back on an unwrap's, whether or not an
+// answer ever arrives, and a lost answer is retried on a connection that may
+// negotiate better. A hybrid group is only remembered on the call, and counts
+// when the call completes (see dekOp.complete): a handshake alone is no
+// evidence. The connection is the transport's own *tls.Conn, so this holds
+// through a CONNECT proxy and on a reused HTTP/2 connection alike. A plain-http
+// connection has no group and records nothing.
+func (c *client) dekTrace(m *dekOp) *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		tc, ok := info.Conn.(*tls.Conn)
+		if !ok {
+			return
+		}
+		// A negotiated TLS connection with no key-exchange group reported
+		// (CurveID 0) is classical: it is a TLS link, and not a hybrid one.
+		g := tc.ConnectionState().CurveID
+		m.mu.Lock()
+		if !m.seen || (hybridGroup(m.group) && !hybridGroup(g)) {
+			m.group, m.seen = g, true
+		}
+		m.mu.Unlock()
+		if !hybridGroup(g) {
+			c.noteGroup(g)
+		}
+	}}
+}
+
+// complete counts the weakest group the call's connections negotiated, once
+// the call has completed: a wrap when any answer arrived, an unwrap when a
+// validated data key came back (KEK.crypt). A weaker group was already recorded
+// at its connection, so this adds only a hybrid one, and only on that evidence.
+func (c *client) complete(m *dekOp) {
+	m.mu.Lock()
+	g, seen := m.group, m.seen
+	m.mu.Unlock()
+	if seen {
+		c.noteGroup(g)
+	}
+}
+
+// noteGroup records a negotiated group, keeping the weakest seen: a classical
+// group (an unreported one included) replaces a hybrid one and is never
+// replaced by a hybrid one, for the life of the process.
+func (c *client) noteGroup(g tls.CurveID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.groupSeen || (hybridGroup(c.group) && !hybridGroup(g)) {
+		c.group, c.groupSeen = g, true
+	}
+}
+
+// linkGroup is the weakest key-exchange group of any connection that carried a
+// wrapkey or unwrapkey to the vault since boot, and whether it is hybrid (a
+// post-quantum KEM beside a classical exchange). "" when none has been observed;
+// a TLS connection that reported no group reads as classical.
+func (c *client) linkGroup() (string, bool) {
+	c.mu.Lock()
+	g, seen := c.group, c.groupSeen
+	c.mu.Unlock()
+	switch {
+	case !seen:
+		return "", false
+	case g == 0:
+		return "unreported", false
+	}
+	return g.String(), hybridGroup(g)
 }
 
 // tlsConfig adds caFile (WARDYN_TRUSTED_CA_FILE) to the system roots.
@@ -327,7 +454,7 @@ func (c *client) fromFederatedToken(ctx context.Context) (string, time.Duration,
 	}
 	form := url.Values{
 		"client_id":             {c.clientID},
-		"scope":                 {scope},
+		"scope":                 {c.scope()},
 		"grant_type":            {"client_credentials"},
 		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 		"client_assertion":      {assertion},
@@ -349,7 +476,7 @@ func (c *client) fromFederatedToken(ctx context.Context) (string, time.Duration,
 // fromIMDS asks the VM's managed identity for a Key Vault token. ClientID,
 // when set, selects a user-assigned identity.
 func (c *client) fromIMDS(ctx context.Context) (string, time.Duration, error) {
-	q := url.Values{"api-version": {"2018-02-01"}, "resource": {resource}}
+	q := url.Values{"api-version": {"2018-02-01"}, "resource": {c.resource()}}
 	if c.clientID != "" {
 		q.Set("client_id", c.clientID)
 	}
@@ -414,11 +541,22 @@ func (c *client) sendOnce(ctx context.Context, hc *http.Client, build func(conte
 	if err != nil {
 		return 0, nil, http.Header{}, err
 	}
+	// Only the connection a wrapkey or unwrapkey uses to the vault counts: it
+	// is the one a plaintext data key crosses. The identity provider's token
+	// exchange shares this client but not that connection, and a sign or a key
+	// read moves no data key. The trace records the connection before the body
+	// is written, so a lost answer cannot hide it.
+	if m, _ := ctx.Value(dekOpKey{}).(*dekOp); m != nil && hc == c.http && strings.EqualFold(req.URL.Host, c.host) {
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), c.dekTrace(m)))
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, nil, http.Header{}, err
 	}
 	defer resp.Body.Close()
+	if m, _ := ctx.Value(dekOpKey{}).(*dekOp); m != nil && m.op == "wrapkey" && hc == c.http && strings.EqualFold(req.URL.Host, c.host) {
+		c.complete(m) // a wrap's plaintext went out and an answer came back
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return 0, nil, resp.Header, err
@@ -465,12 +603,15 @@ func (c *client) callRetried(ctx context.Context, method, path string, in, out a
 	case status/100 != 2:
 		var e struct {
 			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
+				Code       string `json:"code"`
+				Message    string `json:"message"`
+				InnerError struct {
+					Code string `json:"code"`
+				} `json:"innererror"`
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return status, retried, &kvError{op: op, status: status, code: e.Error.Code, msg: firstLine(e.Error.Message)}
+		return status, retried, &kvError{op: op, status: status, code: e.Error.Code, msg: firstLine(e.Error.Message), inner: e.Error.InnerError.Code}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {

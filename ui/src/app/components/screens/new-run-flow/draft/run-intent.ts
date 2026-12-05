@@ -39,7 +39,8 @@ export type NewRunOrigin =
   | { kind: "scratch" }
   | { kind: "template"; id: string; revision: number; name: string; templateKind: "template" | "policy" }
   | { kind: "again"; runId: string; title: string }
-  | { kind: "import" }
+  /** loaded: the document as committed, so a mark it carried is told from one the person added after. base stays {} for an import. */
+  | { kind: "import"; loaded?: RunIntent }
   | { kind: "composer" }
   /**
    * The assistant's draft, handed over by the composer: only its inline policy, to be completed on the steps like a
@@ -70,6 +71,8 @@ export interface GuidedFacts {
   refText: Record<string, string>;
   /** The Files step has already chosen the person's own drive for an Environment, so a later visit does not choose it again. */
   drivePreselected?: boolean;
+  /** Review's Change asks the Files step to open this drive's Edit, once: its catalogue id, "" for the older drive flag. */
+  openEditDrive?: string;
   /** A launch found the chosen wall preset missing (422 wall_preset_unknown): the choice stays, as an error, until another is picked. */
   wallPresetGone?: { id: string; name: string };
   /** The server's sentence for a window on the Mac it refused, which cleared the choice; until the person chooses again. */

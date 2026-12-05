@@ -8,7 +8,7 @@
 // written to the draft until Add or Save.
 
 import * as React from "react";
-import { Check, ChevronRight, TriangleAlert, Lock } from "lucide-react";
+import { Check, ChevronRight, TriangleAlert, Lock, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../../../../ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../../../../ui/dialog";
@@ -16,6 +16,7 @@ import { Input } from "../../../../ui/input";
 import { cn } from "../../../../ui/utils";
 import { InfoTip } from "../../../../wardyn/info-tip";
 import { Chip } from "../../../../wardyn/primitives";
+import { AGENT_CONFIG } from "../../../../wardyn/copy/agent-config";
 import { MAC_DRIVES } from "../../../../wardyn/copy/mac-drives";
 import { MEMBER_DRIVES } from "../../../../wardyn/copy/member-drives";
 import type { MeDrive } from "../../../../../lib/api/me-drives";
@@ -24,7 +25,7 @@ import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
 import type { RunIntent } from "../../draft/run-intent";
 import { BranchPicker } from "./branch-picker";
 import { refTextKey } from "./typed-ref";
-import { driveChips, driveKind, driveMeta, driveSharedWith, fileItems, guestPath, KIND_ORDER, pathError, saveChoice, choiceKey, type FileItem, type FileKind, type ItemChoice, type ItemSources } from "./file-items";
+import { driveChips, driveKind, driveMeta, driveOthersWrite, driveSharedWith, fileItems, guestPath, KIND_ORDER, pathError, saveChoice, choiceKey, type FileItem, type FileKind, type ItemChoice, type ItemSources } from "./file-items";
 import { driveMountsLine, driveReason } from "./file-sources";
 import { KIND_INFO, KIND_LABEL, KindTile, PathText } from "./kind-visuals";
 import { LockedAccess } from "./locked-access";
@@ -51,6 +52,8 @@ interface State {
   refTyped?: boolean;
   path: string;
   readOnly: boolean;
+  /** A drive only: load its agent config when the run starts. */
+  agentConfig: boolean;
   attempted: boolean;
 }
 
@@ -78,6 +81,8 @@ interface PickOption {
   sharedWith?: string;
   /** The note under a writable team drive: who else sees what this run writes. */
   othersSee?: string;
+  /** A drive others write too: whoever can write it decides what a run loads from it. */
+  othersWrite?: boolean;
   /** A team drive the person made, shared with their unit. */
   unitTeam?: boolean;
   /** The person's own drive: its row carries "Delete drive". */
@@ -109,6 +114,42 @@ const SELECT_CLASS =
   "h-[42px] w-full max-w-[220px] rounded-md border border-border-strong bg-input-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring";
 
 /**
+ * One drive's choice to load its agent config when the run starts, under Access. A drive others can write says who
+ * decides what loads; with the organisation's switch off the box is greyed out and says why.
+ */
+function AgentConfigField({ checked, orgOff, othersWrite, onChange }: { checked: boolean; orgOff: boolean; othersWrite: boolean; onChange: (on: boolean) => void }) {
+  // A drive already marked can still be unmarked, so only an unmarked box is greyed out; the sentence shows either way.
+  const disabled = orgOff && !checked;
+  const hintId = React.useId();
+  return (
+    <div className="mt-4 flex flex-col gap-2 border-t border-border pt-3.5">
+      <label className={cn("flex items-start gap-2.5 text-sm", disabled && "opacity-50")}>
+        <input
+          type="checkbox"
+          name="nr-agent-config"
+          className="mt-0.5 size-4 flex-none accent-primary"
+          checked={checked}
+          disabled={disabled}
+          aria-describedby={hintId}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        <span className="flex flex-col gap-1">
+          <b className="font-semibold">{AGENT_CONFIG.LABEL}</b>
+          {!orgOff && <small id={hintId} className="text-xs leading-normal text-muted-foreground">{AGENT_CONFIG.HINT}</small>}
+        </span>
+      </label>
+      {orgOff && <p id={hintId} className="pl-[26px] text-xs leading-normal text-muted-foreground">{AGENT_CONFIG.ORG_OFF}</p>}
+      {othersWrite && (
+        <p className="flex items-start gap-1.5 pl-[26px] text-xs leading-normal text-warning">
+          <Users aria-hidden="true" className="mt-0.5 size-3.5 flex-none" />
+          {AGENT_CONFIG.TEAM_WRITERS}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
  * What the dialog hands the person-created-drives seam. The dialog owns two bits of its state so its own parts can follow:
  * the create card being open hides the dialog's footer (the card has its own buttons), and "Delete drive" sits on each of
  * the person's own rows in the list, so a request to delete one arrives from there.
@@ -135,6 +176,8 @@ export interface AddDialogProps {
   computerAllowed?: boolean;
   /** The WARDYN_COMPUTER_FOLDERS read failed: set to the retry. "Your computer" stays open (the server enforces) beside a "couldn't check" note. */
   computerLookupFailed?: () => void;
+  /** The organisation's switch for agent config from drives is off (a launch that marks a drive was refused). */
+  agentConfigOff?: boolean;
   /** Why no drive can be attached at all, from the catalogue. */
   driveReason?: string;
   /** The person may manage drives (Manage drives →). */
@@ -168,7 +211,7 @@ function optionsFor(kind: AttachKind, src: ItemSources, macOS: boolean): PickOpt
     chips: d.team ? [NR_FILES.SOURCE_TEAM, d.writable ? NR_FILES.ACCESS_EDIT : NR_FILES.ACCESS_READ] : [...driveChips(d), ...(d.writable ? [] : [NR_FILES.ACCESS_READ])],
     shownPath: d.target, defaultPath: d.target, locked: !d.writable, reason: driveReason(d) ?? (macOS && noVolumeInMacOS(d) ? MAC_DRIVES.D03 : undefined), mounts: driveMountsLine(d), meta: driveMeta(d),
     kept: d.kept_from_run ? { line: d.kept_from_run_title ? NR_FILES.DRIVE_KEPT_FROM(d.kept_from_run_title) : NR_FILES.DRIVE_KEPT_FROM_UNTITLED, unenforced: d.enforcement === "none" } : undefined,
-    sharedWith: driveSharedWith(d), othersSee: othersSeeNote(d), unitTeam: d.shared_with_unit === true, own: d.owned === true, onMac: d.backend === "mac_disk", deleting: d.unavailable_reason === "deleting",
+    sharedWith: driveSharedWith(d), othersSee: othersSeeNote(d), othersWrite: driveOthersWrite(d), unitTeam: d.shared_with_unit === true, own: d.owned === true, onMac: d.backend === "mac_disk", deleting: d.unavailable_reason === "deleting",
   }));
 }
 
@@ -182,14 +225,14 @@ function othersSeeNote(d: MeDrive): string | undefined {
 
 function initial(open: DialogOpen, intent: RunIntent): State {
   if (open.mode === "add") {
-    return { step: 1, reached: 1, kind: null, sourceKey: null, computer: null, direction: "both", branchText: "", path: "", readOnly: false, attempted: false };
+    return { step: 1, reached: 1, kind: null, sourceKey: null, computer: null, direction: "both", branchText: "", path: "", readOnly: false, agentConfig: false, attempted: false };
   }
   const item = open.item;
   // An edit keeps the draft's own ref, not the source's, until the person picks another.
   const ref = item.kind === "repo" ? intent.workspaces?.find((w) => w.workspace_id === item.workspaceId)?.repos?.find((r) => r.repo === item.repo)?.ref : undefined;
   return {
     step: 3, reached: 3, kind: item.kind as AttachKind, sourceKey: item.driveId ?? item.key, computer: null, direction: "both", branch: ref,
-    branchText: ref ?? item.branch ?? "", path: item.path ?? "", readOnly: item.readOnly, attempted: false,
+    branchText: ref ?? item.branch ?? "", path: item.path ?? "", readOnly: item.readOnly, agentConfig: item.agentConfig === true, attempted: false,
   };
 }
 
@@ -216,7 +259,7 @@ export function AddDialog(props: AddDialogProps) {
   );
 }
 
-function DialogBody({ open, onClose, intent, src, items, folderReason, computerAllowed, computerLookupFailed, driveReason: catalogueReason, operator, onSave, createUserDrive, reloadDrives, foldersAdded }: AddDialogProps & { open: DialogOpen }) {
+function DialogBody({ open, onClose, intent, src, items, folderReason, computerAllowed, computerLookupFailed, driveReason: catalogueReason, agentConfigOff, operator, onSave, createUserDrive, reloadDrives, foldersAdded }: AddDialogProps & { open: DialogOpen }) {
   const [s, setS] = React.useState<State>(() => initial(open, intent));
   const [creatingDrive, setCreatingDrive] = React.useState(false);
   const [deletingDrive, setDeletingDrive] = React.useState<UserDriveSeam["deleting"]>(null);
@@ -225,13 +268,14 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
   // name, or the older single-drive switch with no catalogue drive behind it).
   const editedSource = editing ? (editing.driveId ?? editing.key) : undefined;
   const attachKind = s.kind === "computer" ? null : s.kind;
+  const isDrive = attachKind === "userDrive" || attachKind === "sharedDrive";
   const macOS = intent.machine_kind === "macos_vm";
   // A path as the run's guest sees it, for the screen only: the choice and the request keep the server's own path.
   const guest = (text: string) => guestPath(text, macOS);
   const options = attachKind ? optionsFor(attachKind, src, macOS) : [];
   const source = options.find((o) => o.key === s.sourceKey);
   const choice: ItemChoice | null = attachKind && s.sourceKey
-    ? { kind: attachKind, sourceKey: s.sourceKey, path: s.path.trim().replace(/\/+$/, ""), defaultPath: source?.defaultPath, branch: s.branch, readOnly: s.readOnly }
+    ? { kind: attachKind, sourceKey: s.sourceKey, path: s.path.trim().replace(/\/+$/, ""), defaultPath: source?.defaultPath, branch: s.branch, readOnly: s.readOnly, agentConfig: isDrive && s.agentConfig }
     : null;
   // What the card would be once saved: whether its path can be placed, and the path the server would give it.
   const preview = choice ? fileItems(saveChoice({ ...choice, path: choice.defaultPath ?? choice.path }, src, editing)(intent), src).find((x) => x.key === choiceKey(choice)) : undefined;
@@ -245,13 +289,13 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
     setS((c) => ({ ...c, step, attempted: false }));
   };
   const choose = (o: PickOption) =>
-    setS((c) => ({ ...c, sourceKey: o.key, branch: undefined, branchText: o.ref ?? "", refTyped: undefined, path: o.defaultPath ?? "", readOnly: o.locked, attempted: false }));
+    setS((c) => ({ ...c, sourceKey: o.key, branch: undefined, branchText: o.ref ?? "", refTyped: undefined, path: o.defaultPath ?? "", readOnly: o.locked, agentConfig: !!editing && o.key === editedSource && editing.agentConfig === true, attempted: false }));
   // A source chosen by id from outside the list (the create form's new drive) is taken as the list's own pick
   // once its option arrives; until then it carries nothing of the source chosen before it. "" clears the pick.
   const awaited = React.useRef<string | null>(null);
   const chooseById = (id: string) => {
     awaited.current = id || null;
-    setS((c) => ({ ...c, sourceKey: id || null, branch: undefined, branchText: "", path: "", readOnly: false, attempted: false }));
+    setS((c) => ({ ...c, sourceKey: id || null, branch: undefined, branchText: "", path: "", readOnly: false, agentConfig: false, attempted: false }));
   };
 
   // A chosen source that leaves the list (the list was read again without it) is no choice: the pick and what
@@ -283,7 +327,7 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
       close();
       return;
     }
-    setS((c) => ({ ...c, sourceKey: null, branch: undefined, branchText: "", path: "", readOnly: false, attempted: false, step: c.step > 2 ? 2 : c.step, reached: c.reached > 2 ? 2 : c.reached }));
+    setS((c) => ({ ...c, sourceKey: null, branch: undefined, branchText: "", path: "", readOnly: false, agentConfig: false, attempted: false, step: c.step > 2 ? 2 : c.step, reached: c.reached > 2 ? 2 : c.reached }));
   }, [optionKeys, s.sourceKey, listKnown]);
   const save = () => {
     if (s.kind === "computer" && s.computer) {
@@ -556,6 +600,14 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
                 </select>
               )}
             </div>
+          )}
+          {isDrive && (
+            <AgentConfigField
+              checked={s.agentConfig}
+              orgOff={agentConfigOff === true}
+              othersWrite={source?.othersWrite ?? editing?.othersWrite ?? false}
+              onChange={(on) => setS((c) => ({ ...c, agentConfig: on }))}
+            />
           )}
         </div>
       )}

@@ -31,6 +31,7 @@ type proxyPodInputs struct {
 	Azure           bool              // the run has Azure gates, which size the proxy larger
 	Labels          map[string]string // the run's extra labels (SandboxSpec.Labels)
 	CPPin           *corev1.HostAlias // a No network run's one address on a server; nil otherwise
+	UserNS          bool              // the run's agent pod has hostUsers: false (userns.go), so this pod does too
 }
 
 // buildProxyPod is the run's proxy pod, not yet created.
@@ -121,10 +122,20 @@ func (d *Driver) buildProxyPod(in proxyPodInputs) (*corev1.Pod, error) {
 	}
 	withLiveDenyDir(proxyPod, d.runnerMode())
 	withSPIFFEMount(proxyPod, d.cfg.SPIFFE)
+	if in.UserNS {
+		withHostUsersOff(proxyPod)
+	}
 	if d.cfg.ImagePullSecret != "" {
 		proxyPod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
 	d.placement.apply(proxyPod, in.RunID, component, in.Labels)
+	if in.UserNS {
+		nodes, err := d.proxyNodes(in.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		requireNodes(proxyPod, nodes)
+	}
 	if err := d.runnerPodSpec(proxyPod, component, in.ControlPlaneURL); err != nil {
 		return nil, err
 	}

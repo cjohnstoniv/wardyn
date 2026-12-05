@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -615,5 +616,41 @@ func TestIntersectCapabilities_NetworkPolicyCheck(t *testing.T) {
 	}
 	if got := intersectCapabilities(at(runner.NetPolCheck{})); got.NetworkPolicyCheck != (runner.NetPolCheck{}) {
 		t.Errorf("check %+v, want none", got.NetworkPolicyCheck)
+	}
+}
+
+// A run with inputs refused because the only runner withholds them for its proxy image says so in the refusal; a run
+// without inputs, a runner that withholds nothing, and any other reason keep the generic sentence. The withholding
+// runner's caps are an 0.11.0-rc.12 wardyn-runnerd's on an unproven proxy image, as it builds them: run_inputs, trace
+// and ado_cli_tenant dropped from its settings and stage_inputs unset (production_caps.go, runtime_extras.go).
+func TestPlacementRefusalNamesAnInputsProxyImage(t *testing.T) {
+	unproven := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool {
+		return s == runnerwire.ProxySettingRunInputs || s == runnerwire.ProxySettingTrace || s == runnerwire.ProxySettingADOCLITenant
+	})
+	withheld := poolTarget{id: "r1", facts: runner.TargetFacts{InputsWithheld: remote.InputsWithheld(runnerwire.Caps{Version: "0.11.0-rc.12", ProxySettings: unproven})}}
+	plain := poolTarget{id: "r2"}
+	for _, c := range []struct {
+		name   string
+		inputs bool
+		target poolTarget
+		hint   bool
+	}{
+		{"inputs on a runner that withholds them", true, withheld, true},
+		{"no inputs", false, withheld, false},
+		{"a runner that withholds nothing", true, plain, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := placementDemand{inputs: c.inputs}
+			_, reason := eligibleTargets([]poolTarget{c.target}, d)
+			base := targetRefusal(reason, "pool", types.RunnerPoolOrganization)
+			got := withInputsHint(base, reason, d, []poolTarget{c.target})
+			if has := strings.Contains(got.body.Error, "Inputs are withheld on a runner here: this runner's proxy image cannot carry run_inputs"); has != c.hint {
+				t.Errorf("reason %q: %q, want the proxy image hint %v", reason, got.body.Error, c.hint)
+			}
+		})
+	}
+	other := targetRefusal(placement.ReasonRunnerAtCapacity, "pool", types.RunnerPoolOrganization)
+	if got := withInputsHint(other, placement.ReasonRunnerAtCapacity, placementDemand{inputs: true}, []poolTarget{withheld}); strings.Contains(got.body.Error, "withheld") {
+		t.Errorf("a capacity refusal got the inputs hint: %q", got.body.Error)
 	}
 }

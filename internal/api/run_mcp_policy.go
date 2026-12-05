@@ -42,6 +42,8 @@ type mcpPolicyBase struct {
 	// ungoverned says the creator's runs are not clamped (runUngoverned).
 	ceiling    governanceCeiling
 	ungoverned bool
+	// runPQ is the post-quantum setting of the run's own kept proxy config (mcpLiveBase); "" at dispatch and Review.
+	runPQ string
 }
 
 // denies is what every mode's finish unions in: the ceiling's own denies and the run's (P_run's, a live
@@ -57,6 +59,25 @@ type mcpPolicy struct {
 	// or the own clamp dropped rather than widen.
 	holds int
 	warns []string
+	// pq is what a remade sandbox's post-quantum floor starts from (mcpPolicyAgain; zero at dispatch).
+	pq mcpPQOf
+}
+
+// mcpPQOf is a server's post-quantum settings as a restart or a revive reads them: stored, what its proxy is remade
+// with before the site's floor (pqColdFloor) raises it, and made, what its running sandbox was made with, known only
+// from a seal that was read.
+type mcpPQOf struct {
+	stored, made string
+	madeKnown    bool
+	// dispatch says stored is the run's own setting as dispatch rendered its proxy: the floor itself, so the build
+	// reads the site no second time (buildMCPSandbox).
+	dispatch bool
+}
+
+// short reports whether floor asks more of the server's running sandbox than it was made with (or than anyone can
+// tell), so a revive that would keep it makes it again, or fails it when it stops first (failMCPEditRest).
+func (p mcpPQOf) short(floor string) bool {
+	return floor != "" && (!p.madeKnown || p.made == "")
 }
 
 // mcpPolicyModeOf is a definition's sandbox policy mode, same when it names none.

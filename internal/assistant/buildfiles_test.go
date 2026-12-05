@@ -100,8 +100,9 @@ func TestBuildFilesScanSpecBuildsARealEngine(t *testing.T) {
 
 // No lockfile hash trips the catalog. Each testdata file stands for a real lockfile of the same shape, with
 // seeded values that are never real; each is scanned whole, and line by line where it is not JSON, and must
-// give zero findings. A value in a well-known secret format, assembled here, must still hold a lockfile back:
-// without that, an engine that scans nothing would pass too.
+// be sent: a report-only finding, such as an info rule matching a module path in go.sum, does not hold it back.
+// A value in a well-known secret format, assembled here, must still hold a lockfile back: without that, an
+// engine that scans nothing would pass too.
 func TestBuildFilesLockfileHashesPassTheCatalog(t *testing.T) {
 	eng, err := contentscan.NewEngine(BuildFilesScanSpec(), nil)
 	if err != nil || eng == nil {
@@ -128,14 +129,14 @@ func TestBuildFilesLockfileHashesPassTheCatalog(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := string(raw)
-		if res := scan(body); len(res.Findings) != 0 || eng.ShouldBlock(res) || res.Skipped || !res.Scanned {
+		if res := scan(body); HeldBack(eng, body) || eng.ShouldBlock(res) || res.Skipped || !res.Scanned {
 			t.Errorf("%s: %+v, held back %v; a lockfile must be scanned whole and pass", name, res, eng.ShouldBlock(res))
 		}
 		if strings.HasSuffix(name, ".json") {
 			continue
 		}
 		for i, line := range strings.Split(body, "\n") {
-			if res := scan(line); len(res.Findings) != 0 || eng.ShouldBlock(res) || res.Skipped {
+			if res := scan(line); HeldBack(eng, line) || eng.ShouldBlock(res) || res.Skipped {
 				t.Errorf("%s line %d: %+v", name, i+1, res)
 			}
 		}

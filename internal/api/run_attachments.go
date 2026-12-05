@@ -40,12 +40,13 @@ type runTarget struct {
 	// carriers are the owner ids the target belongs to: the workspace that
 	// seeded it or the one the onboarding gate held it to, and every other of the
 	// run's workspaces that carries the same source. The owner is always one of them.
-	carriers []string
-	target   string
-	driveID  string // a drives[] entry's id
-	repo     string
-	ref      string
-	readOnly bool
+	carriers    []string
+	target      string
+	driveID     string // a drives[] entry's id
+	repo        string
+	ref         string
+	readOnly    bool
+	agentConfig bool // a drive whose agent config the run installs (run_agent_config.go)
 }
 
 // sharesCarrier reports whether two targets belong to a common workspace.
@@ -449,6 +450,7 @@ func runAttachmentFacts(targets []runTarget, startsHere int, macOS bool) []clien
 			a.WorkspaceID = t.owner
 		case attachmentDrive:
 			a.DriveID = t.driveID
+			a.AgentConfig = t.agentConfig
 			if macOS {
 				a.Target = runner.MacGuestPath(t.target)
 			}

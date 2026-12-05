@@ -94,6 +94,7 @@ var isOperatorCensus = map[string]int{
 	// Key custody and the KEK row: handleSetupStatus redacts every check for a non-operator, so
 	// their inputs are not read for one.
 	"setup_checks_kek.go:kekLocalRows":    1,
+	"setup_checks_kek.go:kekWrapQuantum":  1, // the wrap-posture row (which wraps are quantum-vulnerable): an operator-only read, a member poll never reads the posture
 	"setup_checks_keys.go:keyCustodyRows": 1,
 	"me.go:handleMe":                      3,
 	// A member's backend row names neither the probe error nor the substrate.

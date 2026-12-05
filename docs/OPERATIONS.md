@@ -100,22 +100,34 @@ copy is permanent.
 
 - **Which source a run's output comes from.**
   - The runner that served the run decides, never this deployment's own runner.
-  - A run on a runner that keeps a tail (Docker, on a laptop or on this deployment) reads `source: "stdout"`.
-  - A recorded run on a Kubernetes runner under the session recorder, this deployment's or an organisation's, reads
-    `source: "recording"`.
+  - A run on a runner that keeps a tail reads `source: "stdout"`: Docker, on a laptop or on this deployment, and from
+    0.11.0-rc.12 Kubernetes, recorded or not.
+  - A recorded run on a Kubernetes runner older than 0.11.0-rc.12, this deployment's or an organisation's, reads
+    `source: "recording"`: that runner keeps no stdout under the session recorder.
+  - A recorded run whose stdout ends `incomplete` reads `source: "recording"` once a recording that begins with all
+    of it and goes on fills the row.
+  - A run whose policy sets [`recording_output: recording-only`](POLICIES.md#recording_output) reads `source: "recording"` on any runner that takes it.
   - A run not recorded (`not_recorded` set) reads its tail, unless a runner older than per-run recording
     records anyway.
   - When the run's own runner's capabilities cannot be obtained, through this replica or the replica that holds its session
     (offline, or no replica can reach it), this deployment's runner
-    answers: a recorded run keeps the recording path, and a run that is not recorded keeps its tail.
+    answers, as it does for its own runs.
   - A pooled run asks the substrate its pool named.
   - With several substrates and no pool, the substrate the run's class lands on answers, and once the sandbox exists
     the substrate that holds it.
-  - So turning on a recording store (`WARDYN_RECORDING_STORE`) moves the output of runs on this deployment's
-    Kubernetes runner from `stdout` to `recording`; a laptop run on Docker keeps `stdout`.
+  - From 0.11.0-rc.12, turning on a recording store (`WARDYN_RECORDING_STORE`) no longer moves this deployment's
+    Kubernetes runs' output to `recording`.
 - **Recording-on Kubernetes output.**
   - **The Helm chart's default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
-  - The session recorder writes no task stdout to the container log.
+  - The session recorder copies what it records to the agent container's log, as its stdout. The runner asks with `WARDYN_REC_STDOUT=1`; the copy opens with the line `wardyn-rec: terminal output follows`, which Wardyn drops.
+  - That output is masked, streamed and kept as a Docker run's is, for the same readers. The run's recording replay keeps its own rule (the owner or an operator).
+  - The copy sits unmasked in the container's log on its node until the pod is deleted, as an unrecorded run's output does. The unmasked cast is already in the pod beside it.
+  - Anyone with `pods/log` on the namespace can read the copy, not only `pods/exec`. A cluster log collector may ship it off the node and keep it after the pod is deleted. Before 0.11.0-rc.12 a recorded run's terminal output was in neither place.
+  - An agent image older than 0.11.0-rc.12 makes no copy: its recorded run keeps empty, `incomplete` output until its recording fills it.
+  - A policy's [`recording_output: recording-only`](POLICIES.md#recording_output) makes no copy: the runner sends `WARDYN_REC_STDOUT=0` and `-recording-only`, and the output is read from the recording.
+  - Two kinds of image keep an older `wardyn-rec`: one pinned in `WARDYN_AGENT_IMAGES`, and a registered pre-wrapped image built `FROM` an older agent-base, which carries its own `wardyn-rec` until it is rebuilt.
+  - A run started before the upgrade whose recording recovery is still pending gets an output gap after it, because the server reads the runner's current capability.
+  - The bullets below apply to a runner that reports no stdout.
   - With output persistence and recording enabled, terminal noninteractive runs recover the available asciicast output
     payloads into a masked tail with `source: "recording"`.
   - Numbered parts are joined in order; input events and attach-session casts are excluded.
@@ -1302,6 +1314,18 @@ A rewrite by someone who holds the database can be re-chained, so the chain alon
 - **After `-retire-previous`.** A checkpoint signed by the retired key that is already the newest at the signer's first read after start is chained to. One that appears later raises `foreign_row` and starts a new genesis at the chain head, without latching.
 - **A restart before the first checkpoint** moves the start: the first checkpoint begins after the chain head the signer read at its first tick.
 
+**Hybrid checkpoints (Ed25519 + ML-DSA-87).** A `wardyn-audit-checkpoint/3` statement names its algorithm set, `ed25519+ml-dsa-87`, inside the signed bytes, and carries two signatures over those same bytes: Ed25519, and ML-DSA-87 (FIPS 204, Go's `crypto/mldsa`). It verifies only when both do. A `checkpoint/2` statement is Ed25519 alone, as before; `checkpoint/1` is still refused.
+
+- **The key.** The hybrid key pairs the Ed25519 key with an ML-DSA-87 key whose seed is a separate boot key, `wardyn-audit-receipt-hybrid-key`. The Ed25519 key's row keeps its earlier format, so an earlier release and a rollback still read it. The hybrid key has its own kid: the first 32 hex characters of SHA-256 over the algorithm set, a zero byte, and the two raw public keys. The first start of this release makes the pair, endorsed by the Ed25519 key you already pinned. A rotation makes a new pair, endorsed by the outgoing key and, once that key has a pair, by the pair's ML-DSA-87 half too.
+- **When `/3` is written.** Each replica writes a capability row every 15 seconds (`audit_signer_capabilities`). The signer writes `/3` only while every live replica has a row under a minute old that names the hybrid set, or `none` for a replica that signs nothing. After a `/3`, a tick where the only replicas without such a row have no row at all and started less than a minute ago signs nothing and counts `hybrid_start_wait`, so a starting replica does not cause a `/2`. After 5 such ticks in a row the signer writes `/2` and logs why, so a replica that keeps restarting cannot stall checkpoints. Live replicas are the `wardynd/<version>/<replica>` database sessions. A missing or stale row means not capable, so an earlier-release replica, which writes none, holds `/3` back. An earlier-release replica that does not have a session open when `/3` is written stops signing at the `/3` row with `foreign_row`, as it does for any statement it cannot read.
+- **FIPS.** A FIPS replica (`-fips` image, or `GODEBUG=fips140=on`) signs `/2` only and its row names Ed25519. While one is live, every checkpoint is `/2`. It chains onto `/3` rows. Under the FIPS 140-3 module v1.0.0 it cannot check their ML-DSA half, so it checks the Ed25519 half only. `WARDYN_AUDIT_REQUIRE_HYBRID` is refused at boot there.
+- **Activation.** By default signing is opportunistic: `/3` while every live replica's capability row is fresh, `/2` otherwise, even after a `/3`. That default never activates the fleet. The fleet is activated only once every replica of this release runs with `WARDYN_AUDIT_REQUIRE_HYBRID=true`: that setting is the barrier. From the first `/3` written after it, no `/2` follows. A strict replica signs nothing while any live replica cannot sign `/3`, or while the capability rows cannot be read. A replica of an earlier release that starts later, or a rollback to one, stops at the first `/3` (`foreign_row`) and writes nothing: it reads the newest checkpoint under the signing lock before it signs, and cannot read a `/3`. So signing stops until every replica runs this release again, and no row is lost: the next `/3` covers them. A replica of this release without the setting can still write a `/2`; `wardyn audit verify --require-hybrid-from` names it a failure. Set the floor to the first `/3` written after activation.
+- **`WARDYN_AUDIT_REQUIRE_HYBRID`** (default off): the signer writes no `/2`. While `/3` cannot be written, it signs nothing and counts `hybrid_unavailable`.
+- **The key file.** `wardyn audit keys` serves `wardyn-audit-keys/1` while every key is Ed25519, and `wardyn-audit-keys/2` once a hybrid key exists. Each `/2` entry names its `alg_set`, and a hybrid entry carries `public_key_mldsa` and its endorsement. Fetch the new file with `wardyn audit keys --pinned keys.json -o keys2.json`. It writes the file only if every pinned key is unchanged and every new key is a hybrid key endorsed by a pinned key, or that key's Ed25519 half. Once the pinned file holds any hybrid key, retired or not, every new pair's endorsement must also carry the ML-DSA-87 signature of an unretired one (`endorsed_by_hybrid`), whichever Ed25519 key endorsed it, so a forger of an Ed25519 key alone cannot add a pair. When every pinned pair is retired, no new pair can be accepted this way: re-pin out of band. A hybrid key and its Ed25519 half are one key for retirement: either one marked retired retires both, in `wardyn audit verify` and in `--pinned`. `--pinned` refuses a file in which they differ, that lists a kid twice, or that lists two hybrid keys on one Ed25519 key, and `wardyn audit verify` pins nothing from a file with two hybrid keys on one Ed25519 key. A pinned file of Ed25519 keys only (`wardyn-audit-keys/1`) has no ML-DSA key to check against: one extension from it accepts any number of pairs endorsed by a pinned Ed25519 key alone. After a rotation by an earlier release, the next rotation's pair is endorsed by the pair that rotation left behind, unless that pair is retired. Otherwise it exits 1 and names each problem. A pair made by `-retire-previous` is endorsed by the new key, so it fails this check: re-pin it out of band.
+- **A downgrade.** A hybrid kid never validates a `/2` (`alg_mismatch`), so the ML-DSA half cannot be stripped off a `/3`. A `/2` signed later by the Ed25519 key alone is not caught by that. `wardyn audit verify --require-hybrid-from <seq>` fails as `hybrid_required` every `/2` that covers that seq or later, and every `/2` after a `/3` in the file. Pass the first seq of the first `/3` you saved off-box. The check reads only the file and the pinned keys. Use it only for checkpoints written after `WARDYN_AUDIT_REQUIRE_HYBRID=true` was set on every replica. Before that, a genuine `/2` can follow a `/3`: a replica of an earlier release or a FIPS replica that joins, a hybrid key that becomes unusable, a capability row that cannot be read, or a replica that takes over a minute from its first database connection to its first capability row (or keeps restarting before it). The flag fails those `/2` checkpoints for good.
+- **An older CLI.** A `wardyn audit verify` from before this release fails every `/3` with `bad_statement`, and refuses a keys `/2` file. Update the CLI first. A file holding only `/2` checkpoints and a keys `/1` file verify with either CLI.
+- **The announcement row** of a `/3` (`audit.checkpoint.create`) also carries `alg_set`, `public_key_mldsa` and `signature_mldsa`.
+
 **Get a receipt and check it offline.** Pin the keys once, somewhere the control plane cannot change:
 
 ```bash
@@ -1335,7 +1359,7 @@ paste -d' ' <(jq -r ".checkpoints[$i].seqs[]" receipt.json) <(jq -r ".checkpoint
 jq -r '.digest, .seq_digest' st.txt   # must equal $d and the last line above
 ```
 
-This checks the signature, the two digests and so that each seq belongs to its row hash. It does not recompute a row's `row_hash` from its fields: `wardyn audit verify` does.
+This checks the signature, the two digests and so that each seq belongs to its row hash. It does not recompute a row's `row_hash` from its fields: `wardyn audit verify` does. For a `checkpoint/3`, the `public_key_pem` of the hybrid key is its Ed25519 half, so this checks that half only.
 
 **Rotating the key** is a maintenance mode, not a server start: `wardynd -rotate-audit-receipt-key`, with `-retire-previous` if the key may be stolen. It is [described with the other boot keys](operations/secrets-and-keys.md#the-audit-receipt-key). An old receipt keeps verifying against a saved key file; a retired key's receipts fail `key_retired`.
 
@@ -3068,6 +3092,12 @@ Delivery per install path:
 - So a `to` on a literal IP is never trusted on some other port of that address.
 - Reach the mirror on a different port by naming that port in `to`.
 
+- A redirect's `from` and `to` take no userinfo, query string or fragment. A save with one is refused, naming the field and the part, never the value.
+- Registry authentication goes through `token_secret_ref` or `token_integration_ref`, injected proxy-side, never through userinfo, a query string or a fragment.
+- A redirect stored before this rule is not used: no run, export or probe carries it, and reads show it with those parts removed and a `?redacted` marker.
+- Such an ecosystem row's public registry hosts are denied on every run, even under `allow_all_egress`; a valid ecosystem row only takes them off the allowlist. Each run whose allowlist names one records `run.artifact.redirect` with outcome `denied`, and the `artifact_repo` setup check warns.
+- An unrelated save keeps the row as read. Save it again with a plain URL to repair it. A file applied with `wardyn site-config set` or by MDM that still holds such a URL is refused whole.
+- Rotate any registry credential ever stored in a redirect URL: older audit rows are not rewritten.
 - It replaced the old `artifact_overrides` map (one entry per package ecosystem) because a corporate estate redirects container registries and internal appliances too: a list of From → To pairs over any URL, host, or IP.
 - The token comes from either of two places, mutually exclusive — a row setting both is rejected.
 - `token_secret_ref` names a bare secret directly.
@@ -3084,7 +3114,8 @@ What you get depends on whether `ecosystem` is set:
 | `npm` \| `pip` \| `cargo` \| `maven` \| `go` \| `nuget` | 🟢 yes | 🟢 yes | 🟢 yes |
 | empty (**network only**) | 🟢 yes | 🟢 yes | ⛔ no |
 
-- An ecosystem row gets the per-tool config file `EmitArtifactConfig` ([`internal/workspacescan/gen.go`](../internal/workspacescan/gen.go)) writes at workspace-import time — `.npmrc`, `.config/pip/pip.conf`, `.cargo/config.toml`, `.m2/settings.xml`, `GOPROXY`/`GOSUMDB`, or `.nuget/NuGet/NuGet.Config` — on top of the egress substitution and token injection every redirect gets.
+- An ecosystem row gets the per-tool config file `EmitArtifactConfig` ([`internal/hostrules/hostrules.go`](../internal/hostrules/hostrules.go)) writes at dispatch — `.npmrc`, `.config/pip/pip.conf`, `.cargo/config.toml`, `.m2/settings.xml`, `GOPROXY`/`GOSUMDB`, or `.nuget/NuGet/NuGet.Config` — on top of the egress substitution and token injection every redirect gets.
+- A `maven` row's `.m2/settings.xml` also names the run's proxy for `http` and `https` (in the reported case, Maven 3.9's native transport did not use the proxy properties in `MAVEN_OPTS`), replacing the image's own. Without one, a run that found Maven or Gradle, or has no scan, gets a proxies-only file where none exists. The full image's global settings name `wardyn-proxy:3128`; with another proxy URL, a user's own proxy-less `settings.xml` needs its own `<proxy>`. A Maven from `mvnw` or SDKMAN reads only the user file.
 - The env-as-code export carries the same settings in the form a project opened outside Wardyn reads: `.npmrc`, `.cargo/config.toml` and `NuGet.Config` in the project, `GOPROXY`/`GOSUMDB` and `PIP_INDEX_URL` in `devcontainer.json`, and `.m2/settings.xml` for the user to pass to Maven (the exported `AGENTS.md` says how).
 - Several rows can share one `ecosystem` (pip, go and maven name two public hosts, cargo three): the row whose `from` is the first public host (`registry.npmjs.org`, `pypi.org`, `crates.io`, `repo.maven.apache.org`, `proxy.golang.org`, `api.nuget.org`) names the mirror in the config. With none, the last row does.
 - A `go` redirect keeps Go's checksum database on, reached through the mirror: `GOSUMDB` is `sum.golang.org <to>/sumdb/sum.golang.org`, so the mirror must proxy that path.
@@ -3972,7 +4003,7 @@ With `local.allow_on_laptop_runners: true` (off by default; set it with the swit
 - To whom: only the proxies of those flagged runs, by their container addresses. Any other container or process that reaches the gateway is closed before a byte is relayed.
 - The person allows the port on their own runner: `wardyn-runnerd --local-model-port 11434` (or `local_model_port` in `runnerd.json`). Until they do, the run is refused with `runner_local_model_port_not_allowed`.
 - Only a run granted the provider reaches it: its proxy admits the relay address for that host and port alone, with the same routes, allowlist and caps as above.
-- An organisation's runner is refused (`ProxyConfig.LLMUpstreams`). A wardyn-runnerd without the relay refuses the run with `runner_proxy_setting_unsupported`, naming `local_model_relay`.
+- An organisation's runner is refused (`placement_credential`). A wardyn-runnerd without the relay refuses the run with `runner_proxy_setting_unsupported`, naming `local_model_relay`.
 - On Docker Desktop and other VM-backed engines the engine already routes to the computer's loopback, so the flag opens nothing there; any container on that engine reaches the loopback as before.
 - A server bound to every address already holds that port there, so the run is refused at create: bind it to `127.0.0.1`.
 
@@ -4647,6 +4678,11 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0461` (`0461_agent_runs_trace_id`) adds `agent_runs.trace_id` (`0001`'s table), text, not null, default `''`: a traced run's trace id, minted once at create while `features.run_tracing` is on. Every existing run gets `''`, which is an untraced run. No row is rewritten and no grant changes.
 - `0462` (`0462_agent_runs_token_recovery_seal`) adds `agent_runs.token_recovery_seal` (`0001`'s table), bytea, nullable: the run token recovery's last answer, sealed under a key only the asking proxy holds, so a proxy whose answer was lost can take the same token back. Every existing run gets `NULL`. No row is rewritten and no grant changes.
 - `0463` (`0463_service_prewrapped_prefix`) adds `prewrapped_prefix` and `prewrapped_prefix_since` to `service_identities` (`0157`'s table), text, not null, default `''`, and nullable, and `registered_by` to `base_images` (`0031`'s table), text, not null, default `''`: the registry prefix a security admin gave a service identity for prewrapped images, and the service identity that registered an image. It also creates `service_image_check_work`, one row for each image check a service identity's registration started. No row is rewritten. The migration grants `SELECT, INSERT, UPDATE, DELETE` on the new table to every role granted `UPDATE` on `base_images`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand. A downgrade stops reading the columns and the table.
+- `0464` (`0464_run_agent_config_status`) creates `run_agent_config_status`, one row per run that asked for agent config, deleted with the run; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without the grant, every run that asks for agent config fails at dispatch: "the run's agent config request could not be stored".
+- `0465` (`0465_audit_checkpoint_hybrid`) adds `alg_set` (text) and `signature_mldsa` (bytea) to `audit_checkpoints` (`0259`'s table), both nullable, with a CHECK that both are NULL or both are set (`ed25519+ml-dsa-87` and a 4627-byte signature). Every existing checkpoint gets both NULL. No row is rewritten, and the 64-byte `signature` CHECK, the append-only triggers and the table's grants are unchanged. It also creates `audit_signer_capabilities`, one row per server replica, and grants it `SELECT, INSERT, UPDATE, DELETE` to every role holding `EXECUTE` on `audit_append`, other than its owner, as `0259` grants `audit_checkpoints`. A downgrade stops reading the columns and the table. A replica of an earlier release stops signing at the first `checkpoint/3` row (`foreign_row`).
+- `0466` (`0466_agent_runs_exit_code`) adds `agent_runs.exit_code` (`0001`'s table), integer, nullable: the agent's exit, written by the same statement that moves the run to its terminal state. Existing runs get NULL, and no row is rewritten.
+- `0467` (`0467_run_recording_output`) adds `agent_runs.recording_output` (`0001`'s table), text, not null, default `''`, with a CHECK that it is `''` or `recording-only`: where a run's terminal output is kept, resolved once at dispatch. Every existing run reads `''`, which is stream. No grant changes.
+- `0468` (`0468_run_outputs_fills_stdout`) adds `run_outputs.fills_stdout` (`0122`'s table), boolean, not null, default false: true on a recording row that filled a run's incomplete direct stdout, or replaced one that did. A complete stdout capture that lands later replaces only such a row. Every existing row reads false, and no row is rewritten. No grant changes.
 - `0436` (`0436_user_type_incarnation`) adds `user_types.incarnation` (`0071`'s table), not null with a fresh `gen_random_uuid()` default, so every existing row gets its own value as the column is added: it marks one making of a type, which an edit never changes, so a token exchange can tell a type deleted and made again at the same id from the one it chose. No grant changes.
 - `0441` (`0441_retired_governance_units`) creates `retired_governance_units` (`unit_id` primary key, `retired_at`): a unit delete records the id there in its own transaction, under the profile graph lock, and no unit is made at a recorded id again, so a run, a saved schedule's request or a pool use policy that still names a deleted unit is never governed by a new one. Ids of units deleted before it are still refused while something names them. Every role that was granted `DELETE` on the governance profiles table, other than its owner, gets `SELECT` and `INSERT` on the new table. Additive and idempotent.
 - `0443` (`0443_runner_session_holders`) creates `runner_session_holders`, the replica that holds each registered runner's session (deleted with the runner in `runners`, `0139`'s table), `runner_peer_replicas`, each server process's replica and internal address, and `run_output_repair_audits`, the audit events owed for complete output rows that replaced incomplete ones; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` on all three to every role granted `UPDATE` on `runner_inventories`, other than its owner.
@@ -5422,6 +5458,7 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 | profile `deny_member_drives` | A governance profile refuses creation for its people. A person can still delete a drive they have |
 | `keep_main_drive` | Lets a run keep its work folder as its person's drive (`keep_work_folder` on the run). Off by default |
 | `team_drives` | Lets a person make a team drive shared with their governance unit and the units below it. Needs `storage.user_drive.team_drives` and Docker. Off by default |
+| `no_agent_config` | Stops every run taking agent config from a drive (`agent_config`), refused `422` `drive_agent_config_off`. Read at create and at a queued start, not on move or revive. Off by default |
 
 **What differs by substrate.**
 

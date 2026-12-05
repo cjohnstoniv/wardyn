@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -33,6 +34,9 @@ type upgradeEstate struct {
 	// ClaimedRunners counts claimed self-hosted runners of either owner kind, a person's or the
 	// organisation's: both take local placement, which is what the 0.11.0 runner placeholders reach.
 	ClaimedRunners int
+	// ClaimedRC11Runners counts claimed runners whose last reported version is an 0.11.0-rc.11 release: their
+	// caps name trace with no proven proxy image, so they no longer carry it. A runner never seen has no version.
+	ClaimedRC11Runners int
 	// OrgRecording is the organisation's runner-pool default recording setting; "" is preferred.
 	OrgRecording types.RecordingRequirement
 	// RecordingStoreOn: the server keeps recordings (WARDYN_RECORDING_STORE is not off).
@@ -46,6 +50,14 @@ type upgradeEstate struct {
 	// deny for everyone names custom_component or `*`, and `feature` is not enforced unless an allow
 	// for everyone covers it.
 	CustomComponentOpen bool
+	// K8sExecutor: the server's own executor is Kubernetes.
+	K8sExecutor bool
+	// K8sRunners counts claimed self-hosted runners that report a Kubernetes substrate (runnerwire.Caps.EndsUnkept) to
+	// this process; a runner that has not connected here reports none, so it is not counted.
+	K8sRunners int
+	// UnreportedRunners counts claimed self-hosted runners this process holds no caps for (offline, or connected to
+	// another replica), so whether they run on Kubernetes is unknown here.
+	UnreportedRunners int
 	// K8sRunService: the server's own Kubernetes executor gives each run a Service (WARDYN_K8S_RUN_SERVICE).
 	K8sRunService bool
 	// IdentityNarrowingEnforced: WARDYN_IDENTITY_NARROWING is enforce.
@@ -78,7 +90,14 @@ type defaultChange struct {
 	Changed string // what changed, one sentence
 	Old     string // what to set to get the old behaviour
 	Applies func(upgradeEstate) bool
+	// MayApply, asked only where Applies is false, is the sentence the entry is shown with, ahead of Changed, when this
+	// server cannot tell whether the entry applies; "" leaves the entry out. Nil for an entry that is always known.
+	MayApply func(upgradeEstate) string
 }
+
+// k8sUnreportedRunnerNote opens the recorded-output entry when only a runner that has not reported here may run on Kubernetes.
+const k8sUnreportedRunnerNote = "At least one claimed runner has not reported to this server (it may be offline, or connected to another replica), " +
+	"so whether it runs on Kubernetes is unknown here; if this runner runs on Kubernetes, the following applies to it."
 
 const customComponentDenyBody = `{"subject_type": "all", "capability": "feature", "value": "custom_component", "effect": "deny"}`
 
@@ -284,6 +303,53 @@ var defaultChanges = []defaultChange{
 			"or as -Djavax.net.ssl.trustStore in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS.",
 		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
 	},
+	{
+		Release: "0.11.0-rc.12", Name: "sandbox_java_proxy",
+		Changed: "Where JAVA_TOOL_OPTIONS gains the Java trust store, it also gains the run's proxy properties (-Dhttp.proxyHost, " +
+			"-Dhttp.proxyPort, -Dhttps.proxyHost, -Dhttps.proxyPort and -Dhttp.nonProxyHosts), so a JVM that Maven or Gradle forks uses the proxy.",
+		Old: "Name a proxy property in JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS, and Wardyn adds none. " +
+			"WARDYN_SANDBOX_JAVA_TRUST=false drops the proxy properties with the trust store.",
+		Applies: func(e upgradeEstate) bool { return !e.JavaTrustOff },
+	},
+	{
+		Release: "0.11.0-rc.12", Name: "run_trace_drop",
+		Changed: "With features.run_tracing on, a run placed on a runner that cannot carry its trace starts without call tracing " +
+			"instead of failing with runner_proxy_setting_unsupported; a run.trace.drop row names the cause.",
+		Old: "None: such a run used to fail. To trace later runs, upgrade the runner, or name its proxy image " +
+			"ghcr.io/cjohnstoniv/wardyn-proxy by tag, or a mirror's copy by the release digest once the runner runs 0.11.0-rc.12 or later.",
+		Applies: func(e upgradeEstate) bool { return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRunners > 0 },
+	},
+	{
+		Release: "0.11.0-rc.12", Name: "run_trace_proxy_image",
+		Changed: "A runner carries trace only when its caps also name the proxy image it proved trace on, and an 0.11.0-rc.11 runner names none. " +
+			"With features.run_tracing on, a traced run placed on it starts without call tracing, with a run.trace.drop row whose cause is runner_version; " +
+			"a revive or move of a traced run onto it is refused. Such a run stays untraced; the POST /runs warning names the cause and says the run stays untraced unless its runner can carry trace when the run is dispatched.",
+		Old: "None: such a run used to carry its trace. Upgrade the runner to 0.11.0-rc.12, and later runs on it are traced.",
+		Applies: func(e upgradeEstate) bool {
+			return siteFeatureOn(e.Site, featureRunTracing) && e.ClaimedRC11Runners > 0
+		},
+	},
+	{
+		Release: "0.11.0-rc.12", Name: "k8s_recorded_output_stdout",
+		Changed: "A recorded task run on a Kubernetes runner now streams on GET /runs/{id}/output/stream while it runs, and GET /runs/{id}/output serves it " +
+			"as source stdout, complete once the capture is final, where it read source recording, always incomplete, after the run ended. " +
+			"The output also sits unmasked in the agent container's log on its node until the pod is deleted, as an unrecorded run's does: " +
+			"anyone with pods/log on the namespace can read it, not only pods/exec, and a cluster log collector may ship it off the node and keep it " +
+			"after the pod is deleted. Before this change a recorded run's terminal output was in neither place. An agent image older than this release " +
+			"keeps no output on such a run: it reads empty and incomplete. Two kinds of image keep an older wardyn-rec: one pinned in WARDYN_AGENT_IMAGES, " +
+			"and a registered pre-wrapped image built FROM an older agent-base. A run started before the upgrade whose recording recovery is still pending " +
+			"gets an output gap after it, because the server reads the runner's current capability.",
+		Old: "Use agent images from this release, and rebuild registered pre-wrapped images on its agent-base; no setting restores the old source.",
+		Applies: func(e upgradeEstate) bool {
+			return (e.K8sExecutor || e.K8sRunners > 0) && e.RecordingStoreOn
+		},
+		MayApply: func(e upgradeEstate) string {
+			if e.UnreportedRunners > 0 && e.RecordingStoreOn {
+				return k8sUnreportedRunnerNote
+			}
+			return ""
+		},
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -312,8 +378,16 @@ func hasProviderExtraHeaders(sc types.SiteConfig) bool {
 func changedDefaults(registry []defaultChange, previous string, e upgradeEstate) []defaultChange {
 	var out []defaultChange
 	for _, d := range registry {
-		if releaseNewer(d.Release, previous) && d.Applies(e) {
+		if !releaseNewer(d.Release, previous) {
+			continue
+		}
+		if d.Applies(e) {
 			out = append(out, d)
+		} else if d.MayApply != nil {
+			if note := d.MayApply(e); note != "" {
+				d.Changed = note + " " + d.Changed // d is a copy: the registry keeps its own text
+				out = append(out, d)
+			}
 		}
 	}
 	return out
@@ -449,6 +523,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
 	if slices.Contains(s.configuredExecutors(), "k8s") {
+		e.K8sExecutor = true
 		e.K8sRunService = cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true)
 	}
 	fail := func(what string, err error) (upgradeEstate, bool) {
@@ -465,6 +540,14 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 				continue
 			}
 			e.ClaimedRunners++
+			if caps, ok := s.runnerLastCaps(r.ID); !ok {
+				e.UnreportedRunners++
+			} else if caps.EndsUnkept {
+				e.K8sRunners++
+			}
+			if runner.ReleaseAtLeast(r.Version, "0.11.0-rc.11") && !runner.ReleaseAtLeast(r.Version, "0.11.0-rc.12") {
+				e.ClaimedRC11Runners++
+			}
 			if r.OwnerKind != types.RunnerOwnerOrg {
 				e.ClaimedPersonal++
 			}

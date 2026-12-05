@@ -10,6 +10,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -39,6 +40,10 @@ const (
 type egressBaselineBody struct {
 	BaselineHosts        []string `json:"baseline_hosts"`
 	InternalHostSuffixes []string `json:"internal_host_suffixes"`
+	// TLSPostQuantum is egress.tls.post_quantum: "" (report, the default) or require. Omitted when
+	// default, so a stored state's hash and a client that predates it are unchanged. On a PUT, omitted keeps
+	// the stored value and an explicit report lowers it (keepStoredPostQuantum).
+	TLSPostQuantum string `json:"tls_post_quantum,omitempty"`
 }
 
 func normalizeHostName(raw string) string { return strings.ToLower(strings.TrimSpace(raw)) }
@@ -72,6 +77,13 @@ func normalizeEgressBaselineBody(in egressBaselineBody) (egressBaselineBody, err
 		return egressBaselineBody{}, fmt.Errorf("at most %d hosts in each list", maxEgressBaselineHosts)
 	}
 	out := egressBaselineBody{BaselineHosts: []string{}, InternalHostSuffixes: []string{}}
+	switch in.TLSPostQuantum {
+	case "":
+	case proxy.PostQuantumReport, proxy.PostQuantumRequire:
+		out.TLSPostQuantum = in.TLSPostQuantum // an explicit report lowers; keepStoredPostQuantum stores it as nothing
+	default:
+		return out, fmt.Errorf("tls_post_quantum: %q is not report or require", in.TLSPostQuantum)
+	}
 	for i, raw := range in.BaselineHosts {
 		h := normalizeHostName(raw)
 		if !validBaselineName(h) {
@@ -101,6 +113,7 @@ func egressBaselineState(sc types.SiteConfig) egressBaselineBody {
 	if sc.Egress != nil {
 		b.BaselineHosts = sortedKeys(baselineSet(sc.Egress.BaselineHosts))
 	}
+	b.TLSPostQuantum = sc.EgressPostQuantum()
 	marked := map[string]bool{}
 	for _, h := range sc.InternalHosts {
 		if h.Baseline {
@@ -135,12 +148,28 @@ func egressBaselineRefusal(missing []string) *unitWriteError {
 		"invalid egress baseline: internal_host_suffixes %s name no internal_hosts entry; declare it in site config first", strings.Join(missing, ", "))
 }
 
+// keepStoredPostQuantum resolves b's tls_post_quantum against the stored declaration: omitted keeps what is stored,
+// so a console or client that predates the field, or a change held before it existed, never lowers require; an
+// explicit report lowers it, stored as nothing. Every writer (the direct PUT, the hold and the approval) runs it.
+func keepStoredPostQuantum(b, stored egressBaselineBody) egressBaselineBody {
+	switch b.TLSPostQuantum {
+	case "":
+		b.TLSPostQuantum = stored.TLSPostQuantum
+	case proxy.PostQuantumReport:
+		b.TLSPostQuantum = ""
+	}
+	return b
+}
+
 // withEgressBaseline stores b on sc: the exact hosts (an empty set clears the block, so the document
 // reads as it did before the field existed) and the mark on every internal_hosts entry.
 func withEgressBaseline(sc types.SiteConfig, b egressBaselineBody) types.SiteConfig {
 	sc.Egress = nil
-	if len(b.BaselineHosts) > 0 {
+	if len(b.BaselineHosts) > 0 || b.TLSPostQuantum != "" {
 		sc.Egress = &types.SiteEgress{BaselineHosts: b.BaselineHosts}
+	}
+	if b.TLSPostQuantum != "" {
+		sc.Egress.TLS = &types.SiteEgressTLS{PostQuantum: b.TLSPostQuantum}
 	}
 	marked := baselineSet(b.InternalHostSuffixes)
 	sc.InternalHosts = slices.Clone(sc.InternalHosts)
@@ -158,11 +187,16 @@ func egressBaselineAuditData(before, after egressBaselineBody) map[string]any {
 	}
 	added, removed := diff(before.BaselineHosts, after.BaselineHosts)
 	sAdded, sRemoved := diff(before.InternalHostSuffixes, after.InternalHostSuffixes)
-	return map[string]any{
+	data := map[string]any{
 		"before": before.BaselineHosts, "after": after.BaselineHosts, "added": added, "removed": removed,
 		"suffixes_before": before.InternalHostSuffixes, "suffixes_after": after.InternalHostSuffixes,
 		"suffixes_added": sAdded, "suffixes_removed": sRemoved,
 	}
+	if before.TLSPostQuantum != after.TLSPostQuantum {
+		data["tls_post_quantum_before"] = cmp.Or(before.TLSPostQuantum, proxy.PostQuantumReport)
+		data["tls_post_quantum_after"] = cmp.Or(after.TLSPostQuantum, proxy.PostQuantumReport)
+	}
+	return data
 }
 
 // egressBaselineOf is the effective extension the composer reads.
@@ -250,6 +284,7 @@ func (s *Server) handlePutEgressBaseline(w http.ResponseWriter, r *http.Request)
 		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg)
 		return
 	}
+	body = keepStoredPostQuantum(body, before)
 	if _, err := s.cfg.Store.PutSiteConfig(r.Context(), withEgressBaseline(sc, body)); err != nil {
 		writeServerError(w, r, "put site config", err)
 		return
@@ -286,6 +321,12 @@ func (s *Server) holdEgressBaseline(w http.ResponseWriter, r *http.Request, afte
 		refusal := egressBaselineRefusal(missing)
 		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg)
 		return
+	}
+	// The approver sees the setting the approval will store; an explicit lowering stays explicit in the payload,
+	// since an omitted one keeps what is stored when it is applied.
+	after = keepStoredPostQuantum(after, before)
+	if after.TLSPostQuantum == "" && before.TLSPostQuantum != "" {
+		after.TLSPostQuantum = proxy.PostQuantumReport
 	}
 	s.proposeGovernanceChange(w, r, govProposal{
 		kind: govKindEgressBaseline, op: "replace", key: govEgressBaselineKey, payload: after,
@@ -324,6 +365,7 @@ func applyEgressBaselineChange(s *Server, r *http.Request, q store.Querier, ch t
 	if missing := undeclaredSuffixes(sc, body.InternalHostSuffixes); len(missing) > 0 {
 		return govApplied{}, egressBaselineRefusal(missing)
 	}
+	body = keepStoredPostQuantum(body, before) // a change held before the field existed keeps the stored setting
 	if _, err := store.PutSiteConfigQ(ctx, q, withEgressBaseline(sc, body)); err != nil {
 		return govApplied{}, err
 	}
@@ -356,9 +398,15 @@ func inlineBaselineRefusal(cfg, existing types.SiteConfig) string {
 	if cfg.Egress == nil {
 		got.BaselineHosts = want.BaselineHosts
 	}
+	if cfg.Egress == nil || cfg.Egress.TLS == nil { // a document older than the tls block is silent about it
+		got.TLSPostQuantum = want.TLSPostQuantum
+	}
 	const route = "change it with PUT /governance/egress-baseline, not PUT /site-config"
 	if !slices.Equal(got.BaselineHosts, want.BaselineHosts) {
 		return "egress.baseline_hosts is a governance write: " + route
+	}
+	if cmp.Or(got.TLSPostQuantum, proxy.PostQuantumReport) != cmp.Or(want.TLSPostQuantum, proxy.PostQuantumReport) { // explicit report = stored nothing
+		return "egress.tls.post_quantum is a governance write: " + route
 	}
 	if added := missingFrom(got.InternalHostSuffixes, want.InternalHostSuffixes); len(added) > 0 {
 		return "a baseline mark on internal host " + strings.Join(added, ", ") + " is a governance write: " + route

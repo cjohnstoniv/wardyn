@@ -156,6 +156,9 @@ func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptio
 		return nil, fmt.Errorf("k8s: attach: get pod %q: %w", ref, err)
 	}
 	container := resolveExecContainer(pod)
+	if err := enforcedSessionRefusal(pod, container); err != nil {
+		return nil, fmt.Errorf("k8s: attach: %w", err)
+	}
 
 	exec, err := d.newExecutor(ns, ref, container, []string{"/bin/sh", "-c", attachShellScriptFor(opts.Observer)}, true, true)
 	if err != nil {
@@ -223,6 +226,9 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 		return nil, sandboxGoneErr(fmt.Errorf("k8s: exec stream: get pod %q: %w", ref, err))
 	}
 	container, err := execStreamContainer(pod, spec.AgentDir)
+	if err == nil {
+		err = enforcedSessionRefusal(pod, container)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("k8s: exec stream: %w", err)
 	}

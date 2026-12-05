@@ -34,6 +34,9 @@ var validatePolicySpecCallers = map[string]map[string]specCaller{
 	"validatePolicySpecMode": {
 		"policy.go": {3, "the plain, Lenient and Unresolved wrappers"},
 	},
+	"validatePolicySpecWalls": {
+		"policy.go": {1, "an internal helper of validatePolicySpecMode, split out for complexity: every door reaches it through that function, which the authored door already calls"},
+	},
 	"validatePolicySpecLenient": {
 		"profile.go": {1, "a spec built from stored values, not authored"},
 	},

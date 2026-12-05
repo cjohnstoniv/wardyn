@@ -30,12 +30,14 @@ type Row struct {
 	RowHash string
 }
 
-// Checkpoint is one stored signed checkpoint.
+// Checkpoint is one stored signed checkpoint. AlgSet and SignatureMLDSA are set for layout 3 only.
 type Checkpoint struct {
-	SeqLo, SeqHi int64
-	Kid          string
-	Statement    string
-	Signature    []byte
+	SeqLo, SeqHi   int64
+	Kid            string
+	Statement      string
+	Signature      []byte
+	AlgSet         string
+	SignatureMLDSA []byte
 }
 
 // ChainBreak is Store.Range's refusal: the chain is broken at Seq.
@@ -74,10 +76,21 @@ const (
 	ReasonChainBreak     = "chain_break"
 	ReasonForeignRow     = "foreign_row"
 	ReasonWrite          = "write"
+	// ReasonHybridUnavailable counts a tick that signed nothing because WARDYN_AUDIT_REQUIRE_HYBRID is set and
+	// a layout 3 checkpoint could not be written.
+	ReasonHybridUnavailable = "hybrid_unavailable"
+	// ReasonHybridStartWait counts a tick that signed nothing after a layout 3 checkpoint because the only
+	// replicas holding layout 3 back were starting (Signer.useHybrid), at most MaxStartWaits in a row.
+	ReasonHybridStartWait = "hybrid_start_wait"
 )
 
 // Reasons is every failure reason, in the order the metrics write them.
-var Reasons = []string{ReasonKeyUnavailable, ReasonChainBreak, ReasonForeignRow, ReasonWrite}
+var Reasons = []string{ReasonKeyUnavailable, ReasonChainBreak, ReasonForeignRow, ReasonWrite, ReasonHybridUnavailable, ReasonHybridStartWait}
+
+// MaxStartWaits is how many ticks in a row may wait for a starting replica's first capability row. After them
+// the signer writes layout 2 as for any replica that is not capable, so a replica that starts again and again
+// (one crash-looping before its first row) cannot stall checkpoints.
+const MaxStartWaits = 5
 
 // Status is what the signer reports for the metrics. Safe for concurrent use; the zero value is ready.
 type Status struct {
@@ -136,10 +149,17 @@ type Signer struct {
 	MaxRows int
 	Now     func() time.Time
 	Status  *Status
+	// Capability says whether every live replica can sign layout 3; nil means never, so layout 2 is written.
+	Capability Capability
+	// RequireHybrid writes no layout 2 checkpoint: while layout 3 cannot be written, a tick signs nothing and
+	// counts hybrid_unavailable.
+	RequireHybrid bool
 
 	// start is the chain head the first checkpoint follows, read once while no checkpoint is stored.
 	start   *Row
 	latched bool
+	// startWaits is how many ticks in a row waited for a starting replica (useHybrid).
+	startWaits int
 	// read is set by the first successful read of the newest checkpoint; first is what that read found (nil for
 	// none), kept in memory only, so a restart reads again.
 	//
@@ -269,6 +289,10 @@ func (s *Signer) signOne(ctx context.Context) bool {
 	if len(rows) == 1 && chained && s.isAnnouncement(ctx, latest, rows[0]) {
 		return false
 	}
+	hybrid, proceed := s.useHybrid(ctx, chained && latest.AlgSet == auditreceipt.AlgHybrid)
+	if !proceed {
+		return false
+	}
 
 	seqs := make([]int64, len(rows))
 	hashes := make([]string, len(rows))
@@ -282,8 +306,13 @@ func (s *Signer) signOne(ctx context.Context) bool {
 		HeadHash: hashes[len(hashes)-1], Digest: auditreceipt.Fold(prev, hashes), SeqDigest: auditreceipt.SeqDigest(seqs, hashes),
 		Prev: prev, SignedAt: now.Format(time.RFC3339Nano),
 	}
-	text := string(st.Bytes())
-	cp := Checkpoint{SeqLo: st.SeqLo, SeqHi: st.SeqHi, Kid: st.Kid, Statement: text, Signature: s.Key.Sign([]byte(text))}
+	if hybrid {
+		st.Format, st.Kid, st.AlgSet = auditreceipt.CheckpointFormatHybrid, s.Key.HybridKeyID(), auditreceipt.AlgHybrid
+	}
+	cp, ok := s.sign(ctx, st)
+	if !ok {
+		return false
+	}
 	existing, err := s.Store.Insert(ctx, cp)
 	switch {
 	case errors.Is(err, ErrExists):
@@ -301,6 +330,66 @@ func (s *Signer) signOne(ctx context.Context) bool {
 	s.Status.lag.Store(max(hw-st.SeqHi, 0))
 	s.recordCheckpoint(ctx, st, cp)
 	return len(rows) == s.MaxRows
+}
+
+// useHybrid reports whether this checkpoint is layout 3 (the key can sign it and every live replica can too),
+// and whether to sign at all: with RequireHybrid, nothing is signed while layout 3 cannot be. After a layout 3
+// checkpoint (afterHybrid), a tick where the only replicas holding it back are starting ones (a session younger
+// than CapabilityFresh and no row yet) signs nothing and counts hybrid_start_wait: such a replica writes its row
+// at once, and a layout 2 written meanwhile would follow a layout 3 for no reason. At most MaxStartWaits ticks
+// in a row wait; the next writes layout 2.
+func (s *Signer) useHybrid(ctx context.Context, afterHybrid bool) (hybrid, proceed bool) {
+	waiting := false
+	defer func() {
+		if !waiting {
+			s.startWaits = 0
+		}
+	}()
+	if s.Key.CanSignHybrid() && s.Capability != nil {
+		all, starting, err := s.Capability.AllHybrid(ctx, CapabilityFresh)
+		switch {
+		case err != nil:
+			slog.WarnContext(ctx, "wardynd: audit checkpoint: could not read the replicas' signing capability; signing layout 2", slog.Any("err", err))
+		case all:
+			return true, true
+		case starting && afterHybrid && s.startWaits < MaxStartWaits:
+			waiting = true
+			s.startWaits++
+			s.Status.fail(ReasonHybridStartWait)
+			slog.InfoContext(ctx, "wardynd: audit checkpoint: a starting replica has not written its signing capability row yet; trying next tick",
+				slog.Int("waits", s.startWaits))
+			return false, false
+		case starting && afterHybrid:
+			slog.WarnContext(ctx, "wardynd: audit checkpoint: a starting replica wrote no signing capability row in "+
+				"the ticks waited for it (one that keeps restarting, or takes over a minute from its first database "+
+				"connection to its first row); signing layout 2", slog.Int("waits", s.startWaits))
+		}
+	}
+	if s.RequireHybrid {
+		s.Status.fail(ReasonHybridUnavailable)
+		slog.WarnContext(ctx, "wardynd: audit checkpoint: WARDYN_AUDIT_REQUIRE_HYBRID is set and a hybrid checkpoint cannot be written yet "+
+			"(no usable hybrid key here, or a live replica has no fresh hybrid capability row); nothing is signed this tick")
+		return false, false
+	}
+	return false, true
+}
+
+// sign is the stored checkpoint for st: its exact bytes signed by the Ed25519 key, or for layout 3 by both
+// halves of the hybrid key.
+func (s *Signer) sign(ctx context.Context, st auditreceipt.Statement) (Checkpoint, bool) {
+	text := string(st.Bytes())
+	cp := Checkpoint{SeqLo: st.SeqLo, SeqHi: st.SeqHi, Kid: st.Kid, Statement: text, AlgSet: st.AlgSet}
+	if st.Format != auditreceipt.CheckpointFormatHybrid {
+		cp.Signature = s.Key.Sign([]byte(text))
+		return cp, true
+	}
+	var err error
+	if cp.Signature, cp.SignatureMLDSA, err = s.Key.SignHybrid([]byte(text)); err != nil {
+		s.Status.KeyUnavailable()
+		slog.ErrorContext(ctx, "wardynd: audit checkpoint: could not sign with the hybrid key; trying next tick", slog.Any("err", err))
+		return Checkpoint{}, false
+	}
+	return cp, true
 }
 
 // isAnnouncement reports whether row, alone after latest, is the audit row that announces latest: the stored row
@@ -328,7 +417,8 @@ const (
 // differ from its own statement is not ours either.
 func (s *Signer) classify(c Checkpoint) (auditreceipt.Statement, verdict) {
 	st, err := auditreceipt.ParseStatement(c.Statement)
-	if err != nil || st.Kid != c.Kid || st.SeqLo != c.SeqLo || st.SeqHi != c.SeqHi || !s.Key.Verify(c.Kid, []byte(c.Statement), c.Signature) {
+	if err != nil || st.Kid != c.Kid || st.AlgSet != c.AlgSet || st.SeqLo != c.SeqLo || st.SeqHi != c.SeqHi ||
+		!s.Key.VerifyStatement(st, []byte(c.Statement), c.Signature, c.SignatureMLDSA) {
 		return st, verdictForeign
 	}
 	if s.Key.Retired(c.Kid) {
@@ -373,14 +463,21 @@ func (s *Signer) latch(ctx context.Context, reason string, seq int64, detail str
 }
 
 // recordCheckpoint writes the audit.checkpoint.create row: a complete, self-verifying signed checkpoint for every
-// sink. Its id is announcementID of the statement, so a replica that did not write it still recognises it.
+// sink. Its id is announcementID of the statement, so a replica that did not write it still recognises it. A
+// layout 3 row also carries the ML-DSA-87 public key and signature beside the Ed25519 ones.
 func (s *Signer) recordCheckpoint(ctx context.Context, st auditreceipt.Statement, cp Checkpoint) {
-	data, _ := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"seq_lo": st.SeqLo, "seq_hi": st.SeqHi, "rows": st.Rows,
 		"head_hash": st.HeadHash, "digest": st.Digest, "seq_digest": st.SeqDigest,
 		"kid": st.Kid, "public_key": base64.StdEncoding.EncodeToString(s.Key.PublicKey()),
 		"statement": cp.Statement, "signature": base64.StdEncoding.EncodeToString(cp.Signature),
-	})
+	}
+	if cp.AlgSet != "" {
+		fields["alg_set"] = cp.AlgSet
+		fields["public_key_mldsa"] = base64.StdEncoding.EncodeToString(s.Key.HybridPublicKey())
+		fields["signature_mldsa"] = base64.StdEncoding.EncodeToString(cp.SignatureMLDSA)
+	}
+	data, _ := json.Marshal(fields)
 	ev := types.AuditEvent{
 		ID:        announcementID(cp.Statement),
 		Time:      s.Now().UTC(),

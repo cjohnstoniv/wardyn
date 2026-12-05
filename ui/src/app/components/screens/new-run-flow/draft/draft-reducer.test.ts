@@ -82,8 +82,19 @@ describe("draftReducer (U3)", () => {
   it("commitDoc takes the validated document as the intent and makes a scratch draft an import", () => {
     const d = draftReducer(initialDraft("alice"), { type: "commitDoc", intent: LOADED });
     expect(d.intent).toBe(LOADED);
-    expect(d.origin).toEqual({ kind: "import" });
+    expect(d.origin).toEqual({ kind: "import", loaded: LOADED });
     expect(draftReducer(seeded(), { type: "commitDoc", intent: {} }).origin).toEqual(TEMPLATE);
+  });
+
+  it("commitDoc keeps the imported document as what the import loaded, and leaves base empty", () => {
+    const doc: RunIntent = { ...LOADED, drives: [{ drive_id: "d1", agent_config: true }] };
+    const first = draftReducer(initialDraft("alice"), { type: "commitDoc", intent: LOADED });
+    expect(first.base).toEqual({});
+    // A second commit replaces the first document, so what it carries is the import's.
+    const second = draftReducer(first, { type: "commitDoc", intent: doc });
+    expect(second.origin).toEqual({ kind: "import", loaded: doc });
+    expect(second.base).toEqual({});
+    expect(isDirty(second)).toBe(true);
   });
 
   it("commitDoc makes the committed CPU and memory the person's, so leaving macOS takes neither back", () => {

@@ -110,10 +110,17 @@ func run() error {
 		guestEndpoint   = flagEnv("guest-endpoint", "WARDYN_GROUNDTRUTH_GUEST_ENDPOINT", "", "guest source: the run proxy's route, http://<host>:<port>/wardyn/v1/guest-sensor; REQUIRED with -source guest")
 		guestReadyFile  = flagEnv("guest-ready-file", "WARDYN_GROUNDTRUTH_GUEST_READY_FILE", "", "guest source: a file written once, after the control plane accepts the start probe")
 		nodeName        = flagEnv("node-name", "WARDYN_NODE_NAME", "", "k8s source: this sensor's node (downward API spec.nodeName); carried on the heartbeat and on events whose export line has no node_name")
+		gvisorSocket    = flagEnv("gvisor-socket", "WARDYN_GVISOR_MONITOR_SOCKET", "", "docker source: the Unix socket runsc-trace's remote sink connects to (gVisor runtime monitoring); off when empty")
+		gvisorRunscRoot = flagEnv("gvisor-runsc-root", "WARDYN_GVISOR_RUNSC_ROOT", "", "with -gvisor-socket: the runsc-trace state root to poll with runsc trace list for the sink's dropped count; off when empty")
 	)
 	flag.Parse()
 	if err := checkTuning(*heartbeatFlag, *refreshFlag, *statsFlag, *bufferSize); err != nil {
 		fmt.Fprintln(os.Stderr, "wardyn-tetragon-ingest:", err)
+		os.Exit(2)
+	}
+
+	if src := strings.TrimSpace(*source); *gvisorSocket != "" && src != "" && src != "docker" {
+		fmt.Fprintln(os.Stderr, "wardyn-tetragon-ingest: -gvisor-socket needs -source docker: the receiver attributes points by Docker container id")
 		os.Exit(2)
 	}
 
@@ -180,6 +187,14 @@ func run() error {
 	// own doc for why. *forwardUnmapped opts a deployment back into forwarding
 	// them (run_id NULL, visible) instead of dropping them before the sink.
 	mapper := &gatedMapper{inner: groundtruth.NewMapper(gtCorr).WithNode(*nodeName), allowUnmapped: *forwardUnmapped}
+
+	if *gvisorSocket != "" {
+		stopGvisor, gerr := startGvisorReceiver(ctx, *gvisorSocket, *gvisorRunscRoot, gtCorr, sink, &mapper.dropped)
+		if gerr != nil {
+			return fmt.Errorf("refusing to start: %w", gerr)
+		}
+		defer stopGvisor() // runs before the sink's deferred close: lost for each connection still held
+	}
 
 	// One-time blindness events for CC3/Kata runs the host sensor cannot see.
 	for _, rs := range splitCSV(*blindRuns) {

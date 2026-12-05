@@ -79,8 +79,8 @@ func TestRunnerSpool_CallEndRow_PG(t *testing.T) {
 	allow := egress.DecisionLog{Request: egress.Request{RunID: run.ID, Host: "allowed.test", Time: now}, Decision: egress.Allow, RuleSource: "policy:allowed", SpanID: spoolSpanID}
 	rows := spoolRows(t, run.ID, allow, spooledCall(run.ID, now))
 	for _, r := range rows {
-		if r.V != runnerspool.RecordVersion {
-			t.Fatalf("seq %d is version %d, want %d", r.Seq, r.V, runnerspool.RecordVersion)
+		if r.V != runnerspool.TraceRecordVersion {
+			t.Fatalf("seq %d is version %d, want %d", r.Seq, r.V, runnerspool.TraceRecordVersion)
 		}
 		if first, err := st.IngestRunnerDecision(ctx, rn.ID, r, prepareSpoolTest); err != nil || !first {
 			t.Fatalf("seq %d = %v %v, want taken", r.Seq, first, err)

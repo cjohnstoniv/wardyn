@@ -9,6 +9,7 @@
 // with its own copy module and tests mount it with fixtures.
 
 import * as React from "react";
+import { Layers } from "lucide-react";
 
 import { Button } from "../../../ui/button";
 import { Checkbox } from "../../../ui/checkbox";
@@ -16,6 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "../../../ui/input";
 import { Label } from "../../../ui/label";
 import { RadioGroup, RadioGroupItem } from "../../../ui/radio-group";
+import { AGENT_CONFIG, nameList } from "../../../wardyn/copy/agent-config";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import { NR_SAVE } from "../../../wardyn/copy/new-run/save";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
@@ -26,6 +28,8 @@ import { TEMPLATE_REASON, TEMPLATE_REFUSAL } from "../../../../lib/template-refu
 import { isVMKind } from "../../../../lib/types/machine-kind";
 import type { Template, TemplateKind, TemplatePublish } from "../../../../lib/types/templates";
 import type { RunIntent } from "../draft/run-intent";
+import type { MarkedDrive } from "./agent-config";
+import { BoldNames } from "./agent-config-line";
 import { saveTemplate, TemplateSaveError, type SaveTemplate } from "./save-as-dialog.api";
 import {
   buildSaveRequest,
@@ -86,6 +90,8 @@ export interface SaveAsDialogProps {
   publish: TemplatePublish;
   /** The saver's own member drives; a shared template leaves them out. */
   ownDriveIds?: ReadonlySet<string>;
+  /** The drives an intent marks to load agent config; the line under Include names the ones the template keeps. */
+  markedFor?: (intent: RunIntent) => readonly MarkedDrive[];
   /** The seed left a harness start out of the draft (GuidedFacts.startLeftOut). */
   startLeftOut?: boolean;
   copy?: SaveAsCopy;
@@ -110,7 +116,7 @@ export function SaveAsDialog(props: SaveAsDialogProps) {
 }
 
 function SaveAsForm({
-  onOpenChange, kind, intent, hasBlockers, publish, ownDriveIds, startLeftOut, copy = SAVE_AS_COPY, save = saveTemplate, onSaved,
+  onOpenChange, kind, intent, hasBlockers, publish, ownDriveIds, markedFor, startLeftOut, copy = SAVE_AS_COPY, save = saveTemplate, onSaved,
 }: SaveAsDialogProps) {
   const [name, setName] = React.useState("");
   const [audienceValue, setAudienceValue] = React.useState(ONLY_ME);
@@ -129,6 +135,9 @@ function SaveAsForm({
   const fields = everything
     ? [...parts.flatMap((p) => p.fields), ...unassigned]
     : parts.filter((p) => !unchecked.has(p.id)).flatMap((p) => p.fields);
+  // The drives the saved template marks, after the saver's own are left out and a subset is chosen.
+  const marked = kind === "template" && markedFor ? markedFor(pickIntent(audienceIntent.intent, fields)) : [];
+  const writers = marked.filter((d) => d.othersWrite).map((d) => d.name);
   const reason = nothingToSave ? copy.nothingChanged : copy.nothingPicked;
   const canSave = name.trim() !== "" && !nothingToSave && fields.length > 0 && !saving;
 
@@ -245,6 +254,15 @@ function SaveAsForm({
         )}
         <p className="text-xs text-muted-foreground">{copy.omittedValues}</p>
         {audienceIntent.leftOut && copy.ownDrivesLeftOut && <p className="text-xs text-muted-foreground">{copy.ownDrivesLeftOut}</p>}
+        {marked.length > 0 && (
+          <p data-testid="save-as-agent-config" className="flex items-start gap-1.5 rounded-md border border-border bg-muted px-2.5 py-2 text-xs">
+            <Layers aria-hidden="true" className="mt-0.5 size-3.5 flex-none text-muted-foreground" />
+            <span>
+              {AGENT_CONFIG.SAVE_LEAD} <BoldNames names={marked.map((d) => d.name)} />. {AGENT_CONFIG.SAVE_TAIL}
+              {writers.length > 0 && ` ${AGENT_CONFIG.WRITERS_LEAD} ${nameList(writers)} ${AGENT_CONFIG.WRITERS_TAIL}`}
+            </span>
+          </p>
+        )}
         {intent.wall_preset && copy.wallPresetNotSaved && <p className="text-xs text-muted-foreground">{copy.wallPresetNotSaved}</p>}
         {/* Only while the draft still has no place for that start. A draft that carries a task, the run's or a harness's own, is not told: the first message may be that task, which is saved. */}
         {startLeftOut && kind === "template" && isVMKind(intent.machine_kind) && !intent.startup && !intent.workload?.task?.trim() && !intent.tools?.some((t) => t.task?.trim()) && (

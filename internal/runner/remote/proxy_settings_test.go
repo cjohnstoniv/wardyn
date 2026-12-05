@@ -86,10 +86,14 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingTrace: func(pc *runner.ProxyConfig) {
 		pc.Trace = &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}
 	},
+	runnerwire.ProxySettingADOCLITenant: func(pc *runner.ProxyConfig) {
+		pc.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "11111111-2222-3333-4444-555555555555"}
+	},
 	runnerwire.ProxySettingAWSSigV4Gateways: func(pc *runner.ProxyConfig) {
 		pc.AWSSigV4 = &proxy.AWSSigV4Config{Gateways: []proxy.AWSSigV4Gateway{{Host: "ai-gw.corp.example", Port: 443,
 			SigningHost: "bedrock-runtime.us-east-1.amazonaws.com"}}}
 	},
+	runnerwire.ProxySettingTLSPostQuantum: func(pc *runner.ProxyConfig) { pc.TLSPostQuantum = proxy.PostQuantumRequire },
 }
 
 // proxySettingsOf is what ProxySettingsSet names for the case name sets: that setting alone, but for
@@ -104,6 +108,9 @@ func proxySettingsOf(name string) []string {
 	}
 	return []string{name}
 }
+
+// testTraceImage is the proxy image a test runner's caps say it proved trace on.
+const testTraceImage = runnertest.TraceProxyImage
 
 // oldCapsJSON is a 0.9.x runner's caps event as it sends it: no proxy_settings key.
 const oldCapsJSON = `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"0.9.8","byoi_selftest":true,"retire":true,"resident":true}`
@@ -298,7 +305,8 @@ func TestCreateSandboxRefusesOutageTermsOnARunnerWithoutThem(t *testing.T) {
 	}
 }
 
-// capsWithoutSetting publishes the caps of a runner of the given version that names every proxy setting but setting.
+// capsWithoutSetting publishes the caps of a runner of the given version that names every proxy setting but setting,
+// with the proxy image it proved trace on whenever it names trace.
 func capsWithoutSetting(t *testing.T, rig *runnertest.Rig, setting, version string) {
 	t.Helper()
 	older := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == setting })
@@ -306,7 +314,11 @@ func capsWithoutSetting(t *testing.T, rig *runnertest.Rig, setting, version stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"`+version+`","proxy_settings":`+string(named)+`}`)
+	image := ""
+	if setting != runnerwire.ProxySettingTrace {
+		image = `,"trace_proxy_image":"` + testTraceImage + `"`
+	}
+	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"`+version+`","proxy_settings":`+string(named)+image+`}`)
 }
 
 func TestCreateSandboxRefusesTraceOnARunnerWithoutIt(t *testing.T) {
@@ -617,5 +629,54 @@ func TestCreateSandboxRefusesSendOnceOnARunnerWithoutIt(t *testing.T) {
 	create(t, current, sendOnce)
 	if m := current.Fake.Created[0].ProxyConfig.MCPApproveEach; m == nil || !m.SendOnce {
 		t.Fatalf("the runner received mcp_approve_each %+v, want send once", m)
+	}
+}
+
+// TestProxySettingError_NamesTheProxyImage pins the refusal's cause: a runner whose release names an image-gated
+// setting, and that names other settings, withholds it for its proxy image; any other runner is too old. The
+// release-digest remedy is offered only to a runner at 0.11.0-rc.12 or later, which carries release digests.
+func TestProxySettingError_NamesTheProxyImage(t *testing.T) {
+	for _, c := range []struct {
+		setting, version string
+		none, image      bool
+		digest           bool
+	}{
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", image: true, digest: true},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.11", image: true},
+		{setting: runnerwire.ProxySettingRunInputs, version: "0.11.0-rc.11", image: true},
+		{setting: runnerwire.ProxySettingRunInputs, version: "0.11.0", image: true, digest: true},
+		{setting: runnerwire.ProxySettingADOCLITenant, version: "0.11.0-rc.12", image: true, digest: true},
+		{setting: runnerwire.ProxySettingADOCLITenant, version: "0.11.0-rc.11"},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.10"},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12+abc123"},
+		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", none: true},
+		{setting: runnerwire.ProxySettingNoNetwork, version: "0.11.0-rc.12"},
+	} {
+		caps := runnerwire.Caps{Version: c.version}
+		if !c.none {
+			caps.ProxySettings = slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == c.setting })
+		}
+		var pc runner.ProxyConfig
+		if c.setting == runnerwire.ProxySettingADOCLITenant {
+			pc.ADOGrant = &proxy.ADOGrantConfig{Organization: "acme", Hosts: []string{"dev.azure.com"}, CLITenantID: "t"}
+		} else {
+			proxySettingCases[c.setting](&pc)
+		}
+		var pe *remote.ProxySettingError
+		err := remote.CheckProxySettings(caps, pc)
+		if !errors.As(err, &pe) || pe.Setting != c.setting || pe.ProxyImage != c.image {
+			t.Errorf("%s at %s (no settings %v): %#v, want a ProxySettingError with ProxyImage %v", c.setting, c.version, c.none, err, c.image)
+			continue
+		}
+		if got := strings.Contains(err.Error(), "proxy image cannot carry "+c.setting); got != c.image || got == strings.Contains(err.Error(), "too old") {
+			t.Errorf("%s at %s: %q, want the proxy image named exactly when ProxyImage %v", c.setting, c.version, err, c.image)
+		}
+		if c.image {
+			offered := strings.Contains(err.Error(), "on a released standalone or macOS runner, a mirror's copy by the release digest")
+			upgrade := strings.Contains(err.Error(), "upgrade its wardyn-runnerd to "+remote.ProxyDigestRelease)
+			if pe.DigestPin != c.digest || offered != c.digest || upgrade == c.digest || strings.Contains(err.Error(), "wardyn-runnerd is current") != c.digest {
+				t.Errorf("%s at %s: %q (DigestPin %v), want the digest remedy exactly when %v, and an upgrade hint otherwise", c.setting, c.version, err, pe.DigestPin, c.digest)
+			}
+		}
 	}
 }

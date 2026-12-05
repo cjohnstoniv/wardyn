@@ -143,6 +143,7 @@ func TestValidateLLMInspection(t *testing.T) {
 		{"bad sidecar url (no scheme, rejected before the allowlist check)", &types.LLMInspectionSpec{Mode: "alert", DetectSecrets: true, DetectorSidecarURL: "presidio:8080"}, nil, false},
 		{"negative max_scan_bytes", &types.LLMInspectionSpec{Mode: "alert", DetectSecrets: true, MaxScanBytes: -1}, nil, false},
 		{"bad on_scanner_error", &types.LLMInspectionSpec{Mode: "alert", DetectSecrets: true, OnScannerError: "explode"}, nil, false},
+		{"block_min_severity info opts into the report-only secret rules", &types.LLMInspectionSpec{Mode: "block", DetectSecretPatterns: true, BlockMinSeverity: "info"}, nil, true},
 		{"bad block_min_severity", &types.LLMInspectionSpec{Mode: "block", DetectSecrets: true, BlockMinSeverity: "ultra"}, nil, false},
 		{"require_inspectable needs intercept_tls", &types.LLMInspectionSpec{Mode: "alert", DetectSecrets: true, RequireInspectableLLM: true}, nil, false},
 		{"require_inspectable with intercept_tls ok", &types.LLMInspectionSpec{Mode: "alert", DetectSecrets: true, RequireInspectableLLM: true, InterceptTLS: true}, nil, true},

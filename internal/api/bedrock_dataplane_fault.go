@@ -46,9 +46,13 @@ var bedrockFaultHints = map[string]string{
 // refusal (bedrockRefusal): a 4xx/5xx and an optional error class.
 var bedrockRefusalFault = regexp.MustCompile(`^([45]\d\d)(?: ([A-Za-z0-9_.]{1,64}))?$`)
 
-// bedrockRefusalHintLead opens the hint written for such a refusal, and marks
-// it as this file's own.
-const bedrockRefusalHintLead = "Amazon Bedrock refused the model call ("
+// bedrockRefusalHintLead opens the hint written for such a refusal (a 4xx),
+// and bedrockFaultHintLead the one for an AWS-side fault (a 5xx). Each marks
+// the hint as this file's own.
+const (
+	bedrockRefusalHintLead = "Amazon Bedrock refused the model call ("
+	bedrockFaultHintLead   = "Amazon Bedrock failed the model call ("
+)
 
 // bedrockRefusalHint names the status and class AWS answered with. Wardyn does
 // not record the response body, so the message itself is the agent's output.
@@ -61,7 +65,11 @@ func bedrockRefusalHint(fault string) (string, bool) {
 	if m[2] != "" {
 		what += " " + m[2]
 	}
-	return bedrockRefusalHintLead + what + "). Wardyn did not record AWS's message; the agent's own output may hold AWS's " +
+	lead := bedrockRefusalHintLead
+	if m[1][0] == '5' {
+		lead = bedrockFaultHintLead
+	}
+	return lead + what + "). Wardyn did not record AWS's message; the agent's own output may hold AWS's " +
 		"explanation, and so may the run's recording if the run has one.", true
 }
 
@@ -82,7 +90,8 @@ func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID,
 		return
 	}
 	_, ours := bedrockFaultHintSet[run.FailureHint]
-	ours = ours || strings.HasPrefix(run.FailureHint, bedrockRefusalHintLead)
+	ours = ours || strings.HasPrefix(run.FailureHint, bedrockRefusalHintLead) ||
+		strings.HasPrefix(run.FailureHint, bedrockFaultHintLead)
 	hint, known := bedrockFaultHints[fault]
 	if !known {
 		hint, known = bedrockRefusalHint(fault)
@@ -96,10 +105,11 @@ func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID,
 	case !known:
 		return
 	case isTerminalRunState(run.State) &&
-		!(run.State == types.RunFailed && (run.FailureHint == "" || ours)):
+		!(run.State == types.RunFailed && (run.FailureHint == "" || ours || types.IsDriverExitHint(run.FailureHint))):
 		// A late row for a run that already ended some other way, or whose
 		// failure already has its own reason: leave it. A FAILED run with no
-		// hint is the watcher having won the race with this row's post.
+		// hint, or only the driver's bare exit code, is the watcher having won
+		// the race with this row's post.
 		return
 	}
 	set := setter.SetRunFailureHint
@@ -193,7 +203,7 @@ func (s *Server) noteModelAccessFromRecording(ctx context.Context, runID uuid.UU
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
-	if err != nil || run.State != types.RunFailed || run.FailureHint != "" {
+	if err != nil || run.State != types.RunFailed || (run.FailureHint != "" && !types.IsDriverExitHint(run.FailureHint)) {
 		return
 	}
 	_, tail, err := recording.StatJoined(ctx, s.cfg.RecordingStore, runID.String(), modelAccessTailBytes)

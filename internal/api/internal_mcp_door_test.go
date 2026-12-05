@@ -222,7 +222,7 @@ func TestMCPProxyConfigCarriesRunPeerID(t *testing.T) {
 	}
 	peerOf := func(t *testing.T, s *Server, run types.AgentRun) string {
 		t.Helper()
-		b, err := s.renderMCPProxyConfig(run, types.RunPolicySpec{}, "tok", nil, nil, mcpTestRelaySHA, mcpOwn{})
+		b, err := s.renderMCPProxyConfig(run, types.RunPolicySpec{}, "tok", nil, nil, mcpTestRelaySHA, mcpOwn{}, "")
 		if err != nil {
 			t.Fatalf("render: %v", err)
 		}

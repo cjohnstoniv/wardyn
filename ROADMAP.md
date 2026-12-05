@@ -50,6 +50,8 @@
 | **v0.11.0-rc.9** | rc.9: extra containers held until the proxy confirms the run's policy, runner labels, runner drains and drives kept on organisation Kubernetes runners. | **Shipped (pre-alpha)** — `v0.11.0-rc.9`, 2026-11-30 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.10** | rc.10: security defaults turned on for 0.11.0, and a hosted qualification job for the agent-sandbox runtime. | **Shipped (pre-alpha)** — `v0.11.0-rc.10`, 2026-12-01 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.11** | rc.11: deployment ids and extra host names for model gateways, a Java trust store with the run's CA, OTLP service names and resource attributes, run traces and usage, and Kata qualified at CC3. | **Shipped (pre-alpha)** — `v0.11.0-rc.11`, 2026-12-02 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0-rc.12** | rc.12: agent config from attached drives, a signed-in Azure CLI for Azure DevOps runs, tracing tied to a proven proxy image, proxied forked JVMs, and kept command output on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.12`, 2026-12-03 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0-rc.13** | rc.13: hybrid post-quantum key exchange on internal Wardyn links, observed TLS groups on egress, Ed25519 and ML-DSA-87 audit checkpoints, gitleaks rules, an embedded OPA evaluator, and opt-in gVisor monitoring, Tetragon enforcement and pod hardening | **Shipped (pre-alpha)** — `v0.11.0-rc.13`, 2026-12-04 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
@@ -97,6 +99,19 @@ Built, experimental, off by default:
 | Item | Status |
 |---|---|
 | SPIRE identity provider (`WARDYN_IDENTITY=spire`, Kubernetes only): run tokens are SPIRE JWT-SVIDs, and each run's proxy pod is attested for its own X.509-SVID. See [SPIRE identity](docs/operations/spire.md) | Built, experimental, off by default |
+
+### Held in a design record
+
+- These stay in [Integrate, do not invent](docs/design/0.12/integrate-not-invent.md) until their semantics and migration have been demonstrated.
+
+| Item | Status |
+|---|---|
+| Envoy as the egress data plane | Not built |
+| A transparency log for audit checkpoints | Not built |
+| An LLM gateway in the model path (a gateway beside Wardyn already works) | Not built |
+| KasmVNC desktops; passt for VM networking | Not built |
+| SPIRE as the default identity; Dex as a production sign-in broker | Not built |
+| Wardyn writing GitHub rulesets (`manage` mode); Landlock; Kata agent policy; OpenTelemetry eBPF Instrumentation (OBI) as a telemetry source (Tetragon-based eBPF telemetry already ships) | Not built |
 
 ### v1.0
 

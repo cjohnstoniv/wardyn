@@ -4,3 +4,5 @@ example.com/fixture/util v1.1.0 h1:O5yP/ng386/4111111111111111+xTPoXAZ8sQONT4L=
 example.com/fixture/util v1.1.0/go.mod h1:LkL43eVhSKWKJ4Q/CYqscl+72SBddCe9v/cqwl2Xjox=
 example.com/fixture/log v1.2.0 h1:jKBIQaTvxfrMOXUW8YEathZxtLK7UyMRUARnmW1rovz=
 example.com/fixture/log v1.2.0/go.mod h1:x7AKnChp1AnxdWihEiqkcSaZhzBhvDWnp+5+Z1rU7K1=
+cloud.google.com/go/auth/oauth2adapt v0.3.0 h1:FY8oSZpCYoUNv6QxVODuMjQz4IlSOVeiQtZ08vLPz88=
+cloud.google.com/go/auth/oauth2adapt v0.3.0/go.mod h1:7+2uCm7++XFO+/lN06c2HXpDXb/NMNn2/UwyBPbTnkk=

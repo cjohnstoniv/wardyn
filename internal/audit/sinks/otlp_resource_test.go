@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/audit/sinks"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -341,6 +343,28 @@ func TestOTLPSink_SampledFlag(t *testing.T) {
 	links, _ := link.spans[0]["links"].([]any)
 	if len(links) != 1 || links[0].(map[string]any)["flags"] != nil || link.spans[0]["flags"] != float64(1) {
 		t.Errorf("link or span flags wrong: %s", link.rawSpans)
+	}
+
+	// A covered run: the run span links the caller's trace and span, and is not in the caller's trace.
+	covered := exportRows(t, func(f *sinks.Fanout) {
+		f.EnrichRuns(lookupCorr(validTP), nil, func(uuid.UUID) bool { return true })
+		traced(f)
+	}, traceEv("run.trace.start", "success", map[string]any{}))
+	if len(covered.spans) != 1 {
+		t.Fatalf("run span: %s", covered.rawSpans)
+	}
+	links, _ = covered.spans[0]["links"].([]any)
+	if len(links) != 1 || links[0].(map[string]any)["traceId"] != tpTraceID || links[0].(map[string]any)["spanId"] != tpParent ||
+		covered.spans[0]["traceId"] != minted {
+		t.Errorf("a covered run's span does not link the caller from its own trace: %s", covered.rawSpans)
+	}
+	// An uncovered run gets no id, so no link: the run span's row is written once the run is covered.
+	uncovered := exportRows(t, func(f *sinks.Fanout) {
+		f.EnrichRuns(lookupCorr(validTP), nil, func(uuid.UUID) bool { return false })
+		traced(f)
+	}, traceEv("run.trace.start", "success", map[string]any{}))
+	if len(uncovered.spans) != 1 || uncovered.spans[0]["links"] != nil {
+		t.Errorf("an uncovered run's span: %s", uncovered.rawSpans)
 	}
 
 	// Traces off: no ids, no flag.

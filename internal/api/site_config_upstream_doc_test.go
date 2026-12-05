@@ -28,7 +28,8 @@ import (
 func TestOperationsUpstreamProxyCheckNamesTheLaneThatIsCheckedWhere(t *testing.T) {
 	// (1) The write-time validator sees the PLAIN url and nothing else: it never
 	// reaches a secret store, so it cannot check a secret-held URL's value.
-	validate := upstreamDocFuncBody(t, upstreamDocSrc(t, "site_config.go"), "func validateSiteConfig(")
+	// validateSiteConfig is validateSiteConfigInert with no inert rows; the checks live there.
+	validate := upstreamDocFuncBody(t, upstreamDocSrc(t, "site_config.go"), "func validateSiteConfigInert(")
 	if !strings.Contains(validate, "proxy.ValidUpstreamProxyURL(cfg.UpstreamProxyURL)") {
 		t.Fatalf("validateSiteConfig no longer delegates the plain URL to the sidecar's loader — re-derive the runbook's upstream-proxy paragraph before trusting this guard")
 	}

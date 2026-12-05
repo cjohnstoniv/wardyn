@@ -805,6 +805,8 @@ var reservedBrokerSecretNames = map[string]bool{
 	"wardyn-gateway-client-ca": true,
 	// The audit checkpoint signing key: no grant may hand it into a sandbox.
 	"wardyn-audit-receipt-key": true,
+	// The hybrid audit checkpoint key's ML-DSA-87 half: no grant may hand it into a sandbox.
+	"wardyn-audit-receipt-hybrid-key": true,
 	// The runner peer key: no grant may hand it into a sandbox.
 	"wardyn-runner-peer-key": true,
 	// The hybrid device credential: no grant may hand it into a sandbox.

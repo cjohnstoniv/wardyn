@@ -56,7 +56,7 @@ export const CC_META: Record<ConfinementClass, CCMeta> = {
     metaphor:
       "A fence keeps the agent in, but it has holes. It shares your machine's kernel, so a kernel-level escape can slip through the gaps.",
     mechanism:
-      "Shared-kernel container (runc) hardened with user namespaces, seccomp, AppArmor, and capability drop.",
+      "Shared-kernel container (runc) hardened with seccomp, AppArmor, and capability drop; user namespaces only where the deployment turns them on.",
   },
   CC2: {
     label: "Wall",

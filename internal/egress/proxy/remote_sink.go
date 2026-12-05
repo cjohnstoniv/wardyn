@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 )
 
@@ -83,6 +84,10 @@ type SinkFrame struct {
 	// (an older runner) reads as 1: such a runner decodes a body into its own types and would drop newer fields, so
 	// the proxy sends it no record above version 1. An older proxy ignores it.
 	RecordVersion int `json:"record_version,omitempty"`
+	// accept: the newest record version the runner's organisation stores, up to RecordVersion, as its last connect said
+	// (1 before one). Absent (an older runner) reads as unknown: the proxy writes no field that needs version 3, for
+	// an older organisation's replay would hold the row and every one behind it. An older proxy ignores it.
+	OrgRecordVersion int `json:"org_record_version,omitempty"`
 	// accept: the proxy may start call spans: the runner keeps them and its organisation stores them. An older runner
 	// never sets it, and an older proxy ignores it.
 	Trace bool `json:"trace,omitempty"`
@@ -164,10 +169,10 @@ func (c DecisionSinkConfig) validate() error {
 	return nil
 }
 
-// sinkPinConfig trusts only the server key whose SPKI SHA-256 is pin.
+// sinkPinConfig trusts only the server key whose SPKI SHA-256 is pin, over a hybrid key exchange.
 func sinkPinConfig(pin string) *tls.Config {
 	want, _ := hex.DecodeString(pin)
-	return &tls.Config{
+	return hoptls.RequireHybrid(&tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		NextProtos:         []string{SinkALPN},
 		InsecureSkipVerify: true, //nolint:gosec // VerifyConnection pins the SPKI; no CA or name is trusted
@@ -181,7 +186,7 @@ func sinkPinConfig(pin string) *tls.Config {
 			}
 			return nil
 		},
-	}
+	})
 }
 
 type sinkRec struct {
@@ -210,6 +215,7 @@ type remoteSink struct {
 	dns          atomic.Bool  // the connected runner replays DNS query rows (its accept said so)
 	trace        atomic.Bool  // the connected runner keeps call spans and its organisation stores them (its accept said so)
 	readerV      atomic.Int32 // the newest record version the connected runner keeps (its accept; 1 when it named none)
+	orgV         atomic.Int32 // the newest record version its organisation stores (its accept; 0 when it named none)
 	mu           sync.Mutex
 	cond         *sync.Cond
 	gen          uint64
@@ -561,6 +567,7 @@ func (s *remoteSink) session() error {
 	s.dns.Store(acc.DNS)
 	s.trace.Store(acc.Trace)
 	s.readerV.Store(int32(min(max(acc.RecordVersion, 1), runnerspool.RecordVersion)))
+	s.orgV.Store(int32(min(max(acc.OrgRecordVersion, 0), runnerspool.RecordVersion)))
 	s.ackLocked(acc.Seq)
 	s.mu.Unlock()
 	readErr := make(chan error, 1)

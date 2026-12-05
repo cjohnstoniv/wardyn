@@ -38,6 +38,7 @@ type dispatchTestStore struct {
 	run         types.AgentRun
 	state       types.RunState
 	failureHint string
+	site        types.SiteConfig        // what GetSiteConfig returns
 	grants      []types.CredentialGrant // what ListGrantsByRun returns
 	grantsErr   error                   // when set, ListGrantsByRun fails with it
 	// dbNow is the fake database's clock: what now() answers for RunEndsOpen and the forced claim's hold-off,
@@ -149,7 +150,7 @@ func (s *dispatchTestStore) FailureHint() string {
 	return s.failureHint
 }
 func (s *dispatchTestStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
-	return types.SiteConfig{}, nil
+	return s.site, nil
 }
 
 // killRaceRunner models the kill-race: the STARTING->RUNNING CAS will lose (the

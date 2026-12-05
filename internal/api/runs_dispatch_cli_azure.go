@@ -62,6 +62,8 @@ const (
 	// entry up by this name; neither value is sent to Azure.
 	azureCLIAccountID   = "00000000-0000-0000-0000-000000000000"
 	azureCLIAccountName = "wardyn"
+	// azureCLITenantLevelName is the name the CLI gives a tenant-level account (az login --allow-no-subscriptions).
+	azureCLITenantLevelName = "N/A(tenant level account)"
 
 	azureCLIHTTPSPort   = "443"
 	azureCLIGrantTTLSec = 3600 // bounds the mint, never the hold: a re-resolve redeems afresh
@@ -193,37 +195,45 @@ func (s *Server) azureCLISignedIn(ctx context.Context, owner, componentID string
 	return covered, nil
 }
 
-// azureCLIFiles is the ~/.azure a run's CLI reads: the profile listing the
-// row's subscriptions, and a token cache holding one Resource Manager access
-// token whose secret is the sentinel, with no refresh token and no id token.
-// It takes no credential, so it can write none.
-func azureCLIFiles(tenantID string, subscriptions []string, now time.Time) map[string]string {
+// azureCLIFiles is the ~/.azure a run's CLI reads: the profile listing subscriptions, or with none one
+// tenant-level account, and a token cache holding one access token per scope whose secret is the sentinel,
+// with no refresh token and no id token. It takes no credential, so it can write none.
+func azureCLIFiles(tenantID string, subscriptions, scopes []string, now time.Time) map[string]string {
 	account := map[string]any{"name": azureCLIAccountName, "type": "user"}
-	subs := make([]map[string]any, 0, len(subscriptions))
-	for i, id := range subscriptions {
-		subs = append(subs, map[string]any{
-			"id": id, "name": id, "state": "Enabled", "isDefault": i == 0,
+	entry := func(id, name string, isDefault bool) map[string]any {
+		return map[string]any{
+			"id": id, "name": name, "state": "Enabled", "isDefault": isDefault,
 			"tenantId": tenantID, "homeTenantId": tenantID, "environmentName": "AzureCloud",
 			"user": account, "managedByTenants": []string{},
-		})
+		}
+	}
+	subs := make([]map[string]any, 0, len(subscriptions)+1)
+	for i, id := range subscriptions {
+		subs = append(subs, entry(id, id, i == 0))
+	}
+	if len(subs) == 0 {
+		subs = append(subs, entry(tenantID, azureCLITenantLevelName, true))
 	}
 	home := azureCLIAccountID + "." + tenantID
 	// The library looks entries up by these lowercased keys.
 	accountKey := strings.ToLower(home + "-" + proxy.AzureLoginHost + "-" + tenantID)
-	tokenKey := strings.ToLower(home + "-" + proxy.AzureLoginHost + "-accesstoken-" + azureCLIClientID + "-" + tenantID + "-" + azureCLICacheScope)
+	tokens := make(map[string]any, len(scopes))
+	for _, scope := range scopes {
+		// No refresh_on: one in the past makes the library renew.
+		tokens[strings.ToLower(home+"-"+proxy.AzureLoginHost+"-accesstoken-"+azureCLIClientID+"-"+tenantID+"-"+scope)] = map[string]string{
+			"credential_type": "AccessToken", "secret": azureCLITokenSentinel, "home_account_id": home,
+			"environment": proxy.AzureLoginHost, "client_id": azureCLIClientID, "target": scope,
+			"realm": tenantID, "token_type": "Bearer", "cached_at": strconv.FormatInt(now.Unix(), 10),
+			"expires_on": azureCLICacheExpiry, "extended_expires_on": azureCLICacheExpiry,
+		}
+	}
 	cache := map[string]any{
 		"Account": map[string]any{accountKey: map[string]string{
 			"home_account_id": home, "environment": proxy.AzureLoginHost, "realm": tenantID,
 			"local_account_id": azureCLIAccountID, "username": azureCLIAccountName, "authority_type": "MSSTS",
 		}},
-		// No refresh_on: one in the past makes the library renew.
-		"AccessToken": map[string]any{tokenKey: map[string]string{
-			"credential_type": "AccessToken", "secret": azureCLITokenSentinel, "home_account_id": home,
-			"environment": proxy.AzureLoginHost, "client_id": azureCLIClientID, "target": azureCLICacheScope,
-			"realm": tenantID, "token_type": "Bearer", "cached_at": strconv.FormatInt(now.Unix(), 10),
-			"expires_on": azureCLICacheExpiry, "extended_expires_on": azureCLICacheExpiry,
-		}},
-		"IdToken": map[string]any{}, "RefreshToken": map[string]any{}, "AppMetadata": map[string]any{},
+		"AccessToken": tokens,
+		"IdToken":     map[string]any{}, "RefreshToken": map[string]any{}, "AppMetadata": map[string]any{},
 	}
 	return map[string]string{
 		".azure/azureProfile.json":     string(mustJSON(map[string]any{"subscriptions": subs})),
@@ -349,7 +359,7 @@ func (s *Server) authorAzureCLI(ctx context.Context, run types.AgentRun, cli *az
 		return refuse(fmt.Sprintf("could not compile the Azure CLI's credential injection: %v", err))
 	}
 	injections = append(injections, runner.InjectionGrant{GrantID: grantID, Rule: rule})
-	sandboxEnv[azureCLIConfigEnvVar] = encodeArtifactConfig(azureCLIFiles(cfg.TenantID, subs, s.cfg.Now()))
+	sandboxEnv[azureCLIConfigEnvVar] = encodeArtifactConfig(azureCLIFiles(cfg.TenantID, subs, []string{azureCLICacheScope}, s.cfg.Now()))
 	sandboxEnv[envAzureTelemetry] = "0"
 	// Port-qualified: the door terminates 443 alone, and refuses a tunnel to either host on any other port.
 	opened := unionAllowedDomains(policy, []string{

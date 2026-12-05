@@ -126,6 +126,10 @@ type queuedLaunch struct {
 	// writable while the run waited never widens it. A launch with no entry for one of its portal drives
 	// starts that drive read-only.
 	DriveModes map[string]bool `json:"drive_modes,omitempty"`
+	// RecordingOnly is whether the run keeps its output in its recording only (recordingOnlyDemand of its effective
+	// policy), so the verdict binds only a runner that takes it. nil on a launch queued before it existed, which the
+	// verdict resolves from the request (queueRecordingOnly).
+	RecordingOnly *bool `json:"recording_only,omitempty"`
 }
 
 // queueWaitSec is the wait a launch gets: max_wait_sec when given, cut at seven days with a warning,
@@ -551,6 +555,8 @@ func (q queuedCreate) entry(s *Server, ctx context.Context, waitSec int) (store.
 	launch.Drives, launch.DriveRunner = keptPlacementPin(mountsDrives(q.f.drives, q.f.keep), drivesBoundRunner(q.f.drives, q.f.keep), q.f.keptPin)
 	launch.Repos = append(launch.Repos, repoLocatorsOf(q.f.spec.WorkspaceRepos)...)
 	launch.DriveModes = portalDriveModes(q.f.drives)
+	recordingOnly := recordingOnlyDemand(q.f.spec, q.f.ceiling)
+	launch.RecordingOnly = &recordingOnly
 	if q.f.ceiling.Unit != nil {
 		id := q.f.ceiling.Unit.ID
 		launch.UnitID = &id
@@ -677,6 +683,7 @@ func (s *Server) exitQueued(ctx context.Context, runID uuid.UUID, to types.RunSt
 	if applied {
 		s.metrics.runTerminal(to)
 		s.runEvents.moved(runID, types.RunQueued, to)
+		s.runTraceRootUndispatched(runID, types.RunQueued, to)
 		s.finishQueuedKeptDrive(ctx, runID)
 	}
 	return applied, nil
@@ -704,6 +711,7 @@ func (s *Server) auditPoolRemovalCancels(ctx context.Context, cancelled []store.
 		s.metrics.runTerminal(types.RunKilled)
 		s.metrics.queueWait(queueOutcomeCancelled, max(0, c.EndedAt.Sub(c.QueuedAt)))
 		s.runEvents.moved(id, types.RunQueued, types.RunKilled)
+		s.runTraceRootUndispatched(id, types.RunQueued, types.RunKilled)
 		s.recordAudit(ctx, s.auditEvent(&id, types.ActorSystem, "wardynd", "run.kill", id.String(), "success",
 			mustJSON(map[string]any{"queued": true, "reason": string(types.RunEndRunnerPoolRemoved)})))
 		s.finishQueuedKeptDrive(ctx, id)

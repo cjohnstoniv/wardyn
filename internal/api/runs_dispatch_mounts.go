@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
+	"github.com/cjohnstoniv/wardyn/internal/hostrules"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -263,8 +264,9 @@ func noProxyFor(proxyURL string) string {
 // buildBaseSandboxEnv assembles dispatchRun's baseline non-secret sandbox
 // env (invariant 1: the run token never appears here): proxy routing, the
 // toolchain-fidelity env the run's workspaces actually need (needs — Go's
-// tempdir/cache redirect, the JVM proxy sysprops Maven/Gradle need because
-// they ignore HTTP(S)_PROXY; nil needs = no workspace context, full set), and
+// tempdir/cache redirect, the JVM proxy sysprops and Maven's proxies-only
+// settings.xml, since JVMs ignore HTTP(S)_PROXY; nil needs = no workspace
+// context, full set), and
 // git commit attribution carrying the sub/act delegation chain. Every later
 // phase in dispatchRun only adds to this map, never removes from it.
 func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNeeds) map[string]string {
@@ -354,10 +356,14 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 		env["GOMODCACHE"] = "/home/agent/.cache/go/mod"
 	}
 	if needs == nil || needs.jvmTools {
-		// MAVEN_OPTS: Maven ALONE ignores HTTP(S)_PROXY (npm/pip/cargo/go/git
-		// honor it) → "Unknown host repo.maven.apache.org". The JVM proxy
-		// sysprops route Maven through wardyn-proxy. (The fat image also bakes
-		// a settings.xml <proxy> as belt-and-braces.)
+		// MAVEN_OPTS: the JVM proxy sysprops reach the JVM Maven runs in and
+		// the JVMs it forks. With Maven 3.9's native transport, Maven's own
+		// downloads did not use them; they used the proxy in settings.xml. So
+		// Maven's proxy also rides settings.xml: the mirror's generated file
+		// carries it (hostrules.EmitArtifactConfig), and with no mirror
+		// agent-run writes WARDYN_ARTIFACT_DEFAULTS_B64's proxies-only
+		// ~/.m2/settings.xml for Maven Central, only where the image has none
+		// of its own.
 		// GRADLE_OPTS: Gradle is the same JVM-networking case — java.net's proxy
 		// selector reads the same sysprops, so the exact same opts string.
 		// NOT covered here (need image/build-time FILE config, not env): apt
@@ -365,6 +371,9 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 		// the gradle/gradlew wrapper JVM.
 		env["MAVEN_OPTS"] = mavenProxyOpts(proxyURL)
 		env["GRADLE_OPTS"] = mavenProxyOpts(proxyURL)
+		if settings := hostrules.MavenProxySettings(proxyURL); settings != "" {
+			env["WARDYN_ARTIFACT_DEFAULTS_B64"] = encodeArtifactConfig(map[string]string{".m2/settings.xml": settings})
+		}
 	}
 	return env
 }

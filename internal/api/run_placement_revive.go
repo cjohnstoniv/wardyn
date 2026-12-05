@@ -87,6 +87,7 @@ func localStoredSpec(c proxy.Config) runner.SandboxSpec {
 		MCPServers: c.MCPServers, MCPBindings: c.MCPBindings, MCPApproveEach: c.MCPApproveEach, ActivityIgnoreHosts: c.ActivityIgnoreHosts,
 		GuestSensorToken: c.GuestSensorToken, GuestSensorProxyKey: c.GuestSensorProxyKey,
 		VM: c.VM, PortRule: c.PortRule, EgressCandidate: c.EgressCandidate, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage,
+		TLSPostQuantum: c.TLSPostQuantum,
 	}
 	for _, in := range c.Injection {
 		pc.Injection = append(pc.Injection, runner.InjectionGrant{GrantID: in.GrantID, Rule: in.InjectionRule})
@@ -139,6 +140,9 @@ func (s *Server) reviveCeilingAdmitting(ctx context.Context, run types.AgentRun,
 	if rerr == nil {
 		rerr = s.reviveBelowBoundaryFloor(ctx, run, actorType, actor)
 	}
+	if rerr == nil {
+		rerr = s.reviveBelowRecordingOutput(ctx, run, c, actorType, actor)
+	}
 	return c, rerr
 }
 
@@ -187,6 +191,8 @@ type ownerCeiling struct {
 	// denyComponents and denyModelProviders are the profile's and the restrictions' deny lists, unioned,
 	// which a revive holds the run's stored components and model providers to (reviveDenyLists).
 	denyComponents, denyModelProviders []string
+	// recordingOutput is the profile's recording_output floor, which the run's kept mode must meet (reviveBelowRecordingOutput).
+	recordingOutput types.RecordingOutput
 }
 
 // reviveCeiling is the OWNER's current ceiling: the profile captured on the
@@ -228,7 +234,8 @@ func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorTyp
 	var c ownerCeiling
 	if p != nil {
 		c = ownerCeiling{deny: p.Ceiling.DeniedDomains, profile: p.Name, denyPlacements: p.Limits.DenyPlacements,
-			requiredImageSigners: p.Limits.RequiredImageSigners, denyComponents: p.Limits.DenyComponents, denyModelProviders: p.Limits.DenyModelProviders}
+			requiredImageSigners: p.Limits.RequiredImageSigners, denyComponents: p.Limits.DenyComponents, denyModelProviders: p.Limits.DenyModelProviders,
+			recordingOutput: p.Ceiling.RecordingOutput}
 		if len(p.Limits.AllowedMacOSBases) > 0 {
 			c.allowedMacOSBases = [][]string{p.Limits.AllowedMacOSBases}
 		}

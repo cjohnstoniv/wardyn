@@ -101,6 +101,11 @@ func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling,
 	if adoLane {
 		re.droppedLane = append(re.droppedLane, adoCeilingLane)
 	}
+	// The Azure CLI sign-in's door, by dispatch's rule (signInADOAzureCLI): a withheld endpoint takes the key, and
+	// the lane stays. A live edit's hosts are in w (applyEgressEdits), so an edit that denies the host does too.
+	if g := cfg.ADOGrant; g != nil && loginDoorWithheld(w) {
+		g.CLITenantID = ""
+	}
 	cfg.Injection = slices.DeleteFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
 		// Any name withheld withholds the whole credential: a model provider's alias hosts share its rule.
 		if slices.ContainsFunc(in.Hosts(), w.withheld) || adoLane && isADOLaneRule(in.InjectionRule) {

@@ -49,6 +49,8 @@ type SignedCheckpoint struct {
 	SeqLo, SeqHi int64
 	Statement    string
 	Signature    []byte
+	// SignatureMLDSA is a layout 3 checkpoint's ML-DSA-87 signature; nil for layout 2.
+	SignatureMLDSA []byte
 }
 
 // SeqHash is one row of a checkpoint's hash list.
@@ -135,7 +137,7 @@ func Assemble(in AssembleInput) (Assembled, error) {
 	next := 0
 	for c := slots[0].cp; c <= slots[len(slots)-1].cp; c++ {
 		sc := cps[c]
-		cp := Checkpoint{Statement: sc.Statement, Signature: sc.Signature}
+		cp := Checkpoint{Statement: sc.Statement, Signature: sc.Signature, SignatureMLDSA: sc.SignatureMLDSA}
 		if next < len(slots) && slots[next].cp == c {
 			if err := fillHashList(&cp, sc, in.Hashes); err != nil {
 				return Assembled{}, err
@@ -185,7 +187,7 @@ func fillHashList(cp *Checkpoint, sc SignedCheckpoint, hashes func(lo, hi int64)
 func CheckpointExport(cps []SignedCheckpoint) Bundle {
 	out := Bundle{Format: CheckpointsFormat, Checkpoints: make([]Checkpoint, len(cps))}
 	for i, c := range cps {
-		out.Checkpoints[i] = Checkpoint{Statement: c.Statement, Signature: c.Signature}
+		out.Checkpoints[i] = Checkpoint{Statement: c.Statement, Signature: c.Signature, SignatureMLDSA: c.SignatureMLDSA}
 	}
 	return out
 }

@@ -11,8 +11,6 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/google/uuid"
-
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -62,6 +60,8 @@ func runUnattended(p dispatchParams, policy types.RunPolicySpec) bool {
 //
 //nolint:funlen // Deliberate: one linear provision → CAS → compensate sequence whose phase ORDER is the security contract (see above). Each phase already lives in its own helper; splitting the sequence would hide the ordering behind a call graph and make it unauditable in one scope. Low branching — passes gocyclo/gocognit, just long.
 func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, p dispatchParams) {
+	ctx, root := withTraceRoot(ctx)
+	defer s.endDispatchTraceRoot(context.WithoutCancel(ctx), run, root)
 	if !s.dispatchStartable(ctx, &run, ceiling, p) {
 		return
 	}
@@ -104,10 +104,23 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 
+	// Read the operator-wide site-config ONCE per dispatch. Every consumer below
+	// (the gVisor ask and the posture refusal here; artifact redirection and the upstream/corp proxy near ProxyConfig) share
+	// this snapshot, so a concurrent admin PUT /api/v1/site-config can never compose
+	// a single run from two different snapshots (e.g. new SCM hosts with stale
+	// artifact overrides). Store is guaranteed non-nil in dispatch (the run-state
+	// CAS transitions below are called unconditionally).
+	// ONE retry on a failed read (siteConfigForDispatch): this read decides WHOSE
+	// model credential the run may use, and a
+	// failed read is refused downstream rather than degraded — correct for an
+	// unreadable roster, needlessly harsh for one dropped pool connection.
+	// The CC2 gVisor monitoring ask below and the posture check (refuseEgressPosture) take this same snapshot.
+	siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)
 	// The host sensor's blind spots (CC3 everywhere, CC2 under the Kubernetes
 	// sensor, and every VM), recorded by wardynd itself; see recordSensorBypass.
 	guestToken, guestProxyKey := s.guestSensorSecrets(ctx, run)
-	s.recordSensorBypass(ctx, run, guestToken != "")
+	gvisorMonitor := s.gvisorMonitorRequested(run, siteCfg, siteCfgErr)
+	s.recordSensorBypass(ctx, run, guestToken != "", gvisorMonitor)
 
 	// Sandbox env: non-secret values only (invariant 1). The run token never
 	// appears here — the proxy holds it via ProxyConfig.RunToken and injects it
@@ -173,10 +186,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		return
 	}
 	p.PATAPI = patAPIDoor(grantRows)
-	var brokeredPATIDs []uuid.UUID
-	if p.PATBroker {
-		brokeredPATIDs = patGrantIDsOf(grantRows)
-	}
+	brokeredPATIDs := brokeredPATGrantIDs(grantRows, p.PATBroker)
 	droppedSSH, _ := applyDispatchModeEnv(sandboxEnv, run, p)
 	s.applyRunInputsEnv(sandboxEnv, run)
 	s.auditBrokeredGrantDrop(ctx, run.ID, "ssh_key", "run.ssh.drop", droppedSSH,
@@ -225,19 +235,13 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// public-registry hosts in this run's egress, deliver the per-tool config
 	// (URL-only) into the sandbox, and — for a redirect WITH a token secret —
 	// author a proxy-side injection so the token is added on the wire (the sandbox
-	// never holds it). No-op when no override is configured. Read once here (the
+	// never holds it). No-op when no override is configured. Planned below from the snapshot read once above (the
 	// one composition layer every run — agent/verify/record/scan — funnels through).
-	// Read the operator-wide site-config ONCE per dispatch. Both consumers below
-	// (artifact redirection here + the upstream/corp proxy near ProxyConfig) share
-	// this snapshot, so a concurrent admin PUT /api/v1/site-config can never compose
-	// a single run from two different snapshots (e.g. new SCM hosts with stale
-	// artifact overrides). Store is guaranteed non-nil in dispatch (the run-state
-	// CAS transitions below are called unconditionally).
-	// ONE retry on a failed read (siteConfigForDispatch): this read decides WHOSE
-	// model credential the run may use, and a
-	// failed read is refused downstream rather than degraded — correct for an
-	// unreadable roster, needlessly harsh for one dropped pool connection.
-	siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)
+	//
+	// The same snapshot is refused here when it failed (refuseEgressPosture).
+	if s.refuseEgressPosture(ctx, run, siteCfg, siteCfgErr) { // unread on any placement, or require on an unproven proxy
+		return
+	}
 
 	// THE PER-PERSON AZURE DEVOPS LANE, decided from the roster this dispatch
 	// already read and the run's own repositories (resolveADOEntraLane): its
@@ -254,7 +258,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	adoRun := adoDecision.run
 	adoInject := adoRun.rowID != ""
 
-	artifactPlan := s.planArtifactRedirection(ctx, run, siteCfg, siteCfgErr, p.RedirectProbe, adoRun, adoInject, &policy, sandboxEnv)
+	artifactPlan := s.planArtifactRedirection(ctx, run, siteCfg, siteCfgErr, p.RedirectProbe, adoRun, adoInject, &policy, sandboxEnv, proxyURL)
 	// Apple's background boot hosts are denied quietly on a macOS VM, so the guest's first minutes raise
 	// no approval (run_macos_egress.go). A deny only: no allowed domain is added.
 	policy.DeniedDomains = appendMacOSBootDenials(run.MachineKind, policy)
@@ -334,6 +338,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
 	plan.withdrawSigV4(signsBedrock, llm)
 	azureARM := plan.azureCLI.closeWithheld(&policy, injections) // the door, decided once; one the ceiling withheld takes its hosts with it
+	s.signInADOAzureCLI(ctx, run, adoRun, &ado, azureARM, policy, withholding{deny: ceiling.deny, layers: layers}, sandboxEnv)
 	kubeAPI := plan.kubectlCLI.closeWithheld(&policy, injections)
 
 	// Host bind mounts (policy WorkspaceMounts + the host-mode Bedrock ~/.aws
@@ -443,6 +448,10 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		ManagedFiles: slices.Concat(agentPolicy.files, codexFiles, credFiles, mcp.files, browserFiles),
 		Containers:   extras,
 		GateAgent:    s.holdsExtras(extras),
+		// runsc-trace or refused (runs_dispatch_sensor_bypass.go); false unless features.gvisor_monitor is on.
+		GvisorMonitor: gvisorMonitor,
+		// kernel.enforce: on, which kernelEnforceRefused let through only toward the server's own Kubernetes executor.
+		KernelEnforce: policy.Kernel.EnforceOn(),
 		// nil for an operator run (the driver then behaves exactly as it does
 		// today); non-nil marks a member-owned-workspace run whose MEMBER-AUTHORED
 		// binds (stamped above by buildRunMounts) the driver re-checks against
@@ -501,12 +510,10 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// Every git_pat grant id of the run, which the proxy refuses at the
 			// raw mint relay (empty with the broker off).
 			BrokeredPATGrantIDs: brokeredPATIDs,
-			// The per-person Azure DevOps REST gate's grant (runs_dispatch_ado_inject.go).
-			// Nil for every run not on that lane, which leaves the gate off.
-			ADOGrant:  ado.gate,
+			// The per-person Azure DevOps REST gate's grant (runs_dispatch_ado_inject.go): nil for every run not on that lane, which leaves the gate off.
+			ADOGrant:  ado.proxyGate(injections),
 			GitHubAPI: p.Components.GitHubAPI,
-			// The Azure CLI door's grant (runs_dispatch_cli_azure.go): nil without
-			// the row, and nil when a later phase withheld its credential.
+			// The Azure CLI door's grant (runs_dispatch_cli_azure.go): nil without the row, and nil when a later phase withheld its credential.
 			AzureARM: azureARM,
 			// The re-signed AWS lane's grant (runs_dispatch_aws_sigv4.go): nil while
 			// WARDYN_AWS_SIGV4_AT_PROXY is off and on every lane it does not re-sign.
@@ -581,6 +588,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// A run launched with the No network preset: its proxy refuses every request. A revive
 			// replays it from the stored config. An older proxy refuses the key.
 			NoNetwork: noNetworkPreset(run.WallPreset),
+			// The organisation's egress.tls.post_quantum when require; "", so no key is written, for report: an
+			// older proxy refuses the key, and an older runner is refused the run (ProxySettingTLSPostQuantum).
+			TLSPostQuantum: siteCfg.EgressPostQuantum(),
 			// The person's sign-in listener; false, so no key is written,
 			// unless `signins` above.
 			DesktopSignins: signins,
@@ -682,11 +692,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// it runs on the failure path too (runStatusDetailWriter has the contract).
 	// The proxy config is stored before any proxy holds it (#1176): a revive
 	// rebuilds the proxy from this row alone.
-	if err := s.keepRunProxyConfig(ctx, run.ID, spec.ProxyConfig); err != nil {
-		stopCreateLease()
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "the run's proxy config could not be stored")
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepProxyConfig, err, slog.String("run_id", run.ID.String()))})))
+	// So is the run's agent config request, so its load is audited whatever the sandbox does (keepAgentConfigRequest).
+	if !s.keepPreCreateRows(ctx, run, spec.ProxyConfig, spec.Env[agentConfigDirsEnv], stopCreateLease) {
 		return
 	}
 	onWaiting, endStartWait := s.runStatusDetailWriter(ctx, run.ID)
@@ -796,19 +803,6 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	s.startAgentsOrIdle(ctx, run, p.Harnesses, sb.Ref, p.Image, p.Interactive, execution, auditAgentPolicy, onPrepared)
 }
 
-// runResources is the runner's reservation for run: the settled policy limits, the soft-disk mark
-// settleMainDrive returned, the run's GPU, and a pod deadline that follows the run's own cap.
-func (s *Server) runResources(ctx context.Context, run types.AgentRun, rl *types.ResourceLimits, diskSoft bool) runner.Resources {
-	resources := resourceLimitsToRunner(rl)
-	resources.DiskMiBSoft = diskSoft
-	resources.GPU = run.GPU
-	if run.LifetimeCapAt != nil {
-		// The run pods' deadline follows this run's own cap, not a driver-wide one (podLifetimeCap).
-		resources.LifetimeCap = s.podLifetimeCap(ctx, *run.LifetimeCapAt)
-	}
-	return resources
-}
-
 // admitAndStampPolicy is sandboxCreateAdmitted, then what must hold before dispatch writes the
 // run.policy.resolve row. The host marks are set now, not at the snapshot: the file_secret
 // placeholders and the placement classification are the last writers of the proxy config, and the
@@ -891,10 +885,12 @@ func dispatchSecretEnvKeys(envSecretKeys []string, llm llmTransport) []string {
 
 // planArtifactRedirection is dispatch's artifact-repository redirection phase: with the site config read, it
 // substitutes the corp mirror for the public registry hosts in policy's egress, denies each network-only
-// redirect's From host, plans the redirect and puts its per-tool config in sandboxEnv. policy and sandboxEnv
-// are changed in place. A failed site-config read (siteCfgErr) plans nothing and returns the zero plan.
+// redirect's From host, plans the redirect and puts its per-tool config, which names the run's proxy at proxyURL,
+// in sandboxEnv. policy and sandboxEnv are changed in place. A failed site-config read (siteCfgErr) plans
+// nothing and returns the zero plan.
 func (s *Server) planArtifactRedirection(ctx context.Context, run types.AgentRun, siteCfg types.SiteConfig, siteCfgErr error,
 	probe *types.EgressRedirect, adoRun adoEntraRun, adoInject bool, policy *types.RunPolicySpec, sandboxEnv map[string]string,
+	proxyURL string,
 ) artifactRedirectPlan {
 	var artifactPlan artifactRedirectPlan
 	if siteCfgErr != nil {
@@ -910,7 +906,7 @@ func (s *Server) planArtifactRedirection(ctx context.Context, run types.AgentRun
 	// (GAP-EGRESS-4); deny beats allow-all in the proxy's evaluator.
 	policy.DeniedDomains = appendNetworkRedirectDenials(policy.DeniedDomains, siteCfg)
 	planCfg, planDomains := redirectPlanScope(siteCfg, preDomains, probe)
-	artifactPlan = s.planArtifactRedirect(ctx, run, planCfg, planDomains, resolvedLaneHosts(adoRun, adoInject))
+	artifactPlan = s.planArtifactRedirect(ctx, run, planCfg, planDomains, resolvedLaneHosts(adoRun, adoInject), proxyURL)
 	for k, v := range artifactPlan.env {
 		sandboxEnv[k] = v
 	}

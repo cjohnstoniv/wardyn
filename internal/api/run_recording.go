@@ -117,8 +117,8 @@ func recordingChoice(run types.AgentRun, policy types.RunPolicySpec, c dispatchC
 }
 
 // applyDispatchRecording is applyRunRecording over recordingChoice with the run owner's walls' recording
-// floor read in. Walls that cannot be read refuse the run (false, the run failed): it is never recorded
-// at a lower level than they ask.
+// floor read in, then applyRecordingOutput. Walls that cannot be read refuse the run (false, the run failed): it
+// is never recorded at a lower level than they ask.
 func (s *Server) applyDispatchRecording(ctx context.Context, run *types.AgentRun, spec *runner.SandboxSpec, policy types.RunPolicySpec, c dispatchCeiling, site types.SiteConfig, siteErr error) bool {
 	floor, err := s.wallsRecordingFloor(ctx, *run, nil)
 	if err != nil {
@@ -129,7 +129,8 @@ func (s *Server) applyDispatchRecording(ctx context.Context, run *types.AgentRun
 			run.ID.String(), "failure", mustJSON(map[string]any{"error": operation})))
 		return false
 	}
-	return s.applyRunRecording(ctx, run, spec, recordingChoice(*run, policy, c, site, siteErr, floor))
+	return s.applyRunRecording(ctx, run, spec, recordingChoice(*run, policy, c, site, siteErr, floor)) &&
+		s.applyRecordingOutput(ctx, run, spec, policy, c)
 }
 
 // keepRunNotRecorded stores why the run is not recorded; best-effort, like the decision's audit. declined,

@@ -57,8 +57,9 @@ fi
 unset _ws
 
 # Java trust store (javatrust.ShExport, the same text runner.ExecJavaTrust and install_mitm_ca carry): once this
-# start's build reports ok, add -Djavax.net.ssl.trustStore to JAVA_TOOL_OPTIONS, so a JVM started from this shell, or
-# by the CLI it starts, trusts this run's CA. It waits at most 15 s for the idle entrypoint's build.
+# start's build reports ok, add -Djavax.net.ssl.trustStore and the run's proxy properties to JAVA_TOOL_OPTIONS, so a
+# JVM started from this shell, or by the CLI it starts, trusts this run's CA and uses its proxy. It waits at most 15 s
+# for the idle entrypoint's build.
 if [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
   case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
   *-Djavax.net.ssl.trustStore*) ;;
@@ -118,7 +119,32 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
     case "$wardyn_js" in
     "ok $wardyn_jid $WARDYN_MITM_CA_P12")
       if [ -f /tmp/wardyn-java/truststore.p12 ] && [ ! -L /tmp/wardyn-java/truststore.p12 ] && [ -r /tmp/wardyn-java/truststore.p12 ]; then
-        JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12"; export JAVA_TOOL_OPTIONS
+        wardyn_jx=""
+        case " ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-} " in
+        *-Dhttp.proxy*|*-Dhttps.proxy*|*-Dhttp.nonProxyHosts*) ;;
+        *)
+          wardyn_jp="${WARDYN_PROXY_URL:-}"; wardyn_jp="${wardyn_jp#https://}"; wardyn_jp="${wardyn_jp#http://}"
+          while [ "${wardyn_jp%/}" != "$wardyn_jp" ]; do wardyn_jp="${wardyn_jp%/}"; done
+          wardyn_jh="$wardyn_jp"; wardyn_jq=3128
+          case "$wardyn_jp" in
+          \[*\]) ;;
+          \[*\]:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+          \[*) ;;
+          *:*) wardyn_jh="${wardyn_jp%:*}"; wardyn_jq="${wardyn_jp##*:}";;
+          esac
+          case "$wardyn_jh" in
+          \[*\])
+            wardyn_jz="${wardyn_jh#?}"; wardyn_jz="${wardyn_jz%?}"
+            case "$wardyn_jz" in *:*) ;; *) wardyn_jq="";; esac
+            case "$wardyn_jz" in *[!0-9A-Fa-f:.]*) wardyn_jq="";; esac;;
+          ""|*[!0-9A-Za-z._-]*) wardyn_jq="";;
+          esac
+          case "$wardyn_jq" in
+          ""|*[!0-9]*) ;;
+          *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy";;
+          esac;;
+        esac
+        JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djavax.net.ssl.trustStore=/tmp/wardyn-java/truststore.p12$wardyn_jx"; export JAVA_TOOL_OPTIONS
       elif [ -n "$wardyn_jb" ]; then
         echo "wardyn: the Java trust store was not ready; JVM clients in this command trust only the JDK's own roots" >&2
       fi;;
