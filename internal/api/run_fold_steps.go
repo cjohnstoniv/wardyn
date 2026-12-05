@@ -737,32 +737,6 @@ func poolIdleStop(sec int, idle types.EffectiveLimit) int {
 	return sec
 }
 
-// addRemoteInstead appends how to run a refused run on a remote-hosted runner, to a sent 4xx and to a
-// denial decision (status 0), which is written from the decision's sentence (the reason's own when it has
-// none). A decision that hides its cause or answers with another reason keeps its body, and a server error says nothing.
-func (f *runRefusal) addRemoteInstead(pool string) {
-	if f == nil {
-		return
-	}
-	if f.status == 0 && f.decision != nil && f.err == nil && f.drive == nil {
-		d := f.decision
-		if d.Effect == authz.EffectHidden || d.WireReason != "" {
-			return
-		}
-		sentence := d.Sentence
-		if ref, ok := authz.Lookup(d.Reason); ok && sentence == "" {
-			sentence = ref.Sentence
-		}
-		if sentence != "" {
-			d.Sentence = sentence + " " + remoteInsteadMsg(pool)
-		}
-		return
-	}
-	if f.status >= http.StatusBadRequest && f.status < http.StatusInternalServerError {
-		f.body.Error += " " + remoteInsteadMsg(pool)
-	}
-}
-
 // stepLocalEligibility is before confinement/provider liveness: create may
 // renew a one-use AWS credential there. No local refusal may reach that phase.
 // The admitted plan supplies specific refusals; an unpooled local request has
