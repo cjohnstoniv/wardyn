@@ -204,13 +204,20 @@ func TestSSHKeyExchangesChild(t *testing.T) {
 	}
 }
 
+// standardSSHKeyExchanges is what the gateway offers with Go's FIPS mode off, fixed here so the page's standard
+// list is checked against it whatever mode the test process itself runs in.
+var standardSSHKeyExchanges = []string{
+	"mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org",
+	"ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256",
+}
+
 // The exchanges the gateway can negotiate, per Go FIPS mode, read off the wire in a fresh process under that
 // GODEBUG: under fips140=on x/crypto registers no curve25519-sha256 and no diffie-hellman-group14-sha256
 // even when configured, and under only the gateway configures the NIST curves alone.
 func TestSSHKeyExchanges_PerFIPSMode(t *testing.T) {
 	nist := "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521"
 	for _, c := range []struct{ godebug, want string }{
-		{"fips140=off", "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org," + nist + ",diffie-hellman-group14-sha256"},
+		{"fips140=off", strings.Join(standardSSHKeyExchanges, ",")},
 		{"fips140=on", "mlkem768x25519-sha256," + nist},
 		{"fips140=only", nist},
 	} {

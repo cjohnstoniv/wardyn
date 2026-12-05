@@ -109,7 +109,7 @@ func TestPostQuantumPage_MatchesPosture(t *testing.T) {
 	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(standardSSH, -1) {
 		onPage = append(onPage, m[1])
 	}
-	if want := SSHKeyExchanges(false, false); !slices.Equal(onPage, want) {
+	if want := standardSSHKeyExchanges; !slices.Equal(onPage, want) {
 		t.Errorf("the SSH row names %v, the code offers %v", onPage, want)
 	}
 	if bad := regexp.MustCompile(`(?i)quantum[- ](safe|secure|resistant|proof)`).FindString(page); bad != "" {
@@ -168,6 +168,9 @@ func TestPostQuantumPage_CellsCarryPostureText(t *testing.T) {
 			}
 			if v.fips && l.ID != "audit-checkpoints" {
 				continue // the FIPS group and exchange lists are checked by the peers and SSH rows' own tests
+			}
+			if l.ID == "ssh-gateway" && fips140.Enabled() {
+				continue // x/crypto filters the list by this process's own FIPS mode; TestSSHKeyExchanges_PerFIPSMode checks each mode
 			}
 			for col, pair := range map[string][2]string{"configured": {row.configured, l.Configured}, "observed": {row.observed, l.Observed}, "classical": {row.classical, l.CertAuth}} {
 				if !strings.Contains(norm(pair[0]), norm(pair[1])) {

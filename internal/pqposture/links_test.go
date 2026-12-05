@@ -117,7 +117,7 @@ func TestNewPosture_ObservedGroups(t *testing.T) {
 
 // The audit row follows auditsign.HybridCapable (FIPS mode off and ML-DSA available), not the FIPS enforced
 // flag: a process that cannot sign ML-DSA reads Ed25519 only even where FIPS is not enforced, and the SSH list
-// still keeps the X25519 exchanges because only "enforced" breaks them.
+// still keeps the X25519 hybrid because only "enforced" breaks it.
 func TestLinks_AuditFollowsHybridCapabilityNotEnforced(t *testing.T) {
 	var audit, ssh Link
 	for _, l := range Links(Deployment{HybridGroups: []string{"SecP256r1MLKEM768"}, SSHEnabled: true, Request: Request{TLS: true}}) {
@@ -131,8 +131,8 @@ func TestLinks_AuditFollowsHybridCapabilityNotEnforced(t *testing.T) {
 	if audit.HybridCapable || !strings.Contains(audit.Configured, "Ed25519 only") || audit.Classical == nil || !*audit.Classical {
 		t.Errorf("not capable, not enforced: audit = %+v, want Ed25519 only and classical", audit)
 	}
-	if !strings.Contains(ssh.Configured, "curve25519") {
-		t.Errorf("not capable, not enforced: ssh = %q, want the X25519 exchanges kept", ssh.Configured)
+	if !strings.Contains(ssh.Configured, "mlkem768x25519-sha256") {
+		t.Errorf("not capable, not enforced: ssh = %q, want the X25519 hybrid kept", ssh.Configured)
 	}
 }
 
