@@ -45,7 +45,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.CLIAzure]():     strings.Fields("Subscriptions Access"),
 	reflect.TypeFor[types.CLIAWS]():       strings.Fields("StartURL SSORegion AccountID RoleName Region"),
 	reflect.TypeFor[types.CLIKubectl]():   strings.Fields("Server CAPEM ServiceAccount Namespaces Access ApproveEach"), // ApproveEach: a bool holding each write for a person's yes; no credential
-	reflect.TypeFor[dispatchCeiling]():    strings.Fields("localSelfDefinedComponents resolved deny profile maxEphemeralDiskMiB maxCPUMillis maxMemoryMiB adoEntra bedrock adoStanding agentGuardrailLocks denyPlacements recording recordingBound modelLimit reasonLayers listRevisions"),
+	reflect.TypeFor[dispatchCeiling]():    strings.Fields("localSelfDefinedComponents resolved deny profile maxEphemeralDiskMiB maxCPUMillis maxMemoryMiB adoEntra bedrock adoStanding agentGuardrailLocks denyPlacements recording recordingOutput recordingBound modelLimit reasonLayers listRevisions"),
 	reflect.TypeFor[dispatchParams](): strings.Fields("TrustedOutput RunToken Image Policy FirstGitHubGrantID GitGrants PATBroker PATAPI GitPATGrants SSHGrants Injections Interactive TaskMode " +
 		"InteractiveStart SeedAutoTools ToolApprovals ApprovalExpiryAfter ExtraEnv Toolchains UserMounts EphemeralDirs Drives MemberDrives PortalDrives MainDrive Components " +
 		"GitPushWithheld PolicyOverridden Provenance PushRuleSets HarnessToolRules Harnesses ADOLaneRepo RedirectProbe SigninImageUngranted DesktopWindowAtStart Machine modelLimit LocalFolderLayers"), // DesktopWindowAtStart: a bool asking for a window on the person's own Mac; LocalFolderLayers: which policy layer set each folder wall; no credential
