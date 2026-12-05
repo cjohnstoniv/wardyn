@@ -68,12 +68,14 @@ type RunOutputStore interface {
 	RefreshRunOutputClaim(ctx context.Context, runID uuid.UUID) error
 	// SaveFinalRunOutput writes the run's final row (output, flags and
 	// mask_scope as given), replacing a pending or stdout capture-gap row, or an
-	// incomplete stdout row, or a recording row that is not a gap, when this one
-	// is a complete stdout capture of the same mask scope; that replacement owes
-	// the repair audit. The database stamps captured_at, later than the replaced
-	// row's, so each write's stamp names it. It reports whether it stored the
-	// row: false, with a nil error, when the run's row is already final and this
-	// write may not replace it, so nothing changed.
+	// incomplete stdout row, or a recording row that stands in for one (it filled
+	// that incomplete stdout, or replaced a row that did: fills_stdout, 0468),
+	// when this one is a complete stdout capture of the same mask scope; that
+	// replacement owes the repair audit. A recording row that filled nothing
+	// stays. The database stamps captured_at, later than the replaced row's, so
+	// each write's stamp names it. It reports whether it stored the row: false,
+	// with a nil error, when the run's row is already final and this write may
+	// not replace it, so nothing changed.
 	SaveFinalRunOutput(ctx context.Context, o RunOutput) (bool, error)
 	// SaveGapRunOutput writes runID's row as a capture gap, only over a pending
 	// row or none (a final row already committed is never overwritten), and
@@ -212,12 +214,12 @@ func (s PG) SaveFinalRunOutput(ctx context.Context, o RunOutput) (bool, error) {
 			ON CONFLICT (run_id) DO UPDATE SET
 				output = EXCLUDED.output, truncated = EXCLUDED.truncated, incomplete = EXCLUDED.incomplete,
 				capture_gap = EXCLUDED.capture_gap, source = EXCLUDED.source, mask_scope = EXCLUDED.mask_scope,
-				capture_gen = EXCLUDED.capture_gen, total_bytes = EXCLUDED.total_bytes,
+				capture_gen = EXCLUDED.capture_gen, total_bytes = EXCLUDED.total_bytes, fills_stdout = false,
 				captured_at = GREATEST(EXCLUDED.captured_at, run_outputs.captured_at + interval '1 microsecond'), claimed_at = EXCLUDED.claimed_at
 			WHERE run_outputs.captured_at IS NULL
 			   OR (run_outputs.capture_gap AND run_outputs.source = 'stdout')
 			   OR (run_outputs.source='stdout' AND run_outputs.incomplete AND NOT run_outputs.capture_gap AND EXCLUDED.source='stdout' AND NOT EXCLUDED.incomplete AND NOT EXCLUDED.capture_gap AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope)
-			   OR (run_outputs.source='recording' AND NOT run_outputs.capture_gap AND EXCLUDED.source='stdout' AND NOT EXCLUDED.incomplete AND NOT EXCLUDED.capture_gap AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope)
+			   OR (run_outputs.source='recording' AND run_outputs.fills_stdout AND NOT run_outputs.capture_gap AND EXCLUDED.source='stdout' AND NOT EXCLUDED.incomplete AND NOT EXCLUDED.capture_gap AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope)
 			RETURNING captured_at`,
 			o.RunID, body, o.Truncated, o.Incomplete, o.CaptureGap, o.Source, o.MaskScope, deref(o.CaptureGen), deref(o.TotalBytes))
 		var capturedAt time.Time

@@ -211,6 +211,8 @@ func recordingOutputCovered(ctx context.Context, tx pgx.Tx, o RunOutput) error {
 // replaces a stdout gap that holds some. Direct stdout that came out incomplete, and holds all it captured (not
 // truncated), is replaced only by a recording row of its mask scope whose output was read to begin with every byte of
 // it (o.Continues, its digest) and holds more: one truncated itself, or one longer that begins with it here too.
+// Such a fill, and a recording row that replaces one, is marked fills_stdout: SaveFinalRunOutput's complete stdout
+// replaces only a marked row, never one that took the place of no direct capture.
 func saveRecordingOutputRow(ctx context.Context, tx pgx.Tx, o RunOutput, retention time.Duration) (bool, error) {
 	if o.Output == nil {
 		o.Output = []byte{}
@@ -225,7 +227,9 @@ func saveRecordingOutputRow(ctx context.Context, tx pgx.Tx, o RunOutput, retenti
 		ON CONFLICT (run_id) DO UPDATE SET output=EXCLUDED.output, truncated=EXCLUDED.truncated,
 			incomplete=true, capture_gap=EXCLUDED.capture_gap, source=EXCLUDED.source, mask_scope=EXCLUDED.mask_scope,
 			captured_at=EXCLUDED.captured_at, claimed_at=EXCLUDED.claimed_at,
-			capture_gen=EXCLUDED.capture_gen, total_bytes=EXCLUDED.total_bytes
+			capture_gen=EXCLUDED.capture_gen, total_bytes=EXCLUDED.total_bytes,
+			fills_stdout = EXCLUDED.source='recording' AND NOT EXCLUDED.capture_gap AND run_outputs.captured_at IS NOT NULL
+				AND (run_outputs.source='stdout' AND NOT run_outputs.capture_gap OR run_outputs.source='recording' AND run_outputs.fills_stdout)
 		WHERE (run_outputs.captured_at IS NULL OR (NOT EXCLUDED.capture_gap
 			AND (run_outputs.source='recording' OR (run_outputs.source='stdout' AND run_outputs.capture_gap
 				AND (octet_length(run_outputs.output) = 0 OR octet_length(EXCLUDED.output) > 0))

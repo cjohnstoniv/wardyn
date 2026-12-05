@@ -25,7 +25,8 @@ import (
 
 // memRunOutputs is store.RunOutputStore over a map, in front of any other
 // store: the contract's tombstone, pending/final and gap rules (a complete
-// stdout also replaces a recording row of its mask scope), with a switch to
+// stdout also replaces a recording row of its mask scope that filled
+// incomplete stdout, fills), with a switch to
 // make the next final writes fail. The Postgres behaviour of the same rules is
 // pinned in run_output_final_pg_test.go.
 type memRunOutputs struct {
@@ -36,13 +37,14 @@ type memRunOutputs struct {
 	saves     map[uuid.UUID]int
 	failSave  int // the next N SaveFinalRunOutput calls fail
 	recording map[uuid.UUID]memRecordingOutput
+	fills     map[uuid.UUID]bool // the run's recording row stands in for its incomplete direct stdout (fills_stdout)
 
 	recordingGapChunks []byte // the run's ordinary live chunks, which a recording row without bytes gives way to
 	recordingUncovered bool   // a recording row with bytes answers ErrRecordingOutputUncovered
 }
 
 func newMemRunOutputs(inner store.Store) *memRunOutputs {
-	return &memRunOutputs{Store: inner, rows: map[uuid.UUID]store.RunOutput{}, erased: map[uuid.UUID]bool{}, saves: map[uuid.UUID]int{}, recording: map[uuid.UUID]memRecordingOutput{}}
+	return &memRunOutputs{Store: inner, rows: map[uuid.UUID]store.RunOutput{}, erased: map[uuid.UUID]bool{}, saves: map[uuid.UUID]int{}, recording: map[uuid.UUID]memRecordingOutput{}, fills: map[uuid.UUID]bool{}}
 }
 
 func (m *memRunOutputs) InsertPendingRunOutput(_ context.Context, id uuid.UUID) error {
@@ -81,13 +83,14 @@ func (m *memRunOutputs) SaveFinalRunOutput(_ context.Context, o store.RunOutput)
 		return false, errors.New("postgres is down")
 	}
 	if r, ok := m.rows[o.RunID]; ok && r.CapturedAt != nil && !(r.Source == "stdout" && r.CaptureGap) &&
-		!(r.Source == recordingOutputSource && !r.CaptureGap && o.Source == "stdout" && !o.Incomplete && !o.CaptureGap && o.MaskScope == r.MaskScope) {
+		!(r.Source == recordingOutputSource && m.fills[o.RunID] && !r.CaptureGap && o.Source == "stdout" && !o.Incomplete && !o.CaptureGap && o.MaskScope == r.MaskScope) {
 		return false, nil
 	}
 	now := time.Now()
 	o.CapturedAt, o.ClaimedAt = &now, now
 	o.Output = append([]byte{}, o.Output...)
 	m.rows[o.RunID] = o
+	delete(m.fills, o.RunID)
 	m.saves[o.RunID]++
 	return true, nil
 }

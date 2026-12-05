@@ -128,7 +128,8 @@ func TestPG_RecordingOutputCannotReplaceIndependentFinalOrLoseBetterRecording(t 
 // it (Continues, the digest of the stdout the recording's output was read to begin with) and holds more: a longer row
 // that begins with it, or one truncated itself. A row that does not continue it, a shorter row, one of other bytes or
 // of another scope, a gap, or any row over truncated stdout leaves it; a complete stdout that lands while the
-// recording is read is never replaced; and a complete stdout that lands after the fill replaces the recording row.
+// recording is read is never replaced; and a complete stdout that lands after the fill replaces the recording row, or
+// a recording row read again over it, but never a recording row that filled no stdout.
 func TestPG_RecordingOutputFillsIncompleteStdoutOnlyWithMore(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	pg := store.NewPG(pool)
@@ -198,6 +199,36 @@ func TestPG_RecordingOutputFillsIncompleteStdoutOnlyWithMore(t *testing.T) {
 			if replaces := scope == ""; err != nil || gerr != nil || stored != replaces || rep.Replaced != replaces ||
 				(got.Source == "stdout") != replaces || got.Incomplete == replaces {
 				t.Fatalf("scope %q: stored=%v replaced=%v err=%v, row %+v %v; want the complete row only over a recording row of its scope", scope, stored, rep.Replaced, err, got, gerr)
+			}
+		}
+	})
+	t.Run("a complete capture after a recording read again", func(t *testing.T) {
+		for _, before := range []string{"a fill", "no row", "a stdout gap"} {
+			id := persistRun(t, t.Context(), pool, newRun(types.RunCompleted)).ID
+			claim := queuedRecordingClaim(t, pg, id)
+			switch before {
+			case "a fill":
+				if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: "stdout", Output: stdout, Incomplete: true}); err != nil {
+					t.Fatal(err)
+				}
+				if saved, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, row("before\nthe answer\n", false, sum[:])(id), 0, "run", 1<<20)); err != nil || !saved {
+					t.Fatalf("fill: saved=%v err=%v", saved, err)
+				}
+				claim = queuedRecordingClaim(t, pg, id)
+			case "a stdout gap":
+				if gap, err := pg.SaveGapRunOutput(t.Context(), id, "stdout", "", "", 1<<20); err != nil || gap != store.GapRowEmpty {
+					t.Fatalf("gap: %v %v", gap, err)
+				}
+			}
+			if saved, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "read again\n"), 0, "run", 1<<20)); err != nil || !saved {
+				t.Fatalf("%s: recording saved=%v err=%v", before, saved, err)
+			}
+			wctx, rep := store.WithReplacedIncomplete(t.Context())
+			stored, err := pg.SaveFinalRunOutput(wctx, store.RunOutput{RunID: id, Source: "stdout", Output: []byte("the whole answer\n")})
+			got, _, gerr := pg.GetRunOutput(t.Context(), id)
+			if replaces := before == "a fill"; err != nil || gerr != nil || stored != replaces || rep.Replaced != replaces ||
+				(got.Source == "stdout") != replaces {
+				t.Fatalf("after %s: stored=%v replaced=%v err=%v, row %+v %v; want the complete row only where a fill stood", before, stored, rep.Replaced, err, got, gerr)
 			}
 		}
 	})
