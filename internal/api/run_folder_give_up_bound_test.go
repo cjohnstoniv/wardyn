@@ -61,9 +61,11 @@ func TestTailOwner_AnAwayGiveUpThatNeverAnswersFreesTheRunLock(t *testing.T) {
 // may never answer: it ends at heldStoreCallBound, decided as a read that failed, and the pass returns with the lock
 // free. The record was final when the keep verdict read it, so the statement finds it final and the ref is cleared
 // with no row. Catches: the give-up called without heldCall's bound, which holds the run's lock and boot for good.
+// The bound is a second, not 50 ms: the statement and the ref's clear after the cut read each run on a fresh
+// heldStoreCallBound too, and a loaded runner did not finish them inside 50 ms.
 func TestReconcileOrphanedSandbox_AHungGiveUpReadEndsAtItsBound(t *testing.T) {
 	old := heldStoreCallBound
-	heldStoreCallBound = 50 * time.Millisecond
+	heldStoreCallBound = time.Second
 	t.Cleanup(func() { heldStoreCallBound = old })
 	rn := &orphanSweepRunner{fakeRunner: &fakeRunner{}}
 	s, st, audit, run := unreadFolderServer(t, types.RunCompleted, rn)
