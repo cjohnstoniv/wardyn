@@ -124,7 +124,15 @@ func TestRecordingOnly_OnlyARunnerThatAdvertisesIt(t *testing.T) {
 	if bytes.Contains(stream, []byte(`"recording_only"`)) || !bytes.Contains(only, []byte(`"recording_only":true`)) {
 		t.Fatalf("creates = %s and %s, want recording_only only on the second", stream, only)
 	}
+	// The create is judged on the session's caps (refuseRecordingOnly), so this runner reports that it records only.
 	rig := runnertest.NewRig(t, rid)
+	c, _ := rig.Sub.Caps()
+	c.Support.SessionRecording, c.Support.RecordPerRun, c.Support.RecordingOnly = true, true, true
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.Sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
 	create(t, rig, func(s *runner.SandboxSpec) { s.RecordingOnly = true })
 	if got := rig.Fake.Created[len(rig.Fake.Created)-1]; !got.RecordingOnly {
 		t.Fatalf("recording_only on the runner = false, sent true")

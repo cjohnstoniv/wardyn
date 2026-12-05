@@ -353,7 +353,7 @@ func TestRunWallsInnerNode_InertRedirectSuffixRedacted(t *testing.T) {
 	site := types.SiteConfig{EgressRedirects: []types.EgressRedirect{storedInertNPM()}}
 	_, s, run := wallsExitsSiteRun(site)
 	rows := []store.DecisionRow{wallsExitsAllow(run.ID, 5, "policy:allowlist", "mirror.corp", "direct")}
-	_, _, inner := s.wallsRunExits(context.Background(), run, types.RunPolicySpec{}, rows, 0, true, true)
+	_, _, inner := s.wallsRunExits(context.Background(), run, types.RunPolicySpec{}, rows, 0, true, false) // a super admin's view
 	var found bool
 	for _, n := range inner {
 		if n.Kind != "redirect" {
@@ -366,6 +366,13 @@ func TestRunWallsInnerNode_InertRedirectSuffixRedacted(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no redirect node in %+v", inner)
+	}
+	// The owner projection lands no exit on a node, so it shows no redirect node at all.
+	_, _, owned := s.wallsRunExits(context.Background(), run, types.RunPolicySpec{}, rows, 0, false, true)
+	for _, n := range owned {
+		if n.Kind == "redirect" || strings.Contains(n.Suffix+n.Label, redirectSentinel) {
+			t.Errorf("the owner's view shows %+v, want no redirect node", n)
+		}
 	}
 }
 

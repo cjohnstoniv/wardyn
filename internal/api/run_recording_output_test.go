@@ -160,6 +160,14 @@ func TestRecordingOnly_OutputIsReadFromTheRecording(t *testing.T) {
 	})
 }
 
+// recordingTestFits declares the most a runner may for the "older" and "newer" targets, so a runner's limits
+// (fitRefusal) refuse neither and only recording-only decides.
+func recordingTestFits() map[string]runnerFit {
+	most := types.RunnerAmounts{CPUMillis: types.RunnerPoolCPUMillisMax, MemoryMiB: types.RunnerPoolMemoryMiBMax, DiskMiB: types.RunnerPoolDiskMiBMax}
+	fit := runnerFit{limits: &types.RunnerLimits{RunsAtOnce: types.RemoteRunnerMaxRunsCeiling, Total: most, PerRun: most}}
+	return map[string]runnerFit{"older": fit, "newer": fit}
+}
+
 // TestRecordingOnlyPlacement: placement holds a recording-only run, by its policy or a binding ceiling, to the targets
 // that advertise it, whichever order a mixed pool lists them in; a pool with none eligible refuses it as a capability.
 // An operator's ceiling binds nothing, and a streaming run takes either target.
@@ -183,7 +191,7 @@ func TestRecordingOnlyPlacement(t *testing.T) {
 	}
 	older := poolTarget{id: "older", facts: runner.TargetFacts{Records: true}}
 	newer := poolTarget{id: "newer", facts: runner.TargetFacts{Records: true, RecordingOnly: true}}
-	d := placementDemand{recordingOnly: true}
+	d := placementDemand{recordingOnly: true, fits: recordingTestFits()}
 	for _, order := range [][]poolTarget{{older, newer}, {newer, older}} {
 		if got, reason := eligibleTargets(order, d); len(got) != 1 || got[0].id != "newer" {
 			t.Errorf("pool %s,%s: eligible %v (%q), want newer alone", order[0].id, order[1].id, got, reason)
@@ -192,7 +200,7 @@ func TestRecordingOnlyPlacement(t *testing.T) {
 	if got, reason := eligibleTargets([]poolTarget{older, older}, d); len(got) != 0 || reason != placement.ReasonPlacementCapability {
 		t.Errorf("pool with none eligible: %v, %q; want none, %q", got, reason, placement.ReasonPlacementCapability)
 	}
-	if got, _ := eligibleTargets([]poolTarget{older, newer}, placementDemand{}); len(got) != 2 {
+	if got, _ := eligibleTargets([]poolTarget{older, newer}, placementDemand{fits: recordingTestFits()}); len(got) != 2 {
 		t.Errorf("a streaming run's eligible targets = %v, want both", got)
 	}
 }
@@ -335,7 +343,7 @@ func TestQueueRecordingOnly(t *testing.T) {
 			older := poolTarget{id: "older", facts: runner.TargetFacts{Records: true}}
 			newer := poolTarget{id: "newer", facts: runner.TargetFacts{Records: true, RecordingOnly: true}}
 			for _, order := range [][]poolTarget{{older, newer}, {newer, older}} {
-				eligible, _ := eligibleTargets(order, placementDemand{recordingOnly: got})
+				eligible, _ := eligibleTargets(order, placementDemand{recordingOnly: got, fits: recordingTestFits()})
 				if tc.want && (len(eligible) != 1 || eligible[0].id != "newer") || !tc.want && len(eligible) != 2 {
 					t.Errorf("pool %s,%s: eligible %v, want newer alone %v", order[0].id, order[1].id, eligible, tc.want)
 				}
