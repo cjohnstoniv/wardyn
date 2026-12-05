@@ -774,14 +774,9 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	// body actually NAMED the block (a carried-forward one narrows nothing new),
 	// and an unreadable list FAILS the write rather than reporting a comforting
 	// 0 — the same rule handlePutWorkspaceProviders follows.
-	var narrowed *int
-	if present["workspace_providers"] {
-		n, cerr := s.sourcesNoLongerAdmitted(r.Context(), cfg)
-		if cerr != nil {
-			writeServerError(w, r, "count sources this block refuses", cerr)
-			return
-		}
-		narrowed = &n
+	narrowed, ok := s.namedSourcesNoLongerAdmitted(w, r, cfg, present["workspace_providers"])
+	if !ok {
+		return
 	}
 	// Service grants (provider_service_grant_door.go): a body that names no grant keeps the stored one, and
 	// a grant leaves only by an explicit removal; the removal's secret claims are written with the save.

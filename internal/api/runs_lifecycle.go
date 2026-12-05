@@ -67,25 +67,8 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		base = context.Background()
 	}
 	go func() {
-		// Runner completion is generation-bound durable evidence. The receipt
-		// worker owns the transition; Wait/reconcile must not race its CAS.
-		if s.cfg.Store != nil {
-			run, err := s.cfg.Store.GetRun(base, runID)
-			if err != nil { // one more read, after a short pause, before the 90 s lease sweep has to finish the run
-				select {
-				case <-time.After(completionWatcherReadRetryDelay):
-				case <-base.Done():
-				}
-				run, err = s.cfg.Store.GetRun(base, runID)
-			}
-			if err != nil {
-				slog.WarnContext(base, "wardynd: completion watcher not started; the lease sweep will finish the run",
-					slog.String("run_id", runID.String()), slog.Any("err", err))
-				return
-			}
-			if run.Placement == types.PlacementLocal && run.RunnerID != nil {
-				return
-			}
+		if !s.completionWatcherOwnsRun(base, runID) {
+			return
 		}
 
 		// Contain a panic in the detached watcher (e.g. a driver Wait bug) so it
@@ -238,6 +221,30 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		}
 		s.finalizeRunTail(ctx, runID, ref, "run.complete", outcome, data)
 	}()
+}
+
+// completionWatcherOwnsRun reports whether the completion watcher should watch the run. A local run on a
+// runner is not this watcher's: runner completion is generation-bound durable evidence, the receipt worker
+// owns the transition, and Wait or reconcile must not race its CAS. A run that cannot be read after one retry
+// is left to the lease sweep, with a warning. With no store every run is the watcher's.
+func (s *Server) completionWatcherOwnsRun(base context.Context, runID uuid.UUID) bool {
+	if s.cfg.Store == nil {
+		return true
+	}
+	run, err := s.cfg.Store.GetRun(base, runID)
+	if err != nil { // one more read, after a short pause, before the 90 s lease sweep has to finish the run
+		select {
+		case <-time.After(completionWatcherReadRetryDelay):
+		case <-base.Done():
+		}
+		run, err = s.cfg.Store.GetRun(base, runID)
+	}
+	if err != nil {
+		slog.WarnContext(base, "wardynd: completion watcher not started; the lease sweep will finish the run",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+		return false
+	}
+	return run.Placement != types.PlacementLocal || run.RunnerID == nil
 }
 
 // casRunState is the one place this package issues a run's state CAS: it delegates to

@@ -574,6 +574,22 @@ func (s *Server) sourcesNoLongerAdmitted(ctx context.Context, candidate types.Si
 	return len(refused), nil
 }
 
+// namedSourcesNoLongerAdmitted is the narrowing count PUT /site-config reports and audits: nil when the body
+// did not name workspace_providers, since a carried-forward block narrows nothing new, else
+// sourcesNoLongerAdmitted for cfg. A count that cannot be read answers 500 and returns false, so the write
+// fails rather than report a comforting 0.
+func (s *Server) namedSourcesNoLongerAdmitted(w http.ResponseWriter, r *http.Request, cfg types.SiteConfig, named bool) (*int, bool) {
+	if !named {
+		return nil, true
+	}
+	n, err := s.sourcesNoLongerAdmitted(r.Context(), cfg)
+	if err != nil {
+		writeServerError(w, r, "count sources this block refuses", err)
+		return nil, false
+	}
+	return &n, true
+}
+
 // workspaceProvidersPutResponse is PUT /workspace-providers's body: the
 // persisted block plus the one advisory signal the write produces.
 type workspaceProvidersPutResponse struct {

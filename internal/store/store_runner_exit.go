@@ -52,12 +52,7 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 	if err != nil {
 		return false, err
 	}
-	if current.RunnerID != runnerID || current.Generation != exit.Generation || current.ExecID != exit.ExecID || run.SandboxRef != exit.Ref {
-		return false, ErrRunnerExecutionRefused
-	}
-	// LOST is kept metadata, not a second state enum. Only a headless local
-	// outage leaves an agent whose later real exit may finish this incarnation.
-	if run.State != types.RunRunning || (run.LostAt != nil && (run.Interactive || run.LostReason != types.LostOutage)) {
+	if runnerExitRefused(run, current, runnerID, exit) {
 		return false, ErrRunnerExecutionRefused
 	}
 	terminal, outcome := types.RunCompleted, "success"
@@ -105,6 +100,16 @@ func (s PG) AcceptRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exi
 		_ = s.SIEM.Emit(context.WithoutCancel(ctx), ev)
 	}
 	return true, nil
+}
+
+// runnerExitRefused reports whether an exit may not end the run: it must come from the runner, generation,
+// exec and sandbox the run holds now, and the run must still be RUNNING. LOST is kept metadata, not a second
+// state enum. Only a headless local outage leaves an agent whose later real exit may finish this incarnation.
+func runnerExitRefused(run types.AgentRun, current RunnerExecution, runnerID uuid.UUID, exit runnerwire.AgentExit) bool {
+	if current.RunnerID != runnerID || current.Generation != exit.Generation || current.ExecID != exit.ExecID || run.SandboxRef != exit.Ref {
+		return true
+	}
+	return run.State != types.RunRunning || (run.LostAt != nil && (run.Interactive || run.LostReason != types.LostOutage))
 }
 
 func runnerExitAccepted(ctx context.Context, tx pgx.Tx, runID, generation uuid.UUID, hash string) (bool, error) {
