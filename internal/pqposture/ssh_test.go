@@ -4,10 +4,17 @@
 package pqposture
 
 import (
+	"bufio"
 	"crypto/ed25519"
+	"crypto/fips140"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -114,4 +121,111 @@ func sshHandshake(t *testing.T, kex, clientKex []string) error {
 		_ = conn.Close()
 	}
 	return err
+}
+
+// wireKeyExchanges is what a server configured with kex announces in its SSH_MSG_KEXINIT, read off the wire
+// by a raw client: the exchanges x/crypto actually offers in this process, independent of SSHKeyExchanges.
+func wireKeyExchanges(t *testing.T, kex []string) []string {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &ssh.ServerConfig{NoClientAuth: true}
+	srv.KeyExchanges = kex
+	srv.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		a, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer a.Close()
+		_ = a.SetDeadline(time.Now().Add(10 * time.Second))
+		_, _, _, _ = ssh.NewServerConn(a, srv)
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	r := bufio.NewReader(c)
+	if _, err := fmt.Fprint(c, "SSH-2.0-wardyn-test\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ReadString('\n'); err != nil { // the server's identification line
+		t.Fatal(err)
+	}
+	var hdr [5]byte // packet_length, padding_length
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, binary.BigEndian.Uint32(hdr[:4])-1)
+	if _, err := io.ReadFull(r, body); err != nil {
+		t.Fatal(err)
+	}
+	// body: msg type (20), 16-byte cookie, then the kex_algorithms name-list.
+	if len(body) < 21 || body[0] != 20 {
+		t.Fatalf("not a KEXINIT: % x", body[:min(len(body), 8)])
+	}
+	n := binary.BigEndian.Uint32(body[17:21])
+	var out []string
+	for _, k := range strings.Split(string(body[21:21+n]), ",") {
+		if k != "ext-info-s" && k != "kex-strict-s-v00@openssh.com" { // markers, not exchanges
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// TestSSHKeyExchangesChild runs inside the child process of TestSSHKeyExchanges_PerFIPSMode, under the
+// GODEBUG the parent set, and checks the wire list against the parent's literal list.
+func TestSSHKeyExchangesChild(t *testing.T) {
+	want := os.Getenv("WARDYN_KEX_WANT")
+	if want == "" {
+		t.Skip("child of TestSSHKeyExchanges_PerFIPSMode")
+	}
+	wantList := strings.Split(want, ",")
+	enforced := fips140.Enforced()
+	if got := wireKeyExchanges(t, SSHKeyExchanges(enforced, false)); !slices.Equal(got, wantList) {
+		t.Errorf("fips140 enabled=%v enforced=%v: x/crypto offers %v, want %v", fips140.Enabled(), enforced, got, wantList)
+	}
+	if got := SSHKeyExchanges(enforced, false); !slices.Equal(got, wantList) {
+		t.Errorf("fips140 enabled=%v enforced=%v: posture list %v, want %v", fips140.Enabled(), enforced, got, wantList)
+	}
+}
+
+// The exchanges the gateway can negotiate, per Go FIPS mode, read off the wire in a fresh process under that
+// GODEBUG: under fips140=on x/crypto registers no curve25519-sha256 and no diffie-hellman-group14-sha256
+// even when configured, and under only the gateway configures the NIST curves alone.
+func TestSSHKeyExchanges_PerFIPSMode(t *testing.T) {
+	nist := "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521"
+	for _, c := range []struct{ godebug, want string }{
+		{"fips140=off", "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org," + nist + ",diffie-hellman-group14-sha256"},
+		{"fips140=on", "mlkem768x25519-sha256," + nist},
+		{"fips140=only", nist},
+	} {
+		t.Run(c.godebug, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestSSHKeyExchangesChild$", "-test.count=1", "-test.v")
+			env := make([]string, 0, len(os.Environ())+2)
+			for _, kv := range os.Environ() {
+				if k := strings.SplitN(kv, "=", 2)[0]; k != "GODEBUG" && k != "WARDYN_KEX_WANT" {
+					env = append(env, kv)
+				}
+			}
+			cmd.Env = append(env, "GODEBUG="+c.godebug, "WARDYN_KEX_WANT="+c.want)
+			if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestSSHKeyExchangesChild") {
+				t.Fatalf("child under GODEBUG=%s: %v\n%s", c.godebug, err, out)
+			}
+		})
+	}
 }

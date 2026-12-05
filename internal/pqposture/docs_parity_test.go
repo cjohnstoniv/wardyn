@@ -105,7 +105,8 @@ func TestPostQuantumPage_MatchesPosture(t *testing.T) {
 		t.Errorf("the peers row names %v, want the standard list %v", got, standardGroups)
 	}
 	var onPage []string
-	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(all["ssh-gateway"].configured, -1) {
+	standardSSH, _, _ := strings.Cut(all["ssh-gateway"].configured, "Under GODEBUG=fips140=on") // the FIPS modes' lists follow
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(standardSSH, -1) {
 		onPage = append(onPage, m[1])
 	}
 	if want := SSHKeyExchanges(false, false); !slices.Equal(onPage, want) {
