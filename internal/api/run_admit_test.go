@@ -516,7 +516,11 @@ func TestStartFresh_AFailedLastReadIsNotARefusal(t *testing.T) {
 var runEndWrites = []string{"UpdateRunStateIf", "UpdateRunStateIfIdle", "UpdateRunStateIfCreatedBefore",
 	"KillRunAtLifetimeIf", "MarkRunEnded", "KillRunMarkingKeptMachine", "AcceptRunnerExit", "MarkRunLost",
 	"MarkRunLostAtGeneration", "RestoreRunLostFateAtGeneration", "MarkRunnerRunGone", "MarkRunnerRunGoneProbed",
-	"RevokeRunner"}
+	"RevokeRunner", "UpdateRunStateIfExit", "updateRunStateIfExit"}
+
+// runEndWriteHelpers are the functions that are themselves one runEndWrites write and are named in runEndWrites, so
+// each of their callers is held to the fence instead of their own body (file and function).
+var runEndWriteHelpers = map[[2]string]bool{{"run_exit_reason.go", "updateRunStateIfExit"}: true}
 
 // TestRunEndWritersHoldTheStartFence: every call of a runEndWrites method in the non-test files of internal/api
 // and cmd/wardynd is fenced: the function around it takes the fence first (FenceRunStarts, fenceRunsStarts, the idle
@@ -556,12 +560,16 @@ func TestRunEndWritersHoldTheStartFence(t *testing.T) {
 		var bodies []ast.Node      // every function body, a literal's or a declaration's
 		var wrapped []*ast.FuncLit // literals handed to a wrapper
 		var fences []token.Pos     // calls that take the fence
+		var helpers []ast.Node     // bodies of runEndWriteHelpers, whose callers are checked instead
 		var writes []*ast.CallExpr // calls of a runEndWrites method
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
 				if n.Body != nil {
 					bodies = append(bodies, n.Body)
+					if runEndWriteHelpers[[2]string{file, n.Name.Name}] {
+						helpers = append(helpers, n.Body)
+					}
 					if wraps(file, n.Name.Name) && !slices.ContainsFunc(callsIn(n.Body), func(c *ast.CallExpr) bool { return takes(callee(c)) }) {
 						t.Errorf("%s: %s runs a write under the fence but takes none", fset.Position(n.Pos()), n.Name.Name)
 					}
@@ -589,7 +597,7 @@ func TestRunEndWritersHoldTheStartFence(t *testing.T) {
 		for _, w := range writes {
 			seen[callee(w)] = true
 			in := func(n ast.Node) bool { return n.Pos() <= w.Pos() && w.End() <= n.End() }
-			if slices.ContainsFunc(wrapped, func(l *ast.FuncLit) bool { return in(l) }) {
+			if slices.ContainsFunc(wrapped, func(l *ast.FuncLit) bool { return in(l) }) || slices.ContainsFunc(helpers, in) {
 				continue
 			}
 			var inner ast.Node

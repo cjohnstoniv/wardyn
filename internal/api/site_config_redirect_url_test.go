@@ -68,8 +68,8 @@ func TestPutSiteConfig_RefusesCredentialBearingRedirectURLs(t *testing.T) {
 	if fake.putSeen != nil {
 		t.Errorf("a refused write reached the store: %+v", fake.putSeen)
 	}
-	if len(audit.events) != 0 {
-		t.Errorf("a refused write was audited: %+v", audit.events)
+	if len(audit.snapshot()) != 0 {
+		t.Errorf("a refused write was audited: %+v", audit.snapshot())
 	}
 }
 
@@ -99,7 +99,7 @@ func TestPutSiteConfig_KeepsPlainRedirectShapesByteForByte(t *testing.T) {
 		}
 	}
 	var datum string
-	for _, ev := range audit.events {
+	for _, ev := range audit.snapshot() {
 		if ev.Action == "site_config.write" {
 			datum = string(ev.Data)
 		}
@@ -137,7 +137,7 @@ func TestSiteConfig_LegacyRedirectIsInertAcrossReadAndUnrelatedSave(t *testing.T
 	if len(fake.putSeen.ScmHosts) != 1 {
 		t.Errorf("the unrelated change was not saved: %+v", fake.putSeen.ScmHosts)
 	}
-	for _, ev := range audit.events {
+	for _, ev := range audit.snapshot() {
 		if strings.Contains(string(ev.Data), redirectSentinel) {
 			t.Errorf("%s audit row carries the sentinel: %s", ev.Action, ev.Data)
 		}
@@ -186,7 +186,7 @@ func TestPlanArtifactRedirection_LegacyRedirectKeepsPublicRegistryOff(t *testing
 		t.Errorf("the good pip row changed: %q", got)
 	}
 	var saw bool
-	for _, ev := range rec.events {
+	for _, ev := range rec.snapshot() {
 		if strings.Contains(string(ev.Data), redirectSentinel) || strings.Contains(ev.Target, redirectSentinel) {
 			t.Errorf("audit row carries the sentinel: %s", ev.Data)
 		}
@@ -196,7 +196,7 @@ func TestPlanArtifactRedirection_LegacyRedirectKeepsPublicRegistryOff(t *testing
 		}
 	}
 	if !saw {
-		t.Errorf("no denied run.artifact.redirect row names the ecosystem and the reason: %+v", rec.events)
+		t.Errorf("no denied run.artifact.redirect row names the ecosystem and the reason: %+v", rec.snapshot())
 	}
 }
 
@@ -239,8 +239,8 @@ func TestTestSiteConfigRedirect_RefusesLegacyRowWithoutEchoing(t *testing.T) {
 	if strings.Contains(w.Body.String(), redirectSentinel) {
 		t.Errorf("the refusal echoes the value: %s", w.Body.String())
 	}
-	if len(audit.events) != 0 {
-		t.Errorf("a refused probe was audited: %+v", audit.events)
+	if len(audit.snapshot()) != 0 {
+		t.Errorf("a refused probe was audited: %+v", audit.snapshot())
 	}
 }
 

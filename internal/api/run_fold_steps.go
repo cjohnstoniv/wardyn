@@ -662,7 +662,7 @@ func (s *Server) stepRunCap(f *runFold, rec *foldRecorder) bool {
 // A run bound for a registered runner is not asked: that quota is not where it
 // runs, and the runner's own admission and limits decide (onOwnExecutor).
 func (s *Server) stepRunFit(f *runFold, rec *foldRecorder) bool {
-	if f.promoted || !f.onOwnExecutor() {
+	if f.promoted || !onOwnExecutor(*f.req, f.place, f.queued) {
 		return true
 	}
 	var refused bool
@@ -675,11 +675,11 @@ func (s *Server) stepRunFit(f *runFold, rec *foldRecorder) bool {
 // substrates the quota fit reads (Orchestrator.CheckFit). The placement is the unpooled request's, or the
 // kind its pool decided (poolTarget.placement). A run that waits is bound at its start, where the pool's
 // registered runners are candidates again unless the local-eligibility step ruled them out (noLocal).
-func (f *runFold) onOwnExecutor() bool {
-	p := requestPlacement(*f.req)
-	if f.place.pooled {
-		p = f.place.placement
-		if f.queued && f.place.runnersOffered && !f.place.noLocal {
+func onOwnExecutor(req createRunRequest, place runPlacement, queued bool) bool {
+	p := requestPlacement(req)
+	if place.pooled {
+		p = place.placement
+		if queued && place.runnersOffered && !place.noLocal {
 			return false
 		}
 	}
