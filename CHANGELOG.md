@@ -18,7 +18,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- **`wardyn run --wait` keeps reading for a failed run's completion row.** A run whose terminal state is announced before its `run.complete` audit row is written is read again every poll for up to 30 s, so the exit is the task's own code, not a fallback `1`. When the row never appears the command exits `1` and says the row did not appear. A reason line that only repeated the exit code is no longer printed.
+- **`wardyn run --wait` reads a failed run's exit from the run itself.** On a server that sends the run's `exit_code` (0.11.0-rc.13 and later), the exit is that code, so a run whose terminal state is announced before its `run.complete` audit row is written no longer falls back to `1`. A failed run with no exit of its own, such as an image that cannot be pulled, is read once more after one poll and then exits `1`, as before. Against an older server the command keeps reading the audit row every poll for up to 30 s, and when the row never appears it exits `1` and says the row did not appear. A reason line that only repeated the exit code is no longer printed.
 - **`wardyn policy set -f -` reads the command's input**, as every other `-f -` reader does.
 - **`wardyn run forward --reconnect` no longer cancels an attempt that had come up** when the process stalled long enough for the settle and give-up timers to both be due.
 - **A slow event or output handler no longer cuts a healthy stream** in `pkg/client`: the idle cut waits while the handler runs and then gives back what was left of its wait.

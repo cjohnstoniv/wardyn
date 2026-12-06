@@ -436,10 +436,7 @@ func queueEndSentence(run types.AgentRun) string {
 // endOfRun reports how a run that reached a terminal state ended and returns the exit for it: nil for a
 // COMPLETED run, the agent's own code for a FAILED one, and 2 for a lifecycle termination.
 func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, run types.AgentRun) error {
-	code, known := agentExitCode(waitCtx, c, runID)
-	if run.State == types.RunFailed && (!known || code == 0) {
-		code, known = awaitCompletionRow(waitCtx, c, runID)
-	}
+	code, known := exitOf(waitCtx, c, runID, run)
 	if known {
 		fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
 	} else {
