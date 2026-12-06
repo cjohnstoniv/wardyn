@@ -11,6 +11,17 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **A person-filtered audit export that cannot read the person's stored subject answers `503` `audit_export_read_failed`**, as the audit export section promises, instead of `500` `internal_error`.
+- **The SCIM Users list answers `400` `tooMany` when a filter selects more than 100 users**, as the Groups list does, instead of reporting the first 100 as the whole set. A filter that selects exactly 100 is unchanged.
+- **An MDM device-certificate report from an older runner is refused while no MDM device CA is set**, rather than stored.
+- **A boot warning and a `preview_domain` setup row now flag a preview domain that is the console's own host or a subdomain of it**, where a page served from a preview can set cookies the console receives. Nothing else changes: a preview on its own domain gives neither.
+- **The Walls views no longer count the push ruleset evidence row (`brokered:git:forge-ruleset`) as an allowed request.** It is classed with the configuration rows, as `docs/AUDIT-ACTIONS.md` describes it.
+- **A health probe that carries an assistant token no longer writes an `authz.denied` audit row on every probe.** The same token on any other route outside its allow-list is still refused and recorded.
+- **The reusable-image reclaim reads an image's use again at the removal**, so a launch on another replica that shares the database keeps an image it has just taken.
+- **A confirmation that ends a fetching assistant session now stops a run another confirmation had attached meanwhile**, so no run is left without a session.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
