@@ -70,6 +70,9 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 		if strings.HasPrefix(msg, hint) != tc.hint {
 			t.Errorf("%s: hint given = %v, want %v: %s", tc.name, !tc.hint, tc.hint, msg)
 		}
+		if reason == reasonPrewrappedImageNotRegistered && msg != prewrappedNotReadyMsg("image "+tc.image) {
+			t.Errorf("%s: an explicit image's not-ready refusal = %q, want it to name the reference", tc.name, msg)
+		}
 		if reason != reasonImageBuilderUnavailable {
 			continue
 		}

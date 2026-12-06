@@ -34,6 +34,12 @@ func prewrappedBase(b *types.WorkspaceBaseImage) bool {
 	return b != nil && b.Kind == types.BaseImageKindPrewrapped && strings.TrimSpace(b.Image) != ""
 }
 
+// prewrappedNotReadyMsg is the refusal of a prewrapped row that has not passed its check, for subject, the words
+// that name the image: "image <ref>", or the workspace's saved base image where a member is not served the ref.
+func prewrappedNotReadyMsg(subject string) string {
+	return subject + " is a prewrapped image that has not passed its check: check it again under Images"
+}
+
 // prewrappedRunImage is the ready prewrapped row ref names, nil when ref names no prewrapped row, and a
 // refusal when it names one that is not ready: only a ready row runs (design final §3).
 func (s *Server) prewrappedRunImage(ctx context.Context, ref string) (*types.BaseImageEntry, *runRefusal) {
@@ -48,7 +54,7 @@ func (s *Server) prewrappedRunImage(ctx context.Context, ref string) (*types.Bas
 		return nil, runServerError("read the prewrapped image", err)
 	case b.Check == nil || b.Check.Status != types.BaseImageCheckReady:
 		return nil, runError(http.StatusUnprocessableEntity, reasonPrewrappedImageNotRegistered,
-			"image "+ref+" is a prewrapped image that has not passed its check: check it again under Images")
+			prewrappedNotReadyMsg("image "+ref))
 	}
 	return &b, nil
 }

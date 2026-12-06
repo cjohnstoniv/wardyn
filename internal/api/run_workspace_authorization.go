@@ -126,6 +126,9 @@ func (s *Server) seedAuthorizedWorkspace(ctx context.Context, r *http.Request, s
 		if reason == reasonImageBuilderUnavailable && seed.imageOpen {
 			msg = workspaceNoBuilderMsg(msg, req.Image)
 		}
+		if reason == reasonPrewrappedImageNotRegistered && seed.imageOpen {
+			msg = prewrappedNotReadyMsg(workspaceSavedImage)
+		}
 		return workspaceSeed{}, runError(http.StatusBadRequest, reason, msg)
 	}
 	if code, reason, err := s.validateWorkspaceSources(ctx, *spec, s.launchCarrierRule(r, seed.attached)); err != nil {

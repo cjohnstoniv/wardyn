@@ -115,6 +115,31 @@ func TestWorkspaceSavedImageRefusalWithholdsTheReference(t *testing.T) {
 	}
 }
 
+// notReadyStore answers every prewrapped lookup with a row whose check is still running.
+type notReadyStore struct{ *runImageStore }
+
+func (notReadyStore) GetBaseImageByRef(_ context.Context, _, ref string) (types.BaseImageEntry, error) {
+	return types.BaseImageEntry{Kind: types.BaseImageKindPrewrapped, Image: ref,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckChecking}}, nil
+}
+
+// A member's command on an admin's workspace whose saved digest names a prewrapped row that has not passed its
+// check: the refusal keeps its reason and status and its action, and names the saved base image, not its reference.
+func TestWorkspaceSavedImageNotReadyWithholdsTheReference(t *testing.T) {
+	image := "example.test/tools@sha256:" + strings.Repeat("ab", 32)
+	ws := baseImageWorkspace("", image)
+	srv := noBuilderFixture(t, ws)
+	srv.cfg.Store = notReadyStore{srv.cfg.Store.(*runImageStore)}
+	body := fmt.Sprintf(`{"task_mode":"exec","task":"echo hi","workspace_id":%q}`, ws.ID.String())
+	w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", govSession(t, "sub-member", []string{"eng"}, false), body)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), reasonPrewrappedImageNotRegistered) {
+		t.Fatalf("create = %d %s, want 400 %s", w.Code, w.Body.String(), reasonPrewrappedImageNotRegistered)
+	}
+	if strings.Contains(w.Body.String(), "example.test") || !strings.Contains(w.Body.String(), prewrappedNotReadyMsg(workspaceSavedImage)) {
+		t.Errorf("body = %s, want the saved base image named and its reference withheld", w.Body.String())
+	}
+}
+
 // A member's background command that includes no harness, on a workspace with no
 // base image of its own, starts from the stock agent image: the image the same
 // command gets with no workspace attached. Before, it was refused "pass --image or
