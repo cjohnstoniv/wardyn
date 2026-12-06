@@ -448,7 +448,9 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 		u.RawQuery = q.Encode()
 	}
 	scope := "repository:" + ref.Repo + ":pull"
-	src := c.identity(ref)
+	// One choice of credential per read: a reload of the auth file during it takes effect on the next read.
+	ch := c.choose(ref)
+	src := ch.src
 	key := tokenKey(src, ref.Registry, scope)
 	authz := c.cachedToken(key)
 	if src != nil {
@@ -492,7 +494,7 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 			challenge := resp.Header.Values("Www-Authenticate")
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 			resp.Body.Close()
-			if authz, err = c.authorize(ctx, ref, challenge, scope); err != nil {
+			if authz, err = c.authorize(ctx, ref, challenge, scope, ch); err != nil {
 				return nil, nil, err
 			}
 			if authz != "" {
@@ -536,19 +538,34 @@ func (c *RegistryClient) unavailable(cause Cause, host string, ref Ref, err erro
 	return &Unavailable{Cause: cause, Host: host, Registry: ref.Registry, HasCredential: has, Err: err}
 }
 
-// identity is the source that mints ref's token with a workload identity (ACRIdentity), or nil. It is decided
-// on each read from the auth file as it is then: a static credential for the host (basic or identitytoken), or
-// one that cannot be looked up, wins, and the read is an ordinary one.
-func (c *RegistryClient) identity(ref Ref) repositoryTokenSource {
-	src, ok := c.auth.(repositoryTokenSource)
-	if !ok || !src.serves(normalizeHost(ref.Registry), ref.Repo) {
-		return nil
-	}
-	if a, have, err := c.auth.Lookup(normalizeHost(ref.Registry)); err != nil || (have && (a.Username != "" || a.IdentityToken != "")) {
-		return nil
-	}
-	return src
+// credChoice is the credential one read uses, chosen once at its start: the auth file's entry for the registry
+// (or the error looking it up), and src, the source that mints the token with a workload identity (ACRIdentity)
+// when the read is one of the repository it serves and the file has no static credential (basic or
+// identitytoken) for the host and could be read. With src the read is an identity read; else an ordinary one.
+type credChoice struct {
+	cred RegistryAuth
+	have bool
+	err  error
+	src  repositoryTokenSource
 }
+
+func (c *RegistryClient) choose(ref Ref) credChoice {
+	var ch credChoice
+	if c.auth == nil {
+		return ch
+	}
+	host := normalizeHost(ref.Registry)
+	ch.cred, ch.have, ch.err = c.auth.Lookup(host)
+	src, ok := c.auth.(repositoryTokenSource)
+	static := ch.have && (ch.cred.Username != "" || ch.cred.IdentityToken != "")
+	if ok && ch.err == nil && !static && src.serves(host, ref.Repo) {
+		ch.src = src
+	}
+	return ch
+}
+
+// identity is the source an identity read of ref would use now, or nil.
+func (c *RegistryClient) identity(ref Ref) repositoryTokenSource { return c.choose(ref).src }
 
 // tokenKey is the token cache's key for a read of registry with scope: an identity read's tokens are kept apart
 // from a static credential's, so neither is ever sent for the other.
@@ -603,16 +620,12 @@ func (c *RegistryClient) cachedToken(key string) string {
 // authorize answers a 401 challenge and returns the Authorization header value, "" when there is nothing
 // to send (no credential for a Basic challenge). A Bearer realm must be https; the credential configured for
 // the registry goes to it only over https, and every realm is dialled through the same guard.
-func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []string, scope string) (string, error) {
+func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []string, scope string, ch credChoice) (string, error) {
 	scheme, params := pickChallenge(challenges)
-	var cred RegistryAuth
-	var have bool
-	if c.auth != nil {
-		var err error
-		if cred, have, err = c.auth.Lookup(normalizeHost(ref.Registry)); err != nil {
-			// A local fault, not the image's content: the check fails as unavailable and is never kept.
-			return "", &Unavailable{Cause: CauseAuthFile, Host: ref.Registry, Registry: ref.Registry, Err: err}
-		}
+	cred, have := ch.cred, ch.have
+	if ch.err != nil {
+		// A local fault, not the image's content: the check fails as unavailable and is never kept.
+		return "", &Unavailable{Cause: CauseAuthFile, Host: ref.Registry, Registry: ref.Registry, Err: ch.err}
 	}
 	switch scheme {
 	case "basic":
@@ -631,8 +644,8 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	if realm.Scheme != "https" {
 		return "", &Unavailable{Cause: CauseRefused, Host: realm.Host, Registry: ref.Registry, Err: fmt.Errorf("%w: the token realm is not https", ErrRefusedTarget)}
 	}
-	if src := c.identity(ref); src != nil {
-		return c.identityToken(ctx, src, ref, realm, scope)
+	if ch.src != nil {
+		return c.identityToken(ctx, ch.src, ref, realm, scope)
 	}
 	// The token is cached under the scope fetch computed, whatever spelling the challenge asks for.
 	cacheScope := scope

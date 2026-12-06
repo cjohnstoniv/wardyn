@@ -440,3 +440,79 @@ func TestNewACRIdentityTakesAzureContainerRegistryOnly(t *testing.T) {
 		}
 	}
 }
+
+// flipSource is an inert credential source that also mints identity tokens: its first Lookup answers first,
+// every later one answers then (a Username "" is no entry); repositoryToken counts and returns a fixed token.
+type flipSource struct {
+	host, repo  string
+	first, then RegistryAuth
+	lookups     atomic.Int32
+	mints       atomic.Int32
+}
+
+func (f *flipSource) Lookup(string) (RegistryAuth, bool, error) {
+	a := f.then
+	if f.lookups.Add(1) == 1 {
+		a = f.first
+	}
+	return a, a.Username != "", nil
+}
+
+func (f *flipSource) serves(h, r string) bool { return h == f.host && r == f.repo }
+
+func (f *flipSource) repositoryToken(context.Context, *http.Client, string) (string, time.Time, error) {
+	f.mints.Add(1)
+	return "identity-token", time.Now().Add(time.Minute), nil
+}
+
+func (f *flipSource) invalidate(string) {}
+
+// A read chooses its credential once: when the auth file changes between its first request and the challenge,
+// in either direction, the read keeps its first choice through the challenge and the retry. A static read
+// never mints an identity token, and an identity read never asks the realm with the static credential or
+// caches a static bearer under the identity's key.
+func TestReadKeepsOneCredentialChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		first, then    RegistryAuth
+		wantBearer     string
+		mints, realmed int32
+	}{
+		{"static, then no entry", RegistryAuth{Username: "u", Password: "p"}, RegistryAuth{}, "static-bearer", 0, 1},
+		{"no entry, then static", RegistryAuth{}, RegistryAuth{Username: "u", Password: "p"}, "identity-token", 1, 0},
+	} {
+		var realmHits atomic.Int32
+		var served atomic.Value
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/token" {
+				realmHits.Add(1)
+				_, _ = w.Write([]byte(`{"token":"static-bearer"}`))
+				return
+			}
+			if b := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); b == "static-bearer" || b == "identity-token" {
+				served.Store(b)
+				serveManifest(w, imageBody, ociManifestType, "")
+				return
+			}
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+host(srv)+`/token",service="`+host(srv)+`"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		src := &flipSource{host: host(srv), repo: acrRepo, first: tc.first, then: tc.then}
+		c := newTestClient(t, src, testGuard(), nil, srv)
+		_, err := c.Manifest(context.Background(), mustRef(t, host(srv)+"/"+acrRepo+"@"+sum(imageBody)))
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got, _ := served.Load().(string); got != tc.wantBearer || src.mints.Load() != tc.mints || realmHits.Load() != tc.realmed {
+			t.Errorf("%s: served %q, %d mints, %d realm requests; want %q, %d, %d", tc.name, got, src.mints.Load(), realmHits.Load(),
+				tc.wantBearer, tc.mints, tc.realmed)
+		}
+		for k, v := range c.tokens {
+			if strings.HasPrefix(k, "identity|") != (v.header == "Bearer identity-token") {
+				t.Errorf("%s: cache key %q holds %q", tc.name, k, v.header)
+			}
+		}
+	}
+}
