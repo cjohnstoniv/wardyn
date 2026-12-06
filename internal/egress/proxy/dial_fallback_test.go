@@ -97,17 +97,16 @@ func blockUntilDone(ctx context.Context, _ string) (net.Conn, error) {
 	return nil, ctx.Err()
 }
 
-// An address that never answers cannot use the whole budget: each attempt has the budget left divided by the
-// addresses left, so the second address is reached and answers. The attempts' own deadlines show the split; the
-// outer deadline is only a guard against a hang.
+// An address that never answers cannot use the whole budget: the first attempt is cut off before the overall
+// deadline, and the second, the last address, gets everything up to it. Absolute deadlines are compared, so a slow
+// scheduler cannot change the outcome; the outer deadline is only a guard against a hang.
 func TestDialVetted_ABlackholedFirstAddressStillReachesTheSecond(t *testing.T) {
-	const budget = 2 * time.Second
 	var mu sync.Mutex
-	var shares []time.Duration
+	var deadlines []time.Time
 	rec := &dialRecorder{dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		if d, ok := ctx.Deadline(); ok {
 			mu.Lock()
-			shares = append(shares, time.Until(d))
+			deadlines = append(deadlines, d)
 			mu.Unlock()
 		}
 		if addr == deadAddr+":443" {
@@ -117,8 +116,9 @@ func TestDialVetted_ABlackholedFirstAddressStillReachesTheSecond(t *testing.T) {
 		return c, nil
 	}}
 	p := newProxy(Options{RunID: uuid.New(), Dial: rec.Dial})
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	overall, _ := ctx.Deadline()
 	conn, err := p.dialVetted(ctx, "tcp", dialTarget(ips(deadAddr, goodAddr), 443), "multi.example.com")
 	if err != nil {
 		t.Fatalf("dial: %v, want the second address to answer", err)
@@ -129,14 +129,14 @@ func TestDialVetted_ABlackholedFirstAddressStillReachesTheSecond(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(shares) != 2 {
-		t.Fatalf("%d attempt deadlines, want 2", len(shares))
+	if len(deadlines) != 2 {
+		t.Fatalf("%d attempt deadlines, want 2", len(deadlines))
 	}
-	if shares[0] <= budget/4 || shares[0] > budget/2 {
-		t.Errorf("the blackholed address had %s, want half of the %s budget", shares[0], budget)
+	if !deadlines[0].Before(overall) {
+		t.Errorf("the blackholed address's deadline %s is not before the overall deadline %s", deadlines[0], overall)
 	}
-	if shares[1] <= budget/4 || shares[1] > budget {
-		t.Errorf("the second address had %s, want what was left of the %s budget", shares[1], budget)
+	if !deadlines[1].Equal(overall) {
+		t.Errorf("the second address's deadline %s, want the overall deadline %s", deadlines[1], overall)
 	}
 }
 
@@ -192,8 +192,8 @@ func (r *pairResolver) LookupIP(string) ([]net.IP, error) {
 	return ips("93.184.216.40", "93.184.216.41"), nil
 }
 
-// A dial drops the cached answer only when every address was tried and failed on its own, and only while that answer is
-// still the one dialed.
+// A dial drops the cached answer when every address was tried and failed on its own, including at the dialer's own
+// timeout, and only while that answer is still the one dialed. The caller's cancel or deadline never drops it.
 func TestDialVetted_ForgetsTheCachedAnswerOnlyWhenEveryAddressFailed(t *testing.T) {
 	const host = "multi.example.com"
 	refused := func(context.Context, string) (net.Conn, error) { return nil, errors.New("connection refused") }
@@ -202,12 +202,17 @@ func TestDialVetted_ForgetsTheCachedAnswerOnlyWhenEveryAddressFailed(t *testing.
 		dial       func(context.Context, string) (net.Conn, error)
 		ctx        func() (context.Context, context.CancelFunc)
 		wantLookup int32 // lookups after a second one made to see whether the answer was kept
-		one        bool  // the host resolves to one address, and the dial has a 50ms budget of its own
+		one        bool  // the host resolves to one address, and the dial has a 50ms budget of its own (or the context's, if sooner)
 		beforeDial func(c *cachedResolver)
+		budget     time.Duration // the dial's own budget, for two addresses
 	}{
 		{name: "every address refused", dial: refused, wantLookup: 2},
 		{name: "one address refused", dial: refused, one: true, wantLookup: 2},
-		{name: "one address timed out", dial: blockUntilDone, one: true, wantLookup: 1},
+		{name: "one address timed out at the dialer's own limit", dial: blockUntilDone, one: true, wantLookup: 2},
+		{name: "every address timed out at the dialer's own limit", dial: blockUntilDone, wantLookup: 2, budget: 80 * time.Millisecond},
+		{name: "the caller's deadline ended the attempt", dial: blockUntilDone, one: true, ctx: func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 20*time.Millisecond)
+		}, wantLookup: 1},
 		{name: "the second answers", dial: func(_ context.Context, addr string) (net.Conn, error) {
 			if addr == deadAddr+":443" {
 				return nil, errors.New("connection refused")
@@ -235,6 +240,9 @@ func TestDialVetted_ForgetsTheCachedAnswerOnlyWhenEveryAddressFailed(t *testing.
 			p := newProxy(Options{RunID: uuid.New(), Resolver: res})
 			if tc.one {
 				p.dialBudget = 50 * time.Millisecond
+			}
+			if tc.budget > 0 {
+				p.dialBudget = tc.budget
 			}
 			p.dial = func(ctx context.Context, _, addr string) (net.Conn, error) {
 				if tc.beforeDial != nil {
