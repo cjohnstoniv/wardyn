@@ -8,7 +8,9 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -90,6 +92,9 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		if rows[eg.ID.String()]["decidable"] != nil {
 			t.Errorf("owner's row decidable = %v, want not told", rows[eg.ID.String()]["decidable"])
 		}
+		if rows[eg.ID.String()]["second_human"] != true {
+			t.Errorf("owner's row second_human = %v, want true, as for a security viewer of the same row", rows[eg.ID.String()]["second_human"])
+		}
 	})
 
 	t.Run("a decided row is never marked", func(t *testing.T) {
@@ -141,8 +146,9 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		f.aps.byID[modern.ID], f.aps.byID[exact.ID] = modern, exact
 		f.aps.mu.Unlock()
 		rows := f.listed(dcSecurity(t, dcSec), "?state=PENDING")
-		if got := rows[modern.ID.String()]["max_scope"]; got != string(types.ScopeUntil) || rows[modern.ID.String()]["decidable"] != true {
-			t.Errorf("modern host hold max_scope = %v, decidable = %v, want the rule's until and true", got, rows[modern.ID.String()]["decidable"])
+		// Neither verb takes until on a host hold: the widest scope open under the cap is once.
+		if got := rows[modern.ID.String()]["max_scope"]; got != string(types.ScopeOnce) || rows[modern.ID.String()]["decidable"] != true {
+			t.Errorf("modern host hold max_scope = %v, decidable = %v, want once and true under an until cap", got, rows[modern.ID.String()]["decidable"])
 		}
 		if got := rows[exact.ID.String()]["max_scope"]; got != string(types.ScopeOnce) {
 			t.Errorf("exact host hold max_scope = %v, want once", got)
@@ -166,7 +172,9 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		if f.row(eg).State != types.ApprovalPending {
 			t.Errorf("state %s after the refusal, want PENDING", f.row(eg).State)
 		}
-		// The admin token's break-glass needs no second person, so its row still offers once.
+		// The admin token's break-glass needs no second person, so its row still offers once. That is the list's
+		// "a decision is open", not a promise for both verbs: approve still reads the run for the organisation's
+		// restrictions before the bypass (503 when it cannot), and deny does not.
 		aw := do(t, f.srv, http.MethodGet, "/api/v1/approvals?state=PENDING", adminToken, "")
 		var arows []map[string]any
 		if err := json.Unmarshal(aw.Body.Bytes(), &arows); err != nil || len(arows) != 1 {
@@ -174,6 +182,12 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		}
 		if arows[0]["decidable"] != true || arows[0]["max_scope"] != string(types.ScopeOnce) {
 			t.Errorf("admin token row decidable = %v, max_scope = %v, want true and once", arows[0]["decidable"], arows[0]["max_scope"])
+		}
+		if w := f.decide(nil, eg, "approve", ""); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("the admin token's approve with the run unreadable: %d %s, want 503", w.Code, w.Body)
+		}
+		if w := f.decide(nil, eg, "deny", ""); w.Code != http.StatusOK {
+			t.Errorf("the admin token's deny with the run unreadable: %d %s, want 200", w.Code, w.Body)
 		}
 	})
 
@@ -193,6 +207,23 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		}
 		if f.row(eg).State != types.ApprovalPending {
 			t.Errorf("state %s after the refusal, want PENDING", f.row(eg).State)
+		}
+	})
+
+	t.Run("a hold no decision can take is left out of Waiting on you and attention, ahead of one that can", func(t *testing.T) {
+		f := newDCFix(t)
+		f.st.setRules(f.root.ID, withMaxScope(dcRule(types.DeciderKindEgressDomain, types.DeciderUnitAdmins), types.ScopeUntil))
+		legacy := f.hostHold() // from a proxy that takes no once: it is decided for the run, which the cap refuses
+		time.Sleep(2 * time.Millisecond)
+		plain := f.hold(types.DeciderKindEgressDomain)
+		viewer := dcSecurity(t, dcSec)
+		w, rows := f.inbox(viewer, "?decidable_by=me")
+		if w.Code != http.StatusOK || len(rows) != 1 || rows[0]["id"] != plain.ID.String() || rows[0]["decidable"] != true {
+			t.Errorf("Waiting on you = %d %s, want only the plain egress hold, decidable", w.Code, w.Body)
+		}
+		ctx := dcCtx(dcSec, oidc.RoleSecurityAdmin, nil, false)
+		if f.mayDecideAs(ctx, legacy) || !f.mayDecideAs(ctx, plain) {
+			t.Errorf("mayDecide: legacy host hold %v, plain egress hold %v, want false and true (the attention view reads it)", f.mayDecideAs(ctx, legacy), f.mayDecideAs(ctx, plain))
 		}
 	})
 }

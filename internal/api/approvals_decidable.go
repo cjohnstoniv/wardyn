@@ -145,7 +145,9 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 				runs[ap.RunID] = got
 			}
 			if got == nil && !operator {
-				rows[i].RulesUnreadable = deciderKindOf(ap) != "" && (tree != nil || terr != nil)
+				if rows[i].RulesUnreadable = deciderKindOf(ap) != "" && (tree != nil || terr != nil); rows[i].RulesUnreadable {
+					rows[i].SecondHuman = true // as for a security caller: the fallback rule asks for a second person
+				}
 				continue
 			}
 			if got != nil {
@@ -157,12 +159,12 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		if !operator && terr != nil && deciderKindOf(ap) != "" {
 			// decide reads the global tree before it looks at the run's unit, so a run with no unit is refused too: the
 			// row is told as unreadable and not actionable whatever the run says.
-			rows[i].RulesUnreadable = true
+			rows[i].RulesUnreadable, rows[i].SecondHuman = true, true
 			continue
 		}
 		v, err := s.governingRule(r.Context(), ap, run)
 		if err != nil && !operator {
-			rows[i].RulesUnreadable = true // governingRule fails only for a kind a rule could govern
+			rows[i].RulesUnreadable, rows[i].SecondHuman = true, true // governingRule fails only for a kind a rule could govern
 			continue
 		}
 		may := ap.Kind != types.ApprovalCredentialReauth && !ap.PolicyChanged && s.decidableKindAndOwner(r, ap, run)
@@ -177,13 +179,12 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		rows[i].SecondHuman = v.secondHuman() || unreadable // the rules that cannot be read are read as asking for a second person
 		var scopeCap types.ApprovalScope
 		if v.kind == types.DeciderKindEgressDomain {
-			scopeCap = v.effectiveMaxScope()
-			if hostCallExact(ap) {
-				scopeCap = types.ScopeOnce // an exact hold takes no wider scope, whatever the rule says
-			} else if isHostCallRow(ap) && !hostCallAcceptsOnce(ap) && scopeCap != "" && scopeRank(scopeCap) < scopeRank(types.ScopeRun) {
-				// A hold from a proxy that takes no once is decided for the run, and a cap below run refuses that
-				// whichever verb it is: there is nothing to offer.
-				scopeCap, may = "", false
+			widest, ok := decisionScope(ap, v)
+			if !ok {
+				may = false // no scope this kind takes is one the cap lets through, whichever verb: nothing to offer
+			}
+			if v.effectiveMaxScope() != "" || hostCallExact(ap) {
+				scopeCap = widest
 			}
 		} else if v.rule != nil {
 			scopeCap = v.rule.MaxScope
@@ -239,7 +240,53 @@ func (s *Server) mayDecide(r *http.Request, ap types.ApprovalRequest, run types.
 	if !s.decidableKindAndOwner(r, ap, run) {
 		return false
 	}
+	if !s.scopeAvailable(r, ap, run) {
+		return false
+	}
 	return s.secondHumanAllows(r, ap, run)
+}
+
+// decisionScope is the widest scope a decision on an egress request may take, and whether any scope is open at all:
+// the scopes its kind takes, cut by the cap that governs it (deciderVerdict.effectiveMaxScope). A plain egress
+// request takes once, until and run; a host hold from a proxy that accepts once takes once and run; one from an
+// older proxy takes run; one approved by its exact bytes takes once (hostCallDecisionRule). Under a cap below run
+// an older proxy's hold is open to no decision, approve or deny. It is the one rule the projection, the Waiting on
+// you list and the attention view share.
+func decisionScope(ap types.ApprovalRequest, v deciderVerdict) (types.ApprovalScope, bool) {
+	var supported []types.ApprovalScope
+	switch {
+	case hostCallExact(ap):
+		supported = []types.ApprovalScope{types.ScopeOnce}
+	case hostCallAcceptsOnce(ap):
+		supported = []types.ApprovalScope{types.ScopeOnce, types.ScopeRun}
+	case isHostCallRow(ap):
+		supported = []types.ApprovalScope{types.ScopeRun}
+	default:
+		supported = []types.ApprovalScope{types.ScopeOnce, types.ScopeUntil, types.ScopeRun}
+	}
+	limit := scopeRank(types.ScopeAlways) // no rule, no cap
+	if c := v.effectiveMaxScope(); c != "" {
+		limit = scopeRank(c)
+	}
+	var widest types.ApprovalScope
+	for _, sc := range supported {
+		if scopeRank(sc) <= limit && scopeRank(sc) > scopeRank(widest) {
+			widest = sc
+		}
+	}
+	return widest, widest != ""
+}
+
+// scopeAvailable reports whether a decision on ap has a scope to take under the cap that governs it. Only a host
+// hold from an older proxy can have none; any other row takes once at least, and the rules are not read for it.
+func (s *Server) scopeAvailable(r *http.Request, ap types.ApprovalRequest, run types.AgentRun) bool {
+	if !isHostCallRow(ap) || hostCallExact(ap) || hostCallAcceptsOnce(ap) {
+		return true
+	}
+	v, err := s.governingRule(r.Context(), ap, run)
+	v.unreadable = err != nil // rules that cannot be read cap a decision at once
+	_, ok := decisionScope(ap, v)
+	return ok
 }
 
 // decidableKindAndOwner mirrors authorizeUserDecision's verdict (the 404/403
