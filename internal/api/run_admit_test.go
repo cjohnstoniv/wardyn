@@ -519,7 +519,8 @@ var runEndWrites = []string{"UpdateRunStateIf", "UpdateRunStateIfIdle", "UpdateR
 	"RevokeRunner", "UpdateRunStateIfExit", "updateRunStateIfExit"}
 
 // runEndWriteHelpers are the functions that are themselves one runEndWrites write and are named in runEndWrites, so
-// each of their callers is held to the fence instead of their own body (file and function).
+// each of their callers is held to the fence instead of their own body (file and function). Only the store calls a
+// helper returns directly are excused; a write anywhere else in its body, a callback's included, is checked as any other.
 var runEndWriteHelpers = map[[2]string]bool{{"run_exit_reason.go", "updateRunStateIfExit"}: true}
 
 // TestRunEndWritersHoldTheStartFence: every call of a runEndWrites method in the non-test files of internal/api
@@ -557,18 +558,30 @@ func TestRunEndWritersHoldTheStartFence(t *testing.T) {
 			t.Fatal(err)
 		}
 		file := filepath.Base(path)
-		var bodies []ast.Node      // every function body, a literal's or a declaration's
-		var wrapped []*ast.FuncLit // literals handed to a wrapper
-		var fences []token.Pos     // calls that take the fence
-		var helpers []ast.Node     // bodies of runEndWriteHelpers, whose callers are checked instead
-		var writes []*ast.CallExpr // calls of a runEndWrites method
+		var bodies []ast.Node       // every function body, a literal's or a declaration's
+		var wrapped []*ast.FuncLit  // literals handed to a wrapper
+		var fences []token.Pos      // calls that take the fence
+		var excused []*ast.CallExpr // the calls a runEndWriteHelpers function returns directly, whose callers are checked instead
+		var writes []*ast.CallExpr  // calls of a runEndWrites method
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
 				if n.Body != nil {
 					bodies = append(bodies, n.Body)
 					if runEndWriteHelpers[[2]string{file, n.Name.Name}] {
-						helpers = append(helpers, n.Body)
+						ast.Inspect(n.Body, func(h ast.Node) bool {
+							switch h := h.(type) {
+							case *ast.FuncLit:
+								return false // a write in a callback is not a direct return
+							case *ast.ReturnStmt:
+								for _, r := range h.Results {
+									if c, ok := r.(*ast.CallExpr); ok {
+										excused = append(excused, c)
+									}
+								}
+							}
+							return true
+						})
 					}
 					if wraps(file, n.Name.Name) && !slices.ContainsFunc(callsIn(n.Body), func(c *ast.CallExpr) bool { return takes(callee(c)) }) {
 						t.Errorf("%s: %s runs a write under the fence but takes none", fset.Position(n.Pos()), n.Name.Name)
@@ -597,7 +610,7 @@ func TestRunEndWritersHoldTheStartFence(t *testing.T) {
 		for _, w := range writes {
 			seen[callee(w)] = true
 			in := func(n ast.Node) bool { return n.Pos() <= w.Pos() && w.End() <= n.End() }
-			if slices.ContainsFunc(wrapped, func(l *ast.FuncLit) bool { return in(l) }) || slices.ContainsFunc(helpers, in) {
+			if slices.ContainsFunc(wrapped, func(l *ast.FuncLit) bool { return in(l) }) || slices.Contains(excused, w) {
 				continue
 			}
 			var inner ast.Node
@@ -618,10 +631,11 @@ func TestRunEndWritersHoldTheStartFence(t *testing.T) {
 	}
 }
 
-// TestCasRunStateHeldCallersEndARunningRun: casRunStateHeld takes the start fence around every write it makes
-// (run_held_store.go), which a write needs only when it ends a RUNNING run, so every call of it in the non-test files
-// of internal/api and cmd/wardynd passes from = types.RunRunning. Catches: a held write from another state, which
-// would wait for a fence it does not need.
+// TestCasRunStateHeldCallersEndARunningRun: casRunStateHeld and casRunStateExitHeld take the start fence around every
+// write they make (run_held_store.go), which a write needs only when it ends a RUNNING run, so every call of either in
+// the non-test files of internal/api and cmd/wardynd passes from = types.RunRunning. The one call that does not is
+// casRunStateHeld's own pass-through to casRunStateExitHeld, which hands on the from it was given. Catches: a held
+// write from another state, which would wait for a fence it does not need.
 func TestCasRunStateHeldCallersEndARunningRun(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	more, _ := filepath.Glob("../../cmd/wardynd/*.go")
@@ -635,30 +649,38 @@ func TestCasRunStateHeldCallersEndARunningRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		enclosing := ""
 		ast.Inspect(f, func(n ast.Node) bool {
+			if d, ok := n.(*ast.FuncDecl); ok {
+				enclosing = d.Name.Name
+			}
 			c, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
 			}
-			if sel, ok := c.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "casRunStateHeld" {
+			sel, ok := c.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "casRunStateHeld" && sel.Sel.Name != "casRunStateExitHeld" {
 				return true
+			}
+			if enclosing == "casRunStateHeld" && sel.Sel.Name == "casRunStateExitHeld" {
+				return true // the wrapper passes its caller's from on, and its callers are checked
 			}
 			calls++
 			running := false
-			if len(c.Args) == 4 {
+			if len(c.Args) == map[string]int{"casRunStateHeld": 4, "casRunStateExitHeld": 5}[sel.Sel.Name] {
 				if from, ok := c.Args[2].(*ast.SelectorExpr); ok {
 					x, ok := from.X.(*ast.Ident)
 					running = ok && x.Name == "types" && from.Sel.Name == "RunRunning"
 				}
 			}
 			if !running {
-				t.Errorf("%s: casRunStateHeld from a state other than types.RunRunning", fset.Position(c.Pos()))
+				t.Errorf("%s: %s from a state other than types.RunRunning", fset.Position(c.Pos()), sel.Sel.Name)
 			}
 			return true
 		})
 	}
 	if calls == 0 {
-		t.Error("no call of casRunStateHeld found: drop this pin or name the write that replaced it")
+		t.Error("no call of casRunStateHeld or casRunStateExitHeld found: drop this pin or name the write that replaced it")
 	}
 }
 
