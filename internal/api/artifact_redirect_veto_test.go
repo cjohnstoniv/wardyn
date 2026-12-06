@@ -220,7 +220,9 @@ func TestPlanArtifactRedirect_SecondPortOfATokenHostIsAudited(t *testing.T) {
 					t.Errorf("no denied row with the refusal %q in %+v", want, rec.snapshot())
 				}
 				if want != "Refused: another redirect for this host on port 443 carries a token, and a token is injected per host, never per host:port, "+
-					"so the redirect on port 8443 is not applied; give each mirror its own host" {
+					"so the redirect on port 8443 is not applied: it gets no mirror entry, no tool config and no token, and the public "+
+					"hosts it replaces are not allowed through it (an ecosystem's public hosts are denied on every run unless another redirect gives that "+
+					"ecosystem a mirror on the run); give each mirror its own host" {
 					t.Errorf("refusal text drifted: %q", want)
 				}
 			}

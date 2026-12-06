@@ -298,8 +298,12 @@ func TestAdmitReadsAtMost64Referrers(t *testing.T) {
 		f.referrer(bundleV03, nil, nil) // a referrer manifest with no bundle layer
 	}
 	a := imageadmit.NewAdmitter(f, imageadmit.AdmitterOptions{})
-	v, _ := admit(t, a, compile(t, s, corpCI()), ref)
-	wantReason(t, v, imageadmit.SignatureMissing)
+	v, err := admit(t, a, compile(t, s, corpCI()), ref)
+	// 65 referrers were named and the 65th was not read: no signature among the 64 is not an absence.
+	wantReason(t, v, imageadmit.AdmissionUnavailable)
+	if !errors.Is(err, imageadmit.ErrIncomplete) {
+		t.Fatalf("err = %v, want ErrIncomplete", err)
+	}
 	if got := f.n("Manifest") - f.n("Manifest:1.4"); got != imageadmit.MaxReferrers {
 		t.Fatalf("referrer manifests read = %d, want %d", got, imageadmit.MaxReferrers)
 	}

@@ -454,11 +454,45 @@ func TestReferrersReadsAtMost64(t *testing.T) {
 	defer srv.Close()
 	c := newTestClient(t, nil, testGuard(), nil, srv)
 	got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), sum(imageBody), "")
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err = %v, want ErrIncomplete: matching descriptors were left out", err)
 	}
 	if len(got) != MaxReferrers {
 		t.Fatalf("got %d referrers, want the cap %d", len(got), MaxReferrers)
+	}
+}
+
+// Only a listing that is cut is incomplete: one that is exactly the limit is whole, on the referrers API and on
+// the tag schema, and one past it is cut on both.
+func TestReferrersTruncationIsIncompleteOnlyWhenCut(t *testing.T) {
+	subject := sum(imageBody)
+	tag := "sha256-" + strings.TrimPrefix(subject, "sha256:")
+	for _, tc := range []struct {
+		name     string
+		n        int
+		fallback bool
+		want     bool // incomplete
+	}{
+		{"api, at the limit", MaxReferrers, false, false},
+		{"api, one over", MaxReferrers + 1, false, true},
+		{"tag schema, at the limit", MaxReferrers, true, false},
+		{"tag schema, one over", MaxReferrers + 1, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.fallback && r.URL.Path != "/v2/team/app/manifests/"+tag {
+					http.NotFound(w, r)
+					return
+				}
+				serveManifest(w, pageIndex(0, tc.n, bundleType), ociIndexType, "")
+			}))
+			defer srv.Close()
+			c := newTestClient(t, nil, testGuard(), nil, srv)
+			got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
+			if errors.Is(err, ErrIncomplete) != tc.want || (!tc.want && err != nil) || len(got) != min(tc.n, MaxReferrers) {
+				t.Fatalf("got %d referrers, %v; want %d and incomplete=%v", len(got), err, min(tc.n, MaxReferrers), tc.want)
+			}
+		})
 	}
 }
 

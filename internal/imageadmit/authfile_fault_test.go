@@ -48,7 +48,7 @@ func TestAuthFileFaultIsRegistryDown(t *testing.T) {
 	if _, err := ReadLegacy(ctx, c, repo, subject); !registryDown(err) {
 		t.Errorf("ReadLegacy: %v, want the check to fail, not the tag skipped", err)
 	}
-	if _, err := NewAdmitter(c, AdmitterOptions{}).bundles(ctx, repo, subject); !registryDown(err) {
+	if _, _, err := NewAdmitter(c, AdmitterOptions{}).bundles(ctx, repo, subject); !registryDown(err) {
 		t.Errorf("referrer read: %v, want the check to fail, not the referrer skipped", err)
 	}
 }

@@ -61,8 +61,10 @@ func NewAdmitter(reg Registry, o AdmitterOptions) *Admitter {
 //     covers is ever contacted.
 //   - A tag is resolved to a digest on every call and never kept, so a moved tag is checked again; the digest
 //     comes from the manifest bytes. A digest reference is fetched by digest on a miss.
-//   - The verdict is kept for req.Fingerprint() and the digest. Concurrent checks of one key share one set of
-//     reads, and a caller that gives up does not fail the others.
+//   - The verdict is kept for req.Fingerprint() and the digest; a refusal also for the repository the evidence was
+//     read from, since signatures are found per repository, while an admission holds for the digest wherever it
+//     is pulled. Concurrent checks of one key share one set of reads, and a caller that gives up does not fail
+//     the others.
 //
 // The error is non-nil exactly when the verdict is image_admission_unavailable: it is the registry's error, for
 // the log, and Verdict.Detail is its public sentence. Such a verdict is never kept.
@@ -84,12 +86,12 @@ func (a *Admitter) Admit(ctx context.Context, req Requirements) (Verdict, error)
 		}
 		digest = m.Digest
 	}
-	key := cacheKey{fingerprint: req.Fingerprint(), digest: digest}
+	key := cacheKey{fingerprint: req.Fingerprint(), digest: digest, origin: originOfRef(ref)}
 	if v, ok := a.cache.get(key, a.now()); ok {
 		v.Cached = true
 		return v, nil
 	}
-	ch := a.flight.DoChan(string(key.fingerprint[:])+digest, func() (any, error) {
+	ch := a.flight.DoChan(string(key.fingerprint[:])+digest+"\x00"+key.origin, func() (any, error) {
 		return a.check(context.WithoutCancel(ctx), req, ref, key)
 	})
 	select {
@@ -116,7 +118,7 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 		}
 	}
 	repo := Ref{Registry: ref.Registry, Repo: ref.Repo}
-	bundles, err := a.bundles(ctx, repo, key.digest)
+	bundles, incomplete, err := a.bundles(ctx, repo, key.digest)
 	if err != nil {
 		return unavailable(ref, key.digest, err), err
 	}
@@ -125,6 +127,12 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 		return unavailable(ref, key.digest, err), err
 	}
 	v := CheckCandidates(req, key.digest, Candidates{Bundles: bundles, Legacy: legacy})
+	if incomplete != nil && v.Reason != "" {
+		// A referrers listing that was not read to its end proves no absence, and what was read did not satisfy
+		// the policy: the check could not be made, which is not a refusal about the signatures. It is answered
+		// as an unavailable check and never kept, so the next check reads again.
+		return unavailable(ref, key.digest, incomplete), incomplete
+	}
 	a.cache.put(key, v, a.now())
 	return v, nil
 }
@@ -132,23 +140,27 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 // bundles reads the Sigstore bundles that refer to digest: from at most MaxReferrers referrers in all, and only
 // the first MaxCandidatesPerSigner bundles, since Check verifies no more. A referrer whose manifest or blob is
 // missing, too large or not its digest is skipped, as an unsigned one is; a registry that cannot be read fails
-// the whole check. A referrers index that does not parse lists none.
-func (a *Admitter) bundles(ctx context.Context, repo Ref, digest string) ([][]byte, error) {
+// the whole check. A referrers index that does not parse lists none. A listing that could not be read to its end
+// (ErrIncomplete) keeps the referrers it did list, and the second result is that error; so is a list cut to
+// MaxReferrers across the artifact types.
+func (a *Admitter) bundles(ctx context.Context, repo Ref, digest string) (out [][]byte, incomplete error, err error) {
 	var refs []Descriptor
 	for _, at := range bundleArtifactTypes {
 		ds, err := a.reg.Referrers(ctx, repo, digest, at)
-		if errors.Is(err, ErrMalformed) { // an index that does not parse names no bundle: unsigned, as an empty one is
+		switch {
+		case errors.Is(err, ErrIncomplete):
+			incomplete = err
+		case errors.Is(err, ErrMalformed): // an index that does not parse names no bundle: unsigned, as an empty one is
 			continue
-		}
-		if err != nil {
-			return nil, err
+		case err != nil:
+			return nil, nil, err
 		}
 		refs = append(refs, ds...)
 	}
 	if len(refs) > MaxReferrers {
 		refs = refs[:MaxReferrers]
+		incomplete = fmt.Errorf("%w: more than %d referrers named", ErrIncomplete, MaxReferrers)
 	}
-	var out [][]byte
 	for _, d := range refs {
 		if len(out) == MaxCandidatesPerSigner {
 			break
@@ -158,10 +170,10 @@ func (a *Admitter) bundles(ctx context.Context, repo Ref, digest string) ([][]by
 		case err == nil && b != nil:
 			out = append(out, b)
 		case err != nil && registryDown(err):
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return out, nil
+	return out, incomplete, nil
 }
 
 // bundle fetches the bundle a referrer manifest holds as its first bundle layer; nil when it holds none.
@@ -229,6 +241,8 @@ func unavailableDetail(ref Ref, err error) string {
 		return timeoutDetail
 	case errors.Is(err, context.Canceled):
 		return "the check was cancelled"
+	case errors.Is(err, ErrIncomplete):
+		return "the list of signatures at " + ref.Registry + " could not be read to its end"
 	case errors.Is(err, ErrNotFound):
 		return ref.Registry + " has no image " + image + " (check the name and tag)"
 	case errors.Is(err, ErrDigestMismatch):
@@ -269,6 +283,8 @@ func LogCause(err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
+	case errors.Is(err, ErrIncomplete):
+		return "incomplete"
 	case errors.Is(err, ErrNotFound):
 		return "not_found"
 	case errors.Is(err, ErrDigestMismatch):
