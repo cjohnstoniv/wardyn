@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
@@ -75,14 +77,40 @@ func (g *goneProbe) holdThreeReplicas(holderAt int) []*Server {
 	return slices.Insert(replicas, holderAt, g.srv)
 }
 
+// gatedStatus is the gone rig's runner with the status call of a probe held at the test's door once on is set: each
+// call that arrives says so on arrive and then waits for a release (or for stop, which ends the test), so the test
+// decides which probe is answered, and when.
+type gatedStatus struct {
+	*goneProbeRunner
+	on      atomic.Bool
+	arrive  chan struct{}
+	release chan struct{}
+	stop    chan struct{}
+}
+
+func (r *gatedStatus) Status(ctx context.Context, ref string) (runner.Status, error) {
+	if r.on.Load() {
+		select {
+		case r.arrive <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.release:
+		case <-r.stop:
+		}
+	}
+	return r.goneProbeRunner.Status(ctx, ref)
+}
+
 // goneFromAFreshRemoval starts from a container just removed: no absence stamp, and a watcher lease no replica holds.
 // The holder's sweep makes the first absent check, which stamps the run, and its watcher then makes the confirming
 // checks. The time each check decides on (the database time it reads before its status call) is the test's, never the
 // wall clock's: it is frozen at the first check's own reading, which is before the stamp, so no check is due however
-// long the runner stalls. The run is then confirmed by moving it to exactly the stored stamp plus
-// store.RunnerSandboxGoneAfter, the first instant a check is due, and the run must end within two status checks of that
-// move: the one a check already begun may still make on the old time, and the first eligible one. A watcher that
-// needed further eligible probes would not end it that soon. The wall-clock waits only fail a test that hangs.
+// long the runner stalls. The watcher's probes are then stepped one at a time through gatedStatus. A probe reads its
+// time before its status call, so the test sets the time while the probe before it is held, and the next probe holds
+// the new time at the door. The run must be RUNNING after a probe answered at the stored stamp plus
+// store.RunnerSandboxGoneAfter less a millisecond, and must end on the one probe answered at the stamp plus
+// store.RunnerSandboxGoneAfter: no further probe is let through. The wall-clock waits only fail a test that hangs.
 // replicas is how many replicas share the database, the holder at holderAt.
 func goneFromAFreshRemoval(t *testing.T, replicas, holderAt int) {
 	prev := reconcileWatchIntervalNS.Swap(int64(5 * time.Millisecond))
@@ -93,6 +121,9 @@ func goneFromAFreshRemoval(t *testing.T, replicas, holderAt int) {
 		t.Fatal(err)
 	}
 	g.exec(`UPDATE agent_runs SET sandbox_absent_at=NULL, watcher_heartbeat=now()-interval '1 hour' WHERE id=$1`)
+	gate := &gatedStatus{goneProbeRunner: g.gp, arrive: make(chan struct{}, 64), release: make(chan struct{}), stop: make(chan struct{})}
+	t.Cleanup(func() { close(gate.stop) })
+	g.srv.cfg.Runner = gate
 	var frozen atomic.Pointer[time.Time]
 	databaseNow := g.srv.cfg.Store.(store.PG).DatabaseNow // read before the override: the database's own clock
 	moveDBClock(t, g.srv, func() time.Time {
@@ -128,21 +159,41 @@ func goneFromAFreshRemoval(t *testing.T, replicas, holderAt int) {
 	if stamp == nil {
 		t.Fatal("the holder's sweep made no first absent check")
 	}
-	// Three more checks, all on the frozen time before the stamp: none is due, whatever the wall clock did.
-	n := g.gp.calls()
-	waitFor(t, "the watcher's checks before the absence window", func() bool { return g.gp.calls() >= n+3 })
+	arrived := func(what string) {
+		t.Helper()
+		select {
+		case <-gate.arrive:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no probe reached its status call: %s", what)
+		}
+	}
+	let := func(what string) {
+		t.Helper()
+		select {
+		case gate.release <- struct{}{}:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the held probe did not take its release: %s", what)
+		}
+	}
+	justBefore := stamp.Add(store.RunnerSandboxGoneAfter - time.Millisecond)
+	due := stamp.Add(store.RunnerSandboxGoneAfter)
+
+	gate.on.Store(true)
+	arrived("the first held probe")
+	frozen.Store(&justBefore) // the probe held now read the old time; the next one reads this
+	let("the first held probe")
+	arrived("a probe on the just-before-expiry time")
+	let("a probe on the just-before-expiry time") // answered at the last instant before the window is spent
+	arrived("the probe after it")                 // so the one before it has finished its record
 	g.checkStillRunning()
 	if now := g.stampAt(); !sameAt(now, stamp) {
 		t.Fatalf("the stamp moved from %v to %v while the watcher kept checking", stamp, now)
 	}
-	// The first eligible instant. From here the confirming check decides.
-	confirm := stamp.Add(store.RunnerSandboxGoneAfter)
-	before := g.gp.calls()
-	frozen.Store(&confirm)
+	frozen.Store(&due)
+	let("the probe held before the due time")
+	arrived("a probe on the due time")
+	let("the one probe on the due time") // the only eligible answer: any second probe stays held at its door
 	g.awaitGoneEnd()
-	if extra := g.gp.calls() - before; extra > 2 {
-		t.Fatalf("%d status checks from the first eligible instant to the run's end, want at most 2 (one already begun, one eligible)", extra)
-	}
 }
 
 // TestThreeReplicasGoneFromAFreshRemoval_PG: from a container just removed, the run's end takes the same time on three
