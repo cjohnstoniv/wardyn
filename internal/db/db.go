@@ -785,19 +785,13 @@ func withRetiredNames(shipped []string) []string {
 	return append(slices.Clone(shipped), slices.Sorted(maps.Keys(retiredMigrations))...)
 }
 
-// missingMigrations returns, in shipped's order, the shipped names applied does not record. A name whose retired
-// alias is recorded counts as recorded: that database ran the same migration under its old name.
+// missingMigrations returns, in shipped's order, the shipped names applied does not record. The names are
+// literal: wardynd's startup applies a shipped migration its ledger does not name, so a database that records only
+// a retired alias of one would run it again. A retired alias is an allowed extra name, not a stand-in.
 func missingMigrations(shipped, applied []string) []string {
 	var missing []string
 	for _, name := range shipped {
-		if slices.Contains(applied, name) {
-			continue
-		}
-		aliased := false
-		for old, now := range retiredMigrations {
-			aliased = aliased || (now == name && slices.Contains(applied, old))
-		}
-		if !aliased {
+		if !slices.Contains(applied, name) {
 			missing = append(missing, name)
 		}
 	}
@@ -806,8 +800,8 @@ func missingMigrations(shipped, applied []string) []string {
 
 // AppliedMigrationProblems compares the migrations conn's database records with this binary's: unknown are
 // the recorded names this binary does not ship, retired names excepted, by the very check wardynd refuses to
-// start on (unknownAppliedMigrations), and missing are the shipped names the database lacks. Both empty means
-// the database holds exactly the set this binary would leave it with.
+// start on (unknownAppliedMigrations), and missing are the shipped names the database lacks, literally. Both
+// empty means the database holds every name this binary ships and none it refuses.
 func AppliedMigrationProblems(ctx context.Context, conn *pgxpool.Conn) (missing, unknown []string, err error) {
 	shipped, err := ShippedMigrations()
 	if err != nil {
