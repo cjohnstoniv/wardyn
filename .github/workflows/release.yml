@@ -1689,7 +1689,7 @@ jobs:
       id-token: write   # cosign keyless
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           # Pinned for the same reason the image job pins it (see :197): the
           # action's own default floats, and one release must not be signed by
@@ -1791,7 +1791,7 @@ jobs:
       id-token: write   # cosign sign-blob (keyless)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           # LOAD-BEARING, not tidiness: `Sign the checksums` below uses
           # --output-signature/--output-certificate, which cosign v3 refuses
