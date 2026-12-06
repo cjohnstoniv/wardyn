@@ -61,10 +61,7 @@ func (s *Server) handleCreateRunRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	id := store.RunCreateKeyID{Principal: principalFromRequest(r), KeySHA256: idempotencyKeySHA256(key)}
-	if via, ok := audit.DelegationFrom(r.Context()); ok {
-		id.Via = via.Delegate.String()
-	}
+	id := runCreateKeyIDOf(r, key)
 	k := store.RunCreateKey{RunCreateKeyID: id, RequestSHA256: runCreateFingerprint(body, r.Header.Get(breakGlassReasonHeader))}
 	claim, err := keys.ClaimRunCreateKey(r.Context(), k, runCreateKeyLease)
 	if err != nil {
@@ -115,6 +112,15 @@ func parseIdempotencyKey(values []string) (string, bool) {
 		}
 	}
 	return v, true
+}
+
+// runCreateKeyIDOf is the scope r's Idempotency-Key key is held in: r's caller and the delegate acting for it.
+func runCreateKeyIDOf(r *http.Request, key string) store.RunCreateKeyID {
+	id := store.RunCreateKeyID{Principal: principalFromRequest(r), KeySHA256: idempotencyKeySHA256(key)}
+	if via, ok := audit.DelegationFrom(r.Context()); ok {
+		id.Via = via.Delegate.String()
+	}
+	return id
 }
 
 // idempotencyKeySHA256 is the form a key is kept and audited in; the key itself never is.

@@ -115,6 +115,7 @@ type runScheduleStore interface {
 	DeleteRunSchedule(ctx context.Context, id uuid.UUID) (bool, error)
 	DueRunSchedules(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunSchedule, error)
 	DueRunSchedulesWithFresh(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, since time.Time, limit int) ([]store.RunSchedule, error)
+	BoundRunCreateKey(ctx context.Context, id store.RunCreateKeyID) (uuid.UUID, bool, error)
 	AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome string) (bool, error)
 	ScheduleOwnerSignedInAt(ctx context.Context, principal string) (time.Time, bool, error)
 	GetPrincipalGroups(ctx context.Context, principal, portal string) (store.PrincipalGroups, error)

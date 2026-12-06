@@ -191,6 +191,21 @@ func (s PG) DueRunSchedulesWithFresh(ctx context.Context, before, afterAt time.T
 		[]any{before, afterAt, afterID, since, limit}, scanRunSchedule)
 }
 
+// BoundRunCreateKey is the run a POST /runs Idempotency-Key in scope id made, and whether it made one: the repeating
+// schedules' sweep reads a slot's booking here when a write after the booking failed and left none on the schedule.
+func (s PG) BoundRunCreateKey(ctx context.Context, id RunCreateKeyID) (uuid.UUID, bool, error) {
+	var runID uuid.UUID
+	err := s.Pool.QueryRow(ctx, `SELECT run_id FROM run_create_keys
+		WHERE principal = $1 AND via = $2 AND key_sha256 = $3 AND run_id IS NOT NULL`, id.Principal, id.Via, id.KeySHA256).Scan(&runID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return uuid.Nil, false, nil
+	case err != nil:
+		return uuid.Nil, false, fmt.Errorf("store: read idempotency key: %w", err)
+	}
+	return runID, true, nil
+}
+
 // AdvanceRunSchedule moves a schedule from the occurrence wasNext to next and records that occurrence's
 // outcome. It is a compare-and-set on next_at: false when another advance already moved it, so one
 // occurrence is never advanced twice.

@@ -258,6 +258,38 @@ func TestRunSchedule_PausesOnDeactivation_PG(t *testing.T) {
 	}
 }
 
+// A booking the schedule does not record (a write after it failed) is found under its slot's key when the owner is
+// found deactivated: the tick cancels that run, records it cancelled identity_inactive and pauses the schedule, rather
+// than pausing the schedule over a run still waiting to start.
+func TestRunSchedule_UnrecordedBookingIsCancelledOnDeactivation_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	v := e.createAs(e.person, "")
+	if _, err := e.pg.IssueLoginIdentity(context.Background(), store.LoginIdentity{Principal: e.personP, Issuer: "https://idp.example",
+		TenantID: "t", ObjectID: "o-1", Email: "person@corp.example"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	due := e.dueIn(v.ID, time.Minute)
+	e.tick()
+	runs := e.bookedRuns()
+	if len(runs) != 1 {
+		t.Fatalf("booked runs = %d, want 1", len(runs))
+	}
+	// The booking stays bound to the slot's key; the schedule is put back as if its record had never been written.
+	e.exec(`UPDATE run_schedules SET next_at = $2, last_due_at = NULL, last_run_id = NULL, last_outcome = '' WHERE id = $1`, v.ID, due)
+	e.exec(`UPDATE principal_identities SET deactivated_at = now() WHERE principal = $1`, e.personP)
+	e.tick()
+	sc := e.wantPaused(v.ID, schedulePausedIdentity)
+	if sc.LastOutcome != scheduleOutcomeCancelled+schedulePausedIdentity || sc.LastRunID == nil || *sc.LastRunID != runs[0] {
+		t.Errorf("the schedule after the tick = %+v; want run %s recorded %s%s", sc, runs[0], scheduleOutcomeCancelled, schedulePausedIdentity)
+	}
+	if r := e.run(runs[0]); r.State == types.RunQueued {
+		t.Errorf("the unrecorded booking is still QUEUED; want it cancelled")
+	}
+	if again := e.bookedRuns(); len(again) != 1 {
+		t.Errorf("the tick booked %d runs in all; want the one", len(again))
+	}
+}
+
 func TestRunSchedule_PausesOnRevocation_PG(t *testing.T) {
 	e := newSchedEnv(t)
 	rev := e.revocations()

@@ -98,7 +98,7 @@ func (sw *scheduleSweep) retryCancels(ctx context.Context) {
 // retryCancel is one pending cancel's turn.
 func (sw *scheduleSweep) retryCancel(ctx context.Context, sc store.RunSchedule) {
 	if sc.LastRunID == nil || sc.LastDueAt == nil {
-		return // a pending cancel is always recorded with its run and slot (dropAdvance)
+		return // a pending cancel is always recorded with its run and slot (dropAdvance, dropInactive)
 	}
 	runID, reason := *sc.LastRunID, strings.TrimPrefix(sc.LastOutcome, scheduleOutcomeCancelPending)
 	stopped, err := sw.cancel(ctx, runID, scheduleKillReason(reason))
