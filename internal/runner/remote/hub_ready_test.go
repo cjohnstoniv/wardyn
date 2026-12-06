@@ -104,6 +104,7 @@ func TestHubLocalAdmissionPrecedesFreshAndResumedDispatch(t *testing.T) {
 			t.Fatal("wrong session phase")
 		}
 		waitOnline(t, ctx, link)
+		waitHubOnline(t, ctx, hub, row.ID)
 		ref := placement.RunnerRefPrefix(row.ID.String()) + "sandbox"
 		if _, err := sub.Exec(ctx, ref, []string{"agent"}); err == nil {
 			t.Fatal("authenticated substrate dispatched without a generation hook")
@@ -125,6 +126,20 @@ func TestHubLocalAdmissionPrecedesFreshAndResumedDispatch(t *testing.T) {
 		awaitValue(t, ctx, hubDone)
 		if admitted.Load() {
 			t.Fatal("disconnect retained local admission")
+		}
+	}
+}
+
+// waitHubOnline waits until hub reads id's runner online. The hub reads online only once the session's READY is
+// recorded, which follows the link reading online by a moment: a test that drops the connection or reads
+// hub.Online straight after waitOnline races it.
+func waitHubOnline(t *testing.T, ctx context.Context, hub *Hub, id uuid.UUID) {
+	t.Helper()
+	for !hub.Online(id) {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the hub never read the runner %s online (its session ended hub-side, or its READY was never recorded): %v", id, ctx.Err())
+		case <-time.After(time.Millisecond):
 		}
 	}
 }

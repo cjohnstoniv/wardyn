@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -52,6 +53,16 @@ type Server struct {
 	times         localTimes
 	// markRefused, when set, marks a refused output OPEN in place of unacknowledgedSince: a test seam.
 	markRefused func(b *outputBuffer, acks uint64)
+	// streamRefused, when set, handles a stream the org took and then refused in place of unacknowledgedIfAlone: a test seam.
+	streamRefused func(b *outputBuffer)
+	// recoveryOpening, when set, runs in a recovery after its copy is counted and before its OPEN, on the OPEN's
+	// budget, and its error ends the recovery as a failed OPEN does: a test seam.
+	recoveryOpening func(ctx context.Context) error
+	// recoveryOpened, when set, runs in a recovery once its OPEN is accepted, on the OPEN's budget and before the
+	// recovery looks at that budget: a test seam.
+	recoveryOpened func(ctx context.Context, st *runnerwire.Stream)
+	// recoveryOpenWait, when set, is a recovery's OPEN budget in place of recoveryOpenTimeout: a test seam.
+	recoveryOpenWait time.Duration
 }
 
 // New opens private output storage beneath the runner's state directory.

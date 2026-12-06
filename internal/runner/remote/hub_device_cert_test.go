@@ -26,13 +26,15 @@ func TestHubAuthOKCarriesDeviceCert(t *testing.T) {
 	eachTransport(t, func(t *testing.T, realWire bool) {
 		for _, c := range []struct {
 			name   string
-			answer func(context.Context) (bool, error)
+			answer func(context.Context) (string, error)
 			want   bool
 		}{
 			{"no answer", nil, false},
-			{"no CA", func(context.Context) (bool, error) { return false, nil }, false},
-			{"CA set", func(context.Context) (bool, error) { return true, nil }, true},
-			{"unreadable", func(context.Context) (bool, error) { return true, errors.New("site config unreadable") }, false},
+			{"no CA", func(context.Context) (string, error) { return "", nil }, false},
+			{"CA set", func(context.Context) (string, error) { return DeviceCertHash("ca-a"), nil }, true},
+			{"unreadable", func(context.Context) (string, error) {
+				return DeviceCertHash("ca-a"), errors.New("site config unreadable")
+			}, false},
 		} {
 			f := newInventoryFixture(t, realWire)
 			f.hub.cfg.DeviceCert = c.answer
@@ -55,18 +57,18 @@ func TestHubRecheckAllEndsAMacSessionWhoseDeviceCertAnswerChanged(t *testing.T) 
 	var answer, reads atomic.Int32
 	answer.Store(unreadable)
 	hub := NewHub(t.Context(), HubConfig{LookupMany: rows.lookupMany,
-		DeviceCert: func(context.Context) (bool, error) {
+		DeviceCert: func(context.Context) (string, error) {
 			reads.Add(1)
 			switch answer.Load() {
 			case caSet:
-				return true, nil
+				return DeviceCertHash("ca-a"), nil
 			case noCA:
-				return false, nil
+				return "", nil
 			}
-			return false, errors.New("site config unreadable")
+			return "", errors.New("site config unreadable")
 		}})
 	t.Cleanup(hub.Close)
-	no, yes := false, true
+	no, yes := "", DeviceCertHash("ca-a")
 	fa, fb, fc := addLiveSession(t, hub, alice, nil), addLiveSession(t, hub, bob, nil), addLiveSession(t, hub, carol, nil)
 	fa.s.deviceCert.Store(&no)  // a Mac told no CA
 	fb.s.deviceCert.Store(&yes) // a Mac told a CA is set
@@ -121,7 +123,12 @@ func TestHubDeviceCertSetFromAnotherReplicaEndsTheMacSession(t *testing.T) {
 				Event:          func(context.Context, runnerwire.Event) error { return nil },
 			}, nil
 		},
-		DeviceCert: func(context.Context) (bool, error) { return caSet.Load(), nil }})
+		DeviceCert: func(context.Context) (string, error) {
+			if caSet.Load() {
+				return DeviceCertHash("ca-a"), nil
+			}
+			return "", nil
+		}})
 	defer hub.Close()
 	online, resumed := make(chan *runnerwire.Peer, 2), make(chan bool, 2)
 	heard := make(chan bool, 4)
@@ -155,4 +162,32 @@ func TestHubDeviceCertSetFromAnotherReplicaEndsTheMacSession(t *testing.T) {
 	if got := awaitValue(t, ctx, heard); !got {
 		t.Fatal("the session after the GOAWAY was not asked for the device certificate")
 	}
+}
+
+// A CA replaced by another, with a CA set before and after, ends a Mac's session that was told the first one's hash:
+// the recheck keys on the PEM's hash, not on whether one is set. A Mac told the new CA's hash stays.
+func TestHubRecheckAllEndsAMacSessionWhoseDeviceCAWasReplaced(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	alice, bob := personRunner("alice"), personRunner("bob")
+	alice.Posture.OS, bob.Posture.OS = "darwin", "darwin"
+	rows := newRows(alice, bob)
+	hub := NewHub(t.Context(), HubConfig{LookupMany: rows.lookupMany,
+		DeviceCert: func(context.Context) (string, error) { return DeviceCertHash("ca-b"), nil }})
+	t.Cleanup(hub.Close)
+	old, current := DeviceCertHash("ca-a"), DeviceCertHash("ca-b")
+	fa, fb := addLiveSession(t, hub, alice, nil), addLiveSession(t, hub, bob, nil)
+	fa.s.deviceCert.Store(&old)     // a Mac told the replaced CA
+	fb.s.deviceCert.Store(&current) // a Mac told the CA now stored
+	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
+	waitRecheckIdle(t, hub)
+	requireOffline(t, fa)
+	requireOnline(t, fb)
+}
+
+func TestDeviceCertHashIsTheSHA256OfThePEM(t *testing.T) {
+	check(t, DeviceCertHash("") == "", "no CA must hash to the empty string")
+	check(t, DeviceCertHash("ca-a") != DeviceCertHash("ca-b"), "two CAs must hash apart")
+	check(t, DeviceCertHash("ca-a") == DeviceCertHash("ca-a"), "one CA must hash alike")
+	// sha256("abc")
+	check(t, DeviceCertHash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "not SHA-256 hex")
 }

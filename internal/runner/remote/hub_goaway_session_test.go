@@ -69,6 +69,7 @@ func TestHubGoawaySessionEndsOnlyThatSession(t *testing.T) {
 		t.Helper()
 		awaitValue(t, ctx, online)
 		waitOnline(t, ctx, link)
+		waitHubOnline(t, ctx, hub, row.ID)
 	}
 	end := func(session string) {
 		t.Helper()
@@ -87,9 +88,7 @@ func TestHubGoawaySessionEndsOnlyThatSession(t *testing.T) {
 			t.Fatalf("%s ended the current session: %v", what, err)
 		case <-time.After(200 * time.Millisecond):
 		}
-		if !hub.Online(row.ID) {
-			t.Fatalf("%s: the current session is not online", what)
-		}
+		waitHubOnline(t, ctx, hub, row.ID) // the session's READY is recorded a moment after its link reads online
 	}
 
 	go func() { done <- client.Connect(ctx) }()
