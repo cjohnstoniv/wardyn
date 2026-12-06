@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
+	"github.com/cjohnstoniv/wardyn/internal/entra"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/loopback"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
@@ -448,25 +449,13 @@ func (c *client) fromFederatedToken(ctx context.Context) (string, time.Duration,
 	if err != nil {
 		return "", 0, err
 	}
-	assertion := strings.TrimSpace(string(b))
-	if assertion == "" {
-		return "", 0, fmt.Errorf("the federated token file %s is empty", c.federatedTokenFile)
+	assertion, err := entra.Assertion(b, c.federatedTokenFile)
+	if err != nil {
+		return "", 0, err
 	}
-	form := url.Values{
-		"client_id":             {c.clientID},
-		"scope":                 {c.scope()},
-		"grant_type":            {"client_credentials"},
-		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
-		"client_assertion":      {assertion},
-	}
-	u := c.authority.JoinPath(c.tenant, "oauth2", "v2.0", "token").String()
 	var r tokenResp
 	if err := c.tokenCall(ctx, c.http, func(ctx context.Context) (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-		return req, err
+		return entra.TokenRequest(ctx, c.authority, c.tenant, c.clientID, c.scope(), assertion)
 	}, &r); err != nil {
 		return "", 0, err
 	}

@@ -271,6 +271,7 @@ if [[ "${1:-}" == "--continue" ]]; then
     : "${HOME:=/home/agent}"; export HOME
     boot_seed_wait_for_prep
     recover_git_helper_secret
+    configure_git_identity  # as the boot seed
     # The recorded conversation's own directory first (session.json): the revive's prep writes ~/.wardyn/workdir
     # without it.
     id="$(harness_session_id codex-cli)"
@@ -321,7 +322,7 @@ if [[ "${1:-}" == "--idle" || "${1:-}" == "--revive" ]]; then
     make_ephemeral_dirs  # scratch sources: no host mount, created in the sandbox
     make_toolchain_dirs  # GOTMPDIR from the platform env — go will not create it
     trust_mounted_repos  # host-owned mounts: git dubious-ownership refusal breaks git + go VCS stamping
-    configure_git_broker_insteadof; configure_git_pat_broker_insteadof  # route granted repos/hosts through the brokers (credentials stay proxy-side)
+    configure_git_identity; configure_git_broker_insteadof; configure_git_pat_broker_insteadof  # route granted repos/hosts through the brokers (credentials stay proxy-side)
     dispatch_repo_clones
     resolve_workdir  # prefer the cloned repo dir as the attach landing dir
     layer_agent_config
@@ -387,6 +388,7 @@ if [[ "${1:-}" == "--boot-seed" ]]; then
     # still RUNNING rather than by a clock.
     boot_seed_wait_for_prep
     recover_git_helper_secret
+    configure_git_identity  # the tmux server kept the run's author env; prep wrote it to git's config
 
     # Land where --idle prepared the workspace (it wrote the resolved dir last);
     # ~/work is the fallback, the same one resolve_workdir falls back to.
@@ -474,7 +476,7 @@ trust_mounted_repos  # host-owned mounts: git dubious-ownership refusal breaks g
 # WARDYN_REPO_URL fallback) — see clone_one/dispatch_repo_clones in
 # agent-run-lib.sh. Route granted GitHub repos through the git-broker first, so the
 # clone uses the broker URL (github.com is not in this run's egress allowlist).
-configure_git_broker_insteadof; configure_git_pat_broker_insteadof
+configure_git_identity; configure_git_broker_insteadof; configure_git_pat_broker_insteadof
 dispatch_repo_clones
 
 # Prefer a cloned/discovered repo workspace if one exists below ~/work; falls

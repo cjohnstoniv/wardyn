@@ -257,13 +257,20 @@ or kek.domains (--reuse-values).
 {{- end -}}
 
 {{/*
-wardyn.azureWorkloadIdentity: "true" when wardynd gets its Key Vault token
-through AKS workload identity (an Azure consumer with auth workload-identity):
-the pod label and service-account annotation the webhook keys on.
+wardyn.azureWorkloadIdentity: "true" when wardynd gets an Entra token through
+AKS workload identity: for Key Vault (an Azure consumer with auth
+workload-identity), or for the proxy image proof's Azure Container Registry
+reads (imageAdmission.azureWorkloadIdentity), with or without Key Vault. The
+pod label and service-account annotation the webhook keys on. The ACR switch
+needs secretStore.azure.tenantId and clientId.
 */}}
 {{- define "wardyn.azureWorkloadIdentity" -}}
 {{- $azure := (.Values.secretStore | default dict).azure | default dict -}}
-{{- if and (include "wardyn.azureConsumer" .) (eq ($azure.auth | default "workload-identity") "workload-identity") -}}true{{- end -}}
+{{- $acr := (.Values.imageAdmission | default dict).azureWorkloadIdentity -}}
+{{- if and $acr (not (and $azure.tenantId $azure.clientId)) -}}
+{{- fail "wardyn: imageAdmission.azureWorkloadIdentity needs secretStore.azure.tenantId and secretStore.azure.clientId, the identity's tenant and client id" -}}
+{{- end -}}
+{{- if or $acr (and (include "wardyn.azureConsumer" .) (eq ($azure.auth | default "workload-identity") "workload-identity")) -}}true{{- end -}}
 {{- end -}}
 
 {{/*

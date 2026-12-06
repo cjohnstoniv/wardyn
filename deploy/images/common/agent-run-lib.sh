@@ -371,6 +371,56 @@ trust_mounted_repos() {
     command -v git >/dev/null 2>&1 && git config --global --add safe.directory '*' 2>/dev/null || true
 }
 
+# The run's author (the person) goes into git's global config and leaves the
+# environment: git's GIT_AUTHOR_* env beats every config file, so with it set a
+# repository's own user.* could never name the author. GIT_COMMITTER_* stays in
+# the env, so a commit's committer still names the run. Only a user.name or
+# user.email neither global file sets is written, at the START of git's XDG
+# file (${XDG_CONFIG_HOME:-~/.config}/git/config), which git reads before
+# ~/.gitconfig: ~/.gitconfig (install_artifact_config's), a [user], [include]
+# or [includeIf] (a work identity for some repositories) in either file, and a
+# repository's own config all win. Call it after install_artifact_config. The
+# env stays when the write fails. A boot pane calls it again after prep, to
+# drop the copy the tmux server inherited.
+configure_git_identity() {
+    command -v git >/dev/null 2>&1 || return 0
+    [[ -n "${GIT_AUTHOR_NAME:-}${GIT_AUTHOR_EMAIL:-}" ]] || return 0
+    local xdg="${XDG_CONFIG_HOME:-$HOME/.config}/git/config" head k v
+    head="$(mktemp)" || return 0
+    for k in name email; do
+        if [[ "$k" == name ]]; then v="${GIT_AUTHOR_NAME:-}"; else v="${GIT_AUTHOR_EMAIL:-}"; fi
+        [[ -n "$v" ]] || continue
+        git config --file "$HOME/.gitconfig" --includes --get "user.$k" >/dev/null 2>&1 && continue
+        git config --file "$xdg" --includes --get "user.$k" >/dev/null 2>&1 && continue
+        git config --file "$head" "user.$k" "$v" 2>/dev/null || { rm -f "$head"; return 0; }
+    done
+    if [[ -s "$head" ]] && ! prepend_config "$xdg" "$head"; then
+        rm -f "$head"
+        return 0
+    fi
+    rm -f "$head"
+    unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
+}
+
+# prepend_config <file> <head>: <head> then <file>'s content, written to a
+# temporary file beside <file> (a link followed to its target) and renamed over
+# it, so a failed write leaves <file> as it was. The old mode is kept; a new
+# file is 0644, in a 0755 directory.
+prepend_config() {
+    local target tmp mode=644
+    mkdir -p -m 0755 "$(dirname "$1")" 2>/dev/null || return 1
+    target="$(readlink -f -- "$1")" || return 1
+    [[ ! -d "$target" ]] || return 1
+    if [[ -e "$target" ]]; then mode="$(stat -c %a -- "$target")" || return 1; fi
+    tmp="$(mktemp "$(dirname "$target")/.wardyn-gitconfig.XXXXXX")" || return 1
+    if cat -- "$2" >"$tmp" && { [[ ! -e "$target" ]] || cat -- "$target" >>"$tmp"; } \
+        && chmod "$mode" "$tmp" && mv -f -- "$tmp" "$target"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    return 1
+}
+
 # ── Claude subscription (proxy-injected) ──────────────────────────────────────
 # A Claude subscription run gets NO credential in the sandbox. Dispatch delivers
 # an inert SENTINEL .credentials.json in WARDYN_CLAUDE_MANAGED_B64 (base64 of the

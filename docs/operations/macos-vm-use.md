@@ -54,7 +54,7 @@ A kept machine's disk is a folder in the `kept` folder of `macos-vm.noindex`, in
 
 - **Who can read your sign-ins.** The password in `/etc/kcpassword` opens the keychain, so anyone who can read the disk file can read your sign-ins. Your Mac's file permissions and FileVault protect it. Nothing else does.
 - **No secret Wardyn delivers.** A kept machine refuses environment and file secrets, SSH keys, a git token held in the machine, and other credentials that live inside it. Use credentials the proxy adds.
-- **What a stop removes.** When a run stops normally, Wardyn removes the run's managed settings, proxy certificate, credential placeholders, tool routes, git routes and desktop password. It asks macOS to remove the certificate's trust. It does all of this again each time the machine starts, before the run's setup.
+- **What a stop removes.** A normal stop removes the run's managed settings, proxy certificate, credential placeholders, tool routes, git routes, unedited git author and desktop password. It asks macOS to remove the certificate's trust. It does all of this again each time the machine starts, before the run's setup.
 - **If macOS refuses.** When macOS will not remove a trust without a person, the run's record says so and lists the certificate's fingerprint.
 - **After a crash.** After a crash, a restart of the Mac or a kill, these stay until the machine next starts. None of them is a live credential.
 - **AWS sign-ins.** Wardyn removes the AWS command-line sign-in caches (`~/.aws/sso/cache` and `~/.aws/cli/cache`) as folders. Sign in again.
