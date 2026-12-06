@@ -231,3 +231,21 @@ func TestRevive_WithheldAliasWithholdsTheGrant(t *testing.T) {
 		t.Errorf("kept %d rules, dropped %v: a layer withholding the alias must drop the grant", len(cfg.Injection), re.droppedInjection)
 	}
 }
+
+// A model-limited run keeps its gateway's interception entry when the gateway's grant is withheld, so a direct call
+// is read and checked against the model list; the alias entry goes with the grant. A run with no model list loses
+// both, as before.
+func TestDispatch_WithheldGatewayGrantKeepsTheModelLimitedGatewayEntry(t *testing.T) {
+	before := []runner.InjectionGrant{aliasGrant()}
+	pruned := pruneWithheldGatewayInterception(before, nil, []string{adGW + ":443", adAlias + ":443", "other.example:443"})
+	plan := dispatchLLMPlan{llmUpstreams: map[string]string{"claude-code": "https://" + adGW}}
+	if got := keepModelGatewayInterception(true, plan, slices.Clone(pruned)); !slices.Equal(got, []string{"other.example:443", adGW + ":443"}) {
+		t.Errorf("model-limited run, MITM hosts = %v, want the other entry and the gateway's, not the alias", got)
+	}
+	if got := keepModelGatewayInterception(false, plan, slices.Clone(pruned)); !slices.Equal(got, []string{"other.example:443"}) {
+		t.Errorf("run with no model list, MITM hosts = %v, want only the other entry", got)
+	}
+	if got := keepModelGatewayInterception(true, plan, []string{adGW + ":443"}); !slices.Equal(got, []string{adGW + ":443"}) {
+		t.Errorf("a gateway entry already kept, MITM hosts = %v, want it once", got)
+	}
+}

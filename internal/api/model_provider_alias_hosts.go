@@ -232,3 +232,15 @@ func pruneWithheldGatewayInterception(before, after []runner.InjectionGrant, ent
 		return named(gone, h) && !slices.ContainsFunc(after, func(k runner.InjectionGrant) bool { return named(k.Rule.Hosts(), h) })
 	})
 }
+
+// keepModelGatewayInterception puts back, in entries (what pruneWithheldGatewayInterception left), the gateway hosts a
+// run held to a model list needs interception for (modelGatewayMITMHosts): a withheld grant takes its alias entries
+// and its gateway's with it, and a direct call to the gateway is then refused as an opaque model tunnel, where it
+// should be read and checked against the list. Only a model-limited run asks; any other run's entries are as
+// pruned. A host already in entries is not added again.
+func keepModelGatewayInterception(limited bool, plan dispatchLLMPlan, entries []string) []string {
+	if !limited {
+		return entries
+	}
+	return append(entries, modelGatewayMITMHosts(plan.llmUpstreams, plan.localModels, entries)...)
+}

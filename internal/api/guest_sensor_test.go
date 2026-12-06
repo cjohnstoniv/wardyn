@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -379,13 +380,49 @@ func TestDispatch_GuestSensorTokenOnlyLinuxVMWithSwitch(t *testing.T) {
 		h := newHarness(t)
 		st := &gatewayStore{site: guestSwitchSite(tc.on), sealed: map[uuid.UUID][]byte{}, fakeDelegateStore: newFakeDelegateStore()}
 		srv := New(baseTestConfig(h, st))
-		token, key := srv.guestSensorSecrets(context.Background(), types.AgentRun{ID: uuid.New(), MachineKind: tc.kind})
+		sc, serr := srv.siteConfigForDispatch(context.Background())
+		token, key := srv.guestSensorSecrets(types.AgentRun{ID: uuid.New(), MachineKind: tc.kind}, sc, serr)
 		if got := token != "" && key != ""; got != tc.want || (token == "") != (key == "") {
 			t.Errorf("%s: token %q key %q, want secrets=%v", name, token, key, tc.want)
 		}
 		if tc.want && (len(token) != 43 || len(key) != 43 || token == key) {
 			t.Errorf("%s: secrets must be two distinct 43-character values: %q %q", name, token, key)
 		}
+	}
+}
+
+// firstSiteReadFailsStore is gatewayStore whose first site config read fails, as a dropped connection does; reads
+// counts every read.
+type firstSiteReadFailsStore struct {
+	*gatewayStore
+	reads atomic.Int32
+}
+
+func (s *firstSiteReadFailsStore) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
+	if s.reads.Add(1) == 1 {
+		return types.SiteConfig{}, errors.New("store: connection reset by peer")
+	}
+	return s.gatewayStore.GetSiteConfig(ctx)
+}
+
+// A Linux VM run's guest-sensor decision comes from the dispatch's one retried site config snapshot: a first read
+// that fails and a retry that succeeds leave the sensor on, the decision makes no read of its own, and a snapshot
+// that stays unread reads the sensor as off.
+func TestDispatch_GuestSensorDecisionUsesTheDispatchSnapshot(t *testing.T) {
+	h := newHarness(t)
+	st := &firstSiteReadFailsStore{gatewayStore: &gatewayStore{site: guestSwitchSite(true), sealed: map[uuid.UUID][]byte{}, fakeDelegateStore: newFakeDelegateStore()}}
+	srv := New(baseTestConfig(h, st))
+	run := types.AgentRun{ID: uuid.New(), MachineKind: types.MachineLinuxVM}
+	sc, err := srv.siteConfigForDispatch(context.Background())
+	token, key := srv.guestSensorSecrets(run, sc, err)
+	if token == "" || key == "" {
+		t.Errorf("the first read failed and the retry read the sensor on: token %q key %q, want both secrets", token, key)
+	}
+	if reads := st.reads.Load(); reads != 2 {
+		t.Errorf("site config reads = %d, want the snapshot's two (the failed read and its retry) and none of the decision's own", reads)
+	}
+	if token, key := srv.guestSensorSecrets(run, types.SiteConfig{}, errors.New("unread")); token != "" || key != "" {
+		t.Errorf("an unread snapshot minted token %q key %q, want none", token, key)
 	}
 }
 
