@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,7 +101,7 @@ type gvisorReceiver struct {
 type gvisorLive struct {
 	run       uuid.UUID
 	container string
-	dropped   atomic.Uint64
+	dropped   atomic.Uint64 // carryDropped plus runsc's count for this stream
 	// unattributed counts points of the connection that were not written on the run; the connection reports it.
 	unattributed atomic.Uint64
 	// mu guards done and the writes of liveQueued and lostQueued, and is held across the nonblocking emit of the
@@ -107,6 +109,8 @@ type gvisorLive struct {
 	mu         sync.Mutex
 	liveQueued atomic.Bool // the live row is in the sink's queue
 	lostQueued atomic.Bool // the lost row is in the sink's queue
+	// carryDropped is runsc's dropped count of the streams this one took the container over from; dropped includes it.
+	carryDropped uint64
 	// done is set when nothing more is owed without a lost row: the container exited with its sink, or a later
 	// connection took it over.
 	done bool
@@ -140,6 +144,11 @@ func (r *gvisorReceiver) register(l *gvisorLive) (ok, stopped bool, held *gvisor
 		cur.mu.Lock()
 		cur.done = true
 		cur.mu.Unlock()
+		// Its totals (runsc's dropped count and the points it did not write on the run) may not have reached a row yet:
+		// the run's coverage carries them on, so a restart never reads as fewer lost points than the stream before it.
+		l.carryDropped = cur.carryDropped + cur.dropped.Load()
+		l.dropped.Store(l.carryDropped + l.dropped.Load())
+		l.unattributed.Add(cur.unattributed.Load())
 	}
 	if r.live == nil {
 		r.live = map[string]*gvisorLive{}
@@ -261,13 +270,26 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 	}
 	decided := map[string]bool{}
 	n := 0
-	var unresolved, refused []string
+	var unresolved []string
+	owed := map[string]uuid.UUID{} // observed running and unprotected, lost refused by the sink: owed across listings, exited or not
 	wait := r.tick
 	for attempt := 1; ; attempt++ {
 		cs, err := r.traced(ctx)
-		unresolved, refused = unresolved[:0], refused[:0]
+		unresolved = unresolved[:0]
+		// A lost row the sink refused is the run's loss as observed at start, so it is written again whether or not
+		// the container is listed now, and only a connection holding it (or a stopped receiver) settles it otherwise.
+		for id, run := range owed {
+			queued, settled := r.sweepLost(run, id)
+			if settled {
+				delete(owed, id)
+				decided[id] = true
+				if queued {
+					n++
+				}
+			}
+		}
 		for _, c := range cs {
-			if decided[c.ID] || c.Runtime != gvisorTracedRuntime || !c.Running || !c.StartedAt.Before(listened) {
+			if _, isOwed := owed[c.ID]; isOwed || decided[c.ID] || c.Runtime != gvisorTracedRuntime || !c.Running || !c.StartedAt.Before(listened) {
 				continue
 			}
 			run, ok := r.corr.RunForContainer(c.ID)
@@ -279,7 +301,7 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 			// is owed until the sink queues it, and the container is looked at again on the next attempt.
 			queued, settled := r.sweepLost(run, c.ID)
 			if !settled {
-				refused = append(refused, c.ID)
+				owed[c.ID] = run
 				continue
 			}
 			decided[c.ID] = true
@@ -287,16 +309,16 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 				n++
 			}
 		}
-		if err == nil && len(unresolved) == 0 && len(refused) == 0 {
+		if err == nil && len(unresolved) == 0 && len(owed) == 0 {
 			break
 		}
 		if attempt >= cmp.Or(r.sweepMax, gvisorSweepAttempts) {
 			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep gave up; those containers' coverage stays unknown",
-				slog.Any("err", err), slog.Any("unmapped_containers", unresolved), slog.Any("lost_not_queued", refused))
+				slog.Any("err", err), slog.Any("unmapped_containers", unresolved), slog.Any("lost_not_queued", slices.Sorted(maps.Keys(owed))))
 			break
 		}
 		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep incomplete; retrying",
-			slog.Any("err", err), slog.Int("unmapped", len(unresolved)), slog.Int("not_queued", len(refused)), slog.Duration("in", wait))
+			slog.Any("err", err), slog.Int("unmapped", len(unresolved)), slog.Int("not_queued", len(owed)), slog.Duration("in", wait))
 		if sleepCtx(ctx, wait) {
 			return
 		}
@@ -531,7 +553,7 @@ func (c *gvisorConn) bind() {
 	}
 	c.early = 0
 	c.bound, c.run, c.container, c.live = true, run, c.candidate, live
-	c.r.writeLive(live) // refused: idle writes it on the next tick
+	c.r.writeLive(live) // refused: the next message, tick or close writes it (reportDrop)
 	pending := c.pending
 	c.pending = nil
 	for _, p := range pending {
@@ -543,9 +565,6 @@ func (c *gvisorConn) bind() {
 // idle runs on a read timeout: retry the binding, and poll runsc's dropped count when configured.
 func (c *gvisorConn) idle(ctx context.Context) {
 	c.bind()
-	if c.bound && !c.live.liveQueued.Load() {
-		c.r.writeLive(c.live)
-	}
 	if c.bound && c.r.dropped != nil && time.Since(c.lastPoll) >= gvisorPollEvery {
 		c.lastPoll = time.Now()
 		if n, ok := c.r.dropped(ctx, c.container); ok {
@@ -559,44 +578,52 @@ func (c *gvisorConn) noteDropped(n uint64) {
 	if n > c.dropped {
 		c.dropped = n
 		if c.live != nil {
-			c.live.dropped.Store(n)
+			c.live.dropped.Store(c.live.carryDropped + n)
 		}
 	}
 }
 
-// reportDrop writes partial when runsc's dropped count or the unattributed count rose since the last report, at most once per
-// gvisorPartialEvery unless final. It reports whether nothing is owed: false means the sink refused the row, and
-// nothing is marked reported, so the next call writes it. A row is not written once lost is queued or the connection
-// was taken over.
+// reportDrop is the connection's coverage bookkeeping: it queues the live row while it is owed, then writes partial
+// when the dropped count (runsc's, plus what an earlier stream of the container carried) or the unattributed count rose
+// since the last report, at most once per gvisorPartialEvery unless final. The live row always comes first: while it is
+// refused, no partial is written, so the run never sees a partial before its live. It reports whether nothing is owed:
+// false means the sink refused a row, and nothing is marked reported, so the next call (a message, a tick or the close)
+// writes it. A partial is not written once lost is queued or the connection was taken over.
 func (c *gvisorConn) reportDrop(final bool) bool {
 	if !c.bound {
 		return true
 	}
-	unattr := c.live.unattributed.Load()
-	if c.dropped <= c.reported && unattr <= c.repUnattr {
-		return true
+	l := c.live
+	liveOK := l.liveQueued.Load() || c.r.writeLive(l)
+	dropped, unattr := l.dropped.Load(), l.unattributed.Load()
+	if dropped <= c.reported && unattr <= c.repUnattr {
+		return liveOK
+	}
+	if !liveOK {
+		return false
 	}
 	if !final && !c.lastDrop.IsZero() && time.Since(c.lastDrop) < gvisorPartialEvery {
 		return true
 	}
-	c.live.mu.Lock()
-	defer c.live.mu.Unlock()
-	if c.live.lostQueued.Load() || c.live.done {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lostQueued.Load() || l.done {
 		return true
 	}
-	if !c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped, unattr, groundtruth.GvisorBindingClaimed)) {
+	if !c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, dropped, unattr, groundtruth.GvisorBindingClaimed)) {
 		return false
 	}
-	c.reported, c.repUnattr, c.lastDrop = c.dropped, unattr, time.Now()
+	c.reported, c.repUnattr, c.lastDrop = dropped, unattr, time.Now()
 	return true
 }
 
 // closed runs when the sink closed the connection. Everything it owes stays owed until the sink queues it, a grace
-// apart and a bounded number of times: the final partial row (the run's last dropped and unattributed counts), then,
-// when Docker says the container is still running after the grace, lost. A row still refused after the bound is
-// named in the log, and an unwritten lost is left to the receiver's shutdown. Docker is asked outside every lock; the
-// lost row's ownership is checked when it is queued (lost), so a connection that took the container over in the
-// meantime is not followed by this one's lost.
+// apart and a bounded number of times: the live row if it never got out, the final partial row (the run's last
+// totals), then, when Docker says the container is still running after the grace, lost. A row still refused after the
+// bound is named in the log, and an unwritten lost is left to the receiver's shutdown. Docker is asked outside every
+// lock; the lost row's ownership is checked when it is queued (lost), so a connection that took the container over in
+// the meantime is not followed by this one's lost. A canceled inspection is not an answer: the receiver is stopping,
+// and the holder stays registered for shutdown to write lost.
 func (c *gvisorConn) closed(ctx context.Context) {
 	if !c.bound {
 		c.r.unmapped.Add(uint64(len(c.pending)))
@@ -606,12 +633,12 @@ func (c *gvisorConn) closed(ctx context.Context) {
 	}
 	l := c.live
 	l.closing.Store(true)
-	c.r.writeLive(l)
 	for attempt := 1; !c.reportDrop(true); attempt++ {
 		if attempt >= gvisorLostAttempts {
-			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor final partial row not queued; the run's coverage count stays at its last report",
+			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor coverage row not queued; the run's coverage stays at its last row",
 				slog.String("run_id", c.run.String()), slog.String("container_id", c.container),
-				slog.Uint64("dropped_total", c.dropped), slog.Uint64("unattributed_total", l.unattributed.Load()))
+				slog.Bool("live_queued", l.liveQueued.Load()),
+				slog.Uint64("dropped_total", l.dropped.Load()), slog.Uint64("unattributed_total", l.unattributed.Load()))
 			break
 		}
 		if sleepCtx(ctx, c.r.grace) {
@@ -622,6 +649,9 @@ func (c *gvisorConn) closed(ctx context.Context) {
 		return // stopping: shutdown writes lost
 	}
 	if !c.r.running(ctx, c.container) {
+		if ctx.Err() != nil {
+			return // canceled, not exited: the holder stays for shutdown's lost
+		}
 		c.r.finish(l) // the container exited with its sink: no loss
 		return
 	}

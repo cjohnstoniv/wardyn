@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -57,7 +58,8 @@ type gvHarness struct {
 	events   []types.AuditEvent
 	running  atomic.Bool
 	unmapped atomic.Uint64
-	full     atomic.Bool // set: emit refuses, as a sink with a full buffer does
+	full     atomic.Bool        // set: emit refuses, as a sink with a full buffer does
+	cancel   context.CancelFunc // stops the receiver's serve context, as main's shutdown does
 	// refusals is how many more rows of an action emit refuses before it queues them (guarded by mu).
 	refusals map[string]int
 }
@@ -107,6 +109,7 @@ func newGvHarness(t *testing.T) *gvHarness {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	h.cancel = cancel
 	go h.r.serve(ctx, ln)
 	return h
 }
@@ -1087,5 +1090,208 @@ func TestGvisorReceiver_SweepRetriesARefusedLost(t *testing.T) {
 	defer mu.Unlock()
 	if len(got) != 1 || got[0].Action != groundtruth.ActionGvisorMonitorDisconnect || refuse != 0 {
 		t.Fatalf("sweep wrote %s with %d refusals left, want one lost after both refusals", actionsOf(got), refuse)
+	}
+}
+
+// awaitHandlers waits until every connection handler the receiver started has returned.
+func (h *gvHarness) awaitHandlers(t *testing.T) {
+	t.Helper()
+	finished := make(chan struct{})
+	go func() { h.r.handlers.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a connection handler never finished")
+	}
+}
+
+// holdFirstInspection makes the first Docker inspection block until release is closed (or the receiver stops),
+// signalling inspecting once it is under way, and answers running afterwards.
+func (h *gvHarness) holdFirstInspection() (inspecting, release chan struct{}) {
+	inspecting, release = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.r.running = func(ctx context.Context, _ string) bool {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(inspecting)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return false // as dockerRunning does when its backoff is canceled
+			}
+		}
+		return true
+	}
+	return inspecting, release
+}
+
+// A live row the sink refused is written again by the next message of an active stream, not only on a read timeout
+// or at close, and no partial is written before it: the run's rows read live, then partial.
+func TestGvisorReceiver_LiveRetriedByTrafficAndBeforeAnyPartial(t *testing.T) {
+	h := newGvHarness(t)
+	h.r.tick = time.Minute // no idle tick: only the stream's own messages retry
+	h.refuse(groundtruth.ActionGvisorMonitorConnect, 4)
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer)) // the bind and its message: three refused attempts
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/forged"))
+	h.waitFor(t, "the live row refused a fourth time", func([]types.AuditEvent) bool {
+		return h.refusing(groundtruth.ActionGvisorMonitorConnect) == 0
+	})
+	h.mu.Lock()
+	if len(h.events) != 0 {
+		t.Errorf("rows %s before live was queued", actionsOf(h.events))
+	}
+	h.mu.Unlock()
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/forged"))
+	evs := h.waitFor(t, "live, then the partial", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDrop) == 1 })
+	if got := actionsOf(evs); got != groundtruth.ActionGvisorMonitorConnect+","+groundtruth.ActionGvisorMonitorDrop {
+		t.Errorf("rows %s, want live then partial", got)
+	}
+	if n := unattributedOf(t, evs[len(evs)-1]); n != 2 {
+		t.Errorf("partial carries unattributed_total %d, want 2", n)
+	}
+}
+
+// syncBuffer is a log sink the handler goroutines and the test share.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A live row the sink keeps refusing is retried at close, a grace apart and a bounded number of times, even with no
+// loss to report and an exited container: the run's missing live is named in the log, not dropped without a trace.
+func TestGvisorReceiver_ExitedContainerWithRefusedLiveIsRetriedAndNamed(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	h := newGvHarness(t)
+	h.r.grace = 5 * time.Millisecond
+	h.r.tick = time.Minute
+	h.running.Store(false)
+	const refusals = 100
+	h.refuse(groundtruth.ActionGvisorMonitorConnect, refusals)
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "the bind's attempts", func([]types.AuditEvent) bool { return h.refusing(groundtruth.ActionGvisorMonitorConnect) < refusals })
+	_ = conn.Close()
+	h.settle(t)
+	h.awaitHandlers(t)
+	if left := h.refusing(groundtruth.ActionGvisorMonitorConnect); refusals-left < gvisorLostAttempts+1 {
+		t.Errorf("only %d live attempts, want the bind's and %d at close", refusals-left, gvisorLostAttempts)
+	}
+	if out := logs.String(); !strings.Contains(out, "coverage row not queued") || !strings.Contains(out, "live_queued=false") {
+		t.Errorf("no exhaustion diagnostic in the log:\n%s", out)
+	}
+}
+
+// A stream that takes a container over from one whose final partial the sink refused carries that stream's totals on:
+// the run's next partial after the new live reports them, rather than starting from zero.
+func TestGvisorReceiver_TakeoverCarriesTheOldStreamsTotals(t *testing.T) {
+	h := newGvHarness(t)
+	h.r.tick = time.Minute
+	inspecting, release := h.holdFirstInspection()
+	h.refuse(groundtruth.ActionGvisorMonitorDrop, 1+gvisorLostAttempts) // the stream's own attempt and every one at close
+	h.corr.set(gvContainer, uuid.New())
+	old := h.dial(t)
+	send(t, old, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, old, pb.MessageType_MESSAGE_SENTRY_EXEC, 3, execOf(gvOther, "/bin/forged")) // dropped 3, one unattributed point
+	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	_ = old.Close()
+	select {
+	case <-inspecting: // every refused attempt is behind it: the old stream's totals never reached a row
+	case <-time.After(5 * time.Second):
+		t.Fatal("the old connection never reached its Docker inspection")
+	}
+	if left := h.refusing(groundtruth.ActionGvisorMonitorDrop); left != 0 {
+		t.Fatalf("%d partial refusals left, want the old stream to have used them all", left)
+	}
+	fresh := h.dial(t)
+	send(t, fresh, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	evs := h.waitFor(t, "the new stream's live and its carried partial", func(evs []types.AuditEvent) bool {
+		return count(evs, groundtruth.ActionGvisorMonitorConnect) == 2 && count(evs, groundtruth.ActionGvisorMonitorDrop) == 1
+	})
+	for _, ev := range evs {
+		if ev.Action == groundtruth.ActionGvisorMonitorDrop {
+			if _, dropped := coverageOf(t, ev); dropped != 3 || unattributedOf(t, ev) != 1 {
+				t.Errorf("carried partial: dropped_total %d, unattributed_total %d; want 3 and 1", dropped, unattributedOf(t, ev))
+			}
+		}
+	}
+	close(release)
+	_ = fresh.Close()
+	h.awaitHandlers(t)
+}
+
+// A lost row the sink refused at the startup sweep is the run's loss as observed: it stays owed across Docker
+// listings, and a container that is gone from the next listing still gets it.
+func TestGvisorReceiver_SweepKeepsAnObservedLossAcrossListings(t *testing.T) {
+	run := uuid.New()
+	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: run}}
+	var mu sync.Mutex
+	var got []types.AuditEvent
+	refuse, lists := 1, 0
+	r := &gvisorReceiver{corr: corr, tick: time.Millisecond,
+		emit: func(ev types.AuditEvent) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if refuse > 0 {
+				refuse--
+				return false
+			}
+			got = append(got, ev)
+			return true
+		},
+		traced: func(context.Context) ([]tracedContainer, error) {
+			lists++
+			if lists > 1 {
+				return nil, nil // the container exited before the next listing
+			}
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
+		}}
+	r.sweep(context.Background(), time.Now())
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].Action != groundtruth.ActionGvisorMonitorDisconnect || got[0].RunID == nil || *got[0].RunID != run {
+		t.Fatalf("sweep wrote %s after %d listings, want one lost on the run", actionsOf(got), lists)
+	}
+}
+
+// An inspection canceled in flight is not an exit: the holder stays registered and shutdown writes its lost row.
+func TestGvisorReceiver_CanceledInspectionLeavesTheHolderToShutdown(t *testing.T) {
+	h := newGvHarness(t)
+	inspecting, _ := h.holdFirstInspection()
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	_ = conn.Close()
+	select {
+	case <-inspecting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection never reached its Docker inspection")
+	}
+	h.cancel() // the receiver stops while the inspection is in flight
+	h.awaitHandlers(t)
+	h.r.shutdown()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := count(h.events, groundtruth.ActionGvisorMonitorDisconnect); n != 1 {
+		t.Errorf("%d lost rows after a canceled inspection and shutdown, want 1: %s", n, actionsOf(h.events))
 	}
 }
