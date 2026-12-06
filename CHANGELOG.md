@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- An Azure DevOps run whose policy allows all egress, or allows the Microsoft sign-in host, now records why it has no Azure CLI sign-in (`run.ado_cli.skip`, reason `policy_reaches_entra`).
+
 ## [0.11.0-rc.14] — 2026-12-06
 
 ### Added

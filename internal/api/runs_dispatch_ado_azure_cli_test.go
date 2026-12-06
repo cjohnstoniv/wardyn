@@ -150,6 +150,8 @@ type signInCase struct {
 	// want is "ado" (tenant-level files, the key), "both" (the ARM files gain the scope, no key), "arm" (the ARM
 	// files stay as they were, no key) or "none" (nothing staged, no key).
 	want string
+	// skipRow is set when the policy reaches the Entra host, which records exactly one run.ado_cli.skip row.
+	skipRow bool
 }
 
 func TestSignInADOAzureCLI(t *testing.T) {
@@ -168,7 +170,7 @@ func TestSignInADOAzureCLI(t *testing.T) {
 		signInCase{name: "deny of the host, arm kept", arm: true, policy: types.RunPolicySpec{DeniedDomains: []string{entra}}, want: "none"},
 		signInCase{name: "ceiling deny by wildcard", w: withholding{deny: []string{"*.microsoftonline.com"}}, want: "none"},
 		signInCase{name: "ceiling deny by wildcard, arm kept", arm: true, w: withholding{deny: []string{"*.microsoftonline.com"}}, want: "none"},
-		signInCase{name: "all egress", policy: types.RunPolicySpec{AllowAllEgress: true}, want: "none"},
+		signInCase{name: "all egress", policy: types.RunPolicySpec{AllowAllEgress: true}, want: "none", skipRow: true},
 		signInCase{name: "layer omits the host", w: withholding{layers: allow()}, want: "none"},
 		signInCase{name: "layer omits the host, arm files stay", arm: true, preARM: true, w: withholding{layers: allow()}, want: "arm"},
 		signInCase{name: "layer lists the host", w: withholding{layers: allow(entra)}, want: "ado"},
@@ -176,7 +178,7 @@ func TestSignInADOAzureCLI(t *testing.T) {
 	)
 	for _, entry := range []string{entra, "*.microsoftonline.com", entra + ":443"} {
 		add(
-			signInCase{name: "policy allows " + entry, policy: types.RunPolicySpec{AllowedDomains: []string{entry}}, want: "none"},
+			signInCase{name: "policy allows " + entry, policy: types.RunPolicySpec{AllowedDomains: []string{entry}}, want: "none", skipRow: true},
 			signInCase{name: "layer allows " + entry, w: withholding{layers: allow(entry)}, want: "ado"},
 		)
 	}
@@ -202,7 +204,8 @@ func TestSignInADOAzureCLI(t *testing.T) {
 			if image == "-" {
 				image = ""
 			}
-			srv := &Server{cfg: Config{Now: time.Now, ProxyImage: image}}
+			rec := &recRecorder{}
+			srv := &Server{cfg: Config{Now: time.Now, ProxyImage: image, Audit: rec}}
 			lane := adoEntraLane{gate: &proxy.ADOGrantConfig{Organization: "contoso", Hosts: adoEntraHosts("contoso")}}
 			var arm *proxy.AzureARMGrant
 			env := map[string]string{}
@@ -215,7 +218,21 @@ func TestSignInADOAzureCLI(t *testing.T) {
 			}
 			before := slices.Clone(tc.policy.AllowedDomains)
 
-			srv.signInADOAzureCLI(context.Background(), types.AgentRun{ID: uuid.New()}, adoTestRun(t), &lane, arm, tc.policy, tc.w, env)
+			run := types.AgentRun{ID: uuid.New()}
+			srv.signInADOAzureCLI(context.Background(), run, adoTestRun(t), &lane, arm, tc.policy, tc.w, env)
+
+			rows := rec.snapshot()
+			if !tc.skipRow && len(rows) != 0 {
+				t.Errorf("audit rows %+v, want none", rows)
+			}
+			if tc.skipRow {
+				var data map[string]string
+				if len(rows) != 1 || rows[0].Action != "run.ado_cli.skip" || rows[0].Outcome != "success" ||
+					rows[0].Target != run.ID.String() || json.Unmarshal(rows[0].Data, &data) != nil ||
+					data["reason"] != "policy_reaches_entra" || data["detail"] != adoCLIPolicyReachesEntra {
+					t.Errorf("audit rows %+v, want one run.ado_cli.skip row (policy_reaches_entra) for the run", rows)
+				}
+			}
 
 			if !slices.Equal(before, tc.policy.AllowedDomains) {
 				t.Errorf("the policy's allowlist moved: %v -> %v", before, tc.policy.AllowedDomains)
