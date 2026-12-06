@@ -87,13 +87,18 @@ func uploadTimeout(n int) time.Duration {
 // errReported is a failure run has already written to stderr, so main exits without printing it again.
 var errReported = errors.New("reported")
 
-func main() {
-	if err := run(os.Args[1:]); err != nil {
-		if !errors.Is(err, errReported) {
-			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
-		}
-		os.Exit(1)
+func main() { exit(run(os.Args[1:])) }
+
+// exit ends the process on run's error with status 1, saying the error on stderr best effort unless run already has:
+// a stderr nobody reads cannot keep the status from its caller. It returns on nil, and the process ends with 0.
+func exit(err error) {
+	if err == nil {
+		return
 	}
+	if !errors.Is(err, errReported) {
+		warnBestEffort("wardyn-rec: " + err.Error())
+	}
+	os.Exit(1)
 }
 
 func run(args []string) error {
@@ -180,7 +185,7 @@ func run(args []string) error {
 		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
 		if err != nil {
 			// Reported here, ahead of the closing line finishCopy writes, so that line is the last thing in the log.
-			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+			warnBestEffort("wardyn-rec: " + err.Error())
 			finishCopy()
 			return errReported
 		}
@@ -238,7 +243,7 @@ func run(args []string) error {
 	}
 	if err != nil {
 		// Reported here, ahead of the closing line finishCopy writes, as on the asciinema path.
-		fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+		warnBestEffort("wardyn-rec: " + err.Error())
 		finishCopy()
 		return errReported
 	}

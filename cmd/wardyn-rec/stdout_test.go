@@ -786,6 +786,44 @@ func TestRun_AFailedDeliveryWithABlockedStderrKeepsTheStatus(t *testing.T) {
 	}
 }
 
+// An error the recorder reports, with a stderr nobody reads, holds it no longer than a diagnostic may: it exits 1 all
+// the same, whether run says the error itself (an agent that cannot start) or main does (a missing -run).
+func TestRun_AnErrorWithABlockedStderrStillExits1(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"the agent cannot start": {"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+			"--", "definitely-not-a-real-agent-xyz"},
+		"main reports run's error": {"-cast-dir", t.TempDir(), "--", "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			fillPipe(t, w)
+			c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+			c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"))
+			c.Stderr = w
+			start := time.Now()
+			if err := c.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = w.Close()
+			var ee *exec.ExitError
+			if err := waitWithin(t, c, 30*time.Second); !errors.As(err, &ee) || ee.ExitCode() != 1 {
+				t.Fatalf("wardyn-rec child = %v, want status 1", err)
+			}
+			if took := time.Since(start); took > 8*time.Second {
+				t.Fatalf("the error's diagnostic held the recorder for %v", took)
+			}
+		})
+	}
+}
+
 // The agent starts with SIGPIPE at its default: the recorder catches it (Notify), which exec resets, rather than
 // ignoring it, which the agent would inherit.
 func TestRecordToLog_TheAgentDoesNotInheritAnIgnoredSIGPIPE(t *testing.T) {

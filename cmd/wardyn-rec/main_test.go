@@ -351,10 +351,7 @@ func TestRecHelper(t *testing.T) {
 			*knob = d
 		}
 	}
-	if err := run(strings.Split(raw, "\x1f")); err != nil {
-		os.Stderr.WriteString("wardyn-rec: " + err.Error() + "\n")
-		os.Exit(1)
-	}
+	exit(run(strings.Split(raw, "\x1f"))) // main's own ending
 	os.Exit(0)
 }
 
