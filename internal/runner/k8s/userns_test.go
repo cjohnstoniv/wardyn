@@ -928,3 +928,43 @@ func TestReplaceProxy_UserNamespacesRecoverFromALostBootNode(t *testing.T) {
 		t.Fatalf("replacement proxy hostUsers=%s nodes=%v, want false on node-b", hostUsers(proxy), requiredNodeNames(proxy))
 	}
 }
+
+// lastProbePod is the newest user-namespace probe pod the driver created.
+func lastProbePod(cs *fake.Clientset) (probed *corev1.Pod) {
+	for _, a := range cs.Actions() {
+		if c, ok := a.(clienttesting.CreateAction); ok && a.GetResource().Resource == "pods" {
+			if p, ok := c.GetObject().(*corev1.Pod); ok && strings.HasPrefix(p.Name, "wardyn-userns-probe-") {
+				probed = p
+			}
+		}
+	}
+	return probed
+}
+
+// With both opt-ins on, the agent pod is required onto the qualified architecture whatever the image runs on, so the
+// probe is keyed and placed there too: an image of several architectures, or an unknown one, shares the one amd64
+// probe, and a probe never qualifies a node the pod cannot be placed on.
+func TestUserNSForKernelEnforceProbesTheQualifiedArch(t *testing.T) {
+	d, cs := userNSRunDriver(t, true)
+	installUserNSProbeReactor(t, cs, 0, true, "")
+	spec := testSandboxSpec()
+	spec.KernelEnforce = true
+	spec.ImageArches = []string{"arm64", "amd64"}
+	if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec); err != nil || probePodCreates(cs) != 1 {
+		t.Fatalf("multi-arch image under kernel.enforce: err=%v probes=%d, want one probe", err, probePodCreates(cs))
+	}
+	if p := lastProbePod(cs); p == nil || p.Spec.NodeSelector[corev1.LabelArchStable] != "amd64" {
+		t.Fatalf("the probe was not pinned to the qualified architecture: %+v", p)
+	}
+	for _, arches := range [][]string{nil, {"amd64"}, {"arm64", "amd64"}} {
+		spec.ImageArches = arches
+		if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec); err != nil || probePodCreates(cs) != 1 {
+			t.Fatalf("image arches %v under kernel.enforce: err=%v probes=%d, want the one amd64 verdict to stand", arches, err, probePodCreates(cs))
+		}
+	}
+	// Without kernel.enforce the image's own architectures still decide.
+	spec.KernelEnforce, spec.ImageArches = false, []string{"arm64", "amd64"}
+	if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec); err != nil || probePodCreates(cs) != 2 {
+		t.Fatalf("no kernel.enforce: err=%v probes=%d, want the image's architectures to be their own probe", err, probePodCreates(cs))
+	}
+}
