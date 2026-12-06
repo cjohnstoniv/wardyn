@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -96,28 +98,65 @@ func TestPortalTeamDrive_RunScopeAcrossPortalsOnOneIssuer_PG(t *testing.T) {
 	scoped("after the first portal was revoked", false)
 }
 
-// portalDriveRig is the issuer attach rig with its run marked as one that mounted the first portal's drive, a second
-// portal on the same issuer serving the same person, and the first portal's allocation of a team drive.
+// portalFenceStore is the issuer attach rig's store with its run reads on Postgres, so the portal drive fence
+// (agent_runs.portal_drives, created_via) is read from the same rows the store's fence wrote, not from the rig's
+// in-memory runs. Every other read and write stays the rig's.
+type portalFenceStore struct {
+	issuerAttachStore
+	pg store.PG
+}
+
+func (s portalFenceStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
+	return s.pg.GetRun(ctx, id)
+}
+
+// portalDriveRig is the issuer attach rig with two runs of the person's, both created through the first portal: one
+// that mounted its drive (portal_drives, written by the store's portal fence) and a plain control. A second portal on
+// the same issuer serves the same person, and the first portal has an allocation of a team drive.
 type portalDriveRig struct {
 	*issuerAttachRig
-	secondVia  types.DelegationVia
-	allocation types.UserDriveGrant
+	marked, plain types.AgentRun
+	secondVia     types.DelegationVia
+	allocation    types.UserDriveGrant
+}
+
+// seedPortalRun creates a run through the first portal in Postgres, as a launch does (the portal drive mark goes through the
+// store's fence), and in the rig's in-memory runs, which still take the handler's writes.
+func (rig *issuerAttachRig) seedPortalRun(t *testing.T, first types.Delegate, portalDrives bool) types.AgentRun {
+	t.Helper()
+	ctx := context.Background()
+	id, now := uuid.New(), time.Now().UTC()
+	run, err := rig.env.st.CreateRun(ctx, types.AgentRun{ID: id, CreatedAt: now, UpdatedAt: now, CreatedBy: rig.person, Agent: "claude-code",
+		Task: "t", ConfinementClass: types.CC2, State: types.RunRunning, UnitID: rig.run.UnitID, CreatedVia: &first.ID, PortalDrives: portalDrives,
+		SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker"})
+	if err != nil || run.PortalDrives != portalDrives {
+		t.Fatalf("create the run through the store's portal fence = %+v, %v", run, err)
+	}
+	if _, err := rig.env.st.Pool.Exec(ctx, `UPDATE agent_runs SET sandbox_ref = $2 WHERE id = $1`, id, rig.run.SandboxRef); err != nil {
+		t.Fatal(err)
+	}
+	mem := rig.run
+	mem.ID = id
+	rig.ast.mu.Lock()
+	rig.ast.runs[id] = mem
+	rig.ast.mu.Unlock()
+	return run
 }
 
 func newPortalDriveRig(t *testing.T) portalDriveRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := newIssuerAttachRig(t)
+	st, ok := rig.srv.cfg.Store.(issuerAttachStore)
+	if !ok {
+		t.Fatalf("the rig's store is %T, want issuerAttachStore", rig.srv.cfg.Store)
+	}
+	rig.srv.cfg.Store = portalFenceStore{issuerAttachStore: st, pg: rig.env.st}
 	first, err := rig.env.st.GetDelegateByID(ctx, rig.via.Delegate)
 	if err != nil {
 		t.Fatalf("read the first portal: %v", err)
 	}
-	// The run is the first portal's: created through it with a portal drive, as the store's portal fence marks it.
-	rig.ast.mu.Lock()
-	run := rig.ast.runs[rig.run.ID]
-	run.PortalDrives, run.CreatedVia = true, &first.ID
-	rig.ast.runs[run.ID] = run
-	rig.ast.mu.Unlock()
+	marked, plain := rig.seedPortalRun(t, first, true), rig.seedPortalRun(t, first, false)
 	issuer := types.PortalIssuer{IssuerKey: first.IssuerKey, Issuer: first.Issuer, InternalIssuerNorm: first.InternalIssuer}
 	second := rig.env.portal(t, issuer, first.RunInUnder)
 	principal, raw := rig.env.person(t, second, "person-1")
@@ -138,19 +177,19 @@ func newPortalDriveRig(t *testing.T) portalDriveRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return portalDriveRig{issuerAttachRig: rig, secondVia: types.DelegationVia{Delegate: second.ID, Grant: g.ID}, allocation: allocation}
+	return portalDriveRig{issuerAttachRig: rig, marked: marked, plain: plain, secondVia: types.DelegationVia{Delegate: second.ID, Grant: g.ID}, allocation: allocation}
 }
 
-// dialThrough redeems an attach ticket the portal behind via minted for the person on the run, as the terminal's
-// own door does. It returns the open socket, or nil and the refusal's status.
-func (rig portalDriveRig) dialThrough(t *testing.T, via types.DelegationVia) (*websocket.Conn, int) {
+// dialThrough redeems an attach ticket the portal behind via minted for the person on run, as the terminal's own door
+// does. It returns the open socket, or nil and the refusal's status.
+func (rig portalDriveRig) dialThrough(t *testing.T, via types.DelegationVia, run types.AgentRun) (*websocket.Conn, int) {
 	t.Helper()
-	tok, err := mintAttachTicket(audit.WithDelegation(context.Background(), via), rig.srv.cfg.Store, rig.run.ID, types.ActorHuman,
+	tok, err := mintAttachTicket(audit.WithDelegation(context.Background(), via), rig.srv.cfg.Store, run.ID, types.ActorHuman,
 		rig.person, oidc.RoleUser, oidc.Issue{At: time.Now()})
 	if err != nil {
 		t.Fatalf("mint a ticket: %v", err)
 	}
-	url := "ws" + strings.TrimPrefix(rig.ts.URL, "http") + "/api/v1/runs/" + rig.run.ID.String() + "/attach?ticket=" + tok
+	url := "ws" + strings.TrimPrefix(rig.ts.URL, "http") + "/api/v1/runs/" + run.ID.String() + "/attach?ticket=" + tok
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, resp, err := websocket.Dial(ctx, url, nil)
@@ -175,22 +214,29 @@ func (rig portalDriveRig) endSocket(t *testing.T, c *websocket.Conn) {
 	}
 }
 
-// A ticket for an existing run that mounted the first portal's drive is redeemed through the first portal and refused
-// through the second, which serves the same person on the same issuer: the allocation's removal changes neither answer,
-// because the run's scope is the portal that created it and not the allocation. The refusal is the byte-for-byte bad
-// ticket answer (403), the redemption's own and no oracle for which check refused.
+// A ticket for an existing run that mounted the first portal's drive is redeemed through the creating portal and
+// refused through the second, which serves the same person on the same issuer: the allocation's removal changes neither
+// answer, because the run's scope is the portal that created it and not the allocation. The run's mark is read from
+// Postgres, where the store's fence wrote it. The control is a run of the same person through the same portal that
+// mounted no portal drive: the second portal redeems its ticket, so the refusal is the portal drive fence and nothing
+// else about the second portal's ticket. The refusal is the byte-for-byte bad ticket answer (403).
 func TestPortalTeamDrive_TicketRedemptionOnAnExistingRunSurvivesTheAllocationsRemoval_PG(t *testing.T) {
 	rig := newPortalDriveRig(t)
 	check := func(when string) {
 		t.Helper()
-		c, status := rig.dialThrough(t, rig.via)
+		c, status := rig.dialThrough(t, rig.via, rig.marked)
 		if c == nil {
 			t.Fatalf("%s: the creating portal's ticket = %d, want it redeemed", when, status)
 		}
 		rig.endSocket(t, c)
-		if c, status := rig.dialThrough(t, rig.secondVia); c != nil || status != http.StatusForbidden {
-			t.Errorf("%s: the other portal's ticket = %d (open %v), want 403", when, status, c != nil)
+		if c, status := rig.dialThrough(t, rig.secondVia, rig.marked); c != nil || status != http.StatusForbidden {
+			t.Errorf("%s: the other portal's ticket on the portal drive run = %d (open %v), want 403", when, status, c != nil)
 		}
+		c, status = rig.dialThrough(t, rig.secondVia, rig.plain)
+		if c == nil {
+			t.Fatalf("%s: the other portal's ticket on a run with no portal drive = %d, want it redeemed", when, status)
+		}
+		rig.endSocket(t, c)
 	}
 	check("before the allocation is removed")
 	if _, err := rig.env.st.DeleteUserDriveGrant(context.Background(), rig.allocation.ID); err != nil {
@@ -201,35 +247,54 @@ func TestPortalTeamDrive_TicketRedemptionOnAnExistingRunSurvivesTheAllocationsRe
 
 // A terminal already open through the first portal when its allocation is removed stays open past a re-check, and the
 // next re-check that finds the person suspended still ends it: the removal neither cuts the stream nor stops the
-// authority checks that do.
+// authority checks that do. The open socket is observed through its session.detach audit row, which the server writes
+// when the socket ends and whose reason names the authority's end, and through the next read on the socket failing.
+// An issuer portal's cut closes the raw connection (stream_cut.go closeRawConn), so there is no close frame and no
+// close code to require: the reason on the detach row is what tells a cut from a reset or a retryable 1013.
 func TestPortalTeamDrive_OpenStreamSurvivesTheAllocationsRemovalAndKeepsItsCut_PG(t *testing.T) {
 	rig := newPortalDriveRig(t)
-	c, status := rig.dialThrough(t, rig.via)
+	c, status := rig.dialThrough(t, rig.via, rig.marked)
 	if c == nil {
 		t.Fatalf("the creating portal's ticket = %d, want it redeemed", status)
 	}
-	closed := make(chan time.Time, 1)
-	go func() {
-		for {
-			if _, _, err := c.Read(context.Background()); err != nil {
-				closed <- time.Now()
-				return
-			}
-		}
-	}()
 	if _, err := rig.env.st.DeleteUserDriveGrant(context.Background(), rig.allocation.ID); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-closed:
-		t.Fatal("the socket closed after the allocation was removed")
+	case at := <-rig.audit.detached:
+		t.Fatalf("the socket ended at %v after the allocation was removed", at)
 	case <-time.After(2*relayEvery + relayBound):
 	}
 	at := rig.suspend(t)
 	select {
-	case got := <-closed:
+	case got := <-rig.audit.detached:
 		cutBy(t, "terminal through a portal whose allocation was removed, suspend", at, got, relayEvery+relayBound+relaySlack)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the socket outlived a suspend after the allocation's removal")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("read on the cut socket = %v (context %v), want the socket closed", err, ctx.Err())
+	}
+	if got := websocket.CloseStatus(err); got == websocket.StatusTryAgainLater || got == websocket.StatusNormalClosure {
+		t.Errorf("the socket closed with %d, want neither the unconfirmed-session retry (1013) nor a normal close", got)
+	}
+	var reason string
+	for _, ev := range rig.audit.snapshot() {
+		if ev.Action != "session.detach" {
+			continue
+		}
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			t.Fatalf("decode the detach row: %v", err)
+		}
+		reason = data.Reason
+	}
+	if reason != attachAuthEndedReason {
+		t.Errorf("detach reason = %q, want %q", reason, attachAuthEndedReason)
 	}
 }
