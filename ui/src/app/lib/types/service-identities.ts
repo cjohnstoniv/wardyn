@@ -88,6 +88,8 @@ export interface ApiToken {
   owner_refused?: boolean;
   /** An inbound token: it calls the inbound ports that name its owner, never the Wardyn API. */
   inbound?: boolean;
+  /** "api", "inbound" or "assistant"; absent from a server that does not send it. */
+  kind?: string;
   token?: string;
 }
 

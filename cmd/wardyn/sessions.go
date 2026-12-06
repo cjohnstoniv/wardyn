@@ -103,7 +103,7 @@ func sessionListCmd(client clientFn) *cobra.Command {
 			// /api/v1/tokens/{id} (an admin's own revoke door) takes, so
 			// truncating it here would break the obvious list -> copy -> revoke
 			// flow the same way short()'s own doc warns against for run/policy ids.
-			fmt.Fprintln(tw, "ID\tPRINCIPAL\tROLE\tNAME\tCREATED\tLAST_USED\tSTATE")
+			fmt.Fprintln(tw, "ID\tPRINCIPAL\tROLE\tNAME\tCREATED\tLAST_USED\tSTATE\tKIND")
 			for _, t := range toks {
 				state := "active"
 				if t.RevokedAt != nil {
@@ -113,8 +113,8 @@ func sessionListCmd(client clientFn) *cobra.Command {
 				if t.LastUsedAt != nil {
 					lastUsed = t.LastUsedAt.Format(time.RFC3339)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					t.ID, t.Principal, t.Role, t.Name, t.CreatedAt.Format(time.RFC3339), lastUsed, state)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					t.ID, t.Principal, t.Role, t.Name, t.CreatedAt.Format(time.RFC3339), lastUsed, state, tokenKind(t))
 			}
 			return tw.Flush()
 		},

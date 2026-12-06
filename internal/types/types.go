@@ -853,10 +853,10 @@ type APIToken struct {
 	// that existed their order once. 0 only for a token written by a replica that predates it, which a
 	// revocation cutoff orders on CreatedAt. Never on the wire.
 	RevSeq int64 `json:"-"`
-	// Kind is APITokenKindAPI for a personal token, APITokenKindInbound for an inbound one, or a CLI kind
-	// (cli_sign_in.go). Never on the wire (Inbound says the one kind a list needs): the name says which
-	// computer a CLI token belongs to.
-	Kind string `json:"-"`
+	// Kind is APITokenKindAPI for a personal token, APITokenKindInbound for an inbound one, APITokenKindAssistant
+	// for an assistant's, or a CLI kind (cli_sign_in.go). A list reads it to tell an assistant token from an api
+	// token; empty from a server that does not send it.
+	Kind string `json:"kind,omitempty"`
 	// CLISessionID is the CLI session a CLI token belongs to; the token stops authenticating when the
 	// session ends. Nil on a personal token. Never on the wire.
 	CLISessionID *uuid.UUID `json:"-"`
