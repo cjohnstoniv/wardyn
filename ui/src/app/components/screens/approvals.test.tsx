@@ -799,6 +799,7 @@ describe("ApprovalsScreen — the run has ended", () => {
     ["run_lost", APPROVAL.CANCELLED_LOST, "ended"],
     ["run_ended", APPROVAL.CANCELLED_BODY, "lost contact"],
     ["run_killed", APPROVAL.CANCELLED_BODY, "lost contact"],
+    ["run_terminated", APPROVAL.CANCELLED_UNKNOWN, "ended"],
     [undefined, APPROVAL.CANCELLED_UNKNOWN, "ended"],
     ["something_new", APPROVAL.CANCELLED_UNKNOWN, "ended"],
   ])("a CANCELLED row recorded as %s says nothing was approved or denied, in its own words", async (reason, sentence, notSaid) => {
