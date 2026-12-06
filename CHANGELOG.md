@@ -13,8 +13,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- An audit event the spool set aside after the database refused it is tried again each time wardynd starts, so an event refused by an older release for a cause since fixed (for example a NUL in a refused request's path) reaches the audit log. Events still refused stay set aside.
-- When a run's `correlation_id` is a W3C `traceparent`, the rows written before the run's masking is complete (`run.create`, `run.ceiling.reassert`, `run.upstream_proxy.resolve`) now carry it too, so their spans carry `wardyn.correlation_id`. Any other correlation id is still left off those rows.
+- An audit event the spool set aside after the database refused it is tried again each time wardynd starts, so an event refused by an older release for a cause since fixed (for example a NUL in a refused request's path) reaches the audit log. Events still refused stay set aside. A timeout, a deferred seal or a lock wait stops the pass until the next start.
+- `wardyn_audit_spool_quarantined_total` is now a gauge, not a counter, and is sent over OTLP metrics as a gauge, not a cumulative sum. The name is unchanged. It is the number of lines in the quarantine file, so it falls when a start re-feeds lines. Alert on a non-zero value; a query that takes a rate or an increase of it, or a backend that reads it as a monotonic counter, should read the value instead.
 
 ## [0.11.0-rc.14] — 2026-12-06
 

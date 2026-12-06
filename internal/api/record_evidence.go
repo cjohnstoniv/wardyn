@@ -33,8 +33,9 @@ const auditSpoolQuarantineAction = "audit.spool.quarantine"
 
 // recordEvidenceSetAsideHint is the failure hint of a confined replay whose run's trail is missing an event.
 const recordEvidenceSetAsideHint = "One of this replay's audit events could not be stored and was set aside in the " +
-	"audit spool's quarantine file, so the replay cannot be judged clean. An administrator can re-feed it from there " +
-	"(docs/OPERATIONS.md, \"The audit log can't quietly rot\"); replay again afterwards."
+	"audit spool's quarantine file, so the replay cannot be judged clean. wardynd tries it again at its next start, " +
+	"and an administrator can find it by the target id of the run's audit.spool.quarantine row (docs/OPERATIONS.md, " +
+	"\"The audit log can't quietly rot\"); replay again for a fresh verdict."
 
 // recordDecisionsDroppedHint is the failure hint of a confined replay whose egress proxy dropped decisions.
 const recordDecisionsDroppedHint = "The egress proxy could not deliver every decision of this replay to the server " +

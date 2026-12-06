@@ -17,7 +17,7 @@
 | `wardyn_audit_partitions_ahead` | Gauge. Months past the current one with an attached audit partition, counted up to the first missing month. A write into a month with none fails and waits in the spool; `/setup/status` warns (`audit_partitions`) below 3. See [Audit retention](../OPERATIONS.md#audit-retention-the-attested-partition-drop). |
 | `wardyn_audit_spool_lines` | Gauge. Audit events waiting in the local JSONL fallback spool. A value that never returns to 0 means the drain loop isn't working; mid-drain it can read lower than the file's line count. |
 | `wardyn_portal_issuer_refresh_failures_total{issuer_key,portal,source,cause}` | Counter. A failed refresh of an issuer portal's discovery document or keys. `portal` is the live portals' delegate id (empty if none), `source` is `scheduled` or `unknown_kid`; `cause` is the coarse cause. Meanwhile its exchanges answer 503. |
-| `wardyn_audit_spool_quarantined_total` | Events the store permanently refused, moved aside by the drain. Non-zero means the trail is missing those events even though the spool drained. |
+| `wardyn_audit_spool_quarantined_total` | Gauge. Events the store permanently refused, still in the quarantine file. Non-zero means the trail is missing them. It falls when a start re-feeds lines (a counter before 0.11.1: read the value, not a rate). |
 | `wardyn_audit_spool_torn_total` | Spool lines dropped as unparseable, such as a torn tail from an ENOSPC or a partial write. Distinct from a store refusal: these never parsed far enough to be replayed, so they are not in the quarantine count. |
 | `wardyn_audit_outcome_refused_total` | Audit events refused before the store because their `outcome` was not `success`, `failure` or `denied`, each also logged at error level with its action. Non-zero is a code defect: report the logged action. |
 | `wardyn_lock_holds_over_limit_total` | Counter, per replica. Holds of a run's lock past their 10-minute limit, each counted once and logged at WARN with the functions that took it. The watchdog never frees the lock or cancels the holder's work. |
@@ -225,7 +225,7 @@ processors:
 | summary (`_sum`, `_count`, any `quantile` samples) | summary |
 | histogram (`_bucket`, `_sum`, `_count`) | cumulative histogram with the same bucket bounds |
 
-- Six counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series, `wardyn_audit_delivery_resets_total` and `wardyn_audit_spool_quarantined_total`. The four run usage families that come from the database are sent the same way, with no start time.
+- Five counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series and `wardyn_audit_delivery_resets_total`. `wardyn_audit_spool_quarantined_total` is a gauge, so it is sent as one. The four run usage families that come from the database are sent the same way, with no start time.
 - The resource is `service.name=wardynd` and `service.instance.id`: the host name, or `<WARDYN_AUDIT_SOURCE>/<host name>` when the source is set. Each replica pushes its own totals under its own id.
 - A sample whose value is NaN or infinite, or a line that does not parse, is left out of the push.
 - A failed push is logged, counted in `wardyn_otlp_metrics_push_failures_total` and not retried; the next push carries the same running totals. Changes after the last push are not sent at shutdown.

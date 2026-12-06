@@ -379,8 +379,10 @@ copy is permanent.
 - Restore the matching files at `WARDYN_AUDIT_SPOOL` before wardynd starts.
 - `NewAuditSpool` resumes from the valid `.consumed` cursor, restores the backlog
   and quarantine counters, and the drain retries pending events.
-- At each start wardynd tries every quarantined line once more. A line the store now takes is recorded and leaves
-  the quarantine file, and the quarantine counter falls with it; a line still refused stays.
+- At each start wardynd tries each quarantined line once more, in order. A line the store now takes is recorded and
+  leaves the quarantine file, and the quarantine gauge falls with it; a line still refused stays. A timeout, a
+  deferred seal or a lock wait stops the pass and leaves the rest until the next start; repeated deferrals at the
+  same head can keep later rows waiting.
 - A missing or mismatched cursor restarts replay from
   the beginning and can duplicate events; replay is at-least-once.
 
@@ -1011,17 +1013,22 @@ commands are the ones in "Back them up" and "Restore them", and in
       line to `<spool>.quarantine` —
     - fsync'd there before it leaves the spool, verbatim, so the file is a valid JSONL spool you can move back onto
       the spool path once the cause is fixed.
-    - At each start wardynd tries every quarantined line once more: a line the store now takes is recorded and
-      leaves the quarantine file, and the counter falls with it; a line still refused stays, byte for byte.
+    - At each start wardynd tries each quarantined line once more: a line the store now takes is recorded and
+      leaves the quarantine file, and the gauge falls with it; a line still refused stays, byte for byte. A timeout,
+      a deferred seal or a lock wait stops the pass and leaves the rest until the next start, because the drain's
+      ticker reads only the main spool. A recovered decision row is stored once only if it arrives within 24 hours
+      of its first append.
   - A store that is simply down accepts nothing, so nothing is ever quarantined during an outage.
   - Before the move, the drain writes an `audit.spool.quarantine` row on the event's run, if any, so a confined
     workspace replay of that run ends as failed, not clean; if the store refuses that row too, the line stays.
+    The row stays when a later start re-feeds the event (the trail is append-only) and the failed verdict is not
+    rewritten: find the recovered event by the row's target id, and replay again for a fresh verdict.
     A row that carries an MCP server's key (`mcp_sandbox`, for an event that server's proxy wrote) does not fail
     the agent's replay, and one written again without data still does.
-  - Each move logs at ERROR with the event's id and action and increments `wardyn_audit_spool_quarantined_total`:
-    alert on it, because a spool that has drained back to 0 no longer implies the queryable trail is complete.
-  - The counter is **re-read from the sidecar at startup**, so it survives a restart the way the condition it reports
-    does.
+  - Each move logs at ERROR with the event's id and action and raises the `wardyn_audit_spool_quarantined_total` gauge:
+    alert on a non-zero value, because a spool that has drained back to 0 no longer implies the queryable trail is complete.
+  - The gauge is **re-read from the sidecar at startup** (and falls when a start re-feeds lines), so it survives a
+    restart the way the condition it reports does.
   - A restart in place does not clear the alert while the events are still sitting in `<spool>.quarantine`.
 
 > [!WARNING]
