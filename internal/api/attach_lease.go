@@ -386,11 +386,10 @@ func (s *Server) attachLeaseLost(runID uuid.UUID, h *attachHolder, reason string
 	if h.lease != nil {
 		h.lease.drop()
 	}
-	prev, _ := s.evictAttachWriter(runID, "", h)
+	prev, _ := s.evictAttachWriterAs(runID, "", h, &attachClose{code: websocket.StatusPolicyViolation, reason: reason})
 	if prev == nil {
 		return
 	}
-	prev.noteEvictClose(websocket.StatusPolicyViolation, reason)
 	reg := s.attachRegistry()
 	reg.mu.Lock()
 	if ra := reg.attaches[runID]; ra != nil && ra.writer == nil {

@@ -626,6 +626,14 @@ func (s *Server) evictAttachHolderFor(runID uuid.UUID, taker string) (prev *atta
 // and been replaced during the probe, and the replacement must not be displaced
 // for it.
 func (s *Server) evictAttachWriter(runID uuid.UUID, taker string, want *attachHolder) (prev *attachHolder, announce func()) {
+	return s.evictAttachWriterAs(runID, taker, want, nil)
+}
+
+// evictAttachWriterAs is evictAttachWriter with the close frame the displaced client reads given by the
+// caller. It is published under the registry lock, before evicted is set, so a backstop that fires while
+// this call is still handing the lease off sends it rather than a generic one. A nil frame keeps the
+// default: the take-over reason when there is a taker, none otherwise.
+func (s *Server) evictAttachWriterAs(runID uuid.UUID, taker string, want *attachHolder, frame *attachClose) (prev *attachHolder, announce func()) {
 	reg := s.attachRegistry()
 	reg.mu.Lock()
 	ra := reg.attaches[runID]
@@ -638,7 +646,10 @@ func (s *Server) evictAttachWriter(runID uuid.UUID, taker string, want *attachHo
 	// so it takes effect the moment the take-over is decided rather than
 	// whenever the displaced socket finishes closing. See the evicted field's
 	// doc for the window this closes.
-	if taker != "" {
+	switch {
+	case frame != nil:
+		prev.evictClose.Store(frame)
+	case taker != "":
 		prev.noteEvictClose(websocket.StatusPolicyViolation, attachTakeoverReason(taker))
 	}
 	prev.evicted.Store(true)
