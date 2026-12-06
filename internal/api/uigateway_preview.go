@@ -115,8 +115,8 @@ func previewAdmits(vis types.PreviewVisibility, caller string) bool {
 // support grant rides it (a helper never enters a preview), the run's UI apps are not gone, previews are on, the
 // port's row is live and admits the session's caller, the run's profile allows previews (previewProfileRefusal,
 // for an admin the door exempts too), the row is within the ceiling, host mode serves a row
-// wider than private, data_out is allowed, and the run is not background-only, for an inbound session too, so a
-// preview is never the background door's exception. The row and the site config are read fresh, and one that
+// wider than private, data_out is allowed, the run is not a Windows VM (desktop-only), and the run is not
+// background-only, for an inbound session too, so a preview is never the background door's exception. The row and the site config are read fresh, and one that
 // cannot be read fails closed with the arms' 503.
 func (s *Server) uiPreviewDenies(ctx context.Context, sess uiSession, run types.AgentRun) *uiDialError {
 	if !uiPreviewSession(sess) {
@@ -130,6 +130,9 @@ func (s *Server) uiPreviewDenies(ctx context.Context, sess uiSession, run types.
 	}
 	if backgroundOnlyRefusal(run, "web application gateway") != nil {
 		return s.uiDenyReassert(sess, reasonRunBackgroundOnly, http.StatusConflict, runBackgroundOnlyMsg("web application gateway"))
+	}
+	if rf := windowsVMDoorRefusal(run, "preview URLs"); rf != nil { // a stored row on a Windows VM run re-checks here
+		return s.uiDenyReassert(sess, reasonWindowsVMFeatureRefused, rf.status, rf.body.Error)
 	}
 	ps, ok := s.cfg.Store.(runPreviewStore)
 	if !ok || sess.App != previewApp(sess.Port) {

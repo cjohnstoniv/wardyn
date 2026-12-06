@@ -154,8 +154,8 @@ func (a *previewAsk) settle() *runRefusal {
 }
 
 // runPreviewCheck asks what a create and a ticket refuse after the caller's own checks, in order: the
-// switch (an unreadable site config refuses), the body, the ceiling, the run running, the background door, the
-// profile, the port, data_out, and host mode for a preview wider than private. A ticket skips the body and the
+// switch (an unreadable site config refuses), the body, the ceiling, the run running, the background door, a Windows
+// VM run, the profile, the port, data_out, and host mode for a preview wider than private. A ticket skips the body and the
 // port, and asks the ceiling and host mode about the row it opens.
 func (s *Server) runPreviewCheck(ctx context.Context, run types.AgentRun, ask *previewAsk) *runRefusal {
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
@@ -178,6 +178,11 @@ func (s *Server) runPreviewCheck(ctx context.Context, run types.AgentRun, ask *p
 		return runError(http.StatusConflict, reasonPreviewNotRunning, previewNotRunningMsg)
 	}
 	if rf := backgroundOnlyRefusal(run, "web application gateway"); rf != nil {
+		return rf
+	}
+	// A Windows VM run is desktop-only: the web application gateway door passes it, but a preview opens a port in
+	// the guest, whose agent a Windows VM never answers (windowsVMDoorRefusal).
+	if rf := windowsVMDoorRefusal(run, "preview URLs"); rf != nil {
 		return rf
 	}
 	if rf := s.previewProfileRefusal(ctx, run); rf != nil {
