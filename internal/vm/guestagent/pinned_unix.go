@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -115,7 +117,7 @@ func writePinned(anchor, rel string, perm os.FileMode, fill func(*os.File) error
 // parent (/private/var/wardyn) are Wardyn's and set 0755 even when they exist, so the agent account reaches the
 // files; the system directories above them are never changed, and one the agent cannot search is refused
 // (agentCanSearch).
-func trustDir(anchor, dir string) (int, error) {
+func trustDir(anchor, dir string, agent *syscall.Credential) (int, error) {
 	const what = "the trust directory"
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return -1, fmt.Errorf("%q: not an absolute, clean path", dir)
@@ -127,7 +129,7 @@ func trustDir(anchor, dir string) (int, error) {
 	}
 	err = rootOnlyDir(fd, what, "/")
 	if err == nil {
-		err = agentCanSearch(fd, "/")
+		err = agentCanSearch(fd, "/", agent)
 	}
 	if err != nil {
 		_ = unix.Close(fd)
@@ -168,7 +170,7 @@ func trustDir(anchor, dir string) (int, error) {
 		case at == dir || at == wardyns:
 			err = unix.Fchmod(fd, 0o755) // root's, as rootOnlyDir has just shown: an existing 0700 one is opened up
 		default:
-			err = agentCanSearch(fd, at)
+			err = agentCanSearch(fd, at, agent)
 		}
 		if err != nil {
 			_ = unix.Close(fd)
@@ -196,17 +198,27 @@ func rootOnlyDir(fd int, what, at string) error {
 }
 
 // ErrTrustUnreachable refuses a trust write the agent account could not read: a system directory above the trust
-// directory, which Wardyn does not own and never changes, is not searchable by others.
+// directory, which Wardyn does not own and never changes, is not searchable by the agent.
 var ErrTrustUnreachable = errors.New("a system directory above the trust directory is not searchable by the agent account")
 
-// agentCanSearch refuses the directory fd unless others may search it (o+x), so the agent account can pass through.
-func agentCanSearch(fd int, at string) error {
+// agentCanSearch refuses the directory fd unless agent may search it, taking the class the kernel takes: the
+// owner's bits if agent owns it, else the group's if its group is agent's primary or a supplementary one, else
+// others'. A nil agent (tests only, as Server.Cred) is taken as others. ACLs are not evaluated.
+func agentCanSearch(fd int, at string, agent *syscall.Credential) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return fmt.Errorf("%q: %w", at, err)
 	}
-	if st.Mode&unix.S_IXOTH == 0 {
-		return fmt.Errorf("%q has mode %o: %w", at, st.Mode&0o7777, ErrTrustUnreachable)
+	class, bit := "others", uint32(unix.S_IXOTH)
+	switch {
+	case agent == nil:
+	case st.Uid == agent.Uid:
+		class, bit = "its owner", unix.S_IXUSR
+	case st.Gid == agent.Gid || slices.Contains(agent.Groups, st.Gid):
+		class, bit = "its group", unix.S_IXGRP
+	}
+	if uint32(st.Mode)&bit == 0 {
+		return fmt.Errorf("%q has mode %o, and the agent account, as %s, cannot search it: %w", at, st.Mode&0o7777, class, ErrTrustUnreachable)
 	}
 	return nil
 }
@@ -214,7 +226,7 @@ func agentCanSearch(fd int, at string) error {
 // trustReachable is trustDir's check of the system directories alone, made before Init changes anything: anchor and
 // each existing directory above dir's parent must be rootOnlyDir, not a link, and agentCanSearch. It makes and
 // changes nothing; a missing one stops the walk, and trustDir makes it 0755 later.
-func trustReachable(anchor, dir string) error {
+func trustReachable(anchor, dir string, agent *syscall.Credential) error {
 	const what = "the trust directory"
 	fd, err := unix.Open(anchor, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -240,7 +252,7 @@ func trustReachable(anchor, dir string) error {
 		if err := rootOnlyDir(fd, what, at); err != nil {
 			return err
 		}
-		if err := agentCanSearch(fd, at); err != nil {
+		if err := agentCanSearch(fd, at, agent); err != nil {
 			return err
 		}
 	}
@@ -249,8 +261,8 @@ func trustReachable(anchor, dir string) error {
 
 // writeTrusted writes name in dir below anchor, root's with mode perm, as replaceFile does, through trustDir's
 // descriptor: the run's CA files, which the agent account reads and cannot change.
-func writeTrusted(anchor, dir, name string, perm os.FileMode, fill func(*os.File) error) error {
-	fd, err := trustDir(anchor, dir)
+func writeTrusted(anchor, dir, name string, perm os.FileMode, agent *syscall.Credential, fill func(*os.File) error) error {
+	fd, err := trustDir(anchor, dir, agent)
 	if err != nil {
 		return err
 	}

@@ -205,7 +205,7 @@ func TestWriteTrustedOwnerAndModeOfEveryAncestor(t *testing.T) {
 	setVar(t, &trustedOwnerUID, uid)
 	root := searchableRoot(t)
 	for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
-		if err := writeTrusted(root, MacTrustDir, name, 0o644, putBytes(name)); err != nil {
+		if err := writeTrusted(root, MacTrustDir, name, 0o644, nil, putBytes(name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -313,7 +313,7 @@ func TestWriteTrustedRefusesAnUnsafeAncestor(t *testing.T) {
 			setVar(t, &trustedOwnerUID, uid)
 			root := searchableRoot(t)
 			setup(t, root)
-			err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("CA"))
+			err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, nil, putBytes("CA"))
 			if !errors.Is(err, ErrUnsafeParent) {
 				t.Fatalf("err = %v, want ErrUnsafeParent", err)
 			}
@@ -337,7 +337,7 @@ func TestWriteTrustedOpensUpAnExisting0700WardynDir(t *testing.T) {
 			if err := os.Chmod(filepath.Join(root, d), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("CA")); err != nil {
+			if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, nil, putBytes("CA")); err != nil {
 				t.Fatal(err)
 			}
 			if fi, err := os.Lstat(filepath.Join(root, d)); err != nil || fi.Mode().Perm() != 0o755 {
@@ -360,10 +360,10 @@ func TestTrustRefusesAnUnsearchableSystemDir(t *testing.T) {
 			if err := os.Chmod(filepath.Join(root, d), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := trustReachable(root, MacTrustDir); !errors.Is(err, ErrTrustUnreachable) {
+			if err := trustReachable(root, MacTrustDir, nil); !errors.Is(err, ErrTrustUnreachable) {
 				t.Fatalf("trustReachable = %v, want ErrTrustUnreachable", err)
 			}
-			if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("CA")); !errors.Is(err, ErrTrustUnreachable) {
+			if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, nil, putBytes("CA")); !errors.Is(err, ErrTrustUnreachable) {
 				t.Fatalf("writeTrusted = %v, want ErrTrustUnreachable", err)
 			}
 			if _, err := os.Lstat(filepath.Join(root, "private/var/wardyn")); !errors.Is(err, os.ErrNotExist) {
@@ -374,8 +374,91 @@ func TestTrustRefusesAnUnsearchableSystemDir(t *testing.T) {
 			}
 		})
 	}
-	if err := trustReachable(searchableRoot(t), MacTrustDir); err != nil {
+	if err := trustReachable(searchableRoot(t), MacTrustDir, nil); err != nil {
 		t.Fatalf("trustReachable on a fresh root = %v, want nil (a missing directory is made later)", err)
+	}
+}
+
+// dirGID is the group the kernel gave d.
+func dirGID(t *testing.T, d string) uint32 {
+	t.Helper()
+	fi, err := os.Lstat(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Sys().(*syscall.Stat_t).Gid
+}
+
+// agentCanSearch takes the class the kernel takes, not just others' bits: the owner's if the agent owns the
+// directory, else the group's if its group is one of the agent's (primary or supplementary), else others'.
+func TestAgentCanSearchTakesTheAgentsClass(t *testing.T) {
+	uid := uint32(os.Getuid())
+	for _, tc := range []struct {
+		name  string
+		mode  os.FileMode
+		agent func(gid uint32) *syscall.Credential
+		ok    bool
+	}{
+		{"0705, a supplementary group's", 0o705, func(g uint32) *syscall.Credential {
+			return &syscall.Credential{Uid: uid + 1, Gid: g + 1, Groups: []uint32{g}}
+		}, false},
+		{"0705, the primary group's", 0o705, func(g uint32) *syscall.Credential { return &syscall.Credential{Uid: uid + 1, Gid: g} }, false},
+		{"0705, another's group", 0o705, func(g uint32) *syscall.Credential { return &syscall.Credential{Uid: uid + 1, Gid: g + 1} }, true},
+		{"0750, the group's", 0o750, func(g uint32) *syscall.Credential {
+			return &syscall.Credential{Uid: uid + 1, Gid: g + 1, Groups: []uint32{g}}
+		}, true},
+		{"0750, another's group", 0o750, func(g uint32) *syscall.Credential { return &syscall.Credential{Uid: uid + 1, Gid: g + 1} }, false},
+		{"0655, its owner", 0o655, func(g uint32) *syscall.Credential { return &syscall.Credential{Uid: uid, Gid: g} }, false},
+		{"0705, no agent", 0o705, func(uint32) *syscall.Credential { return nil }, true},
+		{"0750, no agent", 0o750, func(uint32) *syscall.Credential { return nil }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := filepath.Join(t.TempDir(), "d")
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			agent := tc.agent(dirGID(t, d))
+			if err := os.Chmod(d, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			fd, err := syscall.Open(d, syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer syscall.Close(fd)
+			err = agentCanSearch(fd, d, agent)
+			if tc.ok != (err == nil) || (err != nil && !errors.Is(err, ErrTrustUnreachable)) {
+				t.Fatalf("agentCanSearch = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+// A root-owned /private/var whose group is one of the agent's, 0705: others may search it but the agent, taken as
+// its group, may not. Init's check and the write refuse it, and nothing is made.
+func TestTrustRefusesASystemDirClosedToTheAgentsGroup(t *testing.T) {
+	setVar(t, &trustedOwnerUID, uint32(os.Getuid()))
+	root := searchableRoot(t)
+	v := filepath.Join(root, "private/var")
+	if err := os.MkdirAll(v, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(v, 0o705); err != nil {
+		t.Fatal(err)
+	}
+	g := dirGID(t, v)
+	agent := &syscall.Credential{Uid: uint32(os.Getuid()) + 1, Gid: g + 1, Groups: []uint32{g + 2, g}} // the lookup's answer
+	if err := trustReachable(root, MacTrustDir, agent); !errors.Is(err, ErrTrustUnreachable) {
+		t.Fatalf("trustReachable = %v, want ErrTrustUnreachable", err)
+	}
+	if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, agent, putBytes("CA")); !errors.Is(err, ErrTrustUnreachable) {
+		t.Fatalf("writeTrusted = %v, want ErrTrustUnreachable", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "private/var/wardyn")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("/private/var/wardyn was made: %v", err)
+	}
+	if err := trustReachable(root, MacTrustDir, nil); err != nil {
+		t.Fatalf("trustReachable for others = %v, want nil: the refusal is the group's", err)
 	}
 }
 

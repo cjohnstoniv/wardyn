@@ -215,7 +215,7 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 	// it cannot search refuses the Init here, before anything is written.
 	for _, f := range in.Files {
 		if filepath.Dir(f.Path) == MacTrustDir {
-			if err := trustReachable(cmp.Or(s.Root, "/"), MacTrustDir); err != nil {
+			if err := trustReachable(cmp.Or(s.Root, "/"), MacTrustDir, s.Cred); err != nil {
 				http.Error(w, "bad init: "+err.Error(), http.StatusUnprocessableEntity)
 				return
 			}
@@ -462,7 +462,7 @@ func (s *Server) buildCA(files []File) error {
 // writeTrust writes name in MacTrustDir, root's, with mode perm, through descriptors (writeTrusted): under Root the
 // walk starts at Root; otherwise at "/".
 func (s *Server) writeTrust(name string, perm os.FileMode, fill func(*os.File) error) error {
-	return writeTrusted(cmp.Or(s.Root, "/"), MacTrustDir, name, perm, fill)
+	return writeTrusted(cmp.Or(s.Root, "/"), MacTrustDir, name, perm, s.Cred, fill)
 }
 
 // writePinned writes the guest path p, root's, with mode perm, through descriptors: no link on p's parents

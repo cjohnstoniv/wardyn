@@ -190,15 +190,18 @@ func TestDarwinInitRefusesConflictingCAs(t *testing.T) {
 }
 
 // A system directory on the way to the trust directory the agent cannot search refuses the Init before anything:
-// no marker, no file, and the directory is left as it was.
+// no marker, no file, and the directory is left as it was. Here it is 0705 and its group is one of the agent's, so
+// the agent is held to the group's bits even though others may search it.
 func TestDarwinInitRefusesAnUnsearchableSystemDir(t *testing.T) {
 	s, h := trustServer(t)
 	if err := os.MkdirAll(s.path("/private/var"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(s.path("/private/var"), 0o700); err != nil {
+	if err := os.Chmod(s.path("/private/var"), 0o705); err != nil {
 		t.Fatal(err)
 	}
+	g := dirGID(t, s.path("/private/var"))
+	s.Cred = &syscall.Credential{Uid: uint32(os.Getuid()) + 1, Gid: g + 1, Groups: []uint32{g}}
 	w := postInit(h, Init{Files: []File{
 		{Path: MacClaudeCodeManagedSettingsPath, Mode: 0o644, Content: []byte("{}")},
 		{Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")},
@@ -214,8 +217,8 @@ func TestDarwinInitRefusesAnUnsearchableSystemDir(t *testing.T) {
 			t.Errorf("%s was written: %v", p, err)
 		}
 	}
-	if fi, err := os.Lstat(s.path("/private/var")); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Errorf("/private/var: %v, %v; want it left 0700", fi, err)
+	if fi, err := os.Lstat(s.path("/private/var")); err != nil || fi.Mode().Perm() != 0o705 {
+		t.Errorf("/private/var: %v, %v; want it left 0705", fi, err)
 	}
 }
 
