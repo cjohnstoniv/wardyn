@@ -1,0 +1,294 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package imageadmit
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/entra"
+)
+
+func fakeJWT(name string, exp time.Time) string {
+	claims := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d,"n":%q}`, exp.Unix(), name)))
+	return "eyJhbGciOiJub25lIn0." + claims + ".sig"
+}
+
+const (
+	acrRepo        = "team/proxy"
+	entraToken     = "entra-access-token-secret"
+	federatedToken = "projected-service-account-token"
+)
+
+// acrFake is an Entra token endpoint and an Azure Container Registry that reads team/proxy only with a token
+// minted from that Entra token, counting each exchange.
+type acrFake struct {
+	entra, acr                *httptest.Server
+	entraCalls, exchanges     atomic.Int32
+	tokenCalls, otherRepoHits atomic.Int32
+	refresh, access           string
+	// realm overrides the challenge's realm; redirect makes /oauth2/exchange answer 307 to it; tokenStatus
+	// makes /oauth2/token fail with that status and a body echoing the refresh token.
+	realm, redirect string
+	tokenStatus     int
+}
+
+func newACRFake(t *testing.T) *acrFake {
+	t.Helper()
+	f := &acrFake{refresh: fakeJWT("refresh", time.Now().Add(3*time.Hour)), access: fakeJWT("access", time.Now().Add(time.Hour))}
+	f.entra = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.entraCalls.Add(1)
+		_ = r.ParseForm()
+		if r.URL.Path != "/tenant-1/oauth2/v2.0/token" || r.PostForm.Get("client_assertion") != federatedToken ||
+			r.PostForm.Get("scope") != ACRScope || r.PostForm.Get("client_id") != "client-1" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_request"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"` + entraToken + `","expires_in":3600}`))
+	}))
+	t.Cleanup(f.entra.Close)
+	f.acr = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch {
+		case r.URL.Path == "/oauth2/exchange":
+			f.exchanges.Add(1)
+			if f.redirect != "" {
+				http.Redirect(w, r, f.redirect, http.StatusTemporaryRedirect)
+				return
+			}
+			if r.PostForm.Get("grant_type") != "access_token" || r.PostForm.Get("access_token") != entraToken ||
+				r.PostForm.Get("service") != host(f.acr) || r.PostForm.Get("tenant") != "tenant-1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"refresh_token":"` + f.refresh + `"}`))
+		case r.URL.Path == "/oauth2/token":
+			f.tokenCalls.Add(1)
+			if f.tokenStatus != 0 {
+				w.WriteHeader(f.tokenStatus)
+				_, _ = w.Write([]byte(`{"errors":"bad refresh token ` + r.PostForm.Get("refresh_token") + `"}`))
+				return
+			}
+			if r.PostForm.Get("refresh_token") != f.refresh || r.PostForm.Get("scope") != "repository:"+acrRepo+":pull" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"` + f.access + `"}`))
+		case strings.HasPrefix(r.URL.Path, "/v2/"+acrRepo+"/"):
+			if r.Header.Get("Authorization") != "Bearer "+f.access {
+				realm := cmpOr(f.realm, "https://"+host(f.acr)+"/oauth2/token")
+				w.Header().Set("Www-Authenticate", `Bearer realm="`+realm+`",service="`+host(f.acr)+`",scope="repository:*:*"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			serveManifest(w, imageBody, ociManifestType, "")
+		default:
+			f.otherRepoHits.Add(1)
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+host(f.acr)+`/oauth2/token",service="`+host(f.acr)+`"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(f.acr.Close)
+	return f
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// identity serves the fake's team/proxy with an Entra exchange of the projected token, as wardynd wires it.
+func (f *acrFake) identity(file CredentialSource) *ACRIdentity {
+	authority, _ := url.Parse(f.entra.URL)
+	return &ACRIdentity{file: file, host: host(f.acr), repo: acrRepo, tenant: "tenant-1", now: time.Now,
+		entra: func(ctx context.Context) (string, time.Duration, error) {
+			return entra.Exchange(ctx, f.entra.Client(), authority, "tenant-1", "client-1", ACRScope, federatedToken)
+		}}
+}
+
+func (f *acrFake) manifest(t *testing.T, auth CredentialSource, repo string) error {
+	t.Helper()
+	c := newTestClient(t, auth, testGuard(), nil, f.acr)
+	_, err := c.Manifest(context.Background(), mustRef(t, host(f.acr)+"/"+repo+"@"+sum(imageBody)))
+	return err
+}
+
+// noSecret fails when err's text carries any token the exchange handled.
+func (f *acrFake) noSecret(t *testing.T, name string, err error) {
+	t.Helper()
+	for _, secret := range []string{entraToken, federatedToken, f.refresh, f.access} {
+		if err != nil && strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: the error carries a token: %v", name, err)
+		}
+	}
+}
+
+func TestACRIdentityReadsTheProofRepository(t *testing.T) {
+	f := newACRFake(t)
+	err := f.manifest(t, mapAuth{}, acrRepo)
+	var un *Unavailable
+	if !errors.As(err, &un) || un.Cause != CauseUnauthorized || un.HasCredential {
+		t.Fatalf("without the identity: %v, want a 401 with no credential configured", err)
+	}
+	f = newACRFake(t)
+	if err := f.manifest(t, f.identity(mapAuth{}), acrRepo); err != nil {
+		t.Fatalf("with the identity: %v", err)
+	}
+	if f.entraCalls.Load() != 1 || f.exchanges.Load() != 1 || f.tokenCalls.Load() != 1 {
+		t.Errorf("entra %d, exchange %d, token %d calls; want one each", f.entraCalls.Load(), f.exchanges.Load(), f.tokenCalls.Load())
+	}
+}
+
+// Another repository on the same registry, and another registry, are never read with the identity.
+func TestACRIdentityServesOneRepository(t *testing.T) {
+	f := newACRFake(t)
+	err := f.manifest(t, f.identity(mapAuth{}), "team/other")
+	var un *Unavailable
+	if !errors.As(err, &un) || un.Cause != CauseUnauthorized || un.HasCredential {
+		t.Fatalf("another repository: %v, want a 401 with no credential", err)
+	}
+	if f.entraCalls.Load()+f.exchanges.Load() != 0 || f.otherRepoHits.Load() == 0 {
+		t.Errorf("the identity was used for another repository (entra %d, exchange %d)", f.entraCalls.Load(), f.exchanges.Load())
+	}
+	id := f.identity(mapAuth{})
+	if id.serves("other.azurecr.io", acrRepo) || id.serves(host(f.acr), "team/other") || !id.serves(host(f.acr), acrRepo) {
+		t.Error("serves answers for something other than the one host and repository")
+	}
+}
+
+// A realm on another host, and a redirect from the registry's token service, are refused before the identity's
+// token goes anywhere.
+func TestACRIdentityRefusesAForeignRealmOrARedirect(t *testing.T) {
+	f := newACRFake(t)
+	f.realm = "https://auth.example.net/oauth2/token"
+	err := f.manifest(t, f.identity(mapAuth{}), acrRepo)
+	var un *Unavailable
+	if !errors.As(err, &un) || un.Cause != CauseRefused || !errors.Is(err, ErrRefusedTarget) {
+		t.Fatalf("foreign realm: %v, want refused", err)
+	}
+	if f.entraCalls.Load() != 0 {
+		t.Error("the identity was exchanged for a foreign realm")
+	}
+
+	f = newACRFake(t)
+	var landed atomic.Int32
+	elsewhere := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { landed.Add(1) }))
+	defer elsewhere.Close()
+	f.redirect = elsewhere.URL + "/steal"
+	err = f.manifest(t, f.identity(mapAuth{}), acrRepo)
+	if !errors.As(err, &un) || un.Cause != CauseRefused {
+		t.Fatalf("redirect: %v, want refused", err)
+	}
+	if landed.Load() != 0 {
+		t.Error("the exchange followed the redirect")
+	}
+	f.noSecret(t, "redirect", err)
+}
+
+// A static credential in the auth file for the host wins, and when the registry rejects it the identity is not
+// tried.
+func TestACRIdentityNeverRetriesARejectedStaticCredential(t *testing.T) {
+	f := newACRFake(t)
+	err := f.manifest(t, f.identity(mapAuth{host(f.acr): {Username: "u", Password: "wrong"}}), acrRepo)
+	if err == nil {
+		t.Fatal("a rejected static credential read the manifest")
+	}
+	if f.entraCalls.Load()+f.exchanges.Load() != 0 {
+		t.Errorf("the identity was tried after the static credential (entra %d, exchange %d)", f.entraCalls.Load(), f.exchanges.Load())
+	}
+}
+
+// Each token is used until near its expiry, then replaced: the access token first, then the registry's refresh
+// token, then the Entra token.
+func TestACRIdentityRefreshesNearExpiry(t *testing.T) {
+	f := newACRFake(t)
+	now := time.Now()
+	id := f.identity(mapAuth{})
+	id.now = func() time.Time { return now }
+	f.access = fakeJWT("access", now.Add(time.Hour))
+	f.refresh = fakeJWT("refresh", now.Add(3*time.Hour))
+	c := newTestClient(t, id, testGuard(), nil, f.acr)
+	hc := *c.hc
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	calls := func() [3]int32 { return [3]int32{f.entraCalls.Load(), f.exchanges.Load(), f.tokenCalls.Load()} }
+	for _, step := range []struct {
+		advance time.Duration
+		want    [3]int32
+	}{
+		{0, [3]int32{1, 1, 1}},
+		{30 * time.Minute, [3]int32{1, 1, 1}}, // every token still fresh
+		{56 * time.Minute, [3]int32{1, 1, 2}}, // the access token is within 5 minutes of expiry
+		{56 * time.Minute, [3]int32{1, 1, 3}}, // the refresh token (3 h) is still fresh: no new exchange
+		{40 * time.Minute, [3]int32{2, 2, 4}}, // the refresh token is near expiry: Entra, exchange and token again
+	} {
+		now = now.Add(step.advance)
+		if _, _, err := id.repositoryToken(context.Background(), &hc, host(f.acr)); err != nil {
+			t.Fatalf("+%s: %v", step.advance, err)
+		}
+		if got := calls(); got != step.want {
+			t.Errorf("+%s: entra/exchange/token calls %v, want %v", step.advance, got, step.want)
+		}
+	}
+}
+
+// No error the identity's path returns carries a token, whatever the registry or Entra answers.
+func TestACRIdentityErrorsCarryNoToken(t *testing.T) {
+	f := newACRFake(t)
+	f.tokenStatus = http.StatusInternalServerError
+	err := f.manifest(t, f.identity(mapAuth{}), acrRepo)
+	if err == nil {
+		t.Fatal("a failing token service read the manifest")
+	}
+	f.noSecret(t, "token service 500", err)
+
+	f = newACRFake(t)
+	id := f.identity(mapAuth{})
+	id.entra = func(ctx context.Context) (string, time.Duration, error) {
+		authority, _ := url.Parse(f.entra.URL)
+		return entra.Exchange(ctx, f.entra.Client(), authority, "tenant-1", "client-1", ACRScope, "wrong-"+federatedToken)
+	}
+	err = f.manifest(t, id, acrRepo)
+	var un *Unavailable
+	if !errors.As(err, &un) || un.Cause != CauseAuthFile || !strings.Contains(err.Error(), "400 invalid_request") {
+		t.Fatalf("Entra refusal: %v", err)
+	}
+	f.noSecret(t, "Entra refusal", err)
+	if strings.Contains(err.Error(), "wrong-"+federatedToken) {
+		t.Error("the error carries the projected token")
+	}
+}
+
+func TestNewACRIdentityTakesAzureContainerRegistryOnly(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for image, want := range map[string]bool{
+		"wardynmirror.azurecr.io/wardyn/wardyn-proxy" + digest:       true,
+		"wardynmirror.azurecr.io/wardyn/wardyn-proxy:1.0":            true,
+		"wardynmirror.azurecr.io:5000/wardyn/wardyn-proxy" + digest:  false,
+		"a.b.azurecr.io/wardyn/wardyn-proxy" + digest:                false,
+		"azurecr.io/wardyn/wardyn-proxy" + digest:                    false,
+		"registry.corp.example/wardyn/wardyn-proxy" + digest:         false,
+		"wardynmirror.azurecr.io.evil.example/wardyn/proxy" + digest: false,
+		"ghcr.io/cjohnstoniv/wardyn-proxy" + digest:                  false,
+	} {
+		id, ok := NewACRIdentity(mapAuth{}, image, "t", nil)
+		if ok != want {
+			t.Errorf("%s: served = %v, want %v", image, ok, want)
+		}
+		if ok && (id.repo != "wardyn/wardyn-proxy" || !strings.HasSuffix(id.host, ".azurecr.io")) {
+			t.Errorf("%s: host %q repo %q", image, id.host, id.repo)
+		}
+	}
+}

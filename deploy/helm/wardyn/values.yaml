@@ -568,6 +568,13 @@ trustedCA: ""
 # create the Secret and never calls the Secrets API. env.WARDYN_REGISTRY_AUTH_FILE, if set, wins.
 imageAdmission:
   registryAuthSecret: ""
+  # true: the proxy image proof reads k8s.proxyImage's repository, when it is on an
+  # Azure Container Registry (<name>.azurecr.io) the registryAuthSecret has no entry
+  # for, with the pod's workload identity: secretStore.azure.tenantId and clientId,
+  # with or without Key Vault. The chart labels the pod and annotates the service
+  # account for the webhook. The identity needs AcrPull on the registry (Container
+  # Registry Repository Reader in ABAC mode). Nothing else is read with it.
+  azureWorkloadIdentity: false
 
 # Optional site-config seed (WARDYN_SITE_CONFIG_SEED_FILE): the network
 # settings wardynd writes at boot into a site config that does not have them,

@@ -770,6 +770,25 @@ spec:
             - name: WARDYN_REGISTRY_AUTH_FILE
               value: {{ "/etc/wardyn/registry-auth/config.json" | quote }}
             {{- end }}
+            {{- if and (.Values.imageAdmission | default dict).azureWorkloadIdentity (not (include "wardyn.azureConsumer" .)) }}
+            # The Entra identity the proxy image proof reads an Azure Container Registry
+            # mirror with, with no Key Vault (imageAdmission.azureWorkloadIdentity). The
+            # webhook sets AZURE_FEDERATED_TOKEN_FILE, which wardynd reads.
+            {{- if not (hasKey $eff "WARDYN_AZURE_TENANT_ID") }}
+            - name: WARDYN_AZURE_TENANT_ID
+              value: {{ .Values.secretStore.azure.tenantId | quote }}
+            {{- end }}
+            {{- if not (hasKey $eff "WARDYN_AZURE_CLIENT_ID") }}
+            - name: WARDYN_AZURE_CLIENT_ID
+              value: {{ .Values.secretStore.azure.clientId | quote }}
+            {{- end }}
+            {{- with .Values.secretStore.azure.authorityHost }}
+            {{- if not (hasKey $eff "WARDYN_AZURE_AUTHORITY_HOST") }}
+            - name: WARDYN_AZURE_AUTHORITY_HOST
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if and $dps.existingSecret (not (hasKey $eff "WARDYN_DAEMON_PROXY_SECRET")) }}
             # Points wardynd at the operator-managed Secret mounted below — a
             # Secret this chart never creates, since the value is a

@@ -200,6 +200,7 @@ For Azure DevOps runs to get their `az` sign-in on a mirrored proxy image:
 - Pin `WARDYN_PROXY_IMAGE` to the digest of the mirror's copy and restart wardynd.
 - A copy that kept the release's digest, as `crane`, `regctl` and `skopeo --all` make, is proven at once and logs nothing.
 - A copy that was pulled and pushed again has a new digest. wardynd reads its manifests at boot, never a layer, with `WARDYN_REGISTRY_AUTH_FILE` if the mirror needs a login.
+- An Azure Container Registry mirror needs no login file when the Helm value `imageAdmission.azureWorkloadIdentity` is on ([chart README](../../deploy/helm/wardyn/README.md)). The pod's workload identity then reads the proxy image, with `AcrPull` (Container Registry Repository Reader in ABAC mode).
 - Every platform entry of an index must hold one of the release's image configs, or the image stays unproven.
 - For a re-pushed copy the sign-in starts once the log says `the proxy image is proven to be this release's`.
 - Otherwise it says `is not proven` with a `cause` (see [A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)), or `not yet proven` while the mirror cannot be read.

@@ -932,6 +932,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	./scripts/test-helm-pod-hardening.sh
 	./scripts/test-helm-env-once.sh
 	./scripts/test-helm-ingress-ports.sh
+	./scripts/test-helm-acr-identity.sh
 	helm lint ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true); \
 	echo "$$out" | grep -q "kind: Deployment" || { echo "chart rendered no Deployment"; exit 1; }; \
