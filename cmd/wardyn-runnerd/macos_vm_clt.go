@@ -21,7 +21,7 @@ import (
 // the helper runs it because macvm.NeedsBaseToolsUpdate does not hold a harness the Tools withheld.
 
 // cltWithheldLine is `macos-vm status`'s line for a ready base whose harnesses the Command Line Tools withheld.
-const cltWithheldLine = "withheld: every harness, until Apple's Command Line Tools install. While serving, the runner tries a tools update again by itself, waiting 1 to 30 minutes between tries. To try now, run `wardyn-runnerd macos-vm update-tools`."
+const cltWithheldLine = "withheld: every harness, until Apple's Command Line Tools install. While serving, and only on AC power, the runner tries a tools update again by itself, waiting 1 to 30 minutes between tries. To try now, run `wardyn-runnerd macos-vm update-tools`."
 
 // cltNow is checkCLT's clock (tests).
 var cltNow = time.Now
