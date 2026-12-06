@@ -13,15 +13,16 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // A macOS VM run's refusal of one of Apple's service hosts names that destination, whoever asked: the task's own
-// request and the guest's relayed one to the same name are tagged the same. A vmnet relay drop the relay could not
-// attribute, a host off the list, a refusal the host list did not decide, and every refusal of a run of another
-// kind carry no dest_category.
+// request and the guest's relayed one to the same name are tagged the same, and so is a vmnet relay drop that names
+// a listed host. A vmnet UDP drop the relay could not attribute, a host off the list, a refusal that is not of a
+// destination class, and every refusal of a run of another kind carry no dest_category.
 func TestDecisionEvents_MacOSRefusalNamesTheDestination(t *testing.T) {
 	h := newHarness(t)
 	srv, _ := callEndServer(h, &batchDoorStore{}, false)
@@ -38,12 +39,14 @@ func TestDecisionEvents_MacOSRefusalNamesTheDestination(t *testing.T) {
 		{"guest request", deny("gdmf.apple.com", egress.RuleSourcePolicyDenied, true), true},
 		{"not on the allow list", deny("mesu.apple.com", egress.RuleSourceDefaultDeny, false), true},
 		{"unattributed vmnet udp", deny("17.253.144.10", "vmnet:udp", true), false},
-		{"vmnet drop naming a listed host", deny("gdmf.apple.com", "vmnet:sni-mismatch", true), false},
+		{"unattributed vmnet udp, no name", deny("", "vmnet:udp", true), false},
+		{"vmnet drop naming a listed host", deny("gdmf.apple.com", "vmnet:sni-mismatch", true), true},
+		{"attributed vmnet udp to a listed host", deny("gdmf.apple.com", "vmnet:udp", true), true},
 		{"host off the list", deny("courier.push.apple.com", egress.RuleSourcePolicyDenied, true), false},
 		{"refused after the list allowed it", deny("gdmf.apple.com", "builtin:dial-failed", false), false},
 		{"allowed", egress.DecisionLog{Request: egress.Request{Host: "gdmf.apple.com", Port: 443}, Decision: egress.Allow, RuleSource: egress.RuleSourcePolicyAllowed}, false},
 	}
-	for _, kind := range []types.MachineKind{types.MachineMacOSVM, types.MachineLinuxVM, types.MachineContainer} {
+	for _, kind := range []types.MachineKind{types.MachineMacOSVM, types.MachineLinuxVM, types.MachineWindowsVM, types.MachineContainer} {
 		ctx := contextWithLiveRun(context.Background(), &types.AgentRun{ID: claims.RunID, State: types.RunRunning, MachineKind: kind})
 		for _, c := range cases {
 			ev, _ := srv.decisionEvents(ctx, claims, "", c.dl)
@@ -61,6 +64,40 @@ func TestDecisionEvents_MacOSRefusalNamesTheDestination(t *testing.T) {
 	ev, _ := srv.decisionEvents(context.Background(), claims, "", cases[0].dl)
 	if _, ok := callRowData(t, *ev)["dest_category"]; ok {
 		t.Error("a decision with no gate run carries dest_category")
+	}
+}
+
+// The tag is by destination and refusal class even for a name the run's policy covers (PLAN rev 3.1): an explicit
+// deny of a listed host the operator also allows, and a default-deny of a listed host on a port its allow does not
+// cover, are tagged too, so the opt-in filter hides them. The proxy's own evaluator decides each verdict here.
+func TestDecisionEvents_MacOSCoveredNameRefusalsAreTagged(t *testing.T) {
+	h := newHarness(t)
+	srv, _ := callEndServer(h, &batchDoorStore{}, false)
+	claims := &identity.Claims{RunID: uuid.New(), SPIFFEID: "spiffe://wardyn.local/run/x"}
+	ctx := contextWithLiveRun(context.Background(), &types.AgentRun{ID: claims.RunID, State: types.RunRunning, MachineKind: types.MachineMacOSVM})
+	for _, c := range []struct {
+		name string
+		spec types.RunPolicySpec
+		port int
+		want egress.HostVerdict
+		rule string
+	}{
+		{"allow plus explicit deny", types.RunPolicySpec{AllowedDomains: []string{"gdmf.apple.com"}, DeniedDomains: []string{"gdmf.apple.com"}},
+			443, egress.VerdictDeny, egress.RuleSourcePolicyDenied},
+		{"port the allow does not cover", types.RunPolicySpec{AllowedDomains: []string{"gdmf.apple.com:443"}},
+			8443, egress.VerdictUnknown, egress.RuleSourceDefaultDeny},
+	} {
+		spec := c.spec
+		spec.DeniedDomains = appendMacOSBootDenials(types.MachineMacOSVM, spec)
+		req := egress.Request{Host: "gdmf.apple.com", Port: c.port}
+		v, err := proxy.NewBuiltinEvaluator(spec).EvaluateHost(context.Background(), req)
+		if err != nil || v != c.want {
+			t.Fatalf("%s: verdict %q (%v), want %q", c.name, v, err, c.want)
+		}
+		ev, _ := srv.decisionEvents(ctx, claims, "", egress.DecisionLog{Request: req, Decision: egress.Deny, RuleSource: c.rule})
+		if got := callRowData(t, *ev)["dest_category"]; got != egress.DestCategoryAppleSystemService {
+			t.Errorf("%s: dest_category %v, want %q", c.name, got, egress.DestCategoryAppleSystemService)
+		}
 	}
 }
 
