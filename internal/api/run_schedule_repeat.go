@@ -469,9 +469,10 @@ func (s *Server) handleCreateRunSchedule(w http.ResponseWriter, r *http.Request)
 	now := s.cfg.Now()
 	first := rule.firstSlot(now)
 	if in.Weekday != nil && *in.Weekday != int(rule.Weekday) {
-		// detail is the weekday the first start falls on now (0 is Sunday), for the console to show and confirm.
+		// detail is the first start by this server's clock (RFC 3339, UTC), for the console to show and confirm: a
+		// weekday alone would leave the console to find the date from its own clock, which may disagree.
 		writeJSON(w, http.StatusConflict, errorBody{Error: fmt.Sprintf(runScheduleWeekdayMovedMsg, rule.Weekday), Reason: reasonRunScheduleWeekdayMoved,
-			Detail: strconv.Itoa(int(rule.Weekday))})
+			Detail: first.UTC().Format(time.RFC3339)})
 		return
 	}
 	if !s.schedulePreflight(w, r, in.Request, in.TimeZone, false) {

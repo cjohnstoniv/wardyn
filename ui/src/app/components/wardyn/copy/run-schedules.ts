@@ -20,8 +20,9 @@ export const RUN_SCHEDULE = {
   RULE: (every: ScheduleEvery, time: string, weekday: string) =>
     every === "daily" ? `Every day at ${time}` : every === "weekdays" ? `Every weekday at ${time}` : `Every week on ${weekday} at ${time}`,
   /** The Run step's line under the picker and Review's: "Repeats every weekday at 09:00 Europe/London; first start Mon 30 Nov". */
-  REPEATS: (every: ScheduleEvery, time: string, weekday: string, zone: string, first: string) =>
-    `Repeats ${every === "daily" ? "every day" : every === "weekdays" ? "every weekday" : `every week on ${weekday}`} at ${time} ${zone}; first start ${first}`,
+  /** `first` is the first start's day, left out when the console cannot say which day the server will book. */
+  REPEATS: (every: ScheduleEvery, time: string, weekday: string, zone: string, first?: string) =>
+    `Repeats ${every === "daily" ? "every day" : every === "weekdays" ? "every weekday" : `every week on ${weekday}`} at ${time} ${zone}${first ? `; first start ${first}` : ""}`,
   REPEAT_HELP: "Policy and your access are checked again at every start.",
   REPEAT_MISSING: "Choose a time.",
   CHECKED_EVERY: "Checked again at every start.",

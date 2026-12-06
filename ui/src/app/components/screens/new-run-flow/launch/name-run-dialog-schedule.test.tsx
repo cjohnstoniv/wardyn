@@ -270,11 +270,12 @@ describe("Name this run: a repeating start from an assistant draft", () => {
   });
 
   it("shows the server's sentence and weekday after run_schedule_weekday_moved, and a second Create sends that weekday", async () => {
-    // The server's clock says Wednesday (3) where this one says Tuesday (2): a skew that must not ask the same question twice.
+    // The server's clock puts the first start on Wednesday 2 December where this one says Tuesday 1 December: a skew that
+    // must not ask the same question twice, nor promise a date this clock cannot vouch for.
     const sentence = "The first start now falls on Wednesday, not the weekday you confirmed. Check the schedule and create it again.";
     const createSchedule = vi
       .spyOn(runSchedules, "create")
-      .mockRejectedValueOnce(new HttpError(409, sentence, "run_schedule_weekday_moved", "", "", "", undefined, "", "", "", "", "3"))
+      .mockRejectedValueOnce(new HttpError(409, sentence, "run_schedule_weekday_moved", "", "", "", undefined, "", "", "", "", "2026-12-02T09:00:00Z"))
       .mockResolvedValue(made);
     const now = vi.spyOn(Date, "now").mockReturnValue(MONDAY_0901);
     try {
@@ -285,13 +286,40 @@ describe("Name this run: a repeating start from an assistant draft", () => {
       await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
       expect(await within(box).findByText(sentence)).toBeInTheDocument();
       expect(createSchedule.mock.calls[0][0]).toMatchObject({ every: "weekly", weekday: 2 });
-      // The line now names the server's day, and nothing was made or left the dialog.
-      expect(within(box).getByText(/Repeats every week on Wednesday/)).toBeInTheDocument();
+      // The line now names the server's day and no first date, and nothing was made or left the dialog.
+      expect(within(box).getByText("Repeats every week on Wednesday at 09:00 UTC")).toBeInTheDocument();
       expect(within(box).queryByText(/Repeats every week on Tuesday/)).not.toBeInTheDocument();
       expect(createSchedule).toHaveBeenCalledTimes(1);
       await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
       await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(2));
       expect(createSchedule.mock.calls[1][0]).toMatchObject({ every: "weekly", weekday: 3 });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("names the server's day and no date when this clock is ahead of the server's across the start time", async () => {
+    // This clock reads Tuesday 1 December 09:00:30 UTC, so its first start is Wednesday; the server's, 40 seconds behind,
+    // still has Tuesday 09:00 to come. Searching on from this clock for a Tuesday would promise Tuesday 8 December.
+    const sentence = "The first start now falls on Tuesday, not the weekday you confirmed. Check the schedule and create it again.";
+    const createSchedule = vi
+      .spyOn(runSchedules, "create")
+      .mockRejectedValueOnce(new HttpError(409, sentence, "run_schedule_weekday_moved", "", "", "", undefined, "", "", "", "", "2026-12-01T09:00:00Z"))
+      .mockResolvedValue(made);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 1, 9, 0, 30));
+    try {
+      open(WEEKLY);
+      const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+      await named(box);
+      expect(within(box).getByText(/Repeats every week on Wednesday/)).toBeInTheDocument();
+      await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+      expect(await within(box).findByText(sentence)).toBeInTheDocument();
+      expect(createSchedule.mock.calls[0][0]).toMatchObject({ every: "weekly", weekday: 3 });
+      expect(within(box).getByText("Repeats every week on Tuesday at 09:00 UTC")).toBeInTheDocument();
+      expect(within(box).queryByText(/8 Dec/)).not.toBeInTheDocument();
+      await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+      await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(2));
+      expect(createSchedule.mock.calls[1][0]).toMatchObject({ every: "weekly", weekday: 2 });
     } finally {
       now.mockRestore();
     }

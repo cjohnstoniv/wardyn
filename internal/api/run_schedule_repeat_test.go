@@ -542,7 +542,8 @@ func TestRunScheduleCreate_WeekdayInBody(t *testing.T) {
 }
 
 // A weekly create whose confirmed weekday is not its first start's now is refused 409 and stores nothing: made at
-// 09:01 for 09:00, the first start is Tuesday 1 December, so a Monday confirmed before the minute passed is stale.
+// 09:01 for 09:00, the first start is Tuesday 1 December, so a Monday confirmed before the minute passed is stale. The
+// refusal's detail is that first start, by the server's clock, for the console to show.
 func TestRunScheduleCreate_WeeklyWeekdayMovedIsRefused(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	st := newFakeScheduleStore()
@@ -550,8 +551,8 @@ func TestRunScheduleCreate_WeeklyWeekdayMovedIsRefused(t *testing.T) {
 	body := `{"every":"weekly","weekday":1,"time":"09:00","time_zone":"UTC","request":{"agent":"claude-code","task":"t"}}`
 	w := createScheduleAs(memberCtxFor("sub-person"), srv, body)
 	if w.Code != http.StatusConflict || errorReason(w) != reasonRunScheduleWeekdayMoved || !strings.Contains(w.Body.String(), "Tuesday") ||
-		!strings.Contains(w.Body.String(), `"detail":"2"`) {
-		t.Fatalf("a stale Monday = %d %s; want 409 %s naming Tuesday", w.Code, w.Body, reasonRunScheduleWeekdayMoved)
+		!strings.Contains(w.Body.String(), `"detail":"2026-12-01T09:00:00Z"`) {
+		t.Fatalf("a stale Monday = %d %s; want 409 %s naming Tuesday, with the first start in detail", w.Code, w.Body, reasonRunScheduleWeekdayMoved)
 	}
 	if len(st.rows) != 0 {
 		t.Errorf("a refused create stored %d schedules", len(st.rows))
