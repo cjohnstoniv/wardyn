@@ -34,6 +34,7 @@ const (
 	CodeNarrowNotSent        Code = "narrow_not_sent"
 	CodeNarrowUncertain      Code = "narrow_uncertain"
 	CodeAgentDirNotMounted   Code = "agent_dir_not_mounted"
+	CodeAgentDirUnshared     Code = "agent_dir_unshared"
 	CodeTeardownConfirming   Code = "teardown_confirming"
 	CodeRefused              Code = "refused"
 	CodeInternal             Code = "internal"
@@ -71,6 +72,7 @@ var codeSentinels = []struct {
 	{CodeNarrowNotSent, runner.ErrNarrowNotSent},
 	{CodeNarrowUncertain, runner.ErrNarrowUncertain},
 	{CodeAgentDirNotMounted, runner.ErrAgentDirNotMounted},
+	{CodeAgentDirUnshared, runner.ErrAgentDirUnshared},
 	{CodeGateNotReleased, runner.ErrGateNotReleased},
 	{CodeGateGone, runner.ErrGateGone},
 	// Last, so a chain that also holds an earlier sentinel keeps that code. An organisation older than this
