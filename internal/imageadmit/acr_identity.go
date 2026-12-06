@@ -71,8 +71,8 @@ func tokenExpiry(tok string, now time.Time) time.Time {
 func (e expiring) fresh(now time.Time) bool { return e.value != "" && now.Before(e.refreshAt) }
 
 // NewACRIdentity serves image's repository with the identity entra exchanges, in tenant. It is false when image
-// does not name a repository on a <name>.azurecr.io registry (no port, no custom domain), or when file already
-// has a credential for that registry, which would always win over the identity.
+// does not name a repository on a <name>.azurecr.io registry (no port, no custom domain). A read uses it only
+// while file has no credential for that registry (RegistryClient decides on each read).
 func NewACRIdentity(file CredentialSource, image, tenant string, entra func(context.Context) (string, time.Duration, error)) (*ACRIdentity, bool) {
 	ref, err := ParseRef(image)
 	if err != nil {
@@ -82,11 +82,6 @@ func NewACRIdentity(file CredentialSource, image, tenant string, entra func(cont
 	name, ok := strings.CutSuffix(host, acrSuffix)
 	if !ok || name == "" || strings.ContainsAny(name, ".:") {
 		return nil, false
-	}
-	if file != nil {
-		if a, have, err := file.Lookup(host); err == nil && have && a.Username != "" {
-			return nil, false
-		}
 	}
 	return &ACRIdentity{file: file, host: host, repo: ref.Repo, tenant: tenant, entra: entra, now: time.Now}, true
 }

@@ -448,8 +448,10 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 		u.RawQuery = q.Encode()
 	}
 	scope := "repository:" + ref.Repo + ":pull"
-	authz := c.cachedToken(ref.Registry, scope)
-	if c.identity(ref) != nil {
+	src := c.identity(ref)
+	key := tokenKey(src, ref.Registry, scope)
+	authz := c.cachedToken(key)
+	if src != nil {
 		ctx = context.WithValue(ctx, identityReadKey{}, true)
 	}
 	for attempt := 0; ; attempt++ {
@@ -481,10 +483,10 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 			return nil, nil, un
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
-			if src := c.identity(ref); src != nil && authz != "" {
+			if src != nil && authz != "" {
 				// The registry rejected the identity's token before its expiry: forget it, so the one retry
 				// below mints another.
-				c.dropToken(ref.Registry+"|"+scope, authz)
+				c.dropToken(key, authz)
 				src.invalidate(strings.TrimPrefix(authz, "Bearer "))
 			}
 			challenge := resp.Header.Values("Www-Authenticate")
@@ -534,13 +536,27 @@ func (c *RegistryClient) unavailable(cause Cause, host string, ref Ref, err erro
 	return &Unavailable{Cause: cause, Host: host, Registry: ref.Registry, HasCredential: has, Err: err}
 }
 
-// identity is the source that mints ref's token with a workload identity (ACRIdentity), or nil.
+// identity is the source that mints ref's token with a workload identity (ACRIdentity), or nil. It is decided
+// on each read from the auth file as it is then: a static credential for the host (basic or identitytoken), or
+// one that cannot be looked up, wins, and the read is an ordinary one.
 func (c *RegistryClient) identity(ref Ref) repositoryTokenSource {
 	src, ok := c.auth.(repositoryTokenSource)
 	if !ok || !src.serves(normalizeHost(ref.Registry), ref.Repo) {
 		return nil
 	}
+	if a, have, err := c.auth.Lookup(normalizeHost(ref.Registry)); err != nil || (have && (a.Username != "" || a.IdentityToken != "")) {
+		return nil
+	}
 	return src
+}
+
+// tokenKey is the token cache's key for a read of registry with scope: an identity read's tokens are kept apart
+// from a static credential's, so neither is ever sent for the other.
+func tokenKey(identity repositoryTokenSource, registry, scope string) string {
+	if identity != nil {
+		return "identity|" + registry + "|" + scope
+	}
+	return registry + "|" + scope
 }
 
 // classify maps a transport error to an Unavailable for registry, the one the image ref names. A caller's
@@ -574,10 +590,10 @@ func classify(err error, fallbackHost, registry string) error {
 	return u
 }
 
-func (c *RegistryClient) cachedToken(registry, scope string) string {
+func (c *RegistryClient) cachedToken(key string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t, ok := c.tokens[registry+"|"+scope]
+	t, ok := c.tokens[key]
 	if !ok || time.Now().After(t.expires) {
 		return ""
 	}
@@ -615,7 +631,7 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	if realm.Scheme != "https" {
 		return "", &Unavailable{Cause: CauseRefused, Host: realm.Host, Registry: ref.Registry, Err: fmt.Errorf("%w: the token realm is not https", ErrRefusedTarget)}
 	}
-	if src := c.identity(ref); src != nil && !have {
+	if src := c.identity(ref); src != nil {
 		return c.identityToken(ctx, src, ref, realm, scope)
 	}
 	// The token is cached under the scope fetch computed, whatever spelling the challenge asks for.
@@ -623,32 +639,7 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	if s := params["scope"]; s != "" {
 		scope = s
 	}
-	q := realm.Query()
-	if s := params["service"]; s != "" {
-		q.Set("service", s)
-	}
-	q.Set("scope", scope)
-	ctx = context.WithValue(ctx, tokenRequestKey{}, true)
-	var req *http.Request
-	if have && cred.IdentityToken != "" {
-		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {cred.IdentityToken}, "service": {params["service"]}, "scope": {scope}, "client_id": {"wardyn"}}
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, realm.String(), strings.NewReader(form.Encode()))
-		if req != nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-	} else {
-		realm.RawQuery = q.Encode()
-		rctx := ctx
-		basic := ""
-		if have && cred.Username != "" {
-			basic = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred.Username+":"+cred.Password))
-			rctx = context.WithValue(ctx, authzGrantKey{}, authzGrant{origin: originOf(realm), header: basic})
-		}
-		req, err = http.NewRequestWithContext(rctx, http.MethodGet, realm.String(), nil)
-		if req != nil && basic != "" {
-			req.Header.Set("Authorization", basic)
-		}
-	}
+	req, err := staticTokenRequest(ctx, realm, params["service"], scope, cred, have)
 	if err != nil {
 		return "", err
 	}
@@ -686,6 +677,37 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	return header, nil
 }
 
+// staticTokenRequest asks realm for a token for scope with the auth file's credential: an identitytoken as a
+// refresh token in a POST body, else a GET with the Basic credential, if any, approved for realm's origin alone.
+// Its context marks it a token request, which redirects inherit.
+func staticTokenRequest(ctx context.Context, realm *url.URL, service, scope string, cred RegistryAuth, have bool) (*http.Request, error) {
+	ctx = context.WithValue(ctx, tokenRequestKey{}, true)
+	if have && cred.IdentityToken != "" {
+		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {cred.IdentityToken}, "service": {service}, "scope": {scope}, "client_id": {"wardyn"}}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, realm.String(), strings.NewReader(form.Encode()))
+		if req != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		return req, err
+	}
+	q := realm.Query()
+	if service != "" {
+		q.Set("service", service)
+	}
+	q.Set("scope", scope)
+	realm.RawQuery = q.Encode()
+	basic := ""
+	if have && cred.Username != "" {
+		basic = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred.Username+":"+cred.Password))
+		ctx = context.WithValue(ctx, authzGrantKey{}, authzGrant{origin: originOf(realm), header: basic})
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	if req != nil && basic != "" {
+		req.Header.Set("Authorization", basic)
+	}
+	return req, err
+}
+
 // identityToken answers a Bearer challenge for a repository src serves, with a token src mints at the registry
 // itself. A realm on another host is refused: the identity's token goes only to the registry, and neither the
 // realm nor the scope the challenge names is used. Its requests follow no redirect.
@@ -703,7 +725,7 @@ func (c *RegistryClient) identityToken(ctx context.Context, src repositoryTokenS
 	if limit := time.Now().Add(300 * time.Second); expires.After(limit) {
 		expires = limit
 	}
-	c.keepToken(ref.Registry+"|"+scope, header, expires)
+	c.keepToken(tokenKey(src, ref.Registry, scope), header, expires)
 	return header, nil
 }
 

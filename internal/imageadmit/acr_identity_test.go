@@ -46,7 +46,13 @@ type acrFake struct {
 	manifestRedirect string
 	redirectFirst    bool
 	otherRepoBearer  atomic.Int32
+	// staticAccess is what /oauth2/token answers a static identitytoken (staticIdentityToken) with; the
+	// manifest takes it too. lastBearer is the token the last manifest read was served for.
+	staticAccess string
+	lastBearer   atomic.Value
 }
+
+const staticIdentityToken = "static-identity-token"
 
 func newACRFake(t *testing.T) *acrFake {
 	t.Helper()
@@ -78,6 +84,8 @@ func newACRFake(t *testing.T) *acrFake {
 				return
 			}
 			_, _ = w.Write([]byte(`{"refresh_token":"` + f.refresh + `"}`))
+		case r.URL.Path == "/oauth2/token" && r.PostForm.Get("refresh_token") == staticIdentityToken:
+			_, _ = w.Write([]byte(`{"access_token":"` + f.staticAccess + `"}`))
 		case r.URL.Path == "/oauth2/token":
 			f.tokenCalls.Add(1)
 			if f.tokenStatus != 0 {
@@ -95,12 +103,14 @@ func newACRFake(t *testing.T) *acrFake {
 				http.Redirect(w, r, f.manifestRedirect, http.StatusTemporaryRedirect)
 				return
 			}
-			if r.Header.Get("Authorization") != "Bearer "+f.access {
+			bearer := r.Header.Get("Authorization")
+			if bearer != "Bearer "+f.access && (f.staticAccess == "" || bearer != "Bearer "+f.staticAccess) {
 				realm := cmpOr(f.realm, "https://"+host(f.acr)+"/oauth2/token")
 				w.Header().Set("Www-Authenticate", `Bearer realm="`+realm+`",service="`+host(f.acr)+`",scope="repository:*:*"`)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			f.lastBearer.Store(strings.TrimPrefix(bearer, "Bearer "))
 			serveManifest(w, imageBody, ociManifestType, "")
 		default:
 			f.otherRepoHits.Add(1)
@@ -335,6 +345,53 @@ func TestACRIdentityRenewsATokenTheRegistryRejects(t *testing.T) {
 	}
 }
 
+// Each read chooses its credential from the auth file as it is then: a static entry for the registry (here an
+// identitytoken one) wins, and the identity, whose settings would fail, is never asked; once the entry is gone the
+// identity reads, with no new client; once it is back the static credential reads again. Neither source's cached
+// bearer is ever sent for the other.
+func TestACRIdentityIsChosenOnEachRead(t *testing.T) {
+	f := newACRFake(t)
+	f.staticAccess = fakeJWT("static", time.Now().Add(time.Hour))
+	auth := mapAuth{host(f.acr): {IdentityToken: staticIdentityToken}}
+	id := f.identity(auth)
+	broken := true
+	entraOK := id.entra
+	id.entra = func(ctx context.Context) (string, time.Duration, error) {
+		if broken {
+			return "", 0, errors.New("the tenant is not a tenant id")
+		}
+		return entraOK(ctx)
+	}
+	c := newTestClient(t, id, testGuard(), nil, f.acr)
+	r := mustRef(t, host(f.acr)+"/"+acrRepo+"@"+sum(imageBody))
+	read := func(step, want string) {
+		t.Helper()
+		if _, err := c.Manifest(context.Background(), r); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if got, _ := f.lastBearer.Load().(string); got != want {
+			t.Errorf("%s: read with %q, want %q", step, got, want)
+		}
+	}
+	read("an identitytoken entry, broken identity settings", f.staticAccess)
+	if f.entraCalls.Load()+f.exchanges.Load() != 0 {
+		t.Error("the identity was asked while a static entry was present")
+	}
+	delete(auth, host(f.acr))
+	broken = false
+	read("the entry removed", f.access)
+	if f.entraCalls.Load() != 1 || f.exchanges.Load() != 1 {
+		t.Errorf("entra %d, exchange %d; want one each", f.entraCalls.Load(), f.exchanges.Load())
+	}
+	auth[host(f.acr)] = RegistryAuth{IdentityToken: staticIdentityToken}
+	read("the entry back", f.staticAccess)
+	delete(auth, host(f.acr))
+	read("the entry gone again", f.access)
+	if f.exchanges.Load() != 1 {
+		t.Errorf("exchange %d, want the identity's cached token reused", f.exchanges.Load())
+	}
+}
+
 // No error the identity's path returns carries a token, whatever the registry or Entra answers.
 func TestACRIdentityErrorsCarryNoToken(t *testing.T) {
 	f := newACRFake(t)
@@ -381,9 +438,5 @@ func TestNewACRIdentityTakesAzureContainerRegistryOnly(t *testing.T) {
 		if ok && (id.repo != "wardyn/wardyn-proxy" || !strings.HasSuffix(id.host, ".azurecr.io")) {
 			t.Errorf("%s: host %q repo %q", image, id.host, id.repo)
 		}
-	}
-	static := mapAuth{"wardynmirror.azurecr.io": {Username: "u", Password: "p"}}
-	if _, ok := NewACRIdentity(static, "wardynmirror.azurecr.io/wardyn/wardyn-proxy"+digest, "t", nil); ok {
-		t.Error("a registry the auth file has a credential for is served by the identity")
 	}
 }

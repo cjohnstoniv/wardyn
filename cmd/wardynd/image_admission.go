@@ -55,8 +55,9 @@ func registryClient(auth imageadmit.CredentialSource) *imageadmit.RegistryClient
 // newProofRegistry is newImageRegistry for the proxy image proof alone. When image is on an Azure Container
 // Registry (<name>.azurecr.io) and WARDYN_AZURE_TENANT_ID, WARDYN_AZURE_CLIENT_ID and a federated token file
 // (WARDYN_AZURE_FEDERATED_TOKEN_FILE, else the webhook's AZURE_FEDERATED_TOKEN_FILE) are set, whatever the secret
-// store, image's repository is read with that workload identity (imageadmit.ACRIdentity) if the auth file has no
-// entry for the registry. Image admission's client never carries the identity.
+// store, image's repository is read with that workload identity (imageadmit.ACRIdentity) on each read the auth
+// file then has no entry for. The tenant and authority are checked when the identity is first used, so settings
+// no read uses never stop the proof. Image admission's client never carries the identity.
 func newProofRegistry(image string, getenv func(string) string) (*imageadmit.RegistryClient, error) {
 	auth, err := registryAuthFile(getenv)
 	if err != nil {
@@ -67,8 +68,15 @@ func newProofRegistry(image string, getenv func(string) string) (*imageadmit.Reg
 	if tenant == "" || clientID == "" || tokenFile == "" {
 		return registryClient(auth), nil
 	}
-	var authority *url.URL
+	authorityHost := cmp.Or(getenv("WARDYN_AZURE_AUTHORITY_HOST"), "https://login.microsoftonline.com")
 	id, ok := imageadmit.NewACRIdentity(auth, image, tenant, func(ctx context.Context) (string, time.Duration, error) {
+		if strings.ContainsAny(tenant, "/?#") {
+			return "", 0, fmt.Errorf("WARDYN_AZURE_TENANT_ID %q is not a tenant id", tenant)
+		}
+		authority, err := url.Parse(strings.TrimRight(authorityHost, "/"))
+		if err != nil || authority.Scheme != "https" || authority.Host == "" {
+			return "", 0, fmt.Errorf("WARDYN_AZURE_AUTHORITY_HOST %q is not an https URL", authorityHost)
+		}
 		b, err := cliutil.ReadSecretFile("WARDYN_AZURE_FEDERATED_TOKEN_FILE", tokenFile)
 		if err != nil {
 			return "", 0, err
@@ -81,16 +89,7 @@ func newProofRegistry(image string, getenv func(string) string) (*imageadmit.Reg
 		return entra.Exchange(ctx, http.DefaultClient, authority, tenant, clientID, imageadmit.ACRScope, assertion)
 	})
 	if !ok {
-		// Not an Azure Container Registry image, or one the auth file has a credential for: the identity settings
-		// are not used, so they are not checked either.
 		return registryClient(auth), nil
-	}
-	if strings.ContainsAny(tenant, "/?#") {
-		return nil, fmt.Errorf("WARDYN_AZURE_TENANT_ID %q is not a tenant id", tenant)
-	}
-	authority, err = url.Parse(strings.TrimRight(cmp.Or(getenv("WARDYN_AZURE_AUTHORITY_HOST"), "https://login.microsoftonline.com"), "/"))
-	if err != nil || authority.Scheme != "https" || authority.Host == "" {
-		return nil, fmt.Errorf("WARDYN_AZURE_AUTHORITY_HOST %q is not an https URL", getenv("WARDYN_AZURE_AUTHORITY_HOST"))
 	}
 	slog.Info("wardynd: the proxy image's Azure Container Registry repository is read with the pod's workload identity when the registry auth file has no entry for it", slog.String("image", image))
 	return registryClient(id), nil
