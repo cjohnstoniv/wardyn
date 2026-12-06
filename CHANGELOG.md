@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - **Live approvals: the Azure DevOps, git push and host call cards follow who may decide.** Their buttons go off for a row the list says you may not decide, and after a refusal from the server until a later read says you may; a second click while a decision is out sends nothing more.
+- **Live approvals: focus stays in the strip after a decision.** When you decide the row that holds keyboard focus and it leaves the list, focus moves to the next row, else the strip's heading row, else its one line, instead of falling to the page.
 
 ## [0.11.0-rc.13] — 2026-12-04
 

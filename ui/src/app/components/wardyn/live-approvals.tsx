@@ -458,6 +458,7 @@ export function LiveApprovals({
         await api.deny(a.id, reasonDeny, ...args);
       }
       await refresh();
+      decided(a.id);
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
@@ -488,6 +489,7 @@ export function LiveApprovals({
       if (approve) await api.approve(a.id, reasonApprove, ...opts);
       else await api.deny(a.id, reasonDeny, ...opts);
       await refresh();
+      decided(a.id);
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
@@ -525,12 +527,29 @@ export function LiveApprovals({
   const headingEl = React.useRef<HTMLDivElement>(null);
   const quietEl = React.useRef<HTMLParagraphElement>(null);
   const focusAfter = React.useRef<string | null>(null);
+  // A decision that succeeded: the row's id and the row after it in the order drawn, noted until the strip has rendered the new list.
+  const decidedRow = React.useRef<{ id: string; next?: string } | null>(null);
+  const shownIds = React.useRef<string[]>([]);
   const [focusTick, bumpFocus] = React.useReducer((n: number) => n + 1, 0);
   const menuLost = (id: string) => {
     focusAfter.current = id;
     bumpFocus();
   };
+  const decided = (id: string) => {
+    decidedRow.current = { id, next: shownIds.current[shownIds.current.indexOf(id) + 1] };
+    bumpFocus();
+  };
   React.useLayoutEffect(() => {
+    const d = decidedRow.current;
+    if (d !== null) {
+      decidedRow.current = null;
+      // Only a row that left the strip and took focus with it: focus on the page body is where it fell. Focus the person
+      // moved elsewhere, or a dialog still open, is left alone.
+      const at = document.activeElement;
+      if (!latestRows.current.some((x) => x.id === d.id) && (!at || at === document.body)) {
+        (rowEls.current.get(d.next ?? "") ?? headingEl.current ?? quietEl.current)?.focus();
+      }
+    }
     const id = focusAfter.current;
     if (id === null) return;
     focusAfter.current = null;
@@ -566,6 +585,7 @@ export function LiveApprovals({
   // stable, so equally-ranked rows keep the order the server sent.
   const ordered = [...pending].sort((a, b) => rowRank(a) - rowRank(b));
   const shown = showAll ? ordered : ordered.slice(0, STRIP_ROWS);
+  shownIds.current = shown.map((a) => a.id);
   const hiddenCount = ordered.length - shown.length;
 
   const anyHeld = pending.some(isHeld);
