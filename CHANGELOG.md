@@ -30,6 +30,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **A slow event or output handler no longer cuts a healthy stream** in `pkg/client`: the idle cut waits while the handler runs and then gives back what was left of its wait.
 - **The run header shows the exit code once**, and a kept run's elapsed time stops at the end of its lease.
 - **Help and docs wording.** `wardyn apply --timeout` says what ending the wait does and does not do, the scripted-access page words exit `124` as the CI page does, and the workloads exit-code row no longer lists auth under `3` to `5`.
+- **A failure notice for a workspace you have left names that workspace.** A delete still running for one workspace no longer takes you off the one you moved to, and an approve that finishes after you move on starts no replay.
+- **The Audit page words the four inbound federation actions** (turning inbound federation on or off, and adding, confirming and removing an inbound trust) instead of showing the raw action name.
+- **The Walls pool inspector counts only runs that are running as running.** A pending or starting run no longer adds to the "running" figure.
+- **The Walls orbit and drag hint shows only in the 3D view.** The list and 2D views show just the keyboard keys.
 
 ## [0.11.0] — 2026-12-06
 

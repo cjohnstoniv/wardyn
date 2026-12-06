@@ -98,6 +98,7 @@ declare -A ALLOWLIST=(
   ["internal/auditsign/keyring_test.go"]=8 # injected clock only: the keyring's key times start at t0 and the refused documents' created_at and replaced_at are parsed as given, never compared to the wall clock
   ["internal/modelusage/usage_test.go"]=1 # passthrough only: the created_at of a documented Ollama response, which the parser ignores
   ["cmd/wardyn-runnerd/doctor_status_test.go"]=2 # passthrough only: status.json's last-error time, echoed in the stage detail, never compared to the clock
+  ["ui/src/app/components/screens/run-detail/run-lifetime-banner.test.tsx"]=1 # fake clock only: the fixed-clock cases set the system time to this instant with vi.setSystemTime, so the cap is compared to it, never to the wall clock
   ["ui/src/app/components/screens/run-detail/service-panel.test.tsx"]=2 # injected clock only: the panel is rendered at a fixed now and a lease end, both passed in, never compared to the wall clock
   ["ui/src/app/components/wardyn/copy/run-service.test.ts"]=5 # injected clock only: agoText and serviceBadge read a fixed now passed in, never the wall clock
   ["ui/src/app/components/screens/approvals-lists.test.tsx"]=4 # display only: two decided rows' requested and decided times

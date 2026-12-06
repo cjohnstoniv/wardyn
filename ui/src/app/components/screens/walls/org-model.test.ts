@@ -332,6 +332,7 @@ describe("org model", () => {
       nodeId: `chip:runner:${R_A}/pool:${P_1}`,
       count: 3,
       live: 3,
+      running: 3,
       refused: folded.reduce((s, i) => s + (i.counters!.refused ?? 0), 0),
       held: folded.reduce((s, i) => s + (i.counters!.held ?? 0), 0),
       unitIds: [UNIT_A],
@@ -492,11 +493,17 @@ describe("org model", () => {
   });
 
   it("org rule 14: poolSpan gives a pool's buildings in model order, its live and ended rooms, and its runners", () => {
-    expect(poolSpan(security(), `pool:${P_1}`)).toEqual({ buildings: [HOME_KEY, `runner:${R_A}`, `unlisted:${U_1}`], live: 4, ended: 2, runners: 2 });
-    expect(poolSpan(unit(), `pool:${P_1}`)).toEqual({ buildings: [HOME_KEY, `machine:${R_A}`, `machine:${U_1}`], live: 4, ended: 2, runners: null });
-    expect(poolSpan(security(), `pool:${P_3}`)).toEqual({ buildings: [`runner:${R_A}`], live: 0, ended: 0, runners: null });
+    expect(poolSpan(security(), `pool:${P_1}`)).toEqual({ buildings: [HOME_KEY, `runner:${R_A}`, `unlisted:${U_1}`], live: 4, running: 4, ended: 2, runners: 2 });
+    expect(poolSpan(unit(), `pool:${P_1}`)).toEqual({ buildings: [HOME_KEY, `machine:${R_A}`, `machine:${U_1}`], live: 4, running: 4, ended: 2, runners: null });
+    expect(poolSpan(security(), `pool:${P_3}`)).toEqual({ buildings: [`runner:${R_A}`], live: 0, running: 0, ended: 0, runners: null });
     const fold = foldFixture(CITADEL.FOLD_K + 3);
-    expect(poolSpan(buildOrgModel(fold.topo, fold.items, "security", "machine"), `pool:${P_1}`)).toMatchObject({ live: CITADEL.FOLD_K + 3, ended: 0 });
+    expect(poolSpan(buildOrgModel(fold.topo, fold.items, "security", "machine"), `pool:${P_1}`)).toMatchObject({ live: CITADEL.FOLD_K + 3, running: CITADEL.FOLD_K + 3, ended: 0 });
+    // A starting or pending run is live but not running, in a room and in the folded chip alike.
+    const mixed = foldFixture(CITADEL.FOLD_K + 3);
+    mixed.items[0].state = "PENDING";
+    mixed.items[CITADEL.FOLD_K + 2].state = "STARTING";
+    mixed.items[1].state = "COMPLETED";
+    expect(poolSpan(buildOrgModel(mixed.topo, mixed.items, "security", "machine"), `pool:${P_1}`)).toMatchObject({ live: CITADEL.FOLD_K + 2, running: CITADEL.FOLD_K, ended: 1 });
   });
 
   it("org rule 15: searchOrg matches by prefix, in model order, at most 20", () => {

@@ -12,6 +12,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { toast } from "sonner";
+import { accountToast, signInGeneration } from "./lib/account-toasts";
 import App from "./App";
 import { IDENTITY_CHECK_WAIT_MS, identityCheckSettled, SESSION_ENDED_REASON, setToken, wfetch } from "./lib/api/core";
 import { REAUTH_BAR, REAUTH_DIALOG, REAUTH_EXTRA } from "./lib/reauth-copy";
@@ -75,6 +76,10 @@ vi.mock("./components/screens/runs", async () => {
           }}
         >
           Start slow person action
+        </button>
+        {/* A notification the old account posts straight to the shared store, bypassing the helper. */}
+        <button type="button" onClick={() => toast.success("Direct notice naming eve@example.org.")}>
+          Post direct toast
         </button>
         {/* A write that is not a Save (a background grade, say). */}
         <button type="button" onClick={() => void core.wfetch("/stub-grade", { method: "POST", body: "{}" }).catch(() => {})}>
@@ -579,6 +584,56 @@ describe("App — a deliberate sign-out (#483)", () => {
         vi.advanceTimersByTime(500);
       });
       expect(screen.queryByText("Removed keys for late@example.org.")).toBeNull();
+    });
+
+    // The old account's screen is still on and interactive while the logout is out, so what it starts then
+    // samples the current generation: nothing it posts may show, then or on the gate.
+    describe("while the logout is still out", () => {
+      async function startSignOut(header: HTMLElement) {
+        let endLogout!: (r: Response) => void;
+        heldLogout = new Promise<Response>((r) => (endLogout = r));
+        const headerButtons = within(header).getAllByRole("button");
+        await user.click(headerButtons[headerButtons.length - 1]);
+        await user.click(within(await screen.findByRole("menu")).getByText("Sign out"));
+        await waitFor(() => expect(count("POST /api/v1/auth/logout")).toBe(1));
+        return endLogout;
+      }
+
+      it("an action started in that window posts nothing, in it or after the gate is up, and nothing from the old account is on the gate", async () => {
+        const header = await openConsole();
+        await user.click(screen.getByRole("button", { name: "Post direct toast" }));
+        await screen.findByText("Direct notice naming eve@example.org.");
+        const endLogout = await startSignOut(header);
+        await user.click(screen.getByRole("button", { name: "Post person toast" }));
+        // Started while the logout is out: it takes the generation as it stands in that window.
+        await user.click(screen.getByRole("button", { name: "Start slow person action" }));
+        expect(screen.queryByText("Signed dana@example.org out everywhere.")).toBeNull();
+        endLogout(json(200, {}));
+        await screen.findByText("Admin token", { exact: true });
+        // Its answer lands only now, with the gate up and the sign-out over.
+        await act(async () => {
+          personAction.resolve();
+          await Promise.resolve();
+        });
+        await act(async () => {
+          vi.advanceTimersByTime(500);
+        });
+        for (const text of ["Direct notice naming eve@example.org.", "Signed dana@example.org out everywhere.", "Removed keys for late@example.org."]) {
+          await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+        }
+      });
+
+      it("a person notification posts again once the next person has signed in", async () => {
+        const header = await openConsole();
+        const endLogout = await startSignOut(header);
+        endLogout(json(200, {}));
+        await screen.findByText("Admin token", { exact: true });
+        setField(screen.getByLabelText("Admin token"), "good-token");
+        await user.click(screen.getByRole("button", { name: "Sign in" }));
+        await waitFor(() => expect(assign).toHaveBeenCalledWith("/runs"));
+        accountToast("success", "Next sign-in notice.", signInGeneration());
+        expect(await screen.findByText("Next sign-in notice.")).toBeInTheDocument();
+      });
     });
 
     it("the sign-out failure notice, which names no one, still shows on the gate", async () => {

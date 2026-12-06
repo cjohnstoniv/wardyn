@@ -13,8 +13,9 @@ import { WALLS_CITADEL } from "./walls-citadel";
 // branches are pinned at the end.
 const DOC = resolve(process.cwd(), "../docs/design/walls-citadel-canon.md");
 const doc = parseFrozenTables(DOC, /^## Frozen strings/);
-// References to the Runners screens' and the run scene's words, frozen with those.
-const NOT_CANON = ["KEY_CAMPUS_WHAT", "HOME_SECURITY", "DIRECT", "CORPORATE_PROXY", "ORG_EXIT", "ROUTE_NOT_REPORTED"];
+// References to the Runners screens' and the run scene's words, frozen with those, and the keys hint for views with no
+// canvas (KEYS_HINT without the mouse part and without H), which is derived from the frozen KEYS_HINT.
+const NOT_CANON = ["KEY_CAMPUS_WHAT", "HOME_SECURITY", "DIRECT", "CORPORATE_PROXY", "ORG_EXIT", "ROUTE_NOT_REPORTED", "KEYS_HINT_FLAT"];
 
 const at = (path: string): unknown => path.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], WALLS_CITADEL);
 const leaves = (o: object, p = ""): string[] =>

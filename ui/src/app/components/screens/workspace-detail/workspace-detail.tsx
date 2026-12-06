@@ -13,7 +13,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, ChevronRight, Laptop, Trash2, XCircle } from "lucide-react";
-import { toast } from "sonner";
+import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import type { ConfinementClass, Workspace } from "../../../lib/types";
 import { workspaces as workspacesApi } from "../../../lib/api/workspaces";
 import { getExpectedPrincipal } from "../../../lib/api/core";
@@ -197,6 +197,9 @@ function WorkspaceDetail({ id }: { id: string }) {
   // When the build being followed started: "Rebuilt" is said only for an image built at or after it.
   const [followStart, setFollowStart] = React.useState<string | undefined>();
   const [statusUnreadable, setStatusUnreadable] = React.useState(false);
+  // The sign-in the followed build belongs to, taken when the follow starts: its notices are that sign-in's, so a
+  // poll that lands after sign-out (the page stays mounted while the sign-out waits) posts nothing.
+  const followUnder = React.useRef(signInGeneration());
   const followBuild = () =>
     workspacesApi
       .getWorkspaceBuild(id)
@@ -206,12 +209,13 @@ function WorkspaceDetail({ id }: { id: string }) {
         if (b.state === "building") return;
         setFollowing(false);
         const name = ws?.name ?? id;
-        if (b.state === "failed") toast.error(WORKSPACE_COPY_EXTRA.REBUILD_FAILED(name), { description: b.detail });
+        const under = followUnder.current;
+        if (b.state === "failed") accountToast("error", WORKSPACE_COPY_EXTRA.REBUILD_FAILED(name), under, { description: b.detail });
         else if (b.state === "done") {
-          if (followStart && b.record?.built_at && Date.parse(b.record.built_at) >= Date.parse(followStart)) toast.success(WORKSPACE_COPY_EXTRA.REBUILT(name));
-          else toast.info(WORKSPACE_COPY_EXTRA.REBUILD_ENDED_UNMATCHED(name));
+          if (followStart && b.record?.built_at && Date.parse(b.record.built_at) >= Date.parse(followStart)) accountToast("success", WORKSPACE_COPY_EXTRA.REBUILT(name), under);
+          else accountToast("info", WORKSPACE_COPY_EXTRA.REBUILD_ENDED_UNMATCHED(name), under);
         }
-        else toast.warning(`"${name}" was not rebuilt.`, { description: b.detail });
+        else accountToast("warning", `"${name}" was not rebuilt.`, under, { description: b.detail });
         void q.refetch();
       })
       .catch(() => {
@@ -221,10 +225,12 @@ function WorkspaceDetail({ id }: { id: string }) {
   // A page opened while a build runs follows it too: the click that started it may be on an earlier page. A failed
   // read changes nothing; the page's own query reports an unreachable server.
   React.useEffect(() => {
+    const startedUnder = signInGeneration();
     void (async () => {
       try {
         const b = await workspacesApi.getWorkspaceBuild(id);
-        if (!onScreen.current || b.state !== "building") return;
+        if (!onScreen.current || b.state !== "building" || startedUnder !== signInGeneration()) return;
+        followUnder.current = startedUnder;
         setFollowStart(b.started_at);
         setFollowing(true);
       } catch {
@@ -233,23 +239,29 @@ function WorkspaceDetail({ id }: { id: string }) {
     })();
   }, [id]);
 
+  // A notice about a write that was out for this workspace names it once the operator has moved to another, so a
+  // failure on one is never read as the other's.
+  const forWorkspace = (said: string): string => (onScreen.current || !ws ? said : `${said} on "${ws.name}"`);
+
   const rebuild = async () => {
     if (!ws) return;
+    const startedUnder = signInGeneration();
     setRebuilding(true);
     try {
       // The toast says what the server did: a 200 done or nothing_to_build
       // built nothing, and none means this server has no image builder.
       const res = await workspacesApi.buildWorkspace(ws.id, true);
       if (res.state === "building") {
-        toast.info(WORKSPACE_COPY_EXTRA.REBUILD_IN_PROGRESS + ` for "${ws.name}"`);
+        accountToast("info", WORKSPACE_COPY_EXTRA.REBUILD_IN_PROGRESS + ` for "${ws.name}"`, startedUnder);
         setFollowStart(res.started_at);
+        followUnder.current = startedUnder;
         setFollowing(true);
-      } else if (res.state === "done" || res.state === "nothing_to_build") toast.info(`Nothing to rebuild for "${ws.name}".`, { description: res.detail });
-      else if (res.state === "none") toast.warning(`"${ws.name}" was not rebuilt.`, { description: res.detail });
-      else toast.error("Failed to start the rebuild", { description: res.detail });
+      } else if (res.state === "done" || res.state === "nothing_to_build") accountToast("info", `Nothing to rebuild for "${ws.name}".`, startedUnder, { description: res.detail });
+      else if (res.state === "none") accountToast("warning", `"${ws.name}" was not rebuilt.`, startedUnder, { description: res.detail });
+      else accountToast("error", forWorkspace("Failed to start the rebuild"), startedUnder, { description: res.detail });
       void q.refetch();
     } catch (e) {
-      toast.error("Failed to start the rebuild", { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to start the rebuild"), startedUnder, { description: getErrorMessage(e) });
     } finally {
       setRebuilding(false);
     }
@@ -273,7 +285,7 @@ function WorkspaceDetail({ id }: { id: string }) {
     run: (approved: string[]) => void;
   } | null>(null);
 
-  const doRecord = async (name: string, confined: boolean) => {
+  const doRecord = async (name: string, confined: boolean, startedUnder = signInGeneration()) => {
     if (!ws) return;
     setRecordBusyTask((confined ? "verify:" : "") + sessionKeyOf(name));
     setRecordNotice(null);
@@ -287,7 +299,7 @@ function WorkspaceDetail({ id }: { id: string }) {
       }
       void q.refetch();
     } catch (e) {
-      toast.error(confined ? "Confined replay failed to start" : "Recording failed to start", {
+      accountToast("error", forWorkspace(confined ? "Confined replay failed to start" : "Recording failed to start"), startedUnder, {
         description: getErrorMessage(e),
       });
     } finally {
@@ -300,11 +312,12 @@ function WorkspaceDetail({ id }: { id: string }) {
   // No unmount-time kill anywhere in this screen: a session survives
   // navigation — stop it explicitly from here or Runs.
   const doneRecording = async (runId: string) => {
+    const startedUnder = signInGeneration();
     try {
       await runsApi.killRun(runId);
       void q.refetch();
     } catch (e) {
-      toast.error("Failed to stop the session", { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to stop the session"), startedUnder, { description: getErrorMessage(e) });
     }
   };
 
@@ -317,13 +330,14 @@ function WorkspaceDetail({ id }: { id: string }) {
   // observed union — every host the operator just unchecked included.
   const promoteEgress = async (taskKey: string, hosts: string[]) => {
     if (!ws) return;
+    const startedUnder = signInGeneration();
     try {
       const { skipped_hosts: skipped, ...updated } = await workspacesApi.promoteRecordEgress(ws.id, taskKey, hosts);
       setWs(updated as Workspace);
       const said = skipped?.length ? EGRESS.PROMOTED_SKIPPED(hosts.length - skipped.length, skipped) : "Approved observed egress";
-      toast.success(onScreen.current ? said : `${said} on "${ws.name}"`);
+      accountToast("success", forWorkspace(said), startedUnder);
     } catch (e) {
-      toast.error("Failed to promote egress", { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to promote egress"), startedUnder, { description: getErrorMessage(e) });
     }
   };
   // ONE write for N hosts, onto the REQUIREMENTS lane — the same lane promote
@@ -337,7 +351,7 @@ function WorkspaceDetail({ id }: { id: string }) {
   // a different tier. The Approve controls therefore carry their own
   // useOperator gate, in CaughtHosts where they live (F031) — anything that
   // grows a new caller of approveHosts owes the same gate.
-  const approveHosts = async (hosts: string[]) => {
+  const approveHosts = async (hosts: string[], startedUnder = signInGeneration()) => {
     if (!ws || hosts.length === 0) return;
     // Read before the fresh read below: the write names this person, not whoever signs in while it is out.
     const person = getExpectedPrincipal();
@@ -353,10 +367,10 @@ function WorkspaceDetail({ id }: { id: string }) {
       for (const host of hosts) next[`egress:${host}`] = { level: "required", provenance: "operator_set" };
       setWs(await workspacesApi.setRequirements(ws.id, next, person));
       const said = hosts.length === 1 ? `Approved egress to ${hosts[0]}` : `Approved egress to ${hosts.length} hosts`;
-      toast.success(onScreen.current ? said : `${said} on "${ws.name}"`);
+      accountToast("success", forWorkspace(said), startedUnder);
       return true;
     } catch (e) {
-      toast.error("Failed to approve host", { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to approve host"), startedUnder, { description: getErrorMessage(e) });
       return false;
     }
   };
@@ -368,10 +382,14 @@ function WorkspaceDetail({ id }: { id: string }) {
   const requestApproveHosts = (hosts: string[], replayName?: string) =>
     setPendingConfirm({
       hosts,
-      run: (approved) =>
-        void approveHosts(approved).then((ok) => {
-          if (ok && replayName && onScreen.current) void doRecord(replayName, true);
-        }),
+      run: (approved) => {
+        // The replay belongs to the sign-in that approved: one that ended since (the page stays mounted while a
+        // sign-out waits) starts nothing and posts nothing.
+        const startedUnder = signInGeneration();
+        void approveHosts(approved, startedUnder).then((ok) => {
+          if (ok && replayName && onScreen.current && startedUnder === signInGeneration()) void doRecord(replayName, true, startedUnder);
+        });
+      },
     });
   const requestPromoteEgress = (taskKey: string) => {
     if (!ws) return;
@@ -620,7 +638,10 @@ function WorkspaceDetail({ id }: { id: string }) {
         description={WORKSPACE_COPY_EXTRA.DELETE_BODY}
         onOpenChange={(o) => !o && setConfirmDelete(false)}
         onDelete={() => workspacesApi.deleteWorkspace(ws.id)}
-        onDeleted={() => navigate("/workspaces")}
+        // A delete still out when the operator moved to another workspace must not pull them off it.
+        onDeleted={() => {
+          if (onScreen.current) void navigate("/workspaces");
+        }}
       />
 
       <WorkspaceLLMCredDialog

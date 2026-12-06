@@ -86,7 +86,7 @@ export interface OrgFloor {
   rooms: OrgRoom[];
   /** The oldest rooms past CITADEL.FOLD_K, as one chip. `unitIds` and `people` are the folded runs' unit ids and
    *  creators (as a room shows them), kept for unit: and person: search. */
-  folded: { nodeId: string; count: number; live: number; refused: number; held: number; unitIds: string[]; people: string[] } | null;
+  folded: { nodeId: string; count: number; live: number; running: number; refused: number; held: number; unitIds: string[]; people: string[] } | null;
   queued: number;
   /** The pool's runner count: the security projection's listed pools only, else null. */
   runners: number | null;
@@ -370,11 +370,12 @@ export function buildOrgModel(topo: WallsTopology, items: WallsRunItem[], projec
         const chip = `chip:${key}/${fk}`;
         const unitIds = new Set<string>();
         const people = new Set<string>();
-        folded = { nodeId: chip, count: foldedRooms.length, live: 0, refused: 0, held: 0, unitIds: [], people: [] };
+        folded = { nodeId: chip, count: foldedRooms.length, live: 0, running: 0, refused: 0, held: 0, unitIds: [], people: [] };
         for (const r of foldedRooms) {
           if (r.unitId) unitIds.add(r.unitId);
           people.add(r.createdBy);
           folded.live += r.live ? 1 : 0;
+          folded.running += r.state.value === "RUNNING" ? 1 : 0;
           folded.refused += r.ticks.refused;
           folded.held += r.ticks.held;
           runIndex[r.runId] = { building: key, nodeId: chip };
@@ -510,20 +511,26 @@ export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number)
 export interface PoolSpan {
   buildings: string[];
   live: number;
+  /** Only runs in the RUNNING state: a starting or pending run is live but not yet running. */
+  running: number;
   ended: number;
   runners: number | null;
 }
 
 /** The buildings that hold a pool's floor, in model order, with its room counts. */
 export function poolSpan(model: OrgModel, poolKey: string): PoolSpan {
-  const span: PoolSpan = { buildings: [], live: 0, ended: 0, runners: null };
+  const span: PoolSpan = { buildings: [], live: 0, running: 0, ended: 0, runners: null };
   for (const b of model.buildings) {
     const f = b.floors.find((x) => x.key === poolKey);
     if (!f) continue;
     span.buildings.push(b.key);
-    for (const r of f.rooms) span[r.live ? "live" : "ended"]++;
+    for (const r of f.rooms) {
+      span[r.live ? "live" : "ended"]++;
+      if (r.state.value === "RUNNING") span.running++;
+    }
     if (f.folded) {
       span.live += f.folded.live;
+      span.running += f.folded.running;
       span.ended += f.folded.count - f.folded.live;
     }
     if (model.projection === "security" && f.runners !== null) span.runners = f.runners;
@@ -732,7 +739,7 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
       const facts: OrgInspect["facts"] = [
         { label: C.F_POOL, value: f.label },
         { label: C.F_SPANS, value: C.F_SPANS_VALUE(spans, shown.join(" · ")) },
-        { label: C.F_RUNS, value: C.F_RUNS_VALUE(span.live, span.ended) },
+        { label: C.F_RUNS, value: C.F_RUNS_VALUE(span.running, span.ended) },
         { label: C.F_QUEUED, value: C.F_QUEUED_VALUE(queued) },
       ];
       if (security) facts.push({ label: C.F_RUNNERS, value: span.runners === null ? V.NO_VALUE : String(span.runners) });

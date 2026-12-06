@@ -146,6 +146,8 @@ export const WALLS_CITADEL = {
   POOL_PICKER: "Pool",
   ALL_POOLS: "All pools",
   KEYS_HINT: "Drag orbit · right-drag pan · scroll zoom; / search; H home; Esc back",
+  /** The keys that work without a canvas (no mouse, no H), for the list view and the 2D tables, where there is nothing to orbit. */
+  KEYS_HINT_FLAT: "/ search; Esc back",
   KEY_TITLE: "What you are looking at",
   KEY_TAB: "Legend",
   KEY_OPENER: "What am I looking at?",

@@ -87,8 +87,8 @@ const poolKey = (m: OrgModel) => m.buildings[0].floors[0].key;
 const PREFS: WallsPrefs = { reducedMotion: false, quality: "high", manualQuality: false, setReducedMotion: vi.fn(), setQuality: vi.fn() };
 let nav: OrgNav;
 
-function Harness({ model }: { model: OrgModel }) {
-  nav = useOrgNav(model, false);
+function Harness({ model, canvas = false }: { model: OrgModel; canvas?: boolean }) {
+  nav = useOrgNav(model, canvas);
   return (
     <>
       <output data-testid="nav">{JSON.stringify({ stop: nav.stop, pool: nav.poolKey, selected: nav.selectedId })}</output>
@@ -104,11 +104,11 @@ const RunPage = () => (
     <output data-testid="where">{useLocation().pathname}</output>
   </>
 );
-const mount = (model: OrgModel) =>
+const mount = (model: OrgModel, canvas = false) =>
   render(
     <MemoryRouter initialEntries={["/admin/walls"]}>
       <Routes>
-        <Route path="/admin/walls" element={<Harness model={model} />} />
+        <Route path="/admin/walls" element={<Harness model={model} canvas={canvas} />} />
         <Route path="/admin/walls/runs/:id" element={<RunPage />} />
       </Routes>
     </MemoryRouter>,
@@ -245,5 +245,28 @@ describe("citadel hud", () => {
       }
     }
     expect(opens).toEqual(["false/high/true", "false/low/true"]);
+  });
+
+  it("citadel hud 13: the orbit and drag hint shows only where a 3D scene is drawn", () => {
+    mount(build("security"), true);
+    expect(screen.getByText(C.KEYS_HINT)).toBeTruthy();
+    cleanup();
+    const flat = mount(build("security"));
+    expect(screen.getByText(C.KEYS_HINT_FLAT)).toBeTruthy();
+    expect(screen.queryByText(C.KEYS_HINT)).toBeNull();
+    expect(/orbit/i.test(flat.container.textContent ?? "")).toBe(false);
+    expect(C.KEYS_HINT_FLAT).not.toMatch(/\bH\b/);
+  });
+
+  it("citadel hud 14: H flies home only where a canvas is drawn, so a flat view neither offers nor takes it", () => {
+    mount(build("security"));
+    expect(nav.canvasOn).toBe(false);
+    fireEvent.keyDown(window, { key: "h" });
+    fireEvent.keyDown(window, { key: "H" });
+    expect(nav.homeSignal).toBe(0);
+    cleanup();
+    mount(build("security"), true);
+    fireEvent.keyDown(window, { key: "h" });
+    expect(nav.homeSignal).toBe(1);
   });
 });

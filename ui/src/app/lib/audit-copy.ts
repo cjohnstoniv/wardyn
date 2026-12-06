@@ -50,6 +50,11 @@ const ACTION_VERB: Record<string, string> = {
   "service_identity.create": "created a service identity",
   "service_identity.retire": "retired a service identity",
   "service_identity.token.create": "created a service identity token",
+  // Inbound federation: the switch and the trusts that let an outside provider sign in as a service identity.
+  "inbound_federation.update": "turned inbound federation on or off",
+  "inbound_trust.create": "added an inbound trust",
+  "inbound_trust.confirm": "confirmed an inbound trust again",
+  "inbound_trust.delete": "removed an inbound trust",
   "access.role_mapping.write": "mapped a role",
   "access.role_mapping.delete": "removed a role mapping",
   "scim.user.deactivate": "deactivated by your identity provider",
@@ -150,6 +155,11 @@ const DESTRUCTIVE: Record<string, OutcomeWords> = {
     done: "Retired a service identity",
     failed: "Retiring a service identity failed",
     refused: "Retiring a service identity refused",
+  },
+  "inbound_trust.delete": {
+    done: "Removed an inbound trust",
+    failed: "Removing an inbound trust failed",
+    refused: "Removing an inbound trust refused",
   },
   "access.role_mapping.delete": {
     done: "Removed a role mapping",
