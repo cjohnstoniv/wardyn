@@ -91,7 +91,7 @@ func (c *cachedResolver) forgetDialed(host string, dialed []net.IP) {
 // dialVetted dials target, the addresses vetted for host (dialTarget), in order, and returns the first
 // connection that opens.
 //
-// With more than one address, the overall budget is the caller's context deadline or, when the dial is the
+// The overall budget, for one address as for several, is the caller's context deadline or, when the dial is the
 // proxy's own, its dialBudget, whichever ends first; none when neither is known, and then each attempt has only its
 // dialer's own timeout. Each attempt gets what remains of the budget divided by the addresses left, so an address
 // that never answers cannot use the budget the others need.
@@ -105,18 +105,16 @@ func (p *Proxy) dialVetted(ctx context.Context, network, target, host string) (n
 	caller := ctx
 	var deadline time.Time
 	bounded := false
-	if len(addrs) > 1 {
-		deadline, bounded = ctx.Deadline()
-		if p.dialBudget > 0 {
-			if end := time.Now().Add(p.dialBudget); !bounded || end.Before(deadline) {
-				deadline, bounded = end, true
-			}
+	deadline, bounded = ctx.Deadline()
+	if p.dialBudget > 0 {
+		if end := time.Now().Add(p.dialBudget); !bounded || end.Before(deadline) {
+			deadline, bounded = end, true
 		}
-		if bounded {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(ctx, deadline)
-			defer cancel()
-		}
+	}
+	if bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
 	}
 	var conn net.Conn
 	var err error
