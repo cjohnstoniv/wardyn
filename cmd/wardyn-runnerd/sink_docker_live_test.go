@@ -50,7 +50,8 @@ import (
 //   - an agent request through it succeeds, and its decision lands in runnerd's spool and is
 //     acknowledged by the organisation;
 //   - a revive (ReplaceProxy) hands the run to a new proxy, whose request lands the same way;
-//   - the containment stop (StopProxy) drains and settles it with nothing lost, and the records stay.
+//   - the containment stop (StopProxy) drains and settles it, and the records stay: each settlement is
+//     exact with nothing lost, or an estimate of the credit its proxy held.
 //
 // The allowed host is an internal_hosts name the proxy's hosts map to a CGNAT bridge gateway where a
 // host-network httpd answers, as the internal_hosts runner pin does. Skipped unless WARDYN_TEST_DOCKER=1.
@@ -255,10 +256,10 @@ func TestDockerProxySendsDecisionsToTheSink_Live(t *testing.T) {
 	}
 	l, err := spool.Liability(ctx)
 	if err != nil || !l.Settled() || l.PendingLoss != nil {
-		t.Fatalf("after the stop: liability %+v (%v); want the producer settled", l, err)
+		t.Fatalf("after the stop: liability %+v (%v); want the producer settled and its loss row written", l, err)
 	}
-	// A loss row, had the stop lost anything, was written before StopProxy returned: once the
-	// organisation has every row, none may be one.
+	// A loss row was written before StopProxy returned: once the organisation has every row, each is
+	// checked below.
 	for {
 		depth, _, _, err := spool.Stats(ctx)
 		if err != nil {
@@ -269,15 +270,31 @@ func TestDockerProxySendsDecisionsToTheSink_Live(t *testing.T) {
 		}
 		sinkLiveWait(t, ctx, "the organisation never got the spool's last rows")
 	}
+	// Each settlement, the revive's of the first proxy and the stop's of the second, is exact when runnerd
+	// read that proxy's stream to its end first, and an estimate when the container's removal came first:
+	// Docker's stop waits for the container, not for runnerd's reader. The drained proxies lost nothing, so
+	// an exact settlement writes no row, and an estimate's row counts only the credit the proxy held. Each
+	// order is tested on its own, deterministically: TestSpoolSinkSettlesOnAReplyReadToTheEnd and
+	// TestSpoolSinkSettlesAnUnreadStreamAsAnEstimate.
 	orgMu.Lock()
 	defer orgMu.Unlock()
+	decisions, losses := 0, 0
 	for _, r := range orgRows {
-		if r.Decision.RuleSource == "builtin:spool-lost" {
-			t.Fatalf("a loss row after drained stops: %+v", r)
+		switch {
+		case r.Decision.RuleSource == "builtin:spool-lost":
+			n, ok := strings.CutSuffix(r.Decision.Cause, " egress decisions were not recorded (estimate)")
+			if c, err := strconv.Atoi(n); !ok || err != nil || c < 1 || c > runnerspool.GrantRecords {
+				t.Fatalf("a loss row after drained stops that is not the credit's estimate: %+v", r)
+			}
+			losses++
+		case r.Decision.Request.Host == host && r.Decision.Decision == egress.Allow && r.ValidHash():
+			decisions++
+		default:
+			t.Fatalf("the organisation got a row it should not have: %+v", r)
 		}
 	}
-	if len(orgRows) != 2 {
-		t.Fatalf("the organisation got %d rows, want the two decisions", len(orgRows))
+	if decisions != 2 || losses > 2 {
+		t.Fatalf("the organisation got %d decisions and %d loss rows, want the two decisions and at most one loss row per proxy", decisions, losses)
 	}
 }
 
