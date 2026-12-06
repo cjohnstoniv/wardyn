@@ -296,17 +296,22 @@ func (s *decisionSink) summaryAcked(upto uint64) {
 // time it was first built with, so a retry of one the control plane already stored
 // is held there, never counted again.
 func (s *decisionSink) reportDropped(reported *uint64) {
-	p := s.pendingSummary(*reported)
-	if p == nil {
-		return
+	// One summary per pass, and another while drops remain beyond it: drops counted after a pending summary was
+	// built (a failed post earlier, a decision emitted once the sink closed) are in a summary of their own, so
+	// the pass that lands the pending one does not leave them unreported.
+	for {
+		p := s.pendingSummary(*reported)
+		if p == nil {
+			return
+		}
+		// postRecord only, never mirror(): mirroring here would race emit()'s stdout
+		// writes and break the "one mirrored line per real decision" invariant.
+		if err := s.postRecord(p.log, &recordIdentity{id: p.id, at: p.at}); err != nil {
+			return
+		}
+		*reported = p.upto
+		s.pending = nil
 	}
-	// postRecord only, never mirror(): mirroring here would race emit()'s stdout
-	// writes and break the "one mirrored line per real decision" invariant.
-	if err := s.postRecord(p.log, &recordIdentity{id: p.id, at: p.at}); err != nil {
-		return
-	}
-	*reported = p.upto
-	s.pending = nil
 }
 
 // droppedSummaryLog builds the synthetic DecisionLog summarizing dropped

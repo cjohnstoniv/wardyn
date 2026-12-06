@@ -61,12 +61,10 @@ func TestDecisionSink_SummaryKeepsItsIdUntilAcknowledged(t *testing.T) {
 	}
 	s.dropped.Store(10) // three more drops before the retry
 	s.reportDropped(&s.reported)
-	if s.reported != 7 {
-		t.Fatalf("reported %d after the acknowledged summary, want 7: later drops are not part of it", s.reported)
-	}
-	s.reportDropped(&s.reported)
+	// One pass sends the pending summary of 7 again and then the summary of the 3 dropped since, so a close whose
+	// first report failed leaves nothing unreported.
 	if s.reported != 10 {
-		t.Fatalf("reported %d, want 10 after the summary of the later drops", s.reported)
+		t.Fatalf("reported %d after the pass, want 10: the 7, then the 3 dropped since", s.reported)
 	}
 	posts := c.got()
 	if len(posts) != 3 {
