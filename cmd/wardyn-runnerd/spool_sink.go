@@ -347,6 +347,10 @@ func (s *spoolSink) handle(c *tls.Conn) {
 	defer c.Close()
 	r, keyHash, instance, err := s.hello(c)
 	if err != nil {
+		// A refused hello is silent, but a classical-only peer is named, as at the other hybrid listeners.
+		if errors.Is(err, hoptls.ErrClassicalPeer) {
+			slog.Warn("wardyn-runnerd: decision sink refused a peer", slog.String("remote", c.RemoteAddr().String()), slog.Any("err", err))
+		}
 		return
 	}
 	ctx := context.Background()
