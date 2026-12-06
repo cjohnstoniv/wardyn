@@ -81,6 +81,7 @@ vi.mock("../../lib/api/governance", async (importOriginal) => ({
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider, RoleProvider } from "../wardyn/operator-context";
 import { HttpError } from "../../lib/api/core";
+import { RULES_UNREADABLE } from "../wardyn/copy/approvals";
 
 const NOW = new Date().toISOString();
 const egress = (id: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
@@ -646,6 +647,47 @@ const expectGone = () => {
       mockWaiting = [];
       await pollOnce();
       expectGone();
+    });
+
+    it("judges a dialog opened from Waiting on you by that list's row, not by an older copy in Pending", async () => {
+      mockPending = [others("w1", {})];
+      mockWaiting = [others("w1", { decidable: true })];
+      await openFor("w1", "/approvals?tab=waiting");
+      // The Waiting on you list now marks the request with no yes; Pending still holds the old, unmarked copy.
+      mockWaiting = [others("w1", { rules_unreadable: true })];
+      await pollOnce();
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(RULES_UNREADABLE.RETRY_ONLY);
+      expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+      expect(approveMock).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing from an old Waiting on you kubectl card once that list has dropped the body, whatever Pending holds", async () => {
+      const kube = (over: Partial<ApprovalRequest> = {}) =>
+        others("k1", {
+          kind: "tool_call",
+          requested_scope: { cluster: "k8s.example", namespace: "staging", method: "PATCH", path: "/apis/apps/v1/namespaces/staging/deployments/web", call_sha256: "5be1c09f7a2d".padEnd(64, "0"), hold_seconds: 90 },
+          held: true,
+          decidable: true,
+          call_text: { arguments: "{}" },
+          ...over,
+        });
+      mockPending = [kube()];
+      mockWaiting = [kube()];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen({ url: "/approvals?tab=waiting" });
+      await screen.findByRole("button", { name: /^approve once/i });
+      // The Waiting on you answer without the body is taken, and the click lands before the card has re-rendered.
+      let release: () => void = () => {};
+      waitingMock.mockImplementationOnce(() => new Promise((res) => (release = () => res({ rows: [kube({ call_text: undefined })], truncated: false }))));
+      await pollOnce();
+      const button = screen.getByRole("button", { name: /^approve once/i });
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        fireEvent.click(button);
+      });
+      expect(approveMock).not.toHaveBeenCalled();
     });
 
     it("keeps the narrowing when an older read comes back late", async () => {

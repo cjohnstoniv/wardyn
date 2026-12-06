@@ -18,7 +18,7 @@ export const VIEWER_APPROVAL_BLOCKS_NOTE =
 export const APPROVALS_TAB = {
   WAITING: "Waiting on you",
   /** Every decision waits on approval rules that cannot be read. */
-  WAITING_RETRY: "Can’t be decided right now",
+  WAITING_RETRY: "You can’t decide this right now",
   HISTORY: "History",
 } as const;
 

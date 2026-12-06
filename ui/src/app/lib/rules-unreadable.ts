@@ -21,15 +21,15 @@ export const runOnlyHost = (r: ApprovalRequest): boolean =>
   isHostCallRequest(r) && !r.requested_scope.exact && r.requested_scope.accepts_once !== true;
 
 // A decision from a handler that was drawn before the newest read: judged against the NEWEST row. Blocked when that row is
-// marked and has no yes from the server, when the scope asked for is above the row's cap, or when it is a run-only host hold
+// no longer pending (a list that carries decided rows keeps the request under the same id), is marked and has no yes from the server, when the scope asked for is above the row's cap, or when it is a run-only host hold
 // under unreadable rules. No row (not listed yet) is left to the server's own check.
 export const sendBlocked = (row: ApprovalRequest | undefined, scope?: ApprovalScope): boolean =>
-  !!row && (rulesUnreadableOff(row) || (!!scope && aboveCap(scope, rowCap(row))) || (!!row.rules_unreadable && runOnlyHost(row)));
+  !!row && (row.state !== "PENDING" || rulesUnreadableOff(row) || (!!scope && aboveCap(scope, rowCap(row))) || (!!row.rules_unreadable && runOnlyHost(row)));
 
 // An approval of a held kubectl write is sent only while the newest row still names the same held call and carries its
 // exact projection; a deny needs neither. A projection with empty arguments is a valid one.
 export const kubeApproveBlocked = (row: ApprovalRequest | undefined, callSha256: string): boolean =>
-  !row || !isKubeCallRequest(row) || row.requested_scope.call_sha256 !== callSha256 || row.call_text == null;
+  !row || row.state !== "PENDING" || !isKubeCallRequest(row) || row.requested_scope.call_sha256 !== callSha256 || row.call_text == null;
 
 // decision_scope_above_rule is refused for a unit's rule as well as for rules that cannot be read, so the refusal alone says
 // nothing of an outage. `reread` returns the rows of a read that landed, or null when it failed or an older answer was

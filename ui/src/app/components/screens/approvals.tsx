@@ -385,7 +385,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   const [knows, setKnows] = React.useState<boolean | null>(null);
   const [waitingRows, setWaitingRows] = React.useState<ApprovalRequest[]>([]);
   const { pendingRowsRef, waitingRowsRef, promptRef, seenCap, noteSeenRef, effectiveCap, promptMax } = usePromptCap(prompt, pendingItems, waitingRows);
-  const promptUnreadable = prompt ? rulesUnreadableNow(prompt.id, prompt.rulesUnreadable, pendingItems, waitingRows) : false;
+  const promptUnreadable = prompt ? rulesUnreadableNow(prompt.id, prompt.rulesUnreadable, prompt.list === "waiting" ? waitingRows : pendingItems) : false;
   // The newest row has lost its server yes under unreadable rules: the dialog says so and Submit goes off.
   const promptOff = promptOffReason(prompt, pendingItems, waitingRows);
   const dialogPrompt = React.useMemo(
@@ -684,10 +684,13 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     return true;
   };
 
-  const newestRow = (id: string) => [...pendingRowsRef.current, ...waitingRowsRef.current].find((x) => x.id === id);
-  // The rows of a read that landed, or null when it failed or an older answer was dropped.
-  const rereadRows = async (): Promise<ApprovalRequest[] | null> =>
-    (await fetchAll()).approvals ? [...pendingRowsRef.current, ...waitingRowsRef.current] : null;
+  // A request can sit in both lists, and the reads land independently: every check at a send reads the list the card or
+  // dialog was drawn from, never the other one, so a stale copy there cannot authorize what the origin list has withdrawn.
+  type Origin = "pending" | "waiting";
+  const originRows = (list: Origin) => (list === "waiting" ? waitingRowsRef : pendingRowsRef).current;
+  const originRow = (list: Origin, id: string) => originRows(list).find((x) => x.id === id);
+  // The origin list's rows after a read that landed, or null when it failed or an older answer was dropped.
+  const rereadRows = (list: Origin) => async (): Promise<ApprovalRequest[] | null> => ((await fetchAll()).approvals ? originRows(list) : null);
 
   const decide = async (reason: string, decisionScope: ApprovalScope, until?: string): Promise<boolean> => {
     if (!prompt) return false;
@@ -695,11 +698,12 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     // on its next render, and a second click sends the narrowed one.
     if (prompt.kind === "egress_domain" && aboveCap(decisionScope, effectiveCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current, prompt.maxScope))) return false;
     // And the newest row's own mark: a request that lost its yes, or that sits under unreadable rules above Once, is not sent.
-    if (!(prompt.list === "waiting" ? waitingRowsRef : pendingRowsRef).current.some((x) => x.id === prompt.id)) {
+    const origin = originRow(prompt.list, prompt.id);
+    if (!origin) {
       toast.error(DECIDERS_INBOX.REQUEST_GONE);
       return false;
     }
-    if (sendBlocked(newestRow(prompt.id), prompt.kind === "egress_domain" ? decisionScope : undefined)) return false;
+    if (sendBlocked(origin, prompt.kind === "egress_domain" ? decisionScope : undefined)) return false;
     const id = prompt.id;
     markDeciding(id);
     try {
@@ -722,7 +726,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       return true;
     } catch (err) {
       noteRefusal(prompt.id, err);
-      const afterRefusal = await afterScopeRefusal(err, id, rereadRows);
+      const afterRefusal = await afterScopeRefusal(err, id, rereadRows(prompt.list));
       if (afterRefusal) {
         toast.error(prompt.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: afterRefusal });
       } else if (!refusalToast(err)) {
@@ -745,8 +749,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // every other kind on this screen. `opts` always carries an explicit
   // decision_scope — see ado-capability-card.tsx's adoDecisionArgs for why a
   // bodyless decide can't be used here. The push card passes no opts at all.
-  const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions], callSha256?: string): Promise<void> => {
-    const newest = newestRow(id);
+  const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions], callSha256: string | undefined, list: Origin): Promise<void> => {
+    const newest = originRow(list, id);
     if (sendBlocked(newest, opts[0]?.scope)) return;
     // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
     if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
@@ -761,7 +765,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       void readAfterDecision(id);
       onChanged?.();
     } catch (err) {
-      const afterRefusal = await afterScopeRefusal(err, id, rereadRows);
+      const afterRefusal = await afterScopeRefusal(err, id, rereadRows(list));
       if (afterRefusal) {
         toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: afterRefusal });
       } else if (refusalToast(err)) {
@@ -781,7 +785,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // approvals_push.go), and no ReasonDialog: the frozen mock (packet 7)
   // draws this card's own Approve/Deny pair, the same direct-decide shape
   // decideAdoDirect above takes for its own kind, minus the scope.
-  const decidePushDirect = (id: string, approve: boolean, callSha256?: string): Promise<void> => decideAdoDirect(id, approve, [], callSha256);
+  const decidePushDirect = (id: string, approve: boolean, callSha256: string | undefined, list: Origin): Promise<void> => decideAdoDirect(id, approve, [], callSha256, list);
 
   // #2963 — a "Needs you" request's Decline: not a decide() verb (approvals_takeover.go).
   const declineTakeover = async (id: string): Promise<void> => {
@@ -829,8 +833,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
           promptRef.current = next;
           setPrompt(next);
         }}
-        onAdoDecide={decideAdoDirect}
-        onPushDecide={decidePushDirect}
+        onAdoDecide={(id, approve, opts) => decideAdoDirect(id, approve, opts, undefined, waiting ? "waiting" : "pending")}
+        onPushDecide={(id, approve, callSha256) => decidePushDirect(id, approve, callSha256, waiting ? "waiting" : "pending")}
         onDecline={declineTakeover}
         refused={refused.has(a.id)}
         onStaleClosed={(id) => { onChanged?.(); return readAfterDecision(id); }}

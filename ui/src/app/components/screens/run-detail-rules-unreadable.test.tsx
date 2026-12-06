@@ -149,6 +149,19 @@ describe("RunDetailScreen Approvals tab: rules that cannot be read", () => {
 });
 
 describe("RunDetailScreen Approvals tab: a dialog whose request leaves the list", () => {
+  it("cannot be submitted once the same request comes back decided by someone else", async () => {
+    let current = [EGRESS("egress-1", { host: "registry.example.test" })];
+    const { user, region } = await openTab(() => current, { operator: true, securityOperator: true });
+    await user.click(await region.findByRole("button", { name: /^approve$/i }));
+    await screen.findByRole("dialog");
+    current = [{ ...EGRESS("egress-1", { host: "registry.example.test" }), state: "APPROVED" } as ApprovalRequest];
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(DECIDERS_INBOX.REQUEST_GONE);
+    expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    expect(approveMock).not.toHaveBeenCalled();
+  });
+
   it("cannot be submitted once a refresh lands without the request", async () => {
     let current = [EGRESS("egress-1", { host: "registry.example.test" })];
     const { user, region } = await openTab(() => current, { operator: true, securityOperator: true });
@@ -184,6 +197,7 @@ describe("RunDetailScreen Approvals tab: an approval of a held kubectl write sen
   for (const [label, next] of [
     ["lost the exact body", () => [kube({ call_text: undefined })]],
     ["no longer holds the request", () => [] as ApprovalRequest[]],
+    ["holds it as decided by someone else", () => [kube({ state: "APPROVED" })]],
   ] as const) {
     it(`sends nothing when the newest listing ${label}`, async () => {
       let current = [kube()];

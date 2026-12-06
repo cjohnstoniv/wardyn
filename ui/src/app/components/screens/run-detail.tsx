@@ -158,7 +158,7 @@ function RunDetailPage({ id }: { id: string }) {
   const decideMaxScope = decideRow?.max_scope;
   const decideUnreadable = !!decideRow?.rules_unreadable;
   // Off when the newest row has lost its server yes under unreadable rules, or when the list has refreshed without it.
-  const decideOff = decide && !decideRow ? DECIDERS_INBOX.REQUEST_GONE : rulesUnreadableOff(decideRow) ? RULES_UNREADABLE.RETRY_ONLY : undefined;
+  const decideOff = decide && decideRow?.state !== "PENDING" ? DECIDERS_INBOX.REQUEST_GONE : rulesUnreadableOff(decideRow) ? RULES_UNREADABLE.RETRY_ONLY : undefined;
   const decidePrompt = React.useMemo(
     () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope, rulesUnreadable: decideUnreadable, decideOff } : null),
     [decide, decideHideAlways, decideMaxScope, decideUnreadable, decideOff],
@@ -236,8 +236,8 @@ function RunDetailPage({ id }: { id: string }) {
     // its next render, and a second click sends the narrowed one. A click that lands before the answer has returned is
     // covered by the server's own cap only.
     if (decide.kind === "egress_domain" && aboveCap(scope, approvalsRef.current.find((a) => a.id === decide.id)?.max_scope)) return false;
-    // And the newest row's own mark: a request that lost its yes, or that sits under unreadable rules above Once, is not sent.
-    if (!approvalsRef.current.some((a) => a.id === decide.id)) {
+    // The list also carries decided rows under the same id: a request someone else has decided is not sent again.
+    if (approvalsRef.current.find((a) => a.id === decide.id)?.state !== "PENDING") {
       toast.error(DECIDERS_INBOX.REQUEST_GONE);
       return false;
     }
@@ -273,7 +273,8 @@ function RunDetailPage({ id }: { id: string }) {
   // card.tsx's adoDecisionArgs). The push card passes no opts at all.
   const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions], callSha256?: string): Promise<void> => {
     const newest = approvalsRef.current.find((a) => a.id === id);
-    if (sendBlocked(newest, opts[0]?.scope)) return;
+    // The list also carries decided rows under the same id: only a row that is still pending is sent.
+    if (newest?.state !== "PENDING" || sendBlocked(newest, opts[0]?.scope)) return;
     // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
     if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
       if (newest) toast.error(KUBE_CALL_CARD.NO_TEXT);

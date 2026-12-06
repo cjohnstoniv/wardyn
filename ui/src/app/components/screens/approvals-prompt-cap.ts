@@ -16,7 +16,7 @@ export const tighterCap = (a?: ApprovalScope, b?: ApprovalScope): ApprovalScope 
 
 // Why the open dialog cannot decide its request, or undefined while it can. It is off once the list the card was drawn from
 // has refreshed without the request (a read still out, or one that failed, leaves that list as it was, so only a landed
-// read takes the request away), or while the newest row has lost its server yes under unreadable rules.
+// read takes the request away), or while that list's row has lost its server yes under unreadable rules.
 export function promptOffReason(
   prompt: { id: string; list: "pending" | "waiting" } | null,
   pendingItems: ApprovalRequest[],
@@ -25,7 +25,8 @@ export function promptOffReason(
   if (!prompt) return undefined;
   const origin = prompt.list === "waiting" ? waitingRows : pendingItems;
   if (!origin.some((x) => x.id === prompt.id)) return DECIDERS_INBOX.REQUEST_GONE;
-  return rulesUnreadableOff([...pendingItems, ...waitingRows].find((x) => x.id === prompt.id)) ? RULES_UNREADABLE.RETRY_ONLY : undefined;
+  // The restriction is the origin list's own projection of the request, not the other list's copy.
+  return rulesUnreadableOff(origin.find((x) => x.id === prompt.id)) ? RULES_UNREADABLE.RETRY_ONLY : undefined;
 }
 
 export function usePromptCap<P extends { id: string; maxScope?: ApprovalScope }>(prompt: P | null, pendingItems: ApprovalRequest[], waitingRows: ApprovalRequest[]) {

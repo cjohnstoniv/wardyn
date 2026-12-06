@@ -10,9 +10,9 @@ import { afterScopeRefusal, sendBlocked } from "./rules-unreadable";
 import { RULES_UNREADABLE } from "../components/wardyn/copy/approvals";
 
 const above = new HttpError(403, "above the rule", "decision_scope_above_rule");
-const egress = (over: Partial<ApprovalRequest> = {}) => ({ id: "a1", kind: "egress_domain", requested_scope: { host: "x.example" }, ...over }) as ApprovalRequest;
+const egress = (over: Partial<ApprovalRequest> = {}) => ({ id: "a1", kind: "egress_domain", state: "PENDING", requested_scope: { host: "x.example" }, ...over }) as ApprovalRequest;
 const host = (accepts: boolean, over: Partial<ApprovalRequest> = {}) =>
-  ({ id: "a1", kind: "tool_call", requested_scope: { host: "h.example", method: "POST", path: "/p", call_sha256: "ab", hold_seconds: 90, ...(accepts ? { accepts_once: true } : {}) }, held: true, ...over }) as ApprovalRequest;
+  ({ id: "a1", kind: "tool_call", state: "PENDING", requested_scope: { host: "h.example", method: "POST", path: "/p", call_sha256: "ab", hold_seconds: 90, ...(accepts ? { accepts_once: true } : {}) }, held: true, ...over }) as ApprovalRequest;
 
 describe("afterScopeRefusal", () => {
   it("uses the Once words when the landed row is marked", async () => {
