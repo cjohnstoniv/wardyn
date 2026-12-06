@@ -6,7 +6,6 @@ package workspacescan
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"io/fs"
 	"maps"
@@ -362,15 +361,11 @@ func readCapped(p scanFile) []byte {
 		return nil
 	}
 	defer f.Close()
-	buf := make([]byte, maxFileBytes)
-	n, rerr := io.ReadFull(io.LimitReader(f, maxFileBytes), buf)
-	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
-		return nil
+	buf := gitremote.ReadCapped(f, maxFileBytes)
+	if len(buf) > maxSampleBytes {
+		buf = buf[:maxSampleBytes] // only a short prefix is ever kept as a "sample"
 	}
-	if n > maxSampleBytes {
-		n = maxSampleBytes // only a short prefix is ever kept as a "sample"
-	}
-	return buf[:n]
+	return buf
 }
 
 // pathSafe rejects control characters (mirrors gitremote.safe(), but a real

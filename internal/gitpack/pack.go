@@ -340,7 +340,7 @@ func parseCommand(line string) (cmd Command, skip bool, err error) {
 		return Command{}, true, nil
 	}
 	parts := strings.SplitN(line, " ", 3)
-	if len(parts) != 3 || parts[2] == "" || !isHex(parts[0]) || !isHex(parts[1]) {
+	if len(parts) != 3 || parts[2] == "" || !IsHex(parts[0]) || !IsHex(parts[1]) {
 		return Command{}, false, fmt.Errorf("gitpack: unsupported receive-pack command %q", line)
 	}
 	return Command{Old: parts[0], New: parts[1], Ref: parts[2]}, false, nil
@@ -842,11 +842,13 @@ func copyFromBase(r *bytes.Reader, op byte, base, out []byte) ([]byte, error) {
 // uses to say "this ref does not exist" on either side of an update.
 func isZeroOID(oid string) bool { return oid != "" && strings.Trim(oid, "0") == "" }
 
-// isHex reports whether s is a non-empty run of lowercase hex digits.
-func isHex(s string) bool {
-	if s == "" {
-		return false
+// IsHex reports whether s is a non-empty run of lowercase hex digits: an object id as git and the forges spell one.
+func IsHex(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	return s != ""
 }

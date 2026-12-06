@@ -171,24 +171,27 @@ func resolveConfigPath(dir *os.Root, gitPath string, fi fs.FileInfo) string {
 	return path.Join(target, "config")
 }
 
+// ReadCapped reads at most max bytes from r and returns them, or nil on a read error, as everything here fails
+// safe. It reads to the cap or to the end, since a single Read can silently truncate mid-line.
+func ReadCapped(r io.Reader, max int64) []byte {
+	b, err := io.ReadAll(io.LimitReader(r, max))
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 // readCapped reads at most maxConfigBytes from the REGULAR file rel inside dir,
 // failing safe to nil for anything else. It is the single chokepoint behind all
 // three read sites: OpenRegularIn follows no link at any component and gives
-// O_NONBLOCK+IsRegular (a FIFO can't block open(2) forever), wrapped with
-// io.ReadFull over a LimitReader since a single Read can silently truncate
-// mid-line.
+// O_NONBLOCK+IsRegular (a FIFO can't block open(2) forever).
 func readCapped(dir *os.Root, rel string) []byte {
 	f, err := OpenRegularIn(dir, rel)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	buf := make([]byte, maxConfigBytes)
-	n, err := io.ReadFull(io.LimitReader(f, maxConfigBytes), buf)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return nil // a genuine read error: fail safe, as everything here does
-	}
-	return buf[:n]
+	return ReadCapped(f, maxConfigBytes)
 }
 
 // OpenRegularIn opens the file rel (slash-separated, inside dir) for reading

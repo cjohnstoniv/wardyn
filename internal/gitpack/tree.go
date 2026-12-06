@@ -169,7 +169,7 @@ func parseCommit(data []byte, hashLen int) (commitInfo, error) {
 			inParentBlock = false
 			continue
 		}
-		if len(raw) != hashLen*2 || !isHex(string(raw)) { // the length first: one header line may be megabytes
+		if len(raw) != hashLen*2 || !IsHex(string(raw)) { // the length first: one header line may be megabytes
 			return commitInfo{}, fmt.Errorf("gitpack: commit header %q is not an object id of this format", line[:min(len(line), 160)])
 		}
 		val := string(raw)
@@ -191,7 +191,7 @@ func tagTarget(data []byte, hashLen int) (string, bool) {
 		var line []byte
 		line, head, _ = bytes.Cut(head, []byte("\n"))
 		if raw, ok := bytes.CutPrefix(line, []byte("object ")); ok {
-			if len(raw) != hashLen*2 || !isHex(string(raw)) { // the length first, as in parseCommit
+			if len(raw) != hashLen*2 || !IsHex(string(raw)) { // the length first, as in parseCommit
 				return "", false
 			}
 			return string(raw), true

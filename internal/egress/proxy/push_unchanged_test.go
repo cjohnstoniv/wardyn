@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/gitpack"
 )
 
 // api answers the GitHub REST reads the broker makes — a repository's default
@@ -75,7 +76,7 @@ func (f *gitForge) rev(dir string, args ...string) (string, bool) {
 func (f *gitForge) compare(dir, spec string) (any, bool) {
 	branch, head, _ := strings.Cut(spec, "...")
 	b, ok1 := f.rev(dir, "rev-parse", "--verify", "-q", "refs/heads/"+branch)
-	if !ok1 && isHex(branch) {
+	if !ok1 && gitpack.IsHex(branch) {
 		b, ok1 = f.rev(dir, "rev-parse", "--verify", "-q", branch+"^{commit}")
 	}
 	h, ok2 := f.rev(dir, "rev-parse", "--verify", "-q", head+"^{commit}")

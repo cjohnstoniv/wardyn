@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/gitpack"
 	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
@@ -311,7 +312,7 @@ func admitAWSSigV4(r *http.Request, scope awsSigV4HostScope) (awsSigV4Plan, *aws
 		return awsSigV4Plan{}, &awsSigV4Refusal{awsSigV4SignedChunks,
 			"it is a chunk-signed upload whose every chunk is signed in a chain from the request's signature, which Wardyn cannot re-sign; " +
 				"turn off chunk signing (for the AWS CLI, `payload_signing_enabled = false`)"}
-	case len(payload) != sha256.Size*2 || !isHex(payload):
+	case len(payload) != sha256.Size*2 || !gitpack.IsHex(payload):
 		return awsSigV4Plan{}, &awsSigV4Refusal{awsSigV4Payload, "its x-amz-content-sha256 header is not a payload hash Wardyn can sign"}
 	}
 	return awsSigV4Plan{payload: payload, signed: strings.Split(signedHeaders, ";"), service: parts[3]}, nil
