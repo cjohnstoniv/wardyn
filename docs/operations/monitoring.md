@@ -244,11 +244,11 @@ Each run records the CPU time and the peak memory its sandbox used, on the run (
   - Readings are taken every 30 seconds, or slower when a tick runs long (`wardyn_run_usage_tick_seconds`), and once at teardown when the sandbox is stopped normally.
   - A spike between readings is missed, so read the peak as a floor.
   - A run that ended before its first complete reading has no peak: it reads `usage.memory_unmeasured`, and the memory histogram leaves it out.
-  - A run that ended with no reading at all counts once as unmeasured and reads `usage.memory_unmeasured` with no figures.
+  - A run that reached `RUNNING` and ended with no reading at all counts once as unmeasured and reads `usage.memory_unmeasured` with no figures.
   - The usage observation, and so `wardyn_run_usage_unmeasured_total` and the histograms, counts runs that reached `RUNNING`. A run that ended before it ran (a held start that failed after it acquired its sandbox) can read `memory_unmeasured` but is not counted.
   - The `run_usage` sweep marks an ended run that holds no reading. It does so once the server has seen that run's substrate answer a read since it started, and has not since heard it cannot report. A read at a run's end counts as much as the tick's.
   - A run observed before then stays without `usage` for good. A later successful read does not backfill it, and it is still counted once as unmeasured.
-  - A remote runner's run is marked only by its own end read. If that read failed (offline, unregistered, transport error, timeout), the run keeps no `usage`, and the local substrates' state does not apply to it.
+  - A remote runner's run is marked only by its own end read. If that read failed (offline, unregistered, transport error, timeout), the run keeps no `usage` beyond any earlier reading, and the local substrates' state does not apply to it.
   - CPU between the last reading and the end is missed when no teardown reading was taken: a lost lock, a failed read, or a stop outside the normal end.
   - A run with more than 64 container or pod instances counts the first 64 and reads `usage.partial`.
 - **Kata (CC3) on Docker:** the figures are what the runtime reports to the engine; whether they include the VM monitor is not verified.
