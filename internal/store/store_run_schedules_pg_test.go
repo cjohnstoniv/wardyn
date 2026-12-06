@@ -248,9 +248,10 @@ func TestRunSchedules_DueWithFreshTakesNewRowsBehindTheKey_PG(t *testing.T) {
 
 // RecordRunSchedule and PauseRunScheduleAsRead write only to the schedule as the sweep read it. A schedule paused and
 // resumed since, with exactly the same next_at (a resume before the slot), refuses a record and a pause read under its
-// old authority_at, except an owed cancel, which is recorded without its pause; the same writes under the new
-// authority_at apply. The pause applies to an active schedule only, and paused says whether this write paused it,
-// even for a schedule already paused at the same time with the same reason.
+// old generation, except an owed cancel, which is recorded without its pause; the same writes under the new
+// generation apply. Two resumes at one clock reading are still two generations. The pause applies to an active
+// schedule only, and paused says whether this write paused it, even for a schedule already paused at the same time
+// with the same reason.
 func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 	pg := store.NewPG(runsPGPoolIsolated(t))
 	ctx := t.Context()
@@ -272,16 +273,23 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 	active, byOwner, same := mk("sub-active"), mk("sub-by-owner"), mk("sub-same")
 	pause(byOwner, "by_owner", now.Add(-time.Hour))
 	pause(same, "identity_inactive", now) // already paused at the write's own time, with its reason
-	resumed, owedResumed := mk("sub-resumed"), mk("sub-owed")
+	resumed, owedResumed, twice := mk("sub-resumed"), mk("sub-owed"), mk("sub-twice")
 	newAuthority := now.Add(-time.Second)
-	for _, sc := range []store.RunSchedule{resumed, owedResumed} {
+	resume := func(sc store.RunSchedule) {
 		pause(sc, "by_owner", now.Add(-time.Minute))
-		if ok, err := pg.ResumeRunSchedule(ctx, sc.ID, sc.Authority, newAuthority, slot); err != nil || !ok {
-			t.Fatalf("resume %s: %v, %v", sc.Owner, ok, err)
+		got, ok, err := pg.ResumeRunSchedule(ctx, sc.ID, sc.Authority, newAuthority, func(store.RunSchedule) time.Time { return slot })
+		if err != nil || !ok || got.PausedAt != nil || !got.NextAt.Equal(slot) || !got.AuthorityAt.Equal(newAuthority) {
+			t.Fatalf("resume %s: %+v, %v, %v", sc.Owner, got, ok, err)
 		}
 	}
-	rec := func(sc store.RunSchedule, wasNext, authorityAt time.Time, pause string, owed bool) store.RunScheduleRecord {
-		return store.RunScheduleRecord{ID: sc.ID, WasNext: wasNext, AuthorityAt: authorityAt, Next: next, RunID: &runID,
+	for _, sc := range []store.RunSchedule{resumed, owedResumed, twice, twice} {
+		resume(sc)
+	}
+	if got, err := pg.GetRunSchedule(ctx, twice.ID); err != nil || got.Generation != 2 || !got.AuthorityAt.Equal(newAuthority) {
+		t.Fatalf("resumed twice at one clock reading: %+v, %v; want generation 2", got, err)
+	}
+	rec := func(sc store.RunSchedule, wasNext time.Time, generation int64, pause string, owed bool) store.RunScheduleRecord {
+		return store.RunScheduleRecord{ID: sc.ID, WasNext: wasNext, Generation: generation, Next: next, RunID: &runID,
 			Outcome: "cancel_pending:identity_inactive", Pause: pause, PausedAt: now, Owed: owed}
 	}
 	for _, tc := range []struct {
@@ -291,13 +299,15 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 		reason, outcome   string
 		active, nextMoved bool
 	}{
-		{"lost compare-and-set on next_at", rec(active, slot.Add(time.Hour), active.AuthorityAt, "identity_inactive", false), false, false, "", "", true, false},
-		{"resumed: decision under the old authority", rec(resumed, slot, resumed.AuthorityAt, "groups_changed", false), false, false, "", "", true, false},
-		{"resumed: owed cancel under the old authority", rec(owedResumed, slot, owedResumed.AuthorityAt, "identity_inactive", true), true, false, "", "cancel_pending:identity_inactive", true, true},
-		{"active, the authority read", rec(active, slot, active.AuthorityAt, "identity_inactive", false), true, true, "identity_inactive", "cancel_pending:identity_inactive", false, true},
-		{"resumed: decision under the new authority", rec(resumed, slot, newAuthority, "groups_changed", false), true, true, "groups_changed", "cancel_pending:identity_inactive", false, true},
-		{"paused by its owner", rec(byOwner, slot, byOwner.AuthorityAt, "identity_inactive", false), true, false, "by_owner", "cancel_pending:identity_inactive", false, true},
-		{"paused at the same time, same reason", rec(same, slot, same.AuthorityAt, "identity_inactive", false), true, false, "identity_inactive", "cancel_pending:identity_inactive", false, true},
+		{"lost compare-and-set on next_at", rec(active, slot.Add(time.Hour), 0, "identity_inactive", false), false, false, "", "", true, false},
+		{"resumed: decision under the old authority", rec(resumed, slot, 0, "groups_changed", false), false, false, "", "", true, false},
+		{"resumed: owed cancel under the old authority", rec(owedResumed, slot, 0, "identity_inactive", true), true, false, "", "cancel_pending:identity_inactive", true, true},
+		{"active, the authority read", rec(active, slot, 0, "identity_inactive", false), true, true, "identity_inactive", "cancel_pending:identity_inactive", false, true},
+		{"resumed: decision under the new authority", rec(resumed, slot, 1, "groups_changed", false), true, true, "groups_changed", "cancel_pending:identity_inactive", false, true},
+		{"resumed twice at one clock reading: decision under the first", rec(twice, slot, 1, "groups_changed", false), false, false, "", "", true, false},
+		{"resumed twice at one clock reading: decision under the second", rec(twice, slot, 2, "groups_changed", false), true, true, "groups_changed", "cancel_pending:identity_inactive", false, true},
+		{"paused by its owner", rec(byOwner, slot, 0, "identity_inactive", false), true, false, "by_owner", "cancel_pending:identity_inactive", false, true},
+		{"paused at the same time, same reason", rec(same, slot, 0, "identity_inactive", false), true, false, "identity_inactive", "cancel_pending:identity_inactive", false, true},
 	} {
 		won, paused, err := pg.RecordRunSchedule(ctx, tc.r)
 		if err != nil || won != tc.won || paused != tc.paused {
@@ -311,18 +321,15 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 			t.Errorf("%s: schedule %+v; want paused %q (active %v), outcome %q, moved %v", tc.name, got, tc.reason, tc.active, tc.outcome, tc.nextMoved)
 		}
 	}
-	// The same pause alone: refused under the authority a resume replaced, applied under the new one.
+	// The same pause alone: refused under the generation a resume replaced, applied under the new one.
 	other := mk("sub-other")
-	pause(other, "by_owner", now.Add(-time.Minute))
-	if ok, err := pg.ResumeRunSchedule(ctx, other.ID, other.Authority, newAuthority, slot); err != nil || !ok {
-		t.Fatalf("resume: %v, %v", ok, err)
-	}
+	resume(other)
 	for _, tc := range []struct {
-		authorityAt time.Time
-		want        bool
-	}{{other.AuthorityAt, false}, {newAuthority, true}} {
-		if ok, err := pg.PauseRunScheduleAsRead(ctx, other.ID, tc.authorityAt, "groups_changed", now); err != nil || ok != tc.want {
-			t.Fatalf("pause read at %v: %v, %v; want %v", tc.authorityAt, ok, err, tc.want)
+		generation int64
+		want       bool
+	}{{0, false}, {1, true}} {
+		if ok, err := pg.PauseRunScheduleAsRead(ctx, other.ID, tc.generation, "groups_changed", now); err != nil || ok != tc.want {
+			t.Fatalf("pause read at generation %d: %v, %v; want %v", tc.generation, ok, err, tc.want)
 		}
 	}
 }

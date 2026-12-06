@@ -261,8 +261,21 @@ func (f *fakeScheduleStore) PauseRunSchedule(_ context.Context, id uuid.UUID, re
 	return true, nil
 }
 
-func (f *fakeScheduleStore) ResumeRunSchedule(context.Context, uuid.UUID, json.RawMessage, time.Time, time.Time) (bool, error) {
-	return false, errors.New("fake: resume not expected")
+// ResumeRunSchedule is the store's resume: a paused row made active under authority taken at at and the next
+// generation, due at next of the row as it stood.
+func (f *fakeScheduleStore) ResumeRunSchedule(_ context.Context, id uuid.UUID, authority json.RawMessage, at time.Time,
+	next func(store.RunSchedule) time.Time) (store.RunSchedule, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sc, ok := f.rows[id]
+	if !ok || sc.PausedAt == nil {
+		return store.RunSchedule{}, false, nil
+	}
+	sc.NextAt = next(sc)
+	sc.PausedAt, sc.PausedReason, sc.Authority, sc.AuthorityAt = nil, "", authority, at
+	sc.Generation++
+	f.rows[id] = sc
+	return sc, true, nil
 }
 
 func (f *fakeScheduleStore) DeleteRunSchedule(_ context.Context, id uuid.UUID) (bool, error) {
@@ -353,8 +366,8 @@ func (f *fakeScheduleStore) AdvanceRunSchedule(_ context.Context, id uuid.UUID, 
 }
 
 // RecordRunSchedule is the store's one write of an occurrence's outcome and its pause, fenced on next_at and, unless
-// owed, on authority_at; the pause applies to an active row of the generation read. advanceErr fails it, and pauseErr
-// too when it pauses.
+// owed, on the generation; the pause applies to an active row of the generation read. advanceErr fails it, and
+// pauseErr too when it pauses.
 func (f *fakeScheduleStore) RecordRunSchedule(_ context.Context, r store.RunScheduleRecord) (bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -366,7 +379,7 @@ func (f *fakeScheduleStore) RecordRunSchedule(_ context.Context, r store.RunSche
 		return false, false, err
 	}
 	sc, ok := f.rows[r.ID]
-	sameAuthority := ok && sc.AuthorityAt.Equal(r.AuthorityAt)
+	sameAuthority := ok && sc.Generation == r.Generation
 	if !ok || !sc.NextAt.Equal(r.WasNext) || !(r.Owed || sameAuthority) {
 		return false, false, nil
 	}
@@ -384,15 +397,15 @@ func (f *fakeScheduleStore) RecordRunSchedule(_ context.Context, r store.RunSche
 	return true, paused, nil
 }
 
-// PauseRunScheduleAsRead is PauseRunSchedule on a row that still holds the authority read.
-func (f *fakeScheduleStore) PauseRunScheduleAsRead(_ context.Context, id uuid.UUID, authorityAt time.Time, reason string, at time.Time) (bool, error) {
+// PauseRunScheduleAsRead is PauseRunSchedule on a row that still holds the authority generation read.
+func (f *fakeScheduleStore) PauseRunScheduleAsRead(_ context.Context, id uuid.UUID, generation int64, reason string, at time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pauseErr != nil {
 		return false, f.pauseErr
 	}
 	sc, ok := f.rows[id]
-	if !ok || sc.PausedAt != nil || !sc.AuthorityAt.Equal(authorityAt) {
+	if !ok || sc.PausedAt != nil || sc.Generation != generation {
 		return false, nil
 	}
 	sc.PausedAt, sc.PausedReason = &at, reason
@@ -1414,6 +1427,7 @@ func TestRunScheduleSweep_IdentityPauseIsWrittenWithItsCancel(t *testing.T) {
 				resumed := st.row(t, sc.ID)
 				at := now.Add(10 * time.Second)
 				resumed.PausedAt, resumed.PausedReason, resumed.AuthorityAt = nil, "", at
+				resumed.Generation++
 				st.rows[sc.ID] = resumed
 			}
 			srv2 := scheduleTestServer(st) // a restart: positions from the front, the same store
@@ -1460,12 +1474,13 @@ func TestRunScheduleSweep_IdentityPauseIsWrittenWithItsCancel(t *testing.T) {
 }
 
 // resumed is the owner's pause and resume of id as the store records them: active again under a new authority taken at
-// at, due at exactly the same start (a resume before it).
+// at, the next generation, due at exactly the same start (a resume before it).
 func (f *fakeScheduleStore) resumed(id uuid.UUID, at time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	sc := f.rows[id]
 	sc.PausedAt, sc.PausedReason, sc.AuthorityAt = nil, "", at
+	sc.Generation++
 	f.rows[id] = sc
 }
 

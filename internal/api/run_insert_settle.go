@@ -26,6 +26,7 @@ var insertRefusals = []error{
 	store.ErrRunCreateKeySuperseded, // the Idempotency-Key bind, in the insert's transaction
 	store.ErrRunQueueFull,           // the queue insert's count of the owner's waiting runs, in its transaction
 	store.ErrRunInputUnavailable,    // a named run input, bound in the insert's transaction
+	store.ErrScheduleBookingStale,   // a booking's schedule, read under its row lock in the queue insert's transaction
 }
 
 // insertRefusedBeforeCommit reports whether err is a run insert's refusal answered before anything commits: the

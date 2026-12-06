@@ -9,17 +9,18 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/google/uuid"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
-// scheduleBookingKey carries the schedule a booking's create is for, so the queued insert holds that schedule's row
-// (store.RunQueueEntry.Schedule).
+// scheduleBookingKey carries the occurrence a booking's create is for, as the sweep read it, so the queued insert
+// stores the run only while the schedule is still active at that slot under that authority generation
+// (store.RunQueueEntry.Booking).
 type scheduleBookingKey struct{}
 
-// scheduleBookingFrom is the schedule a create books for, nil for any other create.
-func scheduleBookingFrom(ctx context.Context) *uuid.UUID {
-	if id, ok := ctx.Value(scheduleBookingKey{}).(uuid.UUID); ok {
-		return &id
+// scheduleBookingFrom is the occurrence a create books, nil for any other create.
+func scheduleBookingFrom(ctx context.Context) *store.ScheduleBooking {
+	if b, ok := ctx.Value(scheduleBookingKey{}).(store.ScheduleBooking); ok {
+		return &b
 	}
 	return nil
 }

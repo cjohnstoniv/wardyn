@@ -323,7 +323,9 @@ func (sw *scheduleSweep) book(ctx context.Context, sc store.RunSchedule, a queue
 }
 
 // bookingRequest is the create request that books sc's slot as its owner, with the schedule's stored revocation issue
-// on its context so the booked run judges revocations from it, under the key run-schedule:<id>:<due unix>.
+// on its context so the booked run judges revocations from it, under the key run-schedule:<id>:<due unix>. Its context
+// names the slot and the authority generation read, which the queued insert checks under the schedule's row lock
+// (store.RunQueueEntry.Booking): a pause or resume since stores no run and binds no key.
 func (sw *scheduleSweep) bookingRequest(ctx context.Context, sc store.RunSchedule, a queueAuthority, body []byte) (*http.Request, error) {
 	ctx2 := bindAuthority(ctx, a, contextChoice{})
 	if a.Epoch != nil {
@@ -332,7 +334,7 @@ func (sw *scheduleSweep) bookingRequest(ctx context.Context, sc store.RunSchedul
 	if a.Seq != 0 {
 		ctx2 = oidc.WithRevocationSeq(ctx2, a.Sub, a.Seq)
 	}
-	ctx2 = context.WithValue(ctx2, scheduleBookingKey{}, sc.ID)
+	ctx2 = context.WithValue(ctx2, scheduleBookingKey{}, store.ScheduleBooking{Schedule: sc.ID, Slot: sc.NextAt, Generation: sc.Generation})
 	r, err := http.NewRequestWithContext(ctx2, http.MethodPost, "/api/v1/runs", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -486,8 +488,10 @@ func scheduleBookingHeld(sc store.RunSchedule) bool {
 
 // holdBooking records runID on sc's row as the booking of its slot without moving the slot (an advance from the slot
 // to itself), so the next tick settles that booking (settle) before it reads the owner's standing, and an owner found
-// no longer live then has the run cancelled, not just the schedule paused. A write that fails leaves the row as it
-// was, for the next tick to book the slot again under the same key.
+// no longer live then has the run cancelled, not just the schedule paused. A fresh booking's insert already wrote it
+// (store.RunQueueEntry.Booking); a booking found by its key alone was stored before inserts did. Like an owed record it
+// is fenced on the slot only: it records a run that exists, whatever authority the schedule now holds. A write that
+// fails leaves the row as it was, for the next tick to book the slot again under the same key.
 func (sw *scheduleSweep) holdBooking(ctx context.Context, sc store.RunSchedule, runID uuid.UUID) {
 	if scheduleBookingHeld(sc) {
 		return
@@ -596,11 +600,12 @@ func (sw *scheduleSweep) advancePaused(ctx context.Context, sc store.RunSchedule
 }
 
 // record writes r to sc as this sweep read it (RecordRunSchedule): only while sc is still due at the occurrence read
-// and, unless r.Owed, still holds the authority read, so a resume since leaves the decision to the next tick under the
-// new authority; an owed cancel is still recorded then, without its pause. The pause's run.schedule.pause row is
-// written when this write paused the schedule. It reports whether the write matched; a write that fails is a fault.
+// and, unless r.Owed, still holds the authority generation read, so a resume since leaves the decision to the next
+// tick under the new authority; an owed cancel is still recorded then, without its pause (a resume keeps an unsettled
+// booking's slot, resumeNext). The pause's run.schedule.pause row is written when this write paused the schedule. It
+// reports whether the write matched; a write that fails is a fault.
 func (sw *scheduleSweep) record(ctx context.Context, sc store.RunSchedule, r store.RunScheduleRecord) bool {
-	r.ID, r.WasNext, r.AuthorityAt, r.PausedAt = sc.ID, sc.NextAt, sc.AuthorityAt, sw.now
+	r.ID, r.WasNext, r.Generation, r.PausedAt = sc.ID, sc.NextAt, sc.Generation, sw.now
 	won, paused, err := sw.st.RecordRunSchedule(ctx, r)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: run schedule record failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
@@ -614,9 +619,9 @@ func (sw *scheduleSweep) record(ctx context.Context, sc store.RunSchedule, r sto
 }
 
 // pause pauses a schedule as the system, with the reason; the row is written only when it is active and still holds
-// the authority this sweep read (PauseRunScheduleAsRead).
+// the authority generation this sweep read (PauseRunScheduleAsRead).
 func (sw *scheduleSweep) pause(ctx context.Context, sc store.RunSchedule, reason string) {
-	paused, err := sw.st.PauseRunScheduleAsRead(ctx, sc.ID, sc.AuthorityAt, reason, sw.now)
+	paused, err := sw.st.PauseRunScheduleAsRead(ctx, sc.ID, sc.Generation, reason, sw.now)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: run schedule pause failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
 		sw.fault(sc)

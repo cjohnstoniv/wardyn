@@ -73,7 +73,7 @@ const (
 	schedulePausedGroupsChanged  = "groups_changed"
 	scheduleRefusedPrefix        = "refused:"
 	schedulePausedUnreadable     = scheduleRefusedPrefix + "unreadable" // a stored rule or authority the sweep cannot read
-	scheduleOutcomeBooked        = "booked"
+	scheduleOutcomeBooked        = store.RunScheduleBooked
 	scheduleOutcomeMissed        = "missed"
 	scheduleOutcomeRefused       = "refused"
 	scheduleOutcomeSkippedPrefix = "skipped:"
@@ -111,13 +111,14 @@ type runScheduleStore interface {
 	ListRunSchedulesAfter(ctx context.Context, owner string, after uuid.UUID, limit int) ([]store.RunSchedule, error)
 	GetRunSchedule(ctx context.Context, id uuid.UUID) (store.RunSchedule, error)
 	PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error)
-	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt, next time.Time) (bool, error)
+	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt time.Time,
+		next func(cur store.RunSchedule) time.Time) (store.RunSchedule, bool, error)
 	DeleteRunSchedule(ctx context.Context, id uuid.UUID) (bool, error)
 	DueRunSchedules(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunSchedule, error)
 	DueRunSchedulesWithFresh(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, since time.Time, limit int) ([]store.RunSchedule, error)
 	BoundRunCreateKey(ctx context.Context, id store.RunCreateKeyID) (uuid.UUID, bool, error)
 	RecordRunSchedule(ctx context.Context, r store.RunScheduleRecord) (won, paused bool, err error)
-	PauseRunScheduleAsRead(ctx context.Context, id uuid.UUID, authorityAt time.Time, reason string, at time.Time) (bool, error)
+	PauseRunScheduleAsRead(ctx context.Context, id uuid.UUID, generation int64, reason string, at time.Time) (bool, error)
 	AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome string) (bool, error)
 	ScheduleOwnerSignedInAt(ctx context.Context, principal string) (time.Time, bool, error)
 	GetPrincipalGroups(ctx context.Context, principal, portal string) (store.PrincipalGroups, error)
@@ -589,19 +590,34 @@ func (s *Server) handleResumeRunSchedule(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	now := s.cfg.Now()
-	next := rule.nextOccurrence(now)
 	ctx := r.Context()
-	resumed, err := st.ResumeRunSchedule(ctx, sc.ID, mustJSON(a), now, next)
+	got, resumed, err := st.ResumeRunSchedule(ctx, sc.ID, mustJSON(a), now, func(cur store.RunSchedule) time.Time {
+		return resumeNext(rule, cur, now)
+	})
 	if err != nil {
 		writeServerError(w, r, "resume run schedule", err)
 		return
 	}
 	if resumed {
-		sc.PausedAt, sc.PausedReason, sc.NextAt = nil, "", next
+		sc = got
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "run.schedule.resume",
-			sc.ID.String(), "success", mustJSON(map[string]any{"next_at": next})))
+			sc.ID.String(), "success", mustJSON(map[string]any{"next_at": sc.NextAt})))
 	}
 	writeJSON(w, http.StatusOK, runScheduleViewOf(sc, false))
+}
+
+// resumeNext is the start a resumed schedule is due at, from its row under the resume's lock. A booking not yet settled
+// (scheduleBookingHeld: its insert wrote it, or a failed read held it) keeps its slot, even one already passed, so the
+// sweep still settles it and a cancel it owes is still recorded on that slot. Otherwise it is the first start after
+// now and after the last slot recorded, so a slot already booked or recorded is never settled twice.
+func resumeNext(rule scheduleRule, cur store.RunSchedule, now time.Time) time.Time {
+	if scheduleBookingHeld(cur) {
+		return cur.NextAt
+	}
+	if cur.LastDueAt != nil && cur.LastDueAt.After(now) {
+		now = *cur.LastDueAt
+	}
+	return rule.nextOccurrence(now)
 }
 
 // handleDeleteRunSchedule is DELETE /run-schedules/{id}, for the owner or an operator. A start already booked

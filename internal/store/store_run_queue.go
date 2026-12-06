@@ -54,13 +54,27 @@ type RunQueueEntry struct {
 	// (KeptDriveLimit), so no promotion sees a waiting keep run without its drive. Write-only.
 	KeptDrive      *types.UserDrive
 	KeptDriveLimit int
-	// Schedule is the repeating schedule a booking is made for. CreateQueuedRun holds that schedule's row FOR KEY
-	// SHARE to its commit, so a delete of it (the owner's, or an erasure's) waits for the run, which the erasure
-	// then reaches; a schedule already gone writes the run marked erased (tasks_erased_at) in the same transaction,
-	// with no launch intent and its extras' commands left out, so it is never promoted and RunsOwingErasure lists it
-	// until its erasure is done. Write-only.
-	Schedule *uuid.UUID
+	// Booking is the occurrence of a repeating schedule a booking is made for. CreateQueuedRun holds that schedule's
+	// row FOR NO KEY UPDATE to its commit, so a delete of it (the owner's, or an erasure's), a pause, a resume or a
+	// sweep's record waits for the run, which the erasure then reaches. A schedule no longer active at the slot under
+	// the generation read is ErrScheduleBookingStale, and nothing is written; otherwise the run is recorded on the row
+	// as the slot's booking, unsettled (holdScheduleBooking). A schedule already gone writes the run marked erased
+	// (tasks_erased_at) in the same transaction, with no launch intent and its extras' commands left out, so it is
+	// never promoted and RunsOwingErasure lists it until its erasure is done. Write-only.
+	Booking *ScheduleBooking
 }
+
+// ScheduleBooking is the occurrence a booking's create is for, as the sweep read it: the schedule, its slot (next_at)
+// and its authority generation (RunSchedule.Generation).
+type ScheduleBooking struct {
+	Schedule   uuid.UUID
+	Slot       time.Time
+	Generation int64
+}
+
+// ErrScheduleBookingStale is CreateQueuedRun's refusal of a booking whose schedule has been paused, moved off the
+// slot or resumed under a new authority since the sweep read it: no run is stored and the create's key is not bound.
+var ErrScheduleBookingStale = errors.New("store: the booking's schedule changed since it was read")
 
 const runQueueCols = `run_id, pool_id, owner, queued_at, deadline_at, policy_ref, authority, launch, start_at`
 
@@ -136,7 +150,7 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 	if err := lockQueuePool(ctx, tx, *r.RunnerPoolID); err != nil {
 		return types.AgentRun{}, err
 	}
-	scheduleGone, err := lockBookingSchedule(ctx, tx, e.Schedule)
+	scheduleGone, err := lockBookingSchedule(ctx, tx, e.Booking)
 	if err != nil {
 		return types.AgentRun{}, err
 	}
@@ -170,6 +184,10 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET tasks_erased_at = now() WHERE id = $1`, created.ID); err != nil {
 			return types.AgentRun{}, fmt.Errorf("store: mark a booking whose schedule is gone: %w", err)
 		}
+	} else if e.Booking != nil {
+		if err := holdScheduleBooking(ctx, tx, *e.Booking, created.ID); err != nil {
+			return types.AgentRun{}, err
+		}
 	}
 	if err := insertRunChildren(ctx, tx, created.ID, r, containers); err != nil {
 		return types.AgentRun{}, err
@@ -201,19 +219,34 @@ func lockQueuePool(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) error {
 	return nil
 }
 
-// lockBookingSchedule takes FOR KEY SHARE on a booking's schedule and reports whether it is gone; no schedule is not gone.
-func lockBookingSchedule(ctx context.Context, tx pgx.Tx, schedule *uuid.UUID) (gone bool, err error) {
-	if schedule == nil {
+// lockBookingSchedule takes FOR NO KEY UPDATE on a booking's schedule and reports whether it is gone; no booking is not
+// gone. A schedule no longer active at b's slot under b's generation is ErrScheduleBookingStale.
+func lockBookingSchedule(ctx context.Context, tx pgx.Tx, b *ScheduleBooking) (gone bool, err error) {
+	if b == nil {
 		return false, nil
 	}
-	var id uuid.UUID
-	switch err := tx.QueryRow(ctx, `SELECT id FROM run_schedules WHERE id = $1 FOR KEY SHARE`, *schedule).Scan(&id); {
+	var current bool
+	switch err := tx.QueryRow(ctx, `SELECT paused_at IS NULL AND next_at = $2 AND `+runScheduleGeneration+` = $3
+		FROM run_schedules WHERE id = $1 FOR NO KEY UPDATE`, b.Schedule, b.Slot, b.Generation).Scan(&current); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return true, nil
 	case err != nil:
 		return false, fmt.Errorf("store: lock the booking's schedule: %w", err)
+	case !current:
+		return false, ErrScheduleBookingStale
 	}
 	return false, nil
+}
+
+// holdScheduleBooking records runID on its schedule's row as the booking of b's slot, unsettled (last_due_at is
+// next_at, RunScheduleBooked), in the insert's transaction: no run a booking stores is unknown to its schedule,
+// whatever stops the sweep after the commit, and a resume keeps the slot until the sweep settles it.
+func holdScheduleBooking(ctx context.Context, tx pgx.Tx, b ScheduleBooking, runID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `UPDATE run_schedules SET last_due_at = $2, last_run_id = $3, last_outcome = $4 WHERE id = $1`,
+		b.Schedule, b.Slot, runID, RunScheduleBooked); err != nil {
+		return fmt.Errorf("store: hold the booking on its schedule: %w", err)
+	}
+	return nil
 }
 
 // checkOwnerQueueRoom is ErrRunQueueFull when owner already has maxPerOwner runs waiting for poolID; maxPerOwner <= 0 is unlimited.
