@@ -122,9 +122,9 @@ func (s *Server) finishFillWait() time.Duration {
 }
 
 // verdictSet remembers, per run, that the run's recording was read against the stdout row captured at rowAt and could
-// not fill it (the recording holds other bytes or fewer, so it does not continue the row), when the recording was at
-// revision rev (recording.JoinedRevision, which changes whenever any part is written again, by any replica, whatever its
-// length; the file store has none, so its casts are always read). The same row against the same revision gets the same
+// not fill it (the recording holds other bytes or fewer, so it does not continue the row, or it is not a cast, as a
+// plain log is not), when the recording was at revision rev (recording.JoinedRevision, which changes whenever any part
+// is written again, by any replica, whatever its length; the file store has none, so its casts are always read). The same row against the same revision gets the same
 // answer, so recoverRecordingOutput reads neither again: a reader of such a row would otherwise cost one recording read
 // for every claim cooldown (runOutputPendingStale) for as long as it reads. A different row or revision is a new
 // question. The revision is Postgres's 32-bit transaction id, which can recur after a wraparound, so a verdict also
@@ -377,7 +377,10 @@ func (s *Server) recoverRecordingOutputWithin(ctx context.Context, st store.RunO
 		if err != nil {
 			return err
 		}
-		if revised && reason == "" && !row.CaptureGap && row.Continues == nil && saved == store.RecordingSavedNone {
+		// The same bytes give the same answer: a recording that does not continue the row, and one that is not a cast at
+		// all (a plain log), are judged for its revision. Every other gap may change without a new revision.
+		judged := reason == "" && !row.CaptureGap && row.Continues == nil || reason == "recording_invalid"
+		if revised && judged && saved == store.RecordingSavedNone {
 			s.noFill.remember(run.ID, *stdoutAt, rev)
 		}
 		switch saved {

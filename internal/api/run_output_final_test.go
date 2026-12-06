@@ -1057,6 +1057,42 @@ func TestRecordingOutput_ARecordingThatCannotFillIsNotReadAgain(t *testing.T) {
 	}
 }
 
+// A recording that is not a cast at all, as the plain log a recorder without asciinema uploads is not, is judged as one
+// that cannot fill the row is: it is not opened again while it keeps its revision, and it is read again once it is saved
+// again. A cast saved later that continues the row still fills it.
+func TestRecordingOutput_APlainLogRecordingIsNotDecodedAgain(t *testing.T) {
+	const plain = cutStdout + "a plain log, not a cast\n"
+	f, rs := newCutStdoutFixture(t, plain)
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	opened := rs.opens.Load()
+	if opened == 0 {
+		t.Fatal("the run's end did not read the recording")
+	}
+	upload := func() {
+		t.Helper()
+		if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 { // the same plain log, committed again
+		upload()
+	}
+	if n := rs.opens.Load(); n != opened {
+		t.Fatalf("an unchanged plain log was opened %d more times, want none", n-opened)
+	}
+	saveOutputCast(t, rs, f.run.ID, strings.Replace(plain, "plain", "PLAIN", 1))
+	upload()
+	if n := rs.opens.Load(); n == opened {
+		t.Fatal("a plain log saved again with other bytes was not read again")
+	}
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[1,"o","the answer\n"]` + "\n"
+	saveOutputCast(t, rs, f.run.ID, answered)
+	upload()
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\n" || r.Source != recordingOutputSource {
+		t.Fatalf("row = %q from %s, want the cast that continues the stdout", r.Output, r.Source)
+	}
+}
+
 // What one server learned of a recording is its own: another server, with the same run and the same row, asks again.
 // The set is bounded, and a full one keeps the newest verdict.
 func TestNoFillVerdicts_AreOneServersAndBounded(t *testing.T) {
