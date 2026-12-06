@@ -30,11 +30,14 @@ import (
 // value is what it is.
 const controlPlaneCallTimeout = 130 * time.Second
 
+// dialTimeout bounds one dial, and the dial of all of a host's addresses together (dialVetted).
+const dialTimeout = 15 * time.Second
+
 //nolint:funlen // one linear wiring of each Options field into the Proxy; splitting it would scatter the wiring
 func newProxy(opts Options) *Proxy {
 	dial := opts.Dial
 	if dial == nil {
-		nd := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+		nd := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
 		dial = nd.DialContext
 	}
 	now := opts.Now

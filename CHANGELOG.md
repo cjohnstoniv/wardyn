@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **The egress proxy tries every address a host resolves to.** It dialed only the first, so a host whose first address was unreachable failed even when another answered. All the addresses are vetted as before and are dialed in order, within the same 15 second dial budget.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added

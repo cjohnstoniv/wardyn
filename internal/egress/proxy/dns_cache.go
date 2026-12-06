@@ -85,15 +85,29 @@ func (c *cachedResolver) forget(host string) {
 	c.mu.Unlock()
 }
 
-// dialVetted dials target, the address vetted for host. If the dial fails, it drops host's cached
-// answer, so the next request looks host up again instead of reusing a dead address until
-// dnsCacheTTL ends.
+// dialVetted dials target, the addresses vetted for host (dialTarget), in order, and returns the first
+// connection that opens. Every attempt runs under ctx and under the overall dialTimeout, so a later address gets
+// only what is left of it. If every dial fails, it drops host's cached answer, so the next request looks host up
+// again instead of reusing dead addresses until dnsCacheTTL ends; the error is the last one.
 func (p *Proxy) dialVetted(ctx context.Context, network, target, host string) (net.Conn, error) {
-	conn, err := p.dial(ctx, network, target)
-	if err != nil {
-		if c, ok := p.res.(*cachedResolver); ok {
-			c.forget(host)
+	addrs := strings.Split(target, dialTargetSep)
+	if len(addrs) > 1 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, dialTimeout)
+		defer cancel()
+	}
+	var conn net.Conn
+	var err error
+	for _, addr := range addrs {
+		if conn, err = p.dial(ctx, network, addr); err == nil {
+			return conn, nil
 		}
+		if ctx.Err() != nil {
+			break // the budget is spent: the next address would fail the same way
+		}
+	}
+	if c, ok := p.res.(*cachedResolver); ok {
+		c.forget(host)
 	}
 	return conn, err
 }
