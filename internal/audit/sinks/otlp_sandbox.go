@@ -11,11 +11,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"golang.org/x/text/unicode/norm"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
@@ -480,7 +482,8 @@ func (s *secretBuf) value(v *commonpb.AnyValue) {
 }
 
 // reservedNames is step 8: a resource service.name or a scope name that starts with "wardyn" is Wardyn's, and so is a
-// resource service.name equal, in any case, to the receiving sink's own service_name (name, when not empty).
+// resource service.name equal, in any case, to the receiving sink's own service_name (name, when not empty). The
+// equality is read after sameName's normalising, and a service.name that is not a string is refused outright.
 func reservedNames(td *tracepb.TracesData, name string) bool {
 	reserved := func(v string) bool { return strings.HasPrefix(strings.ToLower(v), reservedNamePrefix) }
 	for _, rs := range td.GetResourceSpans() {
@@ -488,8 +491,12 @@ func reservedNames(td *tracepb.TracesData, name string) bool {
 			if kv.GetKey() != attrServiceName {
 				continue
 			}
-			v := kv.GetValue().GetStringValue()
-			if reserved(v) || (name != "" && strings.EqualFold(v, name)) {
+			sv, isString := kv.GetValue().GetValue().(*commonpb.AnyValue_StringValue)
+			if !isString {
+				return true
+			}
+			v := sv.StringValue
+			if reserved(v) || (name != "" && sameName(v, name)) {
 				return true
 			}
 		}
@@ -500,6 +507,26 @@ func reservedNames(td *tracepb.TracesData, name string) bool {
 		}
 	}
 	return false
+}
+
+// sameName reports whether two service names are one name once the look-alikes are removed: surrounding white
+// space and zero-width and other invisible format characters are dropped, any dash becomes "-", the rest is
+// compared under NFKC, and case is ignored.
+func sameName(a, b string) bool {
+	return strings.EqualFold(foldName(a), foldName(b))
+}
+
+func foldName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.Is(unicode.Cf, r):
+			return -1
+		case unicode.Is(unicode.Dash, r):
+			return '-'
+		}
+		return r
+	}, norm.NFKC.String(s))
+	return strings.TrimSpace(s)
 }
 
 // stampAndStrip is step 9: it removes every "wardyn."-prefixed attribute the sandbox wrote and stamps each
