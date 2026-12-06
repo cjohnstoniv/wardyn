@@ -170,10 +170,22 @@ func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 // re-assertion above can take the rule away: left in place, the entry would
 // have the proxy terminate that host's TLS and set nothing. A vendor's own
 // model host is kept — the proxy decides those by the run's inspection
-// intent, not by this list.
+// intent, not by this list. So is the gateway entry of a run held to a model
+// list (modelGatewayMITMHosts), which dispatch keeps beside a withheld grant:
+// dropped here, a direct call to the gateway would be refused as an opaque
+// model tunnel instead of checked against the list.
 func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
+	var gateways []string
+	if cfg.AllowedModels != nil && len(*cfg.AllowedModels) > 0 {
+		for _, e := range modelGatewayMITMHosts(cfg.LLMUpstreams, cfg.LocalModels, nil) {
+			gateways = append(gateways, interceptionEntryHost(e))
+		}
+	}
 	cfg.MITMHosts = slices.DeleteFunc(cfg.MITMHosts, func(entry string) bool {
 		host := interceptionEntryHost(entry)
+		if slices.ContainsFunc(gateways, func(g string) bool { return hostEqual(g, host) }) {
+			return false
+		}
 		return !s.isModelProviderHost(host) && !slices.ContainsFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
 			return slices.ContainsFunc(in.Hosts(), func(h string) bool { return hostEqual(h, host) }) // any name of the rule
 		})

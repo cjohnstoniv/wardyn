@@ -19,7 +19,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A run that ends with exit code 99 while its policy record cannot be read shows the same failure reason after a reconcile as after a normal end: the generic "exit code 99" line is shown by neither.
 - A failed or timed-out probe of the agent after it exits is tried once more, so the run keeps the driver's reason for the exit.
 - A record session whose create answered an error after storing its run now ends that run and frees its slot.
-- A model-limited run keeps its gateway's interception entry when the gateway's grant is withheld, so a direct call to the gateway is checked against the model list instead of refused as an opaque tunnel.
+- A model-limited run keeps its gateway's interception entry when the gateway's grant is withheld, at dispatch and again at revive, so a direct call to the gateway is checked against the model list instead of refused as an opaque tunnel.
 - A Linux VM run's guest sensor is decided from the dispatch's one retried site configuration read, so a transient read failure no longer leaves it off.
 - A revived task run that gains review paths from a restriction is marked unattended, so the proxy refuses a push that would need review rather than holding it for an approval nobody is there to give.
 

@@ -207,6 +207,26 @@ func TestRevive_AliasInterceptionKept(t *testing.T) {
 	}
 }
 
+// A revive keeps the gateway entry of a run held to a model list when the gateway's grant is gone, and still drops
+// the alias entry and every other unpaired one; a run with no list drops the gateway's too.
+func TestRevive_ModelLimitedGatewayInterceptionKept(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	for name, tc := range map[string]struct {
+		limit *[]string
+		want  []string
+	}{
+		"model-limited": {&models, []string{adGW + ":443"}},
+		"no list":       {nil, nil},
+	} {
+		cfg := &proxy.Config{AllowedModels: tc.limit, LLMUpstreams: map[string]string{"claude-code": "https://" + adGW},
+			MITMHosts: []string{adGW + ":443", adAlias + ":443", "other.example:443"}}
+		(&Server{}).pruneUnpairedInterception(cfg)
+		if !slices.Equal(cfg.MITMHosts, tc.want) {
+			t.Errorf("%s: MITM hosts = %v, want %v", name, cfg.MITMHosts, tc.want)
+		}
+	}
+}
+
 func TestRevive_UnboundAliasWithholdsTheGrant(t *testing.T) {
 	cfg := &proxy.Config{Policy: types.RunPolicySpec{AllowedDomains: []string{adGW}}, MITMHosts: []string{adGW + ":443", adAlias + ":443"},
 		Injection: []proxy.InjectionConfig{{InjectionRule: aliasGrant().Rule}}}
