@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -224,8 +223,8 @@ func TestImageDigestRule_WorkspaceSeedImage(t *testing.T) {
 	}
 	// An operator-owned workspace's tag base image, launched by a member: the digest rule binds it too.
 	if ref := s.seededImageRefusal(governReq(member), operatorSeed, digestTagRef); !isDigestRefusal(ref) || ref.status != 403 ||
-		!strings.Contains(ref.body.Error, digestTagRef) {
-		t.Errorf("a member's run seeded by an operator-owned workspace's tag image: refusal = %+v", ref)
+		ref.body.Error != imageDigestSeededMsg || strings.Contains(ref.body.Error, digestTagRef) {
+		t.Errorf("a member's run seeded by an operator-owned workspace's tag image: refusal = %+v, want the sentence that names the saved base image, not its reference", ref)
 	}
 	// ... and only the digest rule: with it off, the operator's image is not held to the member's grants.
 	off := digestRuleServer(digestRuleStore(false), false)
@@ -279,8 +278,8 @@ func TestImageDigestRule_PolicyCarriedWorkspaceImage(t *testing.T) {
 					got := strings.Contains(w.Body.String(), reasonImageDigestRequired)
 					var eb errorBody
 					if tc.refused && (w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &eb) != nil ||
-						eb.Reason != reasonImageDigestRequired || eb.Error != fmt.Sprintf(imageDigestSeededMsg, tc.image)) {
-						t.Fatalf("%s: %d %s; want 403 %s with the workspace base image's sentence naming %s",
+						eb.Reason != reasonImageDigestRequired || eb.Error != imageDigestSeededMsg || strings.Contains(w.Body.String(), tc.image)) {
+						t.Fatalf("%s: %d %s; want 403 %s with the workspace base image's sentence, without %s",
 							door.name, w.Code, w.Body.String(), reasonImageDigestRequired, tc.image)
 					}
 					if !tc.refused && got {
@@ -373,6 +372,8 @@ func TestImageDigestRule_Revive(t *testing.T) {
 		f.st.site.Images = &types.SiteImages{RequireDigest: true}
 		if code, body := f.reviveAs(t, true); code != http.StatusForbidden {
 			t.Fatalf("revive after the rule was turned on = %d %s, want 403", code, body)
+		} else if strings.Contains(string(body), tag) || !strings.Contains(string(body), imageDigestReviveSubject) {
+			t.Errorf("revive refusal %s, want it to name %q, not the run's stored reference", body, imageDigestReviveSubject)
 		}
 		f.assertReviveRefused(t, reasonImageDigestRequired)
 	})
