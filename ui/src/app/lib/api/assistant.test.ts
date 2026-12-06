@@ -172,6 +172,22 @@ describe("assistant.streamEvents on a console signed in with a bearer token and 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("delivers a stored event named error as an event, keeps the stream open and delivers the text after it", async () => {
+    const es = assistant.streamEvents("s1", 0);
+    const got: string[] = [];
+    es.onerror = () => void got.push("onerror");
+    es.addEventListener("error", (m) => void got.push(`error:${(m as MessageEvent<string>).data}`));
+    es.addEventListener("text", (m) => void got.push(`text:${(m as MessageEvent<string>).data}`));
+    await vi.waitFor(() => expect(lives).toHaveLength(1));
+    lives[0].send(block(1, "error") + block(2, "text"));
+    await vi.waitFor(() => expect(got).toHaveLength(2));
+    expect(got).toEqual([`error:${JSON.stringify({ seq: 1, kind: "error" })}`, `text:${JSON.stringify({ seq: 2, kind: "text" })}`]);
+    expect(lives[0].init.signal?.aborted).toBe(false);
+    await new Promise((r) => setTimeout(r, 30));
+    expect([got.includes("onerror"), fetchMock.mock.calls.length]).toEqual([false, 1]);
+    es.close();
+  });
+
   it("a stream that ends says so once, and does not reopen by itself", async () => {
     const es = assistant.streamEvents("s1", 0);
     const errors: number[] = [];

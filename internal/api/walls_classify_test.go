@@ -283,12 +283,12 @@ var classifyWriterPairs = classifyJoin(
 	classifyPairs("egress.allow", wallsControl,
 		"brokered:mint", "brokered:approvals", "brokered:recording", "brokered:scan-result",
 		"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:otlp", "brokered:run-input"),
-	classifyPairs("egress.allow", wallsConfig, "builtin:upstream-proxy"),
+	classifyPairs("egress.allow", wallsConfig, "builtin:upstream-proxy", "brokered:git:forge-ruleset"),
 	classifyPairs("egress.allow", wallsToolRule, "policy:tool-allow", "policy:tool-approve-each"),
 	classifyPairs("egress.allow", wallsAllowed,
 		"policy:allowed", "approval:<id>", "site-config:internal-host", "site-config:egress-redirect",
 		"policy:host-rule:approval-approved", "scan:mitm", "scan:opaque-tunnel", "artifact:mitm", "llm:usage",
-		"brokered:git", "brokered:git:branch-ns-off", "brokered:git:forge-read", "brokered:git:forge-ruleset", "brokered:git-pat",
+		"brokered:git", "brokered:git:branch-ns-off", "brokered:git:forge-read", "brokered:git-pat",
 		"brokered:git-pat:api", "brokered:github-api", "brokered:azure-arm", "brokered:azure-arm:tenant-discovery",
 		"brokered:kube-api", "brokered:aws-sigv4", "brokered:azure", "brokered:llm", "brokered:mcp",
 		"brokered:mcp:approved", "brokered:ado", "brokered:ado-git", "brokered:ado:reresolved",
@@ -577,5 +577,16 @@ func TestWallsClassifyAllowHoldAndLate(t *testing.T) {
 	}
 	if v := wallsClassify(classifyRow("egress.deny", "policy:denied", "")); v.Late {
 		t.Errorf("a row recorded at once is flagged late")
+	}
+}
+
+// The push ruleset evidence row is not a request, like the configuration rows, while the forge read the same push
+// made is an allowed request.
+func TestWallsClassifyPushRulesetEvidenceIsNotARequest(t *testing.T) {
+	if got := wallsClassify(classifyRow("egress.allow", "brokered:git:forge-ruleset", "")).Class; got != wallsConfig {
+		t.Errorf("forge-ruleset is %q, want config", got)
+	}
+	if got := wallsClassify(classifyRow("egress.allow", "brokered:git:forge-read", "")).Class; got != wallsAllowed {
+		t.Errorf("forge-read is %q, want allowed", got)
 	}
 }

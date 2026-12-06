@@ -289,6 +289,12 @@ func (f *assistantFake) appendable(session uuid.UUID) error {
 // AppendAssistantEventBuilt holds rowmu from the live check through build's reads to the append, as the store
 // holds the row's lock.
 func (f *assistantFake) AppendAssistantEventBuilt(ctx context.Context, session uuid.UUID, kind string, build func(store.AssistantEventFind) ([]byte, error)) (types.AssistantEvent, error) {
+	return f.appendBuilt(ctx, session, kind, 0, build)
+}
+
+// appendBuilt is AppendAssistantEventBuilt with the store's cap: with limit above zero it refuses once the
+// session holds limit events, after a repeated turn end is recognised and under the same lock.
+func (f *assistantFake) appendBuilt(ctx context.Context, session uuid.UUID, kind string, limit int, build func(store.AssistantEventFind) ([]byte, error)) (types.AssistantEvent, error) {
 	f.rowmu.Lock()
 	defer f.rowmu.Unlock()
 	f.amu.Lock()
@@ -314,6 +320,9 @@ func (f *assistantFake) AppendAssistantEventBuilt(ctx context.Context, session u
 			return *repeat, nil
 		}
 	}
+	if limit > 0 && len(f.events[session]) >= limit {
+		return types.AssistantEvent{}, store.ErrAssistantSessionFull
+	}
 	if f.appendFail != "" && kind == f.appendFail {
 		return types.AssistantEvent{}, errors.New("event write failed")
 	}
@@ -326,13 +335,7 @@ func (f *assistantFake) AppendAssistantEventBuilt(ctx context.Context, session u
 }
 
 func (f *assistantFake) AppendAssistantRunEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error) {
-	f.amu.Lock()
-	full := len(f.events[session]) >= store.AssistantSessionEventsMax
-	f.amu.Unlock()
-	if full {
-		return types.AssistantEvent{}, store.ErrAssistantSessionFull
-	}
-	return f.AppendAssistantEvent(ctx, session, kind, payload)
+	return f.appendBuilt(ctx, session, kind, store.AssistantSessionEventsMax, func(store.AssistantEventFind) ([]byte, error) { return payload, nil })
 }
 
 // ReadAssistantEvents reads the session's state, letters and page under one lock while principal owns it, as the

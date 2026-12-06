@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -706,12 +707,15 @@ func deviceCertShapeOK(r runnerwire.DeviceCertReport) bool {
 	return true
 }
 
+// errDeviceCertNoCA refuses a device_cert report while no MDM device CA is set.
+var errDeviceCertNoCA = fmt.Errorf("%w: no MDM device CA is set", errRunnerEventRefused)
+
 // DeviceCertFromRunner stores the MDM device certificate chains a claimed runner presented, each whose
 // device-key signature binds this runner's key and organisation, and, only when they changed, writes
 // runner.device_cert.record. session is the runner session the event came in on: a superseded session
 // writes nothing. A proof that does not verify is dropped and counted. Nothing here touches trust_class,
 // the posture or any run: whether a chain is trusted, current and unrevoked is judged when a macOS sandbox
-// is placed (mdmDeviceVerdictFor).
+// is placed (mdmDeviceVerdictFor). With no MDM device CA set it stores nothing and refuses the report.
 func (s *Server) DeviceCertFromRunner(ctx context.Context, runnerID uuid.UUID, session string, ev runnerwire.Event) error {
 	st, ok := s.cfg.Store.(runnerDeviceCertStore)
 	if !ok {
@@ -723,6 +727,16 @@ func (s *Server) DeviceCertFromRunner(ctx context.Context, runnerID uuid.UUID, s
 	report, err := decodeDeviceCertReport(ev.Data)
 	if err != nil || !deviceCertShapeOK(report) {
 		return errReportShape
+	}
+	// A current runner sends nothing while no MDM device CA is set (runnerDeviceCertWanted); a report that
+	// arrives anyway comes from an older runner and is refused rather than stored. A site config that cannot be
+	// read is not a refusal: the link fails and the report is replayed.
+	wanted, err := s.runnerDeviceCertWanted(ctx)
+	if err != nil {
+		return err
+	}
+	if !wanted {
+		return errDeviceCertNoCA
 	}
 	rn, err := st.GetRunner(ctx, runnerID)
 	if err != nil {

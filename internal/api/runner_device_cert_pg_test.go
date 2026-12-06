@@ -105,6 +105,9 @@ func TestDeviceCertFromRunner_NeverWritesTrustClass_PG(t *testing.T) {
 	d := newDeviceProofEnv(t)
 	d.fp = rn.KeyFingerprint
 	d.store = &deviceFake{}
+	if _, err := st.PutSiteConfig(ctx, types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true, MDMDeviceCAPEM: d.ca.pem, MDMDeviceCRLURL: "https://ca.example/ca.crl"}}); err != nil {
+		t.Fatal(err)
+	}
 	srv := &Server{cfg: Config{Store: st, Audit: d.audit, RunnerOrgURL: deviceOrgURL, Now: func() time.Time { return d.now }}}
 	proof := d.proof("device", d.fp, d.org, d.now)
 	ev := runnerwire.Event{Kind: runnerwire.EventDeviceCert, Data: mustJSON(runnerwire.DeviceCertReport{Proofs: []runnerwire.DeviceCertProof{proof}})}

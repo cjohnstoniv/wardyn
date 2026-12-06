@@ -683,6 +683,9 @@ func bootPostureWarnings(f *bootFlags, posture tlsPosture) []string {
 	if w := uiGatewayUnknownSchemeWarning(*f.uiListen, *f.uiAdvertise, *f.uiOriginTemplate, posture); w != "" {
 		out = append(out, w)
 	}
+	if w := previewDomainUnderConsoleWarning(*f.uiListen, *f.uiAdvertise, *f.uiOriginTemplate, *f.oidcRedirectURL); w != "" {
+		out = append(out, w)
+	}
 	return out
 }
 

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,9 +138,16 @@ func (s *Server) handleSCIMListUsers(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, perr)
 		return
 	}
-	rows, err := st.SearchIdentities(r.Context(), s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, f.Attr, f.Value, scimListLimit)
+	// One row past the cap is read, so an overflow is told from a list that is exactly full: the response never
+	// claims the cap's worth of users is the whole set a filter selects, as the groups list does not.
+	rows, err := st.SearchIdentities(r.Context(), s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, f.Attr, f.Value, scimListLimit+1)
 	if err != nil {
 		s.scimServerError(w, r, "search users", err)
+		return
+	}
+	if len(rows) > scimListLimit {
+		writeSCIMError(w, scim.NewError(http.StatusBadRequest, scim.TypeTooMany,
+			"the filter selects more than "+strconv.Itoa(scimListLimit)+" users; narrow it, for example by externalId"))
 		return
 	}
 	users := make([]scim.User, 0, len(rows))
